@@ -1,0 +1,26 @@
+{
+  "manifest_version": 1,
+  "id": "workboard",
+  "name": "Workboard",
+  "version": "0.1.0",
+  "description": "Project Kanban board with Issue aggregation, standalone direct sessions, per-machine directories, and polymorphic resource artifacts (MR, doc, branch, link).",
+  "engines": {"extension_protocol": 1, "plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/workboard-linux-amd64",
+      "linux-arm64": "bin/workboard-linux-arm64",
+      "darwin-amd64": "bin/workboard-darwin-amd64",
+      "darwin-arm64": "bin/workboard-darwin-arm64"
+    },
+    "http": true
+  },
+  "activation_events": ["on_startup"],
+  "contributes": {
+    "ui": [
+      {"id": "workboard", "title": "Workboard", "placement": "nav_page", "icon": "folder"}
+    ],
+    "api": [
+      {"id": "workboard", "prefix": "workboard", "features": ["workboard"]}
+    ]
+  }
+}

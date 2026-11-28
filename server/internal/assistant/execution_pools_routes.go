@@ -178,6 +178,4 @@ func (s *Service) executionPoolRoutes() {
 			"project_routes": saved.ProjectRoutes,
 		})
 	}))
-
-	s.workTreeRoutes()
 }

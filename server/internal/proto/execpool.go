@@ -163,6 +163,9 @@ type ExecutionPoolResolveRequest struct {
 	StickyMachine string `json:"sticky_machine,omitempty"`
 	// AllowedMachines optionally restricts resolution to the intersection with this list (e.g. project constraints).
 	AllowedMachines []string `json:"allowed_machines,omitempty"`
+	// MachineDirs optionally supplies per-machine working directories (e.g. from a project/workboard extension) so
+	// ResolvedCwd is populated for the selected machine without Core storing project workspaces.
+	MachineDirs map[string]string `json:"machine_dirs,omitempty"`
 	// SpecOverride overrides non-empty dimensions of the chosen candidate's spec.
 	SpecOverride ExecutionSpec `json:"spec_override,omitempty"`
 }

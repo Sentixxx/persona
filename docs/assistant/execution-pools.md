@@ -60,23 +60,15 @@ Three top-level slots simplify day-to-day selection (`GET /api/v1/execution/pool
   `agent.delegate`, and `translate`.
 - `agent` (node pool) — dual-syncs legacy `model_config.agent.new`.
 
-## Network device topology and work tree
+## Network device topology and extensions
 
 - **Device Topology (`GET / PUT /api/v1/execution/topology`)** models pure infrastructure: network zones/groups
   (`zones`, e.g., `corp-lan`, `personal-mac`) and their member physical machines (which each expose machine-local L1
   runtimes and native logins).
-- **Work Tree (`GET /api/v1/work/tree`, `PUT / DELETE /api/v1/work/{projects,issues,sessions,resources}/{id}`)**
-  organizes work as an expandable tree where **Projects** own their own topology placement (`zone`, optional
-  `machines`, per-machine directory mapping `machine_dirs`, optional `repo`, and `default_pool`):
-  - **Sessions** can belong directly to a Project (standalone, without requiring an Issue) or aggregate under an Issue,
-    and move freely between the two; deleting an Issue detaches its Sessions back to the Project without deleting them.
-  - **Issues** belong to a Project and support optional nesting via `parent`.
-  - **Resource Entities** (`mr`, `doc`, `link`, `branch`, `note`) attach polymorphically to any `project`, `issue`, or
-    `session` (`target_kind` + `target_ref`).
-- When `POST /api/v1/execution/pools/resolve` receives `project` (or `applyTaskPool` inspects `task.Project` /
-  `task.Cwd`), Persona matches the Work Tree project (falling back to legacy topology `project_routes`), intersects the
-  project's eligible machines with the pool's supply chain, and populates `resolved_cwd` from `project.machine_dirs`
-  for the selected machine.
+- **Per-machine directory resolution**: `POST /api/v1/execution/pools/resolve` accepts optional `allowed_machines` and
+  `machine_dirs` (`map[machine]dir`) so higher-level workspace extensions (such as the standalone `workboard` extension
+  under `sdk/examples/workboard`) can keep Project / Issue Kanban / Session Aggregation / Resource Entities outside
+  Persona Core while still resolving the selected machine's local working directory (`resolved_cwd`).
 - On managed gateway channels, per-model `edges` restrict which runtimes may execute a given model even when a pool
   route leaves `runtime` empty for late per-machine selection.
 
@@ -90,11 +82,6 @@ Three top-level slots simplify day-to-day selection (`GET /api/v1/execution/pool
 | `PUT /api/v1/execution/pools/{id}` | Create, update, or materialize a pool (full role, optional `revision` check returning 409 on conflict) |
 | `DELETE /api/v1/execution/pools/{id}?revision=` | Delete a materialized pool (full role, 409 on stale revision) |
 | `POST /api/v1/execution/pools/rollback` | Restore a rollback point (`{revision?}`, newest if omitted; full role) |
-| `POST /api/v1/execution/pools/resolve` | Resolve a pool request (`pool`, `project?`, `sticky_machine?`, `allowed_machines?`, `spec_override?`) with `resolved_cwd` and diagnostics |
+| `POST /api/v1/execution/pools/resolve` | Resolve a pool request (`pool`, `project?`, `sticky_machine?`, `allowed_machines?`, `machine_dirs?`, `spec_override?`) with `resolved_cwd` and diagnostics |
 | `GET /api/v1/execution/topology` | Read network topology zones and legacy project routes |
 | `PUT /api/v1/execution/topology` | Update network topology zones (full role, 409 on stale revision) |
-| `GET /api/v1/work/tree` | Read the unified Work Tree (`projects`, `issues`, `sessions`, `resources`) with live session state enrichment |
-| `PUT / DELETE /api/v1/work/projects/{id}` | Upsert or delete a Work Project (owning `zone`, `machines`, `machine_dirs`, `repo`, `default_pool`) |
-| `PUT / DELETE /api/v1/work/issues/{id}` | Upsert or delete a Work Issue (deleting an Issue detaches its Sessions back to direct-under-Project) |
-| `PUT / DELETE /api/v1/work/sessions/{id}` | Upsert, aggregate/detach (`issue`), or remove a Work Session node |
-| `PUT / DELETE /api/v1/work/resources/{id}` | Attach or remove a polymorphic Resource Entity (`mr`, `doc`, `link`, `branch`, `note`) on a Project, Issue, or Session |

@@ -409,6 +409,7 @@ export const resolvePool = (body: {
   project?: string;
   sticky_machine?: string;
   allowed_machines?: string[];
+  machine_dirs?: Record<string, string>;
   spec_override?: ExecutionSpec;
 }) =>
   req<ExecutionPoolResolveResult>("/execution/pools/resolve", {
@@ -476,40 +477,73 @@ export const closeSession = (machineId: string, sessionId: string) =>
     method: "POST",
   });
 
-export const fetchWorkTree = () => req<WorkTreeView>("/work/tree");
+export const fetchWorkTree = () => req<WorkTreeView>("/workboard/board");
 
 export const saveWorkProject = (p: WorkProject) =>
-  req<{ ok: boolean; project: WorkProject; revision: number }>(`/work/projects/${encodeURIComponent(p.id)}`, {
+  req<{ ok: boolean; project: WorkProject; revision: number }>(`/workboard/projects/${encodeURIComponent(p.id)}`, {
     method: "PUT",
     json: p,
   });
 
 export const deleteWorkProject = (id: string) =>
-  req<{ ok: boolean; revision: number }>(`/work/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
+  req<{ ok: boolean; revision: number }>(`/workboard/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 export const saveWorkIssue = (issue: WorkIssue) =>
-  req<{ ok: boolean; issue: WorkIssue; revision: number }>(`/work/issues/${encodeURIComponent(issue.id)}`, {
+  req<{ ok: boolean; issue: WorkIssue; revision: number }>(`/workboard/issues/${encodeURIComponent(issue.id)}`, {
     method: "PUT",
     json: issue,
   });
 
 export const deleteWorkIssue = (id: string) =>
-  req<{ ok: boolean; revision: number }>(`/work/issues/${encodeURIComponent(id)}`, { method: "DELETE" });
+  req<{ ok: boolean; revision: number }>(`/workboard/issues/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 export const saveWorkSession = (s: WorkSessionLink) =>
-  req<{ ok: boolean; session: WorkSessionLink; revision: number }>(`/work/sessions/${encodeURIComponent(s.id)}`, {
+  req<{ ok: boolean; session: WorkSessionLink; revision: number }>(`/workboard/sessions/${encodeURIComponent(s.id)}`, {
     method: "PUT",
     json: s,
   });
 
 export const deleteWorkSession = (id: string) =>
-  req<{ ok: boolean; revision: number }>(`/work/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  req<{ ok: boolean; revision: number }>(`/workboard/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const aggregateWorkSessions = (body: {
+  project: string;
+  session_ids: string[];
+  issue_id?: string;
+  new_issue_id?: string;
+  new_issue_title?: string;
+  status?: WorkIssueStatus;
+}) =>
+  req<{ ok: boolean; issue: WorkIssue; sessions: WorkSessionLink[]; revision: number }>(
+    "/workboard/sessions/aggregate",
+    {
+      method: "POST",
+      json: body,
+    },
+  );
 
 export const saveWorkResource = (r: WorkResource) =>
-  req<{ ok: boolean; resource: WorkResource; revision: number }>(`/work/resources/${encodeURIComponent(r.id)}`, {
+  req<{ ok: boolean; resource: WorkResource; revision: number }>(`/workboard/resources/${encodeURIComponent(r.id)}`, {
     method: "PUT",
     json: r,
   });
 
 export const deleteWorkResource = (id: string) =>
-  req<{ ok: boolean; revision: number }>(`/work/resources/${encodeURIComponent(id)}`, { method: "DELETE" });
+  req<{ ok: boolean; revision: number }>(`/workboard/resources/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export interface ExtensionSummary {
+  id: string;
+  name?: string;
+  version?: string;
+  enabled?: boolean;
+  state?: string;
+  source?: string;
+}
+
+export const fetchExtensions = () => req<{ extensions?: ExtensionSummary[] }>("/extensions");
+
+export const toggleExtension = (id: string, enable: boolean) =>
+  req<Record<string, unknown>>(`/extensions/${encodeURIComponent(id)}/-/enabled`, {
+    method: "PUT",
+    json: { enabled: enable },
+  });

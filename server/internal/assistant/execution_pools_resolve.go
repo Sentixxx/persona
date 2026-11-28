@@ -189,16 +189,8 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 	}
 	allowed := cleanUniqueStrings(req.AllowedMachines)
 	projectConstrained := false
-	var matchedProjectDirs map[string]string
 	if proj := strings.TrimSpace(req.Project); proj != "" {
-		if wp, wpMachines := s.resolveWorkProjectPlacement(ctx, proj); wp != nil {
-			out.MatchedProject = proto.ProjectRouteID(wp.ID.String())
-			matchedProjectDirs = wp.MachineDirs
-			if len(wpMachines) > 0 {
-				projectConstrained = true
-				allowed = intersectMachineLists(allowed, wpMachines)
-			}
-		} else if route, projMachines := s.resolveProjectPlacement(ctx, proj); route != nil {
+		if route, projMachines := s.resolveProjectPlacement(ctx, proj); route != nil {
 			out.MatchedProject = route.ID
 			if len(projMachines) > 0 {
 				projectConstrained = true
@@ -348,7 +340,7 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 
 	best := viable[0]
 	out.Machine = best.machine
-	if dir := matchedProjectDirs[best.machine]; dir != "" {
+	if dir := strings.TrimSpace(req.MachineDirs[best.machine]); dir != "" {
 		out.ResolvedCwd = dir
 	}
 	out.StickyHit = best.stickyHit
