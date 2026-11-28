@@ -136,6 +136,11 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		t.Model = strings.TrimSpace(t.Model)
 		t.Speed = strings.TrimSpace(t.Speed)
 		t.Permission = strings.TrimSpace(t.Permission)
+		if t.Pool = strings.TrimSpace(t.Pool); t.Pool != "" {
+			if err := s.applyTaskPool(ctx, t); err != nil {
+				return "", fmt.Errorf("task %d: %w", i+1, err)
+			}
+		}
 		if err := s.normalizePlacementConstraints(ctx, t); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}

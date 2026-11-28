@@ -84,7 +84,9 @@ type PlanTask struct {
 	Effort             string `json:"effort,omitempty"`
 	Speed              string `json:"speed,omitempty"`
 	Tier               string `json:"tier,omitempty"`
-	Permission         string `json:"permission,omitempty"`
+	// Pool names an execution pool (execution_pools.go) that resolves the target machine and execution spec.
+	Pool       string `json:"pool,omitempty"`
+	Permission string `json:"permission,omitempty"`
 	// Dispatch is the hub's record of the candidate the tier gave the task's latest start (tier_pick.go, #14700):
 	// written when it starts, never taken from a tool call, and never read back as the task's own launch (storedLaunch).
 	Dispatch *TaskDispatch `json:"dispatch,omitempty"`

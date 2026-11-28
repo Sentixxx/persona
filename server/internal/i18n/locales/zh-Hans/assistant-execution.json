@@ -27,5 +27,14 @@
   "err_alias_taken": "启动器名「{launcher}」已被「{channel}」占用，请换一个别名。",
   "err_replace": "「{launcher}」不能并入渠道「{channel}」：它要是一个自建启动器，且渠道里有同名的绑定。",
   "err_runtime_unmanaged": "「{runtime}」不能由托管启动器运行，不能绑定到渠道。",
-  "err_no_last_good": "这个对话还没有成功运行过的记录。"
+  "err_no_last_good": "这个对话还没有成功运行过的记录。",
+  "err_pool_role": "更改执行能力池需要完整权限。",
+  "err_pool_revision": "执行能力池刚被别处改过，请刷新后再试。",
+  "err_pool_not_found": "没有这个执行能力池。",
+  "err_pool_no_rollback": "没有可以回滚到的执行能力池版本。",
+  "err_pool_field": "执行能力池「{pool}」的 {field} 不对，请检查后再保存。",
+  "err_pool_id": "执行能力池 ID「{id}」不能用：只能用小写英文字母、数字、下划线和连字符，并以字母或数字开头。",
+  "err_pool_alias_taken": "别名「{alias}」已被执行能力池「{pool}」占用，请换一个别名。",
+  "err_pool_no_ready_machine": "执行能力池「{pool}」里目前没有可用的电脑能运行该任务。",
+  "err_pool_not_node": "执行能力池「{pool}」是 API 池，不能用于启动电脑上的 Agent 会话。"
 }

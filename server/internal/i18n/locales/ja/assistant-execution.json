@@ -27,5 +27,14 @@
   "err_alias_taken": "ランチャー名「{launcher}」は「{channel}」が使っています。別のエイリアスにしてください。",
   "err_replace": "「{launcher}」はチャネル「{channel}」に統合できません：独自のランチャーで、チャネルに同じ名前のバインドがある必要があります。",
   "err_runtime_unmanaged": "「{runtime}」は管理ランチャーで動かせないため、チャネルにバインドできません。",
-  "err_no_last_good": "この会話にはまだうまく動いた記録がありません。"
+  "err_no_last_good": "この会話にはまだうまく動いた記録がありません。",
+  "err_pool_role": "実行プールの変更にはフルアクセスが必要です。",
+  "err_pool_revision": "実行プールが別の場所で変更されました。更新してからもう一度お試しください。",
+  "err_pool_not_found": "その実行プールはありません。",
+  "err_pool_no_rollback": "戻せる実行プールのバージョンがありません。",
+  "err_pool_field": "実行プール「{pool}」の {field} が正しくありません。確認してから保存してください。",
+  "err_pool_id": "実行プール ID「{id}」は使えません：小文字の英字・数字・アンダースコア・ハイフンを使い、英字か数字で始めてください。",
+  "err_pool_alias_taken": "エイリアス「{alias}」は実行プール「{pool}」で使われています。別のエイリアスにしてください。",
+  "err_pool_no_ready_machine": "実行プール「{pool}」に今すぐ実行できるコンピュータがありません。",
+  "err_pool_not_node": "実行プール「{pool}」は API プールのため、コンピュータ上の Agent セッションを開始できません。"
 }

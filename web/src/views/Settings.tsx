@@ -34,6 +34,7 @@ import { useInboxSourcesShown } from "../lib/subscriptions";
 import { ModelConfiguration } from "./settings/ModelConfiguration";
 import { RuntimesCard } from "./settings/RuntimesCard";
 import { ExecutionChannelsCard } from "./settings/ExecutionChannelsCard";
+import { ExecutionPoolsCard } from "./settings/ExecutionPoolsCard";
 import { ChannelAliasNote, ChannelAliasPill, launcherWriteFailed } from "./settings/ChannelAliasNote";
 import { HiddenAgentDirs } from "./settings/HiddenAgentDirs";
 import { HerdrSessions } from "./settings/HerdrSessions";
@@ -494,6 +495,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                 {/* the four dimensions (docs/assistant/execution-spec.md): the engines, then the channels they run on */}
                 <section id="settings-runtimes" className="scroll-mt-4"><RuntimesCard /></section>
                 <section id="settings-execution-channels" className="scroll-mt-4"><ExecutionChannelsCard /></section>
+                <section id="settings-execution-pools" className="scroll-mt-4"><ExecutionPoolsCard /></section>
                 <section id="settings-model-config" className="scroll-mt-4">
                   {/* no section: the row is on the page in view, which stays where it is (#4282) */}
                   <ModelConfiguration open={sub} onOpen={(id) => pick("models", id)} onProviders={() => pick("models", null, "providers")} />

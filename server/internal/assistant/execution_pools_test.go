@@ -1,0 +1,320 @@
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+func TestExecutionPoolsLazyAutoMigrationAndMaterialize(t *testing.T) {
+	s, mux := launcherTestService(t)
+	ctx := context.Background()
+
+	// Seed a shared managed channel so the legacy tier launcher resolves cleanly.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", testChannel); code != 200 {
+		t.Fatalf("seed channel: %d %s", code, raw)
+	}
+	// Seed an active legacy model profile with tiers and aliases, plus a legacy direct-API purpose.
+	profiles := modelProfiles{
+		Revision: 1,
+		Profiles: []ModelProfile{{
+			ID:   "performance",
+			Name: "Performance",
+			Tiers: map[string]ModelTier{
+				"core": {
+					Launcher:    "gw-claude",
+					Model:       "m1",
+					Effort:      "high",
+					Description: "Core design and implementation",
+					Aliases:     []string{"strong"},
+				},
+				"dev": {
+					Launcher:    "gw-codex",
+					Model:       "m1",
+					Description: "Development and debugging",
+					Aliases:     []string{"standard"},
+					Candidates: []TierCandidate{
+						{Launcher: "gw-codex", Model: "m1"},
+						{Launcher: "gw-claude", Model: "m1"},
+					},
+				},
+			},
+			UpdatedAt: time.Now().UTC(),
+		}},
+	}
+	if err := s.store().PutSetting(ctx, modelProfilesKey, profiles); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store().PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: "performance"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store().PutSetting(ctx, "model_config.kb", modelRecord{
+		Revision: 1,
+		Binding:  ModelBinding{Provider: "gw", Model: "m1", Effort: "low"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify fresh execution.pools setting is still empty (zero SQL/settings backfill on read).
+	var rawPools []json.RawMessage
+	if ok, err := s.store().Setting(ctx, execPoolsKey, &rawPools); err != nil || ok || len(rawPools) != 0 {
+		t.Fatalf("execution.pools should remain empty before explicit write: ok=%v len=%d err=%v", ok, len(rawPools), err)
+	}
+
+	// GET /api/v1/execution/pools lazily synthesizes both legacy tiers and the direct-API purpose.
+	code, body := launcherCall(t, mux, "GET", "/api/v1/execution/pools", "")
+	if code != 200 {
+		t.Fatalf("GET pools = %d %s", code, body)
+	}
+	var catalog proto.ExecutionPoolCatalogView
+	if err := json.Unmarshal([]byte(body), &catalog); err != nil {
+		t.Fatalf("decode catalog: %v", err)
+	}
+	if catalog.Revision != 0 || len(catalog.Pools) != 3 {
+		t.Fatalf("catalog = rev %d pools %d (%+v)", catalog.Revision, len(catalog.Pools), catalog.Pools)
+	}
+
+	// Lookup by legacy alias ("strong" -> "core") works seamlessly.
+	code, body = launcherCall(t, mux, "GET", "/api/v1/execution/pools/strong", "")
+	if code != 200 {
+		t.Fatalf("GET pool by alias = %d %s", code, body)
+	}
+	var coreView proto.ExecutionPoolView
+	if err := json.Unmarshal([]byte(body), &coreView); err != nil {
+		t.Fatal(err)
+	}
+	if coreView.ID != "core" || coreView.Materialized || coreView.Source != proto.PoolSourceLegacyTier ||
+		coreView.LegacyRef != "tier:core" || coreView.MemberMode != proto.PoolMembersAutoMatching ||
+		coreView.Launcher != "gw-claude" || coreView.Spec.Runtime != "claude" || coreView.Spec.Channel != "gw" {
+		t.Fatalf("core view = %+v", coreView)
+	}
+
+	// Verify API purpose synthesis.
+	code, body = launcherCall(t, mux, "GET", "/api/v1/execution/pools/api-kb", "")
+	if code != 200 {
+		t.Fatalf("GET api-kb = %d %s", code, body)
+	}
+	var kbView proto.ExecutionPoolView
+	if err := json.Unmarshal([]byte(body), &kbView); err != nil {
+		t.Fatal(err)
+	}
+	if kbView.Kind != proto.ExecutionPoolAPI || kbView.Materialized || kbView.Source != proto.PoolSourceLegacyPurpose ||
+		kbView.LegacyRef != "purpose:kb" || kbView.Spec.Channel != "gw" || kbView.Spec.Model != "m1" {
+		t.Fatalf("kb view = %+v", kbView)
+	}
+
+	// Materialize-on-Write: editing "core" saves it to execution.pools without mutating model_profiles.
+	saveBody := `{"revision":0,"name":"Core Pool","kind":"node","member_mode":"explicit","machines":["m1","m2"],"spec":{"runtime":"claude","channel":"gw","model":"m1","effort":"high"},"aliases":["strong"],"max_concurrent_tasks":4}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/core", saveBody); code != 200 {
+		t.Fatalf("materialize core = %d %s", code, raw)
+	}
+	code, body = launcherCall(t, mux, "GET", "/api/v1/execution/pools/core", "")
+	if code != 200 {
+		t.Fatalf("GET materialized core = %d %s", code, body)
+	}
+	if err := json.Unmarshal([]byte(body), &coreView); err != nil {
+		t.Fatal(err)
+	}
+	if !coreView.Materialized || coreView.Source != proto.PoolSourceExplicit || coreView.LegacyRef != "tier:core" ||
+		coreView.MaxConcurrentTasks != 4 || coreView.AvailableSlots != 4 || !slices.Equal(coreView.Machines, []string{"m1", "m2"}) {
+		t.Fatalf("materialized core = %+v", coreView)
+	}
+
+	// Legacy model_profiles record is untouched.
+	afterProfiles, ok, err := s.readModelProfiles(ctx)
+	if err != nil || !ok || afterProfiles.Profiles[0].Tiers["core"].Launcher != "gw-claude" {
+		t.Fatalf("legacy model_profiles changed: ok=%v err=%v %+v", ok, err, afterProfiles)
+	}
+
+	// Stale revision is rejected with 409 Conflict.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/core", saveBody); code != 409 {
+		t.Fatalf("stale revision = %d %s, want 409", code, raw)
+	}
+
+	// Deleting materialized "core" reverts cleanly back to the live synthesized legacy tier view.
+	if code, raw := launcherCall(t, mux, "DELETE", "/api/v1/execution/pools/core?revision=1", ""); code != 200 {
+		t.Fatalf("delete core = %d %s", code, raw)
+	}
+	code, body = launcherCall(t, mux, "GET", "/api/v1/execution/pools/core", "")
+	if code != 200 {
+		t.Fatalf("GET reverted core = %d %s", code, body)
+	}
+	if err := json.Unmarshal([]byte(body), &coreView); err != nil {
+		t.Fatal(err)
+	}
+	if coreView.Materialized || coreView.Source != proto.PoolSourceLegacyTier {
+		t.Fatalf("expected live legacy fallback after delete, got %+v", coreView)
+	}
+
+	// Rollback restores the materialized "core" pool; a second rollback undoes the rollback.
+	if code, raw := launcherCall(t, mux, "POST", "/api/v1/execution/pools/rollback", `{}`); code != 200 {
+		t.Fatalf("rollback 1 = %d %s", code, raw)
+	}
+	code, body = launcherCall(t, mux, "GET", "/api/v1/execution/pools/core", "")
+	if err := json.Unmarshal([]byte(body), &coreView); err != nil {
+		t.Fatal(err)
+	}
+	if !coreView.Materialized || coreView.MaxConcurrentTasks != 4 {
+		t.Fatalf("after rollback 1 = %+v", coreView)
+	}
+	if code, raw := launcherCall(t, mux, "POST", "/api/v1/execution/pools/rollback", `{}`); code != 200 {
+		t.Fatalf("rollback undo = %d %s", code, raw)
+	}
+	code, body = launcherCall(t, mux, "GET", "/api/v1/execution/pools/core", "")
+	if err := json.Unmarshal([]byte(body), &coreView); err != nil {
+		t.Fatal(err)
+	}
+	if coreView.Materialized {
+		t.Fatalf("after undo rollback = %+v", coreView)
+	}
+}
+
+func TestExecutionPoolResolveStickyFailoverAndTaskPlanHook(t *testing.T) {
+	s, f, _ := modelService(t)
+	mux := http.Handler(s)
+	ctx := context.Background()
+
+	// Configure a fleet with two online machines (m1, m2) and one offline machine (m3).
+	f.devices = []Device{
+		{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"},
+		{ID: "m2", Name: "box-2", Online: true, Home: "/home/u2"},
+		{ID: "m3", Name: "box-3", Online: false, Home: "/home/u3"},
+	}
+	// Seed last-seen launchers on each machine so execDecl marks runtimes ready.
+	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+		"m1": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
+		"m2": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
+		"m3": {{Name: "claude", Agent: "claude"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", testChannel); code != 200 {
+		t.Fatalf("seed channel: %d %s", code, raw)
+	}
+
+	poolBody := `{
+		"name":"Main Coding Pool",
+		"kind":"node",
+		"member_mode":"explicit",
+		"machines":["m3","m1","m2"],
+		"candidates":[
+			{"spec":{"runtime":"codex","channel":"gw","model":"m1","effort":"high"},"speed":"fast"},
+			{"spec":{"runtime":"claude","channel":"gw","model":"m1","effort":"high"}}
+		],
+		"max_concurrent_tasks":2
+	}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/coding", poolBody); code != 200 {
+		t.Fatalf("save coding pool: %d %s", code, raw)
+	}
+
+	// 1. Default resolve skips offline m3 and picks online m1 with candidate 0 (gw-codex).
+	code, body := launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"coding"}`)
+	if code != 200 {
+		t.Fatalf("resolve default = %d %s", code, body)
+	}
+	var res proto.ExecutionPoolResolveResult
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Machine != "m1" || res.Launcher != "gw-codex" || res.Speed != "fast" || res.Verdict.Level != proto.CombinationAllowed || res.Reason != poolReasonFirst {
+		t.Fatalf("default resolve = %+v", res)
+	}
+
+	// 2. Sticky affinity prefers online m2 when requested.
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"coding","sticky_machine":"m2"}`)
+	if code != 200 {
+		t.Fatalf("resolve sticky = %d %s", code, body)
+	}
+	res = proto.ExecutionPoolResolveResult{}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Machine != "m2" || !res.StickyHit || res.Reason != poolReasonSticky {
+		t.Fatalf("sticky resolve = %+v", res)
+	}
+
+	// 3. Offline sticky machine fails over cleanly to online m1.
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"coding","sticky_machine":"m3"}`)
+	if code != 200 {
+		t.Fatalf("resolve failover = %d %s", code, body)
+	}
+	res = proto.ExecutionPoolResolveResult{}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Machine != "m1" || res.StickyHit || res.Reason != poolReasonFailover {
+		t.Fatalf("failover resolve = %+v", res)
+	}
+
+	// 4. AllowedMachines narrows the eligible set to m2.
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"coding","allowed_machines":["m2"]}`)
+	if code != 200 {
+		t.Fatalf("resolve allowed = %d %s", code, body)
+	}
+	res = proto.ExecutionPoolResolveResult{}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Machine != "m2" {
+		t.Fatalf("allowed_machines resolve = %+v", res)
+	}
+
+	// 5. Saturation accounting counts working sessions matching the pool.
+	f.sessions = map[string][]proto.Session{
+		"m1": {{SessionID: "s1", MachineID: "m1", Launcher: "gw-codex", Agent: "codex", State: proto.StateWorking}},
+		"m2": {{SessionID: "s2", MachineID: "m2", Launcher: "gw-claude", Agent: "claude", State: proto.StateWorking}},
+	}
+	res, err := s.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "coding"}, i18n.Lang("en"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ActiveTasks != 2 || !res.Saturated {
+		t.Fatalf("saturation = active %d saturated %v", res.ActiveTasks, res.Saturated)
+	}
+
+	// 6. applyTaskPool fills machine and defaults while preserving explicit overrides and readonly safety.
+	task := PlanTask{Pool: "coding", Readonly: true}
+	if err := s.applyTaskPool(ctx, &task); err != nil {
+		t.Fatalf("applyTaskPool: %v", err)
+	}
+	if task.Machine != "m1" || task.Launcher != "gw-codex" || task.Model != "m1" || task.Effort != "high" || task.Speed != "fast" || task.Permission != "" {
+		t.Fatalf("applied task = %+v", task)
+	}
+
+	// Explicit machine/effort override stays intact when pool resolves; unsupported model is rejected cleanly.
+	taskOverride := PlanTask{Pool: "coding", Machine: "m2", Effort: "low"}
+	if err := s.applyTaskPool(ctx, &taskOverride); err != nil {
+		t.Fatalf("applyTaskPool override: %v", err)
+	}
+	if taskOverride.Machine != "m2" || taskOverride.Effort != "low" || taskOverride.Launcher != "gw-codex" {
+		t.Fatalf("override task = %+v", taskOverride)
+	}
+	if err := s.applyTaskPool(ctx, &PlanTask{Pool: "coding", Machine: "m2", Model: "m-exp"}); err == nil {
+		t.Fatal("unsupported model override should be rejected by combination check")
+	}
+
+	// Unknown pool fails cleanly; empty pool is a no-op.
+	if err := s.applyTaskPool(ctx, &PlanTask{}); err != nil {
+		t.Fatalf("empty pool should be no-op: %v", err)
+	}
+	if err := s.applyTaskPool(ctx, &PlanTask{Pool: "does-not-exist"}); err == nil {
+		t.Fatal("unknown pool should fail")
+	}
+
+	// Read-only caller role cannot mutate pools (403 Forbidden).
+	req := httptest.NewRequest("PUT", "/api/v1/execution/pools/other", strings.NewReader(poolBody))
+	req.Header.Set("X-Persona-Role", "read")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("read role PUT = %d %s, want 403", w.Code, w.Body.String())
+	}
+}

@@ -27,5 +27,14 @@
   "err_alias_taken": "Launcher name \"{launcher}\" is already used by \"{channel}\". Choose another alias.",
   "err_replace": "\"{launcher}\" can't be folded into channel \"{channel}\": it must be a launcher of its own with a binding of the same name in the channel.",
   "err_runtime_unmanaged": "\"{runtime}\" can't run as a managed launcher, so it can't be bound to a channel.",
-  "err_no_last_good": "This conversation has no record of a run that went well yet."
+  "err_no_last_good": "This conversation has no record of a run that went well yet.",
+  "err_pool_role": "Changing execution pools needs full access.",
+  "err_pool_revision": "The execution pools were just changed elsewhere. Refresh and try again.",
+  "err_pool_not_found": "There is no such execution pool.",
+  "err_pool_no_rollback": "There is no execution pool version to roll back to.",
+  "err_pool_field": "The {field} of execution pool \"{pool}\" is not valid. Check it and save again.",
+  "err_pool_id": "Execution pool id \"{id}\" can't be used: use lowercase letters, digits, underscores and hyphens, starting with a letter or digit.",
+  "err_pool_alias_taken": "Alias \"{alias}\" is already used by execution pool \"{pool}\". Choose another alias.",
+  "err_pool_no_ready_machine": "No computer in execution pool \"{pool}\" is ready to run this right now.",
+  "err_pool_not_node": "Execution pool \"{pool}\" is an API pool and cannot start a computer Agent session."
 }

@@ -305,9 +305,10 @@ type Service struct {
 	conversationWrites   sync.RWMutex
 
 	modelPicks modelPickBook // model_pick.go
-	// execChannels caches the managed channels for reads (execution_channels.go); lastGood is the conversations'
-	// last known good execution (execution_lastgood.go).
+	// execChannels caches the managed channels for reads (execution_channels.go); execPools caches materialized
+	// execution pools (execution_pools.go); lastGood is the conversations' last known good execution (execution_lastgood.go).
 	execChannels execChannelBook
+	execPools    execPoolBook
 	// lastGood: see execChannels.
 	lastGood lastGoodBook
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
@@ -484,8 +485,9 @@ func New(o Options) *Service {
 	s.logicalSwitchRoutes()
 	s.conversationSwitchRoutes()
 	s.modelPickRoutes()
-	s.lastGoodRoutes()  // execution_lastgood.go
-	s.executionRoutes() // execution_routes.go
+	s.lastGoodRoutes()      // execution_lastgood.go
+	s.executionRoutes()     // execution_routes.go
+	s.executionPoolRoutes() // execution_pools_routes.go
 	s.agentArchiveRoutes()
 	s.idleArchiveRoutes()
 	s.agentNamingRoutes()  // agent_naming_request.go
