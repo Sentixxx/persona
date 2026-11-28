@@ -378,6 +378,21 @@ func checkExecutionPool(in proto.ExecutionPoolConfig, existing []storedExecution
 			return p, bad("speed")
 		}
 		if p.Kind == proto.ExecutionPoolNode {
+			// Native local-login channel ("native:<runtime>"): valid even before any computer reports the login online.
+			if nativeRT, isNative := proto.NativeChannelRuntime(c.Spec.Channel); isNative {
+				if cands[i].Spec.Runtime == "" {
+					cands[i].Spec.Runtime = nativeRT
+				} else if cands[i].Spec.Runtime != nativeRT {
+					return p, bad("channel")
+				}
+				if _, ok := decl.runtimes[nativeRT]; !ok {
+					return p, i18n.Err("assistant-execution.reason_runtime_unknown", i18n.Args{"runtime": nativeRT})
+				}
+				if cands[i].Launcher == "" {
+					cands[i].Launcher = nativeRT
+				}
+				continue
+			}
 			// Project (runtime, channel) onto a concrete launcher alias when launcher is omitted.
 			if c.Launcher == "" && (c.Spec.Runtime != "" || c.Spec.Channel != "") {
 				v := decl.resolve(c.Spec, "")

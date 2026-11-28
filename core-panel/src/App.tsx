@@ -4,6 +4,7 @@ import {
   fetchCatalog,
   fetchHealth,
   fetchMachines,
+  fetchManagedChannels,
   fetchPools,
   fetchSessions,
   getStoredToken,
@@ -12,22 +13,24 @@ import {
   type ExecutionPoolCatalogView,
   type HealthView,
   type MachineSummary,
+  type ManagedChannelCatalogView,
   type SessionSummary,
 } from "./api";
 import { ChannelsView } from "./ChannelsView";
 import { getDict, loadLang, saveLang, type Lang } from "./i18n";
-import { IconLayers, IconMoon, IconPlug, IconRefresh, IconServer, IconSun, IconTerminal } from "./Icons";
+import { IconGlobe, IconLayers, IconMoon, IconRefresh, IconServer, IconSun, IconTerminal } from "./Icons";
 import { MachinesView } from "./MachinesView";
 import { PoolsView } from "./PoolsView";
 import { SessionsView } from "./SessionsView";
 
-type Page = "pools" | "machines" | "sessions" | "channels";
+type Page = "pools" | "machines" | "sessions" | "providers";
 
 function readInitialPage(): Page {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, "");
-  if (path === "machines" || path === "sessions" || path === "channels" || path === "pools") {
+  if (path === "machines" || path === "sessions" || path === "providers" || path === "pools") {
     return path;
   }
+  if (path === "channels") return "providers";
   return "pools";
 }
 
@@ -68,6 +71,7 @@ export function App() {
   const [health, setHealth] = useState<HealthView | null>(null);
   const [poolCatalog, setPoolCatalog] = useState<ExecutionPoolCatalogView | null>(null);
   const [execCatalog, setExecCatalog] = useState<ExecutionCatalog | null>(null);
+  const [managedView, setManagedView] = useState<ManagedChannelCatalogView | null>(null);
   const [machines, setMachines] = useState<MachineSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -112,16 +116,18 @@ export function App() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [h, pools, cat, mach, sess] = await Promise.all([
+      const [h, pools, cat, managed, mach, sess] = await Promise.all([
         fetchHealth().catch(() => null),
         fetchPools(),
         fetchCatalog().catch(() => null),
+        fetchManagedChannels().catch(() => null),
         fetchMachines().catch(() => ({ machines: [] })),
         fetchSessions().catch(() => ({ sessions: [] })),
       ]);
       setHealth(h);
       setPoolCatalog(pools);
       setExecCatalog(cat);
+      setManagedView(managed);
       setMachines(mach.machines ?? []);
       setSessions(sess.sessions ?? []);
       setAuthed(true);
@@ -130,7 +136,7 @@ export function App() {
         setAuthed(false);
         setStoredToken("");
         setToken("");
-        setAuthErr("Invalid or expired token");
+        setAuthErr("Token 无效或已过期");
       } else {
         showToast(e instanceof Error ? e.message : String(e), true);
       }
@@ -161,7 +167,7 @@ export function App() {
       setToken(candidate);
       setTokenInput("");
     } catch (err) {
-      setAuthErr(err instanceof Error ? err.message : "Authentication failed");
+      setAuthErr(err instanceof Error ? err.message : "认证失败");
       setChecking(false);
     }
   };
@@ -207,51 +213,60 @@ export function App() {
   const pageMeta: Record<Page, { title: string; subtitle: string }> = {
     pools: {
       title: d.navPools,
-      subtitle: `${poolCatalog?.pools.length ?? 0} ${d.poolsCount} · rev ${poolCatalog?.revision ?? 0}`,
+      subtitle: `${poolCatalog?.pools.length ?? 0} ${d.poolsCount}`,
     },
     machines: { title: d.machinesTitle, subtitle: d.machinesSub },
     sessions: { title: d.sessionsTitle, subtitle: d.sessionsSub },
-    channels: { title: d.channelsTitle, subtitle: d.channelsSub },
+    providers: { title: d.providersTitle, subtitle: d.providersSub },
   };
 
   return (
     <div className="app-shell">
-      {/* Flush Left Sidebar (Persona shell frame) */}
+      {/* Flush Left Sidebar (Persona desktop frame) */}
       <nav className="sidebar">
         <div className="brand">
           <div className="brand-mark">
             <IconLayers size={14} />
           </div>
           <span className="brand-title">{d.brand}</span>
-          <span className="brand-pill">core</span>
+          <span className="brand-pill">{d.coreTag}</span>
         </div>
 
-        <div className="nav-list">
-          <button className={`nav-item${page === "pools" ? " active" : ""}`} onClick={() => navigate("pools")}>
-            <IconLayers size={15} />
-            <span className="nav-label">{d.navPools}</span>
-            <span className="nav-badge">{poolCatalog?.pools.length ?? 0}</span>
-          </button>
-          <button className={`nav-item${page === "machines" ? " active" : ""}`} onClick={() => navigate("machines")}>
-            <IconServer size={15} />
-            <span className="nav-label">{d.navMachines}</span>
-            <span className="nav-badge">{machines.length}</span>
-          </button>
-          <button className={`nav-item${page === "sessions" ? " active" : ""}`} onClick={() => navigate("sessions")}>
-            <IconTerminal size={15} />
-            <span className="nav-label">{d.navSessions}</span>
-            <span className="nav-badge">{sessions.length}</span>
-          </button>
-          <button className={`nav-item${page === "channels" ? " active" : ""}`} onClick={() => navigate("channels")}>
-            <IconPlug size={15} />
-            <span className="nav-label">{d.navChannels}</span>
-            <span className="nav-badge">{execCatalog?.channels.length ?? 0}</span>
-          </button>
+        <div>
+          <div className="nav-section-label">{d.sectionWorkspace}</div>
+          <div className="nav-list">
+            <button className={`nav-item${page === "pools" ? " active" : ""}`} onClick={() => navigate("pools")}>
+              <IconLayers size={15} />
+              <span className="nav-label">{d.navPools}</span>
+              <span className="nav-badge">{poolCatalog?.pools.length ?? 0}</span>
+            </button>
+            <button className={`nav-item${page === "sessions" ? " active" : ""}`} onClick={() => navigate("sessions")}>
+              <IconTerminal size={15} />
+              <span className="nav-label">{d.navSessions}</span>
+              <span className="nav-badge">{sessions.length}</span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div className="nav-section-label">{d.sectionInfra}</div>
+          <div className="nav-list">
+            <button className={`nav-item${page === "providers" ? " active" : ""}`} onClick={() => navigate("providers")}>
+              <IconGlobe size={15} />
+              <span className="nav-label">{d.navProviders}</span>
+              <span className="nav-badge">{managedView?.channels.length ?? 0}</span>
+            </button>
+            <button className={`nav-item${page === "machines" ? " active" : ""}`} onClick={() => navigate("machines")}>
+              <IconServer size={15} />
+              <span className="nav-label">{d.navMachines}</span>
+              <span className="nav-badge">{machines.length}</span>
+            </button>
+          </div>
         </div>
 
         <div className="sidebar-footer">
           <div className="sidebar-status">
-            <span className="dot green" />
+            <span className="status-dot green" />
             <span>{health?.version ? `v${health.version}` : d.connected}</span>
           </div>
           <div className="sidebar-actions">
@@ -275,7 +290,7 @@ export function App() {
         </div>
       </nav>
 
-      {/* Inset Framed Main Card (Persona shell frame) */}
+      {/* Inset Framed Main Card (Persona desktop frame) */}
       <main className="main-frame">
         <header className="topbar">
           <div className="topbar-title">
@@ -299,6 +314,7 @@ export function App() {
             initialPoolId={jumpPoolId}
             onReload={loadAll}
             onToast={showToast}
+            onOpenProviders={() => navigate("providers")}
           />
         )}
         {page === "machines" && (
@@ -320,7 +336,15 @@ export function App() {
             onToast={showToast}
           />
         )}
-        {page === "channels" && <ChannelsView d={d} execCatalog={execCatalog} />}
+        {page === "providers" && (
+          <ChannelsView
+            d={d}
+            execCatalog={execCatalog}
+            managedView={managedView}
+            onReload={loadAll}
+            onToast={showToast}
+          />
+        )}
       </main>
 
       {toast && <div className={`toast${toast.error ? " error" : ""}`}>{toast.msg}</div>}

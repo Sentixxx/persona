@@ -434,4 +434,27 @@ func TestExecutionPoolDefaultSlotsStickyContinuesAndAdmissionCap(t *testing.T) {
 		t.Fatalf("post-release pool claim refused: %v", why3)
 	}
 	release3()
+
+	// 4. Native local-login pool ("native:claude") saves cleanly even without a managed gateway channel
+	// and resolves onto online machines carrying native claude login.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/claude-local", `{
+		"name":"Claude Local Login",
+		"kind":"node",
+		"member_mode":"auto_matching",
+		"spec":{"runtime":"claude","channel":"native:claude","model":"claude-sonnet-4-6","effort":"high"},
+		"max_concurrent_tasks":3
+	}`); code != 200 {
+		t.Fatalf("save native local-login pool: %d %s", code, raw)
+	}
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"claude-local"}`)
+	if code != 200 {
+		t.Fatalf("resolve native local-login pool = %d %s", code, body)
+	}
+	var nativeRes proto.ExecutionPoolResolveResult
+	if err := json.Unmarshal([]byte(body), &nativeRes); err != nil {
+		t.Fatal(err)
+	}
+	if nativeRes.Machine != "m1" || nativeRes.Launcher != "claude" || nativeRes.Spec.Channel != "native:claude" || nativeRes.Verdict.Level != proto.CombinationAllowed {
+		t.Fatalf("native local-login resolve = %+v", nativeRes)
+	}
 }

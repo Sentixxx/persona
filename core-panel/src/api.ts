@@ -221,6 +221,30 @@ export interface ExecutionCatalog {
   aliases: Array<{ launcher: string; spec: ExecutionSpec }>;
 }
 
+export interface ManagedChannelBinding {
+  runtime: string;
+  alias: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface ManagedChannelConfig {
+  name: string;
+  display_name?: string;
+  base_url: string;
+  api_key?: string;
+  has_key?: boolean;
+  endpoints: string[];
+  models?: ChannelModel[];
+  bindings: ManagedChannelBinding[];
+  share?: string;
+}
+
+export interface ManagedChannelCatalogView {
+  revision: number;
+  channels: ManagedChannelConfig[];
+}
+
 export interface MachineSummary {
   id: string;
   name?: string;
@@ -243,6 +267,17 @@ export interface SessionSummary {
   model?: string;
   state?: string;
   updated_at?: string;
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+export function isNativeChannel(channel?: string): boolean {
+  return Boolean(channel && channel.startsWith("native:"));
+}
+
+export function nativeRuntimeOf(channel?: string): string {
+  if (!channel || !channel.startsWith("native:")) return "";
+  return channel.slice("native:".length);
 }
 
 // ── API calls ───────────────────────────────────────────────────────────────
@@ -282,6 +317,20 @@ export const savePoolSlots = (slots: ExecutionPoolDefaultSlots) =>
   });
 
 export const fetchCatalog = () => req<ExecutionCatalog>("/execution/catalog");
+
+export const fetchManagedChannels = () => req<ManagedChannelCatalogView>("/execution/channels");
+
+export const saveManagedChannel = (channel: ManagedChannelConfig, revision?: number) =>
+  req<{ ok: boolean; revision: number }>(`/execution/channels/${encodeURIComponent(channel.name)}`, {
+    method: "PUT",
+    json: { ...channel, ...(revision !== undefined ? { revision } : {}) },
+  });
+
+export const deleteManagedChannel = (name: string, revision: number) =>
+  req<{ ok: boolean; revision: number }>(
+    `/execution/channels/${encodeURIComponent(name)}?revision=${encodeURIComponent(String(revision))}`,
+    { method: "DELETE" },
+  );
 
 export const fetchMachines = () => req<{ machines: MachineSummary[] }>("/machines");
 

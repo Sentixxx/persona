@@ -41,12 +41,26 @@ export const IconTerminal = ({ size = 16, className }: IconProps) => (
   </svg>
 );
 
-export const IconPlug = ({ size = 16, className }: IconProps) => (
+export const IconGlobe = ({ size = 16, className }: IconProps) => (
   <svg {...base(size)} className={className}>
-    <path d="M12 22v-5" />
-    <path d="M9 8V2" />
-    <path d="M15 8V2" />
-    <path d="M18 8v5a6 6 0 0 1-12 0V8Z" />
+    <circle cx="12" cy="12" r="9" />
+    <path d="M3.6 9h16.8" />
+    <path d="M3.6 15h16.8" />
+    <path d="M12 3a13.5 13.5 0 0 1 0 18" />
+    <path d="M12 3a13.5 13.5 0 0 0 0 18" />
+  </svg>
+);
+
+export const IconLaptop = ({ size = 16, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <rect x="4" y="5" width="16" height="11" rx="2" />
+    <path d="M2 19h20" />
+  </svg>
+);
+
+export const IconBolt = ({ size = 16, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polygon points="13 2 4 14 12 14 11 22 20 10 12 10 13 2" />
   </svg>
 );
 
