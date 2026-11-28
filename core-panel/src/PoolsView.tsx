@@ -194,7 +194,7 @@ export function PoolsView({
   const pools = poolCatalog?.pools ?? [];
   const slots = poolCatalog?.default_slots ?? {};
   const rollbacks = poolCatalog?.rollbacks ?? [];
-  const projectRoutes = topology?.project_routes ?? [];
+  const zones = topology?.zones ?? [];
 
   const [filter, setFilter] = useState<"all" | PoolCategory>("all");
   const [selectedId, setSelectedId] = useState<string | null>(initialPoolId ?? null);
@@ -203,7 +203,7 @@ export function PoolsView({
   const [saving, setSaving] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
   const [resolving, setResolving] = useState(false);
-  const [testProject, setTestProject] = useState("");
+  const [testZone, setTestZone] = useState("");
   const [preferredMachine, setPreferredMachine] = useState("");
   const [resolveRes, setResolveRes] = useState<ExecutionPoolResolveResult | null>(null);
 
@@ -521,11 +521,12 @@ export function PoolsView({
 
   const handleTestResolve = async () => {
     if (!draft || draft.isNew) return;
+    const zObj = zones.find((z) => z.id === testZone);
     setResolving(true);
     try {
       const res = await resolvePool({
         pool: draft.id,
-        project: testProject || undefined,
+        allowed_machines: zObj && zObj.machines && zObj.machines.length > 0 ? zObj.machines : undefined,
         sticky_machine: preferredMachine || undefined,
       });
       setResolveRes(res);
@@ -825,16 +826,16 @@ export function PoolsView({
                         {resolveRes.saturated && <span className="pill red">已达并发上限</span>}
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        {projectRoutes.length > 0 && (
+                        {zones.length > 0 && (
                           <select
                             className="inline-select"
-                            value={testProject}
-                            onChange={(e) => setTestProject(e.target.value)}
+                            value={testZone}
+                            onChange={(e) => setTestZone(e.target.value)}
                           >
-                            <option value="">模拟项目（不限）</option>
-                            {projectRoutes.map((pr) => (
-                              <option key={pr.id} value={pr.id}>
-                                项目：{pr.name || pr.id}
+                            <option value="">限定网络域（不限）</option>
+                            {zones.map((z) => (
+                              <option key={z.id} value={z.id}>
+                                网络域：{z.name || z.id}
                               </option>
                             ))}
                           </select>
@@ -1146,7 +1147,7 @@ export function PoolsView({
                       <div className="prop-label">
                         <div className="prop-label-title">拓扑就绪节点</div>
                         <div className="prop-label-desc">
-                          实时反映当前设备拓扑中满足本池供给的机器；固定某项目用哪几台机器请在「设备拓扑」配置
+                          实时反映当前设备拓扑中满足本池供给的机器；网络域与机器管理请前往「设备拓扑」
                         </div>
                       </div>
                       <div className="prop-control">
@@ -1171,7 +1172,7 @@ export function PoolsView({
                             )}
                           </div>
                           <button type="button" className="btn sm" onClick={onOpenTopology}>
-                            管理拓扑与项目落点 →
+                            查看设备拓扑 →
                           </button>
                         </div>
                       </div>

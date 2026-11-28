@@ -225,8 +225,8 @@ export function App() {
       title: lang === "zh" ? "设备拓扑" : "Topology",
       subtitle:
         lang === "zh"
-          ? `${topology?.zones.length ?? 0} 个网络域 · ${topology?.project_routes.length ?? 0} 条项目落点`
-          : `${topology?.zones.length ?? 0} zones · ${topology?.project_routes.length ?? 0} project rules`,
+          ? `${topology?.zones.length ?? 0} 个网络域 · ${machines.length} 台在线机器`
+          : `${topology?.zones.length ?? 0} zones · ${machines.length} online machines`,
     },
     sessions: { title: d.sessionsTitle, subtitle: d.sessionsSub },
     providers: { title: d.providersTitle, subtitle: d.providersSub },

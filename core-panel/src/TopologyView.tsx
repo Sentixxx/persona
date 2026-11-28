@@ -9,7 +9,6 @@ import {
   type ExecutionPoolView,
   type ExecutionTopologyView,
   type MachineSummary,
-  type ProjectRoute,
   type TopologyZone,
 } from "./api";
 import { BrandMark, inferBrand } from "./BrandMark";
@@ -45,19 +44,16 @@ export function TopologyView({
   pools,
   topology,
   onReload,
-  onOpenPool,
   onToast,
 }: Props) {
   const zones = topology?.zones ?? [];
-  const projectRoutes = topology?.project_routes ?? [];
   const nodePools = pools.filter((p) => (p.kind || "node") === "node");
 
   const [saving, setSaving] = useState(false);
-  const [zoneModal, setZoneModal] = useState<(TopologyZone & { isNew?: boolean; machinesText?: string }) | null>(null);
-  const [projModal, setProjModal] = useState<(ProjectRoute & { isNew?: boolean; machinesText?: string }) | null>(null);
+  const [zoneModal, setZoneModal] = useState<(TopologyZone & { isNew?: boolean }) | null>(null);
 
-  // Project x Pool Joint Simulator
-  const [simProject, setSimProject] = useState(projectRoutes[0]?.id || "");
+  // Zone x Pool Simulator (pure infrastructure simulation)
+  const [simZone, setSimZone] = useState(zones[0]?.id || "");
   const [simPool, setSimPool] = useState(nodePools[0]?.id || "");
   const [simBusy, setSimBusy] = useState(false);
   const [simRes, setSimRes] = useState<ExecutionPoolResolveResult | null>(null);
@@ -109,10 +105,13 @@ export function TopologyView({
     [allMachines, assignedMachineIds],
   );
 
-  const persist = async (nextZones: TopologyZone[], nextRoutes: ProjectRoute[], msg = "拓扑已保存") => {
+  const persistZones = async (nextZones: TopologyZone[], msg = "拓扑已保存") => {
     setSaving(true);
     try {
-      await saveTopology({ zones: nextZones, project_routes: nextRoutes }, topology?.revision);
+      await saveTopology(
+        { zones: nextZones, project_routes: topology?.project_routes ?? [] },
+        topology?.revision,
+      );
       await onReload();
       onToast(msg);
     } catch (e) {
@@ -130,72 +129,36 @@ export function TopologyView({
       onToast("请填写网络域 ID（小写字母/数字/-/_）", true);
       return;
     }
-    const extraMachines = (zoneModal.machinesText || "")
-      .split(/[,\n]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const mergedMachines = Array.from(new Set([...(zoneModal.machines ?? []), ...extraMachines]));
     const nextZone: TopologyZone = {
       id,
       name: zoneModal.name?.trim() || id,
       description: zoneModal.description?.trim() || undefined,
-      machines: mergedMachines,
+      machines: Array.from(new Set(zoneModal.machines ?? [])),
     };
     const nextZones = zoneModal.isNew
       ? [...zones.filter((z) => z.id !== id), nextZone]
       : zones.map((z) => (z.id === id ? nextZone : z));
     setZoneModal(null);
-    await persist(nextZones, projectRoutes);
+    await persistZones(nextZones);
   };
 
   const handleDeleteZone = async (id: string) => {
-    const nextZones = zones.filter((z) => z.id !== id);
-    const nextRoutes = projectRoutes.map((r) => (r.zone === id ? { ...r, zone: "" } : r));
-    await persist(nextZones, nextRoutes, "已删除网络域");
-  };
-
-  const handleSaveProject = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!projModal) return;
-    const id = projModal.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
-    if (!id) {
-      onToast("请填写项目规则 ID（小写字母/数字/-/_）", true);
-      return;
-    }
-    const extraMachines = (projModal.machinesText || "")
-      .split(/[,\n]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const mergedMachines = Array.from(new Set([...(projModal.machines ?? []), ...extraMachines]));
-    const nextRoute: ProjectRoute = {
-      id,
-      name: projModal.name?.trim() || id,
-      match: projModal.match?.trim() || id,
-      zone: projModal.zone || undefined,
-      machines: mergedMachines.length > 0 ? mergedMachines : undefined,
-      default_pool: projModal.default_pool || undefined,
-    };
-    const nextRoutes = projModal.isNew
-      ? [...projectRoutes.filter((r) => r.id !== id), nextRoute]
-      : projectRoutes.map((r) => (r.id === id ? nextRoute : r));
-    setProjModal(null);
-    await persist(zones, nextRoutes, "项目落点规则已保存");
-  };
-
-  const handleDeleteProject = async (id: string) => {
-    await persist(
-      zones,
-      projectRoutes.filter((r) => r.id !== id),
-      "已删除项目规则",
+    await persistZones(
+      zones.filter((z) => z.id !== id),
+      "已删除网络域",
     );
   };
 
   const runSimulation = async () => {
     const pool = simPool || nodePools[0]?.id;
     if (!pool) return;
+    const zObj = zones.find((z) => z.id === simZone);
     setSimBusy(true);
     try {
-      const res = await resolvePool({ pool, project: simProject || undefined });
+      const res = await resolvePool({
+        pool,
+        allowed_machines: zObj && zObj.machines && zObj.machines.length > 0 ? zObj.machines : undefined,
+      });
       setSimRes(res);
     } catch (e) {
       onToast(e instanceof Error ? e.message : String(e), true);
@@ -250,18 +213,18 @@ export function TopologyView({
   return (
     <div className="page-scroll">
       <div className="content-wrap">
-        {/* 1. Visual Device Topology Tree: Hub -> Zones -> Machines -> L1 Runtimes */}
+        {/* 1. Pure Infrastructure Topology Tree: Hub -> Zones -> Machines -> L1 Runtimes */}
         <section>
           <div className="section-header">
             <div>
               <div className="section-heading">网络设备拓扑（Hub → 网络域 → 机器 → 机内 Runtime）</div>
               <div className="section-desc">
-                机器按网络域 / 信任边界分组；每台机器下层直接呈现已安装的 CLI Runtime 与本机登录态
+                按网络域与信任边界组织物理机器；每台机器下层直接呈现已安装的 CLI Runtime 与本机登录态
               </div>
             </div>
             <button
               className="btn primary sm"
-              onClick={() => setZoneModal({ isNew: true, id: "", name: "", description: "", machines: [], machinesText: "" })}
+              onClick={() => setZoneModal({ isNew: true, id: "", name: "", description: "", machines: [] })}
             >
               <IconPlus size={12} />
               新建网络域
@@ -294,7 +257,7 @@ export function TopologyView({
                         <button
                           className="btn sm"
                           disabled={saving}
-                          onClick={() => setZoneModal({ ...z, isNew: false, machinesText: "" })}
+                          onClick={() => setZoneModal({ ...z, isNew: false })}
                         >
                           编辑
                         </button>
@@ -341,99 +304,12 @@ export function TopologyView({
           </div>
         </section>
 
-        {/* 2. Project Placement Rules (Project -> Fixed Zone/Machines) */}
+        {/* 2. Pure Infrastructure Simulator: Zone x Pool */}
         <section>
           <div className="section-header">
             <div>
-              <div className="section-heading">项目固定落点规则（Project Placement）</div>
-              <div className="section-desc">
-                指定某个项目只允许落在某网络域或某几台机器上；调度时与能力池自动取交集，无需为多项目复制能力池
-              </div>
-            </div>
-            <button
-              className="btn primary sm"
-              onClick={() =>
-                setProjModal({
-                  isNew: true,
-                  id: "",
-                  name: "",
-                  match: "",
-                  zone: zones[0]?.id || "",
-                  machines: [],
-                  default_pool: nodePools[0]?.id || "",
-                  machinesText: "",
-                })
-              }
-            >
-              <IconPlus size={12} />
-              添加项目规则
-            </button>
-          </div>
-
-          {projectRoutes.length === 0 ? (
-            <div className="empty-box" style={{ marginTop: 12 }}>
-              <span style={{ fontSize: 12.5 }}>暂无项目固定落点规则；所有项目默认可在全部在线机器上调度。</span>
-            </div>
-          ) : (
-            <div className="flat-list">
-              {projectRoutes.map((r) => {
-                const zObj = zones.find((z) => z.id === r.zone);
-                const pObj = pools.find((p) => p.id === r.default_pool);
-                return (
-                  <div key={r.id} className="flat-row">
-                    <div className="flat-row-left" style={{ flex: 1 }}>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <span className="flat-row-title">{r.name || r.id}</span>
-                          <span className="pill mono">{r.match || r.id}</span>
-                          {r.zone && <span className="pill blue">网络域：{zObj?.name || r.zone}</span>}
-                          {(r.machines ?? []).map((m) => (
-                            <span key={m} className="pill mono">
-                              {m}
-                            </span>
-                          ))}
-                          {pObj && (
-                            <button
-                              type="button"
-                              className="quick-pick"
-                              onClick={() => onOpenPool(pObj.id)}
-                            >
-                              <BrandMark brand={inferBrand([pObj.spec?.model, pObj.spec?.runtime, pObj.name])} size={11} />
-                              <span>默认池：{pObj.name || pObj.id}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                      <button
-                        className="btn sm"
-                        disabled={saving}
-                        onClick={() => setProjModal({ ...r, isNew: false, machinesText: "" })}
-                      >
-                        编辑
-                      </button>
-                      <button
-                        className="btn danger sm"
-                        disabled={saving}
-                        onClick={() => handleDeleteProject(r.id)}
-                      >
-                        删除
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* 3. Joint Simulator: Project x Pool */}
-        <section>
-          <div className="section-header">
-            <div>
-              <div className="section-heading">联合调度模拟（项目落点 ∩ 能力池）</div>
-              <div className="section-desc">验证某个项目使用某个能力池时，最终会落到哪台机器、机内哪个 Runtime</div>
+              <div className="section-heading">网络域 × 能力池 调度模拟</div>
+              <div className="section-desc">测试某个网络域内使用指定能力池时，会命中哪台机器与机内 Runtime</div>
             </div>
           </div>
 
@@ -441,13 +317,13 @@ export function TopologyView({
             <select
               className="field-select"
               style={{ width: 200 }}
-              value={simProject}
-              onChange={(e) => setSimProject(e.target.value)}
+              value={simZone}
+              onChange={(e) => setSimZone(e.target.value)}
             >
-              <option value="">不限项目（全部拓扑）</option>
-              {projectRoutes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  项目：{r.name || r.id}
+              <option value="">全部网络域</option>
+              {zones.map((z) => (
+                <option key={z.id} value={z.id}>
+                  网络域：{z.name || z.id}
                 </option>
               ))}
             </select>
@@ -476,9 +352,8 @@ export function TopologyView({
                 <span className={`pill ${simRes.verdict.level === "blocked" ? "red" : "green"}`}>
                   {simRes.verdict.level === "blocked" ? "无可用落点" : "命中落点"}
                 </span>
-                {simRes.matched_project && <span className="pill blue">匹配规则：{simRes.matched_project}</span>}
                 {simRes.allowed_machines && simRes.allowed_machines.length > 0 && (
-                  <span className="pill mono">限定机器：{simRes.allowed_machines.join(", ")}</span>
+                  <span className="pill mono">域内机器：{simRes.allowed_machines.join(", ")}</span>
                 )}
               </div>
               <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12.5, color: "var(--ink-2)" }}>
@@ -590,7 +465,7 @@ export function TopologyView({
               <span className="field-label">成员机器 ID（逗号分隔，可预填待上线机器）</span>
               <input
                 className="field-input mono"
-                placeholder="devbox-1, devbox-2"
+                placeholder="devbox-01, devbox-02"
                 value={(zoneModal.machines ?? []).join(", ")}
                 onChange={(e) =>
                   setZoneModal({
@@ -605,106 +480,6 @@ export function TopologyView({
             </label>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button type="button" className="btn quiet" onClick={() => setZoneModal(null)}>
-                取消
-              </button>
-              <button type="submit" className="btn primary" disabled={saving}>
-                保存
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Project Placement Modal */}
-      {projModal && (
-        <div className="modal-backdrop" onClick={() => setProjModal(null)}>
-          <form className="modal-card" onSubmit={handleSaveProject} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: 15.5, fontWeight: 640 }}>
-              {projModal.isNew ? "添加项目固定落点规则" : `编辑项目规则 · ${projModal.id}`}
-            </div>
-            <div className="form-grid-2">
-              <label className="field">
-                <span className="field-label">规则 ID</span>
-                <input
-                  className="field-input mono"
-                  disabled={!projModal.isNew}
-                  placeholder="persona"
-                  value={projModal.id}
-                  onChange={(e) =>
-                    setProjModal({ ...projModal, id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })
-                  }
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">项目名称</span>
-                <input
-                  className="field-input"
-                  placeholder="Persona Core"
-                  value={projModal.name || ""}
-                  onChange={(e) => setProjModal({ ...projModal, name: e.target.value })}
-                />
-              </label>
-            </div>
-            <label className="field">
-              <span className="field-label">路径 / 仓库匹配关键词</span>
-              <input
-                className="field-input mono"
-                placeholder="persona（自动匹配包含该关键词的工作目录或项目名）"
-                value={projModal.match || ""}
-                onChange={(e) => setProjModal({ ...projModal, match: e.target.value })}
-              />
-            </label>
-            <div className="form-grid-2">
-              <label className="field">
-                <span className="field-label">固定网络域</span>
-                <select
-                  className="field-select"
-                  value={projModal.zone || ""}
-                  onChange={(e) => setProjModal({ ...projModal, zone: e.target.value })}
-                >
-                  <option value="">不限网络域</option>
-                  {zones.map((z) => (
-                    <option key={z.id} value={z.id}>
-                      {z.name || z.id}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span className="field-label">默认能力池（可选）</span>
-                <select
-                  className="field-select"
-                  value={projModal.default_pool || ""}
-                  onChange={(e) => setProjModal({ ...projModal, default_pool: e.target.value })}
-                >
-                  <option value="">跟随全局默认</option>
-                  {nodePools.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name || p.id}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <label className="field">
-              <span className="field-label">额外固定机器 ID（逗号分隔，可选）</span>
-              <input
-                className="field-input mono"
-                placeholder="devbox-1, devbox-2"
-                value={(projModal.machines ?? []).join(", ")}
-                onChange={(e) =>
-                  setProjModal({
-                    ...projModal,
-                    machines: e.target.value
-                      .split(",")
-                      .map((s) => s.trim())
-                      .filter(Boolean),
-                  })
-                }
-              />
-            </label>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button type="button" className="btn quiet" onClick={() => setProjModal(null)}>
                 取消
               </button>
               <button type="submit" className="btn primary" disabled={saving}>

@@ -26,9 +26,9 @@ interface Props {
 
 export function SessionsView({ d, sessions, pools, topology, defaultAgentPool, onReload, onToast }: Props) {
   const nodePools = pools.filter((p) => (p.kind || "node") === "node");
-  const projectRoutes = topology?.project_routes ?? [];
+  const zones = topology?.zones ?? [];
   const [poolId, setPoolId] = useState(defaultAgentPool || nodePools[0]?.id || "");
-  const [projectId, setProjectId] = useState("");
+  const [zoneId, setZoneId] = useState("");
   const [preview, setPreview] = useState<ExecutionPoolResolveResult | null>(null);
   const [cwd, setCwd] = useState("~");
   const [prompt, setPrompt] = useState("");
@@ -45,8 +45,12 @@ export function SessionsView({ d, sessions, pools, topology, defaultAgentPool, o
       setPreview(null);
       return;
     }
+    const zObj = zones.find((z) => z.id === zoneId);
     let alive = true;
-    resolvePool({ pool: poolId, project: projectId || cwd || undefined })
+    resolvePool({
+      pool: poolId,
+      allowed_machines: zObj && zObj.machines && zObj.machines.length > 0 ? zObj.machines : undefined,
+    })
       .then((res) => {
         if (alive) setPreview(res);
       })
@@ -56,14 +60,18 @@ export function SessionsView({ d, sessions, pools, topology, defaultAgentPool, o
     return () => {
       alive = false;
     };
-  }, [poolId, projectId, cwd]);
+  }, [poolId, zoneId, zones]);
 
   const handleLaunch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!poolId) return;
+    const zObj = zones.find((z) => z.id === zoneId);
     setLaunching(true);
     try {
-      const res = await resolvePool({ pool: poolId, project: projectId || cwd || undefined });
+      const res = await resolvePool({
+        pool: poolId,
+        allowed_machines: zObj && zObj.machines && zObj.machines.length > 0 ? zObj.machines : undefined,
+      });
       if (!res.machine || res.verdict.level === "blocked") {
         throw new Error(res.verdict.reasons?.[0]?.text || "当前能力池暂无可用在线机器");
       }
@@ -137,12 +145,12 @@ export function SessionsView({ d, sessions, pools, topology, defaultAgentPool, o
               </select>
             </label>
             <label className="field">
-              <span className="field-label">项目落点规则（可选）</span>
-              <select className="field-select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-                <option value="">自动按目录匹配 / 不限</option>
-                {projectRoutes.map((pr) => (
-                  <option key={pr.id} value={pr.id}>
-                    {pr.name || pr.id}
+              <span className="field-label">限定网络域（可选）</span>
+              <select className="field-select" value={zoneId} onChange={(e) => setZoneId(e.target.value)}>
+                <option value="">不限网络域</option>
+                {zones.map((z) => (
+                  <option key={z.id} value={z.id}>
+                    {z.name || z.id}
                   </option>
                 ))}
               </select>
