@@ -1,10 +1,10 @@
-// Settings › Models › Execution Pools (docs/assistant/execution-pools.md): named capability pools across computers,
-// showing both materialized pools and lazily auto-migrated legacy tiers / direct-API purposes with live readiness,
-// concurrency slots, interactive dry-run resolution, Materialize-on-Write editing, and undoable rollback.
-import { useEffect, useId, useState } from "react";
+// Settings › Models › Execution Pools: clean two-column Remi-style pool manager.
+// Left rail lists pools with minimal status; right pane edits the selected pool inline using live catalog pickers
+// (engine -> channel -> model -> effort) and computer checkboxes, keeping advanced options collapsed by default.
+import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
-import { isRevisionConflict, runtimeLabel } from "../../lib/execution";
+import { isRevisionConflict, runtimeLabel, type ExecutionCatalog } from "../../lib/execution";
 import {
   deleteExecutionPool, executionPools, resolveExecutionPool, rollbackExecutionPools, saveExecutionPool,
   type ExecutionPoolCatalogView, type ExecutionPoolConfig, type ExecutionPoolKind, type ExecutionPoolMemberMode,
@@ -12,63 +12,130 @@ import {
 } from "../../lib/execution-pools";
 import { ago } from "../../lib/format";
 import { useStore } from "../../lib/store";
-import { Button, Dialog, Loading, Pill, toast } from "../../ui/atoms";
-import { Group, SettingsHint } from "./SettingsParts";
+import { Button, Loading, toast } from "../../ui/atoms";
+import { useExecutionCatalog } from "../execution/hooks";
+import { SettingsHint } from "./SettingsParts";
 
 const POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const field = "h-9 w-full rounded-control bg-field px-3 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+const inputCls = "h-9 w-full rounded-control bg-field px-3 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
 
-const emptyPool = (): ExecutionPoolConfig => ({
-  id: "",
-  name: "",
-  description: "",
-  kind: "node",
-  member_mode: "auto_matching",
-  machines: [],
-  spec: { runtime: "claude", channel: "", model: "", effort: "" },
-  launcher: "",
-  aliases: [],
-  max_concurrent_tasks: 0,
-});
-
-function sourceTone(p: ExecutionPoolView): "green" | "orange" | undefined {
-  if (p.materialized) return "green";
-  return "orange";
+interface PoolDraft {
+  id: string;
+  isNew: boolean;
+  name: string;
+  kind: ExecutionPoolKind;
+  memberMode: ExecutionPoolMemberMode;
+  machines: string[];
+  runtime: string;
+  channel: string;
+  model: string;
+  effort: string;
+  launcher: string;
+  aliases: string;
+  maxConcurrent: number;
+  materialized: boolean;
+  legacyRef: string;
 }
 
-function sourceLabel(p: ExecutionPoolView): string {
-  if (p.materialized) return t("execution.pool_source_saved");
-  if (p.source === "legacy_tier") return t("execution.pool_source_legacy_tier");
-  if (p.source === "legacy_purpose") return t("execution.pool_source_legacy_purpose");
-  return t("execution.pool_source_saved");
+function slugifyPoolID(name: string): string {
+  const s = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/-+$/, "")
+    .slice(0, 32);
+  return s || "pool";
 }
 
-function specSummary(p: ExecutionPoolConfig): string {
-  const parts: string[] = [];
-  if (p.spec?.runtime) parts.push(runtimeLabel(p.spec.runtime));
-  if (p.spec?.channel) parts.push(p.spec.channel);
-  if (p.spec?.model) parts.push(p.spec.model);
-  if (p.spec?.effort) parts.push(p.spec.effort);
-  if (parts.length === 0 && p.launcher) parts.push(p.launcher);
-  const extra = (p.candidates?.length ?? 0) > 1 ? ` (+${(p.candidates?.length ?? 1) - 1})` : "";
-  return (parts.join(" · ") || p.launcher || "-") + extra;
+function draftFromPool(p: ExecutionPoolView): PoolDraft {
+  return {
+    id: p.id,
+    isNew: false,
+    name: p.name || p.id,
+    kind: p.kind || "node",
+    memberMode: p.member_mode || "auto_matching",
+    machines: p.machines ?? [],
+    runtime: p.spec?.runtime || "",
+    channel: p.spec?.channel || "",
+    model: p.spec?.model || "",
+    effort: p.spec?.effort || "",
+    launcher: p.launcher || "",
+    aliases: (p.aliases ?? []).join(", "),
+    maxConcurrent: p.max_concurrent_tasks ?? 0,
+    materialized: p.materialized,
+    legacyRef: p.legacy_ref || "",
+  };
+}
+
+function emptyDraft(catalog: ExecutionCatalog | null): PoolDraft {
+  const firstAlias = catalog?.aliases?.[0];
+  return {
+    id: "",
+    isNew: true,
+    name: "",
+    kind: "node",
+    memberMode: "auto_matching",
+    machines: [],
+    runtime: firstAlias?.spec.runtime || "claude",
+    channel: firstAlias?.spec.channel || "",
+    model: firstAlias?.spec.model || "",
+    effort: firstAlias?.spec.effort || "",
+    launcher: firstAlias?.launcher || "",
+    aliases: "",
+    maxConcurrent: 0,
+    materialized: false,
+    legacyRef: "",
+  };
+}
+
+function poolSubtitle(p: ExecutionPoolView): string {
+  const model = p.spec?.model || (p.spec?.runtime ? runtimeLabel(p.spec.runtime) : p.launcher || "-");
+  if ((p.kind || "node") === "api") return `API · ${model}`;
+  const count = p.ready_machines.length;
+  const hostText = p.member_mode === "explicit"
+    ? t("execution.pool_short_machines", { ready: count, total: p.machines?.length ?? 0 })
+    : count > 0
+      ? t("execution.pool_short_ready", { count })
+      : t("execution.pool_short_auto");
+  return `${model} · ${hostText}`;
 }
 
 export function ExecutionPoolsCard() {
   const machines = useStore((s) => s.machines);
+  const { catalog } = useExecutionCatalog(undefined, true);
   const [view, setView] = useState<ExecutionPoolCatalogView | null>(null);
   const [error, setError] = useState("");
   const [missing, setMissing] = useState(false);
-  const [editing, setEditing] = useState<{ pool: ExecutionPoolConfig; isNew: boolean; materialized: boolean } | null>(null);
-  const [resolving, setResolving] = useState<{ pool: ExecutionPoolView; result: ExecutionPoolResolveResult | null; sticky: string; loading: boolean; error: string } | null>(null);
+  const [selectedID, setSelectedID] = useState<string | null>(null);
+  const [draft, setDraft] = useState<PoolDraft | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [resolveResult, setResolveResult] = useState<ExecutionPoolResolveResult | null>(null);
+  const [resolving, setResolving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState(0);
+
   const reload = () => setRound((n) => n + 1);
 
   useEffect(() => {
     let live = true;
     executionPools()
-      .then((v) => live && (setView({ revision: v.revision ?? 0, pools: v.pools ?? [], rollbacks: v.rollbacks ?? [] }), setError("")))
+      .then((v) => {
+        if (!live) return;
+        const normalized: ExecutionPoolCatalogView = {
+          revision: v.revision ?? 0,
+          pools: v.pools ?? [],
+          rollbacks: v.rollbacks ?? [],
+        };
+        setView(normalized);
+        setError("");
+        setSelectedID((cur) => {
+          if (cur === "__new__") return cur;
+          if (cur && normalized.pools.some((p) => p.id === cur)) return cur;
+          return normalized.pools[0]?.id ?? null;
+        });
+      })
       .catch((e) => {
         if (!live) return;
         if (e instanceof ApiError && e.status === 404) setMissing(true);
@@ -79,7 +146,83 @@ export function ExecutionPoolsCard() {
     };
   }, [round]);
 
+  const selectedPool = useMemo(
+    () => (selectedID && selectedID !== "__new__" ? view?.pools.find((p) => p.id === selectedID) ?? null : null),
+    [selectedID, view],
+  );
+
+  useEffect(() => {
+    setResolveResult(null);
+    if (selectedID === "__new__") {
+      setDraft(emptyDraft(catalog));
+      setDirty(true);
+      setShowAdvanced(false);
+    } else if (selectedPool) {
+      setDraft(draftFromPool(selectedPool));
+      setDirty(false);
+      setShowAdvanced(false);
+    } else {
+      setDraft(null);
+      setDirty(false);
+    }
+  }, [selectedID, selectedPool, catalog]);
+
+  // Options derived cleanly from /api/v1/execution/catalog so users pick rather than type raw IDs.
+  const runtimeOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of catalog?.runtimes ?? []) set.add(r.runtime);
+    if (draft?.runtime) set.add(draft.runtime);
+    return Array.from(set);
+  }, [catalog, draft?.runtime]);
+
+  const channelOptions = useMemo(() => {
+    const out: { value: string; label: string }[] = [];
+    const seen = new Set<string>();
+    for (const c of catalog?.channels ?? []) {
+      if (draft?.kind === "node" && draft.runtime && (c.runtimes?.length ?? 0) > 0 && !c.runtimes!.includes(draft.runtime)) {
+        continue;
+      }
+      if (!seen.has(c.name)) {
+        seen.add(c.name);
+        out.push({ value: c.name, label: c.display_name || c.name });
+      }
+    }
+    if (draft?.channel && !seen.has(draft.channel)) {
+      out.push({ value: draft.channel, label: draft.channel });
+    }
+    return out;
+  }, [catalog, draft?.kind, draft?.runtime, draft?.channel]);
+
+  const modelOptions = useMemo(() => {
+    const ch = catalog?.channels.find((c) => c.name === draft?.channel);
+    const out: { id: string; name: string; efforts: string[] }[] = [];
+    const seen = new Set<string>();
+    for (const m of ch?.models ?? []) {
+      if (!seen.has(m.canonical)) {
+        seen.add(m.canonical);
+        out.push({ id: m.canonical, name: m.name || m.canonical, efforts: m.efforts ?? [] });
+      }
+    }
+    if (draft?.model && !seen.has(draft.model)) {
+      out.push({ id: draft.model, name: draft.model, efforts: [] });
+    }
+    return out;
+  }, [catalog, draft?.channel, draft?.model]);
+
+  const effortOptions = useMemo(() => {
+    const modelMeta = modelOptions.find((m) => m.id === draft?.model);
+    if (modelMeta && modelMeta.efforts.length > 0) return modelMeta.efforts;
+    const rtMeta = catalog?.runtimes.find((r) => r.runtime === draft?.runtime);
+    if (rtMeta && (rtMeta.efforts?.length ?? 0) > 0) return rtMeta.efforts!;
+    return ["low", "medium", "high"];
+  }, [modelOptions, catalog, draft?.model, draft?.runtime]);
+
   if (missing) return null;
+
+  const patch = (next: Partial<PoolDraft>) => {
+    setDraft((cur) => (cur ? { ...cur, ...next } : cur));
+    setDirty(true);
+  };
 
   const failed = (e: unknown) => {
     if (isRevisionConflict(e)) {
@@ -90,12 +233,43 @@ export function ExecutionPoolsCard() {
     }
   };
 
-  const handleSave = async (draft: ExecutionPoolConfig) => {
+  const handleSave = async () => {
+    if (!draft) return;
+    const targetID = draft.isNew ? (draft.id.trim() || slugifyPoolID(draft.name)) : draft.id;
+    if (!POOL_ID_RE.test(targetID)) {
+      toast(t("execution.pool_err_id"), "error");
+      return;
+    }
+    if (draft.kind === "node" && draft.memberMode === "explicit" && draft.machines.length === 0) {
+      toast(t("execution.pool_err_machines"), "error");
+      return;
+    }
+    if (!draft.launcher.trim() && !draft.runtime.trim() && !draft.channel.trim() && !draft.model.trim()) {
+      toast(t("execution.pool_err_target"), "error");
+      return;
+    }
+    const payload: ExecutionPoolConfig = {
+      id: targetID,
+      name: draft.name.trim() || targetID,
+      kind: draft.kind,
+      member_mode: draft.kind === "node" ? draft.memberMode : undefined,
+      machines: draft.kind === "node" && draft.memberMode === "explicit" ? draft.machines : undefined,
+      spec: {
+        runtime: draft.kind === "node" ? (draft.runtime.trim() || undefined) : undefined,
+        channel: draft.channel.trim() || undefined,
+        model: draft.model.trim() || undefined,
+        effort: draft.effort.trim() || undefined,
+      },
+      launcher: draft.launcher.trim() || undefined,
+      aliases: draft.aliases.split(",").map((s) => s.trim()).filter(Boolean),
+      max_concurrent_tasks: Math.max(0, draft.maxConcurrent || 0),
+    };
     setBusy(true);
     try {
-      await saveExecutionPool(draft, view?.revision);
-      toast(t("execution.pool_saved", { pool: draft.id }), "ok");
-      setEditing(null);
+      await saveExecutionPool(payload, view?.revision);
+      toast(t("execution.pool_saved", { pool: payload.name || targetID }), "ok");
+      setSelectedID(targetID);
+      setDirty(false);
       reload();
     } catch (e) {
       failed(e);
@@ -118,10 +292,10 @@ export function ExecutionPoolsCard() {
     }
   };
 
-  const handleRollback = async (revision?: number) => {
+  const handleRollback = async (rev?: number) => {
     setBusy(true);
     try {
-      await rollbackExecutionPools(revision);
+      await rollbackExecutionPools(rev);
       toast(t("execution.pool_rolled_back"), "ok");
       reload();
     } catch (e) {
@@ -131,328 +305,342 @@ export function ExecutionPoolsCard() {
     }
   };
 
-  const runResolve = async (pool: ExecutionPoolView, sticky: string) => {
-    setResolving({ pool, result: null, sticky, loading: true, error: "" });
+  const handleTestResolve = async () => {
+    if (!selectedPool) return;
+    setResolving(true);
     try {
-      const result = await resolveExecutionPool({
-        pool: pool.id,
-        ...(sticky ? { sticky_machine: sticky } : {}),
-      });
-      setResolving({ pool, result, sticky, loading: false, error: "" });
+      const res = await resolveExecutionPool({ pool: selectedPool.id });
+      setResolveResult(res);
     } catch (e) {
-      setResolving({ pool, result: null, sticky, loading: false, error: errorText(e) });
+      toast(errorText(e), "error");
+    } finally {
+      setResolving(false);
     }
   };
-
-  const machineName = (id: string) => machines.find((d) => d.id === id)?.name || id;
-
-  return (
-    <>
-      <Group
-        title={t("execution.pools_title")}
-        footer={t("execution.pools_footer")}
-        anchor="execution-pools"
-        right={
-          <div className="flex items-center gap-1.5">
-            {(view?.rollbacks.length ?? 0) > 0 && (
-              <Button tone="secondary" size="sm" disabled={busy} onClick={() => handleRollback()}>
-                {t("execution.undo_last")}
-              </Button>
-            )}
-            <Button tone="accent" size="sm" icon="plus" disabled={busy} onClick={() => setEditing({ pool: emptyPool(), isNew: true, materialized: false })}>
-              {t("execution.pool_add")}
-            </Button>
-          </div>
-        }
-      >
-        {!view && !error && <Loading />}
-        {error && <SettingsHint alert>{error}</SettingsHint>}
-        {view && view.pools.length === 0 && <SettingsHint>{t("execution.pools_empty")}</SettingsHint>}
-        {view?.pools.map((p) => {
-          const isNode = (p.kind ?? "node") === "node";
-          const slotText = p.max_concurrent_tasks
-            ? t("execution.pool_slots_capped", { active: p.active_tasks, max: p.max_concurrent_tasks })
-            : t("execution.pool_slots_unlimited", { active: p.active_tasks });
-          return (
-            <div key={p.id} data-pool={p.id} className="flex flex-col gap-1.5 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-meta font-medium text-ink">{p.name || p.id}</span>
-                <span className="font-mono text-submeta text-ink-3">{p.id}</span>
-                <Pill tone={sourceTone(p)} size="sm">{sourceLabel(p)}</Pill>
-                <Pill size="sm">{isNode ? t("execution.pool_kind_node") : t("execution.pool_kind_api")}</Pill>
-                <span className="flex-1" />
-                <div className="flex items-center gap-1.5">
-                  <Button tone="quiet" size="sm" onClick={() => runResolve(p, "")}>
-                    {t("execution.pool_test")}
-                  </Button>
-                  <Button size="sm" onClick={() => setEditing({ pool: p, isNew: false, materialized: p.materialized })}>
-                    {p.materialized ? t("execution.channel_edit") : t("execution.pool_materialize")}
-                  </Button>
-                  {p.materialized && (
-                    <Button tone="quiet" size="sm" disabled={busy} onClick={() => handleDelete(p.id)}>
-                      {p.legacy_ref ? t("execution.pool_revert") : t("execution.channel_delete")}
-                    </Button>
-                  )}
-                </div>
-              </div>
-              {p.description && <div className="text-submeta text-ink-2">{p.description}</div>}
-              <div className="flex flex-wrap items-center gap-2 text-submeta text-ink-3">
-                <span>{specSummary(p)}</span>
-                <span>·</span>
-                <span>{slotText}</span>
-                {isNode && (
-                  <>
-                    <span>·</span>
-                    <span>
-                      {p.member_mode === "explicit"
-                        ? t("execution.pool_members_explicit", { count: p.machines?.length ?? 0 })
-                        : t("execution.pool_members_auto")}
-                    </span>
-                  </>
-                )}
-              </div>
-              {isNode && (
-                <div className="flex flex-wrap gap-1">
-                  {p.ready_machines.length > 0 ? p.ready_machines.map((m) => (
-                    <Pill key={m} tone="green" size="sm">{machineName(m)}</Pill>
-                  )) : (
-                    <Pill tone="orange" size="sm">{t("execution.pool_no_ready")}</Pill>
-                  )}
-                  {(p.aliases?.length ?? 0) > 0 && p.aliases!.map((a) => (
-                    <Pill key={a} size="sm">{t("execution.pool_alias", { alias: a })}</Pill>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
-        {(view?.rollbacks.length ?? 0) > 0 && (
-          <div className="border-t border-line/60 px-4 py-2.5 text-submeta text-ink-3">
-            {t("execution.point_meta", { revision: view!.revision, when: ago(view!.rollbacks[0].at) })}
-          </div>
-        )}
-      </Group>
-
-      {editing && (
-        <PoolEditorDialog
-          initial={editing.pool}
-          isNew={editing.isNew}
-          materialized={editing.materialized}
-          busy={busy}
-          devices={machines}
-          onClose={() => setEditing(null)}
-          onSave={handleSave}
-        />
-      )}
-
-      {resolving && (
-        <Dialog open onClose={() => setResolving(null)} title={t("execution.pool_resolve_title", { pool: resolving.pool.id })} width={460}>
-          <div className="flex flex-col gap-3">
-            {(resolving.pool.kind ?? "node") === "node" && (
-              <label className="flex flex-col gap-1 text-submeta text-ink-2">
-                <span>{t("execution.pool_sticky_machine")}</span>
-                <select
-                  className={field}
-                  value={resolving.sticky}
-                  onChange={(e) => runResolve(resolving.pool, e.target.value)}
-                >
-                  <option value="">{t("execution.automatic")}</option>
-                  {machines.map((d) => (
-                    <option key={d.id} value={d.id}>{d.name || d.id} ({d.online ? "online" : "offline"})</option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {resolving.loading && <Loading />}
-            {resolving.error && <SettingsHint alert>{resolving.error}</SettingsHint>}
-            {resolving.result && (
-              <div className="flex flex-col gap-2 rounded-control bg-inset p-3 text-submeta">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Pill tone={resolving.result.verdict.level === "allowed" ? "green" : resolving.result.verdict.level === "notice" ? "orange" : "red"} size="sm">
-                    {resolving.result.verdict.level}
-                  </Pill>
-                  <span className="font-medium text-ink">
-                    {resolving.result.machine ? machineName(resolving.result.machine) : t("execution.pool_kind_api")}
-                  </span>
-                  {resolving.result.sticky_hit && <Pill tone="green" size="sm">sticky</Pill>}
-                  <span className="text-ink-3">({resolving.result.reason})</span>
-                </div>
-                <div className="font-mono text-ink-2">
-                  {[resolving.result.launcher, resolving.result.spec.runtime, resolving.result.spec.channel, resolving.result.spec.model, resolving.result.spec.effort].filter(Boolean).join(" · ")}
-                </div>
-                {(resolving.result.verdict.reasons?.length ?? 0) > 0 && (
-                  <div className="text-red">{resolving.result.verdict.reasons![0].text}</div>
-                )}
-              </div>
-            )}
-            <div className="flex justify-end">
-              <Button tone="quiet" onClick={() => setResolving(null)}>{t("common.close")}</Button>
-            </div>
-          </div>
-        </Dialog>
-      )}
-    </>
-  );
-}
-
-function PoolEditorDialog({
-  initial, isNew, materialized, busy, devices, onClose, onSave,
-}: {
-  initial: ExecutionPoolConfig;
-  isNew: boolean;
-  materialized: boolean;
-  busy: boolean;
-  devices: { id: string; name?: string; online?: boolean }[];
-  onClose: () => void;
-  onSave: (draft: ExecutionPoolConfig) => void;
-}) {
-  const idInput = useId();
-  const [id, setId] = useState(initial.id || "");
-  const [name, setName] = useState(initial.name || "");
-  const [description, setDescription] = useState(initial.description || "");
-  const [kind, setKind] = useState<ExecutionPoolKind>(initial.kind || "node");
-  const [memberMode, setMemberMode] = useState<ExecutionPoolMemberMode>(initial.member_mode || "auto_matching");
-  const [machines, setMachines] = useState<string[]>(initial.machines ?? []);
-  const [runtime, setRuntime] = useState(initial.spec?.runtime || "");
-  const [channel, setChannel] = useState(initial.spec?.channel || "");
-  const [launcher, setLauncher] = useState(initial.launcher || "");
-  const [model, setModel] = useState(initial.spec?.model || "");
-  const [effort, setEffort] = useState(initial.spec?.effort || "");
-  const [aliases, setAliases] = useState((initial.aliases ?? []).join(", "));
-  const [maxConc, setMaxConc] = useState(String(initial.max_concurrent_tasks ?? 0));
-  const [err, setErr] = useState("");
 
   const toggleMachine = (mid: string) => {
-    setMachines((cur) => (cur.includes(mid) ? cur.filter((x) => x !== mid) : [...cur, mid]));
-  };
-
-  const submit = () => {
-    const cleanID = id.trim();
-    if (!POOL_ID_RE.test(cleanID)) {
-      setErr(t("execution.pool_err_id"));
-      return;
-    }
-    if (kind === "node" && memberMode === "explicit" && machines.length === 0) {
-      setErr(t("execution.pool_err_machines"));
-      return;
-    }
-    if (!launcher.trim() && !runtime.trim() && !channel.trim() && !model.trim()) {
-      setErr(t("execution.pool_err_target"));
-      return;
-    }
-    setErr("");
-    onSave({
-      id: cleanID,
-      name: name.trim() || cleanID,
-      description: description.trim(),
-      kind,
-      member_mode: kind === "node" ? memberMode : undefined,
-      machines: kind === "node" && memberMode === "explicit" ? machines : undefined,
-      spec: {
-        runtime: runtime.trim() || undefined,
-        channel: channel.trim() || undefined,
-        model: model.trim() || undefined,
-        effort: effort.trim() || undefined,
-      },
-      launcher: launcher.trim() || undefined,
-      aliases: aliases.split(",").map((s) => s.trim()).filter(Boolean),
-      max_concurrent_tasks: Math.max(0, Number.parseInt(maxConc, 10) || 0),
-    });
+    if (!draft) return;
+    const has = draft.machines.includes(mid);
+    patch({ machines: has ? draft.machines.filter((x) => x !== mid) : [...draft.machines, mid] });
   };
 
   return (
-    <Dialog
-      open
-      onClose={onClose}
-      title={isNew ? t("execution.pool_new_title") : materialized ? t("execution.pool_edit_title", { pool: initial.id }) : t("execution.pool_materialize_title", { pool: initial.id })}
-      width={500}
-    >
-      <div className="flex max-h-[75vh] flex-col gap-3 overflow-y-auto pr-1">
-        {err && <SettingsHint alert>{err}</SettingsHint>}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>ID</span>
-            <input id={idInput} className={field} disabled={!isNew} value={id} onChange={(e) => setId(e.target.value)} placeholder="coding-pool" />
-          </label>
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.channel_display_name")}</span>
-            <input className={field} value={name} onChange={(e) => setName(e.target.value)} placeholder="Main Coding Pool" />
-          </label>
-        </div>
-        <label className="flex flex-col gap-1 text-submeta text-ink-2">
-          <span>{t("execution.pool_description")}</span>
-          <input className={field} value={description} onChange={(e) => setDescription(e.target.value)} />
-        </label>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.pool_kind")}</span>
-            <select className={field} value={kind} onChange={(e) => setKind(e.target.value as ExecutionPoolKind)}>
-              <option value="node">{t("execution.pool_kind_node")}</option>
-              <option value="api">{t("execution.pool_kind_api")}</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.pool_max_concurrent")}</span>
-            <input className={field} type="number" min={0} max={1000} value={maxConc} onChange={(e) => setMaxConc(e.target.value)} />
-          </label>
-        </div>
-        {kind === "node" && (
-          <div className="flex flex-col gap-2">
-            <label className="flex flex-col gap-1 text-submeta text-ink-2">
-              <span>{t("execution.pool_member_mode")}</span>
-              <select className={field} value={memberMode} onChange={(e) => setMemberMode(e.target.value as ExecutionPoolMemberMode)}>
-                <option value="auto_matching">{t("execution.pool_members_auto")}</option>
-                <option value="explicit">{t("execution.pool_members_explicit_label")}</option>
-              </select>
-            </label>
-            {memberMode === "explicit" && (
-              <div className="flex flex-wrap gap-1.5 rounded-control bg-inset p-2.5">
-                {devices.map((d) => {
-                  const on = machines.includes(d.id);
-                  return (
-                    <Button key={d.id} size="sm" tone={on ? "accent" : "quiet"} onClick={() => toggleMachine(d.id)}>
-                      {d.name || d.id}
+    <div className="flex flex-col gap-3">
+      {error && <SettingsHint alert>{error}</SettingsHint>}
+      {!view && !error && <Loading />}
+
+      {view && (
+        <div className="grid grid-cols-1 overflow-hidden rounded-card border border-line bg-surface md:grid-cols-[240px_minmax(0,1fr)]">
+          {/* Left rail: minimal pool list */}
+          <div className="flex flex-col border-b border-line bg-inset/40 md:border-b-0 md:border-r">
+            <div className="flex items-center justify-between border-b border-line/70 px-3.5 py-2.5">
+              <span className="text-submeta font-medium text-ink-2">{t("execution.pools_title")}</span>
+              <Button
+                tone="accent"
+                size="sm"
+                icon="plus"
+                disabled={busy}
+                onClick={() => setSelectedID("__new__")}
+              >
+                {t("execution.pool_add")}
+              </Button>
+            </div>
+
+            <div className="flex flex-col p-1.5">
+              {view.pools.length === 0 && (
+                <div className="px-2.5 py-4 text-submeta text-ink-3">{t("execution.pools_empty")}</div>
+              )}
+              {view.pools.map((p) => {
+                const active = selectedID === p.id;
+                const ready = (p.kind || "node") === "api" || p.ready_machines.length > 0;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-pool={p.id}
+                    onClick={() => setSelectedID(p.id)}
+                    className={`flex flex-col gap-0.5 rounded-control px-2.5 py-2 text-left transition-colors ${
+                      active ? "bg-surface shadow-sm ring-1 ring-line" : "hover:bg-surface/60"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${ready ? "bg-emerald-500" : "bg-ink-3/40"}`} />
+                      <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{p.name || p.id}</span>
+                      {!p.materialized && (
+                        <span className="shrink-0 text-[11px] text-ink-3">{t("execution.pool_legacy_badge")}</span>
+                      )}
+                    </div>
+                    <div className="truncate pl-4 text-submeta text-ink-3">{poolSubtitle(p)}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right pane: clean inline pool editor */}
+          <div className="flex flex-col p-5">
+            {!draft ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 py-12 text-center">
+                <div className="text-meta text-ink-2">{t("execution.pools_empty")}</div>
+                <Button tone="accent" size="sm" icon="plus" onClick={() => setSelectedID("__new__")}>
+                  {t("execution.pool_add")}
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-5">
+                {/* Header */}
+                <div className="flex flex-wrap items-center gap-2 border-b border-line/70 pb-3.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold text-ink">
+                      {draft.isNew ? t("execution.pool_new_title") : (draft.name || draft.id)}
+                    </div>
+                    <div className="text-submeta text-ink-3">
+                      {draft.isNew
+                        ? t("execution.pool_new_hint")
+                        : !draft.materialized
+                          ? t("execution.pool_legacy_hint")
+                          : `${draft.id} · ${draft.maxConcurrent > 0 ? t("execution.pool_slots_capped", { active: selectedPool?.active_tasks ?? 0, max: draft.maxConcurrent }) : t("execution.pool_slots_unlimited", { active: selectedPool?.active_tasks ?? 0 })}`}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {!draft.isNew && draft.materialized && (
+                      <Button tone="quiet" size="sm" disabled={busy} onClick={() => handleDelete(draft.id)}>
+                        {draft.legacyRef ? t("execution.pool_revert") : t("execution.channel_delete")}
+                      </Button>
+                    )}
+                    <Button
+                      tone="accent"
+                      size="sm"
+                      disabled={busy || (!dirty && draft.materialized)}
+                      onClick={handleSave}
+                    >
+                      {draft.isNew || draft.materialized ? t("execution.channel_save") : t("execution.pool_save_custom")}
                     </Button>
-                  );
-                })}
-                {devices.length === 0 && <span className="text-submeta text-ink-3">{t("execution.scope_none")}</span>}
+                  </div>
+                </div>
+
+                {/* 1. Identity */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-submeta text-ink-2">
+                    <span>{t("execution.channel_display_name")}</span>
+                    <input
+                      className={inputCls}
+                      value={draft.name}
+                      onChange={(e) => patch({ name: e.target.value })}
+                      placeholder={t("execution.pool_name_placeholder")}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-submeta text-ink-2">
+                    <span>{t("execution.pool_kind")}</span>
+                    <select
+                      className={inputCls}
+                      value={draft.kind}
+                      onChange={(e) => patch({ kind: e.target.value as ExecutionPoolKind })}
+                    >
+                      <option value="node">{t("execution.pool_kind_node")}</option>
+                      <option value="api">{t("execution.pool_kind_api")}</option>
+                    </select>
+                  </label>
+                </div>
+
+                {/* 2. Model selection (dropdowns backed by live catalog) */}
+                <div className="flex flex-col gap-2.5">
+                  <div className="text-submeta font-medium text-ink-2">{t("execution.pool_section_model")}</div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {draft.kind === "node" && (
+                      <label className="flex flex-col gap-1 text-submeta text-ink-3">
+                        <span>{t("execution.runtime")}</span>
+                        <select
+                          className={inputCls}
+                          value={draft.runtime}
+                          onChange={(e) => patch({ runtime: e.target.value, launcher: "" })}
+                        >
+                          <option value="">{t("execution.automatic")}</option>
+                          {runtimeOptions.map((r) => (
+                            <option key={r} value={r}>{runtimeLabel(r)}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <label className="flex flex-col gap-1 text-submeta text-ink-3">
+                      <span>{t("execution.channel")}</span>
+                      <select
+                        className={inputCls}
+                        value={draft.channel}
+                        onChange={(e) => patch({ channel: e.target.value, launcher: "" })}
+                      >
+                        <option value="">{t("execution.automatic")}</option>
+                        {channelOptions.map((c) => (
+                          <option key={c.value} value={c.value}>{c.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 text-submeta text-ink-3">
+                      <span>{t("execution.model")}</span>
+                      {modelOptions.length > 0 ? (
+                        <select
+                          className={inputCls}
+                          value={draft.model}
+                          onChange={(e) => patch({ model: e.target.value })}
+                        >
+                          <option value="">{t("execution.model_default")}</option>
+                          {modelOptions.map((m) => (
+                            <option key={m.id} value={m.id}>{m.name}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className={inputCls}
+                          value={draft.model}
+                          onChange={(e) => patch({ model: e.target.value })}
+                          placeholder={t("execution.model_default")}
+                        />
+                      )}
+                    </label>
+                    <label className="flex flex-col gap-1 text-submeta text-ink-3">
+                      <span>{t("execution.effort")}</span>
+                      <select
+                        className={inputCls}
+                        value={draft.effort}
+                        onChange={(e) => patch({ effort: e.target.value })}
+                      >
+                        <option value="">{t("execution.automatic")}</option>
+                        {effortOptions.map((ef) => (
+                          <option key={ef} value={ef}>{ef}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                </div>
+
+                {/* 3. Machines & concurrency */}
+                {draft.kind === "node" && (
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-submeta font-medium text-ink-2">{t("execution.pool_section_machines")}</span>
+                      <div className="inline-flex rounded-control bg-inset p-0.5 text-submeta">
+                        <button
+                          type="button"
+                          onClick={() => patch({ memberMode: "auto_matching" })}
+                          className={`rounded-[6px] px-2.5 py-1 transition-colors ${
+                            draft.memberMode === "auto_matching" ? "bg-surface font-medium text-ink shadow-xs" : "text-ink-3 hover:text-ink"
+                          }`}
+                        >
+                          {t("execution.pool_members_auto_short")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => patch({ memberMode: "explicit" })}
+                          className={`rounded-[6px] px-2.5 py-1 transition-colors ${
+                            draft.memberMode === "explicit" ? "bg-surface font-medium text-ink shadow-xs" : "text-ink-3 hover:text-ink"
+                          }`}
+                        >
+                          {t("execution.pool_members_explicit_label")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {draft.memberMode === "explicit" ? (
+                      <div className="flex flex-col divide-y divide-line/50 rounded-control border border-line/70 bg-inset/30">
+                        {machines.length === 0 && (
+                          <div className="px-3 py-2.5 text-submeta text-ink-3">{t("execution.pool_no_machines_connected")}</div>
+                        )}
+                        {machines.map((m) => {
+                          const checked = draft.machines.includes(m.id);
+                          return (
+                            <label key={m.id} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-meta text-ink hover:bg-surface/60">
+                              <input type="checkbox" checked={checked} onChange={() => toggleMachine(m.id)} />
+                              <span className={`h-2 w-2 rounded-full ${m.online ? "bg-emerald-500" : "bg-ink-3/40"}`} />
+                              <span className="flex-1 truncate">{m.name || m.id}</span>
+                              <span className="font-mono text-submeta text-ink-3">{m.id}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="rounded-control bg-inset/50 px-3 py-2 text-submeta text-ink-3">
+                        {(selectedPool?.ready_machines.length ?? 0) > 0
+                          ? t("execution.pool_auto_ready_list", {
+                              machines: selectedPool!.ready_machines.map((id) => machines.find((m) => m.id === id)?.name || id).join(", "),
+                            })
+                          : t("execution.pool_auto_empty_hint")}
+                      </div>
+                    )}
+
+                    <label className="flex items-center justify-between gap-3 pt-1 text-submeta text-ink-2">
+                      <span>{t("execution.pool_max_concurrent")}</span>
+                      <input
+                        className="h-8 w-24 rounded-control bg-field px-2.5 text-right text-meta text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+                        type="number"
+                        min={0}
+                        max={1000}
+                        value={draft.maxConcurrent}
+                        onChange={(e) => patch({ maxConcurrent: Math.max(0, Number.parseInt(e.target.value, 10) || 0) })}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {/* Collapsible advanced: ID, aliases, test resolve, rollback */}
+                <div className="border-t border-line/60 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvanced((v) => !v)}
+                    className="text-submeta text-ink-3 hover:text-ink"
+                  >
+                    {showAdvanced ? `▾ ${t("execution.pool_advanced_hide")}` : `▸ ${t("execution.pool_advanced_show")}`}
+                  </button>
+                  {showAdvanced && (
+                    <div className="mt-3 flex flex-col gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label className="flex flex-col gap-1 text-submeta text-ink-3">
+                          <span>ID</span>
+                          <input
+                            className={inputCls}
+                            disabled={!draft.isNew}
+                            value={draft.id}
+                            onChange={(e) => patch({ id: e.target.value })}
+                            placeholder={slugifyPoolID(draft.name)}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-submeta text-ink-3">
+                          <span>{t("execution.pool_aliases")}</span>
+                          <input
+                            className={inputCls}
+                            value={draft.aliases}
+                            onChange={(e) => patch({ aliases: e.target.value })}
+                            placeholder="strong, standard"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!draft.isNew && (
+                          <Button tone="secondary" size="sm" disabled={resolving} onClick={handleTestResolve}>
+                            {t("execution.pool_test")}
+                          </Button>
+                        )}
+                        {view.rollbacks.length > 0 && (
+                          <Button tone="quiet" size="sm" disabled={busy} onClick={() => handleRollback()}>
+                            {t("execution.undo_last")} ({ago(view.rollbacks[0].at)})
+                          </Button>
+                        )}
+                      </div>
+                      {resolveResult && (
+                        <div className="rounded-control bg-inset px-3 py-2 font-mono text-submeta text-ink-2">
+                          {resolveResult.verdict.level} · {resolveResult.machine || "api"} · {resolveResult.launcher || resolveResult.spec.channel || "-"} · {resolveResult.spec.model || "default"} ({resolveResult.reason})
+                          {(resolveResult.verdict.reasons?.length ?? 0) > 0 && (
+                            <div className="mt-1 font-sans text-red">{resolveResult.verdict.reasons![0].text}</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
-        )}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.runtime")}</span>
-            <input className={field} value={runtime} onChange={(e) => setRuntime(e.target.value)} placeholder="claude / codex / agy" />
-          </label>
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.channel")}</span>
-            <input className={field} value={channel} onChange={(e) => setChannel(e.target.value)} placeholder="native:claude / gw" />
-          </label>
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.model")}</span>
-            <input className={field} value={model} onChange={(e) => setModel(e.target.value)} placeholder="model id" />
-          </label>
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.effort")}</span>
-            <input className={field} value={effort} onChange={(e) => setEffort(e.target.value)} placeholder="low / medium / high" />
-          </label>
         </div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.binding_alias")}</span>
-            <input className={field} value={launcher} onChange={(e) => setLauncher(e.target.value)} placeholder="optional launcher alias" />
-          </label>
-          <label className="flex flex-col gap-1 text-submeta text-ink-2">
-            <span>{t("execution.pool_aliases")}</span>
-            <input className={field} value={aliases} onChange={(e) => setAliases(e.target.value)} placeholder="strong, standard" />
-          </label>
-        </div>
-        <div className="flex justify-end gap-2 pt-2">
-          <Button tone="quiet" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button tone="accent" disabled={busy} onClick={submit}>{t("execution.channel_save")}</Button>
-        </div>
-      </div>
-    </Dialog>
+      )}
+    </div>
   );
 }

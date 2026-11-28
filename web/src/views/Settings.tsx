@@ -487,20 +487,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                   <SourcesUI key={sourcesManager} manager={sourcesManager} title={TAB_INFO.sources.label} state={sub ?? undefined} onGraph={setSourcesGraph} />
                 </Suspense>
               )}
-              {tab === "models" && <>
-                <section id="settings-providers" className="scroll-mt-4">
-                  <h2 className="mb-2 px-1 text-[15px] font-semibold text-ink">{TAB_INFO.models.label}</h2>
-                  <Models />
-                </section>
-                {/* the four dimensions (docs/assistant/execution-spec.md): the engines, then the channels they run on */}
-                <section id="settings-runtimes" className="scroll-mt-4"><RuntimesCard /></section>
-                <section id="settings-execution-channels" className="scroll-mt-4"><ExecutionChannelsCard /></section>
-                <section id="settings-execution-pools" className="scroll-mt-4"><ExecutionPoolsCard /></section>
-                <section id="settings-model-config" className="scroll-mt-4">
-                  {/* no section: the row is on the page in view, which stays where it is (#4282) */}
-                  <ModelConfiguration open={sub} onOpen={(id) => pick("models", id)} onProviders={() => pick("models", null, "providers")} />
-                </section>
-              </>}
+              {tab === "models" && <ModelsTabContent sub={sub} pick={pick} />}
               {tab === "agents" && <>
                 <Group title={t("settings.agent_preferences")} anchor="agents-display"><AgentsDisplayRow /></Group>
                 <AgentSections section={at.section} />
@@ -1706,5 +1693,56 @@ function Devices() {
       {data && revoked.length > 0 && <Group title={t("settings.revoked_title", { count: revoked.length })}>{revoked.map((tok) => row(tok, true))}</Group>}
       <ConnectDevice open={connecting} onClose={() => setConnecting(false)} onPaired={() => void load()} />
     </>
+  );
+}
+
+function ModelsTabContent({ sub, pick }: { sub: string | null; pick: (t: Tab, sub?: string | null, section?: SettingsSection) => void }) {
+  const [view, setView] = useState<"pools" | "advanced">(sub ? "advanced" : "pools");
+  useEffect(() => {
+    if (sub) setView("advanced");
+  }, [sub]);
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <h2 className="text-[15px] font-semibold text-ink">{TAB_INFO.models.label}</h2>
+        <div className="inline-flex rounded-control bg-inset p-0.5 text-submeta">
+          <button
+            type="button"
+            onClick={() => setView("pools")}
+            className={`rounded-[6px] px-3 py-1 transition-colors ${
+              view === "pools" ? "bg-surface font-medium text-ink shadow-xs" : "text-ink-3 hover:text-ink"
+            }`}
+          >
+            {t("execution.pool_tab_pools")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setView("advanced")}
+            className={`rounded-[6px] px-3 py-1 transition-colors ${
+              view === "advanced" ? "bg-surface font-medium text-ink shadow-xs" : "text-ink-3 hover:text-ink"
+            }`}
+          >
+            {t("execution.pool_tab_advanced")}
+          </button>
+        </div>
+      </div>
+
+      {view === "pools" ? (
+        <section id="settings-execution-pools" className="scroll-mt-4">
+          <ExecutionPoolsCard />
+        </section>
+      ) : (
+        <>
+          <section id="settings-providers" className="scroll-mt-4">
+            <Models />
+          </section>
+          <section id="settings-runtimes" className="scroll-mt-4"><RuntimesCard /></section>
+          <section id="settings-execution-channels" className="scroll-mt-4"><ExecutionChannelsCard /></section>
+          <section id="settings-model-config" className="scroll-mt-4">
+            <ModelConfiguration open={sub} onOpen={(id) => pick("models", id)} onProviders={() => pick("models", null, "providers")} />
+          </section>
+        </>
+      )}
+    </div>
   );
 }
