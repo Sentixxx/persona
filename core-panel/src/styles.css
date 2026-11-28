@@ -268,7 +268,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   gap: 8px;
 }
 
-/* ── Brand Tile & Status Dots ────────────────────────────────────────────── */
+/* Brand Tile & Stacked Hybrid Icons */
 
 .brand-tile {
   display: inline-flex;
@@ -276,6 +276,95 @@ button, input, select, textarea { font: inherit; color: inherit; }
   justify-content: center;
   flex-shrink: 0;
 }
+
+.brand-stack {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--field);
+  flex-shrink: 0;
+}
+.brand-stack-a {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+}
+.brand-stack-b {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+}
+
+/* Route Stack inside Pool Detail */
+.routes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.route-card {
+  padding: 13px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.route-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.route-index {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.route-num {
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.route-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.icon-mini-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+}
+.icon-mini-btn:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.icon-mini-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+.icon-mini-btn.danger:hover:not(:disabled) { background: var(--red-soft); color: var(--red); }
 
 .status-dot {
   width: 6.5px;

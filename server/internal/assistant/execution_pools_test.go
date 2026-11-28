@@ -457,4 +457,70 @@ func TestExecutionPoolDefaultSlotsStickyContinuesAndAdmissionCap(t *testing.T) {
 	if nativeRes.Machine != "m1" || nativeRes.Launcher != "claude" || nativeRes.Spec.Channel != "native:claude" || nativeRes.Verdict.Level != proto.CombinationAllowed {
 		t.Fatalf("native local-login resolve = %+v", nativeRes)
 	}
+
+	// 5. Runtime-optional pool (runtime omitted) preserves empty runtime on save and dynamically picks
+	// whichever runtime is ready on each target machine at resolve time.
+	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+		"m1": {{Name: "claude", Agent: "claude"}},
+		"m2": {{Name: "codex", Agent: "codex"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.models.zshrcMu.Lock()
+	s.models.zshrc = nil
+	s.models.zshrcMu.Unlock()
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/auto-rt", `{
+		"name":"Auto Runtime Gateway",
+		"kind":"node",
+		"member_mode":"auto_matching",
+		"spec":{"channel":"gw","model":"m1","effort":"medium"}
+	}`); code != 200 {
+		t.Fatalf("save runtime-optional pool: %d %s", code, raw)
+	}
+	code, body = launcherCall(t, mux, "GET", "/api/v1/execution/pools/auto-rt", "")
+	if code != 200 {
+		t.Fatalf("GET auto-rt = %d %s", code, body)
+	}
+	var autoView proto.ExecutionPoolView
+	if err := json.Unmarshal([]byte(body), &autoView); err != nil {
+		t.Fatal(err)
+	}
+	if autoView.Spec.Runtime != "" || autoView.Launcher != "" {
+		t.Fatalf("runtime-optional pool should stay late-bound, got runtime=%q launcher=%q", autoView.Spec.Runtime, autoView.Launcher)
+	}
+	// Resolve constrained to m1 (claude only) picks gw-claude; constrained to m2 (codex only) picks gw-codex.
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"auto-rt","allowed_machines":["m1"]}`)
+	var r1 proto.ExecutionPoolResolveResult
+	if err := json.Unmarshal([]byte(body), &r1); err != nil || code != 200 || r1.Spec.Runtime != "claude" || r1.Launcher != "gw-claude" {
+		t.Fatalf("auto-rt on m1 = %d %+v err=%v", code, r1, err)
+	}
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"auto-rt","allowed_machines":["m2"]}`)
+	var r2 proto.ExecutionPoolResolveResult
+	if err := json.Unmarshal([]byte(body), &r2); err != nil || code != 200 || r2.Spec.Runtime != "codex" || r2.Launcher != "gw-codex" {
+		t.Fatalf("auto-rt on m2 = %d %+v err=%v", code, r2, err)
+	}
+
+	// 6. Hybrid pool mixing local login (native:claude) + gateway fallback (runtime-optional gw).
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/hybrid-main", `{
+		"name":"Hybrid Main Pool",
+		"kind":"node",
+		"member_mode":"auto_matching",
+		"candidates":[
+			{"spec":{"runtime":"claude","channel":"native:claude","model":"m1"}},
+			{"spec":{"channel":"gw","model":"m1"}}
+		]
+	}`); code != 200 {
+		t.Fatalf("save hybrid pool: %d %s", code, raw)
+	}
+	// On m1 (has native claude), candidate 0 wins; on m2 (codex only), candidate 1 falls back cleanly to gw-codex.
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"hybrid-main","allowed_machines":["m1"]}`)
+	var h1 proto.ExecutionPoolResolveResult
+	if err := json.Unmarshal([]byte(body), &h1); err != nil || code != 200 || h1.Candidate != 0 || h1.Spec.Channel != "native:claude" {
+		t.Fatalf("hybrid on m1 = %d %+v err=%v", code, h1, err)
+	}
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"hybrid-main","allowed_machines":["m2"]}`)
+	var h2 proto.ExecutionPoolResolveResult
+	if err := json.Unmarshal([]byte(body), &h2); err != nil || code != 200 || h2.Candidate != 1 || h2.Spec.Channel != "gw" || h2.Spec.Runtime != "codex" {
+		t.Fatalf("hybrid on m2 = %d %+v err=%v", code, h2, err)
+	}
 }

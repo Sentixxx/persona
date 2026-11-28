@@ -393,8 +393,8 @@ func checkExecutionPool(in proto.ExecutionPoolConfig, existing []storedExecution
 				}
 				continue
 			}
-			// Project (runtime, channel) onto a concrete launcher alias when launcher is omitted.
-			if c.Launcher == "" && (c.Spec.Runtime != "" || c.Spec.Channel != "") {
+			// Fully specified (runtime, channel) without launcher: validate and project onto a concrete launcher alias.
+			if c.Launcher == "" && c.Spec.Runtime != "" && c.Spec.Channel != "" {
 				v := decl.resolve(c.Spec, "")
 				if v.blocked() {
 					return p, v.err()
@@ -402,6 +402,30 @@ func checkExecutionPool(in proto.ExecutionPoolConfig, existing []storedExecution
 				cands[i].Launcher = v.launcher
 				cands[i].Spec.Runtime = v.spec.Runtime
 				cands[i].Spec.Channel = v.spec.Channel
+			} else if c.Launcher == "" && (c.Spec.Runtime != "" || c.Spec.Channel != "" || c.Spec.Model != "") {
+				// Runtime-optional or channel-optional candidate: keep unspecified dimensions empty for late
+				// per-machine resolution, while validating any explicitly declared runtime/channel/model now.
+				if c.Spec.Runtime != "" {
+					if _, ok := decl.runtimes[c.Spec.Runtime]; !ok {
+						return p, i18n.Err("assistant-execution.reason_runtime_unknown", i18n.Args{"runtime": c.Spec.Runtime})
+					}
+				}
+				if c.Spec.Channel != "" {
+					if _, isShell := proto.ShellChannelLauncher(c.Spec.Channel); !isShell {
+						ch, ok := decl.channels[c.Spec.Channel]
+						if !ok {
+							return p, i18n.Err("assistant-execution.reason_channel_unknown", i18n.Args{"channel": c.Spec.Channel})
+						}
+						if c.Spec.Model != "" && len(ch.Models) > 0 {
+							if _, _, listed := findModel(ch, c.Spec.Model); !listed {
+								return p, i18n.Err("assistant-execution.reason_model_not_offered", i18n.Args{
+									"channel": cmp.Or(ch.DisplayName, ch.Name),
+									"model":   c.Spec.Model,
+								})
+							}
+						}
+					}
+				}
 			} else if c.Launcher != "" && (c.Spec.Runtime == "" || c.Spec.Channel == "") {
 				if spec, ok := decl.specOfLauncher(c.Launcher, c.Spec.Model, c.Spec.Effort); ok {
 					if cands[i].Spec.Runtime == "" {

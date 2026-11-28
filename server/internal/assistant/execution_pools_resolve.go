@@ -82,12 +82,30 @@ func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoo
 	cands := poolCandidates(p)
 	launchers := map[string]bool{}
 	runtimes := map[string]bool{}
+	models := map[string]bool{}
+	var decl *execDecl
 	for _, c := range cands {
 		if c.Launcher != "" {
 			launchers[c.Launcher] = true
 		}
 		if c.Spec.Runtime != "" {
 			runtimes[c.Spec.Runtime] = true
+		}
+		if c.Launcher == "" && c.Spec.Runtime == "" {
+			if c.Spec.Model != "" {
+				models[c.Spec.Model] = true
+			}
+			if c.Spec.Channel != "" {
+				if decl == nil {
+					d := s.execDecl(ctx)
+					decl = &d
+				}
+				for _, a := range decl.aliases {
+					if a.spec.Channel == c.Spec.Channel {
+						launchers[a.name] = true
+					}
+				}
+			}
 		}
 	}
 	var machineIDs []string
@@ -112,6 +130,8 @@ func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoo
 			if sess.Launcher != "" && launchers[sess.Launcher] {
 				matched = true
 			} else if sess.Agent != "" && runtimes[sess.Agent] {
+				matched = true
+			} else if sess.Model != "" && models[sess.Model] {
 				matched = true
 			}
 			if matched {
