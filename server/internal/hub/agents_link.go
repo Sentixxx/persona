@@ -90,6 +90,46 @@ func (h *Hub) managerConnected() {
 	}
 }
 
+// resolveExecutionPool asks the manager to resolve an Execution Pool request for POST /api/v1/sessions {pool}.
+func (h *Hub) resolveExecutionPool(ctx context.Context, owner string, req proto.ExecutionPoolResolveRequest) (proto.ExecutionPoolResolveResult, error) {
+	var res proto.ExecutionPoolResolveResult
+	err := errBusOffline
+	if h.waitManagerOf(ctx, owner) {
+		err = h.asstOf(owner).call(ctx, assistantwire.MethodExecutionPoolResolve, assistantwire.ExecutionPoolResolveParams{
+			Request: req,
+			Lang:    string(h.contextLang(ctx)),
+		}, &res)
+	}
+	var re *rpc.Error
+	switch {
+	case err == nil:
+		return res, nil
+	case errors.As(err, &re) && re.Code == assistantwire.CodeBadRequest:
+		return res, &startRefused{re.Message}
+	case errors.Is(err, errBusOffline):
+		return res, errManagerOffline
+	}
+	return res, err
+}
+
+// attachSessionLinks persists initial peer links requested on POST /api/v1/sessions {links}.
+func (h *Hub) attachSessionLinks(ctx context.Context, owner, machineID, sessionID string, links []proto.EntityLinkInput) {
+	if len(links) == 0 || machineID == "" || sessionID == "" {
+		return
+	}
+	if !h.waitManagerOf(ctx, owner) {
+		h.logf("session links %s/%s: manager %s offline", machineID, sessionID, owner)
+		return
+	}
+	var out map[string]any
+	if err := h.asstOf(owner).call(ctx, assistantwire.MethodEntitySessionLinks, assistantwire.EntitySessionLinksParams{
+		Session: proto.SessionEntityRef(machineID, sessionID),
+		Links:   links,
+	}, &out); err != nil {
+		h.logf("session links %s/%s: %v", machineID, sessionID, err)
+	}
+}
+
 // agentStartParams has the manager fill in params, an Agent the app starts on m (POST /api/v1/sessions): what it runs
 // on (Models › Agents, the launcher / model / effort picked for this start over it) and, from nameFrom when it is not
 // "", a local placeholder for its tab. Once the start answers, agents.tab_name_started finishes model naming in the

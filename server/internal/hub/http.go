@@ -1001,6 +1001,17 @@ type sessionStartRequest struct {
 	Async    bool   `json:"async,omitempty"`
 	NameHint string `json:"name_hint,omitempty"`
 	TodoID   string `json:"todo_id,omitempty"`
+	// Pool optionally names an Execution Pool (id or alias) so Core picks the best ready machine, runtime/launcher,
+	// model, effort, and per-machine cwd (MachineDirs) automatically; MachineID may be omitted when Pool is set.
+	Pool            string            `json:"pool,omitempty"`
+	AllowedMachines []string          `json:"allowed_machines,omitempty"`
+	MachineDirs     map[string]string `json:"machine_dirs,omitempty"`
+	StickyMachine   string            `json:"sticky_machine,omitempty"`
+	// Parent optionally names any peer EntityRef (session:<mid>/<sid>, resource:<id>, ext:<ns>/<id>) that owns this
+	// new session as its child (creates a parent -> new_session link once started).
+	Parent proto.EntityRef `json:"parent,omitempty"`
+	// Links optionally attaches additional Core peer EntityLinks once the session starts.
+	Links []proto.EntityLinkInput `json:"links,omitempty"`
 }
 
 func (h *Hub) startSession(w http.ResponseWriter, r *http.Request) {
@@ -1055,6 +1066,51 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	if p.TodoID != "" && principalOf(r.Context()).Role != roleFull {
 		writeErr(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 		return
+	}
+	// Resolve an optional Execution Pool before machine lookup so callers can omit machine_id and let Core route.
+	if poolName := strings.TrimSpace(p.Pool); poolName != "" && p.ResumeSessionID == "" {
+		allowed := p.AllowedMachines
+		if mid := strings.TrimSpace(p.MachineID); mid != "" && len(allowed) == 0 {
+			allowed = []string{mid}
+		}
+		resolved, rerr := h.resolveExecutionPool(r.Context(), h.defaultOwner(r.Context()), proto.ExecutionPoolResolveRequest{
+			Pool:            poolName,
+			StickyMachine:   cmp.Or(strings.TrimSpace(p.StickyMachine), strings.TrimSpace(p.MachineID)),
+			AllowedMachines: allowed,
+			MachineDirs:     p.MachineDirs,
+			SpecOverride: proto.ExecutionSpec{
+				Model:  strings.TrimSpace(p.Model),
+				Effort: strings.TrimSpace(p.Effort),
+			},
+		})
+		if rerr != nil {
+			var refused *startRefused
+			if errors.As(rerr, &refused) {
+				writeErr(w, http.StatusBadRequest, rerr)
+				return
+			}
+			callErr(w, rerr)
+			return
+		}
+		if resolved.Kind == proto.ExecutionPoolAPI {
+			writeErr(w, http.StatusBadRequest, errors.New("direct API pool cannot start a machine session"))
+			return
+		}
+		if resolved.Machine == "" || resolved.Verdict.Level == proto.CombinationBlocked {
+			msg := "execution pool has no ready machine"
+			if len(resolved.Verdict.Reasons) > 0 && resolved.Verdict.Reasons[0].Text != "" {
+				msg = resolved.Verdict.Reasons[0].Text
+			}
+			writeErr(w, http.StatusBadRequest, errors.New(msg))
+			return
+		}
+		p.MachineID = cmp.Or(strings.TrimSpace(p.MachineID), resolved.Machine)
+		p.Cwd = cmp.Or(strings.TrimSpace(p.Cwd), resolved.ResolvedCwd)
+		p.Launcher = cmp.Or(strings.TrimSpace(p.Launcher), resolved.Launcher)
+		p.Model = cmp.Or(strings.TrimSpace(p.Model), resolved.Spec.Model)
+		p.Effort = cmp.Or(strings.TrimSpace(p.Effort), resolved.Spec.Effort)
+		p.Speed = cmp.Or(strings.TrimSpace(p.Speed), resolved.Speed)
+		p.PermissionMode = cmp.Or(strings.TrimSpace(p.PermissionMode), resolved.PermissionMode)
 	}
 	// An extension's token starts (or resumes) agents on its own manager's machines only (ownership.go).
 	if _, err := h.extensionsOwn(r, h.sessionOwner(p.MachineID, p.ResumeSessionID)); err != nil {
@@ -1151,6 +1207,13 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	raw, _ := json.Marshal(p)
 	params := map[string]any{}
 	_ = json.Unmarshal(raw, &params)
+	// Strip Hub/Manager-only pool & link routing fields before forwarding session.start to the node.
+	delete(params, "pool")
+	delete(params, "allowed_machines")
+	delete(params, "machine_dirs")
+	delete(params, "sticky_machine")
+	delete(params, "parent")
+	delete(params, "links")
 	name := "" // a local placeholder now; the manager names the returned session in the background
 	if p.TabName == "" && p.ResumeSessionID == "" {
 		name = nameFrom
@@ -1305,6 +1368,18 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 	}
 	res.Session.MachineID = m.cfg.ID
+	if (p.Parent != "" || len(p.Links) > 0) && res.Session.SessionID != "" {
+		allLinks := make([]proto.EntityLinkInput, 0, len(p.Links)+1)
+		if strings.TrimSpace(string(p.Parent)) != "" {
+			allLinks = append(allLinks, proto.EntityLinkInput{
+				Peer:      p.Parent,
+				Direction: "from",
+				Relation:  proto.EntityLinkParent,
+			})
+		}
+		allLinks = append(allLinks, p.Links...)
+		h.attachSessionLinks(parent, h.machineOwner(m.cfg.ID), m.cfg.ID, res.Session.SessionID, allLinks)
+	}
 	namingSession := res.Session
 	if shown, ok := h.awaitListed(ctx, m, res.Session.SessionID); ok {
 		res.Session.State = shown.State // as the manager works it out (fleet_link.go)

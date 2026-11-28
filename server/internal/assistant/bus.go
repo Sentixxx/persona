@@ -758,6 +758,26 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		return s.Rename(ctx, p)
 	case assistantwire.MethodAgentStartParams, assistantwire.MethodAgentResumeParams, assistantwire.MethodAgentTabName:
 		return b.agentRequest(ctx, s, method, decode) // agents_bus.go
+	case assistantwire.MethodExecutionPoolResolve:
+		var p assistantwire.ExecutionPoolResolveParams
+		if err := decode(&p); err != nil {
+			return nil, err
+		}
+		res, err := s.resolveExecutionPool(ctx, p.Request, s.appLang(ctx, p.Lang))
+		if err != nil {
+			return nil, badRequest(err, s.appLang(ctx, p.Lang))
+		}
+		return res, nil
+	case assistantwire.MethodEntitySessionLinks:
+		var p assistantwire.EntitySessionLinksParams
+		if err := decode(&p); err != nil {
+			return nil, err
+		}
+		links, err := s.attachSessionStartLinks(ctx, p.Session, p.Links)
+		if err != nil {
+			return nil, badRequest(err, s.requestCtxLang(ctx))
+		}
+		return map[string]any{"ok": true, "links": links}, nil
 	// The channels' (channels.go, feishu.go).
 	case assistantwire.MethodChannelUnbound:
 		var p ChannelUnbound

@@ -65,10 +65,21 @@ Three top-level slots simplify day-to-day selection (`GET /api/v1/execution/pool
 - **Device Topology (`GET / PUT /api/v1/execution/topology`)** models pure infrastructure: network zones/groups
   (`zones`, e.g., `corp-lan`, `personal-mac`) and their member physical machines (which each expose machine-local L1
   runtimes and native logins).
-- **Per-machine directory resolution**: `POST /api/v1/execution/pools/resolve` accepts optional `allowed_machines` and
-  `machine_dirs` (`map[machine]dir`) so higher-level workspace extensions (such as the standalone `workboard` extension
-  under `sdk/examples/workboard`) can keep Project / Issue Kanban / Session Aggregation / Resource Entities outside
-  Persona Core while still resolving the selected machine's local working directory (`resolved_cwd`).
+- **Per-machine directory resolution & `POST /api/v1/sessions` routing**:
+  - `POST /api/v1/execution/pools/resolve` accepts optional `allowed_machines` and `machine_dirs` (`map[machine]dir`)
+    so callers and workspace extensions can resolve the selected machine's local working directory (`resolved_cwd`)
+    without Core storing project or board concepts.
+  - `POST /api/v1/sessions` natively accepts `pool` (allowing `machine_id` to be omitted), `allowed_machines`,
+    `machine_dirs`, `sticky_machine`, and optional initial `links[]`. Core resolves the target machine, launcher,
+    model, effort, speed, permission mode, and `cwd` before launching on the node, and attaches any initial peer links
+    once started.
+- **Peer Entity Graph (`GET/PUT/DELETE /api/v1/entities/resources` and `/api/v1/entities/links`)**:
+  - Live `session:<machine>/<session>` nodes, peer `resource:<id>` nodes (`pr`, `issue`, `doc`, `branch`, `commit`,
+    `link`, `note`), and extension-owned `ext:<namespace>/<id>` nodes are equal-class peers linked freely via typed
+    edges (`parent`, `produced`, `references`, `fixes`, `continues`, `relates`) with cycle protection on `parent`.
+  - Feature flags `execution_pools` and `entity_links` announce both capabilities, and extension tokens with
+    `assistant.start_defaults` / `machines.read` / `agents.read` / `agents.control` scopes can read pools, resolve
+    targets, and manage peer links.
 - On managed gateway channels, per-model `edges` restrict which runtimes may execute a given model even when a pool
   route leaves `runtime` empty for late per-machine selection.
 
@@ -85,3 +96,7 @@ Three top-level slots simplify day-to-day selection (`GET /api/v1/execution/pool
 | `POST /api/v1/execution/pools/resolve` | Resolve a pool request (`pool`, `project?`, `sticky_machine?`, `allowed_machines?`, `machine_dirs?`, `spec_override?`) with `resolved_cwd` and diagnostics |
 | `GET /api/v1/execution/topology` | Read network topology zones and legacy project routes |
 | `PUT /api/v1/execution/topology` | Update network topology zones (full role, 409 on stale revision) |
+| `GET /api/v1/entities/resources` | List peer resource entities (`?kind=`, `?uri=`, `?q=`) |
+| `PUT / DELETE /api/v1/entities/resources/{id}` | Upsert or delete a peer resource entity (deleting removes dangling links) |
+| `GET /api/v1/entities/links` | Query peer entity links (`?node=`, `?from=`, `?to=`, `?relation=`) with referenced resources inline |
+| `PUT / DELETE /api/v1/entities/links/{id}` | Create, update, or delete a typed link between any two peer entities (`parent` enforces acyclicity) |
