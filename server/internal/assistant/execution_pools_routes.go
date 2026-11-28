@@ -19,6 +19,8 @@ import (
 //	DELETE /api/v1/execution/pools/{id}         remove a materialized pool (?revision=); {ok, revision}
 //	POST   /api/v1/execution/pools/rollback     restore a rollback point ({revision?}); {ok, revision}
 //	POST   /api/v1/execution/pools/resolve      resolve a pool to a machine and execution spec with diagnostics
+//	GET    /api/v1/execution/topology           network device topology zones and project placement rules
+//	PUT    /api/v1/execution/topology           update network device topology zones and project placement rules (full role)
 //
 // Reads and resolve take any role; mutations require a full role. No pool change stops a running session.
 func (s *Service) executionPoolRoutes() {
@@ -141,4 +143,39 @@ func (s *Service) executionPoolRoutes() {
 		}
 		apierr.WriteJSON(w, res)
 	})
+
+	s.handle("GET /api/v1/execution/topology", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.executionTopologyView(r.Context())
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
+		apierr.WriteJSON(w, v)
+	})
+
+	s.handle("PUT /api/v1/execution/topology", full(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			proto.ExecutionTopologyConfig
+			Revision *int64 `json:"revision,omitempty"`
+		}
+		if err := decodeBody(w, r, &in, 1<<20); err != nil {
+			writeBodyErr(w, err, err)
+			return
+		}
+		saved, err := s.saveExecutionTopology(r.Context(), in.ExecutionTopologyConfig, in.Revision)
+		if errors.Is(err, errPoolRevision) {
+			apierr.Write(w, http.StatusConflict, poolErr(err))
+			return
+		}
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		apierr.WriteJSON(w, map[string]any{
+			"ok":             true,
+			"revision":       saved.Revision,
+			"zones":          saved.Zones,
+			"project_routes": saved.ProjectRoutes,
+		})
+	}))
 }

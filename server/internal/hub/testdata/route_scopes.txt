@@ -248,6 +248,7 @@ decisions.raise      GET /api/v1/decisions/{id}
 -                    GET /api/v1/execution/channels
 -                    GET /api/v1/execution/pools
 -                    GET /api/v1/execution/pools/{id}
+-                    GET /api/v1/execution/topology
 -                    GET /api/v1/extensions
 -                    GET /api/v1/extensions/-/audit
 -                    GET /api/v1/extensions/-/catalog/{mid}/{id}/icon
@@ -893,6 +894,7 @@ spaces               PUT /api/v1/assistant/tracks/{slug}/space-md
 -                    PUT /api/v1/execution/channels/{name}
 -                    PUT /api/v1/execution/pools/slots
 -                    PUT /api/v1/execution/pools/{id}
+-                    PUT /api/v1/execution/topology
 -                    PUT /api/v1/extensions/-/upgrades
 -                    PUT /api/v1/extensions/{id}/-/auto-upgrade
 -                    PUT /api/v1/extensions/{id}/-/config

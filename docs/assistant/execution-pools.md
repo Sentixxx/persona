@@ -60,6 +60,20 @@ Three top-level slots simplify day-to-day selection (`GET /api/v1/execution/pool
   `agent.delegate`, and `translate`.
 - `agent` (node pool) — dual-syncs legacy `model_config.agent.new`.
 
+## Network device topology and project placement
+
+`GET / PUT /api/v1/execution/topology` stores network zones/groups (`zones`) and project placement rules
+(`project_routes`) under `execution.topology`:
+
+- **Zones** group physical computers by network boundary or role (for example `corp-lan`, `personal-mac`).
+- **Project routes** pin a project name or working-directory pattern (`match`) to a topology zone and/or explicit
+  machines, with an optional `default_pool`.
+- When `POST /api/v1/execution/pools/resolve` receives `project` (or `applyTaskPool` inspects `task.Project` /
+  `task.Cwd`), Persona intersects the project's fixed machines with the pool's supply chain, avoiding duplicating
+  pools per project.
+- On managed gateway channels, per-model `edges` restrict which runtimes may execute a given model even when a pool
+  route leaves `runtime` empty for late per-machine selection.
+
 ## Routes
 
 | Route | Purpose |
@@ -70,4 +84,6 @@ Three top-level slots simplify day-to-day selection (`GET /api/v1/execution/pool
 | `PUT /api/v1/execution/pools/{id}` | Create, update, or materialize a pool (full role, optional `revision` check returning 409 on conflict) |
 | `DELETE /api/v1/execution/pools/{id}?revision=` | Delete a materialized pool (full role, 409 on stale revision) |
 | `POST /api/v1/execution/pools/rollback` | Restore a rollback point (`{revision?}`, newest if omitted; full role) |
-| `POST /api/v1/execution/pools/resolve` | Resolve a pool request (`pool`, `sticky_machine?`, `allowed_machines?`, `spec_override?`) with diagnostics |
+| `POST /api/v1/execution/pools/resolve` | Resolve a pool request (`pool`, `project?`, `sticky_machine?`, `allowed_machines?`, `spec_override?`) with diagnostics |
+| `GET /api/v1/execution/topology` | Read network topology zones and project placement rules |
+| `PUT /api/v1/execution/topology` | Update network topology zones and project placement rules (full role, 409 on stale revision) |

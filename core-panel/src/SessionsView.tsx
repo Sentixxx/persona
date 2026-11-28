@@ -7,6 +7,7 @@ import {
   startSession,
   type ExecutionPoolResolveResult,
   type ExecutionPoolView,
+  type ExecutionTopologyView,
   type SessionSummary,
 } from "./api";
 import { BrandMark, inferBrand } from "./BrandMark";
@@ -17,14 +18,17 @@ interface Props {
   d: Dict;
   sessions: SessionSummary[];
   pools: ExecutionPoolView[];
+  topology: ExecutionTopologyView | null;
   defaultAgentPool?: string;
   onReload: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
-export function SessionsView({ d, sessions, pools, defaultAgentPool, onReload, onToast }: Props) {
+export function SessionsView({ d, sessions, pools, topology, defaultAgentPool, onReload, onToast }: Props) {
   const nodePools = pools.filter((p) => (p.kind || "node") === "node");
+  const projectRoutes = topology?.project_routes ?? [];
   const [poolId, setPoolId] = useState(defaultAgentPool || nodePools[0]?.id || "");
+  const [projectId, setProjectId] = useState("");
   const [preview, setPreview] = useState<ExecutionPoolResolveResult | null>(null);
   const [cwd, setCwd] = useState("~");
   const [prompt, setPrompt] = useState("");
@@ -42,7 +46,7 @@ export function SessionsView({ d, sessions, pools, defaultAgentPool, onReload, o
       return;
     }
     let alive = true;
-    resolvePool({ pool: poolId })
+    resolvePool({ pool: poolId, project: projectId || cwd || undefined })
       .then((res) => {
         if (alive) setPreview(res);
       })
@@ -52,14 +56,14 @@ export function SessionsView({ d, sessions, pools, defaultAgentPool, onReload, o
     return () => {
       alive = false;
     };
-  }, [poolId]);
+  }, [poolId, projectId, cwd]);
 
   const handleLaunch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!poolId) return;
     setLaunching(true);
     try {
-      const res = await resolvePool({ pool: poolId });
+      const res = await resolvePool({ pool: poolId, project: projectId || cwd || undefined });
       if (!res.machine || res.verdict.level === "blocked") {
         throw new Error(res.verdict.reasons?.[0]?.text || "当前能力池暂无可用在线机器");
       }
@@ -133,10 +137,22 @@ export function SessionsView({ d, sessions, pools, defaultAgentPool, onReload, o
               </select>
             </label>
             <label className="field">
-              <span className="field-label">{d.workingDir}</span>
-              <input className="field-input mono" value={cwd} onChange={(e) => setCwd(e.target.value)} />
+              <span className="field-label">项目落点规则（可选）</span>
+              <select className="field-select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                <option value="">自动按目录匹配 / 不限</option>
+                {projectRoutes.map((pr) => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.name || pr.id}
+                  </option>
+                ))}
+              </select>
             </label>
           </div>
+
+          <label className="field">
+            <span className="field-label">{d.workingDir}</span>
+            <input className="field-input mono" value={cwd} onChange={(e) => setCwd(e.target.value)} />
+          </label>
 
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input

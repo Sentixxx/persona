@@ -129,6 +129,28 @@ export interface ExecutionPoolCatalogView {
   rollbacks: ExecutionPoolRevision[];
 }
 
+export interface TopologyZone {
+  id: string;
+  name?: string;
+  description?: string;
+  machines?: string[];
+}
+
+export interface ProjectRoute {
+  id: string;
+  name?: string;
+  match?: string;
+  zone?: string;
+  machines?: string[];
+  default_pool?: string;
+}
+
+export interface ExecutionTopologyView {
+  revision: number;
+  zones: TopologyZone[];
+  project_routes: ProjectRoute[];
+}
+
 export interface CombinationReason {
   code: string;
   dimension?: string;
@@ -163,6 +185,8 @@ export interface ExecutionPoolResolveResult {
   pool_id: string;
   pool_name?: string;
   kind: ExecutionPoolKind;
+  matched_project?: string;
+  allowed_machines?: string[];
   machine?: string;
   sticky_hit?: boolean;
   candidate: number;
@@ -188,11 +212,19 @@ export interface RuntimeCapability {
   managed?: boolean;
 }
 
+export interface ChannelEdge {
+  protocol: string;
+  tier: "native" | "bridged_stable" | "bridged_experimental";
+  wire_model?: string;
+  effort_via?: string;
+}
+
 export interface ChannelModel {
   canonical: string;
   name?: string;
   efforts?: string[];
   default_effort?: string;
+  edges?: ChannelEdge[];
 }
 
 export interface ChannelSupply {
@@ -238,6 +270,7 @@ export interface ManagedChannelConfig {
   models?: ChannelModel[];
   bindings: ManagedChannelBinding[];
   share?: string;
+  scope_machines?: string[];
 }
 
 export interface ManagedChannelCatalogView {
@@ -304,7 +337,13 @@ export const rollbackPools = (revision?: number) =>
     json: revision !== undefined ? { revision } : {},
   });
 
-export const resolvePool = (body: { pool: string; sticky_machine?: string; spec_override?: ExecutionSpec }) =>
+export const resolvePool = (body: {
+  pool: string;
+  project?: string;
+  sticky_machine?: string;
+  allowed_machines?: string[];
+  spec_override?: ExecutionSpec;
+}) =>
   req<ExecutionPoolResolveResult>("/execution/pools/resolve", {
     method: "POST",
     json: body,
@@ -315,6 +354,20 @@ export const savePoolSlots = (slots: ExecutionPoolDefaultSlots) =>
     method: "PUT",
     json: slots,
   });
+
+export const fetchTopology = () => req<ExecutionTopologyView>("/execution/topology");
+
+export const saveTopology = (
+  payload: { zones: TopologyZone[]; project_routes: ProjectRoute[] },
+  revision?: number,
+) =>
+  req<{ ok: boolean; revision: number; zones: TopologyZone[]; project_routes: ProjectRoute[] }>(
+    "/execution/topology",
+    {
+      method: "PUT",
+      json: { ...payload, ...(revision !== undefined ? { revision } : {}) },
+    },
+  );
 
 export const fetchCatalog = () => req<ExecutionCatalog>("/execution/catalog");
 

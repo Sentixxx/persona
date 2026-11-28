@@ -187,7 +187,26 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 			sticky = m.ID
 		}
 	}
-	machines := poolCandidateMachines(p, decl, req.AllowedMachines)
+	allowed := cleanUniqueStrings(req.AllowedMachines)
+	projectConstrained := false
+	if proj := strings.TrimSpace(req.Project); proj != "" {
+		if route, projMachines := s.resolveProjectPlacement(ctx, proj); route != nil {
+			out.MatchedProject = route.ID
+			if len(projMachines) > 0 {
+				projectConstrained = true
+				allowed = intersectMachineLists(allowed, projMachines)
+			}
+		}
+	}
+	if len(allowed) > 0 {
+		out.AllowedMachines = slices.Clone(allowed)
+	}
+	var machines []string
+	if projectConstrained && len(allowed) == 0 {
+		machines = nil
+	} else {
+		machines = poolCandidateMachines(p, decl, allowed)
+	}
 	accounts := s.usageAccounts(ctx)
 	now := time.Now()
 
@@ -351,7 +370,8 @@ func (s *Service) applyTaskPool(ctx context.Context, t *PlanTask) error {
 	}
 	t.Pool = poolID
 	req := proto.ExecutionPoolResolveRequest{
-		Pool: poolID,
+		Pool:    poolID,
+		Project: cmp.Or(strings.TrimSpace(t.Project), strings.TrimSpace(t.Cwd)),
 		SpecOverride: proto.ExecutionSpec{
 			Model:  strings.TrimSpace(t.Model),
 			Effort: strings.TrimSpace(t.Effort),

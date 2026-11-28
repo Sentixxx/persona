@@ -16,6 +16,7 @@ import {
   type ExecutionPoolMemberMode,
   type ExecutionPoolResolveResult,
   type ExecutionPoolView,
+  type ExecutionTopologyView,
   type MachineSummary,
 } from "./api";
 import { BrandMark, inferBrand, type BrandId } from "./BrandMark";
@@ -56,11 +57,13 @@ interface Props {
   d: Dict;
   poolCatalog: ExecutionPoolCatalogView | null;
   execCatalog: ExecutionCatalog | null;
+  topology: ExecutionTopologyView | null;
   machines: MachineSummary[];
   initialPoolId?: string | null;
   onReload: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
   onOpenProviders: () => void;
+  onOpenTopology: () => void;
 }
 
 const CLI_TOOLS: Array<{ id: string; label: string; brand: BrandId }> = [
@@ -180,15 +183,18 @@ export function PoolsView({
   d,
   poolCatalog,
   execCatalog,
+  topology,
   machines,
   initialPoolId,
   onReload,
   onToast,
   onOpenProviders,
+  onOpenTopology,
 }: Props) {
   const pools = poolCatalog?.pools ?? [];
   const slots = poolCatalog?.default_slots ?? {};
   const rollbacks = poolCatalog?.rollbacks ?? [];
+  const projectRoutes = topology?.project_routes ?? [];
 
   const [filter, setFilter] = useState<"all" | PoolCategory>("all");
   const [selectedId, setSelectedId] = useState<string | null>(initialPoolId ?? null);
@@ -197,6 +203,7 @@ export function PoolsView({
   const [saving, setSaving] = useState(false);
   const [advOpen, setAdvOpen] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [testProject, setTestProject] = useState("");
   const [preferredMachine, setPreferredMachine] = useState("");
   const [resolveRes, setResolveRes] = useState<ExecutionPoolResolveResult | null>(null);
 
@@ -518,6 +525,7 @@ export function PoolsView({
     try {
       const res = await resolvePool({
         pool: draft.id,
+        project: testProject || undefined,
         sticky_machine: preferredMachine || undefined,
       });
       setResolveRes(res);
@@ -816,8 +824,22 @@ export function PoolsView({
                         )}
                         {resolveRes.saturated && <span className="pill red">已达并发上限</span>}
                       </div>
-                      {allMachines.length > 0 && (
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        {projectRoutes.length > 0 && (
+                          <select
+                            className="inline-select"
+                            value={testProject}
+                            onChange={(e) => setTestProject(e.target.value)}
+                          >
+                            <option value="">模拟项目（不限）</option>
+                            {projectRoutes.map((pr) => (
+                              <option key={pr.id} value={pr.id}>
+                                项目：{pr.name || pr.id}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        {allMachines.length > 0 && (
                           <select
                             className="inline-select"
                             value={preferredMachine}
@@ -830,11 +852,11 @@ export function PoolsView({
                               </option>
                             ))}
                           </select>
-                          <button className="btn sm" onClick={handleTestResolve} disabled={resolving}>
-                            {d.testDispatch}
-                          </button>
-                        </div>
-                      )}
+                        )}
+                        <button className="btn sm" onClick={handleTestResolve} disabled={resolving}>
+                          {d.testDispatch}
+                        </button>
+                      </div>
                     </div>
                     <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 12, color: "var(--ink-2)" }}>
                       {resolveRes.machine && (
@@ -1117,58 +1139,41 @@ export function PoolsView({
                   </div>
                 </div>
 
-                {/* Row 3 & 4: Machines & Concurrency (Node pools only) */}
+                {/* Row 3 & 4: Read-only Topology Coverage Preview + Concurrency (Node pools only) */}
                 {draft.kind === "node" && (
                   <>
                     <div className="prop-row">
                       <div className="prop-label">
-                        <div className="prop-label-title">{d.machinesScope}</div>
+                        <div className="prop-label-title">拓扑就绪节点</div>
                         <div className="prop-label-desc">
-                          {allMachines.length === 0
-                            ? d.noMachinesHint
-                            : `${currentView?.ready_machines.length ?? 0} / ${allMachines.length} ${d.readyCount}`}
+                          实时反映当前设备拓扑中满足本池供给的机器；固定某项目用哪几台机器请在「设备拓扑」配置
                         </div>
                       </div>
                       <div className="prop-control">
-                        <div className="segmented" style={{ alignSelf: "flex-start" }}>
-                          <button
-                            type="button"
-                            className={draft.member_mode === "auto_matching" ? "active" : ""}
-                            onClick={() => updateDraft({ member_mode: "auto_matching" })}
-                          >
-                            {d.autoMatching}
-                          </button>
-                          <button
-                            type="button"
-                            className={draft.member_mode === "explicit" ? "active" : ""}
-                            onClick={() => updateDraft({ member_mode: "explicit" })}
-                          >
-                            {d.explicitMachines}
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                          <div className="quick-picks">
+                            {currentView && currentView.ready_machines.length > 0 ? (
+                              currentView.ready_machines.map((mid) => (
+                                <span key={mid} className="pill green mono">
+                                  <span className="status-dot green" />
+                                  {mid}
+                                </span>
+                              ))
+                            ) : (
+                              <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                                {allMachines.length === 0
+                                  ? "暂未接入在线机器（机器接入后自动匹配）"
+                                  : `0 / ${allMachines.length} 台就绪`}
+                              </span>
+                            )}
+                            {draft.member_mode === "explicit" && draft.machines.length > 0 && (
+                              <span className="pill blue">池级限定 {draft.machines.length} 台</span>
+                            )}
+                          </div>
+                          <button type="button" className="btn sm" onClick={onOpenTopology}>
+                            管理拓扑与项目落点 →
                           </button>
                         </div>
-                        {draft.member_mode === "explicit" && allMachines.length > 0 && (
-                          <div className="quick-picks">
-                            {allMachines.map((m) => {
-                              const selected = draft.machines.includes(m.id);
-                              return (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  className={`quick-pick${selected ? " active" : ""}`}
-                                  onClick={() => {
-                                    const next = selected
-                                      ? draft.machines.filter((x) => x !== m.id)
-                                      : [...draft.machines, m.id];
-                                    updateDraft({ machines: next });
-                                  }}
-                                >
-                                  <span className={`status-dot ${m.online ? "green" : "ring"}`} />
-                                  <span>{m.name}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
                       </div>
                     </div>
 
@@ -1198,12 +1203,56 @@ export function PoolsView({
                 {/* Collapsible Advanced Drawer */}
                 <div>
                   <button type="button" className="drawer-btn" onClick={() => setAdvOpen((o) => !o)}>
-                    <span>高级选项（备注、别名、速度、权限与历史回滚）</span>
+                    <span>高级选项（备注、别名、池级机器限定、权限与历史回滚）</span>
                     <IconChevron open={advOpen} />
                   </button>
 
                   {advOpen && (
                     <div style={{ display: "flex", flexDirection: "column", gap: 14, paddingBottom: 16 }}>
+                      {draft.kind === "node" && (
+                        <div className="field">
+                          <span className="field-label">池级机器范围（通常保持自动，由设备拓扑与项目规则控制）</span>
+                          <div className="segmented" style={{ alignSelf: "flex-start" }}>
+                            <button
+                              type="button"
+                              className={draft.member_mode === "auto_matching" ? "active" : ""}
+                              onClick={() => updateDraft({ member_mode: "auto_matching" })}
+                            >
+                              {d.autoMatching}
+                            </button>
+                            <button
+                              type="button"
+                              className={draft.member_mode === "explicit" ? "active" : ""}
+                              onClick={() => updateDraft({ member_mode: "explicit" })}
+                            >
+                              {d.explicitMachines}
+                            </button>
+                          </div>
+                          {draft.member_mode === "explicit" && allMachines.length > 0 && (
+                            <div className="quick-picks" style={{ marginTop: 4 }}>
+                              {allMachines.map((m) => {
+                                const selected = draft.machines.includes(m.id);
+                                return (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    className={`quick-pick${selected ? " active" : ""}`}
+                                    onClick={() => {
+                                      const next = selected
+                                        ? draft.machines.filter((x) => x !== m.id)
+                                        : [...draft.machines, m.id];
+                                      updateDraft({ machines: next });
+                                    }}
+                                  >
+                                    <span className={`status-dot ${m.online ? "green" : "ring"}`} />
+                                    <span>{m.name}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div className="form-grid-2">
                         <label className="field">
                           <span className="field-label">{d.description}</span>

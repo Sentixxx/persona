@@ -2,7 +2,10 @@ import React, { useState } from "react";
 import {
   deleteManagedChannel,
   saveManagedChannel,
+  type ChannelEdge,
+  type ChannelModel,
   type ExecutionCatalog,
+  type ExecutionTopologyView,
   type ManagedChannelCatalogView,
   type ManagedChannelConfig,
 } from "./api";
@@ -14,6 +17,7 @@ interface Props {
   d: Dict;
   execCatalog: ExecutionCatalog | null;
   managedView: ManagedChannelCatalogView | null;
+  topology: ExecutionTopologyView | null;
   onReload: () => Promise<void>;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -25,11 +29,16 @@ const NATIVE_TOOLS: Array<{ runtime: string; brand: BrandId; label: string; chan
   { runtime: "grok", brand: "grok", label: "Grok", channel: "native:grok", hint: "xAI 原生登录态" },
 ];
 
-const PROTOCOL_OPTIONS = [
-  { id: "anthropic_messages", label: "Anthropic Messages", runtime: "claude" },
-  { id: "openai_responses", label: "OpenAI Responses", runtime: "codex" },
-  { id: "gemini_native", label: "Gemini Native", runtime: "agy" },
+const PROTOCOL_RUNTIMES: Array<{ protocol: string; runtime: string; brand: BrandId; label: string }> = [
+  { protocol: "anthropic_messages", runtime: "claude", brand: "claude", label: "Claude Code" },
+  { protocol: "openai_responses", runtime: "codex", brand: "codex", label: "Codex" },
+  { protocol: "gemini_native", runtime: "agy", brand: "agy", label: "Antigravity" },
 ];
+
+interface ModelRowDraft {
+  canonical: string;
+  protocols: string[]; // empty = all gateway protocols
+}
 
 interface EditorForm {
   isNew: boolean;
@@ -39,7 +48,18 @@ interface EditorForm {
   api_key: string;
   has_key: boolean;
   endpoints: string[];
-  modelsText: string;
+  models: ModelRowDraft[];
+  newModelInput: string;
+  share: "all" | "selected";
+  scopeMachines: string[];
+}
+
+function defaultProtocolsForModel(name: string): string[] {
+  const s = name.toLowerCase();
+  if (/claude|sonnet|opus|haiku/.test(s)) return ["anthropic_messages"];
+  if (/gpt-|codex|^o[134]/.test(s)) return ["openai_responses"];
+  if (/gemini/.test(s)) return ["gemini_native"];
+  return ["anthropic_messages", "openai_responses"];
 }
 
 function emptyForm(): EditorForm {
@@ -50,12 +70,24 @@ function emptyForm(): EditorForm {
     base_url: "",
     api_key: "",
     has_key: false,
-    endpoints: ["anthropic_messages", "openai_responses"],
-    modelsText: "claude-sonnet-4-6\ngpt-5.4\ngrok-4",
+    endpoints: ["anthropic_messages", "openai_responses", "gemini_native"],
+    models: [
+      { canonical: "claude-sonnet-4-6", protocols: ["anthropic_messages"] },
+      { canonical: "gpt-5.4", protocols: ["openai_responses"] },
+      { canonical: "gemini-2.5-pro", protocols: ["gemini_native"] },
+    ],
+    newModelInput: "",
+    share: "all",
+    scopeMachines: [],
   };
 }
 
 function configToForm(c: ManagedChannelConfig): EditorForm {
+  const eps = c.endpoints && c.endpoints.length > 0 ? [...c.endpoints] : ["anthropic_messages"];
+  const models: ModelRowDraft[] = (c.models ?? []).map((m) => ({
+    canonical: m.canonical,
+    protocols: m.edges && m.edges.length > 0 ? m.edges.map((e) => e.protocol) : [...eps],
+  }));
   return {
     isNew: false,
     name: c.name,
@@ -63,17 +95,43 @@ function configToForm(c: ManagedChannelConfig): EditorForm {
     base_url: c.base_url || "",
     api_key: "",
     has_key: Boolean(c.has_key),
-    endpoints: c.endpoints && c.endpoints.length > 0 ? [...c.endpoints] : ["anthropic_messages"],
-    modelsText: (c.models ?? []).map((m) => m.canonical).join("\n"),
+    endpoints: eps,
+    models,
+    newModelInput: "",
+    share: c.share === "selected" ? "selected" : "all",
+    scopeMachines: c.scope_machines ? [...c.scope_machines] : [],
   };
 }
 
-export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }: Props) {
+export function ChannelsView({ d, execCatalog, managedView, topology, onReload, onToast }: Props) {
   const [editing, setEditing] = useState<EditorForm | null>(null);
   const [saving, setSaving] = useState(false);
 
   const machines = execCatalog?.machines ?? [];
   const providers = managedView?.channels ?? [];
+  const zones = topology?.zones ?? [];
+
+  const handleAddModel = () => {
+    if (!editing) return;
+    const name = editing.newModelInput.trim();
+    if (!name || editing.models.some((m) => m.canonical === name)) return;
+    setEditing({
+      ...editing,
+      models: [...editing.models, { canonical: name, protocols: defaultProtocolsForModel(name) }],
+      newModelInput: "",
+    });
+  };
+
+  const toggleModelProtocol = (idx: number, proto: string) => {
+    if (!editing) return;
+    const next = editing.models.map((m, i) => {
+      if (i !== idx) return m;
+      const has = m.protocols.includes(proto);
+      const nextP = has ? m.protocols.filter((x) => x !== proto) : [...m.protocols, proto];
+      return { ...m, protocols: nextP.length > 0 ? nextP : [proto] };
+    });
+    setEditing({ ...editing, models: next });
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,19 +143,31 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
     }
     setSaving(true);
     try {
-      const models = editing.modelsText
-        .split(/[\n,]/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((canonical) => ({ canonical, efforts: ["low", "medium", "high"] }));
+      // Collect union of protocols across models + selected endpoints.
+      const epSet = new Set(editing.endpoints);
+      for (const m of editing.models) {
+        for (const p of m.protocols) epSet.add(p);
+      }
+      const endpoints = Array.from(epSet);
+      if (endpoints.length === 0) endpoints.push("anthropic_messages");
 
-      const bindings = editing.endpoints.map((ep) => {
-        const match = PROTOCOL_OPTIONS.find((p) => p.id === ep);
+      const models: ChannelModel[] = editing.models.map((m) => ({
+        canonical: m.canonical,
+        efforts: ["low", "medium", "high"],
+        edges: m.protocols.map<ChannelEdge>((protocol) => ({
+          protocol,
+          tier: "native",
+        })),
+      }));
+
+      const bindings = endpoints.map((ep) => {
+        const match = PROTOCOL_RUNTIMES.find((p) => p.protocol === ep);
         const rt = match?.runtime || "claude";
+        const defaultModel = models.find((m) => m.edges?.some((e) => e.protocol === ep))?.canonical;
         return {
           runtime: rt,
           alias: `${slug}-${rt}`,
-          model: models[0]?.canonical || undefined,
+          model: defaultModel || models[0]?.canonical || undefined,
         };
       });
 
@@ -106,9 +176,11 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
         display_name: editing.display_name.trim() || slug,
         base_url: editing.base_url.trim(),
         ...(editing.api_key.trim() ? { api_key: editing.api_key.trim() } : {}),
-        endpoints: editing.endpoints.length > 0 ? editing.endpoints : ["anthropic_messages"],
+        endpoints,
         models,
         bindings,
+        share: editing.share,
+        ...(editing.share === "selected" ? { scope_machines: editing.scopeMachines } : {}),
       };
       await saveManagedChannel(payload, managedView?.revision);
       setEditing(null);
@@ -179,6 +251,9 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
               <div className="section-heading">
                 {d.gatewaySection} ({providers.length})
               </div>
+              <div className="section-desc">
+                支持按模型限定允许使用的 CLI Runtime（如 Claude 模型仅走 Claude Code、GPT 模型仅走 Codex）
+              </div>
             </div>
             <button className="btn primary sm" onClick={() => setEditing(emptyForm())}>
               <IconPlus size={12} />
@@ -200,21 +275,48 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
               {providers.map((ch) => {
                 const firstModelBrand = inferBrand([ch.models?.[0]?.canonical, ch.display_name, ch.name]);
                 return (
-                  <div key={ch.name} className="flat-row">
-                    <div className="flat-row-left" style={{ flex: 1 }}>
+                  <div key={ch.name} className="flat-row" style={{ alignItems: "flex-start" }}>
+                    <div className="flat-row-left" style={{ flex: 1, alignItems: "flex-start" }}>
                       <BrandMark brand={firstModelBrand} size={18} tile tileSize={34} />
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           <span className="flat-row-title">{ch.display_name || ch.name}</span>
                           <span className="pill mono">{ch.name}</span>
                           <span className={`pill ${ch.has_key ? "green" : "amber"}`}>
                             {ch.has_key ? "Key 已保存" : "无 Key"}
                           </span>
+                          {ch.share === "selected" && (
+                            <span className="pill blue">
+                              限定 {ch.scope_machines?.length ?? 0} 台机器
+                            </span>
+                          )}
                         </div>
-                        <div className="flat-row-sub" style={{ fontFamily: "var(--font-mono)", marginTop: 2 }}>
+                        <div className="flat-row-sub" style={{ fontFamily: "var(--font-mono)" }}>
                           {ch.base_url}
-                          {(ch.models ?? []).length > 0 && ` · ${(ch.models ?? []).map((m) => m.canonical).slice(0, 4).join(", ")}`}
                         </div>
+                        {(ch.models ?? []).length > 0 && (
+                          <div className="quick-picks">
+                            {(ch.models ?? []).map((m) => {
+                              const allowedProtos = m.edges?.map((e) => e.protocol) ?? ch.endpoints ?? [];
+                              const allowedBrands = PROTOCOL_RUNTIMES.filter((p) =>
+                                allowedProtos.includes(p.protocol),
+                              );
+                              return (
+                                <span key={m.canonical} className="pill mono" style={{ gap: 5 }}>
+                                  <span>{m.canonical}</span>
+                                  {allowedBrands.length > 0 && (
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 3, opacity: 0.85 }}>
+                                      →
+                                      {allowedBrands.map((b) => (
+                                        <BrandMark key={b.runtime} brand={b.brand} size={11} />
+                                      ))}
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -233,10 +335,10 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
         </section>
       </div>
 
-      {/* Add/Edit Provider Modal */}
+      {/* Add/Edit Provider Modal (with Per-Model Runtime Restrictions & Zone Scope) */}
       {editing && (
         <div className="modal-backdrop" onClick={() => setEditing(null)}>
-          <form className="modal-card" onSubmit={handleSave} onClick={(e) => e.stopPropagation()}>
+          <form className="modal-card" style={{ maxWidth: 560 }} onSubmit={handleSave} onClick={(e) => e.stopPropagation()}>
             <div style={{ fontSize: 15.5, fontWeight: 640 }}>
               {editing.isNew ? d.addProvider : `${d.editProvider} · ${editing.name}`}
             </div>
@@ -265,59 +367,146 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
               </label>
             </div>
 
-            <label className="field">
-              <span className="field-label">{d.baseUrl}</span>
-              <input
-                className="field-input mono"
-                placeholder="https://api.example.com"
-                value={editing.base_url}
-                onChange={(e) => setEditing({ ...editing, base_url: e.target.value })}
-              />
-            </label>
-
-            <label className="field">
-              <span className="field-label">{d.apiKey}</span>
-              <input
-                type="password"
-                className="field-input mono"
-                placeholder={editing.has_key ? d.apiKeySaved : "sk-..."}
-                value={editing.api_key}
-                onChange={(e) => setEditing({ ...editing, api_key: e.target.value })}
-              />
-            </label>
-
-            <div className="field">
-              <span className="field-label">{d.protocols}</span>
-              <div className="quick-picks">
-                {PROTOCOL_OPTIONS.map((p) => {
-                  const active = editing.endpoints.includes(p.id);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`quick-pick${active ? " active" : ""}`}
-                      onClick={() => {
-                        const next = active
-                          ? editing.endpoints.filter((x) => x !== p.id)
-                          : [...editing.endpoints, p.id];
-                        setEditing({ ...editing, endpoints: next });
-                      }}
-                    >
-                      {p.label}
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="form-grid-2">
+              <label className="field">
+                <span className="field-label">{d.baseUrl}</span>
+                <input
+                  className="field-input mono"
+                  placeholder="https://api.example.com"
+                  value={editing.base_url}
+                  onChange={(e) => setEditing({ ...editing, base_url: e.target.value })}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">{d.apiKey}</span>
+                <input
+                  type="password"
+                  className="field-input mono"
+                  placeholder={editing.has_key ? d.apiKeySaved : "sk-..."}
+                  value={editing.api_key}
+                  onChange={(e) => setEditing({ ...editing, api_key: e.target.value })}
+                />
+              </label>
             </div>
 
-            <label className="field">
-              <span className="field-label">{d.modelsList}</span>
-              <textarea
-                className="field-textarea mono"
-                value={editing.modelsText}
-                onChange={(e) => setEditing({ ...editing, modelsText: e.target.value })}
-              />
-            </label>
+            {/* Scope: All machines vs Selected topology zone/machines */}
+            <div className="field">
+              <span className="field-label">可用机器范围</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={editing.share === "all" ? "active" : ""}
+                    onClick={() => setEditing({ ...editing, share: "all" })}
+                  >
+                    全部机器可用
+                  </button>
+                  <button
+                    type="button"
+                    className={editing.share === "selected" ? "active" : ""}
+                    onClick={() => setEditing({ ...editing, share: "selected" })}
+                  >
+                    仅限指定网络域 / 机器
+                  </button>
+                </div>
+                {editing.share === "selected" && zones.length > 0 && (
+                  <div className="quick-picks">
+                    {zones.map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        className="quick-pick"
+                        onClick={() =>
+                          setEditing({
+                            ...editing,
+                            scopeMachines: Array.from(new Set([...editing.scopeMachines, ...(z.machines ?? [])])),
+                          })
+                        }
+                      >
+                        + 填入「{z.name || z.id}」
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {editing.share === "selected" && (
+                <input
+                  className="field-input mono"
+                  placeholder="输入允许访问此网关的机器 ID（逗号分隔）"
+                  value={editing.scopeMachines.join(", ")}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      scopeMachines: e.target.value
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                />
+              )}
+            </div>
+
+            {/* Per-Model Allowed Runtimes (writes ChannelModel.edges directly!) */}
+            <div className="field">
+              <span className="field-label">模型清单与允许的 CLI Runtime（点选图标控制）</span>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {editing.models.map((m, idx) => (
+                  <div key={m.canonical} className="model-edge-row">
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontSize: 12 }}>
+                      <BrandMark brand={inferBrand([m.canonical])} size={14} />
+                      <span>{m.canonical}</span>
+                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      {PROTOCOL_RUNTIMES.map((pr) => {
+                        const on = m.protocols.includes(pr.protocol);
+                        return (
+                          <button
+                            key={pr.protocol}
+                            type="button"
+                            className={`quick-pick${on ? " active" : ""}`}
+                            style={{ height: 24, padding: "0 7px", fontSize: 11 }}
+                            onClick={() => toggleModelProtocol(idx, pr.protocol)}
+                            title={pr.label}
+                          >
+                            <BrandMark brand={pr.brand} size={11} />
+                            <span>{pr.runtime}</span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        className="icon-mini-btn danger"
+                        onClick={() =>
+                          setEditing({ ...editing, models: editing.models.filter((_, i) => i !== idx) })
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    className="field-input mono"
+                    style={{ height: 30 }}
+                    placeholder="添加模型 ID（如 grok-4 / claude-opus-4-6）"
+                    value={editing.newModelInput}
+                    onChange={(e) => setEditing({ ...editing, newModelInput: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAddModel();
+                      }
+                    }}
+                  />
+                  <button type="button" className="btn sm" onClick={handleAddModel}>
+                    + 添加
+                  </button>
+                </div>
+              </div>
+            </div>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button type="button" className="btn quiet" onClick={() => setEditing(null)}>

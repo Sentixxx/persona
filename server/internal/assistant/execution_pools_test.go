@@ -524,3 +524,123 @@ func TestExecutionPoolDefaultSlotsStickyContinuesAndAdmissionCap(t *testing.T) {
 		t.Fatalf("hybrid on m2 = %d %+v err=%v", code, h2, err)
 	}
 }
+
+func TestExecutionTopologyProjectPlacementAndModelRuntimeEdges(t *testing.T) {
+	s, f, _ := modelService(t)
+	mux := http.Handler(s)
+	ctx := context.Background()
+
+	f.devices = []Device{
+		{ID: "devbox-1", Name: "DevBox 1", Online: true, Home: "/home/dev"},
+		{ID: "devbox-2", Name: "DevBox 2", Online: true, Home: "/home/dev"},
+		{ID: "mac-studio", Name: "Mac Studio", Online: true, Home: "/Users/dev"},
+	}
+	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+		"devbox-1":   {{Name: "codex", Agent: "codex"}},
+		"devbox-2":   {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
+		"mac-studio": {{Name: "claude", Agent: "claude"}, {Name: "agy", Agent: "agy"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Gateway with per-model runtime restriction via ChannelModel.edges:
+	// claude-sonnet -> anthropic_messages only (Claude Code), gpt-5.4 -> openai_responses only (Codex).
+	gwBody := `{
+		"display_name": "Shared Gateway",
+		"base_url": "https://gateway.example.com",
+		"api_key": "demo-key",
+		"endpoints": ["anthropic_messages", "openai_responses"],
+		"models": [
+			{"canonical": "claude-sonnet-4-6", "efforts": ["low","high"], "edges": [{"protocol": "anthropic_messages", "tier": "native"}]},
+			{"canonical": "gpt-5.4", "efforts": ["low","high"], "edges": [{"protocol": "openai_responses", "tier": "native"}]}
+		],
+		"bindings": [
+			{"runtime": "claude", "alias": "gw-claude", "model": "claude-sonnet-4-6"},
+			{"runtime": "codex", "alias": "gw-codex", "model": "gpt-5.4"}
+		]
+	}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", gwBody); code != 200 {
+		t.Fatalf("seed gateway: %d %s", code, raw)
+	}
+
+	// Save topology zones and project placement rules.
+	topoBody := `{
+		"revision": 0,
+		"zones": [
+			{"id": "corp-lan", "name": "Corp LAN", "machines": ["devbox-1", "devbox-2"]},
+			{"id": "personal-mac", "name": "Personal Mac", "machines": ["mac-studio"]}
+		],
+		"project_routes": [
+			{"id": "persona", "name": "Persona", "match": "/persona", "zone": "corp-lan", "default_pool": "main-hybrid"},
+			{"id": "ios-app", "name": "iOS App", "match": "ios-app", "zone": "personal-mac"}
+		]
+	}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/topology", topoBody); code != 200 {
+		t.Fatalf("PUT topology = %d %s", code, raw)
+	}
+	// Stale revision rejected with 409.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/topology", topoBody); code != 409 {
+		t.Fatalf("stale topology PUT = %d %s, want 409", code, raw)
+	}
+
+	// Single global hybrid pool (no machine list!) serving all projects.
+	poolBody := `{
+		"name": "Main Hybrid",
+		"kind": "node",
+		"member_mode": "auto_matching",
+		"candidates": [
+			{"spec": {"runtime": "claude", "channel": "native:claude", "model": "claude-sonnet-4-6"}},
+			{"spec": {"runtime": "codex", "channel": "native:codex", "model": "gpt-5.4"}},
+			{"spec": {"channel": "gw", "model": "gpt-5.4"}}
+		]
+	}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/main-hybrid", poolBody); code != 200 {
+		t.Fatalf("seed main-hybrid: %d %s", code, raw)
+	}
+
+	// 1. Same pool + project "ios-app" lands strictly on mac-studio (personal-mac zone) using native claude.
+	code, body := launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"main-hybrid","project":"ios-app"}`)
+	var res proto.ExecutionPoolResolveResult
+	if err := json.Unmarshal([]byte(body), &res); err != nil || code != 200 {
+		t.Fatalf("resolve ios-app = %d %s err=%v", code, body, err)
+	}
+	if res.MatchedProject != "ios-app" || res.Machine != "mac-studio" || res.Spec.Channel != "native:claude" {
+		t.Fatalf("ios-app placement = %+v", res)
+	}
+
+	// 2. Same pool + cwd matching "/persona" lands strictly in corp-lan (devbox-1/2), never mac-studio.
+	task := PlanTask{Pool: "main-hybrid", Cwd: "/data/work/persona"}
+	if err := s.applyTaskPool(ctx, &task); err != nil {
+		t.Fatalf("applyTaskPool persona: %v", err)
+	}
+	if task.Machine != "devbox-2" && task.Machine != "devbox-1" {
+		t.Fatalf("persona landed on %q, want corp-lan machine", task.Machine)
+	}
+
+	// 3. Per-model runtime edge enforcement with runtime omitted:
+	// gpt-5.4 only declares openai_responses edge -> NEVER runs on mac-studio (which lacks codex) and ONLY picks codex on devbox-2.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/gpt-auto", `{
+		"name": "GPT Auto",
+		"kind": "node",
+		"member_mode": "auto_matching",
+		"spec": {"channel": "gw", "model": "gpt-5.4"}
+	}`); code != 200 {
+		t.Fatalf("seed gpt-auto: %d %s", code, raw)
+	}
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"gpt-auto","allowed_machines":["devbox-2"]}`)
+	res = proto.ExecutionPoolResolveResult{}
+	if err := json.Unmarshal([]byte(body), &res); err != nil || code != 200 {
+		t.Fatalf("resolve gpt-auto on devbox-2 = %d %s", code, body)
+	}
+	if res.Spec.Runtime != "codex" || res.Launcher != "gw-codex" {
+		t.Fatalf("gpt-5.4 must restrict to codex via model edge, got %+v", res)
+	}
+	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/pools/resolve", `{"pool":"gpt-auto","allowed_machines":["mac-studio"]}`)
+	res = proto.ExecutionPoolResolveResult{}
+	if err := json.Unmarshal([]byte(body), &res); err != nil || code != 200 {
+		t.Fatalf("resolve gpt-auto on mac-studio = %d %s", code, body)
+	}
+	if res.Verdict.Level != proto.CombinationBlocked {
+		t.Fatalf("gpt-5.4 on claude-only mac-studio must be blocked, got %+v", res)
+	}
+}

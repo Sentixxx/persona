@@ -970,6 +970,104 @@ select.inline-select {
   color: var(--ink);
 }
 
+/* ── Topology Tree (Hub -> Zone -> Machine -> Runtime) ───────────────────── */
+
+.topo-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.topo-hub-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--subtle);
+  align-self: flex-start;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.topo-zones {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-left: 18px;
+  border-left: 1.5px solid var(--line);
+  margin-left: 14px;
+}
+
+.topo-zone-card {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--subtle);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.topo-zone-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.topo-machines {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 9px;
+}
+
+.topo-machine {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--page);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topo-rt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--subtle);
+  font-size: 12px;
+}
+
+.sim-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  flex-wrap: wrap;
+}
+
+.model-edge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  flex-wrap: wrap;
+}
+
 /* ── Modal & Auth & Toast ────────────────────────────────────────────────── */
 
 .modal-backdrop {

@@ -156,6 +156,9 @@ type ExecutionPoolCatalogView struct {
 type ExecutionPoolResolveRequest struct {
 	// Pool is the pool id or alias to resolve.
 	Pool string `json:"pool"`
+	// Project optionally names a project ID, display name, or working directory path matched against topology project
+	// placement rules to narrow eligible machines.
+	Project string `json:"project,omitempty"`
 	// StickyMachine prefers this computer when it is eligible, online, and runnable (e.g. retries/continuations).
 	StickyMachine string `json:"sticky_machine,omitempty"`
 	// AllowedMachines optionally restricts resolution to the intersection with this list (e.g. project constraints).
@@ -182,6 +185,8 @@ type ExecutionPoolResolveResult struct {
 	PoolID             ExecutionPoolID               `json:"pool_id"`
 	PoolName           string                        `json:"pool_name,omitempty"`
 	Kind               ExecutionPoolKind             `json:"kind"`
+	MatchedProject     ProjectRouteID                `json:"matched_project,omitempty"`
+	AllowedMachines    []string                      `json:"allowed_machines,omitempty"`
 	Machine            string                        `json:"machine,omitempty"`
 	StickyHit          bool                          `json:"sticky_hit,omitempty"`
 	Candidate          int                           `json:"candidate"`
@@ -196,4 +201,47 @@ type ExecutionPoolResolveResult struct {
 	MaxConcurrentTasks int                           `json:"max_concurrent_tasks,omitempty"`
 	Saturated          bool                          `json:"saturated,omitempty"`
 	Checks             []ExecutionPoolCandidateCheck `json:"checks,omitempty"`
+}
+
+// TopologyZoneID is the typed slug identifier of a network zone or machine group.
+type TopologyZoneID string
+
+// String returns the raw zone identifier string.
+func (id TopologyZoneID) String() string { return string(id) }
+
+// ProjectRouteID is the typed slug identifier of a project placement rule.
+type ProjectRouteID string
+
+// String returns the raw project route identifier string.
+func (id ProjectRouteID) String() string { return string(id) }
+
+// TopologyZone groups physical computers that share a network boundary, trust level, or hardware role.
+type TopologyZone struct {
+	ID          TopologyZoneID `json:"id"`
+	Name        string         `json:"name,omitempty"`
+	Description string         `json:"description,omitempty"`
+	Machines    []string       `json:"machines,omitempty"`
+}
+
+// ProjectRoute pins a project or repository path pattern to a topology zone and/or explicit machines.
+type ProjectRoute struct {
+	ID          ProjectRouteID  `json:"id"`
+	Name        string          `json:"name,omitempty"`
+	Match       string          `json:"match,omitempty"`
+	Zone        TopologyZoneID  `json:"zone,omitempty"`
+	Machines    []string        `json:"machines,omitempty"`
+	DefaultPool ExecutionPoolID `json:"default_pool,omitempty"`
+}
+
+// ExecutionTopologyConfig is stored in settings under execution.topology.
+type ExecutionTopologyConfig struct {
+	Zones         []TopologyZone `json:"zones,omitempty"`
+	ProjectRoutes []ProjectRoute `json:"project_routes,omitempty"`
+}
+
+// ExecutionTopologyView is GET /api/v1/execution/topology.
+type ExecutionTopologyView struct {
+	Revision      int64          `json:"revision"`
+	Zones         []TopologyZone `json:"zones"`
+	ProjectRoutes []ProjectRoute `json:"project_routes"`
 }
