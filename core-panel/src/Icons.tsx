@@ -112,3 +112,45 @@ export const IconChevron = ({ size = 14, open = false }: { size?: number; open?:
     <polyline points="6 9 12 15 18 9" />
   </svg>
 );
+
+export const IconFolder = ({ size = 16, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" />
+  </svg>
+);
+
+export const IconGitPR = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="6" cy="6" r="2.5" />
+    <circle cx="18" cy="18" r="2.5" />
+    <path d="M6 8.5V21" />
+    <path d="M18 15.5V9a3 3 0 0 0-3-3h-2" />
+    <polyline points="15 4 13 6 15 8" />
+  </svg>
+);
+
+export const IconBranch = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="6" cy="6" r="2.5" />
+    <circle cx="18" cy="6" r="2.5" />
+    <circle cx="6" cy="18" r="2.5" />
+    <path d="M6 8.5v7" />
+    <path d="M18 8.5a6 6 0 0 1-6 6H8.5" />
+  </svg>
+);
+
+export const IconDoc = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+    <polyline points="14 3 14 9 20 9" />
+    <line x1="8" y1="13" x2="16" y2="13" />
+    <line x1="8" y1="17" x2="13" y2="17" />
+  </svg>
+);
+
+export const IconLink = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+  </svg>
+);

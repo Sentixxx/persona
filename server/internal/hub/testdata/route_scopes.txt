@@ -119,6 +119,10 @@ todos.write          DELETE /api/v1/todos/{id}/agents/{mid}/{sid}
 todos.write          DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    DELETE /api/v1/todos/{id}/terminal-cleanup
 -                    DELETE /api/v1/todos/{id}/thread
+-                    DELETE /api/v1/work/issues/{id}
+-                    DELETE /api/v1/work/projects/{id}
+-                    DELETE /api/v1/work/resources/{id}
+-                    DELETE /api/v1/work/sessions/{id}
 -                    DELETE {base}/bindings/{key}
 -                    DELETE {base}/bots/{bot}
 -                    DELETE {base}/markets/{mid}
@@ -457,6 +461,7 @@ todos.read           GET /api/v1/todos/{id}/workspace-rules
 -                    GET /api/v1/usage/projects
 -                    GET /api/v1/usage/projects/detail
 -                    GET /api/v1/usage/windows
+-                    GET /api/v1/work/tree
 agents.read          GET /api/v1/workspace-board
 agents.read          GET /api/v1/workspace-board/activity
 agents.read          GET /api/v1/workspace-board/activity/{revision}
@@ -959,6 +964,10 @@ todos.write          PUT /api/v1/todos/{id}/repositories/{repo_id}/links
 todos.write          PUT /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    PUT /api/v1/todos/{id}/thread
 todos.write          PUT /api/v1/todos/{id}/workspace-rules
+-                    PUT /api/v1/work/issues/{id}
+-                    PUT /api/v1/work/projects/{id}
+-                    PUT /api/v1/work/resources/{id}
+-                    PUT /api/v1/work/sessions/{id}
 -                    PUT /api/v1/workspace-board/settings
 -                    PUT {base}
 -                    PUT {base}/bindings/{key}

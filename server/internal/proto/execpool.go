@@ -187,6 +187,7 @@ type ExecutionPoolResolveResult struct {
 	Kind               ExecutionPoolKind             `json:"kind"`
 	MatchedProject     ProjectRouteID                `json:"matched_project,omitempty"`
 	AllowedMachines    []string                      `json:"allowed_machines,omitempty"`
+	ResolvedCwd        string                        `json:"resolved_cwd,omitempty"`
 	Machine            string                        `json:"machine,omitempty"`
 	StickyHit          bool                          `json:"sticky_hit,omitempty"`
 	Candidate          int                           `json:"candidate"`

@@ -194,6 +194,15 @@ var modelRoutes = []string{
 	"PUT /api/v1/execution/pools/slots",
 	"GET /api/v1/execution/topology", // network device topology zones and project placement rules (execution_topology.go)
 	"PUT /api/v1/execution/topology",
+	"GET /api/v1/work/tree", // Project -> Issue / Direct Session -> Resource tree (work_tree.go)
+	"PUT /api/v1/work/projects/{id}",
+	"DELETE /api/v1/work/projects/{id}",
+	"PUT /api/v1/work/issues/{id}",
+	"DELETE /api/v1/work/issues/{id}",
+	"PUT /api/v1/work/sessions/{id}",
+	"DELETE /api/v1/work/sessions/{id}",
+	"PUT /api/v1/work/resources/{id}",
+	"DELETE /api/v1/work/resources/{id}",
 	"GET /api/v1/assistant/conversations/{id}/model/last-good", // a conversation's last known good execution (execution_lastgood.go)
 	"POST /api/v1/assistant/conversations/{id}/model/restore",
 	"GET /api/v1/launchers",

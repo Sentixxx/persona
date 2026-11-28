@@ -8,6 +8,7 @@ import {
   fetchPools,
   fetchSessions,
   fetchTopology,
+  fetchWorkTree,
   getStoredToken,
   setStoredToken,
   type ExecutionCatalog,
@@ -17,24 +18,26 @@ import {
   type MachineSummary,
   type ManagedChannelCatalogView,
   type SessionSummary,
+  type WorkTreeView,
 } from "./api";
 import { ChannelsView } from "./ChannelsView";
 import { getDict, loadLang, saveLang, type Lang } from "./i18n";
-import { IconGlobe, IconLayers, IconMoon, IconRefresh, IconServer, IconSun, IconTerminal } from "./Icons";
+import { IconFolder, IconGlobe, IconLayers, IconMoon, IconRefresh, IconServer, IconSun, IconTerminal } from "./Icons";
 import { PoolsView } from "./PoolsView";
+import { ProjectsView } from "./ProjectsView";
 import { SessionsView } from "./SessionsView";
 import { TopologyView } from "./TopologyView";
 
-type Page = "pools" | "topology" | "sessions" | "providers";
+type Page = "projects" | "pools" | "topology" | "sessions" | "providers";
 
 function readInitialPage(): Page {
   const path = window.location.pathname.replace(/^\/+|\/+$/g, "");
-  if (path === "topology" || path === "sessions" || path === "providers" || path === "pools") {
+  if (path === "projects" || path === "topology" || path === "sessions" || path === "providers" || path === "pools") {
     return path;
   }
   if (path === "machines") return "topology";
   if (path === "channels") return "providers";
-  return "pools";
+  return "projects";
 }
 
 export function App() {
@@ -76,6 +79,7 @@ export function App() {
   const [execCatalog, setExecCatalog] = useState<ExecutionCatalog | null>(null);
   const [managedView, setManagedView] = useState<ManagedChannelCatalogView | null>(null);
   const [topology, setTopology] = useState<ExecutionTopologyView | null>(null);
+  const [workTree, setWorkTree] = useState<WorkTreeView | null>(null);
   const [machines, setMachines] = useState<MachineSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -120,12 +124,13 @@ export function App() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [h, pools, cat, managed, topo, mach, sess] = await Promise.all([
+      const [h, pools, cat, managed, topo, wt, mach, sess] = await Promise.all([
         fetchHealth().catch(() => null),
         fetchPools(),
         fetchCatalog().catch(() => null),
         fetchManagedChannels().catch(() => null),
         fetchTopology().catch(() => null),
+        fetchWorkTree().catch(() => null),
         fetchMachines().catch(() => ({ machines: [] })),
         fetchSessions().catch(() => ({ sessions: [] })),
       ]);
@@ -134,6 +139,7 @@ export function App() {
       setExecCatalog(cat);
       setManagedView(managed);
       setTopology(topo);
+      setWorkTree(wt);
       setMachines(mach.machines ?? []);
       setSessions(sess.sessions ?? []);
       setAuthed(true);
@@ -217,6 +223,13 @@ export function App() {
   }
 
   const pageMeta: Record<Page, { title: string; subtitle: string }> = {
+    projects: {
+      title: lang === "zh" ? "项目工作树" : "Projects",
+      subtitle:
+        lang === "zh"
+          ? `${workTree?.projects.length ?? 0} 个项目 · ${workTree?.issues.length ?? 0} 个 Issue · ${workTree?.sessions.length ?? 0} 个会话`
+          : `${workTree?.projects.length ?? 0} projects · ${workTree?.issues.length ?? 0} issues · ${workTree?.sessions.length ?? 0} sessions`,
+    },
     pools: {
       title: d.navPools,
       subtitle: `${poolCatalog?.pools.length ?? 0} ${d.poolsCount}`,
@@ -246,6 +259,11 @@ export function App() {
         <div>
           <div className="nav-section-label">{d.sectionWorkspace}</div>
           <div className="nav-list">
+            <button className={`nav-item${page === "projects" ? " active" : ""}`} onClick={() => navigate("projects")}>
+              <IconFolder size={15} />
+              <span className="nav-label">{lang === "zh" ? "项目" : "Projects"}</span>
+              <span className="nav-badge">{workTree?.projects.length ?? 0}</span>
+            </button>
             <button className={`nav-item${page === "pools" ? " active" : ""}`} onClick={() => navigate("pools")}>
               <IconLayers size={15} />
               <span className="nav-label">{d.navPools}</span>
@@ -315,6 +333,19 @@ export function App() {
           </div>
         </header>
 
+        {page === "projects" && (
+          <ProjectsView
+            d={d}
+            workTree={workTree}
+            topology={topology}
+            pools={poolCatalog?.pools ?? []}
+            machines={machines}
+            onReload={loadAll}
+            onOpenPool={(id) => navigate("pools", id)}
+            onOpenTopology={() => navigate("topology")}
+            onToast={showToast}
+          />
+        )}
         {page === "pools" && (
           <PoolsView
             d={d}

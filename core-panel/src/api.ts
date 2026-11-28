@@ -187,6 +187,7 @@ export interface ExecutionPoolResolveResult {
   kind: ExecutionPoolKind;
   matched_project?: string;
   allowed_machines?: string[];
+  resolved_cwd?: string;
   machine?: string;
   sticky_hit?: boolean;
   candidate: number;
@@ -302,6 +303,72 @@ export interface SessionSummary {
   updated_at?: string;
 }
 
+// ── Work Tree (Project -> Issue / Direct Session -> Resource Entities) ──────
+
+export type WorkIssueStatus = "open" | "in_progress" | "review" | "done" | "archived";
+export type WorkResourceKind = "mr" | "doc" | "link" | "branch" | "note";
+export type WorkTargetKind = "project" | "issue" | "session";
+
+export interface WorkProject {
+  id: string;
+  name: string;
+  description?: string;
+  repo?: string;
+  zone?: string;
+  machines?: string[];
+  machine_dirs?: Record<string, string>;
+  default_pool?: string;
+  updated?: string;
+}
+
+export interface WorkIssue {
+  id: string;
+  project: string;
+  parent?: string;
+  title: string;
+  description?: string;
+  status: WorkIssueStatus;
+  pool?: string;
+  labels?: string[];
+  created?: string;
+  updated?: string;
+}
+
+export interface WorkSessionLink {
+  id: string;
+  project?: string;
+  issue?: string;
+  title?: string;
+  machine?: string;
+  session_ref?: string;
+  pool?: string;
+  runtime?: string;
+  model?: string;
+  cwd?: string;
+  state?: string;
+  updated?: string;
+}
+
+export interface WorkResource {
+  id: string;
+  target_kind: WorkTargetKind;
+  target_ref: string;
+  kind: WorkResourceKind;
+  title: string;
+  url?: string;
+  status?: string;
+  summary?: string;
+  updated?: string;
+}
+
+export interface WorkTreeView {
+  revision: number;
+  projects: WorkProject[];
+  issues: WorkIssue[];
+  sessions: WorkSessionLink[];
+  resources: WorkResource[];
+}
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 export function isNativeChannel(channel?: string): boolean {
@@ -408,3 +475,41 @@ export const closeSession = (machineId: string, sessionId: string) =>
   req<Record<string, unknown>>(`/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}/close`, {
     method: "POST",
   });
+
+export const fetchWorkTree = () => req<WorkTreeView>("/work/tree");
+
+export const saveWorkProject = (p: WorkProject) =>
+  req<{ ok: boolean; project: WorkProject; revision: number }>(`/work/projects/${encodeURIComponent(p.id)}`, {
+    method: "PUT",
+    json: p,
+  });
+
+export const deleteWorkProject = (id: string) =>
+  req<{ ok: boolean; revision: number }>(`/work/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const saveWorkIssue = (issue: WorkIssue) =>
+  req<{ ok: boolean; issue: WorkIssue; revision: number }>(`/work/issues/${encodeURIComponent(issue.id)}`, {
+    method: "PUT",
+    json: issue,
+  });
+
+export const deleteWorkIssue = (id: string) =>
+  req<{ ok: boolean; revision: number }>(`/work/issues/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const saveWorkSession = (s: WorkSessionLink) =>
+  req<{ ok: boolean; session: WorkSessionLink; revision: number }>(`/work/sessions/${encodeURIComponent(s.id)}`, {
+    method: "PUT",
+    json: s,
+  });
+
+export const deleteWorkSession = (id: string) =>
+  req<{ ok: boolean; revision: number }>(`/work/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const saveWorkResource = (r: WorkResource) =>
+  req<{ ok: boolean; resource: WorkResource; revision: number }>(`/work/resources/${encodeURIComponent(r.id)}`, {
+    method: "PUT",
+    json: r,
+  });
+
+export const deleteWorkResource = (id: string) =>
+  req<{ ok: boolean; revision: number }>(`/work/resources/${encodeURIComponent(id)}`, { method: "DELETE" });
