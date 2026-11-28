@@ -6,8 +6,9 @@ import {
   type ManagedChannelCatalogView,
   type ManagedChannelConfig,
 } from "./api";
+import { BrandMark, inferBrand, type BrandId } from "./BrandMark";
 import type { Dict } from "./i18n";
-import { IconLaptop, IconPlus } from "./Icons";
+import { IconPlus } from "./Icons";
 
 interface Props {
   d: Dict;
@@ -17,10 +18,11 @@ interface Props {
   onToast: (msg: string, isError?: boolean) => void;
 }
 
-const NATIVE_TOOLS = [
-  { runtime: "claude", label: "Claude Code", mark: "C", channel: "native:claude", hint: "claude login / OAuth 订阅态" },
-  { runtime: "codex", label: "Codex", mark: "X", channel: "native:codex", hint: "codex login 原生订阅态" },
-  { runtime: "agy", label: "Antigravity", mark: "A", channel: "native:agy", hint: "agy 原生登录态" },
+const NATIVE_TOOLS: Array<{ runtime: string; brand: BrandId; label: string; channel: string; hint: string }> = [
+  { runtime: "claude", brand: "claude", label: "Claude Code", channel: "native:claude", hint: "claude login · Anthropic 原生订阅态" },
+  { runtime: "codex", brand: "codex", label: "Codex", channel: "native:codex", hint: "codex login · OpenAI 原生订阅态" },
+  { runtime: "agy", brand: "agy", label: "Antigravity", channel: "native:agy", hint: "agy · Gemini ACP 原生登录态" },
+  { runtime: "grok", brand: "grok", label: "Grok", channel: "native:grok", hint: "xAI 原生登录态" },
 ];
 
 const PROTOCOL_OPTIONS = [
@@ -49,7 +51,7 @@ function emptyForm(): EditorForm {
     api_key: "",
     has_key: false,
     endpoints: ["anthropic_messages", "openai_responses"],
-    modelsText: "claude-sonnet-4-6\ngpt-5.4",
+    modelsText: "claude-sonnet-4-6\ngpt-5.4\ngrok-4",
   };
 }
 
@@ -135,31 +137,32 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
 
   return (
     <div className="page-scroll">
-      <div style={{ maxWidth: 980, margin: "0 auto", display: "flex", flexDirection: "column", gap: 26 }}>
+      <div className="content-wrap">
         {/* 1. Native Local CLI Logins */}
-        <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div>
-            <div style={{ fontSize: 14, fontWeight: 620 }}>{d.nativeSection}</div>
-            <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 2 }}>{d.nativeSectionDesc}</div>
+        <section>
+          <div className="section-header">
+            <div>
+              <div className="section-heading">{d.nativeSection}</div>
+              <div className="section-desc">{d.nativeSectionDesc}</div>
+            </div>
           </div>
-          <div className="cards-grid">
+          <div className="flat-list">
             {NATIVE_TOOLS.map((tool) => {
               const readyMachines = machines.filter(
                 (m) => m.online && (m.channels?.includes(tool.channel) || m.runtimes?.includes(tool.runtime)),
               );
               return (
-                <div key={tool.runtime} className="info-card">
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <span className={`cli-badge ${tool.runtime}`}>{tool.mark}</span>
+                <div key={tool.runtime} className="flat-row">
+                  <div className="flat-row-left">
+                    <BrandMark brand={tool.brand} size={18} tile tileSize={34} />
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 620, fontSize: 13.5 }}>{tool.label}</div>
-                      <div style={{ fontSize: 11.5, color: "var(--ink-3)" }}>{tool.hint}</div>
+                      <div className="flat-row-title">{tool.label}</div>
+                      <div className="flat-row-sub">{tool.hint}</div>
                     </div>
-                    <span
-                      className={`pill ${readyMachines.length > 0 ? "green" : ""}`}
-                      style={{ marginLeft: "auto" }}
-                    >
-                      <IconLaptop size={11} />
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className={`status-dot ${readyMachines.length > 0 ? "green" : "ring"}`} />
+                    <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
                       {readyMachines.length} {d.readyCount}
                     </span>
                   </div>
@@ -170,70 +173,61 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
         </section>
 
         {/* 2. Managed API Gateways / Providers */}
-        <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-            <div style={{ fontSize: 14, fontWeight: 620 }}>
-              {d.gatewaySection} ({providers.length})
+        <section>
+          <div className="section-header">
+            <div>
+              <div className="section-heading">
+                {d.gatewaySection} ({providers.length})
+              </div>
             </div>
             <button className="btn primary sm" onClick={() => setEditing(emptyForm())}>
-              <IconPlus size={13} />
+              <IconPlus size={12} />
               {d.addProvider}
             </button>
           </div>
 
           {providers.length === 0 ? (
-            <div className="empty-state">
-              <strong style={{ fontSize: 14.5, color: "var(--ink)" }}>{d.noProvidersYet}</strong>
-              <p style={{ margin: 0, maxWidth: 420 }}>{d.noProvidersDesc}</p>
-              <button className="btn primary" onClick={() => setEditing(emptyForm())}>
-                <IconPlus size={14} />
+            <div className="empty-box" style={{ marginTop: 14 }}>
+              <strong style={{ fontSize: 14, color: "var(--ink)" }}>{d.noProvidersYet}</strong>
+              <p style={{ margin: 0, maxWidth: 420, fontSize: 12.5 }}>{d.noProvidersDesc}</p>
+              <button className="btn primary sm" onClick={() => setEditing(emptyForm())}>
+                <IconPlus size={12} />
                 {d.addProvider}
               </button>
             </div>
           ) : (
-            <div className="cards-grid">
-              {providers.map((ch) => (
-                <div key={ch.name} className="info-card">
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 620, fontSize: 14 }}>{ch.display_name || ch.name}</div>
-                      <div
-                        style={{
-                          fontFamily: "var(--font-mono)",
-                          fontSize: 11.5,
-                          color: "var(--ink-3)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {ch.base_url}
+            <div className="flat-list">
+              {providers.map((ch) => {
+                const firstModelBrand = inferBrand([ch.models?.[0]?.canonical, ch.display_name, ch.name]);
+                return (
+                  <div key={ch.name} className="flat-row">
+                    <div className="flat-row-left" style={{ flex: 1 }}>
+                      <BrandMark brand={firstModelBrand} size={18} tile tileSize={34} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span className="flat-row-title">{ch.display_name || ch.name}</span>
+                          <span className="pill mono">{ch.name}</span>
+                          <span className={`pill ${ch.has_key ? "green" : "amber"}`}>
+                            {ch.has_key ? "Key 已保存" : "无 Key"}
+                          </span>
+                        </div>
+                        <div className="flat-row-sub" style={{ fontFamily: "var(--font-mono)", marginTop: 2 }}>
+                          {ch.base_url}
+                          {(ch.models ?? []).length > 0 && ` · ${(ch.models ?? []).map((m) => m.canonical).slice(0, 4).join(", ")}`}
+                        </div>
                       </div>
                     </div>
-                    <span className={`pill ${ch.has_key ? "green" : "amber"}`}>
-                      {ch.has_key ? "Key 已保存" : "无 Key"}
-                    </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                      <button className="btn sm" disabled={saving} onClick={() => setEditing(configToForm(ch))}>
+                        {d.editProvider}
+                      </button>
+                      <button className="btn danger sm" disabled={saving} onClick={() => handleDelete(ch.name)}>
+                        {d.delete}
+                      </button>
+                    </div>
                   </div>
-
-                  <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
-                    <span className="pill mono">{ch.name}</span>
-                    {(ch.models ?? []).slice(0, 6).map((m) => (
-                      <span key={m.canonical} className="pill mono">
-                        {m.canonical}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginTop: "auto" }}>
-                    <button className="btn sm danger" disabled={saving} onClick={() => handleDelete(ch.name)}>
-                      {d.delete}
-                    </button>
-                    <button className="btn sm" disabled={saving} onClick={() => setEditing(configToForm(ch))}>
-                      {d.editProvider}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -243,7 +237,7 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
       {editing && (
         <div className="modal-backdrop" onClick={() => setEditing(null)}>
           <form className="modal-card" onSubmit={handleSave} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: 16, fontWeight: 640 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 640 }}>
               {editing.isNew ? d.addProvider : `${d.editProvider} · ${editing.name}`}
             </div>
 
@@ -294,14 +288,14 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
 
             <div className="field">
               <span className="field-label">{d.protocols}</span>
-              <div className="pill-picker">
+              <div className="quick-picks">
                 {PROTOCOL_OPTIONS.map((p) => {
                   const active = editing.endpoints.includes(p.id);
                   return (
                     <button
                       key={p.id}
                       type="button"
-                      className={`pick-pill${active ? " active" : ""}`}
+                      className={`quick-pick${active ? " active" : ""}`}
                       onClick={() => {
                         const next = active
                           ? editing.endpoints.filter((x) => x !== p.id)
@@ -329,7 +323,7 @@ export function ChannelsView({ d, execCatalog, managedView, onReload, onToast }:
               <button type="button" className="btn quiet" onClick={() => setEditing(null)}>
                 {d.cancel}
               </button>
-              <button type="submit" className="btn accent" disabled={saving}>
+              <button type="submit" className="btn primary" disabled={saving}>
                 {saving ? d.saving : d.save}
               </button>
             </div>

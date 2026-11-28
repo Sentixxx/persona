@@ -9,6 +9,7 @@ import {
   type ExecutionPoolView,
   type SessionSummary,
 } from "./api";
+import { BrandMark, inferBrand } from "./BrandMark";
 import type { Dict } from "./i18n";
 import { IconPlay } from "./Icons";
 
@@ -94,10 +95,10 @@ export function SessionsView({ d, sessions, pools, defaultAgentPool, onReload, o
 
   return (
     <div className="page-scroll">
-      <div style={{ maxWidth: 980, margin: "0 auto", display: "flex", flexDirection: "column", gap: 18 }}>
-        <form className="surface-card" onSubmit={handleLaunch}>
-          <div className="surface-head">
-            <span className="surface-title">{d.launchFromPool}</span>
+      <div className="content-wrap">
+        <form onSubmit={handleLaunch} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div className="section-header">
+            <div className="section-heading">{d.launchFromPool}</div>
             {preview && (
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 <span className={`pill ${preview.verdict.level === "blocked" ? "red" : "green"}`}>
@@ -110,7 +111,12 @@ export function SessionsView({ d, sessions, pools, defaultAgentPool, onReload, o
                       : preview.spec.channel}
                   </span>
                 )}
-                {preview.spec.model && <span className="pill mono">{preview.spec.model}</span>}
+                {preview.spec.model && (
+                  <span className="pill mono">
+                    <BrandMark brand={inferBrand([preview.spec.model, preview.spec.runtime])} size={11} />
+                    {preview.spec.model}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -132,72 +138,66 @@ export function SessionsView({ d, sessions, pools, defaultAgentPool, onReload, o
             </label>
           </div>
 
-          <label className="field">
-            <span className="field-label">{d.promptLabel}</span>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input
               className="field-input"
               placeholder={d.promptPlaceholder}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
             />
-          </label>
-
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <button
               type="submit"
-              className="btn accent"
+              className="btn primary"
               disabled={launching || !poolId || !preview?.machine || preview.verdict.level === "blocked"}
             >
-              <IconPlay size={13} />
+              <IconPlay size={12} />
               {launching ? d.launching : d.launchBtn}
             </button>
           </div>
         </form>
 
-        {sessions.length === 0 ? (
-          <div className="empty-state">
-            <strong style={{ fontSize: 15, color: "var(--ink)" }}>{d.noSessionsTitle}</strong>
-            <p style={{ margin: 0, maxWidth: 440 }}>{d.noSessionsDesc}</p>
+        <section>
+          <div className="section-header">
+            <div className="section-heading">
+              {d.sessionsTitle} ({sessions.length})
+            </div>
           </div>
-        ) : (
-          <div className="cards-grid">
-            {sessions.map((s) => (
-              <div key={`${s.machine_id}:${s.session_id}`} className="info-card">
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                    <span className={`status-dot ${s.state === "working" ? "green" : "amber"}`} />
-                    <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {s.title || s.name || s.session_id.slice(0, 10)}
-                    </strong>
+
+          {sessions.length === 0 ? (
+            <div className="empty-box" style={{ marginTop: 14 }}>
+              <strong style={{ fontSize: 14, color: "var(--ink)" }}>{d.noSessionsTitle}</strong>
+              <p style={{ margin: 0, maxWidth: 420, fontSize: 12.5 }}>{d.noSessionsDesc}</p>
+            </div>
+          ) : (
+            <div className="flat-list">
+              {sessions.map((s) => (
+                <div key={`${s.machine_id}:${s.session_id}`} className="flat-row">
+                  <div className="flat-row-left" style={{ flex: 1 }}>
+                    <BrandMark brand={inferBrand([s.model, s.agent, s.launcher])} size={18} tile tileSize={32} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <span className="flat-row-title">{s.title || s.name || s.session_id.slice(0, 10)}</span>
+                        <span className="pill mono">{s.machine_id}</span>
+                        {s.model && <span className="pill mono">{s.model}</span>}
+                      </div>
+                      {s.cwd && (
+                        <div className="flat-row-sub" style={{ fontFamily: "var(--font-mono)" }}>
+                          {s.cwd}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <span className={`pill ${s.state === "working" ? "green" : ""}`}>{s.state || "idle"}</span>
-                </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <span className="pill mono">{s.machine_id}</span>
-                  {s.model && <span className="pill mono">{s.model}</span>}
-                </div>
-                {s.cwd && (
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: "var(--ink-3)",
-                      fontFamily: "var(--font-mono)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {s.cwd}
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className={`pill ${s.state === "working" ? "green" : ""}`}>{s.state || "idle"}</span>
+                    <button className="btn danger sm" onClick={() => handleClose(s)}>
+                      {d.closeSession}
+                    </button>
                   </div>
-                )}
-                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "auto" }}>
-                  <button className="btn sm danger" onClick={() => handleClose(s)}>
-                    {d.closeSession}
-                  </button>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

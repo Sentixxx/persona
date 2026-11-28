@@ -17,6 +17,7 @@ import {
   type ExecutionPoolView,
   type MachineSummary,
 } from "./api";
+import { BrandMark, inferBrand, type BrandId } from "./BrandMark";
 import type { Dict } from "./i18n";
 import { IconBolt, IconChevron, IconGlobe, IconLaptop, IconPlay, IconPlus } from "./Icons";
 
@@ -41,8 +42,8 @@ interface DraftState {
   mode: AccessMode;
   member_mode: ExecutionPoolMemberMode;
   machines: string[];
-  cliTool: string; // claude | codex | agy | ...
-  provider: string; // managed gateway name (for gateway & api modes)
+  cliTool: string;
+  provider: string;
   model: string;
   effort: string;
   launcher: string;
@@ -56,18 +57,23 @@ interface DraftState {
   legacy_ref?: string;
 }
 
-const CLI_TOOLS = [
-  { id: "claude", label: "Claude Code", mark: "C", desc: "Anthropic CLI" },
-  { id: "codex", label: "Codex", mark: "X", desc: "OpenAI CLI" },
-  { id: "agy", label: "Antigravity", mark: "A", desc: "Gemini ACP" },
+const CLI_TOOLS: Array<{ id: string; label: string; brand: BrandId }> = [
+  { id: "claude", label: "Claude Code", brand: "claude" },
+  { id: "codex", label: "Codex", brand: "codex" },
+  { id: "agy", label: "Antigravity", brand: "agy" },
+  { id: "grok", label: "Grok", brand: "grok" },
 ];
 
 function detectAccessMode(p: ExecutionPoolView): AccessMode {
   if (p.kind === "api") return "api";
   const ch = p.spec?.channel || p.candidates?.[0]?.spec?.channel || "";
   if (isNativeChannel(ch)) return "local";
-  if (!ch && p.launcher && ["claude", "codex", "agy"].includes(p.launcher)) return "local";
+  if (!ch && p.launcher && ["claude", "codex", "agy", "grok"].includes(p.launcher)) return "local";
   return "gateway";
+}
+
+function poolBrand(p: ExecutionPoolView): BrandId | null {
+  return inferBrand([p.spec?.model, p.spec?.runtime, p.launcher, p.spec?.channel, p.name, p.id]);
 }
 
 function poolToDraft(p: ExecutionPoolView): DraftState {
@@ -125,7 +131,7 @@ function emptyDraft(execCatalog: ExecutionCatalog | null): DraftState {
     machines: [],
     cliTool: "claude",
     provider: managed[0]?.name || "",
-    model: "",
+    model: "claude-sonnet-4-6",
     effort: "high",
     launcher: "",
     speed: "",
@@ -220,6 +226,7 @@ export function PoolsView({
       if (draft.cliTool === "claude") return ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"];
       if (draft.cliTool === "codex") return ["gpt-5.4", "gpt-5.3-codex", "o4-mini"];
       if (draft.cliTool === "agy") return ["gemini-2.5-pro", "gemini-2.5-flash"];
+      if (draft.cliTool === "grok") return ["grok-4", "grok-3"];
       return [];
     }
     if (activeProviderObj?.models && activeProviderObj.models.length > 0) {
@@ -246,11 +253,7 @@ export function PoolsView({
   const handleModeSwitch = (nextMode: AccessMode) => {
     if (!draft || draft.mode === nextMode) return;
     if (nextMode === "local") {
-      updateDraft({
-        mode: "local",
-        cliTool: draft.cliTool || "claude",
-        launcher: "",
-      });
+      updateDraft({ mode: "local", cliTool: draft.cliTool || "claude", launcher: "" });
     } else if (nextMode === "gateway") {
       const prov = draft.provider || managedProviders[0]?.name || "";
       const provObj = managedProviders.find((c) => c.name === prov);
@@ -313,9 +316,7 @@ export function PoolsView({
     try {
       const isApi = draft.mode === "api";
       const channel =
-        draft.mode === "local"
-          ? `native:${draft.cliTool || "claude"}`
-          : draft.provider.trim();
+        draft.mode === "local" ? `native:${draft.cliTool || "claude"}` : draft.provider.trim();
       const runtime = isApi ? undefined : draft.cliTool.trim() || undefined;
       const launcher =
         draft.mode === "local"
@@ -417,6 +418,16 @@ export function PoolsView({
   };
 
   const currentView = pools.find((p) => p.id === draft?.id);
+  const draftBrand = draft
+    ? inferBrand([draft.model, draft.mode !== "api" ? draft.cliTool : "", draft.provider, draft.name, draft.id])
+    : null;
+
+  const modeHint =
+    draft?.mode === "local"
+      ? d.modeLocalDesc
+      : draft?.mode === "gateway"
+        ? d.modeGatewayDesc
+        : d.modeApiDesc;
 
   const effortChoices = [
     { id: "", label: d.effortAuto },
@@ -426,20 +437,20 @@ export function PoolsView({
     { id: "max", label: d.effortMax },
   ];
 
-  const modeBadge = (mode: AccessMode) => {
-    if (mode === "local") return { text: d.badgeLocal, cls: "green" };
-    if (mode === "api") return { text: d.badgeApi, cls: "ai" };
-    return { text: d.badgeGateway, cls: "accent" };
+  const slotBrand = (poolId?: string) => {
+    const p = pools.find((x) => x.id === poolId);
+    return p ? poolBrand(p) : null;
   };
 
   return (
     <div className="page-body">
-      {/* Quiet Top Default-Slot Ribbon */}
-      <div className="slots-ribbon">
-        <div className="slot-pill-group">
-          <span className="slot-pill-label">{d.slotChat}</span>
+      {/* Whisper-quiet Default Scenes Strip */}
+      <div className="scenes-bar">
+        <div className="scene-slot">
+          <span>{d.slotChat}</span>
+          <BrandMark brand={slotBrand(slots.chat)} size={13} />
           <select
-            className="slot-select"
+            className="inline-select"
             value={slots.chat || ""}
             onChange={(e) => handleSlotChange("chat", e.target.value)}
           >
@@ -452,10 +463,13 @@ export function PoolsView({
           </select>
         </div>
 
-        <div className="slot-pill-group">
-          <span className="slot-pill-label">{d.slotBg}</span>
+        <span style={{ color: "var(--line-strong)" }}>·</span>
+
+        <div className="scene-slot">
+          <span>{d.slotBg}</span>
+          <BrandMark brand={slotBrand(slots.background)} size={13} />
           <select
-            className="slot-select"
+            className="inline-select"
             value={slots.background || ""}
             onChange={(e) => handleSlotChange("background", e.target.value)}
           >
@@ -468,10 +482,13 @@ export function PoolsView({
           </select>
         </div>
 
-        <div className="slot-pill-group">
-          <span className="slot-pill-label">{d.slotAgent}</span>
+        <span style={{ color: "var(--line-strong)" }}>·</span>
+
+        <div className="scene-slot">
+          <span>{d.slotAgent}</span>
+          <BrandMark brand={slotBrand(slots.agent)} size={13} />
           <select
-            className="slot-select"
+            className="inline-select"
             value={slots.agent || ""}
             onChange={(e) => handleSlotChange("agent", e.target.value)}
           >
@@ -485,20 +502,20 @@ export function PoolsView({
         </div>
       </div>
 
-      {/* Main Two-Column Pool Workbench */}
+      {/* Flat Two-Column Master-Detail */}
       <div className="pools-split">
         <aside className="pools-rail">
           <div className="rail-head">
             <div className="rail-head-top">
-              <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-2)" }}>
+              <span style={{ fontSize: 12, fontWeight: 560, color: "var(--ink-2)" }}>
                 {pools.length} {d.poolsCount}
               </span>
               <button className="btn primary sm" onClick={handleCreateNew}>
-                <IconPlus size={13} />
+                <IconPlus size={12} />
                 <span>{d.newPool}</span>
               </button>
             </div>
-            <div className="segmented" style={{ width: "100%", justifyContent: "space-between" }}>
+            <div className="filter-tabs">
               {(
                 [
                   ["all", d.all],
@@ -509,8 +526,7 @@ export function PoolsView({
               ).map(([k, label]) => (
                 <button
                   key={k}
-                  style={{ flex: 1, padding: "0 4px" }}
-                  className={filter === k ? "active" : ""}
+                  className={`filter-tab${filter === k ? " active" : ""}`}
                   onClick={() => setFilter(k)}
                 >
                   {label}
@@ -522,31 +538,27 @@ export function PoolsView({
           <div className="rail-list">
             {filteredPools.map((p) => {
               const mode = detectAccessMode(p);
-              const badge = modeBadge(mode);
               const isSaturated = mode !== "api" && (p.max_concurrent_tasks ?? 0) > 0 && p.available_slots === 0;
               const dotCls =
-                mode === "api" ? "ai" : isSaturated ? "amber" : p.ready_machines.length > 0 ? "green" : "ring";
+                mode === "api" ? "violet" : isSaturated ? "amber" : p.ready_machines.length > 0 ? "green" : "ring";
               const active = !draft?.isNew && selectedId === p.id;
+              const modeWord = mode === "local" ? d.filterLocal : mode === "api" ? d.filterApi : p.spec?.channel || d.filterGateway;
               return (
-                <button key={p.id} className={`pool-item${active ? " active" : ""}`} onClick={() => handleSelectPool(p)}>
-                  <div className="pool-item-top">
-                    <span className={`status-dot ${dotCls}`} />
-                    <span className="pool-item-name">{p.name || p.id}</span>
-                    <span className={`pill ${badge.cls}`} style={{ marginLeft: "auto", fontSize: 10.5, height: 19 }}>
-                      {badge.text}
-                    </span>
+                <button key={p.id} className={`pool-row${active ? " active" : ""}`} onClick={() => handleSelectPool(p)}>
+                  <BrandMark brand={poolBrand(p)} size={16} tile tileSize={30} />
+                  <div className="pool-row-body">
+                    <div className="pool-row-name">{p.name || p.id}</div>
+                    <div className="pool-row-sub">
+                      {modeWord} · {p.spec?.model || p.launcher || p.id}
+                    </div>
                   </div>
-                  <div className="pool-item-meta">
-                    <span className="pool-item-model">
-                      {p.spec?.model || (mode === "local" ? p.spec?.runtime || p.launcher : p.spec?.channel) || p.id}
-                    </span>
-                    <span>
-                      {mode === "api"
-                        ? p.spec?.channel || "API"
-                        : (p.max_concurrent_tasks ?? 0) > 0
-                          ? `${p.active_tasks}/${p.max_concurrent_tasks}`
-                          : `${p.ready_machines.length} ${d.readyCount}`}
-                    </span>
+                  <div className="pool-row-right">
+                    {mode !== "api" && (p.max_concurrent_tasks ?? 0) > 0 && (
+                      <span>
+                        {p.active_tasks}/{p.max_concurrent_tasks}
+                      </span>
+                    )}
+                    <span className={`status-dot ${dotCls}`} />
                   </div>
                 </button>
               );
@@ -554,12 +566,12 @@ export function PoolsView({
           </div>
         </aside>
 
-        {/* Right Centered Editor Canvas */}
-        <section className="pool-editor-scroll">
-          <div className="pool-editor-inner">
+        {/* Right Flat Detail Sheet */}
+        <section className="detail-scroll">
+          <div className="detail-inner">
             {!draft ? (
-              <div className="empty-state" style={{ marginTop: 32 }}>
-                <strong style={{ fontSize: 15, color: "var(--ink)" }}>{d.newPool}</strong>
+              <div className="empty-box" style={{ marginTop: 32 }}>
+                <strong style={{ fontSize: 14.5, color: "var(--ink)" }}>{d.newPool}</strong>
                 <button className="btn primary" onClick={handleCreateNew}>
                   <IconPlus size={14} />
                   {d.newPool}
@@ -568,54 +580,59 @@ export function PoolsView({
             ) : (
               <>
                 {/* Hero Header */}
-                <div className="editor-hero">
-                  <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-                    <input
-                      className="editor-title-input"
-                      value={draft.name}
-                      placeholder={draft.isNew ? d.createNewTitle : draft.id}
-                      onChange={(e) => updateDraft({ name: e.target.value })}
-                    />
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                      {!draft.isNew ? (
-                        <span className="pill mono">{draft.id}</span>
-                      ) : (
-                        <input
-                          className="field-input mono"
-                          style={{ width: 210, height: 28, fontSize: 12 }}
-                          placeholder="pool-id（如 claude-local）"
-                          value={draft.id}
-                          onChange={(e) =>
-                            updateDraft({ id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })
-                          }
-                        />
-                      )}
-                      <span className={`pill ${draft.materialized ? "green" : "amber"}`}>
-                        {draft.materialized ? d.badgeSaved : d.badgeLegacy}
-                      </span>
-                      {dirty && <span className="pill amber">{d.unsaved}</span>}
+                <div className="detail-hero">
+                  <div className="detail-hero-left">
+                    <BrandMark brand={draftBrand} size={22} tile tileSize={42} />
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                      <input
+                        className="detail-title-input"
+                        value={draft.name}
+                        placeholder={draft.isNew ? d.createNewTitle : draft.id}
+                        onChange={(e) => updateDraft({ name: e.target.value })}
+                      />
+                      <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                        {!draft.isNew ? (
+                          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--ink-3)" }}>
+                            {draft.id}
+                          </span>
+                        ) : (
+                          <input
+                            className="field-input mono"
+                            style={{ width: 196, height: 26, fontSize: 12 }}
+                            placeholder="pool-id（如 claude-local）"
+                            value={draft.id}
+                            onChange={(e) =>
+                              updateDraft({ id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })
+                            }
+                          />
+                        )}
+                        <span className={`pill ${draft.materialized ? "" : "amber"}`}>
+                          {draft.materialized ? d.badgeSaved : d.badgeLegacy}
+                        </span>
+                        {dirty && <span className="pill amber">{d.unsaved}</span>}
+                      </div>
                     </div>
                   </div>
 
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     {!draft.isNew && (
-                      <button className="btn" onClick={handleTestResolve} disabled={resolving}>
-                        <IconPlay size={13} />
+                      <button className="btn sm" onClick={handleTestResolve} disabled={resolving}>
+                        <IconPlay size={12} />
                         {resolving ? d.testing : d.testDispatch}
                       </button>
                     )}
                     {draft.isNew && pools.length > 0 && (
-                      <button className="btn quiet" onClick={() => handleSelectPool(pools[0])}>
+                      <button className="btn quiet sm" onClick={() => handleSelectPool(pools[0])}>
                         {d.cancel}
                       </button>
                     )}
                     {!draft.isNew && draft.materialized && (
-                      <button className="btn danger" onClick={handleDelete} disabled={saving}>
+                      <button className="btn danger sm" onClick={handleDelete} disabled={saving}>
                         {draft.legacy_ref ? d.revertLegacy : d.delete}
                       </button>
                     )}
                     <button
-                      className="btn accent"
+                      className="btn primary sm"
                       onClick={handleSave}
                       disabled={saving || (!dirty && !draft.isNew && draft.materialized)}
                     >
@@ -626,7 +643,7 @@ export function PoolsView({
 
                 {/* Inline Test Dispatch Result */}
                 {resolveRes && (
-                  <div className={`resolve-panel${resolveRes.verdict.level === "blocked" ? " blocked" : ""}`}>
+                  <div className={`resolve-strip${resolveRes.verdict.level === "blocked" ? " blocked" : ""}`}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <strong style={{ fontSize: 12.5 }}>{d.resolveResult}</strong>
@@ -650,7 +667,7 @@ export function PoolsView({
                       {allMachines.length > 0 && (
                         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                           <select
-                            className="slot-select"
+                            className="inline-select"
                             value={preferredMachine}
                             onChange={(e) => setPreferredMachine(e.target.value)}
                           >
@@ -667,7 +684,7 @@ export function PoolsView({
                         </div>
                       )}
                     </div>
-                    <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 12.5, color: "var(--ink-2)" }}>
+                    <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 12, color: "var(--ink-2)" }}>
                       {resolveRes.machine && (
                         <span>
                           {d.targetMachine}：<strong style={{ color: "var(--ink)" }}>{resolveRes.machine}</strong>
@@ -699,94 +716,81 @@ export function PoolsView({
                   </div>
                 )}
 
-                {/* 1. Visual 3-Mode Access Selector */}
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  <div className="field-label">{d.modeSection}</div>
-                  <div className="mode-grid">
-                    <button
-                      type="button"
-                      className={`mode-card${draft.mode === "local" ? " active" : ""}`}
-                      onClick={() => handleModeSwitch("local")}
-                    >
-                      <div className="mode-card-head">
-                        <span className="mode-icon local">
-                          <IconLaptop size={15} />
-                        </span>
-                        <span>{d.modeLocalTitle}</span>
-                      </div>
-                      <div className="mode-card-desc">{d.modeLocalDesc}</div>
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`mode-card${draft.mode === "gateway" ? " active" : ""}`}
-                      onClick={() => handleModeSwitch("gateway")}
-                    >
-                      <div className="mode-card-head">
-                        <span className="mode-icon gateway">
-                          <IconGlobe size={15} />
-                        </span>
-                        <span>{d.modeGatewayTitle}</span>
-                      </div>
-                      <div className="mode-card-desc">{d.modeGatewayDesc}</div>
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`mode-card${draft.mode === "api" ? " active" : ""}`}
-                      onClick={() => handleModeSwitch("api")}
-                    >
-                      <div className="mode-card-head">
-                        <span className="mode-icon api">
-                          <IconBolt size={15} />
-                        </span>
-                        <span>{d.modeApiTitle}</span>
-                      </div>
-                      <div className="mode-card-desc">{d.modeApiDesc}</div>
-                    </button>
+                {/* Row 1: Access Mode */}
+                <div className="prop-row">
+                  <div className="prop-label">
+                    <div className="prop-label-title">{d.modeSection}</div>
+                    <div className="prop-label-desc">{modeHint}</div>
+                  </div>
+                  <div className="prop-control">
+                    <div className="segmented" style={{ alignSelf: "flex-start" }}>
+                      <button
+                        type="button"
+                        className={draft.mode === "local" ? "active" : ""}
+                        onClick={() => handleModeSwitch("local")}
+                      >
+                        <IconLaptop size={13} />
+                        {d.modeLocalTitle}
+                      </button>
+                      <button
+                        type="button"
+                        className={draft.mode === "gateway" ? "active" : ""}
+                        onClick={() => handleModeSwitch("gateway")}
+                      >
+                        <IconGlobe size={13} />
+                        {d.modeGatewayTitle}
+                      </button>
+                      <button
+                        type="button"
+                        className={draft.mode === "api" ? "active" : ""}
+                        onClick={() => handleModeSwitch("api")}
+                      >
+                        <IconBolt size={13} />
+                        {d.modeApiTitle}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                {/* 2. Model / Tool / Provider Configuration */}
-                <div className="surface-card">
-                  {/* CLI Tool Tiles for Local Login or Gateway */}
-                  {draft.mode !== "api" && (
-                    <div className="field">
-                      <span className="field-label">{d.cliTool}</span>
-                      <div className="cli-grid">
+                {/* Row 2: CLI Tool (with official brand SVGs) */}
+                {draft.mode !== "api" && (
+                  <div className="prop-row">
+                    <div className="prop-label">
+                      <div className="prop-label-title">{d.cliTool}</div>
+                      <div className="prop-label-desc">
+                        {draft.mode === "local" ? "直接使用机器上的原生登录态" : "驱动网关所用的本地 CLI"}
+                      </div>
+                    </div>
+                    <div className="prop-control">
+                      <div className="brand-chip-row">
                         {CLI_TOOLS.map((tool) => {
                           const active = draft.cliTool === tool.id;
                           return (
                             <button
                               key={tool.id}
                               type="button"
-                              className={`cli-tile${active ? " active" : ""}`}
+                              className={`brand-chip${active ? " active" : ""}`}
                               onClick={() => updateDraft({ cliTool: tool.id, launcher: "" })}
                             >
-                              <span className={`cli-badge ${tool.id}`}>{tool.mark}</span>
-                              <div>
-                                <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>{tool.label}</div>
-                                <div style={{ fontSize: 11, color: "var(--ink-3)" }}>{tool.desc}</div>
-                              </div>
+                              <BrandMark brand={tool.brand} size={16} />
+                              <span>{tool.label}</span>
                             </button>
                           );
                         })}
                       </div>
                     </div>
-                  )}
+                  </div>
+                )}
 
-                  {/* Provider selector for Gateway & Direct API modes */}
-                  {draft.mode !== "local" && (
-                    <div className="field">
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <span className="field-label">{d.providerLabel}</span>
-                        <button type="button" className="btn quiet sm" onClick={onOpenProviders}>
-                          + {d.addProvider}
-                        </button>
-                      </div>
-                      {managedProviders.length === 0 ? (
-                        <div style={{ fontSize: 12.5, color: "var(--ink-3)" }}>{d.noProviderHint}</div>
-                      ) : (
+                {/* Row 3: Provider / Gateway */}
+                {draft.mode !== "local" && (
+                  <div className="prop-row">
+                    <div className="prop-label">
+                      <div className="prop-label-title">{d.providerLabel}</div>
+                      <div className="prop-label-desc">统一管理的反代网关或官方 API</div>
+                    </div>
+                    <div className="prop-control">
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                         <select
                           className="field-select"
                           value={draft.provider}
@@ -809,133 +813,156 @@ export function PoolsView({
                             <option value={draft.provider}>{draft.provider}</option>
                           )}
                         </select>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Model & Effort */}
-                  <div className="form-grid-2">
-                    <label className="field">
-                      <span className="field-label">{d.modelLabel}</span>
-                      <input
-                        className="field-input mono"
-                        list="core-pool-models"
-                        value={draft.model}
-                        placeholder={d.modelPlaceholder}
-                        onChange={(e) => updateDraft({ model: e.target.value })}
-                      />
-                      <datalist id="core-pool-models">
-                        {modelSuggestions.map((m) => (
-                          <option key={m} value={m} />
-                        ))}
-                      </datalist>
-                    </label>
-
-                    <div className="field">
-                      <span className="field-label">{d.effortLabel}</span>
-                      <div className="pill-picker">
-                        {effortChoices.map((ef) => (
-                          <button
-                            key={ef.id || "auto"}
-                            type="button"
-                            className={`pick-pill${draft.effort === ef.id ? " active" : ""}`}
-                            onClick={() => updateDraft({ effort: ef.id })}
-                          >
-                            {ef.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. Machines Scope & Concurrency (Node modes only) */}
-                {draft.mode !== "api" && (
-                  <div className="surface-card">
-                    <div className="surface-head">
-                      <div>
-                        <div className="surface-title">{d.machinesScope}</div>
-                        <div className="surface-sub">
-                          {allMachines.length === 0
-                            ? d.noMachinesHint
-                            : `${currentView?.ready_machines.length ?? 0} / ${allMachines.length} ${d.readyCount}`}
-                        </div>
-                      </div>
-                      <div className="segmented">
-                        <button
-                          type="button"
-                          className={draft.member_mode === "auto_matching" ? "active" : ""}
-                          onClick={() => updateDraft({ member_mode: "auto_matching" })}
-                        >
-                          {d.autoMatching}
+                        <button type="button" className="btn sm" onClick={onOpenProviders}>
+                          + {d.addProvider}
                         </button>
-                        <button
-                          type="button"
-                          className={draft.member_mode === "explicit" ? "active" : ""}
-                          onClick={() => updateDraft({ member_mode: "explicit" })}
-                        >
-                          {d.explicitMachines}
-                        </button>
-                      </div>
-                    </div>
-
-                    {draft.member_mode === "explicit" && allMachines.length > 0 && (
-                      <div className="pill-picker">
-                        {allMachines.map((m) => {
-                          const selected = draft.machines.includes(m.id);
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              className={`pick-pill${selected ? " active" : ""}`}
-                              onClick={() => {
-                                const next = selected
-                                  ? draft.machines.filter((x) => x !== m.id)
-                                  : [...draft.machines, m.id];
-                                updateDraft({ machines: next });
-                              }}
-                            >
-                              <span className={`status-dot ${m.online ? "green" : "ring"}`} />
-                              <span>{m.name}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div
-                      className="surface-head"
-                      style={{ borderTop: "1px solid var(--line)", paddingTop: 14 }}
-                    >
-                      <div>
-                        <div className="surface-title">{d.concurrency}</div>
-                        <div className="surface-sub">{d.concurrencyHint}</div>
-                      </div>
-                      <div className="pill-picker">
-                        {[0, 1, 2, 4, 8].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            className={`pick-pill${draft.max_concurrent_tasks === n ? " active" : ""}`}
-                            onClick={() => updateDraft({ max_concurrent_tasks: n })}
-                          >
-                            {n === 0 ? d.unlimited : `${n}`}
-                          </button>
-                        ))}
                       </div>
                     </div>
                   </div>
                 )}
 
-                {/* 4. Collapsible Advanced Options */}
-                <div className="surface-card">
-                  <button type="button" className="drawer-toggle" onClick={() => setAdvOpen((o) => !o)}>
+                {/* Row 4: Model + Quick-pick Brand Chips */}
+                <div className="prop-row">
+                  <div className="prop-label">
+                    <div className="prop-label-title">{d.modelLabel}</div>
+                    <div className="prop-label-desc">点选常用模型或直接输入模型 ID</div>
+                  </div>
+                  <div className="prop-control">
+                    <input
+                      className="field-input mono"
+                      value={draft.model}
+                      placeholder={d.modelPlaceholder}
+                      onChange={(e) => updateDraft({ model: e.target.value })}
+                    />
+                    {modelSuggestions.length > 0 && (
+                      <div className="quick-picks">
+                        {modelSuggestions.map((m) => {
+                          const active = draft.model === m;
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              className={`quick-pick${active ? " active" : ""}`}
+                              onClick={() => updateDraft({ model: m })}
+                            >
+                              <BrandMark brand={inferBrand([m])} size={12} />
+                              <span>{m}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Row 5: Thinking Effort */}
+                <div className="prop-row">
+                  <div className="prop-label">
+                    <div className="prop-label-title">{d.effortLabel}</div>
+                  </div>
+                  <div className="prop-control">
+                    <div className="segmented" style={{ alignSelf: "flex-start" }}>
+                      {effortChoices.map((ef) => (
+                        <button
+                          key={ef.id || "auto"}
+                          type="button"
+                          className={draft.effort === ef.id ? "active" : ""}
+                          onClick={() => updateDraft({ effort: ef.id })}
+                        >
+                          {ef.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Row 6: Machines & Concurrency (Node modes only) */}
+                {draft.mode !== "api" && (
+                  <>
+                    <div className="prop-row">
+                      <div className="prop-label">
+                        <div className="prop-label-title">{d.machinesScope}</div>
+                        <div className="prop-label-desc">
+                          {allMachines.length === 0
+                            ? d.noMachinesHint
+                            : `${currentView?.ready_machines.length ?? 0} / ${allMachines.length} ${d.readyCount}`}
+                        </div>
+                      </div>
+                      <div className="prop-control">
+                        <div className="segmented" style={{ alignSelf: "flex-start" }}>
+                          <button
+                            type="button"
+                            className={draft.member_mode === "auto_matching" ? "active" : ""}
+                            onClick={() => updateDraft({ member_mode: "auto_matching" })}
+                          >
+                            {d.autoMatching}
+                          </button>
+                          <button
+                            type="button"
+                            className={draft.member_mode === "explicit" ? "active" : ""}
+                            onClick={() => updateDraft({ member_mode: "explicit" })}
+                          >
+                            {d.explicitMachines}
+                          </button>
+                        </div>
+                        {draft.member_mode === "explicit" && allMachines.length > 0 && (
+                          <div className="quick-picks">
+                            {allMachines.map((m) => {
+                              const selected = draft.machines.includes(m.id);
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  className={`quick-pick${selected ? " active" : ""}`}
+                                  onClick={() => {
+                                    const next = selected
+                                      ? draft.machines.filter((x) => x !== m.id)
+                                      : [...draft.machines, m.id];
+                                    updateDraft({ machines: next });
+                                  }}
+                                >
+                                  <span className={`status-dot ${m.online ? "green" : "ring"}`} />
+                                  <span>{m.name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="prop-row">
+                      <div className="prop-label">
+                        <div className="prop-label-title">{d.concurrency}</div>
+                        <div className="prop-label-desc">{d.concurrencyHint}</div>
+                      </div>
+                      <div className="prop-control">
+                        <div className="segmented" style={{ alignSelf: "flex-start" }}>
+                          {[0, 1, 2, 4, 8].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              className={draft.max_concurrent_tasks === n ? "active" : ""}
+                              onClick={() => updateDraft({ max_concurrent_tasks: n })}
+                            >
+                              {n === 0 ? d.unlimited : String(n)}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* Collapsible Advanced Drawer */}
+                <div>
+                  <button type="button" className="drawer-btn" onClick={() => setAdvOpen((o) => !o)}>
                     <span>{d.advancedDrawer}</span>
                     <IconChevron open={advOpen} />
                   </button>
 
                   {advOpen && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 15, paddingTop: 4 }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14, paddingBottom: 16 }}>
                       <div className="form-grid-2">
                         <label className="field">
                           <span className="field-label">{d.description}</span>
@@ -995,7 +1022,6 @@ export function PoolsView({
                         </label>
                       )}
 
-                      {/* Fallback Candidates */}
                       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                           <span className="field-label">{d.fallbackCandidates}</span>
@@ -1056,7 +1082,6 @@ export function PoolsView({
                         ))}
                       </div>
 
-                      {/* Revision History */}
                       <div style={{ borderTop: "1px solid var(--line)", paddingTop: 12 }}>
                         <div className="field-label" style={{ marginBottom: 8 }}>
                           {d.rollbackTitle}
@@ -1064,21 +1089,10 @@ export function PoolsView({
                         {rollbacks.length === 0 ? (
                           <div style={{ fontSize: 12, color: "var(--ink-3)" }}>{d.noRollbacks}</div>
                         ) : (
-                          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                          <div className="flat-list">
                             {rollbacks.slice(0, 5).map((rb) => (
-                              <div
-                                key={rb.revision}
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  justifyContent: "space-between",
-                                  fontSize: 12,
-                                  padding: "7px 11px",
-                                  borderRadius: 9,
-                                  background: "var(--field)",
-                                }}
-                              >
-                                <span>
+                              <div key={rb.revision} className="flat-row" style={{ padding: "8px 4px" }}>
+                                <span style={{ fontSize: 12 }}>
                                   <strong>#{rb.revision}</strong> · {rb.action} {rb.pool || ""} ·{" "}
                                   <span style={{ color: "var(--ink-3)" }}>{new Date(rb.at).toLocaleString()}</span>
                                 </span>
