@@ -14,6 +14,7 @@ import (
 //
 //	GET    /api/v1/execution/pools              all effective pools (materialized + lazily synthesized legacy) and rollback points
 //	GET    /api/v1/execution/pools/{id}         one pool by id or alias
+//	PUT    /api/v1/execution/pools/slots        update the 3 default pool slots (chat, background, agent) and dual-sync legacy purposes
 //	PUT    /api/v1/execution/pools/{id}         create, update, or materialize a pool (optional "revision"); {ok, pool, revision}
 //	DELETE /api/v1/execution/pools/{id}         remove a materialized pool (?revision=); {ok, revision}
 //	POST   /api/v1/execution/pools/rollback     restore a rollback point ({revision?}); {ok, revision}
@@ -68,6 +69,20 @@ func (s *Service) executionPoolRoutes() {
 		view := s.buildExecutionPoolView(r.Context(), ep, s.execDecl(r.Context()))
 		apierr.WriteJSON(w, view)
 	})
+
+	s.handle("PUT /api/v1/execution/pools/slots", full(func(w http.ResponseWriter, r *http.Request) {
+		var in proto.ExecutionPoolDefaultSlots
+		if err := decodeBody(w, r, &in, 1<<12); err != nil {
+			writeBodyErr(w, err, err)
+			return
+		}
+		slots, err := s.saveExecutionPoolSlots(r.Context(), in)
+		out := map[string]any{}
+		if err == nil {
+			out["default_slots"] = slots
+		}
+		changed(w, r, err, out)
+	}))
 
 	s.handle("PUT /api/v1/execution/pools/{id}", full(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

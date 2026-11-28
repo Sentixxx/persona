@@ -799,6 +799,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			Speed             string             `json:"speed"`
 			PermissionMode    string             `json:"permission_mode"`
 			Tier              string             `json:"tier"`
+			Pool              string             `json:"pool"`
 			Host              string             `json:"host"` // agy (the Antigravity companion) or an engine host; "": the hub's choice (start_host.go)
 			Worktree          struct {
 				Branch string `json:"branch"`
@@ -824,6 +825,26 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if a.Host = strings.TrimSpace(a.Host); checkStartHostName(a.Host) != nil {
 			return "", fmt.Errorf("%w; no agent was started", checkStartHostName(a.Host))
+		}
+		if a.Pool = strings.TrimSpace(a.Pool); a.Pool != "" {
+			tmp := PlanTask{
+				Pool:       a.Pool,
+				Machine:    strings.TrimSpace(a.Machine),
+				Launcher:   strings.TrimSpace(a.Launcher),
+				Model:      strings.TrimSpace(a.Model),
+				Effort:     strings.TrimSpace(a.Effort),
+				Speed:      strings.TrimSpace(a.Speed),
+				Permission: a.PermissionMode,
+			}
+			if err := s.applyTaskPool(ctx, &tmp); err != nil {
+				return "", fmt.Errorf("%w; no agent was started", err)
+			}
+			a.Machine = tmp.Machine
+			a.Launcher = tmp.Launcher
+			a.Model = tmp.Model
+			a.Effort = tmp.Effort
+			a.Speed = tmp.Speed
+			a.PermissionMode = tmp.Permission
 		}
 		am, ok := s.machineByName(ctx, a.Machine)
 		if !ok {
@@ -929,7 +950,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		// The admission gate refuses a too-busy computer before the user is asked to approve anything.
 		gated, _ := run["launcher"].(string)
-		if err := s.checkAgentStart(ctx, am.ID, s.startLauncher(ctx, gated)); err != nil {
+		if err := s.checkAgentStartInPool(ctx, am.ID, s.startLauncher(ctx, gated), a.Pool); err != nil {
 			s.savePlacement(ctx, decision)
 			return "", fmt.Errorf("%w; no agent was started", err)
 		}
@@ -1127,7 +1148,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// Last look on the machine it will really start on (a health detour may have changed am): re-check and hold
 		// its admission slot across the session.start call.
 		final, _ := params["launcher"].(string)
-		release, err := s.admitAgentStart(sctx, am.ID, s.startLauncher(ctx, final))
+		release, err := s.admitAgentStartInPool(sctx, am.ID, s.startLauncher(ctx, final), a.Pool)
 		if err != nil {
 			s.savePlacement(ctx, decision)
 			failBeforeStart(err.Error())

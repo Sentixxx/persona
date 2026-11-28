@@ -49,9 +49,16 @@ export interface ExecutionPoolRevision {
   ids: string[];
 }
 
+export interface ExecutionPoolDefaultSlots {
+  chat?: string;
+  background?: string;
+  agent?: string;
+}
+
 export interface ExecutionPoolCatalogView {
   revision: number;
   pools: ExecutionPoolView[];
+  default_slots?: ExecutionPoolDefaultSlots;
   rollbacks: ExecutionPoolRevision[];
 }
 
@@ -117,4 +124,10 @@ export const resolveExecutionPool = (req: ExecutionPoolResolveRequest) =>
   api<ExecutionPoolResolveResult>("/execution/pools/resolve", {
     method: "POST",
     json: req,
+  });
+
+export const saveExecutionPoolSlots = (slots: ExecutionPoolDefaultSlots) =>
+  api<{ ok: boolean; default_slots: ExecutionPoolDefaultSlots; revision: number }>("/execution/pools/slots", {
+    method: "PUT",
+    json: slots,
   });

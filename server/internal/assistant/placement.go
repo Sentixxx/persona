@@ -224,7 +224,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 	cfg := s.admissionSettings(ctx)
 	direction := s.taskDirection(ctx, t)
 	launcher := s.startLauncher(ctx, t.Launcher)
-	lim := s.limitsFor(ctx, t.Machine, direction, t.Project, cfg).withLauncher(cfg, launcher)
+	lim := s.withPoolLimit(ctx, s.limitsFor(ctx, t.Machine, direction, t.Project, cfg).withLauncher(cfg, launcher), t.Pool, launcher)
 	if stage == placementReport {
 		s.admission.mu.Lock()
 		s.placementViolationLocked(placementOf(ctx), t.Machine, direction, lim)
@@ -248,7 +248,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 			}
 			from, _ := s.machineByName(ctx, t.Machine)
 			s.reroutePlanTask(ctx, t, from, alt, violation.Text(s.lang(ctx)))
-			lim = s.limitsFor(ctx, t.Machine, direction, t.Project, cfg).withLauncher(cfg, launcher)
+			lim = s.withPoolLimit(ctx, s.limitsFor(ctx, t.Machine, direction, t.Project, cfg).withLauncher(cfg, launcher), t.Pool, launcher)
 		}
 		if stage == placementPreflight {
 			return nil, nil

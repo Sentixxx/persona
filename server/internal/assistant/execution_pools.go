@@ -31,6 +31,7 @@ const (
 	execPoolsKey       = "execution.pools"        // []storedExecutionPool
 	execPoolStateKey   = "execution.pools.state"  // execPoolState
 	execPoolLedgerKey  = "execution.pools.ledger" // []ledgerExecutionPool
+	execPoolSlotsKey   = "execution.pools.slots"  // proto.ExecutionPoolDefaultSlots
 	maxExecPools       = 64
 	maxPoolPoints      = 10
 	maxPoolCandidates  = 6
@@ -521,6 +522,20 @@ func (s *Service) effectiveExecutionPools(ctx context.Context) []effectivePool {
 	}
 
 	// 2. Lazy auto-migration from direct-API model_config.* purposes → api pools.
+	// Skip synthesizing duplicates for legacy purposes that simply mirror the configured background API slot.
+	var bgSlotSpec *proto.ExecutionSpec
+	if st := s.store(); st != nil {
+		var slots proto.ExecutionPoolDefaultSlots
+		if _, err := memoSetting(ctx, st, execPoolSlotsKey, &slots); err == nil && slots.Background != "" {
+			for _, ep := range out {
+				if ep.materialized && ep.config.ID == slots.Background && ep.config.Kind == proto.ExecutionPoolAPI {
+					spec := ep.config.Spec.Trimmed()
+					bgSlotSpec = &spec
+					break
+				}
+			}
+		}
+	}
 	for _, purposeID := range []string{"kb", "inbox.triage", "agent.delegate", "translate"} {
 		legacyRef := "purpose:" + purposeID
 		if takenLegacyRef[legacyRef] {
@@ -536,18 +551,22 @@ func (s *Service) effectiveExecutionPools(ctx context.Context) []effectivePool {
 			continue
 		}
 		channel := strings.TrimPrefix(provider, "launcher.")
+		spec := proto.ExecutionSpec{
+			Channel: channel,
+			Model:   strings.TrimSpace(rec.Binding.Model),
+			Effort:  strings.TrimSpace(rec.Binding.Effort),
+		}
+		if bgSlotSpec != nil && spec.Channel == bgSlotSpec.Channel && spec.Model == bgSlotSpec.Model && spec.Effort == bgSlotSpec.Effort {
+			continue
+		}
 		cfg := normalizePoolConfig(proto.ExecutionPoolConfig{
 			ID:          proto.ExecutionPoolID(poolID),
 			Name:        purposeID,
 			Description: "Auto-migrated from legacy " + purposeID + " model configuration.",
 			Kind:        proto.ExecutionPoolAPI,
-			Spec: proto.ExecutionSpec{
-				Channel: channel,
-				Model:   strings.TrimSpace(rec.Binding.Model),
-				Effort:  strings.TrimSpace(rec.Binding.Effort),
-			},
-			Source:    proto.PoolSourceLegacyPurpose,
-			LegacyRef: legacyRef,
+			Spec:        spec,
+			Source:      proto.PoolSourceLegacyPurpose,
+			LegacyRef:   legacyRef,
 		})
 		takenID[cfg.ID.String()] = true
 		takenLegacyRef[legacyRef] = true
@@ -740,10 +759,165 @@ func (s *Service) executionPoolCatalogView(ctx context.Context) (proto.Execution
 		})
 	}
 	return proto.ExecutionPoolCatalogView{
-		Revision:  state.Revision,
-		Pools:     pools,
-		Rollbacks: rollbacks,
+		Revision:     state.Revision,
+		Pools:        pools,
+		DefaultSlots: s.effectivePoolSlots(ctx, effective),
+		Rollbacks:    rollbacks,
 	}, nil
+}
+
+// effectivePoolSlots resolves the 3 default pool slots (chat, background, agent), falling back to sensible
+// existing pools when a slot has not been explicitly configured yet.
+func (s *Service) effectivePoolSlots(ctx context.Context, effective []effectivePool) proto.ExecutionPoolDefaultSlots {
+	var stored proto.ExecutionPoolDefaultSlots
+	if st := s.store(); st != nil {
+		if _, err := st.Setting(ctx, execPoolSlotsKey, &stored); err != nil {
+			s.logf("execution: read %s: %v", execPoolSlotsKey, err)
+		}
+	}
+	byID := make(map[proto.ExecutionPoolID]proto.ExecutionPoolConfig, len(effective))
+	var firstNode, firstAPI proto.ExecutionPoolID
+	for _, ep := range effective {
+		byID[ep.config.ID] = ep.config
+		if ep.config.Kind == proto.ExecutionPoolNode && firstNode == "" {
+			firstNode = ep.config.ID
+		}
+		if ep.config.Kind == proto.ExecutionPoolAPI && firstAPI == "" {
+			firstAPI = ep.config.ID
+		}
+	}
+	pick := func(current proto.ExecutionPoolID, wantKind proto.ExecutionPoolKind, preferred ...proto.ExecutionPoolID) proto.ExecutionPoolID {
+		if current != "" {
+			if cfg, ok := byID[current]; ok && (wantKind == "" || cfg.Kind == wantKind) {
+				return current
+			}
+		}
+		for _, id := range preferred {
+			if cfg, ok := byID[id]; ok && (wantKind == "" || cfg.Kind == wantKind) {
+				return id
+			}
+		}
+		if wantKind == proto.ExecutionPoolNode {
+			return firstNode
+		}
+		if wantKind == proto.ExecutionPoolAPI {
+			return firstAPI
+		}
+		return cmp.Or(firstAPI, firstNode)
+	}
+	return proto.ExecutionPoolDefaultSlots{
+		Chat:       pick(stored.Chat, proto.ExecutionPoolNode, "core", "assistant"),
+		Background: pick(stored.Background, "", "api-kb", "api-inbox-triage"),
+		Agent:      pick(stored.Agent, proto.ExecutionPoolNode, "dev", "core"),
+	}
+}
+
+// saveExecutionPoolSlots validates and saves the 3 default pool slots, dual-writing compatible legacy
+// model_config.* records so background jobs and legacy callers follow the chosen pools seamlessly.
+func (s *Service) saveExecutionPoolSlots(ctx context.Context, in proto.ExecutionPoolDefaultSlots) (proto.ExecutionPoolDefaultSlots, error) {
+	s.models.mu.Lock()
+	defer s.models.mu.Unlock()
+
+	st := s.store()
+	if st == nil {
+		return proto.ExecutionPoolDefaultSlots{}, errors.New("settings store is unavailable")
+	}
+	resolveSlot := func(raw proto.ExecutionPoolID, requireNode bool) (effectivePool, bool, error) {
+		id := strings.TrimSpace(raw.String())
+		if id == "" {
+			return effectivePool{}, false, nil
+		}
+		ep, ok := s.lookupEffectivePool(ctx, id)
+		if !ok {
+			return effectivePool{}, false, errPoolNotFound
+		}
+		if requireNode && ep.config.Kind != proto.ExecutionPoolNode {
+			return effectivePool{}, false, i18n.Err("assistant-execution.err_pool_not_node", i18n.Args{"pool": ep.config.ID.String()})
+		}
+		return ep, true, nil
+	}
+
+	chatPool, hasChat, err := resolveSlot(in.Chat, true)
+	if err != nil {
+		return proto.ExecutionPoolDefaultSlots{}, err
+	}
+	bgPool, hasBg, err := resolveSlot(in.Background, false)
+	if err != nil {
+		return proto.ExecutionPoolDefaultSlots{}, err
+	}
+	agentPool, hasAgent, err := resolveSlot(in.Agent, true)
+	if err != nil {
+		return proto.ExecutionPoolDefaultSlots{}, err
+	}
+
+	saved := proto.ExecutionPoolDefaultSlots{}
+	if hasChat {
+		saved.Chat = chatPool.config.ID
+	}
+	if hasBg {
+		saved.Background = bgPool.config.ID
+	}
+	if hasAgent {
+		saved.Agent = agentPool.config.ID
+	}
+	if err := st.PutSetting(ctx, execPoolSlotsKey, saved); err != nil {
+		return proto.ExecutionPoolDefaultSlots{}, err
+	}
+
+	// Best-effort dual-sync to legacy model_config.* purposes so existing background jobs and apps follow.
+	if hasChat {
+		s.syncPoolToLegacyPurposes(ctx, chatPool.config, []string{"assistant"})
+	}
+	if hasAgent {
+		s.syncPoolToLegacyPurposes(ctx, agentPool.config, []string{"agent.new"})
+	}
+	if hasBg && bgPool.config.Kind == proto.ExecutionPoolAPI {
+		s.syncPoolToLegacyPurposes(ctx, bgPool.config, []string{"kb", "inbox.triage", "agent.delegate", "translate"})
+	}
+
+	return s.effectivePoolSlots(ctx, s.effectiveExecutionPools(ctx)), nil
+}
+
+func (s *Service) syncPoolToLegacyPurposes(ctx context.Context, p proto.ExecutionPoolConfig, purposeIDs []string) {
+	st := s.store()
+	if st == nil {
+		return
+	}
+	cands := poolCandidates(p)
+	if len(cands) == 0 {
+		return
+	}
+	c0 := cands[0]
+	var provider string
+	if p.Kind == proto.ExecutionPoolNode {
+		launcher := cmp.Or(strings.TrimSpace(c0.Launcher), strings.TrimSpace(c0.Spec.Runtime))
+		if launcher == "" {
+			return
+		}
+		provider = "launcher." + launcher
+	} else {
+		channel := strings.TrimSpace(c0.Spec.Channel)
+		if channel == "" {
+			return
+		}
+		provider = channel
+	}
+	for _, purposeID := range purposeIDs {
+		var rec modelRecord
+		if _, err := st.Setting(ctx, modelRecordKey(purposeID), &rec); err != nil {
+			s.logf("execution: read legacy %s for pool sync: %v", purposeID, err)
+			continue
+		}
+		next := ModelBinding{
+			Provider:  provider,
+			Model:     strings.TrimSpace(c0.Spec.Model),
+			Effort:    strings.TrimSpace(c0.Spec.Effort),
+			ConfigDir: rec.Binding.ConfigDir,
+		}
+		if err := s.saveModelRecord(ctx, purposeID, rec.Revision, next); err != nil {
+			s.logf("execution: sync pool %s -> model_config.%s: %v", p.ID, purposeID, err)
+		}
+	}
 }
 
 func (s *Service) buildExecutionPoolView(ctx context.Context, ep effectivePool, decl execDecl) proto.ExecutionPoolView {

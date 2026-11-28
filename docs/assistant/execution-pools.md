@@ -44,16 +44,29 @@ rows (preserving the empty-table invariant for `db.CopyTables`):
 4. Combination verdict quality (`allowed` before `notice`, native before bridged).
 5. Declared candidate order, then higher known headroom, then machine ID.
 
-`PlanTask.Pool` (`task_plan`) optionally names a pool ID or alias. When set, Persona resolves the target computer and
-launch defaults from the pool (using an explicit `machine` as `sticky_machine` when given, while explicit `launcher`,
-`model`, `effort`, `speed`, and `permission` on the task still win). Tasks that omit `pool` behave unchanged.
+`PlanTask.Pool` (`task_plan`) and `agent_start.pool` optionally name a pool ID or alias. When set, Persona resolves
+the target computer and launch defaults from the pool (using an explicit `machine` or the previous todo's machine via
+`continues` as `sticky_machine` when given, while explicit `launcher`, `model`, `effort`, `speed`, and `permission` on
+the task still win). Pools with `max_concurrent_tasks > 0` also enforce their concurrency cap through the admission gate
+(`withPoolLimit`), queueing saturated plan tasks until a slot frees up. Tasks that omit `pool` behave unchanged.
+
+## Default pool slots
+
+Three top-level slots simplify day-to-day selection (`GET /api/v1/execution/pools` -> `default_slots`, updated via
+`PUT /api/v1/execution/pools/slots`):
+
+- `chat` (node pool) — dual-syncs legacy `model_config.assistant`.
+- `background` (API or node pool) — when set to an API pool, dual-syncs legacy `model_config.kb`, `inbox.triage`,
+  `agent.delegate`, and `translate`.
+- `agent` (node pool) — dual-syncs legacy `model_config.agent.new`.
 
 ## Routes
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/v1/execution/pools` | All effective pools (materialized and lazily synthesized) with readiness, active tasks, slots, and rollback points |
+| `GET /api/v1/execution/pools` | All effective pools (materialized and lazily synthesized) with readiness, active tasks, slots, default slots, and rollback points |
 | `GET /api/v1/execution/pools/{id}` | One pool by ID or alias |
+| `PUT /api/v1/execution/pools/slots` | Update default pool slots (`chat`, `background`, `agent`; full role) and dual-sync legacy `model_config.*` |
 | `PUT /api/v1/execution/pools/{id}` | Create, update, or materialize a pool (full role, optional `revision` check returning 409 on conflict) |
 | `DELETE /api/v1/execution/pools/{id}?revision=` | Delete a materialized pool (full role, 409 on stale revision) |
 | `POST /api/v1/execution/pools/rollback` | Restore a rollback point (`{revision?}`, newest if omitted; full role) |

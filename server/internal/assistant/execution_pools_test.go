@@ -318,3 +318,120 @@ func TestExecutionPoolResolveStickyFailoverAndTaskPlanHook(t *testing.T) {
 		t.Fatalf("read role PUT = %d %s, want 403", w.Code, w.Body.String())
 	}
 }
+
+func TestExecutionPoolDefaultSlotsStickyContinuesAndAdmissionCap(t *testing.T) {
+	s, f, _ := modelService(t)
+	mux := http.Handler(s)
+	ctx := context.Background()
+
+	f.devices = []Device{
+		{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"},
+		{ID: "m2", Name: "box-2", Online: true, Home: "/home/u2"},
+	}
+	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+		"m1": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
+		"m2": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", testChannel); code != 200 {
+		t.Fatalf("seed channel: %d %s", code, raw)
+	}
+	// Create one node pool (cap=1) and one API pool.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/coding", `{
+		"name":"Coding Pool","kind":"node","member_mode":"explicit","machines":["m1","m2"],
+		"spec":{"runtime":"codex","channel":"gw","model":"m1","effort":"high"},
+		"max_concurrent_tasks":1
+	}`); code != 200 {
+		t.Fatalf("seed coding pool: %d %s", code, raw)
+	}
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/bg-api", `{
+		"name":"Background API","kind":"api",
+		"spec":{"channel":"gw","model":"m1","effort":"low"}
+	}`); code != 200 {
+		t.Fatalf("seed bg-api pool: %d %s", code, raw)
+	}
+
+	// 1. Default slots infer sensible fallbacks before explicit save, and PUT /slots persists + dual-syncs legacy model_config.*.
+	code, body := launcherCall(t, mux, "GET", "/api/v1/execution/pools", "")
+	if code != 200 {
+		t.Fatalf("GET pools = %d %s", code, body)
+	}
+	var catalog proto.ExecutionPoolCatalogView
+	if err := json.Unmarshal([]byte(body), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if catalog.DefaultSlots.Chat != "coding" || catalog.DefaultSlots.Agent != "coding" || catalog.DefaultSlots.Background != "bg-api" {
+		t.Fatalf("inferred default_slots = %+v", catalog.DefaultSlots)
+	}
+
+	// Assigning an API pool to chat slot is rejected cleanly.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/slots", `{"chat":"bg-api"}`); code != 400 {
+		t.Fatalf("api pool in chat slot = %d %s, want 400", code, raw)
+	}
+
+	// Saving valid slots dual-writes legacy model_config.assistant, agent.new, and kb.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/slots", `{"chat":"coding","background":"bg-api","agent":"coding"}`); code != 200 {
+		t.Fatalf("PUT slots = %d %s", code, raw)
+	}
+	if rec, err := s.modelRecord(ctx, "assistant"); err != nil || rec.Binding.Provider != "launcher.gw-codex" || rec.Binding.Model != "m1" {
+		t.Fatalf("dual-sync assistant = %+v err=%v", rec, err)
+	}
+	if rec, err := s.modelRecord(ctx, "agent.new"); err != nil || rec.Binding.Provider != "launcher.gw-codex" || rec.Binding.Model != "m1" {
+		t.Fatalf("dual-sync agent.new = %+v err=%v", rec, err)
+	}
+	if rec, err := s.modelRecord(ctx, "kb"); err != nil || rec.Binding.Provider != "gw" || rec.Binding.Model != "m1" || rec.Binding.Effort != "low" {
+		t.Fatalf("dual-sync kb = %+v err=%v", rec, err)
+	}
+	// Dual-synced legacy API purposes must not spawn redundant api-* duplicates alongside bg-api.
+	code, body = launcherCall(t, mux, "GET", "/api/v1/execution/pools", "")
+	if code != 200 {
+		t.Fatalf("GET pools after slot sync = %d %s", code, body)
+	}
+	catalog = proto.ExecutionPoolCatalogView{}
+	if err := json.Unmarshal([]byte(body), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Pools) != 2 {
+		t.Fatalf("expected 2 pools (coding + bg-api) without redundant api-* duplicates, got %d (%+v)", len(catalog.Pools), catalog.Pools)
+	}
+
+	// 2. Sticky continuation: applyTaskPool prefers the previous todo's linked agent machine (m2).
+	s.todos.mu.Lock()
+	if s.todos.todos == nil {
+		s.todos.todos = map[string]*Todo{}
+	}
+	s.todos.todos["todo_prev"] = &Todo{
+		ID:     "todo_prev",
+		Agents: []TodoAgent{{MachineID: "m2", SessionID: "s_prev"}},
+	}
+	s.todos.mu.Unlock()
+	contTask := PlanTask{Pool: "coding", Continues: "todo_prev"}
+	if err := s.applyTaskPool(ctx, &contTask); err != nil {
+		t.Fatalf("applyTaskPool continues: %v", err)
+	}
+	if contTask.Machine != "m2" {
+		t.Fatalf("sticky continuation picked %q, want m2", contTask.Machine)
+	}
+
+	// 3. Pool concurrency cap integrates with admission limits + claimIfAllowed.
+	lim := s.withPoolLimit(ctx, admissionLimits{directionCap: 8}, "coding", "gw-codex")
+	if !lim.grouped || lim.group.Name != "pool:coding" || lim.group.Cap != 1 {
+		t.Fatalf("withPoolLimit = %+v", lim)
+	}
+	release1, why1 := s.claimIfAllowed(ctx, "m1", "", lim)
+	if why1 != nil {
+		t.Fatalf("first pool claim refused: %v", why1)
+	}
+	defer release1()
+	_, why2 := s.claimIfAllowed(ctx, "m2", "", lim)
+	if why2 == nil || why2.Key != admissionGroupFullKey {
+		t.Fatalf("second pool claim = %v, want %s", why2, admissionGroupFullKey)
+	}
+	release1()
+	release3, why3 := s.claimIfAllowed(ctx, "m2", "", lim)
+	if why3 != nil {
+		t.Fatalf("post-release pool claim refused: %v", why3)
+	}
+	release3()
+}

@@ -129,12 +129,25 @@ type ExecutionPoolRevision struct {
 	IDs []ExecutionPoolID `json:"ids"`
 }
 
+// ExecutionPoolDefaultSlots binds Persona Core's three system roles to execution pools.
+// Saving slots updates execution.pools.slots and dual-writes compatible legacy model_config.* records.
+type ExecutionPoolDefaultSlots struct {
+	// Chat is the default pool for main conversations and supervision.
+	Chat ExecutionPoolID `json:"chat,omitempty"`
+	// Background is the default pool for background processing (triage, KB, summaries, translation).
+	Background ExecutionPoolID `json:"background,omitempty"`
+	// Agent is the default pool for new coding Agents when no explicit pool is chosen.
+	Agent ExecutionPoolID `json:"agent,omitempty"`
+}
+
 // ExecutionPoolCatalogView is GET /api/v1/execution/pools.
 type ExecutionPoolCatalogView struct {
 	// Revision is the current materialized pool catalog revision.
 	Revision int64 `json:"revision"`
 	// Pools contains all effective pools (materialized plus lazily synthesized legacy pools), sorted by ID.
 	Pools []ExecutionPoolView `json:"pools"`
+	// DefaultSlots maps Core's three primary roles (chat, background, agent) to pools.
+	DefaultSlots ExecutionPoolDefaultSlots `json:"default_slots"`
 	// Rollbacks lists available rollback points, newest first.
 	Rollbacks []ExecutionPoolRevision `json:"rollbacks"`
 }

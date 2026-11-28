@@ -191,6 +191,7 @@ var modelRoutes = []string{
 	"DELETE /api/v1/execution/pools/{id}",
 	"POST /api/v1/execution/pools/rollback",
 	"POST /api/v1/execution/pools/resolve",
+	"PUT /api/v1/execution/pools/slots",
 	"GET /api/v1/assistant/conversations/{id}/model/last-good", // a conversation's last known good execution (execution_lastgood.go)
 	"POST /api/v1/assistant/conversations/{id}/model/restore",
 	"GET /api/v1/launchers",

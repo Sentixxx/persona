@@ -1,0 +1,308 @@
+// Typed REST client for Persona Core Hub (/api/v1/*).
+
+const TOKEN_KEY = "persona_core_panel_token";
+
+export function getStoredToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredToken(token: string) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public body?: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+}
+
+async function req<T>(path: string, opts: { method?: string; json?: unknown; token?: string } = {}): Promise<T> {
+  const token = opts.token ?? getStoredToken();
+  const headers: Record<string, string> = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (opts.json !== undefined) headers["Content-Type"] = "application/json";
+
+  const res = await fetch(`/api/v1${path}`, {
+    method: opts.method ?? "GET",
+    headers,
+    body: opts.json !== undefined ? JSON.stringify(opts.json) : undefined,
+  });
+
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text };
+  }
+  if (!res.ok) {
+    const msg = typeof data.error === "string" && data.error ? data.error : `HTTP ${res.status}`;
+    throw new ApiError(res.status, msg, data);
+  }
+  return data as T;
+}
+
+// ── Wire types ──────────────────────────────────────────────────────────────
+
+export interface HealthView {
+  ok: boolean;
+  version?: string;
+  edition?: string;
+  features?: string[];
+}
+
+export interface ExecutionSpec {
+  runtime?: string;
+  channel?: string;
+  model?: string;
+  effort?: string;
+}
+
+export type ExecutionPoolKind = "node" | "api";
+export type ExecutionPoolMemberMode = "auto_matching" | "explicit";
+export type ExecutionPoolSource = "explicit" | "legacy_tier" | "legacy_purpose";
+
+export interface ExecutionPoolCandidate {
+  spec?: ExecutionSpec;
+  launcher?: string;
+  speed?: string;
+  permission_mode?: string;
+}
+
+export interface ExecutionPoolConfig {
+  id: string;
+  name?: string;
+  description?: string;
+  kind?: ExecutionPoolKind;
+  member_mode?: ExecutionPoolMemberMode;
+  machines?: string[];
+  spec?: ExecutionSpec;
+  launcher?: string;
+  speed?: string;
+  permission_mode?: string;
+  candidates?: ExecutionPoolCandidate[];
+  aliases?: string[];
+  max_concurrent_tasks?: number;
+  source?: ExecutionPoolSource;
+  legacy_ref?: string;
+  updated?: string;
+}
+
+export interface ExecutionPoolView extends ExecutionPoolConfig {
+  materialized: boolean;
+  ready_machines: string[];
+  active_tasks: number;
+  available_slots: number;
+}
+
+export interface ExecutionPoolDefaultSlots {
+  chat?: string;
+  background?: string;
+  agent?: string;
+}
+
+export interface ExecutionPoolRevision {
+  revision: number;
+  at: string;
+  action: string;
+  pool?: string;
+  ids: string[];
+}
+
+export interface ExecutionPoolCatalogView {
+  revision: number;
+  pools: ExecutionPoolView[];
+  default_slots?: ExecutionPoolDefaultSlots;
+  rollbacks: ExecutionPoolRevision[];
+}
+
+export interface CombinationReason {
+  code: string;
+  dimension?: string;
+  text: string;
+}
+
+export interface CombinationVerdict {
+  spec: ExecutionSpec;
+  level: "allowed" | "notice" | "blocked";
+  tier?: string;
+  protocol?: string;
+  wire_model?: string;
+  wire_effort?: string;
+  launcher?: string;
+  recommended: boolean;
+  reasons?: CombinationReason[];
+}
+
+export interface ExecutionPoolCandidateCheck {
+  machine?: string;
+  online?: boolean;
+  candidate: number;
+  launcher?: string;
+  spec?: ExecutionSpec;
+  level: "allowed" | "notice" | "blocked";
+  headroom_known?: boolean;
+  headroom_percent?: number;
+  reason?: string;
+}
+
+export interface ExecutionPoolResolveResult {
+  pool_id: string;
+  pool_name?: string;
+  kind: ExecutionPoolKind;
+  machine?: string;
+  sticky_hit?: boolean;
+  candidate: number;
+  of: number;
+  spec: ExecutionSpec;
+  launcher?: string;
+  speed?: string;
+  permission_mode?: string;
+  reason: string;
+  verdict: CombinationVerdict;
+  active_tasks: number;
+  max_concurrent_tasks?: number;
+  saturated?: boolean;
+  checks?: ExecutionPoolCandidateCheck[];
+}
+
+export interface RuntimeCapability {
+  runtime: string;
+  protocols?: string[];
+  effort_via?: string;
+  efforts?: string[];
+  live_switch?: string[];
+  managed?: boolean;
+}
+
+export interface ChannelModel {
+  canonical: string;
+  name?: string;
+  efforts?: string[];
+  default_effort?: string;
+}
+
+export interface ChannelSupply {
+  name: string;
+  display_name?: string;
+  kind: "native" | "managed" | "external_shell";
+  runtimes?: string[];
+  endpoints?: string[];
+  models?: ChannelModel[];
+  aliases?: string[];
+}
+
+export interface MachineReadiness {
+  machine: string;
+  name?: string;
+  online: boolean;
+  known: boolean;
+  runtimes?: string[];
+  channels?: string[];
+}
+
+export interface ExecutionCatalog {
+  runtimes: RuntimeCapability[];
+  channels: ChannelSupply[];
+  machines: MachineReadiness[];
+  aliases: Array<{ launcher: string; spec: ExecutionSpec }>;
+}
+
+export interface MachineSummary {
+  id: string;
+  name?: string;
+  online?: boolean;
+  reachable?: boolean;
+  os?: string;
+  arch?: string;
+  home?: string;
+  version?: string;
+}
+
+export interface SessionSummary {
+  session_id: string;
+  machine_id: string;
+  name?: string;
+  title?: string;
+  cwd?: string;
+  agent?: string;
+  launcher?: string;
+  model?: string;
+  state?: string;
+  updated_at?: string;
+}
+
+// ── API calls ───────────────────────────────────────────────────────────────
+
+export const fetchHealth = () => req<HealthView>("/health");
+
+export const fetchPools = (token?: string) => req<ExecutionPoolCatalogView>("/execution/pools", { token });
+
+export const savePool = (pool: ExecutionPoolConfig, revision?: number) =>
+  req<{ ok: boolean; pool: ExecutionPoolConfig; revision: number }>(`/execution/pools/${encodeURIComponent(pool.id)}`, {
+    method: "PUT",
+    json: { ...pool, ...(revision !== undefined ? { revision } : {}) },
+  });
+
+export const deletePool = (id: string, revision: number) =>
+  req<{ ok: boolean; revision: number }>(
+    `/execution/pools/${encodeURIComponent(id)}?revision=${encodeURIComponent(String(revision))}`,
+    { method: "DELETE" },
+  );
+
+export const rollbackPools = (revision?: number) =>
+  req<{ ok: boolean; revision: number }>("/execution/pools/rollback", {
+    method: "POST",
+    json: revision !== undefined ? { revision } : {},
+  });
+
+export const resolvePool = (body: { pool: string; sticky_machine?: string; spec_override?: ExecutionSpec }) =>
+  req<ExecutionPoolResolveResult>("/execution/pools/resolve", {
+    method: "POST",
+    json: body,
+  });
+
+export const savePoolSlots = (slots: ExecutionPoolDefaultSlots) =>
+  req<{ ok: boolean; default_slots: ExecutionPoolDefaultSlots; revision: number }>("/execution/pools/slots", {
+    method: "PUT",
+    json: slots,
+  });
+
+export const fetchCatalog = () => req<ExecutionCatalog>("/execution/catalog");
+
+export const fetchMachines = () => req<{ machines: MachineSummary[] }>("/machines");
+
+export const fetchSessions = () => req<{ sessions: SessionSummary[] }>("/sessions");
+
+export const startSession = (payload: {
+  machine_id: string;
+  cwd: string;
+  prompt?: string;
+  launcher?: string;
+  model?: string;
+  effort?: string;
+  speed?: string;
+  permission_mode?: string;
+}) =>
+  req<Record<string, unknown>>("/sessions", {
+    method: "POST",
+    json: payload,
+  });
+
+export const closeSession = (machineId: string, sessionId: string) =>
+  req<Record<string, unknown>>(`/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}/close`, {
+    method: "POST",
+  });
