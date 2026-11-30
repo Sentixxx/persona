@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { registeredModules, type ModulePageProps } from "../../core/module-host";
 import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
-import type { StatusMarkState } from "../../lib/types";
+import type { Session, StatusMarkState } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ChatView } from "../../views/chat/ChatView";
@@ -157,6 +157,51 @@ function SessionCard({ view, onDrillDown, onMoveState }: SessionCardProps) {
   );
 }
 
+function hubSessionToState(s: Session): SessionTreeState {
+  const st = (s.state || s.status || "").toLowerCase();
+  if (st === "needs_you" || st === "waiting_approval") return "needs_you";
+  if (st === "waiting" || st === "idle") return "waiting";
+  if (st === "done" || st === "completed" || st === "offline") return "completed";
+  if (st === "error" || st === "failed") return "failed";
+  return "active";
+}
+
+function hubSessionToTreeView(s: Session): SessionTreeView {
+  const state = hubSessionToState(s);
+  return {
+    node: {
+      machine_id: s.machine_id,
+      session_id: s.session_id,
+      root_machine_id: s.machine_id,
+      root_session_id: s.session_id,
+      depth: 0,
+      kind: "session",
+      title: s.title || s.cwd || s.session_id,
+      state,
+      workspace: {
+        mode: "shared_ro",
+        path: s.cwd || "",
+        auto_commit: false,
+      },
+      policy: {
+        max_depth: 3,
+        max_active_children: 4,
+        max_tree_active: 12,
+        allow_write: true,
+        allow_outbound: false,
+      },
+    },
+    rollup: {
+      total: 1,
+      active: state === "active" ? 1 : 0,
+      waiting: state === "waiting" ? 1 : 0,
+      in_review: state === "in_review" ? 1 : 0,
+      needs_you: state === "needs_you" ? 1 : 0,
+      completed: state === "completed" ? 1 : 0,
+    },
+  };
+}
+
 export function SessionTreeWorkspace({
   path,
   onToggleSidebar,
@@ -164,6 +209,14 @@ export function SessionTreeWorkspace({
 }: ModulePageProps & { adapter?: AssistantSessionAdapter }) {
   const adapter = useMemo(() => customAdapter ?? createHubSessionTreeAdapter(), [customAdapter]);
   const assistantState = useStore((s) => s.assistant);
+  const machines = useStore((s) => s.machines);
+  const sessionsByMachine = useStore((s) => s.sessions);
+  const sessionSummaries = useStore((s) => s.sessionSummaries);
+
+  const defaultMachineId = useMemo(
+    () => machines.find((m) => m.online)?.id ?? machines[0]?.id ?? "local",
+    [machines],
+  );
 
   const [trees, setTrees] = useState<SessionTreeView[]>([]);
   const [pools, setPools] = useState<ExecutionPoolSummary[]>([]);
@@ -219,7 +272,34 @@ export function SessionTreeWorkspace({
     void refresh();
   }, [refresh]);
 
-  const resolved = useMemo(() => resolveRoutePath(trees, path), [trees, path]);
+  // Merge persisted hierarchical trees with live Hub standalone sessions so standalone chats
+  // without Project/Issue appear naturally alongside multi-level trees.
+  const persistedKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of trees) {
+      for (const n of flattenTree(t)) set.add(nodeKey(n));
+    }
+    return set;
+  }, [trees]);
+
+  const allTrees = useMemo(() => {
+    const merged: SessionTreeView[] = [...trees];
+    const seen = new Set<string>(persistedKeys);
+    const liveList: Session[] = [
+      ...Object.values(sessionsByMachine).flat(),
+      ...sessionSummaries,
+    ];
+    for (const s of liveList) {
+      if (!s.machine_id || !s.session_id || s.deleted || s.assistant) continue;
+      const k = `${s.machine_id}/${s.session_id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      merged.push(hubSessionToTreeView(s));
+    }
+    return merged;
+  }, [trees, persistedKeys, sessionsByMachine, sessionSummaries]);
+
+  const resolved = useMemo(() => resolveRoutePath(allTrees, path), [allTrees, path]);
   const currentView = resolved?.view ?? null;
   const currentNode = currentView?.node ?? null;
   const currentRootTree = resolved?.tree ?? null;
@@ -251,14 +331,14 @@ export function SessionTreeWorkspace({
   }, [currentNode?.machine_id, currentNode?.session_id]);
 
   const filteredRoots = useMemo(() => {
-    return trees.filter((t) => {
+    return allTrees.filter((t) => {
       const hasKids = (t.children?.length ?? 0) > 0;
       if (rootFilter === "aggregated") return hasKids;
       if (rootFilter === "standalone") return !hasKids;
       if (rootFilter === "review") return (t.rollup.in_review ?? 0) > 0 || t.node.state === "in_review";
       return true;
     });
-  }, [trees, rootFilter]);
+  }, [allTrees, rootFilter]);
 
   const byColumn = useMemo(() => {
     const grouped: Record<KanbanColumnId, SessionTreeView[]> = {
@@ -304,7 +384,7 @@ export function SessionTreeWorkspace({
     const sid = `sess-${Date.now().toString(36).slice(-4)}`;
     try {
       const created = await adapter.registerRoot({
-        machine_id: "macbook",
+        machine_id: defaultMachineId,
         session_id: sid,
         kind: rootKind,
         title: rootTitle.trim() || `新会话 ${sid}`,
@@ -324,6 +404,17 @@ export function SessionTreeWorkspace({
   const handleSpawn = async () => {
     if (!currentNode) return;
     try {
+      // Auto-promote a standalone live Hub session into a persisted root before spawning its first child.
+      if (!persistedKeys.has(nodeKey(currentNode))) {
+        await adapter.registerRoot({
+          machine_id: currentNode.machine_id,
+          session_id: currentNode.session_id,
+          kind: currentNode.kind,
+          title: currentNode.title,
+          workspace: currentNode.workspace,
+          policy: currentNode.policy,
+        });
+      }
       const created = await adapter.spawnChild({
         parent_machine_id: currentNode.machine_id,
         parent_session_id: currentNode.session_id,
@@ -493,20 +584,9 @@ export function SessionTreeWorkspace({
               </Button>
             </>
           ) : (
-            <>
-              <Button
-                tone="secondary"
-                size="sm"
-                icon="layers"
-                onClick={() => navigate({ name: "settings" })}
-                className="hidden sm:inline-flex"
-              >
-                能力池
-              </Button>
-              <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
-                新建会话
-              </Button>
-            </>
+            <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
+              新建会话
+            </Button>
           )}
         </div>
       </header>
@@ -633,7 +713,7 @@ export function SessionTreeWorkspace({
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
-                    ["all", `全部 (${trees.length})`],
+                    ["all", `全部 (${allTrees.length})`],
                     ["aggregated", "多级聚合"],
                     ["standalone", "独立会话"],
                     ["review", "待审查"],

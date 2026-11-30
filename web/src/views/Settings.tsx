@@ -22,13 +22,9 @@ import { setTheme, useTheme, type Theme } from "./theme";
 import { Group, Row, Pill, RowConfirm, SettingsHint, Switch } from "./settings/SettingsParts";
 import { SettingsChapter, SettingsTocLayout } from "./settings/SettingsToc";
 import { LanguageRow } from "./settings/LanguageRow";
-import { AgentIconStyleRows, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SidebarUsageRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker } from "./settings/LookSettings";
-import { UsageSettingsRow } from "./settings/UsageSettingsRow";
-import { setNeedsYouAutoOpen, useNeedsYouAutoOpen } from "../lib/needs-you-auto-open";
+import { AgentIconStyleRows, FontRows, PhoneNavRow, SidebarIconsRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker } from "./settings/LookSettings";
 import { setReplyMotionEnabled, useReplyMotionSetting } from "../ui/stream/motion";
-import { setAgentDetails, useAgentDetails } from "../lib/context-usage";
 import { setConfirmationEnabled, useApprovalConfirmation } from "../lib/approval-confirmation";
-import { setSidebarTerminals, useSidebarTerminals } from "../lib/sidebar-terminals";
 import { HubList } from "./Hubs";
 import { useDisconnect } from "./DisconnectBrowser";
 import { SavedPrompts } from "./settings/SavedPrompts";
@@ -40,16 +36,10 @@ import { ChannelAliasNote, ChannelAliasPill, launcherWriteFailed } from "./setti
 import { HiddenAgentDirs } from "./settings/HiddenAgentDirs";
 import { HerdrSessions } from "./settings/HerdrSessions";
 import { AgentSettings } from "./settings/AgentSettings";
-import { SidebarPagesGroup } from "./settings/SidebarPages";
-import { StartPageGroup } from "./settings/StartPage";
-import { AgentsDisplayRow } from "./settings/AgentsDisplayRow";
 import { AssistantSettings } from "./settings/AssistantSettings";
 import { PersonaPicker } from "./assistant/PersonaPicker";
-import { TriageSettings } from "./settings/TriageSettings";
-import { TranslationSettings } from "./settings/TranslationSettings";
 import { ShortcutSettings } from "./settings/ShortcutSettings";
 import { NotificationSettings } from "./settings/NotificationSettings";
-import { DesktopSettings } from "./settings/DesktopSettings";
 import { DevModeRows } from "./settings/DevModeSettings";
 import { ChannelList, ChannelPage } from "./settings/Channels";
 import { ConnectDevice } from "./settings/ConnectDevice";
@@ -71,8 +61,6 @@ import { dropImportLink, importLinkHeld, onImportLink } from "../lib/import-link
 import { linkable } from "../lib/provider-link";
 import { ProviderLinkCopy } from "./settings/ProviderLinkCopy";
 import { builtinRows, loadLaunchers, rcFilesOf, rcGroups, syncStateText, type LauncherSync } from "../lib/launcher-list";
-import { TerminalModeRow } from "./settings/TerminalModeSetting";
-import { AgentOpenRow } from "./settings/AgentOpenSetting";
 import { ADVANCED_HUB_TABS, AGENT_KINDS, ASSISTANT_TABS, categoryState, FROM_LIST, INTEGRATIONS_SETTINGS_REGISTRATION, integrationChildState, integrationParent, isAdvancedHubTab, isCoreTab, isModuleTab, itemIsPage, itemState, navGroups, openedFromSub, redirectLegacySettings, settingsAt, settingsHref, SENT_SUB, stepsToList, tabInfo, TAB_INFO, type AgentTab, type SettingsSection, type Tab } from "./settings/nav";
 import { decodeIntegrationsRoute, integrationHref, integrationManager, integrationScope, isIntegrationDetailRoute, isIntegrationTab, isLegacyIntegrationTab, readIntegrationsAddress, type IntegrationsRoute, type IntegrationView } from "./settings/integrations-route";
 import { useOtherIntegrationsMode } from "./settings/integrations-mode";
@@ -558,14 +546,14 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const pageAnimation = { animation: `fade-up 320ms ${EASE} both` };
   const tabBody = restoreHref ? <Loading /> : (
     <>
-              {tab === "general" && <General onModel={() => pick("models", "translate", "model-config")} />}
+              {tab === "general" && <General />}
               {tab === "appearance" && <Appearance />}
               {tab === "messaging" && <Suspense fallback={<Loading />}><MessagesSettings /></Suspense>}
               {tab === "advanced" && <Advanced onPick={pick} />}
               {advancedChild && !phone && (
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
-              {tab === "persona" && <AssistantProfile manager={linkedManager} onTriageModel={() => pick("models", "agent.triage", "model-config")} />}
+              {tab === "persona" && <AssistantProfile manager={linkedManager} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
                   <PersonaPicker onExtensions={() => pick("extensions")} />
@@ -599,7 +587,6 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               </>}
               {tab === "agents" && <>
                 <SettingsChapter id="agents-general" title={t("settings-toc.agents_general")}>
-                  <Group title={t("settings.agent_preferences")} anchor="agents-display"><AgentsDisplayRow /></Group>
                   <HiddenAgentDirs />
                   <HerdrSessions />
                 </SettingsChapter>
@@ -1004,8 +991,7 @@ function Appearance() {
   );
 }
 
-function General({ onModel }: { onModel: () => void }) {
-  const autoOpenNeedsYou = useNeedsYouAutoOpen();
+function General() {
   const replyMotion = useReplyMotionSetting();
   const features = moduleFeaturesSource();
 
@@ -1017,34 +1003,16 @@ function General({ onModel }: { onModel: () => void }) {
           <Row label={t("settings.reply_motion")} hint={t("settings.reply_motion_hint")} wrapHint anchor="reply-motion">
             <Switch on={replyMotion} onChange={setReplyMotionEnabled} label={t("settings.reply_motion")} />
           </Row>
-          <RecentChatsRow />
-          <SidebarUsageRow />
-          <UsageSettingsRow />
-          <Row label={t("settings.needs_you_auto_open")} hint={t("settings.needs_you_auto_open_hint")} wrapHint stackOnNarrow anchor="needs-you-auto-open">
-            <Switch on={autoOpenNeedsYou} onChange={setNeedsYouAutoOpen} label={t("settings.needs_you_auto_open")} />
-          </Row>
         </Group>
-
-        <DesktopSettings />
-        <StartPageGroup />
-        <SidebarPagesGroup />
       </SettingsChapter>
 
-      <SettingsChapter id="general-features" title={t("settings-toc.general_features")}>
-        {features && (
+      {features && (
+        <SettingsChapter id="general-features" title={t("settings-toc.general_features")}>
           <div className="mb-6">
             <Suspense fallback={<Loading />}><ModuleFeaturesForm source={features} /></Suspense>
           </div>
-        )}
-
-        <section id="settings-translation" className="scroll-mt-4">
-          <TranslationSettings onConfigure={onModel} />
-        </section>
-      </SettingsChapter>
-
-      <SettingsChapter id="general-agents" title={t("settings.agent_preferences")} showHeading={false}>
-        <AgentPreferences />
-      </SettingsChapter>
+        </SettingsChapter>
+      )}
 
       <SettingsChapter id="general-hub-about" title={t("settings-toc.general_hub_about")}>
         <HubList />
@@ -1062,7 +1030,7 @@ function General({ onModel }: { onModel: () => void }) {
   );
 }
 
-/** Settings › Advanced: approvals and hub management. Appearance controls live in the dedicated Appearance tab. */
+/** Settings › Advanced: approvals and hub management. */
 function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
   const confirm = useApprovalConfirmation();
   return (
@@ -1072,43 +1040,20 @@ function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
           <Switch label={t("approval-impact.setting")} on={confirm} onChange={setConfirmationEnabled} />
         </Row>
       </Group>
-      <Group title={t("settings-nav.group_hub")}>
-        {ADVANCED_HUB_TABS.map(k => (
-          <Row key={k} {...TAB_INFO[k]} wrapHint onClick={() => onPick(k)} />
-        ))}
-      </Group>
+      {ADVANCED_HUB_TABS.length > 0 && (
+        <Group title={t("settings-nav.group_hub")}>
+          {ADVANCED_HUB_TABS.map(k => (
+            <Row key={k} {...TAB_INFO[k]} wrapHint onClick={() => onPick(k)} />
+          ))}
+        </Group>
+      )}
     </>
   );
 }
 
-/** The assistant's profile (the current assistant's): About me, memory, skills, scheduled tasks and where it runs, then
- *  session triage. Its avatar is the hub's (the Avatar page), and what was about this browser is under General. */
-function AssistantProfile({ onTriageModel, manager }: { onTriageModel: () => void; manager?: string }) {
-  return (
-    <>
-      <AssistantSettings bare manager={manager} />
-      <TriageSettings onModel={onTriageModel} />
-    </>
-  );
-}
-
-/** This browser's own switches for Agents (where they open, the terminal, the sidebar, the details shown). */
-function AgentPreferences() {
-  const workBrowserReady = useStore((s) => s.features.includes("sessions_dimensions"));
-  const sidebarTerminals = useSidebarTerminals();
-  const agentDetails = useAgentDetails();
-  return (
-    <Group title={t("settings.agent_preferences")} anchor="agent-preferences">
-      <AgentOpenRow />
-      <TerminalModeRow />
-      {!workBrowserReady && <Row label={t("settings.sidebar_terminals")} hint={t("settings.sidebar_terminals_hint")} wrapHint>
-        <Switch on={sidebarTerminals} onChange={setSidebarTerminals} label={t("settings.sidebar_terminals")} />
-      </Row>}
-      <Row label={t("context.details")} hint={t("context.details_hint")} wrapHint anchor="agent-details">
-        <Switch on={agentDetails} onChange={setAgentDetails} label={t("context.details")} />
-      </Row>
-    </Group>
-  );
+/** Minimal Core assistant profile (without pruned inbox/todo triage settings). */
+function AssistantProfile({ manager }: { manager?: string }) {
+  return <AssistantSettings bare manager={manager} />;
 }
 
 /** Settings › General's line under "Runs on": the computer by name; none yet ("" from the hub) says so; nothing before it is read. */
