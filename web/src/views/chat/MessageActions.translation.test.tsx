@@ -76,6 +76,7 @@ describe("one-click reply translation", () => {
       headers: { "X-Persona-Manager": "chosen-assistant" },
     }));
     expect(host.querySelector("[data-reply-translation] strong")?.textContent).toBe("reply");
+    expect(host.querySelector('[data-reply-translation="zh-Hans"][data-items="reply#0"]')).not.toBeNull();
     expect(host.querySelector("[data-original]")).toBeNull();
     expect(translationButton().getAttribute("aria-label")).toBe(t("chat-messageactions.show_original"));
     await settle(async () => translationButton().click());

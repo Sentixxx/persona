@@ -45,6 +45,15 @@ describe("where picked words sit in the transcript", () => {
     expect(rangeFor(document.body, a)).toBeNull();
   });
 
+  it("matches a literal shared by both versions only when it names one passage", () => {
+    const source = scope('<div data-items="m1"><p>Read ABC.</p></div>');
+    const anchor = anchorOf(select(source.querySelector("p")!.firstChild!, 5, 8))!;
+    const translated = scope('<div data-items="m1" data-reply-translation="zh-Hans"><p>请阅读 ABC。</p></div>');
+    expect(rangeFor(translated, anchor)?.toString()).toBe("ABC");
+    const repeated = scope('<div data-items="m1" data-reply-translation="zh-Hans"><p>查看 ABC 或重新加载 ABC。</p></div>');
+    expect(rangeFor(repeated, anchor)).toBeNull();
+  });
+
   it("anchors nothing for words outside a message or across two", () => {
     const s = scope('<div data-items="a"><p>first</p></div><div data-items="b"><p>second</p></div><p id="x">free</p>');
     const across = document.createRange();

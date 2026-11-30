@@ -14,7 +14,7 @@
 // checkbox over it (Picking.tsx PickRow, which comes with Forward to): a click anywhere on it picks it or unpicks it, the
 // tick before it; its menus and bars are off. Not picking, the row is drawn as it always was.
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
-import { t } from "../../i18n";
+import { currentLanguage, t } from "../../i18n";
 import { clock } from "../../lib/format";
 import { sendDraft, type QuotedTask } from "../../lib/drafts";
 import type { ForwardPick } from "../../lib/forward";
@@ -272,7 +272,8 @@ export function MessageActions({
         }}
       >
         {interactive && canTranslate && translation.shown ? (
-          <div data-reply-translation className="[&_.prose-j]:text-[length:var(--chat-body)]! [&_.prose-j]:leading-[1.6]!">
+          <div data-reply-translation={currentLanguage()} data-answer="true" data-items={itemId} data-source-fingerprint={starSource?.fingerprint}
+            className="[&_.prose-j]:text-[length:var(--chat-body)]! [&_.prose-j]:leading-[1.6]!">
             <Markdown text={translation.text!} lineBreaks />
           </div>
         ) : children}

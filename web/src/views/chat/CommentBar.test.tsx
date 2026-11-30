@@ -2,7 +2,7 @@
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { onJumpToComment } from "../../lib/comment-marks";
+import { onJumpToComment, rangeFor } from "../../lib/comment-marks";
 import { textQuote, parseCommentBlock } from "../../lib/comments";
 import { addQuote, getQuotes, removeQuote, setQuotes, withQuoteBlock } from "../../lib/drafts";
 import { t } from "../../i18n";
@@ -1146,7 +1146,7 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  it("preserves untrimmed selection text and recomputes live range in saveDraft", () => {
+  it.each([false, true])("preserves untrimmed selected text when the reply switches version: %s", (switchVersion) => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -1198,7 +1198,10 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
         document.dispatchEvent(new Event("selectionchange"));
       });
 
-      // Simulate streaming prepend before saving -> anchor offsets shift, saveDraft re-resolves live offsets
+      // The saved offsets describe the selected version before streaming or translation moved its words.
+      if (switchVersion) {
+        host.querySelector<HTMLElement>('[data-items="msg-1"]')!.dataset.replyTranslation = "zh-Hans";
+      }
       textNode.data = "PRE " + textNode.data;
 
       act(() => {
@@ -1206,8 +1209,7 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
       });
       const saved = getQuotes(draftKey).list[0];
       expect(saved.text).toBe(" beta ");
-      expect(saved.comment?.anchor?.start).toBe(9);
-      expect(saved.comment?.anchor?.end).toBe(15);
+      expect(saved.comment?.anchor).toMatchObject({ version: "original", start: 5, end: 11 });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1647,7 +1649,12 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
                 <p>alpha beta gamma delta</p>
               </div>
             </div>
-            <CommentMarks scroller={scroller} jump={jumpSpy} />
+            <CommentMarks scroller={scroller} jump={jumpSpy} visitMessage={(anchor, flash) => {
+              const el = scroller.current!;
+              const words = rangeFor(el, anchor);
+              if (words) jumpSpy(words, -el.clientHeight / 3);
+              flash();
+            }} />
           </div>
         </ChatActionsContext.Provider>
       );

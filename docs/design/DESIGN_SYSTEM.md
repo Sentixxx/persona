@@ -475,7 +475,9 @@ on-demand model panel, not the everyday Assistant home (#6887).
   comment field or use its labeled image button. The editor reuses the composer's removable attachment tiles.
   Saving and reopening a note keeps its pictures. Escape discards a new comment or restores the note and pictures
   from before the edit. All pictures in the draft share the message's limits. The editor starts loading when a
-  passage is selected or the comments list is opened.
+  passage is selected or the comments list is opened. The comment card keeps the words selected. Its jump brings the
+  reply into view and flashes the passage in the displayed language when it can be found, or highlights the whole
+  reply with the existing message jump outline.
 - Files (iOS `FileAttachmentsBar`, #8361): + › Files never types into the draft. Each file is a card in a row above the
   field that scrolls sideways like the photos' strip, 6 pt apart: `box56` tall and `box160` wide (a new size: a name of
   about 14 characters whole, and the next card showing) on `Fill.well` with the card radius,

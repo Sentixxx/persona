@@ -1731,3 +1731,9 @@ and Retry sent the question a second time although the reply was in the transcri
 act on them only once the page holds the newest read, `firstRead` without an `error` (`chatLines` `stale`). A failed
 read keeps its "Refresh failed" pill, which reloads and sends nothing. Test with a cache that lacks the reply and a held
 read (`sync/fake-hub.ts` `hold`), not with a mocked transcript.
+
+## Anchor comments to the reply before looking for its words (#18902)
+
+A translated reply replaces the source DOM and can change all offsets. Give both renderings the same transcript item
+identity, keep the selection's displayed version and quote, and resolve deferred rows through transcript navigation
+before matching words. When the current rendering has no reliable match, highlight the reply itself.
