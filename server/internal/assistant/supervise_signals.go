@@ -1182,8 +1182,8 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 				g.Inbox = cur.Inbox // the same message again: counted once
 			}
 		}
-		if g.Kind == sigReport && !cur.NotBefore.IsZero() && (g.NotBefore.IsZero() || cur.NotBefore.Before(g.NotBefore)) {
-			g.NotBefore = cur.NotBefore // a second report does not hold the first one longer (reportStopHold)
+		if g.Kind == sigReport && cur.NotBefore.Before(g.NotBefore) {
+			g.NotBefore = cur.NotBefore // either report can release the batch
 		}
 		g.batchTo, g.batchUntil = cur.batchTo, cur.batchUntil
 	} else if g.Kind == sigOutageRecovery && g.Outage != nil {

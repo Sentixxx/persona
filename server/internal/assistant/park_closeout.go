@@ -182,7 +182,8 @@ func closeoutPRSource(reply string) string {
 	return source
 }
 
-// Reconcile pre-start stops even when their idle receipt was already told. Read each ready task only once.
+// Reconcile pre-start stops even when their idle receipt was already told, and timed runtime waits without relying
+// on the outcome of a stopped-turn judgment. Read each ready task once per runtime report or manager start.
 func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSessions, now time.Time) (Todo, bool) {
 	if t.Supervision == nil || t.DoneAt != nil {
 		return t, false
@@ -191,6 +192,8 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 	if st != "" && st != reviewRework {
 		return t, false
 	}
+	timedRuntimeWait := t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil &&
+		t.WaitState.WaitingOn == assistantwire.WaitExternal && !waitsForSupervisor(t, t.WaitState) && runtimeWaitSource(t, t.WaitState) == ""
 	agents := s.taskAgentsIn(ctx, t, lists)
 	for _, a := range t.Agents {
 		if a.ReleasedAt == nil && a.DismissedAt == nil && lists[a.MachineID].err != nil {
@@ -198,7 +201,7 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 		}
 	}
 	agents = currentTaskAgents(agents, supersededAgents(t, agents))
-	if len(agents) != 1 || agents[0].Status != proto.StatusDone || agents[0].UpdatedAt.After(s.born) {
+	if len(agents) != 1 || agents[0].Status != proto.StatusDone || !timedRuntimeWait && agents[0].UpdatedAt.After(s.born) {
 		return t, false
 	}
 	b := &s.supervise
@@ -211,6 +214,9 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 		switch g.Kind {
 		case sigIdle, sigStalled, sigOrphaned, sigAllStopped:
 		default:
+			if timedRuntimeWait && g.Kind == sigReport {
+				continue
+			}
 			b.mu.Unlock()
 			return t, false
 		}
@@ -220,7 +226,7 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 		return t, false
 	}
 	agents, wake, ok := s.mechanicalAgents(ctx, t, agents, now)
-	if !ok || !wake.IsZero() || len(agents) != 1 || agents[0].UpdatedAt.After(s.born) {
+	if !ok || !wake.IsZero() || len(agents) != 1 || !timedRuntimeWait && agents[0].UpdatedAt.After(s.born) {
 		return t, false
 	}
 	b.mu.Lock()
@@ -307,6 +313,9 @@ func closeoutBinds(c proto.Closeout, artifacts []proto.WorkArtifact, e *ParkEvid
 func automaticDependency(p Parked) string {
 	e := p.Evidence
 	parts := []string{e.Kind, e.URL}
+	if e.Kind == parkExternalEvent && e.URL == "" {
+		parts = append(parts, e.Target)
+	}
 	if e.Contact != nil {
 		parts = append(parts, strings.ToLower(e.Target), e.Contact.URL)
 	}
@@ -338,23 +347,23 @@ func runtimeCloseoutPark(t Todo, now time.Time) (Parked, bool) {
 	case assistantwire.WaitDate:
 		e.Kind = parkDate
 	case assistantwire.WaitExternal:
-		switch w.Target.Kind {
-		case assistantwire.WaitTargetPR:
-			for _, u := range polledPRs(t) {
-				if sameReplyPR(u, w.Target.Ref) {
-					e.URL = u
-					break
-				}
-			}
-			if e.URL == "" {
-				return Parked{}, false
-			}
-		case assistantwire.WaitTargetURL, assistantwire.WaitTargetIssue:
-			e.URL = w.Target.Ref
-		default:
+		if waitsForSupervisor(t, w) {
 			return Parked{}, false
 		}
 		e.Kind = parkExternalEvent
+		e.URL = runtimeWaitSource(t, w)
+		if e.URL == "" {
+			// The runtime report names the wait. A timer can bring it back without claiming a provider subscription.
+			deadline := w.Until
+			if deadline.IsZero() {
+				if t.runtimeAt.IsZero() {
+					return Parked{}, false
+				}
+				deadline = t.runtimeAt.Add(unobservedExternalWait)
+			}
+			return Parked{Reason: clip(oneLine(w.Reason), 200), Until: deadline,
+				WaitingOn: parkExternalEvent, Evidence: e}, true
+		}
 	default:
 		return Parked{}, false // an owner decision or an unresolved reference goes through supervision
 	}
@@ -393,6 +402,12 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 		return false
 	}
 	target, err := s.resolveParkTarget(ctx, t, p.Evidence)
+	if t.hasTaskRuntime() && p.WaitingOn == parkExternalEvent && p.Evidence.URL == "" && parkSourceURL(p.Evidence.Target) {
+		// Even a timed recheck must not treat a link back to the task or its supervisor as an external source.
+		source := *p.Evidence
+		source.URL = p.Evidence.Target
+		target, err = s.resolveParkTarget(ctx, t, &source)
+	}
 	if err != nil || verifyParkTarget(t, target) != nil {
 		return false
 	}

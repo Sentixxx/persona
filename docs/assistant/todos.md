@@ -687,6 +687,10 @@ reviewing or done) in `report_to_supervisor`. A `wait_state` implies waiting and
 dependency or date), a `wait_target` with a reference and optional kind and summary, a reason and an optional RFC 3339
 deadline. A new phase outside waiting clears the wait. A typed work contract can start tracking phase from the kind
 of its first report. The existing stage ledger keeps these optional fields in both to-do modes and across restarts.
+An external wait that explicitly asks the task's supervisor to act becomes an immediate blocked report. The task
+stays actionable for the supervisor. An external wait without a watched source or an explicit deadline is due for
+recheck two hours after the report. Once the Agent stops and the wait is parked, the usual parked reminder goes to
+the supervisor at expiry. The reminder asks for a recheck and carries no claim that the external work finished.
 
 For a structured task, an explicit `delivery_pr` uses a saved delivery link or the Agent's verified checkout.
 The hub uses the linked PR's draft, review and check status, and the running build's commit, to update the phase and

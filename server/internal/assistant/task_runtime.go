@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -12,8 +13,54 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+const unobservedExternalWait = 2 * time.Hour
+
+// Match an explicit next actor. A mention such as "the supervisor said to wait for CI" is not a handoff.
+var supervisorWaitReason = lazyre.New(`(?i)^(?:` +
+	`(?:wait(?:ing)? (?:for|on)|need|needs|ask|asked) (?:the |my |our )?(?:supervisor|task leader)\b|` +
+	`(?:the |my |our )?(?:supervisor|task leader) (?:must|needs? to|has to|to)\b|` +
+	`(?:等待?|由|需要|请)(?:当前|本任务的)?(?:主管|督办)(?:来|先|启动|开|派|继续|处理|决定|确认|批准|接手|操作|回复)|` + // i18n-ignore: matches Agent input.
+	`(?:主管|督办)(?:需要|必须|需|来|将)(?:先|启动|开|派|继续|处理|决定|确认|批准|接手|操作|回复)|` + // i18n-ignore: matches Agent input.
+	`(?:監督者|タスクリーダー)(?:の対応待ち|の判断待ち|が対応する必要))`) // i18n-ignore: matches Agent input.
+
+func waitsForSupervisor(t Todo, w *assistantwire.TaskWaitState) bool {
+	if w == nil || w.WaitingOn != assistantwire.WaitExternal {
+		return false
+	}
+	if t.Supervision != nil && t.Supervision.Supervisor != "" {
+		supervisor := t.Supervision.Supervisor
+		if w.Target.Ref == supervisor {
+			return true
+		}
+		if u, err := url.Parse(w.Target.Ref); err == nil {
+			path := parkPathSegments(u.EscapedPath())
+			for i, segment := range path {
+				if (segment == "persona" || segment == "j") && i+1 < len(path) && path[i+1] == supervisor {
+					return true
+				}
+			}
+		}
+	}
+	switch strings.ToLower(w.Target.Ref) {
+	case "supervisor", "task leader", "主管", "督办", "監督者", "タスクリーダー": // i18n-ignore: literal Agent report inputs.
+		return true
+	}
+	return supervisorWaitReason.MatchString(w.Reason)
+}
+
+// Bound PRs and GitHub issues have an existing provider observation path.
+func runtimeWaitSource(t Todo, w *assistantwire.TaskWaitState) string {
+	for _, u := range polledPRs(t) {
+		if sameReplyPR(u, w.Target.Ref) {
+			return u
+		}
+	}
+	return githubIssueURL(w.Target.Ref)
+}
 
 func (t Todo) hasTaskRuntime() bool { return t.Phase != "" || t.WaitState != nil }
 
@@ -116,7 +163,7 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 			return err
 		}
 	}
-	_, err := s.updateTaskRuntime(ctx, t.ID, func(current Todo, st *todoStage) (bool, error) {
+	changed, err := s.updateTaskRuntime(ctx, t.ID, func(current Todo, st *todoStage) (bool, error) {
 		if linked := taskRepositoryAgentLinkedAt(t, machine, session); linked.IsZero() ||
 			!taskRepositoryAgentLinkedAt(current, machine, session).Equal(linked) ||
 			current.ReopenedAt != nil && at.Before(*current.ReopenedAt) || at.Before(st.RuntimeAt) {
@@ -127,6 +174,16 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 			p := phase
 			if p == "" {
 				p = initial
+			}
+			if wait != nil && wait.WaitingOn == assistantwire.WaitExternal && wait.Until.IsZero() && runtimeWaitSource(current, wait) == "" && !sameReplyPR(pr, wait.Target.Ref) {
+				wait.Until = at.Add(unobservedExternalWait).UTC()
+				if old := st.WaitState; old != nil && old.WaitingOn == wait.WaitingOn && old.Target.Ref == wait.Target.Ref {
+					if !old.Until.IsZero() {
+						wait.Until = old.Until
+					} else if !st.RuntimeAt.IsZero() {
+						wait.Until = st.RuntimeAt.Add(unobservedExternalWait).UTC()
+					}
+				}
 			}
 			if p != assistantwire.TaskPhaseWaiting || wait != nil {
 				st.WaitState, st.ObservedWait = wait, false
@@ -143,6 +200,9 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 		}
 		return true, nil
 	})
+	if err == nil && changed && wait != nil && wait.WaitingOn == assistantwire.WaitExternal {
+		s.retryCloseoutBackfill(t.ID)
+	}
 	return err
 }
 

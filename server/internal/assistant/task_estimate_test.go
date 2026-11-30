@@ -127,7 +127,7 @@ func TestManualAndLegacyTasksStayOutsideAutomaticEstimate(t *testing.T) {
 	if !ok || brief.EstimateSourceNow != "" || !brief.EstimateClockAt.IsZero() || !brief.EstimateDueAt.IsZero() {
 		t.Fatalf("manual brief was admitted to automatic estimates: %+v", brief)
 	}
-	if _, err := s.reportNow(ctx, manual, "box", "s1abcdef", upReportDone, "finished manually", nil, 0, 0, time.Now()); err != nil {
+	if _, err := s.reportNow(ctx, manual, "box", "s1abcdef", upReportDone, "finished manually", nil, 0, 0, time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	if got := briefEventsOf(s.mustBrief(t, manual.ID), briefEventCompletion); len(got) != 0 {
@@ -237,7 +237,7 @@ func TestDoneReportSuppressesQueuedEstimateDueAndRecordsActualTime(t *testing.T)
 	s, _, todo, brief := startEstimateTask(t, nil, map[string]any{"expect_minutes": 30})
 	ctx := t.Context()
 	reportedAt := brief.EstimateClockAt.Add(29 * time.Minute)
-	if _, err := s.reportNow(ctx, todo, todo.Agents[0].MachineID, todo.Agents[0].SessionID, upReportDone, "finished", nil, 0, 0, reportedAt); err != nil {
+	if _, err := s.reportNow(ctx, todo, todo.Agents[0].MachineID, todo.Agents[0].SessionID, upReportDone, "finished", nil, 0, 0, reportedAt, false); err != nil {
 		t.Fatal(err)
 	}
 	brief = s.mustBrief(t, todo.ID)
@@ -276,13 +276,13 @@ func TestCompletionRoundsAndReviewFallback(t *testing.T) {
 		s, _, todo, brief := startEstimateTask(t, nil, map[string]any{"expect_minutes": 30})
 		ctx := t.Context()
 		first := brief.EstimateClockAt.Add(61 * time.Second)
-		if _, err := s.reportNow(ctx, todo, todo.Agents[0].MachineID, todo.Agents[0].SessionID, upReportDone, "finished", nil, 0, 0, first); err != nil {
+		if _, err := s.reportNow(ctx, todo, todo.Agents[0].MachineID, todo.Agents[0].SessionID, upReportDone, "finished", nil, 0, 0, first, false); err != nil {
 			t.Fatal(err)
 		}
 		if got := s.mustBrief(t, todo.ID).ActualMinutes; got != 2 {
 			t.Fatalf("actual minutes = %d, want 2", got)
 		}
-		if _, err := s.reportNow(ctx, todo, todo.Agents[0].MachineID, todo.Agents[0].SessionID, upReportDone, "again", nil, 0, 0, first.Add(5*time.Minute)); err != nil {
+		if _, err := s.reportNow(ctx, todo, todo.Agents[0].MachineID, todo.Agents[0].SessionID, upReportDone, "again", nil, 0, 0, first.Add(5*time.Minute), false); err != nil {
 			t.Fatal(err)
 		}
 		if got := briefEventsOf(s.mustBrief(t, todo.ID), briefEventCompletion); len(got) != 1 {
