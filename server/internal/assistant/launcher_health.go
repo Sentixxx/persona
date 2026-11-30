@@ -430,6 +430,19 @@ func (r LauncherHealth) resetNote() string {
 // launcherUnusable is launcher's record on machine when it does not work.
 func (s *Service) launcherUnusable(ctx context.Context, machine, launcher string) (LauncherHealth, bool) {
 	r, ok := s.launcherHealth(ctx, machine, launcher)
+	// A limit may predate this hub connection, so no turn-ended event will record it. Read only the cached
+	// matching sessions; a newer successful check must not be undone by an old stopped turn.
+	limited, _ := s.nodeSessionsWhere(machine, func(sess *proto.Session) bool {
+		return sess.Launcher == launcher && sess.TurnErrorKind == proto.TurnErrorUsageLimit &&
+			sess.TurnError != "" && sess.TurnErrorResetsAt != nil && sess.TurnErrorResetsAt.After(time.Now()) &&
+			(!ok || r.State != healthOK || sess.UpdatedAt.After(r.CheckedAt))
+	})
+	for _, sess := range limited {
+		s.recordLauncherSessionLimit(ctx, machine, sess)
+	}
+	if len(limited) > 0 {
+		r, ok = s.launcherHealth(ctx, machine, launcher)
+	}
 	return r, ok && r.unusable()
 }
 
@@ -446,7 +459,7 @@ var launcherErrorKinds = []struct {
 	// line ("You've hit your session limit · resets 4:20pm (…)", an older "Claude AI usage limit reached|…") and
 	// Codex's (its message, its error kinds in a rollout and the app-server). A gateway's 429, "rate limit" or "quota"
 	// is not a subscription's limit and stays in its class.
-	{errKindUsageLimit, lazyre.New(`(?i)\byou(?:'|’)ve hit your [^·\n.]{0,40}\blimit\b|usage limit reached|usage_limit_exceeded|usageLimitExceeded`)},
+	{errKindUsageLimit, lazyre.New(`(?i)\byou(?:'|’)ve hit your [^·\n.]{0,40}\blimit\b|usage limit reached|usage_limit_exceeded|usageLimitExceeded|\bindividual quota reached\b`)},
 	// Before model_route: an exhausted upstream pool message may also name the requested model ("no eligible upstream
 	// account for model …"), which is a pool outage rather than a bad model name (#13372).
 	{errKindUpstream, lazyre.New(`(?i)no other eligible account|no eligible upstream|upstream attempt budget`)},

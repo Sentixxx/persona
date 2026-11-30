@@ -311,6 +311,18 @@ func (p tierPick) dispatch() *TaskDispatch {
 		}
 		d.Args["passed_over"] = passed
 	}
+	var reasons []string
+	for _, c := range p.Checks {
+		if !c.Available && c.Reason != "" {
+			reasons = append(reasons, c.Reason)
+		}
+	}
+	if len(reasons) > 0 {
+		if d.Args == nil {
+			d.Args = map[string]any{}
+		}
+		d.Args["passed_over_reasons"] = reasons
+	}
 	if len(p.Args) > 0 || len(p.Scores) > 0 && p.Reason != tierReasonFirst {
 		if d.Args == nil {
 			d.Args = map[string]any{}
@@ -368,4 +380,22 @@ func (s *Service) recordModelRouting(ctx context.Context, row db.ModelRoutingRow
 			s.recordTrialRoutings(trial, row)
 		})
 	}
+}
+
+// taskPlanRoutingNotes carries the recorded skip reasons into a synchronous task_plan receipt.
+func taskPlanRoutingNotes(tasks []PlanTask) string {
+	var b strings.Builder
+	for _, task := range tasks {
+		if task.Dispatch == nil {
+			continue
+		}
+		// Plans read back from storage decode argument arrays as []any.
+		raw, _ := json.Marshal(task.Dispatch.Args["passed_over_reasons"])
+		var reasons []string
+		_ = json.Unmarshal(raw, &reasons)
+		for _, reason := range reasons {
+			b.WriteString("\n" + task.Title + ": " + reason)
+		}
+	}
+	return b.String()
 }

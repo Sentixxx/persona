@@ -117,6 +117,13 @@ Nothing is ever taken away by a failure. "No new information" means the fold cha
 - This PR's first commit (a6d5d78dfb) wrote `limit_models` without `limit_resets`. It was never merged to `main` nor deployed; the same rule happens to read it.
 - Of that draft format, a record with several families and one shared `resets_at` would read as every family resetting then. That gives a reset to a family whose reset was unknown. As the format never reached `main`, it is not handled.
 
+Before an availability decision, the manager also reconciles cached sessions that name the launcher and report
+`usage_limit` with a future reset. This covers limits already present when the hub reconnects, without another
+model request. Expired limits are ignored, and an old stopped turn cannot override a newer successful check.
+Tier dispatch records and synchronous task-plan responses include skipped candidates' reasons and known resets.
+Antigravity's `Individual quota reached` check output is a subscription limit; its `Resets in 72h` duration is
+anchored to the check time and kept within the existing maximum recovery horizon.
+
 ## Error categories (`classifyLauncherError`)
 
 | Category | Matches | Automatic repair |

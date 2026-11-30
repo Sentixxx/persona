@@ -18,6 +18,8 @@ import (
 
 // ---- recording ----
 
+var individualQuotaReset = lazyre.New(`(?i)\bindividual quota reached\b[^\n]*?\bresets in ([0-9]+(?:\.[0-9]+)?h(?:[0-9]+m)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)\b`)
+
 var usageLimitModel = lazyre.New(`(?i)\b(opus|sonnet|haiku) limit\b`)
 
 // limitFamilies are the model families whose own usage limit text names ("You've hit your Opus limit").
@@ -395,6 +397,10 @@ func limitResetOf(r healthResult, at time.Time) *time.Time {
 		reset = *r.resetsAt
 	} else if t, ok := transcript.UsageLimitReset(r.err, at); ok {
 		reset = t
+	} else if m := individualQuotaReset.FindStringSubmatch(r.err); len(m) > 1 {
+		if duration, err := time.ParseDuration(strings.ToLower(m[1])); err == nil {
+			reset = at.Add(duration)
+		}
 	}
 	if reset.IsZero() || reset.Sub(at) > healthLimitMax {
 		return nil
@@ -428,6 +434,11 @@ func (s *Service) launcherLimitTurnSettled(ctx context.Context, machine, sid str
 	if !ok || sess.Launcher == "" {
 		return
 	}
+	s.recordLauncherSessionLimit(ctx, machine, sess)
+}
+
+// recordLauncherSessionLimit consumes the node's existing evidence without running a probe.
+func (s *Service) recordLauncherSessionLimit(ctx context.Context, machine string, sess proto.Session) {
 	lim := limitOfTurn(sess)
 	if lim.TurnErrorKind != proto.TurnErrorUsageLimit || lim.TurnError == "" {
 		return

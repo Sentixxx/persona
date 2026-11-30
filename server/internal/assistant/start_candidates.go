@@ -126,8 +126,16 @@ func (a *launcherAvailability) check(ctx context.Context, launcher string) (avai
 	if a.listKnown && !has {
 		return false, "this computer has no launcher " + launcher, agent
 	}
-	if _, bad := a.s.launcherUnusable(ctx, a.machine, launcher); bad {
-		return false, launcher + " is not available yet", agent
+	if r, bad := a.s.launcherUnusable(ctx, a.machine, launcher); bad {
+		reason := launcher + " is not available yet"
+		if r.Kind == errKindUsageLimit {
+			reason += " (usage_limit"
+			if reset := r.resetNote(); reset != "" {
+				reason += "; " + reset
+			}
+			reason += ")"
+		}
+		return false, reason, agent
 	}
 	return true, "", agent
 }
