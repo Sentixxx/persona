@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { conversationID, todoID } from "../../../lib/ids-wire";
+import { todoRepositoryID } from "../../../lib/todo-wait-wire";
 import { act } from "react";
 import { describe, expect, it } from "vitest";
 import type { Todo, TodoBoardProjection } from "../../../lib/todos";
-import { api, clickKind, flush, host, HOUR, iso, kbProjects, NOW, patchAssistant, render, remountRoot, root, sampleTodos, seed, t, TodosView, view, visibleTodoIds } from "../testdata/render-todos-v2";
+import { api, clickKind, flush, host, HOUR, iso, kbProjects, NOW, patchAssistant, render, remountRoot, root, sampleTodos, seed, t, testBoard, TodosView, view, visibleTodoIds } from "../testdata/render-todos-v2";
 
 describe("TodosView goal folding and blocker surfacing under todos_v2 (#14661)", () => {
   const goalTodos: Todo[] = [
@@ -573,7 +574,7 @@ describe("TodosView left-list density, direction header & readable shared blocke
       effective_direction_id: "dir-steam",
       effective_direction_name: "Steam Extension",
       pr_url: "https://github.com/nwverse/persona/pull/1446",
-      wait: { kind: "external_event", waiting_on: "PR #1446 (nwverse/persona)" },
+      primary_wait: { kind: "external_event", target_kind: "pull_request", repo_key: "github.com/nwverse/persona", pr_number: 1446, waiting_on: "PR #1446 (nwverse/persona)" },
       repo_gate: {
         state: "awaiting_review",
         target_count: 1,
@@ -863,6 +864,7 @@ describe("TodosView left-list density, direction header & readable shared blocke
       todosV2: true,
       grouping: "folder",
       todos: [parent, child, secondDecide, doneItem, cancelledItem],
+      todoBoard: testBoard([parent, child, secondDecide, doneItem, cancelledItem]),
       selectedId: "child",
       leaders: [dir],
       conversations: [{ machine_id: "m1", session_id: dir, title: "Core Platform" }],
@@ -1191,29 +1193,35 @@ describe("TodosView badge deduplication across direction, project, status, and c
     expect(unsortedGroup).toBeTruthy();
     expect(unsortedGroup.querySelector('[data-todo="unsorted_with_dir"] [data-testid="todo-direction-tag"]')?.textContent).toBe("Growth");
 
-    // Repo-inferred named project group ("persona") hides matching direction badge ("Persona") case-insensitively
+    // The bound repository group hides the matching direction badge even when the Agent cwd names another repo.
     await act(async () => root.unmount());
     remountRoot();
+    const repoTodos: Todo[] = [{
+      id: "repo_same_dir",
+      title: "Repo task matching direction name",
+      direction_id: "dir-repo-persona",
+      effective_direction_id: "dir-repo-persona",
+      effective_direction_name: "Persona",
+      agents: [{ machine_id: "m1", session_id: "s-repo", cwd: "/work/unrelated", linked_at: iso(2 * HOUR) }],
+      created_at: iso(3 * HOUR),
+      updated_at: iso(1 * HOUR),
+      view: view("working", "agent_running", "working", 0),
+    }];
+    const projectKey = "direction:dir-repo-persona/repositories/persona";
+    const repoBoard = testBoard(repoTodos);
     await render({
-      todos: [
-        {
-          id: "repo_same_dir",
-          title: "Repo task matching direction name",
-          direction_id: "dir-repo-persona",
-          effective_direction_id: "dir-repo-persona",
-          effective_direction_name: "Persona",
-          agents: [{ machine_id: "m1", session_id: "s-repo", cwd: "/work/persona", linked_at: iso(2 * HOUR) }],
-          created_at: iso(3 * HOUR),
-          updated_at: iso(1 * HOUR),
-          view: view("working", "agent_running", "working", 0),
-        },
-      ],
+      todos: repoTodos,
+      todoBoard: { ...repoBoard, project_groups: [{
+        key: projectKey, direction_id: conversationID("dir-repo-persona"),
+        repositories: [{ repo_id: todoRepositoryID("persona"), label: "persona" }],
+        todo_ids: [todoID("repo_same_dir")], counts: { total: 1, open: 1, needs_you: 0 },
+      }] },
       todosV2: true,
       grouping: "folder",
       leaders: ["dir-repo-persona"],
       conversations: [{ machine_id: "m1", session_id: "dir-repo-persona", title: "Persona" }],
     });
-    const repoProjGroup = host.querySelector<HTMLElement>('[data-testid="todo-group"][data-group="todos-project:persona"]')!;
+    const repoProjGroup = host.querySelector<HTMLElement>(`[data-testid="todo-group"][data-group="${projectKey}"]`)!;
     expect(repoProjGroup).toBeTruthy();
     expect(repoProjGroup.querySelector('[data-todo="repo_same_dir"] [data-testid="todo-project-tag"]')).toBeNull();
     expect(repoProjGroup.querySelector('[data-todo="repo_same_dir"] [data-testid="todo-direction-tag"]')).toBeNull();

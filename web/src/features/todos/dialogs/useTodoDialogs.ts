@@ -2,17 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "../../../i18n";
 import { credentialOwner, errorText } from "../../../lib/api";
 import { refreshTodos } from "../../../lib/store";
-import type { OwnerNeed, TriageGroup } from "../../../lib/todo-triage";
+import type { TodoPendingDecision } from "../../../lib/todo-board-wire";
 import { deleteTodo, type Todo } from "../../../lib/todos";
 import { toast } from "../../../ui/atoms";
 import type { MenuAt } from "../../../ui/menu-model";
 import type { CalendarSlot } from "../../../views/TodoCalendar";
 import { dropTodo } from "../todo-actions";
 
-import { decisionQueueCandidates } from "./decision-queue-candidates";
-
 export function useTodoDialogs({
-  todos, owner, activeTodo, todosV2, boardOn, calendarOn, requestMode, projectedNeeds, todosById, waiting, onDeleted,
+  todos, owner, activeTodo, todosV2, boardOn, calendarOn, requestMode, pendingDecisions, todosById, onDeleted,
 }: {
   todos: Todo[];
   owner: string;
@@ -21,9 +19,8 @@ export function useTodoDialogs({
   boardOn: boolean;
   calendarOn: boolean;
   requestMode: boolean;
-  projectedNeeds: ReadonlyMap<string, OwnerNeed> | undefined;
+  pendingDecisions?: readonly TodoPendingDecision[];
   todosById: ReadonlyMap<string, Todo>;
-  waiting: TriageGroup[];
   onDeleted: (id: string) => void;
 }) {
   const [newOpen, setNewOpen] = useState(false);
@@ -47,13 +44,10 @@ export function useTodoDialogs({
   // Decision Queue modal strictly gated behind todos_v2 (#15757).
   const [decisionQueueOpen, setDecisionQueueOpen] = useState(false);
 
-  const decisionQueueItems = useMemo(() => {
-    if (!todosV2) return [];
-    const pending = projectedNeeds
-      ? [...projectedNeeds.keys()].map((id) => todosById.get(id)!)
-      : waiting.flatMap((g) => g.members);
-    return decisionQueueCandidates(pending);
-  }, [todosV2, projectedNeeds, todosById, waiting]);
+  const decisionQueueItems = useMemo(() => (pendingDecisions ?? []).map((decision) => ({
+    ...decision,
+    title: todosById.get(decision.todo_id)?.title ?? decision.ask.verdict,
+  })), [pendingDecisions, todosById]);
   useEffect(() => {
     if (decisionQueueOpen && (!todosV2 || boardOn || calendarOn || requestMode)) {
       setDecisionQueueOpen(false);

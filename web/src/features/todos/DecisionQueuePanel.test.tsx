@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { todoID } from "../../lib/ids-wire";
-import type { TodoDecisionGroupsResponse } from "../../lib/todo-board-wire";
+import { todoAskID, type TodoDecisionGroupsResponse } from "../../lib/todo-board-wire";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Todo, TodoDecisionBatchItem, TodoDecisionBatchResponse } from "../../lib/todos";
+import type { TodoDecisionBatchItem, TodoDecisionBatchResponse } from "../../lib/todos";
 
 vi.hoisted(() => {
   window.matchMedia = ((query: string) => ({
@@ -26,26 +26,27 @@ vi.mock("../../lib/api", async (orig) => ({
 }));
 
 const { initI18n } = await import("../../i18n");
-const { submitTodoDecisionsBatch } = await import("../../lib/todos");
-const { DecisionQueuePanel, decisionQueueCandidates } = await import("./DecisionQueuePanel");
+const { submitTodoDecisionsBatch } = await import("./dialogs/decision-queue-api");
+import type { DecisionQueueItem } from "./DecisionQueuePanel";
+const { DecisionQueuePanel } = await import("./DecisionQueuePanel");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const NOW = "2026-11-26T00:00:00Z";
 
-function makeDecisionTodo(id: string, title: string, opts: { recommend?: string; options?: string[]; verdict?: string; question?: string } = {}): Todo {
+function makeDecisionTodo(id: string, title: string, opts: { recommend?: string; options?: string[]; verdict?: string; question?: string } = {}): DecisionQueueItem {
   return {
-    id,
+    todo_id: todoID(id),
     title,
-    created_at: NOW,
-    updated_at: NOW,
+    ask_id: todoAskID("ask-" + id),
+    asked_at: NOW,
     ask: {
       outcome: "decide",
       verdict: opts.verdict ?? `Decide on ${title}`,
       question: opts.question ?? `Which approach for ${title}?`,
       recommend: opts.recommend,
       asked_at: NOW,
-      options: (opts.options ?? ["Approve", "Reject"]).map((label) => ({ label })),
+      options: (opts.options ?? ["Approve", "Reject"]).map((label) => ({ label, leads_to: "" })),
     },
   };
 }
@@ -76,32 +77,17 @@ afterEach(async () => {
 });
 
 describe("DecisionQueuePanel (#15757)", () => {
-  it("filters only open todos with active decide asks", () => {
-    const items: Todo[] = [
-      makeDecisionTodo("d1", "Ship v2"),
-      { ...makeDecisionTodo("d2", "Already done"), done_at: NOW },
-      {
-        id: "d3",
-        title: "Verify deploy",
-        created_at: NOW,
-        updated_at: NOW,
-        ask: { outcome: "done", verdict: "Deployed", asked_at: NOW },
-      },
-      makeDecisionTodo("d4", "Pick color"),
-      makeDecisionTodo("d5", "Legacy decision", { options: [] }),
-    ];
-    expect(decisionQueueCandidates(items).map((td) => td.id)).toEqual(["d1", "d4"]);
-  });
-
   it("keeps both selection modes bound to the ask shown before a refresh", async () => {
     const original = [makeDecisionTodo("t1", "Pick a date"), makeDecisionTodo("t2", "Start the rollout")];
     const newRound = "2026-11-26T00:01:00Z";
     const updated = original.map((td) => ({
       ...td,
-      ask: { ...td.ask!, asked_at: newRound, question: "What about the next window?" },
+      asked_at: newRound,
+      ask_id: todoAskID("next-" + td.todo_id),
+      ask: { ...td.ask, asked_at: newRound, question: "What about the next window?" },
     }));
     const submit = vi.fn(async (): Promise<TodoDecisionBatchResponse> => ({ results: [], succeeded: 0, failed: 0 }));
-    const render = (items: Todo[]) => <DecisionQueuePanel open items={items} onClose={() => {}} onSubmitBatch={submit} />;
+    const render = (items: DecisionQueueItem[]) => <DecisionQueuePanel open items={items} onClose={() => {}} onSubmitBatch={submit} />;
     const option = () => document.querySelector<HTMLButtonElement>('[data-testid="decision-queue-option"][data-todo-id="t1"][data-option="Approve"]')!;
     const checkbox = () => document.querySelector<HTMLInputElement>('[data-testid="decision-queue-check"][data-todo-id="t2"]')!;
     const button = () => document.querySelector<HTMLButtonElement>('[data-testid="decision-queue-submit"]')!;
@@ -123,7 +109,7 @@ describe("DecisionQueuePanel (#15757)", () => {
     expect(input.value).toBe("Use the first window");
     await act(async () => option().click());
     await act(async () => button().click());
-    expect(submit).toHaveBeenCalledExactlyOnceWith([{ todo_id: "t1", option: "Approve", expected_asked_at: newRound }]);
+    expect(submit).toHaveBeenCalledExactlyOnceWith([{ todo_id: "t1", option: "Approve", expected_asked_at: newRound, expected_ask_id: "next-t1" }]);
   });
 
   it("never pre-selects or auto-picks recommended options on open", async () => {
@@ -199,8 +185,8 @@ describe("DecisionQueuePanel (#15757)", () => {
 
     expect(onSubmitBatch).toHaveBeenCalledTimes(1);
     expect(onSubmitBatch).toHaveBeenCalledWith([
-      { todo_id: "t1", option: "Hold", expected_asked_at: NOW },
-      { todo_id: "t2", option: "Run online", expected_asked_at: NOW },
+      { todo_id: "t1", option: "Hold", expected_asked_at: NOW, expected_ask_id: "ask-t1" },
+      { todo_id: "t2", option: "Run online", expected_asked_at: NOW, expected_ask_id: "ask-t2" },
     ]);
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(document.querySelectorAll('[data-testid="decision-queue-item"][data-settled="true"]').length).toBe(2);
@@ -249,9 +235,9 @@ describe("DecisionQueuePanel (#15757)", () => {
     await flush();
 
     expect(onSubmitBatch).toHaveBeenCalledWith([
-      { todo_id: "t1", reply: "Wait until Friday freeze ends", expected_asked_at: NOW },
-      { todo_id: "t2", reply: "Wait until Friday freeze ends", expected_asked_at: NOW },
-      { todo_id: "t3", option: "Safe", expected_asked_at: NOW },
+      { todo_id: "t1", reply: "Wait until Friday freeze ends", expected_asked_at: NOW, expected_ask_id: "ask-t1" },
+      { todo_id: "t2", reply: "Wait until Friday freeze ends", expected_asked_at: NOW, expected_ask_id: "ask-t2" },
+      { todo_id: "t3", option: "Safe", expected_asked_at: NOW, expected_ask_id: "ask-t3" },
     ]);
   });
 
@@ -395,9 +381,9 @@ describe("DecisionQueuePanel (#15757)", () => {
     await flush();
 
     expect(onSubmitBatch).toHaveBeenCalledWith([
-      { todo_id: "t1", reply: "Wait for #99", expected_asked_at: NOW },
-      { todo_id: "t2", reply: "Wait for #99", expected_asked_at: NOW },
-      { todo_id: "t3", option: "Merge", expected_asked_at: NOW },
+      { todo_id: "t1", reply: "Wait for #99", expected_asked_at: NOW, expected_ask_id: "ask-t1" },
+      { todo_id: "t2", reply: "Wait for #99", expected_asked_at: NOW, expected_ask_id: "ask-t2" },
+      { todo_id: "t3", option: "Merge", expected_asked_at: NOW, expected_ask_id: "ask-t3" },
     ]);
   });
 
@@ -465,7 +451,7 @@ describe("DecisionQueuePanel (#15757)", () => {
   });
 
   it("supports clickable title drill-down, visible leads_to consequences, and clickable EvidenceLink (#18345)", async () => {
-    const items: Todo[] = [
+    const items: DecisionQueueItem[] = [
       {
         ...makeDecisionTodo("t1", "Ship API migration", { recommend: "Run online" }),
         ask: {
@@ -521,7 +507,7 @@ describe("DecisionQueuePanel (#15757)", () => {
   });
 
   it("requires two-step confirmation for irreversible and visible_to_others items and disarms on edit (#18345)", async () => {
-    const items: Todo[] = [
+    const items: DecisionQueueItem[] = [
       {
         ...makeDecisionTodo("t1", "Delete legacy bucket", { options: ["Delete now", "Keep archive"] }),
         ask: {
@@ -597,8 +583,8 @@ describe("DecisionQueuePanel (#15757)", () => {
     await act(async () => submitBtn.click());
     await flush();
     expect(onSubmitBatch).toHaveBeenCalledExactlyOnceWith([
-      { todo_id: "t1", option: "Delete now", expected_asked_at: NOW },
-      { todo_id: "t2", option: "Publish", expected_asked_at: NOW },
+      { todo_id: "t1", option: "Delete now", expected_asked_at: NOW, expected_ask_id: "ask-t1" },
+      { todo_id: "t2", option: "Publish", expected_asked_at: NOW, expected_ask_id: "ask-t2" },
     ]);
   });
 
@@ -640,22 +626,16 @@ describe("DecisionQueuePanel (#15757)", () => {
     await flush();
 
     expect(onSubmitBatch).toHaveBeenCalledExactlyOnceWith([
-      { todo_id: "t1", reply: "Wait for QA sign-off", expected_asked_at: NOW },
+      { todo_id: "t1", reply: "Wait for QA sign-off", expected_asked_at: NOW, expected_ask_id: "ask-t1" },
     ]);
   });
 
   it("binds drafts and submissions to expected_ask_id + expected_asked_at and surfaces clear 409 stale conflict with refresh (#18345)", async () => {
     const askId1 = `todo:decision@${NOW}`;
     const askId2 = "todo:decision@2026-11-26T00:05:00Z";
-    const t1: Todo = {
+    const t1 = {
       ...makeDecisionTodo("t1", "Rollout A", { options: ["Approve", "Hold"] }),
-      view: {
-        phase: "needs_you",
-        section: "needs_you",
-        reason: "owner_decides",
-        rank: 0,
-        asks: [{ id: askId1, home: "todo", kind: "decision", round: NOW }],
-      } as Todo["view"],
+      ask_id: todoAskID(askId1),
     };
     const t2 = makeDecisionTodo("t2", "Rollout B", { options: ["Approve", "Hold"] });
     const onRefresh = vi.fn();
@@ -693,7 +673,7 @@ describe("DecisionQueuePanel (#15757)", () => {
 
     expect(onSubmitBatch).toHaveBeenCalledWith([
       { todo_id: "t1", option: "Approve", expected_asked_at: NOW, expected_ask_id: askId1 },
-      { todo_id: "t2", option: "Hold", expected_asked_at: NOW },
+      { todo_id: "t2", option: "Hold", expected_asked_at: NOW, expected_ask_id: "ask-t2" },
     ]);
 
     // 409 stale conflict renders clear conflict alert + Refresh action
@@ -710,14 +690,7 @@ describe("DecisionQueuePanel (#15757)", () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
     // Updating t1's ask_id resets its stale draft & error cleanly
-    const t1Updated: Todo = {
-      ...t1,
-      ask: { ...t1.ask!, asked_at: "2026-11-26T00:05:00Z" },
-      view: {
-        ...t1.view!,
-        asks: [{ id: askId2, home: "todo", kind: "decision", round: "2026-11-26T00:05:00Z" }],
-      } as Todo["view"],
-    };
+    const t1Updated = { ...t1, ask_id: todoAskID(askId2), asked_at: "2026-11-26T00:05:00Z" };
     await act(async () => {
       root.render(
         <DecisionQueuePanel

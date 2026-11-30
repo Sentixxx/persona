@@ -10,10 +10,10 @@ import type {
   TodoActiveBlocker,
   TodoBoardItemType,
   TodoChildSummary,
-  TodoDecisionGroupsResponse,
   TodoWriteDelta,
 } from "./todo-board-wire";
-import { api, ApiError, enc } from "./api";
+import { api, ApiError, credentialOwner, enc } from "./api";
+import { acceptTodoWrite } from "./store";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
@@ -1124,39 +1124,6 @@ export interface TodoDecisionBatchResponse {
   failed: number;
 }
 
-/** Submit explicit per-item options or custom replies for multiple pending decisions in one request (#15698). */
-export async function submitTodoDecisionsBatch(
-  items: readonly TodoDecisionBatchItem[],
-): Promise<TodoDecisionBatchResponse> {
-  const res = await api<TodoDecisionBatchResponse>("/todos/decisions/batch", {
-    method: "POST",
-    headers: currentHeaders(),
-    json: { items },
-  });
-  const results = Array.isArray(res?.results) ? res.results : [];
-  return {
-    results,
-    succeeded: typeof res?.succeeded === "number" ? res.succeeded : results.filter((r) => r.ok).length,
-    failed: typeof res?.failed === "number" ? res.failed : results.filter((r) => !r.ok).length,
-  };
-}
-
-/** Fetch server-computed same-cause decision groups; only call when todos_v2 === true (#16433). */
-export async function fetchTodoDecisionGroups(signal?: AbortSignal): Promise<TodoDecisionGroupsResponse> {
-  const res = await api<TodoDecisionGroupsResponse>("/todos/decisions/groups", {
-    headers: currentHeaders(),
-    signal,
-  });
-  const groups = Array.isArray(res?.groups) ? res.groups : [];
-  return {
-    groups,
-    total_pending:
-      typeof res?.total_pending === "number"
-        ? res.total_pending
-        : groups.reduce((acc, g) => acc + (g.count || g.todo_ids?.length || 0), 0),
-  };
-}
-
 /** One queued PR entry in GET /api/v1/todos/mergetrain (#16432, #16433). */
 export interface MergeTrainQueueItem {
   todo_id: string;
@@ -1306,22 +1273,32 @@ export interface TodoPatch {
   item_type?: "personal" | "task";
 }
 
+export function confirmedTodoWrite<T extends TodoWriteDelta & { todo?: Todo }>(reply: T, owner: string, manager?: string): T["todo"] {
+  const applied = reply && owner === credentialOwner() && acceptTodoWrite(reply, manager);
+  const summary = applied && reply.summary;
+  return reply?.todo && summary
+    ? { ...reply.todo, view: summary.view, primary_wait: summary.primary_wait, wait: summary.primary_wait }
+    : reply?.todo;
+}
+
 export async function updateTodo(id: string, patch: TodoPatch, manager?: string): Promise<Todo> {
+  const owner = credentialOwner();
   const r = await api<TodoWriteDelta & { todo: Todo }>(`/todos/${enc(id)}`, {
     method: "PATCH",
     ...(manager && { headers: stampedHeaders(manager) }),
     json: patch,
   });
-  return r.todo;
+  return confirmedTodoWrite(r, owner, manager);
 }
 
 /** Clears `seen_at` and persists server-side `AutoSeenUndone` anti-rebound protection (#14658, #16100). */
-export async function unseeTodo(id: string): Promise<Todo | undefined> {
+export async function unseeTodo(id: string, manager?: string): Promise<Todo | undefined> {
+  const owner = credentialOwner();
   const r = await api<TodoWriteDelta & { todo?: Todo }>(`/todos/${enc(id)}/seen`, {
     method: "DELETE",
-    headers: currentHeaders(),
+    headers: manager ? stampedHeaders(manager) : currentHeaders(),
   });
-  return r?.todo;
+  return confirmedTodoWrite(r, owner, manager);
 }
 
 /** Adds an external PR blocker edge to an open to-do under todos_v2 (#16198, #16199). */
@@ -1343,7 +1320,10 @@ export async function cancelTodoBlocker(id: string, blockerId: string): Promise<
 }
 
 export async function deleteTodo(id: string, manager?: string): Promise<void> {
-  await api<TodoWriteDelta & { ok: boolean }>(`/todos/${enc(id)}`, { method: "DELETE", ...(manager && { headers: stampedHeaders(manager) }) });
+  const owner = credentialOwner();
+  const reply = await api<TodoWriteDelta & { ok: boolean }>(`/todos/${enc(id)}`, { method: "DELETE", ...(manager && { headers: stampedHeaders(manager) }) });
+  if (owner !== credentialOwner()) return;
+  if (reply) acceptTodoWrite(reply, manager);
   noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);
 }
 

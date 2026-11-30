@@ -11,13 +11,14 @@ import { toast } from "../../ui/atoms";
 import type { useTodoProjection } from "./useTodoProjection";
 
 export function useTodoSeen({
-  owner, todos, lookup, selectedId, boardOn, projection,
+  owner, todos, lookup, selectedId, boardOn, projection, layoutReady,
 }: {
   owner: string;
   todos: Todo[];
   lookup: SessionLookup;
   selectedId?: string;
   boardOn: boolean;
+  layoutReady: boolean;
   projection: ReturnType<typeof useTodoProjection>;
 }) {
   const { restored, superseded, sectionOf, todosById } = projection;
@@ -67,7 +68,7 @@ export function useTodoSeen({
     boardOpenedId.current = undefined;
   }
   const openedFromBoard = boardOn || (selectedId !== undefined && boardOpenedId.current === selectedId);
-  const openedJustDone = seenOn && !openedFromBoard && selectedId !== undefined &&
+  const openedJustDone = layoutReady && seenOn && !openedFromBoard && selectedId !== undefined &&
     sectionOf.get(selectedId) === "just_done" && !todosById.get(selectedId)?.view?.seen;
   useEffect(() => {
     if (openedJustDone && !decided.current.has(selectedId!)) seenOnLeave.current = selectedId;

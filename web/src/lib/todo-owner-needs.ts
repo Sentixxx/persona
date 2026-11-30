@@ -5,7 +5,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { answeredLookup } from "./answered-lookup";
 import { useScopedTodos, type Scope } from "./current-assistant";
 import { useAgentSessions } from "./sessions";
-import { useStore, withTaskRows } from "./store";
+import { refreshAssistant, refreshTodos, useStore, withTaskRows } from "./store";
 import { ownerNeeds, type OwnerNeed } from "./todo-triage";
 import { useRestoredTodos } from "./todo-restore";
 import { makeSessionLookup, type SessionLookup } from "./todos";
@@ -61,15 +61,31 @@ export function useOwnerNeeds(enabled = true): ReadonlyMap<string, OwnerNeed> {
   return useMemo(() => enabled ? ownerNeeds(todos, lookup, Date.now(), restored) : new Map(), [enabled, todos, lookup, restored, minute]);
 }
 
-export function useTodoBoard({ id, several }: Scope, enabled = true) {
-  const { board, legacy } = useStore(({ assistant, todoBoard, boardsByManager, scopedTodoBoard }) => {
-    if (!enabled || assistant?.todos_v2 !== true || (assistant.manager && assistant.manager !== id)) return { board: null };
-    if (boardsByManager) return { board: boardsByManager[id] ?? null };
-    if (!several) return { board: todoBoard };
-    return { board: scopedTodoBoard?.manager === id ? scopedTodoBoard.board : null, legacy: todoBoard };
+/** The settings receipt chooses the layout. Its revision must agree with the list before either layout draws it. */
+export function useTodoRead({ id, several }: Scope, enabled = true) {
+  const { layout, board, foldChildren, scopedSource } = useStore((state) => {
+    const { assistant, todoBoard, boardsByManager, scopedTodoBoard, todoRead } = state;
+    const profile = assistant?.manager && assistant.manager !== id ? undefined : assistant;
+    const revisions = todoRead?.settings_revisions_by_manager;
+    const revision = revisions ? revisions[id] : several ? undefined : todoRead?.settings_revision;
+    const contract = revisions ? profile?.todo_contract : todoRead?.todo_contract ?? profile?.todo_contract;
+    const layout = revision && revision !== profile?.settings_revision ? null : profile?.todos_v2 === true;
+    const foldChildren = profile?.todos_v2_fold_children !== false;
+    if (!enabled || layout === null || (!contract?.canonical_states && !layout)) {
+      return { layout, foldChildren, board: null };
+    }
+    if (boardsByManager) return { layout, foldChildren, board: boardsByManager[id] ?? null };
+    if (!several) return { layout, foldChildren, board: todoBoard };
+    return { layout, foldChildren, board: scopedTodoBoard?.manager === id ? scopedTodoBoard.board : null, scopedSource: todoBoard };
   });
   useEffect(() => {
-    if (legacy) void import("../features/todos/board-reads").then((wire) => wire.refreshScopedTodoBoard(id, legacy), () => {});
-  }, [id, legacy]);
-  return board;
+    if (layout !== null) return;
+    // A settings write can land between the two reads, even before the socket is connected.
+    void refreshAssistant({ coalesce: true }).catch(() => {});
+    void refreshTodos({ coalesce: true });
+  }, [id, layout]);
+  useEffect(() => {
+    if (scopedSource) void import("../features/todos/board-reads").then((wire) => wire.refreshScopedTodoBoard(id, scopedSource), () => {});
+  }, [id, scopedSource]);
+  return { layout, board, foldChildren };
 }

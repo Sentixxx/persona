@@ -12,8 +12,10 @@ import {
   type TodoWriteDelta,
 } from "../../lib/todo-board-wire";
 import { parseTodoWaitTargetKind } from "../../lib/todo-wait-wire";
-import { fetchTodoDecisionGroups, type Todo } from "../../lib/todos";
+import { updateTodo, type Todo } from "../../lib/todos";
+import { fetchTodoDecisionGroups } from "./dialogs/decision-queue-api";
 import { boardSectionMap, consumeBoardStatusGroups, type BoardStatusConsumption } from "./board-consumer";
+import { primaryWaitMatchesPR } from "./primary-wait";
 import { loadOlderClosed } from "./closed-history";
 import { repoGateTone } from "./repo-gate";
 
@@ -90,9 +92,13 @@ describe("shared to-do v2 wire fixtures", () => {
   it("keeps the per-manager board, project and decision membership, and distinct PR identities", async () => {
     const { input, expected } = fixture("merged_managers");
     const scoped = Object.fromEntries(Object.entries(input.managers!).map(([id, reply]) => [id, reply.board!]));
+    const receipt = expected.write!;
     const list = { ...expected.list!, boards_by_manager: scoped };
-    const fetch = vi.fn(async (url: string) => new Response(JSON.stringify(
-      url.includes("/decisions/groups") ? expected.decision_groups : list,
+    const manager = "assistant";
+    let snapshot = list;
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => new Response(JSON.stringify(
+      url.includes("/decisions/groups") ? expected.decision_groups
+        : init?.method === "PATCH" ? { todo: list.todos.find(({ id }) => id === receipt.summary?.todo_id), ...receipt } : snapshot,
     )));
     vi.stubGlobal("fetch", fetch);
     await refreshTodos();
@@ -109,8 +115,19 @@ describe("shared to-do v2 wire fixtures", () => {
       ["pull_request", "github.com/example/service", 123],
     ]);
     expect(await fetchTodoDecisionGroups()).toEqual(expected.decision_groups);
-    expect(expected.write?.counts?.todo).toBe(-1);
-    expect(expected.write?.summary?.primary_wait).toEqual(waits[0]);
+    expect(primaryWaitMatchesPR(waits[0], waits[1].url)).toBe(false);
+    const beforeWrite = (board: NonNullable<List["board"]>) => ({
+      ...board, counts: { ...board.counts, todo: board.counts.todo + 1, waiting: board.counts.waiting - 1 },
+    });
+    snapshot = { ...list, board: beforeWrite(list.board!),
+      boards_by_manager: { ...scoped, [manager]: beforeWrite(scoped[manager]) },
+      count_revisions_by_manager: { ...list.count_revisions_by_manager, [manager]: receipt.base_count_revision! },
+    };
+    await refreshTodos();
+    const updated = await updateTodo(receipt.summary!.todo_id, {}, manager);
+    expect(updated.primary_wait).toEqual(waits[0]);
+    expect(getState().boardsByManager?.[manager].counts).toEqual(scoped[manager].counts);
+    expect(getState().todoBoard?.counts).toEqual(todoBoard!.counts);
   });
 
   it("keeps new enum values readable and uses the existing UI fallbacks", async () => {

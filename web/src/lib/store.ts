@@ -30,13 +30,13 @@ import { activityOf, sessionCan, sessionMenuActions } from "./format";
 import { timeMs, timeNs } from "./times";
 import { agentKey, NO_PINS, pinsOf, type AgentPins } from "./pins";
 import { holdNotedSeen, recordMarkedSeen, releaseOpenSeen, releaseSeen, resetSeenVisit } from "./seen-rows";
-import type { TodoBoardRead, TodoClosedCursor, TodoReadMetadata } from "./todo-board-wire";
+import type { TodoBoardProjection, TodoBoardRead, TodoClosedCursor, TodoReadMetadata, TodoWriteDelta } from "./todo-board-wire";
 import type { AssistantInfo, Interaction, Item, Machine, MeshHub, Session } from "./types";
 import type { Resolution } from "./answered";
 import { answersIn, type DelegatedAnswer, type Reanswer } from "./delegate";
 import { nextLaunchExpiry, registerLaunchRowObserver, settledLaunches } from "./launch-handoff";
 import type { AgentLaunch } from "./new-agent";
-import { isClosedForHistory, isSpacesSupported, makeSessionLookup, type SessionLookup, type Todo, type TodoBoardProjection } from "./todos";
+import { isClosedForHistory, isSpacesSupported, makeSessionLookup, type SessionLookup, type Todo } from "./todos";
 import { releaseAttachments } from "./attachments";
 import { dropElicitationDraft } from "./elicitation";
 import type { OutboxEntry } from "./outbox";
@@ -123,7 +123,8 @@ export interface State {
   /** Per-assistant boards from the same response as the rows and the merged board. */
   boardsByManager?: Readonly<NonNullable<TodoBoardRead["boards_by_manager"]>>;
   /** A scoped read is only used while the hub omits boards_by_manager. */
-  scopedTodoBoard?: { manager: string; board: TodoBoardProjection | null };
+  scopedTodoBoard?: { manager: string; board: TodoBoardProjection | null; countRevision?: string | null };
+  todoRead?: TodoReadMetadata & Pick<TodoBoardRead, "settings_revisions_by_manager" | "count_revision" | "count_revisions_by_manager">;
   todosSupported: boolean;
   todosLoaded: boolean;
   todosError: string | null;
@@ -156,6 +157,7 @@ function emptyTodoRead(supported = true, loaded = false) {
     todoBoard: null,
     boardsByManager: undefined,
     scopedTodoBoard: undefined,
+    todoRead: undefined,
     todosSupported: supported,
     todosLoaded: loaded,
     todosError: null,
@@ -1968,7 +1970,8 @@ function applyTodos({ answer, owner, etag, revision, notModified, boardReady }: 
   keptTodos = boardReady && (etag || revision) ? { owner, etag, revision } : null;
   const list = answer.todos ?? [];
   const { board = null, boards_by_manager: boardsByManager } = boardReady ? answer : {};
-  const { olderClosedTodos, scopedTodoBoard } = beforeTodoSeen ?? state;
+  const { olderClosedTodos, scopedTodoBoard } = state;
+  const { settings_revision, settings_revisions_by_manager, todo_contract, count_revision, count_revisions_by_manager } = answer;
   const listed = new Set<string>();
   for (const t of list) {
     listed.add(t.id);
@@ -1982,6 +1985,7 @@ function applyTodos({ answer, owner, etag, revision, notModified, boardReady }: 
     sharedBlockers: answer.shared_blockers ?? [],
     todoBoard: board,
     boardsByManager,
+    todoRead: { settings_revision, settings_revisions_by_manager, todo_contract, count_revision, count_revisions_by_manager },
     scopedTodoBoard: board && !boardsByManager ? scopedTodoBoard : undefined,
     closedCursors: { ...answer.closed_cursors, ...state.closedCursors },
     closedLoading: false,
@@ -1999,30 +2003,28 @@ export function setSpacesSupported(supported: boolean) {
   set({ spacesSupported: supported });
 }
 
-type TodoCache = Pick<State, "todos" | "olderClosedTodos" | "todoBoard" | "boardsByManager" | "scopedTodoBoard">;
+type TodoCache = Pick<State, "todos" | "olderClosedTodos">;
 
-function todoCacheOf({ todos, olderClosedTodos, todoBoard, boardsByManager, scopedTodoBoard }: TodoCache): TodoCache {
-  return { todos, olderClosedTodos, todoBoard, boardsByManager, scopedTodoBoard };
+const pendingTodoSeen = new Map<string, { owner: string; at: string | null }>();
+let beforeTodoSeen: Todo[] | undefined;
+
+function confirmedTodoCache(): TodoCache {
+  return { todos: beforeTodoSeen ?? state.todos, olderClosedTodos: state.olderClosedTodos };
 }
-
-const pendingTodoSeen = new Map<string, { id: string; manager?: string; owner: string; at: string | null }>();
-let beforeTodoSeen: TodoCache | undefined;
 
 function publishTodoCache(patch: Partial<State>) {
   if (!beforeTodoSeen) return set(patch);
-  const base = todoCacheOf({ ...beforeTodoSeen, ...patch });
+  const base = patch.todos ?? beforeTodoSeen;
   beforeTodoSeen = pendingTodoSeen.size ? base : undefined;
-  let shown = base;
-  // A list read while a mark is in flight updates the rollback base and still shows the local mark.
-  for (const { id, manager, owner, at } of pendingTodoSeen.values()) {
-    if (owner !== credentialOwner()) continue;
-    const todo = shown.todos.find((t) => t.id === id && sameManager(t.manager, manager));
-    if (todo) shown = { ...shown, ...replaceTodo(shown, todo, { ...todo, seen_at: at }, true) };
-  }
-  set({ ...patch, ...shown });
+  // Reapply pending marks on the latest rows. The board stays as the manager sent it.
+  const todos = base.map((todo) => {
+    const mark = pendingTodoSeen.get(JSON.stringify([todo.manager || defaultManager(), todo.id]));
+    return mark ? { ...todo, seen_at: mark.at } : todo;
+  });
+  set({ ...patch, todos });
 }
 
-function replaceTodo(cache: TodoCache, before: Todo | undefined, next: Todo, seen = false): Partial<TodoCache> {
+function replaceTodo(cache: TodoCache, before: Todo | undefined, next: Todo): Partial<TodoCache> {
   const { todos, olderClosedTodos } = cache;
   const update = (t: Todo) => t === before ? next : t;
   const older = before && olderClosedTodos.includes(before)
@@ -2031,27 +2033,29 @@ function replaceTodo(cache: TodoCache, before: Todo | undefined, next: Todo, see
   return {
     todos: before ? todos.map(update) : [next, ...todos],
     olderClosedTodos: older,
-    ...todoBoardReads?.patchTodoBoards(cache, before, next, seen),
   };
 }
 
 /** Keep a Seen mark visible until the hub confirms it. A failure reveals the latest confirmed snapshot. */
 export function previewTodoSeen(todo: Todo, at: string | null) {
   const { id, manager } = todo;
-  const key = JSON.stringify([manager, id]);
+  const key = JSON.stringify([manager || defaultManager(), id]);
   if (pendingTodoSeen.has(key)) return;
-  const mark = { id, manager, owner: credentialOwner(), at };
-  beforeTodoSeen ??= todoCacheOf(state);
+  const mark = { owner: credentialOwner(), at };
+  beforeTodoSeen ??= state.todos;
   pendingTodoSeen.set(key, mark);
   publishTodoCache({});
   return (saved?: Todo) => {
     if (pendingTodoSeen.get(key) !== mark) return false;
     pendingTodoSeen.delete(key);
-    const base = beforeTodoSeen ?? state;
+    const base = confirmedTodoCache();
     const current = base.todos.find((t) => t.id === id && sameManager(t.manager, manager));
     if (saved && current && mark.owner === credentialOwner()) {
       todosAsked.forget();
-      publishTodoCache(replaceTodo(base, current, { ...current, seen_at: saved.seen_at ?? null }, true));
+      publishTodoCache(replaceTodo(base, current, {
+        ...current, seen_at: saved.seen_at ?? null,
+        ...(saved.view && { view: saved.view, primary_wait: saved.primary_wait, wait: saved.wait }),
+      }));
       return true;
     }
     publishTodoCache({});
@@ -2061,12 +2065,12 @@ export function previewTodoSeen(todo: Todo, at: string | null) {
 
 /** Puts a confirmed write in place. Only an explicit creation may add a missing row. */
 export function putTodo(todo: Todo, insert = false) {
-  const cache = beforeTodoSeen ?? state;
+  const cache = confirmedTodoCache();
   const before = cache.todos.find((t) => t.id === todo.id && (!todo.manager || sameManager(t.manager, todo.manager)));
   if (!before && !insert) return;
   todosAsked.forget();
   if (todo.manager) noteItemManager(`/todos/${encodeURIComponent(todo.id)}`, todo.manager);
-  publishTodoCache(replaceTodo(cache, before, { ...before, ...todo, wait: todo.wait }));
+  publishTodoCache(replaceTodo(cache, before, { ...before, ...todo, primary_wait: todo.primary_wait, wait: todo.wait }));
 }
 
 export function setClosedHistoryLoading(closedLoading: boolean, closedError: string | null) {
@@ -2074,11 +2078,23 @@ export function setClosedHistoryLoading(closedLoading: boolean, closedError: str
 }
 
 export function updateTodoCache(
-  update: (cache: TodoCache, patchBoards: NonNullable<typeof todoBoardReads>["patchTodoBoards"] | undefined) => Partial<State>,
+  update: (cache: TodoCache) => Partial<State>,
   invalidate = false,
 ) {
   if (invalidate) todosAsked.forget();
-  publishTodoCache(update(beforeTodoSeen ?? state, todoBoardReads?.patchTodoBoards));
+  publishTodoCache(update(confirmedTodoCache()));
+}
+
+/** Confirm the count revision before publishing any part of a lightweight receipt. */
+export function acceptTodoWrite(reply: TodoWriteDelta, manager?: string): boolean {
+  const patch = todoBoardReads?.applyTodoCountDelta(state, manager, reply);
+  if (patch) {
+    todosAsked.forget();
+    set(patch);
+    return true;
+  }
+  if (state.todoBoard) todosPushed();
+  return false;
 }
 
 // A push that says the to-dos changed ({"type":"todos"}, a task's feed item) comes in bursts. Settle 200 ms, then ask
@@ -2136,6 +2152,7 @@ export async function refreshTodos(opts?: { coalesce?: boolean; invalidate?: boo
 export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations">>) {
   const a = state.assistant;
   if (!a) return;
+  if (patch.settings_revision && patch.settings_revision !== a.settings_revision) assistantAsked.forget();
   // A Labs receipt can be newer than the last profile response.
   const assistant = { ...a, ...(state.labsSeen && { labs_seen: state.labsSeen }), ...patch };
   cacheAssistant(assistant.manager || cacheKey(), assistant);

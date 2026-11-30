@@ -5,7 +5,8 @@ import { sameManager } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
 import { orderWaitGroups } from "../../lib/task-wait";
 import { createEffectiveDirectionResolver } from "../../lib/todo-effective-direction";
-import { useOwnerNeeds, useTodoBoard, useTodoMinute } from "../../lib/todo-owner-needs";
+import { useOwnerNeeds, useTodoMinute } from "../../lib/todo-owner-needs";
+import type { TodoBoardProjection } from "../../lib/todo-board-wire";
 import { projectNames, useTodoProjects } from "../../lib/todo-projects";
 import { reorganizeDirectionOptions } from "../../lib/todo-reorganize";
 import { useRestoredTodos } from "../../lib/todo-restore";
@@ -57,7 +58,7 @@ export function useTodoProjection({
   todos, serverBoard, boardOn, todosV2, assistant, lookup, owner, repositoryManager,
 }: {
   todos: Todo[];
-  serverBoard: ReturnType<typeof useTodoBoard>;
+  serverBoard: TodoBoardProjection | null;
   boardOn: boolean;
   todosV2: boolean;
   assistant: AssistantInfo | null;
@@ -94,7 +95,14 @@ export function useTodoProjection({
   const needs = projectedNeeds ?? legacyNeeds;
   // open todos under the knowledge-base project they are in (#2581), else the one their agents work in (#2526)
   const kbProjects = useTodoProjects();
-  const projectName = useMemo(() => projectNames(kbProjects), [kbProjects]);
+  const projectName = useMemo(() => {
+    const legacyName = projectNames(kbProjects);
+    const labels = new Map<string, string>();
+    for (const { project, label } of serverBoard?.project_groups ?? []) {
+      if (project && label) labels.set(project, label);
+    }
+    return (slug: string) => labels.get(slug) ?? legacyName(slug);
+  }, [kbProjects, serverBoard?.project_groups]);
   // Direction metadata shared by the direction grouping, batch reorganize, and todos_v2 slim row meta (#14830).
   const directionTree = useDirectionTree();
   const leaderTitles = useStore((s) => s.assistant?.conversations);

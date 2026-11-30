@@ -175,7 +175,7 @@ export const TodoProjectSection = memo(function TodoProjectSection({
     () => (foldChildren ? nestSectionHierarchy(group.todos, allTodosById, sectionOf) : undefined),
     [foldChildren, group.todos, allTodosById, sectionOf],
   );
-  const isNamedProject = group.key !== "todos-project:\u0000";
+  const isNamedProject = !group.unsorted;
   const hideProjectBadge = Boolean(slim && isNamedProject);
   const contextGroupLabel = slim && isNamedProject ? group.name : undefined;
   const renderRows = () =>

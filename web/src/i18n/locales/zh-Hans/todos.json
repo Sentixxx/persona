@@ -489,7 +489,6 @@
   "active_blocker_cancel_failed": "取消阻塞失败：{error}",
   "decision_queue_cause_shared_blocker": "公共卡点",
   "decision_queue_cause_same_pr": "同一 PR",
-  "decision_queue_cause_same_direction": "同一方向",
   "decision_queue_group_other": "其他决策",
   "decision_queue_select_group": "勾选「{label}」中的全部决策",
   "child_summary_working": "{count} 项工作中",

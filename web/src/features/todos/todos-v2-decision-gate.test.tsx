@@ -6,6 +6,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { todoID } from "../../lib/ids-wire";
+import { todoAskID, type TodoBoardProjection } from "../../lib/todo-board-wire";
 import type { Todo } from "../../lib/todos";
 import type { TodoSummary } from "../../lib/todo-view-wire";
 
@@ -130,8 +132,23 @@ const seedAndRender = async ({
   todosV2?: boolean;
   selectedId?: string;
 }) => {
+  const answerable = todos.filter((todo) => todo.ask && todo.id !== refOnlyTodo.id);
+  const todoBoard: TodoBoardProjection = {
+    status_groups: [
+      { key: "needs_you", entries: answerable.map(({ id }) => ({ todo_id: todoID(id) })), total_count: answerable.length, visible_count: answerable.length },
+      { key: "in_progress", entries: [{ todo_id: todoID(refOnlyTodo.id) }], total_count: 1, visible_count: 1 },
+    ],
+    counts: { needs_you: answerable.length, in_progress: 1, open_total: todos.length, todo: 0, pending_review: 0, waiting: 0, can_wait: 0, someday: 0, done: 0, cancelled: 0 },
+    direction_groups: [], sidebar_tree: [],
+    pending_decisions: answerable.map(({ id, ask }) => ({
+      todo_id: todoID(id), ask_id: todoAskID("answerable-" + id), asked_at: iso(HOUR - 60_000),
+      ask: { outcome: "decide", verdict: ask!.verdict, question: ask!.question, asked_at: iso(HOUR - 60_000),
+        recommend: ask!.recommend, options: ask!.options?.map(({ label }) => ({ label, leads_to: "" })) },
+    })),
+  };
   Object.assign(getState() as unknown as Record<string, unknown>, {
     todos,
+    todoBoard,
     todosLoaded: true,
     sessions: {},
     interactions: [],
@@ -242,8 +259,8 @@ describe("TodosView Decision Queue & repo_gate under todos_v2 (#15757)", () => {
         method: "POST",
         json: {
           items: [
-            { todo_id: "todo_blocked", option: "Together", expected_asked_at: iso(HOUR) },
-            { todo_id: "todo_ready", option: "Publish now", expected_asked_at: iso(HOUR) },
+            { todo_id: "todo_blocked", option: "Together", expected_ask_id: "answerable-todo_blocked", expected_asked_at: iso(HOUR - 60_000) },
+            { todo_id: "todo_ready", option: "Publish now", expected_ask_id: "answerable-todo_ready", expected_asked_at: iso(HOUR - 60_000) },
           ],
         },
       }),

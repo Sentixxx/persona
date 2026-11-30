@@ -501,7 +501,6 @@
   "active_blocker_cancel_failed": "Couldn't remove blocker: {error}",
   "decision_queue_cause_shared_blocker": "Shared blocker",
   "decision_queue_cause_same_pr": "Same PR",
-  "decision_queue_cause_same_direction": "Same direction",
   "decision_queue_group_other": "Other decisions",
   "decision_queue_select_group": "Select all decisions in “{label}”",
   "child_summary_working": "{count} working",

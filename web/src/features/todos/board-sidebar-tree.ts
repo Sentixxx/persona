@@ -3,9 +3,9 @@
 import { t } from "../../i18n";
 import { splitAgentSessions, type AgentMutes } from "../../lib/agent-groups";
 import { activityOf, stateOf } from "../../lib/format";
+import type { TodoBoardProjection, TodoBoardSidebarNode } from "../../lib/todo-board-wire";
 import {
   agentGroupLabel,
-  agentTreeState,
   buildTodoTree,
   latestTreeActivity,
   nestAgents,
@@ -23,11 +23,9 @@ import {
   openAsk,
   todoStatus,
   type Todo,
-  type TodoBoardProjection,
-  type TodoBoardSectionKey,
-  type TodoStatus,
 } from "../../lib/todos";
 import type { Machine, Session } from "../../lib/types";
+import { boardRowStatus, boardSectionToTriageSection } from "./board-row-status";
 import { repoGatePRLook } from "./repo-gate";
 
 function defaultSessionCompare(mutes: AgentMutes) {
@@ -60,24 +58,11 @@ function defaultSessionCompare(mutes: AgentMutes) {
   };
 }
 
-function sidebarNodeState(
-  section: TodoBoardSectionKey,
-  needsYouCount: number,
-  sessions: readonly Session[],
-): TreeState {
-  if (section === "needs_you" || needsYouCount > 0) return "needs_you";
-  if (section === "can_wait") return "bg_waiting";
-  if (section === "in_progress") {
-    const states = sessions.map(agentTreeState);
-    if (states.includes("needs_you")) return "needs_you";
-    return states.includes("bg_waiting") && !states.includes("working") ? "bg_waiting" : "working";
-  }
-  if (section === "waiting") {
-    const states = sessions.map(agentTreeState);
-    if (states.includes("needs_you")) return "needs_you";
-    return "bg_waiting";
-  }
-  return worstTreeState(sessions.map(agentTreeState));
+function sidebarNodeState({ section, needs_you_count, active_count }: TodoBoardSidebarNode): TreeState {
+  if (section === "needs_you" || needs_you_count > 0) return "needs_you";
+  if (section === "waiting" || section === "can_wait") return "bg_waiting";
+  if (section === "pending_review") return "waiting";
+  return section === "in_progress" || active_count > 0 ? "working" : "done";
 }
 
 /**
@@ -153,10 +138,11 @@ export function consumeBoardSidebarTree(
     for (const key of seenKeys) assignedSessionKeys.add(key);
     nodeSessions.sort(byRank);
 
-    const status: TodoStatus = todoStatus(todo, lookup);
-    const wait = waitOf(todo, status, lookup);
-    const state = sidebarNodeState(node.section, node.needs_you_count, nodeSessions);
-    const statusLabel = todoLook(todo, status, wait, undefined, now, repoGatePRLook).label;
+    const row = todo.primary_wait ? { ...todo, wait: todo.primary_wait } : todo;
+    const status = boardRowStatus(row, boardSectionToTriageSection(node.section)) ?? todoStatus(row, lookup);
+    const wait = waitOf(row, status, lookup);
+    const state = sidebarNodeState(node);
+    const statusLabel = todoLook(row, status, wait, status, now, repoGatePRLook).label;
 
     const allChildIds = [...(node.child_ids ?? []), ...(node.surfaced_child_ids ?? [])];
     const total = Math.max(allChildIds.length, node.folded_count + (node.surfaced_child_ids?.length ?? 0));

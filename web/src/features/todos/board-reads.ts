@@ -3,7 +3,7 @@ import { api, credentialOwner } from "../../lib/api";
 import { shownManager, stampedHeaders } from "../../lib/manager-choice";
 import { applyScopedTodoBoard, getState } from "../../lib/store";
 
-export { patchTodoBoards } from "./board-local";
+export { applyTodoCountDelta } from "./board-local";
 
 let requested: { manager: string; source: TodoBoardProjection } | undefined;
 
@@ -17,7 +17,7 @@ export async function refreshScopedTodoBoard(manager: string, source: TodoBoardP
     const answer = await api<TodoBoardRead>("/todos", { query: { closed_limit: "50" }, headers: stampedHeaders(manager) });
     if (requested !== request) return;
     if (getState().todoBoard === source && shownManager() === manager && credentialOwner() === owner) {
-      applyScopedTodoBoard({ manager, board: answer?.board ?? null }, source);
+      applyScopedTodoBoard({ manager, board: answer.board ?? null, countRevision: answer.count_revision }, source);
       return;
     }
   } catch {

@@ -3,7 +3,9 @@ import { t } from "../../../i18n";
 import { safeWebURL } from "../../../lib/format";
 import { waitSummary } from "../../../lib/state-labels";
 import { openMergePRs, triage } from "../../../lib/todo-triage";
-import { normalizedPR, type MergeTrainTodoBadge, type SessionLookup, type Todo, type TodoActiveBlocker } from "../../../lib/todos";
+import type { TodoActiveBlocker } from "../../../lib/todo-board-wire";
+import type { MergeTrainTodoBadge, SessionLookup, Todo } from "../../../lib/todos";
+import { primaryWaitBlocker } from "../primary-wait";
 import { Button, cx, Spinner } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { TaskWaitInfo } from "../../../views/assistant/TaskWaitInfo";
@@ -149,65 +151,12 @@ function resolveInternalTodoBlocker(
   return { todoId, title, navigable };
 }
 
-function matchesWaitingOnTarget(waitingOn: string, candidate: string): boolean {
-  const w = waitingOn.trim();
-  const c = candidate.trim();
-  if (!w || !c) return false;
-  return w === c || w.startsWith(`${c} (`) || (w.startsWith(c) && w.charCodeAt(c.length) === 0xff08);
-}
-
-function waitDuplicatesActiveBlockers(
-  wait: NonNullable<Todo["wait"]>,
-  blockers: readonly TodoActiveBlocker[],
-  allTodosById?: ReadonlyMap<string, Todo>,
-): boolean {
-  if (
-    wait.contact ||
-    wait.reason?.trim() ||
-    wait.wake_condition?.trim() ||
-    wait.wake_at ||
-    wait.until ||
-    wait.step?.trim() ||
-    (wait.pr_blockers && wait.pr_blockers.length > 0)
-  ) {
-    return false;
-  }
-  if (wait.kind === "todo_handoff" && wait.handoff_todo_id) {
-    return blockers.some((b) => parseInternalTodoBlockerId(b, allTodosById) === wait.handoff_todo_id);
-  }
-  const waitUrl = wait.url ? normalizedPR(wait.url) ?? safeWebURL(wait.url, true) : undefined;
-  const waitingOn = wait.waiting_on?.trim() ?? "";
-  if (wait.kind === "pr_merge") {
-    return blockers.some((b) => {
-      const bUrl = normalizedPR(b.target_ref) ?? safeWebURL(b.target_ref, true);
-      if (waitUrl && bUrl && waitUrl === bUrl) return true;
-      const link = activeBlockerLink(b.target_ref);
-      return Boolean(link && waitingOn && matchesWaitingOnTarget(waitingOn, link.label));
-    });
-  }
-  if (wait.kind === "external_event") {
-    return blockers.some((b) => {
-      const bUrl = normalizedPR(b.target_ref) ?? safeWebURL(b.target_ref, true);
-      if (waitUrl && bUrl && waitUrl === bUrl) return true;
-      if (waitingOn && matchesWaitingOnTarget(waitingOn, b.target_ref)) return true;
-      const link = activeBlockerLink(b.target_ref);
-      if (link && waitingOn && matchesWaitingOnTarget(waitingOn, link.label)) return true;
-      const todoId = parseInternalTodoBlockerId(b, allTodosById);
-      if (!todoId) return false;
-      const knownTitle = b.target_title?.trim() || allTodosById?.get(todoId)?.title?.trim();
-      if (knownTitle && matchesWaitingOnTarget(waitingOn, knownTitle)) return true;
-      return Boolean(!knownTitle && !waitUrl && waitingOn);
-    });
-  }
-  return false;
-}
-
 /** Compact strip of active persistent blocker edges projected by the server under todos_v2 (#16135, #16138, #16199). */
 function TodoActiveBlockersStrip({
   blockers,
   allTodosById,
   onOpenTodo,
-  fallbackTodoTitle,
+  waitTarget,
   canAddPR = false,
   addingPROpen = false,
   onToggleAddPR,
@@ -218,7 +167,7 @@ function TodoActiveBlockersStrip({
   blockers: readonly TodoActiveBlocker[];
   allTodosById?: ReadonlyMap<string, Todo>;
   onOpenTodo?: (id: string) => void;
-  fallbackTodoTitle?: string;
+  waitTarget?: { blocker: TodoActiveBlocker; title: string };
   canAddPR?: boolean;
   addingPROpen?: boolean;
   onToggleAddPR?: () => void;
@@ -258,7 +207,7 @@ function TodoActiveBlockersStrip({
       <ul className="flex flex-col gap-1">
         {blockers.map((blocker) => {
           const link = activeBlockerLink(blocker.target_ref);
-          const internalTodo = link ? null : resolveInternalTodoBlocker(blocker, allTodosById, fallbackTodoTitle);
+          const internalTodo = link ? null : resolveInternalTodoBlocker(blocker, allTodosById, waitTarget?.blocker === blocker ? waitTarget.title : undefined);
           const displayTarget = link?.label ?? internalTodo?.title ?? blocker.target_ref;
           const attempts = typeof blocker.attempts === "number" && blocker.attempts > 0 ? blocker.attempts : 0;
           const cancelling = cancellingId === blocker.id;
@@ -366,25 +315,20 @@ export function TodoDetailFocusBanner({
     setExpanded(false);
   }, [todo.id]);
 
-  const blockers = todo.active_blockers && todo.active_blockers.length > 0 ? todo.active_blockers : undefined;
+  const blockers = todo.active_blockers;
   const repoGate = todo.repo_gate;
-  const hasWait = todo.wait != null;
-  const legacyParkedMerges = !hasWait && !repoGate && triage(todo, lookup, Date.now()).section === "parked"
+  const primary = todo.primary_wait;
+  const wait = primary ?? todo.wait;
+  const legacyParkedMerges = !wait && !repoGate &&
+    (todo.view ? todo.view.section === "waiting" : triage(todo, lookup, Date.now()).section === "parked")
     ? openMergePRs(todo, Date.now())
     : [];
-  const waitMergedIntoBlockers = Boolean(
-    hasWait && todo.wait && blockers && waitDuplicatesActiveBlockers(todo.wait, blockers, allTodosById),
-  );
-  const internalBlockers = blockers?.filter((b) => parseInternalTodoBlockerId(b, allTodosById) !== null) ?? [];
-  const fallbackTodoTitle =
-    internalBlockers.length === 1 &&
-    todo.wait?.kind === "external_event" &&
-    !todo.wait.url &&
-    todo.wait.waiting_on?.trim() &&
-    !RAW_TODO_ID_RE.test(todo.wait.waiting_on.trim()) &&
-    !/\s[\uFF08(]\+\d+/.test(todo.wait.waiting_on)
-      ? todo.wait.waiting_on.trim()
-      : undefined;
+  const waitBlocker = primary && blockers ? primaryWaitBlocker(primary, blockers) : undefined;
+  const waitMergedIntoBlockers = waitBlocker && wait &&
+    !(wait.contact || wait.reason || wait.wake_condition || wait.wake_at || wait.until || wait.step || wait.pr_blockers?.length);
+  const waitTarget = primary?.target_kind === "todo" && waitBlocker && primary.waiting_on && !RAW_TODO_ID_RE.test(primary.waiting_on)
+    ? { blocker: waitBlocker, title: primary.waiting_on }
+    : undefined;
 
   type FocusEntry = {
     key: "repo_gate" | "mergetrain" | "blockers" | "wait";
@@ -506,7 +450,7 @@ export function TodoDetailFocusBanner({
     });
   }
 
-  if (blockers) {
+  if (blockers?.length) {
     entries.push({
       key: "blockers",
       priority: 2,
@@ -517,7 +461,7 @@ export function TodoDetailFocusBanner({
           blockers={blockers}
           allTodosById={allTodosById}
           onOpenTodo={onOpenTodo}
-          fallbackTodoTitle={fallbackTodoTitle}
+          waitTarget={waitTarget}
           canAddPR={canAddPR}
           addingPROpen={addingPROpen}
           onToggleAddPR={onToggleAddPR}
@@ -528,14 +472,14 @@ export function TodoDetailFocusBanner({
     });
   }
 
-  if (hasWait && todo.wait && !waitMergedIntoBlockers) {
+  if (wait && !waitMergedIntoBlockers) {
     entries.push({
       key: "wait",
       priority: 3,
-      chip: waitSummary(todo.wait),
+      chip: waitSummary(wait),
       render: () => (
         <div className="select-text">
-          <TaskWaitInfo todo={todo} expanded />
+          <TaskWaitInfo todo={{ ...todo, wait }} expanded />
         </div>
       ),
     });

@@ -1,11 +1,11 @@
 import { t } from "../../../i18n";
-import type { Todo } from "../../../lib/todos";
+import type { DecisionQueueItem } from "./DecisionQueuePanel";
 import { Icon } from "../../../ui/icons";
 
 export function TodoDecisionQueueTrigger({
   decisionQueueItems, setDecisionQueueOpen,
 }: {
-  decisionQueueItems: readonly Todo[];
+  decisionQueueItems: readonly DecisionQueueItem[];
   setDecisionQueueOpen: (open: boolean) => void;
 }) {
   return (

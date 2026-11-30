@@ -352,7 +352,7 @@ describe("board-consumer", () => {
       makeSession("s_alpha", "working"),
       makeSession("s_child", "working"),
       makeSession("s_urgent", "needs_you"),
-      makeSession("s_solo", "working"),
+      makeSession("s_solo", "needs_you"),
       makeSession("s_loose", "idle"),
     ];
 
@@ -398,6 +398,7 @@ describe("board-consumer", () => {
     expect(tree.todos[0]!.state).toBe("needs_you");
     expect(tree.todos[0]!.folded).toBe(false);
     expect(tree.todos[0]!.sessions.map((s) => s.session_id)).toEqual(["s_urgent"]);
+    expect(tree.todos[1]).toMatchObject({ state: "working", status: "working" });
 
     // goal_alpha aggregates its own agent + folded child_quiet's agent (excluding surfaced child_urgent)
     const goalNode = tree.todos[2]!;

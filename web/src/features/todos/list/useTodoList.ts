@@ -45,7 +45,7 @@ import { consumeBoardDirectionGroups, consumeBoardStatusGroups, isBoardOpen } fr
 import { loadOlderClosed } from "../closed-history";
 import { drawnFromView, openAsDrawn } from "../model/view-triage";
 import { pref, setPref, useTodoPreference } from "../preferences";
-import { groupTodosByProject, type TodoProjectGroup } from "../project-groups";
+import { consumeBoardProjectGroups, groupTodosByProject, type TodoProjectGroup } from "../project-groups";
 
 import type { useTodoProjection } from "../useTodoProjection";
 import { filterLabel, kindFilterLabel, sectionSize } from "./list-labels";
@@ -101,8 +101,8 @@ export function useTodoList({
   // the same row views below), so the rows and sections it did not touch skip their render.
   const views = useSteady(
     useMemo(
-      () => todoRowViews(todos, lookup, interactions, sectionOf, needs, todosV2 ? projectName : undefined, resolveDirection),
-      [todos, lookup, interactions, sectionOf, needs, todosV2, projectName, resolveDirection],
+      () => todoRowViews(todos, lookup, interactions, sectionOf, needs, todosV2 ? projectName : undefined, resolveDirection, !!serverBoard),
+      [todos, lookup, interactions, sectionOf, needs, todosV2, projectName, resolveDirection, serverBoard],
     ),
     steadyViews,
   );
@@ -335,10 +335,12 @@ export function useTodoList({
   const projectGroups = useSteady(
     // a folder holding a to-do in Needs you says so, a failed start waiting on the owner too (audit item 13)
     useMemo(() => {
-      const grouped = groupTodosByProject(filteredUncompleted, lookup, Date.now(), projectName, (td) => sectionOf.get(td.id) === "waiting");
+      const grouped = serverBoard?.project_groups
+        ? consumeBoardProjectGroups(serverBoard.project_groups, filteredUncompleted, sectionOf)
+        : groupTodosByProject(filteredUncompleted, lookup, Date.now(), projectName, (td) => sectionOf.get(td.id) === "waiting", !todosV2);
       if (!todosV2 || listSort === "recent") return grouped;
       return grouped.map((g) => ({ ...g, todos: sortTodosForList(g.todos, listSort) }));
-    }, [filteredUncompleted, lookup, projectName, sectionOf, todosV2, listSort]),
+    }, [filteredUncompleted, lookup, projectName, sectionOf, serverBoard, todosV2, listSort]),
     steadyGroups,
   );
   // each section gets only its own rows' views, so one row's change re-renders that row's section alone
@@ -647,7 +649,7 @@ function steadyGroups(prev: TodoProjectGroup[], next: TodoProjectGroup[]): TodoP
   const byKey = new Map(prev.map((g) => [g.key, g]));
   const out = next.map((g) => {
     const old = byKey.get(g.key);
-    return old && old.name === g.name && old.state === g.state && old.folded === g.folded && sameItems(old.todos, g.todos) ? old : g;
+    return old && old.name === g.name && old.state === g.state && old.folded === g.folded && old.area === g.area && old.unsorted === g.unsorted && sameItems(old.todos, g.todos) ? old : g;
   });
   return sameItems(prev, out) ? prev : out;
 }

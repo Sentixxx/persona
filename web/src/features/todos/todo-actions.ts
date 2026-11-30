@@ -6,16 +6,14 @@ import { getState, putTodo, refreshTodos, updateTodoCache } from "../../lib/stor
 import { updateTodo, type Todo, type TodoPatch } from "../../lib/todos";
 import { toast } from "../../ui/atoms";
 
-/** Takes a confirmed deletion out of the rows and both boards in one update. */
+/** Takes a confirmed deletion out of the loaded rows. */
 export function dropTodo(id: string, manager?: string) {
   noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);
-  updateTodoCache((cache, patchBoards) => {
+  updateTodoCache((cache) => {
     const matches = (todo: Todo) => todo.id === id && (!manager || sameManager(todo.manager, manager));
-    const before = cache.todos.find(matches);
     return {
       todos: cache.todos.filter((todo) => !matches(todo)),
       olderClosedTodos: cache.olderClosedTodos.filter((todo) => !matches(todo)),
-      ...(before && patchBoards?.(cache, before, undefined)),
     };
   }, true);
 }

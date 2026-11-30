@@ -1,7 +1,9 @@
 // By-project grouping is used by the lazy To-dos page.
 import { t } from "../../i18n";
 import { repoOf } from "../../lib/agent-repos-core";
+import type { TodoBoardProjectGroup } from "../../lib/todo-board-wire";
 import { compareTreeStates, latestTreeActivity, STALE_MS, todoTreeState, worstTreeState, type TreeState } from "../../lib/todo-tree";
+import type { TriageSection } from "../../lib/todo-triage";
 import { todoStatus, type SessionLookup, type Todo } from "../../lib/todos";
 import { timeMs } from "../../lib/times";
 import type { Session } from "../../lib/types";
@@ -36,6 +38,7 @@ export interface TodoProjectGroup {
   state: TreeState;
   todos: Todo[];
   folded: boolean;
+  unsorted?: boolean;
   /** A knowledge-base project (an area of work, #2581): open to-dos the user keeps there, so it never folds for being
    *  quiet, and "Done" (no agent at work) is not said of it. */
   area?: boolean;
@@ -57,10 +60,11 @@ export function groupTodosByProject(
   /** A to-do the To-dos page has in Needs you (its status section): its folder says Needs you whatever its agents do,
    *  so a failed start waiting on the owner (which the hub closed) does not read Done or fold away. */
   waiting: (td: Todo) => boolean = () => false,
+  inferRepository = true,
 ): TodoProjectGroup[] {
   const map = new Map<string, { name: string; tier: number; list: Todo[] }>();
   for (const td of todos) {
-    const repo = td.project ? "" : projectOfTodo(td, lookup);
+    const repo = !td.project && inferRepository ? projectOfTodo(td, lookup) : "";
     const [key, name, tier] = td.project
       ? [`todos-kb:${td.project}`, projectName(td.project), 0]
       : repo
@@ -76,7 +80,40 @@ export function groupTodosByProject(
     const sessions = list.flatMap((td) => liveAgents(td, lookup));
     const touched = Math.max(latestTreeActivity(sessions), ...list.map((td) => timeMs(td.updated_at)));
     const area = tier === 0;
-    return { group: { key, name, state, todos: list, folded: !area && state === "done" && now - touched > STALE_MS, ...(area && { area }) }, tier };
+    return { group: { key, name, state, todos: list, folded: !area && state === "done" && now - touched > STALE_MS, area, unsorted: tier === 2 }, tier };
   });
   return groups.sort((a, b) => a.tier - b.tier || compareTreeStates(a.group.state, b.group.state)).map((g) => g.group);
+}
+
+export function boardProjectLabel(group: TodoBoardProjectGroup, ungrouped: string): string {
+  return group.label || group.project || group.repositories?.map(({ label }) => label).join(" · ") || ungrouped;
+}
+
+/** Join authoritative membership to rows loaded and visible in this view. */
+export function boardProjectMembers<T>(groups: readonly TodoBoardProjectGroup[], byId: ReadonlyMap<string, T>) {
+  return groups.flatMap((group) => {
+    const members = group.todo_ids.flatMap((id) => {
+      const row = byId.get(id);
+      return row === undefined ? [] : [row];
+    });
+    return members.length ? [{ group, members }] : [];
+  });
+}
+
+export function consumeBoardProjectGroups(
+  groups: readonly TodoBoardProjectGroup[],
+  todos: readonly Todo[],
+  sections: ReadonlyMap<string, TriageSection>,
+): TodoProjectGroup[] {
+  return boardProjectMembers(groups, new Map(todos.map((todo) => [todo.id, todo]))).map(({ group, members }) => ({
+    key: group.key,
+    name: boardProjectLabel(group, t("lib-todo-tree.unsorted")),
+    state: group.counts.needs_you ? "needs_you"
+      : members.some((todo) => sections.get(todo.id) === "working") ? "working"
+      : members.some((todo) => sections.get(todo.id) === "parked") ? "bg_waiting" : "done",
+    todos: members,
+    folded: false,
+    area: Boolean(group.project),
+    unsorted: !(group.direction_id || group.project || group.repositories?.length),
+  }));
 }

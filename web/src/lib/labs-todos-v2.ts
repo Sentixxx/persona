@@ -4,6 +4,7 @@ import { api, ApiError, onCredentialChange } from "./api";
 import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
 import { onHubEvent, patchAssistant, refreshTodos } from "./store";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
+import type { TodoReadMetadata } from "./todo-board-wire";
 import type {
   TodosV2AttentionPrefs,
   TodosV2AutoSeen,
@@ -16,7 +17,7 @@ const field = "todos_v2";
 type Settings = {
   manager?: string;
   todos_v2?: boolean;
-} & TodosV2AttentionPrefs;
+} & TodosV2AttentionPrefs & TodoReadMetadata;
 
 export const TODOS_V2_AUTO_SEEN_OPTIONS: readonly TodosV2AutoSeen[] = ["off", "subtasks", "all_autonomous"];
 export const TODOS_V2_PENDING_REVIEW_SLA_OPTIONS: readonly TodosV2PendingReviewSLAHours[] = [0, 12, 24, 48];
@@ -94,6 +95,7 @@ export function resolveTodosV2AttentionPrefs(raw?: TodosV2AttentionPrefs | null)
 export interface TodosV2ManagerSnapshot {
   enabled: boolean;
   prefs: ResolvedTodosV2AttentionPrefs;
+  revision?: string;
 }
 
 const stateByManager = new Map<string, TodosV2ManagerSnapshot>();
@@ -108,6 +110,7 @@ onCredentialChange(() => {
 function sameSnapshot(a: TodosV2ManagerSnapshot | undefined, b: TodosV2ManagerSnapshot): boolean {
   return !!a
     && a.enabled === b.enabled
+    && a.revision === b.revision
     && a.prefs.todos_v2_auto_seen === b.prefs.todos_v2_auto_seen
     && a.prefs.todos_v2_pending_review_sla_hours === b.prefs.todos_v2_pending_review_sla_hours
     && a.prefs.todos_v2_can_wait_sla_hours === b.prefs.todos_v2_can_wait_sla_hours
@@ -119,6 +122,7 @@ function sameSnapshot(a: TodosV2ManagerSnapshot | undefined, b: TodosV2ManagerSn
 function recordState(manager: string, state: Settings, mergePrev = false) {
   const prev = stateByManager.get(manager);
   const next: TodosV2ManagerSnapshot = {
+    ...(state.settings_revision && { revision: state.settings_revision }),
     enabled: typeof state.todos_v2 === "boolean" ? state.todos_v2 : prev?.enabled ?? false,
     prefs: resolveTodosV2AttentionPrefs(mergePrev && prev ? { ...prev.prefs, ...state } : state),
   };
@@ -160,7 +164,8 @@ export async function saveTodosV2AttentionPrefs(
   const resolved = resolveTodosV2AttentionPrefs(prev ? { ...prev.prefs, ...state } : state);
   recordState(manager, state, true);
   if (sameManager(manager, shownManager())) {
-    patchAssistant(resolved);
+    const { settings_revision, todo_contract } = state;
+    patchAssistant({ ...resolved, ...(settings_revision && { settings_revision, todo_contract }) });
     void refreshTodos({ invalidate: true });
   }
   return resolved;
@@ -172,7 +177,7 @@ function document(manager: string, state: Settings, saved = false): Configuratio
   return {
     schema_version: CONFIGURATION_VERSION,
     id: "assistant-todos-v2",
-    revision: String(state.todos_v2),
+    revision: state.settings_revision ?? String(state.todos_v2),
     title: t("settings-labs.work_area"),
     groups: [{ id: "todos-v2", title: t("settings-labs.trial"), fields: [{
       id: field, kind: "toggle", default: false,
@@ -203,8 +208,9 @@ export function todosV2LabsSource(manager: string): ConfigurationSource {
       return doc;
     },
     update: async (update, signal) => {
-      const expected = update.revision === "true";
-      const refused = checkUpdate(document(manager, { manager, todos_v2: expected }), update);
+      const current = stateByManager.get(manager);
+      const expected = current?.revision ? current.enabled : update.revision === "true";
+      const refused = checkUpdate(document(manager, { manager, todos_v2: expected, settings_revision: current?.revision }), update);
       if (refused) throw refused;
       const value = update.reset?.includes(field) ? false : update.changes?.[field];
       try {
@@ -214,7 +220,9 @@ export function todosV2LabsSource(manager: string): ConfigurationSource {
         const saved = document(manager, state, true);
         recordState(manager, state);
         if (sameManager(manager, shownManager())) {
-          patchAssistant({ todos_v2: state.todos_v2 === true, ...resolveTodosV2AttentionPrefs(state) });
+          const { settings_revision, todo_contract } = state;
+          patchAssistant({ todos_v2: state.todos_v2, ...resolveTodosV2AttentionPrefs(state),
+            ...(settings_revision && { settings_revision, todo_contract }) });
         }
         if (state.todos_v2 !== expected) void refreshTodos({ invalidate: true });
         return saved;

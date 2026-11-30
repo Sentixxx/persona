@@ -57,6 +57,25 @@ it("binds the Labs read, save and reset to the manager whose form was opened", a
   }));
 });
 
+it("carries the server settings revision through the Labs form and the selected assistant", async () => {
+  const manager = "example";
+  chooseManager(manager);
+  const source = todosV2LabsSource(manager);
+  const request = vi.mocked(api);
+  request.mockResolvedValueOnce({ manager, todos_v2: false, settings_revision: "standard" });
+  const { doc } = parseDocument(await source.read());
+  expect(doc.revision).toBe("standard");
+
+  request.mockResolvedValueOnce({ manager, todos_v2: true, settings_revision: "slim" });
+  const { doc: saved } = parseDocument(await source.update({ ...doc, changes: { todos_v2: true } }));
+  expect(saved.revision).toBe("slim");
+  expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
+    json: { todos_v2: true, expected_todos_v2: false },
+  }));
+  expect(patchAssistant).toHaveBeenCalledWith(expect.objectContaining({ todos_v2: true, settings_revision: "slim" }));
+  expect(refreshTodos).toHaveBeenCalledWith({ invalidate: true });
+});
+
 it("leaves older managers read-only, reports unconfirmed saves, and surfaces 409 conflicts", async () => {
   const source = todosV2LabsSource("example");
   vi.mocked(api).mockResolvedValueOnce({ manager: "example" });

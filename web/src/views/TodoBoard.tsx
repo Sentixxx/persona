@@ -6,10 +6,13 @@ import { waitName } from "../lib/state-labels";
 import { progressLine } from "../lib/supervision";
 import type { EffectiveDirection } from "../lib/todo-effective-direction";
 import { isRawTodoId } from "../lib/todo-shared-blockers";
-import { waitsOnOwner, type OwnerNeed, type Triage } from "../lib/todo-triage";
+import { waitsOnOwner, type OwnerNeed, type Triage, type TriageSection } from "../lib/todo-triage";
+import type { TodoBoardProjection, TodoChildSummary } from "../lib/todo-board-wire";
 import { todoLook, waitOf } from "../lib/todo-wait-reason";
-import { mostUrgentAgent, openAsk, responsibleOf, taskNow, todoStatus, TODO_TONE_CLASS, type SessionLookup, type Todo, type TodoBoardProjection, type TodoChildSummary } from "../lib/todos";
+import { mostUrgentAgent, openAsk, responsibleOf, taskNow, todoStatus, TODO_TONE_CLASS, type SessionLookup, type Todo } from "../lib/todos";
+import { boardRowStatus } from "../features/todos/board-row-status";
 import { pref, setPref, useTodoPreference } from "../features/todos/preferences";
+import { boardProjectLabel, boardProjectMembers } from "../features/todos/project-groups";
 import { formatRowRepoGate, formatRowRepoGateTitle, repoGatePRLook, repoGateTone, shouldShowRowRepoGate, type RepoGateTone } from "../features/todos/repo-gate";
 import { cx } from "../ui/atoms";
 import { Icon } from "../ui/icons";
@@ -150,6 +153,7 @@ export function TodoBoard({
   lookup,
   triages,
   serverBoard,
+  sectionOf,
   projectedNeeds,
   projectName,
   tick,
@@ -163,6 +167,7 @@ export function TodoBoard({
   lookup: SessionLookup;
   triages?: ReadonlyMap<string, Triage>;
   serverBoard?: TodoBoardProjection | null;
+  sectionOf?: ReadonlyMap<string, TriageSection>;
   projectedNeeds?: ReadonlyMap<string, OwnerNeed>;
   projectName: (slug: string) => string;
   tick: number;
@@ -250,8 +255,10 @@ export function TodoBoard({
         childSummary =
           boardChildSummaries.get(todo.id) ??
           (triages ? resolveChildSummary(todo, directChildren.get(todo.id), triages, lookup) : todo.child_summary);
-        const status = todoStatus(todo, lookup);
-        const look = todoLook(todo, status, waitOf(todo, status, lookup, triage), undefined, now, repoGatePRLook);
+        const row = todo.primary_wait ? { ...todo, wait: todo.primary_wait } : todo;
+        const projectedStatus = serverBoard ? boardRowStatus(row, sectionOf?.get(row.id)) : undefined;
+        const status = projectedStatus ?? todoStatus(row, lookup);
+        const look = todoLook(row, status, waitOf(row, status, lookup, triage), projectedStatus, now, repoGatePRLook);
         if (look.label) {
           statusCue = { label: look.label, toneClass: TODO_TONE_CLASS[look.tone] };
         }
@@ -302,6 +309,12 @@ export function TodoBoard({
         const name = id ? label || members[0].direction?.label || id : t("todos.direction_uncategorized");
         return [group(id, name, members, counts.needs_you)];
       });
+    } else if (serverBoard?.project_groups) {
+      const rowsById = new Map(rows.map((row) => [row.todo.id, row]));
+      return boardProjectMembers(serverBoard.project_groups, rowsById).map(({ group: project, members }) => ({
+        ...group(project.key, boardProjectLabel(project, t("todos.board_no_project")), members, project.counts.needs_you),
+        open: project.counts.open,
+      }));
     } else {
       const buckets = new Map<string, BoardRow[]>();
       for (const row of rows) {
@@ -323,7 +336,7 @@ export function TodoBoard({
       groups[0].waiting = serverBoard.counts.needs_you;
     }
     return groups;
-  }, [todos, allTodos, lookup, triages, serverBoard, projectedNeeds, projectName, effectiveDirectionOf, isV2, activeGrouping, hours, tick, selectedId]);
+  }, [todos, allTodos, lookup, triages, serverBoard, sectionOf, projectedNeeds, projectName, effectiveDirectionOf, isV2, activeGrouping, hours, tick, selectedId]);
 
   const groupingOptions = [
     { value: "project" as const, label: t("todos.grouping_v2_folder") },

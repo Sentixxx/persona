@@ -2,7 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, vi } from "vitest";
-import type { Todo, TodoBoardProjection } from "../../../lib/todos";
+import { todoID } from "../../../lib/ids-wire";
+import { todoAskID, type TodoBoardProjection } from "../../../lib/todo-board-wire";
+import type { Todo } from "../../../lib/todos";
 import type { TodoSummary } from "../../../lib/todo-view-wire";
 
 vi.hoisted(() => {
@@ -123,6 +125,29 @@ afterEach(async () => {
   reset();
   vi.useRealTimers();
 });
+
+export function testBoard(todos: readonly Todo[]): TodoBoardProjection {
+  const open = todos.filter((todo) => !todo.done_at);
+  const done = todos.filter((todo) => todo.done_at && !todo.cancelled_at);
+  const cancelled = todos.filter((todo) => todo.cancelled_at);
+  const decisions = open.filter((todo) => todo.ask?.outcome === "decide");
+  const group = (key: TodoBoardProjection["status_groups"][number]["key"], rows: readonly Todo[]) => ({
+    key, total_count: rows.length, visible_count: rows.length, entries: rows.map((row) => ({ todo_id: todoID(row.id) })),
+  });
+  return {
+    status_groups: [group("needs_you", decisions), group("todo", open.filter((todo) => !decisions.includes(todo))),
+      group("done", done), group("cancelled", cancelled)],
+    direction_groups: [],
+    sidebar_tree: [],
+    counts: { needs_you: decisions.length, todo: open.length - decisions.length, open_total: open.length,
+      in_progress: 0, pending_review: 0, waiting: 0, can_wait: 0, someday: 0, done: done.length, cancelled: cancelled.length },
+    pending_decisions: decisions.map(({ id, ask }) => ({
+      todo_id: todoID(id), ask_id: todoAskID("ask-" + id), asked_at: ask!.asked_at,
+      ask: { outcome: "decide", verdict: ask!.verdict, asked_at: ask!.asked_at, question: ask!.question,
+        recommend: ask!.recommend, options: ask!.options?.map(({ label, leads_to }) => ({ label, leads_to: leads_to ?? "" })) },
+    })),
+  };
+}
 
 const render = async ({
   todos = sampleTodos,

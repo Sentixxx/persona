@@ -1,4 +1,5 @@
-import { todoBlockerID } from "./todo-wait-wire";
+import { primaryWaitMatchesPR } from "../features/todos/primary-wait";
+import { todoBlockerID, type TodoPrimaryWait } from "./todo-wait-wire";
 import { beforeAll, describe, expect, it } from "vitest";
 import { initI18n } from "../i18n";
 import { waitName } from "./state-labels";
@@ -6,7 +7,6 @@ import {
   selectSlimLine2Badges,
   slimSecondaryCue,
   slimWaitCue,
-  waitTargetDuplicatesLine1PR,
 } from "./todo-slim-row";
 import type { Todo } from "./todos";
 
@@ -90,12 +90,14 @@ describe("selectSlimLine2Badges (#17696)", () => {
 });
 
 describe("slimWaitCue & slimSecondaryCue (#17938)", () => {
-  it("detects when a wait target duplicates the PR already shown on line 1", () => {
-    expect(waitTargetDuplicatesLine1PR("PR #1446 (nwverse/persona)", "PR #1446")).toBe(true);
-    expect(waitTargetDuplicatesLine1PR("nwverse/persona#1446", "PR #1446")).toBe(true);
-    expect(waitTargetDuplicatesLine1PR("PR #1446", "PR #1446")).toBe(true);
-    expect(waitTargetDuplicatesLine1PR("PR #1447 (nwverse/persona)", "PR #1446")).toBe(false);
-    expect(waitTargetDuplicatesLine1PR("治理 Steam 扩展全链路", "PR #1446")).toBe(false);
+  const line1PrURL = "https://github.com/example/release/pull/1446";
+  const target = { target_kind: "pull_request", repo_key: "github.com/example/release", pr_number: 1446 } as const;
+  it("matches PR identity across URL forms and keeps the same number in a different repo distinct", () => {
+    const wait: TodoPrimaryWait = { kind: "pr_merge", waiting_on: "Different caption", ...target };
+    expect(primaryWaitMatchesPR(wait, line1PrURL + "/files?view=split")).toBe(true);
+    expect(primaryWaitMatchesPR(wait, "https://github.com/example/other/pull/1446")).toBe(false);
+    expect(primaryWaitMatchesPR(wait, line1PrURL + "7")).toBe(false);
+    expect(primaryWaitMatchesPR(wait, "PR #1446")).toBe(false);
   });
 
   it("uses concise prerequisite wording without verbose 等待外部变化： prefix and resolves raw todo_... IDs", async () => {
@@ -148,38 +150,38 @@ describe("slimWaitCue & slimSecondaryCue (#17938)", () => {
     await initI18n("zh-Hans");
     const dupExternal = baseTodo({
       pr_url: "https://github.com/nwverse/persona/pull/1446",
-      wait: { kind: "external_event", waiting_on: "PR #1446 (nwverse/persona)" },
+      primary_wait: { ...target, kind: "external_event", waiting_on: "PR #1446 (nwverse/persona)" },
     });
     const cue1 = slimSecondaryCue(
       dupExternal,
       { urgentLead: "", urgentText: "", orphaned: false },
-      { failedOpen: false, held: null, overdue: false, line1PrText: "PR #1446" },
+      { failedOpen: false, held: null, overdue: false, line1PrURL },
     );
     expect(cue1?.text).toBe("待合入");
     expect(cue1?.text).not.toContain("1446");
 
     const dupReview = baseTodo({
       pr_url: "https://github.com/nwverse/persona/pull/1446",
-      wait: { kind: "merge_review", waiting_on: "PR #1446 (nwverse/persona)" },
+      primary_wait: { ...target, kind: "merge_review", waiting_on: "PR #1446 (nwverse/persona)" },
     });
-    expect(slimWaitCue(dupReview, dupReview.wait!, { line1PrText: "PR #1446" }).text).toBe("待审阅");
+    expect(slimWaitCue(dupReview, dupReview.primary_wait!, { line1PrURL }).text).toBe("待审阅");
 
     const dupPrBlocker = baseTodo({
       pr_url: "https://github.com/nwverse/persona/pull/1446",
-      wait: { kind: "pr_merge", waiting_on: "PR #1446", pr_blockers: ["checks_failing"] },
+      primary_wait: { ...target, kind: "pr_merge", waiting_on: "PR #1446", pr_blockers: ["checks_failing"] },
     });
-    const ciCue = slimWaitCue(dupPrBlocker, dupPrBlocker.wait!, { line1PrText: "PR #1446" });
+    const ciCue = slimWaitCue(dupPrBlocker, dupPrBlocker.primary_wait!, { line1PrURL });
     expect(ciCue.text).toBe("CI 失败");
     expect(ciCue.tone).toBe("red");
 
     // English and Japanese parity
     await initI18n("en");
-    expect(slimWaitCue(dupReview, dupReview.wait!, { line1PrText: "PR #1446" }).text).toBe("Awaiting review");
-    expect(slimWaitCue(dupPrBlocker, dupPrBlocker.wait!, { line1PrText: "PR #1446" }).text).toBe("CI failed");
+    expect(slimWaitCue(dupReview, dupReview.primary_wait!, { line1PrURL }).text).toBe("Awaiting review");
+    expect(slimWaitCue(dupPrBlocker, dupPrBlocker.primary_wait!, { line1PrURL }).text).toBe("CI failed");
 
     await initI18n("ja");
-    expect(slimWaitCue(dupReview, dupReview.wait!, { line1PrText: "PR #1446" }).text).toBe("レビュー待ち");
-    expect(slimWaitCue(dupPrBlocker, dupPrBlocker.wait!, { line1PrText: "PR #1446" }).text).toBe("CI 失敗");
+    expect(slimWaitCue(dupReview, dupReview.primary_wait!, { line1PrURL }).text).toBe("レビュー待ち");
+    expect(slimWaitCue(dupPrBlocker, dupPrBlocker.primary_wait!, { line1PrURL }).text).toBe("CI 失敗");
     await initI18n("zh-Hans");
   });
 
@@ -189,11 +191,12 @@ describe("slimWaitCue & slimSecondaryCue (#17938)", () => {
       pr_url: "https://github.com/nwverse/persona/pull/18409",
       wait: {
         kind: "pr_merge",
+        url: "https://github.com/nwverse/persona/pull/18409",
         waiting_on: "PR #18409",
         pr_blockers: ["changes_requested", "conflicts", "checks_failing"],
       },
     });
-    expect(slimWaitCue(multiBlocker, multiBlocker.wait!, { line1PrText: "PR #18409" })).toMatchObject({
+    expect(slimWaitCue(multiBlocker, multiBlocker.wait!, { line1PrURL: multiBlocker.pr_url })).toMatchObject({
       tone: "red",
       text: "CI failed",
     });
@@ -202,11 +205,12 @@ describe("slimWaitCue & slimSecondaryCue (#17938)", () => {
       pr_url: "https://github.com/nwverse/persona/pull/18409",
       wait: {
         kind: "pr_merge",
+        url: "https://github.com/nwverse/persona/pull/18409",
         waiting_on: "PR #18409",
         pr_blockers: ["changes_requested", "conflicts"],
       },
     });
-    expect(slimWaitCue(conflictAndChanges, conflictAndChanges.wait!, { line1PrText: "PR #18409" })).toMatchObject({
+    expect(slimWaitCue(conflictAndChanges, conflictAndChanges.wait!, { line1PrURL: multiBlocker.pr_url })).toMatchObject({
       tone: "red",
       text: "Conflicts",
     });

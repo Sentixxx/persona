@@ -4,6 +4,7 @@ import { ago } from "../../../lib/format";
 import { plainMarkdown } from "../../../lib/plain-markdown";
 import { parkedLine, progressLine } from "../../../lib/supervision";
 import type { EffectiveDirection } from "../../../lib/todo-effective-direction";
+import { serverWaitReason } from "../../../lib/state-labels";
 import { lastActivity, type OwnerNeed, type TriageSection } from "../../../lib/todo-triage";
 import { waitOf, type WaitReason } from "../../../lib/todo-wait-reason";
 import {
@@ -22,6 +23,7 @@ import { todoUltracode } from "../../../lib/ultracode";
 import { usageLimitLabel } from "../../../lib/usage-limit";
 
 import { askText, ownerCard } from "../ask-text";
+import { boardRowStatus } from "../board-row-status";
 
 /** What a todo's row draws from its agents and their cards: plain values, so a push that leaves them alone leaves an
  *  equal view and the row skips its render. */
@@ -70,9 +72,9 @@ const DOT_STATE: Record<TodoStatus, StatusMarkState> = {
 
 /** The view of one todo's row (TodoRowView). Every open row says its latest progress: what its agent asks or does,
  *  else what its agent last reported to its supervisor (#3156). */
-export function todoRowView(todo: Todo, lookup: SessionLookup, interactions: Interaction[]): TodoRowView {
-  const view = agentRowView(todo, lookup, interactions);
-  if (todo.wait != null) return view;
+export function todoRowView(todo: Todo, lookup: SessionLookup, interactions: Interaction[], projectedStatus?: TodoStatus): TodoRowView {
+  const view = agentRowView(todo, lookup, interactions, projectedStatus);
+  if ((projectedStatus && todo.primary_wait) || todo.wait != null) return view;
   // Nobody is working on it (#3618): the hub's finding goes ahead of what a stopped agent last said (Interrupted,
   // Follow up; docs/assistant/todos.md). A card that waits for the user still says its question.
   const orphan = view.status !== "needs_you" ? orphanedLine(todo) : undefined;
@@ -99,12 +101,13 @@ function lastMoved(todo: Todo, lookup: SessionLookup): string {
   return last ? ago(new Date(last).toISOString()) : ago(todo.updated_at || todo.created_at);
 }
 
-function agentRowView(todo: Todo, lookup: SessionLookup, interactions: Interaction[]): TodoRowView {
-  const status = todoStatus(todo, lookup);
+function agentRowView(todo: Todo, lookup: SessionLookup, interactions: Interaction[], projectedStatus?: TodoStatus): TodoRowView {
+  const status = projectedStatus ?? todoStatus(todo, lookup);
+  const wait = projectedStatus && todo.primary_wait ? serverWaitReason(todo.primary_wait) : waitOf(todo, status, lookup);
   const urgent = mostUrgentAgent(todo, lookup);
   const activeCount = (todo.agents ?? []).filter((a) => !a.released_at).length;
-  const view: TodoRowView = { status, dotState: DOT_STATE[shownStatus(todo, status)], age: lastMoved(todo, lookup), activeCount, urgentLine: false, urgentLead: "", urgentText: "", orphaned: false, ultracode: todoUltracode(todo, lookup), wait: waitOf(todo, status, lookup), supervisorLabel: todoSupervisorLabel(todo, status, lookup) };
-  if (todo.wait != null || todo.done_at || !urgent?.session) return view;
+  const view: TodoRowView = { status, dotState: DOT_STATE[projectedStatus ?? shownStatus(todo, status)], age: lastMoved(todo, lookup), activeCount, urgentLine: false, urgentLead: "", urgentText: "", orphaned: false, ultracode: todoUltracode(todo, lookup), wait, supervisorLabel: todoSupervisorLabel(todo, status, lookup) };
+  if ((projectedStatus && todo.primary_wait) || todo.wait != null || todo.done_at || !urgent?.session) return view;
   const limit = status === "usage_limit" ? usageLimitLabel(urgent.session) : undefined;
   if (limit) {
     view.urgentLine = true;
@@ -133,12 +136,13 @@ export function todoRowViews(
   needs: ReadonlyMap<string, OwnerNeed>,
   projectLabel?: (slug: string) => string,
   resolveDirection?: (todo: Todo) => EffectiveDirection | undefined,
+  projected = false,
 ): ReadonlyMap<string, TodoRowView> {
   return new Map(
     todos.map((td) => [
       td.id,
       {
-        ...todoRowView(td, lookup, interactions),
+        ...todoRowView(td, lookup, interactions, projected ? boardRowStatus(td, sections.get(td.id)) : undefined),
         section: sections.get(td.id),
         owner: needs.get(td.id),
         projectLabel: projectLabel && td.project ? projectLabel(td.project) : undefined,

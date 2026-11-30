@@ -1,2 +1,1 @@
-export { DecisionQueuePanel, type DecisionDraftChoice, type DecisionQueuePanelProps } from "./dialogs/DecisionQueuePanel";
-export { decisionQueueCandidates } from "./dialogs/decision-queue-candidates";
+export { DecisionQueuePanel, type DecisionDraftChoice, type DecisionQueueItem, type DecisionQueuePanelProps } from "./dialogs/DecisionQueuePanel";

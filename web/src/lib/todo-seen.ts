@@ -1,8 +1,9 @@
 // Seen to-dos (#5707, docs/assistant/todo-status-sop.md "Seen").
-import { api, enc } from "./api";
+import { api, credentialOwner, enc } from "./api";
 import { sameManager, stampedHeaders } from "./manager-choice";
 import { getState, hubHas, previewTodoSeen, refreshTodos } from "./store";
-import type { Todo } from "./todos";
+import type { TodoWriteDelta } from "./todo-board-wire";
+import { confirmedTodoWrite, type Todo } from "./todos";
 
 export const TODO_SEEN_FEATURE = "todo_seen";
 
@@ -17,16 +18,17 @@ export async function setTodoSeen(id: string, seen: boolean, after = 0, manager?
   if (!todo) return false;
   const settle = previewTodoSeen(todo, seen ? new Date(Math.max(Date.now(), after)).toISOString() : null);
   if (!settle) return false;
-  let saved: Todo;
+  const owner = credentialOwner();
+  let reply: TodoWriteDelta & { todo: Todo };
   try {
-    ({ todo: saved } = await api<{ todo: Todo }>(`/todos/${enc(id)}/seen`, {
+    reply = await api<TodoWriteDelta & { todo: Todo }>(`/todos/${enc(id)}/seen`, {
       method: seen ? "PUT" : "DELETE", headers: stampedHeaders(todo.manager),
-    }));
+    });
   } catch (error) {
     settle();
     throw error;
   }
-  const applied = settle(saved);
+  const applied = settle(confirmedTodoWrite(reply, owner, todo.manager));
   if (applied && todoBoard) void refreshTodos().catch(() => {});
   return applied;
 }

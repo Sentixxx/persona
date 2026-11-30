@@ -7,68 +7,56 @@ import { useEffect, useMemo, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import { safeWebURL } from "../../../lib/format";
-import {
-  fetchTodoDecisionGroups,
-  openAsk,
-  submitTodoDecisionsBatch,
-  type Todo,
-  type TodoAsk,
-  type TodoDecisionBatchItem,
-  type TodoDecisionBatchResponse,
-  type TodoDecisionBatchResult,
-  type TodoDecisionGroup,
-  type TodoDecisionGroupsResponse,
-} from "../../../lib/todos";
+import type { TodoDecisionBatchItem, TodoDecisionBatchResponse, TodoDecisionBatchResult } from "../../../lib/todos";
+import type {
+  TodoAskID, TodoDecisionAsk, TodoDecisionCauseKind, TodoDecisionGroup, TodoDecisionGroupsResponse, TodoPendingDecision,
+} from "../../../lib/todo-board-wire";
 import { Button, cx, Dialog } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { EvidenceLink } from "../../../views/assistant/EvidenceLink";
 
-import { decisionOptions } from "./decision-queue-candidates";
+import { fetchTodoDecisionGroups, submitTodoDecisionsBatch } from "./decision-queue-api";
 
 export type DecisionDraftChoice =
   | { kind: "option"; value: string }
   | { kind: "reply"; value: string };
 
-function decisionAskId(todo: Todo, ask?: TodoAsk): string | undefined {
-  if (!ask?.asked_at) return undefined;
-  const projected = todo.view?.asks?.find(
-    (item) => item.home === "todo" && item.kind === "decision" && item.round === ask.asked_at,
-  );
-  return projected?.id || undefined;
+export type DecisionQueueItem = TodoPendingDecision & { title: string };
+type RoundAnswer = TodoDecisionBatchItem & {
+  todo_id: TodoPendingDecision["todo_id"];
+  expected_ask_id: TodoAskID;
+  expected_asked_at: string;
+};
+
+function decisionRoundKey(todoId: string, askedAt: string, askId: string): string {
+  return JSON.stringify([todoId, askedAt, askId]);
 }
 
-function decisionRoundKey(todoId: string, askedAt?: string, askId?: string): string {
-  return JSON.stringify([todoId, askedAt ?? "", askId ?? ""]);
+function decisionKey(item: TodoPendingDecision): string {
+  return decisionRoundKey(item.todo_id, item.asked_at, item.ask_id);
 }
 
-function decisionKey(todo: Todo): string {
-  const ask = openAsk(todo);
-  return decisionRoundKey(todo.id, ask?.asked_at, decisionAskId(todo, ask));
-}
-
-function isTwoStepDecision(ask?: TodoAsk): boolean {
-  return ask?.why_owner === "irreversible" || ask?.why_owner === "visible_to_others";
+function isTwoStepDecision(ask: TodoDecisionAsk): boolean {
+  return ask.why_owner === "irreversible" || ask.why_owner === "visible_to_others";
 }
 
 /** Build the ordered batch payload from explicit per-item choices and checked items covered by the shared reply. */
 function buildDecisionBatchItems(
-  items: readonly Todo[],
+  items: readonly DecisionQueueItem[],
   choices: ReadonlyMap<string, DecisionDraftChoice>,
   checkedRounds: ReadonlySet<string>,
   sharedReply: string,
   settledRounds: ReadonlySet<string>,
-): TodoDecisionBatchItem[] {
+): RoundAnswer[] {
   const trimmedShared = sharedReply.trim();
-  const payload: TodoDecisionBatchItem[] = [];
+  const payload: RoundAnswer[] = [];
   for (const td of items) {
-    const ask = openAsk(td);
     const key = decisionKey(td);
-    if (!ask || settledRounds.has(key)) continue;
-    const askId = decisionAskId(td, ask);
-    const target: Pick<TodoDecisionBatchItem, "todo_id" | "expected_ask_id" | "expected_asked_at"> = {
-      todo_id: td.id,
-      expected_asked_at: ask.asked_at,
-      ...(askId ? { expected_ask_id: askId } : {}),
+    if (settledRounds.has(key)) continue;
+    const target = {
+      todo_id: td.todo_id,
+      expected_asked_at: td.asked_at,
+      expected_ask_id: td.ask_id,
     };
     const explicit = choices.get(key);
     if (explicit) {
@@ -88,7 +76,7 @@ function buildDecisionBatchItems(
 
 export interface DecisionQueuePanelProps {
   open: boolean;
-  items: readonly Todo[];
+  items: readonly DecisionQueueItem[];
   onClose: () => void;
   onOpenTodo?: (todoId: string) => void;
   onRefresh?: () => void | Promise<void>;
@@ -98,10 +86,10 @@ export interface DecisionQueuePanelProps {
 
 interface ClusteredDecisionGroup {
   key: string;
-  cause_kind: string;
+  cause_kind: TodoDecisionCauseKind;
   label: string;
   url?: string;
-  todos: Todo[];
+  todos: DecisionQueueItem[];
 }
 
 function safeExternalUrl(raw?: string): string | undefined {
@@ -112,10 +100,8 @@ function causeKindLabel(kind: string): string | null {
   switch (kind) {
     case "shared_blocker":
       return t("todos.decision_queue_cause_shared_blocker");
-    case "same_pr":
+    case "shared_pr":
       return t("todos.decision_queue_cause_same_pr");
-    case "same_direction":
-      return t("todos.decision_queue_cause_same_direction");
     default:
       return null;
   }
@@ -158,8 +144,7 @@ export function DecisionQueuePanel({
     void onFetchGroups(ac.signal)
       .then((res) => {
         if (ac.signal.aborted) return;
-        const list = Array.isArray(res?.groups) ? res.groups : [];
-        setServerGroups(list.length > 0 ? list : null);
+        setServerGroups(res.groups);
       })
       .catch(() => {
         if (!ac.signal.aborted) setServerGroups(null);
@@ -186,11 +171,11 @@ export function DecisionQueuePanel({
   );
 
   const twoStepReadyIds = useMemo(() => {
-    const byId = new Map(items.map((td) => [td.id, td]));
+    const byId = new Map(items.map((td) => [td.todo_id, td]));
     const ids = new Set<string>();
     for (const entry of batchPayload) {
       const td = byId.get(entry.todo_id);
-      if (td && isTwoStepDecision(openAsk(td))) {
+      if (td && isTwoStepDecision(td.ask)) {
         ids.add(entry.todo_id);
       }
     }
@@ -271,7 +256,7 @@ export function DecisionQueuePanel({
     setCheckedRounds(new Set());
   };
 
-  const toggleGroupChecked = (groupTodos: readonly Todo[]) => {
+  const toggleGroupChecked = (groupTodos: readonly DecisionQueueItem[]) => {
     const activeGroupRounds = groupTodos.map(decisionKey).filter((key) => !settledRounds.has(key));
     if (activeGroupRounds.length === 0) return;
     setArmedBatchKey(null);
@@ -288,12 +273,12 @@ export function DecisionQueuePanel({
 
   const clusteredGroups = useMemo<ClusteredDecisionGroup[] | null>(() => {
     if (!serverGroups || serverGroups.length === 0 || items.length === 0) return null;
-    const byId = new Map(items.map((td) => [td.id, td]));
+    const byId = new Map(items.map((td) => [td.todo_id, td]));
     const assigned = new Set<string>();
     const out: ClusteredDecisionGroup[] = [];
     for (const g of serverGroups) {
-      const todos: Todo[] = [];
-      for (const id of g.todo_ids ?? []) {
+      const todos: DecisionQueueItem[] = [];
+      for (const id of g.todo_ids) {
         if (assigned.has(id)) continue;
         const td = byId.get(id);
         if (td) {
@@ -312,11 +297,11 @@ export function DecisionQueuePanel({
       }
     }
     if (out.length === 0) return null;
-    const remaining = items.filter((td) => !assigned.has(td.id));
+    const remaining = items.filter((td) => !assigned.has(td.todo_id));
     if (remaining.length > 0) {
       out.push({
         key: "standalone:unlisted",
-        cause_kind: "standalone",
+        cause_kind: "singleton",
         label: t("todos.decision_queue_group_other"),
         todos: remaining,
       });
@@ -350,7 +335,7 @@ export function DecisionQueuePanel({
     try {
       const res = await onSubmitBatch(batchPayload);
       const nextResults = new Map(resultsByRound);
-      const submittedRounds = new Map(
+      const submittedRounds = new Map<string, string>(
         batchPayload.map((item) => [
           item.todo_id,
           decisionRoundKey(item.todo_id, item.expected_asked_at, item.expected_ask_id),
@@ -528,21 +513,21 @@ export function DecisionQueuePanel({
         ) : (
           <div className="max-h-96 space-y-2.5 overflow-y-auto pr-0.5">
             {(() => {
-              const renderItem = (td: Todo) => {
-                const ask = openAsk(td);
+              const renderItem = (td: DecisionQueueItem) => {
+                const { ask } = td;
                 const key = decisionKey(td);
                 const result = resultsByRound.get(key);
                 const settled = Boolean(result?.ok);
                 const choice = choices.get(key);
                 const checked = checkedRounds.has(key);
-                const options = decisionOptions(ask);
+                const options = ask.options ?? [];
                 const optionConsequences = options.filter(
-                  (opt) => typeof opt.leads_to === "string" && opt.leads_to.trim().length > 0,
+                  (opt) => opt.leads_to,
                 );
-                const questionText = ask?.question?.trim() || ask?.verdict || "";
-                const recommendLabel = ask?.recommend?.trim() || "";
+                const questionText = ask.question?.trim() || ask.verdict;
+                const recommendLabel = ask.recommend?.trim() || "";
                 const twoStep = isTwoStepDecision(ask);
-                const itemArmed = confirmArmed && twoStepReadyIds.has(td.id);
+                const itemArmed = confirmArmed && twoStepReadyIds.has(td.todo_id);
                 const willUseSharedReply =
                   !settled && !choice && checked && sharedReply.trim().length > 0;
                 const isStaleConflict = Boolean(result && !result.ok && result.status === 409);
@@ -551,9 +536,9 @@ export function DecisionQueuePanel({
                   <div
                     key={key}
                     data-testid="decision-queue-item"
-                    data-todo-id={td.id}
+                    data-todo-id={td.todo_id}
                     data-settled={settled ? "true" : undefined}
-                    data-two-step={twoStep ? ask?.why_owner : undefined}
+                    data-two-step={twoStep ? ask.why_owner : undefined}
                     data-confirm-armed={itemArmed ? "true" : undefined}
                     className={cx(
                       "rounded-control border p-3 transition-colors",
@@ -574,7 +559,7 @@ export function DecisionQueuePanel({
                       <input
                         type="checkbox"
                         data-testid="decision-queue-check"
-                        data-todo-id={td.id}
+                        data-todo-id={td.todo_id}
                         aria-label={t("todos.decision_queue_select_item", { title: td.title })}
                         checked={checked}
                         disabled={submitting || settled}
@@ -588,9 +573,9 @@ export function DecisionQueuePanel({
                               <button
                                 type="button"
                                 data-testid="decision-queue-open-todo"
-                                data-todo-id={td.id}
+                                data-todo-id={td.todo_id}
                                 disabled={submitting}
-                                onClick={() => onOpenTodo(td.id)}
+                                onClick={() => onOpenTodo(td.todo_id)}
                                 title={t("assistant-brief.open_row", { title: td.title })}
                                 aria-label={t("assistant-brief.open_row", { title: td.title })}
                                 className={cx(
@@ -619,11 +604,11 @@ export function DecisionQueuePanel({
                             {twoStep && !settled && (
                               <span
                                 data-testid="decision-queue-caution-badge"
-                                data-why-owner={ask?.why_owner}
+                                data-why-owner={ask.why_owner}
                                 className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-field px-1.5 py-0.5 text-xs font-medium whitespace-nowrap text-attention shadow-hairline"
                               >
                                 <Icon name="shieldAlert" size={11} stroke={2.1} className="shrink-0" />
-                                {ask?.why_owner === "irreversible"
+                                {ask.why_owner === "irreversible"
                                   ? t("todos.decision_queue_irreversible")
                                   : t("todos.decision_queue_visible_to_others")}
                               </span>
@@ -659,7 +644,7 @@ export function DecisionQueuePanel({
                                   key={opt.label}
                                   type="button"
                                   data-testid="decision-queue-option"
-                                  data-todo-id={td.id}
+                                  data-todo-id={td.todo_id}
                                   data-option={opt.label}
                                   aria-pressed={selected}
                                   disabled={submitting}
@@ -700,16 +685,16 @@ export function DecisionQueuePanel({
                             {optionConsequences.map((opt) => (
                               <li key={opt.label} className="[overflow-wrap:anywhere]">
                                 <span className="font-medium text-ink">{opt.label}</span>
-                                {t("assistant-decisionrow.leads_to", { leads: opt.leads_to! })}
+                                {t("assistant-decisionrow.leads_to", { leads: opt.leads_to })}
                               </li>
                             ))}
                           </ul>
                         )}
 
                         {/* Clickable evidence link (PR / Issue / safe URL) directly under the options */}
-                        {ask?.link && (
+                        {ask.link && (
                           <div data-testid="decision-queue-evidence" className="mt-1.5">
-                            <EvidenceLink link={ask.link} todoId={td.id} />
+                            <EvidenceLink link={ask.link} todoId={td.todo_id} />
                           </div>
                         )}
 

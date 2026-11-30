@@ -1,4 +1,5 @@
 import { lazy, Suspense, type RefObject } from "react";
+import type { DecisionQueueItem } from "../dialogs/DecisionQueuePanel";
 import { SharedBlockersStrip } from "../../../components/SharedBlockersStrip";
 import { t } from "../../../i18n";
 import type { SessionLookup, Todo } from "../../../lib/todos";
@@ -42,7 +43,7 @@ export function TodoList({
   listBox: RefObject<HTMLDivElement | null>;
   lookup: SessionLookup;
   machines: Machine[];
-  decisionQueueItems: readonly Todo[];
+  decisionQueueItems: readonly DecisionQueueItem[];
   setDecisionQueueOpen: (open: boolean) => void;
   openFromList: (id: string) => void;
   openPrerequisiteTodo: (id: string) => void;
@@ -58,7 +59,7 @@ export function TodoList({
     hiddenWaitingCount, activeFilterSummary, hasAnyFilter, hasNonSearchFilter, clearAllFilters, clearSearchAndFilters,
     filteredUncompleted, filteredCompleted, filteredCancelled, hasCompleted, hasOlderClosed, retrying, retryTodos,
   } = model;
-  const { boardProjection, serverBoard, projectedNeeds, projectName, tick, resolveDirection, reorganizeDirections } = projection;
+  const { boardProjection, serverBoard, sectionOf, projectedNeeds, projectName, tick, resolveDirection, reorganizeDirections } = projection;
   const { reorganizeMode, reorganizeRegistry, reorganizeProps } = reorganize;
 
   return (
@@ -111,6 +112,7 @@ export function TodoList({
               lookup={lookup}
               triages={boardProjection.triages}
               serverBoard={serverBoard}
+              sectionOf={sectionOf}
               projectedNeeds={projectedNeeds}
               projectName={projectName}
               tick={tick}

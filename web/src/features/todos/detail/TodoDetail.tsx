@@ -22,7 +22,7 @@ import { eligibleParentTargets, type ReorganizeDirectionOption, type TodoReorgan
 import { repoCountOf } from "../../../lib/todo-slim-row";
 import { stepsWords } from "../../../lib/todo-steps";
 import { boundThread } from "../../../lib/todo-thread";
-import { openMergePRs, triage } from "../../../lib/todo-triage";
+import { openMergePRs, triage, type TriageSection } from "../../../lib/todo-triage";
 import { todoLook, waitOf } from "../../../lib/todo-wait-reason";
 import {
   addTodoExternalPRBlocker,
@@ -60,6 +60,7 @@ import { TodoAskPanel } from "../../../views/TodoAsk";
 import { prLink, TodoStageBar } from "../../../views/TodoStageBar";
 import { useTodoField } from "../../../views/use-todo-field";
 import { ExternalSourcesEntry } from "../../external-sources/ExternalSourcesEntry";
+import { boardRowStatus } from "../board-row-status";
 import { repoGatePRLook } from "../repo-gate";
 import { TodoCausalTraceSection } from "../TodoCausalTraceSection";
 
@@ -99,6 +100,7 @@ export function TodoDetail({
   onOpenTodo,
   onDeleteClick,
   todosV2,
+  section,
   allTodos = [],
   parentTodo,
   childTodos = [],
@@ -128,6 +130,7 @@ export function TodoDetail({
   onOpenTodo: (id: string) => void;
   onDeleteClick: () => void;
   todosV2?: boolean;
+  section?: TriageSection;
   allTodos?: readonly Todo[];
   parentTodo?: Todo;
   childTodos?: readonly Todo[];
@@ -302,7 +305,7 @@ export function TodoDetail({
     if (unseeing) return;
     setUnseeing(true);
     try {
-      const updated = await unseeTodo(todo.id);
+      const updated = await unseeTodo(todo.id, todo.manager);
       onUnseen?.(todo.id);
       if (updated) {
         putTodo({ ...updated, seen_at: updated.seen_at ?? null });
@@ -403,9 +406,11 @@ export function TodoDetail({
   const retrying = useFeed((s) => Boolean(s.busy[retryKey(todo.id)]));
   const retry = (launcher?: string) =>
     (launcher ? retryOnLauncher(todo, launcher) : retryTask(todo)).catch((e) => toast(t("todos.action_failed", { error: errorText(e) }), "error"));
-  const status = todoStatus(todo, lookup);
+  const projectedStatus = boardRowStatus(todo, section);
+  const status = projectedStatus ?? todoStatus(todo, lookup);
   // its state word and tone; a waiting one's say what it waits on, attention only on the owner (#11090)
-  const look = todoLook(todo, status, waitOf(todo, status, lookup), undefined, undefined, todosV2 ? repoGatePRLook : undefined);
+  const waitRow = todosV2 && todo.primary_wait ? { ...todo, wait: todo.primary_wait } : todo;
+  const look = todoLook(waitRow, status, waitOf(waitRow, status, lookup), projectedStatus, undefined, todosV2 ? repoGatePRLook : undefined);
   const statusLabel = todoSupervisorLabel(todo, status, lookup) ?? look.label;
   // its steps as the hub counts them (#11858), as its row says them
   const steps = stepsWords(todo, status);
@@ -421,7 +426,7 @@ export function TodoDetail({
     attention: "bg-field text-attention",
   }[look.tone];
 
-  const shown = shownStatus(todo, status);
+  const shown = projectedStatus ?? shownStatus(todo, status);
   const dotState =
     shown === "needs_you" || shown === "interrupted"
       ? "needs_you"

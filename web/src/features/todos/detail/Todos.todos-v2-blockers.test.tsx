@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { todoID } from "../../../lib/ids-wire";
 import { todoBlockerID } from "../../../lib/todo-wait-wire";
 import { act } from "react";
 import { describe, expect, it } from "vitest";
@@ -279,7 +280,7 @@ describe("TodosView right-pane hierarchy reorder, compact chrome, blocker title 
       origin: "conv-main",
       notes: "Tracking issue #1282: wait for prerequisite pipeline governance.",
       supervision: { supervisor: "main", state: "parked", done_when: [] },
-      wait: { kind: "external_event", waiting_on: "Govern Steam extension pipeline" },
+      primary_wait: { kind: "todo_handoff", target_kind: "todo", todo_id: todoID("todo_prereq_local"), waiting_on: "Earlier title" },
       active_blockers: [
         { id: todoBlockerID("blk_local"), kind: "todo_done", target_ref: "todo_prereq_local", state: "active" },
         {
@@ -390,11 +391,11 @@ describe("TodosView right-pane hierarchy reorder, compact chrome, blocker title 
     expect(host.querySelector<HTMLElement>("[data-testid=todo-plan-project]")?.className).toContain("max-w-56");
   });
 
-  it("uses wait.waiting_on as readable title fallback when a single internal todo blocker is not loaded locally", async () => {
+  it("uses the primary wait caption as readable title fallback when a single internal todo blocker is not loaded locally", async () => {
     const blockedUnloaded: Todo = {
       id: "todo_blocked_unloaded",
       title: "Downstream task",
-      wait: { kind: "external_event", waiting_on: "Archived prerequisite title" },
+      primary_wait: { kind: "todo_handoff", target_kind: "todo", todo_id: todoID("todo_archived_999"), waiting_on: "Archived prerequisite title" },
       active_blockers: [{ id: todoBlockerID("blk_archived"), kind: "todo_done", target_ref: "todo_archived_999", state: "active" }],
       created_at: iso(3 * HOUR),
       updated_at: iso(1 * HOUR),

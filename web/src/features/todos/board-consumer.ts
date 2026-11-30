@@ -3,38 +3,17 @@
 // directly without re-running client-side triage, goal folding, or direction derivation rules.
 
 import type { Direction } from "../../lib/direction-tree";
+import type { TodoBoardProjection, TodoBoardSectionKey } from "../../lib/todo-board-wire";
 import type { GoalChildEntry, GoalFoldResult, GoalSummary } from "../../lib/todo-goal-fold";
 import type { ResolvedDirectionSection } from "../../lib/todo-reorganize";
 import { ALL_TRIAGE_SECTIONS, viewWaitsOnOwner, type OwnerNeed, type TriageGroup, type TriageResult, type TriageRule, type TriageSection } from "../../lib/todo-triage";
 import {
   isCancelled, isClosedForHistory,
   type Todo,
-  type TodoBoardProjection,
-  type TodoBoardSectionKey,
 } from "../../lib/todos";
+import { boardSectionToTriageSection } from "./board-row-status";
 
-/** Maps a server `board.status_groups[*].key` to the Web To-dos section identifier. */
-export function boardSectionToTriageSection(key: string): TriageSection {
-  switch (key) {
-    case "can_wait": return "can_wait";
-    case "todo": return "todo";
-    case "cancelled": return "cancelled";
-    case "needs_you":
-      return "waiting";
-    case "in_progress":
-      return "working";
-    case "pending_review":
-      return "just_done";
-    case "waiting":
-      return "parked";
-    case "someday":
-      return "shelved";
-    case "done":
-      return "done";
-    default:
-      return "other";
-  }
-}
+export { boardSectionToTriageSection } from "./board-row-status";
 
 function boardSectionDefaultRule(key: TodoBoardSectionKey): TriageRule {
   switch (key) {
@@ -71,19 +50,22 @@ function statusRow(todo: Todo, section: TriageSection, rule: TriageRule): Triage
 }
 
 function closedSection(todo: Todo): "done" | "cancelled" {
-  return isCancelled(todo) || todo.view?.reason === "canceled" ? "cancelled" : "done";
+  return (todo.view ? todo.view.reason === "canceled" : isCancelled(todo)) ? "cancelled" : "done";
 }
 
 function foldedSection(todo: Todo | undefined, parent: TriageSection): TriageSection {
   if (!todo) return parent;
-  if (isClosedForHistory(todo) || todo.view?.phase === "done" || todo.view?.section === "done" || closedSection(todo) === "cancelled") return closedSection(todo);
-  switch (todo.view?.section) {
+  if (!todo.view) return isClosedForHistory(todo) ? closedSection(todo) : parent;
+  if (todo.view.phase === "done") return closedSection(todo);
+  switch (todo.view.section) {
+    case "needs_you": return "waiting";
     case "working": return "working";
     case "just_finished": return "just_done";
     case "can_wait": return "can_wait";
     case "waiting": return "parked";
     case "todo": return "todo";
     case "someday": return "shelved";
+    case "done": return closedSection(todo);
     default: return parent;
   }
 }
@@ -239,7 +221,7 @@ export function consumeBoardStatusGroups(
     open: matchesFilter ? sectionOrder.reduce((count, sec) => count + (isBoardOpen(sec) ? sectionCounts[sec] : 0), 0) : board.counts.open_total,
     shelved: matchesFilter ? sectionCounts.shelved : board.counts.someday,
     finished: matchesFilter ? sectionCounts.done : board.counts.done,
-    cancelled: matchesFilter ? sectionCounts.cancelled : board.counts.cancelled ?? sectionCounts.cancelled,
+    cancelled: matchesFilter ? sectionCounts.cancelled : board.counts.cancelled,
     todoCounts: sectionCounts,
   };
 
