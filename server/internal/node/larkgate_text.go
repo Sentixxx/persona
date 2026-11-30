@@ -152,7 +152,8 @@ func selfContainedCode(words []string) bool {
 // its data (a message type "system" is no system()), and builtins only undotted (re.compile, json.load are fine).
 var larkCodeRuns = lazyre.New("(?i)(?:^|[^.\\w])(?:eval|exec|compile|__import__|import|require)\\s*\\(" +
 	"|\\b(?:system|exec[a-z]+|popen[0-9]*|spawn[a-z]*|fork|getoutput|check_output)\\s*\\(" +
-	"|subprocess|importlib|runpy|child_process|ctypes|getattr|__builtins__|builtins|__dict__|globals\\s*\\(|\\bpty\\.|`|\\bqx\\W|%x[{(\\[]|open\\s*\\(\\s*[\"']\\s*\\|")
+	"|subprocess|importlib|runpy|child_process|ctypes|getattr|__builtins__|builtins|__dict__|globals\\s*\\(|\\bpty\\.|`|\\bqx\\W|%x[{(\\[]|open\\s*\\(\\s*[\"']\\s*\\|" +
+	"|\\b(?:posix_spawn\\w*|environ|putenv|unsetenv)\\b")
 
 // sedScriptReadsOnly ignores letters inside /regular-expression/ addresses and the pattern and replacement of an
 // s command. Elsewhere e executes a command and w/W writes a file, including when they are s flags. Unknown or

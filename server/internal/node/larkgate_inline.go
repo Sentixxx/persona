@@ -329,7 +329,7 @@ var (
 	// larkPythonReach: names that reach a process, other code or the interpreter's internals, as words of the code.
 	larkPythonReach = lazyre.New(`\b(?:os|posix|nt|modules|subprocess|system|popen\w*|spawn\w*|exec\w*|fork\w*|eval|` +
 		`compile|getattr|setattr|delattr|attrgetter|itemgetter|methodcaller|vars|globals|locals|breakpoint|help|pty|ctypes|importlib|runpy|pickle|marshal|` +
-		`Formatter|get_field|get_value)\b|(?:^|[^\w])_+[A-Za-z]`)
+		`Formatter|get_field|get_value|posix_spawn\w*|environ|putenv|unsetenv|get_type_hints|ForwardRef|_eval_type)\b|(?:^|[^\w])_+[A-Za-z]`)
 	// larkPythonCall: a call by bare name (not a method), and what code defines: `def f`, `class C`, `f = lambda`.
 	larkPythonCall       = lazyre.New(`(?:^|[^.\w])([A-Za-z_]\w*)\s*\(`)
 	larkPythonDefined    = lazyre.New(`(?m)(?:^|;)[ \t]*(?:(?:def|class)[ \t]+(\w+)|(\w+)[ \t]*=[ \t]*lambda\b)`)
@@ -351,13 +351,13 @@ var (
 		"datetime": true, "collections": true, "itertools": true, "functools": true, "math": true, "statistics": true,
 		"textwrap": true, "unicodedata": true, "difflib": true, "pathlib": true, "csv": true,
 		"hashlib": true, "base64": true, "glob": true, "fnmatch": true, "operator": true, "dataclasses": true,
-		"typing": true, "enum": true, "heapq": true, "bisect": true, "copy": true, "pprint": true, "decimal": true,
+		"enum": true, "heapq": true, "bisect": true, "copy": true, "pprint": true, "decimal": true,
 		"fractions": true, "random": true, "html": true, "io": true, "struct": true, "calendar": true}
 )
 
 var (
 	pythonOSWord     = lazyre.New(`\bos\b`)
-	pythonOSPathCall = lazyre.New(`^os\.path\.(?:join|exists|isfile|isdir|basename|dirname|splitext|abspath|normpath)\s*\(`)
+	pythonOSPathCall = lazyre.New(`^os\.path\.(?:join|exists|isfile|isdir|basename|dirname|splitext|abspath|normpath)[ \t]*\(`)
 )
 
 // pythonOnlySafeOSPath proves that every os identifier is either a plain import os entry or a direct call to one
@@ -378,10 +378,22 @@ func pythonOnlySafeOSPath(bare string) (string, bool) {
 		if m[6] >= 0 { // from os import ..., or from another module import os
 			return "", false
 		}
+		end := m[1]
+		for end < len(bare) && (bare[end] == ' ' || bare[end] == '\t') {
+			end++
+		}
+		if end < len(bare) && bare[end] != '\n' && bare[end] != ';' {
+			return "", false // the import regex must cover the whole statement, not a safe-looking prefix
+		}
 		for _, entry := range strings.Split(bare[m[4]:m[5]], ",") {
 			fields := strings.Fields(entry)
 			if len(fields) == 0 {
 				continue
+			}
+			for i := 0; i+1 < len(fields); i++ {
+				if fields[i] == "as" && fields[i+1] == "os" {
+					return "", false
+				}
 			}
 			top, _, _ := strings.Cut(fields[0], ".")
 			if top == "os" && (len(fields) != 1 || fields[0] != "os") {
@@ -458,8 +470,11 @@ func scanPythonFString(code string, start int) (string, int, bool) {
 			if i+1 >= len(code) {
 				return "", 0, false
 			}
+			if code[i+1] == '{' || code[i+1] == '}' {
+				return "", 0, false // backslash never escapes a replacement-field brace in Python
+			}
 			i += 2 // a backslash quotes the following byte for string-boundary purposes, including in raw strings
-		case '\n':
+		case '\n', '\r':
 			if len(quote) == 1 {
 				return "", 0, false
 			}
@@ -580,6 +595,9 @@ func scanPythonFStringExpression(code string, start int, outerQuote byte) (strin
 			b.WriteByte(c)
 			i++
 		case '\'', '"':
+			if strings.HasPrefix(code[i:], strings.Repeat(string(c), 3)) {
+				return "", 0, false // triple-quoted strings have different delimiter parity; this subset does not need them
+			}
 			if c == outerQuote {
 				return "", 0, false
 			}
@@ -630,14 +648,20 @@ func scanPythonFStringExpression(code string, start int, outerQuote byte) (strin
 // visible with their own string data reduced to placeholders. Ambiguous interpolation, PEP 750 templates and non-ASCII
 // source identifiers return false: hiding them would be less safe than declining the whole inline-Python exemption.
 func pythonWithoutStrings(code string) (string, bool) {
+	code = strings.ReplaceAll(code, "\r\n", "\n")
+	if strings.ContainsRune(code, '\r') {
+		return "", false // a bare CR is a Python line boundary; never let it hide a suffix in a comment or literal
+	}
 	var b strings.Builder
 	for i := 0; i < len(code); {
 		c := code[i]
 		switch {
 		case c == '#':
-			for i < len(code) && code[i] != '\n' {
+			for i < len(code) && code[i] != '\n' && code[i] != '\r' {
 				i++
 			}
+		case c == '\\' || c == '\f' || c == '\v':
+			return "", false // outside strings/comments, backslash continuations and control whitespace stay ambiguous
 		case c >= 0x80:
 			return "", false
 		case c == '\'' || c == '"':
@@ -677,7 +701,7 @@ func pythonWithoutStrings(code string) (string, bool) {
 				if strings.HasPrefix(code[end:], quote) {
 					break
 				}
-				if len(quote) == 1 && code[end] == '\n' {
+				if len(quote) == 1 && (code[end] == '\n' || code[end] == '\r') {
 					return "", false
 				}
 				end++
@@ -736,6 +760,18 @@ func pythonWrites(words []string) ([]string, bool) {
 		}
 	}
 	return files, true
+}
+
+// inertPythonReadOnlyCode is the stronger contract needed for shell-binding propagation: the code must be inert and
+// must not open files or use file APIs at all. Reading pipeline input and formatting it is fine; creating a later script
+// or any other file is not. pythonWrites rejects unreadable open calls and every known file API; a nonempty result means
+// an open call was present even when its mode was read-only.
+func inertPythonReadOnlyCode(words []string) bool {
+	if !inertPythonCode(words) {
+		return false
+	}
+	files, ok := pythonWrites(words)
+	return ok && len(files) == 0
 }
 
 var (
