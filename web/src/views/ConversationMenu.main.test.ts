@@ -13,7 +13,8 @@ vi.hoisted(() => {
 
 import { t } from "../i18n";
 import type { Session } from "../lib/types";
-import { conversationMenuItems, type ConversationMenuDeps } from "./ConversationMenu";
+import type { ConversationMenuDeps } from "./ConversationMenu";
+import { conversationMenuItems } from "./ConversationMenuItems";
 
 const makeMain = (patch: Partial<Session> = {}): Session =>
   ({

@@ -29,6 +29,14 @@ describe("first-screen code loaded on demand", () => {
     }
   });
 
+  it("keeps conversation-row actions behind the existing menu-intent chunk", () => {
+    for (const file of ["../views/ConversationMenu.tsx", "../views/Sidebar.tsx", "../views/assistant/AssistantChat.tsx", "../views/chat/ChatView.tsx"]) {
+      expect(read(file), file).not.toMatch(valueImport("ConversationMenuItems"));
+    }
+    expect(read("../views/Sidebar.tsx")).toContain('lazy(() => import("./ConversationRowMenu"))');
+    expect(read("../views/ConversationRowMenu.tsx")).toMatch(valueImport("ConversationMenuItems"));
+  });
+
   it("loads every Agent and connector mark as a file of its own", () => {
     for (const file of ["../ui/AgentMark.tsx", "../ui/BrandMark.tsx"]) {
       const marks = [...read(file).matchAll(/from\s+"\.\/brands\/[\w-]+\.svg(\?[\w-]+)?"/g)];

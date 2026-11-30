@@ -8,7 +8,7 @@ import type { Session } from "../lib/types";
 import { setAgentDetails } from "../lib/context-usage";
 import { AgentRow, PersonaRow, SessionRow } from "./Sidebar";
 import { unreadShown } from "./SidebarRows";
-import { conversationMenuItems } from "./ConversationMenu";
+import { conversationMenuItems } from "./ConversationMenuItems";
 
 // the sidebar's modules read the colour scheme and this browser's settings when they load
 vi.hoisted(() => {

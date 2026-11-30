@@ -17,7 +17,7 @@ import { href, navigate, onLinkClick, type Route } from "../../lib/router";
 import { onHubEvent, refreshAssistant, useStore } from "../../lib/store";
 import { isResumed } from "../../lib/reconnect";
 import type { AssistantInfo, Session } from "../../lib/types";
-import { ConversationDeleteConfirmation, leaderItem } from "../ConversationMenu";
+import { ConversationDeleteConfirmation, leaderItem } from "../ConversationMenuItems";
 import { GroupCount } from "../SidebarSection";
 import { Button, Collapse, copyText, cx, Dialog, IconButton, Loading, Menu, StatePill, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { InfoTip } from "../../ui/InfoTip";
