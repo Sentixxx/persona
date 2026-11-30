@@ -5217,8 +5217,6 @@
    "kbHistoryJSON.Sources": 1,
    "logicalDeviceState.watches": 1,
    "lookView.Manifest": 1,
-   "mcpMessage.Params": 1,
-   "mcpMessage.Result": 1,
    "mcpRequest.ID": 1,
    "mcpRequest.Params": 1,
    "mcpResponse.ID": 1,

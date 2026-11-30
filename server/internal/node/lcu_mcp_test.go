@@ -131,7 +131,7 @@ func lcuFakeServer(r io.Reader, w io.Writer, elicit json.RawMessage) error {
 		return errString("missing turn metadata")
 	}
 	id := int64(99)
-	frame, _ := json.Marshal(mcpMessage{JSONRPC: "2.0", ID: &id, Method: "elicitation/create", Params: elicit})
+	frame, _ := json.Marshal(mcpMessage{JSONRPC: "2.0", ID: &id, Method: "elicitation/create", Params: mcpParams(elicit)})
 	if _, err := bw.WriteString(string(frame) + "\n"); err != nil {
 		return err
 	}

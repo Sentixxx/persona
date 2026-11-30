@@ -45,7 +45,7 @@ func TestHelperLCUProcess(t *testing.T) {
 		default:
 			continue
 		}
-		frame, _ := json.Marshal(mcpMessage{JSONRPC: "2.0", ID: msg.ID, Result: result})
+		frame, _ := json.Marshal(mcpMessage{JSONRPC: "2.0", ID: msg.ID, Result: mcpResult(result)})
 		if msg.Method == "tools/call" && os.Getenv("PERSONA_LCU_HELPER_ORPHAN") == "1" {
 			// It ends after this answer while a child of its own keeps its stdout open, so its exit is not seen until
 			// the child is gone. Its stdin closes first: the next write to it fails.
