@@ -245,20 +245,31 @@ describe("CodingAgentAvatar & HostingEngineBadge rendering", () => {
     expect(feed).toMatch(/data-engine-badge="herdr"[^>]*style="width:16px;height:16px/);
   });
 
-  it("ships compact monochrome cutout marks for Orca, Herdr, Herdr App, T3 Code, and Paseo as external mask SVGs", () => {
+  it("ships compact monochrome cutout marks for Orca, Herdr, Herdr App, T3 Code, Paseo, Cindy, and Tern as external mask SVGs", () => {
     const readEngine = (name: string) => readFileSync(fileURLToPath(new URL(`./engines/${name}.svg`, import.meta.url)), "utf8");
     const orca = readEngine("orca");
     const herdr = readEngine("herdr");
     const herdrCore = readEngine("herdr-core");
     const t3 = readEngine("t3code");
     const paseo = readEngine("paseo");
-    for (const svg of [orca, herdr, herdrCore, t3, paseo]) {
+    const cindy = readEngine("cindy");
+    const tern = readEngine("tern");
+    for (const svg of [orca, herdr, herdrCore, t3, paseo, cindy, tern]) {
       expect(svg).toContain("<path ");
       expect(svg).toContain("#000");
       expect(svg).not.toContain("<circle");
       expect(svg.length).toBeLessThan(4096);
     }
     expect(herdr).not.toBe(herdrCore);
+    // Official Herdr ram silhouette (not the old H-bar placeholder) and framed Herdr App tile.
+    expect(herdr).toContain("M2794 3710");
+    expect(herdrCore).toContain("M2794 3710");
+    expect(herdrCore).toContain("clipPath");
+    // Official Cindy mascot + `>` silhouette (evenodd cutout) and official Tern wings + cursor mark.
+    expect(cindy).toContain('fill-rule="evenodd"');
+    expect(cindy).toContain("M18.163 3.549");
+    expect(tern).toContain("M1.75 5.5c2.4-1.05");
+    expect(tern).toContain("M5.75 12.25h4.5");
   });
 
   it("supports optional circular backdrop and hides the hosting engine badge when disabled in preferences", () => {
