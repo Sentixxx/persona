@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -283,10 +284,10 @@ func TestNorthStarBriefSyncAndNoiseLines(t *testing.T) {
 	rich := briefNorthStar{todayOK: true, Today: NorthStar{
 		Interruptions: Interruptions{
 			RepeatedItems: 3, RepeatedSources: 2,
-			PendingAuthorization: PendingAuthBacklog{Count: 2, OldestWaitSeconds: 3*3600 + 600},
+			PendingAuthorization: assistantwire.PendingAuthBacklog{Count: 2, OldestWaitSeconds: 3*3600 + 600},
 		},
-		ProactiveSync: &ProactiveSync{Directions: 2, Covered: 1, NeedsYou: 1, WindowHours: 24,
-			Rows: []DirectionSync{{SessionID: "a"}, {SessionID: "b"}}},
+		ProactiveSync: &assistantwire.ProactiveSync{Directions: 2, Covered: 1, NeedsYou: 1, WindowHours: 24,
+			Rows: []assistantwire.DirectionSync{{SessionID: "a"}, {SessionID: "b"}}},
 	}}
 	const enSync = "Proactive direction updates in the last 24h:"
 	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
@@ -317,10 +318,10 @@ func TestNorthStarBriefSyncAndNoiseLines(t *testing.T) {
 	if got := syncLine(i18n.En, nil); got != "" {
 		t.Fatalf("nil sync line must be empty, got %q", got)
 	}
-	if got := syncLine(i18n.En, &ProactiveSync{Directions: 0}); got != "" {
+	if got := syncLine(i18n.En, &assistantwire.ProactiveSync{Directions: 0}); got != "" {
 		t.Fatalf("zero-direction sync line must be empty, got %q", got)
 	}
-	unknownLine := syncLine(i18n.En, &ProactiveSync{Unknown: true, Directions: 1})
+	unknownLine := syncLine(i18n.En, &assistantwire.ProactiveSync{Unknown: true, Directions: 1})
 	if !strings.Contains(unknownLine, "unknown (directions not recorded yet)") {
 		t.Fatalf("unknown sync line = %q", unknownLine)
 	}

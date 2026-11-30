@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The north-star readout (docs/assistant/north-star.md): how often the owner was interrupted, and how often the main
@@ -310,34 +311,11 @@ type NorthStar struct {
 	Availability   Availability  `json:"availability"`
 	// ProactiveSync is the current-day active-direction coverage gauge; omitted for historical/yesterday/weekly reads
 	// because only the latest progress state is stored. Filled only when northStarQuery.SyncAt is non-zero.
-	ProactiveSync *ProactiveSync `json:"proactive_sync,omitempty"`
+	ProactiveSync *assistantwire.ProactiveSync `json:"proactive_sync,omitempty"`
 }
 
 // proactiveSyncWindow is the same 24-hour freshness rule the leader brief uses for a latest progress report.
 const proactiveSyncWindow = 24 * time.Hour
-
-// ProactiveSync is an as-of gauge of active directions proactively reporting progress in the last 24 hours.
-type ProactiveSync struct {
-	// Unknown says the assistant.directions setting has never existed; Rate is then nil (unknown never zero).
-	Unknown     bool      `json:"unknown,omitempty"`
-	WindowHours int       `json:"window_hours"`
-	AsOf        time.Time `json:"as_of"`
-	Directions  int       `json:"directions"`
-	Covered     int       `json:"covered"`
-	Rate        *float64  `json:"rate"`
-	NeedsYou    int       `json:"needs_you"`
-	// StuckReported24h counts assistant.leader_reports stuck timestamps inside the coverage window.
-	StuckReported24h int             `json:"stuck_reported_24h"`
-	Rows             []DirectionSync `json:"rows"`
-}
-
-// DirectionSync is one registered leader direction's coverage row.
-type DirectionSync struct {
-	SessionID      string     `json:"session_id"`
-	Covered24h     bool       `json:"covered_24h"`
-	LastProgressAt *time.Time `json:"last_progress_at,omitempty"`
-	NeedsYou       bool       `json:"needs_you"`
-}
 
 // Interruptions counts what reached the owner, by category, and lists apart what did not count.
 type Interruptions struct {
@@ -352,13 +330,7 @@ type Interruptions struct {
 	RepeatedSources int `json:"repeated_sources"`
 	RepeatedItems   int `json:"repeated_items"`
 	// PendingAuthorization counts authorization cards dispatched in the window but unresolved at its end.
-	PendingAuthorization PendingAuthBacklog `json:"pending_authorization"`
-}
-
-// PendingAuthBacklog is the permission/plan cards still awaiting the owner at the window end.
-type PendingAuthBacklog struct {
-	Count             int   `json:"count"`
-	OldestWaitSeconds int64 `json:"oldest_wait_seconds"`
+	PendingAuthorization assistantwire.PendingAuthBacklog `json:"pending_authorization"`
 }
 
 // InterruptCategory is one category: what reached the owner, by source and card kind, and the cards from before
@@ -557,7 +529,7 @@ func readNorthStar(ctx context.Context, st northStarStore, q northStarQuery) (No
 }
 
 // readProactiveSync loads the latest direction state and stuck reports and derives the as-of coverage gauge.
-func readProactiveSync(ctx context.Context, st northStarStore, roles convRoles, asOf time.Time) (*ProactiveSync, error) {
+func readProactiveSync(ctx context.Context, st northStarStore, roles convRoles, asOf time.Time) (*assistantwire.ProactiveSync, error) {
 	var dirs map[string]*direction
 	found, err := st.Setting(ctx, directionsKey, &dirs)
 	if err != nil {
@@ -575,8 +547,8 @@ func readProactiveSync(ctx context.Context, st northStarStore, roles convRoles, 
 
 // proactiveSyncAt is the pure caliber behind ProactiveSync. The denominator is the registered leaders, defensively
 // excluding one marked ended; coverage is a latest Progress.At strictly inside (asOf-24h, asOf].
-func proactiveSyncAt(asOf time.Time, roles convRoles, dirs map[string]*direction, directionsFound bool, stuck map[string]time.Time) *ProactiveSync {
-	ps := &ProactiveSync{WindowHours: int(proactiveSyncWindow / time.Hour), AsOf: asOf, Rows: []DirectionSync{}}
+func proactiveSyncAt(asOf time.Time, roles convRoles, dirs map[string]*direction, directionsFound bool, stuck map[string]time.Time) *assistantwire.ProactiveSync {
+	ps := &assistantwire.ProactiveSync{WindowHours: int(proactiveSyncWindow / time.Hour), AsOf: asOf, Rows: []assistantwire.DirectionSync{}}
 	if !directionsFound {
 		ps.Unknown = true
 	}
@@ -591,10 +563,10 @@ func proactiveSyncAt(asOf time.Time, roles convRoles, dirs map[string]*direction
 	slices.Sort(ids)
 	ps.Directions = len(ids)
 	for _, id := range ids {
-		row := DirectionSync{SessionID: id}
+		row := assistantwire.DirectionSync{SessionID: wireids.SessionID(id)}
 		if d := dirs[id]; d != nil && d.Progress != nil {
 			at := d.Progress.At
-			row.LastProgressAt = &at
+			row.LastProgressAt = at
 			if at.After(cutoff) && !at.After(asOf) { // strictly newer than exactly-24h, and no future clock skew
 				row.Covered24h = true
 				ps.Covered++
@@ -1037,7 +1009,7 @@ func (b briefNorthStar) lines(l i18n.Lang) []string {
 
 // syncLine renders the proactive-sync line for an active direction (Directions > 0); no directions means the concept
 // does not apply to this owner, so the line is omitted, and an unrecorded directions store reads as unknown.
-func syncLine(l i18n.Lang, ps *ProactiveSync) string {
+func syncLine(l i18n.Lang, ps *assistantwire.ProactiveSync) string {
 	if ps == nil || ps.Directions == 0 {
 		return ""
 	}
