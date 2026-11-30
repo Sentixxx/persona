@@ -288,11 +288,18 @@ func TestGuestRateLimits(t *testing.T) {
 	w.send(t, mentionEvent("om_l3", "ou_s", "three", topicChat, "omt_3", "ou_bot"))
 	w.send(t, botMessageEvent("om_l_dm", "ou_me", "text", textContent("ping"), nil))
 	eventually(t, 5*time.Second, "drained", func() bool { g := w.handed(); return len(g) > 0 && g[len(g)-1] == "om_l_dm" })
+	// The drain does not fence the note: botGuestMessage lets the next message through first, then checks the limits,
+	// posts the note and audits the refusal after it. Wait for that audit row.
+	var refused []auditRow
+	eventually(t, 5*time.Second, "the chat's hourly cap was audited", func() bool {
+		refused = append(refused, rowsWith(st.takeAudit(), auditBotGuestRefused)...)
+		return len(refused) > 0
+	})
 	if w.api.total() == before {
 		t.Fatal("the chat's hourly cap posted no note")
 	}
-	if rows := rowsWith(st.takeAudit(), auditBotGuestRefused); len(rows) != 1 || rows[0].Detail["reason"] != "chat" {
-		t.Fatalf("refusal: %v", rows)
+	if len(refused) != 1 || refused[0].Detail["reason"] != "chat" {
+		t.Fatalf("refusal: %v", refused)
 	}
 	now = now.Add(time.Minute)
 	w.send(t, mentionEvent("om_l4", "ou_s", "four", topicChat, "omt_4", "ou_bot"))
