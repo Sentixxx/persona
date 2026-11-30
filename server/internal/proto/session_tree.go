@@ -261,16 +261,16 @@ type SessionTreeSpawnRequest struct {
 
 // SessionTreeConfigRequest updates a Session node's title, kind, directory group, pool, zone, repo, and instructions.
 type SessionTreeConfigRequest struct {
-	MachineID    string              `json:"machine_id"`
-	SessionID    string              `json:"session_id"`
-	Title        *string             `json:"title,omitempty"`
+	MachineID    string               `json:"machine_id"`
+	SessionID    string               `json:"session_id"`
+	Title        *string              `json:"title,omitempty"`
 	Kind         *SessionTreeNodeKind `json:"kind,omitempty"`
-	Description  *string             `json:"description,omitempty"`
-	Repo         *string             `json:"repo,omitempty"`
-	Directories  *[]SessionDirectory `json:"directories,omitempty"`
-	DefaultPool  *string             `json:"default_pool,omitempty"`
-	Zone         *string             `json:"zone,omitempty"`
-	Instructions *string             `json:"instructions,omitempty"`
+	Description  *string              `json:"description,omitempty"`
+	Repo         *string              `json:"repo,omitempty"`
+	Directories  *[]SessionDirectory  `json:"directories,omitempty"`
+	DefaultPool  *string              `json:"default_pool,omitempty"`
+	Zone         *string              `json:"zone,omitempty"`
+	Instructions *string              `json:"instructions,omitempty"`
 }
 
 // SessionTreeReparentRequest moves a Session (and its descendants) under a new parent,
