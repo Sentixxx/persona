@@ -83,7 +83,7 @@ func projectCodexShare(ctx context.Context, data []byte, source, incarnation str
 		} else {
 			f.FirstSeen[identity] = first
 		}
-		out.Messages = append(out.Messages, devicewire.ShareProjectionMessage{Identity: identity, FirstSeen: first, Timestamp: current.timestamp, Message: devicewire.PublicShareMessage{Role: "assistant", Text: ShareDisplayText(final), Execution: current.work}})
+		out.Messages = append(out.Messages, devicewire.ShareProjectionMessage{Identity: identity, FirstSeen: first, Timestamp: current.timestamp, Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleAssistant, Text: ShareDisplayText(final), Execution: current.work}})
 		return len(out.Messages) <= ShareLogicalLimit
 	}
 	for start := 0; start < boundary; {

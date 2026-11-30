@@ -230,7 +230,7 @@ func (d *Devices) projectShare(ctx context.Context, o db.SessionShareOwnership, 
 	for _, r := range receipts {
 		p.Frontier.SubmissionSequence = max(p.Frontier.SubmissionSequence, r.Sequence)
 		if r.State == "delivered" {
-			p.Messages = append(p.Messages, devicewire.ShareProjectionMessage{Submission: true, Identity: shareHash([]byte("submission:" + r.ID)), FirstSeen: r.Sequence, Timestamp: r.Created, Message: devicewire.PublicShareMessage{Role: "user", Text: r.Text}})
+			p.Messages = append(p.Messages, devicewire.ShareProjectionMessage{Submission: true, Identity: shareHash([]byte("submission:" + r.ID)), FirstSeen: r.Sequence, Timestamp: r.Created, Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: r.Text}})
 		}
 	}
 	// Receipt-backed input must be interleaved with replies, not appended after
@@ -265,7 +265,7 @@ func (d *Devices) newSnapshot(ctx context.Context, machine, session string) (sha
 		return shareSnapshot{}, err
 	}
 	for i := range p.Messages {
-		p.Messages[i].Message.ID = rand.Text()
+		p.Messages[i].Message.ID = devicewire.PublicShareMessageID(rand.Text())
 	}
 	s := shareSnapshot{Machine: machine, Session: session, Owner: o, Authority: a, Projection: p, Expires: time.Now().UTC().Add(5 * time.Minute)}
 	s.Version = shareValueHash(s)
@@ -286,7 +286,7 @@ func selectShare(messages []devicewire.ShareProjectionMessage, selection devicew
 			return nil, shareFault{400, "invalid_selection"}
 		}
 		for i, m := range messages {
-			if m.Message.ID == selection.FromMessageID {
+			if string(m.Message.ID) == selection.FromMessageID {
 				return append([]devicewire.ShareProjectionMessage(nil), messages[i:]...), nil
 			}
 		}
@@ -303,9 +303,9 @@ func selectShare(messages []devicewire.ShareProjectionMessage, selection devicew
 		}
 		var out []devicewire.ShareProjectionMessage
 		for _, m := range messages {
-			if ids[m.Message.ID] {
+			if ids[string(m.Message.ID)] {
 				out = append(out, m)
-				delete(ids, m.Message.ID)
+				delete(ids, string(m.Message.ID))
 			}
 		}
 		if len(ids) == 0 {
@@ -318,7 +318,7 @@ func sharePublic(messages []devicewire.ShareProjectionMessage, tools bool, names
 	out := make([]devicewire.PublicShareMessage, 0, len(messages))
 	for _, s := range messages {
 		m := s.Message
-		m.ID = shareHash([]byte(namespace + "/" + m.ID))[:32]
+		m.ID = devicewire.PublicShareMessageID(shareHash([]byte(namespace + "/" + string(m.ID)))[:32])
 		if !tools {
 			m.Execution = nil
 		} else {

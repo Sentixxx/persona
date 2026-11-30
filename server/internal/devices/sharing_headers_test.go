@@ -18,7 +18,7 @@ func TestShareMetadataListingRemainsSmallAndOwnerFencedWithLargeBodies(t *testin
 	ctx := devicewire.WithCaller(context.Background(), caller)
 	for i := 0; i < 100; i++ {
 		id := "synthetic-message-" + strconv.Itoa(i)
-		s.Messages = append(s.Messages, devicewire.ShareProjectionMessage{Identity: id, Message: devicewire.PublicShareMessage{ID: id, Role: "assistant", Text: strings.Repeat("synthetic private body ", 1000)}})
+		s.Messages = append(s.Messages, devicewire.ShareProjectionMessage{Identity: id, Message: devicewire.PublicShareMessage{ID: devicewire.PublicShareMessageID(id), Role: "assistant", Text: strings.Repeat("synthetic private body ", 1000)}})
 	}
 	s.Meta.Selection.Count = len(s.Messages)
 	if err := store.ShareTransaction(ctx, func(tx *db.ShareTx) error {

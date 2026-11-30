@@ -66,7 +66,7 @@ func TestShareReceiptInputIsInterleavedAndOrderingMetadataStaysPrivate(t *testin
 		if p.Messages[i].Message.Text != text {
 			t.Errorf("message %d = %q, want %q", i, p.Messages[i].Message.Text, text)
 		}
-		p.Messages[i].Message.ID = text
+		p.Messages[i].Message.ID = devicewire.PublicShareMessageID(text)
 	}
 	from, err := selectShare(p.Messages, devicewire.ShareSelection{Mode: "from", FromMessageID: want[2]})
 	if err != nil || len(from) != 2 || from[1].Message.Text != want[3] {

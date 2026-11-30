@@ -100,11 +100,35 @@ type ShareExecution struct {
 type ShareResult struct {
 	Text string `json:"text"`
 }
+
+// PublicShareMessageID identifies one message inside a share. Snapshots and
+// ingestion mint it at random; publishing re-hashes it per share namespace, so
+// the same message never keeps one ID across shares. The zero value marks a
+// projected message whose public ID has not been assigned yet.
+type PublicShareMessageID string
+
+// Valid reports whether id is an assigned public message ID (non-empty).
+func (id PublicShareMessageID) Valid() bool { return id != "" }
+
+// PublicShareRole is the author of a PublicShareMessage: the user or the
+// assistant. Public pages render exactly these two values.
+type PublicShareRole string
+
+const (
+	PublicShareRoleUser      PublicShareRole = "user"
+	PublicShareRoleAssistant PublicShareRole = "assistant"
+)
+
+// Valid reports whether r is a defined PublicShareRole value.
+func (r PublicShareRole) Valid() bool {
+	return r == PublicShareRoleUser || r == PublicShareRoleAssistant
+}
+
 type PublicShareMessage struct {
-	ID        string           `json:"message_id"`
-	Role      string           `json:"role"`
-	Text      string           `json:"text"`
-	Execution []ShareExecution `json:"execution,omitempty"`
+	ID        PublicShareMessageID `json:"message_id"`
+	Role      PublicShareRole      `json:"role"`
+	Text      string               `json:"text"`
+	Execution []ShareExecution     `json:"execution,omitempty"`
 }
 
 // Frontier captures physical EOF separately from the last complete record. A row

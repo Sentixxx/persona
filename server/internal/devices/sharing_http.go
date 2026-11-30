@@ -101,11 +101,11 @@ func (d *Devices) shareCatalog(w http.ResponseWriter, r *http.Request) error {
 		// Catalog selectors use the sealed manager IDs, not the public projector IDs.
 		byPublic := map[string]string{}
 		for _, m := range snap.Projection.Messages {
-			byPublic[shareHash([]byte(id + "/" + m.Message.ID))[:32]] = m.Message.ID
+			byPublic[shareHash([]byte(id + "/" + string(m.Message.ID)))[:32]] = string(m.Message.ID)
 		}
 		items := []map[string]any{}
 		for _, m := range page {
-			items = append(items, map[string]any{"message_id": byPublic[m.ID], "role": m.Role, "text": m.Text, "selectable": true})
+			items = append(items, map[string]any{"message_id": byPublic[string(m.ID)], "role": m.Role, "text": m.Text, "selectable": true})
 		}
 		body = map[string]any{"can_share": true, "reason": nil, "can_include_future": true, "snapshot_id": id, "snapshot_version": snap.Version, "expires_at": snap.Expires, "complete": true, "total_messages": len(snap.Projection.Messages), "omitted_messages": snap.Projection.Omitted, "omissions": snap.Projection.Omissions, "messages": items, "next_cursor": next}
 		shareReport(w, snap.Authority)
@@ -302,7 +302,7 @@ func (d *Devices) shareCreate(w http.ResponseWriter, r *http.Request) error {
 		}
 		token := base64.RawURLEncoding.EncodeToString(raw)
 		for i := range s.Messages {
-			s.Messages[i].Message.ID = rand.Text()
+			s.Messages[i].Message.ID = devicewire.PublicShareMessageID(rand.Text())
 		}
 		row := db.ShareRow{ID: s.Meta.ID, Issuer: owner.Issuer, Subject: owner.Subject, Machine: req.Machine, Session: req.Session, Hash: shareHash([]byte(token))}
 		if err = saveSealed(t, row, s); err != nil {
@@ -522,7 +522,7 @@ func (d *Devices) sharePatch(w http.ResponseWriter, r *http.Request) error {
 			if req.Selection != nil {
 				s.Messages = append([]devicewire.ShareProjectionMessage(nil), v.Messages...)
 				for i := range s.Messages {
-					s.Messages[i].Message.ID = rand.Text()
+					s.Messages[i].Message.ID = devicewire.PublicShareMessageID(rand.Text())
 				}
 				s.Selection = *req.Selection
 				s.Meta.Selection.Mode = req.Selection.Mode
@@ -539,7 +539,7 @@ func (d *Devices) sharePatch(w http.ResponseWriter, r *http.Request) error {
 			}
 			kept := []devicewire.ShareProjectionMessage{}
 			for _, m := range s.Messages {
-				id := shareHash([]byte("editor:" + s.Meta.ID + "/" + m.Message.ID))[:32]
+				id := shareHash([]byte("editor:" + s.Meta.ID + "/" + string(m.Message.ID)))[:32]
 				if remove[id] {
 					delete(remove, id)
 					s.Excluded[m.Identity] = true
@@ -767,7 +767,7 @@ func (d *Devices) ingestShare(ctx context.Context, id string) error {
 				s.Excluded[m.Identity] = true
 				continue
 			}
-			m.Message.ID = rand.Text()
+			m.Message.ID = devicewire.PublicShareMessageID(rand.Text())
 			s.Messages = append(s.Messages, m)
 			known[m.Identity] = true
 			changed = true
