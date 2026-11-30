@@ -1,12 +1,15 @@
+// @vitest-environment jsdom
 // The "Today" card's "Needs you" row says what each waiting task waits on (#4478), not only how many wait: one task's ask under
 // its title, several as "<title>: <ask>" lines; a task the store has no card for keeps its title.
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import type { FeedItem, TodayBody } from "../../lib/feed";
 import { getState } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { Interaction, Session } from "../../lib/types";
 import { FeedLineView } from "./Tasks";
+beforeAll(() => loadPages(), 60_000);
 
 const now = new Date().toISOString();
 const todo = (id: string, sid: string): Todo => ({ id, title: id, origin: "c1", created_at: now, updated_at: now, agents: [{ machine_id: "m1", session_id: sid }] }) as Todo;

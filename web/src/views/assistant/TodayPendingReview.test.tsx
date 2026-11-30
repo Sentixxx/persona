@@ -2,11 +2,13 @@
 // Review is a separate reason for a task to need attention, even when its agent has stopped (#4889).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import { initI18n, t } from "../../i18n";
 import type { FeedItem, TodayBody } from "../../lib/feed";
 import { closePanel, getPanel } from "../../lib/panel";
 import { FeedLineView } from "./Tasks";
+beforeAll(() => loadPages(), 60_000);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -7,6 +7,7 @@ import { cardKeyAction, focusComposer } from "../../lib/card-keys";
 import { composing } from "../../lib/send-history";
 import { EDITABLE } from "../../lib/shortcuts";
 import { lazyPage } from "../../lib/lazy-page";
+import { reloadCardChunk } from "../../lib/card-chunk-reload";
 import { mergeRefs } from "../../lib/tap-guard";
 import { delegateLines, isDelegating, recommendedLabels, type DelegatedAnswer } from "../../lib/delegate";
 import { supervisorHeld } from "../../lib/supervisor-held";
@@ -660,18 +661,6 @@ export function PermissionCardLoading({ ix }: { ix: Interaction }) {
       <Loading />
     </Card>
   );
-}
-
-/** A repeated cached import failure gets one full reload per card and tab session. The marker survives that reload;
- *  if the chunk is still unavailable, the card keeps its local Retry instead of entering a reload loop. */
-function reloadCardChunk(key: string) {
-  try {
-    if (sessionStorage.getItem(key)) return;
-    sessionStorage.setItem(key, "1");
-  } catch {
-    return;
-  }
-  location.reload();
 }
 
 /** One failed permission chunk must not blank its card or take down the chat. Retry first remounts lazyPage; browsers

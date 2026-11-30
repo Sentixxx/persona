@@ -4,7 +4,8 @@
 // other plan (no schedule, or only read-only tasks) draws the card as before.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import type { PlanTask, TaskPlan } from "../../lib/feed";
 
 const api = vi.fn(async (..._args: unknown[]) => ({ plan: { id: "p1", conversation: "c1", state: "started", tasks: [] } }));
@@ -14,7 +15,9 @@ vi.mock("../../lib/api", async (orig) => ({
 }));
 
 const { getState } = await import("../../lib/store");
-const { PlanCard, planSchedule } = await import("./Tasks");
+const { PlanCard } = await import("./Tasks");
+const { planSchedule } = await import("./AssistantPlanCard");
+beforeAll(() => loadPages(), 60_000);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

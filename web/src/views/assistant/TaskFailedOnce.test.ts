@@ -1,8 +1,11 @@
+// @vitest-environment jsdom
 // A started plan's task that did not start says why on the plan (#4145, #4809).
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import { PlanCard } from "./Tasks";
+beforeAll(() => loadPages(), 60_000);
 
 describe("a started PlanCard", () => {
   it("says why the task did not start", () => {

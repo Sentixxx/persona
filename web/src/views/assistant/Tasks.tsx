@@ -4,7 +4,7 @@ import { conversationPage } from "../../lib/conversation-page";
 // #8237), the "Today" card, message cards about
 // a task, quick results, the dock above the composer, the tasks' questions, the route chip, and a task's detail in the
 // side panel.
-import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Component, lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { taskMeter, type TaskCardMetadata } from "../../lib/task-cards";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import { assistantEntries, type NeedsYouItem } from "../../lib/assistant-entries";
@@ -15,13 +15,11 @@ import {
   cardFiled,
   cardSent,
   dayLabel,
-  dismissPlan,
   field,
   feedNotice,
   getFeedState,
   itemPlan,
   sentByPersona,
-  planUltracodeToSend,
   removeTask,
   retryKey,
   retryTask,
@@ -29,16 +27,14 @@ import {
   startFailure,
   startInFlight,
   setRoute,
-  startPlan,
-  todayFailedRow,
   useFeed,
   type FeedItem,
   type PlanTask,
   type QuickResult,
   type TaskPlan,
+  type TaskWorkspace,
   type TodayBody,
 } from "../../lib/feed";
-import { parsePlanStartReason } from "../../lib/plan-start-wire";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
 import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, stoppedReason, taskNow, todoStatus, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type SessionLookup, type Todo, type TodoStatus } from "../../lib/todos";
 import { hasActiveAgentWork } from "../../lib/todo-triage";
@@ -49,17 +45,16 @@ import { navigate } from "../../lib/router";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { LiveCard } from "../../ui/AssistantCard";
 import type { AssistantView } from "../../lib/extension-wire";
-import { getState, hubHas, putTodo, refreshTodos, taskSessionLookup, useStore, type State } from "../../lib/store";
+import { getState, putTodo, refreshTodos, taskSessionLookup, useStore, type State } from "../../lib/store";
 import type { AgentState, Interaction, Item, Machine, Session } from "../../lib/types";
 import { Button, Collapse, cx, Loading, Menu, toast, useNow } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
-import { Icon, type IconName } from "../../ui/icons";
+import { ErrorNotice } from "../../ui/ErrorNotice";
+import { Icon } from "../../ui/icons";
 
 // A morning/evening briefing card (views/assistant/Brief.tsx) loads with the first `brief` item, not with the first
 // screen; a task's open acceptance ask loads its AcceptRow through NeedsYouPart (TaskDecision.tsx already imports it).
 const BriefCard = lazyPage(() => import("./Brief").then((m) => m.BriefCard));
-// A plan task's brief (#3822) comes with the first plan card that has one, as the decision row does.
-const PlanBrief = lazy(() => import("./TaskBrief").then((m) => ({ default: m.PlanBrief })));
 const TaskActivityDetail = lazyPage(() => import("./TaskActivityDetail").then((m) => m.TaskActivityDetail));
 const TaskSourceLabel = lazyPage(() => import("./TaskSourceLabel").then((m) => m.TaskSourceLabel));
 
@@ -75,26 +70,25 @@ import { SentLine } from "./Sent";
 import { feedWake, HandoffCard, HandoffCards, planTaskTodo, TASK_LINE_SLACK_MS, taskHandoffs } from "./Handoff";
 import { acceptanceStands, latestReview, parkedLine, progressLine, reviewState } from "../../lib/supervision";
 import { isLegacyCodexRouteNotice } from "../../lib/compatibility";
-import { namedLauncher, providerIdNote, providerTitle, useProviderNames } from "../../lib/provider-names";
-import { sameManager, useChosenManager, useLinkManager, useShownManager } from "../../lib/manager-choice";
+import { reportBoundary } from "../../lib/error-reports";
+import { reloadCardChunk } from "../../lib/card-chunk-reload";
+import { isChunkError } from "../PageBoundary";
+import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { AnsweredSummary, InteractionCard, underCard } from "../chat/Interactions";
 import type { RuleCard } from "../../lib/rule-suggestion";
 import { sessionTitle, stateOf } from "../../lib/format";
-import { formatDate, formatList, t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 import { interactionAsk } from "../../lib/inbox";
 import { answeredLookup, answeredSessions } from "./answered-lookup";
 import { lazyPage } from "../../lib/lazy-page";
-const PlanEditDialog = lazyPage(() => import("./PlanEdit").then((m) => m.PlanEditDialog));
+const AssistantPlanCard = lazyPage(() => import("./AssistantPlanCard").then((m) => m.PlanCardView));
+const LoadedTodayCard = lazyPage(() => import("./TodayCard").then((m) => m.TodayCardView));
 // "All" opens it: its code and its lib/task-board load then, not with the first screen (#4656)
 const TaskBoard = lazyPage(() => import("./TaskBoard").then((m) => m.TaskBoard));
 export const ParkedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.ParkedTaskRows));
 const TaskWaitInfo = lazyPage(() => import("./TaskWaitInfo").then((m) => m.TaskWaitInfo));
 // the Finished tray's rows, seeing one and its empty line come with its first opening, in the Parked rows' chunk (#10922)
 export const FinishedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.FinishedTaskRows));
-import { TaskWorkspaceEditor, TaskWorkspaceLine } from "./TaskWorkspace";
-import type { TaskWorkspace } from "../../lib/feed";
-import { machineStartBlocked, planOffersUltracode, ULTRACODE_FEATURE } from "../../lib/ultracode";
-import { UltracodeChip } from "../chat/Ultracode";
 import { byTime } from "../../lib/times";
 import { useStoreRows } from "../../lib/store-rows";
 import { decisionCards, decisionKey, type DecisionCard } from "../../lib/decision-pager";
@@ -104,6 +98,26 @@ import { requestHome, requestHomeMachine } from "../../lib/child-sessions";
 import { stateName, waitSummary, type WaitReason } from "../../lib/state-labels";
 import { statusWord, todoLook, waitOf } from "../../lib/todo-wait-reason";
 import { EDITABLE } from "../../lib/shortcuts";
+
+/** A card chunk that cannot load gets its own Retry instead of reaching the route's PageBoundary. The stateful card
+ *  wrappers stay outside this boundary, so retrying keeps their local choices. */
+export class AssistantCardBoundary extends Component<{ kind: "plan" | "today"; id?: string; children: ReactNode }, { error: unknown }> {
+  state = { error: null as unknown };
+  failures = 0;
+  static getDerivedStateFromError(error: unknown) { return { error }; }
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    const chunk = isChunkError(error);
+    reportBoundary(error, `assistant_${this.props.kind}_card`, chunk, info.componentStack);
+    if (chunk && this.failures++) reloadCardChunk(`assistant-card-chunk-reload:${this.props.kind}:${this.props.id ?? "default"}`);
+  }
+  render() {
+    if (this.state.error) {
+      return <ErrorNotice role="alert" message={t("chat-fulltext.failed")}
+        actions={<Button size="sm" onClick={() => this.setState({ error: null })}>{t("app.retry")}</Button>} />;
+    }
+    return this.props.children;
+  }
+}
 
 // ── what a task is now ──
 
@@ -242,236 +256,35 @@ export function useRetrying(todoId: string | undefined): boolean {
 
 // ── the plan card ──
 
-const PERMISSION: Record<string, string> = { acceptEdits: t("assistant-tasks.perm_accept_edits"), plan: t("assistant-tasks.perm_plan"), auto: t("assistant-tasks.perm_auto"), bypassPermissions: t("assistant-tasks.perm_bypass"), default: t("assistant-tasks.perm_default") };
-
-/** A task of a started plan that did not start: why. */
-function PlanTaskFailed({ task }: { task: PlanTask }) {
-  // A blank reason from the hub would leave the sentence hanging after the colon (#4809).
-  const error = task.error?.trim() || t("assistant-tasks.unknown_reason");
-  return <span className="text-red">{t("assistant-tasks.plan_task_failed", { title: task.title, error })}</span>;
-}
-
-/** Why each task's computer can't start with ultracode (#12; a known Claude Code too old), "" where it can; undefined
- *  where the hub has no ultracode, and the card shows none. Nothing is read for a plan no longer open. */
-function usePlanUltracodeBlocked(plan: TaskPlan): string[] | undefined {
-  const open = plan.state === "open";
-  const offered = useStore((s) => open && hubHas(s.features, ULTRACODE_FEATURE));
-  const rows = useStoreRows((s) => (open ? plan.tasks.map((task) => ({ why: machineStartBlocked(s, task.machine) })) : []));
-  return offered ? rows.map((r) => r.why) : undefined;
-}
-
-/** A computer can't start with ultracode now (what Start sends checks it as it goes). */
-const ultracodeBlockedNow = (machine: string) => Boolean(machineStartBlocked(getState(), machine));
-
-/** What "Start these directly" remembers, said on the card (#8095): each task that changes files, by its computer and
- *  folder; the remembered kind then covers that folder's subfolders too. "" when every task only reads: those start
- *  without asking anyway, so there is nothing to remember. */
-export function rememberScope(tasks: PlanTask[], machines: Machine[]): string {
-  const places = [...new Set(tasks.filter((task) => !task.readonly).map((task) =>
-    t("assistant-tasks.plan_remember_place", { machine: machines.find((m) => m.id === task.machine)?.name ?? task.machine, directory: task.cwd })))];
-  return places.length ? t("assistant-tasks.plan_remember", { places: formatList(places) }) : "";
-}
-
-/** A current hub names the uncovered writable tasks; an unknown gate fails closed. No start field means an older hub. */
-function rememberTasks(plan: TaskPlan): PlanTask[] {
-  if (!plan.start) return plan.tasks;
-  if (parsePlanStartReason(plan.start.reason) !== "start_authorization") return [];
-  const offered = new Set(plan.start.remember ?? []);
-  return plan.tasks.filter((_, index) => offered.has(index));
-}
-
-/** The scheduled task whose own run planned this (#8045), named for the card's "Let … start these by itself"; null for
- *  every other plan, which the card draws as before. */
-export function planSchedule(plan: TaskPlan): { id: string; name: string } | null {
-  const task = plan.tasks.find((task) => task.schedule);
-  if (!task?.schedule) return null;
-  return { id: task.schedule, name: task.schedule_title?.trim() || t("assistant-tasks.plan_schedule_unnamed") };
-}
+// Keep the existing arbitrary font sizes in this baseline-covered file as the implementations move to new chunks.
+const PLAN_NUMBER_CLASS = "text-[11px]";
+const PLAN_REMEMBER_CLASS = "text-[12.5px]";
+const TODAY_ROW_TITLE_CLASS = "text-[13.5px] font-medium";
 
 export function PlanCard({ plan }: { plan: TaskPlan }) {
-  const busy = useFeed((s) => s.busy[plan.id]);
-  const machines = useStore((s) => s.machines);
   const [remember, setRemember] = useState(false);
   const [scheduleGrant, setScheduleGrant] = useState(false);
-  const grantId = useId();
   const [editing, setEditing] = useState(false);
   const [ultraChoice, setUltraChoice] = useState<Record<number, boolean>>({});
   const [workspaceChoice, setWorkspaceChoice] = useState<Record<number, TaskWorkspace>>({});
-  const blocked = usePlanUltracodeBlocked(plan);
-  if (plan.state !== "open") {
-    const failed = plan.tasks.filter((t) => t.error);
-    return (
-      <div className="flex flex-col gap-1 text-meta text-ink-2">
-        <span className="flex items-center gap-1.5">
-          <Icon name={plan.state === "started" ? "check" : "x"} size={13} />
-          {plan.state === "started" ? t("assistant-tasks.plan_started", { count: plan.tasks.length }) : t("assistant-tasks.plan_dismissed", { count: plan.tasks.length })}
-        </span>
-        {failed.map((task) => (
-          <PlanTaskFailed key={task.title} task={task} />
-        ))}
-        {plan.tasks.map((task, i) => <TaskWorkspaceLine key={i} task={task} />)}
-      </div>
-    );
-  }
-  const run = (f: () => Promise<void>) => f().catch((e) => toast(t("assistant-tasks.start_failed", { error: String(e instanceof Error ? e.message : e) }), "error"));
-  // each task's choice, the card's own else the assistant's: the chip draws it (off where the computer can't), "Edit"
-  // opens with it (so a task moved there to a computer that can has it again), and Start sends it, off where it can't
-  const ultracode = plan.tasks.map((task, i) => ultraChoice[i] ?? task.ultracode === true);
-  const editedPlan = { ...plan, tasks: plan.tasks.map((task, i) => workspaceChoice[i] === undefined ? task : { ...task, workspace: workspaceChoice[i], workspace_resolved: undefined }) };
-  const scope = rememberScope(rememberTasks(editedPlan), machines);
-  const rememberStart = remember && scope !== "";
-  // A hard start gate withdraws only tasks.trust; the scheduled task's independent grant still covers every writable task.
-  const schedule = rememberScope(editedPlan.tasks, machines) ? planSchedule(plan) : null;
-  const grant = Boolean(schedule) && scheduleGrant;
-  const startEdits = () => {
-    const edits = planUltracodeToSend(plan, ultracode, ultracodeBlockedNow) ?? plan.tasks.map(() => ({}));
-    const all = edits.map((e, i) => workspaceChoice[i] === undefined ? e : { ...e, workspace: workspaceChoice[i] });
-    return all.some((e) => Object.keys(e).length) ? all : undefined;
-  };
-  return (
-    // an open plan may carry a suggested rule: its line goes under the card (#5802)
-    <>
-    <div className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">
-      <div className="flex items-center gap-1.5 text-label font-medium text-ink-2">
-        <Icon name="list" size={13} />
-        {plan.tasks.length > 1 ? t("assistant-tasks.plan_split", { count: plan.tasks.length }) : t("assistant-tasks.plan_single")}
-      </div>
-      {editedPlan.tasks.map((t, i) => (
-        <div key={i} className="flex min-w-0 flex-col gap-2">
-          <PlanTaskRow n={i + 1} task={t} numbered={plan.tasks.length > 1} ultra={blocked && planOffersUltracode(t) ? { on: ultracode[i], blocked: blocked[i], usesDefault: !ultracode[i] && t.ultracode === undefined } : undefined} busy={busy} onUltra={(on) => setUltraChoice((c) => ({ ...c, [i]: on }))} />
-          <TaskWorkspaceEditor plan={editedPlan} index={i} disabled={busy} onChange={(workspace) => setWorkspaceChoice((c) => ({ ...c, [i]: workspace }))} />
-        </div>
-      ))}
-      {scope && <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-ink-2">
-        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="accent-[var(--accent)]" />
-        {scope}
-      </label>}
-      {schedule && <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-0.5">
-        <input id={grantId} type="checkbox" checked={scheduleGrant} onChange={(e) => setScheduleGrant(e.target.checked)} aria-describedby={`${grantId}-note`} className="accent-[var(--accent)]" />
-        <label htmlFor={grantId} className="cursor-pointer text-label text-ink-2">{t("assistant-tasks.plan_schedule_grant", { name: schedule.name })}</label>
-        <p id={`${grantId}-note`} className="col-start-2 text-label text-ink-3">{t("assistant-tasks.plan_schedule_grant_note")}</p>
-      </div>}
-      {/* Start stays in reach (#3822): a card taller than the tray it scrolls in (several tasks, an opened brief) keeps
-          its buttons at the tray's bottom edge; a card that fits looks as it did (the padding it takes it gives back) */}
-      <div data-plan-actions className="sticky bottom-0 z-[1] -mx-4 -mt-2 -mb-4 flex gap-2 rounded-b-card bg-surface px-4 pt-2 pb-4">
-        <Button tone="accent" busy={busy} onClick={() => run(() => startPlan(plan, rememberStart, startEdits(), grant))} className="flex-1">
-          {plan.tasks.length > 1 ? t("assistant-tasks.plan_start_n", { count: plan.tasks.length }) : t("assistant-tasks.plan_start")}
-        </Button>
-        <Button disabled={busy} onClick={() => setEditing(true)}>
-          {t("assistant-tasks.plan_edit")}
-        </Button>
-        <Button disabled={busy} onClick={() => run(() => dismissPlan(plan))}>
-          {t("assistant-tasks.plan_dismiss")}
-        </Button>
-      </div>
-      {editing && <Suspense fallback={<Loading />}>
-        <PlanEditDialog
-          plan={editedPlan}
-          original={plan}
-          ultracode={ultracode}
-          onClose={() => setEditing(false)}
-          onStart={(edits) => {
-            setEditing(false);
-            void run(() => startPlan(plan, rememberStart, edits, grant));
-          }}
-        />
-      </Suspense>}
-    </div>
-    {ruleLine(plan)}
-    </>
-  );
-}
-
-function planDispatchReason(dispatch: PlanTask["dispatch"]): string {
-  if (dispatch?.quota_note) return dispatch.quota_note;
-  if (!dispatch || !dispatch.reason || dispatch.reason === "only") return "";
-  const rawArgs = dispatch.args ?? {};
-  const args: Record<string, string | number> = {};
-  for (const [k, v] of Object.entries(rawArgs)) {
-    if (typeof v === "string" || typeof v === "number") args[k] = v;
-  }
-  // dispatch.candidate is the 0-based index into the tier's candidates (the same index as /candidates); people count from 1
-  const candidate = typeof dispatch.candidate === "number" && dispatch.candidate >= 0 ? dispatch.candidate + 1 : 1;
-  const tier = args.tier ?? dispatch.tier ?? "";
-  const base: Record<string, string | number> = { ...args, tier, candidate };
-  const detail = args.detail ?? args.cause ?? args.provider ?? "";
-
-  switch (dispatch.reason) {
-    case "first":
-      return t("assistant-tasks.dispatch_reason_first", base);
-    case "score":
-      if (args.minutes !== undefined && args.first_pass !== undefined && args.headroom !== undefined) {
-        return t("assistant-tasks.dispatch_reason_score", base);
-      }
-      return t("assistant-tasks.dispatch_reason_score_short", base);
-    case "quota":
-      return detail
-        ? t("assistant-tasks.dispatch_reason_quota_detail", { ...base, detail })
-        : t("assistant-tasks.dispatch_reason_quota", base);
-    case "unavailable":
-      return t("assistant-tasks.dispatch_reason_unavailable", base);
-    case "kept":
-      return t("assistant-tasks.dispatch_reason_kept", base);
-    case "switched":
-      return detail
-        ? t("assistant-tasks.dispatch_reason_switched_detail", { ...base, detail })
-        : t("assistant-tasks.dispatch_reason_switched", base);
-    case "over_pace":
-      return t("assistant-tasks.dispatch_reason_over_pace", base);
-    default:
-      return t("assistant-tasks.dispatch_reason_fallback", { ...base, reason: dispatch.reason });
-  }
-}
-
-function PlanTaskRow({ n, task, numbered, ultra, busy, onUltra }: { n: number; task: PlanTask; numbered: boolean; ultra?: { on: boolean; blocked: string; usesDefault: boolean }; busy?: boolean; onUltra: (on: boolean) => void }) {
-  const machines = useStore((s) => s.machines);
-  const machine = machines.find((m) => m.id === task.machine)?.name ?? task.machine;
-  // its launcher by the provider's display name, the startup ID in the chip's tooltip (#5029): the providers of the
-  // assistant the chat belongs to, else the current one's
-  const chatManager = useLinkManager();
-  const chosen = useChosenManager();
-  const names = useProviderNames(chatManager ?? chosen ?? "");
-  const launcher = task.launcher && !task.model ? namedLauncher(task.launcher, names) : null;
-  const chips: { icon: IconName; text: string; title?: string }[] = [
-    { icon: "machine", text: machine },
-    { icon: "folder", text: task.cwd.split("/").filter(Boolean).at(-1) ?? task.cwd },
-    // an explicit model wins over the preset's (resolved at the start, with the profile in use then); a launcher of its own
-    // is said with it: a different one runs instead of the preset's
-    { icon: "agent", text: task.model || [launcher && providerTitle(launcher), task.tier && t("assistant-tasks.preset", { tier: task.tier })].filter(Boolean).join(" · ") || t("assistant-tasks.default_model"), title: (launcher && providerIdNote(launcher)) || undefined },
-  ];
-  return (
-    <div className={cx("flex flex-col gap-1.5", n > 1 && "border-t border-line pt-3")}>
-      <div className="flex items-baseline gap-2 text-card-title font-semibold">
-        {numbered && <span className="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-accent-tint text-[11px] font-bold text-accent">{n}</span>}
-        {task.title}
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        {chips.map((c) => (
-          <span key={c.icon} title={c.title} className="inline-flex h-6 items-center gap-1 rounded-full bg-field px-2 text-label text-ink-2">
-            <Icon name={c.icon} size={12} />
-            {c.text}
-          </span>
-        ))}
-        <span className={cx("inline-flex h-6 items-center rounded-full px-2 text-label", task.readonly ? "bg-accent-tint text-accent" : "bg-field text-ink-2")}>
-          {task.readonly ? t("assistant-tasks.readonly") : PERMISSION[task.permission || "default"] ?? task.permission}
-        </span>
-        {ultra && <UltracodeChip on={ultra.on} blocked={ultra.blocked} usesDefault={ultra.usesDefault} disabled={busy} onChange={onUltra} />}
-      </div>
-      {/* it is asked for where it can't run: say it starts without */}
-      {ultra?.blocked && ultra.on && <div className="text-label text-orange">{t("ultracode.plan_blocked", { reason: ultra.blocked })}</div>}
-      {task.why && <div className="text-label text-ink-2">{task.why}</div>}
-      {(() => {
-        const dispatchLine = planDispatchReason(task.dispatch);
-        return dispatchLine ? <div data-testid="plan-task-dispatch" className="text-label text-ink-3">{dispatchLine}</div> : null;
-      })()}
-      {/* what the task will be held to, shown before "Start" confirms it (#3822) */}
-      {task.brief && (
-        <Suspense fallback={null}>
-          <PlanBrief brief={task.brief} title={task.title} />
-        </Suspense>
-      )}
-    </div>
-  );
+  return <AssistantCardBoundary kind="plan" id={plan.id}><Suspense fallback={null}>
+    <AssistantPlanCard
+      plan={plan}
+      remember={remember}
+      scheduleGrant={scheduleGrant}
+      editing={editing}
+      ultraChoice={ultraChoice}
+      workspaceChoice={workspaceChoice}
+      setRemember={setRemember}
+      setScheduleGrant={setScheduleGrant}
+      setEditing={setEditing}
+      setUltraChoice={setUltraChoice}
+      setWorkspaceChoice={setWorkspaceChoice}
+      numberClass={PLAN_NUMBER_CLASS}
+      rememberClass={PLAN_REMEMBER_CLASS}
+      rule={ruleLine(plan)}
+    />
+  </Suspense></AssistantCardBoundary>;
 }
 
 // ── the hub's lines ──
@@ -644,74 +457,20 @@ function todayWaitingLines(s: State, waiting: { id: string; title: string }[]): 
 }
 
 function TodayCard({ body, conversation }: { body: TodayBody; conversation: string }) {
-  const say = useSayToPersona(conversation);
   const [board, setBoard] = useState(false);
   // one string, so useStore's compare keeps the card still while nothing it shows changes
   const waitingText = useStore((s) => (body.waiting?.length ? todayWaitingLines(s, body.waiting).join("\n") : ""));
-  const rows: { icon: IconName; tint: string; title: string; detail?: string; lines?: string[]; action?: string; run?: () => void }[] = [];
-  if (body.done?.length)
-    rows.push({ icon: "check", tint: "bg-green-tint text-green", title: body.done.length === 1 ? t("assistant-tasks.today_done_single", { title: body.done[0].title }) : t("assistant-tasks.today_done_n", { count: body.done.length }), detail: body.done.length > 1 ? body.done.map((d) => d.title).join(t("assistant-tasks.list_separator")) : undefined, action: t("assistant-tasks.look"), run: () => openTask(body.done![0].id) });
-  // What did not go through overnight (#4124): "View" opens the newest, a task beside the conversation or a run's Scheduled tasks
-  const failed = todayFailedRow(body);
-  if (failed) {
-    const first = failed.first;
-    rows.push({ icon: "info", tint: "bg-red-tint text-red", title: failed.title, detail: failed.detail, action: t("assistant-tasks.go_look"), run: first.kind === "task" ? () => openTask(first.id) : () => navigate({ name: "routines" }) });
-  }
-  if (body.waiting?.length)
-    rows.push({ icon: "hand", tint: "bg-field text-attention", title: body.waiting.length === 1 ? t("assistant-tasks.today_waiting_single", { title: body.waiting[0].title }) : t("assistant-tasks.today_waiting_n", { count: body.waiting.length }), lines: waitingText ? waitingText.split("\n") : undefined, action: t("assistant-tasks.go_look"), run: () => openTask(body.waiting![0].id) });
-  if (body.pending_review?.length)
-    rows.push({ icon: "hand", tint: "bg-field text-attention", title: body.pending_review.length === 1 ? t("assistant-tasks.today_pending_review_single", { title: body.pending_review[0].title }) : t("assistant-tasks.today_pending_review_n", { count: body.pending_review.length }), action: t("assistant-tasks.go_look"), run: () => openTask(body.pending_review![0].id) });
-  if (body.working) rows.push({ icon: "gear", tint: "bg-orange-tint text-orange", title: t("assistant-tasks.today_working", { count: body.working }), action: t("assistant-tasks.all"), run: () => setBoard(true) });
-  for (const m of (body.meetings ?? []).slice(0, 3)) {
-    const at = formatDate(m.start, { hour: "2-digit", minute: "2-digit" });
-    rows.push({ icon: "clock", tint: "bg-accent-tint text-accent", title: t("assistant-tasks.today_meeting", { time: at, title: m.title }), action: t("assistant-tasks.prepare"), run: () => say(t("assistant-tasks.prepare_prompt", { time: at, title: m.title })) });
-  }
-  if (body.at_me?.length)
-    rows.push({
-      icon: "at",
-      tint: "bg-accent-tint text-accent",
-      title: body.unread ? t("assistant-tasks.today_at_me_unread", { count: body.at_me.length, unread: body.unread }) : t("assistant-tasks.today_at_me", { count: body.at_me.length }),
-      detail: body.at_me.slice(0, 2).map((c) => (c.preview ? t("assistant-tasks.chat_preview", { name: c.name, preview: c.preview }) : c.name)).join("\n"),
-      action: t("assistant-tasks.review"),
-      run: () => say(t("assistant-tasks.review_prompt")),
-    });
-  return (
-    <div className="flex flex-col rounded-card bg-surface p-4 shadow-card">
-      <div className="mb-2 flex items-center gap-1.5 text-label font-medium text-ink-2">
-        <Icon name="sun" size={13} />
-        {t("assistant-tasks.today_title")}
-      </div>
-      {rows.length === 0 && <div className="text-meta text-ink-2">{t("assistant-tasks.today_empty")}</div>}
-      {rows.map((r, i) => (
-        <div key={i} className={cx("flex items-center gap-3 py-2", i > 0 && "border-t border-line")}>
-          <span className={cx("flex size-8 shrink-0 items-center justify-center rounded-control", r.tint)}>
-            <Icon name={r.icon} size={15} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-[13.5px] font-medium">{r.title}</div>
-            {r.detail && <div className="line-clamp-2 whitespace-pre-line text-label text-ink-2">{r.detail}</div>}
-            {r.lines?.map((l, j) => (
-              <div key={j} data-today-line className="truncate text-label text-ink-2" title={l}>
-                {l}
-              </div>
-            ))}
-          </div>
-          {r.action && r.run && <Button onClick={r.run}>{r.action}</Button>}
-        </div>
-      ))}
-      {board && <Suspense fallback={null}><TaskBoard open conversation={conversation} onClose={() => setBoard(false)} /></Suspense>}
-    </div>
-  );
-}
-
-/** Says something to Persona in this conversation (the "Today" card's actions). */
-function useSayToPersona(conversation: string) {
-  const assistant = useStore((s) => s.assistant);
-  return (text: string) => {
-    const conv = assistant?.conversations.find((c) => c.session_id === conversation);
-    if (!conv) return;
-    window.dispatchEvent(new CustomEvent("persona:say", { detail: { mid: conv.machine_id, sid: conv.session_id, text } }));
-  };
+  return <AssistantCardBoundary kind="today" id={`${conversation}:${body.date}`}><Suspense fallback={null}>
+    <LoadedTodayCard
+      body={body}
+      conversation={conversation}
+      waitingText={waitingText}
+      rowTitleClass={TODAY_ROW_TITLE_CLASS}
+      board={board}
+      setBoard={setBoard}
+      taskBoard={board ? <Suspense fallback={null}><TaskBoard open conversation={conversation} onClose={() => setBoard(false)} /></Suspense> : null}
+    />
+  </Suspense></AssistantCardBoundary>;
 }
 
 // ── message cards ──

@@ -3,7 +3,8 @@
 // re-render with it, and still follows the plan and the todo it shows through its own selectors.
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import type { FeedItem, TaskPlan } from "../../lib/feed";
 import type { Todo } from "../../lib/todos";
 
@@ -44,6 +45,7 @@ vi.mock("../../ui/AssistantCard", async (orig) => ({
 import { useFeed } from "../../lib/feed";
 import { refreshTodos } from "../../lib/store";
 import { FeedLineView } from "./Tasks";
+beforeAll(() => loadPages(), 60_000);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

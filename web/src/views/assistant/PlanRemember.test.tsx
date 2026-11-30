@@ -4,12 +4,15 @@
 // of only those offers nothing to remember.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import type { PlanTask, TaskPlan } from "../../lib/feed";
 
 const { getState } = await import("../../lib/store");
 const { formatList } = await import("../../i18n");
-const { PlanCard, rememberScope } = await import("./Tasks");
+const { PlanCard } = await import("./Tasks");
+const { rememberScope } = await import("./AssistantPlanCard");
+beforeAll(() => loadPages(), 60_000);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -1,10 +1,13 @@
+// @vitest-environment jsdom
 // The "Today" card's row for what did not go through overnight (#4124): one by its title, how it ended and why; several by
 // how many (failed_total, past the hub's newest 8) and the first titles. A hub before it sends nothing: the card is as it was.
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import { formatDate } from "../../i18n";
 import { todayFailedRow, type BriefFailed, type FeedItem, type TodayBody } from "../../lib/feed";
 import { FeedLineView } from "./Tasks";
+beforeAll(() => loadPages(), 60_000);
 
 const now = new Date().toISOString();
 const at = "2026-11-03T03:12:00+08:00";
