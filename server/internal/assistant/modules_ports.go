@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -513,6 +514,14 @@ func (p briefFeedPort) AppendOnce(ctx context.Context, id, session, kind, ref st
 
 type briefDeliveryPort struct{ s *Service }
 
+func (p briefDeliveryPort) PostMirror(ctx context.Context, to assistantwire.LarkMirror, lang string, cards []*assistantwire.BotCard, fallbacks []string, key string, sent func()) {
+	drawings := make([]*botcard.Card, len(cards))
+	for i, card := range cards {
+		drawings[i] = (*botcard.Card)(card)
+	}
+	p.s.larkModule().MirrorPost(ctx, to, i18n.Lang(lang), drawings, fallbacks, key, sent)
+}
+
 func (p briefDeliveryPort) SendFallback(ctx context.Context, req modapi.BriefFallbackSend) {
 	s := p.s
 	l := i18n.Lang(req.Facts.Lang)
@@ -527,7 +536,9 @@ func (p briefDeliveryPort) SendFallback(ctx context.Context, req modapi.BriefFal
 		// Feishu failure can retry, but a newer answer still makes this old occurrence too late to post.
 		_, answer, turn, _ := s.channelLastTurnOf(ctx, req.Device.ID, req.Run.SessionID)
 		to := s.larkMirror(req.Device.ID, req.Run.SessionID, req.Label, false, answer, turn, delivery)
-		s.postBriefMirror(ctx, to, l, cards, "f"+req.ID, func() { s.briefAsked(req.Facts, shown) })
+		if r, ok := s.briefingRunner(); ok {
+			r.PostMirror(ctx, to, string(l), cards, "f"+req.ID, func() { s.briefAsked(req.Facts, shown) })
+		}
 	}
 
 	// deliver preserves this stable notification ID (push/pushResult would replace it with a random one).
