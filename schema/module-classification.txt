@@ -45,7 +45,6 @@ module alarms
 module briefing
 module session-tree
 module execution-pools
-module projects
 
 # Module roots: each directory below them is the module of that name.
 go server/internal/modules/*/... *

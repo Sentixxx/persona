@@ -5,11 +5,10 @@
 import { registerModule, registeredModules, type ModuleDescriptor } from "../core/module-host";
 import { executionPoolsModule } from "./execution-pools/module";
 import { lark } from "./lark/module";
-import { projectsModule } from "./projects/module";
 import { sessionTree } from "./session-tree/module";
 import { STANDALONE_MODULES } from "./standalone";
 
-export const MODULES: readonly ModuleDescriptor[] = [executionPoolsModule, lark, projectsModule, sessionTree, ...STANDALONE_MODULES];
+export const MODULES: readonly ModuleDescriptor[] = [executionPoolsModule, lark, sessionTree, ...STANDALONE_MODULES];
 
 /**
  * Registers each module once (a second call, a hot reload or a test importing the list again, is a no-op). This runs

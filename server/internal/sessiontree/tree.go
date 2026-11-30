@@ -40,7 +40,58 @@ var (
 	ErrWorkspaceViolation  = errors.New("workspace mode violates write isolation policy")
 	ErrAutoCommitForbidden = errors.New("auto_commit is forbidden; leave uncommitted changes for review")
 	ErrNodeNotFound        = errors.New("session tree node not found")
+	ErrInvalidDirectory    = errors.New("invalid session directory group")
+	ErrCycleDetected       = errors.New("reparent would create a cycle in the session tree")
 )
+
+// NormalizeDirectories validates and normalizes a Session's optional cross-machine directory group.
+// Each machine may have at most one primary directory and any number of secondary directories,
+// with no duplicate (machine_id, path) entries.
+func NormalizeDirectories(dirs []proto.SessionDirectory) ([]proto.SessionDirectory, error) {
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+	out := make([]proto.SessionDirectory, 0, len(dirs))
+	primaryByMachine := make(map[string]bool)
+	seenPath := make(map[string]bool)
+	for _, raw := range dirs {
+		mid := strings.TrimSpace(raw.MachineID)
+		p := strings.TrimSpace(raw.Path)
+		if mid == "" || p == "" {
+			return nil, fmt.Errorf("%w: each directory requires machine_id and path", ErrInvalidDirectory)
+		}
+		role := raw.Role
+		if role == "" {
+			if !primaryByMachine[mid] {
+				role = proto.SessionDirPrimary
+			} else {
+				role = proto.SessionDirSecondary
+			}
+		}
+		if !role.Valid() {
+			return nil, fmt.Errorf("%w: invalid directory role %q", ErrInvalidDirectory, role)
+		}
+		if role == proto.SessionDirPrimary {
+			if primaryByMachine[mid] {
+				return nil, fmt.Errorf("%w: machine %q may have at most one primary directory", ErrInvalidDirectory, mid)
+			}
+			primaryByMachine[mid] = true
+		}
+		dupKey := mid + "\x00" + p
+		if seenPath[dupKey] {
+			return nil, fmt.Errorf("%w: duplicate directory %q on machine %q", ErrInvalidDirectory, p, mid)
+		}
+		seenPath[dupKey] = true
+		out = append(out, proto.SessionDirectory{
+			MachineID: mid,
+			Path:      p,
+			Role:      role,
+			Label:     strings.TrimSpace(raw.Label),
+			ReadOnly:  raw.ReadOnly,
+		})
+	}
+	return out, nil
+}
 
 // DefaultRootPolicy returns the conservative bootstrap policy for a new root Session.
 func DefaultRootPolicy() proto.SessionTreePolicy {
@@ -90,6 +141,10 @@ func ValidateRoot(req proto.SessionTreeRootRequest, now time.Time) (proto.Sessio
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	dirs, err := NormalizeDirectories(req.Directories)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	ts := now.UTC()
 	if ts.IsZero() {
 		ts = time.Now().UTC()
@@ -102,7 +157,12 @@ func ValidateRoot(req proto.SessionTreeRootRequest, now time.Time) (proto.Sessio
 		Depth:           0,
 		Kind:            kind,
 		Title:           strings.TrimSpace(req.Title),
-		ProjectID:       strings.TrimSpace(req.ProjectID),
+		Description:     strings.TrimSpace(req.Description),
+		Repo:            strings.TrimSpace(req.Repo),
+		Directories:     dirs,
+		DefaultPool:     strings.TrimSpace(req.DefaultPool),
+		Zone:            strings.TrimSpace(req.Zone),
+		Instructions:    strings.TrimSpace(req.Instructions),
 		State:           proto.SessionTreeStateActive,
 		ProfileArtifact: strings.TrimSpace(req.ProfileArtifact),
 		Workspace:       ws,
@@ -216,6 +276,10 @@ func ValidateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawn
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	dirs, err := NormalizeDirectories(req.Directories)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 
 	rootMachine := cmp.Or(parent.RootMachineID, parent.MachineID)
 	rootSession := cmp.Or(parent.RootSessionID, parent.SessionID)
@@ -233,7 +297,12 @@ func ValidateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawn
 		Depth:           childDepth,
 		Kind:            kind,
 		Title:           strings.TrimSpace(req.Title),
-		ProjectID:       cmp.Or(strings.TrimSpace(req.ProjectID), parent.ProjectID),
+		Description:     strings.TrimSpace(req.Description),
+		Repo:            strings.TrimSpace(req.Repo),
+		Directories:     dirs,
+		DefaultPool:     strings.TrimSpace(req.DefaultPool),
+		Zone:            strings.TrimSpace(req.Zone),
+		Instructions:    strings.TrimSpace(req.Instructions),
 		State:           proto.SessionTreeStateActive,
 		ProfileArtifact: strings.TrimSpace(req.ProfileArtifact),
 		Workspace:       ws,

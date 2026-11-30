@@ -1,28 +1,35 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { registeredModules, type ModulePageProps } from "../../core/module-host";
-import { describeSessionWorkLocation, listCoreProjects, type CoreProject } from "../../lib/core-projects";
+import { type ModulePageProps } from "../../core/module-host";
 import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import type { Session, StatusMarkState } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ChatView } from "../../views/chat/ChatView";
+import { SessionConfigTab } from "./SessionConfigTab";
 import {
   columnForState,
   createHubSessionTreeAdapter,
+  describeWorkLocation,
+  effectiveDirectoryContext,
   encodeNodeSegment,
   flattenTree,
   isTerminalState,
   KANBAN_COLUMNS,
   nodeKey,
+  nodeMachines,
   preflightSpawnGate,
   resolveRoutePath,
+  routePathForNode,
   type AssistantSessionAdapter,
   type ExecutionPoolSummary,
   type KanbanColumnId,
+  type SessionDirectory,
   type SessionTreeCancelResult,
+  type SessionTreeConfigRequest,
   type SessionTreeNode,
   type SessionTreeNodeKind,
+  type SessionTreeReparentRequest,
   type SessionTreeState,
   type SessionTreeView,
   type WorkspaceMode,
@@ -67,17 +74,22 @@ function goTreeRoute(segments: readonly string[], replace = false) {
   navigate({ name: "module", module: "session-tree", base: "session-tree", path: [...segments] }, replace);
 }
 
+type NodeTabId = "board" | "chat" | "config";
+
 interface SessionCardProps {
   view: SessionTreeView;
-  onDrillDown: (view: SessionTreeView, preferTab?: "board" | "chat") => void;
+  directories?: readonly SessionDirectory[];
+  onDrillDown: (view: SessionTreeView, preferTab?: NodeTabId) => void;
   onMoveState: (node: SessionTreeNode, state: SessionTreeState, dirty?: boolean, summary?: string) => void;
 }
 
-function SessionCard({ view, onDrillDown, onMoveState }: SessionCardProps) {
+function SessionCard({ view, directories, onDrillDown, onMoveState }: SessionCardProps) {
   const n = view.node;
   const childCount = view.children?.length ?? 0;
   const descendantCount = Math.max(0, (view.rollup.total ?? 1) - 1);
   const col = columnForState(n.state);
+  const workLoc = directories && directories.length > 0 ? describeWorkLocation(n, directories) : null;
+  const ownDirCount = n.directories?.length ?? 0;
 
   return (
     <div
@@ -115,6 +127,19 @@ function SessionCard({ view, onDrillDown, onMoveState }: SessionCardProps) {
         <span className="rounded bg-field px-1.5 py-0.5 font-mono">
           {n.workspace.mode === "isolated_worktree" ? `工作树:${n.workspace.branch || "隔离"}` : "只读共享"}
         </span>
+        {workLoc && (
+          <span
+            className="rounded bg-field px-1.5 py-0.5 text-ink-2"
+            title={workLoc.path || "未绑定物理工作目录"}
+          >
+            {workLoc.label}
+          </span>
+        )}
+        {ownDirCount > 0 && (
+          <span className="rounded bg-field px-1.5 py-0.5 text-ink-2">
+            目录组:{ownDirCount}
+          </span>
+        )}
         {n.workspace.dirty && <span className="rounded bg-field px-1.5 py-0.5 text-orange">未提交</span>}
         {!n.policy.allow_write && <span className="rounded bg-field px-1.5 py-0.5">只读</span>}
         <span className="ml-auto">
@@ -221,29 +246,26 @@ export function SessionTreeWorkspace({
 
   const [trees, setTrees] = useState<SessionTreeView[]>([]);
   const [pools, setPools] = useState<ExecutionPoolSummary[]>([]);
-  const [projects, setProjects] = useState<CoreProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Root filter & per-level view state
-  const [rootFilter, setRootFilter] = useState<"all" | "aggregated" | "standalone" | "review">("all");
-  const [projectFilter, setProjectFilter] = useState<string>("all");
-  const [nodeTab, setNodeTab] = useState<"board" | "chat">("board");
-  const [pendingTab, setPendingTab] = useState<"board" | "chat" | null>(null);
+  const [rootFilter, setRootFilter] = useState<"all" | "project_dirs" | "aggregated" | "standalone" | "review">("all");
+  const [nodeTab, setNodeTab] = useState<NodeTabId>("board");
+  const [pendingTab, setPendingTab] = useState<NodeTabId | null>(null);
   const [boardLayout, setBoardLayout] = useState<"board" | "list">("board");
-  const [detailsOpen, setDetailsOpen] = useState(false);
 
   // Native Persona Dialogs
   const [rootOpen, setRootOpen] = useState(false);
   const [rootTitle, setRootTitle] = useState("");
   const [rootKind, setRootKind] = useState<SessionTreeNodeKind>("session");
-  const [rootProjectId, setRootProjectId] = useState("");
   const [rootPath, setRootPath] = useState("");
 
   const [spawnOpen, setSpawnOpen] = useState(false);
   const [spawnTitle, setSpawnTitle] = useState("");
   const [spawnKind, setSpawnKind] = useState<SessionTreeNodeKind>("session");
   const [spawnPool, setSpawnPool] = useState("");
+  const [spawnPath, setSpawnPath] = useState("");
   const [spawnAllowWrite, setSpawnAllowWrite] = useState(true);
   const [spawnAllowOutbound, setSpawnAllowOutbound] = useState(false);
   const [spawnMode, setSpawnMode] = useState<WorkspaceMode>("isolated_worktree");
@@ -253,22 +275,21 @@ export function SessionTreeWorkspace({
   const [spawnMaxChildren, setSpawnMaxChildren] = useState(2);
 
   const [lastCancel, setLastCancel] = useState<SessionTreeCancelResult | null>(null);
-  const loadedModules = registeredModules();
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [list, poolList, projRes] = await Promise.all([
+      const [list, poolList] = await Promise.all([
         adapter.listTrees(),
         adapter.listPools ? adapter.listPools() : Promise.resolve([]),
-        listCoreProjects().catch(() => ({ projects: [] })),
       ]);
       setTrees(list);
       setPools(poolList);
-      setProjects(projRes.projects ?? []);
+      return list;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return null;
     } finally {
       setLoading(false);
     }
@@ -320,6 +341,8 @@ export function SessionTreeWorkspace({
     }
   }, [path, resolved]);
 
+  const dirContext = useMemo(() => effectiveDirectoryContext(ancestors), [ancestors]);
+
   useEffect(() => {
     if (!currentNode) return;
     const hasKids = currentChildren.length > 0;
@@ -333,22 +356,21 @@ export function SessionTreeWorkspace({
     setSpawnAllowOutbound(false);
     setSpawnAutoCommit(false);
     setSpawnKind("session");
-    setDetailsOpen(false);
+    setSpawnPool(dirContext.defaultPool);
+    setSpawnPath("");
   }, [currentNode?.machine_id, currentNode?.session_id]);
-
-  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
   const filteredRoots = useMemo(() => {
     return allTrees.filter((t) => {
-      if (projectFilter === "_none" && t.node.project_id) return false;
-      if (projectFilter !== "all" && projectFilter !== "_none" && t.node.project_id !== projectFilter) return false;
       const hasKids = (t.children?.length ?? 0) > 0;
+      const hasDirs = (t.node.directories?.length ?? 0) > 0;
+      if (rootFilter === "project_dirs") return hasDirs;
       if (rootFilter === "aggregated") return hasKids;
       if (rootFilter === "standalone") return !hasKids;
       if (rootFilter === "review") return (t.rollup.in_review ?? 0) > 0 || t.node.state === "in_review";
       return true;
     });
-  }, [allTrees, rootFilter, projectFilter]);
+  }, [allTrees, rootFilter]);
 
   const byColumn = useMemo(() => {
     const grouped: Record<KanbanColumnId, SessionTreeView[]> = {
@@ -375,7 +397,7 @@ export function SessionTreeWorkspace({
     });
   }, [currentNode, currentRootTree, spawnAllowWrite, spawnAllowOutbound, spawnMode, spawnAutoCommit, spawnMaxDepth, spawnMaxChildren]);
 
-  const drillInto = (target: SessionTreeView, preferTab?: "board" | "chat") => {
+  const drillInto = (target: SessionTreeView, preferTab?: NodeTabId) => {
     setPendingTab(preferTab ?? null);
     const seg = encodeNodeSegment(target.node);
     goTreeRoute(currentView ? [...canonicalPath, seg] : [seg]);
@@ -390,6 +412,18 @@ export function SessionTreeWorkspace({
     goTreeRoute(canonicalPath.slice(0, -1));
   };
 
+  const ensurePersisted = async (node: SessionTreeNode) => {
+    if (persistedKeys.has(nodeKey(node))) return;
+    await adapter.registerRoot({
+      machine_id: node.machine_id,
+      session_id: node.session_id,
+      kind: node.kind,
+      title: node.title,
+      workspace: node.workspace,
+      policy: node.policy,
+    });
+  };
+
   const handleCreateRoot = async () => {
     const sid = `sess-${Date.now().toString(36).slice(-4)}`;
     try {
@@ -398,13 +432,11 @@ export function SessionTreeWorkspace({
         session_id: sid,
         kind: rootKind,
         title: rootTitle.trim() || `新会话 ${sid}`,
-        project_id: rootProjectId || undefined,
         workspace: { mode: "shared_ro", path: rootPath.trim(), auto_commit: false },
         policy: { max_depth: 3, max_active_children: 4, max_tree_active: 12, allow_write: true, allow_outbound: false },
       });
       setRootOpen(false);
       setRootTitle("");
-      setRootProjectId("");
       setRootPath("");
       toast(`已创建会话「${created.title || created.session_id}」`);
       await refresh();
@@ -417,17 +449,8 @@ export function SessionTreeWorkspace({
   const handleSpawn = async () => {
     if (!currentNode) return;
     try {
-      // Auto-promote a standalone live Hub session into a persisted root before spawning its first child.
-      if (!persistedKeys.has(nodeKey(currentNode))) {
-        await adapter.registerRoot({
-          machine_id: currentNode.machine_id,
-          session_id: currentNode.session_id,
-          kind: currentNode.kind,
-          title: currentNode.title,
-          workspace: currentNode.workspace,
-          policy: currentNode.policy,
-        });
-      }
+      await ensurePersisted(currentNode);
+      const trimmedPath = spawnPath.trim();
       const created = await adapter.spawnChild({
         parent_machine_id: currentNode.machine_id,
         parent_session_id: currentNode.session_id,
@@ -437,6 +460,8 @@ export function SessionTreeWorkspace({
         create_worktree: spawnAllowWrite,
         workspace: {
           mode: spawnMode,
+          path: trimmedPath || undefined,
+          base_cwd: trimmedPath || undefined,
           branch: spawnBranch.trim() || undefined,
           auto_commit: spawnAutoCommit,
         },
@@ -450,11 +475,40 @@ export function SessionTreeWorkspace({
       setSpawnOpen(false);
       setSpawnTitle("");
       setSpawnBranch("");
+      setSpawnPath("");
       toast(`已派生子会话「${created.title || created.session_id}」`);
       await refresh();
       setNodeTab("board");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveConfig = async (req: SessionTreeConfigRequest) => {
+    if (!currentNode) return;
+    await ensurePersisted(currentNode);
+    await adapter.updateConfig(req);
+    await refresh();
+  };
+
+  const handleReparent = async (req: SessionTreeReparentRequest) => {
+    if (!currentNode) return;
+    await ensurePersisted(currentNode);
+    if (req.new_parent_machine_id && req.new_parent_session_id) {
+      const targetKey = `${req.new_parent_machine_id}/${req.new_parent_session_id}`;
+      if (!persistedKeys.has(targetKey)) {
+        const targetTree = allTrees.find((t) => nodeKey(t.node) === targetKey);
+        if (targetTree) await ensurePersisted(targetTree.node);
+      }
+    }
+    const updated = await adapter.reparent(req);
+    const list = await refresh();
+    if (list) {
+      const nextPath = routePathForNode(list, nodeKey(updated));
+      if (nextPath.length > 0) {
+        setPendingTab("config");
+        goTreeRoute(nextPath, true);
+      }
     }
   };
 
@@ -554,18 +608,6 @@ export function SessionTreeWorkspace({
           })}
         </nav>
 
-        {currentNode?.project_id && (
-          <button
-            type="button"
-            onClick={() => navigate(`/projects/${encodeURIComponent(currentNode.project_id!)}`)}
-            className="hidden shrink-0 items-center gap-1 rounded-control border border-line bg-field px-2 py-0.5 text-xs text-ink-2 transition-colors hover:border-accent hover:text-ink sm:inline-flex"
-            title="打开归属项目目录组与关联会话"
-          >
-            <Icon name="folder" size={12} />
-            <span>{projectById.get(currentNode.project_id)?.name || currentNode.project_id}</span>
-          </button>
-        )}
-
         <div className="flex shrink-0 items-center gap-1.5">
           {currentNode ? (
             <>
@@ -590,6 +632,16 @@ export function SessionTreeWorkspace({
                 >
                   对话
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setNodeTab("config")}
+                  className={cx(
+                    "rounded-control px-2 py-0.5 text-xs transition-colors",
+                    nodeTab === "config" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
+                  )}
+                >
+                  目录与配置{(currentNode.directories?.length ?? 0) > 0 ? ` (${currentNode.directories!.length})` : ""}
+                </button>
               </div>
               {currentNode.state === "in_review" && (
                 <Button
@@ -601,9 +653,6 @@ export function SessionTreeWorkspace({
                   审批通过
                 </Button>
               )}
-              <Button tone="secondary" size="sm" onClick={() => setDetailsOpen((v) => !v)} className="hidden sm:inline-flex">
-                {detailsOpen ? "收起详情" : "详情"}
-              </Button>
               <Button tone="primary" size="sm" icon="plus" disabled={!canSpawnHere} onClick={() => setSpawnOpen(true)}>
                 派生
               </Button>
@@ -616,86 +665,18 @@ export function SessionTreeWorkspace({
         </div>
       </header>
 
-      {/* Collapsible 5-Primitive Inspector Strip */}
-      {currentNode && (detailsOpen || currentNode.workspace.dirty || lastCancel) && (
-        <div className="shrink-0 border-b border-line bg-surface px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Compact Dirty Worktree / Cancel Notice Strip */}
+      {currentNode && (currentNode.workspace.dirty || lastCancel) && (
+        <div className="shrink-0 border-b border-line bg-surface px-4 py-2 text-xs">
+          {currentNode.workspace.dirty && (
             <div className="flex flex-wrap items-center gap-2 text-ink-2">
               <StatePill state={toStatusMark(currentNode.state)} waiting={currentNode.state === "waiting"} />
-              <span className="font-mono text-ink-3">
-                层级 {currentNode.depth}/{currentNode.policy.max_depth}
-              </span>
-              <span className="rounded bg-field px-1.5 py-0.5 font-mono">
-                {currentNode.workspace.mode === "isolated_worktree"
-                  ? `工作树:${currentNode.workspace.branch || "隔离"}`
-                  : "只读共享"}
-              </span>
-              {currentNode.workspace.dirty && (
-                <span className="rounded bg-field px-1.5 py-0.5 text-orange">有未提交改动 · 已禁自动提交</span>
-              )}
-              <span className="text-ink-3">
-                直属活跃 {directActive}/{currentNode.policy.max_active_children} · 整树活跃 {treeActive}/{currentNode.policy.max_tree_active}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              {!isTerminalState(currentNode.state) && detailsOpen && (
-                <Button tone="danger" size="sm" onClick={() => void handleCancelSubtree()}>
-                  取消子树
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {detailsOpen && (
-            <div className="mt-2.5 grid gap-2.5 border-t border-line pt-2.5 md:grid-cols-3">
-              <div className="rounded-control border border-line bg-page p-2.5">
-                <div className="font-medium text-ink">工作空间（Workspace）</div>
-                <div className="mt-1 space-y-0.5 text-ink-2">
-                  <div>
-                    主机：<span className="font-mono text-ink">{currentNode.machine_id}</span>
-                  </div>
-                  <div className="truncate" title={currentNode.workspace.path}>
-                    路径：<span className="font-mono text-ink">{currentNode.workspace.path || "-"}</span>
-                  </div>
-                  <div>
-                    自动提交：<span className="text-green">已禁用（保留待审查）</span>
-                  </div>
-                </div>
-              </div>
-              <div className="rounded-control border border-line bg-page p-2.5">
-                <div className="font-medium text-ink">策略门禁（单调收紧）</div>
-                <div className="mt-1 space-y-0.5 text-ink-2">
-                  <div>
-                    能力边界：
-                    <span className="text-ink">
-                      {currentNode.policy.allow_write ? "可写" : "只读"} · {currentNode.policy.allow_outbound ? "允许外发" : "禁止外发"}
-                    </span>
-                  </div>
-                  <div className="truncate">
-                    策略制品：<span className="font-mono text-ink">{currentNode.policy.policy_artifact || "继承父级"}</span>
-                  </div>
-                </div>
-              </div>
-              <div className="rounded-control border border-line bg-page p-2.5">
-                <div className="font-medium text-ink">制品与已装配插件</div>
-                <div className="mt-1 space-y-1 text-ink-2">
-                  <div className="truncate">
-                    角色配置：<span className="font-mono text-ink">{currentNode.profile_artifact || "默认"}</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {loadedModules.map((m) => (
-                      <span key={m.id} className="rounded bg-field px-1.5 py-0.5 font-mono text-[10px]">
-                        插件:{m.id}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <span className="rounded bg-field px-1.5 py-0.5 text-orange">有未提交改动 · 已禁自动提交</span>
+              <span className="font-mono text-ink-3">{currentNode.workspace.path || currentNode.workspace.branch || "-"}</span>
             </div>
           )}
-
           {lastCancel && (
-            <div className="mt-2 flex items-center justify-between rounded-control border border-line bg-page px-3 py-1.5">
+            <div className={cx("flex items-center justify-between rounded-control border border-line bg-page px-3 py-1.5", currentNode.workspace.dirty && "mt-1.5")}>
               <span className="text-ink-2">
                 已取消 {lastCancel.canceled.length} 个会话，保留 {lastCancel.preserved_worktrees?.length ?? 0} 个隔离工作树未提交内容。
               </span>
@@ -739,6 +720,7 @@ export function SessionTreeWorkspace({
                 {(
                   [
                     ["all", `全部 (${allTrees.length})`],
+                    ["project_dirs", `已配目录 (${allTrees.filter((t) => (t.node.directories?.length ?? 0) > 0).length})`],
                     ["aggregated", "多级聚合"],
                     ["standalone", "独立会话"],
                     ["review", "待审查"],
@@ -758,25 +740,9 @@ export function SessionTreeWorkspace({
                     {label}
                   </button>
                 ))}
-                {projects.length > 0 && (
-                  <select
-                    aria-label="按项目筛选"
-                    value={projectFilter}
-                    onChange={(e) => setProjectFilter(e.target.value)}
-                    className="h-7 rounded-control border border-line bg-surface px-2 text-xs text-ink outline-none focus:border-accent"
-                  >
-                    <option value="all">全部项目</option>
-                    <option value="_none">未归属项目</option>
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        项目：{p.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
               </div>
               <span className="text-xs text-ink-3">
-                独立会话直接打开对话 · 聚合会话默认展开 Multica 看板
+                任意会话均可挂载跨机器目录组并随时派生子会话
               </span>
             </div>
 
@@ -796,6 +762,8 @@ export function SessionTreeWorkspace({
                   const totalNodes = tree.rollup.total ?? 1;
                   const reviewCount = tree.rollup.in_review ?? 0;
                   const dirtyCount = tree.rollup.dirty_worktrees ?? 0;
+                  const dirCount = n.directories?.length ?? 0;
+                  const dirMachineCount = dirCount > 0 ? nodeMachines(n).length : 0;
 
                   return (
                     <div
@@ -811,7 +779,7 @@ export function SessionTreeWorkspace({
                       }}
                       className="flex cursor-pointer items-center gap-3 rounded-card border border-line bg-surface px-4 py-3.5 transition-colors hover:border-accent"
                     >
-                      <Icon name={childCount > 0 ? "layers" : "chat"} size={18} className="shrink-0 text-ink-3" />
+                      <Icon name={dirCount > 0 ? "folder" : childCount > 0 ? "layers" : "chat"} size={18} className="shrink-0 text-ink-3" />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-sm font-semibold text-ink">{n.title || n.session_id}</span>
@@ -821,26 +789,29 @@ export function SessionTreeWorkspace({
                               {KIND_LABELS[n.kind]}
                             </span>
                           )}
-                          {n.project_id && (
+                          {dirCount > 0 && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                navigate(`/projects/${encodeURIComponent(n.project_id!)}`);
+                                drillInto(tree, "config");
                               }}
                               className="inline-flex items-center gap-1 rounded border border-line bg-field px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2 hover:border-accent hover:text-ink"
+                              title="配置跨机器目录组（主目录 / 副目录）"
                             >
                               <Icon name="folder" size={10} />
-                              {projectById.get(n.project_id)?.name || n.project_id}
+                              {dirMachineCount} 台机器 · {dirCount} 目录
                             </button>
                           )}
-                          {n.project_id && (
-                            <span className="rounded bg-field px-1.5 py-0.5 text-[10px] text-ink-3">
-                              {describeSessionWorkLocation(n, projectById.get(n.project_id)).label}
+                          {n.default_pool && (
+                            <span className="rounded bg-field px-1.5 py-0.5 font-mono text-[10px] text-ink-3">
+                              池:{n.default_pool}
                             </span>
                           )}
                         </div>
-                        {n.artifact_summary && <p className="mt-1 truncate text-xs text-ink-3">{n.artifact_summary}</p>}
+                        {(n.description || n.artifact_summary) && (
+                          <p className="mt-1 truncate text-xs text-ink-3">{n.description || n.artifact_summary}</p>
+                        )}
                         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-ink-3">
                           <span className="font-mono">{n.machine_id}</span>
                           <span>·</span>
@@ -856,6 +827,7 @@ export function SessionTreeWorkspace({
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                        <IconButton icon="folder" size={15} label="目录与配置" onClick={() => drillInto(tree, "config")} />
                         <IconButton icon="chat" size={15} label="进入对话" onClick={() => drillInto(tree, "chat")} />
                       </div>
                       <Icon name="chevronRight" size={15} className="shrink-0 text-ink-3" />
@@ -877,6 +849,18 @@ export function SessionTreeWorkspace({
             embedded
           />
         </div>
+      ) : nodeTab === "config" ? (
+        /* ── Directory Group, Defaults, Reparenting & Policy Inspector ── */
+        <SessionConfigTab
+          node={currentNode}
+          allTrees={allTrees}
+          pools={pools}
+          directActive={directActive}
+          treeActive={treeActive}
+          onSaveConfig={handleSaveConfig}
+          onReparent={handleReparent}
+          onCancelSubtree={handleCancelSubtree}
+        />
       ) : (
         /* ── Multica Kanban Board / List of THIS Session's Direct Sub-sessions ── */
         <main className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -968,6 +952,7 @@ export function SessionTreeWorkspace({
                               <SessionCard
                                 key={nodeKey(item.node)}
                                 view={item}
+                                directories={dirContext.directories}
                                 onDrillDown={drillInto}
                                 onMoveState={(node, state, dirty, summary) => void handleMoveState(node, state, dirty, summary)}
                               />
@@ -983,6 +968,7 @@ export function SessionTreeWorkspace({
                   {currentChildren.map((item) => {
                     const n = item.node;
                     const childCount = item.children?.length ?? 0;
+                    const workLoc = dirContext.directories.length > 0 ? describeWorkLocation(n, dirContext.directories) : null;
                     return (
                       <div
                         key={nodeKey(n)}
@@ -1003,6 +989,11 @@ export function SessionTreeWorkspace({
                             <span className="font-mono">
                               {n.workspace.mode === "isolated_worktree" ? `工作树:${n.workspace.branch || "隔离"}` : "只读共享"}
                             </span>
+                            {workLoc && (
+                              <span className="rounded bg-field px-1.5 py-0.5 text-[11px] text-ink-2" title={workLoc.path || ""}>
+                                {workLoc.label}
+                              </span>
+                            )}
                             {n.workspace.dirty && <span className="text-orange">未提交</span>}
                             <span>{childCount > 0 ? `${childCount} 个子会话` : "直接对话"}</span>
                           </div>
@@ -1044,64 +1035,22 @@ export function SessionTreeWorkspace({
             <input value={rootTitle} onChange={(e) => setRootTitle(e.target.value)} placeholder="例如：排查 /orders 接口慢查询" className={cx(field, "mt-1")} />
           </label>
           <label className="block text-xs text-ink-3">
-            可选语义标签（非必填，任意会话都可以随时派生子会话）
+            可选语义标签（非必填，任意会话均可配置目录组并派生子会话）
             <select value={rootKind} onChange={(e) => setRootKind(e.target.value as SessionTreeNodeKind)} className={cx(field, "mt-1")}>
               <option value="session">无（普通会话）</option>
-              <option value="issue">议题（Issue）</option>
               <option value="project">项目（Project）</option>
+              <option value="issue">议题（Issue）</option>
             </select>
           </label>
-          {projects.length > 0 && (
-            <label className="block text-xs text-ink-3">
-              归属项目（可选，与工作目录解耦）
-              <select
-                value={rootProjectId}
-                onChange={(e) => setRootProjectId(e.target.value)}
-                className={cx(field, "mt-1")}
-              >
-                <option value="">不归属项目（独立会话）</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <label className="block text-xs text-ink-3">
-            工作空间路径（可选，留空即无目录对话）
+            初始工作目录（可选，留空即无目录对话）
             <input
               value={rootPath}
               onChange={(e) => setRootPath(e.target.value)}
-              placeholder="留空为无目录规划/讨论，或填任意目录路径"
+              placeholder="留空为无目录规划/讨论，创建后可在「目录与配置」添加跨机器目录组"
               className={cx(field, "mt-1 font-mono")}
             />
           </label>
-          {rootProjectId && projectById.get(rootProjectId) && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="text-ink-3">快捷选项目目录：</span>
-              <button
-                type="button"
-                onClick={() => setRootPath("")}
-                className="rounded-control border border-line bg-field px-2 py-0.5 text-ink-2 hover:border-accent"
-              >
-                无目录
-              </button>
-              {projectById
-                .get(rootProjectId)!
-                .directories.filter((d) => d.machine_id === defaultMachineId)
-                .map((d, i) => (
-                  <button
-                    key={`${d.path}-${i}`}
-                    type="button"
-                    onClick={() => setRootPath(d.path)}
-                    className="rounded-control border border-line bg-field px-2 py-0.5 font-mono text-ink-2 hover:border-accent"
-                  >
-                    {d.role === "primary" ? "主目录" : d.label || "副目录"}: {d.path}
-                  </button>
-                ))}
-            </div>
-          )}
         </div>
       </Dialog>
 
@@ -1133,6 +1082,49 @@ export function SessionTreeWorkspace({
               <option value="isolated_worktree">隔离工作树（isolated_worktree）</option>
               <option value="shared_ro">只读共享（shared_ro）</option>
             </select>
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs text-ink-3">
+              物理工作目录（可选，与逻辑父会话解耦；留空即无目录或沿用默认）
+              <input
+                value={spawnPath}
+                onChange={(e) => setSpawnPath(e.target.value)}
+                placeholder="可留空、点选下方目录组，或填任意自定义路径"
+                className={cx(field, "mt-1 font-mono")}
+              />
+            </label>
+            {currentNode && dirContext.directories.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-ink-3">
+                  快捷选{dirContext.owner && nodeKey(dirContext.owner) !== nodeKey(currentNode) ? `「${dirContext.owner.title || dirContext.owner.session_id}」` : ""}目录：
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSpawnPath("")}
+                  className={cx(
+                    "rounded-control border px-2 py-0.5 transition-colors",
+                    spawnPath === "" ? "border-accent bg-surface text-ink" : "border-line bg-field text-ink-2 hover:border-accent",
+                  )}
+                >
+                  无目录
+                </button>
+                {dirContext.directories
+                  .filter((d) => d.machine_id === currentNode.machine_id)
+                  .map((d, i) => (
+                    <button
+                      key={`${d.path}-${i}`}
+                      type="button"
+                      onClick={() => setSpawnPath(d.path)}
+                      className={cx(
+                        "rounded-control border px-2 py-0.5 font-mono transition-colors",
+                        spawnPath === d.path ? "border-accent bg-surface text-ink" : "border-line bg-field text-ink-2 hover:border-accent",
+                      )}
+                    >
+                      {d.role === "primary" ? "主目录" : d.label || "副目录"}: {d.path}
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
           {pools.length > 0 && (
             <label className="block text-xs text-ink-3">

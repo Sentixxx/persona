@@ -3,9 +3,14 @@ import { describe, expect, it } from "vitest";
 import {
   columnForState,
   decodeNodeSegment,
+  describeWorkLocation,
+  effectiveDirectoryContext,
   encodeNodeSegment,
+  nodeMachineDirs,
+  nodeMachines,
   preflightSpawnGate,
   resolveRoutePath,
+  type SessionDirectory,
   type SessionTreeView,
 } from "./contracts";
 import { sessionTree } from "./module";
@@ -132,5 +137,46 @@ describe("session-tree module", () => {
         maxActiveChildren: 2,
       }),
     ).toBeNull();
+  });
+
+  it("derives per-machine directories and classifies orthogonal session work locations", () => {
+    const dirs: SessionDirectory[] = [
+      { machine_id: "macbook", path: "/repo/main", role: "primary", label: "主仓" },
+      { machine_id: "macbook", path: "/repo/docs", role: "secondary", label: "文档" },
+      { machine_id: "linux-1", path: "/srv/app", role: "primary" },
+    ];
+    const rootWithDirs = { ...SAMPLE_TREE.node, directories: dirs, default_pool: "coding-pool" };
+    expect(nodeMachines(rootWithDirs)).toEqual(["macbook", "linux-1"]);
+    expect(nodeMachineDirs(rootWithDirs)).toEqual({
+      macbook: "/repo/main",
+      "linux-1": "/srv/app",
+    });
+
+    const ctx = effectiveDirectoryContext([rootWithDirs, SAMPLE_TREE.children![0].node]);
+    expect(ctx.owner?.session_id).toBe("root-1");
+    expect(ctx.defaultPool).toBe("coding-pool");
+    expect(ctx.directories).toHaveLength(3);
+
+    expect(
+      describeWorkLocation({ machine_id: "macbook", workspace: { mode: "shared_ro", path: "" } }, dirs).kind,
+    ).toBe("none");
+    expect(
+      describeWorkLocation(
+        { machine_id: "macbook", workspace: { mode: "isolated_worktree", path: "/tmp/wt-1", base_cwd: "/repo/main" } },
+        dirs,
+      ),
+    ).toMatchObject({ kind: "primary", label: "主目录 · 主仓" });
+    expect(
+      describeWorkLocation(
+        { machine_id: "macbook", workspace: { mode: "shared_ro", path: "/repo/docs/guide" } },
+        dirs,
+      ),
+    ).toMatchObject({ kind: "secondary", label: "副目录 · 文档" });
+    expect(
+      describeWorkLocation(
+        { machine_id: "macbook", workspace: { mode: "shared_ro", path: "/other/scratch" } },
+        dirs,
+      ).kind,
+    ).toBe("custom");
   });
 });

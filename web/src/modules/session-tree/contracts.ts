@@ -4,6 +4,16 @@ import { api } from "../../lib/api";
 
 export type SessionTreeNodeKind = "session" | "issue" | "project";
 
+export type SessionDirectoryRole = "primary" | "secondary";
+
+export interface SessionDirectory {
+  machine_id: string;
+  path: string;
+  role: SessionDirectoryRole;
+  label?: string;
+  read_only?: boolean;
+}
+
 export type SessionTreeState =
   | "active"
   | "waiting"
@@ -44,7 +54,12 @@ export interface SessionTreeNode {
   depth: number;
   kind: SessionTreeNodeKind;
   title?: string;
-  project_id?: string;
+  description?: string;
+  repo?: string;
+  directories?: SessionDirectory[];
+  default_pool?: string;
+  zone?: string;
+  instructions?: string;
   state: SessionTreeState;
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
@@ -81,7 +96,12 @@ export interface SessionTreeRootRequest {
   session_id: string;
   kind?: SessionTreeNodeKind;
   title?: string;
-  project_id?: string;
+  description?: string;
+  repo?: string;
+  directories?: SessionDirectory[];
+  default_pool?: string;
+  zone?: string;
+  instructions?: string;
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
   policy?: Partial<SessionTreePolicy>;
@@ -94,7 +114,12 @@ export interface SessionTreeSpawnRequest {
   session_id?: string;
   kind?: SessionTreeNodeKind;
   title?: string;
-  project_id?: string;
+  description?: string;
+  repo?: string;
+  directories?: SessionDirectory[];
+  default_pool?: string;
+  zone?: string;
+  instructions?: string;
   prompt?: string;
   pool?: string;
   launcher?: string;
@@ -103,6 +128,26 @@ export interface SessionTreeSpawnRequest {
   workspace: SessionWorkspaceBinding;
   policy?: Partial<SessionTreePolicy>;
   create_worktree?: boolean;
+}
+
+export interface SessionTreeConfigRequest {
+  machine_id: string;
+  session_id: string;
+  title?: string;
+  kind?: SessionTreeNodeKind;
+  description?: string;
+  repo?: string;
+  directories?: SessionDirectory[];
+  default_pool?: string;
+  zone?: string;
+  instructions?: string;
+}
+
+export interface SessionTreeReparentRequest {
+  machine_id: string;
+  session_id: string;
+  new_parent_machine_id?: string;
+  new_parent_session_id?: string;
 }
 
 export interface ExecutionPoolSummary {
@@ -119,7 +164,6 @@ export interface SessionTreeStateRequest {
   state: SessionTreeState;
   dirty?: boolean;
   artifact_summary?: string;
-  project_id?: string;
 }
 
 export interface SessionTreeCancelRequest {
@@ -146,8 +190,89 @@ export interface AssistantSessionAdapter {
   registerRoot(req: SessionTreeRootRequest): Promise<SessionTreeNode>;
   spawnChild(req: SessionTreeSpawnRequest): Promise<SessionTreeNode>;
   updateState(req: SessionTreeStateRequest): Promise<SessionTreeNode>;
+  updateConfig(req: SessionTreeConfigRequest): Promise<SessionTreeNode>;
+  reparent(req: SessionTreeReparentRequest): Promise<SessionTreeNode>;
   cancelSubtree(req: SessionTreeCancelRequest): Promise<SessionTreeCancelResult>;
   sendPrompt(node: SessionTreeNode, text: string): Promise<void>;
+}
+
+/** Derives machine_id -> primary directory path (falling back to first secondary) from a Session's directory group. */
+export function nodeMachineDirs(node: Pick<SessionTreeNode, "directories">): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const d of node.directories ?? []) {
+    const mid = d.machine_id.trim();
+    const path = d.path.trim();
+    if (!mid || !path) continue;
+    if (d.role === "primary") out[mid] = path;
+    else if (!(mid in out)) out[mid] = path;
+  }
+  return out;
+}
+
+/** Returns deduplicated machine IDs referenced by a Session's directory group. */
+export function nodeMachines(node: Pick<SessionTreeNode, "directories">): string[] {
+  const out: string[] = [];
+  for (const d of node.directories ?? []) {
+    const mid = d.machine_id.trim();
+    if (mid && !out.includes(mid)) out.push(mid);
+  }
+  return out;
+}
+
+/** Walks up an ancestor chain (root -> ... -> current) and returns the nearest configured directory group and default pool. */
+export function effectiveDirectoryContext(ancestors: readonly SessionTreeNode[]): {
+  owner: SessionTreeNode | null;
+  directories: SessionDirectory[];
+  defaultPool: string;
+} {
+  let owner: SessionTreeNode | null = null;
+  let directories: SessionDirectory[] = [];
+  let defaultPool = "";
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const a = ancestors[i]!;
+    if (!defaultPool && a.default_pool) defaultPool = a.default_pool;
+    if (directories.length === 0 && a.directories && a.directories.length > 0) {
+      owner = a;
+      directories = a.directories;
+    }
+  }
+  return { owner, directories, defaultPool };
+}
+
+export interface SessionWorkLocation {
+  kind: "none" | "primary" | "secondary" | "custom";
+  label: string;
+  path?: string;
+}
+
+function normPath(p?: string): string {
+  return (p ?? "").trim().replace(/\/+$/, "");
+}
+
+function pathMatches(target: string, dirPath: string): boolean {
+  if (!target || !dirPath) return false;
+  return target === dirPath || target.startsWith(`${dirPath}/`);
+}
+
+/** Classifies where a Session is physically running relative to a directory group (orthogonal to tree parent). */
+export function describeWorkLocation(
+  node: Pick<SessionTreeNode, "machine_id" | "workspace">,
+  directories: readonly SessionDirectory[],
+): SessionWorkLocation {
+  const actual = normPath(node.workspace?.path);
+  const base = normPath(node.workspace?.base_cwd);
+  const effective = actual || base;
+  if (!effective) return { kind: "none", label: "无目录对话" };
+  const onMachine = directories.filter((d) => d.machine_id === node.machine_id);
+  for (const d of onMachine) {
+    const dp = normPath(d.path);
+    if (pathMatches(actual, dp) || pathMatches(base, dp)) {
+      return d.role === "primary"
+        ? { kind: "primary", label: d.label ? `主目录 · ${d.label}` : "主目录", path: effective }
+        : { kind: "secondary", label: d.label ? `副目录 · ${d.label}` : "副目录", path: effective };
+    }
+  }
+  return { kind: "custom", label: "自定义目录", path: effective };
 }
 
 export function nodeKey(n: Pick<SessionTreeNode, "machine_id" | "session_id">): string {
@@ -355,6 +480,14 @@ export function createHubSessionTreeAdapter(): AssistantSessionAdapter {
     },
     async updateState(req) {
       const res = await api<{ node: SessionTreeNode }>("/sessions/tree/state", { method: "POST", json: req });
+      return res.node;
+    },
+    async updateConfig(req) {
+      const res = await api<{ node: SessionTreeNode }>("/sessions/tree/config", { method: "PUT", json: req });
+      return res.node;
+    },
+    async reparent(req) {
+      const res = await api<{ node: SessionTreeNode }>("/sessions/tree/reparent", { method: "POST", json: req });
       return res.node;
     },
     async cancelSubtree(req) {

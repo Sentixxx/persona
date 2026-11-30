@@ -1,6 +1,10 @@
 package proto
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // SessionTreeNodeKind is an optional aggregation label for a homogeneous Session node.
 // All nodes share the exact same schema and lifecycle regardless of kind.
@@ -19,6 +23,29 @@ func (k SessionTreeNodeKind) Valid() bool {
 		return true
 	}
 	return false
+}
+
+// SessionDirectoryRole distinguishes a machine's primary working directory from secondary reference/companion directories.
+type SessionDirectoryRole string
+
+const (
+	SessionDirPrimary   SessionDirectoryRole = "primary"
+	SessionDirSecondary SessionDirectoryRole = "secondary"
+)
+
+// Valid reports whether r is a recognized directory role.
+func (r SessionDirectoryRole) Valid() bool {
+	return r == SessionDirPrimary || r == SessionDirSecondary
+}
+
+// SessionDirectory binds one directory on one machine into a Session's optional directory group.
+// Each machine in a Session's directory group may have at most one primary directory and any number of secondary directories.
+type SessionDirectory struct {
+	MachineID string               `json:"machine_id"`
+	Path      string               `json:"path"`
+	Role      SessionDirectoryRole `json:"role"`
+	Label     string               `json:"label,omitempty"`
+	ReadOnly  bool                 `json:"read_only,omitempty"`
 }
 
 // SessionTreeState is the durable orchestration state of a node in a Session tree.
@@ -92,6 +119,9 @@ type SessionTreePolicy struct {
 }
 
 // SessionTreeNode is one homogeneous first-class Session in an arbitrary-depth hierarchy.
+// Any Session can optionally carry a cross-machine directory group (1 primary + N secondary dirs per machine),
+// default execution pool, topology zone, repo, and instructions — making a "Project" simply a Session with
+// workspace group configuration rather than a separate wrapper entity.
 type SessionTreeNode struct {
 	MachineID       string                  `json:"machine_id"`
 	SessionID       string                  `json:"session_id"`
@@ -102,7 +132,12 @@ type SessionTreeNode struct {
 	Depth           int                     `json:"depth"`
 	Kind            SessionTreeNodeKind     `json:"kind"`
 	Title           string                  `json:"title,omitempty"`
-	ProjectID       string                  `json:"project_id,omitempty"`
+	Description     string                  `json:"description,omitempty"`
+	Repo            string                  `json:"repo,omitempty"`
+	Directories     []SessionDirectory      `json:"directories,omitempty"`
+	DefaultPool     string                  `json:"default_pool,omitempty"`
+	Zone            string                  `json:"zone,omitempty"`
+	Instructions    string                  `json:"instructions,omitempty"`
 	State           SessionTreeState        `json:"state"`
 	ProfileArtifact string                  `json:"profile_artifact,omitempty"`
 	Workspace       SessionWorkspaceBinding `json:"workspace"`
@@ -130,6 +165,36 @@ func (n SessionTreeNode) RootEntityRef() EntityRef {
 	return SessionEntityRef(n.RootMachineID, n.RootSessionID)
 }
 
+// MachineDirs returns a map of machine_id -> primary directory path suitable for execution pool resolution.
+func (n SessionTreeNode) MachineDirs() map[string]string {
+	out := make(map[string]string)
+	for _, d := range n.Directories {
+		mid := strings.TrimSpace(d.MachineID)
+		p := strings.TrimSpace(d.Path)
+		if mid == "" || p == "" {
+			continue
+		}
+		if d.Role == SessionDirPrimary {
+			out[mid] = p
+		} else if _, exists := out[mid]; !exists {
+			out[mid] = p
+		}
+	}
+	return out
+}
+
+// Machines returns deduplicated machine IDs referenced by this Session's directory group.
+func (n SessionTreeNode) Machines() []string {
+	var out []string
+	for _, d := range n.Directories {
+		mid := strings.TrimSpace(d.MachineID)
+		if mid != "" && !slices.Contains(out, mid) {
+			out = append(out, mid)
+		}
+	}
+	return out
+}
+
 // SessionTreeRollup aggregates counts across a node and all of its descendants.
 type SessionTreeRollup struct {
 	Total             int `json:"total"`
@@ -154,13 +219,18 @@ type SessionTreeView struct {
 	Children []SessionTreeView `json:"children,omitempty"`
 }
 
-// SessionTreeRootRequest registers a root Session node with initial workspace and policy budgets.
+// SessionTreeRootRequest registers a root Session node with initial workspace, optional directory group, and policy budgets.
 type SessionTreeRootRequest struct {
 	MachineID       string                  `json:"machine_id"`
 	SessionID       string                  `json:"session_id"`
 	Kind            SessionTreeNodeKind     `json:"kind,omitempty"`
 	Title           string                  `json:"title,omitempty"`
-	ProjectID       string                  `json:"project_id,omitempty"`
+	Description     string                  `json:"description,omitempty"`
+	Repo            string                  `json:"repo,omitempty"`
+	Directories     []SessionDirectory      `json:"directories,omitempty"`
+	DefaultPool     string                  `json:"default_pool,omitempty"`
+	Zone            string                  `json:"zone,omitempty"`
+	Instructions    string                  `json:"instructions,omitempty"`
 	ProfileArtifact string                  `json:"profile_artifact,omitempty"`
 	Workspace       SessionWorkspaceBinding `json:"workspace"`
 	Policy          *SessionTreePolicy      `json:"policy,omitempty"`
@@ -174,7 +244,12 @@ type SessionTreeSpawnRequest struct {
 	SessionID       string                  `json:"session_id,omitempty"`
 	Kind            SessionTreeNodeKind     `json:"kind,omitempty"`
 	Title           string                  `json:"title,omitempty"`
-	ProjectID       string                  `json:"project_id,omitempty"`
+	Description     string                  `json:"description,omitempty"`
+	Repo            string                  `json:"repo,omitempty"`
+	Directories     []SessionDirectory      `json:"directories,omitempty"`
+	DefaultPool     string                  `json:"default_pool,omitempty"`
+	Zone            string                  `json:"zone,omitempty"`
+	Instructions    string                  `json:"instructions,omitempty"`
 	Prompt          string                  `json:"prompt,omitempty"`
 	Launcher        string                  `json:"launcher,omitempty"`
 	Tier            string                  `json:"tier,omitempty"`
@@ -184,14 +259,36 @@ type SessionTreeSpawnRequest struct {
 	CreateWorktree  bool                    `json:"create_worktree,omitempty"`
 }
 
-// SessionTreeStateRequest updates a node's lifecycle state, worktree dirty flag, artifact summary, and optional project link.
+// SessionTreeConfigRequest updates a Session node's title, kind, directory group, pool, zone, repo, and instructions.
+type SessionTreeConfigRequest struct {
+	MachineID    string              `json:"machine_id"`
+	SessionID    string              `json:"session_id"`
+	Title        *string             `json:"title,omitempty"`
+	Kind         *SessionTreeNodeKind `json:"kind,omitempty"`
+	Description  *string             `json:"description,omitempty"`
+	Repo         *string             `json:"repo,omitempty"`
+	Directories  *[]SessionDirectory `json:"directories,omitempty"`
+	DefaultPool  *string             `json:"default_pool,omitempty"`
+	Zone         *string             `json:"zone,omitempty"`
+	Instructions *string             `json:"instructions,omitempty"`
+}
+
+// SessionTreeReparentRequest moves a Session (and its descendants) under a new parent,
+// or detaches it back to a depth-0 root when NewParentMachineID and NewParentSessionID are empty.
+type SessionTreeReparentRequest struct {
+	MachineID          string `json:"machine_id"`
+	SessionID          string `json:"session_id"`
+	NewParentMachineID string `json:"new_parent_machine_id,omitempty"`
+	NewParentSessionID string `json:"new_parent_session_id,omitempty"`
+}
+
+// SessionTreeStateRequest updates a node's lifecycle state, worktree dirty flag, and artifact summary.
 type SessionTreeStateRequest struct {
 	MachineID       string           `json:"machine_id"`
 	SessionID       string           `json:"session_id"`
 	State           SessionTreeState `json:"state"`
 	Dirty           *bool            `json:"dirty,omitempty"`
 	ArtifactSummary *string          `json:"artifact_summary,omitempty"`
-	ProjectID       *string          `json:"project_id,omitempty"`
 }
 
 // SessionTreeCancelRequest cancels a node and all non-terminal descendants without deleting uncommitted worktrees.
