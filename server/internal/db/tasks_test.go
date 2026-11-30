@@ -440,6 +440,35 @@ func TestTaskPlansByID(t *testing.T) {
 	}
 }
 
+func TestTaskPlanRetryVersionRejectsStaleWriter(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	failed := json.RawMessage(`[{"automatic_start_failed":true,"error":"Couldn't start."}]`)
+	if err := d.CreateTaskPlan(ctx, TaskPlanRow{ID: "plan_retry", Conversation: "c1", State: "started",
+		Tasks: failed, CreatedAt: at, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	winner := json.RawMessage(`[{"todo_id":"todo_winner"}]`)
+	moved, err := d.UpdateTaskPlanIfUnchanged(ctx, "plan_retry", "started", "started", winner, at.Add(time.Second), at)
+	if err != nil || !moved {
+		t.Fatalf("retry did not replace failed plan: %v, %v", moved, err)
+	}
+	moved, err = d.UpdateTaskPlanIfUnchanged(ctx, "plan_retry", "started", "started", failed, at.Add(2*time.Second), at)
+	if err != nil || moved {
+		t.Fatalf("stale failure replaced admitted retry: %v, %v", moved, err)
+	}
+	current, err := d.TaskPlan(ctx, "plan_retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tasks []struct {
+		TodoID string `json:"todo_id"`
+	}
+	if err := json.Unmarshal(current.Tasks, &tasks); err != nil || len(tasks) != 1 || tasks[0].TodoID != "todo_winner" {
+		t.Fatalf("plan lost the admitted retry: %s, %v", current.Tasks, err)
+	}
+}
+
 // TaskPlansMadeSince is the plans made inside the window that were started or dismissed, oldest first; an open plan
 // is no answer yet.
 func TestTaskPlansMadeSince(t *testing.T) {

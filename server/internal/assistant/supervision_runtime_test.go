@@ -85,12 +85,13 @@ func TestRuntimeScheduledLeaderAcceptsOwnerFollowUp(t *testing.T) {
 	}
 }
 
-func TestRuntimeTaskPlanWithoutCompatibleReviewerStaysOpen(t *testing.T) {
+func TestRuntimeTaskPlanReportsMissingReviewerAndRetries(t *testing.T) {
 	ctx := context.Background()
 	s, f := newQuietService(t)
 	side := proto.Session{SessionID: "runtime-side", MachineID: "server", Assistant: true, SourceKind: proto.SourceRuntime}
 	main := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, SourceKind: proto.SourceRuntime}
 	f.setSessions("server", main, side)
+	f.setItems(proto.Item{ID: "check-build", Seq: 1, TS: time.Now().UTC(), Role: "user", Kind: proto.KindText, Text: "Check the build."})
 	_, err := s.toolTaskPlan(ctx, side.SessionID, json.RawMessage(runtimePlan))
 	if invalid, ok := err.(planInvalid); !ok || !strings.Contains(i18n.Localize(invalid.error, i18n.En), "Claude Code or Codex") {
 		t.Fatalf("dispatch without a reviewer = %v", err)
@@ -98,22 +99,21 @@ func TestRuntimeTaskPlanWithoutCompatibleReviewerStaysOpen(t *testing.T) {
 	if todoCount(s) != 0 {
 		t.Fatal("a task started without a reviewer")
 	}
-	s.tasks.mu.Lock()
-	var planID string
-	for id, plan := range s.tasks.plans {
-		if plan.Conversation == side.SessionID && plan.State == planOpen {
-			planID = id
-		}
+	items, err := s.rawFeed(ctx, side.SessionID, time.Time{})
+	if err != nil || len(items) != 1 || items[0].Kind != feedPlan {
+		t.Fatalf("expected one plan failure card: %+v, %v", items, err)
 	}
-	s.tasks.mu.Unlock()
-	if planID == "" {
-		t.Fatal("the plan did not remain open")
+	failed := dispatchedCardPlan(t, items[0])
+	wantReason := i18n.T(s.lang(ctx), "assistant-conversations.supervision_reviewer_required")
+	if failed.State != planStarted || failed.Start != nil || len(failed.Tasks) != 1 ||
+		failed.Tasks[0].TodoID != "" || failed.Tasks[0].Error != wantReason {
+		t.Fatalf("missing reviewer did not settle the automatic attempt: %+v", failed)
 	}
 	main.SourceKind, main.Agent = "", "claude"
 	f.setSessions("server", main, side)
-	started, err := s.startPlan(ctx, planID, nil, false)
-	if err != nil || started.State != planStarted {
-		t.Fatalf("retry with compatible reviewer = %+v, %v", started, err)
+	started, err := s.toolTaskPlan(ctx, side.SessionID, json.RawMessage(runtimePlan))
+	if err != nil || planID(t, started) != failed.ID {
+		t.Fatalf("retry with compatible reviewer = %q, %v", started, err)
 	}
 	waitFor(t, "the retried plan's worker", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	if task := onlyTodo(s); task.Supervision == nil || task.Supervision.Supervisor != main.SessionID {

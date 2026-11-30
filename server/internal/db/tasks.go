@@ -89,6 +89,16 @@ func (d *DB) OpenTaskPlans(ctx context.Context) ([]TaskPlanRow, error) {
 	return scanTaskPlans(rows)
 }
 
+// TaskPlansForAutomaticRelease finds the conversation's undecided plans and failures before a to-do was created.
+func (d *DB) TaskPlansForAutomaticRelease(ctx context.Context, conversation string) ([]TaskPlanRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+		WHERE conversation = $1 AND (state = 'open' OR (state = 'started' AND tasks @> '[{"automatic_start_failed":true}]'::jsonb))`, conversation)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 // TaskPlansMadeSince lists the plans made at or after since that were started or dismissed, oldest first: what the
 // owner did with the plan cards lately, counted when a standing rule is suggested (assistant/rule_suggest.go, #4929).
 func (d *DB) TaskPlansMadeSince(ctx context.Context, since time.Time) ([]TaskPlanRow, error) {
@@ -164,6 +174,13 @@ func (d *DB) UpdateTaskPlan(ctx context.Context, id, from, to string, tasks json
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// UpdateTaskPlanIfUnchanged also checks the observed version when an automatic retry replaces a settled failure.
+func (d *DB) UpdateTaskPlanIfUnchanged(ctx context.Context, id, from, to string, tasks json.RawMessage, at, previous time.Time) (bool, error) {
+	tag, err := d.pool.Exec(ctx, `UPDATE task_plans SET state = $3, tasks = $4, updated_at = $5
+		WHERE id = $1 AND state = $2 AND updated_at = $6`, id, from, to, []byte(tasks), at, previous)
+	return tag.RowsAffected() == 1, err
 }
 
 // EditStartedPlanTask applies edit to the current task while holding the database row lock.

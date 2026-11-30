@@ -13,6 +13,24 @@ type openTaskPlanStore interface {
 	OpenTaskPlans(context.Context) ([]db.TaskPlanRow, error)
 }
 
+func (s *Service) automaticReleasePlans(ctx context.Context, conversation string) ([]*TaskPlan, error) {
+	store, ok := s.store().(interface {
+		TaskPlansForAutomaticRelease(context.Context, string) ([]db.TaskPlanRow, error)
+	})
+	if !ok {
+		return s.conversationPlans(ctx, conversation)
+	}
+	rows, err := store.TaskPlansForAutomaticRelease(ctx, conversation)
+	if err != nil {
+		return nil, err
+	}
+	plans := make([]*TaskPlan, 0, len(rows))
+	for _, row := range rows {
+		plans = append(plans, planFromRow(row))
+	}
+	return plans, nil
+}
+
 // openTaskPlans uses only this manager's store; managers have independent databases.
 func (s *Service) openTaskPlans(ctx context.Context) ([]*TaskPlan, error) {
 	if st := s.store(); st != nil {

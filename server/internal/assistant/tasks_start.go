@@ -39,7 +39,11 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 	return s.startPlanWithRelease(ctx, id, edits, remember, nil)
 }
 
-func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []PlanTask, remember bool, release *TaskPlan) (*TaskPlan, error) {
+type automaticPlanRelease struct {
+	replacement *TaskPlan
+}
+
+func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []PlanTask, remember bool, automatic *automaticPlanRelease) (_ *TaskPlan, err error) {
 	// An automatic start and a delayed tap must share one admission and its saved result.
 	s.tasks.planStarts.acquire(id)
 	defer s.tasks.planStarts.release(id)
@@ -53,14 +57,30 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 	if ownerStarts(ctx) && p.State == planStarted {
 		return p, nil
 	}
-	if p.State != planOpen {
+	from := p.State
+	if from != planOpen && (automatic == nil || automatic.replacement == nil || !failedAutomaticRelease(p)) {
 		return nil, errPlanNotOpen
 	}
-	if release != nil {
+	var retryVersion *time.Time
+	admitted := false
+	if automatic != nil && automatic.replacement != nil {
+		release := automatic.replacement
 		if !p.UpdatedAt.Equal(release.UpdatedAt) {
 			return nil, errPlanNotOpen
 		}
 		p.Tasks = release.Tasks
+		if from == planStarted {
+			version := p.UpdatedAt
+			retryVersion = &version
+		}
+		// Take a copy before admission resolves workspaces and fills the task's launch fields.
+		attempt := *p
+		attempt.Tasks = slices.Clone(p.Tasks)
+		defer func() {
+			if err != nil && !admitted {
+				s.recordAutomaticStartFailure(ctx, &attempt, retryVersion, err)
+			}
+		}()
 	}
 	supervisors := make([]string, len(p.Tasks))
 	for i := range p.Tasks {
@@ -220,7 +240,7 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 			p.Tasks[i].grantSchedule = p.Tasks[i].Schedule // added once admission fixed the folder (startTaskAgent)
 		}
 	}
-	ok, err := s.movePlan(ctx, p, planOpen)
+	ok, err := s.movePlanVersion(ctx, p, from, retryVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +256,7 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		}
 		return nil, errPlanNotOpen
 	}
+	admitted = true
 	planOwners := map[string]Todo{}
 	planQueuedKeys := map[string]bool{}
 	pendingPlacementBatchSize := 0
@@ -497,6 +518,49 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		s.drainWorkspaceQueue(ctx, target.machine, target.path)
 	}
 	return p, nil
+}
+
+// recordAutomaticStartFailure settles an attempt before it creates any to-do. Keep the result on the plan so clients
+// can show the normal failed handoff and reconnecting clients see the same outcome.
+func (s *Service) recordAutomaticStartFailure(ctx context.Context, plan *TaskPlan, previous *time.Time, cause error) {
+	if errors.Is(cause, errPlanNotOpen) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+	defer cancel()
+	from := plan.State
+	plan.State = planStarted
+	reason := automaticStartFailureText(s.lang(ctx), cause)
+	for i := range plan.Tasks {
+		plan.Tasks[i].Error = reason
+		plan.Tasks[i].automaticStartFailed = true
+	}
+	if moved, err := s.movePlanVersion(ctx, plan, from, previous); err != nil {
+		s.logf("plan %s: record automatic start failure: %v", plan.ID, err)
+	} else if moved {
+		s.publishTaskPlan(ctx, plan)
+	}
+}
+
+func automaticStartFailureText(lang i18n.Lang, err error) string {
+	var invalid planInvalid
+	if errors.As(err, &invalid) {
+		err = invalid.error
+	}
+	var overlap dispatchOverlap
+	var message *i18n.Message
+	switch {
+	case errors.As(err, &overlap):
+		return i18n.T(lang, "assistant-tasks.automatic_start_overlap")
+	case errors.Is(err, context.DeadlineExceeded):
+		return i18n.T(lang, "assistant-tasks.automatic_start_timeout")
+	case errors.As(err, &message) && len(message.Args) == 0:
+		return message.Text(lang)
+	case invalid.error != nil:
+		return i18n.T(lang, "assistant-tasks.automatic_start_invalid")
+	default:
+		return i18n.T(lang, "assistant-tasks.automatic_start_unavailable")
+	}
 }
 
 // applyTodosV2DispatchDefaults stores direction at approval and applies the Labs audience default.

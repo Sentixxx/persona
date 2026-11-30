@@ -581,7 +581,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	// Keep the conversation position even when auto-start admission takes time.
 	// A card that will start automatically must not ask the owner to start it meanwhile.
-	showPlan := func(plan *TaskPlan) {
+	showPlan := func(ctx context.Context, plan *TaskPlan) {
 		stored := *s.planWithSpace(ctx, plan)
 		stored.Start = nil
 		if _, err := s.appendFeedAt(ctx, sessionID, feedPlan, plan.ID, map[string]any{"plan": &stored}, now); err != nil {
@@ -618,7 +618,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		return b.String(), nil
 	}
 	if !automatic {
-		showPlan(p)
+		showPlan(ctx, p)
 		s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, s.planWithSuggestion(ctx, p, s.lang(ctx)))})
 		var b strings.Builder
 		fmt.Fprintf(&b, "Plan %s needs the user's Start on its card; nothing has started through this call.\n", p.ID)
@@ -668,12 +668,18 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		}
 		return b.String(), nil
 	}
-	started, err := s.startPlanWithRelease(ctx, p.ID, nil, false, replacement)
+	started, err := s.startPlanWithRelease(ctx, p.ID, nil, false, &automaticPlanRelease{replacement: replacement})
 	if replacement == nil {
 		if err == nil {
-			showPlan(started)
-		} else if current, loadErr := s.loadPlan(ctx, p.ID); loadErr == nil {
-			showPlan(current)
+			showPlan(ctx, started)
+		} else {
+			// The tool's cancellation must not prevent publishing the durable outcome.
+			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+			s.recordAutomaticStartFailure(recordCtx, p, nil, err)
+			if current, loadErr := s.loadPlan(recordCtx, p.ID); loadErr == nil && current.State == planStarted {
+				showPlan(recordCtx, current)
+			}
+			cancel()
 		}
 	}
 	if err != nil {
@@ -745,21 +751,20 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	return b.String() + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews), nil
 }
 
-// planSupervisor validates an optional initial leader assignment. A lead may name itself; main may choose
-// a current lead explicitly. Omission uses the planning lead, or main for an ordinary conversation.
-// A supervisor can release a revised brief for the same work that was waiting
-// for the owner. Keep that plan's card and use the newly authorized prompt.
+// A supervisor can release a revised brief for the same work that was waiting for the owner or failed automatic
+// admission. Keep that plan's card and use the newly authorized prompt.
 func (s *Service) pendingPlanForRelease(ctx context.Context, release *TaskPlan) *TaskPlan {
 	if len(release.Tasks) != 1 || !canReusePendingCard(release.Tasks[0]) {
 		return nil
 	}
-	plans, err := s.openTaskPlans(ctx)
+	plans, err := s.automaticReleasePlans(ctx, release.Conversation)
 	if err != nil {
 		return nil
 	}
 	var pending *TaskPlan
 	for _, plan := range plans {
-		if plan.Conversation != release.Conversation || len(plan.Tasks) != 1 || !samePendingWork(plan.Tasks[0], release.Tasks[0]) {
+		if len(plan.Tasks) != 1 || (plan.State != planOpen && !failedAutomaticRelease(plan)) ||
+			!samePendingWork(plan.Tasks[0], release.Tasks[0]) {
 			continue
 		}
 		if pending != nil {
@@ -770,6 +775,10 @@ func (s *Service) pendingPlanForRelease(ctx context.Context, release *TaskPlan) 
 	return pending
 }
 
+func failedAutomaticRelease(plan *TaskPlan) bool {
+	return plan.State == planStarted && len(plan.Tasks) == 1 && plan.Tasks[0].automaticStartFailed && plan.Tasks[0].TodoID == ""
+}
+
 func canReusePendingCard(t PlanTask) bool {
 	return t.Brief != nil && t.Brief.Request != nil && t.Brief.Request.Conversation != "" && t.Brief.Request.MessageID != "" &&
 		t.TodoID == "" && t.ReuseTodo == "" && t.Continues == "" && t.Parent == "" && t.InboxItem == "" && t.Schedule == "" &&
@@ -777,14 +786,27 @@ func canReusePendingCard(t PlanTask) bool {
 }
 
 func samePendingWork(pending, release PlanTask) bool {
-	if !canReusePendingCard(pending) || len(pending.DistinctFrom) != 0 ||
+	retry := pending.automaticStartFailed
+	if !canReusePendingCard(pending) ||
 		slices.ContainsFunc(release.DistinctFrom, func(d TaskDistinctFrom) bool { return d.TodoID == pending.ReservedTodoID }) {
 		return false
 	}
 	a, b := pending.Brief, release.Brief
+	if retry {
+		// Rewriting the explanation for an existing overlap or changing an exclusion can be part of retrying.
+		// A plan that was waiting for the owner still requires the original scope and the stricter distinct-work guard.
+		if len(pending.DistinctFrom) != len(release.DistinctFrom) ||
+			slices.ContainsFunc(pending.DistinctFrom, func(old TaskDistinctFrom) bool {
+				return !slices.ContainsFunc(release.DistinctFrom, func(next TaskDistinctFrom) bool { return old.TodoID == next.TodoID })
+			}) {
+			return false
+		}
+	} else if len(pending.DistinctFrom) != 0 || !slices.Equal(a.OutOfBounds, b.OutOfBounds) {
+		return false
+	}
 	return a.Request.Conversation == b.Request.Conversation && a.Request.MessageID == b.Request.MessageID && a.Request.Text == b.Request.Text &&
 		pending.Title == release.Title && a.Goal == b.Goal && slices.Equal(a.DoneWhen, b.DoneWhen) &&
-		slices.Equal(a.OutOfBounds, b.OutOfBounds) && a.WorkModeNow == b.WorkModeNow && a.CompletionModeNow == b.CompletionModeNow &&
+		a.WorkModeNow == b.WorkModeNow && a.CompletionModeNow == b.CompletionModeNow &&
 		pending.Machine == release.Machine && pending.Cwd == release.Cwd && pending.Readonly == release.Readonly &&
 		pending.Permission == release.Permission && pending.Project == release.Project && pending.DirectionID == release.DirectionID &&
 		pending.Supervisor == release.Supervisor && pending.Role == release.Role && pending.PartOf == release.PartOf &&
@@ -794,6 +816,8 @@ func samePendingWork(pending, release PlanTask) bool {
 		reflect.DeepEqual(pending.Workspace, release.Workspace)
 }
 
+// planSupervisor validates an optional initial leader assignment. A lead may name itself; main may choose
+// a current lead explicitly. Omission uses the planning lead, or main for an ordinary conversation.
 func (s *Service) planSupervisor(ctx context.Context, self, lead string) (string, error) {
 	lead = strings.TrimSpace(lead)
 	switch {
