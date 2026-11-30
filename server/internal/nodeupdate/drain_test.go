@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -484,6 +485,10 @@ func TestDeclaredSupervisorLongDrainConfirmsAndPostExecCrashRollsBack(t *testing
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("a declared supervisor counts on Linux and macOS only")
 	}
+	// The fixture's confirmation window. After the handover, next has to start, write its proof and take the test's
+	// confirm inside it: real processes, which a loaded runner can take well over 600ms for (#18986). The drain is held
+	// 2.5x the window either way, so it still outlasts what the watchdog would allow an undrained update.
+	const window = 2 * time.Second
 	old, next := fixtures(t)
 	data, err := os.ReadFile(next)
 	if err != nil {
@@ -519,7 +524,7 @@ func TestDeclaredSupervisorLongDrainConfirmsAndPostExecCrashRollsBack(t *testing
 				"INVOCATION_ID=",
 				"XPC_SERVICE_NAME=",
 				"FIXTURE_PROOF="+proof,
-				"FIXTURE_TIMEOUT_MS=600",
+				"FIXTURE_TIMEOUT_MS="+strconv.FormatInt(window.Milliseconds(), 10),
 				"FIXTURE_DRAIN_GATE="+gate,
 			)
 			if crash {
@@ -550,9 +555,9 @@ func TestDeclaredSupervisorLongDrainConfirmsAndPostExecCrashRollsBack(t *testing
 			_ = c.Close()
 			peer.Close(io.EOF)
 
-			// Wait for the resident to enter drain, then hold the drain 2.5x longer than the 600ms timeout.
-			waitFor(t, 5*time.Second, func() bool { _, err := os.Stat(gate + ".draining"); return err == nil })
-			if err := waitDrainDuration(t.Context(), 1500*time.Millisecond); err != nil {
+			// Wait for the resident to enter drain, then hold the drain 2.5x longer than the confirmation window.
+			waitFor(t, 15*time.Second, func() bool { _, err := os.Stat(gate + ".draining"); return err == nil })
+			if err := waitDrainDuration(t.Context(), window*5/2); err != nil {
 				t.Fatal(err)
 			}
 			if got, ok := proofOf(proof); !ok || got.Version != "old" || got.PID != firstPID {
@@ -570,7 +575,7 @@ func TestDeclaredSupervisorLongDrainConfirmsAndPostExecCrashRollsBack(t *testing
 				t.Fatal(err)
 			}
 			if !crash {
-				waitFor(t, 8*time.Second, func() bool { p, ok := proofOf(proof); return ok && p.Version == "next" && p.PID == firstPID })
+				waitFor(t, 15*time.Second, func() bool { p, ok := proofOf(proof); return ok && p.Version == "next" && p.PID == firstPID })
 				peer, c := fixturePeer(t, filepath.Join(dir, "fixture.sock"))
 				call(t, peer, "confirm", proto.NodeUpdateConfirmParams{Version: "next"}, nil)
 				_ = c.Close()
@@ -585,8 +590,8 @@ func TestDeclaredSupervisorLongDrainConfirmsAndPostExecCrashRollsBack(t *testing
 					t.Fatalf("unexpected supervisor restart: pid=%d starts=%d", pid, starts)
 				}
 			} else {
-				// Next crashes on startup; watchdog rolls back after the fresh 600ms post-exec deadline.
-				waitFor(t, 10*time.Second, func() bool {
+				// Next crashes on startup; watchdog rolls back after the fresh post-exec deadline.
+				waitFor(t, window+15*time.Second, func() bool {
 					p, ok := proofOf(proof)
 					pid, _ := s.current()
 					return ok && p.Version == "old" && p.PID == pid && pid != firstPID
