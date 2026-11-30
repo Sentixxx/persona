@@ -7,5 +7,6 @@
   "updating": "Update in progress",
   "reconnect": "Your assistant will reconnect automatically.",
   "pending_restart": "New version ready",
-  "restart_when_idle": "Your assistant will restart when it’s idle."
+  "restart_when_idle": "Your assistant will restart when it’s idle.",
+  "continue_chatting": "You can keep chatting during this update."
 }

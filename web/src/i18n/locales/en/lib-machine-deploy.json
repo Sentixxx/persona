@@ -17,5 +17,9 @@
   "redeploy": "Redeploy",
   "deploying_message": "Updating the node; then it must match the hub's version…",
   "mismatch": "The node on this computer isn't the same version as the hub.",
-  "last_failed": "Last deploy failed: {error}"
+  "last_failed": "Last deploy failed: {error}",
+  "switching": "Switching",
+  "switching_message": "Switching to the update. Current conversations will keep running…",
+  "legacy_runners_other": "Updated to {version} · {count} conversations are still running on the previous version. They will switch when finished.",
+  "legacy_runners_one": "Updated to {version} · {count} conversation is still running on the previous version. It will switch when finished."
 }

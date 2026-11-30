@@ -5191,3 +5191,17 @@ The refresh is explicit and never adds work to a conversation send. No new style
 | Web | Connections has manual refresh; passthrough model fields combine recommendations and a custom ID. |
 | Android | Existing catalog-alias readers keep their read-only compatibility projection; no native refresh or model-input UI changes. |
 | Apple | No execution-catalog reader or native UI changes in this change. |
+
+## Machines hot-update status
+
+Audience: people managing their connected computers. Reuse the deployment strip and its existing
+spacing, status role and button components. `switching` explains that conversations continue;
+`legacy_runners` counts distinct conversations on an older reported version and explains their
+automatic transition after finishing. The strip wraps on narrow screens. No setting or style is
+added. Apply principles 1, 2, 4 and 7: no new choice, capability-based disclosure, one consistent
+count, and an explicit switching state through confirmation. Assistant chat gains no engineering
+metadata. English, Simplified Chinese and Japanese ship together.
+
+The deployment detail stepper keeps its legacy idle/drain sequence for older nodes and uses
+transfer → switching → done after a hot switch has been observed. Assistant's existing update
+notice says people can keep chatting during switching, without exposing node or Runner terms.

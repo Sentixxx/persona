@@ -102,7 +102,8 @@ type Machine struct {
 	// NodeInstance: the node process the manager talks to now (NodeInfo.Instance), while the machine is online; nil
 	// while offline, from an older node and from an older manager. A new id after a deploy says the node really
 	// restarted.
-	NodeInstance *NodeInstance `json:"node_instance,omitempty"`
+	NodeInstance  *NodeInstance `json:"node_instance,omitempty"`
+	LegacyRunners int           `json:"legacy_runners,omitempty"`
 	// Hub mesh (docs/server/mesh.md): the hub that connects to this machine (its owner), its name, the machine's own id
 	// (~/.persona/machine-uid, empty for an old node or one never reached) and how the hub the client talks to gets
 	// there. A hub without peers fills them in for its own machines too.
@@ -288,6 +289,19 @@ type NodeInfo struct {
 	// handshake"): a new id every time the process starts, so a manager tells a restarted or exec'd node (same PID,
 	// maybe the same version) from the one it talked to before. Older nodes leave it out.
 	Instance *NodeInstance `json:"instance,omitempty"`
+	// Runners is optional inventory. Hot-update nodes report both counters after handover,
+	// including explicit zeroes; missing counters never authorize confirmation.
+	Runners           []NodeRunner `json:"runners,omitempty"`
+	RunnersBefore     *int         `json:"runners_before,omitempty"`
+	RunnersReattached *int         `json:"runners_reattached,omitempty"`
+}
+
+// NodeRunner describes one conversation hosted outside the node process.
+type NodeRunner struct {
+	Session       string    `json:"session"`
+	RunnerVersion string    `json:"runner_version"`
+	Protocol      int       `json:"protocol"`
+	Since         time.Time `json:"since"`
 }
 
 // NodeInstance names one run of a node process. ID is a random UUIDv4 made when the process starts (an in-place exec

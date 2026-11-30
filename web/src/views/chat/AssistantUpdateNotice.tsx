@@ -4,6 +4,7 @@ import { Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 
 const phaseLabels = {
+  switching: t("chat-assistantupdate.updating"),
   waiting_idle: t("chat-assistantupdate.waiting_idle"),
   transferring: t("chat-assistantupdate.transferring"),
   draining: t("chat-assistantupdate.draining"),
@@ -22,7 +23,7 @@ export default function AssistantUpdateNotice({ phase }: { phase: keyof typeof p
         {waitingIdleRestart ? <Icon name="clock" className="size-3.5 shrink-0" /> : <Spinner />}
         <div className="flex flex-wrap gap-x-2">
           <span className="font-medium text-ink">{label}</span>
-          <span>{t(waitingIdleRestart ? "chat-assistantupdate.restart_when_idle" : "chat-assistantupdate.reconnect")}</span>
+          <span>{t(phase === "switching" ? "chat-assistantupdate.continue_chatting" : waitingIdleRestart ? "chat-assistantupdate.restart_when_idle" : "chat-assistantupdate.reconnect")}</span>
         </div>
       </div>
     </div>

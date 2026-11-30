@@ -358,6 +358,7 @@ func (m *Machine) snapshot() proto.Machine {
 		OrcaChatStarts: orcaChats,
 		ClaudePlugin:   m.info.ClaudePlugin,
 		NodeInstance:   nodeInstanceOf(m.info, m.online || warm),
+		LegacyRunners:  legacyRunnerCount(m.info, m.online || warm),
 		LinkSwitch:     linkSwitch,
 	}
 }
@@ -1398,4 +1399,18 @@ func startHasSecretTicket(params any) bool {
 		}
 	}
 	return false
+}
+
+// Count conversations, not processes or versions; stale offline inventory is hidden.
+func legacyRunnerCount(info proto.NodeInfo, online bool) int {
+	if !online || info.Version == "" {
+		return 0
+	}
+	sessions := map[string]bool{}
+	for _, r := range info.Runners {
+		if r.Session != "" && r.RunnerVersion != "" && r.RunnerVersion != info.Version {
+			sessions[r.Session] = true
+		}
+	}
+	return len(sessions)
 }

@@ -7,5 +7,6 @@
   "updating": "更新中",
   "reconnect": "アシスタントは自動で再接続します。",
   "pending_restart": "新バージョンの準備完了",
-  "restart_when_idle": "アシスタントは作業が終わると再起動します。"
+  "restart_when_idle": "アシスタントは作業が終わると再起動します。",
+  "continue_chatting": "更新中もチャットを続けられます。"
 }

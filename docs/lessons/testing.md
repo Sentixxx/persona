@@ -1455,3 +1455,10 @@ release it. No sleep is needed, and the refresh meant to be stale always is.
   ran this Swift Testing suite once ("Test run with 9 tests in 1 suite"). Repeat a Swift Testing suite by looping
   `xcodebuild … test-without-building` (about 20 s a run once built), and accept its `TEST EXECUTE SUCCEEDED`, not
   `TEST SUCCEEDED`.
+
+## Hot-update reconnects must keep the watchdog armed
+
+A reconnect handler can run before the deployment worker resumes. Never send an eager update
+confirmation before reading the persisted hot-update intent: a replacement that omits its capability
+must not fall through to legacy confirmation. Let the active worker own confirmation; after a hub
+restart, resume the saved transaction and check its instance and complete Runner counts first.

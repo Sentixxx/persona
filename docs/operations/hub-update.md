@@ -1272,3 +1272,8 @@ The private publication and Hub-only session policies are described in "Automati
 9. **No signing** (user: "Skip signing for the Linux service, it's too complicated"): the manifest has only sha256, fetched over HTTPS; install automatically when it matches. This only protects against corrupt transfers, not an impersonated or compromised publish site (see "Security").
 7. Manual updates also wait for the assistant and Agents to be idle; the App shows what it is waiting for and offers **Update Now** in a second confirmation.
 8. The skill space is `~/.persona/skills/` on the machine running the assistant.
+
+### Runner handover during node updates
+
+The optional hot-update node contract is described in [node-update.md](node-update.md)
+("Capability-gated Runner handover"). It does not enable fleet-wide idle bypass for legacy nodes.

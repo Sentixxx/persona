@@ -17,5 +17,8 @@
   "redeploy": "重新部署",
   "deploying_message": "正在更新 node，完成后将确认其与 hub 版本一致…",
   "mismatch": "这台电脑上的 node 与 hub 版本不一致。",
-  "last_failed": "上次部署失败：{error}"
+  "last_failed": "上次部署失败：{error}",
+  "switching": "正在切换",
+  "switching_message": "正在切换到新版本，当前对话将继续运行…",
+  "legacy_runners": "已更新到 {version} · {count} 个对话仍在旧版本中运行，结束后自动切换。"
 }

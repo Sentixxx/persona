@@ -10,7 +10,7 @@ export function linkSwitchRunning(s?: MachineLinkSwitch | null): boolean {
 /** Offline on purpose: an update restarting its node, or a switch to Persona Link reconnecting it (#10662). Pure, so
  *  the machine alerts read it without counting as a deployment read (lib/machine-alerts.ts). */
 export function disconnectExpected(m: Machine): boolean {
-  return !m.online && ((!m.deploy_error && (m.deploy_phase === "restarting" || m.deploy_phase === "confirming")) || linkSwitchRunning(m.link_switch));
+  return !m.online && ((!m.deploy_error && (m.deploy_phase === "switching" || m.deploy_phase === "restarting" || m.deploy_phase === "confirming")) || linkSwitchRunning(m.link_switch));
 }
 
 /** The hub advertises remote updates. Older hubs could only update SSH nodes. */

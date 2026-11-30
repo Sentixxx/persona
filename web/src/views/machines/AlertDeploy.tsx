@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDate, formatList, t } from "../../i18n";
 import { stateOf } from "../../lib/format";
+import { deploymentSteps, hotDeploymentSteps, legacyDeploymentSteps } from "../../lib/machine-deploy";
 import { buildGap, buildTime, gapText } from "../../lib/machine-alerts";
 import { hostedManagersForMachine, useRoster } from "../../lib/managers";
 import { useStore } from "../../lib/store";
@@ -16,11 +17,12 @@ import { HostedManagersList } from "./HostedManagersList";
 import { useDeploy } from "./MachineDeploy";
 import { SheetPart } from "./AlertParts";
 
-const STEPS = ["waiting_idle", "transferring", "draining", "restarting", "confirming", "done"] as const;
-type Step = (typeof STEPS)[number];
+type Step = (typeof legacyDeploymentSteps)[number] | (typeof hotDeploymentSteps)[number];
 
 const stepLabel = (s: Step): string => {
   switch (s) {
+    case "switching":
+      return t("lib-machine-deploy.switching");
     case "waiting_idle":
       return t("lib-machine-deploy.waiting_idle");
     case "transferring":
@@ -44,17 +46,18 @@ export interface DeployProgress {
 
 /** The stepper's state from what the page saw: `started` (Redeploy was pressed here), `sawBusy` (the hub has said it is
  *  updating since), the furthest step seen, and the machine as pushed now. */
-export function deployProgress(m: Machine, started: boolean, sawBusy: boolean, furthest: number, requesting: boolean, refused: string): DeployProgress {
+export function deployProgress(m: Machine, started: boolean, sawBusy: boolean, furthest: number, requesting: boolean, refused: string, hot = m.deploy_phase === "switching"): DeployProgress {
+  const steps: readonly string[] = deploymentSteps(hot);
   const busy = !!(m.deploying || m.deploy_phase);
   if (busy) {
-    const idx = m.deploy_phase ? STEPS.indexOf(m.deploy_phase) : -1;
+    const idx = m.deploy_phase ? steps.indexOf(m.deploy_phase) : -1;
     return { step: idx >= 0 ? idx : Math.max(0, furthest), outcome: "running" };
   }
   if (!started) return { step: 0, outcome: "idle" };
   if (requesting) return { step: 0, outcome: "running" };
   if (refused) return { step: Math.max(0, furthest), outcome: "failed" };
   if (sawBusy && m.deploy_error) return { step: Math.max(0, furthest), outcome: "failed" };
-  if (!m.node_mismatch && !m.deploy_error && m.online) return { step: STEPS.length - 1, outcome: "done" };
+  if (!m.node_mismatch && !m.deploy_error && m.online) return { step: steps.length - 1, outcome: "done" };
   if (sawBusy && m.node_mismatch) return { step: Math.max(0, furthest), outcome: "failed" };
   return { step: 0, outcome: "running" };
 }
@@ -70,13 +73,17 @@ export function DeploySection({ machine, agents }: { machine: Machine; agents: r
   const [started, setStarted] = useState(false);
   const sawBusy = useRef(false);
   const furthest = useRef(0);
+  const hot = useRef(false);
+  if (machine.deploy_phase === "switching") hot.current = true;
+  if (machine.deploy_phase === "waiting_idle" || machine.deploy_phase === "draining") hot.current = false;
+  const steps: readonly Step[] = deploymentSteps(hot.current);
   const { busy } = deployment;
   if (busy && started) sawBusy.current = true;
   if (machine.deploy_phase) {
-    const idx = STEPS.indexOf(machine.deploy_phase);
+    const idx = steps.indexOf(machine.deploy_phase);
     if (idx >= 0) furthest.current = Math.max(furthest.current, idx);
   }
-  const progress = deployProgress(machine, started || busy, sawBusy.current || busy, furthest.current, pending, error);
+  const progress = deployProgress(machine, started || busy, sawBusy.current || busy, furthest.current, pending, error, hot.current);
   const working = agents.filter((s) => stateOf(s) === "working").length;
   const nodeVersion = machine.node_version;
   const gap = buildGap(hubVersion, nodeVersion);
@@ -138,14 +145,16 @@ export function DeploySection({ machine, agents }: { machine: Machine; agents: r
                 {t("machines-alerts.mismatch_hosted_managers", { names: hostedNames })}
               </p>
             )}
-            <p className="mt-1 text-meta text-ink-2" data-testid="working-count">{working ? t("machines-alerts.mismatch_working", { count: working }) : t("machines-alerts.mismatch_none_working")}</p>
+            {!hot.current && (
+              <p className="mt-1 text-meta text-ink-2" data-testid="working-count">{working ? t("machines-alerts.mismatch_working", { count: working }) : t("machines-alerts.mismatch_none_working")}</p>
+            )}
           </>
         )}
       </SheetPart>
       <SheetPart part="do">
-        {progress.outcome !== "idle" && <Steps steps={STEPS.map((s) => ({ key: s, label: stepLabel(s) }))} step={progress.step} outcome={progress.outcome} label={t("machines-alerts.stepper_label")} testId="deploy-stepper" />}
-        {progress.outcome === "running" && machine.deploy_phase === "draining" && (
-          <p className="mt-2 text-meta text-ink-2" role="status" data-testid="deploy-draining-note">
+        {progress.outcome !== "idle" && <Steps steps={steps.map((s) => ({ key: s, label: stepLabel(s) }))} step={progress.step} outcome={progress.outcome} label={t("machines-alerts.stepper_label")} testId="deploy-stepper" />}
+        {progress.outcome === "running" && (machine.deploy_phase === "draining" || machine.deploy_phase === "switching") && (
+          <p className="mt-2 text-meta text-ink-2" role="status" data-testid={machine.deploy_phase === "switching" ? "deploy-switching-note" : "deploy-draining-note"}>
             {deployment.message}
           </p>
         )}

@@ -55,7 +55,7 @@ describe("machine deployment", () => {
     for (const deploy_phase of ["waiting_idle", "transferring", "draining", undefined] as const) {
       expect(machineDeployment({ ...offline, deploying: true, deploy_phase }).expectedDisconnect).toBe(false);
     }
-    for (const deploy_phase of ["restarting", "confirming"] as const) {
+    for (const deploy_phase of ["switching", "restarting", "confirming"] as const) {
       expect(machineDeployment({ ...offline, deploying: true, deploy_phase }).expectedDisconnect).toBe(true);
       expect(machineDeployment({ ...offline, online: true, deploying: true, deploy_phase }).expectedDisconnect).toBe(false);
       expect(machineDeployment({ ...offline, deploying: false, deploy_phase, deploy_error: "等待新版本确认超时" }).expectedDisconnect).toBe(false);
@@ -84,5 +84,19 @@ describe("machine deployment", () => {
   it("clears the banner only when the hub reports no pending phase, mismatch or error", () => {
     expect(machineDeployment(machine({ node_mismatch: false, can_deploy: true }))).toMatchObject({ visible: false, busy: false });
     expect(machineDeployment(machine({ node_mismatch: true, can_deploy: true, deploy_phase: undefined, deploying: false }))).toMatchObject({ visible: true, busy: false, canDeploy: true });
+  });
+  it("shows switching and older conversations without requiring a new setting", () => {
+    expect(machineDeployment(machine({ deploying: true, deploy_phase: "switching", online: false }))).toMatchObject({ visible: true, busy: true, expectedDisconnect: true, label: "正在切换" });
+    const status = machineDeployment(machine({ node_mismatch: false, node_version: "v2", legacy_runners: 2 }));
+    expect(status).toMatchObject({ visible: true, busy: false });
+    expect(status.message).toContain("2 个对话");
+    expect(status.message).toContain("v2");
+    expect(machineDeployment(machine({ node_mismatch: false, legacy_runners: 0 })).visible).toBe(false);
+  });
+
+  it("keeps an unknown future phase recoverable with generic deployment text", () => {
+    const status = machineDeployment(machine({ deploy_phase: "future_phase" as Machine["deploy_phase"] }));
+    expect(status.busy).toBe(true);
+    expect(status.message).toBeTruthy();
   });
 });

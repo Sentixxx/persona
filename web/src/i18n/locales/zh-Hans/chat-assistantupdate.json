@@ -7,5 +7,6 @@
   "updating": "更新中",
   "reconnect": "助手会自动重新连接。",
   "pending_restart": "新版本已就绪",
-  "restart_when_idle": "助手会在空闲时自动重启。"
+  "restart_when_idle": "助手会在空闲时自动重启。",
+  "continue_chatting": "更新期间，你可以继续聊天。"
 }

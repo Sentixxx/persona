@@ -333,6 +333,22 @@ describe("the version sheet", () => {
     expect($("[data-testid=redeploy]")).toBeNull();
   });
 
+  it("uses the switching stepper and omits the wait-for-idle note during a hot update", async () => {
+    render({
+      machine: { ...studio, kind: "link", deploying: true, deploy_phase: "switching", online: false },
+      kind: "mismatch",
+      alerts: [{ kind: "mismatch", severity: "info" }],
+      agents: [agent("w1", "Build", "working", { machine_id: "studio" })],
+    });
+    await flush();
+    expect($("[data-testid=working-count]")).toBeNull();
+    expect($("[data-testid=deploy-stepper] [data-step=transferring]")?.getAttribute("data-state")).toBe("done");
+    expect($("[data-testid=deploy-stepper] [data-step=switching]")?.getAttribute("data-state")).toBe("current");
+    expect($("[data-testid=deploy-stepper] [data-step=done]")?.getAttribute("data-state")).toBe("todo");
+    expect($("[data-testid=deploy-stepper] [data-step=waiting_idle]")).toBeNull();
+    expect($("[data-testid=deploy-switching-note]")?.textContent).toContain("当前对话将继续运行");
+  });
+
   it("says when the hub's build isn't known", async () => {
     hub.version = "";
     render({ machine: studio, kind: "mismatch", alerts: [] });

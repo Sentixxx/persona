@@ -45,6 +45,9 @@ type updatingNode struct {
 	updateBusy          *bool           // with sessions: the node's update_busy (nil leaves it out)
 	installErr          error
 	commitDelay         time.Duration // how long commit takes before it answers (a scanned first self-check)
+	hotCommit           func()
+	hotInfo             func()
+	infoCalls           int
 	stayOld             bool
 	target              string // the build it confirms ("" the fixture hub's, new-build)
 	committed           chan struct{}
@@ -130,10 +133,22 @@ func (n *updatingNode) handle(_ context.Context, method string, params json.RawM
 			n.machine.info.Version = cmp.Or(n.target, "new-build")
 			n.machine.mu.Unlock()
 		}
+		if n.hotCommit != nil {
+			n.hotCommit()
+		}
 		if n.committed != nil {
 			close(n.committed)
 		}
 		return map[string]any{"accepted": true}, nil
+	case "node.info":
+		n.infoCalls++
+		if n.hotInfo != nil {
+			n.hotInfo()
+		}
+		n.machine.mu.Lock()
+		info := n.machine.info
+		n.machine.mu.Unlock()
+		return info, nil
 	case "node.update.confirm":
 		var p struct{ Version string }
 		_ = json.Unmarshal(params, &p)
