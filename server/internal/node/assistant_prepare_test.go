@@ -71,8 +71,12 @@ func TestAssistantPreparePerDirectory(t *testing.T) {
 			for _, cwd := range []string{first, second} {
 				env, release := n.assistantLarkEnv(cwd, "")
 				release()
+				wantPath := n.assistantBin(cwd) + string(os.PathListSeparator) + os.Getenv("PATH")
+				if opGuardActive(n.dir) {
+					wantPath = n.assistantBin(cwd) + string(os.PathListSeparator) + prependPathList(os.Getenv("PATH"), opGuardBinDir(n.dir))
+				}
 				if !slices.Contains(env, "PERSONA_ASSISTANT_BIN="+n.assistantBin(cwd)) ||
-					!slices.Contains(env, "PATH="+n.assistantBin(cwd)+string(os.PathListSeparator)+os.Getenv("PATH")) {
+					!slices.Contains(env, "PATH="+wantPath) {
 					t.Fatalf("the process does not use its own command directory: %v", env)
 				}
 			}

@@ -9,7 +9,8 @@ import "time"
 // (internal/toolcli, #14400). a2a_read reads another session's conversation (#13831).
 var ReadToolWaits = map[string]time.Duration{
 	"a2a_sessions": 0, "a2a_get": 0, "a2a_read": 0,
-	"dispatch_read":   DispatchReadWaitMost,
+	"dispatch_read":      DispatchReadWaitMost,
+	"onepassword_vaults": 0, "onepassword_search": 0, "onepassword_item": 0,
 	"resource_status": 0, "resource_get": 0,
 	"todo_decisions": 0, "todo_repositories_get": 0,
 }

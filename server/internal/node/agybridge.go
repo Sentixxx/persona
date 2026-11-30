@@ -315,7 +315,7 @@ var agyBridgeCommand = func(ctx context.Context, rh *RuntimeHost, agyBin, instan
 		args = append(args, "--personad-bin", bin)
 	}
 	cmd := exec.Command(js.Path, args...)
-	cmd.Env = js.env(agyBridgeEnv(ctx, rh, os.Environ()))
+	cmd.Env = withOpGuardEnv(js.env(agyBridgeEnv(ctx, rh, os.Environ())), filepath.Dir(rh.path))
 	cmd.Dir = dir
 	return cmd, nil
 }

@@ -133,7 +133,7 @@ func (n *Node) codexAssistantCommand(shell, launcher string, args []string) *exe
 		script = codexShell(n.launcherForScript(launcher))
 	}
 	cmd := exec.Command(shell, append([]string{shellFlag(shell), script, "persona"}, args...)...)
-	cmd.Env = env
+	cmd.Env = withOpGuardEnv(env, n.dir)
 	return cmd
 }
 

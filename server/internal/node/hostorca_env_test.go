@@ -45,7 +45,7 @@ func TestOrcaStartTerminalCarriesStartupEnv(t *testing.T) {
 	if len(creates) != 1 {
 		t.Fatalf("terminal.create %v", o.Trace("terminal.create"))
 	}
-	wantStartEnv(t, "terminal.create", envOfCreate(creates[0]))
+	wantStartEnv(t, "terminal.create", n.dir, envOfCreate(creates[0]))
 	if _, ok := creates[0]["command"]; ok {
 		t.Errorf("a start's terminal got a startup command: %v", creates[0])
 	}

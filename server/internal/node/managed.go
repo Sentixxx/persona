@@ -633,6 +633,7 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 		}
 		argv, env = codexModelSource(argv, env, cwd, home)
 	}
+	env = withOpGuardEnv(env, nodeDir)
 	exe, argv, env, _ = launchExec(agent, exe, argv, env)
 	if agent == "codex" {
 		if err := codexStartCommandLine(argv); err != nil {
@@ -659,6 +660,7 @@ func LaunchWithSecrets(ctx context.Context, ticket string, argv []string) error 
 		return errors.New("personad launch " + argv[0] + ": " + err.Error())
 	}
 	env := append(withoutEnv(os.Environ(), envNames(secrets)), secrets...)
+	env = withOpGuardEnv(env, filepath.Dir(nodeclient.SocketPath()))
 	return osproc.Exec(exe, argv, env)
 }
 

@@ -190,7 +190,7 @@ var opencodeBridgeCommand = func(ctx context.Context, rh *RuntimeHost, opencodeB
 		args = append(args, "--instance", instance)
 	}
 	cmd := exec.Command(js.Path, args...)
-	cmd.Env = js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.dialPath()))
+	cmd.Env = withOpGuardEnv(js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.dialPath())), filepath.Dir(rh.path))
 	cmd.Dir = dir
 	return cmd, nil
 }

@@ -195,14 +195,14 @@ func (n *Node) reopenWorktreeTab(ctx context.Context, h *herdrHost, staleID, cwd
 		if (space.Cwd != "" && realPath(space.Cwd) == dir) ||
 			(space.Worktree != nil && space.Worktree.CheckoutPath != "" && realPath(space.Worktree.CheckoutPath) == dir) {
 			id := target.qualify(space.ID)
-			created, err := createStartSlot(ctx, h, id, cwd, tabLabel(tabName, n.tabLabels(ctx, h, id)))
+			created, err := createStartSlotWithDir(ctx, h, n.dir, id, cwd, tabLabel(tabName, n.tabLabels(ctx, h, id)))
 			if err == nil && created.SpaceID == "" {
 				created.SpaceID = id
 			}
 			return created, err
 		}
 	}
-	c, err := target.c.WorkspaceCreate(ctx, cwd, filepath.Base(cwd), startShellEnv...)
+	c, err := target.c.WorkspaceCreate(ctx, cwd, filepath.Base(cwd), startShellEnvFor(n.dir)...)
 	if err != nil {
 		return nil, err
 	}

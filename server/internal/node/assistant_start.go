@@ -478,6 +478,9 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		}
 	}()
 	env = identity.Environment(env, gateEnv...)
+	if guest {
+		env = withOpGuardEnv(env, n.dir)
+	}
 	shell, err := interactiveShell()
 	if err != nil {
 		return nil, err

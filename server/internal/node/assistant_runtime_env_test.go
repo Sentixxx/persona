@@ -85,8 +85,12 @@ func TestRuntimeAssistantEnvironmentCapable(t *testing.T) {
 		t.Fatalf("start and send environments differ:\nstart %q\nsend  %q", env, got)
 	}
 	bin := n.assistantBin(cwd)
-	if path := env["PATH"]; path != bin+string(os.PathListSeparator)+os.Getenv("PATH") {
-		t.Fatalf("PATH %q does not begin with the generated command directory %q", path, bin)
+	wantPath := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	if opGuardActive(n.dir) {
+		wantPath = bin + string(os.PathListSeparator) + prependPathList(os.Getenv("PATH"), opGuardBinDir(n.dir))
+	}
+	if path := env["PATH"]; path != wantPath {
+		t.Fatalf("PATH %q does not match expected %q", path, wantPath)
 	}
 	for name, want := range map[string]string{
 		"PERSONA_ASSISTANT_BIN": bin,

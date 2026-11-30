@@ -120,11 +120,11 @@ func (n *Node) resumeInTerminal(ctx context.Context, cwd string, argv []string, 
 	}
 	var created *host.Created
 	if ws == "" { // a start's tab, as newTab's (startenv.go)
-		if created, err = createStartSpace(ctx, launch, cwd, filepath.Base(cwd)); err == nil && created.SlotID != "" {
+		if created, err = createStartSpaceWithDir(ctx, launch, n.dir, cwd, filepath.Base(cwd)); err == nil && created.SlotID != "" {
 			_ = renameSlot(ctx, launch, created.SlotID, tabLabel("", nil))
 		}
 	} else {
-		created, err = createStartSlot(ctx, launch, ws, cwd, tabLabel("", n.tabLabels(ctx, launch, ws)))
+		created, err = createStartSlotWithDir(ctx, launch, n.dir, ws, cwd, tabLabel("", n.tabLabels(ctx, launch, ws)))
 	}
 	if err != nil {
 		return nil, hostFailure(ctx, "terminal_open_failed", err)

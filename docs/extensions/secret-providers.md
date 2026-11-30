@@ -293,8 +293,12 @@ Source calls require a process identity the resident node can verify (currently 
 closed. An attempted commit invalidates the provider's cached launcher values, including references spelled by names,
 so a changed credential is asked for again (quietly) at its next use.
 
-Raw provider/op error text is withheld on the write path. Audit rows (`secret_stored`, `secret_store_failed`) contain
-only target metadata, requesting machine/session and approving device, never ciphertext, plaintext, paths or templates.
+Raw provider/op error text is withheld on the write path; only safe structured error codes (`locked`, `not_signed_in`,
+`op_missing`, `offline`, `not_found`, `rate_limited`, `refused`) are mapped to fixed actionable messages. Both
+`describe` and `commit` verify desktop authorization first via non-prompting `op whoami` inside the resident node so a
+locked 1Password app or lapsed authorization fails fast without opening an unattended desktop approval prompt or
+waiting out a timeout. Audit rows (`secret_stored`, `secret_store_failed`) contain only target metadata, requesting
+machine/session and approving device, never ciphertext, plaintext, paths or templates.
 Owned byte buffers are cleared when possible; Go and JSON encoders can retain other memory copies until GC.
 
 Desktop authorization remains subject to 1Password's policy: **10 minutes idle, a hard 12-hour limit, and revocation
@@ -308,18 +312,40 @@ changes lock settings or approves a prompt. See [1Password's authorization model
 ## The CLI in the sessions Persona starts
 
 1Password authorizes `op` per process chain: the resident node and the provider extension hold the approval, and a
-process they did not start is another chain. An Agent Persona starts is such a chain, so an `op` call from its shell
-would ask for a new approval; on a Mac without Touch ID nobody can answer it, and it waits until it expires (#17679).
+process they did not start is another chain. An Agent Persona starts (Claude Code, Codex, Antigravity, pi, Cursor,
+etc.) is such a chain, so an `op` call from its shell, from a helper script (`shutil.which("op")`), or via an absolute
+path (`/opt/homebrew/bin/op`) would ask for a new approval; on a Mac without Touch ID nobody can answer it, and it
+waits until it expires (#17679).
 
-The node therefore refuses those calls before they run, at once and with no card: `server/internal/node/op_gate.go`
-reads the Bash command (after variable assignments and wrappers such as `env`, `sudo` and `timeout`, inside
-`sh`/`bash`/`zsh -c`, and through absolute paths) and refuses every `op` call except `op --version` and `op whoami`.
-The refusal names the tools that keep the secret out of the model's context: `onepassword_vaults`,
-`onepassword_items` and `onepassword_item` for references, `agent_start` with `secret_env` for a value, and
-`personad tool secret_store --from-file -` for a write. `OP_SERVICE_ACCOUNT_TOKEN` authorizes without the App, so a
-command that carries one (in the session's environment or inline) passes.
+Persona enforces defense in depth across every Agent and Assistant session it starts on macOS and Linux, while keeping
+the `personad` node process itself, `pluginHost` extension processes (`onepassword node`), and user-opened terminals
+completely untouched:
 
-Limits: a script that starts `op` in a way its command line does not show is not covered, and the sessions the user
-starts themselves keep their report-only global hooks, so they are not blocked either. Dispatch instructions must not
-tell an Agent to run `op read`; the template that still does lives in the `onepassword` extension's documentation
-(`nwverse/persona-extensions`), outside this repository.
+1. **Process environment layer (`server/internal/node/op_guard.go`)**: Persona injects
+   `OP_BIOMETRIC_UNLOCK_ENABLED=false` and `OP_CONFIG_DIR=<nodeDir>/op-guard/config` (a Persona-managed empty
+   directory) into every Persona-started Agent and Assistant session environment (start tabs, `agentCommand`,
+   `codex-start`, `tab-start`, `personad launch`, Codex app-server daemon starts, runtime bridges (Antigravity,
+   opencode, Paseo), and headless/runtime assistants).
+   Even if a script calls `/opt/homebrew/bin/op` by absolute path or a shell rc file reorders `PATH`, inherited process
+   environment variables keep 1Password CLI v2 from contacting the desktop app or opening an approval dialog.
+2. **PATH shim layer (`<nodeDir>/op-guard/bin/op`)**: Prepended to `PATH` in Persona-started sessions (and restored
+   after interactive rc files in `codex-start`). Only non-prompting `--version`, `-v`, `version`, and `whoami` are
+   delegated to the real `op` binary; every other call is refused immediately with bilingual guidance naming the
+   non-prompting channels below.
+3. **Claude Code PreToolUse hook (`server/internal/node/op_gate.go`)**: Retained on macOS as an immediate pre-execution
+   check for Claude Code Bash calls, aligned with the same tool names.
+
+### Non-prompting read-only metadata for Agents
+
+Verified Persona Agent sessions (Claude Code, Codex via `CODEX_THREAD_ID`, and pane-hosted Agents) can query
+read-only 1Password metadata through `personad tool` (or MCP) without triggering desktop approval prompts:
+
+- `personad tool onepassword_vaults`
+- `personad tool onepassword_search '{"query":"..."}'`
+- `personad tool onepassword_item '{"vault":"...","item":"..."}'`
+
+Calls route through the current node → Hub → `onepassword` extension (`agent_tools`), return only vaults, item
+summaries, field names/types/sections, and `op://` references (never secret values, notes, or OTP codes), and always
+run quietly (`op whoami` check first; cached metadata or fast `locked` error when desktop authorization is inactive).
+To hand a secret value to an Agent run, use `agent_start` with `secret_env`; to create or update an item, use
+`personad tool secret_store --from-file -`.

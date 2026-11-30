@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -133,5 +134,47 @@ func TestSecretStorageEditOTPAndDelete(t *testing.T) {
 	text := res.Content[0].Text
 	if !strings.Contains(text, `"totp_secret":"op://vault/item/totp_secret"`) || !strings.Contains(text, `"deleted":["dup_field"]`) {
 		t.Fatalf("unexpected commit result: %s", text)
+	}
+}
+
+type storeErrFake struct {
+	*handoffSecretsFake
+	err error
+}
+
+func (f *storeErrFake) StoreSecret(_ context.Context, _ extension.SecretProvider, _ wire.SecretStoreParams, _ string) (wire.SecretStoreResult, error) {
+	return wire.SecretStoreResult{}, f.err
+}
+
+func TestSecretStorageDescribeSurfacesActionableLockAndOfflineErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{"locked", "locked or op is not authorized"},
+		{"not_signed_in", "locked or op is not authorized"},
+		{"offline", "offline"},
+		{"not_found", "onepassword_search"},
+		{"op_missing", "not installed"},
+		{"refused", "refused this storage target"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			r := newHandoffRig(t)
+			r.devs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
+			r.s.refs = &storeErrFake{handoffSecretsFake: r.secrets, err: &extmgr.SecretError{Code: tc.code}}
+			target := wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "Test item", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
+			args, _ := json.Marshal(storeToolArgs{Phase: "prepare", Target: target})
+			res := r.s.toolSecretStore(context.Background(), "box", "writer", args)
+			if !res.IsError {
+				t.Fatalf("want error for %s, got %+v", tc.code, res)
+			}
+			got := res.Content[0].Text
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("%s: got %q, want substring %q", tc.code, got, tc.want)
+			}
+			if strings.Contains(got, "could not describe the secret storage target") {
+				t.Fatalf("%s: fell back to opaque describe error: %q", tc.code, got)
+			}
+		})
 	}
 }

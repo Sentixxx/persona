@@ -84,8 +84,14 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 		gp.markRemote(session)
 	}
 	var bases []string // the addresses opened for this process or pending start
-	env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "PERSONA_ASSISTANT_BIN=" + bin,
+	basePath := os.Getenv("PATH")
+	if opGuardActive(n.dir) {
+		_ = ensureOpGuard(n.dir)
+		basePath = prependPathList(basePath, opGuardBinDir(n.dir))
+	}
+	env = []string{"PATH=" + bin + string(os.PathListSeparator) + basePath, "PERSONA_ASSISTANT_BIN=" + bin,
 		"PERSONA_SPACE=" + space}
+	env = append(env, opGuardEnvList(n.dir)...)
 	if kind := n.trackKind(cwd); kind != "" {
 		env = append(env, trackKindEnv+"="+kind) // track_kind_env.go
 	}

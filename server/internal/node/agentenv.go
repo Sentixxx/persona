@@ -66,14 +66,27 @@ const agentMarkEnv = "PERSONA_AGENT=1"
 // startupOnlyEnv, joined with && so that a start whose shell refused the unset does not run. fish has no unset: there
 // the directory and the mark alone. Another shell, or a node without a directory, gets cmd as it is.
 func (n *Node) agentCommand(cmd string, q func(string) string, shells ...string) string {
+	return n.agentCommandWithOpGuard(cmd, q, true, shells...)
+}
+
+func (n *Node) agentCommandWithOpGuard(cmd string, q func(string) string, opGuard bool, shells ...string) string {
 	if n.dir == "" || !takesAssign(shells...) {
 		return cmd
 	}
-	cmd = rootAssign(n.dir, q) + agentMarkEnv + " " + cmd
+	fish := false
 	for _, s := range shells {
 		if strings.TrimPrefix(filepath.Base(s), "-") == "fish" {
-			return cmd
+			fish = true
+			break
 		}
+	}
+	guardPrefix := ""
+	if opGuard {
+		guardPrefix = opGuardCommandPrefix(n.dir, q, fish)
+	}
+	cmd = rootAssign(n.dir, q) + agentMarkEnv + " " + guardPrefix + cmd
+	if fish {
+		return cmd
 	}
 	return "unset " + strings.Join(agentUnsetNames(), " ") + " && " + cmd
 }
@@ -87,5 +100,5 @@ func agentUnsetNames() []string {
 // PowerShell, but Git Bash reads that file, so the command carries the same PERSONA_HOME and unset prefix as on
 // macOS and Linux. herdr's separate resume_argv path keeps using agentCommand with the pane's own shell.
 func (n *Node) agentStartCommand(cmd string, q func(string) string, shells ...string) string {
-	return n.agentCommand(cmd, q, startCommandShells(shells)...)
+	return n.agentCommandWithOpGuard(cmd, q, !powerShellPane(shells...), startCommandShells(shells)...)
 }

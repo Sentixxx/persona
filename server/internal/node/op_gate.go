@@ -254,8 +254,10 @@ func opBashVerdict(cmd string) string {
 	}
 	calls, ok := opCalls(cmd)
 	if !ok {
-		return "Refused: Persona could not follow this command's op call to check it. Run op as a plain command " +
-			"(op vault list), or use the onepassword_* tools."
+		return "Refused: Persona could not follow this command's op call to check it. Use " +
+			"`personad tool onepassword_vaults`, `personad tool onepassword_search`, or `personad tool onepassword_item` " +
+			"for read-only metadata, `agent_start` with `secret_env` to read a secret, or " +
+			"`personad tool secret_store --from-file -` to write one."
 	}
 	for _, call := range calls {
 		if call.serviceAccount || opAllowed(call.words[1:]) {
@@ -263,8 +265,9 @@ func opBashVerdict(cmd string) string {
 		}
 		return "Refused: an Agent Persona starts must not run the 1Password CLI directly. 1Password authorizes op per " +
 			"process chain, so a call from this Agent's shell asks for an approval nobody may be able to answer. " +
-			"Use onepassword_vaults, onepassword_items or onepassword_item to look up a reference, agent_start with " +
-			"secret_env to read a secret, or `personad tool secret_store --from-file -` to write one."
+			"Use `personad tool onepassword_vaults`, `personad tool onepassword_search`, or `personad tool onepassword_item` " +
+			"to look up a reference, `agent_start` with `secret_env` to read a secret, or " +
+			"`personad tool secret_store --from-file -` to write one."
 	}
 	return ""
 }

@@ -1028,7 +1028,7 @@ func (n *Node) newTab(ctx context.Context, launch host.Launcher, cwd, ws, tabNam
 		if ts != nil {
 			label = ts.label
 		}
-		if created, err = createStartSpace(ctx, launch, cwd, label); err == nil && created.SlotID != "" {
+		if created, err = createStartSpaceWithDir(ctx, launch, n.dir, cwd, label); err == nil && created.SlotID != "" {
 			var taken map[string]bool
 			if _, ok := launch.(*herdrCoreHost); ok {
 				taken = n.tabLabels(ctx, launch, created.SpaceID) // CreateSpace can reuse an app space by its folder.
@@ -1041,7 +1041,7 @@ func (n *Node) newTab(ctx context.Context, launch host.Launcher, cwd, ws, tabNam
 			n.closeWorktreeShells(ctx, launch, created.SpaceID, created.Pane.String())
 		}
 	} else {
-		created, err = createStartSlot(ctx, launch, ws, cwd, tabLabel(tabName, n.tabLabels(ctx, launch, ws)))
+		created, err = createStartSlotWithDir(ctx, launch, n.dir, ws, cwd, tabLabel(tabName, n.tabLabels(ctx, launch, ws)))
 		var missing *herdr.Error
 		if h, ok := launch.(*herdrHost); ok && ctx.Value(reopenWorktreeWorkspaceKey{}) == true &&
 			errors.As(err, &missing) && missing.Code == "workspace_not_found" {

@@ -107,13 +107,27 @@ func (n *Node) startEffortRemote(ctx context.Context, home, endpoint, exe, cwd s
 	}
 	if _, err := os.Stat(socket); os.IsNotExist(err) {
 		cmd := exec.CommandContext(ctx, exe, "app-server", "daemon", "start")
+		var daemonExtraEnv []string
 		if runtime.GOOS != "windows" {
-			// Load the same proxy, credentials and PATH as the pane on a cold daemon start.
+			// Load the same proxy, credentials and PATH as the pane on a cold daemon start, while keeping the
+			// 1Password CLI guard intact after interactive rc files run.
 			shell := codexStartShellProgram()
-			cmd = exec.CommandContext(ctx, shell, shellFlag(shell), `builtin cd -- "$1" && exec "$2" app-server daemon start`, "persona-codex-daemon", cwd, exe)
+			script := `builtin cd -- "$1" || exit; shift; ` + codexShellRestoreEnv + opGuardShellRestorePathSnippet + `exec "$1" app-server daemon start`
+			var restore []string
+			if opGuardActive(n.dir) {
+				restore = append(restore, opGuardEnvList(n.dir)...)
+				restore = append(restore, opGuardBinCarrierEnv+"="+opGuardBinDir(n.dir))
+			}
+			carriers, extraEnv := codexShellEnvCarriers(restore)
+			daemonExtraEnv = extraEnv
+			args := append([]string{shellFlag(shell), script, "persona-codex-daemon", cwd}, carriers...)
+			args = append(args, exe)
+			cmd = exec.CommandContext(ctx, shell, args...)
 		}
 		cmd.Dir = cwd
-		cmd.Env = append(append(cmd.Environ(), pane...), codexStartMarker, "CODEX_HOME="+home)
+		env := append(append(cmd.Environ(), pane...), codexStartMarker, "CODEX_HOME="+home)
+		env = withOpGuardEnv(env, n.dir)
+		cmd.Env = append(env, daemonExtraEnv...)
 		cmd.WaitDelay = time.Second
 		if err := cmd.Run(); err != nil {
 			return nil

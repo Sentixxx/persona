@@ -30,20 +30,20 @@ func callsOf(f *fakeHerdr, method string) []herdrCall {
 	return out
 }
 
-// startEnvVars is startShellEnv as a map of name to value.
-func startEnvVars() map[string]string {
+// startEnvVars is startShellEnvFor(dir) as a map of name to value.
+func startEnvVars(dir string) map[string]string {
 	out := map[string]string{}
-	for _, kv := range startShellEnv {
+	for _, kv := range startShellEnvFor(dir) {
 		k, v, _ := strings.Cut(kv, "=")
 		out[k] = v
 	}
 	return out
 }
 
-// wantStartEnv fails unless env is exactly startShellEnv.
-func wantStartEnv(t *testing.T, what string, env map[string]any) {
+// wantStartEnv fails unless env is exactly startShellEnvFor(dir).
+func wantStartEnv(t *testing.T, what, dir string, env map[string]any) {
 	t.Helper()
-	want := startEnvVars()
+	want := startEnvVars(dir)
 	if len(env) != len(want) {
 		t.Fatalf("%s: env %v, want %v", what, env, want)
 	}
@@ -68,7 +68,7 @@ func TestStartTabCarriesStartupEnv(t *testing.T) {
 	if len(tabs) != 1 {
 		t.Fatalf("tab.create %v", f.trace("tab.create"))
 	}
-	wantStartEnv(t, "tab.create", spawnEnvOf(tabs[0]))
+	wantStartEnv(t, "tab.create", n.dir, spawnEnvOf(tabs[0]))
 
 	f.reset()
 	fresh := mkdir(t, filepath.Join(home, "fresh"))
@@ -80,7 +80,7 @@ func TestStartTabCarriesStartupEnv(t *testing.T) {
 	if len(spaces) != 1 {
 		t.Fatalf("workspace.create %v", f.trace("workspace.create"))
 	}
-	wantStartEnv(t, "workspace.create", spawnEnvOf(spaces[0]))
+	wantStartEnv(t, "workspace.create", n.dir, spawnEnvOf(spaces[0]))
 	if got := f.trace("tab.rename"); len(got) != 1 || strings.Contains(got[0], "env") {
 		t.Errorf("only the create carries env: %v", got)
 	}
@@ -154,7 +154,7 @@ func TestHerdrCoreStartTerminalEnv(t *testing.T) {
 		Env map[string]string `json:"env"`
 	}
 	_ = json.Unmarshal([]byte(strings.TrimPrefix(runs[0], "terminal.run ")), &run)
-	want := startEnvVars()
+	want := startEnvVars(n.dir)
 	maps.Copy(want, hcAppTerminalEnv)
 	if !maps.Equal(run.Env, want) {
 		t.Errorf("a start's terminal env %v, want %v", run.Env, want)
@@ -209,7 +209,7 @@ func TestAgentCommandUnsetsStartupEnv(t *testing.T) {
 	names := strings.Fields(strings.TrimPrefix(head, "unset "))
 	mark, _, _ := strings.Cut(agentMarkEnv, "=")
 	var startup []string
-	for k := range startEnvVars() {
+	for k := range startEnvVars("") {
 		if k != mark {
 			startup = append(startup, k)
 		}

@@ -300,10 +300,14 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			session = n.canonicalAssistantSession(session)
 		}
 		sid := n.mcpCaller(req.Name, session, req.Pane, assistant)
-		if assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" {
+		if assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) {
 			sid, assistant = n.a2aCaller(c, req, sid)
 			if sid == "" {
-				resp = proto.TextResult("A2A requires a verified local session", true)
+				msg := "A2A requires a verified local session"
+				if isOnePasswordReadTool(req.Name) {
+					msg = req.Name + " requires a verified local Persona session"
+				}
+				resp = proto.TextResult(msg, true)
 				break
 			}
 		}
@@ -1229,7 +1233,15 @@ func toolSummary(name string, input json.RawMessage) string {
 // the Agent that moved a file, assistant/file_transfer.go) and the shared knowledge tools. The manager's come from the list it
 // reads itself, so a tool it adds there gets its caller here too (#9089: the repository tools were added to one list
 // only, and every agent's call of them reached the hub with no session).
-var callerTools = slices.Concat(assistantwire.AgentToolNames, assistantwire.A2AToolNames, []string{
+// onePasswordReadTools are the read-only 1Password metadata tools available to verified Persona Agent sessions
+// (never returning secret values, notes, or OTP codes, and always executed quietly without desktop approval prompts).
+var onePasswordReadTools = []string{"onepassword_vaults", "onepassword_search", "onepassword_item"}
+
+func isOnePasswordReadTool(name string) bool {
+	return slices.Contains(onePasswordReadTools, name)
+}
+
+var callerTools = slices.Concat(assistantwire.AgentToolNames, assistantwire.A2AToolNames, onePasswordReadTools, []string{
 	"resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel",
 	"dispatch_start", "dispatch_read", "task_plan", "task_review", "task_spawn", "secret_store", "file_transfer",
 	assistantwire.KBAgentSearch, assistantwire.KBAgentRead,
