@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -420,6 +421,62 @@ func TestExternalPRParkReceiptAndReviewRecoverTogether(t *testing.T) {
 	}
 	if key := reviewKey(loaded.Supervision); key != signals[0].Key {
 		t.Fatalf("supervisor change replaced the source wake identity: %q", key)
+	}
+}
+
+// An Outbox-owned wake always waits in the relay queue, even when its conversation is free (#18543). The ledger here
+// names a side conversation with no assignment source, so dispatch sends the park's wake to main (#5732); the drain's
+// recheck must leave it in main's queue instead of moving it to that side conversation (#19003).
+func TestQueuedExternalPRWakeStaysWithMainForLegacySideSupervisor(t *testing.T) {
+	ctx := context.Background()
+	s, f, task := newSupervisedServiceOn(t, planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}})
+	quietDigest(s)
+	holdDigest(s)
+	if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.known["conv2"] = true
+	f.mu.Unlock()
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	if _, _, err := s.updateSupervision(ctx, task.ID, func(v *Supervision) bool {
+		v.Supervisor, v.SupervisorSource = "conv2", ""
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.deploy.forge = &externalPRForge{terminal: "merged"}
+	s.sweepPRStatuses(ctx, time.Now())
+	s.supervise.mu.Lock()
+	wake, ok := s.supervise.pending[(superviseSignal{Todo: task.ID, Kind: sigReview}).id()]
+	s.supervise.mu.Unlock()
+	if !ok || !hasTodoDelivery(wake) {
+		t.Fatalf("the merged PR did not raise an Outbox-owned review wake: %+v", wake)
+	}
+	if to := s.digestTarget(ctx, s.settings(ctx), wake); to != "conv1" {
+		t.Fatalf("dispatch routes the wake to %q, want main", to)
+	}
+
+	setSuperviseTimings(s, shortSuperviseTimings)
+	sendPendingPRConflicts(t, s)
+	receipt := "The bound PR is merged: " + externalPRSource
+	received := func(to string) int {
+		n := 0
+		for _, text := range sentTextsTo(f, to) {
+			if strings.Contains(text, receipt) {
+				n++
+			}
+		}
+		return n
+	}
+	waitFor(t, "the PR receipt to leave the relay queue", func() bool {
+		return received("conv1")+received("conv2") > 0 && s.queuedFor("conv1") == 0 && s.queuedFor("conv2") == 0
+	})
+	if received("conv1") != 1 || received("conv2") != 0 {
+		t.Fatalf("the receipt reached main %d time(s) and the side conversation %d time(s), want main once",
+			received("conv1"), received("conv2"))
 	}
 }
 

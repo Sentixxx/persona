@@ -1,5 +1,12 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- An Outbox-owned wake always waits in the relay queue, so the drain's recheck routes every one of them (#19003). The
+  recheck sends a signal of a ledger with no assignment source to its recorded supervisor, while dispatch sends it to
+  main, so the wake left main's queue for a side conversation. Compare a queued relay with the conversation dispatch
+  chose before moving it, and only for Outbox-owned relays: sending every such queued signal to main broke the
+  supervisor-timeout escalation and legacy side drains (#19050). A restart test can hide the misroute: a restored
+  digest that fires while the manager starts delivers first, and the test's own signal is then dropped as already told.
+
 - A terminal PR can leave the poll set at the same commit that records its new state (#18464). Save its previous state and wait evidence with that commit so a restart can still enqueue the wake. Treat the relay queue as proof of transport admission. A matching recipient transcript acknowledges the delivery.
 - A recovery reservation survives only when its delivery identity is stored before the node call (#18464). Reuse that identity after a crash and check the recipient's receipt before spending an attempt. In both owner and planned handoffs, commit the context snapshot while the predecessor still runs. Inject a PostgreSQL write failure at that boundary and verify that the stop never goes out.
 

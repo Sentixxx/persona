@@ -217,23 +217,25 @@ func (s *Service) recheckDigestTo(ctx context.Context, cfg Settings, g supervise
 	if t.Supervision.state(t) == reviewNeedsUser && g.Kind != sigAllStopped {
 		return cfg.Main
 	}
-	// A queued relay can predate the #5732 universal-main routing, so preserve a legacy lead only when it is still
-	// a configured direction Leader or a runtime origin that can own supervision policy. An unmarked side chat that
-	// is neither must hand a recovered wake back to main: otherwise a restart-recovered external-PR receipt is
-	// re-routed to a stale legacy side supervisor and never reaches the main conversation (issue #19003). This
-	// matches the eligibility digestTo applies to the same unmarked legacy ledgers.
-	if slices.Contains(cfg.Leaders, lead) {
-		return lead
-	}
-	if t.Origin == lead && !s.isLeader(ctx, lead) && s.runtimeWithSupervisionPolicy(ctx, cfg.MachineID, lead) {
-		return lead
-	}
-	return cfg.Main
+	return lead
 }
 
 // recheckDigestTarget resolves the delivery conversation for the supervisor preserved by recheckDigestTo.
 func (s *Service) recheckDigestTarget(ctx context.Context, cfg Settings, g superviseSignal) string {
 	return s.digestConversation(ctx, cfg, g, s.recheckDigestTo(ctx, cfg, g))
+}
+
+// queuedDigestTarget is the conversation signal g of msg, queued for conversation to, belongs in now. An Outbox-owned
+// relay always waits in the queue that immediate dispatch chose (deliverDigest), so it cannot be a relay queued for
+// an unmarked legacy supervisor before the main-supervision default: while dispatch would still send g to to, it
+// stays there, as it did when it went in directly (#19003). Every other relay keeps recheckDigestTarget's answer:
+// the supervisor-timeout escalation and a legacy side's own drain depend on the recorded supervisor (#19050).
+func (s *Service) queuedDigestTarget(ctx context.Context, cfg Settings, to string, msg relayMsg, g superviseSignal) string {
+	target := s.recheckDigestTarget(ctx, cfg, g)
+	if msg.TodoDeliveryID != "" && target != "" && target != to && s.digestTarget(ctx, cfg, g) == to {
+		return to
+	}
+	return target
 }
 
 // Recheck structured queue entries at the last delivery boundary. Unknown task state keeps the original queue.
@@ -359,7 +361,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 					}
 				}
 			}
-			target := s.recheckDigestTarget(ctx, here, g)
+			target := s.queuedDigestTarget(ctx, here, to, msg, g)
 			if target == "" {
 				return msg, false, true, false
 			}
