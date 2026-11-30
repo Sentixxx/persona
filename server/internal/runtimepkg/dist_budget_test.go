@@ -137,9 +137,10 @@ import (
 // 1,033 B of required runtime code on the current discovery/model-ID baseline (332,521 B -> 333,554 B).
 // Returning structured not_found / session_unreadable when Antigravity reload still fails before typing (#17176) adds 53 B (333,554 B -> 333,607 B).
 // Subsequent main runtime fixes (#18650, #18693) brought main to 333,826 B, and skipping automated injected prompts in runtime-sdk page(turns) adds 1,135 B (333,826 B -> 334,961 B).
+// Depth-aware top-level stripSnapshotBlocks in runtime-sdk (keeping literal context tags inside attributed quote/forward blocks intact) adds 522 B (334,961 B -> 335,483 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 334_961
+	const budget = 335_483
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

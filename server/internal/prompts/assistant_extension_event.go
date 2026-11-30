@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -140,12 +141,8 @@ func parseExtensionEventFromItem(raw string) (string, *proto.Injected, bool) {
 		return "", nil, false
 	}
 	text := raw
-	for {
-		loc := leadContextRe.FindStringIndex(text)
-		if loc == nil {
-			break
-		}
-		text = text[loc[1]:]
+	if _, end := compat.FindLeadingContextBlocks(text); end > 0 {
+		text = text[end:]
 	}
 	return parseExtensionEvent(strings.TrimSpace(text))
 }
