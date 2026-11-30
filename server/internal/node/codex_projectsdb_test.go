@@ -340,6 +340,26 @@ func TestCodexDesktopProjectSnapshotRefreshNativeAssignments(t *testing.T) {
 	}
 }
 
+// Unchanged sources are not read again, however long ago they were read (#19124: four sqlite3 runs every 5 s on every
+// Mac with the Codex App); a change to the database is read at once.
+func TestCodexDesktopProjectSnapshotReadsOnlyChanges(t *testing.T) {
+	home := t.TempDir()
+	projectSQL(t, home, nativeProjectSchema+`INSERT INTO projects VALUES ('native', 'First', 0);`)
+	first, err := codexDesktopProjectSnapshot(home)
+	if err != nil || first.Projects["native"].Name != "First" {
+		t.Fatalf("first read = %+v, %v", first, err)
+	}
+	expireProjectCatalog(home)
+	if again, err := codexDesktopProjectSnapshot(home); err != nil || again.Revision != first.Revision {
+		t.Fatalf("unchanged sources read again: revision %d → %d, %v", first.Revision, again.Revision, err)
+	}
+	projectSQL(t, home, `UPDATE projects SET name = 'Second';`)
+	changed, err := codexDesktopProjectSnapshot(home)
+	if err != nil || changed.Projects["native"].Name != "Second" || changed.Revision == first.Revision {
+		t.Fatalf("changed database not read = %+v, %v", changed, err)
+	}
+}
+
 func TestCodexDesktopProjectSnapshotFailedAssignmentRefreshKeepsSnapshot(t *testing.T) {
 	home := t.TempDir()
 	projectSQL(t, home, nativeProjectSchema+nativeProjectThreadSchema+

@@ -54,6 +54,16 @@ func codexSQLiteProgram() (string, error) {
 	return path, err
 }
 
+// codexSQLiteStamp names the sqlite3 the readers would run now, for caches keyed by what their sources depend on: a
+// reader that becomes usable (or goes away) changes it within codexSQLiteProgramTTL.
+func codexSQLiteStamp() string {
+	path, err := codexSQLiteProgram()
+	if err != nil {
+		return "sqlite3:none;"
+	}
+	return "sqlite3:" + path + ";"
+}
+
 // codexSQLiteLookupKey names exactly what lookupCodexSQLite consults, so a test (or the user) changing PATH or the
 // fallback directories starts from a fresh lookup instead of reading a verdict cached for different inputs.
 func codexSQLiteLookupKey(dirs []string) string {

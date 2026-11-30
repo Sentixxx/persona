@@ -34,6 +34,12 @@ type codexProjectSnapshot struct {
 }
 
 // Nothing writes to either source. A failed refresh preserves the entire last successful snapshot and its stamp.
+//
+// The sources are read again only when one of them changed (the state file, the database or its WAL, by size and
+// time) or the sqlite3 that reads the database did (installed, removed, another one on PATH), and a failed read is
+// tried again after codexAppDBRefresh. Unchanged sources were read again every codexAppDBRefresh before #19124:
+// four sqlite3 runs and the state file parsed every ~5 s on every Mac with the Codex App, though in practice the
+// files go minutes without a change.
 func codexDesktopProjectSnapshot(home string) (codexProjectSnapshot, error) {
 	if !filepath.IsAbs(home) {
 		return codexProjectSnapshot{}, nil
@@ -50,8 +56,8 @@ func codexDesktopProjectSnapshot(home string) (codexProjectSnapshot, error) {
 
 	state := filepath.Join(home, ".codex-global-state.json")
 	db := codexAppDBPath(home)
-	stamp := fileStamp(state) + db + fileStamp(db) + fileStamp(db+"-wal")
-	if stamp == c.stamp && time.Since(c.at) < codexAppDBRefresh {
+	stamp := fileStamp(state) + db + fileStamp(db) + fileStamp(db+"-wal") + codexSQLiteStamp()
+	if stamp == c.stamp && (c.err == nil || time.Since(c.at) < codexAppDBRefresh) {
 		return c.snapshot, c.err
 	}
 	c.at, c.stamp = time.Now(), stamp
