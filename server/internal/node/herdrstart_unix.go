@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -19,15 +20,27 @@ import (
 
 // launchHerdrServer starts `herdr server` in the user's clean login shell (herdrServerArgv), in its own session so it
 // outlives the node: launchd and `systemctl --user restart` of the node must not take herdr and every agent in it
-// along. Under a systemd user manager it runs as a transient unit of its own (systemd-run --user): a stop of the node's
-// unit kills its whole cgroup, a new session or not. exited reports when the launched process ends (the server
-// itself; systemd-run, which returns once the unit started).
+// along. On Linux with a systemd user manager, when a persistent user unit (persona-herdr.service) is installed and
+// enabled (or already active/activating) for the default server, startup is delegated to `systemctl --user start`
+// instead of spawning a competing transient unit that would steal herdr's socket. Otherwise, under a systemd user
+// manager it runs as a transient unit of its own (systemd-run --user): a stop of the node's unit kills its whole
+// cgroup, a new session or not. exited reports when the launched process ends (the server itself; systemd-run, which
+// returns once the unit started; nil when delegated to the persistent systemd unit).
 func launchHerdrServer(ctx context.Context, bin, sock string) (<-chan error, error) {
-	shell := userShell()
+	return launchHerdrServerWith(ctx, bin, sock, herdrOps)
+}
+
+func launchHerdrServerWith(ctx context.Context, bin, sock string, ops herdrLauncherOps) (<-chan error, error) {
 	session := herdr.Session()
+	if session == "" && os.Getenv("HERDR_SOCKET_PATH") == "" {
+		if handled, err := tryStartHerdrSystemdService(ctx, herdrServiceUnit, ops); handled {
+			return nil, err
+		}
+	}
+	shell := userShell()
 	env := withHerdrSession(herdrServerEnv(os.Environ(), shell, herdrToolDirs(homeDir())), session)
 	argv := herdrServerArgv(shell, bin, env)
-	sd, viaSystemd := systemdRun()
+	sd, viaSystemd := systemdRunWith(ops)
 	if viaSystemd {
 		argv = append([]string{sd, "--user", "--quiet", "--collect", "--unit=" + herdrUnitOf(session)}, argv...)
 	}
@@ -36,13 +49,17 @@ func launchHerdrServer(ctx context.Context, bin, sock string) (<-chan error, err
 		return nil, fmt.Errorf("herdr server log: %w", err)
 	}
 	log := filepath.Join(logDir, herdrUnitOf(session)+".log")
-	out, err := openHerdrLog(log)
+	return ops.startProcess(argv, env, homeDir(), log, viaSystemd)
+}
+
+func startHerdrProcess(argv, env []string, dir, logPath string, viaSystemd bool) (<-chan error, error) {
+	out, err := openHerdrLog(logPath)
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(argv[0], argv[1:]...) // not CommandContext: the server outlives the request that started it
 	cmd.Env = env
-	cmd.Dir = homeDir()
+	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = osproc.DetachedAttr()
 	if err := cmd.Start(); err != nil {
@@ -54,7 +71,7 @@ func launchHerdrServer(ctx context.Context, bin, sock string) (<-chan error, err
 		err := cmd.Wait()
 		out.Close()
 		if err != nil {
-			if tail := logTail(log, 600); tail != "" {
+			if tail := logTail(logPath, 600); tail != "" {
 				err = fmt.Errorf("%w: %s", err, tail)
 			}
 		}
@@ -89,10 +106,131 @@ func openHerdrLog(path string) (*os.File, error) {
 	return f, nil
 }
 
-// herdrUnit is the transient systemd unit the default server runs as: one name, so a second start while it runs fails.
-// A server of a herdr session (a custom data directory's, herdr.Session) is a unit of its own, so the servers of
-// two nodes on one account do not stop each other from starting; its log file is too.
+// herdrUnit is the transient systemd unit the default server runs as when no persistent systemd user service manages
+// it: one name, so a second start while it runs fails. A server of a herdr session (a custom data directory's,
+// herdr.Session) is a unit of its own, so the servers of two nodes on one account do not stop each other from starting;
+// its log file is too.
 const herdrUnit = "persona-herdr-server"
+
+// herdrServiceUnit is the persistent systemd user service that manages the default herdr server when installed on Linux.
+const herdrServiceUnit = "persona-herdr.service"
+
+// herdrSystemdProbeWait bounds a single `systemctl --user show` probe so a broken user bus cannot hang startup.
+var herdrSystemdProbeWait = 5 * time.Second
+
+// herdrLauncherOps abstracts the OS and systemd commands used by launchHerdrServer so unit tests can exercise every
+// branch without invoking real systemd or spawning a real herdr server.
+type herdrLauncherOps struct {
+	hasSystemdUser func() bool
+	lookPath       func(file string) (string, error)
+	runSystemctl   func(ctx context.Context, bin string, args ...string) ([]byte, error)
+	startProcess   func(argv, env []string, dir, logPath string, viaSystemd bool) (<-chan error, error)
+}
+
+var herdrOps = defaultHerdrLauncherOps()
+
+func defaultHerdrLauncherOps() herdrLauncherOps {
+	return herdrLauncherOps{
+		hasSystemdUser: systemdUserManagerAvailable,
+		lookPath:       exec.LookPath,
+		runSystemctl: func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+		},
+		startProcess: startHerdrProcess,
+	}
+}
+
+type systemdUnitState struct {
+	loadState     string
+	unitFileState string
+	activeState   string
+}
+
+func parseSystemdUnitState(show string) (systemdUnitState, bool) {
+	var s systemdUnitState
+	var seen bool
+	for _, line := range strings.Split(show, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "LoadState":
+			s.loadState = v
+			seen = true
+		case "UnitFileState":
+			s.unitFileState = v
+			seen = true
+		case "ActiveState":
+			s.activeState = v
+			seen = true
+		}
+	}
+	return s, seen
+}
+
+func (s systemdUnitState) activeOrStarting() bool {
+	switch s.activeState {
+	case "active", "activating", "reloading", "refreshing":
+		return true
+	}
+	return false
+}
+
+func (s systemdUnitState) managed() bool {
+	if s.loadState != "loaded" {
+		return false
+	}
+	if s.activeOrStarting() {
+		return true
+	}
+	switch s.unitFileState {
+	case "enabled", "enabled-runtime", "static", "alias", "indirect", "generated":
+		return true
+	}
+	return false
+}
+
+// tryStartHerdrSystemdService delegates default herdr startup to a persistent systemd user unit when one is loaded and
+// enabled or already active/activating. Returns handled=true when the unit owns the lifecycle (whether already
+// active/activating, started cleanly, or failed to start) so callers never launch a competing transient systemd-run
+// unit on top of it. Returns handled=false when no such managed unit applies and the caller should fall back to
+// systemd-run or a direct detached launch.
+func tryStartHerdrSystemdService(ctx context.Context, unit string, ops herdrLauncherOps) (bool, error) {
+	if !ops.hasSystemdUser() {
+		return false, nil
+	}
+	systemctlBin, err := ops.lookPath("systemctl")
+	if err != nil {
+		return false, nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, herdrSystemdProbeWait)
+	defer cancel()
+	out, err := ops.runSystemctl(probeCtx, systemctlBin, "--user", "show", "-p", "LoadState", "-p", "UnitFileState", "-p", "ActiveState", "--", unit)
+	if err != nil {
+		if ctx.Err() != nil {
+			return true, ctx.Err()
+		}
+		return false, nil
+	}
+	state, ok := parseSystemdUnitState(string(out))
+	if !ok || !state.managed() {
+		return false, nil
+	}
+	if state.activeOrStarting() {
+		return true, nil
+	}
+	startCtx, startCancel := context.WithTimeout(ctx, herdrReadyWait)
+	defer startCancel()
+	startOut, err := ops.runSystemctl(startCtx, systemctlBin, "--user", "start", unit)
+	if err != nil {
+		if detail := strings.Join(strings.Fields(string(startOut)), " "); detail != "" {
+			return true, fmt.Errorf("start systemd unit %s: %w: %s", unit, err, detail)
+		}
+		return true, fmt.Errorf("start systemd unit %s: %w", unit, err)
+	}
+	return true, nil
+}
 
 // herdrUnitOf is the unit (and log file) name of the server of session ("" the default one).
 func herdrUnitOf(session string) string {
@@ -107,19 +245,28 @@ func herdrUnitOf(session string) string {
 	}, session)
 }
 
-// systemdRun is systemd-run when the node runs under a systemd user manager (Linux).
-func systemdRun() (string, bool) {
+func systemdUserManagerAvailable() bool {
 	if runtime.GOOS != "linux" {
-		return "", false
+		return false
 	}
 	rt := os.Getenv("XDG_RUNTIME_DIR")
 	if rt == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(rt, "systemd", "private"))
+	return err == nil
+}
+
+// systemdRun is systemd-run when the node runs under a systemd user manager (Linux).
+func systemdRun() (string, bool) {
+	return systemdRunWith(herdrOps)
+}
+
+func systemdRunWith(ops herdrLauncherOps) (string, bool) {
+	if !ops.hasSystemdUser() {
 		return "", false
 	}
-	if _, err := os.Stat(filepath.Join(rt, "systemd", "private")); err != nil {
-		return "", false
-	}
-	p, err := exec.LookPath("systemd-run")
+	p, err := ops.lookPath("systemd-run")
 	return p, err == nil
 }
 
