@@ -966,3 +966,232 @@ func TestExtensionEventDeliversWhenOwnerTurnEndsInsidePresenceWindow(t *testing.
 		t.Fatalf("ordinary relay should remain held by ownerPresentFor, got queue=%+v", q)
 	}
 }
+
+func TestExtensionEventTargetsSpecificConversationID(t *testing.T) {
+	s, f := eventService(t)
+	f.known["conv-side"] = true
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "conv-side", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+	)
+
+	// 1. Idle non-main assistant conversation receives direct delivery; main is untouched.
+	res, err := event(s, "example-monitor", `{"key":"job:t1:s3","title":"Job ready","body":"resumed","conversation_id":"conv-side"}`)
+	if err != nil || res.Delivery != assistantwire.EventDelivered {
+		t.Fatalf("targeted idle delivery: res=%+v err=%v", res, err)
+	}
+	if f.sent() != 1 {
+		t.Fatalf("expected 1 send, got %d", f.sent())
+	}
+	p := f.lastSend(t)
+	if p["session_id"] != "conv-side" {
+		t.Fatalf("sent to %v, want conv-side", p["session_id"])
+	}
+
+	// 2. Explicitly targeting the main conversation works seamlessly.
+	res, err = event(s, "example-monitor", `{"key":"job:main","title":"Main targeted","conversation_id":"conv1"}`)
+	if err != nil || res.Delivery != assistantwire.EventDelivered {
+		t.Fatalf("explicit main delivery: res=%+v err=%v", res, err)
+	}
+	if p := f.lastSend(t); p["session_id"] != "conv1" {
+		t.Fatalf("explicit main sent to %v, want conv1", p["session_id"])
+	}
+
+	// 3. Busy non-main conversation queues, replaces on same key, and enforces per-conversation queue cap without touching main.
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "conv-side", MachineID: "server", Assistant: true, Status: proto.StatusWorking},
+	)
+	res, err = event(s, "example-monitor", `{"key":"job:t1:s4","title":"First","conversation_id":"conv-side"}`)
+	if err != nil || res.Delivery != assistantwire.EventQueued {
+		t.Fatalf("targeted busy queue: res=%+v err=%v", res, err)
+	}
+	res, err = event(s, "example-monitor", `{"key":"job:t1:s4","title":"Updated","conversation_id":"conv-side"}`)
+	if err != nil || res.Delivery != assistantwire.EventReplaced {
+		t.Fatalf("targeted busy replace: res=%+v err=%v", res, err)
+	}
+	if q := queueOf(s, "conv-side"); len(q) != 1 || q[0].Title != "Updated" {
+		t.Fatalf("conv-side queue = %+v, want 1 item with title Updated", q)
+	}
+	if q := queueOf(s, "conv1"); len(q) != 0 {
+		t.Fatalf("main conversation queue polluted: %+v", q)
+	}
+	for i := 1; i < extEventQueueMost; i++ {
+		if _, err := event(s, "example-monitor", fmt.Sprintf(`{"key":"cap-%d","title":"t","conversation_id":"conv-side"}`, i)); err != nil {
+			t.Fatalf("queue fill %d: %v", i, err)
+		}
+	}
+	if _, err := event(s, "example-monitor", `{"key":"cap-overflow","title":"t","conversation_id":"conv-side"}`); convCode(err) != assistantwire.CodeQueueFull {
+		t.Fatalf("targeted queue overflow err = %v, want %s", err, assistantwire.CodeQueueFull)
+	}
+	// Main conversation remains completely unaffected by conv-side's full queue.
+	res, err = event(s, "example-monitor", `{"key":"main-still-ok","title":"Main ok"}`)
+	if err != nil || res.Delivery != assistantwire.EventDelivered {
+		t.Fatalf("main delivery after side queue full: res=%+v err=%v", res, err)
+	}
+}
+
+func TestExtensionEventTargetsConversationWithoutMainAndAcrossMachines(t *testing.T) {
+	s, f := eventService(t)
+	setSettings(t, s, func(v *Settings) { v.Main = "" })
+	f.known["conv-worker"] = true
+	f.setSessions("worker", proto.Session{SessionID: "conv-worker", MachineID: "worker", Assistant: true, Status: proto.StatusIdle})
+
+	res, err := event(s, "example-monitor", `{"key":"remote-job","title":"Worker finished","conversation_id":"conv-worker"}`)
+	if err != nil || res.Delivery != assistantwire.EventDelivered {
+		t.Fatalf("cross-machine targeted delivery without main: res=%+v err=%v", res, err)
+	}
+	if p := f.lastSend(t); p["session_id"] != "conv-worker" {
+		t.Fatalf("sent to %v, want conv-worker", p["session_id"])
+	}
+}
+
+func TestExtensionEventRejectsIneligibleAndInvalidConversationID(t *testing.T) {
+	s, f := eventService(t)
+	ctx := context.Background()
+	deletedSess := proto.Session{SessionID: "conv-deleted", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+	deletedSess.SetDeleted(true)
+	f.known["conv-archived"] = true
+	f.known["conv-archived-store"] = true
+	f.known["conv-deleted"] = true
+	f.known["agent-1"] = true
+	f.known["guest-1"] = true
+	f.known["room-1"] = true
+	f.known["bg-sup-1"] = true
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "conv-archived", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Archived: true},
+		proto.Session{SessionID: "conv-archived-store", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		deletedSess,
+		proto.Session{SessionID: "agent-1", MachineID: "server", Assistant: false, Status: proto.StatusIdle},
+		proto.Session{SessionID: "guest-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "room-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "bg-sup-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+	)
+	if _, err := s.setArchived(ctx, "server", "conv-archived-store", true, "user"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.guestSet(ctx, "server", "guest-1", []string{"example_tool"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.guestSetRoom(ctx, "server", "room-1", "rec-1"); err != nil {
+		t.Fatal(err)
+	}
+	setSettings(t, s, func(v *Settings) { v.BackgroundSupervisor = "bg-sup-1" })
+
+	// All ineligible targets must fail with not_found and never fall back to main.
+	for name, target := range map[string]string{
+		"missing":               "conv-does-not-exist",
+		"archived flag":         "conv-archived",
+		"archived store":        "conv-archived-store",
+		"deleted":               "conv-deleted",
+		"non-assistant agent":   "agent-1",
+		"guest conversation":    "guest-1",
+		"meeting room":          "room-1",
+		"background supervisor": "bg-sup-1",
+	} {
+		t.Run("reject_"+name, func(t *testing.T) {
+			payload := fmt.Sprintf(`{"key":"k","title":"t","conversation_id":%q}`, target)
+			if _, err := event(s, "example-monitor", payload); convCode(err) != assistantwire.CodeConversationNotFound {
+				t.Fatalf("%s (%s): err = %v, want %s", name, target, err, assistantwire.CodeConversationNotFound)
+			}
+		})
+	}
+
+	// Invalid conversation_id values fail with invalid_params and never fall back to main.
+	for name, badID := range map[string]string{
+		"blank whitespace":    "   ",
+		"spaces inside":       "bad id with spaces",
+		"leading punctuation": "-leading-dash",
+		"control char":        "conv\n1",
+		"too long":            strings.Repeat("a", extEventConversationMost+1),
+	} {
+		t.Run("invalid_"+name, func(t *testing.T) {
+			payload := fmt.Sprintf(`{"key":"k","title":"t","conversation_id":%q}`, badID)
+			if _, err := event(s, "example-monitor", payload); convCode(err) != "invalid_params" {
+				t.Fatalf("%s: err = %v, want invalid_params", name, err)
+			}
+		})
+	}
+
+	if f.sent() != 0 {
+		t.Fatalf("main conversation received %d stray sends", f.sent())
+	}
+
+	// Omitting conversation_id or passing empty string still delivers to main as before.
+	for _, payload := range []string{`{"key":"k-omit","title":"main-ok"}`, `{"key":"k-empty","title":"main-empty","conversation_id":""}`} {
+		res, err := event(s, "example-monitor", payload)
+		if err != nil || res.Delivery != assistantwire.EventDelivered {
+			t.Fatalf("default main delivery (%s): res=%+v err=%v", payload, res, err)
+		}
+		if p := f.lastSend(t); p["session_id"] != "conv1" {
+			t.Fatalf("default delivery went to %v, want conv1", p["session_id"])
+		}
+	}
+}
+
+func TestExtensionEventTargetedGoneReturnsConversationNotFound(t *testing.T) {
+	s, f := eventService(t)
+	t.Cleanup(func() { stopRelayTimer(s, "conv-side") })
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "conv-side", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+	)
+	// conv-side is listed as idle, but absent from f.known so direct send returns relayFailedGone.
+	res, err := event(s, "example-monitor", `{"key":"gone","title":"Target vanished","conversation_id":"conv-side"}`)
+	if convCode(err) != assistantwire.CodeConversationNotFound || res.Delivery != "" {
+		t.Fatalf("targeted gone: res=%+v err=%v, want %s", res, err, assistantwire.CodeConversationNotFound)
+	}
+	if len(queueOf(s, "conv-side")) != 0 || len(queueOf(s, "conv1")) != 0 {
+		t.Fatalf("gone targeted conversation left queued items: side=%+v main=%+v", queueOf(s, "conv-side"), queueOf(s, "conv1"))
+	}
+}
+
+func TestExtensionEventTargetedConcurrentRoutingRace(t *testing.T) {
+	s, f := eventService(t)
+	const convs = 6
+	sessions := []proto.Session{
+		{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+	}
+	for i := range convs {
+		id := fmt.Sprintf("conv-busy-%d", i)
+		f.known[id] = true
+		sessions = append(sessions, proto.Session{SessionID: id, MachineID: "server", Assistant: true, Status: proto.StatusWorking})
+	}
+	f.setSessions("server", sessions...)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, convs*4)
+	for i := range convs {
+		for j := range 4 {
+			wg.Add(1)
+			go func(ci, step int) {
+				defer wg.Done()
+				id := fmt.Sprintf("conv-busy-%d", ci)
+				payload := fmt.Sprintf(`{"key":"shared-key","title":"Update %d","conversation_id":%q}`, step, id)
+				res, err := event(s, "example-monitor", payload)
+				if err != nil {
+					errs <- fmt.Errorf("%s step %d: %w", id, step, err)
+					return
+				}
+				if res.Delivery != assistantwire.EventQueued && res.Delivery != assistantwire.EventReplaced {
+					errs <- fmt.Errorf("%s step %d: unexpected delivery %q", id, step, res.Delivery)
+				}
+			}(i, j)
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if q := queueOf(s, "conv1"); len(q) != 0 {
+		t.Fatalf("main conversation polluted during concurrent targeted routing: %+v", q)
+	}
+	for i := range convs {
+		id := fmt.Sprintf("conv-busy-%d", i)
+		if q := queueOf(s, id); len(q) != 1 {
+			t.Fatalf("%s queue len = %d, want 1 (deduped by shared-key): %+v", id, len(q), q)
+		}
+	}
+}

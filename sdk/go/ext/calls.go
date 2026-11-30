@@ -275,12 +275,14 @@ func (h *Hub) BrowserRun(ctx context.Context, p wire.BrowserRunParams) (wire.Bro
 	return callHub[wire.BrowserRunResult](ctx, h, "browser.run", p)
 }
 
-// AssistantEvent tells the assistant's main conversation what the extension observed (permission assistant.events,
-// docs/extensions/extensions.md "Assistant events"). The assistant gets it as an extension's report, never as the
-// user's words, and decides what to tell the user. An event with the same Key as one of this extension's still waiting
-// behind a running turn replaces it, unless Replace is wire.AssistantEventReplaceFalse. Errors carry wire.AssistantErrorCode* or
-// permission_denied: no_main_conversation (nothing was started: do not retry until the user has one), rate_limited
-// (data {retry_after}), queue_full and invalid_params; assistant_offline and machine_offline are worth trying again.
+// AssistantEvent tells the assistant's main conversation (or an explicit active owner assistant conversation when
+// p.ConversationID is set) what the extension observed (permission assistant.events, docs/extensions/extensions.md
+// "Assistant events"). The assistant gets it as an extension's report, never as the user's words, and decides what to
+// tell the user. An event with the same Key as one of this extension's still waiting behind a running turn replaces it,
+// unless Replace is wire.AssistantEventReplaceFalse. Errors carry wire.AssistantErrorCode* or permission_denied:
+// no_main_conversation (when ConversationID is empty and no main conversation exists), not_found (when an explicit
+// ConversationID does not match an active owner assistant conversation), rate_limited (data {retry_after}),
+// queue_full and invalid_params; assistant_offline and machine_offline are worth trying again.
 func (h *Hub) AssistantEvent(ctx context.Context, p wire.AssistantEventParams) (wire.AssistantEventResult, error) {
 	return callHub[wire.AssistantEventResult](ctx, h, "assistant.event", p)
 }

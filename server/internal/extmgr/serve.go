@@ -798,6 +798,10 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 	case h.connectors.Offers(name) && (assistant || h.connectors.ForAgents(name)):
 		if !assistant {
 			ctx = connector.WithoutOwnerCaller(ctx)
+			if cc, ok := connector.CallContextOf(ctx); ok && cc.ConversationID != "" {
+				cc.ConversationID = ""
+				ctx = connector.WithCallContext(ctx, cc)
+			}
 		}
 		return h.callConnector(ctx, asker{machine, session}, name, args), true
 	case assistant && name == larkImageTool:

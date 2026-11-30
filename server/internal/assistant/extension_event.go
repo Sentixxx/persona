@@ -33,16 +33,20 @@ const (
 	extEventQueueMost = 10
 
 	// The most characters of each field (the schema says the same: schema/extension/assistant.schema.json).
-	extEventKeyMost    = 128
-	extEventTitleMost  = 200
-	extEventBodyMost   = 4000
-	extEventActionMost = 500
-	extEventStateMost  = 64
-	extEventNameMost   = 100
+	extEventKeyMost          = 128
+	extEventTitleMost        = 200
+	extEventBodyMost         = 4000
+	extEventActionMost       = 500
+	extEventStateMost        = 64
+	extEventNameMost         = 100
+	extEventConversationMost = 128
 )
 
 // extEventIDRe is an extension id (extension.idPattern).
 var extEventIDRe = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// extEventConversationRe validates an optional target conversation_id (no whitespace or control characters).
+var extEventConversationRe = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$`)
 
 // extEventBook serializes the queueing of events, so the replace-or-add decision and the cap of extEventQueueMost
 // hold for calls that arrive together.
@@ -77,6 +81,12 @@ func checkEvent(raw json.RawMessage) (checkedEvent, error) {
 	p.Key, p.Title = strings.TrimSpace(p.Key), strings.TrimSpace(p.Title)
 	p.Body, p.ActionHint = strings.TrimSpace(p.Body), strings.TrimSpace(p.ActionHint)
 	p.State = assistantwire.AssistantEventState(strings.TrimSpace(string(p.State)))
+	rawConv := string(p.ConversationID)
+	trimmedConv := strings.TrimSpace(rawConv)
+	if rawConv != "" && trimmedConv == "" {
+		return checkedEvent{}, bad("conversation_id must not be blank")
+	}
+	p.ConversationID = assistantwire.AssistantConversationID(trimmedConv)
 	for _, f := range []struct {
 		name  string
 		value string
@@ -85,6 +95,7 @@ func checkEvent(raw json.RawMessage) (checkedEvent, error) {
 	}{
 		{"key", p.Key, extEventKeyMost, true}, {"title", p.Title, extEventTitleMost, true}, {"body", p.Body, extEventBodyMost, false},
 		{"action_hint", p.ActionHint, extEventActionMost, false}, {"state", string(p.State), extEventStateMost, false},
+		{"conversation_id", string(p.ConversationID), extEventConversationMost, false},
 	} {
 		if f.need && f.value == "" {
 			return checkedEvent{}, bad(f.name + " is required")
@@ -92,6 +103,9 @@ func checkEvent(raw json.RawMessage) (checkedEvent, error) {
 		if n := utf8.RuneCountInString(f.value); n > f.most {
 			return checkedEvent{}, bad(f.name + " is longer than " + strconv.Itoa(f.most) + " characters")
 		}
+	}
+	if p.ConversationID != "" && !extEventConversationRe.MatchString(string(p.ConversationID)) {
+		return checkedEvent{}, bad("conversation_id has invalid characters")
 	}
 	switch p.Severity {
 	case "":
@@ -103,7 +117,8 @@ func checkEvent(raw json.RawMessage) (checkedEvent, error) {
 	return checkedEvent{AssistantEventParams: p, replace: p.Replace.Replaces()}, nil
 }
 
-// extensionEvent delivers one event of extension req.Extension into the main conversation.
+// extensionEvent delivers one event of extension req.Extension into the main conversation, or into an explicit
+// active owner assistant conversation when ev.ConversationID is set.
 func (s *Service) extensionEvent(ctx context.Context, req assistantwire.ExtensionEvent) (assistantwire.AssistantEventResult, error) {
 	if !extEventIDRe.MatchString(req.Extension) { // the manager's word, but it ends up in the assistant's prompt as it is
 		return assistantwire.AssistantEventResult{}, conversationsInvalid(assistantwire.MethodExtensionEvent, "extension is not an extension id")
@@ -113,9 +128,36 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 		return assistantwire.AssistantEventResult{}, err
 	}
 	here := s.settings(ctx)
-	machine, to := here.mainRouteMachine(), here.Main // the main conversation lives where settings bind it, not always on the default machine
-	if machine == "" || to == "" {
-		return assistantwire.AssistantEventResult{}, &rpc.Error{Code: assistantwire.CodeNoMainConversation, Message: assistantwire.MethodAssistantEvent + ": there is no main conversation to tell"}
+	targeted := ev.ConversationID != ""
+	var (
+		machine string
+		to      string
+		c       proto.Session
+		ok      bool
+	)
+	if !targeted {
+		machine, to = here.mainRouteMachine(), here.Main // the main conversation lives where settings bind it, not always on the default machine
+		if machine == "" || to == "" {
+			return assistantwire.AssistantEventResult{}, &rpc.Error{Code: assistantwire.CodeNoMainConversation, Message: assistantwire.MethodAssistantEvent + ": there is no main conversation to tell"}
+		}
+		c, ok = s.session(ctx, machine, to)
+	} else {
+		targetID := string(ev.ConversationID)
+		machine, c, ok = s.findSession(ctx, targetID, here.mainRouteMachine())
+		if !ok || machine == "" || !c.Assistant || c.IsDeleted() || c.Archived || s.isArchived(targetID) ||
+			s.isRoom(targetID) || s.isBackgroundSession(ctx, targetID) {
+			return assistantwire.AssistantEventResult{}, &rpc.Error{
+				Code:    assistantwire.CodeConversationNotFound,
+				Message: assistantwire.MethodAssistantEvent + ": conversation not found: " + targetID,
+			}
+		}
+		if _, guest, gerr := s.guestOf(ctx, machine, targetID); gerr != nil || guest {
+			return assistantwire.AssistantEventResult{}, &rpc.Error{
+				Code:    assistantwire.CodeConversationNotFound,
+				Message: assistantwire.MethodAssistantEvent + ": conversation not found: " + targetID,
+			}
+		}
+		to = targetID
 	}
 	name := strings.Join(strings.Fields(req.Name), " ")
 	if name == "" {
@@ -127,7 +169,6 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 		Text: prompts.RenderExtensionEvent(prompts.ExtensionEvent{ID: req.Extension, Severity: ev.Severity, Name: name, Key: ev.Key,
 			Title: ev.Title, Body: ev.Body, ActionHint: ev.ActionHint, State: string(ev.State)}),
 	}
-	c, ok := s.session(ctx, machine, to)
 	idle := ok && c.Status != proto.StatusWorking && !c.Starting
 	directFailed, directErr := false, error(nil)
 	if idle && s.queuedFor(to) == 0 {
@@ -142,8 +183,12 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 		}
 		if relayFailureOf(err) == relayFailedGone {
 			s.logf("extension %s: event %q: %v; dropped", req.Extension, ev.Key, err)
+			goneCode := assistantwire.CodeNoMainConversation
+			if targeted {
+				goneCode = assistantwire.CodeConversationNotFound
+			}
 			return assistantwire.AssistantEventResult{}, &rpc.Error{
-				Code:    assistantwire.CodeNoMainConversation,
+				Code:    goneCode,
 				Message: assistantwire.MethodAssistantEvent + ": " + err.Error(),
 			}
 		}
@@ -161,7 +206,7 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 			bg = false
 		}
 	}
-	delivery, shouldDrain, err := s.queueExtensionEvent(machine, to, msg, ev.replace, directFailed, directErr, bg)
+	delivery, shouldDrain, err := s.queueExtensionEvent(machine, to, targeted, msg, ev.replace, directFailed, directErr, bg)
 	if err != nil {
 		return assistantwire.AssistantEventResult{}, err
 	}
@@ -178,7 +223,7 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 // the head of a non-draining queue, failure backoff (failedAt, stuck, roleChange) and drainAfterLocked are applied
 // atomically under b.mu before s.publish runs; if another message is already ahead at q[0], shouldDrain requests a
 // drain so a healthy head is not stalled.
-func (s *Service) queueExtensionEvent(machine, to string, msg relayMsg, replace, directFailed bool, directErr error, background bool) (delivery string, shouldDrain bool, err error) {
+func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg relayMsg, replace, directFailed bool, directErr error, background bool) (delivery string, shouldDrain bool, err error) {
 	book := &s.extEvents
 	book.mu.Lock()
 	defer book.mu.Unlock()
@@ -206,7 +251,11 @@ func (s *Service) queueExtensionEvent(machine, to string, msg relayMsg, replace,
 	if delivery == "" {
 		if queuedEventsLocked(b.st.Queue[to], msg.From) >= extEventQueueMost {
 			b.mu.Unlock()
-			return "", false, &rpc.Error{Code: assistantwire.CodeQueueFull, Message: assistantwire.MethodAssistantEvent + ": " + msg.From + " already has " + strconv.Itoa(extEventQueueMost) + " events waiting for the main conversation"}
+			targetLabel := "the main conversation"
+			if targeted {
+				targetLabel = "conversation " + to
+			}
+			return "", false, &rpc.Error{Code: assistantwire.CodeQueueFull, Message: assistantwire.MethodAssistantEvent + ": " + msg.From + " already has " + strconv.Itoa(extEventQueueMost) + " events waiting for " + targetLabel}
 		}
 		msg.QueuedAt, msg.Depth = time.Now().UTC(), len(b.st.Queue[to])+1
 		b.st.Queue[to] = append(b.st.Queue[to], msg)

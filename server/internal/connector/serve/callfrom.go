@@ -15,6 +15,7 @@ type CallFrom struct {
 	Track          string    `json:"track,omitempty"`
 	TrackKind      string    `json:"track_kind,omitempty"`
 	Categories     *[]string `json:"categories,omitempty"`
+	ConversationID string    `json:"conversation_id,omitempty"`
 	OriginDeviceID string    `json:"origin_device_id,omitempty"`
 }
 
@@ -25,7 +26,7 @@ func CallFromContext(ctx context.Context) CallFrom {
 	if !ok {
 		return CallFrom{}
 	}
-	out := CallFrom{Track: c.Track, TrackKind: c.TrackKind, OriginDeviceID: c.OriginDeviceID}
+	out := CallFrom{Track: c.Track, TrackKind: c.TrackKind, ConversationID: c.ConversationID, OriginDeviceID: c.OriginDeviceID}
 	if c.Categories != nil {
 		cats := slices.Clone(c.Categories)
 		out.Categories = &cats
@@ -35,10 +36,10 @@ func CallFromContext(ctx context.Context) CallFrom {
 
 // context is ctx carrying f, for the connector's side (connector.CallContextOf). Nothing said leaves ctx as it is.
 func (f CallFrom) context(ctx context.Context) context.Context {
-	if f.Track == "" && f.TrackKind == "" && f.Categories == nil && f.OriginDeviceID == "" {
+	if f.Track == "" && f.TrackKind == "" && f.Categories == nil && f.ConversationID == "" && f.OriginDeviceID == "" {
 		return ctx
 	}
-	c := connector.CallContext{Track: f.Track, TrackKind: f.TrackKind, OriginDeviceID: f.OriginDeviceID}
+	c := connector.CallContext{Track: f.Track, TrackKind: f.TrackKind, ConversationID: f.ConversationID, OriginDeviceID: f.OriginDeviceID}
 	if f.Categories != nil {
 		c.Categories = append([]string{}, *f.Categories...)
 	}
