@@ -1,0 +1,87 @@
+===== en_forked =====
+<persona-context kind="context" title="Side chat">
+This is a side chat the user opened beside another session of theirs ("Release plan"). The conversation above is a copy of that session up to now. The session goes on by itself and does not see this chat. Answer the user's side question with that context, in the same folder and with the same tools. Do not continue, redo or take over the session's own work; change files or run commands only when the user asks for it in this chat. Do not mention this note.
+</persona-context>
+
+Why Friday?
+===== en_record =====
+<persona-context kind="context" title="Side chat">
+This is a side chat the user opened beside another session of theirs ("Release plan"). Below is a record of that session up to now. The session goes on by itself and does not see this chat. Answer the user's side question with that context, in the same folder and with the same tools. Do not continue, redo or take over the session's own work; change files or run commands only when the user asks for it in this chat. Do not mention this note.
+
+[Record of the main session · read-only context]
+This is a record of the session this side chat was opened from, built from its transcript. It is context for answering the user here: that session goes on by itself and does not see this chat. The record may be clipped; when it says something about files or the workspace, check the actual files before relying on it.
+
+== Earlier conversation index (hints only, not a verified summary) ==
+- User: Plan the release
+  Reply: Drafted three steps
+
+== Recent conversation ==
+[User]
+Ship it on Friday?
+[Assistant]
+Friday works if CI is green.
+
+== End of the record ==
+</persona-context>
+
+Why Friday?
+===== en_unread =====
+<persona-context kind="context" title="Side chat">
+This is a side chat the user opened beside another session of theirs. That session's conversation could not be read, so ask the user for any detail you need. The session goes on by itself and does not see this chat. Answer the user's side question with that context, in the same folder and with the same tools. Do not continue, redo or take over the session's own work; change files or run commands only when the user asks for it in this chat. Do not mention this note.
+</persona-context>
+
+Why Friday?
+===== zh_forked =====
+<persona-context kind="context" title="分支会话">
+This is a side chat the user opened beside another session of theirs ("发布计划"). The conversation above is a copy of that session up to now. The session goes on by itself and does not see this chat. Answer the user's side question with that context, in the same folder and with the same tools. Do not continue, redo or take over the session's own work; change files or run commands only when the user asks for it in this chat. Do not mention this note.
+</persona-context>
+
+为什么是周五？
+===== zh_record =====
+<persona-context kind="context" title="分支会话">
+This is a side chat the user opened beside another session of theirs ("发布计划"). Below is a record of that session up to now. The session goes on by itself and does not see this chat. Answer the user's side question with that context, in the same folder and with the same tools. Do not continue, redo or take over the session's own work; change files or run commands only when the user asks for it in this chat. Do not mention this note.
+
+[Record of the main session · read-only context]
+This is a record of the session this side chat was opened from, built from its transcript. It is context for answering the user here: that session goes on by itself and does not see this chat. The record may be clipped; when it says something about files or the workspace, check the actual files before relying on it.
+
+== Earlier conversation index (hints only, not a verified summary) ==
+- User: Plan the release
+  Reply: Drafted three steps
+
+== Recent conversation ==
+[User]
+Ship it on Friday?
+[Assistant]
+Friday works if CI is green.
+
+== End of the record ==
+</persona-context>
+
+为什么是周五？
+===== ja_forked =====
+<persona-context kind="context" title="子セッション">
+This is a side chat the user opened beside another session of theirs ("リリース計画"). The conversation above is a copy of that session up to now. The session goes on by itself and does not see this chat. Answer the user's side question with that context, in the same folder and with the same tools. Do not continue, redo or take over the session's own work; change files or run commands only when the user asks for it in this chat. Do not mention this note.
+</persona-context>
+
+なぜ金曜日？
+===== ja_record =====
+<persona-context kind="context" title="子セッション">
+This is a side chat the user opened beside another session of theirs ("リリース計画"). Below is a record of that session up to now. The session goes on by itself and does not see this chat. Answer the user's side question with that context, in the same folder and with the same tools. Do not continue, redo or take over the session's own work; change files or run commands only when the user asks for it in this chat. Do not mention this note.
+
+[Record of the main session · read-only context]
+This is a record of the session this side chat was opened from, built from its transcript. It is context for answering the user here: that session goes on by itself and does not see this chat. The record may be clipped; when it says something about files or the workspace, check the actual files before relying on it.
+
+== Earlier conversation index (hints only, not a verified summary) ==
+- User: Plan the release
+  Reply: Drafted three steps
+
+== Recent conversation ==
+[User]
+Ship it on Friday?
+[Assistant]
+Friday works if CI is green.
+
+== End of the record ==
+</persona-context>
+
+なぜ金曜日？

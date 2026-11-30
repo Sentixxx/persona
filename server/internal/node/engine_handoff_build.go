@@ -85,6 +85,9 @@ type handoffNote struct {
 	From, To    string
 	Delta       bool
 	Transcripts []prompts.EngineHandoffTranscript
+	// Side: the note is a side chat's read-only record of the session it was opened from (fork_side.go, #19005), not
+	// a conversation the reader goes on with.
+	Side bool
 }
 
 // buildHandoff is the handoff text for n.
@@ -415,7 +418,7 @@ func handoffFailHints(s string) []string {
 
 // handoffData is the note's data within the bounds l.
 func handoffData(n handoffNote, turns []handoffTurn, w handoffWork, l handoffLimits) prompts.EngineHandoff {
-	h := prompts.EngineHandoff{From: engineName(n.From), To: engineName(n.To), Delta: n.Delta}
+	h := prompts.EngineHandoff{From: engineName(n.From), To: engineName(n.To), Delta: n.Delta, Side: n.Side}
 	for _, f := range handoffLatest(w.files, l.files) {
 		h.Ledger.Files = append(h.Ledger.Files, handoffExcerpt(f, handoffPathCap))
 	}

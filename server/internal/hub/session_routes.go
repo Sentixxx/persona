@@ -24,7 +24,7 @@ func (h *Hub) sessionRoutes(api *http.ServeMux) {
 	// #2528: back to the configured model after a refusal fallback (restore_model.go); a full device only, a relay
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/restore-model", h.withClientOp("restore_model", h.withMachine(h.restoreSessionModel)))
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/continue-in-new-chat", h.withClientOp("start", h.withMachine(h.continueInNewChat)))
-	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/fork", h.withClientOp("fork", h.proxyBody("session.fork"))) // "Branch to new chat" (node/fork.go)
+	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/fork", h.withClientOp("fork", h.withMachine(h.forkSession))) // "Branch to new chat" (node/fork.go), a side chat with side (session_side.go)
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/close", h.withClientOp("close", h.proxyBody("session.close")))
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/queue", h.extensionControllable(h.withoutTerminalControls(h.proxyBody("session.queue.edit"))))
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/queue/send-now", h.extensionControllable(h.withoutTerminalControls(h.withClientOp("send_now", h.proxyBody("session.queue.send_now"))))) // #6088, #12532

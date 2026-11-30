@@ -108,5 +108,6 @@
   "export": "Export Conversation…",
   "side_sessions_count": "Side sessions ({count})",
   "side_sessions_needs_you": "A side session needs you",
-  "open_agent_page": "Open Agent page"
+  "open_agent_page": "Open Agent page",
+  "ask_on_side": "Ask on the side…"
 }

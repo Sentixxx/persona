@@ -23,9 +23,10 @@ const loadMenuDialogs = () => import("./SessionMenuDialogs");
 export const RenameDialog = lazyDialog(() => loadMenuDialogs().then((m) => m.RenameDialog));
 export const RenameSpaceDialog = lazyDialog(() => loadMenuDialogs().then((m) => m.RenameSpaceDialog));
 export const DeleteSessionDialog = lazyDialog(() => loadMenuDialogs().then((m) => m.DeleteSessionDialog));
-/** Starts loading the three, once (a failed load is asked again by the next menu or open). */
+export const SideChatDialog = lazyDialog(() => loadMenuDialogs().then((m) => m.SideChatDialog));
+/** Starts loading them, once (a failed load is asked again by the next menu or open). */
 export function preloadSessionDialogs(): void {
-  for (const d of [RenameDialog, RenameSpaceDialog, DeleteSessionDialog]) void d.preload().catch(() => {});
+  for (const d of [RenameDialog, RenameSpaceDialog, DeleteSessionDialog, SideChatDialog]) void d.preload().catch(() => {});
 }
 
 /** Saves a new title from the header's in-place rename (#5421, cindy's double-click on the title, which updates at once and

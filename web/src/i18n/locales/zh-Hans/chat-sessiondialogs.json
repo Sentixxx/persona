@@ -37,5 +37,12 @@
   "leave_bypass_detail": "此 Agent 并非以完全访问模式启动，切出后无法在此重新切换回完全访问。",
   "bypass_restart_detail": "本轮结束后将重启会话以使更改生效，对话会继续进行。",
   "bypass_pending": "本轮结束后将重启会话并切换至完全访问",
-  "bypass_next_message": "从下一条消息起生效"
+  "bypass_next_message": "从下一条消息起生效",
+  "side_title": "在分支会话里提问",
+  "side_hint": "分支会话了解这段对话，在同一个文件夹里工作；这里问的内容不会进入原对话，原对话也会继续进行。",
+  "side_placeholder": "输入问题…",
+  "side_ask": "提问",
+  "side_started": "已开始分支会话",
+  "side_not_sent": "分支会话已打开，但问题没有发出去：{error}",
+  "side_failed": "无法开始分支会话：{error}"
 }

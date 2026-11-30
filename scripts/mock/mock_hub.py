@@ -63,6 +63,7 @@ def features():
                 (["sessions_list", "sessions_lookup"] + (["sessions_hierarchy"] if NET["hierarchy"] else []) + ["sessions_todo", "sessions_quick_filters", "sessions_just_finished", "sessions_agents_only"]) if os.environ.get("MOCK_SESSIONS_LIST") == "1" else []) + (
                 ["sessions_catalog"] if CATALOG else []) + (
                 ["sessions_side_fold"] if SIDE_FOLD else []) + (
+                ["session_side"] if SIDE_FOLD and os.environ.get("MOCK_SIDE_CHAT") != "0" else []) + (
                 mock_preview.features() if globals().get("preview_route") else (["preview"] if os.environ.get("MOCK_PREVIEW") else [])) + (
                 ["task_cron"] if os.environ.get("MOCK_CRON") == "1" else []) + (
                 [] if os.environ.get("MOCK_TODO_SEEN") == "off" else ["todo_seen"]) + (
@@ -1873,6 +1874,7 @@ if os.environ.get("MOCK_OVERVIEW_DENSE"):
 # adds a side session of the side chat that has stopped, and the /btw question's card. With the hub's side folding
 # (`sessions_side_fold`, on unless MOCK_SIDE_FOLD=0, which is the older hub that the Agents list nests them for) the
 # three fold into the review's chat: its Side sessions button and panel (fold_hierarchy).
+# It also lists `session_side` (off with MOCK_SIDE_CHAT=0): "Ask on the side…" on any Agent chat makes a side folded under it (#19005).
 SIDE_BTW = "a1f3c2d4-0000-4000-8000-0000000059a1"
 SIDE_CHAT = "a1f3c2d4-0000-4000-8000-0000000059a2"
 SIDE_STOPPED = "a1f3c2d4-0000-4000-8000-0000000059a3"
@@ -29851,8 +29853,26 @@ class H(BaseHTTPRequestHandler):
             if is_read_only(self): return self.send_json({"error": "只读角色不能分支"}, 403)
             mid, sid = p.split("/")[4:6]
             s = next((s for s in SESSIONS if s["machine_id"] == mid and s["session_id"] == sid), None)
+            body = json.loads(self.last_body or b"{}")
+            if body.get("side"):
+                # "Ask on the side…" (#19005, docs/protocol/protocol.md "Side chats"): a side chat of any Agent session, folded
+                # under it (parent_agent_id), its first message the question behind the side note, answering at once.
+                if "session_side" not in features(): return self.send_json({"error": "node too old", "code": "side_unsupported"}, 409)
+                if s is None or s.get("assistant"): return self.send_json({"error": "Side chats are for Agent sessions", "code": "side_unsupported"}, 400)
+                text = (body.get("text") or "").strip()
+                if not text: return self.send_json({"error": "Write the question", "code": "side_text_required"}, 400)
+                new = str(uuid.uuid4())
+                title = {"zh-Hans": "分支会话", "ja": "子セッション"}.get(body.get("lang"), "Side chat")
+                ITEMS[new] = [it("user", "text", 0,
+                               text='<persona-context kind="context" title="%s">This is a side chat the user opened beside another session of theirs.</persona-context>\n\n%s' % (title, text))]
+                side = dict(s, session_id=new, title=text[:40], status="working", state="working", pane_id=None, tab_id=None, slot_id=None, slot_name=None,
+                            pending_interactions=0, rev=1, updated_at=ago(minutes=0), parent_agent_id=s.get("folded_under") or sid, can_fork=False)
+                side.pop("folded_under", None)
+                SESSIONS.insert(0, side)
+                push_machine(mid)
+                return self.send_json({"session_id": new})
             if s is None or not s.get("can_fork"): return self.send_json({"error": "这个会话不能分支", "code": "fork_unsupported"}, 400)
-            at = json.loads(self.last_body or b"{}").get("at_item_id", "")
+            at = body.get("at_item_id", "")
             new = str(uuid.uuid4())
             items = ITEMS.get(sid, [])
             cut = next((i for i, x in enumerate(items) if x.get("id") == at), None) if at else len(items) - 1

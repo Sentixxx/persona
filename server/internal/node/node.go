@@ -1106,6 +1106,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		MessageSource    *proto.MessageSource          `json:"message_source"`
 		ClientMsgID      string                        `json:"client_msg_id"`
 		AtItemID         string                        `json:"at_item_id"`     // session.fork: the reply to branch off at
+		Side             bool                          `json:"side"`           // session.fork: a side chat with text as its question (fork_side.go)
+		Lang             string                        `json:"lang"`           // session.fork with side: the owner's interface language
 		Refresh          bool                          `json:"refresh"`        // launchers.models/list: ask again, not the kept list
 		CacheOnly        bool                          `json:"cache_only"`     // launchers.list: read the last completed shell discovery without waiting
 		Purpose          string                        `json:"purpose"`        // launchers.models/check: assistant runs outside the Agent engine
@@ -1448,6 +1450,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	}
 	if method == "session.ultracode" {
 		return ok(n.setUltracode(ctx, p.SessionID, p.Ultracode, p.DismissLost))
+	}
+	if method == "session.fork" && p.Side { // a side chat (fork_side.go): before a runtime is asked to fork
+		var opts sendOpts
+		_ = json.Unmarshal(params, &opts)
+		return n.side(ctx, p.SessionID, p.Text, p.Lang, opts.ClientMsgID)
 	}
 	// A session of a runtime (runtimes.go): the runtime answers every call about it, also for an older session it no
 	// longer lists; one whose runtime is away is refused, never resumed in a terminal as a Claude session. An

@@ -39,5 +39,12 @@
   "leave_bypass_detail": "This agent wasn't started with Full access, so it can't be switched back to it from here.",
   "bypass_restart_detail": "Restarts the session to apply it once this turn ends; the conversation carries on",
   "bypass_pending": "The session restarts in Full access once this turn ends",
-  "bypass_next_message": "Takes effect from the next message"
+  "bypass_next_message": "Takes effect from the next message",
+  "side_title": "Ask on the side",
+  "side_hint": "A side chat knows this conversation and works in the same folder, but nothing you ask here goes into it, and it keeps running.",
+  "side_placeholder": "Ask a question…",
+  "side_ask": "Ask",
+  "side_started": "Side chat started",
+  "side_not_sent": "The side chat opened, but your question wasn't sent: {error}",
+  "side_failed": "Couldn't start the side chat: {error}"
 }

@@ -79,6 +79,9 @@ type sessionState struct {
 	// RanAt: when a node last saw the Agent run (unix seconds, written at most every ranAtEvery). A session whose agent
 	// ran until shortly before this node started and is gone now was stopped by the restart (interrupted.go, #11441).
 	RanAt int64 `json:"ran_at,omitempty"`
+	// SideOf: this session is a side chat opened from that session (fork_side.go, #19005); the list names it as the
+	// row's parent_agent_id while both are listed, so it folds under it.
+	SideOf string `json:"side_of,omitempty"`
 	// AwaitingFirstMessage: an empty start reserved this conversation without sending
 	// a model input. Runtime instructions and the idle state wait for actual delivery.
 	AwaitingFirstMessage bool `json:"awaiting_first_message,omitempty"`

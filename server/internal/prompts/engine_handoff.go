@@ -7,7 +7,10 @@ type EngineHandoff struct {
 	From, To string // the engines as the model reads them ("Claude Code", "Codex")
 	// Delta: To ran this conversation before and is resumed, so it remembers what came before it left; the note is
 	// only what happened while it was away.
-	Delta  bool
+	Delta bool
+	// Side: the note is a side chat's read-only record of the session it was opened from (#19005): framed as context
+	// to answer from, not a conversation to go on with. Delta is false then.
+	Side   bool
 	Ledger EngineHandoffLedger
 	// Index is the earlier turns, a line for each one's words and one for its last reply, oldest first; Omitted says
 	// older lines were left out.
