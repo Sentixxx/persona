@@ -23,3 +23,10 @@ export const claudeModels: LauncherModels = {
   agent: "claude",
   models: [{ id: "sonnet", name: "Sonnet", efforts: ["low", "high"] }],
 };
+
+export function codexDefaultModels(defaultId = "gpt-6.2-sol"): LauncherModels {
+  return {
+    agent: "codex",
+    models: ["gpt-6.2-sol", "gpt-6.2-astra"].map((id) => ({ id, name: id, default: id === defaultId })),
+  };
+}

@@ -3,7 +3,8 @@
 // when a choice goes along to another computer; plus the shared panel's parts New Agent added (presets, no Recommended
 // group, the row lit shows the form's setup, engine choices).
 import { describe, expect, it } from "vitest";
-import type { LauncherModels, PickerTier } from "./launcher-models";
+import { codexDefaultModels } from "./launcher-model-binding.fixture";
+import { startPicks, typedModelOffered, type LauncherModels, type PickerTier } from "./launcher-models";
 import { engineChoices, engineSetup, panelSections, shownEffort, type PanelProvider, type SectionsInput } from "./model-panel";
 import { choiceCarries, formChoice, newAgentPanel, newAgentPill, type ModelChoice } from "./new-agent-panel";
 import type { ModelList } from "./session-models";
@@ -142,9 +143,26 @@ describe("the panel's providers", () => {
     expect(typed.flatMap((s) => s.rows).filter((r) => r.kind === "typed").map((r) => r.provider.id)).toEqual(["claude", "codex"]);
   });
 
-  it("a real model its list marks default (Codex's) keeps a row of its own; the Default row names it", () => {
-    const codex = provider(panel({ configured: null }), "codex");
-    expect(codex.models?.map((m) => [m.id, m.name])).toEqual([["default", "默认：GPT-5.5"], ["gpt-5.5", "GPT-5.5"], ["gateway/glm-5.3", "glm-5.3"]]);
+  it("offers one follow-default row and sends the ID only for a concrete pick", () => {
+    const catalog = codexDefaultModels();
+    const list = { ...catalog, models: [...catalog.models, { id: "default", name: "Default" }] };
+    const p = panel({ configured: null, runs: "codex", listOf: (name) => name === "codex" ? { list } : listOf(name) });
+    const codex = provider(p, "codex");
+    expect(codex.models?.map((m) => [m.id, m.name])).toEqual([
+      ["default", "默认：GPT-6.2 Sol"], ["gpt-6.2-sol", "GPT-6.2 Sol"], ["gpt-6.2-astra", "GPT-6.2 Astra"],
+    ]);
+    const rows = panelSections({ providers: [codex], state: p.state, view: { kind: "all" }, query: "", favorites: [], recent: [], overrides: {} }).flatMap((s) => s.rows);
+    const follow = rows.find((r) => r.model.providerDefault)!;
+    const pin = rows.find((r) => r.model.id === "gpt-6.2-sol")!;
+    expect(follow.current).toBe(true);
+    expect(pin.current).toBe(false);
+    const start = ({ model, effort }: ModelChoice, models = list) => startPicks({ agent: models.agent, list: models, model, effort });
+    expect(start(formChoice(follow.setup))).toEqual({});
+    expect(start(formChoice(pin.setup))).toEqual({ model: "gpt-6.2-sol" });
+
+    const locked = { ...list, locked: "This launcher fixes its own model" };
+    expect(typedModelOffered(list.agent, locked)).toBe(false);
+    expect(start(formChoice(pin.setup), locked)).toEqual({});
   });
 
   it("an ID typed for this start is not one the hub remembers: no Typed before, nothing to forget", () => {

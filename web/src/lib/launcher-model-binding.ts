@@ -1,6 +1,6 @@
 // Model and effort are edited together in settings and scheduled task forms. Keep this out of the chat's startup path.
 import { useEffect } from "react";
-import { ALL_EFFORTS, defaultModel, effortVariantBase, listedModel, modelName, type AgentModel, type LauncherModels } from "./launcher-models";
+import { ALL_EFFORTS, defaultModel, effortVariantBase, LAUNCHER_DEFAULT_MODEL_ID, listedModel, modelName, type AgentModel, type LauncherModels } from "./launcher-models";
 import type { ModelBinding } from "./model-config";
 import { defaultVariant, groupVariants, variantName } from "./model-variant-groups";
 import { CODEX_EFFORTS } from "./session-actions";
@@ -22,6 +22,11 @@ export function foldLauncherModels(models: AgentModel[]): LauncherModelOption[] 
     const aliases = group.flatMap((model) => [model.id, ...(model.aliases ?? [])]);
     return { id, name: modelName({ id: base, name }), resolved: base, aliases, variants: true };
   });
+}
+
+/** The concrete search row named by an ID, a folded alias or an effort group's base ID. */
+export function exactModelMatch(rows: readonly LauncherModelOption[], id: string): LauncherModelOption | undefined {
+  return listedModel(rows, id) ?? rows.find((m) => m.variants && m.resolved === id);
 }
 
 function variantsOf(models: AgentModel[], selected: AgentModel | undefined): AgentModel[] | undefined {
@@ -64,7 +69,7 @@ export function launcherBindingState(
       : allowUnknown ? allowed : [];
   return {
     model: model && legacy ? legacy.model : model,
-    effectiveModel: legacy?.model || id || selected?.resolved || (selected?.id === "default" ? "" : selected?.id),
+    effectiveModel: legacy?.model || id || selected?.resolved || (selected?.id === LAUNCHER_DEFAULT_MODEL_ID ? "" : selected?.id),
     value,
     defaultEffort,
     choices,

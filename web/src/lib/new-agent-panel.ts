@@ -7,7 +7,8 @@ import { passthroughModelProviders, type ExecutionCatalog } from "./execution";
 import { t } from "../i18n";
 import { agentId, providerAgent } from "./agent-kind";
 import {
-  ALL_EFFORTS, defaultModel, effortChoices, effortRule, effortVariantBase, followedBinding, launcherAgent, modelName, nativeOmpStart, terminalOmp, typedModelOffered, type AgentModel, type LauncherModels, type PickerTier,
+  ALL_EFFORTS, defaultModel, effortChoices, effortRule, effortVariantBase, followedBinding, LAUNCHER_DEFAULT_MODEL_ID as DEFAULT_ROW,
+  launcherAgent, modelName, nativeOmpStart, terminalOmp, typedModelOffered, type AgentModel, type LauncherModels, type PickerTier,
   type UnavailableLauncher,
 } from "./launcher-models";
 import { launcherBlock } from "./launcher-health";
@@ -32,11 +33,6 @@ export interface ModelChoice {
 function settingsEffort(agent: string, choice: ModelChoice, followed: ModelBinding, launcher?: Launcher): string | undefined {
   return terminalOmp(agent, launcher) || (agent === "agy" && choice.launcher) ? undefined : followed.effort;
 }
-
-/** The id of a launcher's "Default" row, which sends no model: Claude Code's own name for its default entry, which that
- *  row stands in for. A list whose default entry is a model of its own (Codex's) keeps that model as a row of its own, so
- *  a favorite or a recent setup of it is that model, never "no model". */
-export const DEFAULT_ROW = "default";
 
 /** A list's model by an id it may stand for (its own id, or what an alias resolves to; a named model before the default
  *  entry standing for the same one). */
@@ -131,7 +127,7 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
     const effortsOf = (m: AgentModel | undefined): string[] => (rule === "none" ? [] : m && !m.custom ? effortChoices(list, m.id, undefined, rule) : rule === "listed" ? [] : ALL_EFFORTS);
     const all = list?.models ?? [];
     const d = defaultModel(all);
-    // Claude Code's `default` entry is folded into the Default row; a real model marked default stays a row of its own
+    // Claude Code's placeholder contributes its details to the Default row.
     const folded = d?.id === DEFAULT_ROW ? d : undefined;
     const locked = list?.locked;
     // the Default row: what runs with no model sent, in its name (the model settings' model, the model the default entry
@@ -154,7 +150,7 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
     const typed = typedModelOffered(agent, list, nativeOmp);
     if (!locked && (!terminal || typed)) {
       for (const m of all) {
-        if (m === folded) continue;
+        if (m.id === DEFAULT_ROW) continue;
         const row: PanelModel = { id: m.id, name: modelName(m), efforts: effortsOf(m) };
         if (m.description) row.description = m.description;
         if (m.resolved) row.resolved = m.resolved;

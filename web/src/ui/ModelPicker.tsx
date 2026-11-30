@@ -3,8 +3,8 @@
 // agent" also lists the IDs typed before (each can be forgotten) and "Other model…", a field for a model ID (#1644).
 import { useEffect, useState } from "react";
 import type { ModelBinding } from "../lib/model-config";
-import { foldLauncherModels, type LauncherModelOption } from "../lib/launcher-model-binding";
-import { customModel, defaultDetail, defaultModel, listedModel, modelDetail, modelName, modelRows, type AgentModel, type LauncherModels } from "../lib/launcher-models";
+import { exactModelMatch, foldLauncherModels, type LauncherModelOption } from "../lib/launcher-model-binding";
+import { customModel, defaultDetail, defaultModel, LAUNCHER_DEFAULT_MODEL_ID, listedModel, modelDetail, modelName, modelRows, type AgentModel, type LauncherModels } from "../lib/launcher-models";
 import { cleanModelId } from "../lib/model-id";
 import { typedModelProblem } from "../lib/model-id-input";
 import { Collapse, cx, IconButton, Spinner } from "./atoms";
@@ -58,13 +58,13 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
   const picked = model ? listedModel(options, model) : undefined;
   const unlisted = !picked && model ? model : ""; // "Models"' id from before, or one typed in
   const { showDefault, rows } = modelRows(options, query, followed);
-  const count = options.length + (defaultModel(all) && !defaultModel(options) ? 1 : 0);
+  const count = options.length + Number(options.length > 0 && !options.some((m) => m.id === LAUNCHER_DEFAULT_MODEL_ID));
   const own = rows.filter((m) => !m.custom);
   const remembered = rows.filter((m) => m.custom);
   const takesTyped = custom || typing;
   const queryId = cleanModelId(query);
-  const exactVariant = rows.find((m) => m.variants && (m.resolved === queryId || m.aliases?.includes(queryId)));
-  const typed = takesTyped && !exactVariant ? customModel(all, query) : "";
+  const exact = exactModelMatch(rows, queryId);
+  const typed = takesTyped && !exact ? customModel(all, query) : "";
   // what is typed in the search, when it is no model's and the hub wouldn't take it as one: why
   const typedProblem = takesTyped && !rows.length && !listedModel(all, queryId) ? typedModelProblem(query) : "";
   const [entering, setEntering] = useState(false);
@@ -72,14 +72,14 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
     if (!open) setEntering(false);
   }, [open]);
   const pickFirst = () => {
-    if (exactVariant) onPick(exactVariant.id);
+    if (exact) onPick(exact.id);
     else if (showDefault) onPick("");
     else if (rows[0]) onPick(rows[0].id);
     else if (typed) onPick(typed);
   };
   const label = picked ? modelName(picked) : unlisted ? modelName({ id: unlisted }) : defaultLabel || t("ui-modelpicker.default");
   const detail = picked ? (picked.variants ? model : picked.custom ? t("ui-modelpicker.typed") : modelDetail(picked)) : unlisted ? (typing ? t("ui-modelpicker.typed") : t("ui-modelpicker.not_in_list")) : locked ? (ownModel ?? "") : defaultDetail(all, followed);
-  const otherLabel = all.some((m) => !m.default && !m.custom) ? t("ui-modelpicker.other") : t("ui-modelpicker.enter_id");
+  const otherLabel = all.some((m) => m.id !== LAUNCHER_DEFAULT_MODEL_ID && !m.custom) ? t("ui-modelpicker.other") : t("ui-modelpicker.enter_id");
   const typedRow = (m: AgentModel) => (
     <div key={m.id} className="flex items-center gap-0.5">
       {/* under the "Typed before" heading: the hub's line saying what it is would only repeat it */}

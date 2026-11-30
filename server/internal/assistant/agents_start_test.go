@@ -148,6 +148,35 @@ func TestAgentStartParamsExplicitLauncherDefaultEffort(t *testing.T) {
 	}
 }
 
+func TestAgentStartParamsKeepsPinWhenLauncherDefaultChanges(t *testing.T) {
+	const pin = "gpt-6.2-sol"
+	s, _, _ := modelService(t)
+	launcher := storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "cx", Agent: "codex", Model: pin}}
+	check := func(params map[string]any, model, explicit any) {
+		t.Helper()
+		got, err := s.AgentStartParams(t.Context(), AgentStartParams{MachineID: "server", Params: params})
+		if err != nil || got["launcher"] != "cx" || got["model"] != model || got["explicit_model"] != explicit {
+			t.Fatalf("start params = %v, %v, want launcher cx, model %v and explicit_model %v", got, err, model, explicit)
+		}
+	}
+
+	putLaunchers(t, s, launcher)
+	binding := ModelBinding{Provider: "launcher.cx"}
+	setModel(t, s, "agent.new", binding)
+	check(map[string]any{"launcher": "cx", "model": pin}, pin, pin)
+	binding.Model = pin
+	setModel(t, s, "agent.new", binding)
+	check(nil, pin, nil)
+	launcher.Model = "gpt-6.2-astra"
+	putLaunchers(t, s, launcher)
+	check(nil, pin, nil)
+
+	binding.Model = ""
+	setModel(t, s, "agent.new", binding)
+	check(map[string]any{"launcher": "cx", "model": ""}, nil, nil)
+	check(map[string]any{"launcher": "cx", "model": pin}, pin, pin)
+}
+
 func TestAgentStartParamsKeepsExplicitPresetModelAndEffort(t *testing.T) {
 	for _, tc := range []struct {
 		name, launcher, agent, preset, canonical, model, effort string

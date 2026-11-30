@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { codexDefaultModels } from "./launcher-model-binding.fixture";
+import { exactModelMatch } from "./launcher-model-binding";
 import {
   customModel, defaultDetail, defaultLabel, effortChoices, effortRule, fitEffort, followedBinding, forgetCustomModel, launcherAgent, launcherModels, listedModel, listedModes, modelDetail,
   modelName, modelRows, nativeOmpStart, pickerLauncher, machineLaunchers, providerModels, startPicks, takesEffort, takesTypedModel, tierLeftOut, typedModelOffered, withoutCustom,
@@ -111,6 +113,15 @@ describe("列表", () => {
     expect(modelRows(codex.models, "agentic").rows.map((m) => m.name)).toEqual(["GPT-5.5-Codex"]);
   });
 
+  it("keeps a catalog's concrete default selectable and folds only the default placeholder", () => {
+    const { models } = codexDefaultModels();
+    expect(modelRows(models, "")).toEqual({ showDefault: true, rows: models });
+    expect(defaultDetail(models, {})).toBe("gpt-6.2-sol");
+    expect(modelRows([...models, { id: "default", name: "Default" }], "")).toEqual({ showDefault: true, rows: models });
+    expect(modelRows(models, "gpt-6.2-sol")).toEqual({ showDefault: true, rows: [models[0]] });
+    expect(customModel(models, "gpt-6.2-sol")).toBe("");
+  });
+
   it("asks the launcher (again with refresh); an older hub has no list", async () => {
     vi.stubGlobal("localStorage", { getItem: () => "mock" });
     const fetcher = vi.fn()
@@ -211,9 +222,9 @@ describe("思考强度", () => {
     expect(startPicks({ agent: "paseo", list, model: "", effort: "max", launcher: grok })).toEqual({});
     expect(startPicks({ agent: "paseo", list, model: "", effort: "high" }), "an older computer's launcher: no effort, as before").toEqual({});
     expect(startPicks({ agent: "codex", list: codexRich, model: "", effort: "" })).toEqual({});
-    expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5", effort: "" })).toEqual({});
-    expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5", effort: "minimal" })).toEqual({ effort: "minimal" });
-    expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5", effort: "ultra" })).toEqual({});
+    expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5", effort: "" })).toEqual({ model: "gpt-5.5" });
+    expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5", effort: "minimal" })).toEqual({ model: "gpt-5.5", effort: "minimal" });
+    expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5", effort: "ultra" })).toEqual({ model: "gpt-5.5" });
     expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5-none", effort: "none" })).toEqual({ model: "gpt-5.5-none" });
     expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5-ultra", effort: "ultra" })).toEqual({ model: "gpt-5.5-ultra", effort: "ultra" });
     expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5-plain", effort: "high" })).toEqual({ model: "gpt-5.5-plain" });
@@ -371,7 +382,10 @@ describe("spellings the hub folded into one row (#10365)", () => {
     expect(effortChoices(gateway, "haiku")).toEqual(["low", "high"]);
     expect(effortChoices(gateway, "", { provider: "launcher.gateway-api", model: "opus" })).toEqual(["low", "high"]);
     expect(customModel(gateway.models, "fable")).toBe("");
-    expect(ids(modelRows(gateway.models, "fable").rows)).toEqual(["claude-opus-5-5"]);
+    const { rows } = modelRows(gateway.models, "fable");
+    expect(ids(rows)).toEqual(["claude-opus-5-5"]);
+    expect(exactModelMatch(rows, "fable")?.id).toBe("claude-opus-5-5");
+    expect(ids(modelRows(gateway.models, "").rows)).toEqual(["claude-opus-5-5", "kiro/claude-opus-5-5"]);
   });
 });
 

@@ -5,6 +5,7 @@
 import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { codexDefaultModels } from "../lib/launcher-model-binding.fixture";
 import type { LauncherModels } from "../lib/launcher-models";
 import { ModelPicker, type ModelList } from "./ModelPicker";
 
@@ -88,6 +89,19 @@ describe("New agent: a typed model ID (#1644)", () => {
     expect(host.querySelector('[data-testid="model-picker-problem"]')!.textContent).toContain("「;」");
     type(search, "acme/coder-9");
     expect(button("使用「acme/coder-9」")).toBeTruthy();
+  });
+
+  it("Enter selects the exact concrete default ID and the Default row still clears it", () => {
+    act(() => root.render(<Picker models={{ status: "ready", list: codexDefaultModels() }} />));
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索模型"]')!;
+    type(search, "gpt-6.2-sol");
+    enter(search);
+    expect(picked).toHaveBeenLastCalledWith("gpt-6.2-sol");
+
+    const follow = host.querySelector<HTMLButtonElement>('[role="option"]:first-child')!;
+    expect(follow.getAttribute("aria-selected")).toBe("false");
+    act(() => follow.click());
+    expect(picked).toHaveBeenLastCalledWith("");
   });
 
   it("offers Enter model ID… when the list is empty or couldn't be read", () => {

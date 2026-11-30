@@ -192,6 +192,39 @@ func TestModelConfigurationPatchIsSparseAndVersioned(t *testing.T) {
 	}
 }
 
+func TestModelConfigurationKeepsPinWhenLauncherDefaultChanges(t *testing.T) {
+	const purpose = "agent.new"
+	const original = "gpt-6.2-sol"
+	const next = "gpt-6.2-astra"
+	for _, tc := range []struct {
+		name, modelJSON, override, after string
+	}{
+		{"pinned", `"gpt-6.2-sol"`, original, original},
+		{"following", "null", "", next},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := modelService(t)
+			launcher := storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "cx", Agent: "codex", Model: original}}
+			putLaunchers(t, s, launcher)
+			body := fmt.Sprintf(`{"revision":0,"provider":"launcher.cx","model":%s}`, tc.modelJSON)
+			if r := modelRequest(s, "PATCH", purpose, body); r.Code != http.StatusOK {
+				t.Fatalf("save model: %d %s", r.Code, r.Body.String())
+			}
+			check := func(want string) {
+				t.Helper()
+				p := purposeOf(t, s, purpose)
+				if p.Override != (ModelBinding{Provider: "launcher.cx", Model: tc.override}) || p.Effective.Model != want {
+					t.Fatalf("override = %+v, effective model = %q, want override %q and effective model %q", p.Override, p.Effective.Model, tc.override, want)
+				}
+			}
+			check(original)
+			launcher.Model = next
+			putLaunchers(t, s, launcher)
+			check(tc.after)
+		})
+	}
+}
+
 func TestModelConfigurationPreservesLegacyBaselines(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.ownModels = true

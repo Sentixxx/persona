@@ -546,11 +546,11 @@ describe("Codex reasoning effort in New Agent (#13764)", () => {
     LISTS.codex = codexCatalog;
     localStorage.setItem("new.mode.mac", "plan");
     await open();
-    await pick("model:codex\ngpt-5.5");
+    await pick("model:codex\ndefault");
     expect(pill().title).toBe("Codex · GPT-5.5");
     expect(radio("计划模式")).toBeUndefined();
     await openPanel();
-    await customize("model:codex\ngpt-5.5");
+    await customize("model:codex\ndefault");
     expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("模型默认");
     act(() => pill().click());
     start();
@@ -627,7 +627,7 @@ describe("Codex reasoning effort in New Agent (#13764)", () => {
     expect(pill().title).toBe("Codex · GPT-5.5 · Medium");
     act(() => pill().click());
     start();
-    expect(launched[0]).toMatchObject({ launcher: "codex", agentType: "codex", inlinePrompt: true, effort: "medium" });
+    expect(launched[0]).toMatchObject({ launcher: "codex", agentType: "codex", inlinePrompt: true, model: "gpt-5.5", effort: "medium" });
   });
 
   it("preserves a Codex preset's reported effort while its model catalog loads", async () => {

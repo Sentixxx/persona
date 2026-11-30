@@ -1,8 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { agyModels, claudeModels, codexModels, neon } from "./launcher-model-binding.fixture";
-import { foldLauncherModels, launcherBindingState } from "./launcher-model-binding";
+import { agyModels, claudeModels, codexDefaultModels, codexModels, neon } from "./launcher-model-binding.fixture";
+import { exactModelMatch, foldLauncherModels, launcherBindingState } from "./launcher-model-binding";
+import { modelRows } from "./launcher-models";
 
 describe("launcher model and effort bindings", () => {
+  it("finds the exact concrete default ID even when the follow-default row also matches", () => {
+    const options = foldLauncherModels(codexDefaultModels().models);
+    const id = "gpt-6.2-sol";
+    const { showDefault, rows } = modelRows(options, id);
+    expect(showDefault).toBe(true);
+    expect(exactModelMatch(rows, id)?.id).toBe(id);
+  });
+
+  it("keeps a binding pinned to the concrete default when the launcher default changes", () => {
+    const list = codexDefaultModels();
+    const follow = launcherBindingState(list, {}).pickModel("");
+    const pin = launcherBindingState(list, {}).pickModel("gpt-6.2-sol");
+    expect(follow).toEqual({ model: "" });
+    expect(pin).toEqual({ model: "gpt-6.2-sol" });
+    expect(launcherBindingState(list, follow).effectiveModel).toBe("gpt-6.2-sol");
+
+    const updated = codexDefaultModels("gpt-6.2-astra");
+    expect(launcherBindingState(updated, follow).effectiveModel).toBe("gpt-6.2-astra");
+    expect(launcherBindingState(updated, pin).effectiveModel).toBe("gpt-6.2-sol");
+  });
+
   it("chooses the listed Medium variant by default and preserves a compatible user's choice", () => {
     const [row] = foldLauncherModels(agyModels.models);
     expect(row).toMatchObject({ name: "Gemini 4 Neon", id: `${neon}-medium`, resolved: neon });
