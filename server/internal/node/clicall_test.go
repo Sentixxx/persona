@@ -156,7 +156,9 @@ func testAssistantCLICallerVerifiedRuntimeWorkers(t *testing.T, engine string) {
 		if res := call("assistant", "other_list"); !res.IsError {
 			t.Fatalf("runtime row overrode prepared state: %+v", res)
 		}
-		n.state.put(assistantID, sessionState{})
+		n.state.mu.Lock()
+		delete(n.state.Sessions, assistantID)
+		n.state.mu.Unlock()
 		if res := call("assistant", "other_list"); res.IsError {
 			t.Fatalf("prepared runtime row denied: %+v", res)
 		}

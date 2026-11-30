@@ -100,6 +100,22 @@ func TestStateWriterLatestSessionWinsWithoutLosingCreationReceipt(t *testing.T) 
 	}
 }
 
+func TestStateWriterCoalescesPartialLaunchMetadataBeforeFirstWrite(t *testing.T) {
+	w, cancel := newTestWriter(t, nil)
+	defer cancel()
+	const id = "conv-1"
+	start := time.Now().UTC()
+	w.enqueue(id, db.NodeSession{Pane: "pane-1", Cwd: "/path/to/project", Launcher: "codex", StartedAt: start})
+	w.enqueue(id, db.NodeSession{Cwd: "/path/to/assistant"})
+	w.enqueue(id, db.NodeSession{Tasks: []string{"watch a build"}})
+
+	session, _, state := w.head()
+	if session != id || state.Cwd != "/path/to/assistant" || state.Launcher != "codex" || !state.StartedAt.Equal(start) ||
+		state.Pane != "" || len(state.Tasks) != 1 || state.Tasks[0] != "watch a build" {
+		t.Fatalf("coalesced state for %q: %+v", session, state)
+	}
+}
+
 // Different sessions keep strict enqueue FIFO order even when the head write blocks.
 func TestStateWriterDoesNotReorderDifferentSessions(t *testing.T) {
 	var mu sync.Mutex

@@ -1966,12 +1966,21 @@ func (p *assistantProc) effortNeedsRestartLocked(effort string) bool {
 // rememberTasks keeps a conversation's running background tasks in the session state (the hub's Postgres), so a
 // node restart — which kills them with their process — can tell the conversation what it lost (recoverAssistantTasks).
 func (n *Node) rememberTasks(id string, tasks []string) {
-	st, ok := n.state.get(id)
-	if !ok || slices.Equal(st.Tasks, tasks) || (len(st.Tasks) == 0 && len(tasks) == 0) {
-		return
-	}
-	st.Tasks = tasks
-	n.state.put(id, st)
+	n.mu.Lock()
+	process := n.procs[id]
+	n.mu.Unlock()
+	n.state.update(id, func(st *sessionState) bool {
+		cwd, launcher := st.Cwd, st.Launcher
+		if process != nil {
+			st.Cwd = cmp.Or(st.Cwd, process.cwd)
+			st.Launcher = cmp.Or(st.Launcher, process.launcher)
+		}
+		if slices.Equal(st.Tasks, tasks) && st.Cwd == cwd && st.Launcher == launcher {
+			return false
+		}
+		st.Tasks = tasks
+		return true
+	})
 }
 
 // recoverAssistantTasks runs once the session state is loaded: conversations whose background tasks or monitors

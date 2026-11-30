@@ -266,12 +266,11 @@ func (c *codexConn) interrupt(ctx context.Context) error {
 			return err
 		}
 	}
-	c.cleanBackgroundTerminals(ctx)
-	return nil
+	return c.cleanBackgroundTerminals(ctx)
 }
 
 // cleanBackgroundTerminals asks Codex to stop PTY-hosted background terminals before the thread stops or restarts.
-func (c *codexConn) cleanBackgroundTerminals(ctx context.Context) {
+func (c *codexConn) cleanBackgroundTerminals(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -281,14 +280,17 @@ func (c *codexConn) cleanBackgroundTerminals(ctx context.Context) {
 	thread := c.threadID
 	c.mu.Unlock()
 	if thread == "" {
-		return
+		return nil
 	}
 	if err := c.call(ctx, "thread/backgroundTerminals/clean", map[string]any{"threadId": thread}, nil); err != nil {
 		c.p.ownerOr(c.n).logger.Printf("assistant codex %s: clean background terminals: %v", short(thread), err)
+		c.p.invalidateUpdateTasks()
+		return err
 	}
 	c.p.mu.Lock()
 	c.p.tasks = nil
 	c.p.mu.Unlock()
+	return nil
 }
 
 // compact asks Codex to compact the thread (the user's compaction, assistant_compact.go); it reports the end with

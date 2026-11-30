@@ -859,6 +859,62 @@ func TestNodeSessions(t *testing.T) {
 	}
 }
 
+func TestNodeSessionPartialPutPreservesLaunchMetadata(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const machine, id = "machine-1", "conv-1"
+	start := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	put := func(state NodeSession) {
+		t.Helper()
+		if err := d.PutNodeSession(ctx, machine, id, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() NodeSession {
+		t.Helper()
+		rows, err := d.NodeSessions(ctx, machine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows[id]
+	}
+
+	put(NodeSession{Pane: "pane-1", Launcher: "codex", Cwd: "/path/to/assistant", StartedAt: start})
+	put(NodeSession{Tasks: []string{"watch a build"}, UltracodeProcess: json.RawMessage(`{}`)})
+	row := read()
+	if row.Cwd != "/path/to/assistant" || row.Launcher != "codex" || !row.StartedAt.Equal(start) {
+		t.Fatalf("partial put changed launch metadata: %+v", row)
+	}
+	if row.Pane != "" || !slices.Equal(row.Tasks, []string{"watch a build"}) {
+		t.Fatalf("partial put did not clear pane and set tasks: %+v", row)
+	}
+
+	nextStart := start.Add(time.Minute)
+	put(NodeSession{Pane: "pane-2", Launcher: "claude", Cwd: "/path/to/project", StartedAt: nextStart})
+	row = read()
+	if row.Cwd != "/path/to/project" || row.Launcher != "claude" || !row.StartedAt.Equal(nextStart) ||
+		row.Pane != "pane-2" || len(row.Tasks) != 0 {
+		t.Fatalf("explicit replacement did not take effect: %+v", row)
+	}
+}
+
+func TestNodeSessionPartialPutKeepsLegacyStartUnknown(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const machine, id = "machine-1", "conv-1"
+	observation := NodeSession{UltracodeProcess: json.RawMessage(`{}`)}
+	for range 2 {
+		if err := d.PutNodeSession(ctx, machine, id, observation); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := d.NodeSessions(ctx, machine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row, ok := rows[id]; !ok || !row.StartedAt.IsZero() {
+			t.Fatalf("observation's start should still be unknown: %+v", rows)
+		}
+	}
+}
+
 func TestNodeSessionLaunchProvenance(t *testing.T) {
 	d, ctx := open(t), t.Context()
 	const machine = "server"

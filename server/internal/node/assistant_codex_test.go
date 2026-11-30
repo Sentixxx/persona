@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -162,6 +163,61 @@ func newFakeCodex(t *testing.T, n *Node, cwd string) (*assistantProc, *codexConn
 	go c.read(outR)
 	t.Cleanup(func() { _ = inW.Close(); _ = outW.Close(); <-f.ended })
 	return p, c, f
+}
+
+func TestCodexInterruptReportsBackgroundCleanupFailure(t *testing.T) {
+	n := assistantNode(t)
+	p, conn, server := newFakeCodex(t, n, t.TempDir())
+	conn.mu.Lock()
+	conn.threadID = "conv-1"
+	conn.mu.Unlock()
+	p.mu.Lock()
+	p.tasks, p.tasksObserved = []string{"watch a build"}, true
+	p.mu.Unlock()
+	const method = "thread/backgroundTerminals/clean"
+	server.mu.Lock()
+	server.errors = map[string]string{method: "terminal cleanup failed"}
+	server.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := conn.interrupt(ctx); err == nil || !strings.Contains(err.Error(), "terminal cleanup failed") {
+		t.Fatalf("interrupt returned %v after failed cleanup", err)
+	}
+	p.mu.Lock()
+	tasks, observed := slices.Clone(p.tasks), p.tasksObserved
+	p.mu.Unlock()
+	if !slices.Equal(tasks, []string{"watch a build"}) || observed {
+		t.Fatalf("failed cleanup changed tasks to %v (observed=%t)", tasks, observed)
+	}
+
+	server.mu.Lock()
+	delete(server.errors, method)
+	server.mu.Unlock()
+	if err := conn.interrupt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.tasks) != 0 {
+		t.Fatalf("successful cleanup kept tasks %v", p.tasks)
+	}
+}
+
+func TestCodexTerminalCleanupSkipsCanceledRequest(t *testing.T) {
+	n := assistantNode(t)
+	_, conn, server := newFakeCodex(t, n, t.TempDir())
+	conn.mu.Lock()
+	conn.threadID = "conv-1"
+	conn.mu.Unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := conn.interrupt(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled interrupt returned %v", err)
+	}
+	if calls := server.sent("thread/backgroundTerminals/clean"); len(calls) != 0 {
+		t.Fatalf("sent %d cleanup requests after cancellation", len(calls))
+	}
 }
 
 // fakeHub answers the node's calls the way the hub would: the Feishu gate config, the snapshot, and the phone's answers.

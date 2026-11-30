@@ -1,15 +1,20 @@
 package node
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -55,6 +60,67 @@ func TestAssistantWithBackgroundTasksIsNotReaped(t *testing.T) {
 	}
 	if st, _ := n.state.get(id); len(st.Tasks) != 0 {
 		t.Fatalf("finished tasks still remembered: %v", st.Tasks)
+	}
+}
+
+func TestAssistantTaskStateKeepsCodexVisibleAfterRestart(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	n := assistantNode(t)
+	next := remoteTestNode(t)
+	cwd := identity.AssistantDir(next.home)
+	start := time.Now().UTC().Truncate(time.Second)
+	legacy := sessionState{Cwd: cwd, Launcher: "codex", StartedAt: start}
+	hub := map[string]sessionState{id: legacy}
+	tasksHub(t, n, hub)
+
+	n.state.put(id, sessionState{Pane: "pane-1"})
+	n.state.merge(map[string]sessionState{id: legacy})
+	n.state.put(id, sessionState{})
+	tasks := []string{"watch a build"}
+	n.rememberTasks(id, tasks)
+	saved, err := json.Marshal(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loaded map[string]sessionState
+	if err := json.Unmarshal(saved, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	next.state.merge(loaded)
+	row := loaded[id]
+	if row.Cwd != cwd || row.Launcher != "codex" || !row.StartedAt.Equal(start) ||
+		row.Pane != "" || !slices.Equal(row.Tasks, tasks) {
+		t.Fatalf("reloaded assistant state: %+v", row)
+	}
+
+	dir := filepath.Join(next.codexHome(), "sessions", "2026", "11", "09")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rollout := filepath.Join(dir, "rollout-2026-11-09T01-00-00-"+id+".jsonl")
+	if err := os.WriteFile(rollout, []byte(`{"type":"session_meta","payload":{"originator":"codex_sdk_ts"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := next.codexAssistantsAtRest(nil)
+	if len(rows) != 1 || rows[0].SessionID != id || rows[0].Cwd != cwd || rows[0].Status != proto.StatusOffline ||
+		!next.isAssistantSession(id) {
+		t.Fatalf("restarted node did not recognize the resting assistant: %+v", rows)
+	}
+}
+
+func TestRememberTasksFillsMissingLaunchMetadataFromProcess(t *testing.T) {
+	n := assistantNode(t)
+	const id = "conv-1"
+	cwd := identity.AssistantDir(n.home)
+	n.procs[id] = &assistantProc{cwd: cwd, launcher: "codex"}
+	tasks := []string{"watch a build"}
+	n.state.put(id, sessionState{Tasks: tasks})
+	hub := map[string]sessionState{}
+	tasksHub(t, n, hub)
+
+	n.rememberTasks(id, tasks)
+	if row := hub[id]; row.Cwd != cwd || row.Launcher != "codex" || !slices.Equal(row.Tasks, tasks) {
+		t.Fatalf("task sync did not restore missing launch metadata: %+v", row)
 	}
 }
 

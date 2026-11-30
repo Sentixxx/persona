@@ -93,6 +93,9 @@ func (c *codexConn) send(v any) error {
 
 // call sends a request and waits for its response (or the process ending, or ctx).
 func (c *codexConn) call(ctx context.Context, method string, params any, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()

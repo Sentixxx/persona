@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"time"
@@ -113,7 +114,7 @@ func (w *nodeStateWriter) enqueue(session string, state db.NodeSession) bool {
 	}
 	w.seq++
 	if p := w.pending[session]; p != nil {
-		mergeCreationReceipt(&state, p.state)
+		mergePendingNodeState(&state, p.state)
 		p.state = state
 		p.version = w.seq
 		if p.inflight != 0 && p.after == 0 {
@@ -195,8 +196,12 @@ func (w *nodeStateWriter) flushed(ctx context.Context) bool {
 	}
 }
 
-// mergeCreationReceipt copies a creation receipt older held that newer omits. Each half is preserved independently.
-func mergeCreationReceipt(newer *db.NodeSession, older db.NodeSession) {
+func mergePendingNodeState(newer *db.NodeSession, older db.NodeSession) {
+	newer.Cwd = cmp.Or(newer.Cwd, older.Cwd)
+	newer.Launcher = cmp.Or(newer.Launcher, older.Launcher)
+	if newer.StartedAt.IsZero() {
+		newer.StartedAt = older.StartedAt
+	}
 	if newer.CreationID == "" && older.CreationID != "" {
 		newer.CreationID = older.CreationID
 	}
