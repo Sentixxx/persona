@@ -188,7 +188,7 @@ func TestUrgentCallRuleRings(t *testing.T) {
 	if c.State != callRinging || c.Attempt != 1 || c.Step != stepRingTimeout || c.RuleID != "money_loss" || c.RuleText == "" || c.Conversation != "conv" {
 		t.Fatalf("call %+v", c)
 	}
-	if r := ct.hub.rings[0]; r.ID != c.ID || r.Title != "云账单扣费失控" || r.ConversationID != "conv" || r.Attempt != 1 {
+	if r := ct.hub.rings[0]; r.ID.String() != c.ID || r.Title != "云账单扣费失控" || r.ConversationID != "conv" || r.Attempt != 1 {
 		t.Fatalf("ring %+v", r)
 	}
 	if len(ct.pushTitles()) != 0 {

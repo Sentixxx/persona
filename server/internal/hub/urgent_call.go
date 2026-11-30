@@ -202,7 +202,7 @@ func (p *Pusher) ringOne(d Device, payload map[string]any, call assistantwire.Ca
 		return errors.New("office network mode rings only a phone with a push key")
 	}
 	if p.direct == nil {
-		return p.ringRelay(d, relayproto.PushRequest{Type: pushTypeVoIP, CollapseID: relayCollapseID("call:" + call.ID), Sealed: sealed, TTL: call.TTL})
+		return p.ringRelay(d, relayproto.PushRequest{Type: pushTypeVoIP, CollapseID: relayCollapseID("call:" + call.ID.String()), Sealed: sealed, TTL: call.TTL})
 	}
 	body, _ := json.Marshal(map[string]any{"e": sealed})
 	if sealed == "" {
@@ -213,7 +213,7 @@ func (p *Pusher) ringOne(d Device, payload map[string]any, call assistantwire.Ca
 		body, _ = json.Marshal(stamped)
 	}
 	r := apns.Request{Token: d.VoIPToken, Env: d.APNSEnv, Topic: d.Topic, PushType: pushTypeVoIP, Priority: "10",
-		CollapseID: "call:" + call.ID, Expiration: p.now().Add(time.Duration(voipTTL(call.TTL)) * time.Second).Unix(), Body: body}
+		CollapseID: "call:" + call.ID.String(), Expiration: p.now().Add(time.Duration(voipTTL(call.TTL)) * time.Second).Unix(), Body: body}
 	res, err := p.direct.Send(context.Background(), r)
 	for _, wait := range p.retryWaits {
 		if (err == nil && !directRetryable(res.Status)) || errors.Is(err, apns.ErrInvalidDeviceToken) {

@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Why a call rings (urgent_call's why).
@@ -325,7 +326,10 @@ func (s *Service) ring(ctx context.Context, c db.UrgentCall) assistantwire.CallR
 	if !ok {
 		return assistantwire.CallRingResult{Reason: assistantwire.CallNoPhone}
 	}
-	res, err := r.CallRing(ctx, assistantwire.CallRing{ID: c.ID, Title: c.Title, ConversationID: c.Conversation, Attempt: c.Attempt, TTL: urgentRingTTL})
+	res, err := r.CallRing(ctx, assistantwire.CallRing{
+		ID: assistantwire.UrgentCallID(c.ID), Title: c.Title,
+		ConversationID: wireids.ConversationID(c.Conversation), Attempt: c.Attempt, TTL: urgentRingTTL,
+	})
 	if err != nil {
 		s.logf("assistant: urgent call %s: ring: %v", c.ID, err)
 		return assistantwire.CallRingResult{Reason: assistantwire.CallRefused}

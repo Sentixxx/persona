@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urgent-call.schema.json",
+  "title": "Urgent-call bus wire values",
+  "description": "The identifier and closed failure reason used by the server-internal call.ring manager-to-hub bus call. Their JSON strings remain compatible with existing peers.",
+  "x-out": {
+    "go": "server/internal/assistantwire/urgent_call_gen.go"
+  },
+  "$defs": {
+    "UrgentCallID": {
+      "type": "string",
+      "x-id": "UrgentCallID",
+      "description": "An urgent call, as the manager names it. Opaque: never parsed."
+    },
+    "CallRingFailureReason": {
+      "description": "Why call.ring rang no phone: no_phone means none is registered for calls; refused means every push was refused or failed.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "no_phone",
+        "refused"
+      ]
+    }
+  }
+}

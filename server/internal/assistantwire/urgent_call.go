@@ -1,6 +1,9 @@
 package assistantwire
 
-import "github.com/nwverse/persona/server/internal/buswire"
+import (
+	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/wireids"
+)
 
 // MethodCallRing is call.ring {call} → CallRingResult: a manager has the hub ring the owner's phones for an urgent call
 // (docs/assistant/urgent-call.md). The manager decided the call may ring; the hub only delivers it, as a VoIP push to
@@ -17,10 +20,10 @@ const EventToolsChanged = "assistant.tools_changed"
 
 // CallRing is one ring of an urgent call. The phone gets it sealed and names the call from it.
 type CallRing struct {
-	ID             string `json:"id"`              // the call's id: the phone asks the manager for the matter by it
-	Title          string `json:"title"`           // what the lock screen shows, a few words
-	ConversationID string `json:"conversation_id"` // the matter's conversation, where the voice call talks
-	Attempt        int    `json:"attempt"`         // 1 the first ring, 2 the retry after a missed one
+	ID             UrgentCallID           `json:"id"`              // the call's id: the phone asks the manager for the matter by it
+	Title          string                 `json:"title"`           // what the lock screen shows, a few words
+	ConversationID wireids.ConversationID `json:"conversation_id"` // the matter's conversation, where the voice call talks
+	Attempt        int                    `json:"attempt"`         // 1 the first ring, 2 the retry after a missed one
 	// TTL is how many seconds APNs keeps trying to deliver it (0: the relay's default, 30); a phone that was offline
 	// longer is not rung.
 	TTL int `json:"ttl,omitempty"`
@@ -35,14 +38,14 @@ type CallRingRequest struct {
 // why: CallNoPhone (no phone registered for calls) or CallRefused (every push was refused or failed); the manager
 // then sends the matter as a P0 push instead.
 type CallRingResult struct {
-	Devices int    `json:"devices"`
-	Reason  string `json:"reason,omitempty"`
+	Devices int                   `json:"devices"`
+	Reason  CallRingFailureReason `json:"reason,omitempty"`
 }
 
-// Reasons a call.ring rang no phone.
+// Reasons a call.ring rang no phone. These names keep the existing Go API; the schema generates the closed type.
 const (
-	CallNoPhone = "no_phone"
-	CallRefused = "refused"
+	CallNoPhone = CallRingFailureReasonNoPhone
+	CallRefused = CallRingFailureReasonRefused
 )
 
 // urgentCallRoutes are the urgent calls' routes (docs/assistant/urgent-call.md): the settings, a test call, and a

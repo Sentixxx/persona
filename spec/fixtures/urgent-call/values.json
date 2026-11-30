@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "urgent_call_id",
+      "description": "An UrgentCallID is a bare string on the wire and reads back as the same bytes.",
+      "expected": {
+        "definition": "UrgentCallID",
+        "value": "call_7f3a"
+      }
+    },
+    {
+      "name": "no_phone",
+      "description": "No registered phone accepted the urgent-call ring.",
+      "expected": {
+        "definition": "CallRingFailureReason",
+        "value": "no_phone"
+      }
+    },
+    {
+      "name": "refused",
+      "description": "Every urgent-call push was refused or failed.",
+      "expected": {
+        "definition": "CallRingFailureReason",
+        "value": "refused"
+      }
+    }
+  ]
+}
