@@ -9,6 +9,10 @@ The hub (`personad hub`), the manager (`personad assistant`, `persona-manager`),
 runs on: by an environment variable when the process starts, and then a file in the directory it names. Nothing listens
 on a port.
 
+The split-out `persona-hub` program has no switch: the packages it may link are a fixed list (`internal/depguard`), and
+this one is not on it. A hub run as `personad hub`, as the hub machine runs it, has the switch, and so does the manager
+in either form.
+
 ## Turning it on
 
 Set `PERSONA_PROFILE_DIR` to an absolute directory in the process's environment and start (or restart) the process. A
