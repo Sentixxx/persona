@@ -1661,6 +1661,13 @@ Idle-space ordering (`QuietSpaceOrderTests`, #2443): `MOCK_QUIET=order PORT=<por
 Fixture tab order 41 / 52 / 1 minutes ago must expand as 1 / 41 / 52; cards, compact list, collapse/reopen covered.
 `TEST_RUNNER_PERSONA_UI_STYLE=glass|beautiful` plus actual light/dark covers ordinary cards/capsules; `TEST_RUNNER_PERSONA_SHOTS=<directory>`, `TEST_RUNNER_PERSONA_STYLE` filename-only.
 
+Idle spaces' long press and Agents outside any terminal (`IdleSpaceMenuUITests`, #19119): `MOCK_LOOSE=1 PORT=<port>` puts on
+Mac Studio an idle herdr space "course", an Agent with no space in its folder and two in folders of their own;
+`TEST_RUNNER_PERSONA_IDLE_SPACES_HUB=<mock URL>`, `-only-testing:PersonaUITests/IdleSpaceMenuUITests`. By Project lists one
+"course" with 2 Agents and a group each for notes and drafts; the long press on an idle row, a folder group and a space
+header opens the space's menu (on an iPad only the idle row's: the sidebar's foot covers the last rows).
+`TEST_RUNNER_PERSONA_SHOTS=<directory>` keeps the screens, `TEST_RUNNER_PERSONA_SHOT_TAG` names them.
+
 Quick filters (All / Needs you / Unread / Working, counts follow machine filter), compact list (≥2.5× card rows, persisted across restart), space-title collapse (state counts remain,
 persisted; collapse/expand all; collapsed-space ⋯ Open Space), space ⋯ Mark All as Seen (N), browsing Unread keeps seen entries until reselecting filter,
 confirmed Mark All as Seen empties filter, phone filter bar scrolls as first row (`testFilterBarHugsTheTop`: search collapsed initially, pull opens, no fixed duplicate after scrolling;

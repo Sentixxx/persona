@@ -1003,7 +1003,7 @@
     },
     {
       "name": "active_space_uses_rank_not_slots",
-      "description": "活跃空间内按状态排序，缺少空间时使用占位标识和目录名。",
+      "description": "活跃空间内按状态排序；没有空间的 Agent 并入同一电脑上同目录的空间（#19119）。",
       "source": [
         "ios/Persona/Views/Chats/ChatsView.swift: base, body, counts(_:), rank(_:), ordered(_:), stateSections(_:), machineSections(_:), spaceSection(_:)",
         "ios/Shared/Models.swift: Session.sortDate",
@@ -1088,52 +1088,35 @@
       },
       "expected": {
         "counts": {
+          "backgroundWaiting": 0,
           "needsYou": 1,
           "unread": 0,
-          "working": 2,
-          "backgroundWaiting": 0
+          "working": 2
         },
         "groups": [
           {
+            "folded": false,
             "id": "machine-a/space-a",
-            "title": "示例项目",
             "rows": [
               "machine-a/late-slot",
               "machine-a/first-slot",
+              "machine-a/no-space",
               "machine-a/quiet"
             ],
+            "spoken": "1 个需要你，2 个工作中，1 个空闲",
+            "state_counts": {
+              "idle": 1,
+              "needs_you": 1,
+              "unknown": 0,
+              "unread": 0,
+              "working": 2
+            },
+            "title": "示例项目",
             "visible_rows": [
               "machine-a/late-slot",
-              "machine-a/first-slot"
-            ],
-            "folded": false,
-            "state_counts": {
-              "needs_you": 1,
-              "working": 1,
-              "unread": 0,
-              "idle": 1,
-              "unknown": 0
-            },
-            "spoken": "1 个需要你，1 个工作中，1 个空闲"
-          },
-          {
-            "id": "machine-a/-",
-            "title": "project",
-            "rows": [
+              "machine-a/first-slot",
               "machine-a/no-space"
-            ],
-            "visible_rows": [
-              "machine-a/no-space"
-            ],
-            "folded": false,
-            "state_counts": {
-              "needs_you": 0,
-              "working": 1,
-              "unread": 0,
-              "idle": 0,
-              "unknown": 0
-            },
-            "spoken": "1 个工作中"
+            ]
           }
         ],
         "unread_shown": [],

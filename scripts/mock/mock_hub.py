@@ -1368,6 +1368,23 @@ if os.environ.get("MOCK_QUIET"):
         SESSIONS.append(sess("macbook", "e4f6a8c0-0000-4000-8000-%012d" % (i + 1), title, "/Users/me/code/news",
                              "idle", "idle", "news-dev", 9, slot, i + 1, minutes, last, seen_at=ago(minutes=60 * 24)))
 
+# MOCK_LOOSE=1 (#19119): on Mac Studio, a quiet herdr space "course" (one seen agent) and Agents outside any terminal
+# (no space, workspace or pane, as a hub lists them): one in the space's folder (By Project lists it in that space)
+# and two in folders of their own (a group each, named after it).
+if os.environ.get("MOCK_LOOSE"):
+    SESSIONS.append(sess("studio", "e4f6a8c1-0000-4000-8000-000000000001", "整理课程项目的目录结构", "/Users/me/code/course",
+                         "idle", "idle", "course", 31, "setup", 1, 60 * 24, "目录整理好了。", seen_at=ago(minutes=60 * 23)))
+    for i, (cwd, title, last, minutes) in enumerate((
+            ("/Users/me/code/course", "删掉 GUIDE.md 并检查作业", "作业检查完了。", 60 * 26),
+            ("/Users/me/notes", "把会议记录整理成要点", "要点列好了。", 60 * 30),
+            ("/Users/me/code/drafts", "检查文章里的坏链接", "没有坏链接。", 60 * 34))):
+        _row = sess("studio", "e4f6a8c1-0000-4000-8000-%012d" % (i + 2), title, cwd, "idle", "idle", "", 0, "", 0,
+                    minutes, last, seen_at=ago(minutes=60 * 23))
+        for _k in ("space_kind", "space_id", "space_name", "space_index", "slot_id", "slot_name", "slot_index", "pane_id",
+                   "tab_id", "workspace_id"):
+            _row.pop(_k, None)
+        SESSIONS.append(_row)
+
 # MOCK_AGENTS=<n> (n > 1, #5766): the same list n times over (n=3: ~400 agents in 15 spaces), for the cost of a very long list.
 if os.environ.get("MOCK_AGENTS"):
     n = 0

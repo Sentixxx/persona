@@ -484,6 +484,9 @@ How it looks in the App:
 
 - **The dev list is grouped by space**: each active space (with Needs you / Working / Unread) gets a card whose header shows the space name, machine and per-state counts,
   listing each agent in tab order (tab name, title, state, latest line). Spaces that are all Seen are folded into **Idle Spaces**, one row each, expandable;
+  a long press on one, or on a space's header, opens the space's ⋯ menu (#19119). By Project puts an Agent outside any terminal (no space) into
+  the space on its computer whose main directory is its own, otherwise into a group named after its directory (the shared core's rule,
+  `spec/fixtures/sort/README.md`);
   sessions that aren't running are under "Recent (not running)". On Android (since 2026-11-02) it's a computer → space → session tree, with no **Idle Spaces** group or heading:
   idle spaces stay under their computer, after the active spaces, collapsed by default and styled more subtly, showing how many sessions they contain when collapsed (`docs/android/android-design.md` section 2.4).
 - **The peer menu in the chat page's top bar**: when a space has several agents, the leftmost button on the top bar's second line lists them (tab name + state; the button has a red dot when another agent needs you); tap one to switch straight to it without going back to the list.

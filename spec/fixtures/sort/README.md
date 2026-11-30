@@ -20,7 +20,7 @@
 | 显式会话屏蔽优先于 allowed，allowed 优先于空间屏蔽，屏蔽的普通空闲会话仍归已看。 | `apple/Shared/APIClient.swift` 的 `Pins.mutes`；ChatsView 的 `rank` | `mute_allow_and_explicit_override`、`rank_all_states_and_mutes` |
 | 置顶会话按 pins.sessions 的顺序单独出现一次，离线会话也可置顶。 | ChatsView 的 `body` | `pinned_sessions_use_pin_order_once`、`pinned_offline_is_visible` |
 | 按机器分组遵循 machines 的输入顺序，缺失机器记录的会话不生成机器分组。 | ChatsView 的 `machineSections` | `machine_uses_registry_order` |
-| 空间按机器与 space_id 合并，缺失 space_id 用 `-`，缺失空间名称用目录末段。 | `SpaceGroup.build` | `active_space_uses_rank_not_slots` |
+| Spaces merge by machine and `space_id`; a missing space name uses the directory's last segment. An Agent with no `space_id` (one outside any terminal, #19119) joins the one space on its computer whose most common `cwd` is its own `cwd`; otherwise the Agents of each `cwd` are a group of their own (`<machine>/-/<cwd>`, also when two spaces share that `cwd`), and those with no `cwd` the computer's `<machine>/-`. | `SpaceGroup.build`; native/app-core `space_groups` | `active_space_uses_rank_not_slots`, `folded_space_keeps_counts`, `compact_expands_idle_without_reordering` |
 | SpaceGroup 先按成员状态的最小 priority、最后更新时间倒序、完整空间 id 升序排序，内部按槽位和 session_id 排序。 | `SpaceGroup.build`；`AgentState.priority`；`AgentFilterTests.spacesWithTheSameTimeKeepTheirOrder` | `space_time_tie`、`space_time_tie_reversed`、`spaces_pin_busy_muted_quiet` |
 | 普通空间列表依次展示未屏蔽的置顶空间、活跃空间、活跃的屏蔽空间和空闲空间。 | ChatsView 的 `body` | `spaces_pin_busy_muted_quiet` |
 | 活跃空间里的行再次经过 ordered 排序，空闲空间展开时直接使用槽位顺序。 | ChatsView 的 `spaceSection`、`body` | `active_space_uses_rank_not_slots`、`spaces_pin_busy_muted_quiet` |
