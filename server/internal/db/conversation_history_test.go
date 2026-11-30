@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -251,5 +252,40 @@ func TestConversationDeletionCascadesAndFencesConcurrentHistory(t *testing.T) {
 	var remaining int
 	if err := d.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM conversation_histories)+(SELECT count(*) FROM conversation_items)`).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("deleted rows/references remain: %d %v", remaining, err)
+	}
+}
+
+func TestConversationItemMeta(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := context.Background()
+	ts1 := time.Date(2026, 11, 30, 8, 10, 0, 0, time.UTC)
+	ts2 := time.Date(2026, 11, 30, 8, 12, 30, 0, time.UTC)
+	p := ConversationPage{
+		MachineID: "box", SessionID: "chat", History: "h1", Revision: 1, ThroughSeq: 5, Tail: true,
+		Items: []proto.Item{
+			{ID: "u1#0", Seq: 1, TS: ts1, Role: "user", Kind: proto.KindText, Text: "First turn"},
+			{ID: "line2#0", Seq: 2, TS: ts2, Role: "assistant", Kind: proto.KindText, Text: "Answer", SourceFingerprint: "0123456789abcdef0123456789abcdef"},
+		},
+	}
+	if err := d.PutConversationPage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := d.ConversationItemMeta(ctx, "box", "chat", "h1", []string{"u1#0", "line2#0", "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta) != 2 {
+		t.Fatalf("expected 2 metadata rows, got %+v", meta)
+	}
+	if got := meta["u1#0"]; got.Seq != 1 || !got.TS.Equal(ts1) || got.SourceFingerprint != "" {
+		t.Fatalf("unexpected u1#0 meta: %+v", got)
+	}
+	if got := meta["line2#0"]; got.Seq != 2 || !got.TS.Equal(ts2) || got.SourceFingerprint != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("unexpected line2#0 meta: %+v", got)
+	}
+	// Wrong history generation returns empty map cleanly.
+	stale, err := d.ConversationItemMeta(ctx, "box", "chat", "h-old", []string{"u1#0"})
+	if err != nil || len(stale) != 0 {
+		t.Fatalf("expected empty result for stale history, got %+v err=%v", stale, err)
 	}
 }

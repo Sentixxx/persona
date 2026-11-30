@@ -74,7 +74,11 @@ func ReadInputPreviews(ctx context.Context, p proto.InputPreviewRequest, history
 			if err != nil {
 				return proto.InputPreviews{}, err
 			}
-			out.Inputs = append(out.Inputs, UserInputPreviewsFor(items, positions[:end])...)
+			if p.Highlights {
+				out.Inputs = append(out.Inputs, UserInputPreviewsForWithHighlights(items, positions[:end])...)
+			} else {
+				out.Inputs = append(out.Inputs, UserInputPreviewsFor(items, positions[:end])...)
+			}
 		}
 		positions = positions[end:]
 	}

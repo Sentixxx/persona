@@ -1049,6 +1049,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		LazyImages              bool               `json:"lazy_images"`
 		UserInputs              bool               `json:"user_inputs"`
 		MetaOnly                bool               `json:"meta_only"`
+		Highlights              bool               `json:"highlights"`
+		PendingToolUseIDs       []string           `json:"pending_tool_use_ids,omitempty"`
+		StarredItemIDs          []string           `json:"starred_item_ids,omitempty"`
 		StrictRead              bool               `json:"strict_read"`
 		FoldWork                bool               `json:"fold_work"`
 		FromSeq                 int                `json:"from_seq"`
@@ -2873,6 +2876,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			_ = n.refreshForPage(p.SessionID, f) // not behind a catch-up's pushes (#13677)
 		}
 		if p.UserInputs {
+			if p.Highlights {
+				if p.MetaOnly {
+					return f.CompactUserInputsWithHighlights(ctx, p.BeforeSeq, p.PendingToolUseIDs, p.StarredItemIDs)
+				}
+				return f.UserInputsWithHighlights(ctx, p.BeforeSeq, p.PendingToolUseIDs, p.StarredItemIDs)
+			}
 			if p.MetaOnly {
 				return f.CompactUserInputs(ctx, p.BeforeSeq)
 			}

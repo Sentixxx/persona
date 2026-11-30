@@ -29,4 +29,33 @@ func TestUserInputPositionJSONCompatibility(t *testing.T) {
 	if err := json.Unmarshal(encoded, &old); err != nil || old != (oldPosition{"input#0", 3}) {
 		t.Fatalf("old client read: %+v, %v", old, err)
 	}
+
+	highlighted := UserInputPosition{
+		ID:           "turn#0",
+		Seq:          7,
+		Preview:      "Ship release",
+		Answer:       "Updated 3 files.",
+		Marks:        MergeHighlightMarks([]string{MarkDelivered}, MarkStarred, MarkNeedsYou, MarkDelivered),
+		Origin:       OriginSupervision,
+		ChangedFiles: 3,
+	}
+	const wantHighlighted = `{"id":"turn#0","seq":7,"preview":"Ship release","answer":"Updated 3 files.","marks":["needs_you","starred","delivered"],"origin":"supervision","changed_files":3}`
+	encoded, err = json.Marshal(highlighted)
+	if err != nil || string(encoded) != wantHighlighted {
+		t.Fatalf("highlighted position: %s, %v", encoded, err)
+	}
+	if err := json.Unmarshal(encoded, &old); err != nil || old != (oldPosition{"turn#0", 7}) {
+		t.Fatalf("old client read highlighted: %+v, %v", old, err)
+	}
+	stripped := highlighted.WithoutExcerpts()
+	wantStripped := UserInputPosition{
+		ID:           "turn#0",
+		Seq:          7,
+		Marks:        []string{MarkNeedsYou, MarkStarred, MarkDelivered},
+		Origin:       OriginSupervision,
+		ChangedFiles: 3,
+	}
+	if !stripped.Equal(wantStripped) {
+		t.Fatalf("WithoutExcerpts: got %+v, want %+v", stripped, wantStripped)
+	}
 }

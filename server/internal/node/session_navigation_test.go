@@ -27,7 +27,7 @@ func TestTranscriptSessionNavigationRPC(t *testing.T) {
 	raw, err := nodeCall(t, n, "session.items", map[string]any{"session_id": sid, "user_inputs": true, "meta_only": true, "before_seq": 3})
 	var index proto.UserInputIndex
 	if err != nil || json.Unmarshal(raw, &index) != nil || index.Total != 1 || len(index.Inputs) != 1 ||
-		index.Inputs[0] != (proto.UserInputPosition{ID: "question#0", Seq: 1}) {
+		!index.Inputs[0].Equal(proto.UserInputPosition{ID: "question#0", Seq: 1}) {
 		t.Fatalf("transcript compact index %s, %v", raw, err)
 	}
 	p := proto.InputPreviewRequest{SessionID: sid, History: index.History, BeforeSeq: 2,

@@ -39,10 +39,11 @@ type File struct {
 	refs map[int]lineRef
 	// A big file opened cold is parsed from a window at its end (window.go): lines 1..base are not parsed yet, win
 	// says where they are, and meta covers only the parsed lines (partialMeta) until Meta works it out for the file.
-	base        int
-	win         *window
-	partialMeta bool
-	coldInputs  *coldInputStructure
+	base           int
+	win            *window
+	partialMeta    bool
+	coldInputs     *coldInputStructure
+	coldHighlights *coldHighlightStructure
 }
 
 type lineRef struct {
@@ -129,6 +130,7 @@ func (f *File) refreshSpan(strict bool) ([]proto.Item, Span, error) {
 	f.offset, f.lines, f.partial, f.items, f.refs, f.meta = 0, 0, nil, nil, nil, Meta{Sidechain: f.meta.Sidechain}
 	f.base, f.win, f.partialMeta, f.firstHash = 0, nil, false, 0
 	f.coldInputs = nil
+	f.coldHighlights = nil
 	f.tree = &branchTree{manual: manual, marked: f.tree.marked}
 	f.gen++
 	return f.refresh(strict)
@@ -198,6 +200,7 @@ func (f *File) refresh(strict bool) ([]proto.Item, Span, error) {
 		f.offset, f.lines, f.partial, f.items, f.refs, f.meta, f.tree = 0, 0, nil, nil, nil, Meta{Sidechain: f.meta.Sidechain}, nil
 		f.base, f.win, f.partialMeta = 0, nil, false
 		f.coldInputs = nil
+		f.coldHighlights = nil
 		f.firstHash = 0
 		f.readMtime = time.Time{}
 		f.gen++

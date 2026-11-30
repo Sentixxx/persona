@@ -229,26 +229,29 @@ func errRuntimeUnsupported(label, what string) error {
 
 // runtimeCallParams are the parameters of a hub call about a runtime's session that the node looks at.
 type runtimeCallParams struct {
-	MessageSource  *proto.MessageSource `json:"message_source"`
-	A2AWakeOnSend  bool                 `json:"a2a_wake_on_send"`
-	Force          bool                 `json:"force"`
-	SessionID      string               `json:"session_id"`
-	Text           string               `json:"text"`
-	Images         []proto.Image        `json:"images"`
-	SinceSeq       int                  `json:"since_seq"`
-	History        string               `json:"history"`
-	FoldWork       bool                 `json:"fold_work"`
-	BeforeSeq      int                  `json:"before_seq"`
-	LazyImages     bool                 `json:"lazy_images"`
-	UserInputs     bool                 `json:"user_inputs"`
-	MetaOnly       bool                 `json:"meta_only"`
-	AfterSeq       *int                 `json:"after_seq"`
-	ThroughSeq     int                  `json:"through_seq"`
-	Title          *string              `json:"title"`
-	ItemID         string               `json:"item_id"`
-	PermissionMode string               `json:"permission_mode"`
-	Effort         string               `json:"effort"`
-	Model          string               `json:"model"`
+	MessageSource     *proto.MessageSource `json:"message_source"`
+	A2AWakeOnSend     bool                 `json:"a2a_wake_on_send"`
+	Force             bool                 `json:"force"`
+	SessionID         string               `json:"session_id"`
+	Text              string               `json:"text"`
+	Images            []proto.Image        `json:"images"`
+	SinceSeq          int                  `json:"since_seq"`
+	History           string               `json:"history"`
+	FoldWork          bool                 `json:"fold_work"`
+	BeforeSeq         int                  `json:"before_seq"`
+	LazyImages        bool                 `json:"lazy_images"`
+	UserInputs        bool                 `json:"user_inputs"`
+	MetaOnly          bool                 `json:"meta_only"`
+	Highlights        bool                 `json:"highlights"`
+	PendingToolUseIDs []string             `json:"pending_tool_use_ids,omitempty"`
+	StarredItemIDs    []string             `json:"starred_item_ids,omitempty"`
+	AfterSeq          *int                 `json:"after_seq"`
+	ThroughSeq        int                  `json:"through_seq"`
+	Title             *string              `json:"title"`
+	ItemID            string               `json:"item_id"`
+	PermissionMode    string               `json:"permission_mode"`
+	Effort            string               `json:"effort"`
+	Model             string               `json:"model"`
 }
 
 // runtimeHandle serves a hub call for a session a runtime lists; handled is false for methods that are not about one
@@ -298,6 +301,10 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		return res, err, true
 	case "session.items":
 		if p.UserInputs {
+			if p.Highlights {
+				index, err := n.runtimeUserInputsWithHighlights(ctx, p.SessionID, p.BeforeSeq, p.MetaOnly, p.PendingToolUseIDs, p.StarredItemIDs, readItems)
+				return index, err, true
+			}
 			index, err := n.runtimeUserInputs(ctx, p.SessionID, p.BeforeSeq, p.MetaOnly, readItems)
 			return index, err, true
 		}

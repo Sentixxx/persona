@@ -171,6 +171,8 @@ type Settings struct {
 	IntegrationsV2 *bool `json:"integrations_v2,omitempty"`
 	// AgentsHighlights enables the experimental Agents Highlights tab (#18803). nil is off (the default).
 	AgentsHighlights *bool `json:"agents_highlights,omitempty"`
+	// TimelineHighlights enables experimental important-turn markers on the chat timeline (#18813). nil is off (the default).
+	TimelineHighlights *bool `json:"timeline_highlights,omitempty"`
 	// MemoryExtensionStandingBytes is how many bytes of the memory extension's standing (always-in-context) entries a
 	// standing channel carries when the extension states no budget, and the most it may state above 8192
 	// (memoryExtensionBatch.standingBudget, docs/assistant/health.md "Budgets"): 4096 (4 KB, the default when nil),
@@ -492,6 +494,9 @@ func (v Settings) restartAutoResumeOn() bool {
 func (v Settings) integrationsV2On() bool { return v.IntegrationsV2 == nil || *v.IntegrationsV2 }
 func (v Settings) agentsHighlightsOn() bool {
 	return v.AgentsHighlights != nil && *v.AgentsHighlights
+}
+func (v Settings) timelineHighlightsOn() bool {
+	return v.TimelineHighlights != nil && *v.TimelineHighlights
 }
 
 func (v Settings) todosV2AutoSeenMode() string {
@@ -1048,6 +1053,7 @@ type assistantView struct {
 	TodosV2DigestWindowMinutes   int      `json:"todos_v2_digest_window_minutes"`
 	IntegrationsV2               bool     `json:"integrations_v2"`
 	AgentsHighlights             bool     `json:"agents_highlights"`
+	TimelineHighlights           bool     `json:"timeline_highlights"`
 	LabsSeen                     []string `json:"labs_seen"`
 	// MemoryExtensionStandingBytes is in effect: 4096, 8192 or 16384.
 	MemoryExtensionStandingBytes int `json:"memory_extension_standing_bytes"`
@@ -1154,6 +1160,7 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 		TodosV2DigestWindowMinutes:   v.todosV2DigestWindowMinutes(),
 		IntegrationsV2:               v.integrationsV2On(),
 		AgentsHighlights:             v.agentsHighlightsOn(),
+		TimelineHighlights:           v.timelineHighlightsOn(),
 		MemoryExtensionStandingBytes: v.memoryExtensionStandingBytes(),
 		LabsSeen:                     append([]string{}, v.LabsSeen...),
 		RecentTaskChats:              v.RecentTaskChats != nil && *v.RecentTaskChats,

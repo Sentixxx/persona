@@ -215,7 +215,7 @@ func TestUserInputsIncludesColdCompactedHistoryAndRewrite(t *testing.T) {
 		t.Fatalf("compact count %d backed the file up from %d to %d, error %v", compact.Total, coldBase, f.base, err)
 	}
 	compactFrozen, err := f.CompactUserInputs(t.Context(), 4)
-	if err != nil || compactFrozen.Total != 2 || compactFrozen.Inputs[1] != wantPreviews[1].WithoutExcerpts() {
+	if err != nil || compactFrozen.Total != 2 || !compactFrozen.Inputs[1].Equal(wantPreviews[1].WithoutExcerpts()) {
 		t.Fatalf("exclusive compact bound: %+v, %v", compactFrozen, err)
 	}
 	index, err := f.UserInputs(context.Background(), 0)
@@ -226,7 +226,7 @@ func TestUserInputsIncludesColdCompactedHistoryAndRewrite(t *testing.T) {
 		t.Fatalf("index %+v", index)
 	}
 	for i, it := range index.Inputs {
-		if compact.History != index.History || compact.Inputs[i] != it.WithoutExcerpts() {
+		if compact.History != index.History || !compact.Inputs[i].Equal(it.WithoutExcerpts()) {
 			t.Fatalf("compact position %d differs from legacy: %+v vs %+v", i, compact.Inputs[i], it)
 		}
 	}
@@ -243,7 +243,7 @@ func TestUserInputsIncludesColdCompactedHistoryAndRewrite(t *testing.T) {
 	}
 	frozen, err := f.UserInputs(context.Background(), 2)
 	wantFrozen := proto.UserInputPosition{ID: index.Inputs[0].ID, Seq: 1, Preview: "Synthetic input 001."}
-	if err != nil || frozen.Total != 1 || frozen.Inputs[0] != wantFrozen || frozen.History != index.History {
+	if err != nil || frozen.Total != 1 || !frozen.Inputs[0].Equal(wantFrozen) || frozen.History != index.History {
 		t.Fatalf("frozen index %+v, %v", frozen, err)
 	}
 	if err := os.WriteFile(path, []byte(`{"type":"user","uuid":"replacement","message":{"role":"user","content":"A new synthetic history"}}`+"\n"), 0600); err != nil {

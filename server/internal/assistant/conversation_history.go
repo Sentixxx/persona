@@ -130,19 +130,22 @@ func (s *Service) historyEligible(ctx context.Context, machine, sid string) bool
 }
 
 type historyParams struct {
-	SessionID  string `json:"session_id"`
-	ItemID     string `json:"item_id"`
-	Before     *int   `json:"before_seq"`
-	After      *int   `json:"after_seq"`
-	From       *int   `json:"from_seq"`
-	Through    *int   `json:"through_seq"`
-	Limit      int    `json:"limit"`
-	Turns      int    `json:"turns"`
-	LazyImages bool   `json:"lazy_images"`
-	FoldWork   bool   `json:"fold_work"`
-	Strict     bool   `json:"strict_read"`
-	UserInputs bool   `json:"user_inputs"`
-	MetaOnly   bool   `json:"meta_only"`
+	SessionID         string   `json:"session_id"`
+	ItemID            string   `json:"item_id"`
+	Before            *int     `json:"before_seq"`
+	After             *int     `json:"after_seq"`
+	From              *int     `json:"from_seq"`
+	Through           *int     `json:"through_seq"`
+	Limit             int      `json:"limit"`
+	Turns             int      `json:"turns"`
+	LazyImages        bool     `json:"lazy_images"`
+	FoldWork          bool     `json:"fold_work"`
+	Strict            bool     `json:"strict_read"`
+	UserInputs        bool     `json:"user_inputs"`
+	MetaOnly          bool     `json:"meta_only"`
+	Highlights        bool     `json:"highlights"`
+	PendingToolUseIDs []string `json:"pending_tool_use_ids,omitempty"`
+	StarredItemIDs    []string `json:"starred_item_ids,omitempty"`
 }
 
 type historyPage struct {
@@ -505,8 +508,9 @@ func (s *Service) historyUserInputs(ctx context.Context, st conversationHistoryS
 		maxBatches = 20
 	)
 	var (
-		compact transcript.CompactInputIndex
-		all     []proto.Item
+		compact    transcript.CompactInputIndex
+		all        []proto.Item
+		useCompact = p.MetaOnly && !p.Highlights
 	)
 	after := 0
 	for batch := 0; after < end; batch++ {
@@ -525,12 +529,12 @@ func (s *Service) historyUserInputs(ctx context.Context, st conversationHistoryS
 			if row.Item.Fold != nil {
 				return nil, false
 			}
-			if !row.Complete && !userInputRowSafe(row, p.MetaOnly) {
+			if !row.Complete && !userInputRowSafe(row, useCompact) {
 				return nil, false
 			}
 			chunk = append(chunk, row.Item)
 		}
-		if p.MetaOnly {
+		if useCompact {
 			compact.Add(chunk)
 		} else {
 			all = append(all, chunk...)
@@ -545,9 +549,16 @@ func (s *Service) historyUserInputs(ctx context.Context, st conversationHistoryS
 		}
 	}
 	var index proto.UserInputIndex
-	if p.MetaOnly {
+	switch {
+	case useCompact:
 		index = compact.Index(h.History)
-	} else {
+	case p.Highlights:
+		positions := transcript.UserInputPositionsWithHighlights(all, p.MetaOnly, p.PendingToolUseIDs, p.StarredItemIDs)
+		if positions == nil {
+			positions = []proto.UserInputPosition{}
+		}
+		index = proto.UserInputIndex{Total: len(positions), Inputs: positions, History: h.History}
+	default:
 		positions := transcript.UserInputPositions(all)
 		if positions == nil {
 			positions = []proto.UserInputPosition{}

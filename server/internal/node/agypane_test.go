@@ -108,18 +108,18 @@ func TestAgyPaneUserImagesAndCheckpoints(t *testing.T) {
 	}
 	frozen := agyTestCall(t, node, "session.items", agyTestRow, map[string]any{"user_inputs": true, "before_seq": 2}).(proto.UserInputIndex)
 	wantFrozen := proto.UserInputPosition{ID: index.Inputs[0].ID, Seq: 1, Preview: "Look"}
-	if frozen.Total != 1 || frozen.Inputs[0] != wantFrozen || frozen.History != index.History {
+	if frozen.Total != 1 || !frozen.Inputs[0].Equal(wantFrozen) || frozen.History != index.History {
 		t.Fatalf("frozen user inputs: %+v", frozen)
 	}
 	compact := agyTestCall(t, node, "session.items", agyTestRow, map[string]any{"user_inputs": true, "meta_only": true}).(proto.UserInputIndex)
-	if compact.Total != index.Total || compact.History != index.History || compact.Inputs[0] != index.Inputs[0].WithoutExcerpts() ||
-		compact.Inputs[1] != index.Inputs[1].WithoutExcerpts() {
+	if compact.Total != index.Total || compact.History != index.History || !compact.Inputs[0].Equal(index.Inputs[0].WithoutExcerpts()) ||
+		!compact.Inputs[1].Equal(index.Inputs[1].WithoutExcerpts()) {
 		t.Fatalf("compact user inputs: %+v", compact)
 	}
 	previews := agyTestCall(t, node, proto.MethodSessionInputPreviews, agyTestRow, map[string]any{
 		"positions": []proto.UserInputRef{index.Inputs[0].Ref(), index.Inputs[1].Ref()}, "before_seq": 2,
 	}).(proto.InputPreviews)
-	if len(previews.Inputs) != 1 || previews.Inputs[0] != wantFrozen || previews.History != index.History {
+	if len(previews.Inputs) != 1 || !previews.Inputs[0].Equal(wantFrozen) || previews.History != index.History {
 		t.Fatalf("retired preview: %+v", previews)
 	}
 	window := agyTestCall(t, node, proto.MethodSessionItemsWindow, agyTestRow, map[string]any{

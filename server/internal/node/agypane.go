@@ -715,17 +715,20 @@ func agyOwnSteps(steps []agyStep) []agyStep {
 }
 
 type agyPageParams struct {
-	ItemID     string `json:"item_id"`
-	SinceSeq   int    `json:"since_seq"`
-	BeforeSeq  int    `json:"before_seq"`
-	AfterSeq   *int   `json:"after_seq"`
-	Limit      int    `json:"limit"`
-	Turns      int    `json:"turns"`
-	FromSeq    int    `json:"from_seq"`
-	ThroughSeq int    `json:"through_seq"`
-	UserInputs bool   `json:"user_inputs"`
-	MetaOnly   bool   `json:"meta_only"`
-	FoldWork   bool   `json:"fold_work"`
+	ItemID            string   `json:"item_id"`
+	SinceSeq          int      `json:"since_seq"`
+	BeforeSeq         int      `json:"before_seq"`
+	AfterSeq          *int     `json:"after_seq"`
+	Limit             int      `json:"limit"`
+	Turns             int      `json:"turns"`
+	FromSeq           int      `json:"from_seq"`
+	ThroughSeq        int      `json:"through_seq"`
+	UserInputs        bool     `json:"user_inputs"`
+	MetaOnly          bool     `json:"meta_only"`
+	Highlights        bool     `json:"highlights"`
+	PendingToolUseIDs []string `json:"pending_tool_use_ids,omitempty"`
+	StarredItemIDs    []string `json:"starred_item_ids,omitempty"`
+	FoldWork          bool     `json:"fold_work"`
 }
 
 func agyLightItems(items []proto.Item) []proto.Item {
@@ -785,6 +788,10 @@ func (h agyHistory) pageWith(p agyPageParams, id string, tv *toolViewTracker) an
 		items := h.items
 		if p.BeforeSeq > 0 {
 			items = items[:agyIndex(items, p.BeforeSeq)]
+		}
+		if p.Highlights {
+			inputs := transcript.UserInputPositionsWithHighlights(items, p.MetaOnly, p.PendingToolUseIDs, p.StarredItemIDs)
+			return proto.UserInputIndex{History: h.token, Inputs: inputs, Total: len(inputs)}
 		}
 		if p.MetaOnly {
 			var compact transcript.CompactInputIndex

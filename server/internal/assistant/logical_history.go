@@ -98,7 +98,7 @@ func (s *Service) logicalHistoryCall(ctx context.Context, st logicalConversation
 		return json.Marshal(h)
 	}
 	if p.UserInputs {
-		return s.logicalUserInputs(ctx, st, c, p.MetaOnly)
+		return s.logicalUserInputs(ctx, st, c, p.MetaOnly, p.Highlights, p.PendingToolUseIDs, p.StarredItemIDs)
 	}
 	page, err := s.logicalHistoryPage(ctx, st, c, p)
 	if err != nil {
@@ -500,7 +500,7 @@ func (s *Service) checkLogicalRead(ctx context.Context, st logicalConversationSt
 	return nil
 }
 
-func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, metaOnly bool) (json.RawMessage, error) {
+func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, metaOnly, highlights bool, pendingToolUseIDs, starredItemIDs []string) (json.RawMessage, error) {
 	out := proto.UserInputIndex{History: c.History, Inputs: []proto.UserInputPosition{}}
 	for _, seg := range visibleSegments(c) {
 		if seg.FrozenEnd != nil && *seg.FrozenEnd == 0 {
@@ -509,6 +509,15 @@ func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationS
 		params := map[string]any{"session_id": seg.SessionID, "user_inputs": true}
 		if metaOnly {
 			params["meta_only"] = true
+		}
+		if highlights {
+			params["highlights"] = true
+			if len(pendingToolUseIDs) > 0 {
+				params["pending_tool_use_ids"] = pendingToolUseIDs
+			}
+			if segStars := segmentStarredItemIDs(seg, starredItemIDs); len(segStars) > 0 {
+				params["starred_item_ids"] = segStars
+			}
 		}
 		if seg.FrozenEnd != nil {
 			// Scope excerpts as well as positions. The final visible input can have a reply in the private tail.

@@ -69,14 +69,14 @@ func TestRuntimeNavigationUsesBoundedSourceReads(t *testing.T) {
 	raw, err := nodeCall(t, n, "session.items", map[string]any{"session_id": sid, "user_inputs": true, "meta_only": true, "before_seq": 211})
 	var index proto.UserInputIndex
 	wantPositions := []proto.UserInputPosition{{ID: "first#0", Seq: 5}, {ID: "second#0", Seq: 210}}
-	if err != nil || json.Unmarshal(raw, &index) != nil || index.Total != 2 || !slices.Equal(index.Inputs, wantPositions) {
+	if err != nil || json.Unmarshal(raw, &index) != nil || index.Total != 2 || !slices.EqualFunc(index.Inputs, wantPositions, proto.UserInputPosition.Equal) {
 		t.Fatalf("runtime compact index %s, %v", raw, err)
 	}
 	raw, err = nodeCall(t, n, proto.MethodSessionInputPreviews, proto.InputPreviewRequest{SessionID: sid, History: index.History, BeforeSeq: 211,
 		Positions: []proto.UserInputRef{wantPositions[1].Ref(), wantPositions[0].Ref(), {ID: "latest#0", Seq: 1000}}})
 	var p proto.InputPreviews
 	want := []proto.UserInputPosition{{ID: "first#0", Seq: 5, Preview: "First question", Answer: "First answer"}, {ID: "second#0", Seq: 210, Attachments: 1}}
-	if err != nil || json.Unmarshal(raw, &p) != nil || !slices.Equal(p.Inputs, want) {
+	if err != nil || json.Unmarshal(raw, &p) != nil || !slices.EqualFunc(p.Inputs, want, proto.UserInputPosition.Equal) {
 		t.Fatalf("runtime previews %s, %v", raw, err)
 	}
 	if got := host.got("session.items"); len(got) != 5 || probes.Load() != 2 {

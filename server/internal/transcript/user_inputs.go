@@ -170,7 +170,8 @@ func inputIndexOrigin(it proto.Item) (ignore, otherExchange bool) {
 		it.Kind == proto.KindText && it.From == "" {
 		injected = prompts.ParseInjected(it.Text)
 	}
-	ignore = it.From != "" || it.Wake || it.SupervisionUser || source != nil || injected != nil
+	botmuxIgnored := it.Botmux != nil && (it.Botmux.Kind == proto.BotmuxTrigger || it.Botmux.SenderType == proto.BotmuxSenderBot)
+	ignore = it.From != "" || it.Wake || it.SupervisionUser || source != nil || injected != nil || botmuxIgnored
 	otherExchange = ignore && !it.Queued && !prompts.ContinuesOwnWork(injected) &&
 		(source == nil || source.Kind != proto.SourceAutoContinue)
 	return

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/conversationlog"
@@ -240,6 +241,46 @@ func (d *DB) PutConversationSummary(ctx context.Context, machine, session, histo
 		}
 		return err
 	})
+}
+
+// ConversationItemSummary holds lightweight per-item navigation metadata without decoding full bodies.
+type ConversationItemSummary struct {
+	Seq               int
+	TS                time.Time
+	SourceFingerprint string
+}
+
+// ConversationItemMeta fetches lightweight seq, timestamp, and source_fingerprint metadata for the named item IDs
+// in a single indexed query against durable conversation_items.
+func (d *DB) ConversationItemMeta(ctx context.Context, machine, session, history string, ids []string) (map[string]ConversationItemSummary, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT i.item_id, i.seq, i.payload
+		FROM conversation_items i
+		JOIN conversation_histories h USING(machine_id, session_id)
+		WHERE i.machine_id = $1 AND i.session_id = $2 AND h.history = $3 AND i.item_id = ANY($4)`,
+		machine, session, history, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]ConversationItemSummary, len(ids))
+	for rows.Next() {
+		var id string
+		var seq int
+		var raw []byte
+		if err := rows.Scan(&id, &seq, &raw); err != nil {
+			return nil, err
+		}
+		var meta struct {
+			TS                time.Time `json:"ts"`
+			SourceFingerprint string    `json:"source_fingerprint"`
+		}
+		_ = json.Unmarshal(raw, &meta)
+		out[id] = ConversationItemSummary{Seq: seq, TS: meta.TS, SourceFingerprint: meta.SourceFingerprint}
+	}
+	return out, rows.Err()
 }
 
 func (d *DB) ConversationItem(ctx context.Context, machine, session, history, id string) (*conversationlog.Item, error) {

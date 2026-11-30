@@ -26,7 +26,7 @@ func (s *Service) logicalInputPreviews(ctx context.Context, st logicalConversati
 	}
 	out := proto.InputPreviews{History: c.History, Inputs: []proto.UserInputPosition{}}
 	for _, seg := range visibleSegments(c) {
-		scoped := proto.InputPreviewRequest{SessionID: proto.NavigationSessionID(seg.SessionID)}
+		scoped := proto.InputPreviewRequest{SessionID: proto.NavigationSessionID(seg.SessionID), Highlights: p.Highlights}
 		if seg.FrozenEnd != nil {
 			scoped.BeforeSeq = *seg.FrozenEnd + 1
 		}

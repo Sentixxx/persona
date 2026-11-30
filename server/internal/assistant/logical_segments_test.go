@@ -112,7 +112,7 @@ func TestLogicalUserInputsKeepsExcerptsWithinVisibleSegments(t *testing.T) {
 		{ID: "segment:two:input#0", Seq: 7, Attachments: 2, Answer: "I see the files."},
 		{ID: "segment:two:legacy#0", Seq: 10},
 	}
-	if index.Total != len(want) || !slices.Equal(index.Inputs, want) || index.History != c.History {
+	if index.Total != len(want) || !slices.EqualFunc(index.Inputs, want, proto.UserInputPosition.Equal) || index.History != c.History {
 		t.Fatalf("user input index %+v, want %+v", index, want)
 	}
 }

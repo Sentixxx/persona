@@ -39,6 +39,41 @@ func TestSessionNavigationCompactIgnoresLegacyExcerpts(t *testing.T) {
 	}
 }
 
+func TestSessionNavigationHighlightsForwardsFlagAndPreservesMarks(t *testing.T) {
+	m := wireNode(t, func(params json.RawMessage) any {
+		var p map[string]json.RawMessage
+		if err := json.Unmarshal(params, &p); err != nil || string(p["user_inputs"]) != "true" ||
+			string(p["meta_only"]) != "true" || string(p["highlights"]) != "true" {
+			t.Errorf("highlights index params: %s", params)
+		}
+		return json.RawMessage(`{"total":2,"inputs":[{"id":"input#0","seq":7,"preview":"Q","marks":["needs_you","delivered"],"changed_files":3},{"id":"sup#0","seq":12,"preview":"Sup","marks":["error"],"origin":"supervision"}],"history":"h"}`)
+	})
+	w := navItemsRequest(t, m, "user_inputs=1&meta_only=1&highlights=1")
+	want := `{"total":2,"inputs":[{"id":"input#0","seq":7,"marks":["needs_you","delivered"],"changed_files":3},{"id":"sup#0","seq":12,"marks":["error"],"origin":"supervision"}],"history":"h"}`
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("got %d %s, want %s", w.Code, w.Body, want)
+	}
+}
+
+func TestSessionNavigationHighlightsPreviewForwardsFlag(t *testing.T) {
+	m := wireNodeRPC(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		if method != proto.MethodSessionInputPreviews {
+			t.Errorf("unexpected method %s", method)
+		}
+		var p proto.InputPreviewRequest
+		want := proto.InputPreviewRequest{SessionID: "s1", History: "h", Highlights: true, Positions: []proto.UserInputRef{{ID: "sup#0", Seq: 12}}}
+		if json.Unmarshal(params, &p) != nil || !reflect.DeepEqual(p, want) {
+			t.Errorf("preview params: %s", params)
+		}
+		return proto.InputPreviews{History: "h", Inputs: []proto.UserInputPosition{{ID: "sup#0", Seq: 12, Preview: "Release review", Answer: "Accepted"}}}, nil
+	})
+	w := navItemsRequest(t, m, "preview=12:sup%230&history=h&highlights=1")
+	want := `{"inputs":[{"id":"sup#0","seq":12,"preview":"Release review","answer":"Accepted"}],"history":"h"}`
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("got %d %s, want %s", w.Code, w.Body, want)
+	}
+}
+
 func TestSessionNavigationPreviewsAndTargetWindowWire(t *testing.T) {
 	const id = "segment:second:question#0"
 	m := wireNodeRPC(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
@@ -80,6 +115,8 @@ func TestSessionNavigationPreviewsAndTargetWindowWire(t *testing.T) {
 func TestSessionNavigationRejectsMalformedOrUnboundedQueries(t *testing.T) {
 	for _, query := range []string{
 		"meta_only=1", "user_inputs=1&meta_only=", "user_inputs=1&meta_only=1&meta_only=1",
+		"highlights=1", "user_inputs=1&highlights=", "user_inputs=1&highlights=1&highlights=1",
+		"around_seq=1&highlights=1", "preview=1:item&highlights=", "preview=1:item&highlights=1&highlights=1",
 		"preview=", "preview=%zz", "preview=40", "preview=0:item", "preview=-1:item", "preview=2147483647:item",
 		"preview=1:item&preview=1:item", "preview=1:" + strings.Repeat("a", proto.MaxNavigationID+1),
 		strings.Repeat("preview=1:item&", proto.MaxInputPreviews) + "preview=2:item",

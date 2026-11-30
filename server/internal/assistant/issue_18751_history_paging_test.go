@@ -358,7 +358,7 @@ func TestDurableHistoryUserInputsServedFromDBWhenFreshAndComplete(t *testing.T) 
 		t.Fatalf("meta_only user_inputs from DB failed: %v", err)
 	}
 	wantCompact := []proto.UserInputPosition{{ID: "u1#0", Seq: 1}, {ID: "u2#0", Seq: 5}}
-	if nodeCalls != 0 || compactIdx.History != "h1" || compactIdx.Total != 2 || !slices.Equal(compactIdx.Inputs, wantCompact) {
+	if nodeCalls != 0 || compactIdx.History != "h1" || compactIdx.Total != 2 || !slices.EqualFunc(compactIdx.Inputs, wantCompact, proto.UserInputPosition.Equal) {
 		t.Fatalf("meta_only DB hit mismatch: nodeCalls=%d idx=%+v", nodeCalls, compactIdx)
 	}
 
@@ -373,7 +373,7 @@ func TestDurableHistoryUserInputsServedFromDBWhenFreshAndComplete(t *testing.T) 
 		{ID: "u1#0", Seq: 1, Preview: "First question", Answer: "First answer"},
 		{ID: "u2#0", Seq: 5, Attachments: 1, Answer: "Saw the photo."},
 	}
-	if nodeCalls != 0 || fullIdx.History != "h1" || fullIdx.Total != 2 || !slices.Equal(fullIdx.Inputs, wantFull) {
+	if nodeCalls != 0 || fullIdx.History != "h1" || fullIdx.Total != 2 || !slices.EqualFunc(fullIdx.Inputs, wantFull, proto.UserInputPosition.Equal) {
 		t.Fatalf("full DB hit mismatch: nodeCalls=%d idx=%+v want=%+v", nodeCalls, fullIdx, wantFull)
 	}
 
@@ -483,7 +483,7 @@ func TestLogicalUserInputsServedFromDBAcrossFrozenAndActiveSegments(t *testing.T
 		{ID: "u1#0", Seq: 1},
 		{ID: "segment:two:u2#0", Seq: 7},
 	}
-	if nodeCalls != 0 || idx.Total != 2 || idx.History != c.History || !slices.Equal(idx.Inputs, want) {
+	if nodeCalls != 0 || idx.Total != 2 || idx.History != c.History || !slices.EqualFunc(idx.Inputs, want, proto.UserInputPosition.Equal) {
 		t.Fatalf("logical DB user_inputs mismatch: nodeCalls=%d idx=%+v want=%+v", nodeCalls, idx, want)
 	}
 }

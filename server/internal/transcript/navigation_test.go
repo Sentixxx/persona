@@ -74,13 +74,13 @@ func TestNavigationColdClaudeRewindAcrossWindows(t *testing.T) {
 	f := makeFile()
 	compact, err := f.CompactUserInputs(t.Context(), 0)
 	if err != nil || compact.History != want.History || compact.Total != 2 ||
-		compact.Inputs[0] != want.Inputs[0].WithoutExcerpts() || compact.Inputs[1] != want.Inputs[1].WithoutExcerpts() {
+		!compact.Inputs[0].Equal(want.Inputs[0].WithoutExcerpts()) || !compact.Inputs[1].Equal(want.Inputs[1].WithoutExcerpts()) {
 		t.Fatalf("cold branch index %+v, legacy %+v, %v", compact, want, err)
 	}
 	p, err := f.InputPreviews(t.Context(), proto.InputPreviewRequest{Positions: []proto.UserInputRef{
 		{ID: "gone#0", Seq: 3}, {ID: "keep#0", Seq: 1},
 	}})
-	if err != nil || !slices.Equal(p.Inputs, want.Inputs[:1]) || p.History != want.History {
+	if err != nil || !slices.EqualFunc(p.Inputs, want.Inputs[:1], proto.UserInputPosition.Equal) || p.History != want.History {
 		t.Fatalf("cold branch previews %+v, %v", p, err)
 	}
 	win, err := f.ItemsWindow(t.Context(), proto.ItemsWindowRequest{FromSeq: 1, ThroughSeq: 4})
@@ -88,7 +88,7 @@ func TestNavigationColdClaudeRewindAcrossWindows(t *testing.T) {
 		t.Fatalf("cold branch window %+v, %v", win, err)
 	}
 	legacy, err := f.UserInputs(t.Context(), 0)
-	if err != nil || legacy.History != want.History || !slices.Equal(legacy.Inputs, want.Inputs) {
+	if err != nil || legacy.History != want.History || !slices.EqualFunc(legacy.Inputs, want.Inputs, proto.UserInputPosition.Equal) {
 		t.Fatalf("backfill after navigation changed legacy history: %+v, %v", legacy, err)
 	}
 }
@@ -116,7 +116,7 @@ func TestNavigationColdCodexCompactionAndDuplicateItems(t *testing.T) {
 	}
 	base := f.base
 	index, err := f.CompactUserInputs(t.Context(), 0)
-	if err != nil || index.Total != 24 || index.Inputs[0] != (proto.UserInputPosition{ID: "u-1#0", Seq: 3}) {
+	if err != nil || index.Total != 24 || !index.Inputs[0].Equal(proto.UserInputPosition{ID: "u-1#0", Seq: 3}) {
 		t.Fatalf("compact Codex index %+v, %v", index, err)
 	}
 	previews, err := f.InputPreviews(t.Context(), proto.InputPreviewRequest{Positions: []proto.UserInputRef{

@@ -2,6 +2,7 @@ package proto
 
 import (
 	"math"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -19,7 +20,69 @@ const (
 	MaxNavigationSeq     = math.MaxInt32 - 1
 	MaxNavigationID      = 512
 	MaxNavigationHistory = 256
+
+	// Timeline highlight marks carried on UserInputPosition.Marks when highlights=1 is requested.
+	// Priority order matches HighlightMarkOrder: needs_you > error > interrupted > starred > decision > delivered.
+	MarkNeedsYou    = "needs_you"
+	MarkError       = "error"
+	MarkInterrupted = "interrupted"
+	MarkStarred     = "starred"
+	MarkDecision    = "decision"
+	MarkDelivered   = "delivered"
+
+	// Timeline non-user turn origins carried on UserInputPosition.Origin when highlights=1 is requested.
+	// Empty means a genuine user-authored input.
+	OriginSupervision   = "supervision"
+	OriginScheduledTask = "scheduled_task"
+	OriginConversation  = "conversation"
+	OriginExtension     = "extension"
+	OriginSystem        = "system"
 )
+
+// HighlightMarkOrder defines the canonical priority order of timeline highlight marks.
+var HighlightMarkOrder = []string{
+	MarkNeedsYou,
+	MarkError,
+	MarkInterrupted,
+	MarkStarred,
+	MarkDecision,
+	MarkDelivered,
+}
+
+// MergeHighlightMarks returns the union of dst and add in canonical priority order without duplicates.
+// Unknown empty strings are ignored; unknown non-empty values are preserved after known marks for forward compatibility.
+func MergeHighlightMarks(dst []string, add ...string) []string {
+	if len(dst) == 0 && len(add) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(dst)+len(add))
+	var extras []string
+	consider := func(m string) {
+		if m == "" || seen[m] {
+			return
+		}
+		seen[m] = true
+		if !slices.Contains(HighlightMarkOrder, m) {
+			extras = append(extras, m)
+		}
+	}
+	for _, m := range dst {
+		consider(m)
+	}
+	for _, m := range add {
+		consider(m)
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for _, m := range HighlightMarkOrder {
+		if seen[m] {
+			out = append(out, m)
+		}
+	}
+	return append(out, extras...)
+}
 
 // UserInputItemID is the opaque item identity carried by a navigation position.
 type UserInputItemID string
@@ -33,21 +96,38 @@ type UserInputRef struct {
 	Seq int             `json:"seq"`
 }
 
-// UserInputPosition identifies one genuine input and carries optional excerpts for navigation.
+// UserInputPosition identifies one genuine input (or, with highlights=1, a visible important non-user turn)
+// and carries optional excerpts and highlight metadata for navigation.
 type UserInputPosition struct {
-	ID          string `json:"id"`
-	Seq         int    `json:"seq"`
-	Preview     string `json:"preview,omitempty"`
-	Answer      string `json:"answer,omitempty"`
-	Attachments int    `json:"attachments,omitempty"`
+	ID           string   `json:"id"`
+	Seq          int      `json:"seq"`
+	Preview      string   `json:"preview,omitempty"`
+	Answer       string   `json:"answer,omitempty"`
+	Attachments  int      `json:"attachments,omitempty"`
+	Marks        []string `json:"marks,omitempty"`
+	Origin       string   `json:"origin,omitempty"`
+	ChangedFiles int      `json:"changed_files,omitempty"`
 }
 
 func (p UserInputPosition) Ref() UserInputRef {
 	return UserInputRef{ID: UserInputItemID(p.ID), Seq: p.Seq}
 }
 
+func (p UserInputPosition) Equal(other UserInputPosition) bool {
+	return p.ID == other.ID && p.Seq == other.Seq &&
+		p.Preview == other.Preview && p.Answer == other.Answer &&
+		p.Attachments == other.Attachments && p.Origin == other.Origin &&
+		p.ChangedFiles == other.ChangedFiles && slices.Equal(p.Marks, other.Marks)
+}
+
 func (p UserInputPosition) WithoutExcerpts() UserInputPosition {
-	return UserInputPosition{ID: p.ID, Seq: p.Seq}
+	return UserInputPosition{
+		ID:           p.ID,
+		Seq:          p.Seq,
+		Marks:        slices.Clone(p.Marks),
+		Origin:       p.Origin,
+		ChangedFiles: p.ChangedFiles,
+	}
 }
 
 // UserInputIndex is the temporary web count/position contract. The richer #2071 API supersedes it when merged.
@@ -59,10 +139,11 @@ type UserInputIndex struct {
 
 // InputPreviewRequest reads exact positions in a source. BeforeSeq is the exclusive end of a frozen segment.
 type InputPreviewRequest struct {
-	SessionID NavigationSessionID `json:"session_id"`
-	Positions []UserInputRef      `json:"positions"`
-	BeforeSeq int                 `json:"before_seq,omitempty"`
-	History   string              `json:"history,omitempty"`
+	SessionID  NavigationSessionID `json:"session_id"`
+	Positions  []UserInputRef      `json:"positions"`
+	BeforeSeq  int                 `json:"before_seq,omitempty"`
+	History    string              `json:"history,omitempty"`
+	Highlights bool                `json:"highlights,omitempty"`
 }
 
 func (p InputPreviewRequest) Valid() bool {

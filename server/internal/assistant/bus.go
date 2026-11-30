@@ -950,10 +950,29 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				finish := s.beginPlacementBind(ctx, machine, p.Params)
 				defer func() { raw, _ := reply.(json.RawMessage); finish(raw) }()
 			}
+			var highlightReq highlightRequestParams
+			var highlightOn bool
+			if p.Method == DeviceSessionItems {
+				if hp, ok := parseHighlightRequest(p.Params); ok {
+					highlightReq, highlightOn = hp, true
+					if enriched := s.prepareHighlightParams(pre, machine, hp, p.Params); len(enriched) != len(p.Params) || string(enriched) != string(p.Params) {
+						p.Params = enriched
+						if re, err := json.Marshal(p); err == nil {
+							params = re
+						}
+					}
+				}
+			}
 			if out, handled, err := s.logicalCall(context.WithValue(pre, logicalTransportKey{}, p), machine, p.Method, p.Params); handled {
+				if err == nil && highlightOn {
+					out = s.overlayTimelineHighlights(pre, machine, highlightReq.SessionID, out)
+				}
 				return out, entryDeadline(pre, err)
 			}
 			if out, handled, err := s.historyCall(pre, machine, p.Method, p.Params); handled {
+				if err == nil && highlightOn {
+					out = s.overlayTimelineHighlights(pre, machine, highlightReq.SessionID, out)
+				}
 				return out, entryDeadline(pre, err)
 			}
 		}
@@ -964,6 +983,16 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				if p.Method != "session.unwatch" {
 					if err := s.conversationParamsAvailable(ctx, d.Canonical(p.MachineID), p.Params); err != nil {
 						return nil, err
+					}
+				}
+			}
+			if err == nil && (method == devicewire.MethodCall || method == devicewire.MethodReadCall) {
+				var p devicewire.NodeCall
+				if json.Unmarshal(params, &p) == nil && p.Method == DeviceSessionItems {
+					if hp, ok := parseHighlightRequest(p.Params); ok {
+						if raw, ok := out.(json.RawMessage); ok {
+							out = s.overlayTimelineHighlights(ctx, d.Canonical(p.MachineID), hp.SessionID, raw)
+						}
 					}
 				}
 			}

@@ -2279,8 +2279,8 @@ clients' fallbacks are in [counts.md](counts.md); the hub's part is its "The hub
 | GET | `/api/v1/sessions/{mid}/{sid}/items?strict=1&before_seq=&limit=80&lazy_images=1` | Private CLI export's backward page. The hub forwards `strict_read: true` with `session.items` and requires the node to acknowledge it. A node reading its local transcript first opens the source and propagates refresh failures. The successful page includes `strict_read: true`, `history` when the source has recorded lines, and `from_seq` / `to_seq` as its coverage. The first page's `to_seq` is the snapshot high-water mark. For an earlier page `to_seq` is `before_seq-1`. `from_seq` is zero when there is no earlier page, otherwise one less than the first item's sequence. Same-sequence siblings remain together. A node or runtime that cannot acknowledge the request gets `409 node_outdated`; an older hub's response without the acknowledgment cannot be treated as a fresh read. |
 | GET | `/api/v1/sessions/{mid}/{sid}/items/{item id}/full?strict=1` | Export's full item uses the same fresh-source requirement. It returns the normal item with `strict_read: true` and `source_text_bytes`, the node's full text size before hub presentation transforms. A missing acknowledgment is refused the same way as for the strict page. |
 | GET | `/api/v1/sessions/{mid}/{sid}/items?user_inputs=1` | Web navigation index (#2338, #15335). `{total, inputs:[{id,seq,preview?,answer?,attachments?}], history}` lists genuine human inputs oldest first across the conversation, independently of page cursors. Text and image siblings share one position. Genuine queued inputs and user-authored contexts count. System deliveries, supervision, scheduled and wake inputs, and tool results are excluded. `preview` is the first nonblank query line outside quote blocks and context wrappers, capped at 100 Unicode code points including any ellipsis. `answer` is up to 180 code points of plain assistant prose from that exchange, with Markdown formatting, comments, code blocks and tool data removed. `attachments` counts the input's files and images when the cleaned query body is empty. Empty excerpts and zero counts are omitted. The response contains no full message bodies, attachment paths from markup or image bytes. Excerpts are computed locally without model calls. An incomplete or rewritten read returns an error. Older nodes with index support return `id` and `seq` alone. Clients can use loaded history when index mode is unavailable. |
-| GET | `/api/v1/sessions/{mid}/{sid}/items?user_inputs=1&meta_only=1` | Compact index `{total,inputs:[{id,seq}],history}` for all visible user-input positions. See "Chat navigation reads". |
-| GET | `/api/v1/sessions/{mid}/{sid}/items?preview=42:turn%230&history=` | Excerpts for up to 16 exact input positions, `{inputs:[{id,seq,preview?,answer?,attachments?}],history}`. Repeat `preview` for each position. See "Chat navigation reads". |
+| GET | `/api/v1/sessions/{mid}/{sid}/items?user_inputs=1&meta_only=1` | Compact index `{total,inputs:[{id,seq,marks?,origin?,changed_files?}],history}` for all visible user-input positions. Optional `highlights=1` attaches deterministic turn highlight metadata and visible important non-user turns. See "Chat navigation reads". |
+| GET | `/api/v1/sessions/{mid}/{sid}/items?preview=42:turn%230&history=` | Excerpts for up to 16 exact input positions, `{inputs:[{id,seq,preview?,answer?,attachments?}],history}`. Repeat `preview` for each position; optional `highlights=1` also serves excerpts for visible highlighted non-user positions. See "Chat navigation reads". |
 | GET | `/api/v1/sessions/{mid}/{sid}/items?around_seq=42&radius=40&history=` | Direct history window `{items,history,from_seq,to_seq,has_more,more_after}` with cursors on both sides. See "Chat navigation reads". |
 | GET | `/api/v1/sessions/{mid}/{sid}/items/{item id}/image` | The raw bytes of an item's image (Content-Type is the image type, cacheable forever); the item id contains `#` and must be percent-encoded |
 | GET | `/api/v1/sessions/{mid}/{sid}/items/{item id}/visualization` | A Codex visualization item's self-contained HTML fragment (`text/html; charset=utf-8`, cacheable forever, at most 1 MiB; #10321). The node only serves files under its visualizations tree that belong to this session (symlinks resolved), and clients run the fragment in their offline HTML sandbox with no bridge |
@@ -4739,13 +4739,25 @@ page, request excerpts when needed, and open a conversation at a chosen position
 - **Compact index.** `user_inputs=1&meta_only=1` counts the same genuine inputs as `user_inputs=1` and returns their
   `id` and `seq` oldest first. `total` counts the whole visible conversation independently of chat paging and the
   viewport. A successful response includes every position. An incomplete source read fails with a non-success status.
-  Nodes use the same input classification in both modes. Transcript nodes can build the cold prefix from input
-  and branch records without filling the chat page cache. Runtime sessions can reduce one native page at a time.
-  A hub talking to an older node accepts its complete legacy index and strips its excerpts. A node without any
-  input-index support still yields the existing fallback to questions loaded in chat.
+  Nodes use the same input classification in both modes (excluding automated triggers and bot-sent BotMux turns).
+  Transcript nodes can build the cold prefix from input and branch records without filling the chat page cache.
+  Runtime sessions can reduce one native page at a time. A hub talking to an older node accepts its complete legacy
+  index and strips its excerpts. A node without any input-index support still yields the existing fallback to questions
+  loaded in chat.
+- **Timeline highlights (`highlights=1`).** When `highlights=1` is passed alongside `user_inputs=1` (opt-in behind the
+  assistant-scoped `timeline_highlights` Labs toggle, default `false`), each position may carry additive optional
+  `marks` (canonical priority order: `needs_you`, `error`, `interrupted`, `starred`, `decision`, `delivered`),
+  `origin` (`supervision`, `scheduled_task`, `conversation`, `extension`, `system`; omitted for genuine user inputs),
+  and `changed_files` (count of uniquely edited files in the turn). Marks are derived deterministically from structured
+  transcript and manager state without calling a model; failing tool results (`tool_result.is_error`, `fold.errors`)
+  never produce `error`, and silently folded background rounds never enter the index. Visible non-user turns that hit
+  an important mark enter with their `origin`, and `preview=<seq>:<id>&highlights=1` serves excerpts for those
+  positions. When `highlights=1` is omitted, servers and nodes perform no highlight scan. Older clients ignore unknown
+  fields, and older nodes still receive manager-side overlays (`needs_you`, `starred`, historical `decision`, and feed
+  `delivered` marks).
 - **Previews.** Repeat `preview=<seq>:<item id>` for 1–16 distinct positions returned by the index. Percent-encode
   the value, including any `#` in the ID. The first colon separates the sequence from the opaque ID. Missing,
-  automated and stale positions are omitted. Excerpts use the same 100- and 180-code-point limits as the legacy
+  automated (unless `highlights=1` is set) and stale positions are omitted. Excerpts use the same 100- and 180-code-point limits as the legacy
   index. The answer can be shorter or absent if it is outside the first 128 source lines of the requested exchange.
   Replies stop at the next exchange or the exclusive source bound, whichever comes first. Only the requested
   positions produce excerpts. Results are in ascending sequence order.

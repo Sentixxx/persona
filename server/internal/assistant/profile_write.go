@@ -27,22 +27,23 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var in struct {
 		Settings
-		ConversationTagFilters   json.RawMessage `json:"conversation_tag_filters"`
-		ExpectedWorkGuide        *bool           `json:"expected_work_guide"`
-		ExpectedTodosV2          *bool           `json:"expected_todos_v2"`
-		ExpectedIntegrationsV2   *bool           `json:"expected_integrations_v2"`
-		ExpectedAgentsHighlights *bool           `json:"expected_agents_highlights"`
-		WorkspaceRulesPatch      json.RawMessage `json:"workspace_rules"`
-		Permission               json.RawMessage `json:"default_permission_mode"`
-		Readonly                 json.RawMessage `json:"readonly_mode"`
-		OrchestrationPolicyRaw   json.RawMessage `json:"orchestration_policy"`
-		MinutesRetention         json.RawMessage `json:"minutes_days"`
-		TranscriptionMode        json.RawMessage `json:"meeting_transcription_default"`
-		Glossary                 json.RawMessage `json:"meeting_glossary"`
-		TranscriptionExtension   json.RawMessage `json:"meeting_transcription_extension"`
-		DictationMode            json.RawMessage `json:"dictation_transcription_mode"`
-		DictationExtension       json.RawMessage `json:"dictation_transcription_extension"`
-		TodosV2QuietHoursPatch   json.RawMessage `json:"todos_v2_quiet_hours"`
+		ConversationTagFilters     json.RawMessage `json:"conversation_tag_filters"`
+		ExpectedWorkGuide          *bool           `json:"expected_work_guide"`
+		ExpectedTodosV2            *bool           `json:"expected_todos_v2"`
+		ExpectedIntegrationsV2     *bool           `json:"expected_integrations_v2"`
+		ExpectedAgentsHighlights   *bool           `json:"expected_agents_highlights"`
+		ExpectedTimelineHighlights *bool           `json:"expected_timeline_highlights"`
+		WorkspaceRulesPatch        json.RawMessage `json:"workspace_rules"`
+		Permission                 json.RawMessage `json:"default_permission_mode"`
+		Readonly                   json.RawMessage `json:"readonly_mode"`
+		OrchestrationPolicyRaw     json.RawMessage `json:"orchestration_policy"`
+		MinutesRetention           json.RawMessage `json:"minutes_days"`
+		TranscriptionMode          json.RawMessage `json:"meeting_transcription_default"`
+		Glossary                   json.RawMessage `json:"meeting_glossary"`
+		TranscriptionExtension     json.RawMessage `json:"meeting_transcription_extension"`
+		DictationMode              json.RawMessage `json:"dictation_transcription_mode"`
+		DictationExtension         json.RawMessage `json:"dictation_transcription_extension"`
+		TodosV2QuietHoursPatch     json.RawMessage `json:"todos_v2_quiet_hours"`
 	}
 	var raw json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
@@ -79,7 +80,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		in.TodosV2AutoSeen != "" || in.TodosV2PendingReviewSLAHours != nil ||
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
 		in.TodosV2QuietHoursPatch != nil || in.TodosV2DigestWindowMinutes != nil ||
-		in.IntegrationsV2 != nil || in.AgentsHighlights != nil || in.MemoryExtensionStandingBytes != nil ||
+		in.IntegrationsV2 != nil || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.MemoryExtensionStandingBytes != nil ||
 		in.MemoryDreaming != nil) && !s.explicitSettingsTarget(w, r) {
 		return
 	}
@@ -335,6 +336,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	errTodosV2Changed := errors.New("todos_v2 setting changed")
 	errIntegrationsV2Changed := errors.New("integrations_v2 setting changed")
 	errAgentsHighlightsChanged := errors.New("agents_highlights setting changed")
+	errTimelineHighlightsChanged := errors.New("timeline_highlights setting changed")
 	var labsSeenChanged bool
 	var beforeTodoSettings Settings
 	saved, err := s.updateSettings(ctx, func(v *Settings) error {
@@ -354,6 +356,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.AgentsHighlights != nil && in.ExpectedAgentsHighlights != nil && *in.ExpectedAgentsHighlights != v.agentsHighlightsOn() {
 			return errAgentsHighlightsChanged
+		}
+		if in.TimelineHighlights != nil && in.ExpectedTimelineHighlights != nil && *in.ExpectedTimelineHighlights != v.timelineHighlightsOn() {
+			return errTimelineHighlightsChanged
 		}
 		if len(in.WorkspaceRulesPatch) > 0 {
 			rules, err := workspacenaming.Patch(v.WorkspaceRules, in.WorkspaceRulesPatch)
@@ -497,6 +502,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.AgentsHighlights != nil {
 			v.AgentsHighlights = in.AgentsHighlights
 		}
+		if in.TimelineHighlights != nil {
+			v.TimelineHighlights = in.TimelineHighlights
+		}
 		if in.MemoryExtensionStandingBytes != nil {
 			v.MemoryExtensionStandingBytes = in.MemoryExtensionStandingBytes
 		}
@@ -637,7 +645,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, errGuideChanged) || errors.Is(err, errTodosV2Changed) || errors.Is(err, errIntegrationsV2Changed) || errors.Is(err, errAgentsHighlightsChanged) {
+		if errors.Is(err, errGuideChanged) || errors.Is(err, errTodosV2Changed) || errors.Is(err, errIntegrationsV2Changed) || errors.Is(err, errAgentsHighlightsChanged) || errors.Is(err, errTimelineHighlightsChanged) {
 			apierr.WriteCode(w, http.StatusConflict, "configuration_conflict", err)
 			return
 		}
@@ -661,7 +669,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if todoProjectionChanged || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
 		saved.todosV2QuietHours() != beforeTodoSettings.todosV2QuietHours() ||
 		saved.todosV2DigestWindowMinutes() != beforeTodoSettings.todosV2DigestWindowMinutes() ||
-		saved.agentsHighlightsOn() != beforeTodoSettings.agentsHighlightsOn() {
+		saved.agentsHighlightsOn() != beforeTodoSettings.agentsHighlightsOn() ||
+		saved.timelineHighlightsOn() != beforeTodoSettings.timelineHighlightsOn() {
 		s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
 			Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
 		})

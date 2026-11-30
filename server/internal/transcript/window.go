@@ -504,7 +504,7 @@ func (f *File) loadOlder() int64 {
 	if f.tree == nil {
 		f.tree = &branchTree{}
 	}
-	if f.coldInputs != nil {
+	if f.coldInputs != nil || f.coldHighlights != nil {
 		older = withoutLines(older, f.tree.hidden)
 	} else if len(f.tree.prepend(pre.recs)) > 0 || len(pre.hidden) > 0 {
 		older = withoutLines(older, f.tree.hidden)
@@ -514,6 +514,7 @@ func (f *File) loadOlder() int64 {
 	f.base = b - 1
 	if f.base == 0 {
 		f.coldInputs = nil
+		f.coldHighlights = nil
 	}
 	if f.base == 0 && !f.partialMeta {
 		f.win = nil
