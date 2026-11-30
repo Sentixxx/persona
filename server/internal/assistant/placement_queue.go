@@ -46,6 +46,9 @@ const (
 	placementBodyLimit    = 16 << 10
 	placementIdleSweep    = time.Minute
 
+	placementAssignRPCBudgetDefault = 8 * time.Second
+	placementAssignRetryAfter       = 250 * time.Millisecond
+
 	placementMaxCapabilities = 16
 	placementMaxCandidates   = 32
 	placementMaxTagRunes     = 64
@@ -72,13 +75,16 @@ type taskPlacementWait struct {
 
 // placementSchedulerBook holds short-TTL active scheduler leases and coordinates fallback sweeps.
 type placementSchedulerBook struct {
-	mu          sync.Mutex
-	leases      map[string]time.Time // extension id -> lease expiry
-	wake        chan struct{}
-	now         func() time.Time // tests override clock without sleeps
-	inFlight    map[string]bool  // todo_id currently executing fallback
-	manualSweep bool             // tests disable automatic background goroutine when placementFallbackLoop is not running
-	loopRunning atomic.Bool
+	mu              sync.Mutex
+	leases          map[string]time.Time // extension id -> lease expiry
+	verdicts        map[string]map[string]placementMachineVerdict
+	audit           []placementAuditEntry
+	assignRPCBudget time.Duration
+	wake            chan struct{}
+	now             func() time.Time // tests override clock without sleeps
+	inFlight        map[string]bool  // todo_id currently executing fallback
+	manualSweep     bool             // tests disable automatic background goroutine when placementFallbackLoop is not running
+	loopRunning     atomic.Bool
 }
 
 type placementEventPublisher interface {
@@ -125,6 +131,9 @@ func (s *Service) touchPlacementLease(extID string, now time.Time) time.Time {
 	if s.placementSched.leases == nil {
 		s.placementSched.leases = map[string]time.Time{}
 	}
+	if previous, ok := s.placementSched.leases[extID]; !ok || !previous.After(now) {
+		delete(s.placementSched.verdicts, extID)
+	}
 	s.placementSched.leases[extID] = exp
 	s.placementSched.mu.Unlock()
 	return exp
@@ -138,6 +147,7 @@ func (s *Service) hasActivePlacementLease(now time.Time) bool {
 	for id, exp := range s.placementSched.leases {
 		if !exp.After(now) {
 			delete(s.placementSched.leases, id)
+			delete(s.placementSched.verdicts, id)
 			continue
 		}
 		active = true
@@ -890,12 +900,57 @@ type placementHTTPError struct {
 func (e *placementHTTPError) Error() string { return e.err.Error() }
 func (e *placementHTTPError) Unwrap() error { return e.err }
 
+type placementAssignBudgetKey struct{}
+
+type placementAssignBudgetState struct {
+	parent context.Context
+	budget time.Duration
+}
+
+func (s *Service) placementAssignBudgetContext(ctx context.Context) (context.Context, context.CancelFunc, time.Duration) {
+	if state, ok := ctx.Value(placementAssignBudgetKey{}).(placementAssignBudgetState); ok {
+		return ctx, func() {}, state.budget
+	}
+	budget := placementAssignRPCBudgetDefault
+	s.placementSched.mu.Lock()
+	if s.placementSched.assignRPCBudget > 0 {
+		budget = s.placementSched.assignRPCBudget
+	}
+	s.placementSched.mu.Unlock()
+	bounded, cancel := context.WithTimeout(ctx, budget)
+	state := placementAssignBudgetState{parent: ctx, budget: budget}
+	return context.WithValue(bounded, placementAssignBudgetKey{}, state), cancel, budget
+}
+
+func placementAssignRequestContext(ctx context.Context) context.Context {
+	if state, ok := ctx.Value(placementAssignBudgetKey{}).(placementAssignBudgetState); ok {
+		return state.parent
+	}
+	return ctx
+}
+
+func placementNodeRPCTimeout(machine string, budget time.Duration) *placementHTTPError {
+	return &placementHTTPError{status: http.StatusServiceUnavailable, code: "node_rpc_timeout",
+		err: fmt.Errorf("node RPC to machine %q exceeded the %s assignment budget", machine, budget),
+		extra: map[string]any{
+			"machine": machine, "retry_after_ms": placementAssignRetryAfter.Milliseconds(),
+		}}
+}
+
+func placementAssignRPCError(ctx context.Context, machine string, budget time.Duration, cause error) error {
+	if ctx.Err() != nil || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled) {
+		return placementNodeRPCTimeout(machine, budget)
+	}
+	return nil
+}
+
 type placementAssignResult struct {
-	PlanID      string `json:"plan_id"`
-	TodoID      string `json:"todo_id"`
-	Machine     string `json:"machine"`
-	Cwd         string `json:"cwd"`
-	PlacementID string `json:"placement_id"`
+	PlanID      string   `json:"plan_id"`
+	TodoID      string   `json:"todo_id"`
+	Machine     string   `json:"machine"`
+	Cwd         string   `json:"cwd"`
+	PlacementID string   `json:"placement_id"`
+	Warnings    []string `json:"warnings,omitempty"`
 }
 
 // assignPendingPlacement verifies every kernel hard constraint and atomically claims an admission slot (claimIfAllowed)
@@ -910,6 +965,8 @@ func (s *Service) assignPendingPlacement(
 	reasonKey, reason string,
 	audit *placement,
 ) (*placementAssignResult, error) {
+	ctx, cancel, _ := s.placementAssignBudgetContext(ctx)
+	defer cancel()
 	allowHubFallback := false
 	if m, ok := s.machineByName(ctx, targetMachine); ok && s.isHubDevice(ctx, m) && (pt.PlacementConstraints == nil || !pt.PlacementConstraints.RequireHub) {
 		allowHubFallback = !s.hasOnlineNonHubEligibleForHardConstraints(ctx, pt)
@@ -928,6 +985,12 @@ func (s *Service) assignPendingPlacementWith(
 	audit *placement,
 	allowHubFallback bool,
 ) (*placementAssignResult, error) {
+	ctx, cancel, budget := s.placementAssignBudgetContext(ctx)
+	defer cancel()
+	requestCtx := placementAssignRequestContext(ctx)
+	if timeout := placementAssignRPCError(ctx, targetMachine, budget, nil); timeout != nil {
+		return nil, timeout
+	}
 	m, ok := s.machineByName(ctx, targetMachine)
 	if !ok {
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "unknown_machine",
@@ -937,7 +1000,13 @@ func (s *Service) assignPendingPlacementWith(
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "machine_offline",
 			err: machineOffline(firstNonEmpty(m.Name, m.ID))}
 	}
+	if err := s.enforcePlacementMachineVerdict(ctx, &pt, m.ID, false); err != nil {
+		return nil, err
+	}
 	if hitKey, _, err := s.machineMatchesPlacementConstraintsWith(ctx, pt, m, allowHubFallback); err != nil {
+		if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
+			return nil, timeout
+		}
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "constraint_violated", err: err,
 			extra: map[string]any{"constraint": hitKey}}
 	}
@@ -961,6 +1030,9 @@ func (s *Service) assignPendingPlacementWith(
 		}
 		if candidate.Cwd != "" && !candidate.backendWorkspace() {
 			if status := s.taskDirectoryStatus(ctx, m.ID, candidate.Cwd); status != "" {
+				if status == "node_rpc_timeout" {
+					return nil, placementNodeRPCTimeout(m.ID, budget)
+				}
 				return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: status,
 					err: i18n.Err("assistant-tasks.placement_"+status, i18n.Args{
 						"directory": candidate.Cwd, "machine": firstNonEmpty(m.Name, m.ID),
@@ -977,6 +1049,9 @@ func (s *Service) assignPendingPlacementWith(
 	own := candidate.launchPick()
 	fit, fitParams, fitOK, err := s.resolveFitPlanTask(ctx, &candidate)
 	if err != nil {
+		if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
+			return nil, timeout
+		}
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
 	}
 	resolvedLauncher := candidate.Launcher
@@ -990,6 +1065,9 @@ func (s *Service) assignPendingPlacementWith(
 		}
 		if candidate.Readonly {
 			if err := s.readonlyLauncherRefusal(ctx, m, fitParams, fit); err != nil {
+				if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
+					return nil, timeout
+				}
 				return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
 			}
 		}
@@ -1030,13 +1108,20 @@ func (s *Service) assignPendingPlacementWith(
 	// Name the resolved launcher, not the task's possibly empty field: a default-launcher task must never format a
 	// blank launcher in fixed_launcher_unhealthy.
 	checkedLauncher := s.startLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher))
-	if r, bad := s.launcherUnusableNow(ctx, m.ID, checkedLauncher); bad {
+	r, bad := s.launcherUnusableNow(ctx, m.ID, checkedLauncher)
+	if timeout := placementAssignRPCError(ctx, m.ID, budget, nil); timeout != nil {
+		return nil, timeout
+	}
+	if bad {
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable",
 			err: i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{
 				"machine": m.ID, "launcher": checkedLauncher, "reason": r.Error,
 			})}
 	}
 	if err := s.resolveTaskWorkspace(ctx, &candidate); err != nil {
+		if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
+			return nil, timeout
+		}
 		code := "workspace_unavailable"
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == "scratch_unsupported" {
@@ -1045,6 +1130,9 @@ func (s *Service) assignPendingPlacementWith(
 		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: code, err: err}
 	}
 	s.resolveTaskRepo(ctx, &candidate)
+	if timeout := placementAssignRPCError(ctx, m.ID, budget, nil); timeout != nil {
+		return nil, timeout
+	}
 
 	pl := audit
 	if pl == nil {
@@ -1082,6 +1170,9 @@ func (s *Service) assignPendingPlacementWith(
 		var violation *i18n.Message
 		release, violation = s.claimIfAllowed(context.WithValue(ctx, placementKey{}, pl), m.ID, direction, lim)
 		if violation != nil {
+			if timeout := placementAssignRPCError(ctx, m.ID, budget, nil); timeout != nil {
+				return nil, timeout
+			}
 			return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "admission_refused",
 				err: s.admissionRefused(context.WithValue(ctx, placementKey{}, pl), m.ID, direction, violation)}
 		}
@@ -1098,6 +1189,15 @@ func (s *Service) assignPendingPlacementWith(
 		s.logf("task %s: placement queue: read prerequisites: %v", pt.TodoID, readinessErr)
 	}
 	blocked := readinessErr != nil || !readiness.ready()
+	// The bounded context ends before the CAS commit. A late timeout must never turn a committed assignment into a 503
+	// or leave a launch running behind that response; once the CAS starts, its outcome is authoritative.
+	if timeout := placementAssignRPCError(ctx, m.ID, budget, nil); timeout != nil {
+		return nil, timeout
+	}
+	if err := s.enforcePlacementMachineVerdict(ctx, &candidate, m.ID, false); err != nil {
+		return nil, err
+	}
+	ctx = requestCtx
 
 	wasRetry := false
 	casResult := "not_pending"
@@ -1124,6 +1224,8 @@ func (s *Service) assignPendingPlacementWith(
 		}
 		wasRetry = live.Queue.Retry
 		live.Machine = candidate.Machine
+		live.ForceMachine = candidate.ForceMachine
+		live.ForceReason = candidate.ForceReason
 		live.Cwd = candidate.Cwd
 		live.Repo = candidate.Repo
 		live.Workspace = candidate.Workspace
@@ -1178,6 +1280,7 @@ func (s *Service) assignPendingPlacementWith(
 			Machine:     m.ID,
 			Cwd:         assignedCwd,
 			PlacementID: pl.ID,
+			Warnings:    slices.Clone(candidate.schedulerWarnings),
 		}, nil
 	}
 	s.logf("task %s: placement queue: assigned to %s (%s)", pt.TodoID, m.ID, pl.Reason)
@@ -1197,6 +1300,7 @@ func (s *Service) assignPendingPlacementWith(
 		Machine:     m.ID,
 		Cwd:         assignedCwd,
 		PlacementID: pl.ID,
+		Warnings:    slices.Clone(candidate.schedulerWarnings),
 	}, nil
 }
 
@@ -1321,11 +1425,10 @@ func (s *Service) checkPlacementCaller(w http.ResponseWriter, r *http.Request) (
 	return false, "", true
 }
 
-// placementRoutes registers the three tasks.schedule endpoints:
-//   - GET  /api/v1/assistant/placement/pending
-//   - POST /api/v1/assistant/placement/{todo_id}/assign
-//   - POST /api/v1/assistant/placement/{todo_id}/defer
+// placementRoutes registers the tasks.schedule endpoints. The pending queue uses CAS assign/defer;
+// lease-owned machine verdicts and their audit are registered by placementVerdictRoutes.
 func (s *Service) placementRoutes() {
+	s.placementVerdictRoutes()
 	s.handle("GET /api/v1/assistant/placement/pending", func(w http.ResponseWriter, r *http.Request) {
 		fromExt, _, ok := s.checkPlacementCaller(w, r)
 		if !ok {
@@ -1437,9 +1540,11 @@ func (s *Service) placementRoutes() {
 			return
 		}
 		var in struct {
-			Machine string `json:"machine"`
-			Reason  string `json:"reason"`
-			Version int    `json:"version"`
+			Machine      string `json:"machine"`
+			Reason       string `json:"reason"`
+			Version      int    `json:"version"`
+			ForceMachine bool   `json:"force_machine"`
+			ForceReason  string `json:"force_reason"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, placementBodyLimit))
 		dec.DisallowUnknownFields()
@@ -1498,6 +1603,12 @@ func (s *Service) placementRoutes() {
 				extra: map[string]any{"current_version": curVer}})
 			return
 		}
+		pt.ForceMachine = in.ForceMachine
+		pt.ForceReason = in.ForceReason
+		if err := validatePlacementForceReason(&pt); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
 		auditReason := in.Reason
 		if auditReason == "" {
 			if fromExt {
@@ -1511,14 +1622,18 @@ func (s *Service) placementRoutes() {
 			writePlacementErr(w, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{
+		out := map[string]any{
 			"assigned":     true,
 			"plan_id":      res.PlanID,
 			"todo_id":      res.TodoID,
 			"machine":      res.Machine,
 			"cwd":          res.Cwd,
 			"placement_id": res.PlacementID,
-		})
+		}
+		if len(res.Warnings) > 0 {
+			out["warnings"] = res.Warnings
+		}
+		apierr.WriteJSON(w, out)
 	})
 
 	s.handle("POST /api/v1/assistant/placement/{todo_id}/defer", func(w http.ResponseWriter, r *http.Request) {

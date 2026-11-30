@@ -16,6 +16,8 @@ func init() {
 	Routes = append(Routes,
 		"GET /api/v1/assistant/machine-resources",
 		"GET /api/v1/assistant/placement/pending",
+		"PUT /api/v1/assistant/placement/machine-verdicts",
+		"GET /api/v1/assistant/placement/audit",
 		"POST /api/v1/assistant/placement/{todo_id}/assign",
 		"POST /api/v1/assistant/placement/{todo_id}/defer",
 	)

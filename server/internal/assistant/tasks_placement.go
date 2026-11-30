@@ -271,6 +271,9 @@ func (s *Service) taskDirectoryStatus(ctx context.Context, machine, dir string) 
 		},
 	)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return "node_rpc_timeout"
+		}
 		return "directory_unknown"
 	}
 	return status

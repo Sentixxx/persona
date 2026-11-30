@@ -51,6 +51,11 @@ type PlanTask struct {
 	// Context supplies relevant facts the manager cannot resolve from the project.
 	Context string `json:"context,omitempty"`
 	Machine string `json:"machine"`
+	// ForceMachine and ForceReason explicitly override an active blocked scheduler verdict; both are audited.
+	ForceMachine          bool   `json:"force_machine,omitempty"`
+	ForceReason           string `json:"force_reason,omitempty"`
+	schedulerWarnings     []string
+	schedulerForceAudited bool
 	// InboxItem explicitly names the handed-off item this task is for, never the conversation's latest item.
 	InboxItem string `json:"inbox_item,omitempty"`
 	// InboxHandoff is the hub-owned operation validated when the plan was made.
@@ -1335,7 +1340,11 @@ func (s *Service) taskRoutes() {
 			planErr(w, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"plan": s.planWithSpace(r.Context(), p)})
+		out := map[string]any{"plan": s.planWithSpace(r.Context(), p)}
+		if warnings := placementSchedulerWarnings(p.Tasks); len(warnings) > 0 {
+			out["warnings"] = warnings
+		}
+		apierr.WriteJSON(w, out)
 	})
 	s.handle("POST /api/v1/task-plans/{id}/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {

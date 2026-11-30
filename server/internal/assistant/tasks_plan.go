@@ -39,7 +39,15 @@ func (s *Service) toolTaskPlanFrom(ctx context.Context, machine, sessionID strin
 
 // taskPlanFrom is task_plan from sessionID: a conversation (scope nil), or the agent of the task leader's task in scope,
 // which plans workers beneath that task only and starts them at once (task_leader.go).
-func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, args json.RawMessage, scope *leaderScope) (string, error) {
+func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, args json.RawMessage, scope *leaderScope) (result string, returnErr error) {
+	var schedulerWarnings []string
+	ctx = context.WithValue(ctx, placementWarningsContextKey{}, &schedulerWarnings)
+	defer func() {
+		if returnErr == nil && len(schedulerWarnings) > 0 {
+			raw, _ := json.Marshal(map[string]any{"warnings": schedulerWarnings})
+			result += "\n" + string(raw)
+		}
+	}()
 	wait, err := agentWaitDuration(args)
 	if err != nil {
 		return "", err
@@ -150,6 +158,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		t.Dispatch = nil // the hub's: written by the start that resolves the tier
 		t.Title, t.Prompt, t.Cwd = strings.TrimSpace(t.Title), strings.TrimSpace(t.Prompt), strings.TrimSpace(t.Cwd)
 		t.Machine = strings.TrimSpace(t.Machine)
+		if err := validatePlacementForceReason(t); err != nil {
+			return "", fmt.Errorf("task %d: %w", i+1, err)
+		}
 		t.Model = strings.TrimSpace(t.Model)
 		t.Speed = strings.TrimSpace(t.Speed)
 		t.Permission = strings.TrimSpace(t.Permission)
@@ -295,6 +306,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		}
 		if m, ok := s.machineByName(ctx, t.Machine); ok && assistantWorkspace(m, t.Cwd) {
 			return "", fmt.Errorf("task %d: %w", i+1, i18n.Err("rpc-errors.agent_assistant_workspace"))
+		}
+		if err := s.preflightPlacementMachineVerdict(ctx, t, t.Machine, true); err != nil {
+			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}
 		// Validate the tier now without pinning its route: it is resolved again at dispatch.
 		preview := *t
@@ -855,6 +869,8 @@ func applyPlanEdit(t *PlanTask, e PlanTask) {
 			// The user's explicit retarget supersedes a plan-time health detour: drop the stale reroute so the receipt
 			// names the machine the task will actually run on, not the old landing (#2271).
 			t.Reroute, t.Placement = nil, nil
+			t.schedulerForceAudited = false
+			t.schedulerWarnings = nil
 			if t.scratchWorkspace() && (t.WorkspaceResolved == nil || (!t.WorkspaceResolved.Created && !t.WorkspaceResolved.Reused)) {
 				t.WorkspaceResolved = nil
 			}
@@ -863,6 +879,11 @@ func applyPlanEdit(t *PlanTask, e PlanTask) {
 	}
 	if e.MachinePolicy != "" {
 		t.MachinePolicy = e.MachinePolicy
+	}
+	if e.ForceMachine || strings.TrimSpace(e.ForceReason) != "" {
+		t.ForceMachine = e.ForceMachine
+		t.ForceReason = strings.TrimSpace(e.ForceReason)
+		t.schedulerForceAudited = false
 	}
 	if s := strings.TrimSpace(e.Cwd); s != "" {
 		t.Cwd = s
@@ -893,7 +914,10 @@ func applyPlanEdit(t *PlanTask, e PlanTask) {
 
 func planErr(w http.ResponseWriter, err error) {
 	var invalid planInvalid
+	var placementErr *placementHTTPError
 	switch {
+	case errors.As(err, &placementErr):
+		writePlacementErr(w, placementErr)
 	case errors.As(err, &invalid):
 		apierr.Write(w, http.StatusBadRequest, invalid.error)
 	case errors.Is(err, errPlanNotFound):

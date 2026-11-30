@@ -15,20 +15,25 @@ import (
 // A placement is one logical start. A transport compatibility retry uses the
 // same decision. A later start (including a dequeue or resume) gets a new one.
 type placement struct {
-	ID             string               `json:"id"`
-	At             time.Time            `json:"at"`
-	PolicyVersion  int                  `json:"policy_version"`
-	Mode           string               `json:"mode"`
-	Requested      string               `json:"requested"`
-	Candidates     []placementCandidate `json:"candidates"`
-	Choice         string               `json:"choice,omitempty"`
-	Recommendation string               `json:"recommendation,omitempty"`
-	ReasonKey      string               `json:"reason_key"`
-	Reason         string               `json:"reason,omitempty"`
-	WaitAt         time.Time            `json:"wait_at,omitzero"`
-	Reroute        *PlanReroute         `json:"reroute,omitempty"`
-	TaskID         string               `json:"task_id,omitempty"`
-	SessionID      string               `json:"session_id,omitempty"`
+	ID                   string               `json:"id"`
+	At                   time.Time            `json:"at"`
+	PolicyVersion        int                  `json:"policy_version"`
+	Mode                 string               `json:"mode"`
+	Requested            string               `json:"requested"`
+	Candidates           []placementCandidate `json:"candidates"`
+	Choice               string               `json:"choice,omitempty"`
+	Recommendation       string               `json:"recommendation,omitempty"`
+	ReasonKey            string               `json:"reason_key"`
+	Reason               string               `json:"reason,omitempty"`
+	WaitAt               time.Time            `json:"wait_at,omitzero"`
+	Reroute              *PlanReroute         `json:"reroute,omitempty"`
+	TaskID               string               `json:"task_id,omitempty"`
+	SessionID            string               `json:"session_id,omitempty"`
+	SchedulerAction      string               `json:"scheduler_action,omitempty"`
+	SchedulerLevel       string               `json:"scheduler_level,omitempty"`
+	SchedulerReason      string               `json:"scheduler_reason,omitempty"`
+	SchedulerForceReason string               `json:"scheduler_force_reason,omitempty"`
+	SchedulerAt          time.Time            `json:"scheduler_at,omitzero"`
 }
 
 type placementCandidate struct {
@@ -308,6 +313,15 @@ func (s *Service) previewHealthPlacement(ctx context.Context, t *PlanTask) bool 
 // placePlanStart runs after the owner's gate. A quota wait leaves before any
 // claim. The existing admission and workspace queues retain ownership of retries.
 func (s *Service) placePlanStart(ctx context.Context, t *PlanTask, own startPick, params map[string]any, retry bool) (Device, error) {
+	// A reachable explicit target must not be replaced by health placement before its scheduler verdict is checked.
+	// Unknown and offline targets keep their existing errors and detours.
+	requestedID := ""
+	if requested, ok := s.machineByName(ctx, t.Machine); ok && requested.Reachable {
+		requestedID = requested.ID
+		if err := s.enforcePlacementMachineVerdict(ctx, t, requested.ID, false); err != nil {
+			return Device{}, err
+		}
+	}
 	s.healthyPlace(ctx, t)
 	m, ok := s.machineByName(ctx, t.Machine)
 	if !ok {
@@ -321,6 +335,12 @@ func (s *Service) placePlanStart(ctx context.Context, t *PlanTask, own startPick
 	if !m.Reachable {
 		placementOf(ctx).hit(m.ID, "offline", nil)
 		return Device{}, machineOffline(m.Name)
+	}
+	if requestedID != "" && requestedID != m.ID {
+		t.schedulerForceAudited = false
+	}
+	if err := s.enforcePlacementMachineVerdict(ctx, t, m.ID, false); err != nil {
+		return Device{}, err
 	}
 	if err := s.deferGatewayStart(ctx, t, m, own, params, retry); err != nil {
 		return Device{}, err
@@ -351,6 +371,10 @@ func (s *Service) placePlanStart(ctx context.Context, t *PlanTask, own startPick
 		if !m.Reachable {
 			return Device{}, machineOffline(m.Name)
 		}
+		t.schedulerForceAudited = false
+	}
+	if err := s.enforcePlacementMachineVerdict(ctx, t, m.ID, false); err != nil {
+		return Device{}, err
 	}
 	return m, nil
 }

@@ -117,6 +117,9 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		}
 		p.Tasks[i].normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
 		p.Tasks[i].Machine = strings.TrimSpace(p.Tasks[i].Machine)
+		if err := validatePlacementForceReason(&p.Tasks[i]); err != nil {
+			return nil, planInvalid{err}
+		}
 		if err := s.normalizePlacementConstraints(ctx, &p.Tasks[i]); err != nil {
 			return nil, planInvalid{err}
 		}
@@ -229,6 +232,12 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 	// Waiting cards may have changed, or gained a conflicting association, since planning.
 	if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, p.Tasks, s.modelLedOrchestration(ctx)); err != nil {
 		return nil, planInvalid{err}
+	}
+	// Recheck every explicit target before the plan changes state or any to-do/session is created.
+	for i := range p.Tasks {
+		if err := s.enforcePlacementMachineVerdict(ctx, &p.Tasks[i], p.Tasks[i].Machine, true); err != nil {
+			return nil, err
+		}
 	}
 	p.State = planStarted
 	for i := range p.Tasks {

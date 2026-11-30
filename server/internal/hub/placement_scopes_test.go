@@ -31,6 +31,8 @@ func TestPlacementAndMachineResourcesRouteScopes(t *testing.T) {
 	}
 	placementRoutes := []routeCase{
 		{http.MethodGet, "GET /api/v1/assistant/placement/pending", "/api/v1/assistant/placement/pending", extension.ScopeTasksSchedule},
+		{http.MethodPut, "PUT /api/v1/assistant/placement/machine-verdicts", "/api/v1/assistant/placement/machine-verdicts", extension.ScopeTasksSchedule},
+		{http.MethodGet, "GET /api/v1/assistant/placement/audit", "/api/v1/assistant/placement/audit", extension.ScopeTasksSchedule},
 		{http.MethodPost, "POST /api/v1/assistant/placement/{todo_id}/assign", "/api/v1/assistant/placement/todo_example/assign", extension.ScopeTasksSchedule},
 		{http.MethodPost, "POST /api/v1/assistant/placement/{todo_id}/defer", "/api/v1/assistant/placement/todo_example/defer", extension.ScopeTasksSchedule},
 	}
