@@ -99,7 +99,7 @@ export function projectBranchView<TFeed extends { id: string; after_item_id?: st
   }
 
   const matchedGroup = active_items.find((it) => it.branch_group?.group_id === selected_branch.group_id)?.branch_group;
-  const anchorId = payload.anchor_item_id ?? matchedGroup?.anchor_item_id ?? "";
+  const anchorId = payload.anchor_item_id || matchedGroup?.anchor_item_id || "";
   const prefix = slicePrefix(active_items, anchorId);
   const prefixIds = new Set(prefix.map((it) => it.id));
 
@@ -129,21 +129,29 @@ export function projectBranchView<TFeed extends { id: string; after_item_id?: st
 
   let total: number;
   let returnVersionIndex: number;
+  let activeVersionIndex = payload.version_index;
   if (matchedGroup && matchedGroup.total > 1) {
     total = matchedGroup.total;
     returnVersionIndex = matchedGroup.current_index;
-    const targetItemId = payload.replaced_item_id || payloadItems[0]?.id;
+    const matchedVersion = matchedGroup.versions.find((v) => v.branch_id === selected_branch.branch_id);
+    if (matchedVersion?.version_index) activeVersionIndex = matchedVersion.version_index;
+    const rawTarget = payload.replaced_item_id;
+    const targetItemId =
+      (rawTarget && payloadItems.some((it) => it.id === rawTarget) ? rawTarget : undefined)
+      || (rawTarget ? payloadItems.find((it) => it.id.split("#")[0] === rawTarget.split("#")[0])?.id : undefined)
+      || payloadItems[0]?.id
+      || rawTarget;
     if (targetItemId) {
       switchers[targetItemId] = {
         group_id: matchedGroup.group_id,
-        current_index: payload.version_index,
+        current_index: activeVersionIndex,
         total,
-        can_prev: payload.version_index > 1,
-        can_next: payload.version_index < total,
+        can_prev: activeVersionIndex > 1,
+        can_next: activeVersionIndex < total,
       };
     }
   } else {
-    total = Math.max(2, payload.version_index + 1);
+    total = Math.max(2, activeVersionIndex + 1);
     returnVersionIndex = total;
   }
 
@@ -151,7 +159,7 @@ export function projectBranchView<TFeed extends { id: string; after_item_id?: st
     viewing_history: true,
     composer_read_only: true,
     banner: {
-      version_index: payload.version_index,
+      version_index: activeVersionIndex,
       total,
       return_version_index: returnVersionIndex,
     },

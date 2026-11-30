@@ -142,6 +142,7 @@ export function mergeItems(have: Item[], batch: Item[]): Item[] {
   for (const it of batch) {
     const old = byId.get(it.id);
     let next = old?.supervisionUser ? { ...it, supervisionUser: true } : it;
+    if (old?.branch_group && !next.branch_group) next = { ...next, branch_group: old.branch_group };
     if (old?.fold?.supervision_user && next.fold && old.fold.through_seq === next.fold.through_seq) next = { ...next, fold: { ...next.fold, supervision_user: true } };
     byId.set(it.id, next);
   }

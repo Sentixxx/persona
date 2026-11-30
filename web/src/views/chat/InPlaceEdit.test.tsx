@@ -45,7 +45,8 @@ const transcript = vi.hoisted(() => ({
   streamEndedThrough: undefined as number | undefined,
   notLive: false,
   tailBranches: [] as BranchSummary[],
-  reload: () => {},
+  reload: vi.fn(),
+  refresh: vi.fn(),
 }));
 
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
@@ -568,5 +569,65 @@ describe("read-only collapsed history branches (#18238)", () => {
     expect(host.querySelector("[data-branch-switcher]")).toBeNull();
     expect(host.querySelector("[data-rewound-tail-row]")).toBeNull();
     expect(editButtons()).toHaveLength(2);
+  });
+
+  it("silently refreshes transcript after live in-place edit lands via WebSocket so branch_group appears without manual reload", async () => {
+    transcript.refresh.mockClear();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    // Perform an in-place edit on the second message
+    act(() => editButtons()[1]!.click());
+    await flush();
+    setInputValue(editTextarea()!, "Add ramen shops");
+    act(() => buttonByText("发送")!.click());
+    await flush();
+
+    expect(rewinds()).toHaveLength(1);
+    expect(messages()).toHaveLength(1);
+    expect(transcript.refresh).not.toHaveBeenCalled();
+
+    // Replacement user item arrives over WebSocket without branch_group
+    transcript.history = "hist-2";
+    transcript.replaceEpoch += 1;
+    transcript.items = [
+      baseItems()[0]!,
+      baseItems()[1]!,
+      { id: "u2_new#0", seq: 5, role: "user", kind: "text", text: "Add ramen shops", ts: "2026-12-01T10:02:00Z" },
+    ];
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    // Controller triggers a single silent refresh to pull the Hub-overlaid branch_group
+    expect(transcript.refresh).toHaveBeenCalledTimes(1);
+
+    // Server returns branch_group on u2_new#0 -> pill appears immediately and no further refresh fires
+    transcript.items = [
+      baseItems()[0]!,
+      baseItems()[1]!,
+      {
+        id: "u2_new#0",
+        seq: 5,
+        role: "user",
+        kind: "text",
+        text: "Add ramen shops",
+        ts: "2026-12-01T10:02:00Z",
+        branch_group: {
+          group_id: "bg_1",
+          anchor_item_id: "a1#0",
+          current_index: 2,
+          total: 2,
+          versions: [
+            { branch_id: "br_1", version_index: 1, kind: "edit", preview: "Add dinner spots", item_count: 2, source: "hub" },
+            { version_index: 2, current: true, item_id: "u2_new#0", preview: "Add ramen shops" },
+          ],
+        },
+      },
+    ];
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    expect(host.querySelector('[data-branch-switcher="bg_1"] [data-branch-version]')?.textContent).toBe("2/2");
+    expect(transcript.refresh).toHaveBeenCalledTimes(1);
   });
 });

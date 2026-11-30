@@ -22,7 +22,7 @@ import {
   type EditableMessageTarget,
 } from "../../lib/rewind-edit";
 import { getSession } from "../../lib/store";
-import type { UserMessage } from "../../lib/turns";
+import { isUserInput, type UserMessage } from "../../lib/turns";
 import type { BranchPayload, BranchRef, BranchSummary, Item, Session } from "../../lib/types";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { BranchSwitcherPill, HistoryBranchBanner, HistoryReadOnlyComposer, RewoundTailRow } from "./BranchHistoryViewer";
@@ -82,6 +82,10 @@ interface OptimisticCut {
   replaceEpoch: number;
 }
 
+type PendingBranchSync =
+  | { key: string; kind: "edit"; groupId: string; baselineUserIds: ReadonlySet<string>; syncedId?: string }
+  | { key: string; kind: "tail"; branchId: string; triggered?: boolean };
+
 export default function RewindEditController({
   mid,
   sid,
@@ -115,7 +119,7 @@ export default function RewindEditController({
   fine: boolean;
   outgoing: number;
   liveItems: Item[];
-  live: { history?: string; replaceEpoch?: number };
+  live: { history?: string; replaceEpoch?: number; replacing?: boolean; reloading?: boolean; refresh?: () => void; reload?: () => void };
   tailBranches: BranchSummary[] | undefined;
   feed: FeedItem[];
   intent: RewindEditIntent | null;
@@ -136,6 +140,7 @@ export default function RewindEditController({
   activeEditRef.current = activeEdit;
   const editSubmitBusy = useRef(false);
   const [optimisticCut, setOptimisticCut] = useState<OptimisticCut | null>(null);
+  const [pendingSync, setPendingSync] = useState<PendingBranchSync | null>(null);
 
   const [selectedBranch, setSelectedBranch] = useState<BranchSelection | null>(null);
   const [branchPayloads, setBranchPayloads] = useState<Record<string, BranchPayload>>({});
@@ -153,6 +158,8 @@ export default function RewindEditController({
   replaceEpochRef.current = replaceEpoch;
   const deliverRef = useRef(deliver);
   deliverRef.current = deliver;
+  const liveRefreshRef = useRef(live.refresh ?? live.reload);
+  liveRefreshRef.current = live.refresh ?? live.reload;
 
   const prevChat = useRef(draftKey);
   useEffect(() => {
@@ -166,8 +173,37 @@ export default function RewindEditController({
     setBranchError("");
     setActiveEditState(null);
     setOptimisticCut(null);
+    setPendingSync(null);
     editSubmitBusy.current = false;
   }, [draftKey]);
+
+  // Live WebSocket item pushes bypass the assistant manager's branch overlay. After an in-place edit or pure rewind,
+  // do a single silent page read once the updated transcript settles so the server binds superseded_by_item_id and
+  // returns branch_group / tail_branches without requiring a manual page reload (#18238).
+  useEffect(() => {
+    if (!pendingSync || pendingSync.key !== draftKey) return;
+    if (pendingSync.kind === "edit") {
+      if (liveItems.some((it) => it.branch_group?.group_id === pendingSync.groupId)) {
+        setPendingSync(null);
+        return;
+      }
+      if (live.replacing || live.reloading) return;
+      const landed = liveItems.findLast(
+        (it) => isUserInput(it) && !it.queued && !pendingSync.baselineUserIds.has(it.id) && it.branch_group?.group_id !== pendingSync.groupId,
+      );
+      if (!landed || landed.id === pendingSync.syncedId) return;
+      setPendingSync((cur) => (cur === pendingSync ? { ...cur, syncedId: landed.id } : cur));
+      liveRefreshRef.current?.();
+      return;
+    }
+    if ((tailBranches ?? []).some((b) => b.branch_id === pendingSync.branchId)) {
+      setPendingSync(null);
+      return;
+    }
+    if (live.replacing || live.reloading || pendingSync.triggered) return;
+    setPendingSync((cur) => (cur === pendingSync ? { ...cur, triggered: true } : cur));
+    liveRefreshRef.current?.();
+  }, [pendingSync, draftKey, liveItems, tailBranches, live.replacing, live.reloading]);
 
   useEffect(() => () => {
     branchFetchCtl.current?.abort();
@@ -324,6 +360,7 @@ export default function RewindEditController({
       return;
     }
     editSubmitBusy.current = true;
+    const baselineUserIds = new Set(itemsRef.current.filter(isUserInput).map((it) => it.id));
     const targetEntry = cur.target.id.split("#")[0];
     const targetItem = itemsRef.current.find((it) => it.id === cur.target.id || it.id.split("#")[0] === targetEntry);
     const fromSeq = targetItem?.seq ?? Infinity;
@@ -342,6 +379,9 @@ export default function RewindEditController({
           expectedHistory: liveHistoryNow || undefined,
         });
         if (chatKeyRef.current !== draftKey) return;
+        if (result.branch_group_id) {
+          setPendingSync({ key: draftKey, kind: "edit", groupId: result.branch_group_id, baselineUserIds });
+        }
         const terminalSettle = needsTerminalDraftSettle(getSession(mid, sid) ?? session, assistant);
         if (terminalSettle) {
           await new Promise((r) => setTimeout(r, EDIT_SEND_SETTLE_MS));
@@ -412,7 +452,12 @@ export default function RewindEditController({
           assistant,
           allowImageOnly: editInPlaceCap,
           expectedHistory: historyRef.current || undefined,
-        }).then(intent.resolve, intent.reject);
+        }).then((res) => {
+          if (chatKeyRef.current === draftKey && res.branch_id) {
+            setPendingSync({ key: draftKey, kind: "tail", branchId: res.branch_id });
+          }
+          intent.resolve();
+        }, intent.reject);
         break;
     }
   }, [intent, onIntentConsumed, startInPlaceEdit, startEditLast, openBranch, mid, sid, draftKey, rewindDeclared, assistant, editInPlaceCap]);

@@ -165,6 +165,8 @@ export interface Transcript {
   /** Detached rewound branches at the tail when no replacement message has been sent yet (#18238). */
   tailBranches?: BranchSummary[];
   reload: () => void;
+  /** Silent background page read (no spinner or WS resubscribe unless history changed). */
+  refresh?: () => void;
 }
 
 /** One delta: the reply so far is throttled; "" (the turn's end) goes out at once and drops what was pending. */
@@ -212,7 +214,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
   const [replaceEpoch, setReplaceEpoch] = useState(0);
   const [streaming, setStreaming] = useState("");
   const [streamEndedThrough, setStreamEndedThrough] = useState<number>();
-  const reread = useRef<() => void>(() => {});
+  const reread = useRef<(silent?: boolean) => void>(() => {});
   const replacing = useRef(false);
   const [isReplacing, setIsReplacing] = useState(false);
   const setReplacing = useCallback((next: boolean) => {
@@ -368,6 +370,12 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     let lastArrival = Date.now();
     let visibleSince = 0;
     let reloadInFlight: Promise<void> | null = null;
+    let hasTailBranches = false;
+    const applyTailBranches = (next: BranchSummary[]) => {
+      const normalized = next.length ? next : NO_TAIL_BRANCHES;
+      hasTailBranches = normalized.length > 0;
+      setTailBranches(normalized);
+    };
     let ready = false; // the newest read has settled
     let authoritative = false; // a newest page was actually received for this history
     let partialPage = false; // the newest committed page came from a degraded durable fallback
@@ -757,8 +765,12 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         setNotLive(false);
       }
       const tail = (e as ItemsPage).tail_branches;
-      if (tail !== undefined) setTailBranches(tail.length ? tail : NO_TAIL_BRANCHES);
-      else if (e.has_more === undefined && batch.some((i) => isUserInput(i) && !i.queued)) setTailBranches(NO_TAIL_BRANCHES);
+      if (tail !== undefined) applyTailBranches(tail);
+      else if (e.has_more === undefined && batch.some((i) => isUserInput(i) && !i.queued)) {
+        const hadTail = hasTailBranches;
+        applyTailBranches(NO_TAIL_BRANCHES);
+        if (hadTail) reread.current(true);
+      }
       if (e.has_more === undefined) itemCoalescer.push(visible, liveHandoff);
       if (!gap && e.to_seq && (ready || authoritative)) covered.current = Math.max(replacedCache ? 0 : covered.current, e.to_seq);
       if (gap || e.more_after) queueGapFill();
@@ -813,8 +825,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       const refreshed = (have: Item[], page: Item[]) => mergeItems(mergeItems(replace ? [] : withoutFolded(have, page), page), withoutFolded(pushes, page));
       const visible = active ? keepExpanded(batch) : batch;
       setItems(have => refreshed(buffered.length ? mergeItems(have, buffered) : have, visible));
-      if (p.tail_branches !== undefined) setTailBranches(p.tail_branches.length ? p.tail_branches : NO_TAIL_BRANCHES);
-      else if (replace) setTailBranches(NO_TAIL_BRANCHES);
+      if (p.tail_branches !== undefined) applyTailBranches(p.tail_branches);
+      else if (replace) applyTailBranches(NO_TAIL_BRANCHES);
       latest = refreshed(latest, batch);
       latestMore = Boolean(p.has_more);
       if (replace || !active) updateHasMore(latestMore);
@@ -950,12 +962,21 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         subscribe();
       }
     }
-    reread.current = () => {
-      if (dead || reloadInFlight) return;
-      setReloading(true);
-      const run = readPage(true, { forceResubscribe: true }).finally(() => {
+    let pendingSilent = false;
+    reread.current = (silent = false) => {
+      if (dead) return;
+      if (reloadInFlight) {
+        if (silent) pendingSilent = true;
+        return;
+      }
+      if (!silent) setReloading(true);
+      const run = readPage(!silent, silent ? undefined : { forceResubscribe: true }).finally(() => {
         if (reloadInFlight === run) reloadInFlight = null;
-        if (!dead) setReloading(false);
+        if (!dead && !silent) setReloading(false);
+        if (!dead && pendingSilent) {
+          pendingSilent = false;
+          reread.current(true);
+        }
       });
       reloadInFlight = run;
     };
@@ -1087,5 +1108,5 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
   );
 
   return { items, history: history.current, replaceEpoch, replacing: isReplacing, loading, firstRead, partial, error, hasMore, loadingEarlier, earlierPage,
-    loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, reload: () => reread.current() };
+    loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, reload: () => reread.current(false), refresh: () => reread.current(true) };
 }
