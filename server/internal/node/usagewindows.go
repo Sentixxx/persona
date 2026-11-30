@@ -174,8 +174,17 @@ func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 		}
 	}
 	for k, a := range found {
-		if previous := out[k]; previous.AccountKey != "" && a.AccountKey == "" && !a.SampledAt.After(previous.SampledAt) {
+		previous := out[k]
+		if previous.AccountKey != "" && a.AccountKey == "" && !a.SampledAt.After(previous.SampledAt) {
 			continue
+		}
+		// A wrapper can read fresh quota windows even when its account status is temporarily unavailable.
+		if strings.HasPrefix(k, agyUsagePrefix) && isAgyUsageProvider(a.Provider) && isAgyUsageProvider(previous.Provider) &&
+			a.Name == "Antigravity" && a.Plan == "" && a.AccountKey == "" {
+			if !a.SampledAt.After(previous.SampledAt) {
+				continue
+			}
+			a.Name, a.Plan, a.AccountKey = previous.Name, previous.Plan, previous.AccountKey
 		}
 		out[k] = a
 	}
@@ -227,8 +236,7 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 	a.ReadingSource = "" // A runtime event is independent of this node's rollout reader.
 	a.Windows = liveWindows(windows, now)
 	a.SampledAt = a.SampledAt.UTC()
-	reportedAccountKey := accountKey
-	enrichLegacyAgyUsage(&a, &accountKey, now)
+	inferredLocally := enrichLegacyAgyUsage(&a, &accountKey, now)
 
 	h.mu.Lock()
 	base := "runtime:" + h.hello.Runtime
@@ -250,7 +258,7 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 		return
 	}
 	if accountKey != "" {
-		if reportedAccountKey == "" && !replaceSingleAgyRuntimeUsage(st.accounts, base, a.SampledAt) {
+		if inferredLocally && !replaceSingleAgyRuntimeUsage(st.accounts, base, a.SampledAt) {
 			return
 		}
 		if legacy, ok := st.accounts[base]; ok && (strings.EqualFold(legacy.Provider, a.Provider) ||

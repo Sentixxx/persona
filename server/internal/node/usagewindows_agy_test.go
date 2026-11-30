@@ -254,11 +254,53 @@ func TestAgyUsageSnapshotKeepsFreshestAccountSample(t *testing.T) {
 	}
 }
 
+func TestDedupeAgyUsageByEmail(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name, runtimeKey, launcherKey, launcherName string
+		want                                        int
+	}{
+		{name: "keyed launcher", launcherKey: "agy-a", launcherName: "alice@example.com", want: 1},
+		{name: "keyed runtime", runtimeKey: "agy-a", launcherName: "alice@example.com", want: 1},
+		{name: "both keyless", launcherName: "alice@example.com", want: 1},
+		{name: "different keys", runtimeKey: "agy-a", launcherKey: "agy-b", launcherName: "alice@example.com", want: 2},
+		{name: "different emails", launcherKey: "agy-b", launcherName: "bob@example.com", want: 2},
+		{name: "ambiguous email", runtimeKey: "agy-a", launcherKey: "agy-b", launcherName: "alice@example.com", want: 3},
+		{name: "unnamed", launcherName: "Antigravity", want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtimeName := " Alice@Example.COM "
+			if tc.launcherName == "Antigravity" {
+				runtimeName = tc.launcherName
+			}
+			accounts := map[string]proto.UsageNodeAccount{
+				"runtime:agy":    {UsageAccount: proto.UsageAccount{Provider: "agy", Name: runtimeName, SampledAt: now}, AccountKey: tc.runtimeKey},
+				"agy-launcher:a": {UsageAccount: proto.UsageAccount{Provider: "antigravity", Name: tc.launcherName, SampledAt: now.Add(-time.Minute)}, AccountKey: tc.launcherKey},
+			}
+			if tc.name == "ambiguous email" {
+				accounts["agy-launcher:b"] = proto.UsageNodeAccount{
+					UsageAccount: proto.UsageAccount{Provider: "agy", Name: "alice@example.com", SampledAt: now},
+				}
+			}
+			dedupeAgyUsage(accounts)
+			if len(accounts) != tc.want {
+				t.Fatalf("expected %d accounts, got %+v", tc.want, accounts)
+			}
+			if tc.want == 1 {
+				wantKey := tc.runtimeKey + tc.launcherKey
+				if got := accounts["runtime:agy"]; !got.SampledAt.Equal(now) || got.AccountKey != wantKey {
+					t.Fatalf("expected the latest reading with key %q, got %+v", wantKey, got)
+				}
+			}
+		})
+	}
+}
+
 func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake ACP launcher uses a POSIX shell")
 	}
-	for _, mode := range []string{"success from PATH script", "success from login shell", "cancel during ACP", "cancel during HTTP"} {
+	for _, mode := range []string{"success from PATH script", "success from login shell", "status failure", "cancel during ACP", "cancel during HTTP"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := t.TempDir()
 			logFile := filepath.Join(fixture, "log-path")
@@ -296,6 +338,10 @@ func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
 						t.Errorf("unexpected status request body or order: %s", body)
 					}
 					statusRequested <- struct{}{}
+					if mode == "status failure" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					_, _ = io.WriteString(w, `{"userStatus":{"email":"  ACCOUNT-A@Example.COM  ","userTier":{"name":"Pro"}}}`)
 				default:
 					t.Errorf("unexpected native endpoint %s", r.URL.Path)
@@ -360,9 +406,13 @@ while IFS= read -r request; do :; done
 			case <-time.After(5 * time.Second):
 				t.Fatal("probe did not return")
 			}
-			if strings.HasPrefix(mode, "success") {
-				if account.Provider != "agy" || account.Name != "ACCOUNT-A@Example.COM" || account.Plan != "Pro" ||
-					account.AccountKey != codexUsageKey("agy:account-a@example.com") || len(statusRequested) != 1 ||
+			if strings.HasPrefix(mode, "success") || mode == "status failure" {
+				wantName, wantPlan, wantKey := "ACCOUNT-A@Example.COM", "Pro", codexUsageKey("agy:account-a@example.com")
+				if mode == "status failure" {
+					wantName, wantPlan, wantKey = "Antigravity", "", ""
+				}
+				if account.Provider != "agy" || account.Name != wantName || account.Plan != wantPlan ||
+					account.AccountKey != wantKey || len(statusRequested) != 1 ||
 					len(account.Windows) != 2 || account.Windows[0].UsedPercent != 25 || account.Windows[1].UsedPercent != 50 {
 					t.Fatalf("unexpected account %+v", account)
 				}

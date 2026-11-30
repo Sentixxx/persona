@@ -46,6 +46,11 @@ func antigravityAccountIdentity(a proto.UsageAccount) string {
 	return ""
 }
 
+func sameAntigravityAccountIdentity(a, b proto.UsageAccount) bool {
+	id := antigravityAccountIdentity(a)
+	return id != "" && id == antigravityAccountIdentity(b)
+}
+
 // sameProviderAccountConflict reports whether two samples of the same provider carry distinct explicit account
 // identities (either distinct cryptographic node AccountKeys, or distinct signed-in Antigravity emails/names of the
 // same kind). An unnamed/generic sample never conflicts here so rolling upgrades and generic external pools still reconcile.

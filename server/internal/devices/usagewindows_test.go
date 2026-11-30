@@ -1190,6 +1190,57 @@ func TestMergeUsageAccountsAntigravityNamedAccountAndPlan(t *testing.T) {
 	}
 }
 
+func TestMergeUsageAccountsAntigravitySameMachineIdentity(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	five, week := now.Add(2*time.Hour), now.Add(3*24*time.Hour)
+	for _, tc := range []struct {
+		name, nameA, nameB, keyA, keyB string
+		conflictingReset, idle         bool
+		want                           int
+	}{
+		{name: "both keys missing", nameA: "alice@example.com", nameB: " Alice@Example.COM ", want: 1},
+		{name: "one key missing", nameA: "alice@example.com", nameB: "alice@example.com", keyA: "agy-a", want: 1},
+		{name: "idle same email", nameA: "alice@example.com", nameB: "alice@example.com", idle: true, want: 1},
+		{name: "different emails", nameA: "alice@example.com", nameB: "bob@example.com", want: 2},
+		{name: "different keys", nameA: "alice@example.com", nameB: "alice@example.com", keyA: "agy-a", keyB: "agy-b", want: 2},
+		{name: "unnamed with matching keys", nameA: "Antigravity", nameB: "Antigravity", keyA: "agy-a", keyB: "agy-a", want: 1},
+		{name: "unnamed without matching keys", nameA: "Antigravity", nameB: "Antigravity", keyB: "agy-b", want: 2},
+		{name: "conflicting reset", nameA: "alice@example.com", nameB: "alice@example.com", conflictingReset: true, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, model := range []string{"Gemini Models", ""} {
+				windows := func(used float64, five time.Time) []proto.UsageWindow {
+					wins := []proto.UsageWindow{uw("5h", 300, used, five), uw("7d", 10080, used, week)}
+					for i := range wins {
+						wins[i].Model = model
+						if tc.idle {
+							wins[i].ResetsAt, wins[i].UsedPercent = nil, 0
+						}
+					}
+					return wins
+				}
+				fiveB := five
+				if tc.conflictingReset {
+					fiveB = five.Add(time.Minute)
+				}
+				a := proto.UsageAccount{Provider: "agy", Local: true, Name: tc.nameA, CodexAccountKey: tc.keyA,
+					Origin: "node-a/0", SampledAt: now.Add(-time.Minute), Windows: windows(10, five)}
+				b := proto.UsageAccount{Provider: "antigravity", Local: true, Name: tc.nameB, CodexAccountKey: tc.keyB,
+					Origin: "node-a/1", SampledAt: now, Windows: windows(20, fiveB)}
+				for _, in := range [][]proto.UsageAccount{{a, b}, {b, a}} {
+					got := mergeUsageAccounts(in, now)
+					if len(got) != tc.want {
+						t.Fatalf("model %q: expected %d rows, got %+v", model, tc.want, got)
+					}
+					if tc.want == 1 && !tc.idle && (len(got[0].Windows) != 2 || got[0].Windows[0].UsedPercent != 20) {
+						t.Fatalf("model %q: expected newest windows on merged row, got %+v", model, got[0])
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestMergeUsageAccountsDeduplicatesLocalIntoPassExtension(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0).UTC()
 	five := now.Add(2 * time.Hour)

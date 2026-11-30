@@ -367,7 +367,14 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			for _, mi := range compMembers[left] {
 				for _, mj := range compMembers[right] {
-					if sameProviderAccountConflict(live[mi], live[mj]) {
+					a, b := live[mi], live[mj]
+					if provider == antigravityUsageProvider && a.Local && b.Local && sameMachineOtherOrigin(a.Origin, b.Origin) {
+						infoA, _ := buildModelOnlyInfo(mi, provider, a)
+						infoB, _ := buildModelOnlyInfo(mj, provider, b)
+						if modelOnlyConflict(infoA, infoB) {
+							conflict = true
+						}
+					} else if sameProviderAccountConflict(a, b) {
 						conflict = true
 					}
 				}
@@ -829,8 +836,7 @@ func sameSourceOtherAccount(a, b string) bool {
 	return okA && okB && sa == sb && a != b
 }
 
-// sameMachineOtherOrigin: both origins name distinct local sources on one machine ("<machine id>/<source>"). Two
-// model-only accounts read from separate local sources on the same machine are not merged together.
+// sameMachineOtherOrigin reports whether origins name distinct local sources on one machine ("<machine id>/<source>").
 func sameMachineOtherOrigin(a, b string) bool {
 	ma, _, okA := strings.Cut(a, "/")
 	mb, _, okB := strings.Cut(b, "/")
@@ -905,7 +911,8 @@ func modelOnlyConflict(a, b modelOnlyInfo) bool {
 		return true
 	}
 	if a.local && b.local && a.origin != "" && b.origin != "" && sameMachineOtherOrigin(a.origin, b.origin) &&
-		(a.sample.CodexAccountKey == "" || a.sample.CodexAccountKey != b.sample.CodexAccountKey) {
+		(a.sample.CodexAccountKey == "" || a.sample.CodexAccountKey != b.sample.CodexAccountKey) &&
+		!sameAntigravityAccountIdentity(a.sample, b.sample) {
 		return true
 	}
 	for slot, ra := range a.resets {
@@ -1031,7 +1038,7 @@ func mergeModelOnlyAccounts(infos []modelOnlyInfo, parent []int, find func(int) 
 	}
 }
 
-// mergeIdenticalAntigravityAccounts joins local Antigravity samples across machines that explicitly identify the same
+// mergeIdenticalAntigravityAccounts joins local Antigravity samples that explicitly identify the same
 // signed-in account (matching AccountKey or signed-in email/name) even when every window is currently untouched (no
 // ResetsAt yet), while refusing any union whose existing components conflict.
 func mergeIdenticalAntigravityAccounts(live []proto.UsageAccount, parent []int, find func(int) int) {

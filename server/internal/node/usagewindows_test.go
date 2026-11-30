@@ -282,6 +282,45 @@ func TestMergeUsageForgetsSamplesOlderThanThreeDays(t *testing.T) {
 	}
 }
 
+func TestMergeUsageKeepsLauncherIdentityUntilStatusSucceeds(t *testing.T) {
+	now := time.Now().UTC()
+	sourceA, sourceB := agyUsagePrefix+"agy-a", agyUsagePrefix+"agy-b"
+	sample := func(source, name, plan, key string, at time.Time, used float64) proto.UsageNodeAccount {
+		return proto.UsageNodeAccount{
+			UsageAccount: proto.UsageAccount{
+				Provider: "agy", Name: name, Plan: plan, SampledAt: at,
+				Windows: []proto.UsageWindow{{WindowMinutes: 300, UsedPercent: used}},
+			},
+			SourceKey: source, AccountKey: key,
+		}
+	}
+	aliceKey, bobKey := codexUsageKey("agy:alice@example.com"), codexUsageKey("agy:bob@example.com")
+	kept := map[string]proto.UsageNodeAccount{
+		sourceA: sample(sourceA, "alice@example.com", "Pro", aliceKey, now.Add(-time.Minute), 10),
+	}
+	found := map[string]proto.UsageNodeAccount{
+		sourceA: sample(sourceA, "Antigravity", "", "", now, 30),
+		sourceB: sample(sourceB, "Antigravity", "", "", now, 50),
+	}
+	refreshed := mergeUsage(kept, found, now)
+	if got := refreshed[sourceA]; got.Name != "alice@example.com" || got.Plan != "Pro" || got.AccountKey != aliceKey ||
+		!got.SampledAt.Equal(now) || len(got.Windows) != 1 || got.Windows[0].UsedPercent != 30 {
+		t.Fatalf("expected previous identity with fresh windows, got %+v", got)
+	}
+	if got := refreshed[sourceB]; got.Name != "Antigravity" || got.Plan != "" || got.AccountKey != "" {
+		t.Fatalf("identity leaked to a different launcher: %+v", got)
+	}
+
+	switchedAt := now.Add(time.Minute)
+	switched := mergeUsage(refreshed, map[string]proto.UsageNodeAccount{
+		sourceA: sample(sourceA, "bob@example.com", "", bobKey, switchedAt, 20),
+	}, switchedAt)
+	if got := switched[sourceA]; got.Name != "bob@example.com" || got.Plan != "" || got.AccountKey != bobKey ||
+		!got.SampledAt.Equal(switchedAt) || len(got.Windows) != 1 || got.Windows[0].UsedPercent != 20 {
+		t.Fatalf("expected switched identity and windows, got %+v", got)
+	}
+}
+
 func TestUsageSnapshotWithNothingToReadAnswersAnEmptyList(t *testing.T) {
 	n := &Node{home: t.TempDir(), dir: t.TempDir()}
 	if snap := n.usageSnapshot(); !snap.Enabled || snap.Accounts == nil || len(snap.Accounts) != 0 {
@@ -572,6 +611,42 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 	n.runtimeUsageWindows(conn, json.RawMessage(legacy), now.Add(time.Minute))
 	if snap = n.usageSnapshot(); len(snap.Accounts) != 2 {
 		t.Fatalf("legacy agy sample overwrote a runtime account: %+v", snap)
+	}
+}
+
+func TestRuntimeUsageWindowsKeysLegacyAgyEmail(t *testing.T) {
+	now := time.Now().UTC()
+	n := &Node{}
+	conn := &runtimeConn{hello: runtimeHello{Runtime: "agy"}}
+	aliceKey, bobKey := codexUsageKey("agy:alice@example.com"), codexUsageKey("agy:bob@example.com")
+	windows := []proto.UsageWindow{{WindowMinutes: 300, UsedPercent: 25}}
+	n.usageWin.accounts = map[string]proto.UsageNodeAccount{
+		"agy-launcher:agy-a": {
+			UsageAccount: proto.UsageAccount{Provider: "agy", Name: "alice@example.com", SampledAt: now.Add(-time.Minute), Windows: windows},
+			AccountKey:   aliceKey, SourceKey: "agy-launcher:agy-a",
+		},
+	}
+	for _, email := range []string{" Alice@Example.COM ", "bob@example.com"} {
+		payload, err := json.Marshal(proto.UsageAccount{
+			Provider: "agy", Name: email, Plan: "Pro", SampledAt: now, Windows: windows,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.runtimeUsageWindows(conn, payload, now)
+	}
+	got := n.usageSnapshot().Accounts
+	if len(got) != 2 {
+		t.Fatalf("expected two runtime accounts after deduplicating the wrapper, got %+v", got)
+	}
+	for _, a := range got {
+		key := map[string]string{"Alice@Example.COM": aliceKey, "bob@example.com": bobKey}[a.Name]
+		if key == "" || a.AccountKey != key || a.SourceKey != "runtime:agy:"+key || a.Plan != "Pro" {
+			t.Fatalf("expected a keyed companion account, got %+v", a)
+		}
+	}
+	if _, exists := n.usageWin.accounts["runtime:agy"]; exists || len(n.usageWin.accounts) != 3 {
+		t.Fatalf("expected distinct runtime source keys, got %+v", n.usageWin.accounts)
 	}
 }
 

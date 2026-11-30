@@ -155,27 +155,67 @@ func replaceSingleAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, ba
 	return true
 }
 
-// dedupeAgyUsage keeps the latest authenticated sample per account in the snapshot. A tied runtime sample wins.
+// dedupeAgyUsage keeps the newest sample per account, using an unambiguous email when a key is missing.
+// A tied runtime sample wins.
 func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
-	latest := make(map[string]string)
+	isAgySample := func(source string, account proto.UsageNodeAccount) bool {
+		return isAgyUsageProvider(account.Provider) &&
+			(strings.HasPrefix(source, "runtime:agy") || strings.HasPrefix(source, agyUsagePrefix))
+	}
+	emailKeys := make(map[string]string)
 	for source, account := range accounts {
-		if account.AccountKey == "" || !isAgyUsageProvider(account.Provider) ||
-			(!strings.HasPrefix(source, "runtime:agy") && !strings.HasPrefix(source, agyUsagePrefix)) {
+		if !isAgySample(source, account) || account.AccountKey == "" {
 			continue
 		}
-		previous, seen := latest[account.AccountKey]
+		if email := agyUsageEmail(account.Name); email != "" {
+			if key, seen := emailKeys[email]; seen && key != account.AccountKey {
+				emailKeys[email] = "" // The email cannot identify a unique keyed account.
+			} else {
+				emailKeys[email] = account.AccountKey
+			}
+		}
+	}
+
+	latest := make(map[string]string)
+	for source, account := range accounts {
+		if !isAgySample(source, account) {
+			continue
+		}
+		group := "key:" + account.AccountKey
+		if account.AccountKey == "" {
+			email := agyUsageEmail(account.Name)
+			key, seen := emailKeys[email]
+			if email == "" || seen && key == "" {
+				continue
+			}
+			if key == "" {
+				group = "email:" + email
+			} else {
+				group = "key:" + key
+				account.AccountKey = key
+				accounts[source] = account
+			}
+		}
+		previous, seen := latest[group]
 		if !seen {
-			latest[account.AccountKey] = source
+			latest[group] = source
 			continue
 		}
 		order := account.SampledAt.Compare(accounts[previous].SampledAt)
 		if order > 0 || order == 0 && source > previous {
 			delete(accounts, previous)
-			latest[account.AccountKey] = source
+			latest[group] = source
 		} else {
 			delete(accounts, source)
 		}
 	}
+}
+
+func agyUsageEmail(name string) string {
+	if !strings.Contains(name, "@") {
+		return ""
+	}
+	return strings.ToLower(cleanAgyText(name, 0))
 }
 
 // probeAgyWrapperUsage starts a private ACP worker, reads its quota and signed-in identity, then stops its process group.
@@ -444,17 +484,22 @@ var agyIdentityCache struct {
 	value   agyUserIdentity
 }
 
-// enrichLegacyAgyUsage backfills signed-in account name, subscription plan, and SHA-256 account_key from the local
-// Antigravity language-server HTTP endpoint when an older running companion (kept alive for an active turn) reports a
-// generic "Antigravity" sample without account identity. Updated companions already send name, plan, and account_key
-// directly, so this is a no-op for them.
-func enrichLegacyAgyUsage(a *proto.UsageAccount, accountKey *string, now time.Time) {
-	if !isAgyUsageProvider(a.Provider) || *accountKey != "" || !strings.EqualFold(strings.TrimSpace(a.Name), "Antigravity") {
-		return
+// enrichLegacyAgyUsage fills a legacy companion's missing account key from its email or local user status.
+// It returns true when local user status supplied the key for a generic sample.
+func enrichLegacyAgyUsage(a *proto.UsageAccount, accountKey *string, now time.Time) bool {
+	if !isAgyUsageProvider(a.Provider) || *accountKey != "" {
+		return false
+	}
+	if email := agyUsageEmail(a.Name); email != "" {
+		*accountKey = agyAccountKey(email)
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(a.Name), "Antigravity") {
+		return false
 	}
 	id, ok := cachedAgyUserStatus(now)
 	if !ok {
-		return
+		return false
 	}
 	if id.name != "" {
 		a.Name = id.name
@@ -462,9 +507,8 @@ func enrichLegacyAgyUsage(a *proto.UsageAccount, accountKey *string, now time.Ti
 	if a.Plan == "" && id.plan != "" {
 		a.Plan = id.plan
 	}
-	if id.accountKey != "" {
-		*accountKey = id.accountKey
-	}
+	*accountKey = id.accountKey
+	return id.accountKey != ""
 }
 
 func cachedAgyUserStatus(now time.Time) (agyUserIdentity, bool) {
@@ -606,15 +650,19 @@ func parseAgyUserStatusJSON(payload []byte) (agyUserIdentity, bool) {
 	if plan == "" {
 		plan = cleanAgyText(us.UserTier.ID, 128)
 	}
-	accountKey := ""
-	if rawEmail != "" {
-		sum := sha256.Sum256([]byte("agy:" + strings.ToLower(rawEmail)))
-		accountKey = hex.EncodeToString(sum[:])
-	}
+	accountKey := agyAccountKey(rawEmail)
 	if name == "" && accountKey == "" {
 		return agyUserIdentity{}, false
 	}
 	return agyUserIdentity{name: name, plan: plan, accountKey: accountKey}, true
+}
+
+func agyAccountKey(cleanEmail string) string {
+	if cleanEmail == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("agy:" + strings.ToLower(cleanEmail)))
+	return hex.EncodeToString(sum[:])
 }
 
 func cleanAgyText(s string, maxBytes int) string {
