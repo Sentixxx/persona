@@ -897,6 +897,7 @@
         "avatar": {"type": "string", "maxLength": 2048, "description": "The thread's picture: one of the connector's own media refs (thread.media, as a ThreadChat's avatar) or an https address the hub fetches, either always naming the same bytes (docs \"Avatars\"). The other person of a private chat, a group's own. The Inbox row draws it; without one, the initial."},
         "tier": {"type": "string", "description": "ConnectorTier, or empty for the model."},
         "why": {"type": "string"},
+        "owner_assigned": {"type": "boolean", "description": "The selected card names the current user in a responsibility role. The built-in Lark source uses it to override sender mutes only; chat mutes and an already handled state still apply."},
         "rules": {"type": "string", "maxLength": 4000, "description": "The user's own triage rules for this source or account; when set the model gets them instead of the hub's."},
         "done": {"type": "string", "description": "ConnectorDone: ends the open item."},
         "read": {"type": "boolean"},

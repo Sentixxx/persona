@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
-	"regexp"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -21,7 +21,7 @@ const (
 )
 
 // Include plausible identifiers even when they could be order numbers or test data.
-var outboundPrivacySignals = regexp.MustCompile("(?i)" + strings.Join([]string{
+var outboundPrivacySignals = lazyre.New("(?i)" + strings.Join([]string{
 	// National IDs, long account/card numbers and common mobile number formats.
 	`\b[0-9](?:[ .-]?[0-9]){16}[ .-]?[0-9x]\b`,
 	`\b[0-9](?:[ .-]?[0-9]){12,18}\b`,
@@ -31,10 +31,10 @@ var outboundPrivacySignals = regexp.MustCompile("(?i)" + strings.Join([]string{
 	`\b\d{3}-\d{2}-\d{4}\b`,
 	// Fields that identify a particular document, account or medical record.
 	`\b(?:medical records?|patient records?|medical diagnosis|lab results?|prescription|passport number|national id number|social security number|bank account number|routing number)\b`,
-	`病历|病歷|诊断书|診斷書|检验报告|檢驗報告|处方|處方|身份证号|身份證號|护照号码|護照號碼|银行卡号|銀行卡號|マイナンバー|診療記録|処方箋`,
+	`病历|病歷|诊断书|診斷書|检验报告|檢驗報告|处方|處方|身份证号|身份證號|护照号码|護照號碼|银行卡号|銀行卡號|マイナンバー|診療記録|処方箋`, // i18n-ignore: matches words in an outgoing message
 	// Transfer terms must be accompanied by an amount-like value.
-	`(?:转账|轉帳|汇款|匯款|振込|wire transfer|bank transfer|remittance)[^\n]{0,24}[0-9一二三四五六七八九十百千万萬]`,
-	`[0-9一二三四五六七八九十百千万萬][^\n]{0,24}(?:转账|轉帳|汇款|匯款|振込|wire transfer|bank transfer|remittance)`,
+	`(?:转账|轉帳|汇款|匯款|振込|wire transfer|bank transfer|remittance)[^\n]{0,24}[0-9一二三四五六七八九十百千万萬]`, // i18n-ignore: matches words in an outgoing message
+	`[0-9一二三四五六七八九十百千万萬][^\n]{0,24}(?:转账|轉帳|汇款|匯款|振込|wire transfer|bank transfer|remittance)`, // i18n-ignore: matches words in an outgoing message
 }, "|"))
 
 func validOutboundPrivacyMode(mode string) bool {

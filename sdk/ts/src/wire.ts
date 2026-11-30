@@ -5029,6 +5029,11 @@ export interface ConnectorInboxThing {
   /** ConnectorTier, or empty for the model. */
   tier?: string;
   why?: string;
+  /**
+   * The selected card names the current user in a responsibility role. The built-in Lark source uses it to override
+   * sender mutes only; chat mutes and an already handled state still apply.
+   */
+  owner_assigned?: boolean;
   /** The user's own triage rules for this source or account; when set the model gets them instead of the hub's. */
   rules?: string;
   /** ConnectorDone: ends the open item. */

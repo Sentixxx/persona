@@ -4666,6 +4666,9 @@ type ConnectorInboxThing struct {
 	// ConnectorTier, or empty for the model.
 	Tier string `json:"tier,omitempty"`
 	Why  string `json:"why,omitempty"`
+	// The selected card names the current user in a responsibility role. The built-in Lark source uses it to override
+	// sender mutes only; chat mutes and an already handled state still apply.
+	OwnerAssigned bool `json:"owner_assigned,omitempty"`
 	// The user's own triage rules for this source or account; when set the model gets them instead of the hub's.
 	Rules string `json:"rules,omitempty"`
 	// ConnectorDone: ends the open item.

@@ -288,19 +288,11 @@ func TestExtmgrOutboundSendSingleChannelAndNoFallback(t *testing.T) {
 	}
 }
 
-func TestExtmgrOutboundPanicIsolationAndRecallActionSanitization(t *testing.T) {
+// A connector's sender options with Unicode whitespace in their keys are dropped, a gate-like recall action is dropped
+// and reserved target keys are stripped. (A panic in a sender is not caught: the in-process senders are Persona's own
+// code, and a connector program's crash reaches extmgr as a transport error.)
+func TestExtmgrOutboundRecallActionSanitization(t *testing.T) {
 	reg := connector.NewRegistry(nil)
-	panicking := &testOutboundConnector{
-		id:   "panicker",
-		name: "Panicky Plugin",
-		caps: []connector.Capability{connector.CapOutboundSend},
-		prepareFn: func(context.Context, connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
-			panic("boom prepare")
-		},
-		sendFn: func(context.Context, connector.OutboundSend) (connector.OutboundSendResult, error) {
-			panic("boom send")
-		},
-	}
 	healthy := &testOutboundConnector{
 		id:   "healthy",
 		name: "Healthy Plugin",
@@ -332,9 +324,6 @@ func TestExtmgrOutboundPanicIsolationAndRecallActionSanitization(t *testing.T) {
 			}, nil
 		},
 	}
-	if err := reg.Add(panicking); err != nil {
-		t.Fatal(err)
-	}
 	if err := reg.Add(healthy); err != nil {
 		t.Fatal(err)
 	}
@@ -342,30 +331,18 @@ func TestExtmgrOutboundPanicIsolationAndRecallActionSanitization(t *testing.T) {
 	m := newTestManager(t)
 	m.connectors = reg
 
-	// Prepare isolates panicking connector and filters Unicode whitespace option keys.
+	// Prepare filters Unicode whitespace option keys.
 	prep, err := m.outboundPrepare(context.Background(), assistantwire.InboxOutboundPrepareParams{
 		Channel: "larkcli", Target: "oc_example_group", Text: "hi",
 	})
 	if err != nil {
 		t.Fatalf("outboundPrepare: %v", err)
 	}
-	if len(prep.Options) != 2 {
-		t.Fatalf("options = %+v, want 2 (healthy + degraded panicker)", prep.Options)
+	if len(prep.Options) != 1 {
+		t.Fatalf("options = %+v, want 1", prep.Options)
 	}
 	if prep.Options[0].Key != "healthy:user" || prep.Options[0].Disabled {
 		t.Fatalf("healthy option = %+v", prep.Options[0])
-	}
-	if prep.Options[1].Connector != "panicker" || !prep.Options[1].Disabled {
-		t.Fatalf("panicking option must degrade to disabled: %+v", prep.Options[1])
-	}
-
-	// Panicking SendOutbound recovers to honest unknown without crashing.
-	panicRes, err := m.outboundSend(context.Background(), assistantwire.InboxOutboundSendParams{
-		Connector: "panicker", OptionKey: "user", RequestKey: "rk_panic",
-		Channel: "larkcli", Target: "oc_example_group", Text: "hi",
-	})
-	if err != nil || panicRes.Outcome != connector.OutboundOutcomeUnknown {
-		t.Fatalf("panicking outboundSend = %+v, err=%v, want unknown", panicRes, err)
 	}
 
 	// Gate-like RecallAction is dropped and reserved target keys are stripped.
