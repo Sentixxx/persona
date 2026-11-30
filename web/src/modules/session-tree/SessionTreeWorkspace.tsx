@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { registeredModules, type ModulePageProps } from "../../core/module-host";
+import { describeSessionWorkLocation, listCoreProjects, type CoreProject } from "../../lib/core-projects";
 import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import type { Session, StatusMarkState } from "../../lib/types";
@@ -220,11 +221,13 @@ export function SessionTreeWorkspace({
 
   const [trees, setTrees] = useState<SessionTreeView[]>([]);
   const [pools, setPools] = useState<ExecutionPoolSummary[]>([]);
+  const [projects, setProjects] = useState<CoreProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Root filter & per-level view state
   const [rootFilter, setRootFilter] = useState<"all" | "aggregated" | "standalone" | "review">("all");
+  const [projectFilter, setProjectFilter] = useState<string>("all");
   const [nodeTab, setNodeTab] = useState<"board" | "chat">("board");
   const [pendingTab, setPendingTab] = useState<"board" | "chat" | null>(null);
   const [boardLayout, setBoardLayout] = useState<"board" | "list">("board");
@@ -234,7 +237,8 @@ export function SessionTreeWorkspace({
   const [rootOpen, setRootOpen] = useState(false);
   const [rootTitle, setRootTitle] = useState("");
   const [rootKind, setRootKind] = useState<SessionTreeNodeKind>("session");
-  const [rootPath, setRootPath] = useState("/workspace/persona-core");
+  const [rootProjectId, setRootProjectId] = useState("");
+  const [rootPath, setRootPath] = useState("");
 
   const [spawnOpen, setSpawnOpen] = useState(false);
   const [spawnTitle, setSpawnTitle] = useState("");
@@ -255,12 +259,14 @@ export function SessionTreeWorkspace({
     setLoading(true);
     setError(null);
     try {
-      const [list, poolList] = await Promise.all([
+      const [list, poolList, projRes] = await Promise.all([
         adapter.listTrees(),
         adapter.listPools ? adapter.listPools() : Promise.resolve([]),
+        listCoreProjects().catch(() => ({ projects: [] })),
       ]);
       setTrees(list);
       setPools(poolList);
+      setProjects(projRes.projects ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -330,15 +336,19 @@ export function SessionTreeWorkspace({
     setDetailsOpen(false);
   }, [currentNode?.machine_id, currentNode?.session_id]);
 
+  const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+
   const filteredRoots = useMemo(() => {
     return allTrees.filter((t) => {
+      if (projectFilter === "_none" && t.node.project_id) return false;
+      if (projectFilter !== "all" && projectFilter !== "_none" && t.node.project_id !== projectFilter) return false;
       const hasKids = (t.children?.length ?? 0) > 0;
       if (rootFilter === "aggregated") return hasKids;
       if (rootFilter === "standalone") return !hasKids;
       if (rootFilter === "review") return (t.rollup.in_review ?? 0) > 0 || t.node.state === "in_review";
       return true;
     });
-  }, [allTrees, rootFilter]);
+  }, [allTrees, rootFilter, projectFilter]);
 
   const byColumn = useMemo(() => {
     const grouped: Record<KanbanColumnId, SessionTreeView[]> = {
@@ -388,11 +398,14 @@ export function SessionTreeWorkspace({
         session_id: sid,
         kind: rootKind,
         title: rootTitle.trim() || `新会话 ${sid}`,
-        workspace: { mode: "shared_ro", path: rootPath.trim() || "/workspace/persona-core", auto_commit: false },
+        project_id: rootProjectId || undefined,
+        workspace: { mode: "shared_ro", path: rootPath.trim(), auto_commit: false },
         policy: { max_depth: 3, max_active_children: 4, max_tree_active: 12, allow_write: true, allow_outbound: false },
       });
       setRootOpen(false);
       setRootTitle("");
+      setRootProjectId("");
+      setRootPath("");
       toast(`已创建会话「${created.title || created.session_id}」`);
       await refresh();
       goTreeRoute([encodeNodeSegment(created)]);
@@ -540,6 +553,18 @@ export function SessionTreeWorkspace({
             );
           })}
         </nav>
+
+        {currentNode?.project_id && (
+          <button
+            type="button"
+            onClick={() => navigate(`/projects/${encodeURIComponent(currentNode.project_id!)}`)}
+            className="hidden shrink-0 items-center gap-1 rounded-control border border-line bg-field px-2 py-0.5 text-xs text-ink-2 transition-colors hover:border-accent hover:text-ink sm:inline-flex"
+            title="打开归属项目目录组与关联会话"
+          >
+            <Icon name="folder" size={12} />
+            <span>{projectById.get(currentNode.project_id)?.name || currentNode.project_id}</span>
+          </button>
+        )}
 
         <div className="flex shrink-0 items-center gap-1.5">
           {currentNode ? (
@@ -733,6 +758,22 @@ export function SessionTreeWorkspace({
                     {label}
                   </button>
                 ))}
+                {projects.length > 0 && (
+                  <select
+                    aria-label="按项目筛选"
+                    value={projectFilter}
+                    onChange={(e) => setProjectFilter(e.target.value)}
+                    className="h-7 rounded-control border border-line bg-surface px-2 text-xs text-ink outline-none focus:border-accent"
+                  >
+                    <option value="all">全部项目</option>
+                    <option value="_none">未归属项目</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        项目：{p.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
               <span className="text-xs text-ink-3">
                 独立会话直接打开对话 · 聚合会话默认展开 Multica 看板
@@ -778,6 +819,24 @@ export function SessionTreeWorkspace({
                           {n.kind !== "session" && (
                             <span className="rounded border border-line bg-field px-1.5 py-0.5 text-[10px] font-medium text-ink-3">
                               {KIND_LABELS[n.kind]}
+                            </span>
+                          )}
+                          {n.project_id && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/projects/${encodeURIComponent(n.project_id!)}`);
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-line bg-field px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2 hover:border-accent hover:text-ink"
+                            >
+                              <Icon name="folder" size={10} />
+                              {projectById.get(n.project_id)?.name || n.project_id}
+                            </button>
+                          )}
+                          {n.project_id && (
+                            <span className="rounded bg-field px-1.5 py-0.5 text-[10px] text-ink-3">
+                              {describeSessionWorkLocation(n, projectById.get(n.project_id)).label}
                             </span>
                           )}
                         </div>
@@ -992,10 +1051,57 @@ export function SessionTreeWorkspace({
               <option value="project">项目（Project）</option>
             </select>
           </label>
+          {projects.length > 0 && (
+            <label className="block text-xs text-ink-3">
+              归属项目（可选，与工作目录解耦）
+              <select
+                value={rootProjectId}
+                onChange={(e) => setRootProjectId(e.target.value)}
+                className={cx(field, "mt-1")}
+              >
+                <option value="">不归属项目（独立会话）</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="block text-xs text-ink-3">
-            工作空间路径
-            <input value={rootPath} onChange={(e) => setRootPath(e.target.value)} className={cx(field, "mt-1 font-mono")} />
+            工作空间路径（可选，留空即无目录对话）
+            <input
+              value={rootPath}
+              onChange={(e) => setRootPath(e.target.value)}
+              placeholder="留空为无目录规划/讨论，或填任意目录路径"
+              className={cx(field, "mt-1 font-mono")}
+            />
           </label>
+          {rootProjectId && projectById.get(rootProjectId) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-ink-3">快捷选项目目录：</span>
+              <button
+                type="button"
+                onClick={() => setRootPath("")}
+                className="rounded-control border border-line bg-field px-2 py-0.5 text-ink-2 hover:border-accent"
+              >
+                无目录
+              </button>
+              {projectById
+                .get(rootProjectId)!
+                .directories.filter((d) => d.machine_id === defaultMachineId)
+                .map((d, i) => (
+                  <button
+                    key={`${d.path}-${i}`}
+                    type="button"
+                    onClick={() => setRootPath(d.path)}
+                    className="rounded-control border border-line bg-field px-2 py-0.5 font-mono text-ink-2 hover:border-accent"
+                  >
+                    {d.role === "primary" ? "主目录" : d.label || "副目录"}: {d.path}
+                  </button>
+                ))}
+            </div>
+          )}
         </div>
       </Dialog>
 

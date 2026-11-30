@@ -108,6 +108,7 @@ inbox.write          DELETE /api/v1/inbox/policies/{id}
 -                    DELETE /api/v1/managers/{id}
 -                    DELETE /api/v1/model-profiles
 -                    DELETE /api/v1/model-profiles/{id}
+agents.control       DELETE /api/v1/projects/{id}
 push.grading         DELETE /api/v1/push/grading/layer
 -                    DELETE /api/v1/push/web/{device}
 -                    DELETE /api/v1/recordings/{id}
@@ -428,6 +429,8 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/personas/{id}/{file...}
 -                    GET /api/v1/phone/write-queue
 -                    GET /api/v1/pins
+agents.read          GET /api/v1/projects
+agents.read          GET /api/v1/projects/{id}
 notify               GET /api/v1/push/grading
 push.grading         GET /api/v1/push/grading/layer
 notify               GET /api/v1/push/intercepts
@@ -997,6 +1000,7 @@ kb.write             PUT /api/v1/kb/{kind}/{id}
 -                    PUT /api/v1/navigation
 -                    PUT /api/v1/phone/primary
 -                    PUT /api/v1/pins
+agents.control       PUT /api/v1/projects/{id}
 -                    PUT /api/v1/push/grading
 push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/push/ln-mode

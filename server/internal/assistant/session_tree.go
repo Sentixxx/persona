@@ -173,9 +173,25 @@ func (b *sessionTreeBook) SessionTreeUpdateState(_ context.Context, req proto.Se
 	if req.ArtifactSummary != nil {
 		n.ArtifactSummary = strings.TrimSpace(*req.ArtifactSummary)
 	}
+	if req.ProjectID != nil {
+		n.ProjectID = strings.TrimSpace(*req.ProjectID)
+	}
 	n.UpdatedAt = time.Now().UTC()
 	b.nodes[k] = n
 	return n, nil
+}
+
+func (b *sessionTreeBook) unlinkProject(projectID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now().UTC()
+	for k, n := range b.nodes {
+		if n.ProjectID == projectID {
+			n.ProjectID = ""
+			n.UpdatedAt = now
+			b.nodes[k] = n
+		}
+	}
 }
 
 func (b *sessionTreeBook) SessionTreeCancelSubtree(_ context.Context, req proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error) {
@@ -390,6 +406,19 @@ func (s *Service) sessionTreeRoutes() {
 		if err != nil {
 			apierr.Write(w, sessionTreeHTTPStatus(err), err)
 			return
+		}
+		if filterProject := strings.TrimSpace(q.Get("project_id")); filterProject != "" {
+			filtered := make([]proto.SessionTreeView, 0, len(trees))
+			for _, tree := range trees {
+				if filterProject == "_none" {
+					if tree.Node.ProjectID == "" {
+						filtered = append(filtered, tree)
+					}
+				} else if tree.Node.ProjectID == filterProject {
+					filtered = append(filtered, tree)
+				}
+			}
+			trees = filtered
 		}
 		apierr.WriteJSON(w, map[string]any{"trees": trees})
 	})

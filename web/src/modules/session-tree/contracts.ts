@@ -44,6 +44,7 @@ export interface SessionTreeNode {
   depth: number;
   kind: SessionTreeNodeKind;
   title?: string;
+  project_id?: string;
   state: SessionTreeState;
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
@@ -80,6 +81,7 @@ export interface SessionTreeRootRequest {
   session_id: string;
   kind?: SessionTreeNodeKind;
   title?: string;
+  project_id?: string;
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
   policy?: Partial<SessionTreePolicy>;
@@ -92,6 +94,7 @@ export interface SessionTreeSpawnRequest {
   session_id?: string;
   kind?: SessionTreeNodeKind;
   title?: string;
+  project_id?: string;
   prompt?: string;
   pool?: string;
   launcher?: string;
@@ -116,6 +119,7 @@ export interface SessionTreeStateRequest {
   state: SessionTreeState;
   dirty?: boolean;
   artifact_summary?: string;
+  project_id?: string;
 }
 
 export interface SessionTreeCancelRequest {

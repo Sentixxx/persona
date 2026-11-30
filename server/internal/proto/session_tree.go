@@ -102,6 +102,7 @@ type SessionTreeNode struct {
 	Depth           int                     `json:"depth"`
 	Kind            SessionTreeNodeKind     `json:"kind"`
 	Title           string                  `json:"title,omitempty"`
+	ProjectID       string                  `json:"project_id,omitempty"`
 	State           SessionTreeState        `json:"state"`
 	ProfileArtifact string                  `json:"profile_artifact,omitempty"`
 	Workspace       SessionWorkspaceBinding `json:"workspace"`
@@ -159,6 +160,7 @@ type SessionTreeRootRequest struct {
 	SessionID       string                  `json:"session_id"`
 	Kind            SessionTreeNodeKind     `json:"kind,omitempty"`
 	Title           string                  `json:"title,omitempty"`
+	ProjectID       string                  `json:"project_id,omitempty"`
 	ProfileArtifact string                  `json:"profile_artifact,omitempty"`
 	Workspace       SessionWorkspaceBinding `json:"workspace"`
 	Policy          *SessionTreePolicy      `json:"policy,omitempty"`
@@ -172,6 +174,7 @@ type SessionTreeSpawnRequest struct {
 	SessionID       string                  `json:"session_id,omitempty"`
 	Kind            SessionTreeNodeKind     `json:"kind,omitempty"`
 	Title           string                  `json:"title,omitempty"`
+	ProjectID       string                  `json:"project_id,omitempty"`
 	Prompt          string                  `json:"prompt,omitempty"`
 	Launcher        string                  `json:"launcher,omitempty"`
 	Tier            string                  `json:"tier,omitempty"`
@@ -181,13 +184,14 @@ type SessionTreeSpawnRequest struct {
 	CreateWorktree  bool                    `json:"create_worktree,omitempty"`
 }
 
-// SessionTreeStateRequest updates a node's lifecycle state, worktree dirty flag, and artifact summary.
+// SessionTreeStateRequest updates a node's lifecycle state, worktree dirty flag, artifact summary, and optional project link.
 type SessionTreeStateRequest struct {
 	MachineID       string           `json:"machine_id"`
 	SessionID       string           `json:"session_id"`
 	State           SessionTreeState `json:"state"`
 	Dirty           *bool            `json:"dirty,omitempty"`
 	ArtifactSummary *string          `json:"artifact_summary,omitempty"`
+	ProjectID       *string          `json:"project_id,omitempty"`
 }
 
 // SessionTreeCancelRequest cancels a node and all non-terminal descendants without deleting uncommitted worktrees.

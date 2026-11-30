@@ -14,7 +14,7 @@ import (
 )
 
 const sessionTreeCols = `machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-	depth, kind, title, state, profile_artifact,
+	depth, kind, title, project_id, state, profile_artifact,
 	workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 	max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 	artifact_summary, created_at, updated_at`
@@ -24,7 +24,7 @@ func scanSessionTreeNode(row pgx.Row) (proto.SessionTreeNode, bool, error) {
 	var kind, state, wsMode string
 	err := row.Scan(
 		&n.MachineID, &n.SessionID, &n.ParentMachineID, &n.ParentSessionID, &n.RootMachineID, &n.RootSessionID,
-		&n.Depth, &kind, &n.Title, &state, &n.ProfileArtifact,
+		&n.Depth, &kind, &n.Title, &n.ProjectID, &state, &n.ProfileArtifact,
 		&wsMode, &n.Workspace.Path, &n.Workspace.BaseCWD, &n.Workspace.Branch, &n.Workspace.EngineKind, &n.Workspace.Dirty, &n.Workspace.AutoCommit,
 		&n.Policy.MaxDepth, &n.Policy.MaxActiveChildren, &n.Policy.MaxTreeActive, &n.Policy.AllowWrite, &n.Policy.AllowOutbound, &n.Policy.PolicyArtifact,
 		&n.ArtifactSummary, &n.CreatedAt, &n.UpdatedAt,
@@ -89,12 +89,12 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 				return fmt.Errorf("%w: %s/%s already exists at depth %d", sessiontree.ErrDuplicateNode, node.MachineID, node.SessionID, existing.Depth)
 			}
 			updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-				SET kind=$3, title=$4, profile_artifact=$5, workspace_mode=$6, workspace_path=$7,
-				    workspace_base_cwd=$8, workspace_branch=$9, workspace_engine=$10, workspace_dirty=$11,
-				    max_depth=$12, max_active_children=$13, max_tree_active=$14, allow_write=$15,
-				    allow_outbound=$16, policy_artifact=$17, updated_at=now()
+				SET kind=$3, title=$4, project_id=$5, profile_artifact=$6, workspace_mode=$7, workspace_path=$8,
+				    workspace_base_cwd=$9, workspace_branch=$10, workspace_engine=$11, workspace_dirty=$12,
+				    max_depth=$13, max_active_children=$14, max_tree_active=$15, allow_write=$16,
+				    allow_outbound=$17, policy_artifact=$18, updated_at=now()
 				WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
-				node.MachineID, node.SessionID, string(node.Kind), node.Title, node.ProfileArtifact,
+				node.MachineID, node.SessionID, string(node.Kind), node.Title, node.ProjectID, node.ProfileArtifact,
 				string(node.Workspace.Mode), node.Workspace.Path, node.Workspace.BaseCWD, node.Workspace.Branch,
 				node.Workspace.EngineKind, node.Workspace.Dirty,
 				node.Policy.MaxDepth, node.Policy.MaxActiveChildren, node.Policy.MaxTreeActive,
@@ -107,14 +107,14 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 		}
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-				depth, kind, title, state, profile_artifact,
+				depth, kind, title, project_id, state, profile_artifact,
 				workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 				artifact_summary, created_at, updated_at
-			) VALUES ($1,$2,'','',$3,$4,0,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,false,$15,$16,$17,$18,$19,$20,'',now(),now())
+			) VALUES ($1,$2,'','',$3,$4,0,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,false,$16,$17,$18,$19,$20,$21,'',now(),now())
 			RETURNING `+sessionTreeCols,
 			node.MachineID, node.SessionID, node.RootMachineID, node.RootSessionID,
-			string(node.Kind), node.Title, string(node.State), node.ProfileArtifact,
+			string(node.Kind), node.Title, node.ProjectID, string(node.State), node.ProfileArtifact,
 			string(node.Workspace.Mode), node.Workspace.Path, node.Workspace.BaseCWD, node.Workspace.Branch,
 			node.Workspace.EngineKind, node.Workspace.Dirty,
 			node.Policy.MaxDepth, node.Policy.MaxActiveChildren, node.Policy.MaxTreeActive,
@@ -168,15 +168,15 @@ func (d *DB) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpa
 		}
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-				depth, kind, title, state, profile_artifact,
+				depth, kind, title, project_id, state, profile_artifact,
 				workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 				artifact_summary, created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,$18,$19,$20,$21,$22,$23,'',now(),now())
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,false,$19,$20,$21,$22,$23,$24,'',now(),now())
 			RETURNING `+sessionTreeCols,
 			child.MachineID, child.SessionID, child.ParentMachineID, child.ParentSessionID,
 			child.RootMachineID, child.RootSessionID, child.Depth, string(child.Kind), child.Title,
-			string(child.State), child.ProfileArtifact,
+			child.ProjectID, string(child.State), child.ProfileArtifact,
 			string(child.Workspace.Mode), child.Workspace.Path, child.Workspace.BaseCWD, child.Workspace.Branch,
 			child.Workspace.EngineKind, child.Workspace.Dirty,
 			child.Policy.MaxDepth, child.Policy.MaxActiveChildren, child.Policy.MaxTreeActive,
@@ -278,10 +278,14 @@ func (d *DB) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeSt
 		if req.ArtifactSummary != nil {
 			summary = strings.TrimSpace(*req.ArtifactSummary)
 		}
+		projectID := cur.ProjectID
+		if req.ProjectID != nil {
+			projectID = strings.TrimSpace(*req.ProjectID)
+		}
 		updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-			SET state=$3, workspace_dirty=$4, artifact_summary=$5, updated_at=now()
+			SET state=$3, workspace_dirty=$4, artifact_summary=$5, project_id=$6, updated_at=now()
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
-			mid, sid, string(req.State), dirty, summary))
+			mid, sid, string(req.State), dirty, summary, projectID))
 		if err != nil {
 			return err
 		}
