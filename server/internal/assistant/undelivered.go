@@ -141,8 +141,9 @@ type undeliveredBook struct {
 	sending         map[string]bool          // conversations a pass is sending into
 	revoked         map[string]bool          // credentials this manager was told were signed out
 	revocationDirty bool                     // the failed rows still need to be saved
-	// seen: the status each conversation with kept messages last had in its computer's session list (by machine and
-	// conversation). A list wakes the kept messages only when it shows a change, not every time it comes (#17094).
+	// seen: the status each conversation with kept messages last had in its computer's session list, and whether it
+	// was compacting (by machine and conversation). A list wakes the kept messages only when it shows a change, not
+	// every time it comes (#17094); a compaction that settles while the status stays idle is a change (#18881).
 	seen  map[string]string
 	wake  chan struct{}
 	start sync.Once
@@ -496,15 +497,19 @@ func (s *Service) undeliveredSeen(d DeviceSessions) {
 			continue
 		}
 		key := d.MachineID + "\x00" + row.SessionID
+		compacting := row.Compaction != nil && row.Compaction.State == proto.CompactionRunning
+		state := row.Status
+		if compacting {
+			state += "\x00compacting"
+		}
 		was, known := b.seen[key]
-		b.seen[key] = row.Status
-		if known && was == row.Status {
+		b.seen[key] = state
+		if known && was == state {
 			continue // as on the list before: the backoff decides
 		}
 		if row.Status == proto.StatusOffline || row.Status == "" {
 			continue
 		}
-		compacting := row.Compaction != nil && row.Compaction.State == proto.CompactionRunning
 		for i := range q {
 			// A try in doubt is only looked for, on its own steps (undeliveredLook).
 			// One refused while the conversation was at work waits until the list shows it settled.

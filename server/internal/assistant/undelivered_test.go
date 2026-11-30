@@ -1136,6 +1136,51 @@ func TestUndeliveredCompactingWaitsAndWakesOnDoneOrFailed(t *testing.T) {
 	}
 }
 
+// A compaction that settles while the conversation stays idle is a change on the session list (#18881): lists that
+// keep showing it compacting do not wake the kept message, the first settled list does, and settled lists that repeat
+// after a refused try leave it to the backoff (#17094).
+func TestUndeliveredSettledCompactionWakesOnceWhileIdle(t *testing.T) {
+	s, f := newQuietServiceOn(t, &memStore{})
+	if _, err := s.KeepUndelivered(context.Background(), assistantwire.KeepUndeliveredParams{
+		MachineID: "server", SessionID: "conv1",
+		Params: map[string]any{"text": "after compact", "client_msg_id": "msg-compact"},
+		Human:  true, Code: assistantwire.CodeConversationCompacting,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list := func(state string) DeviceSessions {
+		return DeviceSessions{MachineID: "server", Sessions: []proto.Session{{
+			SessionID: "conv1", Status: proto.StatusIdle, Compaction: &proto.Compaction{State: state},
+		}}}
+	}
+	for range 5 {
+		s.undeliveredSeen(list(proto.CompactionRunning))
+		s.undeliveredPass(context.Background(), time.Now())
+	}
+	if n := sendCalls(f, "msg-compact"); n != 0 {
+		t.Fatalf("%d tries while the list still showed it compacting, want none", n)
+	}
+	failSends(f, &rpc.Error{Code: "agent_error", Message: "Failed to read session conv1"})
+	s.undeliveredSeen(list(proto.CompactionDone))
+	if q := undeliveredOf(t, s, "conv1"); len(q) != 1 || q[0].WaitCompaction {
+		t.Fatalf("after the first settled list: %+v, want WaitCompaction cleared", q)
+	}
+	s.undeliveredPass(context.Background(), time.Now())
+	if n := sendCalls(f, "msg-compact"); n != 1 {
+		t.Fatalf("%d tries, want one as soon as the compaction settled", n)
+	}
+	for range 10 {
+		s.undeliveredSeen(list(proto.CompactionDone))
+		s.undeliveredPass(context.Background(), time.Now())
+	}
+	if n := sendCalls(f, "msg-compact"); n != 1 {
+		t.Fatalf("%d tries from settled lists that showed nothing new, want the backoff to decide", n)
+	}
+	if q := undeliveredOf(t, s, "conv1"); len(q) != 1 || q[0].State != proto.UndeliveredWaiting {
+		t.Fatalf("after the refused try: %+v, want it still kept and waiting", q)
+	}
+}
+
 // When both an owner's queued undelivered message and a background relay are waiting on a conversation after
 // compaction settles, drainRelays yields to the owner's message first, and the relay drains right after the
 // owner's queue empties (never starved or dropped).
