@@ -25,8 +25,6 @@ ROOTS_FILE = "server/internal/archguard/testdata/module_roots.txt"
 BASELINES = {
     "server": ("server/internal/archguard/testdata/module_imports_baseline.txt", "lines"),
     "web": ("scripts/ci/web_module_boundary_baseline.json", "json"),
-    "android": ("android/module-guard-baseline.txt", "lines"),
-    "apple": ("scripts/test/apple_module_refs_baseline.json", "json"),
 }
 GO_IMPORT = re.compile(r'"github\.com/[^"/]+/[^"/]+/server/internal/modules/([^"]+)"')
 # The module list (src/modules/index.ts, standalone.ts) is the way in; this is web/eslint.modules.config.mjs' INTO_A_MODULE.
@@ -128,30 +126,28 @@ class CoreReferencesNoModuleTests(unittest.TestCase):
                          "Modules.registry (docs/architecture/core-and-modules.md, \"Guards\")")
 
     def test_apple_core_names_no_module_type(self):
+        if not (ROOT / "apple").is_dir():
+            self.skipTest("apple directory is not part of this core repository")
         counts, sites = apple.scan()
         self.assertEqual(counts, {}, "a core Apple file names a module's type:\n" + "\n".join(sites))
 
     def test_scope_is_both_tiers_selected_by_tier(self):
         c = cp.Core()
         for f in ("server/internal/hub/hub.go", "web/src/lib/model-config.ts", "web/src/views/chat/ChatView.tsx",
-                  "web/src/App.tsx", "android/core/hub/src/main/kotlin/A.kt", "android/feature/agents/src/main/kotlin/A.kt",
-                  "android/app/src/main/kotlin/A.kt"):
+                  "web/src/App.tsx"):
             self.assertTrue(in_scope(c, f), f)
-        for f in ("server/internal/modules/voice/voice.go", "web/src/modules/lark/page.ts", "android/module/voice/src/A.kt",
+        for f in ("server/internal/modules/lark/lark.go", "web/src/modules/lark/page.ts",
                   "docs/a.md"):
             self.assertFalse(in_scope(c, f), f)
 
     def test_a_panel_file_that_imports_a_module_is_reported(self):
-        # Without selecting by tier these would be green: a panel file in web, in Android, and a headless web file.
-        bad_web = 'import { Page } from "../../modules/health/page";\n'
+        bad_web = 'import { Page } from "../../modules/lark/page";\n'
         found = scan(texts={"web/src/views/chat/ChatView.tsx": bad_web,
                             "web/src/lib/model-config.ts": bad_web,
-                            "android/feature/agents/src/main/kotlin/A.kt": "import persona.module.voice.VoiceModule\n",
-                            "android/app/src/main/java/persona/android/Modules.kt": "import persona.module.voice.VoiceModule\n",
                             "web/src/modules/lark/page.ts": bad_web,  # a module may reach its own files
                             "web/src/views/chat/ok.tsx": 'import { x } from "../../lib/model-config";\n'})
         self.assertEqual(sorted(l.split(":")[0] for l in found),
-                         ["android/feature/agents/src/main/kotlin/A.kt", "web/src/lib/model-config.ts", "web/src/views/chat/ChatView.tsx"])
+                         ["web/src/lib/model-config.ts", "web/src/views/chat/ChatView.tsx"])
 
     # The rules themselves, on sample text.
     def test_go_rule(self):
@@ -195,7 +191,7 @@ class CoreReferencesNoModuleTests(unittest.TestCase):
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_text("{}\n" if kind == "json" else "# none\n")
             self.assertEqual(baseline_problems(root), [])
-            (root / BASELINES["android"][0]).write_text("# none\n:core:x -> :module:voice\n")
+            (root / BASELINES["server"][0]).write_text("# none\ninternal/hub internal/modules/lark\n")
             (root / BASELINES["web"][0]).write_text('{"web/src/a.ts": 1}\n')
             self.assertEqual(len(baseline_problems(root)), 2)
 

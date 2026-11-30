@@ -49,7 +49,6 @@ go server/internal/modules/*/... *
 go server/internal/modules/all core
 go server/internal/modules/all/node core
 web web/src/modules/* *
-gradle :module:* *
 
 # --- Go (server/, sdk/go/) ----------------------------------------------------------------------------------------
 go sdk/go core
@@ -313,90 +312,6 @@ go server/internal/protectedapps computer-use
 go server/internal/orcart/... engines-extra
 go server/internal/terncli engines-extra
 go server/internal/rexcli engines-extra
-
-# --- Apple ------------------------------------------------------------------------------------------------------
-apple apple/AboutVersionAccessibilityHost core
-apple apple/AboutVersionAccessibilityUITests core
-apple apple/IslandPeer core
-apple apple/LiveActivity core
-apple apple/Modules core
-apple apple/Modules/Health health
-apple apple/Modules/ScreenShare screen-share
-apple apple/Modules/Voice voice
-apple apple/PersonaCallIntents voice
-apple apple/PersonaLink screen-share
-# The independent pairing/menu-bar UI belongs to the core, not the optional screen-sharing feature.
-apple apple/PersonaLink/App core
-apple apple/PersonaNotify core
-apple apple/PersonaShare core
-apple apple/PersonaTests core
-apple apple/PersonaUITests core
-apple apple/PersonaVisionWidgets core
-apple apple/PersonaWatch core
-apple apple/PersonaWatchWidgets core
-apple apple/PersonaWidgets core
-apple apple/Shared core
-apple apple/simslim core
-apple apple/verify core
-apple apple/Vision core
-
-apple apple/Persona/App core
-apple apple/Persona/Calls voice
-apple apple/Persona/CarPlay voice
-apple apple/Persona/Code code-viewer
-apple apple/Persona/Debug core
-apple apple/Persona/DesignSystem core
-apple apple/Persona/DevMode core
-apple apple/Persona/Features core
-apple apple/Persona/Glasses glasses
-apple apple/Persona/Intents core
-apple apple/Persona/Persona core
-apple apple/Persona/PhoneTools core
-apple apple/Persona/Recording recording
-apple apple/Persona/Resources core
-apple apple/Persona/Views core
-apple apple/Persona/Voice voice
-apple apple/Persona/Views/Feishu lark
-apple apple/Persona/Views/Knowledge knowledge-ui
-apple apple/Persona/Views/Mail mail
-
-apple apple/Packages/BeautifulUI appearance-styles
-apple apple/Packages/PersonaCore core
-apple apple/Packages/PersonaInputKit core
-apple apple/Packages/PersonaKit core
-apple apple/Packages/PersonaModuleAPI core
-apple apple/Packages/PersonaScreenCore screen-share
-apple apple/Packages/PersonaScreenKit screen-share
-apple apple/Packages/PersonaSSH core
-apple apple/Packages/PersonaWire core
-
-# --- Android (android/settings.gradle.kts) ----------------------------------------------------------------------
-gradle :app core
-gradle :core:chatlist core
-gradle :core:contracts core
-gradle :core:data core
-gradle :core:demo core
-gradle :core:designsystem core
-gradle :core:domain core
-gradle :core:hub core
-gradle :core:inbox core
-gradle :core:moduleapi core
-gradle :core:navigation core
-gradle :core:rustcore core
-gradle :core:rustcore-android core
-gradle :core:terminal core
-gradle :feature:agents core
-gradle :feature:assistant core
-gradle :feature:chat core
-gradle :feature:files core
-gradle :feature:inbox core
-gradle :feature:machines core
-gradle :feature:settings core
-gradle :feature:terminal core
-gradle :platform:capsule core
-gradle :platform:notify core
-gradle :platform:phonetools core
-gradle :platform:shortcuts core
 
 # --- Web (web/src) ----------------------------------------------------------------------------------------------
 web web/src/admin core

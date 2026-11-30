@@ -44,22 +44,9 @@
 
 classified core go server sdk/go
 classified panel web web/src
-classified panel gradle android
-classified panel apple apple
 
 # --- The clients' headless code (tier core): wire types, hub client, data models, no UI import -----------------------
 # Decided directory by directory (#14916). A directory with any UI import, or one whose job is drawing, stays in the panel.
-headless native/app-core
-headless android/core/hub
-headless android/core/data
-headless android/core/contracts
-headless android/core/domain
-headless android/core/inbox
-headless android/core/rustcore
-headless android/core/rustcore-android
-headless apple/Packages/PersonaWire
-headless apple/Packages/PersonaCore
-headless apple/Packages/PersonaKit
 headless web/src/lib/configuration
 # web/src/lib is one flat directory of ~1,160 files mixing protocol/store code with React hooks and presentation helpers.
 # Only the data, protocol and state-derivation files are listed, one by one (no prefix globs: `task*`, `model*`, `node*`
@@ -100,11 +87,6 @@ core server/internal/assistant/kernel
 core server/internal/moduleswitch
 core server/internal/modules/all
 core web/src/core/module-*
-core android/core/moduleapi
-core apple/Packages/PersonaModuleAPI
-core apple/Persona/App/Modules.swift
-core apple/modules.yml
-core apple/modules-core-only.yml
 core schema/module.schema.json
 core schema/module-classification.txt
 core schema/core-paths.txt
@@ -118,11 +100,8 @@ core server/internal/hub/extensions_link.go
 guard server/internal/archguard
 guard web/src/core/module-boundary.lint.test.ts
 guard web/eslint.modules.config.mjs
-guard android/module-guard-baseline.txt
 guard scripts/test/test_module_*.py
 guard scripts/test/module_classification.py
-guard scripts/test/test_apple_module_refs.py
-guard scripts/test/apple_module_refs_baseline.json
 guard scripts/test/core_paths.py
 guard scripts/test/test_core_paths.py
 guard scripts/test/test_core_references_no_module.py

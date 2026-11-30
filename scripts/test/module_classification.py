@@ -95,6 +95,8 @@ def tracked_files(root=ROOT):
 
 def gradle_projects(settings_text):
     """Use the same literal include inventory as the Android CI shards."""
+    if not settings_text.strip():
+        return []
     spec = spec_from_file_location("android_shards", ROOT / "scripts/ci/android-shards.py")
     shards = module_from_spec(spec)
     spec.loader.exec_module(shards)
@@ -119,7 +121,9 @@ def inventory(files, settings_text):
 def load(root=ROOT):
     """(module ids, rules, units by kind, tracked directories) of the repository at root."""
     modules, rules = parse((root / "schema" / "module-classification.txt").read_text(encoding="utf-8"))
-    units, dirs = inventory(tracked_files(root), (root / "android" / "settings.gradle.kts").read_text(encoding="utf-8"))
+    settings_path = root / "android" / "settings.gradle.kts"
+    settings_text = settings_path.read_text(encoding="utf-8") if settings_path.is_file() else ""
+    units, dirs = inventory(tracked_files(root), settings_text)
     return modules, rules, units, dirs
 
 

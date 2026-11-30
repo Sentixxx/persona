@@ -23,7 +23,8 @@ import module_classification as mc  # noqa: E402
 
 ROOT = mc.ROOT
 FILE = ROOT / "schema" / "core-paths.txt"
-KINDS = ("go", "web", "gradle", "apple")
+KINDS = ("go", "web")
+ALL_KINDS = ("go", "web", "gradle", "apple")
 TIERS = ("core", "panel")
 
 
@@ -58,8 +59,8 @@ def parse(text):
         if not words:
             continue
         if words[0] == "classified":
-            if len(words) < 4 or words[1] not in TIERS or words[2] not in KINDS or words[2] in classified:
-                raise FormatError(f"line {n}: expected `classified <{'|'.join(TIERS)}> <{'|'.join(KINDS)}> <root>...`, "
+            if len(words) < 4 or words[1] not in TIERS or words[2] not in ALL_KINDS or words[2] in classified:
+                raise FormatError(f"line {n}: expected `classified <{'|'.join(TIERS)}> <{'|'.join(ALL_KINDS)}> <root>...`, "
                                   f"once per kind: {raw!r}")
             classified[words[2]] = (words[1], tuple(w.rstrip("/") for w in words[3:]))
         elif words[0] in ("core", "headless", "guard"):
@@ -95,8 +96,10 @@ class Core:
         self.root = root
         self.classified, self.explicit = parse((root / "schema" / "core-paths.txt").read_text(encoding="utf-8"))
         _, self.rules = mc.parse((root / "schema" / "module-classification.txt").read_text(encoding="utf-8"))
+        settings_path = root / "android" / "settings.gradle.kts"
+        settings_text = settings_path.read_text(encoding="utf-8") if settings_path.is_file() else ""
         self.projects = sorted(
-            mc.gradle_projects((root / "android" / "settings.gradle.kts").read_text(encoding="utf-8")),
+            mc.gradle_projects(settings_text),
             key=lambda p: -len(p))
         self._class = lru_cache(maxsize=None)(self._class_of_dir)
 
@@ -104,6 +107,8 @@ class Core:
         return mc.classify(d, kind, self.rules)[0]
 
     def _under(self, kind, path):
+        if kind not in self.classified:
+            return False
         return any(path == r or path.startswith(r + "/") for r in self.classified[kind][1])
 
     def _located_tier(self, path):

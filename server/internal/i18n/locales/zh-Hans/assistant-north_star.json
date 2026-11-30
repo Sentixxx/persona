@@ -1,5 +1,4 @@
 {
-  "heading": "北极星指标",
   "bad_query": "date 用 YYYY-MM-DD（今天或更早），split 用 RFC 3339 时间，tz 用时区名。",
   "unknown": "北极星指标：今天的数读取失败，数值未知。",
   "not_recorded": "未知（还没开始记录）",

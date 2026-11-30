@@ -1,5 +1,4 @@
 {
-  "heading": "North star",
   "bad_query": "Use date=YYYY-MM-DD (today or earlier), split as an RFC 3339 time and tz as a time zone name.",
   "unknown": "North star: today's numbers could not be read; they are unknown.",
   "not_recorded": "unknown (not recorded yet)",

@@ -46,6 +46,8 @@ class Repository(unittest.TestCase):
         self.assertEqual([], found, "\n" + "\n".join(found))
 
     def test_the_apple_ratchet_reads_the_file(self):
+        if not (mc.ROOT / "apple").is_dir():
+            self.skipTest("apple directory is not part of this core repository")
         self.assertIn("apple/Persona/Glasses", mc.apple_module_dirs()["glasses"])
 
 
