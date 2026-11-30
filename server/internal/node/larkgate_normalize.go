@@ -1076,9 +1076,11 @@ func applyNormUnit(unit []*syntax.Stmt, state larkNormState, cmd string, gates [
 			continue // do not propagate bindings past a non-independent dynamic invocation
 		}
 		// Only commands that cannot change the parent shell's state can take part. In a pipe that is its last
-		// command (zsh runs it in the shell itself); the others run apart.
+		// command (zsh runs it in the shell itself); the others run apart. An inert external Python formatter is also
+		// state-preserving when it has no assignments or descriptor changes; ambiguous Python still invalidates bindings.
 		name := words[0]
-		unchanged := resolvedAbsolute || stmt != unit[len(unit)-1] || map[string]bool{"echo": true, ":": true, "true": true, "false": true, "ls": true, "git": true, "go": true, "pwd": true, "date": true, "sleep": true, "cat": true, "tee": true, "head": true, "tail": true, "cut": true, "sort": true, "uniq": true, "tr": true, "wc": true, "grep": true, "jq": true, "timeout": true, "env": true, "nice": true, "nohup": true, "setsid": true, "stdbuf": true, "xargs": true, "sudo": true, "ssh": true}[name]
+		inertTail := stmt == unit[len(unit)-1] && len(call.Assigns) == 0 && larkBindingRedirects(stmt.Redirs) && inertPythonCode(suffix)
+		unchanged := inertTail || resolvedAbsolute || stmt != unit[len(unit)-1] || map[string]bool{"echo": true, ":": true, "true": true, "false": true, "ls": true, "git": true, "go": true, "pwd": true, "date": true, "sleep": true, "cat": true, "tee": true, "head": true, "tail": true, "cut": true, "sort": true, "uniq": true, "tr": true, "wc": true, "grep": true, "jq": true, "timeout": true, "env": true, "nice": true, "nohup": true, "setsid": true, "stdbuf": true, "xargs": true, "sudo": true, "ssh": true}[name]
 		if name == "cd" && len(unit) == 1 && len(call.Args) <= 2 && len(call.Assigns) == 0 && len(stmt.Redirs) == 0 {
 			literal := true
 			for _, arg := range call.Args {
