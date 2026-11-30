@@ -19,8 +19,13 @@ type todoWriteObservation struct {
 	now    time.Time
 	ids    map[string]bool
 	counts assistantwire.TodoBoardCounts
-	writes uint64
-	valid  bool
+	// boardCounts is the FULL-board projection at obs.now (the same totals a GET stamps into its
+	// count_revision). The window-scoped counts above drive the bounded delta; these fingerprint the
+	// base revision so it names the complete snapshot the client applies the delta to.
+	boardCounts assistantwire.TodoBoardCounts
+	boardOK     bool
+	writes      uint64
+	valid       bool
 }
 
 // observeTodoWrite observes the rows whose board contribution a write can change. Moving a child includes both
@@ -55,6 +60,13 @@ func (s *Service) observeTodoWrite(ctx context.Context, id, newParent string, co
 	if err == nil && obs.writes == s.trevision.writes.Load() {
 		obs.counts = todoWriteCounts(rows, p)
 		obs.valid = true
+	}
+	// The base revision names the full board at the observation clock, including clock-driven
+	// reclassifications outside the write window (issue #18901). Best-effort: if the full
+	// projection fails the reply omits the delta/revisions and the client refreshes.
+	if boardCounts, berr := s.todoBoardCountsAt(ctx, obs.now, cfg); berr == nil {
+		obs.boardCounts = boardCounts
+		obs.boardOK = true
 	}
 	return obs
 }
@@ -95,12 +107,20 @@ func (s *Service) todoWriteReply(ctx context.Context, id string, obs *todoWriteO
 	}
 	// A raced snapshot still returns the successful write. Clients apply a count delta only to its named base.
 	cfg, _ := s.settingsLastGood(ctx)
-	if obs.valid && writes == obs.writes+1 && writes == s.trevision.writes.Load() &&
+	if obs.valid && obs.boardOK && writes == obs.writes+1 && writes == s.trevision.writes.Load() &&
 		todoRevisionPrefsOf(cfg) == todoRevisionPrefsOf(obs.cfg) {
 		delta := subtractBoardCounts(todoWriteCounts(rows, p), obs.counts)
 		out.Counts = &delta
-		out.BaseCountRevision = s.todoCountRevision(obs.writes, cfg)
-		out.CountRevision = s.todoCountRevision(writes, cfg)
+		// The base revision names the full pre-write board at the observation clock (including clock-driven
+		// reclassifications outside the write window); the count revision names the full post-write board at the
+		// same clock. The delta itself remains the bounded window difference. If the post projection fails, omit
+		// the revisions so the client takes its refresh fallback rather than applying a delta to an unnamed base.
+		if postBoard, berr := s.todoBoardCountsAt(ctx, obs.now, cfg); berr == nil {
+			out.BaseCountRevision = s.todoCountRevision(obs.writes, cfg, obs.boardCounts)
+			out.CountRevision = s.todoCountRevision(writes, cfg, postBoard)
+		} else {
+			out.Counts = nil
+		}
 	}
 	return out
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -79,8 +80,35 @@ func todoReadMetadataOf(v Settings) assistantwire.TodoReadMetadata {
 	}
 }
 
-func (s *Service) todoCountRevision(writes uint64, cfg Settings) string {
-	return s.trevision.id() + "." + strconv.FormatUint(writes, 10) + "." + todoReadMetadataOf(cfg).SettingsRevision
+// todoCountRevision mints the opaque revision a board-count snapshot is named by. Besides the process instance,
+// the write counter and the effective settings fingerprint, it fingerprints the board totals themselves: a
+// clock-driven projection boundary (for example a seen external run aging out of the pending-review window) can
+// change the counts without any todo write, and the old three-segment revision stayed identical across that
+// boundary, so a client could apply a write delta computed against the new projection to its stale snapshot.
+// The count segment makes every distinct board total a distinct usable revision; the client's existing
+// base-revision mismatch path refreshes the board.
+func (s *Service) todoCountRevision(writes uint64, cfg Settings, counts assistantwire.TodoBoardCounts) string {
+	raw, _ := json.Marshal(counts)
+	sum := sha256.Sum256(raw)
+	return s.trevision.id() + "." + strconv.FormatUint(writes, 10) + "." + todoReadMetadataOf(cfg).SettingsRevision +
+		"." + hex.EncodeToString(sum[:16])
+}
+
+// todoBoardCountsAt projects the complete board at now and returns its canonical totals, the same counts the
+// GET /todos board stamps into count_revision. Write receipts fingerprint these full-board totals so a base
+// revision names the snapshot the bounded write delta is applied to; the delta itself stays window-scoped.
+func (s *Service) todoBoardCountsAt(ctx context.Context, now time.Time, cfg Settings) (assistantwire.TodoBoardCounts, error) {
+	rows, err := s.collectTodoRows(ctx, false, nil, zoneOf(cfg.Timezone))
+	if err != nil {
+		return assistantwire.TodoBoardCounts{}, err
+	}
+	p := s.projectTodoRows(ctx, rows, now, nil, cfg, false)
+	if p.err != nil {
+		return assistantwire.TodoBoardCounts{}, p.err
+	}
+	applyTodoProjection(rows, p)
+	board := buildTodoBoardProjectionWithOptions(rows, nil, cfg.todosV2FoldChildrenOn(), p.counts())
+	return board.Counts, nil
 }
 
 // todoRevisionView is the comparable part of a row's view, with its id, in a JSON-encodable form.

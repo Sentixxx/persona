@@ -1213,7 +1213,7 @@ func (s *Service) todoRoutes() {
 					board.ProjectGroups = boardProjectGroups(list, p.repos, s.todoProjectTitles(ctx, p.facts))
 					board.PendingDecisions = s.pendingBoardDecisions(ctx, list)
 					if writes == s.trevision.writes.Load() {
-						countRevision = s.todoCountRevision(writes, cfg)
+						countRevision = s.todoCountRevision(writes, cfg, board.Counts)
 					}
 				}
 			}
