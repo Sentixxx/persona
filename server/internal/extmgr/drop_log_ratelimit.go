@@ -23,19 +23,17 @@ const dropLogCooldown = time.Minute
 // least-recently-seen key is evicted.
 const dropLogMaxKeys = 4096
 
-// dropLogKind names the rejection gate a folded line belongs to.
-type dropLogKind string
-
+// The rejection gates a folded line can belong to (dropLogKey.kind).
 const (
-	dropLogMessagingChanged dropLogKind = "messaging.changed"
-	dropLogAPIBroadcast     dropLogKind = "api.broadcast"
+	dropLogMessagingChanged = "messaging.changed"
+	dropLogAPIBroadcast     = "api.broadcast"
 )
 
 // dropLogKey is the aggregation identity: the extension id, the gate, and the
 // undeclared target (a messaging source id or an api event type).
 type dropLogKey struct {
 	extension string
-	kind      dropLogKind
+	kind      string // dropLogMessagingChanged or dropLogAPIBroadcast
 	target    string
 }
 
