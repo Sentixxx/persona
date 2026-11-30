@@ -188,10 +188,10 @@ func TestAssistantClaudeMDDelegationBoundary(t *testing.T) {
 		dispatch string
 		source   string
 	}{
-		{"", "本机跑命令、读文件只限一两次调用", "改代码或多步工作用 `task_plan`", "到源码所在的电脑和目录查"},
-		{"zh-Hans", "本机跑命令、读文件只限一两次调用", "改代码或多步工作用 `task_plan`", "到源码所在的电脑和目录查"},
-		{"en", "only for quick local checks (one or two calls", "Use `task_plan` for code changes", "Use the computer and directory with the source checkout"},
-		{"ja", "手元で 1〜2 回の呼び出しで済む確認に限る", "`task_plan` で Agent に任せる", "ソースのチェックアウト先のコンピュータとディレクトリを指定する"},
+		{"", "须充分只读取证、次数不限", "改代码或多步工作用 `task_plan`", "到源码所在的电脑和目录查"},
+		{"zh-Hans", "须充分只读取证、次数不限", "改代码或多步工作用 `task_plan`", "到源码所在的电脑和目录查"},
+		{"en", "no limit on call count", "Use `task_plan` for code changes", "Use the computer and directory with the source checkout"},
+		{"ja", "呼び出し回数に制限なく", "`task_plan` で Agent に任せる", "ソースのチェックアウト先のコンピュータとディレクトリを指定する"},
 	} {
 		for _, guide := range []bool{false, true} {
 			got := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{
@@ -200,6 +200,77 @@ func TestAssistantClaudeMDDelegationBoundary(t *testing.T) {
 			for _, want := range []string{tc.quick, tc.dispatch, "`readonly: true`", tc.source} {
 				if !strings.Contains(got, want) {
 					t.Errorf("locale %q, work guide %t: missing %q", tc.locale, guide, want)
+				}
+			}
+		}
+	}
+}
+
+// The shared CLAUDE.md keeps the fast path for simple status questions (the snapshot may answer first and the
+// reply still leads with the conclusion), but it must not suppress enough read-only evidence for work that needs
+// it: code implementation, configuration checks, fault root-cause analysis and historical fact-checks must not
+// be concluded from snapshot or memory alone. The assistant must gather sufficient read-only evidence first with
+// no one-or-two-call cap, in every language branch the template ships. The delegation boundary for writes, code
+// changes, long builds and cross-repository work stays covered by TestAssistantClaudeMDDelegationBoundary.
+func TestAssistantClaudeMDEvidenceBeforeConclusion(t *testing.T) {
+	for _, tc := range []struct {
+		locale         string
+		fastPath       string
+		mustContain    []string
+		mustNotContain []string
+	}{
+		{
+			locale:   "",
+			fastPath: "先用它回答",
+			mustContain: []string{
+				"历史事实核查", "禁仅凭快照记忆下结论", "充分只读取证", "次数不限",
+			},
+			mustNotContain: []string{"只限一两次调用", "一两次调用就能完成的核对"},
+		},
+		{
+			locale:   "zh-Hans",
+			fastPath: "先用它回答",
+			mustContain: []string{
+				"历史事实核查", "禁仅凭快照记忆下结论", "充分只读取证", "次数不限",
+			},
+			mustNotContain: []string{"只限一两次调用", "一两次调用就能完成的核对"},
+		},
+		{
+			locale:   "en",
+			fastPath: "answered from the snapshot first",
+			mustContain: []string{
+				"code implementation", "configuration checks", "fault root-cause analysis",
+				"historical fact-checks", "snapshot or memory alone", "read-only evidence",
+				"no limit on call count",
+			},
+			mustNotContain: []string{"only for quick local checks (one or two calls"},
+		},
+		{
+			locale:   "ja",
+			fastPath: "スナップショットから先に答えてよい",
+			mustContain: []string{
+				"コード実装", "設定確認", "障害原因", "歴史的事実",
+				"スナップショットや記憶だけで結論してはならない",
+				"十分に読み取り専用", "呼び出し回数に制限なく",
+			},
+			mustNotContain: []string{"手元で 1〜2 回の呼び出しで済む確認に限る"},
+		},
+	} {
+		for _, guide := range []bool{false, true} {
+			got := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{
+				Language: answerLanguage(tc.locale), WorkGuide: guide,
+			})
+			if !strings.Contains(got, tc.fastPath) {
+				t.Errorf("locale %q, work guide %t: the simple snapshot fast path was lost: %q", tc.locale, guide, tc.fastPath)
+			}
+			for _, want := range tc.mustContain {
+				if !strings.Contains(got, want) {
+					t.Errorf("locale %q, work guide %t: evidence-before-conclusion contract missing %q", tc.locale, guide, want)
+				}
+			}
+			for _, banned := range tc.mustNotContain {
+				if strings.Contains(got, banned) {
+					t.Errorf("locale %q, work guide %t: old one-or-two-call suppression wording still present: %q", tc.locale, guide, banned)
 				}
 			}
 		}
