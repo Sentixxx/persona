@@ -92,6 +92,7 @@ openInboxSources
 openIslandDiagnostics
 openIslandSettings
 openKnowledgeSelection
+openLabsSettings
 openLauncherDetails
 openLauncherEditor
 openLauncherPage
