@@ -821,22 +821,29 @@ func (h *Hub) mutesFor(id string, m assistantwire.FleetMutes) assistantwire.Flee
 // mutesRetry hands manager id the mutes once they can be read (they were not when it connected), while it is
 // connected; it gives up after mutesRetries tries (the manager keeps the ones it had; the next change sends them).
 func (h *Hub) mutesRetry(id string) {
+	h.retryPreferenceSync(id, "mutes", &h.mutesSend, func() bool {
+		m, ok := h.mutesEvent()
+		if ok {
+			_ = h.notifyBus(id, assistantwire.EventMutes, h.mutesFor(id, m))
+		}
+		return ok
+	})
+}
+
+func (h *Hub) retryPreferenceSync(id, kind string, sendMu *sync.Mutex, send func() bool) {
 	for range mutesRetries {
 		time.Sleep(mutesRetryEvery)
 		if h.busConnOf(id) == nil {
 			return
 		}
-		h.mutesSend.Lock()
-		m, ok := h.mutesEvent()
-		if ok {
-			_ = h.notifyBus(id, assistantwire.EventMutes, h.mutesFor(id, m))
-		}
-		h.mutesSend.Unlock()
+		sendMu.Lock()
+		ok := send()
+		sendMu.Unlock()
 		if ok {
 			return
 		}
 	}
-	h.logf("mutes: still unreadable: [%s] keeps the ones it had", id)
+	h.logf("%s: still unreadable: [%s] keeps the ones it had", kind, id)
 }
 
 // mutesRetryEvery and mutesRetries: how often and how many times mutesRetry tries (tests shorten them).
@@ -866,6 +873,75 @@ func (h *Hub) mutesSettle(c *busConn) {
 		defer h.mutesSend.Unlock()
 		if m, ok := h.mutesEvent(); ok && h.busCurrent(c) { // unreadable: mutesRetry's
 			_ = c.peer.Notify(assistantwire.EventMutes, h.mutesFor(c.managerID(), m))
+		}
+	}()
+}
+
+// pinsChanged tells every manager the pinned spaces / agents (the hub's settings pins) after a change and after a
+// machine moved, mirroring mutesChanged (#18806).
+func (h *Hub) pinsChanged() {
+	h.pinsSend.Lock()
+	defer h.pinsSend.Unlock()
+	p, ok := h.pinsEvent()
+	if !ok {
+		return
+	}
+	for _, peer := range h.busRoster() {
+		if peer.Role == bus.RoleManager {
+			_ = h.notifyBus(peer.ID, assistantwire.EventPins, h.pinsFor(peer.ID, p))
+		}
+	}
+}
+
+// pinsFor scopes p to manager id's own machines ("<machine>/<space or session>").
+func (h *Hub) pinsFor(id string, p assistantwire.FleetPins) assistantwire.FleetPins {
+	if p.Pins == nil {
+		return p
+	}
+	mine := func(keys []string) []string {
+		if keys == nil {
+			return nil
+		}
+		out := make([]string, 0, len(keys))
+		for _, k := range keys {
+			if mid, _, _ := strings.Cut(k, "/"); h.machineOwner(mid) == id {
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+	return assistantwire.FleetPins{Pins: &assistantwire.Pins{Spaces: mine(p.Pins.Spaces), Sessions: mine(p.Pins.Sessions)}}
+}
+
+// pinsRetry hands manager id the pins once they can be read, mirroring mutesRetry.
+func (h *Hub) pinsRetry(id string) {
+	h.retryPreferenceSync(id, "pins", &h.pinsSend, func() bool {
+		p, ok := h.pinsEvent()
+		if ok {
+			_ = h.notifyBus(id, assistantwire.EventPins, h.pinsFor(id, p))
+		}
+		return ok
+	})
+}
+
+func (h *Hub) pinsEvent() (assistantwire.FleetPins, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	p, ok := h.readPins(ctx)
+	return assistantwire.FleetPins{Pins: &assistantwire.Pins{Spaces: p.Spaces, Sessions: p.Sessions}}, ok
+}
+
+// pinsSettle runs on a manager connection's first word after its handshake and sends it the pins once more,
+// resolving any race between Hello.Pins and a concurrent fleet.pins notification.
+func (h *Hub) pinsSettle(c *busConn) {
+	if c == nil || c.ident.Role != bus.RoleManager || !c.pinsSettled.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		h.pinsSend.Lock()
+		defer h.pinsSend.Unlock()
+		if p, ok := h.pinsEvent(); ok && h.busCurrent(c) {
+			_ = c.peer.Notify(assistantwire.EventPins, h.pinsFor(c.managerID(), p))
 		}
 	}()
 }

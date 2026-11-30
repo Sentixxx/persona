@@ -380,6 +380,9 @@ func (b *BusHub) onHello(res json.RawMessage) error {
 	if svc != nil && h.Mutes != nil {
 		svc.setMutes(*h.Mutes) // the hub's, before anything is pushed (fleet_mutes.go)
 	}
+	if svc != nil && h.Pins != nil {
+		svc.setPins(*h.Pins) // the hub's, for Agents Highlights ranking (fleet_pins.go)
+	}
 	if svc != nil {
 		svc.workReconnected() // turns that ended while it was away are looked for at the next tick (agents_work.go)
 		// The whole snapshot goes once the connection counts as up (after this returns): before that it is offline,

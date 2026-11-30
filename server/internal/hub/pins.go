@@ -48,6 +48,22 @@ func (h *Hub) readMutes(ctx context.Context) (Pins, bool) {
 	return *h.mutes, true
 }
 
+// readPins returns the hub's pinned spaces / agents, false when they could not be read (none then; read again next time).
+func (h *Hub) readPins(ctx context.Context) (Pins, bool) {
+	h.pinsMu.Lock()
+	defer h.pinsMu.Unlock()
+	if h.pins == nil {
+		p := Pins{Spaces: []string{}, Sessions: []string{}}
+		if h.store != nil {
+			if _, err := h.store.Setting(ctx, "pins", &p); err != nil {
+				return Pins{Spaces: []string{}, Sessions: []string{}}, false // try again next time
+			}
+		}
+		h.pins = &p
+	}
+	return *h.pins, true
+}
+
 // muted reports whether pushes about this session are off (the agent or its space is muted).
 func (h *Hub) muted(machineID, sessionID string) bool {
 	space := ""
@@ -109,12 +125,10 @@ func (h *Hub) pinRoutes(api *http.ServeMux) {
 		writeJSON(w, p)
 	})
 	api.HandleFunc("GET /api/v1/pins", func(w http.ResponseWriter, r *http.Request) {
-		p := Pins{Spaces: []string{}, Sessions: []string{}}
-		if h.store != nil {
-			if _, err := h.store.Setting(r.Context(), "pins", &p); err != nil {
-				writeErr(w, http.StatusInternalServerError, err)
-				return
-			}
+		p, ok := h.readPins(r.Context())
+		if !ok {
+			writeErr(w, http.StatusInternalServerError, i18n.Err("http-status.internal"))
+			return
 		}
 		writeJSON(w, p)
 	})
@@ -138,6 +152,10 @@ func (h *Hub) pinRoutes(api *http.ServeMux) {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		h.pinsMu.Lock()
+		h.pins = &p
+		h.pinsMu.Unlock()
+		h.pinsChanged() // the manager ranks Highlights by pins (fleet_link.go)
 		h.broadcastAgentPreferenceEvent(proto.PinsEventType)
 		writeJSON(w, p)
 	})
@@ -211,6 +229,11 @@ func (h *Hub) renameSpace(w http.ResponseWriter, r *http.Request, m *Machine) {
 					h.mutes = &p
 					h.mutesMu.Unlock()
 					h.mutesChanged()
+				} else if typ == proto.PinsEventType {
+					h.pinsMu.Lock()
+					h.pins = &p
+					h.pinsMu.Unlock()
+					h.pinsChanged()
 				}
 				h.broadcastAgentPreferenceEvent(typ)
 			}

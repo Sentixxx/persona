@@ -235,6 +235,7 @@ func TestBusHello(t *testing.T) {
 		Managers: []busManagerBrief{{ID: "assistant", Name: "助手", Role: bus.RoleManager, Online: true}, {ID: "desk", Name: "工作", Role: bus.RoleManager}},
 		Hello: assistantwire.Hello{DoneDelayMS: taskSettleDelay(h.cfg.Notify).Milliseconds(), Locale: "zh-Hans", // the user's language
 			Mutes: &assistantwire.Mutes{Spaces: []string{}, Sessions: []string{}}, // the hub's mutes (none)
+			Pins:  &assistantwire.Pins{Spaces: []string{}, Sessions: []string{}},  // the hub's pins (none)
 			// the finished push's timings: the manager's to apply (fleet_push.go there)
 			Notify:      assistantwire.NotifyTimings{DoneDelayMS: 60000, LongTurnMS: 60000, BackgroundHoldMS: 7200000},
 			PersonaView: true, HTMLViews: true, // the cards, always on, for a manager from before #5509

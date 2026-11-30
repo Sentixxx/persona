@@ -530,6 +530,9 @@ func (s *Service) FleetEvent(ctx context.Context, name string, params json.RawMe
 			s.fleet.mu.Unlock()
 			for _, ref := range c.Viewing {
 				s.cancelSessionRetirement(ref.MachineID, ref.SessionID)
+				if !slices.Contains(before, ref) {
+					s.recordSessionOpened(ctx, ref.MachineID, ref.SessionID)
+				}
 			}
 			for _, ref := range before {
 				if !slices.Contains(c.Viewing, ref) {
@@ -551,6 +554,12 @@ func (s *Service) FleetEvent(ctx context.Context, name string, params json.RawMe
 			s.publishSessions(m.ID)
 		}
 		s.liveChanged(false)
+	case assistantwire.EventPins:
+		var p assistantwire.FleetPins
+		if json.Unmarshal(params, &p) != nil || p.Pins == nil {
+			return true // an older hub's or empty: the ones handed over last stay
+		}
+		s.setPins(*p.Pins)
 	case assistantwire.EventSeen:
 		var p assistantwire.FleetSeen
 		if json.Unmarshal(params, &p) == nil && p.MachineID != "" && p.SessionID != "" {

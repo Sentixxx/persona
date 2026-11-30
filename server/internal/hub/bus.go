@@ -158,6 +158,8 @@ type busConn struct {
 
 	// mutesSettled: its first word after the handshake was heard, and the mutes went once more (fleet_link.go).
 	mutesSettled atomic.Bool
+	// pinsSettled: likewise, for the hub's pins (fleet.pins, pinsSettle).
+	pinsSettled atomic.Bool
 	// clientsSettled: likewise, and it was told what the apps can take (fleet.clients, clientsSettle).
 	clientsSettled atomic.Bool
 
@@ -397,6 +399,7 @@ func (h *Hub) busRequest(ctx context.Context, c *busConn, method string, params 
 		return nil, &rpc.Error{Code: bus.CodeStaleConnection, Message: "say " + busHello + " on the current connection first"}
 	}
 	h.mutesSettle(c)
+	h.pinsSettle(c)
 	h.clientsSettle(c)
 	fn, ok := busMethods[method]
 	if !ok {
@@ -410,6 +413,7 @@ func (h *Hub) busEvent(c *busConn, event string, params json.RawMessage) {
 		return // before the handshake, or replaced: not heard
 	}
 	h.mutesSettle(c)
+	h.pinsSettle(c)
 	h.clientsSettle(c)
 	if f := busEvents[event]; f != nil {
 		f(h, c, params)
@@ -584,6 +588,9 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 		h.devicesConnected(c.ident.ID)    // its first report: the sessions the apps watch, watched again (devices_reports.go)
 		if _, ok := h.mutesEvent(); !ok { // not in the hello's answer: handed over once they can be read (fleet_link.go)
 			go h.mutesRetry(c.ident.ID)
+		}
+		if _, ok := h.pinsEvent(); !ok { // likewise for pins (fleet_link.go)
+			go h.pinsRetry(c.ident.ID)
 		}
 	}
 	return nil

@@ -80,7 +80,7 @@ func (q *eventQueue) len() int {
 // Too many of those are counted with the rest (eventsMost) and made up for by a new connection (eventsLost).
 func eventKey(event string) string {
 	switch event {
-	case assistantwire.EventResync, assistantwire.EventMutes:
+	case assistantwire.EventResync, assistantwire.EventMutes, assistantwire.EventPins:
 		return event
 	}
 	return ""

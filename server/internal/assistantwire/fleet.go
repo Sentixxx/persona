@@ -40,6 +40,9 @@ const (
 	// EventMutes is the muted spaces / agents (FleetMutes), the hub's: once after each handshake (on the manager's
 	// first word: they are in the hello's answer too, Hello.Mutes) and whenever the user changes them.
 	EventMutes = "fleet.mutes"
+	// EventPins is the pinned spaces / agents (FleetPins), the hub's: once after each handshake (on the manager's
+	// first word: they are in the hello's answer too, Hello.Pins) and whenever the user changes them (#18806).
+	EventPins = "fleet.pins"
 	// EventSeen: an app looked at a session (its WebSocket's seen) (FleetSeen).
 	EventSeen = "fleet.seen"
 	// EventInteractionSeen: an app displayed a pending interaction card to the user (FleetInteractionSeen).
@@ -313,4 +316,17 @@ type Mutes struct {
 	Spaces   []string `json:"spaces"`
 	Sessions []string `json:"sessions"`
 	Allowed  []string `json:"allowed,omitempty"`
+}
+
+// FleetPins is fleet.pins' params. The hub keeps the pins (its settings; GET / PUT /api/v1/pins); the manager reads
+// them for Agents Highlights ranking (#18806).
+type FleetPins struct {
+	// Pins are the pins now; nil from a hub before they came with the event (the manager keeps the ones it had).
+	Pins *Pins `json:"pins,omitempty"`
+}
+
+// Pins: pinned spaces ("machine/space name") and agents ("machine/session id"), preserving user order.
+type Pins struct {
+	Spaces   []string `json:"spaces"`
+	Sessions []string `json:"sessions"`
 }

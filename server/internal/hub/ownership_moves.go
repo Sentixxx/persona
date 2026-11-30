@@ -238,6 +238,7 @@ func (h *Hub) machineHandedOver(mid, to string) {
 	h.withdrawCardsOn(mid, to)
 	h.cutRelays("", mid)
 	defer h.mutesChanged()
+	defer h.pinsChanged()
 	if m := h.localMachine(mid); m != nil {
 		m.mu.Lock()
 		m.owner = to

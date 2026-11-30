@@ -1280,8 +1280,14 @@ func (s *Service) resolveApprovedAt(ctx context.Context, id string, r proto.Reso
 	s.fleet.mu.Lock()
 	prepared := s.fleet.interactions[id]
 	ownerSession := ""
-	if prepared != nil && prepared.prepared != nil && !r.Cancel {
-		ownerSession = prepared.ix.SessionID
+	var engagedRef SessionRef
+	if prepared != nil {
+		if prepared.prepared != nil && !r.Cancel {
+			ownerSession = prepared.ix.SessionID
+		}
+		if !r.Cancel && !r.Dismiss {
+			engagedRef = SessionRef{MachineID: prepared.ix.MachineID, SessionID: prepared.ix.SessionID}
+		}
 	}
 	s.fleet.mu.Unlock()
 	var expectation *interactionExpectation
@@ -1289,14 +1295,22 @@ func (s *Service) resolveApprovedAt(ctx context.Context, id string, r proto.Reso
 		expectation = &interactionExpectation{createdAt: expected}
 	}
 	if prepared != nil && ownerActionProposal(prepared.ix) {
-		return s.resolveOwnerProposalAt(ctx, prepared.ix, r, ownerActionCardProof(prepared.ix, "app"), expectation)
+		err := s.resolveOwnerProposalAt(ctx, prepared.ix, r, ownerActionCardProof(prepared.ix, "app"), expectation)
+		if err == nil && engagedRef.MachineID != "" && engagedRef.SessionID != "" {
+			s.recordSessionUserMessage(ctx, engagedRef.MachineID, engagedRef.SessionID)
+		}
+		return err
 	}
 	if ownerSession != "" {
 		// The web route resolves prepared cards directly instead of through Action;
 		// preserve the same owner-activity notification as every other answer path.
 		s.ownerHeard(ownerSession)
 	}
-	return s.resolveAnswerAt(ctx, id, r, true, nil, approver, expectation)
+	err := s.resolveAnswerAt(ctx, id, r, true, nil, approver, expectation)
+	if err == nil && engagedRef.MachineID != "" && engagedRef.SessionID != "" {
+		s.recordSessionUserMessage(ctx, engagedRef.MachineID, engagedRef.SessionID)
+	}
+	return err
 }
 
 func (s *Service) resolveAnswer(ctx context.Context, id string, r proto.Resolution, remember bool, authorization *standingResolution,

@@ -45,6 +45,9 @@ type Hello struct {
 	// fleet.mutes), so a manager has them before anything it pushes; nil from an older hub or while the hub cannot
 	// read them (fleet.mutes brings them later).
 	Mutes *Mutes `json:"mutes,omitempty"`
+	// Pins are the pinned spaces / agents (the hub's settings pins) of the manager's own machines only (as
+	// fleet.pins); nil from an older hub or while the hub cannot read them (fleet.pins brings them later).
+	Pins *Pins `json:"pins,omitempty"`
 	// LegacyConfig is what of the hub's hub.json the hello carried before config.own (managerconf.HelloSections:
 	// owner, notes, Agents, kb, ai, a card's wait, the inbox's models and AI twin machine), raw. Only in the handshake's
 	// answer to a built-in manager the hub did not start (its hello's deploy is not "child"), which takes them over into

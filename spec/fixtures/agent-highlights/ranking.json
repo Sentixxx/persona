@@ -1,0 +1,531 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "empty_and_excluded_pool",
+      "description": "Assistant conversations, archived rows, folded subagents, hidden directories, and hidden BotMux sessions are excluded leaving an empty groups array.",
+      "input": {
+        "now": "2026-11-30T12:00:00Z",
+        "records": [
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-asst",
+              "title": "Main Assistant",
+              "assistant": true,
+              "state": "needs_you",
+              "status": "blocked",
+              "updated_at": "2026-11-30T11:59:00Z",
+              "view": { "phase": "needs_you", "counted": true, "rank": 0 }
+            }
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-arch",
+              "title": "Old Migration",
+              "archived": true,
+              "state": "idle",
+              "status": "idle",
+              "updated_at": "2026-11-30T11:55:00Z",
+              "view": { "phase": "idle", "rank": 8 }
+            },
+            "pin_session": true
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-sub",
+              "title": "Subagent Worker",
+              "is_subagent": true,
+              "state": "working",
+              "status": "working",
+              "updated_at": "2026-11-30T11:58:00Z",
+              "view": { "phase": "working", "rank": 3 }
+            }
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-botmux-hidden",
+              "title": "BotMux Relay",
+              "host": "botmux",
+              "state": "working",
+              "status": "working",
+              "updated_at": "2026-11-30T11:58:00Z",
+              "view": { "phase": "working", "rank": 3 }
+            },
+            "is_botmux": true,
+            "show_botmux": false
+          }
+        ]
+      },
+      "expected": {
+        "mode": "rules",
+        "fallback_reason": "",
+        "generated_at": "2026-11-30T12:00:00Z",
+        "groups": []
+      }
+    },
+    {
+      "name": "three_tiers_full_mix",
+      "description": "Partitions eligible Agent sessions across needs_you, focused, and folded recent_quiet with deterministic scores, reason codes, reason args, pins, and lightweight summaries.",
+      "input": {
+        "now": "2026-11-30T12:00:00Z",
+        "records": [
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-card",
+              "title": "Release Pipeline",
+              "cwd": "/workspace/app",
+              "state": "needs_you",
+              "status": "blocked",
+              "pending_interactions": 1,
+              "updated_at": "2026-11-30T11:54:00Z",
+              "last_text": "Approve deployment step?",
+              "view": {
+                "phase": "needs_you",
+                "reason": { "kind": "cards", "n": 1 },
+                "counted": true,
+                "rank": 0
+              }
+            },
+            "last_opened_at": "2026-11-30T11:55:00Z"
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-err",
+              "title": "Schema Backfill",
+              "cwd": "/workspace/server",
+              "state": "idle",
+              "status": "idle",
+              "turn_error": "API Error: overloaded",
+              "updated_at": "2026-11-30T11:50:00Z",
+              "view": {
+                "phase": "error",
+                "reason": { "kind": "model" },
+                "rank": 1
+              }
+            }
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-pin",
+              "title": "Core Design Notes",
+              "cwd": "/workspace/docs",
+              "state": "idle",
+              "status": "idle",
+              "updated_at": "2026-11-30T00:00:00Z",
+              "view": { "phase": "idle", "rank": 8 }
+            },
+            "pin_session": true,
+            "last_opened_at": "2026-11-30T00:00:00Z"
+          },
+          {
+            "session": {
+              "machine_id": "m2",
+              "session_id": "s-unread",
+              "title": "Benchmark Sweep",
+              "cwd": "/workspace/bench",
+              "state": "unread",
+              "status": "done",
+              "updated_at": "2026-11-30T12:00:00Z",
+              "last_text": "All 42 benchmarks completed.",
+              "view": {
+                "phase": "done",
+                "reason": { "kind": "unseen", "unseen": true },
+                "rank": 5
+              }
+            },
+            "last_opened_at": "2026-11-29T00:00:00Z"
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-work-dir",
+              "title": "Mobile Build Fix",
+              "cwd": "/workspace/mobile",
+              "state": "working",
+              "status": "working",
+              "updated_at": "2026-11-30T11:59:00Z",
+              "view": {
+                "phase": "working",
+                "reason": { "kind": "turn" },
+                "rank": 3
+              }
+            },
+            "todo_open": true,
+            "todo_urgent": true,
+            "todo_title": "Ship v2.4",
+            "direction_member": true,
+            "direction_title": "Mobile Release"
+          },
+          {
+            "session": {
+              "machine_id": "m2",
+              "session_id": "s-todo",
+              "title": "Metrics Watcher",
+              "cwd": "/workspace/metrics",
+              "state": "working",
+              "status": "working",
+              "background_working": true,
+              "background_waiting": true,
+              "updated_at": "2026-11-30T11:30:00Z",
+              "view": {
+                "phase": "working",
+                "reason": { "kind": "background", "waiting": true },
+                "rank": 4
+              }
+            },
+            "todo_open": true,
+            "todo_title": "Audit API metrics"
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-dir",
+              "title": "Failover Monitor",
+              "cwd": "/workspace/ops",
+              "state": "working",
+              "status": "working",
+              "background_working": true,
+              "background_waiting": true,
+              "updated_at": "2026-11-30T11:00:00Z",
+              "view": {
+                "phase": "working",
+                "reason": { "kind": "background", "waiting": true },
+                "rank": 4
+              }
+            },
+            "direction_member": true,
+            "direction_title": "Core Reliability"
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-quiet-old",
+              "title": "Docs Polish",
+              "cwd": "/workspace/docs",
+              "state": "idle",
+              "status": "idle",
+              "updated_at": "2026-11-29T10:00:00Z",
+              "view": { "phase": "idle", "rank": 8 }
+            },
+            "last_opened_at": "2026-11-29T12:00:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "mode": "rules",
+        "fallback_reason": "",
+        "generated_at": "2026-11-30T12:00:00Z",
+        "groups": [
+          {
+            "id": "needs_you",
+            "kind": "needs_you",
+            "title": "",
+            "default_folded": false,
+            "items": [
+              {
+                "machine_id": "m1",
+                "session_id": "s-card",
+                "score": 1000,
+                "reason_code": "needs_you",
+                "reason_arg": "",
+                "pinned": false,
+                "last_opened_at": "2026-11-30T11:55:00Z",
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-card",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Release Pipeline",
+                  "cwd": "/workspace/app",
+                  "status": "blocked",
+                  "state": "needs_you",
+                  "updated_at": "2026-11-30T11:54:00Z",
+                  "last_text": "Approve deployment step?",
+                  "pending_interactions": 1,
+                  "view": {
+                    "phase": "needs_you",
+                    "reason": { "kind": "cards", "n": 1 },
+                    "counted": true,
+                    "rank": 0
+                  }
+                }
+              },
+              {
+                "machine_id": "m1",
+                "session_id": "s-err",
+                "score": 999,
+                "reason_code": "needs_you",
+                "reason_arg": "",
+                "pinned": false,
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-err",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Schema Backfill",
+                  "cwd": "/workspace/server",
+                  "status": "idle",
+                  "state": "idle",
+                  "updated_at": "2026-11-30T11:50:00Z",
+                  "turn_error": "API Error: overloaded",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "error",
+                    "reason": { "kind": "model" },
+                    "rank": 1
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "focused",
+            "kind": "focused",
+            "title": "",
+            "default_folded": false,
+            "items": [
+              {
+                "machine_id": "m1",
+                "session_id": "s-pin",
+                "score": 57.5,
+                "reason_code": "pinned",
+                "reason_arg": "",
+                "pinned": true,
+                "last_opened_at": "2026-11-30T00:00:00Z",
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-pin",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Core Design Notes",
+                  "cwd": "/workspace/docs",
+                  "status": "idle",
+                  "state": "idle",
+                  "updated_at": "2026-11-30T00:00:00Z",
+                  "pending_interactions": 0,
+                  "view": { "phase": "idle", "rank": 8 }
+                }
+              },
+              {
+                "machine_id": "m2",
+                "session_id": "s-unread",
+                "score": 43.4,
+                "reason_code": "unread",
+                "reason_arg": "",
+                "pinned": false,
+                "last_opened_at": "2026-11-29T00:00:00Z",
+                "summary": {
+                  "machine_id": "m2",
+                  "session_id": "s-unread",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Benchmark Sweep",
+                  "cwd": "/workspace/bench",
+                  "status": "done",
+                  "state": "unread",
+                  "updated_at": "2026-11-30T12:00:00Z",
+                  "last_text": "All 42 benchmarks completed.",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "done",
+                    "reason": { "kind": "unseen", "unseen": true },
+                    "rank": 5
+                  }
+                }
+              },
+              {
+                "machine_id": "m1",
+                "session_id": "s-work-dir",
+                "score": 35,
+                "reason_code": "working",
+                "reason_arg": "",
+                "pinned": false,
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-work-dir",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Mobile Build Fix",
+                  "cwd": "/workspace/mobile",
+                  "status": "working",
+                  "state": "working",
+                  "updated_at": "2026-11-30T11:59:00Z",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "working",
+                    "reason": { "kind": "turn" },
+                    "rank": 3
+                  }
+                }
+              },
+              {
+                "machine_id": "m2",
+                "session_id": "s-todo",
+                "score": 14,
+                "reason_code": "todo",
+                "reason_arg": "Audit API metrics",
+                "pinned": false,
+                "summary": {
+                  "machine_id": "m2",
+                  "session_id": "s-todo",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Metrics Watcher",
+                  "cwd": "/workspace/metrics",
+                  "status": "working",
+                  "state": "working",
+                  "background_working": true,
+                  "background_waiting": true,
+                  "updated_at": "2026-11-30T11:30:00Z",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "working",
+                    "reason": { "kind": "background", "waiting": true },
+                    "rank": 4
+                  }
+                }
+              },
+              {
+                "machine_id": "m1",
+                "session_id": "s-dir",
+                "score": 13,
+                "reason_code": "direction",
+                "reason_arg": "Core Reliability",
+                "pinned": false,
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-dir",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Failover Monitor",
+                  "cwd": "/workspace/ops",
+                  "status": "working",
+                  "state": "working",
+                  "background_working": true,
+                  "background_waiting": true,
+                  "updated_at": "2026-11-30T11:00:00Z",
+                  "pending_interactions": 0,
+                  "view": {
+                    "phase": "working",
+                    "reason": { "kind": "background", "waiting": true },
+                    "rank": 4
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "recent_quiet",
+            "kind": "recent_quiet",
+            "title": "",
+            "default_folded": true,
+            "items": [
+              {
+                "machine_id": "m1",
+                "session_id": "s-quiet-old",
+                "score": 8.8,
+                "reason_code": "recent_open",
+                "reason_arg": "",
+                "pinned": false,
+                "last_opened_at": "2026-11-29T12:00:00Z",
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-quiet-old",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Docs Polish",
+                  "cwd": "/workspace/docs",
+                  "status": "idle",
+                  "state": "idle",
+                  "updated_at": "2026-11-29T10:00:00Z",
+                  "pending_interactions": 0,
+                  "view": { "phase": "idle", "rank": 8 }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "cold_start_unfolds_recent_quiet",
+      "description": "When no items enter needs_you or focused, recent_quiet unfolds automatically; cold-start seen_at applies at 0.6x weight only for unmuted sessions and never fabricates last_opened_at.",
+      "input": {
+        "now": "2026-11-30T12:00:00Z",
+        "records": [
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-cold",
+              "title": "Legacy Notes",
+              "cwd": "/workspace/notes",
+              "state": "idle",
+              "status": "idle",
+              "seen_at": "2026-11-29T12:00:00Z",
+              "updated_at": "2026-11-28T12:00:00Z",
+              "view": { "phase": "idle", "rank": 8 }
+            }
+          },
+          {
+            "session": {
+              "machine_id": "m1",
+              "session_id": "s-muted-cold",
+              "title": "Muted Legacy",
+              "cwd": "/workspace/muted",
+              "state": "idle",
+              "status": "idle",
+              "seen_at": "2026-11-30T11:55:00Z",
+              "updated_at": "2026-11-30T11:50:00Z",
+              "view": { "phase": "idle", "rank": 8 }
+            },
+            "muted": true
+          }
+        ]
+      },
+      "expected": {
+        "mode": "rules",
+        "fallback_reason": "",
+        "generated_at": "2026-11-30T12:00:00Z",
+        "groups": [
+          {
+            "id": "recent_quiet",
+            "kind": "recent_quiet",
+            "title": "",
+            "default_folded": false,
+            "items": [
+              {
+                "machine_id": "m1",
+                "session_id": "s-cold",
+                "score": 5.3,
+                "reason_code": "recent_open",
+                "reason_arg": "",
+                "pinned": false,
+                "summary": {
+                  "machine_id": "m1",
+                  "session_id": "s-cold",
+                  "started_by_persona": false,
+                  "assistant": false,
+                  "title": "Legacy Notes",
+                  "cwd": "/workspace/notes",
+                  "status": "idle",
+                  "state": "idle",
+                  "seen_at": "2026-11-29T12:00:00Z",
+                  "updated_at": "2026-11-28T12:00:00Z",
+                  "pending_interactions": 0,
+                  "view": { "phase": "idle", "rank": 8 }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

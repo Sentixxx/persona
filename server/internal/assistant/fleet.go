@@ -42,15 +42,17 @@ type interactionAdmission struct {
 
 // fleetBook is what the manager keeps of it.
 type fleetBook struct {
-	mu           sync.Mutex
-	interactions map[string]*pending
-	admissions   map[string]*interactionAdmission
-	seen         map[[2]string]time.Time      // (machine, session) -> when the user last looked at it
-	seenLoaded   bool                         // seen holds the table's times (loadSeen succeeded once)
-	stateSince   map[[2]string]stateMark      // (machine, session) -> its state and when it entered it
-	stateListed  map[string]bool              // scratch ids for pruning stateSince, cleared and reused under mu
-	upstream     map[[2]string]upstreamStreak // (machine, session) -> consecutive no-work upstream 5xx turns (fleet_upstream.go)
-	notified     map[string]time.Time         // assistant conversation -> when it last pushed with notify_user
+	mu               sync.Mutex
+	interactions     map[string]*pending
+	admissions       map[string]*interactionAdmission
+	seen             map[[2]string]time.Time            // (machine, session) -> when the user last looked at it
+	seenLoaded       bool                               // seen holds the table's times (loadSeen succeeded once)
+	engagement       map[[2]string]db.SessionEngagement // (machine, session) -> user opens & messages (#18806)
+	engagementLoaded bool                               // engagement holds the table's rows (loadEngagement succeeded once)
+	stateSince       map[[2]string]stateMark            // (machine, session) -> its state and when it entered it
+	stateListed      map[string]bool                    // scratch ids for pruning stateSince, cleared and reused under mu
+	upstream         map[[2]string]upstreamStreak       // (machine, session) -> consecutive no-work upstream 5xx turns (fleet_upstream.go)
+	notified         map[string]time.Time               // assistant conversation -> when it last pushed with notify_user
 	// reportSent: assistant conversation -> when a scheduled run or a task notice was sent into it (noteReportTurn):
 	// the turn it starts is pushed however short it is.
 	reportSent map[string]time.Time
@@ -142,6 +144,10 @@ type fleetBook struct {
 	mutesMu sync.Mutex
 	mutes   *Pins
 	// mutes are the hub's, as fleet.mutes handed them over last (nil: not yet).
+
+	pinsMu sync.Mutex
+	pins   *assistantwire.Pins
+	// pins are the hub's, as fleet.pins handed them over last (nil: not yet).
 
 	askMu sync.Mutex
 	asked map[string]*askedOne // the assistant's own questions and cards on the phone (by interaction id)
@@ -336,6 +342,40 @@ func (g guardedStore) SeenTimes(ctx context.Context) (out map[[2]string]time.Tim
 	return g.st.SeenTimes(ctx)
 }
 
+// sessionEngagementStore is the optional durable backing for session engagement tracking (#18806).
+type sessionEngagementStore interface {
+	RecordSessionOpened(ctx context.Context, machine, session string, at time.Time, openEMA float64) error
+	RecordSessionUserMessage(ctx context.Context, machine, session string, at time.Time) error
+	SessionEngagements(ctx context.Context) (map[[2]string]db.SessionEngagement, error)
+}
+
+func (g guardedStore) RecordSessionOpened(ctx context.Context, machine, session string, at time.Time, openEMA float64) (err error) {
+	defer guard(&err)
+	st, ok := g.st.(sessionEngagementStore)
+	if !ok {
+		return errNoTable
+	}
+	return st.RecordSessionOpened(ctx, machine, session, at, openEMA)
+}
+
+func (g guardedStore) RecordSessionUserMessage(ctx context.Context, machine, session string, at time.Time) (err error) {
+	defer guard(&err)
+	st, ok := g.st.(sessionEngagementStore)
+	if !ok {
+		return errNoTable
+	}
+	return st.RecordSessionUserMessage(ctx, machine, session, at)
+}
+
+func (g guardedStore) SessionEngagements(ctx context.Context) (out map[[2]string]db.SessionEngagement, err error) {
+	defer guard(&err)
+	st, ok := g.st.(sessionEngagementStore)
+	if !ok {
+		return nil, errNoTable
+	}
+	return st.SessionEngagements(ctx)
+}
+
 // fleetOn: the manager carries the machines (its process has the devices; unit tests without them have no fleet).
 func (s *Service) fleetOn() bool { return s.devs != nil }
 
@@ -357,6 +397,7 @@ func (s *Service) fleetStart(ctx context.Context) {
 		go s.liveLoop(ctx)
 	})
 	s.loadSeen(once)
+	s.loadEngagement(once)
 }
 
 // ---- the states (docs/protocol/agent-states.md) ----

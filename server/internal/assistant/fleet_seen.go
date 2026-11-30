@@ -3,9 +3,11 @@ package assistant
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -54,6 +56,155 @@ func (s *Service) loadSeen(ctx context.Context) bool {
 	s.fleet.seen = m
 	s.fleet.seenLoaded = true
 	return true
+}
+
+const (
+	openEMAHalfLife  = 7 * 24 * time.Hour
+	openEMADampenFor = 5 * time.Minute
+)
+
+// nextOpenEMA updates the 7-day decayed visit counter with 5-minute repeat dampening per session (#18806).
+func nextOpenEMA(prev float64, prevAt, now time.Time) float64 {
+	if prev < 0 || math.IsNaN(prev) || math.IsInf(prev, 0) {
+		prev = 0
+	}
+	if prevAt.IsZero() || prev == 0 {
+		return prev + 1
+	}
+	elapsed := now.Sub(prevAt)
+	if elapsed < openEMADampenFor {
+		return prev
+	}
+	decayed := prev * math.Pow(2, -elapsed.Hours()/openEMAHalfLife.Hours())
+	return decayed + 1
+}
+
+// loadEngagement loads recent session engagement rows from the store once, merging any in-memory updates recorded
+// before the load completed.
+func (s *Service) loadEngagement(ctx context.Context) bool {
+	s.fleet.mu.Lock()
+	loaded := s.fleet.engagementLoaded
+	s.fleet.mu.Unlock()
+	if loaded {
+		return false
+	}
+	st, ok := s.fleetStore().(sessionEngagementStore)
+	if !ok {
+		return false
+	}
+	m, err := st.SessionEngagements(ctx)
+	if err != nil {
+		if errors.Is(err, errNoTable) {
+			s.fleet.mu.Lock()
+			s.fleet.engagementLoaded = true
+			s.fleet.mu.Unlock()
+		} else {
+			s.logf("load session engagements: %v", err)
+		}
+		return false
+	}
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	if s.fleet.engagementLoaded {
+		return false
+	}
+	for k, mem := range s.fleet.engagement {
+		dbRec := m[k]
+		if mem.SeenAt.After(dbRec.SeenAt) {
+			dbRec.SeenAt = mem.SeenAt
+		}
+		if mem.LastOpenedAt.After(dbRec.LastOpenedAt) {
+			dbRec.LastOpenedAt = mem.LastOpenedAt
+			dbRec.OpenEMA = mem.OpenEMA
+		}
+		if mem.LastUserMsgAt.After(dbRec.LastUserMsgAt) {
+			dbRec.LastUserMsgAt = mem.LastUserMsgAt
+		}
+		m[k] = dbRec
+	}
+	s.fleet.engagement = m
+	s.fleet.engagementLoaded = true
+	return true
+}
+
+// recordSessionOpened updates real user open engagement (EventClients.Viewing) without touching seen_at.
+func (s *Service) recordSessionOpened(ctx context.Context, machine, session string) {
+	s.recordSessionOpenedAt(ctx, machine, session, time.Now().UTC())
+}
+
+func (s *Service) recordSessionOpenedAt(ctx context.Context, machine, session string, now time.Time) {
+	if machine == "" || session == "" {
+		return
+	}
+	key := [2]string{machine, session}
+	s.fleet.mu.Lock()
+	if s.fleet.engagement == nil {
+		s.fleet.engagement = map[[2]string]db.SessionEngagement{}
+	}
+	rec := s.fleet.engagement[key]
+	rec.OpenEMA = nextOpenEMA(rec.OpenEMA, rec.LastOpenedAt, now)
+	if now.After(rec.LastOpenedAt) {
+		rec.LastOpenedAt = now
+	}
+	s.fleet.engagement[key] = rec
+	openEMA := rec.OpenEMA
+	s.fleet.mu.Unlock()
+	if st, ok := s.fleetStore().(sessionEngagementStore); ok {
+		if err := st.RecordSessionOpened(context.WithoutCancel(ctx), machine, session, now, openEMA); err != nil && !errors.Is(err, errNoTable) {
+			s.logf("record session opened: %v", err)
+		}
+	}
+}
+
+// recordSessionUserMessage updates last_user_msg_at and last_opened_at when the user sends a message or resolves
+// an interaction card, without touching seen_at or open_ema.
+func (s *Service) recordSessionUserMessage(ctx context.Context, machine, session string) {
+	s.recordSessionUserMessageAt(ctx, machine, session, time.Now().UTC())
+}
+
+func (s *Service) recordSessionUserMessageAt(ctx context.Context, machine, session string, now time.Time) {
+	if machine == "" || session == "" {
+		return
+	}
+	key := [2]string{machine, session}
+	s.fleet.mu.Lock()
+	if s.fleet.engagement == nil {
+		s.fleet.engagement = map[[2]string]db.SessionEngagement{}
+	}
+	rec := s.fleet.engagement[key]
+	if now.After(rec.LastOpenedAt) {
+		rec.LastOpenedAt = now
+	}
+	if now.After(rec.LastUserMsgAt) {
+		rec.LastUserMsgAt = now
+	}
+	s.fleet.engagement[key] = rec
+	s.fleet.mu.Unlock()
+	if st, ok := s.fleetStore().(sessionEngagementStore); ok {
+		if err := st.RecordSessionUserMessage(context.WithoutCancel(ctx), machine, session, now); err != nil && !errors.Is(err, errNoTable) {
+			s.logf("record session user message: %v", err)
+		}
+	}
+}
+
+// engagementSnapshot returns a copy of known engagement and seen timestamps for Highlights scoring.
+func (s *Service) engagementSnapshot(ctx context.Context) map[[2]string]db.SessionEngagement {
+	s.loadSeen(ctx)
+	s.loadEngagement(ctx)
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	out := make(map[[2]string]db.SessionEngagement, max(len(s.fleet.engagement), len(s.fleet.seen)))
+	for k, rec := range s.fleet.engagement {
+		out[k] = rec
+	}
+	for k, seenAt := range s.fleet.seen {
+		rec := out[k]
+		if seenAt.After(rec.SeenAt) {
+			rec.SeenAt = seenAt
+		}
+		out[k] = rec
+	}
+	return out
 }
 
 // retrySeen reads the seen times again if they could not be read so far, and refreshes the session lists' states
