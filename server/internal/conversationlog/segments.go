@@ -66,6 +66,16 @@ func (s Segment) Project(it proto.Item, machine, session, history string) (proto
 			it.SourceFingerprint = s.ItemID(it.SourceFingerprint)
 		}
 	}
+	// turn_duration.user_item_id references the input item that opened the
+	// round the duration closes. The round input's own id is projected above, so
+	// the link must be projected with it or supervision round closure compares
+	// a segment-prefixed start against a physical id and misses the close.
+	// ItemID is identity for the first segment, so this is safe for every ordinal.
+	if it.TurnDuration != nil && it.TurnDuration.UserItemID != "" {
+		turnDuration := *it.TurnDuration
+		turnDuration.UserItemID = s.ItemID(turnDuration.UserItemID)
+		it.TurnDuration = &turnDuration
+	}
 	if it.Stored != nil {
 		copy := *it.Stored
 		copy.MachineID, copy.SessionID, copy.History, copy.ItemID = machine, session, history, it.ID

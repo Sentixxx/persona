@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -104,5 +105,62 @@ func TestSegmentProjectionRejectsInt32Overflow(t *testing.T) {
 	}
 	if _, err := s.Seq(-1); err == nil {
 		t.Fatal("negative cursor accepted")
+	}
+}
+
+// TestSegmentProjectionRewritesTurnDurationUserItemID locks the reference
+// projection for turn_duration.user_item_id. A supervision round's input item
+// is projected to "segment:<segment>:<physical-id>" for an ordinal>1 logical
+// segment, and the runtime's own turn-end record links the round's input by
+// its physical id. If that link is not projected too, the round closer no
+// longer equals the projected round start and supervision round closure scans
+// past the round's own close.
+func TestSegmentProjectionRewritesTurnDurationUserItemID(t *testing.T) {
+	seg := Segment{ID: "seg-active", Ordinal: 2, Offset: 1000}
+	physicalUID := "1001@0123456789abcdef0123456789abcdef#0"
+	src := proto.Item{
+		ID:   "2002@fedcba9876543210fedcba9876543210#turn_duration",
+		Seq:  2002,
+		TS:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Role: "system", Kind: "turn_duration",
+		TurnDuration: &proto.TurnDuration{
+			DurationMS: 0,
+			Source:     "agy_turn_end",
+			ParentUUID: "2002@fedcba9876543210fedcba9876543210",
+			UserItemID: physicalUID,
+		},
+	}
+
+	got, ok, err := seg.Project(src, "node-box", "logical-conversation", "history-2")
+	if err != nil || !ok {
+		t.Fatalf("Project: ok=%v err=%v", ok, err)
+	}
+	wantUID := seg.ItemID(physicalUID)
+	if got.TurnDuration == nil {
+		t.Fatal("projected item lost its TurnDuration")
+	}
+	if got.TurnDuration.UserItemID != wantUID {
+		t.Fatalf("TurnDuration.UserItemID = %q, want projected %q", got.TurnDuration.UserItemID, wantUID)
+	}
+	// Project copies reference-bearing pointers: the source runtime item must
+	// stay untouched and the projected duration must not alias it.
+	if src.TurnDuration.UserItemID != physicalUID {
+		t.Fatalf("source TurnDuration mutated to %q", src.TurnDuration.UserItemID)
+	}
+	if got.TurnDuration == src.TurnDuration {
+		t.Fatal("Project shared the TurnDuration pointer with the source item")
+	}
+	if got.TurnDuration.Source != "agy_turn_end" || got.TurnDuration.ParentUUID != "2002@fedcba9876543210fedcba9876543210" {
+		t.Fatalf("unrelated TurnDuration fields changed: %+v", got.TurnDuration)
+	}
+
+	// Ordinal 1 (and an empty ordinal) keeps physical item identity.
+	first := Segment{ID: "seg-first", Ordinal: 1}
+	gotFirst, ok, err := first.Project(src, "node-box", "conversation", "history-1")
+	if err != nil || !ok {
+		t.Fatalf("ordinal-1 Project: ok=%v err=%v", ok, err)
+	}
+	if gotFirst.TurnDuration.UserItemID != physicalUID {
+		t.Fatalf("ordinal-1 UserItemID = %q, want physical %q", gotFirst.TurnDuration.UserItemID, physicalUID)
 	}
 }
