@@ -101,7 +101,7 @@ func (s *Service) previewDispatchedWorkspace(ctx context.Context, t *PlanTask, r
 	source.Rules, source.RuleSources = workspacenaming.Effective(settings.WorkspaceRules, rules)
 	var selected []string
 	for _, row := range set.Repositories {
-		if row.SourceSnapshot.CloneURL != "" {
+		if row.SourceSnapshot.CloneURL != "" && automaticWorkspaceRepository(row) {
 			selected = append(selected, row.RepoID)
 		}
 	}

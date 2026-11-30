@@ -1,9 +1,11 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -299,6 +301,21 @@ func TestConcurrentBackendWorkspacePreparesShareOneColdMirrorFetch(t *testing.T)
 	}
 	if fetchCount.Load() != 1 {
 		t.Fatalf("expected one mirror fetch across both workspace preparations, got %d", fetchCount.Load())
+	}
+}
+
+func TestRepoMirrorLogsGitStderrOnSourceFailure(t *testing.T) {
+	dir := workspaceTemp(t)
+	var logs bytes.Buffer
+	n := &Node{logger: log.New(&logs, "", 0)}
+	missing := filepath.Join(dir, "missing-remote.git")
+	req := repository.MirrorEnsureRequest{CloneURL: missing}
+	_, err := n.runMirrorSourceGit(t.Context(), req, taskworkspace.GitTimeout, dir, filepath.Join(dir, "hooks"), "ls-remote", "--", missing, "HEAD")
+	if err == nil || err.Error() != "mirror ls-remote failed" {
+		t.Fatalf("expected public mirror failure, got %v", err)
+	}
+	if got := strings.ToLower(logs.String()); !strings.Contains(got, "repo mirror: git ls-remote failed") || !strings.Contains(got, "fatal:") {
+		t.Fatalf("expected Git stderr in node log, got %q", got)
 	}
 }
 

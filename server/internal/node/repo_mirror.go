@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -370,20 +369,20 @@ func (n *Node) initRepoMirror(ctx context.Context, req repository.MirrorEnsureRe
 	if len(advertised) == 64 {
 		objectFormat = "sha256"
 	}
-	if _, err := runLocalMirrorGit(ctx, staging, hooksDir, "init", "--bare", "--object-format="+objectFormat, "."); err != nil {
+	if _, err := n.runLocalMirrorGit(ctx, staging, hooksDir, "init", "--bare", "--object-format="+objectFormat, "."); err != nil {
 		return errors.New("mirror init failed")
 	}
-	if _, err := runLocalMirrorGit(ctx, staging, hooksDir, "config", "remote.origin.url", req.CloneURL); err != nil {
+	if _, err := n.runLocalMirrorGit(ctx, staging, hooksDir, "config", "remote.origin.url", req.CloneURL); err != nil {
 		return errors.New("mirror config failed")
 	}
-	if _, err := runLocalMirrorGit(ctx, staging, hooksDir, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"); err != nil {
+	if _, err := n.runLocalMirrorGit(ctx, staging, hooksDir, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"); err != nil {
 		return errors.New("mirror config failed")
 	}
 	if _, err := n.runMirrorSourceGit(ctx, req, timeout, staging, hooksDir, "fetch", "--prune", "--tags", "--no-recurse-submodules", "origin"); err != nil {
 		return err
 	}
 	if defaultRef != "" {
-		_, _ = runLocalMirrorGit(ctx, staging, hooksDir, "symbolic-ref", "HEAD", defaultRef)
+		_, _ = n.runLocalMirrorGit(ctx, staging, hooksDir, "symbolic-ref", "HEAD", defaultRef)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -402,10 +401,10 @@ func (n *Node) fetchRepoMirror(ctx context.Context, req repository.MirrorEnsureR
 			return errors.New("mirror layout invalid")
 		}
 	}
-	if _, err := runLocalMirrorGit(ctx, mirrorDir, hooksDir, "config", "remote.origin.url", req.CloneURL); err != nil {
+	if _, err := n.runLocalMirrorGit(ctx, mirrorDir, hooksDir, "config", "remote.origin.url", req.CloneURL); err != nil {
 		return errors.New("mirror config failed")
 	}
-	if _, err := runLocalMirrorGit(ctx, mirrorDir, hooksDir, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"); err != nil {
+	if _, err := n.runLocalMirrorGit(ctx, mirrorDir, hooksDir, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"); err != nil {
 		return errors.New("mirror config failed")
 	}
 	if _, err := n.runMirrorSourceGit(ctx, req, timeout, mirrorDir, hooksDir, "fetch", "--prune", "--tags", "--no-recurse-submodules", "origin"); err != nil {
@@ -419,7 +418,7 @@ func (n *Node) fetchRepoMirror(ctx context.Context, req repository.MirrorEnsureR
 			return err
 		}
 		if lsErr == nil && defaultRef != "" {
-			_, _ = runLocalMirrorGit(ctx, mirrorDir, hooksDir, "symbolic-ref", "HEAD", defaultRef)
+			_, _ = n.runLocalMirrorGit(ctx, mirrorDir, hooksDir, "symbolic-ref", "HEAD", defaultRef)
 		}
 	}
 	return nil
@@ -451,7 +450,7 @@ func (n *Node) runMirrorSourceGit(ctx context.Context, req repository.MirrorEnsu
 				return "", err
 			}
 		}
-		out, err := runMirrorGit(cmdCtx, dir, hooksDir, append([]string{verb}, args...)...)
+		out, err := n.runMirrorGit(cmdCtx, dir, hooksDir, append([]string{verb}, args...)...)
 		if err != nil {
 			if ctxErr := cmdCtx.Err(); ctxErr != nil {
 				return "", ctxErr
@@ -462,22 +461,26 @@ func (n *Node) runMirrorSourceGit(ctx context.Context, req repository.MirrorEnsu
 	})
 }
 
-func runLocalMirrorGit(ctx context.Context, dir, hooksDir string, args ...string) (string, error) {
+func (n *Node) runLocalMirrorGit(ctx context.Context, dir, hooksDir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, taskworkspace.GitTimeout)
 	defer cancel()
-	return runMirrorGit(ctx, dir, hooksDir, args...)
+	return n.runMirrorGit(ctx, dir, hooksDir, args...)
 }
 
-func runMirrorGit(ctx context.Context, dir, hooksDir string, args ...string) (string, error) {
+func (n *Node) runMirrorGit(ctx context.Context, dir, hooksDir string, args ...string) (string, error) {
 	base := []string{"-C", dir, "--no-pager", "-c", "core.hooksPath=" + hooksDir, "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "gc.auto=0"}
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Env = taskworkspace.GitEnv(os.Environ())
 	cmd.WaitDelay = time.Second
 	stopGitTransportOnCancel(cmd, args)
 	var out workspaceOutput
+	stderr := workspaceStderr{limit: workspaceStderrCaptureLimit}
 	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
+	cmd.Stderr = &stderr
 	err := cmd.Run()
+	if err != nil && n != nil {
+		n.logGitFailure("repo mirror", args, "", "", ctx.Err(), err, stderr.String())
+	}
 	if out.overflow {
 		return "", errors.New("output limit")
 	}
