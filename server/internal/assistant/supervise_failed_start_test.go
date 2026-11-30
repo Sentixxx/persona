@@ -250,8 +250,9 @@ func TestCancelledFailedStartWithParkedContinuation(t *testing.T) {
 			}
 			staleAgent := proto.Session{MachineID: "box", SessionID: secondNow.Agents[0].SessionID, State: proto.StateWorking,
 				Status: proto.StatusWorking, UpdatedAt: time.Now().Add(-6 * time.Hour)}
-			if signals := watchSignals(secondNow, []proto.Session{staleAgent}, time.Now().Add(24*time.Hour)); len(signals) != 0 {
-				t.Fatalf("parked continuation produced needs-user signals: %+v", signals)
+			signals := watchSignals(secondNow, []proto.Session{staleAgent}, time.Now().Add(24*time.Hour))
+			if len(signals) != 1 || signals[0].Kind != sigParkContactDue {
+				t.Fatalf("parked continuation should raise only supervisor contact follow-up: %+v", signals)
 			}
 		})
 	}

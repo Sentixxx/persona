@@ -5,6 +5,9 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestParkWaitsOnRecordedSource(t *testing.T) {
@@ -290,5 +293,66 @@ func TestPRStatusRecordedWaitRecoversAfterLedgerFailure(t *testing.T) {
 	rows, err := database.ListTodoSupervision(ctx)
 	if err != nil || len(rows) != 1 || rows[0].State != reviewPending {
 		t.Fatalf("recovered review was not persisted: %+v, %v", rows, err)
+	}
+}
+
+func TestAutomaticExactMergeWakeWithOtherDeliveryOutstanding(t *testing.T) {
+	st := &todoReadyRepoStore{memStore: &memStore{}}
+	s, _, task := newPRConflictTask(t, st)
+	holdDigest(s)
+	ctx := context.Background()
+	const reference = "https://github.com/example/app/pull/10"
+	const other = "https://github.com/example/app/pull/11"
+	const source = "https://github.com/example/app/pull/12"
+	s.setTaskStage(ctx, task.ID, "review", reference)
+	s.setTaskStage(ctx, task.ID, "review", other)
+	s.setTaskStage(ctx, task.ID, "review", source)
+	st.setRepo(task.ID, repository.TaskSet{TodoID: task.ID, Repositories: []repository.TaskRepository{{
+		RepoID: "app", Links: []repository.TaskLink{
+			{Kind: "pull_request", CanonicalURL: source, Role: repository.LinkRoleDelivery},
+			{Kind: "pull_request", CanonicalURL: reference, Role: repository.LinkRoleReference},
+			{Kind: "pull_request", CanonicalURL: other, Role: repository.LinkRoleDelivery},
+		},
+	}}})
+	at := time.Now().UTC()
+	_, _, err := s.updateSupervision(ctx, task.ID, func(v *Supervision) bool {
+		v.State = reviewParked
+		v.Reviews = append(v.Reviews, TaskReview{At: at, Until: at.Add(time.Hour), Verdict: reviewParked,
+			WaitingOn: parkExternalEvent, Reason: "Waiting for the published pull request to merge",
+			Automatic: &automaticPark{}, Evidence: &ParkEvidence{Kind: parkExternalEvent, URL: source}})
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := todoNow(s, task.ID)
+	if err := s.applyPRStatus(ctx, held, TodoPRStatus{URL: source, State: "merged", CheckedAt: at.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	got := todoNow(s, task.ID)
+	if got.PRStatus == nil || got.PRStatus.State != "merged" {
+		t.Fatalf("merge was not saved: %+v", got.PRStatus)
+	}
+	if got.Supervision.State != reviewPending || !pendingReviewSignal(s, task.ID) || got.DoneAt != nil {
+		t.Fatalf("the bound merge must request review while the task stays open: state=%s", got.Supervision.State)
+	}
+}
+
+func TestRuntimeProviderWaitSkipsHistoricalReference(t *testing.T) {
+	const reference = "https://github.com/example/app/pull/10"
+	const source = "https://github.com/example/app/pull/12"
+	now := time.Now()
+	stage := todoStage{
+		PR: source, PRStatus: &TodoPRStatus{URL: source, State: "merged"},
+		PRs: []string{reference}, EarlierPRStatus: map[string]TodoPRStatus{
+			reference: {URL: reference, State: "open", Checks: "pending"},
+		},
+		Phase: assistantwire.TaskPhaseWaiting, ObservedWait: true, WaitState: &assistantwire.TaskWaitState{
+			WaitingOn: assistantwire.WaitExternal, Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: reference},
+		},
+	}
+	stage.refreshRuntimeFromProviders(now, "checks pending", assistantwire.CompletionModeLanded, false, map[string]bool{reference: true})
+	if stage.Phase != assistantwire.TaskPhaseReviewing || stage.WaitState != nil || stage.Delivery.State != deliveryMerged {
+		t.Fatalf("a reference was treated as pending delivery: phase=%s wait=%+v delivery=%+v", stage.Phase, stage.WaitState, stage.Delivery)
 	}
 }

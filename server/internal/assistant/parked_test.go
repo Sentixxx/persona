@@ -184,7 +184,7 @@ func TestParkUntil(t *testing.T) {
 
 // A parked task stays open and is nobody's to answer: its state and what it waits for are on the to-do, nothing asks
 // the owner, and none of the signals that say work stopped are raised while it is parked.
-func TestParkedTaskIsNotInNeedsYouAndRaisesNoSignals(t *testing.T) {
+func TestParkedTaskIsNotInNeedsYouAndSuppressesRoutineSignals(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := context.Background()
 	agentTurn(s, f, proto.StatusWorking, "", 0)
@@ -231,11 +231,10 @@ func TestParkedTaskIsNotInNeedsYouAndRaisesNoSignals(t *testing.T) {
 	if tr := triageTodo(listedTodo{Todo: cur}, noSessions, time.Now(), time.Time{}, time.UTC, false); tr.Section == triageWaiting {
 		t.Fatalf("a parked task is filed as waiting on the owner: %+v", tr)
 	}
-	// Nothing while it is parked: not stalled (its agent shows working with nothing moving), not orphaned, not overdue
-	// (its brief's clock ran out a day in), not idle (its agent's turn judged again), not undecidable.
+	// Contact follow-up is actionable after three days. Routine stopped-work signals still stay suppressed.
 	later := time.Now().Add(3 * 24 * time.Hour)
 	stale := proto.Session{SessionID: "s1", MachineID: "box", State: proto.StateWorking, Status: proto.StatusWorking, UpdatedAt: time.Now().Add(-6 * time.Hour)}
-	if sigs := watchSignals(cur, []proto.Session{stale}, later); len(sigs) != 0 {
+	if sigs := watchSignals(cur, []proto.Session{stale}, later); len(sigs) != 1 || sigs[0].Kind != sigParkContactDue {
 		t.Fatalf("signals while parked: %+v", sigs)
 	}
 	if o, ok := taskOrphan(cur, []orphanAgent{{machine: "box", session: "s1", reachable: true}}, later); ok {
@@ -243,7 +242,7 @@ func TestParkedTaskIsNotInNeedsYouAndRaisesNoSignals(t *testing.T) {
 	}
 	s.superviseWatch(ctx, later)
 	s.superviseJudged(ctx, cur, time.Now(), taskDoneCheck{Verdict: verdictNotDone, Reason: "not finished"}, nil)
-	if got := pendingKinds(s, todo.ID); len(got) != 0 {
+	if got := pendingKinds(s, todo.ID); slices.ContainsFunc(got, func(kind string) bool { return kind != sigParkContactDue }) {
 		t.Fatalf("signals while parked: %v", got)
 	}
 	if b, ok := s.briefOfTodo(todo.ID); !ok || !later.After(b.DueAt) || b.Overdue != nil {
@@ -445,10 +444,11 @@ func TestUnansweredParkedDueIsResentAndCapped(t *testing.T) {
 	for _, d := range []time.Duration{2 * parkedDueResendAfter, 24 * time.Hour, 20 * 24 * time.Hour} {
 		s.superviseWatch(ctx, told.Add(d))
 	}
-	if got := pendingKinds(s, todo.ID); len(got) != 0 {
+	if got := pendingKinds(s, todo.ID); slices.Contains(got, sigParkedDue) {
 		t.Fatalf("resent past the cap: %v", got)
 	}
 	// The supervisor parks it again: the new park starts with no reminder told, and the old one's resends are over.
+	forgetSignals(t, s) // an independent contact-age signal from the long clock advance is irrelevant to this timer
 	args = waitingPark()
 	args["reason"], args["until"] = "The design team moved its review to next week", "1h"
 	if _, err := reviewErr(s, todo.ID, args); err != nil {

@@ -620,7 +620,14 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 		}
 	}
 	var completionMode assistantwire.CompletionMode
+	var excluded map[string]bool
 	if pr != "" {
+		var err error
+		excluded, err = s.stagePRExclusions(ctx, id)
+		if err != nil {
+			s.logf("task %s: read PR roles for stage: %v", id, err)
+			return false
+		}
 		brief, _ := s.committedBriefOfTodo(id)
 		completionMode = brief.CompletionModeNow
 	}
@@ -685,7 +692,7 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 	if cur.bindPR(pr) {
 		changed = true
 		if cur.hasTaskRuntime() {
-			cur.refreshRuntimeDelivery(time.Now(), completionMode)
+			cur.refreshRuntimeDelivery(time.Now(), completionMode, excluded)
 		}
 	}
 	if changed {

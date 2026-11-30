@@ -1214,6 +1214,7 @@ func (s *Service) relayDelivered(ctx context.Context, to string, msg relayMsg) {
 		s.askRelayDelivered(to, msg)
 		if signals, ok := decodeDigestSignals(msg.Signals); ok {
 			s.prMergeWakeTold(ctx, signals)
+			s.parkedDueDelivered(ctx, signals)
 			s.todoReadyTold(ctx, signals)
 			s.parentCloseoutTold(ctx, signals)
 		}

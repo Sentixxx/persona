@@ -184,6 +184,10 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 			return err
 		}
 	}
+	excluded, err := s.stagePRExclusions(ctx, t.ID)
+	if err != nil {
+		return err
+	}
 	changed, err := s.updateTaskRuntime(ctx, t.ID, func(current Todo, st *todoStage) (bool, error) {
 		if linked := taskRepositoryAgentLinkedAt(t, machine, session); linked.IsZero() ||
 			!taskRepositoryAgentLinkedAt(current, machine, session).Equal(linked) ||
@@ -229,7 +233,7 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 		st.RuntimeAt = at.UTC()
 		newPR := st.bindPR(pr)
 		if newPR || !wasStructured {
-			st.refreshRuntimeDelivery(at, brief.CompletionModeNow)
+			st.refreshRuntimeDelivery(at, brief.CompletionModeNow, excluded)
 		}
 		return true, nil
 	})
@@ -295,13 +299,17 @@ func (st *todoStage) advanceRuntimeStage() {
 
 // runtimePR selects an outstanding delivery before a resolved one. An
 // unreadable link stays outstanding until the forge can answer for it.
-func (st todoStage) runtimePR() *TodoPRStatus {
-	if p := st.PRStatus; p != nil && p.State == "open" {
+func (st todoStage) runtimePR(excluded map[string]bool) *TodoPRStatus {
+	current := st.PRStatus
+	if excluded[normalizePRKey(st.PR)] {
+		current = nil
+	}
+	if p := current; p != nil && p.State == "open" {
 		return p
 	}
 	var merged, closed *TodoPRStatus
-	unread := st.PR != "" && st.PRStatus == nil
-	if p := st.PRStatus; p != nil {
+	unread := st.PR != "" && current == nil && !excluded[normalizePRKey(st.PR)]
+	if p := current; p != nil {
 		switch p.State {
 		case "merged":
 			merged = p
@@ -312,7 +320,7 @@ func (st todoStage) runtimePR() *TodoPRStatus {
 		}
 	}
 	for _, url := range slices.Backward(st.PRs) {
-		if url == st.PR {
+		if url == st.PR || excluded[normalizePRKey(url)] {
 			continue
 		}
 		p := st.EarlierPRStatus[url]
@@ -349,11 +357,11 @@ func (st todoStage) runtimeDeploy(p *TodoPRStatus) *deployWatch {
 	return nil
 }
 
-func (st *todoStage) refreshRuntimeDelivery(at time.Time, mode assistantwire.CompletionMode) {
+func (st *todoStage) refreshRuntimeDelivery(at time.Time, mode assistantwire.CompletionMode, excluded map[string]bool) {
 	if st.PR == "" && len(st.PRs) == 0 {
 		return
 	}
-	p := st.runtimePR()
+	p := st.runtimePR(excluded)
 	w := st.runtimeDeploy(p)
 	d := TodoDelivery{State: deliveryPR, At: at.UTC()}
 	switch {
@@ -378,19 +386,22 @@ func prNeedsWork(p TodoPRStatus) bool {
 
 // Structured waits for other people, dates and dependencies live independently
 // of delivery. Only evidence about the exact observed dependency can clear it.
-func (st *todoStage) refreshRuntimeFromProviders(at time.Time, checksReason string, mode assistantwire.CompletionMode, deliveryPending bool) {
+func (st *todoStage) refreshRuntimeFromProviders(at time.Time, checksReason string, mode assistantwire.CompletionMode, deliveryPending bool, excluded map[string]bool) {
 	if !deliveryPending {
-		st.refreshRuntimeDelivery(at, mode)
+		st.refreshRuntimeDelivery(at, mode, excluded)
 	} else if st.Delivery == nil || st.Delivery.State != deliveryPR {
 		st.Delivery = &TodoDelivery{State: deliveryPR, At: at.UTC()}
 	}
 	if !st.Phase.Valid() || at.Before(st.RuntimeAt) {
 		return
 	}
-	p := st.runtimePR()
+	p := st.runtimePR(excluded)
 	w := st.runtimeDeploy(p)
+	if wait := st.WaitState; st.ObservedWait && wait != nil && excluded[normalizePRKey(wait.Target.Ref)] {
+		st.Phase, st.WaitState, st.ObservedWait = assistantwire.TaskPhaseReviewing, nil, false
+	}
 	if wait := st.WaitState; wait != nil && !st.ObservedWait {
-		if wait.WaitingOn != assistantwire.WaitExternal || wait.Target.Kind != assistantwire.WaitTargetPR {
+		if wait.WaitingOn != assistantwire.WaitExternal || wait.Target.Kind != assistantwire.WaitTargetPR || excluded[normalizePRKey(wait.Target.Ref)] {
 			return
 		}
 		fact := st.PRStatus

@@ -165,12 +165,22 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
         "target": {"type": "string", "maxLength": 200, "description": "The person or external object"},
         "wake": {"type": "string", "maxLength": 600, "description": "Observable change that ends the wait"},
         "next_actor": {"type": "string", "enum": ["external", "owner"], "description": "external: third party, system or time, without a prior owner step. owner: use needs_user"},
-        "url": {"type": "string", "maxLength": 2000, "description": "Required for merge_review (ready PR/MR) and external_event"},
+        "url": {"type": "string", "maxLength": 2000, "description": "Required for merge_review (ready PR/MR) and external_event unless deploy_contains is given"},
         "interaction_id": {"type": "string", "maxLength": 200, "description": "external_event only. This worker's exact pending owner request ID from agents_list. Shows the existing request"},
         "pr_event": {
           "type": "string",
-          "enum": ["terminal", "terminal_or_review"],
-          "description": "GitHub PR waits only. terminal for merge or close. terminal_or_review adds new submitted reviews"
+          "enum": ["merged", "terminal", "terminal_or_review"],
+          "description": "GitHub PR waits only. merged waits for this exact PR to merge, independent of other deliveries. external_event can also use terminal for merge or close, or terminal_or_review to include new submitted reviews"
+        },
+        "deploy_contains": {
+          "type": "object",
+          "description": "external_event only, in place of url. The hub wakes you when its serving build is proven to contain this commit.",
+          "required": ["environment", "repository", "commit"],
+          "properties": {
+            "environment": {"type": "string", "enum": ["local_hub"]},
+            "repository": {"type": "string", "enum": ["nwverse/persona"]},
+            "commit": {"type": "string", "pattern": "^[0-9a-fA-F]{40}$"}
+          }
         },
         "contact": {
           "type": "object",

@@ -421,7 +421,7 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 	prWait := p.Evidence.Kind == "merge_review" ||
 		p.Evidence.Kind == "external_event" && parkReviewURL(p.Evidence.URL)
 	if prWait {
-		if t.PRURL != p.Evidence.URL && !slices.Contains(t.PRs, p.Evidence.URL) {
+		if (t.PRURL != p.Evidence.URL && !slices.Contains(t.PRs, p.Evidence.URL)) || !s.stagePRDelivers(ctx, t.ID, p.Evidence.URL) {
 			return false
 		}
 		fact := prFacts(t, p.Evidence.URL)

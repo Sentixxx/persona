@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -130,7 +131,8 @@ func TestAutomaticCloseoutParkingAdmission(t *testing.T) {
 					}
 				}
 				due := watchSignals(got, nil, p.Until.Add(time.Second))
-				if len(due) != 1 || due[0].Kind != "parked_due" {
+				due = slices.DeleteFunc(due, func(g superviseSignal) bool { return g.Kind == sigParkContactDue })
+				if len(due) != 1 || due[0].Kind != sigParkedDue {
 					t.Fatalf("existing deadline did not wake automatic park: %+v", due)
 				}
 			}

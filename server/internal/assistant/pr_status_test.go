@@ -178,6 +178,10 @@ func TestPRStatusReadsForgeBlockers(t *testing.T) {
 			if count := pullReads.Load(); count != 1 {
 				t.Fatalf("read pull request %d times, want once", count)
 			}
+			if (got.currentHeadReviewed != nil) != (tc.want.State == "open") {
+				t.Fatalf("current-head review observation missing or not applicable: %+v", got)
+			}
+			got.currentHeadReviewed = nil
 			if err != nil || got != tc.want {
 				t.Fatalf("PR status = %+v, %v; want %+v", got, err, tc.want)
 			}

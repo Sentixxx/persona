@@ -571,6 +571,7 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 	s.ackTopicFollowupDedup(ctx, kept)
 	s.ackSupervisePending(batch)
 	s.parkedDueTold(ctx, kept)
+	s.parkedDueDelivered(ctx, kept)
 	s.topicFollowupsTold(ctx, holds)
 	s.estimateDueTold(ctx, kept)
 	s.todoReadyTold(ctx, holds)
@@ -651,6 +652,7 @@ func (s *Service) leaderDelivered(ctx context.Context, lead TodoAgent, entries [
 	s.topicFollowupsTold(ctx, receipts)
 	s.ackSupervisePending(all)
 	s.parkedDueTold(ctx, sent)
+	s.parkedDueDelivered(ctx, sent)
 	s.estimateDueTold(ctx, sent)
 	s.todoReadyTold(ctx, receipts)
 	s.prMergeWakeTold(ctx, sent)
@@ -728,6 +730,7 @@ func (s *Service) escalateLeaderMessage(lead TodoAgent, all, sent, receipts []su
 				} else {
 					s.ackSupervisePending(all)
 					s.parkedDueTold(ctx, sent)
+					s.parkedDueDelivered(ctx, sent)
 					s.turnsTold(ctx, receipts)
 				}
 				return

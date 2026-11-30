@@ -1350,11 +1350,12 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 			return nil
 		}
 		return []superviseSignal{{Todo: t.ID, Kind: sigReview, Key: reviewKey(v)}}
-	case reviewParked: // nothing until its time, then that it came (parked.go)
+	case reviewParked:
+		signals := parkFollowUpSignals(t, now)
 		if g, ok := parkedDueSignal(t, now); ok {
-			return []superviseSignal{g}
+			signals = append(signals, g)
 		}
-		return nil
+		return signals
 	}
 	if b := t.stoppedRuntimeBlock(agents); b != nil && !b.Due.IsZero() && v.state(t) != reviewNeedsUser {
 		if !now.Before(b.Due) {

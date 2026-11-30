@@ -31,6 +31,7 @@ type ParkEvidence struct {
 	NextActor string `json:"next_actor,omitempty"`
 	// InteractionID is an external_event's existing pending owner request, verified against this task's worker.
 	InteractionID string                        `json:"interaction_id,omitempty"`
+	Deploy        *parkDeployment               `json:"deploy_contains,omitempty"`
 	PREvent       string                        `json:"pr_event,omitempty"`
 	Contact       *ParkContact                  `json:"contact,omitempty"`
 	Ready         bool                          `json:"ready,omitempty"`
@@ -56,6 +57,10 @@ func (e *ParkEvidence) clone() *ParkEvidence {
 	if e.Contact != nil {
 		c := *e.Contact
 		out.Contact = &c
+	}
+	if e.Deploy != nil {
+		d := *e.Deploy
+		out.Deploy = &d
 	}
 	if e.Reply != nil {
 		w := *e.Reply
@@ -124,7 +129,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 		}
 	case "external_event":
 		want = parkExternalEvent
-		if !parkSourceURL(e.URL) {
+		if e.Deploy == nil && !parkSourceURL(e.URL) {
 			missing = append(missing, "evidence.url (the observable external object)")
 		}
 	case "date":
@@ -147,8 +152,15 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	if e.Reply != nil && (e.Kind != "person_reply" || !parkReplyBinding(e)) {
 		missing = append(missing, "evidence.reply (person_reply only: larkcli source, brand, app_id, account_open_id, person_open_id, chat_id, thread_id and request_message_id matching the sent topic link)")
 	}
-	if e.PREvent != "" && (e.Kind != "external_event" || !externalPREvent(e.PREvent) || githubParkPRURL(e.URL) == "") {
-		missing = append(missing, "evidence.pr_event (external_event with a GitHub PR URL: terminal or terminal_or_review)")
+	if e.PREvent != "" && (!(e.Kind == parkExternalEvent && externalPREvent(e.PREvent) ||
+		e.Kind == "merge_review" && e.PREvent == prEventMerged) || githubParkPRURL(e.URL) == "") {
+		missing = append(missing, "evidence.pr_event (GitHub PR URL: merged for an exact merge wait; terminal and terminal_or_review for external_event only)")
+	}
+	if d := e.Deploy; d != nil {
+		d.Commit = strings.ToLower(strings.TrimSpace(d.Commit))
+		if !d.valid() || e.Kind != parkExternalEvent || e.URL != "" || e.PREvent != "" || e.InteractionID != "" {
+			missing = append(missing, "evidence.deploy_contains (external_event only, with local_hub, nwverse/persona and a full commit SHA; use it as the sole external binding)")
+		}
 	}
 	return e, missing
 }

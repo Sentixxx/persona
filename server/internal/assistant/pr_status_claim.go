@@ -12,17 +12,18 @@ import (
 // A PR observation may leave the poll set as soon as it commits. The claim carries the transition
 // evidence needed to enqueue its wakes, including the park and the previous PR state, across that commit.
 type prStatusClaim struct {
-	TodoID       string
-	Status       TodoPRStatus
-	Previous     *TodoPRStatus
-	Held         *TaskReview
-	Submitted    prSubmittedReview
-	Review       prActionableReview
-	Check        prFailingCheck
-	PreStage     string
-	LegacyHold   bool
-	NeedsRound   string
-	ExternalOnly bool
+	TodoID              string
+	Status              TodoPRStatus
+	Previous            *TodoPRStatus
+	Held                *TaskReview
+	Submitted           prSubmittedReview
+	CurrentHeadReviewed *bool
+	Review              prActionableReview
+	Check               prFailingCheck
+	PreStage            string
+	LegacyHold          bool
+	NeedsRound          string
+	ExternalOnly        bool
 }
 
 const prStatusClaimPrefix = "assistant.todo_pr_claim/"
@@ -34,7 +35,7 @@ func (c prStatusClaim) key() string {
 func (s *Service) newPRStatusClaim(t Todo, status TodoPRStatus, held *TaskReview) prStatusClaim {
 	claim := prStatusClaim{
 		TodoID: t.ID, Status: status, Held: held, PreStage: t.Stage,
-		Submitted: status.submittedReview, Review: status.actionableReview, Check: status.failingCheck,
+		Submitted: status.submittedReview, CurrentHeadReviewed: status.currentHeadReviewed, Review: status.actionableReview, Check: status.failingCheck,
 	}
 	if needsUserWakeEligible(t) {
 		claim.NeedsRound = s.needsUserRoundKey(t)
@@ -69,6 +70,7 @@ func (s *Service) completePRStatusClaim(ctx context.Context, key string) error {
 	if found, err := st.Setting(ctx, key, &claim); err != nil || !found {
 		return err
 	}
+	claim.Status.currentHeadReviewed = claim.CurrentHeadReviewed
 	claim.Status.submittedReview, claim.Status.actionableReview, claim.Status.failingCheck = claim.Submitted, claim.Review, claim.Check
 	if err := s.applyPRStatusClaim(ctx, claim); err != nil {
 		return err

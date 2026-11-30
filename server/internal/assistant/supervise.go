@@ -179,7 +179,9 @@ type TaskReview struct {
 	Parks     int       `json:"parks,omitempty"`
 	DueAt     time.Time `json:"due_at,omitzero"`
 	// DueResends: how many times its parked_due was told again because no task_review followed the reminder.
-	DueResends int `json:"due_resends,omitempty"`
+	DueResends        int                       `json:"due_resends,omitempty"`
+	DueDeliveredAt    time.Time                 `json:"due_delivered_at,omitzero"`
+	DeployObservation parkDeploymentObservation `json:"deploy_observation,omitzero"`
 	// ParkEndedAt is recorded when this wait is replaced or resolved, so its time is excluded from stalled checks.
 	ParkEndedAt time.Time `json:"park_ended_at,omitzero"`
 	// Evidence is absent on legacy parks. A new park records its external wait, inspected source receipt and
@@ -704,6 +706,9 @@ func (s *Service) updateSupervisionGuardedLockedAt(ctx context.Context, id strin
 		}
 	}
 	v.PendingSince = pendingSince(before, v.State, v.PendingSince, v.UpdatedAt)
+	if park != nil && v.State == reviewPending && !park.DeployObservation.CheckedAt.IsZero() {
+		park.DeployObservation.PendingSince = v.UpdatedAt.Truncate(time.Microsecond)
+	}
 	v.CardlessToldAt = cardlessToldSince(before, v.State, v.CardlessToldAt)
 	if park != nil && v.State == reviewPending && park.ExternalPR != nil && park.ExternalPR.wakes(park) {
 		// Match the review period after a reload. Postgres stores PendingSince to microsecond precision.

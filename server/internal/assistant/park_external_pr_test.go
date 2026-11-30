@@ -563,3 +563,35 @@ func TestExternalPRParkConflictRespectsAgentRoutingAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitMergeParkStaysParkedWhenBoundPRClosesUnmerged(t *testing.T) {
+	s, _, task := newSupervisedService(t)
+	holdDigest(s)
+	ctx := context.Background()
+	args := externalPRParkArgs(externalPRSource)
+	args["evidence"].(map[string]any)["pr_event"] = "merged"
+	if _, err := reviewErr(s, task.ID, args); err != nil {
+		t.Fatal(err)
+	}
+	held := todoNow(s, task.ID)
+	at := held.Supervision.parking().At.Add(time.Minute)
+	status := TodoPRStatus{URL: externalPRSource, State: "closed", CheckedAt: at}
+	if err := s.applyPRStatus(ctx, held, status); err != nil {
+		t.Fatal(err)
+	}
+	got := todoNow(s, task.ID)
+	if got.Supervision.State != reviewParked || pendingReviewSignal(s, task.ID) {
+		t.Fatalf("closing without merge ended an explicitly merge-only wait: %s", got.Supervision.State)
+	}
+	if receipt := externalPRReceipt(t, got); receipt["state"] != "closed" {
+		t.Fatalf("the provider closure was not observed: %+v", receipt)
+	}
+	status.State, status.CheckedAt = "merged", at.Add(time.Minute)
+	if err := s.applyPRStatus(ctx, got, status); err != nil {
+		t.Fatal(err)
+	}
+	got = todoNow(s, task.ID)
+	if got.Supervision.State != reviewPending || !pendingReviewSignal(s, task.ID) || got.DoneAt != nil {
+		t.Fatalf("a confirmed merge did not request review of the open task: %s", got.Supervision.State)
+	}
+}

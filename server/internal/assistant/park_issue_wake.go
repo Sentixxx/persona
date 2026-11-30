@@ -69,7 +69,7 @@ func (s *Service) sweepParkIssues(ctx context.Context, now time.Time) {
 		}
 		held := t.Supervision.parking()
 		url := parkIssueURL(held)
-		if o := held.ExternalIssue; o != nil && o.URL == url && now.Sub(o.CheckedAt) < deployRecheck || !s.issueReadDue(t.ID, now) {
+		if o := held.ExternalIssue; o != nil && o.URL == url && now.Sub(o.CheckedAt) < deployRecheck || !s.parkReadDue(t.ID+"|park-issue", now) {
 			continue
 		}
 		m := ciIssueURL.FindStringSubmatch(url)
@@ -85,9 +85,8 @@ func (s *Service) sweepParkIssues(ctx context.Context, now time.Time) {
 	}
 }
 
-// issueReadDue says whether task id's parked issue is due to be read again at now, and records the read if so.
-func (s *Service) issueReadDue(id string, now time.Time) bool {
-	key := id + "|park-issue"
+// parkReadDue throttles external reads, including failed ones.
+func (s *Service) parkReadDue(key string, now time.Time) bool {
 	p := &s.deploy
 	p.mu.Lock()
 	defer p.mu.Unlock()

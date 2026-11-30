@@ -49,20 +49,20 @@ type deployReceipt struct {
 
 // deployedList is one deployed-commits file as read.
 type deployedList struct {
-	repo  string                // owner/name, as the header says
-	head  string                // the deployed commit (its first line)
-	prs   map[int]deployReceipt // PR number → the newest subject match or the explicit head
-	count int
+	repo    string                // owner/name, as the header says
+	head    string                // the deployed commit (its first line)
+	prs     map[int]deployReceipt // PR number → the newest subject match or the explicit head
+	commits map[string]bool
+	count   int
 }
 
 // parseDeployedCommits reads a deployed-commits file; nil when it is not one (no header, no repo, no commit).
 func parseDeployedCommits(text string) *deployedList {
-	l := &deployedList{prs: map[int]deployReceipt{}}
+	l := &deployedList{prs: map[int]deployReceipt{}, commits: map[string]bool{}}
 	sc := bufio.NewScanner(strings.NewReader(text))
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	first := true
-	heads := map[int]string{}   // "# pr:" lines: PR number → its head commit, believed once the history lists it
-	listed := map[string]bool{} // the commits the file lists
+	heads := map[int]string{} // "# pr:" lines: PR number → its head commit, believed once the history lists it
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if first {
@@ -95,7 +95,7 @@ func parseDeployedCommits(text string) *deployedList {
 			l.head = sha
 		}
 		l.count++
-		listed[sha] = true
+		l.commits[sha] = true
 		m := squashSubject.FindStringSubmatch(subject)
 		if m == nil {
 			m = mergeSubject.FindStringSubmatch(subject)
@@ -112,7 +112,7 @@ func parseDeployedCommits(text string) *deployedList {
 		return nil
 	}
 	for n, sha := range heads {
-		if _, bySubject := l.prs[n]; !bySubject && listed[sha] {
+		if _, bySubject := l.prs[n]; !bySubject && l.commits[sha] {
 			l.prs[n] = deployReceipt{sha: sha, byHead: true}
 		}
 	}

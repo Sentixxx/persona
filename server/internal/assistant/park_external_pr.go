@@ -9,13 +9,14 @@ import (
 )
 
 const (
+	prEventMerged           = "merged"
 	prEventTerminal         = "terminal"
 	prEventTerminalOrReview = "terminal_or_review"
 	externalPRReviewPrefix  = "external-pr@"
 )
 
 func externalPREvent(event string) bool {
-	return event == prEventTerminal || event == prEventTerminalOrReview
+	return event == prEventMerged || event == prEventTerminal || event == prEventTerminalOrReview
 }
 
 func githubParkPRURL(raw string) string {
@@ -32,26 +33,36 @@ func githubParkPRURL(raw string) string {
 
 // A PR may be the reference for a different external dependency. Only an explicit PR event enrolls the link.
 func externalParkPRURL(r *TaskReview) string {
-	if r == nil || r.WaitingOn != parkExternalEvent || r.Evidence == nil ||
-		r.Evidence.Kind != "external_event" || !externalPREvent(r.Evidence.PREvent) {
+	if r == nil || r.Handoff != nil || r.Evidence == nil || !externalPREvent(parkPREvent(r)) ||
+		!(r.WaitingOn == parkExternalEvent && r.Evidence.Kind == parkExternalEvent ||
+			r.WaitingOn == parkSomeoneElse && r.Evidence.Kind == "merge_review" && r.Evidence.PREvent == prEventMerged) {
 		return ""
 	}
 	return githubParkPRURL(r.Evidence.URL)
 }
 
-// externalPRObservation travels with the park even when the task has no stage PR.
-type externalPRObservation struct {
-	URL          string            `json:"url"`
-	State        string            `json:"state"`
-	CheckedAt    time.Time         `json:"checked_at"`
-	HeadOID      string            `json:"head_oid,omitempty"`
-	Conflicts    bool              `json:"conflicts,omitempty"`
-	Review       prSubmittedReview `json:"review,omitzero"`
-	PendingSince time.Time         `json:"pending_since,omitzero"`
+func parkPREvent(r *TaskReview) string {
+	if r == nil || r.Evidence == nil {
+		return ""
+	}
+	return r.Evidence.PREvent
 }
 
-func (o externalPRObservation) terminalWakes() bool {
-	return o.State == "merged" || o.State == "closed"
+// externalPRObservation travels with the park even when the task has no stage PR.
+type externalPRObservation struct {
+	URL                 string            `json:"url"`
+	State               string            `json:"state"`
+	CheckedAt           time.Time         `json:"checked_at"`
+	HeadOID             string            `json:"head_oid,omitempty"`
+	Conflicts           bool              `json:"conflicts,omitempty"`
+	Review              prSubmittedReview `json:"review,omitzero"`
+	ReadySince          time.Time         `json:"ready_since,omitzero"`
+	CurrentHeadReviewed *bool             `json:"current_head_reviewed,omitempty"`
+	PendingSince        time.Time         `json:"pending_since,omitzero"`
+}
+
+func (o externalPRObservation) terminalWakes(r *TaskReview) bool {
+	return o.State == "merged" || o.State == "closed" && parkPREvent(r) != prEventMerged
 }
 
 func (o externalPRObservation) conflictWakes() bool {
@@ -64,11 +75,11 @@ func (o externalPRObservation) reviewWakes(r *TaskReview) bool {
 }
 
 func (o externalPRObservation) wakes(r *TaskReview) bool {
-	return o.terminalWakes() || o.conflictWakes() || o.reviewWakes(r)
+	return o.terminalWakes(r) || parkPREvent(r) != prEventMerged && o.conflictWakes() || o.reviewWakes(r)
 }
 
 func (o externalPRObservation) wakesWithoutRouted(r *TaskReview, conflictRouted, reviewRouted bool) bool {
-	return o.terminalWakes() || (!conflictRouted && o.conflictWakes()) || (!reviewRouted && o.reviewWakes(r))
+	return o.terminalWakes(r) || (parkPREvent(r) != prEventMerged && !conflictRouted && o.conflictWakes()) || (!reviewRouted && o.reviewWakes(r))
 }
 
 func externalParkAcceptsStatus(cur Todo, held *TaskReview, status TodoPRStatus) bool {
@@ -80,7 +91,7 @@ func externalParkAcceptsStatus(cur Todo, held *TaskReview, status TodoPRStatus) 
 	}
 	p := cur.Supervision.parking()
 	if p == nil || !p.At.Equal(held.At) || externalParkPRURL(p) != source ||
-		p.Evidence.PREvent != held.Evidence.PREvent ||
+		parkPREvent(p) != parkPREvent(held) ||
 		p.ExternalPR != nil && !status.CheckedAt.After(p.ExternalPR.CheckedAt) {
 		return false
 	}
@@ -113,12 +124,19 @@ func (s *Service) applyExternalParkPRStatus(ctx context.Context, t Todo, held *T
 		p := v.parking()
 		cur, ok := s.todoNow(t.ID)
 		if !ok || !taskOpen(cur) || p == nil || !p.At.Equal(held.At) || externalParkPRURL(p) != source ||
-			p.Evidence.PREvent != held.Evidence.PREvent ||
+			parkPREvent(p) != parkPREvent(held) ||
 			p.ExternalPR != nil && !status.CheckedAt.After(p.ExternalPR.CheckedAt) {
 			return false
 		}
 		if f := prFacts(cur, status.URL); f != nil && status.CheckedAt.Before(f.CheckedAt) {
 			return false
+		}
+		if status.State == "open" && !status.Draft && status.HeadOID != "" && status.currentHeadReviewed != nil {
+			observation.CurrentHeadReviewed = status.currentHeadReviewed
+			observation.ReadySince = status.CheckedAt
+			if prev := p.ExternalPR; prev != nil && prev.HeadOID == observation.HeadOID && !prev.ReadySince.IsZero() {
+				observation.ReadySince = prev.ReadySince
+			}
 		}
 		p.ExternalPR = &observation
 		if observation.wakesWithoutRouted(p, conflictRouted, reviewRouted) {

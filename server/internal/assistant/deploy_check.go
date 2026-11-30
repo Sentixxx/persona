@@ -479,6 +479,7 @@ func (s *Service) sweepDeploys(now time.Time) {
 		s.logf("deploys: the hub's health: %v", err)
 		return
 	}
+	defer s.sweepParkDeployments(now, hub)
 	s.sweepPRs(ctx, now, hub, watches)
 	if len(watches) == 0 {
 		return
@@ -620,7 +621,11 @@ func (s *Service) applyRuntimeDeploy(ctx context.Context, t Todo, pr string, r d
 	}
 	checksReason := i18n.T(s.lang(ctx), "assistant-reports.pr_checks_pending")
 	brief, _ := s.committedBriefOfTodo(t.ID)
-	_, err := s.updateTaskRuntime(ctx, t.ID, func(_ Todo, st *todoStage) (bool, error) {
+	excluded, err := s.stagePRExclusions(ctx, t.ID)
+	if err != nil || excluded[normalizePRKey(pr)] {
+		return err
+	}
+	_, err = s.updateTaskRuntime(ctx, t.ID, func(_ Todo, st *todoStage) (bool, error) {
 		if !st.hasTaskRuntime() || st.PR != t.PRURL ||
 			st.PR == "" && (len(st.PRs) != 1 || st.PRs[0] != pr) {
 			return false, nil
@@ -630,17 +635,17 @@ func (s *Service) applyRuntimeDeploy(ctx context.Context, t Todo, pr string, r d
 			return false, nil
 		}
 		merged := r.mergeKnown(old != nil && old.PR == pr && old.Merged)
-		if p := st.runtimePR(); p != nil && p.URL == pr && p.State == "merged" {
+		if p := st.runtimePR(excluded); p != nil && p.URL == pr && p.State == "merged" {
 			merged = true
 		}
 		if r.State == deployNotIn && !merged || r.State == deployUnmerged && (old == nil || old.PR != pr || old.State != deployIn) {
 			return false, nil // an unknown deployment or an ordinary open PR adds no deployment evidence
 		}
 		st.Deploy = &deployWatch{PR: pr, Since: at.UTC(), Hub: r.Hub, State: r.State, Merged: merged, CheckedAt: at.UTC(), Gate: reason}
-		if r.State == deployIn && st.runtimeDeploy(st.runtimePR()) == st.Deploy && stageIndex(st.Stage) < stageIndex("deploy") {
+		if r.State == deployIn && st.runtimeDeploy(st.runtimePR(excluded)) == st.Deploy && stageIndex(st.Stage) < stageIndex("deploy") {
 			st.Stage = "deploy"
 		}
-		st.refreshRuntimeFromProviders(at, checksReason, brief.CompletionModeNow, false)
+		st.refreshRuntimeFromProviders(at, checksReason, brief.CompletionModeNow, false, excluded)
 		return true, nil
 	})
 	return err
