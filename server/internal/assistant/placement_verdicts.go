@@ -100,6 +100,14 @@ func placementVerdictRank(level string) int {
 	}
 }
 
+// placementVerdictsHeld reports whether any lease holder has a verdict table. Without one no machine has a verdict, so a
+// start need not look its machine up for the check.
+func (s *Service) placementVerdictsHeld() bool {
+	s.placementSched.mu.Lock()
+	defer s.placementSched.mu.Unlock()
+	return len(s.placementSched.verdicts) > 0
+}
+
 // currentPlacementMachineVerdict resolves all active lease-owned tables. The strongest verdict wins and extension ids
 // break ties, so the result never depends on map iteration. Missing or expired leases and expired entries fail open.
 func (s *Service) currentPlacementMachineVerdict(machine string, now time.Time) (placementMachineVerdict, bool) {

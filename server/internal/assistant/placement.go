@@ -314,12 +314,16 @@ func (s *Service) previewHealthPlacement(ctx context.Context, t *PlanTask) bool 
 // claim. The existing admission and workspace queues retain ownership of retries.
 func (s *Service) placePlanStart(ctx context.Context, t *PlanTask, own startPick, params map[string]any, retry bool) (Device, error) {
 	// A reachable explicit target must not be replaced by health placement before its scheduler verdict is checked.
-	// Unknown and offline targets keep their existing errors and detours.
-	requestedID := ""
-	if requested, ok := s.machineByName(ctx, t.Machine); ok && requested.Reachable {
-		requestedID = requested.ID
-		if err := s.enforcePlacementMachineVerdict(ctx, t, requested.ID, false); err != nil {
-			return Device{}, err
+	// Unknown and offline targets keep their existing errors and detours. With no verdict table held no verdict can
+	// apply, so the start skips the machine lookup (#19131 added it to every start).
+	requested, requestedID, lookedUp := t.Machine, "", false
+	if s.placementVerdictsHeld() {
+		lookedUp = true
+		if d, ok := s.machineByName(ctx, requested); ok && d.Reachable {
+			requestedID = d.ID
+			if err := s.enforcePlacementMachineVerdict(ctx, t, d.ID, false); err != nil {
+				return Device{}, err
+			}
 		}
 	}
 	s.healthyPlace(ctx, t)
@@ -335,6 +339,11 @@ func (s *Service) placePlanStart(ctx context.Context, t *PlanTask, own startPick
 	if !m.Reachable {
 		placementOf(ctx).hit(m.ID, "offline", nil)
 		return Device{}, machineOffline(m.Name)
+	}
+	if !lookedUp && s.placementVerdictsHeld() { // a verdict table arrived after the first check
+		if d, ok := s.machineByName(ctx, requested); ok && d.Reachable {
+			requestedID = d.ID
+		}
 	}
 	if requestedID != "" && requestedID != m.ID {
 		t.schedulerForceAudited = false
