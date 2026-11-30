@@ -179,6 +179,42 @@ Pending attempts are retried when that machine's session list arrives, with a ba
 
 What each tool does: Codex threads are archived with the app-server's `thread/archive` / `thread/unarchive` (the rollout moves to `<CODEX_HOME>/archived_sessions` and back, and the Codex App lists it as archived); see `docs/integrations/codex.md` ("Archive"). A runtime does it only when it declares `caps.archive` (`docs/integrations/runtimes.md`); none does yet: Paseo's and DSH's bridges archive only as their `close` (Paseo's archive stops the agent and only a re-import brings it back; the DSH plugin has no unarchive), and Antigravity's "archive" is a list in its bridge, not Antigravity's own. Claude Code (no archive for local sessions; the Claude desktop app's archive is the app's private record), Orca, opencode (its archive column is only in its database, which Persona does not write) and pi have no archive Persona drives. A Codex thread archived in Codex leaves the node's list (the same rule as one archived in the Codex App); the manager's offline snapshot keeps showing it as archived and restorable. When new activity restores a session in Persona by itself, the manager asks the tool to restore it too (already restored answers done). After "Archive and close" has closed the agent, the tool is asked again at once: a Codex thread whose terminal was still open is archived in Codex once it has closed.
 
+### Close a space
+
+`POST /api/v1/machines/{mid}/spaces/close` (#19120, full devices only; extensions have no scope for it) closes a whole
+space from its menu: each of its Agents is archived and closed as "Archive and close" does one, and a herdr workspace is
+closed after them. Folders, files and branches stay. The manager that owns the machine answers it
+(`server/internal/assistant/space_close.go`); the hub only relays. One route, three requests:
+
+| Request | Response |
+|---|---|
+| `{preview: true, sessions: [sid…], workspace_id?, kind?}` | `{ready, token?, expires_at?, agents: [{session_id, title, outcome, reason?}], workspace?: {workspace_id, kind, action, path?, worktree?, branch?, dirty?, reason?}}` |
+| `{token}` | `{agents: [{session_id, title, outcome, archived?, reason?, detail?}], workspace?: {workspace_id, kind, action, reason?, detail?}, undo_token?, undo_expires_at?}` |
+| `{undo_token}` | `{restored: [sid…], failed?: [{session_id, outcome, reason?}]}` |
+
+- **Preview.** `sessions` names the space's Agents (1 to 200) as the client groups them; `workspace_id` and `kind` name
+  its terminal workspace, if it has one. Each Agent's `outcome` is `close` (running: archived, its agent and terminal
+  closed), `archive` (not running: archived only), `blocked` (busy, with a short `reason`: working, waiting for the
+  user, or a loop, queued messages or a server it runs, the "Archive and close" rules) or `gone` (no longer listed, or
+  archived already). The workspace's `action` is `close` for a herdr workspace (its plain shells stop too) and `keep`
+  for other engines (Orca and Paseo only remove a workspace by deleting its checkout); `worktree`, `branch` and `dirty`
+  (uncommitted files, which stay in the folder) come from the node's `worktree.status`. A blocked Agent makes the preview
+  `ready: false` with no token. A live Agent of the workspace that `sessions` leaves out is `409 space_changed`: the
+  client's list is out of date. The token is valid for 10 minutes and spent once.
+- **Confirm.** The manager reads the machine's list again: any of the Agents busy now is `409 agent_busy`, another live
+  Agent in the workspace `409 space_changed`, and nothing is done. Then it archives and closes each Agent (four at a time;
+  `outcome` as "Archive and close" answers it: `closed`, `not_running`, `refused`, `offline`, `failed`, or `blocked` /
+  `gone` when that changed in between). The herdr workspace is closed (node `worktree.delete` with `close_only`, preview
+  then confirm) only when every Agent closed and a fresh read finds no live Agent left in it, since the node's close
+  stops whatever runs there without asking; otherwise `action` is `keep` with the reason. An expired or spent token is
+  `410 preview_expired`.
+- **Undo.** `undo_token` is valid for 10 minutes and spent once: every Agent the close archived is restored to the
+  lists. Their terminals stay closed (a message resumes each), and a closed workspace is not reopened. After that it is
+  `410 undo_expired`, and each Agent is restored on its own from Archived (`POST …/unarchive`).
+
+Tokens live in the manager's memory: a restart forgets them. The client asks for a new preview, and Archived still
+restores every Agent. Answers' `reason` is in the request's language.
+
 ### Agent naming metadata
 
 | Manager capability | Contract |

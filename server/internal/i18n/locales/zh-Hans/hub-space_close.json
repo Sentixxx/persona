@@ -1,0 +1,16 @@
+{
+  "forbidden": "这台设备不能关闭空间",
+  "bad_request": "请说明要关闭的 Agent，或要用的确认、撤销",
+  "changed": "这个空间刚刚有变化，请重新查看后再试",
+  "busy": "空间里有 Agent 开始工作了，没有关闭任何东西",
+  "expired": "确认已过期，请重新关闭空间",
+  "undo_expired": "已经不能撤销了。可以在「已归档」里逐个恢复这些 Agent",
+  "undo_failed": "没能恢复这个 Agent，请到「已归档」里恢复",
+  "agent_working": "正在工作，等它做完或先停掉它",
+  "agent_waiting": "在等你回复，先回复它或停掉它",
+  "agent_keeps": "在跑循环、排队消息或服务，请先停掉",
+  "workspace_engine": "这个引擎的工作区会保留，只关闭其中的 Agent",
+  "workspace_agents_open": "工作区里还有 Agent 没关掉，工作区保留",
+  "workspace_busy": "工作区里有 Agent 开始工作了，工作区保留",
+  "workspace_failed": "没能在电脑上关闭工作区"
+}

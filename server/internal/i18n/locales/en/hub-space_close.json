@@ -1,0 +1,16 @@
+{
+  "forbidden": "This device cannot close spaces",
+  "bad_request": "Name the space's Agents, or the confirmation or undo to use",
+  "changed": "This space changed since it was shown. Look at it again and retry",
+  "busy": "An Agent in this space started working. Nothing was closed",
+  "expired": "This confirmation expired. Close the space again",
+  "undo_expired": "Undo is no longer available. Restore the Agents one by one from Archived",
+  "undo_failed": "Could not restore this Agent. Restore it from Archived",
+  "agent_working": "Working. Wait for it to finish or stop it first",
+  "agent_waiting": "Waiting for you. Answer it or stop it first",
+  "agent_keeps": "Running a loop, queued messages or a server. Stop them first",
+  "workspace_engine": "This engine's workspace stays open; only its Agents close",
+  "workspace_agents_open": "The workspace stays open because an Agent in it is still open",
+  "workspace_busy": "The workspace stays open because an Agent in it started working",
+  "workspace_failed": "Could not close the workspace on the computer"
+}
