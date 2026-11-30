@@ -12,7 +12,7 @@ import { ACCENT_PRESETS, PRESET_COLORS } from "../../ui/look";
 import { useReducedMotion } from "./face-motion";
 import { useFileDrop } from "./lookDrop";
 import { Segmented } from "./parts";
-import { PersonaAvatar, PersonaDot } from "./Persona";
+import { PackagePersonaAvatar as PersonaAvatar, PackagePersonaDot as PersonaDot } from "./PersonaFaces";
 
 export interface StateDraft {
   mode: "auto" | "own";
