@@ -56,7 +56,7 @@ func (s *Service) dispatchSimilarityInput(task PlanTask, request *BriefRequest, 
 	frequency := make(map[string]int)
 	for _, todo := range todos {
 		if todo.Cancelled() || todo.DoneAt != nil && now.Sub(*todo.DoneAt) > dispatchRecentClose || !slices.ContainsFunc(todo.Agents, func(agent TodoAgent) bool {
-			return agent.active() && agent.SessionID != ""
+			return agent.DismissedAt == nil && (agent.active() || todo.DoneAt != nil) && agent.SessionID != ""
 		}) {
 			continue
 		}

@@ -234,6 +234,12 @@ func (s *Service) applyScope(ctx context.Context, t Todo, c scopeChange) (TaskBr
 	if err != nil {
 		return TaskBrief{}, err
 	}
+	// Invalidate the previous personal-verification round and its stale Pass card.
+	if criteriaChanged || contractChanged || c.DoneWhen != nil && t.Supervision.state(t) == reviewUserCheck {
+		if err := s.reopenTodo(ctx, t.ID); err != nil {
+			return TaskBrief{}, fmt.Errorf("scope saved, but restarting personal verification failed: %w; retry task_scope", err)
+		}
+	}
 	if c.afterCommit != nil {
 		c.afterCommit()
 	}
