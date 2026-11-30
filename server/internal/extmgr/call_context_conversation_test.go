@@ -57,7 +57,7 @@ func TestCallContextConversationIDPassthrough(t *testing.T) {
 	}
 	ownerCtx := connector.WithOwnerCaller(context.Background())
 
-	// 1. Authenticated owner assistant conversation call carries ConversationID.
+	// 1. Direct owner assistant call without CallContext backfills ConversationID from asker.session.
 	res, handled := h.CallTool(ownerCtx, "box", "conv-origin-1", "probe_ping", json.RawMessage(`{}`), true)
 	if !handled || res.IsError {
 		t.Fatalf("owner assistant call failed: handled=%v res=%+v", handled, res)
@@ -94,7 +94,7 @@ func TestCallContextConversationIDPassthrough(t *testing.T) {
 		t.Fatalf("empty session call context = %+v, want empty conversation_id", got)
 	}
 
-	// 5. Direct callConnector with owner caller populates ConversationID from asker.session.
+	// 5. Direct callConnector with owner caller and no CallContext populates ConversationID from asker.session.
 	res = h.callConnector(ownerCtx, asker{machine: "box", session: "conv-direct-2"}, "probe_ping", json.RawMessage(`{}`))
 	if res.IsError {
 		t.Fatalf("direct owner call failed: %+v", res)
@@ -103,14 +103,43 @@ func TestCallContextConversationIDPassthrough(t *testing.T) {
 		t.Fatalf("direct owner call context = %+v, want conversation_id=conv-direct-2", got)
 	}
 
-	// 6. Existing ConversationID on owner CallContext is preserved rather than overwritten.
-	customCtx := connector.WithCallContext(ownerCtx, connector.CallContext{Track: "main", ConversationID: "conv-canonical-3"})
-	res = h.callConnector(customCtx, asker{machine: "box", session: "conv-alias-3"}, "probe_ping", json.RawMessage(`{}`))
+	// 6. Regular owner conversation (main and direction tracks) preserves ConversationID and track metadata.
+	mainCtx := connector.WithCallContext(ownerCtx, connector.CallContext{Track: "main", ConversationID: "conv-canonical-3"})
+	res = h.callConnector(mainCtx, asker{machine: "box", session: "conv-alias-3"}, "probe_ping", json.RawMessage(`{}`))
 	if res.IsError {
 		t.Fatalf("canonical owner call failed: %+v", res)
 	}
-	if got := probe.snapshot(); len(got) != 6 || got[5].ConversationID != "conv-canonical-3" {
-		t.Fatalf("canonical owner call context = %+v, want conversation_id=conv-canonical-3", got)
+	if got := probe.snapshot(); len(got) != 6 || got[5].ConversationID != "conv-canonical-3" || got[5].Track != "main" {
+		t.Fatalf("canonical owner call context = %+v, want conversation_id=conv-canonical-3 track=main", got)
+	}
+
+	dirCtx := connector.WithCallContext(ownerCtx, connector.CallContext{Track: "work", TrackKind: "project", ConversationID: "conv-dir-4"})
+	res, handled = h.CallTool(dirCtx, "box", "conv-dir-4", "probe_ping", json.RawMessage(`{}`), true)
+	if !handled || res.IsError {
+		t.Fatalf("direction owner call failed: handled=%v res=%+v", handled, res)
+	}
+	if got := probe.snapshot(); len(got) != 7 || got[6].ConversationID != "conv-dir-4" || got[6].Track != "work" || got[6].TrackKind != "project" {
+		t.Fatalf("direction owner call context = %+v, want conversation_id=conv-dir-4 track=work kind=project", got)
+	}
+
+	// 7. Explicitly attached CallContext with empty ConversationID (e.g. background supervisor via mcpCallWithOrigin)
+	// must NOT be backfilled from asker.session even when OwnerCaller is set.
+	bgZeroCtx := connector.WithCallContext(ownerCtx, connector.CallContext{})
+	res, handled = h.CallTool(bgZeroCtx, "box", "bg-sup-sess", "probe_ping", json.RawMessage(`{}`), true)
+	if !handled || res.IsError {
+		t.Fatalf("background supervisor zero CallContext call failed: handled=%v res=%+v", handled, res)
+	}
+	if got := probe.snapshot(); len(got) != 8 || got[7].ConversationID != "" {
+		t.Fatalf("background supervisor zero CallContext = %+v, want empty conversation_id", got)
+	}
+
+	bgTrackCtx := connector.WithCallContext(ownerCtx, connector.CallContext{Track: "main"})
+	res = h.callConnector(bgTrackCtx, asker{machine: "box", session: "bg-sup-fork-1"}, "probe_ping", json.RawMessage(`{}`))
+	if res.IsError {
+		t.Fatalf("background supervisor fork call failed: %+v", res)
+	}
+	if got := probe.snapshot(); len(got) != 9 || got[8].ConversationID != "" || got[8].Track != "main" {
+		t.Fatalf("background supervisor fork CallContext = %+v, want empty conversation_id with track=main", got)
 	}
 }
 
@@ -123,21 +152,49 @@ func TestCallContextConversationIDConcurrentIsolation(t *testing.T) {
 	}
 	ownerCtx := connector.WithOwnerCaller(context.Background())
 
-	const workers = 16
+	const workers = 18
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	for i := range workers {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			conv := fmt.Sprintf("conv-race-%d", idx)
-			res, handled := h.CallTool(ownerCtx, "box", conv, "probe_ping", json.RawMessage(`{}`), true)
-			if !handled || res.IsError {
-				errs <- fmt.Errorf("worker %d failed: handled=%v res=%+v", idx, handled, res)
-				return
-			}
-			if len(res.Content) != 1 || res.Content[0].Text != conv {
-				errs <- fmt.Errorf("worker %d got conversation_id %+v, want %q", idx, res.Content, conv)
+			switch idx % 3 {
+			case 0:
+				// Direct call without CallContext -> backfills asker.session.
+				conv := fmt.Sprintf("conv-direct-race-%d", idx)
+				res, handled := h.CallTool(ownerCtx, "box", conv, "probe_ping", json.RawMessage(`{}`), true)
+				if !handled || res.IsError {
+					errs <- fmt.Errorf("worker %d direct failed: handled=%v res=%+v", idx, handled, res)
+					return
+				}
+				if len(res.Content) != 1 || res.Content[0].Text != conv {
+					errs <- fmt.Errorf("worker %d direct got conversation_id %+v, want %q", idx, res.Content, conv)
+				}
+			case 1:
+				// Regular owner conversation with explicit ConversationID -> preserved.
+				conv := fmt.Sprintf("conv-owner-race-%d", idx)
+				ctx := connector.WithCallContext(ownerCtx, connector.CallContext{Track: "main", ConversationID: conv})
+				res, handled := h.CallTool(ctx, "box", conv, "probe_ping", json.RawMessage(`{}`), true)
+				if !handled || res.IsError {
+					errs <- fmt.Errorf("worker %d owner failed: handled=%v res=%+v", idx, handled, res)
+					return
+				}
+				if len(res.Content) != 1 || res.Content[0].Text != conv {
+					errs <- fmt.Errorf("worker %d owner got conversation_id %+v, want %q", idx, res.Content, conv)
+				}
+			case 2:
+				// Background supervisor with explicit empty CallContext -> stays empty.
+				bgSess := fmt.Sprintf("bg-sup-race-%d", idx)
+				ctx := connector.WithCallContext(ownerCtx, connector.CallContext{Track: "main"})
+				res, handled := h.CallTool(ctx, "box", bgSess, "probe_ping", json.RawMessage(`{}`), true)
+				if !handled || res.IsError {
+					errs <- fmt.Errorf("worker %d background failed: handled=%v res=%+v", idx, handled, res)
+					return
+				}
+				if len(res.Content) != 1 || res.Content[0].Text != "" {
+					errs <- fmt.Errorf("worker %d background got conversation_id %+v, want empty", idx, res.Content)
+				}
 			}
 		}(i)
 	}
