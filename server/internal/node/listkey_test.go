@@ -53,7 +53,7 @@ func listKeyFmt(list []proto.Session) string {
 		}
 		fmt.Fprintf(&b, "source:%s/%s/%s/%s/%v/%v/%s/%s\n", s.SourceKind, s.SourceThreadID, s.SourceInstanceID, s.ReadOnlyReason, capsFmt(s.Capabilities), s.Attached, s.CodexRoute, s.CodexRouteNote)
 		for _, t := range s.Background {
-			b.WriteString(t.ID + ",")
+			b.WriteString(string(t.ID) + ",")
 		}
 		b.WriteString(fmt.Sprint(s.BackgroundWaiting) + ",")
 		b.WriteString(fmt.Sprint(uint32(s.BackgroundStalledSince)) + "\n")

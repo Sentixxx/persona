@@ -467,7 +467,7 @@ func backgroundStalledShellOnly(sess proto.Session) bool {
 	if sess.BackgroundStalledSince == 0 || len(sess.Background) == 0 || backgroundIsWork(sess) {
 		return false
 	}
-	return !slices.ContainsFunc(sess.Background, func(t proto.BackgroundTask) bool { return t.Kind != "shell" })
+	return !slices.ContainsFunc(sess.Background, func(t proto.BackgroundTask) bool { return t.Kind != proto.BackgroundTaskKindShell })
 }
 
 // stateWithBackground is backgroundState, and whether the background work is all that makes it working
@@ -660,7 +660,9 @@ func backgroundIsWork(sess proto.Session) bool {
 			return true
 		}
 	}
-	return slices.ContainsFunc(sess.Background, func(t proto.BackgroundTask) bool { return t.Kind == "agent" || t.Kind == "workflow" })
+	return slices.ContainsFunc(sess.Background, func(t proto.BackgroundTask) bool {
+		return t.Kind == proto.BackgroundTaskKindAgent || t.Kind == proto.BackgroundTaskKindWorkflow
+	})
 }
 
 func backgroundRunning(sess proto.Session) bool {

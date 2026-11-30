@@ -81,7 +81,7 @@ func TestBackgroundTaskNotices(t *testing.T) {
 	for _, notice := range notes[2:] {
 		found := false
 		for _, ended := range meta.BackgroundEnded {
-			if ended.ID == notice.Task.TaskID {
+			if ended.ID == proto.BackgroundTaskID(notice.Task.TaskID) {
 				found = true
 				if ended.Status != "ended" || ended.OutputFile == "" || ended.OutputFile != notice.Task.OutputFile {
 					t.Fatalf("retained Monitor: %+v, notice %+v", ended, notice.Task)

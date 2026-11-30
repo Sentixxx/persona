@@ -45,7 +45,7 @@ func TestMovedToBackgroundOnlyAtALineStart(t *testing.T) {
 		if c.want != "" {
 			want = 1
 		}
-		if len(meta.Background) != want || want == 1 && meta.Background[0].ID != c.want {
+		if len(meta.Background) != want || want == 1 && string(meta.Background[0].ID) != c.want {
 			t.Errorf("%s: background %+v, want %q", c.name, meta.Background, c.want)
 		}
 	}

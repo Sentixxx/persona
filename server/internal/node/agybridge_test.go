@@ -777,9 +777,9 @@ func TestAgyWorkingCountsFiniteBackgroundWork(t *testing.T) {
 		}
 		return s
 	}
-	task := func(kind string) proto.BackgroundTask {
+	task := func(kind proto.BackgroundTaskKind) proto.BackgroundTask {
 		t := proto.BackgroundTask{ID: "s1/task-1", Kind: kind, StartedAt: time.Now()}
-		if kind == "shell" {
+		if kind == proto.BackgroundTaskKindShell {
 			t.Command = "make test" // a matched run_command carries its command line
 		}
 		return t

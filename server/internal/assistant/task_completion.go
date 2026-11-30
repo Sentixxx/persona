@@ -238,7 +238,7 @@ func backgroundLeftOver(c proto.Session, reportedDone bool, reportAt time.Time) 
 		return false
 	}
 	return !slices.ContainsFunc(c.Background, func(b proto.BackgroundTask) bool {
-		if b.Kind != "shell" {
+		if b.Kind != proto.BackgroundTaskKindShell {
 			return true
 		}
 		if !reportAt.IsZero() && !b.StartedAt.IsZero() && b.StartedAt.After(reportAt) {

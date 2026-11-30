@@ -26,7 +26,7 @@ func TestTaskCompletionOwnBackgroundWorkNeedsNoReport(t *testing.T) {
 			f.setItems(proto.Item{Kind: proto.KindText, Role: "user", Text: todo.Notes},
 				proto.Item{Kind: proto.KindToolUse, Role: "assistant", ToolName: "Bash", ToolUseID: "login-tests", ToolInput: json.RawMessage(`{"command":"go test ./login"}`)})
 			f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", Agent: "codex", Status: proto.StatusDone,
-				Background: []proto.BackgroundTask{{ID: "login-work", Kind: kind}}})
+				Background: []proto.BackgroundTask{{ID: "login-work", Kind: proto.BackgroundTaskKind(kind)}}})
 			s.taskTurnEnded(ctx, "box", "s1")
 			if todoNow(s, todo.ID).Supervision.State == reviewPending || strings.Contains(feedKinds(s, "conv1"), "receipt") {
 				t.Fatal("running background work must not complete the task")

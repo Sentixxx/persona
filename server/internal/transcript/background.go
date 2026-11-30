@@ -36,6 +36,9 @@ var (
 	bgOutputRe = lazyre.New(`Output is being written to:\s*(\S+?)\.?(?:\s|$)`)
 )
 
+// bgPendingStopKind is an internal sentinel in bgPending for TaskStop/KillShell/KillBash calls; it never reaches the wire.
+const bgPendingStopKind proto.BackgroundTaskKind = "stop"
+
 func (m *Meta) trackBackground(toolUseID, name string, raw json.RawMessage, ts time.Time) {
 	var in struct {
 		Command     string `json:"command"`
@@ -88,16 +91,16 @@ func (m *Meta) trackBackground(toolUseID, name string, raw json.RawMessage, ts t
 			if m.fgBash == nil {
 				m.fgBash = map[string]proto.BackgroundTask{}
 			}
-			m.fgBash[toolUseID] = proto.BackgroundTask{Kind: "shell", Command: in.Command, Description: in.Description, StartedAt: ts}
+			m.fgBash[toolUseID] = proto.BackgroundTask{Kind: proto.BackgroundTaskKindShell, Command: in.Command, Description: in.Description, StartedAt: ts}
 			return
 		}
-		m.pend(toolUseID, proto.BackgroundTask{Kind: "shell", Command: in.Command, Description: in.Description, StartedAt: ts})
+		m.pend(toolUseID, proto.BackgroundTask{Kind: proto.BackgroundTaskKindShell, Command: in.Command, Description: in.Description, StartedAt: ts})
 	case "Agent", "Task":
 		m.rememberAgentCall(toolUseID, in.Description)
 		// Whether it went to the background shows in the result ("Async agent launched").
-		m.pend(toolUseID, proto.BackgroundTask{Kind: "agent", Description: in.Description, StartedAt: ts})
+		m.pend(toolUseID, proto.BackgroundTask{Kind: proto.BackgroundTaskKindAgent, Description: in.Description, StartedAt: ts})
 	case "Monitor":
-		m.pend(toolUseID, proto.BackgroundTask{Kind: "monitor", Command: in.Command, Description: in.Description, StartedAt: ts})
+		m.pend(toolUseID, proto.BackgroundTask{Kind: proto.BackgroundTaskKindMonitor, Command: in.Command, Description: in.Description, StartedAt: ts})
 	case "Workflow":
 		name := in.WorkflowName
 		if mm := wfNameRe.FindStringSubmatch(in.Script); name == "" && mm != nil {
@@ -106,10 +109,10 @@ func (m *Meta) trackBackground(toolUseID, name string, raw json.RawMessage, ts t
 		if name == "" {
 			name = scriptName(in.ScriptPath)
 		}
-		m.pend(toolUseID, proto.BackgroundTask{Kind: "workflow", Description: name, StartedAt: ts})
+		m.pend(toolUseID, proto.BackgroundTask{Kind: proto.BackgroundTaskKindWorkflow, Description: name, StartedAt: ts})
 	case "TaskStop", "KillShell", "KillBash":
 		// The call is only a request. Its result decides whether the task actually stopped.
-		m.pend(toolUseID, proto.BackgroundTask{ID: in.TaskID + in.ShellID, Kind: "stop"})
+		m.pend(toolUseID, proto.BackgroundTask{ID: proto.BackgroundTaskID(in.TaskID + in.ShellID), Kind: bgPendingStopKind})
 	}
 }
 
@@ -254,7 +257,7 @@ func (m *Meta) backgroundStarted(toolUseID, result string, isError bool, ts time
 		// name it (node/bgscan.go), so there it is the id alone.
 		f := m.fgBash[toolUseID]
 		delete(m.fgBash, toolUseID)
-		f.Kind, f.ID, f.OutputFile = "shell", mm[1], outputFile(result)
+		f.Kind, f.ID, f.OutputFile = proto.BackgroundTaskKindShell, proto.BackgroundTaskID(mm[1]), outputFile(result)
 		if f.StartedAt.IsZero() {
 			f.StartedAt = ts
 		}
@@ -268,23 +271,24 @@ func (m *Meta) backgroundStarted(toolUseID, result string, isError bool, ts time
 		// A workflow's launch whose call was not read: the node's background scan skips lines over 64 KiB
 		// (node/bgscan.go), and a call with its script inline is as long as the script (#6003). The result names the
 		// task, the run and the script file, whose meta block has the name and phases.
-		t, ok = proto.BackgroundTask{Kind: "workflow"}, true
+		t, ok = proto.BackgroundTask{Kind: proto.BackgroundTaskKindWorkflow}, true
 	}
 	if !ok {
 		if mv := bgMovedRe.FindStringSubmatch(result); mv != nil && !isError {
-			m.removeBackground(mv[1])
+			id := proto.BackgroundTaskID(mv[1])
+			m.removeBackground(id)
 			// Only the timeout's move: a command the turn waited for and could not is the likeliest to hang (#16418).
-			m.Background = append(m.Background, proto.BackgroundTask{ID: mv[1], Kind: "shell", Description: "超时转到后台的命令",
+			m.Background = append(m.Background, proto.BackgroundTask{ID: id, Kind: proto.BackgroundTaskKindShell, Description: "超时转到后台的命令",
 				OutputFile: outputFile(result), StartedAt: ts, MovedFromForeground: true})
 		}
 		return
 	}
 	delete(m.bgPending, toolUseID)
 	m.noteBackgroundPending()
-	if t.Kind == "stop" {
+	if t.Kind == bgPendingStopKind {
 		if !isError {
-			m.finishBackground(t.ID, "stopped", nil, "", ts)
-			m.workflowEnded(t.ID, proto.WorkflowKilled, ts)
+			m.finishBackground(t.ID, proto.BackgroundTaskStatusStopped, nil, "", ts)
+			m.workflowEnded(string(t.ID), proto.WorkflowKilled, ts)
 		}
 		return
 	}
@@ -292,20 +296,20 @@ func (m *Meta) backgroundStarted(toolUseID, result string, isError bool, ts time
 	if isError || match == nil {
 		return // ran in the foreground after all, or failed to start
 	}
-	t.ID = match[1]
+	t.ID = proto.BackgroundTaskID(match[1])
 	t.OutputFile = outputFile(result)
 	if t.StartedAt.IsZero() {
 		t.StartedAt = ts
 	}
 	switch t.Kind {
-	case "monitor":
+	case proto.BackgroundTaskKindMonitor:
 		if e := expiresRe.FindStringSubmatch(result); e != nil {
 			n, _ := strconv.Atoi(e[1])
 			unit := map[string]time.Duration{"ms": time.Millisecond, "s": time.Second, "m": time.Minute, "h": time.Hour}[e[2]]
 			at := ts.Add(time.Duration(n) * unit)
 			t.ExpiresAt = &at
 		}
-	case "workflow":
+	case proto.BackgroundTaskKindWorkflow:
 		m.workflowStarted(&t, toolUseID, result)
 	}
 	m.removeBackground(t.ID)
@@ -328,7 +332,7 @@ const workflowsKept = 8
 const backgroundEndedKept = 8
 
 func (m *Meta) workflowStarted(t *proto.BackgroundTask, toolUseID, result string) {
-	w := proto.Workflow{TaskID: t.ID, Name: t.Description, Status: proto.WorkflowRunning, Running: true, StartedAt: t.StartedAt,
+	w := proto.Workflow{TaskID: string(t.ID), Name: t.Description, Status: proto.WorkflowRunning, Running: true, StartedAt: t.StartedAt,
 		ToolUseID: toolUseID}
 	if r := wfRunRe.FindStringSubmatch(result); r != nil {
 		w.RunID = r[1]
@@ -347,7 +351,7 @@ func (m *Meta) workflowStarted(t *proto.BackgroundTask, toolUseID, result string
 			w.Name = scriptName(r[1])
 		}
 	}
-	t.RunID = w.RunID
+	t.RunID = proto.WorkflowRunID(w.RunID)
 	if t.Description == "" {
 		t.Description = cmp.Or(w.Name, w.Summary)
 	}
@@ -408,30 +412,30 @@ func (m *Meta) taskFinished(notification string, ts time.Time) {
 	}
 	if n.Status == "event" {
 		for i := range m.Background {
-			if m.Background[i].ID == n.TaskID && n.OutputFile != "" {
+			if m.Background[i].ID == proto.BackgroundTaskID(n.TaskID) && n.OutputFile != "" {
 				m.Background[i].OutputFile = n.OutputFile
 			}
 		}
 		return
 	}
 	if id := firstTag(notification, "task-id"); id != "" {
-		m.finishBackground(id, n.Status, n.ExitCode, n.OutputFile, ts)
+		m.finishBackground(proto.BackgroundTaskID(id), proto.BackgroundTaskStatus(n.Status), n.ExitCode, n.OutputFile, ts)
 		m.workflowEnded(id, n.Status, ts)
 	}
 }
 
 // finishBackground moves a shell / Monitor to bounded outcome history. Agents and workflows keep their own histories.
-func (m *Meta) finishBackground(id, status string, exitCode *int, output string, ts time.Time) {
+func (m *Meta) finishBackground(id proto.BackgroundTaskID, status proto.BackgroundTaskStatus, exitCode *int, output string, ts time.Time) {
 	for i, t := range m.Background {
 		if t.ID != id {
 			continue
 		}
 		m.Background = append(m.Background[:i:i], m.Background[i+1:]...)
 		m.removeBackgroundEnded(id)
-		if t.Kind != "shell" && t.Kind != "monitor" {
+		if t.Kind != proto.BackgroundTaskKindShell && t.Kind != proto.BackgroundTaskKindMonitor {
 			return
 		}
-		t.Status, t.EndedAt, t.ExitCode = strings.Clone(status), &ts, exitCode
+		t.Status, t.EndedAt, t.ExitCode = proto.BackgroundTaskStatus(strings.Clone(string(status))), &ts, exitCode
 		if output != "" {
 			t.OutputFile = output
 		}
@@ -458,7 +462,7 @@ func (m *Meta) finishBackground(id, status string, exitCode *int, output string,
 }
 
 // A reused task id supersedes both its running entry and any retained outcome.
-func (m *Meta) removeBackground(id string) {
+func (m *Meta) removeBackground(id proto.BackgroundTaskID) {
 	if id == "" {
 		return
 	}
@@ -471,7 +475,7 @@ func (m *Meta) removeBackground(id string) {
 	m.removeBackgroundEnded(id)
 }
 
-func (m *Meta) removeBackgroundEnded(id string) {
+func (m *Meta) removeBackgroundEnded(id proto.BackgroundTaskID) {
 	for i, t := range m.BackgroundEnded {
 		if t.ID == id {
 			m.BackgroundEnded = append(m.BackgroundEnded[:i:i], m.BackgroundEnded[i+1:]...)

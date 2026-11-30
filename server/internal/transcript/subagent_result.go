@@ -110,7 +110,7 @@ func (m *Meta) agentPeer(mk func(int, string, string) proto.Item, origin, conten
 		status = "completed"
 		call.Status = status
 		m.agentCalls[id] = call
-		m.removeBackground(agent)
+		m.removeBackground(proto.BackgroundTaskID(agent))
 		m.handedBack(agent, "")
 	}
 	it.IsError = status == "failed"

@@ -436,16 +436,16 @@ func runtimeBackground(source []proto.BackgroundTask, limit int, agy bool) []pro
 		if len(bg) == limit {
 			break
 		}
-		if strings.TrimSpace(t.ID) == "" {
+		if strings.TrimSpace(string(t.ID)) == "" {
 			continue
 		}
 		switch {
-		case t.Kind == "agent":
-		case agy && (t.Kind == "monitor" || t.Kind == "workflow"):
+		case t.Kind == proto.BackgroundTaskKindAgent:
+		case agy && (t.Kind == proto.BackgroundTaskKindMonitor || t.Kind == proto.BackgroundTaskKindWorkflow):
 		default:
-			t.Kind = "shell"
+			t.Kind = proto.BackgroundTaskKindShell
 		}
-		t.ID, t.Description, t.Command, t.OutputFile = clipRuntimeTaskText(t.ID), clipRuntimeTaskText(t.Description), clipRuntimeTaskText(t.Command), ""
+		t.ID, t.Description, t.Command, t.OutputFile = proto.BackgroundTaskID(clipRuntimeTaskText(string(t.ID))), clipRuntimeTaskText(t.Description), clipRuntimeTaskText(t.Command), ""
 		bg = append(bg, t)
 	}
 	return bg

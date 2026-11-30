@@ -172,14 +172,14 @@ func (w *bgWatch) shellSeen(session string) {
 
 // shellsOnly: every background task is a background command (no Monitor, subagent or workflow), and there is one.
 func shellsOnly(tasks []proto.BackgroundTask) bool {
-	return len(tasks) > 0 && !slices.ContainsFunc(tasks, func(t proto.BackgroundTask) bool { return t.Kind != "shell" })
+	return len(tasks) > 0 && !slices.ContainsFunc(tasks, func(t proto.BackgroundTask) bool { return t.Kind != proto.BackgroundTaskKindShell })
 }
 
 // allMovedFromForeground: the running background commands are all ones Claude Code's timeout moved there (#16418).
 func allMovedFromForeground(tasks []proto.BackgroundTask) bool {
 	shells := 0
 	for _, t := range tasks {
-		if t.Kind != "shell" {
+		if t.Kind != proto.BackgroundTaskKindShell {
 			continue
 		}
 		if !t.MovedFromForeground {
@@ -209,7 +209,9 @@ func (w *bgWatch) idleFor(session string, busy bool) time.Duration {
 
 // waitableTasks: background commands or Monitors, the kinds that are processes here (agents and workflows are work).
 func waitableTasks(tasks []proto.BackgroundTask) bool {
-	return slices.ContainsFunc(tasks, func(t proto.BackgroundTask) bool { return t.Kind == "shell" || t.Kind == "monitor" })
+	return slices.ContainsFunc(tasks, func(t proto.BackgroundTask) bool {
+		return t.Kind == proto.BackgroundTaskKindShell || t.Kind == proto.BackgroundTaskKindMonitor
+	})
 }
 
 // look takes a new look at the process table when the last one is bgWaitEvery old, and gives the last two and the

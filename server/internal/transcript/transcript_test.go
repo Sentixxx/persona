@@ -829,11 +829,11 @@ func TestBackgroundTaskOutcomeRetention(t *testing.T) {
 	meta.Background = nil
 	meta.BackgroundEnded = nil
 	for i := range backgroundEndedKept + 2 {
-		id := strconv.Itoa(i)
-		meta.Background = append(meta.Background, proto.BackgroundTask{ID: id, Kind: "shell", StartedAt: start})
-		meta.finishBackground(id, "completed", nil, "", end.Add(time.Duration(i)*time.Second))
+		id := proto.BackgroundTaskID(strconv.Itoa(i))
+		meta.Background = append(meta.Background, proto.BackgroundTask{ID: id, Kind: proto.BackgroundTaskKindShell, StartedAt: start})
+		meta.finishBackground(id, proto.BackgroundTaskStatusCompleted, nil, "", end.Add(time.Duration(i)*time.Second))
 	}
-	if len(meta.BackgroundEnded) != backgroundEndedKept || meta.BackgroundEnded[0].ID != "2" || meta.BackgroundEnded[len(meta.BackgroundEnded)-1].ID != strconv.Itoa(backgroundEndedKept+1) {
+	if len(meta.BackgroundEnded) != backgroundEndedKept || meta.BackgroundEnded[0].ID != "2" || meta.BackgroundEnded[len(meta.BackgroundEnded)-1].ID != proto.BackgroundTaskID(strconv.Itoa(backgroundEndedKept+1)) {
 		t.Fatalf("bounded history: %+v", meta.BackgroundEnded)
 	}
 }

@@ -354,7 +354,7 @@ func TestRuntimeTranscriptKeepsTheRuntimesBackground(t *testing.T) {
 	got := listed(t, n)
 	var tasks []string
 	for _, b := range got["paseo-a5"].Background {
-		tasks = append(tasks, b.Kind+" "+b.ID+" "+b.Description)
+		tasks = append(tasks, string(b.Kind)+" "+string(b.ID)+" "+b.Description)
 	}
 	if !slices.Equal(tasks, []string{"shell b1 ", "agent paseo-b5 Review the fix"}) {
 		t.Fatalf("background %q", tasks)

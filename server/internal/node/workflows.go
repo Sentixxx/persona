@@ -79,8 +79,8 @@ func (n *Node) setBackground(s *proto.Session, m quickMeta) {
 	s.SetBackgroundEnded(m.bgEnded)
 	for _, t := range m.bg {
 		switch {
-		case t.Kind == "agent":
-		case t.Kind == "workflow" && !running[t.ID]:
+		case t.Kind == proto.BackgroundTaskKindAgent:
+		case t.Kind == proto.BackgroundTaskKindWorkflow && !running[string(t.ID)]:
 		default:
 			s.Background = append(s.Background, t)
 		}

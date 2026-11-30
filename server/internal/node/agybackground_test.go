@@ -46,9 +46,9 @@ func TestAgyBackgroundLifecycle(t *testing.T) {
 	if len(row.Background) != 4 || len(row.BackgroundEnded()) != 0 || row.Loop != nil {
 		t.Fatalf("unexpected background state: %+v / %+v", row.Background, row.BackgroundEnded())
 	}
-	for i, kind := range []string{"shell", "monitor", "workflow", "agent"} {
+	for i, kind := range []proto.BackgroundTaskKind{proto.BackgroundTaskKindShell, proto.BackgroundTaskKindMonitor, proto.BackgroundTaskKindWorkflow, proto.BackgroundTaskKindAgent} {
 		task := row.Background[i]
-		if task.ID != fmt.Sprintf("%s/task-%d", agyTestID, i+1) || task.Kind != kind || !task.StartedAt.Equal(start) {
+		if task.ID != proto.BackgroundTaskID(fmt.Sprintf("%s/task-%d", agyTestID, i+1)) || task.Kind != kind || !task.StartedAt.Equal(start) {
 			t.Fatalf("task %d: %+v", i, task)
 		}
 	}
@@ -68,7 +68,7 @@ func TestAgyBackgroundLifecycle(t *testing.T) {
 	if len(outcomes) != 3 {
 		t.Fatalf("ended tasks: %+v", outcomes)
 	}
-	for i, status := range []string{"completed", "killed", "failed"} {
+	for i, status := range []proto.BackgroundTaskStatus{proto.BackgroundTaskStatusCompleted, proto.BackgroundTaskStatusKilled, proto.BackgroundTaskStatusFailed} {
 		if outcomes[i].Status != status || !outcomes[i].EndedAt.Equal(finish) {
 			t.Fatalf("outcome %d: %+v", i, outcomes[i])
 		}
@@ -169,10 +169,14 @@ func TestAgyBackgroundServerRestartNotice(t *testing.T) {
 		if len(tasks.ended) != 3 {
 			t.Fatalf("expected 3 ended tasks: %+v", tasks.ended)
 		}
-		want := []struct{ id, status, at string }{
-			{agyTestID + "/task-3", proto.WorkflowCompleted, completed},
-			{agyTestID + "/task-1", proto.WorkflowKilled, restarted},
-			{agyTestID + "/task-2", proto.WorkflowKilled, restarted},
+		want := []struct {
+			id     proto.BackgroundTaskID
+			status proto.BackgroundTaskStatus
+			at     string
+		}{
+			{agyTestID + "/task-3", proto.BackgroundTaskStatusCompleted, completed},
+			{agyTestID + "/task-1", proto.BackgroundTaskStatusKilled, restarted},
+			{agyTestID + "/task-2", proto.BackgroundTaskStatusKilled, restarted},
 		}
 		for i, w := range want {
 			got := tasks.ended[i]
@@ -289,7 +293,7 @@ func TestAgyBackgroundTaskListReconciliation(t *testing.T) {
 				t.Fatalf("unexpected inventory reconciliation: %+v", tasks)
 			}
 			for i, ended := range tasks.ended {
-				if ended.ID != fmt.Sprintf("%s/task-%d", agyTestID, i+1) || ended.Status != proto.WorkflowCompleted || ended.EndedAt.Format(time.RFC3339) != listed {
+				if ended.ID != proto.BackgroundTaskID(fmt.Sprintf("%s/task-%d", agyTestID, i+1)) || ended.Status != proto.WorkflowCompleted || ended.EndedAt.Format(time.RFC3339) != listed {
 					t.Fatalf("unexpected outcome: %+v", ended)
 				}
 			}
@@ -473,7 +477,7 @@ func TestAgyPaneKeepsCompanionBackgroundAfterRewind(t *testing.T) {
 	dir := n.agyDataRoot()
 	now := time.Now().UTC()
 	stamp := now.Format(time.RFC3339Nano)
-	kept, ended, abandoned := agyTestID+"/task-1", agyTestID+"/task-2", agyTestID+"/task-3"
+	const kept, ended, abandoned = proto.BackgroundTaskID(agyTestID + "/task-1"), proto.BackgroundTaskID(agyTestID + "/task-2"), proto.BackgroundTaskID(agyTestID + "/task-3")
 	logPath := filepath.Join(dir, "brain", agyTestID, ".system_generated", "tasks", "task-1.log")
 	// The compact export still contains a running task and a completion past the native rewind cut.
 	agyTestFile(t, dir, agyTestID,
@@ -686,11 +690,12 @@ func TestAgyBackgroundTaskStatusReconciliation(t *testing.T) {
 	const id = agyTestID + "/task-1"
 	dupHeaders := "Created At: " + checked + "\nCompleted At: " + checked + "\nCreated At: " + checked + "\nCompleted At: " + checked + "\n"
 	for _, tc := range []struct {
-		name, reported, wantStatus string
+		name, reported string
+		wantStatus     proto.BackgroundTaskStatus
 	}{
-		{"DONE", "DONE", proto.WorkflowCompleted},
-		{"ERROR", "ERROR", proto.WorkflowFailed},
-		{"CANCELED", "CANCELED", proto.WorkflowKilled},
+		{"DONE", "DONE", proto.BackgroundTaskStatusCompleted},
+		{"ERROR", "ERROR", proto.BackgroundTaskStatusFailed},
+		{"CANCELED", "CANCELED", proto.BackgroundTaskStatusKilled},
 		{"RUNNING", "RUNNING", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -662,9 +662,9 @@ func agyFiniteBackground(s proto.Session) bool {
 // (kind agent), the only kinds extractBackground gives a matched call besides schedules.
 func agyIdentifiedFiniteTask(task proto.BackgroundTask) bool {
 	switch task.Kind {
-	case "workflow", "agent":
+	case proto.BackgroundTaskKindWorkflow, proto.BackgroundTaskKindAgent:
 		return true
-	case "shell":
+	case proto.BackgroundTaskKindShell:
 		return task.Command != ""
 	}
 	return false

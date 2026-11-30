@@ -160,7 +160,7 @@ func (r *agyTaskRecord) recordSeen(at time.Time, order int) {
 	}
 }
 
-func (r *agyTaskRecord) finish(status string, at time.Time, inferred bool) {
+func (r *agyTaskRecord) finish(status proto.BackgroundTaskStatus, at time.Time, inferred bool) {
 	if r == nil || (r.task.Status != "" && (!r.inferred || inferred)) {
 		return
 	}
@@ -176,7 +176,7 @@ type agyBackgroundCall struct {
 type agyReconcileEvent struct {
 	at         time.Time
 	order      int
-	status     string
+	status     proto.BackgroundTaskStatus
 	sender     string
 	subagentID string
 }
@@ -197,14 +197,14 @@ func agyEventAfterTask(ev agyReconcileEvent, lastSeen time.Time, lastSeenOrder i
 	return ev.order > lastSeenOrder
 }
 
-func agyTerminalStatus(raw string) (string, bool) {
+func agyTerminalStatus(raw string) (proto.BackgroundTaskStatus, bool) {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
 	case "DONE", "COMPLETED", "FINISHED":
-		return proto.WorkflowCompleted, true
+		return proto.BackgroundTaskStatusCompleted, true
 	case "ERROR", "FAILED":
-		return proto.WorkflowFailed, true
+		return proto.BackgroundTaskStatusFailed, true
 	case "CANCELED", "CANCELLED", "KILLED", "STOPPED":
-		return proto.WorkflowKilled, true
+		return proto.BackgroundTaskStatusKilled, true
 	default:
 		return "", false
 	}
@@ -276,24 +276,24 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 				}
 				var args map[string]json.RawMessage
 				if json.Unmarshal(call.Args, &args) == nil && strings.EqualFold(agyToolString(args["Action"]), "kill") {
-					byID[agyQualifiedTaskID(conversation, agyToolString(args["TaskId"]))].finish(proto.WorkflowKilled, at, false)
+					byID[agyQualifiedTaskID(conversation, agyToolString(args["TaskId"]))].finish(proto.BackgroundTaskStatusKilled, at, false)
 				}
 			}
 		case "SYSTEM_MESSAGE":
 			end := agyTaskEnd.FindStringSubmatch(step.Content)
 			if end != nil {
-				status := proto.WorkflowKilled
+				status := proto.BackgroundTaskStatusKilled
 				switch strings.ToLower(end[2]) {
 				case "finished":
-					status = proto.WorkflowCompleted
+					status = proto.BackgroundTaskStatusCompleted
 				case "failed":
-					status = proto.WorkflowFailed
+					status = proto.BackgroundTaskStatusFailed
 				}
 				byID[agyQualifiedTaskID(conversation, end[1])].finish(status, at, false)
 			}
 			m := agyTaskMessage.FindStringSubmatch(step.Content)
 			if restartAt, ok := agyServerRestartTime(step.Content, m, at); ok {
-				restarts = append(restarts, agyReconcileEvent{at: restartAt, order: i, status: proto.WorkflowKilled})
+				restarts = append(restarts, agyReconcileEvent{at: restartAt, order: i, status: proto.BackgroundTaskStatusKilled})
 				continue
 			}
 			if m != nil {
@@ -320,11 +320,11 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 							record.condition = ""
 							record.deadline = time.Time{}
 							if n, err := strconv.Atoi(iteration[1]); err == nil && record.maxIterations > 0 && n >= record.maxIterations {
-								record.finish(proto.WorkflowCompleted, msgAt, true)
+								record.finish(proto.BackgroundTaskStatusCompleted, msgAt, true)
 								cronCompleted = true
 							}
 						} else if record.oneShot && !heartbeat {
-							record.finish(proto.WorkflowCompleted, msgAt, false)
+							record.finish(proto.BackgroundTaskStatusCompleted, msgAt, false)
 						}
 					}
 				}
@@ -366,12 +366,12 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 				if act, ok := agySubagentAction(step, slot, calledAt, at); ok {
 					switch act.kind {
 					case "kill_all":
-						subagentKillAlls = append(subagentKillAlls, agyReconcileEvent{at: calledAt, order: slot.plannerOrder, status: proto.WorkflowKilled})
+						subagentKillAlls = append(subagentKillAlls, agyReconcileEvent{at: calledAt, order: slot.plannerOrder, status: proto.BackgroundTaskStatusKilled})
 					case "empty_list":
 						subagentEmptyLists = append(subagentEmptyLists, ev)
 					case "kill":
 						for _, subID := range act.ids {
-							subagentKills[subID] = append(subagentKills[subID], agyReconcileEvent{at: calledAt, order: slot.plannerOrder, status: proto.WorkflowKilled})
+							subagentKills[subID] = append(subagentKills[subID], agyReconcileEvent{at: calledAt, order: slot.plannerOrder, status: proto.BackgroundTaskStatusKilled})
 						}
 					}
 				}
@@ -385,7 +385,7 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 			}
 			record := byID[id]
 			if record == nil {
-				task := proto.BackgroundTask{ID: id, Kind: "shell", StartedAt: at}
+				task := proto.BackgroundTask{ID: proto.BackgroundTaskID(id), Kind: proto.BackgroundTaskKindShell, StartedAt: at}
 				for line := range strings.SplitSeq(details, "\n") {
 					line = strings.TrimSpace(line)
 					if value, ok := strings.CutPrefix(line, "Task Description:"); ok && task.Description == "" {
@@ -409,7 +409,7 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 				if oneShot && duration > 0 && !at.IsZero() {
 					record.deadline = at.Add(duration)
 				}
-				if task.Kind == "agent" {
+				if task.Kind == proto.BackgroundTaskKindAgent {
 					record.subagentID = agyFirstForeignUUID(details, conversation)
 				}
 				byID[id] = record
@@ -428,7 +428,7 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 	slices.SortFunc(inventories, compareAgyReconcileEvents)
 	slices.SortFunc(subagentEmptyLists, compareAgyReconcileEvents)
 	var result agyBackgroundTasks
-	pickEarliest := func(best *agyReconcileEvent, ev agyReconcileEvent, status string) *agyReconcileEvent {
+	pickEarliest := func(best *agyReconcileEvent, ev agyReconcileEvent, status proto.BackgroundTaskStatus) *agyReconcileEvent {
 		if status != "" {
 			ev.status = status
 		}
@@ -441,8 +441,9 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 	for _, record := range ordered {
 		if record.task.Status == "" {
 			lastSeen, lastSeenOrder := record.lastSeen, record.lastSeenOrder
+			taskID := string(record.task.ID)
 			for _, seenMap := range []map[string]agyReconcileEvent{inventorySeen, statusSeen} {
-				if seen, ok := seenMap[record.task.ID]; ok {
+				if seen, ok := seenMap[taskID]; ok {
 					if lastSeen.IsZero() || seen.at.After(lastSeen) || (seen.at.Equal(lastSeen) && seen.order > lastSeenOrder) {
 						lastSeen, lastSeenOrder = seen.at, seen.order
 					}
@@ -451,18 +452,18 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 			var best *agyReconcileEvent
 			for _, ev := range restarts {
 				if agyEventAfterTask(ev, lastSeen, lastSeenOrder) {
-					best = pickEarliest(best, ev, proto.WorkflowKilled)
+					best = pickEarliest(best, ev, proto.BackgroundTaskStatusKilled)
 				}
 			}
 			if !record.task.StartedAt.IsZero() && !lastSeen.IsZero() && len(inventories) > 0 {
 				// Any snapshot strictly after the last evidence of this task omitted it.
 				if j := sort.Search(len(inventories), func(j int) bool { return inventories[j].at.After(lastSeen) }); j < len(inventories) {
-					best = pickEarliest(best, inventories[j], proto.WorkflowCompleted)
+					best = pickEarliest(best, inventories[j], proto.BackgroundTaskStatusCompleted)
 				}
 			}
 			if record.oneShot && record.condition != "" && !record.task.StartedAt.IsZero() {
 				for _, ev := range messages {
-					if ev.sender == record.task.ID {
+					if ev.sender == taskID {
 						continue
 					}
 					if record.condition != "any" && record.condition != ev.sender &&
@@ -473,16 +474,16 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 						continue
 					}
 					if agyEventAfterTask(ev, lastSeen, lastSeenOrder) {
-						best = pickEarliest(best, ev, proto.WorkflowKilled)
+						best = pickEarliest(best, ev, proto.BackgroundTaskStatusKilled)
 					}
 				}
 			}
-			for _, ev := range statusEnds[record.task.ID] {
+			for _, ev := range statusEnds[taskID] {
 				if agyEventAfterTask(ev, lastSeen, lastSeenOrder) {
 					best = pickEarliest(best, ev, "")
 				}
 			}
-			if record.task.Kind == "agent" {
+			if record.task.Kind == proto.BackgroundTaskKindAgent {
 				for _, ev := range subagentKillAlls {
 					if agyEventAfterTask(ev, lastSeen, lastSeenOrder) {
 						best = pickEarliest(best, ev, "")
@@ -497,7 +498,7 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 				}
 				if !record.task.StartedAt.IsZero() && !lastSeen.IsZero() && len(subagentEmptyLists) > 0 {
 					if j := sort.Search(len(subagentEmptyLists), func(j int) bool { return subagentEmptyLists[j].at.After(lastSeen) }); j < len(subagentEmptyLists) {
-						best = pickEarliest(best, subagentEmptyLists[j], proto.WorkflowCompleted)
+						best = pickEarliest(best, subagentEmptyLists[j], proto.BackgroundTaskStatusCompleted)
 					}
 				}
 			}
@@ -509,7 +510,7 @@ func agyBackgroundAt(steps []agyStep, conversation, dir string, brain *os.Root, 
 			// Allow time for the timer's own completion message to reach the export.
 			expiry := record.deadline.Add(agyTimerExpiryGrace)
 			if !now.Before(expiry) {
-				record.finish(proto.WorkflowCompleted, record.deadline, true)
+				record.finish(proto.BackgroundTaskStatusCompleted, record.deadline, true)
 			} else if result.nextExpiry.IsZero() || expiry.Before(result.nextExpiry) {
 				result.nextExpiry = expiry
 			}
@@ -664,7 +665,7 @@ func agyTaskInventory(step *agyStep, slot agyBackgroundCall, calledAt, at time.T
 type agyStatusObservation struct {
 	id     string
 	live   bool
-	status string
+	status proto.BackgroundTaskStatus
 }
 
 // agyTaskStatusObservation reads authoritative manage_task(Action="status", TaskId=...) results.
@@ -774,11 +775,11 @@ func agyScheduleConfig(description string, call *agyToolCall, conversation strin
 func setAgyTaskKind(task *proto.BackgroundTask, tool string, raw json.RawMessage) {
 	switch tool {
 	case "schedule":
-		task.Kind = "monitor"
+		task.Kind = proto.BackgroundTaskKindMonitor
 	case "run_workflow":
-		task.Kind = "workflow"
+		task.Kind = proto.BackgroundTaskKindWorkflow
 	case "invoke_subagent":
-		task.Kind = "agent"
+		task.Kind = proto.BackgroundTaskKindAgent
 	case "run_command":
 		var args map[string]json.RawMessage
 		if json.Unmarshal(raw, &args) == nil {
@@ -859,7 +860,7 @@ func (n *Node) agyRuntimeTaskLogs(s *proto.Session, conversation string) {
 	if !ok {
 		return
 	}
-	logs := make(map[string]string)
+	logs := make(map[proto.BackgroundTaskID]string)
 	for _, tasks := range [][]proto.BackgroundTask{meta.background.running, meta.background.ended} {
 		for _, task := range tasks {
 			if task.OutputFile != "" {

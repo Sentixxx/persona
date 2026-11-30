@@ -688,7 +688,7 @@ func runtimeSummary(s proto.Session) runtimeRowSummary {
 		}
 	}
 	for _, task := range s.Background {
-		if task.Kind != "workflow" && task.Kind != "agent" {
+		if task.Kind != proto.BackgroundTaskKindWorkflow && task.Kind != proto.BackgroundTaskKindAgent {
 			row.BackgroundTasksCount++
 		}
 	}
@@ -713,14 +713,14 @@ func runtimeSummary(s proto.Session) runtimeRowSummary {
 	// Legacy runtimes can report only a background entry for a workflow or subagent.
 	if len(s.Workflows) == 0 {
 		for _, task := range s.Background {
-			if task.Kind == "workflow" {
+			if task.Kind == proto.BackgroundTaskKindWorkflow {
 				row.RunningWorkflows++
 			}
 		}
 	}
 	if len(s.Subagents) == 0 {
 		for _, task := range s.Background {
-			if task.Kind == "agent" {
+			if task.Kind == proto.BackgroundTaskKindAgent {
 				row.RunningSubagents++
 			}
 		}

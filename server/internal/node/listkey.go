@@ -153,14 +153,14 @@ func listKeySized(list []proto.Session, size int) string {
 		w.str(s.CodexRoute, '/')
 		w.str(s.CodexRouteNote, '\n')
 		for _, t := range s.Background {
-			w.str(t.ID, ',')
+			w.str(string(t.ID), ',')
 		}
 		w.str(strconv.FormatBool(s.BackgroundWaiting), ',')
 		w.str(strconv.FormatUint(uint64(s.BackgroundStalledSince), 10), '\n') // a stall that begins or ends changes the row; its time is fixed while it lasts
 		for _, t := range s.BackgroundEnded() {
 			w.b.WriteString("ended:")
-			w.str(t.ID, '/')
-			w.str(t.Status, '/')
+			w.str(string(t.ID), '/')
+			w.str(string(t.Status), '/')
 			w.int(unixOf(t.EndedAt), '\n')
 		}
 		// Workflow journals advance without changing the main transcript's rev, and so do its agents: each one's

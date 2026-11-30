@@ -2,22 +2,96 @@ package proto
 
 import "time"
 
+// BackgroundTaskID identifies a background command, subagent, Monitor or workflow task on the wire (e.g. "b85polnoj").
+type BackgroundTaskID string
+
+// String returns the task ID as it is on the wire.
+func (id BackgroundTaskID) String() string { return string(id) }
+
+// WorkflowRunID identifies a workflow run ("wf_…"), the key of its entry in Session.Workflows.
+type WorkflowRunID string
+
+// String returns the workflow run ID as it is on the wire.
+func (id WorkflowRunID) String() string { return string(id) }
+
+// BackgroundTaskKind classifies a BackgroundTask on the wire (docs/protocol/protocol.md).
+// A value this side does not know keeps its raw string on JSON round-trip and is not Valid.
+type BackgroundTaskKind string
+
+const (
+	BackgroundTaskKindShell    BackgroundTaskKind = "shell"
+	BackgroundTaskKindAgent    BackgroundTaskKind = "agent"
+	BackgroundTaskKindMonitor  BackgroundTaskKind = "monitor"
+	BackgroundTaskKindWorkflow BackgroundTaskKind = "workflow"
+)
+
+// BackgroundTaskKinds lists every known BackgroundTaskKind, in order.
+var BackgroundTaskKinds = []BackgroundTaskKind{
+	BackgroundTaskKindShell,
+	BackgroundTaskKindAgent,
+	BackgroundTaskKindMonitor,
+	BackgroundTaskKindWorkflow,
+}
+
+// Valid reports whether k is one of BackgroundTaskKinds.
+func (k BackgroundTaskKind) Valid() bool {
+	switch k {
+	case BackgroundTaskKindShell, BackgroundTaskKindAgent, BackgroundTaskKindMonitor, BackgroundTaskKindWorkflow:
+		return true
+	default:
+		return false
+	}
+}
+
+// BackgroundTaskStatus is the terminal outcome of a retained entry in Session.BackgroundEnded()
+// (docs/protocol/protocol.md). Running entries leave Status empty; a value this side does not know
+// keeps its raw string on JSON round-trip and is not Valid.
+type BackgroundTaskStatus string
+
+const (
+	BackgroundTaskStatusCompleted BackgroundTaskStatus = "completed"
+	BackgroundTaskStatusFailed    BackgroundTaskStatus = "failed"
+	BackgroundTaskStatusStopped   BackgroundTaskStatus = "stopped"
+	BackgroundTaskStatusKilled    BackgroundTaskStatus = "killed"
+	BackgroundTaskStatusEnded     BackgroundTaskStatus = "ended"
+)
+
+// BackgroundTaskStatuses lists every known BackgroundTaskStatus, in order.
+var BackgroundTaskStatuses = []BackgroundTaskStatus{
+	BackgroundTaskStatusCompleted,
+	BackgroundTaskStatusFailed,
+	BackgroundTaskStatusStopped,
+	BackgroundTaskStatusKilled,
+	BackgroundTaskStatusEnded,
+}
+
+// Valid reports whether s is one of BackgroundTaskStatuses.
+func (s BackgroundTaskStatus) Valid() bool {
+	switch s {
+	case BackgroundTaskStatusCompleted, BackgroundTaskStatusFailed, BackgroundTaskStatusStopped,
+		BackgroundTaskStatusKilled, BackgroundTaskStatusEnded:
+		return true
+	default:
+		return false
+	}
+}
+
 // BackgroundTask is a Bash command, subagent, Monitor or workflow Claude runs in the background (run_in_background).
 type BackgroundTask struct {
-	ID          string    `json:"id"`   // task id from the tool result (e.g. "b85polnoj")
-	Kind        string    `json:"kind"` // "shell" | "agent" | "monitor" | "workflow"
-	Description string    `json:"description,omitempty"`
-	Command     string    `json:"command,omitempty"`
-	OutputFile  string    `json:"output_file,omitempty"`
-	StartedAt   time.Time `json:"started_at"`
+	ID          BackgroundTaskID   `json:"id"`   // task id from the tool result (e.g. "b85polnoj")
+	Kind        BackgroundTaskKind `json:"kind"` // "shell" | "agent" | "monitor" | "workflow"
+	Description string             `json:"description,omitempty"`
+	Command     string             `json:"command,omitempty"`
+	OutputFile  string             `json:"output_file,omitempty"`
+	StartedAt   time.Time          `json:"started_at"`
 	// ExpiresAt: when a Monitor stops by itself ("expires in 30m"); zero when it does not say.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	// RunID: a workflow's run ("wf_…"), the key of its entry in Session.Workflows.
-	RunID string `json:"run_id,omitempty"`
+	RunID WorkflowRunID `json:"run_id,omitempty"`
 	// Status / EndedAt / ExitCode are set on retained entries in Session.BackgroundEnded(), never on running ones.
-	Status   string     `json:"status,omitempty"`
-	EndedAt  *time.Time `json:"ended_at,omitempty"`
-	ExitCode *int       `json:"exit_code,omitempty"`
+	Status   BackgroundTaskStatus `json:"status,omitempty"`
+	EndedAt  *time.Time           `json:"ended_at,omitempty"`
+	ExitCode *int                 `json:"exit_code,omitempty"`
 	// MovedFromForeground: a shell whose foreground command hit Claude Code's timeout and was moved to the background
 	// ("Command did not complete within its 120s timeout and was moved to the background"), not one the agent started
 	// there or the user backgrounded by hand. A command the turn meant to wait for and could not is the likeliest to

@@ -258,7 +258,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	sess, ok := s.decoratedSession(machine, id)
 	if ok && s.completionChildrenRunning(machine, sess) {
 		// Only the completion decision uses this copy; session state and reports stay intact.
-		sess.Background = append([]proto.BackgroundTask{{ID: "completion-children", Kind: "agent"}}, sess.Background...)
+		sess.Background = append([]proto.BackgroundTask{{ID: "completion-children", Kind: proto.BackgroundTaskKindAgent}}, sess.Background...)
 	}
 	if ok && limitTakenUp(sess, time.Now()) {
 		// A usage limit stopped it until the reset, and its CLI or the manager goes on with it then (usage_limit.go): the

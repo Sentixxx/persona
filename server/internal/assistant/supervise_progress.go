@@ -189,7 +189,7 @@ func backgroundProgressSnapshot(c proto.Session) bgProgressSnap {
 	if len(c.Background) > 0 {
 		snap.tasks = make(map[string]time.Time, len(c.Background))
 		for i, t := range c.Background {
-			key := cmp.Or(t.ID, t.RunID, fmt.Sprintf("%s:%s:%s:%d", t.Kind, t.Command, t.Description, i))
+			key := cmp.Or(string(t.ID), string(t.RunID), fmt.Sprintf("%s:%s:%s:%d", t.Kind, t.Command, t.Description, i))
 			snap.tasks[key] = t.StartedAt
 		}
 	}
