@@ -102,6 +102,7 @@ export function MessageActions({
   ttftMs,
   translationSource,
   starSource,
+  disabled,
   children,
   className,
 }: {
@@ -131,6 +132,8 @@ export function MessageActions({
   translationSource?: ReplyTranslationSource;
   /** The persisted source item, separate from the Forward / Rewind identifiers. */
   starSource?: StarOrigin;
+  /** Suppresses interaction, hover bars, stars, and picking while keeping the wrapper tree invariant. */
+  disabled?: boolean;
   children: React.ReactNode;
   className?: string;
 }) {
@@ -148,9 +151,10 @@ export function MessageActions({
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const interactive = !disabled;
   const actions = messageActions(chat, text, Boolean(isUser), ts, task, pick, editText);
   // the chat picks messages to forward (#3838): the checkbox over this one, when it is one to forward
-  const picker = chat?.forward ? chat.pick : undefined;
+  const picker = interactive && chat?.forward ? chat.pick : undefined;
   const picking = Boolean(picker);
   const PickRow = picker && pick && text.trim() ? pickParts.Row : null;
   // Right-click and the side bar's More are entries to the same overlay, never two menus.
@@ -201,16 +205,24 @@ export function MessageActions({
     press.current = null;
   };
 
+  useEffect(() => {
+    if (!disabled) return;
+    if (press.current) clearTimeout(press.current.timer);
+    press.current = null;
+    setMenu(null);
+    setSelecting(false);
+  }, [disabled]);
+
   if (!actions.length) return <div className={className}>{children}</div>;
 
   return (
     <div
       ref={rootRef}
-      className={cx("group/msg", (side || corner || PickRow || starAvailable) && "relative", PickRow && (side ? "isolate" : "isolate pl-7"), className)}
-      onPointerEnter={side ? (e) => e.pointerType !== "touch" && placeBar(e.currentTarget) : undefined}
-      onFocus={side ? (e) => placeBar(e.currentTarget) : undefined}
+      className={cx("group/msg", (side || corner || PickRow || (interactive && starAvailable)) && "relative", PickRow && (side ? "isolate" : "isolate pl-7"), className)}
+      onPointerEnter={interactive && side ? (e) => e.pointerType !== "touch" && placeBar(e.currentTarget) : undefined}
+      onFocus={interactive && side ? (e) => placeBar(e.currentTarget) : undefined}
     >
-      {!picking && starSource && (
+      {interactive && !picking && starSource && (
         <Suspense fallback={null}>
           <StarAvailability origin={starSource} chat={chat} report={setStarAvailable} />
           {starAvailable && <StarBadge origin={starSource} />}
@@ -218,9 +230,9 @@ export function MessageActions({
       )}
       {PickRow && picker && pick && <PickRow pick={picker} message={pick} side={side} />}
       <div
-        inert={picking || undefined}
+        inert={(interactive && picking) || undefined}
         className="[@media(hover:none)]:select-none [@media(hover:none)]:[-webkit-touch-callout:none]"
-        onContextMenu={(e) => {
+        onContextMenu={!interactive ? undefined : (e) => {
           if (Date.now() - opened.current < 1000) {
             e.preventDefault(); // the long press already opened ours
             return;
@@ -232,7 +244,7 @@ export function MessageActions({
           e.preventDefault();
           openAt(e.clientX, e.clientY);
         }}
-        onPointerDown={(e) => {
+        onPointerDown={!interactive ? undefined : (e) => {
           if (e.pointerType !== "touch") return;
           cancelPress();
           const x = e.clientX,
@@ -247,26 +259,26 @@ export function MessageActions({
             }, 450),
           };
         }}
-        onPointerMove={(e) => {
+        onPointerMove={!interactive ? undefined : (e) => {
           const p = press.current;
           if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) cancelPress();
         }}
-        onPointerUp={cancelPress}
-        onPointerCancel={cancelPress}
+        onPointerUp={interactive ? cancelPress : undefined}
+        onPointerCancel={interactive ? cancelPress : undefined}
         // the finger lifting after the press opened the menu: no mouse events after it, whose mousedown would land
         // outside the menu and close it at once
-        onTouchEnd={(e) => {
+        onTouchEnd={!interactive ? undefined : (e) => {
           if (Date.now() - opened.current < 1000) e.preventDefault();
         }}
       >
-        {canTranslate && translation.shown ? (
+        {interactive && canTranslate && translation.shown ? (
           <div data-reply-translation className="[&_.prose-j]:text-[length:var(--chat-body)]! [&_.prose-j]:leading-[1.6]!">
             <Markdown text={translation.text!} lineBreaks />
           </div>
         ) : children}
       </div>
-      {canTranslate && translation.error && <p role="alert" className="mt-1 text-xs text-red">{translation.error}</p>}
-      {picking ? null : bar ? (
+      {interactive && canTranslate && translation.error && <p role="alert" className="mt-1 text-xs text-red">{translation.error}</p>}
+      {!interactive || picking ? null : bar ? (
         <Suspense fallback={<div data-reply-bar="loading" className="mt-1.5 hidden h-6 [@media(hover:hover)]:block" />}>
           <ReplyBar text={text} ts={ts} pinned={pinned} itemId={itemId} more={actions} star={starAvailable ? starSource : undefined} loadStar={translationSource?.load} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} translation={canTranslate ? translation : undefined} />
         </Suspense>
@@ -335,7 +347,7 @@ export function MessageActions({
         )}
       </div>
       )}
-      {touch && bar && !picking && (
+      {interactive && touch && bar && !picking && (
         <div data-reply-touch-bar className="mt-1 flex h-6 items-center gap-5">
           <button type="button" aria-label={t("chat-messageactions.copy_reply")} title={t("chat-messageactions.copy")} onClick={() => void copyText(text)} className="touch-hit flex size-6 items-center justify-center rounded-[6px] text-ink-3">
             <Icon name="copy" size={14} />
@@ -360,12 +372,12 @@ export function MessageActions({
           )}
         </div>
       )}
-      {menu && !picking && <MessageMenu
+      {interactive && menu && !picking && <MessageMenu
         anchor={menu.anchor} onClose={close} primary={actions} more={menu.more}
         itemId={itemId} text={text} ts={ts} star={starAvailable ? starSource : undefined} loadStar={translationSource?.load} rewindText={editText ?? text} messageId={messageId} isUser={isUser} onDelete={onDelete} pick={pick}
         onSelectText={() => setSelecting(true)}
       />}
-      <SelectMessageText open={selecting} onClose={() => setSelecting(false)} text={text} />
+      {interactive && <SelectMessageText open={selecting} onClose={() => setSelecting(false)} text={text} />}
     </div>
   );
 }

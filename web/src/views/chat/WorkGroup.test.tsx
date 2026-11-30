@@ -281,14 +281,16 @@ describe("the user's bubble and the answer", () => {
     expect(bubbleLines("x".repeat(31))).toBe(2);
   });
 
-  it("past 14 lines it folds while it is still being sent too, dimmed (#1996)", () => {
+  it("past 14 lines it folds while sending too, stays solid online, and dims only when dimmed (#1996)", () => {
     const long = Array.from({ length: 20 }, (_, i) => `第 ${i} 行`).join("\n");
     const html = renderToStaticMarkup(<UserBubble msg={msg(long)} mid="m" sid="s" pending />);
     expect(html).toContain("max-h-[10lh] overflow-y-auto");
     expect(html).toContain(">展开<");
-    expect(html).toContain("opacity-60");
+    expect(html).not.toContain("opacity-60");
     // Sending is the chat's status line under the last message (ChatView), not a second line under the bubble
     expect(html).not.toContain(">发送中…<");
+    const dimmedHtml = renderToStaticMarkup(<UserBubble msg={msg(long)} mid="m" sid="s" pending dimmed />);
+    expect(dimmedHtml).toContain("opacity-60");
   });
 
   it("leaves 12% on its left like a merged bubble, so it never runs the whole width (#1996)", () => {

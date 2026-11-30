@@ -1,4 +1,4 @@
-import { type CSSProperties, Fragment, lazy, memo, type ReactNode, Suspense, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, lazy, memo, type ReactNode, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { clock } from "../../lib/format";
 import type { stripCloseout as stripCloseoutText } from "../../lib/closeout-text";
@@ -17,7 +17,7 @@ import { planCardStep, workBlocks, type ToolStep, type WorkNode } from "../../li
 import { NO_WORKFLOW_CALLS } from "../../lib/workflows";
 import { channelOf, useChannels } from "../../lib/channel-source";
 import { splitQuotes } from "../../lib/drafts";
-import { EASE } from "../../ui/atoms";
+import { cx, EASE } from "../../ui/atoms";
 import { ChannelMark, OriginMark } from "../../ui/ChannelMark";
 import { openerFrom, type ExternalOrigin } from "../../lib/conversation-origins";
 import { Markdown } from "../../ui/Markdown";
@@ -107,13 +107,68 @@ export function segmentHeight(user: UserMessage | undefined, nodes: WorkNode[], 
   return Math.round(h + gap * Math.max(0, nodes.length + (user ? 1 : 0) + (modelChange ? 1 : 0) + (engineSwitch ? 1 : 0) + (toolViews > 0 ? 1 : 0) - 1));
 }
 
+export type SendGutterState = "sending" | "waiting" | "failed" | "inDoubt";
+
+const SEND_MARK_DELAY_MS = 500;
+
+/** Quiet outer-gutter mark beside the bubble's leading edge: delayed 500ms for online sending and cleared on hub
+ *  processing receipt; immediate at 0ms for offline waiting, unconfirmed/held, and failed sends. */
+function SendGutterMark({ state, processing }: { state?: SendGutterState; processing?: boolean }) {
+  const activeSending = state === "sending" && !processing;
+  const [sendingVisible, setSendingVisible] = useState(false);
+
+  useEffect(() => {
+    if (!activeSending) {
+      setSendingVisible(false);
+      return;
+    }
+    setSendingVisible(false);
+    const timer = window.setTimeout(() => setSendingVisible(true), SEND_MARK_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeSending]);
+
+  if (!state) return null;
+  if (state === "sending") {
+    if (!activeSending || !sendingVisible) return null;
+    return (
+      <span
+        aria-hidden="true"
+        data-send-gutter="sending"
+        className="pointer-events-none absolute right-full bottom-2.5 mr-1 flex size-6 items-center justify-center text-ink-3"
+        style={{ animation: `fade-in 200ms ${EASE} both` }}
+      >
+        <Icon name="clock" size={14} />
+      </span>
+    );
+  }
+  const tone = state === "failed" ? "text-red" : state === "inDoubt" ? "text-orange" : "text-ink-2";
+  const icon = state === "failed" ? "alertCircle" : "clock";
+  const size = state === "failed" ? 15 : 14;
+  return (
+    <span
+      aria-hidden="true"
+      data-send-gutter={state}
+      className={cx(
+        "pointer-events-none absolute right-full bottom-2.5 mr-1 flex size-6 items-center justify-center transition-opacity duration-200 motion-reduce:transition-none",
+        state !== "waiting" && "[@media(hover:hover)]:group-hover/msg:opacity-0 [@media(hover:hover)]:group-focus-within/msg:opacity-0",
+        tone,
+      )}
+    >
+      <Icon name={icon} size={size} />
+    </span>
+  );
+}
+
 /** `sendState`: a message not in the transcript yet (a sending bubble, the outbox's), marked for the sync scenarios
  *  (spec/fixtures/sync); the transcript's own bubbles have none. `starting`: the first message of a conversation still
  *  starting (the new-conversation page, #1697): drawn as it will be once sent, without actions (there is nothing yet to
  *  act on) and without "Sending…" (the page says it is preparing). */
 /** `onDelete`: a message only on this device (a failed send): its menu ends in Delete, and it has no Rewind (it is not in
  *  the transcript to go back to). */
-export function UserBubble({ msg, mid, sid, pending, sendState, starting, onDelete }: { msg: UserMessage; mid: string; sid: string; pending?: boolean; sendState?: "sending" | "sent" | "failed"; starting?: boolean; onDelete?: () => void }) {
+export function UserBubble({ msg, mid, sid, pending, sendState, dimmed, gutterState, starting, onDelete }: {
+  msg: UserMessage; mid: string; sid: string; pending?: boolean; sendState?: "sending" | "sent" | "failed";
+  dimmed?: boolean; gutterState?: SendGutterState; starting?: boolean; onDelete?: () => void;
+}) {
   const own = isOwnMessage(msg);
   const feedback = useMessageFeedback(mid, sid, msg.client_msg_id ?? msg.id?.replace(/^(pending:|outbox:)/, "") ?? "");
   // the chat's last message keeps its time on screen under the bubble (#5285); a hover shows the others' beside it
@@ -132,7 +187,8 @@ export function UserBubble({ msg, mid, sid, pending, sendState, starting, onDele
   const render = (inline?: InlineBubbleContent) => {
     const remaining = inline?.remaining ?? contexts;
     const bubble = <BubbleText text={text} quotes={split?.quotes} forwards={forwards} blocks={msg.contexts} fromCard={fromCard?.view}
-      ts={pending || starting ? undefined : msg.ts} mid={mid} sid={sid} own={own} pending={pending && !starting} inline={inline} />;
+      ts={pending || starting ? undefined : msg.ts} mid={mid} sid={sid} own={own} dimmed={Boolean(dimmed && !starting)}
+      gutterState={starting ? undefined : gutterState} gutterProcessing={feedback === "processing"} inline={inline} />;
     return (
       <div className="ml-auto flex max-w-[min(100%,488px)] min-w-0 flex-col items-end gap-1.5 pl-[12%]" style={pending ? { animation: `fade-up 300ms ${EASE} both` } : undefined} data-user-bubble data-source-fingerprint={msg.rawInput?.[0]?.source_fingerprint} data-send-state={sendState} data-items={pending || starting || sendState ? undefined : [msg.id, ...msg.images.map((i) => i.id)].join(" ")}>
         {msg.images.length > 0 && (
@@ -145,16 +201,15 @@ export function UserBubble({ msg, mid, sid, pending, sendState, starting, onDele
         {msg.photos && <AttachedPhotos paths={msg.photos} mid={mid} sid={sid} />}
         {remaining.length > 0 && <ContextGroup contexts={remaining} />}
         {msg.files && <LazyFileCards files={msg.files} mid={mid} />}
-        {(msg.text || forwards.length > 0) &&
-          (starting || pending ? bubble : (
-            <MessageActions text={msg.text} editText={msg.inlineTrailer
-              ? `${msg.contexts.map((c) => contextXML({ ...c, kind: c.kind as ContextRef["kind"], title: c.title ?? "", url: c.url ?? "" })).join("\n")}\n\n${msg.text}${msg.inlineTrailer}`
-              : skillEditText(msg.contexts, msg.text)} isUser ts={msg.ts} side messageId={onDelete ? undefined : msg.id} onDelete={onDelete}
-              starSource={!onDelete && !sendState ? { mid, sid, item: msg.id, fingerprint: msg.rawInput?.[0]?.source_fingerprint, userInputs: msg.rawInput } : undefined}
-              images={msg.images} photos={msg.photos} className="max-w-full">
-              {bubble}
-            </MessageActions>
-          ))}
+        {(msg.text || forwards.length > 0) && (
+          <MessageActions text={msg.text} editText={msg.inlineTrailer
+            ? `${msg.contexts.map((c) => contextXML({ ...c, kind: c.kind as ContextRef["kind"], title: c.title ?? "", url: c.url ?? "" })).join("\n")}\n\n${msg.text}${msg.inlineTrailer}`
+            : skillEditText(msg.contexts, msg.text)} isUser ts={msg.ts} side messageId={onDelete ? undefined : msg.id} onDelete={onDelete}
+            starSource={!onDelete && !sendState ? { mid, sid, item: msg.id, fingerprint: msg.rawInput?.[0]?.source_fingerprint, userInputs: msg.rawInput } : undefined}
+            images={msg.images} photos={msg.photos} disabled={Boolean(starting || pending)} className="max-w-full">
+            {bubble}
+          </MessageActions>
+        )}
         {pinned && <span className="text-[11px] text-ink-3 tabular-nums" data-latest-time>{clock(msg.ts)}</span>}
         {/* a message waiting its turn says so under it; one on its way (Sending, Processing, delivery unknown) is said once,
             by the chat's status line under the last message (ChatView's data-message-feedback), not here as well */}
@@ -172,11 +227,12 @@ export function UserBubble({ msg, mid, sid, pending, sendState, starting, onDele
 }
 
 /** The bubble's words, folded to ten lines past fourteen; the fold scrolls (the wheel, a trackpad, a finger), with a
- *  fade at its bottom while there is more (fold-scroll.ts). `pending` (still being sent): dimmed, the same fold. A
- *  leading `> ` block ("Quote") is a folded quote card at its top instead of `>` lines (Quote.tsx). */
-function BubbleText({ text, quotes, forwards, blocks, fromCard, ts, mid, sid, own, pending, inline }: {
+ *  fade at its bottom while there is more (fold-scroll.ts). `dimmed` (offline waiting or failed/in-doubt): 0.6 opacity,
+ *  the same fold. A leading `> ` block ("Quote") is a folded quote card at its top instead of `>` lines (Quote.tsx). */
+function BubbleText({ text, quotes, forwards, blocks, fromCard, ts, mid, sid, own, dimmed, gutterState, gutterProcessing, inline }: {
   text: string; quotes?: string[]; forwards: Context[]; blocks: Context[]; fromCard?: string;
-  ts?: string; mid: string; sid: string; own: boolean; pending?: boolean; inline?: InlineBubbleContent;
+  ts?: string; mid: string; sid: string; own: boolean; dimmed?: boolean; gutterState?: SendGutterState;
+  gutterProcessing?: boolean; inline?: InlineBubbleContent;
 }) {
   const fill = own ? "bg-user-bubble" : "bg-neutral-bubble";
   const ref = useRef<HTMLDivElement>(null);
@@ -216,17 +272,20 @@ function BubbleText({ text, quotes, forwards, blocks, fromCard, ts, mid, sid, ow
           {t("ui-assistantcard.from_card")}
         </span>
       )}
-      {quotes || forwards.length ? (
-        <div className={`flex max-w-full flex-col gap-1.5 rounded-[12px] ${fill} px-4 py-2.5 text-ink ${pending ? "opacity-60" : ""}`} title={clock(ts)} data-hit-target>
-          {forwards.length > 1 ? <ForwardCards blocks={blocks} count={forwards.length} /> : forwards.map((c, i) => <ForwardBlock key={i} c={c} />)}
-          {quotes && <QuoteStack blocks={quotes} mid={mid} sid={sid} />}
-          {words}
-        </div>
-      ) : (
-        <div className={`max-w-full rounded-[12px] ${fill} px-4 py-2.5 text-ink ${pending ? "opacity-60" : ""}`} title={clock(ts)} data-hit-target>
-          {words}
-        </div>
-      )}
+      <div className="relative max-w-full">
+        <SendGutterMark state={gutterState} processing={gutterProcessing} />
+        {quotes || forwards.length ? (
+          <div className={`flex max-w-full flex-col gap-1.5 rounded-[12px] ${fill} px-4 py-2.5 text-ink ${dimmed ? "opacity-60" : ""}`} title={clock(ts)} data-hit-target>
+            {forwards.length > 1 ? <ForwardCards blocks={blocks} count={forwards.length} /> : forwards.map((c, i) => <ForwardBlock key={i} c={c} />)}
+            {quotes && <QuoteStack blocks={quotes} mid={mid} sid={sid} />}
+            {words}
+          </div>
+        ) : (
+          <div className={`max-w-full rounded-[12px] ${fill} px-4 py-2.5 text-ink ${dimmed ? "opacity-60" : ""}`} title={clock(ts)} data-hit-target>
+            {words}
+          </div>
+        )}
+      </div>
       {long && (
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2">
           {open ? t("chat-segmentview.collapse") : t("chat-segmentview.expand")}
