@@ -185,6 +185,7 @@ func (n *Node) startWorkAgentWithResume(ctx context.Context, launch host.Launche
 	if !ok {
 		return nil, fmt.Errorf("unsupported agent type %q", kind)
 	}
+	autoDegraded := false
 	if kind == agyAgent {
 		var err error
 		model, err = n.agyPaneStartModel(ctx, launcher, model, effort)
@@ -194,6 +195,7 @@ func (n *Node) startWorkAgentWithResume(ctx context.Context, launch host.Launche
 		mode = agyStartMode(mode)
 		if mode == "auto" && n.agyAutoModeUnavailable(launcher) {
 			mode = proto.ModeBypass
+			autoDegraded = true
 		}
 		n.ensureAgyHooksForLaunch() // agyhooks.go (#13950): ensure hooks exist before agy starts
 	} else {
@@ -268,6 +270,9 @@ func (n *Node) startWorkAgentWithResume(ctx context.Context, launch host.Launche
 		}
 	}
 	n.noteWorkAgent(ctx, launch, pane, id, cwd, launcher, kind, model, effort, mode, promptTitle(prompt))
+	if autoDegraded {
+		n.setAutoDegraded(id, true)
+	}
 	if prompt != "" {
 		// Typed once, then checked in the background until the agent is seen taking it (workagent_first.go, #11345).
 		if err := n.workAgentFirst(ctx, pane, id, herdrName, prompt); err != nil {
@@ -279,6 +284,9 @@ func (n *Node) startWorkAgentWithResume(ctx context.Context, launch host.Launche
 	}
 	session := n.sessionFor(id, agent)
 	session.Agent = herdrName
+	if autoDegraded {
+		session.AutoDegraded = true
+	}
 	return session, nil
 }
 

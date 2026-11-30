@@ -1083,3 +1083,28 @@ func TestRuntimeSummaryKeepsBypassPending(t *testing.T) {
 		t.Fatalf("summary lost the queued restart: %s", body)
 	}
 }
+
+func TestRuntimeSummaryKeepsAutoDegraded(t *testing.T) {
+	body, err := json.Marshal(runtimeSummary(proto.Session{AutoDegraded: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := fields["auto_degraded"]; !ok || got != true {
+		t.Fatalf("summary lost auto_degraded: %s", body)
+	}
+	cleanBody, err := json.Marshal(runtimeSummary(proto.Session{AutoDegraded: false}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cleanFields map[string]any
+	if err := json.Unmarshal(cleanBody, &cleanFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cleanFields["auto_degraded"]; ok {
+		t.Fatalf("summary should omit auto_degraded when false: %s", cleanBody)
+	}
+}

@@ -100,6 +100,8 @@ func argsPermissionMode(args []string) string {
 type sessionModes struct {
 	Mode, Effort     string
 	ModeAt, EffortAt time.Time
+	AutoDegraded     bool
+	AutoDegradedSet  bool
 	// Codex: an effort waiting for the phone's next turn/start on a Codex thread whose app-server has no
 	// thread/settings/update (codex_effort.go); nil none. Apart from Mode / Effort, which are Claude's.
 	Codex *codexPending
@@ -173,6 +175,50 @@ func modeFlags(mode, effort string) string {
 		b.WriteString(" --effort " + effort)
 	}
 	return b.String()
+}
+
+// setAutoDegraded records whether session id degraded from an explicit "auto" request into bypassPermissions.
+// Persists to an existing sessionState record (without fabricating one for external sessions) and updates n.modes.
+func (n *Node) setAutoDegraded(id string, degraded bool) {
+	if id == "" {
+		return
+	}
+	n.mu.Lock()
+	if n.modes == nil {
+		n.modes = map[string]sessionModes{}
+	}
+	m := n.modes[id]
+	m.AutoDegraded, m.AutoDegradedSet = degraded, true
+	n.modes[id] = m
+	n.mu.Unlock()
+	if n.state != nil {
+		n.state.update(id, func(st *sessionState) bool {
+			if st.AutoDegraded == degraded {
+				return false
+			}
+			st.AutoDegraded = degraded
+			return true
+		})
+	}
+}
+
+// autoDegradedOf reports whether session id is currently marked as degraded from "auto" to bypassPermissions.
+func (n *Node) autoDegradedOf(id string) bool {
+	if id == "" {
+		return false
+	}
+	n.mu.Lock()
+	m, ok := n.modes[id]
+	n.mu.Unlock()
+	if ok && m.AutoDegradedSet {
+		return m.AutoDegraded
+	}
+	if n.state != nil {
+		if st, found := n.state.get(id); found {
+			return st.AutoDegraded
+		}
+	}
+	return false
 }
 
 func (n *Node) noteModes(id, mode, effort string) {
@@ -394,6 +440,8 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 			markChanged()
 			return nil
 		}
+		requestedMode := mode
+		autoDegraded := false
 		n.noteModes(id, mode, effort)
 		n.persistModes(id, mode, effort, true)
 		if n.runtimeAssistant(id) {
@@ -418,11 +466,19 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 					rcancel()
 				}
 				if res.PermissionMode != "" && res.PermissionMode != mode && slices.Contains(permissionModes, res.PermissionMode) {
+					if requestedMode == "auto" && res.PermissionMode == proto.ModeBypass {
+						autoDegraded = true
+					}
 					mode = res.PermissionMode
 					n.noteModes(id, mode, effort)
 					n.persistModes(id, mode, effort, true)
 				}
 			}
+		}
+		if autoDegraded {
+			n.setAutoDegraded(id, true)
+		} else if requestedMode != "" {
+			n.setAutoDegraded(id, false)
 		}
 		if p != nil && p.alive() {
 			if effort != "" {

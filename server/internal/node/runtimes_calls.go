@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -555,15 +556,36 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if err := validModes(p.PermissionMode, p.Effort); err != nil {
 			return nil, err, true
 		}
-		_, err := call("session.modes", map[string]any{"session_id": p.SessionID, "permission_mode": p.PermissionMode, "effort": p.Effort, "model": p.Model})
-		if err == nil && h.agent() == agyAgent && p.PermissionMode != "" && n.state != nil {
-			n.state.update(p.SessionID, func(st *sessionState) bool {
-				if st.AppMode == p.PermissionMode {
-					return false
-				}
-				st.AppMode = p.PermissionMode
-				return true
-			})
+		out, err := call("session.modes", map[string]any{"session_id": p.SessionID, "permission_mode": p.PermissionMode, "effort": p.Effort, "model": p.Model})
+		var res struct {
+			PermissionMode string `json:"permission_mode"`
+		}
+		if err == nil && len(out) > 0 {
+			_ = json.Unmarshal(out, &res)
+		}
+		if err != nil && h.agent() == agyAgent && p.PermissionMode == "auto" && isAgyAutoModeUnavailableErr(err) {
+			out, err = call("session.modes", map[string]any{"session_id": p.SessionID, "permission_mode": proto.ModeBypass, "effort": p.Effort, "model": p.Model})
+			if err == nil {
+				res.PermissionMode = proto.ModeBypass
+			}
+		}
+		if err == nil && h.agent() == agyAgent && p.PermissionMode != "" {
+			effectiveMode := p.PermissionMode
+			if res.PermissionMode != "" && slices.Contains(permissionModes, res.PermissionMode) {
+				effectiveMode = res.PermissionMode
+			}
+			degraded := p.PermissionMode == "auto" && effectiveMode == proto.ModeBypass
+			n.setAutoDegraded(p.SessionID, degraded)
+			if n.state != nil {
+				n.state.update(p.SessionID, func(st *sessionState) bool {
+					if st.AppMode == effectiveMode && st.AutoDegraded == degraded {
+						return false
+					}
+					st.AppMode = effectiveMode
+					st.AutoDegraded = degraded
+					return true
+				})
+			}
 		}
 		return okResult(err), err, true
 	case "session.queue.edit":

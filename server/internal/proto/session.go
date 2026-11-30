@@ -269,6 +269,11 @@ type Session struct {
 	// physical segment is not listed. Its Assistant identity comes from the logical root, not from a physical Cwd.
 	// Kept with NativeTurnVerified beside BackgroundStalledSince so Session stays in its allocation size class.
 	LogicalPlaceholder bool `json:"-"`
+	// AutoDegraded: this session explicitly requested "auto" permission mode, and the node or runtime degraded it to
+	// bypassPermissions because Auto mode is unavailable on this agent/machine (#17279). Cleared when the session leaves
+	// bypassPermissions or explicitly chooses bypassPermissions; never set for native/default bypassPermissions.
+	// Kept here, in the flags' padding, so Session keeps its 1,528-byte size class.
+	AutoDegraded bool `json:"auto_degraded,omitempty"`
 	// BackgroundStalledSince (#13744, #16418): the time since which this session's background commands have used no CPU
 	// and written no output, set while the turn is over once that lasted the node's grace (ten minutes for a known
 	// worker such as a build, tests or a download; three for a process it does not know or a command moved from the
