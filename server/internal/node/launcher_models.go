@@ -3,6 +3,7 @@ package node
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,12 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 		return proto.LauncherModels{Agent: agyAgent, Models: []proto.AgentModel{}}, nil
 	}
 	key := n.home + "\x00" + name + "\x00" + agent + "\x00" + n.catalogFingerprint(name)
+	var codexHome, codexModel, codexEffort string
+	if agent == "codex" {
+		var stamp string
+		codexHome, codexModel, codexEffort, stamp = n.launcherCodexModelConfig(ctx, name)
+		key += "\x00" + codexHome + "\x00" + codexModel + "\x00" + stamp
+	}
 	launcherModelsCache.Lock()
 	at, ok := launcherModelsCache.at[key]
 	cached := launcherModelsCache.got[key]
@@ -141,7 +148,10 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 			return nil, listErr
 		}
 		if agent == "codex" && name == "codex" && len(models) == 0 {
-			models = readCodexHomeModels(n.codexHome())
+			models = readCodexHomeModels(cmp.Or(codexHome, n.codexHome()))
+		}
+		if agent == "codex" {
+			models = configuredCodexModelDefault(codexModel, codexEffort, models)
 		}
 		res.Models = withGatewayModels(models, gateway)
 		launcherModelsCache.Lock()

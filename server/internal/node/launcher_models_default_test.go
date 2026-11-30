@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -230,5 +231,117 @@ func TestClaudeModelDiscoveryProjectsOwnSettingsDefault(t *testing.T) {
 	plain, err := n.listAgentModels(context.Background(), "claude", "claude")
 	if err != nil || !plain[0].Default || plain[1].Default {
 		t.Fatalf("plain Claude: %+v (%v)", plain, err)
+	}
+}
+
+func TestCodexModelDiscoveryProjectsConfiguredDefault(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix CLI fixture")
+	}
+	home := fakeCLIHome(t)
+	n, _ := testNode(t)
+	n.home = home
+	codexHome := n.codexHome()
+	config := filepath.Join(codexHome, "config.toml")
+	writeFile(t, config, "model = 'vendor/custom'\nmodel_reasoning_effort = 'high'\n")
+	t.Setenv("CODEX_HOME", codexHome)
+	cli := filepath.Join(home, "bin", "codex")
+	writeExecutable(t, cli, `#!/bin/sh
+read -r line
+echo '{"id":1,"result":{}}'
+read -r line
+read -r line
+printf '{"id":2,"result":{"data":%s}}\n' "$(cat "$HOME/catalog.json")"
+`)
+	catalog := `[{"model":"vendor/native","isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]},{"model":"vendor/custom","defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}]`
+	writeFile(t, filepath.Join(home, "catalog.json"), catalog)
+
+	check := func(launcher, model, effort string) {
+		t.Helper()
+		got, err := n.launcherModels(context.Background(), launcher, "codex", false)
+		if err != nil || len(got.Models) != 2 {
+			t.Fatalf("%s: %+v (%v)", launcher, got, err)
+		}
+		for _, entry := range got.Models {
+			if entry.Default != (entry.ID == model) || entry.Default && entry.DefaultEffort != effort {
+				t.Fatalf("%s: %+v, want default %s with effort %s", launcher, got.Models, model, effort)
+			}
+		}
+	}
+	check("codex", "vendor/custom", "high")
+
+	// Change only the configuration while the catalog is cached.
+	writeFile(t, config, "model = 'vendor/custom'\nmodel_reasoning_effort = 'medium'\n")
+	check("codex", "vendor/custom", "medium")
+	writeFile(t, config, "model = 'vendor/native'\nmodel_reasoning_effort = 'high'\n")
+	check("codex", "vendor/native", "high")
+
+	customHome := filepath.Join(home, "profile")
+	writeFile(t, filepath.Join(customHome, "config.toml"), "model = 'vendor/custom'\nmodel_reasoning_effort = 'high'\n")
+	writeFile(t, filepath.Join(home, ".zshrc"), "mine() { CODEX_HOME=\"$HOME/profile\" command codex \"$@\"; }\n"+
+		"fixed() { CODEX_HOME=\"$HOME/profile\" command codex -c model=vendor/custom -c model_reasoning_effort=medium --model vendor/native \"$@\"; }\n")
+	check("mine", "vendor/custom", "high")
+	check("fixed", "vendor/native", "medium")
+	writeFile(t, filepath.Join(customHome, "config.toml"), "model = 'vendor/custom'\nmodel_reasoning_effort = 'medium'\n")
+	check("mine", "vendor/custom", "medium")
+
+	oldCLI := codexAppCLI
+	codexAppCLI = func() (string, error) { return cli, nil }
+	t.Cleanup(func() { codexAppCLI = oldCLI })
+	check(codexAppLauncher, "vendor/native", "high")
+	writeFile(t, config, "model = 'vendor/custom'\nmodel_reasoning_effort = 'high'\n")
+	check(codexAppLauncher, "vendor/custom", "high")
+
+	writeFile(t, filepath.Join(home, "catalog.json"), "[]")
+	writeFile(t, filepath.Join(codexHome, "models_cache.json"), `{"models":[{"model":"vendor/native","display_name":"Cached Native","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"medium"},{"effort":"high"}]},{"model":"vendor/custom"}]}`)
+	writeFile(t, config, "model = 'vendor/native'\nmodel_reasoning_effort = 'medium'\n")
+	check("codex", "vendor/native", "medium")
+	check(codexAppLauncher, "vendor/native", "medium")
+}
+
+func TestCodexCatalogConfigOverridePrecedence(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, "config.toml"), "model = 'vendor/configured'\nmodel_reasoning_effort = 'high'\n")
+	for _, tc := range []struct {
+		name, model, effort string
+		args                []string
+	}{
+		{"file", "vendor/configured", "high", nil},
+		{"config flags", "vendor/override", "low", []string{"-c", "model=vendor/override", "--config=model_reasoning_effort=low"}},
+		{"short model flag", "vendor/flag", "low", []string{"-m", "vendor/flag", "-c", "model=vendor/override", "-c", "model_reasoning_effort=low"}},
+		{"inline model flag", "vendor/flag", "high", []string{"--model=vendor/flag"}},
+		{"prompt flags", "vendor/configured", "high", []string{"--", "--model", "vendor/flag", "-c", "model_reasoning_effort=low"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotHome, model, effort, stamp := codexCatalogConfig(append([]string{"codex"}, tc.args...), []string{"CODEX_HOME=" + home}, t.TempDir())
+			if gotHome != home || model != tc.model || effort != tc.effort || stamp == "" {
+				t.Fatalf("resolved model and effort: %q, %q, want %q, %q", model, effort, tc.model, tc.effort)
+			}
+		})
+	}
+}
+
+func TestConfiguredCodexModelDefaultPreservesUncertainCatalog(t *testing.T) {
+	native := proto.AgentModel{ID: "vendor/native", Default: true}
+	custom := proto.AgentModel{ID: "vendor/custom", Efforts: []string{"medium", "high"}, DefaultEffort: "medium"}
+	for _, tc := range []struct {
+		name, model string
+		catalog     []proto.AgentModel
+	}{
+		{"missing model", "", []proto.AgentModel{native, custom}},
+		{"unlisted model", "vendor/unknown", []proto.AgentModel{native, custom}},
+		{"invalid model", "bad model", []proto.AgentModel{native, custom}},
+		{"duplicate model", custom.ID, []proto.AgentModel{native, custom, custom}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := configuredCodexModelDefault(tc.model, "high", tc.catalog); !reflect.DeepEqual(got, tc.catalog) {
+				t.Fatalf("uncertain default changed: %+v", got)
+			}
+		})
+	}
+	catalog := []proto.AgentModel{native, custom}
+	got := configuredCodexModelDefault(custom.ID, "unsupported", catalog)
+	if got[0].Default || !got[1].Default || got[1].DefaultEffort != custom.DefaultEffort || !reflect.DeepEqual(catalog, []proto.AgentModel{native, custom}) {
+		t.Fatalf("unsupported effort or input mutation: %+v (input %+v)", got, catalog)
 	}
 }

@@ -1,7 +1,11 @@
 package node
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -84,30 +88,9 @@ func configuredClaudeModelDefault(settings map[string]any, inherited map[string]
 	if override != "" && override != model {
 		return models // the effective command or environment declares another default
 	}
-	// An exact ID is the explicit selection; only without one may a uniquely
-	// resolved alias stand for it. Several aliases for one model are ambiguous.
-	match := func(exact bool) int {
-		found := -1
-		for i, m := range models {
-			if exact && m.ID == model || !exact && m.Resolved == model {
-				if found >= 0 {
-					return -2
-				}
-				found = i
-			}
-		}
-		return found
-	}
-	selected := match(true)
-	if selected == -1 {
-		selected = match(false)
-	}
+	out, selected := configuredModelDefault(model, models)
 	if selected < 0 {
 		return models
-	}
-	out := slices.Clone(models)
-	for i := range out {
-		out[i].Default = i == selected
 	}
 	// Environment beats --effort, which beats the persisted default. An unknown or unsupported override is not
 	// permission to display the lower-priority setting; keep the native catalog's effort in that case.
@@ -136,6 +119,83 @@ func configuredClaudeModelDefault(settings map[string]any, inherited map[string]
 		out[selected].DefaultEffort = effort
 	}
 	return out
+}
+
+func (n *Node) launcherCodexModelConfig(ctx context.Context, launcher string) (home, model, effort, stamp string) {
+	if managed, ok := n.managedLauncher(launcher); ok && managed.AgentType() == "codex" {
+		env := managedEnv(managed)
+		argv := launchArgv("codex", nil, managed.Args, "", managed.Model, env, "")
+		return codexCatalogConfig(argv, append(withoutEnv(os.Environ(), envClearFor(managed)), env...), n.home)
+	}
+	p, err := n.keptProbe(ctx, launcher)
+	if err != nil || p.Agent != "codex" || p.Shell == nil {
+		return "", "", "", ""
+	}
+	env := maps.Clone(p.Shell)
+	for _, key := range p.Unset {
+		delete(env, key)
+	}
+	maps.Copy(env, p.Env)
+	return codexCatalogConfig(append([]string{"codex"}, p.Args...), envList(env), n.home)
+}
+
+func codexCatalogConfig(argv, env []string, home string) (codexHome, model, effort, stamp string) {
+	if codexOnRemote(argv) {
+		return "", "", "", ""
+	}
+	config, err := codexSourceConfig(argv, env, os.TempDir(), home)
+	if err != nil {
+		return "", "", "", ""
+	}
+	home = cmp.Or(envValue(env, "HOME"), envValue(env, "USERPROFILE"), home)
+	codexHome = cmp.Or(envValue(env, "CODEX_HOME"), filepath.Join(home, ".codex"))
+	model, _ = config["model"].(string)
+	effort, _ = config["model_reasoning_effort"].(string)
+	if override := modelArg(argv); override != "" {
+		model = override
+	}
+	raw, _ := json.Marshal(config)
+	return codexHome, model, effort, fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func configuredCodexModelDefault(model, effort string, models []proto.AgentModel) []proto.AgentModel {
+	if !proto.ValidModelID(model) {
+		return models
+	}
+	out, selected := configuredModelDefault(model, models)
+	if selected >= 0 && effort != "" && slices.Contains(out[selected].Efforts, effort) {
+		out[selected].DefaultEffort = effort
+	}
+	return out
+}
+
+func configuredModelDefault(model string, models []proto.AgentModel) ([]proto.AgentModel, int) {
+	// An exact ID is the explicit selection; only without one may a uniquely
+	// resolved alias stand for it. Several aliases for one model are ambiguous.
+	match := func(exact bool) int {
+		found := -1
+		for i, m := range models {
+			if exact && m.ID == model || !exact && m.Resolved == model {
+				if found >= 0 {
+					return -2
+				}
+				found = i
+			}
+		}
+		return found
+	}
+	selected := match(true)
+	if selected == -1 {
+		selected = match(false)
+	}
+	if selected < 0 {
+		return models, selected
+	}
+	out := slices.Clone(models)
+	for i := range out {
+		out[i].Default = i == selected
+	}
+	return out, selected
 }
 
 // As modelArg does for --model, only flags before the prompt separator affect the invocation.

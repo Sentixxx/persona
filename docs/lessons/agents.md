@@ -1013,6 +1013,10 @@ Quota can recover before the reported reset. Skipping every on-demand probe unti
   start then runs on fallback metadata with no list at all. A 200 whose body does not arrive whole says nothing about
   the catalog. `$CODEX_HOME/models_cache.json` is one file for every provider in that home, used only for its writer,
   the same version and 5 minutes (#8814).
+- `model/list` can mark a catalog recommendation as `isDefault` while a fresh conversation uses the launcher's
+  configured model. Read the effective `CODEX_HOME` and command-line overrides before looking up the cached list.
+  Project the configured default only onto a unique catalog match, and use the configured effort only if that entry
+  supports it.
 - Observe Codex against a local fake gateway with a temporary `CODEX_HOME`: the requests it makes (path, query,
   `Authorization`), what `model/list` returns and whether `codex exec` warns about fallback metadata. Never point the
   experiment at a real gateway with the user's key. See `docs/integrations/codex.md` ("Gateway model catalog").

@@ -237,7 +237,8 @@ func reconcileCodexEffort(meta codexModelEfforts) string {
 
 func (n *Node) codexAppLauncherModels(ctx context.Context, refresh bool) (proto.LauncherModels, error) {
 	home := n.codexHome()
-	key := n.home + "\x00" + codexAppLauncher + "\x00codex\x00" + home
+	_, model, effort, stamp := codexCatalogConfig(nil, []string{"CODEX_HOME=" + home}, n.home)
+	key := n.home + "\x00" + codexAppLauncher + "\x00codex\x00" + home + "\x00" + stamp
 	launcherModelsCache.Lock()
 	at, ok := launcherModelsCache.at[key]
 	cached := launcherModelsCache.got[key]
@@ -255,7 +256,7 @@ func (n *Node) codexAppLauncherModels(ctx context.Context, refresh bool) (proto.
 		if models == nil {
 			models = []proto.AgentModel{}
 		}
-		res := proto.LauncherModels{Agent: "codex", Models: models}
+		res := proto.LauncherModels{Agent: "codex", Models: configuredCodexModelDefault(model, effort, models)}
 		launcherModelsCache.Lock()
 		if len(launcherModelsCache.got) > 64 {
 			launcherModelsCache.at, launcherModelsCache.got = map[string]time.Time{}, map[string]proto.LauncherModels{}
