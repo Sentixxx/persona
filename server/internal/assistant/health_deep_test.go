@@ -12,7 +12,9 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-// healthDeepStore is a store that answers the deep-health probe: its pools and its SELECT 1.
+// healthDeepStore is a store that answers the deep-health probe: its pools and its SELECT 1. Everything else goes to
+// the Store it wraps, which must be a real one: the service's own background work (settings, the space backfill, the
+// directions' timers) keeps reading the store it is given, and a nil one crashed the whole test binary.
 type healthDeepStore struct {
 	Store
 	pools []db.PoolStat
@@ -40,8 +42,9 @@ func (p healthPing) Scan(dest ...any) error {
 func TestHealthDeepReportTypesRolesAndFailures(t *testing.T) {
 	s, _ := newQuietService(t)
 	ctx := t.Context()
+	mem := &memStore{}
 	s.setStore(func() Store {
-		return healthDeepStore{pools: []db.PoolStat{
+		return healthDeepStore{Store: mem, pools: []db.PoolStat{
 			{Role: db.PoolForeground.String(), MaxConns: 2, Acquired: 2, Waiting: 1},
 			{Role: db.PoolControl.String(), MaxConns: 2},
 		}}
@@ -55,7 +58,9 @@ func TestHealthDeepReportTypesRolesAndFailures(t *testing.T) {
 		t.Fatalf("a saturated foreground pool on a reachable database: %+v", rep)
 	}
 
-	s.setStore(func() Store { return healthDeepStore{ping: fmt.Errorf("select 1: %w", context.DeadlineExceeded)} })
+	s.setStore(func() Store {
+		return healthDeepStore{Store: mem, ping: fmt.Errorf("select 1: %w", context.DeadlineExceeded)}
+	})
 	rep = s.healthDeepReport(ctx, nil)
 	if rep.OK || rep.DBReachable || rep.DBError != assistantwire.HealthDBTimeout || rep.DBErrorMessage == "" {
 		t.Fatalf("a ping past its deadline: %+v", rep)

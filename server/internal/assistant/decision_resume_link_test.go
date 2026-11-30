@@ -254,17 +254,22 @@ func TestDecisionTerminalEventForwardingCannotSupplyRefusal(t *testing.T) {
 			ag := todo.Agents[0]
 			c := archiveRow(agentArchive{Session: archiveSnapshot(stoppedWithCause(ag.SessionID, proto.StopIdle)), Archived: true})
 			f.setSessions(ag.MachineID, c)
-			storeReads := 0
+			storeReads, wantReads := 0, 1
 			f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
 				storeReads++
 				return map[string]any{"stop_cause": proto.StopUser}, nil
 			})
 			switch route {
-			case "inbox", "inbox retry":
-				var retry *inboxTodoForwardRecord
-				if route == "inbox retry" {
-					retry = &inboxTodoForwardRecord{MachineID: ag.MachineID, SessionID: ag.SessionID, WasResume: true}
+			case "inbox":
+				// A first Inbox delivery never resumes a stopped Agent (#18836): the event goes to the supervisor
+				// without asking why the Agent stopped.
+				result := s.deliverInboxForwardToTodo(t.Context(), &InboxItem{ID: "inbox-1"}, todo, "https://example.com/change", "Feedback", nil)
+				if result.status != TodoForwardFallback || result.reason != "the bound Agent is stopped" || result.wasResume {
+					t.Fatalf("wrong forwarding result: %+v", result)
 				}
+				wantReads = 0
+			case "inbox retry":
+				retry := &inboxTodoForwardRecord{MachineID: ag.MachineID, SessionID: ag.SessionID, WasResume: true}
 				result := s.deliverInboxForwardToTodo(t.Context(), &InboxItem{ID: "inbox-1"}, todo, "https://example.com/change", "Feedback", retry)
 				if !strings.Contains(result.reason, "user's Resume") {
 					t.Fatalf("wrong forwarding result: %+v", result)
@@ -275,8 +280,8 @@ func TestDecisionTerminalEventForwardingCannotSupplyRefusal(t *testing.T) {
 					t.Fatalf("wrong PR refusal: %v", err)
 				}
 			}
-			if storeReads != 1 {
-				t.Fatalf("archived stop-cause checks: %d", storeReads)
+			if storeReads != wantReads {
+				t.Fatalf("archived stop-cause checks: %d, want %d", storeReads, wantReads)
 			}
 			if _, err := reviewErr(s, todo.ID, rolloutDecision()); err != nil {
 				t.Fatal(err)

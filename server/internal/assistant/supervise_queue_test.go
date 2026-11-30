@@ -129,7 +129,8 @@ func TestQueuedDigestUsesCurrentSupervisor(t *testing.T) {
 	}
 }
 
-// A failing read is unknown, not evidence that the pending tasks disappeared.
+// A failing read is unknown, not evidence that the pending tasks disappeared. Its other store calls go to an in-memory
+// Store, never a nil one: the service's background work keeps calling the store it is given.
 type unreadableDigestTasks struct {
 	Store
 	todoStore
@@ -148,7 +149,8 @@ func (unreadableDigestTasks) Setting(context.Context, string, any) (bool, error)
 func TestQueuedDigestKeepsUnreadableTasks(t *testing.T) {
 	s, f, _ := queuedDigestFixture(t, "Recoverable example")
 	oldStore := s.storeAccessor()
-	s.setStore(func() Store { return unreadableDigestTasks{} })
+	mem := &memStore{}
+	s.setStore(func() Store { return unreadableDigestTasks{Store: mem} })
 	s.todos.mu.Lock()
 	s.todos.loaded = false
 	s.todos.mu.Unlock()
