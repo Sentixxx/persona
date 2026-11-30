@@ -260,7 +260,11 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			session = n.canonicalAssistantSession(session)
 		}
 		if session == "" && !assistant {
-			session = n.paneCaller(req.Pane) // an agent's: the hub tells a task leader's tools from any other's by it
+			if req.CodexThreadID != "" {
+				session = n.taskCodexCaller(req.CodexThreadID)
+			} else {
+				session = n.paneCaller(req.Pane) // an agent's: the hub tells a task leader's tools from any other's by it
+			}
 		}
 		// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
 		guest := req.Guest || n.guestOf(session) != nil
@@ -300,6 +304,9 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			session = n.canonicalAssistantSession(session)
 		}
 		sid := n.mcpCaller(req.Name, session, req.Pane, assistant)
+		if session == "" && !assistant && req.CodexThreadID != "" && slices.Contains(callerTools, req.Name) {
+			sid = n.taskCodexCaller(req.CodexThreadID)
+		}
 		if assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) {
 			sid, assistant = n.a2aCaller(c, req, sid)
 			if sid == "" {

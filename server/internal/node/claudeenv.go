@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/compat"
 )
 
 // paneEnvOfPID reads the engine pane variables (enginePaneEnvs) from a process's environment: what tells a claude in
@@ -46,9 +48,32 @@ func cachedPaneEnv(pid int) map[string]string {
 	return env
 }
 
+const agyConversationEnv = "ANTIGRAVITY_CONVERSATION_ID"
+
+var personaSessionEnvNames = func() []string {
+	canonical, legacy := compat.EnvNames("PERSONA_SESSION_ID")
+	if legacy == "" || legacy == canonical {
+		return []string{canonical}
+	}
+	return []string{canonical, legacy}
+}()
+
+// runtimeEnvSessionID returns the Persona session ID carried in a process's environment,
+// preferring the canonical PERSONA_SESSION_ID over its compatibility alias.
+func runtimeEnvSessionID(env map[string]string) string {
+	for _, name := range personaSessionEnvNames {
+		if id := env[name]; id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 // pickedEnv takes the pane variables (paneEnvKeys: the engines', and tmux's) out of an environment listing (NAME=value,
 // NUL- or space-separated: /proc/<pid>/environ, ps -E).
-var observedClaudeEnvKeys = append(append([]string(nil), paneEnvKeys...), "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+var observedClaudeEnvKeys = append(append(append([]string(nil), paneEnvKeys...),
+	"CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", agyConversationEnv),
+	personaSessionEnvNames...)
 
 func pickedEnv(listing string) map[string]string {
 	out := map[string]string{}

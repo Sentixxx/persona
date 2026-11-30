@@ -575,6 +575,79 @@ func (b *runtimeRegistry) assistantIn(pids []int) *runtimeConn {
 	return nil
 }
 
+// localIn is the connected local (non-daemon) runtime whose process is a strict ancestor of pids[0],
+// along with its index in pids, or (nil, -1) when none is. When more than one runtime appears in pids,
+// the closest ancestor (smallest index > 0, then newest serial) wins.
+func (b *runtimeRegistry) localIn(pids []int) (*runtimeConn, int) {
+	if b == nil || len(pids) < 2 {
+		return nil, -1
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var best *runtimeConn
+	bestIdx := -1
+	for _, h := range b.conns {
+		if h.peer != nil {
+			select {
+			case <-h.peer.Done():
+				continue
+			default:
+			}
+		}
+		h.mu.Lock()
+		ok := h.ready && h.daemon == "" && h.pid > 0
+		rpid := h.pid
+		h.mu.Unlock()
+		if !ok {
+			continue
+		}
+		if idx := slices.Index(pids, rpid); idx > 0 && (bestIdx < 0 || idx < bestIdx || (idx == bestIdx && h.serial > best.serial)) {
+			best, bestIdx = h, idx
+		}
+	}
+	return best, bestIdx
+}
+
+// uniqueSessionWithSuffix returns the single session owned by h whose ID ends with suffix,
+// or "" if none or more than one matches.
+func (b *runtimeRegistry) uniqueSessionWithSuffix(h *runtimeConn, suffix string) string {
+	if b == nil || h == nil || suffix == "" {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	found := ""
+	consider := func(id string) bool {
+		if !strings.HasSuffix(id, suffix) {
+			return true
+		}
+		if found != "" && found != id {
+			found = ""
+			return false
+		}
+		found = id
+		return true
+	}
+	for id, owner := range b.owner {
+		if owner == h && !consider(id) {
+			return ""
+		}
+	}
+	h.mu.Lock()
+	rt := h.hello.Runtime
+	h.mu.Unlock()
+	if rt != "" && b.byRuntime(rt) == h {
+		for id, k := range b.known {
+			if k.runtime == rt && b.owner[id] == nil && !b.namesUnlisted(rt, id) {
+				if !consider(id) {
+					return ""
+				}
+			}
+		}
+	}
+	return found
+}
+
 func (b *runtimeRegistry) clearAssistantPIDs() {
 	b.mu.Lock()
 	defer b.mu.Unlock()

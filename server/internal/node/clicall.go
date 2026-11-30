@@ -267,6 +267,10 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				}
 				return proto.ErrorResult(proto.ToolErrorUnavailable, msg, 0)
 			}
+		} else if session == "" && c != nil {
+			if pid, err := peerPID(c); err == nil {
+				session, _ = n.runtimeAgentCaller(lineage(pid, parentPID), "")
+			}
 		}
 		if session != "" {
 			if n.peer == nil {
@@ -346,24 +350,221 @@ func (n *Node) a2aCaller(c net.Conn, req sockRequest, claimed string) (string, b
 	if err != nil {
 		return "", false
 	}
-	if req.CodexThreadID != "" {
-		if paneEnvOfPID(pid)["CODEX_THREAD_ID"] != req.CodexThreadID {
-			return "", false
-		}
-		return n.taskCodexCaller(req.CodexThreadID), false
+	return n.a2aAgentCallerOf(pid, parentPID, req, claimed), false
+}
+
+// a2aAgentCallerOf resolves a non-assistant Agent caller from its peer process lineage and environment.
+// It never grants assistant authority and never trusts a caller-supplied session_id on its own.
+func (n *Node) a2aAgentCallerOf(pid int, parent func(int) (int, error), req sockRequest, claimed string) string {
+	line := lineage(pid, parent)
+	// A process inside a connected local runtime's tree (such as Antigravity's companion -> agy acp ->
+	// mcp-proxy.mjs / run_command) stays scoped to that runtime so it cannot pivot into another runtime,
+	// Codex thread, or ancestor pane.
+	if id, inRuntime := n.runtimeAgentCaller(line, claimed); inRuntime {
+		return id
 	}
-	for _, ancestor := range lineage(pid, parentPID) {
-		if req.Pane != "" && slices.Contains(n.panesOfPID(ancestor), req.Pane) {
-			id := n.paneCaller(req.Pane)
-			if id != "" && (claimed == "" || claimed == id) {
-				return id, false
+	envThread := outermostCodexThread(line)
+	if req.CodexThreadID != "" || envThread != "" {
+		if req.CodexThreadID != "" && envThread != "" && envThread != req.CodexThreadID {
+			return ""
+		}
+		thread := envThread
+		if thread == "" {
+			// Request named a Codex thread whose env could not be read from the peer/ancestors
+			// (for example, a restricted macOS binary). Accept only when a verified pane in the
+			// caller's lineage runs this exact Codex thread — never trust the request alone and
+			// never fall back to a stale pane belonging to another session.
+			return n.verifiedCodexPaneCaller(line, req.Pane, req.CodexThreadID, claimed)
+		}
+		if id := n.taskCodexCaller(thread); id != "" {
+			if (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
+				return id
+			}
+			return ""
+		}
+		if id := n.verifiedCodexPaneCaller(line, req.Pane, thread, claimed); id != "" {
+			return id
+		}
+		if id := n.liveCodexAgentForThread(thread); id != "" && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
+			return id
+		}
+		return ""
+	}
+	for _, ancestor := range line {
+		if id := n.verifiedPaneAncestor(ancestor, req.Pane, claimed); id != "" {
+			return id
+		}
+		if id := readClaudeSessionID(n.claudeSessionFile(ancestor)); id != "" && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
+			return id
+		}
+	}
+	return ""
+}
+
+// outermostCodexThread returns the CODEX_THREAD_ID carried by the ancestor closest to the root
+// in line (empty when none carries one). Taking the outermost binding prevents a child command
+// inside a Codex shell from overriding CODEX_THREAD_ID to impersonate another thread.
+func outermostCodexThread(line []int) string {
+	for i := len(line) - 1; i >= 0; i-- {
+		if t := paneEnvOfPID(line[i])["CODEX_THREAD_ID"]; t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// codexSessionMatchesThread reports whether public session id represents raw Codex thread.
+func (n *Node) codexSessionMatchesThread(id, thread string) bool {
+	if id == "" || !validID(thread) {
+		return false
+	}
+	if id == thread {
+		return true
+	}
+	if src, ok := n.codexSource(id); ok && src.thread == thread {
+		return true
+	}
+	if r := n.codices; r != nil && strings.HasPrefix(id, "c0de-") {
+		r.mu.Lock()
+		legacy := r.config.LegacyHome
+		homes := slices.Clone(r.config.Homes)
+		for _, h := range r.byPane {
+			if h != "" && !slices.Contains(homes, h) {
+				homes = append(homes, h)
 			}
 		}
-		if id := readClaudeSessionID(n.claudeSessionFile(ancestor)); id != "" && (claimed == "" || claimed == id) {
-			return id, false
+		r.mu.Unlock()
+		for _, home := range homes {
+			if codexSourceID(home, thread, legacy) == id {
+				return true
+			}
 		}
 	}
-	return "", false
+	return false
+}
+
+// verifiedPaneAncestor checks whether ancestor belongs to a known Agent pane (matching reqPane when
+// provided, or any verified pane on ancestor when the child's environment stripped the pane variable).
+func (n *Node) verifiedPaneAncestor(ancestor int, reqPane, claimed string) string {
+	panes := n.panesOfPID(ancestor)
+	if len(panes) == 0 {
+		return ""
+	}
+	if reqPane != "" {
+		if !slices.Contains(panes, reqPane) {
+			return ""
+		}
+		if id := n.paneCaller(reqPane); id != "" && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
+			return id
+		}
+		return ""
+	}
+	for _, pane := range panes {
+		if id := n.paneCaller(pane); id != "" && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
+			return id
+		}
+	}
+	return ""
+}
+
+// verifiedCodexPaneCaller checks whether a verified pane in line runs the exact Codex thread.
+// Unlike verifiedPaneAncestor, it refuses any pane whose session does not match thread so a
+// shared Codex daemon's stale inherited pane can never be attributed to another thread.
+func (n *Node) verifiedCodexPaneCaller(line []int, reqPane, thread, claimed string) string {
+	if !validID(thread) {
+		return ""
+	}
+	for _, ancestor := range line {
+		panes := n.panesOfPID(ancestor)
+		if len(panes) == 0 {
+			continue
+		}
+		if reqPane != "" {
+			if !slices.Contains(panes, reqPane) {
+				continue
+			}
+			if id := n.paneCaller(reqPane); id != "" && n.codexSessionMatchesThread(id, thread) && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
+				return id
+			}
+			continue
+		}
+		for _, pane := range panes {
+			if id := n.paneCaller(pane); id != "" && n.codexSessionMatchesThread(id, thread) && (claimed == "" || claimed == id) && !n.isAssistantSession(id) {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+// liveCodexAgentForThread resolves a live Codex agent entry directly when the Codex rollout index
+// has not yet registered thread in n.codices.threads.
+func (n *Node) liveCodexAgentForThread(thread string) string {
+	if !validID(thread) {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if a, ok := n.agents[thread]; ok && a.Agent == "codex" {
+		return thread
+	}
+	return ""
+}
+
+// runtimeAgentCaller binds a connected local runtime's non-assistant Agent process (e.g., Antigravity's
+// mcp-proxy.mjs / personad mcp or run_command shell calling personad tool) to the session owned by that
+// runtime. It walks strictly below the runtime process outermost-first so a shell's runtime-injected
+// conversation binding cannot be overridden by deeper child processes.
+func (n *Node) runtimeAgentCaller(line []int, claimed string) (string, bool) {
+	h, runtimeIdx := n.runtimes.localIn(line)
+	if h == nil || runtimeIdx <= 0 {
+		return "", false
+	}
+	id := ""
+	for i := runtimeIdx - 1; i >= 0; i-- {
+		env := paneEnvOfPID(line[i])
+		if len(env) == 0 {
+			continue
+		}
+		if raw := env[agyConversationEnv]; raw != "" && h.isAgyRuntime() {
+			id = n.runtimeAgySession(h, raw)
+			break
+		}
+		if sid := runtimeEnvSessionID(env); sid != "" {
+			id = sid
+			break
+		}
+	}
+	if id == "" || !n.runtimes.owns(h, id) {
+		return "", true
+	}
+	if n.isAssistantSession(id) || n.runtimeAssistant(id) {
+		return "", true
+	}
+	if claimed != "" && claimed != id {
+		return "", true
+	}
+	return id, true
+}
+
+func (h *runtimeConn) isAgyRuntime() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Runtime == agyRuntimeID || h.hello.Agent == agyAgent
+}
+
+func (n *Node) runtimeAgySession(h *runtimeConn, raw string) string {
+	if !uuidRe.MatchString(raw) {
+		return ""
+	}
+	standard := agyAgent + "-" + raw
+	if n.runtimes.owns(h, standard) {
+		return standard
+	}
+	return n.runtimes.uniqueSessionWithSuffix(h, "-"+raw)
 }
 
 // cliAgentCaller is the Agent session a command line's call of an Agent's own tool comes from: the one its Codex

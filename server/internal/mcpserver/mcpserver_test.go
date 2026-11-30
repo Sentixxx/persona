@@ -917,3 +917,42 @@ func TestServeDropsProgressTickAfterCancellation(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestCodexThreadIDForwardedOnMCPRequests(t *testing.T) {
+	const thread = "01a22c63-5555-7555-8555-555555555555"
+	t.Setenv("CODEX_THREAD_ID", thread)
+	old := dialNode
+	t.Cleanup(func() { dialNode = old })
+
+	var got []map[string]any
+	dialNode = func(_ context.Context, req any) ([]byte, error) {
+		m := req.(map[string]any)
+		got = append(got, m)
+		switch m["kind"] {
+		case "mcp.tools":
+			return []byte(`{"tools":[]}`), nil
+		case "mcp.call":
+			return []byte(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		default:
+			return nil, errors.New("unexpected kind")
+		}
+	}
+
+	if _, rerr := handle(context.Background(), "test", request{Method: "tools/list"}); rerr != nil {
+		t.Fatalf("tools/list: %+v", rerr)
+	}
+	if _, rerr := handle(context.Background(), "test", request{
+		Method: "tools/call",
+		Params: json.RawMessage(`{"name":"onepassword_vaults","arguments":{}}`),
+	}); rerr != nil {
+		t.Fatalf("tools/call: %+v", rerr)
+	}
+	if len(got) != 2 {
+		t.Fatalf("dialed %d times, want 2", len(got))
+	}
+	for i, m := range got {
+		if m["codex_thread_id"] != thread {
+			t.Fatalf("request %d codex_thread_id = %v, want %q", i, m["codex_thread_id"], thread)
+		}
+	}
+}
