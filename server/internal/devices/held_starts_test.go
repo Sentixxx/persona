@@ -159,7 +159,7 @@ func attachFakeNode(t *testing.T, m *Machine, caps []string, onStartStatus func(
 			if onStartStatus == nil {
 				return proto.StartStatus{State: proto.StartStatusUnknown}, nil
 			}
-			return onStartStatus(p.OpID)
+			return onStartStatus(p.OpID.String())
 		}
 		return map[string]any{}, nil
 	}

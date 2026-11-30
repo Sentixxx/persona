@@ -39,6 +39,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // heldStartsPerMachine caps held new-Agent starts per computer (waiting or failed).
@@ -130,8 +131,8 @@ func (h *heldStartBook) dropLocked(machine string, seq int64) {
 
 func (r *heldStartRow) wire(lang i18n.Lang, computer string) proto.HeldStart {
 	hs := proto.HeldStart{
-		OpID:        r.OpID,
-		MachineID:   r.MachineID,
+		OpID:        proto.StartOpID(r.OpID),
+		MachineID:   wireids.MachineID(r.MachineID),
 		Computer:    computer,
 		Cwd:         r.meta.Cwd,
 		Launcher:    r.meta.Launcher,
@@ -139,7 +140,7 @@ func (r *heldStartRow) wire(lang i18n.Lang, computer string) proto.HeldStart {
 		Model:       r.meta.Model,
 		Host:        r.meta.Host,
 		TabName:     r.meta.TabName,
-		TodoID:      r.meta.TodoID,
+		TodoID:      wireids.TodoID(r.meta.TodoID),
 		WorkSession: r.meta.WorkSession,
 		Prompt:      r.Text,
 		Images:      r.Images,
@@ -616,7 +617,7 @@ func (d *Devices) heldStartCheck(ctx context.Context, m *Machine, machine string
 	}
 	cctx, cancel := context.WithTimeout(ctx, heldStartCheckWait)
 	var status proto.StartStatus
-	err := m.call(cctx, proto.MethodStartStatus, proto.StartStatusParams{OpID: opID}, &status)
+	err := m.call(cctx, proto.MethodStartStatus, proto.StartStatusParams{OpID: proto.StartOpID(opID)}, &status)
 	cancel()
 	if err != nil {
 		d.logf("[%s] held start %s status check failed: %v", machine, opID, err)
@@ -645,7 +646,7 @@ func (d *Devices) heldStartCheck(ctx context.Context, m *Machine, machine string
 	switch status.State {
 	case proto.StartStatusStarted:
 		if status.SessionID != "" {
-			d.heldStartReconcile(ctx, machine, seq, opID, status.SessionID)
+			d.heldStartReconcile(ctx, machine, seq, opID, status.SessionID.String())
 			finishCheck(false)
 			return true
 		}
@@ -707,7 +708,7 @@ func (d *Devices) heldStartReconcile(ctx context.Context, machine string, seq in
 	if has {
 		hs := snap.wire(i18n.Lang(snap.Lang).Or(i18n.Default), d.heldComputer(machine))
 		hs.State = proto.HeldStartStarted
-		hs.SessionID = sessionID
+		hs.SessionID = wireids.SessionID(sessionID)
 		hs.Failure, hs.Error, hs.CanRetry, hs.CanCancel = "", "", false, false
 		d.pushHeldStart(hs)
 	}
@@ -835,7 +836,7 @@ func (d *Devices) heldStartSettle(ctx context.Context, machine string, seq int64
 		if hasBefore {
 			hs := before.wire(i18n.Lang(before.Lang).Or(i18n.Default), d.heldComputer(machine))
 			hs.State = proto.HeldStartStarted
-			hs.SessionID = sessionID
+			hs.SessionID = wireids.SessionID(sessionID)
 			hs.Failure, hs.Error, hs.CanRetry, hs.CanCancel = "", "", false, false
 			d.pushHeldStart(hs)
 		}
@@ -1328,7 +1329,7 @@ func (d *Devices) listHeldStarts(w http.ResponseWriter, r *http.Request, m *Mach
 		return
 	}
 	if d.heldStore() == nil {
-		writeJSON(w, proto.HeldStartList{MachineID: m.cfg.ID, Computer: m.name(), Starts: []proto.HeldStart{}})
+		writeJSON(w, proto.HeldStartList{MachineID: wireids.MachineID(m.cfg.ID), Computer: m.name(), Starts: []proto.HeldStart{}})
 		return
 	}
 	h := &d.heldStarts
@@ -1346,7 +1347,7 @@ func (d *Devices) listHeldStarts(w http.ResponseWriter, r *http.Request, m *Mach
 	h.mu.Unlock()
 	lang := i18n.From(r.Context()).Or(i18n.Default)
 	computer := m.name()
-	out := proto.HeldStartList{MachineID: m.cfg.ID, Computer: computer, Starts: make([]proto.HeldStart, 0, len(snap))}
+	out := proto.HeldStartList{MachineID: wireids.MachineID(m.cfg.ID), Computer: computer, Starts: make([]proto.HeldStart, 0, len(snap))}
 	for i := range snap {
 		out.Starts = append(out.Starts, snap[i].wire(lang, computer))
 	}

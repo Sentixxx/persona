@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type heldStartTestManager struct {
@@ -73,8 +74,8 @@ func heldStartHub(t *testing.T, connected bool) (*Hub, *Machine, *heldStartTestM
 			return devicewire.HoldStartReply{
 				Delivered: "later",
 				HeldStart: proto.HeldStart{
-					OpID:      req.Call.OpID,
-					MachineID: req.Call.MachineID,
+					OpID:      proto.StartOpID(req.Call.OpID),
+					MachineID: wireids.MachineID(req.Call.MachineID),
 					Computer:  "Studio Mac",
 					Cwd:       req.Call.Meta.Cwd,
 					Launcher:  req.Call.Meta.Launcher,

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func init() { nodeRPC(proto.MethodStartStatus, (*Node).startStatus) }
@@ -172,7 +173,7 @@ func (n *Node) startStatus(ctx context.Context, raw json.RawMessage) (any, error
 			return nil, &rpc.Error{Code: "invalid_params", Message: "start.status: " + err.Error()}
 		}
 	}
-	opID := strings.TrimSpace(p.OpID)
+	opID := strings.TrimSpace(p.OpID.String())
 	if opID == "" {
 		return nil, &rpc.Error{Code: "invalid_params", Message: "start.status: op_id is required"}
 	}
@@ -187,7 +188,7 @@ func (n *Node) startStatus(ctx context.Context, raw json.RawMessage) (any, error
 			if e.sessionID != "" {
 				sid := e.sessionID
 				n.startOps.mu.Unlock()
-				return proto.StartStatus{State: proto.StartStatusStarted, SessionID: sid}, nil
+				return proto.StartStatus{State: proto.StartStatusStarted, SessionID: wireids.SessionID(sid)}, nil
 			}
 		default:
 			n.startOps.mu.Unlock()
@@ -196,7 +197,7 @@ func (n *Node) startStatus(ctx context.Context, raw json.RawMessage) (any, error
 	}
 	n.startOps.mu.Unlock()
 	if sid, _, ok := n.state.byStartOp(opID); ok {
-		return proto.StartStatus{State: proto.StartStatusStarted, SessionID: sid}, nil
+		return proto.StartStatus{State: proto.StartStatusStarted, SessionID: wireids.SessionID(sid)}, nil
 	}
 	return proto.StartStatus{State: proto.StartStatusUnknown}, nil
 }
