@@ -755,6 +755,42 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     expect(action(t("chat-outboxbubbles.retry"))).toBeUndefined();
   });
 
+  it("shows a lookup failure, then offers a same-ID retry when the hub confirms no operation", async () => {
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    let sending!: Promise<boolean>;
+    act(() => { sending = captured.onSend!({ text: "A message interrupted during reconnect", images: [] }); });
+    await flush();
+    answer(inDoubt());
+    await act(async () => void (await sending));
+    await returnToTab();
+    const id = bodies[0].client_msg_id;
+
+    const fetcher = vi.fn().mockResolvedValueOnce(json({ error: "lookup unavailable" }, 503))
+      .mockResolvedValueOnce(json({ error: "no such operation", code: "not_found" }, 404))
+      .mockResolvedValueOnce(json({ ok: true }));
+    vi.stubGlobal("fetch", fetcher);
+    await act(async () => action(t("chat-outboxbubbles.check"))!.click());
+    expect(toast).toHaveBeenCalledWith(t("lib-outbox.delivery_check_failed"), "error");
+    expect(action(t("chat-outboxbubbles.retry"))).toBeUndefined();
+
+    await act(async () => action(t("chat-outboxbubbles.check"))!.click());
+    expect(action(t("chat-outboxbubbles.check"))).toBeUndefined();
+    expect(action(t("chat-outboxbubbles.retry"))).toBeDefined();
+    expect(host.querySelector("[data-outbox] [role=alert]")?.textContent).toContain(t("lib-outbox.delivery_not_recorded"));
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init.method ?? "GET"])).toEqual([
+      [`/api/v1/ops/${id}`, "GET"], [`/api/v1/ops/${id}`, "GET"],
+    ]);
+
+    await act(async () => action(t("chat-outboxbubbles.retry"))!.click());
+    const [url, init] = fetcher.mock.calls[2];
+    expect(url).toBe("/api/v1/sessions/hub/c1/messages");
+    expect(JSON.parse(init.body)).toMatchObject({ ...bodies[0], client_msg_id: id });
+    expect(new Headers(init.headers).get("X-Persona-Op-Id")).toBe(id);
+    expect(failed()).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
   it("a late Check answer settles only its original bubble, never the next chat or its draft", async () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();

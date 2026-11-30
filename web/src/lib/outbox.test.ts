@@ -310,21 +310,70 @@ describe("checking an uncertain send", () => {
   it.each([
     { name: "pending", state: "pending", status: 200 },
     { name: "unknown", state: "unknown", status: 200 },
-    { name: "404", state: "missing", status: 404 },
-    { name: "network failure", state: "network", status: 0 },
-  ])("$name keeps the original id uncertain and performs no write", async ({ state, status }) => {
+    { name: "unexpected 404", state: "missing", status: 404, unavailable: true },
+    { name: "network failure", state: "network", status: 0, unavailable: true },
+    { name: "hub failure", state: "unavailable", status: 503, unavailable: true },
+  ])("$name keeps the original id uncertain and performs no write", async ({ state, status, unavailable }) => {
     failed();
     const fetcher = vi.fn();
     if (status === 0) fetcher.mockRejectedValue(new TypeError("offline"));
-    else fetcher.mockResolvedValue(status === 404 ? response({ error: "missing" }, status) : receipt(state));
+    else fetcher.mockResolvedValue(status >= 400 ? response({ error: "lookup failed" }, status) : receipt(state));
     vi.stubGlobal("fetch", fetcher);
     const recheck = vi.fn();
     mountedRecheck("m", "s", recheck);
-    expect(await checkOutbox("m", "s", id)).toBe("unknown");
+    expect(await checkOutbox("m", "s", id)).toBe(unavailable ? "unavailable" : "unknown");
     expect(outbox()["m/s"][0]).toMatchObject({ id, state: "failed", inDoubt: true, newId: false });
     expect(recheck).toHaveBeenCalledOnce();
     expect(fetcher).toHaveBeenCalledOnce();
     expect(fetcher.mock.calls[0][1].method).toBeUndefined();
+  });
+
+  it("offers retry with the same ID when the hub has no receipt for a recent send", async () => {
+    keepFailed("m", "s", { id, text: "a recent send", images: [], at: Date.now() }, new ApiError(502, "x", { delivered: "unknown" }));
+    const fetcher = vi.fn().mockResolvedValue(response({ code: "not_found", error: "no such operation" }, 404));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await checkOutbox("m", "s", id)).toBe("not_applied");
+    expect(outbox()["m/s"][0]).toMatchObject({ id, state: "failed", inDoubt: false, newId: false });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("checks the original again if it wins admission before a same-ID retry", async () => {
+    keepFailed("m", "s", { id, text: "a send racing reconnect", images: [], at: Date.now() }, new ApiError(502, "x", { delivered: "unknown" }));
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ code: "not_found", error: "no such operation" }, 404))
+      .mockResolvedValueOnce(response({ code: "op_id_reused" }, 409))
+      .mockResolvedValueOnce(receipt("done"));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await checkOutbox("m", "s", id)).toBe("not_applied");
+    expect(await retryOutbox("m", "s", id)).toBe(false);
+    expect(outbox()["m/s"][0]).toMatchObject({ id, inDoubt: true, newId: false });
+    expect(await retryOutbox("m", "s", id)).toBe(true);
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init.method ?? "GET"])).toEqual([
+      [`/api/v1/ops/${id}`, "GET"], ["/api/v1/sessions/m/s/messages", "POST"], [`/api/v1/ops/${id}`, "GET"],
+    ]);
+  });
+
+  it.each([
+    { name: "expired", at: () => 1000, code: undefined },
+    { name: "held", at: () => Date.now(), code: "peer_held" },
+  ])("a missing receipt keeps an $name send uncertain", async ({ at, code }) => {
+    keepFailed("m", "s", { id, text: "an earlier send", images: [], at: at() }, new ApiError(502, "x", { delivered: "unknown", code }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ code: "not_found", error: "no such operation" }, 404)));
+    expect(await checkOutbox("m", "s", id)).toBe("unknown");
+    expect(outbox()["m/s"][0]).toMatchObject({ id, state: "failed", inDoubt: true });
+  });
+
+  it.each([
+    { delivery: "yes", result: "applied", entryState: "sent" },
+    { delivery: "none", result: "not_applied", entryState: "failed" },
+    { delivery: "unknown", result: "unknown", entryState: "failed" },
+  ])("uses the saved delivery outcome $delivery even on an unknown operation", async ({ delivery, result, entryState }) => {
+    failed();
+    const body = Buffer.from(JSON.stringify({ delivered: delivery, error: "the node stopped answering" })).toString("base64");
+    const fetcher = vi.fn().mockResolvedValue(receipt("unknown", { result: { status: 502, body } }));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await checkOutbox("m", "s", id)).toBe(result);
+    expect(outbox()["m/s"][0]).toMatchObject({ id, state: entryState });
+    expect(fetcher).toHaveBeenCalledOnce();
   });
 
   it("does not accept a receipt for another target", async () => {

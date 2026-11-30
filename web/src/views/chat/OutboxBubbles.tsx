@@ -40,7 +40,9 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
     setChecking(e.id);
     try {
       // A Check that found nothing new says so: a button that seems to do nothing leaves the owner unsure it ran
-      if (await checkOutbox(mid, sid, e.id) === "unknown") toast(t(heldOnComputer(e) ? "lib-outbox.still_held" : "lib-outbox.still_unknown"), "info");
+      const result = await checkOutbox(mid, sid, e.id);
+      if (result === "unavailable") toast(t("lib-outbox.delivery_check_failed"), "error");
+      else if (result === "unknown") toast(t(heldOnComputer(e) ? "lib-outbox.still_held" : "lib-outbox.still_unknown"), "info");
     } finally {
       checkLock.current = false;
       setChecking(undefined);

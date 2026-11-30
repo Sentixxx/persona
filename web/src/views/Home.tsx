@@ -700,7 +700,9 @@ function FailedOutboxRow({ item, i, machine }: { item: ActionableOutbox; i: numb
           <div className="flex flex-wrap gap-1.5 px-3 pb-2 pl-10.5">
             {entry.inDoubt ? (
               entry.checkFailed && <Button testId="outbox-check" busy={busy} onClick={() => void run(async () => {
-                if (await checkOutbox(mid, sid, entry.id) === "unknown") toast(t(heldOnComputer(entry) ? "lib-outbox.still_held" : "lib-outbox.still_unknown"), "info");
+                const result = await checkOutbox(mid, sid, entry.id);
+                if (result === "unavailable") toast(t("lib-outbox.delivery_check_failed"), "error");
+                else if (result === "unknown") toast(t(heldOnComputer(entry) ? "lib-outbox.still_held" : "lib-outbox.still_unknown"), "info");
               })}>{t("chat-outboxbubbles.check")}</Button>
             ) : (
               <>
