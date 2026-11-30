@@ -100,3 +100,101 @@ func TestCanonicalIdleKeepsExternalRunPresentation(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalParentRollsUpWorkingAndWaitingSteps(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	idleCanonical := func() *assistantwire.TodoDisplayState {
+		return &assistantwire.TodoDisplayState{Section: "todo", Lifecycle: "open", ExecutionState: "idle"}
+	}
+	runningCanonical := &assistantwire.TodoDisplayState{Section: "working", Lifecycle: "open", ExecutionState: "running"}
+	waitingCanonical := &assistantwire.TodoDisplayState{Section: "waiting", Lifecycle: "open", ExecutionState: "waiting_external"}
+	needsYouCanonical := &assistantwire.TodoDisplayState{Section: "needs_you", Lifecycle: "open", ExecutionState: "start_failed"}
+
+	t.Run("working child lifts open idle parent out of todo", func(t *testing.T) {
+		parent := Facts{
+			ID: "todo_parent", Title: "Parent goal", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+			TodosV2: true, Canonical: idleCanonical(),
+		}
+		child := Facts{
+			ID: "todo_child_work", Title: "Server contract", PartOf: parent.ID,
+			CreatedAt: now.Add(-time.Hour), UpdatedAt: now, TodosV2: true, Canonical: runningCanonical,
+			Agents:   []Agent{{MachineID: "box", SessionID: "run-1"}},
+			Sessions: []proto.Session{{MachineID: "box", SessionID: "run-1", Status: proto.StatusWorking, State: proto.StateWorking, Activity: "Running tests", UpdatedAt: now}},
+		}
+		views, _ := ViewsAndWaits([]Facts{parent, child}, now)
+		if views[0].Phase != assistantwire.TodoPhaseWorking || views[0].Section != assistantwire.TodoListSectionWorking {
+			t.Fatalf("parent view = %+v, want working/working", views[0])
+		}
+		if views[0].Steps == nil || views[0].Steps.Total != 1 || views[0].Steps.Done != 0 {
+			t.Fatalf("parent steps = %+v, want 0/1", views[0].Steps)
+		}
+		if views[0].Line == nil || views[0].Line.Args["step"] != child.Title {
+			t.Fatalf("parent line = %+v, want step=%q", views[0].Line, child.Title)
+		}
+		if !views[0].Inactive.IsZero() {
+			t.Fatalf("active parent should not be inactive: %+v", views[0])
+		}
+		counts := Counts([]Facts{parent, child}, views)
+		if counts.InProgress != 1 || counts.Sections[assistantwire.TodoListSectionTodo] != 0 || counts.Open != 1 {
+			t.Fatalf("counts = %+v, want in_progress=1 todo=0 open=1", counts)
+		}
+	})
+
+	t.Run("working child takes priority over waiting sibling", func(t *testing.T) {
+		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now, TodosV2: true, Canonical: idleCanonical()}
+		waitingChild := Facts{
+			ID: "todo_child_wait", Title: "Waiting PR", PartOf: parent.ID,
+			CreatedAt: now.Add(-90 * time.Minute), UpdatedAt: now, TodosV2: true, Canonical: waitingCanonical,
+			ActiveBlockers: []assistantwire.TodoActiveBlocker{{
+				Kind: assistantwire.TodoActiveBlockerKindExternalPr, TargetRef: "https://github.com/example/repo/pull/9", State: assistantwire.TodoBlockerStateActive,
+			}},
+		}
+		workingChild := Facts{
+			ID: "todo_child_run", Title: "Active fix", PartOf: parent.ID,
+			CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now, TodosV2: true, Canonical: runningCanonical,
+			Agents:   []Agent{{MachineID: "box", SessionID: "run-2"}},
+			Sessions: []proto.Session{{MachineID: "box", SessionID: "run-2", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now}},
+		}
+		views, _ := ViewsAndWaits([]Facts{parent, waitingChild, workingChild}, now)
+		if views[0].Phase != assistantwire.TodoPhaseWorking || views[0].Section != assistantwire.TodoListSectionWorking {
+			t.Fatalf("parent view = %+v, want working over waiting", views[0])
+		}
+	})
+
+	t.Run("waiting child lifts open idle parent to waiting with step attribution", func(t *testing.T) {
+		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now, TodosV2: true, Canonical: idleCanonical()}
+		waitingChild := Facts{
+			ID: "todo_child_wait", Title: "Waiting PR", PartOf: parent.ID,
+			CreatedAt: now.Add(-time.Hour), UpdatedAt: now, TodosV2: true, Canonical: waitingCanonical,
+			ActiveBlockers: []assistantwire.TodoActiveBlocker{{
+				Kind: assistantwire.TodoActiveBlockerKindExternalPr, TargetRef: "https://github.com/example/repo/pull/9", State: assistantwire.TodoBlockerStateActive,
+			}},
+		}
+		views, waits := ViewsAndWaits([]Facts{parent, waitingChild}, now)
+		if views[0].Phase != assistantwire.TodoPhaseWaiting || views[0].Section != assistantwire.TodoListSectionWaiting {
+			t.Fatalf("parent view = %+v, want waiting/waiting", views[0])
+		}
+		if waits[0] == nil || waits[0].Step != waitingChild.Title {
+			t.Fatalf("parent wait = %+v, want step=%q", waits[0], waitingChild.Title)
+		}
+	})
+
+	t.Run("needs_you child surfaces on its own and closed or someday parent stays put", func(t *testing.T) {
+		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now, UpdatedAt: now, TodosV2: true, Canonical: idleCanonical()}
+		needsYouChild := Facts{ID: "todo_child_ask", Title: "Failed step", PartOf: parent.ID, CreatedAt: now, UpdatedAt: now, TodosV2: true, Canonical: needsYouCanonical, StartError: "boom"}
+		views, _ := ViewsAndWaits([]Facts{parent, needsYouChild}, now)
+		if views[0].Phase != assistantwire.TodoPhaseTodo || len(views[0].Asks) != 0 {
+			t.Fatalf("canonical parent absorbed needs_you step: %+v", views[0])
+		}
+
+		somedayParent := Facts{
+			ID: "todo_someday", Title: "Later goal", CreatedAt: now, UpdatedAt: now, TodosV2: true,
+			Canonical: &assistantwire.TodoDisplayState{Section: "someday", Lifecycle: "someday", ExecutionState: "idle"},
+		}
+		workingChild := Facts{ID: "todo_child_run", Title: "Active fix", PartOf: somedayParent.ID, CreatedAt: now, UpdatedAt: now, TodosV2: true, Canonical: runningCanonical}
+		somedayViews, _ := ViewsAndWaits([]Facts{somedayParent, workingChild}, now)
+		if somedayViews[0].Phase != assistantwire.TodoPhaseSomeday {
+			t.Fatalf("someday parent changed phase: %+v", somedayViews[0])
+		}
+	})
+}

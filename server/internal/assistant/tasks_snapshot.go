@@ -190,6 +190,12 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 	if err != nil {
 		s.logf("snapshot: read placement waits: %v", err)
 	}
+	type snapshotRow struct {
+		todo   Todo
+		agents []proto.Session
+		st     string
+	}
+	rows := make([]snapshotRow, 0, len(list))
 	lists := machineSessions{} // each machine listed once for all the tasks
 	for _, t := range list {
 		// The hold as the apps read it (currentDelivery): a parked wait or a supervisor's unreviewed hold is not the owner's.
@@ -247,6 +253,34 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 				case t.Kind == db.KindConcern:
 					st = "tracking"
 				}
+			}
+		}
+		rows = append(rows, snapshotRow{todo: t, agents: agents, st: st})
+	}
+	// Roll up active part_of subtasks onto an open parent that has no direct agents of its own so the snapshot does
+	// not describe an active parent goal as "not_started" while its subtasks are running or waiting.
+	childStateByParent := map[string]string{}
+	for _, row := range rows {
+		parentID := strings.TrimSpace(row.todo.PartOf)
+		if row.todo.DoneAt != nil || parentID == "" || parentID == row.todo.ID || strings.HasPrefix(row.todo.ID, "todo_od_") {
+			continue
+		}
+		var rolled string
+		switch {
+		case row.st == "working" || row.st == "awaiting_review" || row.st == "unread":
+			rolled = "working"
+		case row.st == "waiting" || row.st == "parked" || row.st == "usage_limit" || strings.HasPrefix(row.st, "pr_"):
+			rolled = "waiting"
+		}
+		if rolled == "working" || (rolled == "waiting" && childStateByParent[parentID] == "") {
+			childStateByParent[parentID] = rolled
+		}
+	}
+	for _, row := range rows {
+		t, agents, st := row.todo, row.agents, row.st
+		if t.DoneAt == nil && st == "not_started" {
+			if rolled := childStateByParent[t.ID]; rolled != "" {
+				st = rolled
 			}
 		}
 		if t.DoneAt != nil && st == "followup" && time.Since(t.UpdatedAt) > 24*time.Hour {

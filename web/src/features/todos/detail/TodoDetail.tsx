@@ -353,8 +353,8 @@ export function TodoDetail({
   }, [childTodos]);
   const doneChildCount = doneChildren.length;
   const workGoalActions = useMemo(
-    () => (isWorkGoalV2 ? resolveWorkGoalActions(todo, lookup) : undefined),
-    [isWorkGoalV2, todo, lookup],
+    () => (isWorkGoalV2 ? resolveWorkGoalActions(todo, lookup, childTodos) : undefined),
+    [isWorkGoalV2, todo, lookup, childTodos],
   );
 
   const hasLiveAgent = (mid: string, spaceName: string) => {

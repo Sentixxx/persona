@@ -1337,7 +1337,7 @@ func (s *Service) taskRoutes() {
 		}
 		p, err := s.startPlan(ctx, r.PathValue("id"), in.Tasks, in.Remember)
 		if err != nil {
-			planErr(w, err)
+			s.writePlanStartErr(w, r, err)
 			return
 		}
 		out := map[string]any{"plan": s.planWithSpace(r.Context(), p)}

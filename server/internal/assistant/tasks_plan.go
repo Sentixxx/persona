@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -910,6 +911,35 @@ func applyPlanEdit(t *PlanTask, e PlanTask) {
 	if e.Ultracode != nil {
 		t.Ultracode = e.Ultracode
 	}
+}
+
+func (s *Service) writePlanStartErr(w http.ResponseWriter, r *http.Request, err error) {
+	var overlap dispatchOverlap
+	if errors.As(err, &overlap) {
+		title := strings.TrimSpace(overlap.todoTitle)
+		var msg error
+		if title != "" {
+			msg = i18n.Err("assistant-tasks.plan_start_overlap", i18n.Args{"title": title})
+		} else {
+			msg = i18n.Err("assistant-tasks.plan_start_overlap_untitled")
+		}
+		body := apierr.LocalizedBody(http.StatusConflict, "plan_overlap", msg, s.requestLang(r))
+		body["retryable"] = false
+		if overlap.todoID != "" {
+			body["todo_id"] = overlap.todoID
+			if u := todoLink(s.webBase(r.Context()), overlap.todoID); u != "" {
+				body["todo_url"] = u
+			} else if path := deeplink.Todo(overlap.todoID); path != "" {
+				body["todo_url"] = path
+			}
+		}
+		if title != "" {
+			body["todo_title"] = title
+		}
+		apierr.WriteBody(w, http.StatusConflict, body)
+		return
+	}
+	planErr(w, err)
 }
 
 func planErr(w http.ResponseWriter, err error) {

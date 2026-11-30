@@ -69,26 +69,11 @@ function agentPriorityRank(state: AgentState, session: Session): number {
   return 3;
 }
 
-/**
- * Resolves the primary and secondary actions for a work-goal detail view.
- * - Prefers an active, unreleased linked Agent session (`needs_you` > `working` > `unread` > live session).
- * - When an active Agent exists, promotes `"open_agent"` to the primary CTA and demotes Hand-to-Agent
- *   to secondary `"add_agent"` to prevent accidental duplicate dispatches.
- * - Extracts the first safe `http(s)` PR link for a parallel quick-open action.
- */
-export function resolveWorkGoalActions(
-  todo: TodoDetailInput,
-  sessions?: readonly Session[] | SessionLookup,
-): WorkGoalActions {
-  const prUrl = firstSafePrUrl(todo);
-  const lookup: SessionLookup | undefined =
-    typeof sessions === "function"
-      ? sessions
-      : Array.isArray(sessions)
-        ? makeSessionLookup([...sessions])
-        : undefined;
-
-  const unreleased = (todo.agents ?? []).filter((a) => !a.released_at && !a.start_error);
+function bestActiveAgent(
+  agents: readonly NonNullable<Todo["agents"]>[number][] | undefined,
+  lookup: SessionLookup | undefined,
+): ActiveAgentTarget | undefined {
+  const unreleased = (agents ?? []).filter((a) => !a.released_at && !a.start_error);
   let best: { target: ActiveAgentTarget; rank: number; updatedAt: number } | undefined;
 
   for (const agent of unreleased) {
@@ -112,11 +97,52 @@ export function resolveWorkGoalActions(
       };
     }
   }
+  return best?.target;
+}
 
-  if (best) {
+/**
+ * Resolves the primary and secondary actions for a work-goal detail view.
+ * - Prefers an active, unreleased linked Agent session (`needs_you` > `working` > `unread` > live session),
+ *   falling back to active agents on open `part_of` subtasks so a parent goal does not invite duplicate dispatches.
+ * - When an active Agent exists, promotes `"open_agent"` to the primary CTA and demotes Hand-to-Agent
+ *   to secondary `"add_agent"` to prevent accidental duplicate dispatches.
+ * - Extracts the first safe `http(s)` PR link for a parallel quick-open action.
+ */
+export function resolveWorkGoalActions(
+  todo: TodoDetailInput,
+  sessions?: readonly Session[] | SessionLookup,
+  childTodos?: readonly Todo[],
+): WorkGoalActions {
+  const prUrl = firstSafePrUrl(todo);
+  const lookup: SessionLookup | undefined =
+    typeof sessions === "function"
+      ? sessions
+      : Array.isArray(sessions)
+        ? makeSessionLookup([...sessions])
+        : undefined;
+
+  const direct = bestActiveAgent(todo.agents, lookup);
+  const childAgents = !direct && childTodos?.length
+    ? childTodos.flatMap((child) => (child.done_at || child.cancelled_at ? [] : child.agents ?? []))
+    : undefined;
+  const activeAgent = direct ?? bestActiveAgent(childAgents, lookup);
+
+  if (activeAgent) {
     return {
       primaryAction: "open_agent",
-      activeAgent: best.target,
+      activeAgent,
+      ...(prUrl ? { prUrl } : {}),
+      handOverTone: "secondary",
+      handOverMode: "add_agent",
+    };
+  }
+
+  const hasActiveSubtasks =
+    (todo.child_summary?.working ?? 0) > 0 ||
+    ((todo.view?.steps?.total ?? 0) > 0 && (todo.view?.phase === "working" || todo.view?.phase === "waiting"));
+  if (hasActiveSubtasks) {
+    return {
+      primaryAction: "hand_over",
       ...(prUrl ? { prUrl } : {}),
       handOverTone: "secondary",
       handOverMode: "add_agent",

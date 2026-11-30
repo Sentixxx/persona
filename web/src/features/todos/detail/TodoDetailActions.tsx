@@ -94,14 +94,14 @@ export function TodoDetailActions({
               </Button>
             ) : open ? (
               <Button
-                tone={instead || canRetry ? "secondary" : "accent"}
+                tone={instead || canRetry || workGoalActions?.handOverTone === "secondary" ? "secondary" : "accent"}
                 size="sm"
-                icon="hand"
+                icon={workGoalActions?.handOverMode === "add_agent" ? "plus" : "hand"}
                 testId="todo-hand-over"
                 onClick={onOpenHandover}
                 className="h-7.5 px-3 text-label whitespace-nowrap"
               >
-                {t("todos.hand_over")}
+                {workGoalActions?.handOverMode === "add_agent" ? t("todos.detail_add_agent") : t("todos.hand_over")}
               </Button>
             ) : (
               <Button

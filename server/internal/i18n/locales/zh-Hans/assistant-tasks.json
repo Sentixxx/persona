@@ -27,6 +27,8 @@
   "plan_waiting": "有 {n} 件事等你开始",
   "plan_waiting_single": "有一件事等你开始",
   "automatic_start_overlap": "这项工作与已有任务重叠。可以让 Persona 继续原任务，或说明哪些工作需要单独进行。",
+  "plan_start_overlap": "这项工作已经由「{title}」在做。",
+  "plan_start_overlap_untitled": "这项工作已经有任务在做。",
   "automatic_start_timeout": "检查任务能否启动花的时间太长。可以让 Persona 再试一次。",
   "automatic_start_invalid": "无法验证任务的工作区或启动设置。可以让 Persona 检查后再试。",
   "automatic_start_unavailable": "Persona 未能完成启动准备。可以让 Persona 再试一次。",

@@ -35,7 +35,7 @@ export function boardRowStatus(todo: Todo, section?: TriageSection): TodoStatus 
     case "working": return "working";
     case "just_done": return "unread";
     case "parked": return todo.view?.reason === "usage_limit" ? "usage_limit" : "waiting";
-    case "todo": return "not_started";
+    case "todo": return (todo.child_summary?.working ?? 0) > 0 ? "working" : "not_started";
     case "shelved": return "follow_up";
     case "done":
     case "cancelled": return "done";

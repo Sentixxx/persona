@@ -12,8 +12,15 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// dispatchOverlap keeps the full tool guidance while allowing a task card to show a plain reason.
-type dispatchOverlap struct{ error }
+// dispatchOverlap keeps the full tool guidance while allowing a task card or HTTP start response to name the
+// existing task in plain language.
+type dispatchOverlap struct {
+	error
+	todoID    string
+	todoTitle string
+}
+
+func (e dispatchOverlap) Unwrap() error { return e.error }
 
 // checkDispatchReuse requires a choice for an exact match or a high-confidence overlap before dispatch.
 func (s *Service) checkDispatchReuse(ctx context.Context, self string, task PlanTask, request *BriefRequest) error {
@@ -141,12 +148,16 @@ func (s *Service) checkMatchedDispatchReuse(ctx context.Context, task PlanTask, 
 	if similar {
 		match = "has high overlap with this dispatch"
 	}
-	return dispatchOverlap{fmt.Errorf("existing to-do %s (%q) %s. Use agent_send to %s if available, "+
-		"use task_plan with continues and continues_why to replace it on the original to-do, "+
-		"or give distinct_from with this todo_id and a concrete reason why the original Agent should not do this work "+
-		"(different functional scope or independent validation). Already deployed, awaiting user_check, or new requirements alone do not separate work. "+
-		"For follow-up requirements use task_scope with the full expanded done_when, then agent_send "+
-		"(resume=true and resume_why if stopped) to the original session. Nothing was dispatched", todo.ID, todo.Title, match, target)}
+	return dispatchOverlap{
+		error: fmt.Errorf("existing to-do %s (%q) %s. Use agent_send to %s if available, "+
+			"use task_plan with continues and continues_why to replace it on the original to-do, "+
+			"or give distinct_from with this todo_id and a concrete reason why the original Agent should not do this work "+
+			"(different functional scope or independent validation). Already deployed, awaiting user_check, or new requirements alone do not separate work. "+
+			"For follow-up requirements use task_scope with the full expanded done_when, then agent_send "+
+			"(resume=true and resume_why if stopped) to the original session. Nothing was dispatched", todo.ID, todo.Title, match, target),
+		todoID:    todo.ID,
+		todoTitle: todo.Title,
+	}
 }
 
 // An available original conversation requires a concrete reason for separation.

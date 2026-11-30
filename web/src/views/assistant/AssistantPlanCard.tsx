@@ -1,4 +1,5 @@
-import { lazy, Suspense, useId, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { lazy, Suspense, useId, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { ApiError } from "../../lib/api";
 import {
   dismissPlan,
   planUltracodeToSend,
@@ -8,6 +9,7 @@ import {
   type TaskPlan,
   type TaskWorkspace,
 } from "../../lib/feed";
+import { openTask } from "../../lib/handoff";
 import { parsePlanStartReason } from "../../lib/plan-start-wire";
 import { getState, hubHas, useStore } from "../../lib/store";
 import { useStoreRows } from "../../lib/store-rows";
@@ -96,6 +98,7 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
   const machines = useStore((s) => s.machines);
   const grantId = useId();
   const blocked = usePlanUltracodeBlocked(plan);
+  const [overlap, setOverlap] = useState<{ message: string; todoId: string; todoUrl: string } | null>(null);
   if (plan.state !== "open") {
     const failed = plan.tasks.filter((t) => t.error);
     return (
@@ -111,7 +114,27 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
       </div>
     );
   }
-  const run = (f: () => Promise<void>) => f().catch((e) => toast(t("assistant-tasks.start_failed", { error: String(e instanceof Error ? e.message : e) }), "error"));
+  const openOverlapTarget = (todoId: string, todoUrl: string) => {
+    if (todoId) openTask(todoId);
+    else if (todoUrl) window.open(todoUrl, "_blank", "noopener,noreferrer");
+  };
+  const run = (f: () => Promise<void>) => {
+    setOverlap(null);
+    return f().catch((e) => {
+      if (e instanceof ApiError && e.code === "plan_overlap") {
+        const todoId = typeof e.body.todo_id === "string" ? e.body.todo_id.trim() : "";
+        const rawUrl = typeof e.body.todo_url === "string" ? e.body.todo_url.trim() : "";
+        const todoUrl = /^(\/todos\/|https?:\/\/)/i.test(rawUrl) ? rawUrl : "";
+        setOverlap({ message: e.message, todoId, todoUrl });
+        const action = todoId || todoUrl
+          ? { label: t("assistant-tasks.open_task"), run: () => openOverlapTarget(todoId, todoUrl) }
+          : undefined;
+        toast(e.message, "error", action);
+        return;
+      }
+      toast(t("assistant-tasks.start_failed", { error: String(e instanceof Error ? e.message : e) }), "error");
+    });
+  };
   // each task's choice, the card's own else the assistant's: the chip draws it (off where the computer can't), "Edit"
   // opens with it (so a task moved there to a computer that can has it again), and Start sends it, off where it can't
   const ultracode = plan.tasks.map((task, i) => ultraChoice[i] ?? task.ultracode === true);
@@ -149,6 +172,21 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
         <label htmlFor={grantId} className="cursor-pointer text-label text-ink-2">{t("assistant-tasks.plan_schedule_grant", { name: schedule.name })}</label>
         <p id={`${grantId}-note`} className="col-start-2 text-label text-ink-3">{t("assistant-tasks.plan_schedule_grant_note")}</p>
       </div>}
+      {overlap && (
+        <div role="alert" data-plan-overlap className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-red-tint px-3 py-2 text-label text-red">
+          <span className="min-w-0 flex-1">{overlap.message}</span>
+          {(overlap.todoId || overlap.todoUrl) && (
+            <button
+              type="button"
+              data-plan-overlap-open
+              onClick={() => openOverlapTarget(overlap.todoId, overlap.todoUrl)}
+              className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80"
+            >
+              {t("assistant-tasks.open_task")}
+            </button>
+          )}
+        </div>
+      )}
       {/* Start stays in reach (#3822): a card taller than the tray it scrolls in (several tasks, an opened brief) keeps
           its buttons at the tray's bottom edge; a card that fits looks as it did (the padding it takes it gives back) */}
       <div data-plan-actions className="sticky bottom-0 z-[1] -mx-4 -mt-2 -mb-4 flex gap-2 rounded-b-card bg-surface px-4 pt-2 pb-4">

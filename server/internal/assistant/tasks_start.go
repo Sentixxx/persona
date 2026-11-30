@@ -30,6 +30,8 @@ var errPlanNotOpen = errors.New("this plan was already started or dismissed")
 // planInvalid is a start the user's edits make impossible as they are (a model that is no model id): 400.
 type planInvalid struct{ error }
 
+func (e planInvalid) Unwrap() error { return e.error }
+
 // startPlan opens a todo for each task of the open plan id (edits, when given, replace the tasks' fields the user can
 // change) and starts their agents in the background; remember lets this kind start without asking next time.
 // On the owner's own Start (ownerStart) that also lets the scheduled task whose round planned it start these kinds by

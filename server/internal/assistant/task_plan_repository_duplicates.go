@@ -125,6 +125,7 @@ func (s *Service) checkPlanRepositoryDuplicatesForPolicy(ctx context.Context, ta
 			loaded = true
 		}
 		var conflicts []string
+		var firstConflict Todo
 		for _, row := range linked {
 			var shared []string
 			for _, ref := range row.refs {
@@ -138,6 +139,9 @@ func (s *Service) checkPlanRepositoryDuplicatesForPolicy(ctx context.Context, ta
 			if distinct[row.todo.ID] {
 				delete(distinct, row.todo.ID)
 				continue
+			}
+			if firstConflict.ID == "" {
+				firstConflict = row.todo
 			}
 			conflicts = append(conflicts, fmt.Sprintf("to-do %s (%q): %s", row.todo.ID, row.todo.Title, strings.Join(shared, ", ")))
 		}
@@ -157,11 +161,15 @@ func (s *Service) checkPlanRepositoryDuplicatesForPolicy(ctx context.Context, ta
 				warnings = append(warnings, warn)
 				continue
 			}
-			return nil, fmt.Errorf("task %d (%s): repository references already belong to open %s. For the same work, send to its Agent with agent_send if available, or use continues "+
-				"with continues_why, or todo_id, naming that to-do; do not create another one. For different work, give "+
-				"distinct_from: [{\"todo_id\":\"<existing to-do>\",\"reason\":\"<why this is separate work>\"}] for every "+
-				"conflicting to-do; the reasons are kept in the new task's brief. Nothing was dispatched",
-				i+1, t.Title, strings.Join(conflicts, "; "))
+			return nil, dispatchOverlap{
+				error: fmt.Errorf("task %d (%s): repository references already belong to open %s. For the same work, send to its Agent with agent_send if available, or use continues "+
+					"with continues_why, or todo_id, naming that to-do; do not create another one. For different work, give "+
+					"distinct_from: [{\"todo_id\":\"<existing to-do>\",\"reason\":\"<why this is separate work>\"}] for every "+
+					"conflicting to-do; the reasons are kept in the new task's brief. Nothing was dispatched",
+					i+1, t.Title, strings.Join(conflicts, "; ")),
+				todoID:    firstConflict.ID,
+				todoTitle: firstConflict.Title,
+			}
 		}
 	}
 	return warnings, nil

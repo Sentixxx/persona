@@ -27,6 +27,8 @@
   "plan_waiting": "{n} things are waiting for you to start",
   "plan_waiting_single": "Something is waiting for you to start",
   "automatic_start_overlap": "This work overlaps an existing task. Ask Persona to continue that task or explain what should run separately.",
+  "plan_start_overlap": "This work is already covered by “{title}”.",
+  "plan_start_overlap_untitled": "This work is already covered by an existing task.",
   "automatic_start_timeout": "Checking whether this task could start took too long. Ask Persona to try again.",
   "automatic_start_invalid": "The task’s workspace or launch settings could not be validated. Ask Persona to check them and try again.",
   "automatic_start_unavailable": "Persona couldn’t finish preparing the task. Ask Persona to try again.",

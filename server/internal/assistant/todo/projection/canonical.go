@@ -112,6 +112,9 @@ func (r *reading) canonicalPlace() placement {
 			p.NextChangeAt = utc(p.back)
 		}
 	case "todo":
+		if r.canonicalStepRollup(&p) {
+			return p
+		}
 		r.markInactive(&p)
 		if externalDone {
 			p.Reason, p.Since, p.Seen = assistantwire.TodoReasonFinishedSeen, utc(f.ExternalRun.UpdatedAt), true
@@ -121,6 +124,66 @@ func (r *reading) canonicalPlace() placement {
 		}
 	}
 	return p
+}
+
+// canonicalStepRollup lifts an open idle canonical parent whose subtasks are actively working or waiting, so a parent
+// goal does not read as "Not started" while its carried subtasks run. Needs-you and can-wait steps are not absorbed
+// here: under canonical projection they surface on their own rows without overwriting the parent's canonical state.
+func (r *reading) canonicalStepRollup(p *placement) bool {
+	f := r.f
+	if len(f.Steps) == 0 || f.closed() {
+		return false
+	}
+	var lead *part
+	leadRank := 2 // 0 = working, 1 = waiting
+	for i := range f.Steps {
+		s := &f.Steps[i]
+		if s.closed() {
+			continue
+		}
+		step := s
+		if f.TodosV2 {
+			cp := *s
+			cp.TodosV2 = true
+			cp.PendingReviewSLAHours = f.PendingReviewSLAHours
+			cp.PendingReviewSLADisabled = f.PendingReviewSLADisabled
+			cp.CanWaitSLAHours = f.CanWaitSLAHours
+			cp.CanWaitSLADisabled = f.CanWaitSLADisabled
+			step = &cp
+		}
+		sr := read(step, r.now)
+		sp := sr.place()
+		rank := 2
+		switch sp.Section {
+		case assistantwire.TodoListSectionWorking:
+			rank = 0
+		case assistantwire.TodoListSectionWaiting:
+			rank = 1
+		}
+		if rank < leadRank {
+			leadRank = rank
+			pt := part{placement: sp, step: step, last: sr.last}
+			lead = &pt
+		}
+	}
+	if lead == nil {
+		return false
+	}
+	p.Phase = lead.Phase
+	p.Section = lead.Section
+	p.Reason = lead.Reason
+	p.boardSection = lead.Section
+	p.Line = withArg(lead.Line, "step", lead.step.Title)
+	p.Since = lead.Since
+	p.Seen = r.seenSince(latest(r.last, lead.last))
+	p.Inactive = time.Time{}
+	p.NextChangeAt = lead.NextChangeAt
+	if lead.wait != nil {
+		p.wait = cloneWait(lead.wait)
+		p.wait.Step = lead.step.Title
+		p.wake = lead.wake
+	}
+	return true
 }
 
 func (r *reading) completionTime() time.Time {

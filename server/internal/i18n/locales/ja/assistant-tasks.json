@@ -27,6 +27,8 @@
   "plan_waiting": "{n}件のタスクが開始を待っています",
   "plan_waiting_single": "1件のタスクが開始を待っています",
   "automatic_start_overlap": "既存のタスクと作業が重複しています。Persona にそのタスクを続けるよう頼むか、別に進める作業を説明してください。",
+  "plan_start_overlap": "この作業はすでに「{title}」で進めています。",
+  "plan_start_overlap_untitled": "この作業はすでに別のタスクで進めています。",
   "automatic_start_timeout": "タスクを開始できるかの確認に時間がかかりすぎました。Persona にもう一度試すよう頼んでください。",
   "automatic_start_invalid": "タスクの作業場所または起動設定を確認できませんでした。Persona に設定を確認して再試行するよう頼んでください。",
   "automatic_start_unavailable": "Persona がタスクの開始準備を完了できませんでした。もう一度試すよう頼んでください。",

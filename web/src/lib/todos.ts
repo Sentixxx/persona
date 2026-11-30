@@ -711,7 +711,14 @@ export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
   // With no pending-card list, use the manager's view; a supplied list, including an empty one after resolution, wins.
   if (linkedID && !lookup?.interaction && ownerAsk) return "needs_you";
   const active = (todo.agents ?? []).filter((a) => !a.released_at);
-  if (active.length === 0) return responsibleOf(todo) ? "follow_up" : "not_started";
+  if (active.length === 0) {
+    if (todo.child_summary && todo.child_summary.working > 0) return "working";
+    if (todo.view?.steps && todo.view.steps.total > 0) {
+      if (todo.view.section === "working" || todo.view.phase === "working") return "working";
+      if (todo.view.section === "waiting" || todo.view.phase === "waiting") return "waiting";
+    }
+    return responsibleOf(todo) ? "follow_up" : "not_started";
+  }
 
   let hasSupervisorWork = false;
   let hasInterrupted = false;
@@ -758,6 +765,18 @@ export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
   if (hasWorking) return "working";
   if (hasWaiting) return "waiting";
   return "follow_up";
+}
+
+/** Active status rolled up from open direct `part_of` children when a parent to-do has no direct agents yet. */
+export function activeSubtaskStatus(parentId: string, todos: readonly Todo[], lookup?: SessionLookup): "working" | "waiting" | undefined {
+  let rolled: "working" | "waiting" | undefined;
+  for (const child of todos) {
+    if (child.part_of !== parentId || child.id === parentId || child.done_at || isCancelled(child) || child.id.startsWith("todo_od_")) continue;
+    const st = todoStatus(child, lookup);
+    if (st === "working") return "working";
+    if (st === "waiting") rolled = "waiting";
+  }
+  return rolled;
 }
 
 /** The agent ended its turn, yet something brings it back, so its task waits rather than stopped (#3274; the hub's
