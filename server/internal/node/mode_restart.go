@@ -50,8 +50,12 @@ const (
 )
 
 // errRestartProcessUnknown: Allow All by a restart is refused where Persona cannot tell which claude process the pick
-// is for, so it could not tell when that process is gone (#10296).
-var errRestartProcessUnknown = errors.New("Persona cannot tell which Claude Code process runs this session yet, so it cannot restart it in Allow All; try again once the agent has answered")
+// is for, so it could not tell when that process is gone (#10296). Coded so the hub returns 409 instead of 502.
+var errRestartProcessUnknown = refusal(
+	proto.CodeModesProcessUnknown,
+	"Persona cannot tell which Claude Code process runs this session yet, so it cannot restart it in Allow All; try again once the agent has answered",
+	map[string]any{"delivered": "none", "retryable": true},
+)
 
 // modeRestart is a restart of a session in mode that waits for its turn to end, for the claude process pid (started
 // at start) it was picked for.
@@ -164,7 +168,40 @@ func (s *switchShare) settleRestart(id, mode string, err error, now time.Time) b
 // needsModeRestart: mode can reach session id's running agent only by starting it again (Allow All for a claude whose
 // process has no bypass flag).
 func (n *Node) needsModeRestart(id, mode string) bool {
-	return mode == proto.ModeBypass && !n.hooks.canBypass(id)
+	if mode != proto.ModeBypass {
+		return false
+	}
+	canBypass, _ := n.canBypassKnown(nil, id)
+	return !canBypass
+}
+
+// canBypassKnown reports whether session id's running claude process was started with a bypass flag (so shift+tab can
+// reach Allow All), and whether Persona identified that live process at all. When hooks have not yet reported the
+// process (for example after a node restart or before the first hook), liveClaudeProcess checks sessions/<pid>.json,
+// the process scan and, when ctx is non-nil, the terminal pane's foreground processes, caching the result on n.hooks
+// so /proc/<pid>/cmdline is read once per process.
+func (n *Node) canBypassKnown(ctx context.Context, id string) (canBypass, known bool) {
+	if n.hooks.canBypass(id) {
+		return true, true
+	}
+	if hp, hs := n.hooks.process(id); hp > 0 && processAlive(hp, hs) {
+		return false, true
+	}
+	var pid int
+	var start string
+	if ctx != nil {
+		pid, start = n.liveClaudeProcess(ctx, id)
+	} else {
+		pid, start = n.agentProcess(id)
+	}
+	if pid <= 0 {
+		return false, false
+	}
+	if n.hooks != nil {
+		n.hooks.agent(id, pid, start, time.Now())
+		return n.hooks.canBypass(id), true
+	}
+	return claudeCanBypass(pid), true
 }
 
 // restartable says why session id cannot be restarted in its terminal by the node, nil when it can: a Claude Code
@@ -186,8 +223,8 @@ func (n *Node) restartable(ctx context.Context, id string) error {
 
 // queueModeRestart queues session id's restart in mode for the claude process it runs in now, and has it tried at once
 // (it waits when the agent is busy). Where that process cannot be told, nothing is queued (errRestartProcessUnknown).
-func (n *Node) queueModeRestart(id, mode string) error {
-	pid, start := n.agentProcess(id)
+func (n *Node) queueModeRestart(ctx context.Context, id, mode string) error {
+	pid, start := n.liveClaudeProcess(ctx, id)
 	if pid <= 0 {
 		n.logf("session %s: restart in permission mode %s refused: its claude process is not known", id, mode)
 		return errRestartProcessUnknown
@@ -234,7 +271,7 @@ type restartGoneError struct{ why, code string }
 func (e restartGoneError) Error() string { return e.why }
 
 // agentProcess is the claude process session id runs in: as its hooks last reported it, else as the sessions/<pid>.json
-// of a running claude with that session open says; 0 when neither can tell.
+// of a running claude with that session open says, else the process scan's record or cached pane pid; 0 when none can tell.
 func (n *Node) agentProcess(id string) (pid int, start string) {
 	if pid, start := n.hooks.process(id); pid > 0 && processAlive(pid, start) {
 		return pid, start
@@ -244,7 +281,68 @@ func (n *Node) agentProcess(id string) (pid int, start string) {
 			return c.pid, claudeFileStart(c.ProcStart)
 		}
 	}
+	if r, ok := n.sessionRun(id); ok && r.PID > 0 && processAlive(r.PID, r.Start) {
+		return r.PID, r.Start
+	}
+	if a, ok := n.agent(id); ok && a.PaneID != "" {
+		n.mu.Lock()
+		cached := n.panePIDs[a.PaneID].pid
+		n.mu.Unlock()
+		if cached > 0 && n.claudePIDMatchesSession(cached, id) {
+			return cached, procStartMark(cached)
+		}
+	}
 	return 0, ""
+}
+
+// liveClaudeProcess is agentProcess, falling back to the terminal host's live foreground processes when hooks and
+// session files do not identify the running claude process yet.
+func (n *Node) liveClaudeProcess(ctx context.Context, id string) (pid int, start string) {
+	if pid, start := n.agentProcess(id); pid > 0 {
+		return pid, start
+	}
+	if ctx == nil {
+		return 0, ""
+	}
+	pane := ""
+	if a, ok := n.agent(id); ok && a.PaneID != "" {
+		pane = a.PaneID
+	} else if p, err := n.paneFor(ctx, id); err == nil {
+		pane = p
+	}
+	if pane == "" {
+		return 0, ""
+	}
+	pids, err := n.paneProcesses(ctx, pane)
+	if err != nil {
+		return 0, ""
+	}
+	for _, p := range pids {
+		if p <= 0 || !processAlive(p, "") {
+			continue
+		}
+		if readClaudeSessionID(n.claudeSessionFile(p)) == id {
+			return p, procStartMark(p)
+		}
+	}
+	for _, p := range pids {
+		if p > 0 && n.claudePIDMatchesSession(p, id) {
+			return p, procStartMark(p)
+		}
+	}
+	return 0, ""
+}
+
+// claudePIDMatchesSession reports whether pid is a live Claude Code process that does not belong to another session.
+func (n *Node) claudePIDMatchesSession(pid int, id string) bool {
+	if pid <= 0 || !processAlive(pid, "") {
+		return false
+	}
+	if sid := readClaudeSessionID(n.claudeSessionFile(pid)); sid != "" {
+		return sid == id
+	}
+	argv, err := processArgv(pid)
+	return err == nil && isClaudeCmd(argv)
 }
 
 // restartGone says why session id's waiting restart no longer belongs to a running agent, "" while it does: the claude
@@ -430,10 +528,14 @@ func (n *Node) restartInMode(ctx context.Context, id, mode string) error {
 }
 
 // modesAnswer is session.modes' answer once it took a pick of mode (#10297): applied "restart" when a restart into it
-// waits for the turn to end, "now" otherwise (shift+tab, or an assistant conversation's next message).
-func (n *Node) modesAnswer(id, mode string) map[string]any {
+// waits for the turn to end, "resume" when recorded on a stopped session for its next Resume, "now" otherwise.
+func (n *Node) modesAnswer(id, mode, applied string) map[string]any {
 	out := map[string]any{"ok": true}
 	if mode == "" {
+		return out
+	}
+	if applied != "" {
+		out["applied"] = applied
 		return out
 	}
 	out["applied"] = "now"

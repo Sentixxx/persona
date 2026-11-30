@@ -599,7 +599,7 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		return status, body, sendLater
 	case outcome == sendUnknown && !hasDelivered(err):
 		l := h.contextLang(ctx)
-		status, body := callErrBytes(l, unknownDelivery(l, "hub-send.lost_during"))
+		status, body := callErrBytesOnMachine(l, m.name(), unknownDelivery(l, "hub-send.lost_during"))
 		return status, body, outcome
 	default:
 		if sid != "" && outcome == "" {
@@ -608,10 +608,10 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		}
 		if outcome == "" && errors.Is(err, errManagerOffline) {
 			rec := &bufferedResponse{header: http.Header{}, lang: h.contextLang(ctx)}
-			writeSendAssistantErr(rec, &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()})
+			writeSendAssistantErr(apierr.WithMachine(rec, m.name()), &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()})
 			return rec.status, rec.body.Bytes(), outcome
 		}
-		status, body := callErrBytes(h.contextLang(ctx), apierr.OnMachine(err, m.name())) // claude_missing on "<name>'s MacBook"
+		status, body := callErrBytesOnMachine(h.contextLang(ctx), m.name(), apierr.OnMachine(err, m.name())) // claude_missing on "<name>'s MacBook"
 		return status, body, outcome
 	}
 }
@@ -744,8 +744,12 @@ func unknownDelivery(l i18n.Lang, why string) error {
 // callErrBytes is callErr's response as bytes, so waiting retries can get the same one.
 // callErrBytes is what callErr answers for err, in language l (coded refusals are explained in it, apierr.Call).
 func callErrBytes(l i18n.Lang, err error) (int, []byte) {
+	return callErrBytesOnMachine(l, "", err)
+}
+
+func callErrBytesOnMachine(l i18n.Lang, machine string, err error) (int, []byte) {
 	rec := &bufferedResponse{header: http.Header{}, lang: l}
-	callErr(rec, err)
+	callErr(apierr.WithMachine(rec, machine), err)
 	return rec.status, rec.body.Bytes()
 }
 
@@ -892,6 +896,7 @@ func writeSendAssistantErr(w http.ResponseWriter, err error) {
 		body := apierr.CodeBody(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
 		body["delivered"] = "none"
 		body["retryable"] = true
+		apierr.AttachMachineUserMessage(w, body, "apierr-apierr.manager_offline_machine", "apierr-apierr.manager_offline")
 		writeErrorBody(w, http.StatusServiceUnavailable, body)
 		return
 	}

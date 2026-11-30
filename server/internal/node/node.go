@@ -1371,7 +1371,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// (codex_desktop_effort.go); permission modes remain on the computer.
 			if c, t, driven := n.codexEffortThreadCtx(ctx, p.SessionID); driven {
 				if p.PermissionMode != "" {
-					return nil, fmt.Errorf("Codex 的会话在手机上只能改思考强度和模型，权限模式要在电脑上改")
+					return nil, refusal(proto.CodeModesUnsupported, "Codex 的会话在手机上只能改思考强度和模型，权限模式要在电脑上改", map[string]any{"delivered": "none"})
 				}
 				return ok(n.setCodexSettings(ctx, p.SessionID, c, t, p.Model, p.Effort))
 			}
@@ -2391,11 +2391,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			QueueEffort bool `json:"queue_effort"`
 		}
 		_ = json.Unmarshal(params, &options)
-		pending, changed, err := n.setModelAndModes(ctx, p.SessionID, p.Model, p.PermissionMode, p.Effort, options.QueueEffort)
+		pending, changed, applied, err := n.setModelAndModes(ctx, p.SessionID, p.Model, p.PermissionMode, p.Effort, options.QueueEffort)
 		if err != nil {
 			return nil, err
 		}
-		answer := n.modesAnswer(p.SessionID, p.PermissionMode)
+		answer := n.modesAnswer(p.SessionID, p.PermissionMode, applied)
 		answer["changed"] = changed
 		if pending {
 			answer["pending_effort"] = p.Effort

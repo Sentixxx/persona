@@ -64,10 +64,10 @@ func (m *Machine) recordModeSet(actor *devicewire.Actor, sid, from, to string, o
 	}
 	_ = json.Unmarshal(out, &answer)
 	applied := ""
-	if answer.Applied == db.ModeAppliedNow || answer.Applied == db.ModeAppliedRestart {
+	if answer.Applied == db.ModeAppliedNow || answer.Applied == db.ModeAppliedRestart || answer.Applied == db.ModeAppliedResume {
 		applied = answer.Applied
 	}
-	if from != "" && from == to && applied != db.ModeAppliedRestart {
+	if from != "" && from == to && applied != db.ModeAppliedRestart && applied != db.ModeAppliedResume {
 		return
 	}
 	c := db.SessionModeChange{MachineID: m.cfg.ID, SessionID: sid, Kind: db.ModeChangeSet, From: from, To: to, Applied: applied,

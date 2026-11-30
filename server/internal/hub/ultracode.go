@@ -149,12 +149,15 @@ func (h *Hub) writePartialModesError(w http.ResponseWriter, r *http.Request, err
 	}
 	if errors.Is(err, errManagerOffline) {
 		lang := h.requestLang(r)
-		writeCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, i18n.T(lang, "rpc-errors.modes_partial_failed"), map[string]any{
+		lw := routeLanguageWriter{ResponseWriter: w, language: lang}
+		extra := map[string]any{
 			"delivered": "unknown",
 			"partial":   true,
 			"retryable": false,
 			"detail":    i18n.Localize(errAssistantOffline, lang),
-		})
+		}
+		apierr.AttachMachineUserMessage(lw, extra, "apierr-apierr.computer_partial_failed", "apierr-apierr.computer_partial_failed_here")
+		writeCode(lw, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, i18n.T(lang, "rpc-errors.modes_partial_failed"), extra)
 		return true
 	}
 	lw := routeLanguageWriter{ResponseWriter: w, language: h.requestLang(r)}
@@ -165,6 +168,8 @@ func (h *Hub) writePartialModesError(w http.ResponseWriter, r *http.Request, err
 		}
 		body["error"] = i18n.T(lw.language, "rpc-errors.modes_partial_failed")
 		body["delivered"], body["partial"], body["retryable"] = "unknown", true, false
+		delete(body, "user_message")
+		apierr.AttachMachineUserMessage(lw, body, "apierr-apierr.computer_partial_failed", "apierr-apierr.computer_partial_failed_here")
 		apierr.WriteBody(lw, http.StatusServiceUnavailable, body)
 		return true
 	}
@@ -176,6 +181,8 @@ func (h *Hub) writePartialModesError(w http.ResponseWriter, r *http.Request, err
 		}
 		body["error"] = i18n.T(lw.language, "rpc-errors.modes_partial_failed")
 		body["delivered"], body["partial"], body["retryable"] = "unknown", true, false
+		delete(body, "user_message")
+		apierr.AttachMachineUserMessage(lw, body, "apierr-apierr.computer_partial_failed", "apierr-apierr.computer_partial_failed_here")
 		apierr.WriteBody(lw, status, body)
 		return true
 	}

@@ -19,6 +19,7 @@ const (
 const (
 	ModeAppliedNow     = "now"     // the agent runs in it already (shift+tab, or the next message of an assistant chat)
 	ModeAppliedRestart = "restart" // a restart into it waits for the turn to end (node/mode_restart.go)
+	ModeAppliedResume  = "resume"  // recorded on a stopped session to take effect on its next Resume (node/modes.go)
 )
 
 // SessionModeChange is a row of session_mode_changes: a permission mode change of a running session, or what became

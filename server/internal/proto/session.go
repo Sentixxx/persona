@@ -636,6 +636,17 @@ const (
 	// CodeModesUnsupported: an agent in a terminal whose mode, effort and model are its start's (cursor, agy).
 	CodeModesUnsupported    = "modes_unsupported"
 	CodeEffortChangePending = "effort_change_pending"
+	// CodeModesProcessUnknown: Allow Everything needs a restart, and Persona cannot tell which Claude Code process runs
+	// the session yet, so it could not tell when that process exits.
+	CodeModesProcessUnknown = "modes_process_unknown"
+	// CodeModesBypassUnavailable: Allow Everything is not in this running Claude Code process's shift+tab cycle and the
+	// session cannot be restarted automatically into it.
+	CodeModesBypassUnavailable = "modes_bypass_unavailable"
+	// CodeModesNoComposer: Claude Code's input box / footer is not visible in the terminal (for example scrolled away
+	// or covered by a menu), so Persona pressed nothing.
+	CodeModesNoComposer = "modes_no_composer"
+	// CodeModesTUIFailed: cycling shift+tab in the terminal did not reach the requested permission mode.
+	CodeModesTUIFailed = "modes_tui_failed"
 	// A Codex on the terminal route, whose model and effort the node types as `/model <model> --reasoning=<level>`
 	// (node/codex_terminal_modes.go, #12572). CodeModesCodexVersion: a Codex older than 0.169 started the session, and
 	// its /model takes no arguments. CodeModesCodexNoRollout: the session has no rollout yet to confirm a change by.

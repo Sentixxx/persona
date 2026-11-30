@@ -594,6 +594,7 @@ func (h *Hub) withMachine(fn func(http.ResponseWriter, *http.Request, *Machine))
 			writeErrCode(w, http.StatusGone, "conversation_deleted", i18n.Err("assistant-conversation_delete.deleted"))
 			return
 		}
+		w = apierr.WithMachine(w, m.name())
 		if sid := r.PathValue("sid"); sid != "" {
 			w = &conversationResponseWriter{ResponseWriter: w, machine: m, id: sid, header: w.Header().Clone()}
 		}
@@ -603,7 +604,9 @@ func (h *Hub) withMachine(fn func(http.ResponseWriter, *http.Request, *Machine))
 
 func callErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, errManagerOffline) { // the manager that carries the machine is not there (devices_link.go)
-		writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+		body := apierr.CodeBody(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+		apierr.AttachMachineUserMessage(w, body, "apierr-apierr.manager_offline_machine", "apierr-apierr.manager_offline")
+		writeErrorBody(w, http.StatusServiceUnavailable, body)
 		return
 	}
 	apierr.Call(w, err)
@@ -611,6 +614,7 @@ func callErr(w http.ResponseWriter, err error) {
 
 // callNode relays a raw JSON result and keeps each caller's timeout and error mapping.
 func (h *Hub) callNode(w http.ResponseWriter, r *http.Request, m *Machine, method string, params any, timeout time.Duration, outdated string, args i18n.Args, handle ...func(error) bool) (json.RawMessage, bool) {
+	w = apierr.WithMachine(w, m.name())
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	if strings.HasPrefix(method, "git.") {

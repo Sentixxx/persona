@@ -105,6 +105,24 @@ describe("readable hub errors", () => {
     expect(isTransient(error)).toBe(true);
   });
 
+  it("prefers the hub's localized user_message on 5xx and keeps HTTP status and request ID as secondary details", async () => {
+    const um = "Studio couldn’t complete this request. Check the Agent or terminal on Studio, then try again.";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      code: "internal", error: "Request failed", detail: "private diagnostic", machine_name: "Studio", user_message: um,
+    }), { status: 502, headers: { "X-Request-Id": "84907326" } })));
+    const err = await api("/sessions/m1/s1/modes", { method: "POST", json: { permission_mode: "bypassPermissions" }, token: "test-token" }).catch((e: unknown) => e);
+    expect(errorText(err)).toBe(`${um} (HTTP 502, 84907326)`);
+    expect(errorText(err)).not.toContain("private diagnostic");
+
+    // Without X-Request-Id, include only HTTP status as secondary detail.
+    const noReq = new ApiError(503, "offline", { code: "node_unreachable", delivered: "none", user_message: "Studio is offline." });
+    expect(errorText(noReq)).toBe("Studio is offline. (HTTP 503)");
+
+    // Computer-named 409 mode refusal uses user_message directly without appending HTTP status.
+    const mode409 = new ApiError(409, "not running", { code: "modes_not_running", user_message: "This Agent on Studio has exited. Resume it first, then switch its permission mode." }, true, "req-2");
+    expect(errorText(mode409)).toBe("This Agent on Studio has exited. Resume it first, then switch its permission mode.");
+  });
+
   it.each(["", "HTTP 500"])("keeps a bare status only once: %s", (message) => {
     expect(errorText(new ApiError(500, message, {}, false))).toBe(t("lib-api.server_error", { detail: "HTTP 500" }));
   });

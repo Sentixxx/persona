@@ -100,6 +100,7 @@ type sessionState struct {
 	PlanThen        string `json:"plan_then,omitempty"`
 	AppMode         string `json:"app_mode,omitempty"`
 	AppModeExplicit bool   `json:"app_mode_explicit,omitempty"`
+	AppModeAt       int64  `json:"app_mode_at,omitempty"`
 	AutoDegraded    bool   `json:"auto_degraded,omitempty"`
 	AppEffort       string `json:"app_effort,omitempty"`
 	// DesktopPendingModel / DesktopPendingEffort: requested initial Codex App settings still awaiting the owning

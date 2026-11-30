@@ -565,6 +565,10 @@ function hubWorded(e: ApiError): boolean {
 
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) {
+    // Prefer the hub's localized, computer-named explanation when provided (5xx computer calls & mode refusals),
+    // keeping HTTP status and X-Request-Id as secondary detail on 5xx.
+    const um = typeof e.body.user_message === "string" ? e.body.user_message.trim() : "";
+    if (um) return e.status >= 500 && e.status < 600 ? `${um} (HTTP ${e.status}${e.requestId ? `, ${e.requestId}` : ""})` : um;
     const business = businessFailureText(e);
     if (business) return business;
     // Keep both the status and the original reason for diagnostics and existing error-specific explanations.

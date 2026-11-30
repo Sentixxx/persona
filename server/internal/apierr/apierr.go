@@ -84,6 +84,76 @@ type ErrorNoter interface {
 	NoteError(status int, body map[string]any)
 }
 
+// MachineNamer is a ResponseWriter carrying the display name of the computer a request targets.
+type MachineNamer interface {
+	MachineName() string
+}
+
+type machineWriter struct {
+	http.ResponseWriter
+	name string
+}
+
+func (w machineWriter) MachineName() string         { return w.name }
+func (w machineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// WithMachine attaches a target computer's display name to w so apierr.Call, CallStatusBody and
+// AttachMachineUserMessage can include it in machine_name and user_message without breaking ResponseWriter unwrapping.
+func WithMachine(w http.ResponseWriter, name string) http.ResponseWriter {
+	name = strings.TrimSpace(name)
+	if w == nil || name == "" {
+		return w
+	}
+	return machineWriter{ResponseWriter: w, name: name}
+}
+
+func machineOfWriter(w http.ResponseWriter) string {
+	for range 16 {
+		if w == nil {
+			return ""
+		}
+		if m, ok := w.(MachineNamer); ok {
+			if name := strings.TrimSpace(m.MachineName()); name != "" {
+				return name
+			}
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return ""
+		}
+		w = u.Unwrap()
+	}
+	return ""
+}
+
+// AttachMachineUserMessage populates user_message (and machine_name when w names a computer) on body in w's language,
+// using namedKey (with {machine}) when a computer display name is known and genericKey otherwise.
+func AttachMachineUserMessage(w http.ResponseWriter, body map[string]any, namedKey, genericKey string) {
+	if body == nil {
+		return
+	}
+	machine := machineOfWriter(w)
+	if machine == "" {
+		machine, _ = body["machine_name"].(string)
+	}
+	if machine != "" {
+		if cur, _ := body["machine_name"].(string); cur == "" {
+			body["machine_name"] = machine
+		}
+	}
+	if cur, _ := body["user_message"].(string); cur != "" {
+		return
+	}
+	l := i18n.OfWriter(w)
+	if machine != "" && namedKey != "" {
+		body["user_message"] = i18n.T(l, namedKey, i18n.Args{"machine": machine})
+		return
+	}
+	if genericKey != "" {
+		body["user_message"] = i18n.T(l, genericKey)
+	}
+}
+
 // NoteError tells the first writer in w's Unwrap chain that takes note of errors (ErrorNoter) that body goes out with
 // status. For a body the caller built itself and writes as bytes; WriteBody notes its own.
 func NoteError(w http.ResponseWriter, status int, body map[string]any) {
@@ -265,7 +335,68 @@ func CallStatusBody(w http.ResponseWriter, status int, err error) map[string]any
 	} else if !hubWords(code) {
 		localizeFailure(body, status, err, i18n.OfWriter(w))
 	}
+	attachCallUserMessage(w, status, code, err, body)
 	return body
+}
+
+var modesMachineUserKeys = map[string]string{
+	proto.CodeModesNotRunning:        "apierr-apierr.modes_not_running_machine",
+	proto.CodeModesOnComputer:        "apierr-apierr.modes_on_computer_machine",
+	proto.CodeModesProcessUnknown:    "apierr-apierr.modes_process_unknown_machine",
+	proto.CodeModesBypassUnavailable: "apierr-apierr.modes_bypass_unavailable_machine",
+	proto.CodeModesNoComposer:        "apierr-apierr.modes_no_composer_machine",
+	proto.CodeModesTUIFailed:         "apierr-apierr.modes_tui_failed_machine",
+}
+
+func attachCallUserMessage(w http.ResponseWriter, status int, code string, err error, body map[string]any) {
+	machine := machineOfWriter(w)
+	if machine == "" {
+		machine, _ = body["machine_name"].(string)
+	}
+	if machine != "" {
+		if cur, _ := body["machine_name"].(string); cur == "" {
+			body["machine_name"] = machine
+		}
+	}
+	if cur, _ := body["user_message"].(string); cur != "" {
+		return
+	}
+	if msg := callUserMessage(i18n.OfWriter(w), status, code, err, body, machine); msg != "" {
+		body["user_message"] = msg
+	}
+}
+
+func callUserMessage(l i18n.Lang, status int, code string, err error, body map[string]any, machine string) string {
+	// Computer-named mode refusals (409) carry a user-facing explanation naming the computer.
+	if machine != "" && body["partial"] != true {
+		if key := modesMachineUserKeys[code]; key != "" {
+			return i18n.T(l, key, i18n.Args{"machine": machine})
+		}
+	}
+	if status < 500 {
+		return ""
+	}
+	base := ""
+	switch {
+	case body["partial"] == true:
+		base = "apierr-apierr.computer_partial_failed"
+	case errors.Is(err, ErrOffline) || (code == "node_unreachable" && body["delivered"] == "none"):
+		base = "apierr-apierr.computer_offline"
+	case code == "node_unreachable":
+		base = "apierr-apierr.computer_unreachable"
+	case code == "timeout":
+		base = "apierr-apierr.computer_timeout"
+	case code == "delivery_unknown" || body["delivered"] == "unknown":
+		base = "apierr-apierr.computer_delivery_unknown"
+	case code == proto.CodeTerminalNotReady:
+		base = "apierr-apierr.computer_terminal_not_ready"
+	default:
+		base = "apierr-apierr.computer_failed"
+	}
+	if machine != "" {
+		return i18n.T(l, base, i18n.Args{"machine": machine})
+	}
+	return i18n.T(l, base+"_here")
 }
 
 // LocalizedBody preserves all machine-readable outcome fields while translating a known failure summary.
@@ -303,6 +434,8 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			key = "rpc-errors.modes_partial_dialog_open"
 		case proto.CodeNodeOutdated:
 			key = "rpc-errors.modes_partial_node_outdated"
+		case proto.CodeModesBypassUnavailable:
+			key = "rpc-errors.modes_bypass_unavailable"
 		default:
 			key = "rpc-errors.modes_partial_failed"
 		}
@@ -329,14 +462,38 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			}
 		}
 	}
-	if key == "" {
+	changed := false
+	if key != "" {
+		translated := i18n.T(l, key, args)
+		if cur, _ := m["error"].(string); cur != translated {
+			m["error"] = translated
+			changed = true
+		}
+	}
+	if curUM, _ := m["user_message"].(string); curUM != "" {
+		machine, _ := m["machine_name"].(string)
+		nextUM := ""
+		if code == "assistant_offline" {
+			if machine != "" {
+				nextUM = i18n.T(l, "apierr-apierr.manager_offline_machine", i18n.Args{"machine": machine})
+			} else {
+				nextUM = i18n.T(l, "apierr-apierr.manager_offline")
+			}
+		} else {
+			statusHint := 502
+			if _, ok := modesMachineUserKeys[code]; ok && m["partial"] != true {
+				statusHint = http.StatusConflict
+			}
+			nextUM = callUserMessage(l, statusHint, code, nil, m, machine)
+		}
+		if nextUM != "" && nextUM != curUM {
+			m["user_message"] = nextUM
+			changed = true
+		}
+	}
+	if !changed {
 		return body
 	}
-	translated := i18n.T(l, key, args)
-	if cur, _ := m["error"].(string); cur == translated {
-		return body
-	}
-	m["error"] = translated
 	out, err := json.Marshal(m)
 	if err != nil {
 		return body
@@ -407,8 +564,8 @@ var rpcFailureKeys = map[string]string{
 	// words, naming the launcher, stay in detail
 	proto.CodeLauncherKindMissing:  "rpc-errors.launcher_kind_missing",
 	proto.CodeLauncherIncompatible: "rpc-errors.launcher_incompatible",
-	"assistant_in_doubt":          "rpc-errors.in_doubt",
-	"delivery_unknown":            "rpc-errors.in_doubt",
+	"assistant_in_doubt":           "rpc-errors.in_doubt",
+	"delivery_unknown":             "rpc-errors.in_doubt",
 	// queued messages sent now (#6088)
 	"nothing_queued":        "rpc-errors.nothing_queued",
 	"send_now_unsupported":  "rpc-errors.send_now_unsupported",
@@ -446,10 +603,14 @@ var rpcFailureKeys = map[string]string{
 	"push_failed":         "rpc-errors.push_failed",
 	"fetch_failed":        "rpc-errors.fetch_failed",
 	// session.modes (node/modes.go, #1843)
-	proto.CodeModesOnComputer:     "rpc-errors.modes_on_computer",
-	proto.CodeModesNotRunning:     "rpc-errors.modes_not_running",
-	proto.CodeModesUnsupported:    "rpc-errors.modes_unsupported",
-	proto.CodeEffortChangePending: "rpc-errors.effort_change_pending",
+	proto.CodeModesOnComputer:        "rpc-errors.modes_on_computer",
+	proto.CodeModesNotRunning:        "rpc-errors.modes_not_running",
+	proto.CodeModesUnsupported:       "rpc-errors.modes_unsupported",
+	proto.CodeModesProcessUnknown:    "rpc-errors.modes_process_unknown",
+	proto.CodeModesBypassUnavailable: "rpc-errors.modes_bypass_unavailable",
+	proto.CodeModesNoComposer:        "rpc-errors.modes_no_composer",
+	proto.CodeModesTUIFailed:         "rpc-errors.modes_tui_failed",
+	proto.CodeEffortChangePending:    "rpc-errors.effort_change_pending",
 	// session.modes on a Codex on the terminal route (node/codex_terminal_modes.go, #12572); the refusal is Codex's words
 	proto.CodeModesCodexVersion:     "rpc-errors.modes_codex_version",
 	proto.CodeModesCodexNoRollout:   "rpc-errors.modes_codex_no_rollout",
@@ -753,6 +914,8 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 			key = "rpc-errors.modes_partial_dialog_open"
 		case proto.CodeNodeOutdated:
 			key = "rpc-errors.modes_partial_node_outdated"
+		case proto.CodeModesBypassUnavailable:
+			key = "rpc-errors.modes_bypass_unavailable"
 		default:
 			key = "rpc-errors.modes_partial_failed"
 		}
