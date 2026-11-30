@@ -69,9 +69,9 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
           </span>
         ))}
         <span className="hidden shrink-0 font-mono text-[11px] text-ink-3 sm:inline">
-          · d{n.depth}/{n.policy.max_depth} ·{" "}
-          {n.workspace.mode === "isolated_worktree" ? `wt:${n.workspace.branch || "isolated"}` : "shared_ro"}
-          {n.workspace.dirty ? " · uncommitted" : ""}
+          · 层级 {n.depth}/{n.policy.max_depth} ·{" "}
+          {n.workspace.mode === "isolated_worktree" ? `工作树:${n.workspace.branch || "隔离"}` : "只读共享"}
+          {n.workspace.dirty ? " · 未提交" : ""}
         </span>
       </div>
       <Button
@@ -79,7 +79,7 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
         size="sm"
         onClick={() => navigate({ name: "module", module: "session-tree", base: "session-tree", path: segments })}
       >
-        Board{childCount > 0 ? ` (${childCount})` : ""}
+        看板{childCount > 0 ? ` (${childCount})` : ""}
       </Button>
     </div>
   );

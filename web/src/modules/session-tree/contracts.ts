@@ -176,10 +176,10 @@ export interface KanbanColumnSpec {
 
 /** Multica-style Kanban columns mapped cleanly onto homogeneous Session states. */
 export const KANBAN_COLUMNS: readonly KanbanColumnSpec[] = [
-  { id: "active", label: "In Progress", targetState: "active", states: ["active"] },
-  { id: "waiting", label: "Waiting", targetState: "waiting", states: ["waiting"] },
-  { id: "in_review", label: "In Review", targetState: "in_review", states: ["in_review", "needs_you"] },
-  { id: "done", label: "Done", targetState: "completed", states: ["completed", "failed", "canceled"] },
+  { id: "active", label: "进行中", targetState: "active", states: ["active"] },
+  { id: "waiting", label: "等待中", targetState: "waiting", states: ["waiting"] },
+  { id: "in_review", label: "待审查", targetState: "in_review", states: ["in_review", "needs_you"] },
+  { id: "done", label: "已完成", targetState: "completed", states: ["completed", "failed", "canceled"] },
 ];
 
 export function columnForState(state: SessionTreeState): KanbanColumnId {
