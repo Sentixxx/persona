@@ -49,7 +49,7 @@ interface Pending {
   reject: (e: unknown) => void;
 }
 const calls: Pending[] = [];
-const listeners = new Map<string, (e: ItemsEvent) => void>();
+const listeners = new Map<string, { items?: (e: ItemsEvent) => void; reconnected?: () => void }>();
 
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
@@ -57,9 +57,9 @@ vi.mock("../../lib/api", async (orig) => ({
 }));
 vi.mock("../../lib/store", async (orig) => ({
   ...(await orig<typeof import("../../lib/store")>()),
-  listenSession: (mid: string, sid: string, h: { items?: (e: ItemsEvent) => void }) => {
+  listenSession: (mid: string, sid: string, h: { items?: (e: ItemsEvent) => void; reconnected?: () => void }) => {
     const k = `${mid}/${sid}`;
-    if (h.items) listeners.set(k, h.items);
+    listeners.set(k, h);
     return () => { listeners.delete(k); };
   },
   send: () => {},
@@ -137,7 +137,7 @@ describe("large-byte WS chunk transition protection", () => {
   it("routes large-byte WS chunks (< 100 items) through startTransition without regressing small live pushes", async () => {
     render("ws-large");
     await answer(["/m/ws-large/items?", "turns=2"], { items: [item("i1", 1, "init")], has_more: false, to_seq: 1 });
-    const push = listeners.get("m/ws-large")!;
+    const push = listeners.get("m/ws-large")?.items!;
     expect(push).toBeDefined();
 
     // Small incremental WS item stays synchronous (does not invoke startTransition).
@@ -199,7 +199,7 @@ describe("skipsCached and empty full replacement replaceEpoch", () => {
     });
     render("skip-ws");
     expect(shown.replaceEpoch).toBe(0);
-    const push = listeners.get("m/skip-ws")!;
+    const push = listeners.get("m/skip-ws")?.items!;
     expect(push).toBeDefined();
 
     act(() => push({
@@ -263,5 +263,155 @@ describe("loadEarlier startTransition and earlierPage synchronization", () => {
     act(() => transitionSpy.flush());
     expect(shown.items.map((i) => i.id)).toEqual([...bigOlder.map((i) => i.id), "cur-200", "cur-201"]);
     expect(shown.earlierPage).toBe(returnedPage);
+  });
+});
+
+describe("degraded partial fallback generation protection", () => {
+  it("preserves committed items and history when commitPage receives a partial older-generation fallback", async () => {
+    render("partial-old-gen");
+    await answer(["/m/partial-old-gen/items?", "turns=2"], {
+      items: [item("new-200", 200, "latest question", "user"), item("new-201", 201, "latest reply")],
+      history: "gen-new",
+      has_more: true,
+      to_seq: 201,
+    });
+    expect(shown.history).toBe("gen-new");
+    expect(shown.replaceEpoch).toBe(0);
+    expect(shown.notLive).toBe(false);
+
+    // Reconnect triggers a refresh readPage(false) that times out on the node and falls back to an older
+    // Postgres generation marked partial: true.
+    const h = listeners.get("m/partial-old-gen")!;
+    act(() => h.reconnected?.());
+    await answer(["/m/partial-old-gen/items?", "turns=2"], {
+      items: [item("ancient-10", 10, "old question", "user"), item("ancient-11", 11, "old reply")],
+      history: "gen-old",
+      has_more: true,
+      to_seq: 11,
+      partial: true,
+    });
+
+    // Must keep the current transcript and generation without wiping, bumping replaceEpoch, or jumping back.
+    expect(shown.items.map((i) => i.id)).toEqual(["new-200", "new-201"]);
+    expect(shown.history).toBe("gen-new");
+    expect(shown.replaceEpoch).toBe(0);
+    expect(shown.partial).toBe(true);
+    expect(shown.notLive).toBe(true);
+
+    // Queued gap fill queries after the preserved gen-new cursor (201), not the stale gen-old cursor (11).
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    expect(calls.some((c) => c.url.includes("after_seq=201"))).toBe(true);
+
+    // A partial cross-generation pull must also not trigger rewritten() or wipe items.
+    await answer(["/m/partial-old-gen/items?", "after_seq=201"], {
+      items: [item("ancient-11", 11, "old reply")],
+      history: "gen-old",
+      to_seq: 11,
+      partial: true,
+    });
+    expect(shown.items.map((i) => i.id)).toEqual(["new-200", "new-201"]);
+    expect(shown.history).toBe("gen-new");
+    expect(shown.replacing).toBe(false);
+    expect(shown.notLive).toBe(true);
+  });
+
+  it("does not loop rewritten() or wipe items when a rewrite readPage receives a stale partial fallback", async () => {
+    render("partial-rewrite-fallback");
+    await answer(["/m/partial-rewrite-fallback/items?", "turns=2"], {
+      items: [item("cur-50", 50, "current turn", "user"), item("cur-51", 51, "current reply")],
+      history: "gen-2",
+      has_more: true,
+      to_seq: 51,
+    });
+
+    // Authoritative WS push announces gen-3 -> enters replacing mode while keeping gen-2 visible.
+    const push = listeners.get("m/partial-rewrite-fallback")?.items!;
+    act(() => push({
+      machine_id: "m",
+      session_id: "partial-rewrite-fallback",
+      items: [item("next-1", 1, "gen3 live")],
+      history: "gen-3",
+      to_seq: 1,
+    }));
+    expect(shown.replacing).toBe(true);
+    expect(shown.items.map((i) => i.id)).toEqual(["cur-50", "cur-51"]);
+
+    // Rewrite readPage falls back to stale gen-1 partial page: must not loop readPage or wipe items.
+    await answer(["/m/partial-rewrite-fallback/items?", "turns=2"], {
+      items: [item("old-1", 1, "stale gen1")],
+      history: "gen-1",
+      has_more: false,
+      to_seq: 1,
+      partial: true,
+    });
+    expect(calls).toHaveLength(0);
+    expect(shown.replacing).toBe(false);
+    expect(shown.partial).toBe(true);
+    expect(shown.notLive).toBe(true);
+    expect(shown.items.map((i) => i.id)).toEqual(["cur-50", "cur-51"]);
+    expect(shown.history).toBe("gen-2");
+
+    // Restored covered cursor schedules gap fill; once the node recovers with authoritative gen-3, it rewrites cleanly.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    await answer(["/m/partial-rewrite-fallback/items?", "after_seq=51"], {
+      items: [],
+      history: "gen-3",
+      to_seq: 1,
+    });
+    expect(shown.replacing).toBe(true);
+    await answer(["/m/partial-rewrite-fallback/items?", "turns=2"], {
+      items: [item("next-1", 1, "gen3 authoritative")],
+      history: "gen-3",
+      has_more: false,
+      to_seq: 1,
+    });
+    expect(shown.replacing).toBe(false);
+    expect(shown.partial).toBe(false);
+    expect(shown.notLive).toBe(false);
+    expect(shown.history).toBe("gen-3");
+    expect(shown.items.map((i) => i.id)).toEqual(["next-1"]);
+  });
+});
+
+describe("atomic replaceEpoch with startTransition in onItems", () => {
+  it("defers replaceEpoch and hasMore inside the same startTransition as setItems for large skipping WS replays", async () => {
+    writeMemoryPage(feedCacheScope(), {
+      machineID: "m",
+      sessionID: "skip-ws-large",
+      items: [item("old-1", 1), item("old-2", 2)],
+      hasMore: false,
+    });
+    render("skip-ws-large");
+    expect(shown.replaceEpoch).toBe(0);
+    expect(shown.hasMore).toBe(false);
+    expect(shown.items.map((i) => i.id)).toEqual(["old-1", "old-2"]);
+
+    const push = listeners.get("m/skip-ws-large")?.items!;
+    expect(push).toBeDefined();
+
+    transitionSpy.defer = true;
+    const bigReplay = Array.from({ length: 8 }, (_, idx) => item(`big-new-${idx}`, 60 + idx, "b".repeat(10_000)));
+    expect(isLargeItemsBatch(bigReplay)).toBe(true);
+
+    act(() => push({
+      machine_id: "m",
+      session_id: "skip-ws-large",
+      items: bigReplay,
+      has_more: true,
+      from_seq: 60,
+      to_seq: 67,
+    }));
+
+    // Before the transition commits, replaceEpoch, hasMore, and items must all remain unchanged so
+    // ChatView cannot prematurely consume historyRewritten on stale items.
+    expect(shown.replaceEpoch).toBe(0);
+    expect(shown.hasMore).toBe(false);
+    expect(shown.items.map((i) => i.id)).toEqual(["old-1", "old-2"]);
+
+    // Flushing the transition commits replaceEpoch, hasMore, and the new items atomically together.
+    act(() => transitionSpy.flush());
+    expect(shown.replaceEpoch).toBe(1);
+    expect(shown.hasMore).toBe(true);
+    expect(shown.items.map((i) => i.id)).toEqual(bigReplay.map((i) => i.id));
   });
 });

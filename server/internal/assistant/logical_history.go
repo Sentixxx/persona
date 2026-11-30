@@ -306,7 +306,13 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			}
 			return page, logicalRefusal(ctx, "missing_generation")
 		}
-		if err := st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, source.History); err != nil {
+		if source.Partial {
+			// Never let a degraded durable fallback overwrite a segment's observed source
+			// generation or project items from a mismatched/stale generation.
+			if seg.SourceHistory != "" && source.History != seg.SourceHistory {
+				return page, logicalRefusal(ctx, "unavailable")
+			}
+		} else if err := st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, source.History); err != nil {
 			return page, err
 		}
 		strictQueried++

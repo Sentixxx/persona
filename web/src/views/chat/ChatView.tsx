@@ -85,7 +85,7 @@ import { mediaMatches, NARROW, NO_HOVER, PHONE, SHORT, useFinePointer, useMedia 
 import { UserBubble } from "./SegmentView";
 import { LatestMessageTime } from "./latest-message-time";
 import { scrollsAFold } from "./fold-scroll";
-import { CommentMarks } from "./CommentMarks";
+import type { CommentMarks as CommentMarksComponent } from "./CommentMarks";
 import { isWorker, recordTeam, shownWorker, teamPanelOf, teamWorkers, useTeamReveal, workerCount } from "../../lib/team";
 import { hubSides, isSide, sidesAmong, SESSIONS_SIDE_FOLD_FEATURE } from "../../lib/side-fold";
 import { doneSideAsk, shownSide, sidesPanelOf, toggleSides, useSideAsk } from "../../lib/side-panel";
@@ -197,6 +197,7 @@ const BotmuxComposerNotes = lazy(() => import("./BotmuxMessages").then((m) => ({
 const StoppedAgentLine = lazy(() => import("./StoppedAgentLine").then((m) => ({ default: m.StoppedAgentLine })));
 const CodexReadOnlyLine = lazy(() => import("./CodexReadOnlyLine").then((m) => ({ default: m.CodexReadOnlyLine })));
 const ChatNavRail = lazy(() => import("./ChatNavRail").then((m) => ({ default: m.ChatNavRail })));
+const CommentMarks = lazy(() => import("./CommentMarks").then((m) => ({ default: m.CommentMarks })));
 const TranscriptWindowPager = lazy(() => import("./TranscriptWindowPager"));
 // Recovery cards are rare: their rendering and words load only when the session actually carries a fallback record.
 const ModelFallbackCard = lazy(() => import("./ModelFallbackCard").then((m) => ({ default: m.ModelFallbackCard })));
@@ -1067,19 +1068,27 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const firstLiveSeq = earlier.liveItems[0]?.seq ?? Infinity;
   const liveFront = useRef(firstLiveSeq);
   liveFront.current = firstLiveSeq;
-  const historyScope = `${sessionKey}/${tr.history ?? ""}/${windowKey ?? 0}`;
-  const historyScopeNow = useRef(historyScope);
-  historyScopeNow.current = historyScope;
+  const historyScope = `${sessionKey}/${windowKey ?? 0}`;
+  const historyNow = tr.history ?? "";
+  const scopeNow = useRef({ scope: historyScope, history: historyNow });
+  scopeNow.current = { scope: historyScope, history: historyNow };
   const settledHistory = useRef<{ session: string; history: string; replaceEpoch: number }>({
     session: sessionKey,
-    history: tr.history ?? "",
+    history: historyNow,
     replaceEpoch: tr.replaceEpoch ?? 0,
   });
   const suppressAutoEarlier = useRef(false);
   type HistoryScrollAnchor = {
-    el: HTMLDivElement; scope: string; front: ReturnType<typeof visibleHistoryFront>;
+    el: HTMLDivElement; scope: string; history: string; front: ReturnType<typeof visibleHistoryFront>;
     h: number; top: number; readers: number; pages: Set<symbol>;
   };
+  const matchAnchor = (el: HTMLDivElement, { scope, history }: { scope: string; history: string }) => {
+    const a = before.current;
+    if (!a || a.el !== el || a.scope !== scope || (a.history && history && a.history !== history)) return null;
+    if (!a.history && history) a.history = history;
+    return a;
+  };
+  const fitsViewport = (el: HTMLDivElement) => el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 1;
   const before = useRef<HistoryScrollAnchor | null>(null);
   const projectedPages = useRef<(symbol | undefined)[]>([]);
   const loadWithScrollAnchor = useCallback(async (load: () => Promise<symbol | undefined>) => {
@@ -1087,13 +1096,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!el) { await load(); return; }
     // Scroll, search and the rail may all wait for the same page. A join can establish the anchor
     // if the read had none, and a caller returning early must not clear it for the others.
-    if (before.current?.el !== el || before.current.scope !== historyScopeNow.current) {
-      before.current = {
-        el, scope: historyScopeNow.current, front: visibleHistoryFront(el, liveFront.current),
-        h: el.scrollHeight, top: el.scrollTop, readers: 0, pages: new Set(),
-      };
-    }
-    const saved = before.current;
+    const cur = scopeNow.current;
+    const saved = matchAnchor(el, cur) ?? (before.current = {
+      el, ...cur, front: visibleHistoryFront(el, liveFront.current),
+      h: el.scrollHeight, top: el.scrollTop, readers: 0, pages: new Set(),
+    });
     saved.readers++;
     try {
       const page = await load();
@@ -1154,71 +1161,69 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const { projectedLivePage, projectedOtherPage } = earlier;
     projectedPages.current = [projectedLivePage, projectedOtherPage];
     const prevHistory = settledHistory.current;
-    const nextHistory = tr.history ?? "";
+    const nextHistory = historyNow;
     const nextReplaceEpoch = tr.replaceEpoch ?? 0;
     const historyRewritten = prevHistory.session === sessionKey && (
       (prevHistory.history !== "" && nextHistory !== "" && prevHistory.history !== nextHistory) ||
       nextReplaceEpoch !== prevHistory.replaceEpoch
     );
     settledHistory.current = { session: sessionKey, history: nextHistory, replaceEpoch: nextReplaceEpoch };
-    let saved = before.current;
-    if (saved && (saved.el !== el || saved.scope !== historyScope)) {
-      before.current = saved = null;
-    }
+    let saved = matchAnchor(el, scopeNow.current);
+    if (!saved) before.current = null;
+    const liveCommitted = Boolean(saved && projectedLivePage !== undefined && saved.pages.delete(projectedLivePage));
+    const otherCommitted = Boolean(saved && projectedOtherPage !== undefined && saved.pages.delete(projectedOtherPage));
+    const pinEnd = () => {
+      el.scrollTop = el.scrollHeight;
+      if (tr.items.length) first.current = false;
+    };
+    const findLine = (line: string) =>
+      el.querySelector(`[data-line="${typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(line) : line.replace(/["\\]/g, "\\$&")}"]`)?.firstElementChild;
+    const alignRow = (row: Element, offset: number) => {
+      el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - offset;
+    };
     const front = saved && visibleHistoryFront(el, firstLiveSeq);
     const prepended = saved && front && (front.live < saved.front.live || front.stretch < saved.front.stretch ||
       (front.stretch === saved.front.stretch && front.stretchSeq < saved.front.stretchSeq));
     if (historyRewritten || prepended) {
-      before.current = null;
+      if (historyRewritten || (!saved!.readers && !saved!.pages.size)) before.current = null;
       if (historyRewritten) suppressAutoEarlier.current = true;
       if (atEnd.current || first.current) {
-        el.scrollTop = el.scrollHeight;
-        lastTop.current = el.scrollTop;
-        if (tr.items.length) first.current = false;
+        pinEnd();
       } else {
         const savedAnchor = readingAnchor.current?.session === sessionKey ? readingAnchor.current : null;
-        const escapedLine = savedAnchor ? (typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(savedAnchor.line) : savedAnchor.line.replace(/["\\]/g, "\\$&")) : "";
-        const anchorRow = savedAnchor && el.querySelector(`[data-line="${escapedLine}"]`)?.firstElementChild;
+        const anchorRow = savedAnchor && findLine(savedAnchor.line);
         if (savedAnchor && anchorRow) {
-          el.scrollTop += anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top - savedAnchor.offset;
-          lastTop.current = el.scrollTop;
+          alignRow(anchorRow, savedAnchor.offset);
           if (historyRewritten) land(anchorRow, savedAnchor.offset);
         } else if (saved && !historyRewritten) {
           el.scrollTop = saved.top + (el.scrollHeight - saved.h);
         } else {
-          // The replacement page no longer contains the previous anchor (e.g. shortened to latest turns or rewound).
-          // Settle cleanly at the end so a browser-clamped scrollTop (< 300) cannot trigger cascading upward paging.
           follow(true);
-          el.scrollTop = el.scrollHeight;
-          lastTop.current = el.scrollTop;
-          if (tr.items.length) first.current = false;
+          pinEnd();
         }
+      }
+      lastTop.current = el.scrollTop;
+      if (!historyRewritten && saved && front && before.current === saved) {
+        saved.front = front;
+        saved.h = el.scrollHeight;
+        saved.top = el.scrollTop;
       }
       return;
     }
-    if (saved) {
-      const livePageCommitted = projectedLivePage !== undefined && saved.pages.delete(projectedLivePage);
-      const otherPageCommitted = projectedOtherPage !== undefined && saved.pages.delete(projectedOtherPage);
-      // The committed page can be wholly outside the rendered stretch. In that case there is no
-      // prepend to offset, but the page still settles the anchor.
-      if ((livePageCommitted || otherPageCommitted) && !saved.readers && !saved.pages.size) before.current = saved = null;
-    }
+    if (saved && (liveCommitted || otherCommitted) && !saved.readers && !saved.pages.size) before.current = saved = null;
     const place = kept.current.place;
-    // the line it was at, `offset` under the view's top again; until that line comes in, the chat opens at its end as
-    // it always does (and goes to the line once it is there)
-    const row = place && el.querySelector(`[data-line="${CSS.escape(place.line!)}"]`)?.firstElementChild;
+    const row = place && findLine(place.line!);
     if (place && row) {
       before.current = null;
       kept.current.place = undefined;
-      el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - place.offset;
+      alignRow(row, place.offset);
       first.current = false;
       follow(false);
       land(row, place.offset);
       return;
     }
     if (atEnd.current || first.current) {
-      el.scrollTop = el.scrollHeight;
-      if (tr.items.length) first.current = false;
+      pinEnd();
     } else if (!saved && (!readingAnchor.current || readingAnchor.current.session !== sessionKey)) {
       captureReadingAnchor(el);
     }
@@ -1228,7 +1233,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       saved.h = el.scrollHeight;
       saved.top = el.scrollTop;
     }
-  }, [tr.items, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, pending, outbox, tr.streaming, interactions.length, historyScope, firstLiveSeq, sessionKey, tr.history, tr.replaceEpoch, follow, land, captureReadingAnchor]);
+  }, [tr.items, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, pending, outbox, tr.streaming, interactions.length, historyScope, historyNow, firstLiveSeq, sessionKey, tr.replaceEpoch, follow, land, captureReadingAnchor]);
 
   // A card that unfolds (#1124): following holds off for UNFOLD_PAUSE while the clicked row stays where it was on
   // screen (anchoredScroll), then picks up again if the end is still near; a long card opened at the end stays put to
@@ -1408,24 +1413,26 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const loadEarlierNearTop = () => {
     const el = scroller.current;
     if (!el || detached || el.scrollTop >= 300 || !earlier.hasMore || earlier.loadingEarlier || tr.loading || tr.replacing || first.current || suppressAutoEarlier.current || anchor.current) return;
-    const saved = before.current;
-    if (saved && saved.el === el && saved.scope === historyScope && (saved.readers > 0 || saved.pages.size > 0)) return;
+    const saved = matchAnchor(el, scopeNow.current);
+    if (saved && (saved.readers > 0 || saved.pages.size > 0)) return;
+    if (!atEnd.current && !jumping.current && fitsViewport(el)) follow(true);
     void loadWithScrollAnchor(earlier.loadEarlier);
   };
 
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
-    const saved = before.current;
-    if (saved?.el === el && saved.scope === historyScope) saved.top = el.scrollTop;
+    const saved = matchAnchor(el, scopeNow.current);
+    if (saved) saved.top = el.scrollTop;
     const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
     const delta = el.scrollTop - lastTop.current;
     lastTop.current = el.scrollTop;
-    if (delta < 0) suppressAutoEarlier.current = false;
+    const nonScrollable = fitsViewport(el);
+    if (delta < 0 && !nonScrollable) suppressAutoEarlier.current = false;
     holdLanding(600);
     if (atEnd.current) {
       if (leavesOnScrollbarDrag({ dragging: dragging.current, delta })) follow(false);
-    } else if (!detached && !anchor.current && !jumping.current && followsAgain({ gap, delta })) follow(true);
+    } else if (!detached && !anchor.current && !jumping.current && (nonScrollable || followsAgain({ gap, delta }))) follow(true);
     captureReadingAnchor(el);
     loadEarlierNearTop();
   };
@@ -2310,7 +2317,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     }
     if (target) landTarget(target, false, beginNavigation());
   }, [beginNavigation, landTarget]);
-  const visitCommentMessage = useCallback<NonNullable<ComponentProps<typeof CommentMarks>["visitMessage"]>>((anchor, flash, active) => {
+  const visitCommentMessage = useCallback<NonNullable<ComponentProps<typeof CommentMarksComponent>["visitMessage"]>>((anchor, flash, active) => {
     const current = beginNavigation();
     landTarget(anchor.item, true, () => current() && active(), { anchor, flash });
   }, [beginNavigation, landTarget]);
@@ -2978,7 +2985,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               </Suspense>
             ) : <ChatTail {...slotPage} />}
           </div>
-          <CommentMarks scroller={scroller} jump={landRow} visitMessage={visitCommentMessage} onAddImages={canCompose && !composerDisabled && !editingLast ? addCommentImages : undefined} />
+          <Suspense fallback={null}><CommentMarks scroller={scroller} jump={landRow} visitMessage={visitCommentMessage} onAddImages={canCompose && !composerDisabled && !editingLast ? addCommentImages : undefined} /></Suspense>
           </ChatActionsContext.Provider>
         </div>
         {/* NavRail uses the natural left gutter beside the centered transcript. */}

@@ -1,8 +1,10 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/conversationlog"
@@ -238,6 +240,101 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 		}
 		if page.Partial {
 			t.Fatalf("expected partial=false when stopping cleanly at truncated segment, got %+v", page)
+		}
+	})
+}
+
+type trackingLogicalStore struct {
+	*memLogicalStore
+	mu       sync.Mutex
+	observed []string
+}
+
+func (m *trackingLogicalStore) ObserveConversationSource(_ context.Context, _, _, history string) error {
+	m.mu.Lock()
+	m.observed = append(m.observed, history)
+	m.mu.Unlock()
+	return nil
+}
+
+func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
+	f := newFakeHub().withMachine()
+	seg := reloadSegment("seg-1", 1, "single-chat", "claude", "claude", "active")
+	seg.SourceHistory = "h2"
+	conv := &db.LogicalConversation{
+		MachineID: "server",
+		SessionID: "single-chat",
+		History:   "logical-h2",
+		Segments:  []conversationlog.Segment{seg},
+	}
+
+	newStore := func() *trackingLogicalStore {
+		return &trackingLogicalStore{
+			memLogicalStore: &memLogicalStore{
+				Store: newMemHistoryStore(),
+				convs: map[[2]string]*db.LogicalConversation{
+					{"server", "single-chat"}: conv,
+				},
+			},
+		}
+	}
+
+	t.Run("refuses mismatched-generation partial fallback without mutating observed source history", func(t *testing.T) {
+		st := newStore()
+		s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+			return map[string]any{
+				"history":  "h1",
+				"partial":  true,
+				"to_seq":   2,
+				"has_more": false,
+				"items": []proto.Item{
+					{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "stale prompt"},
+					{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "stale reply"},
+				},
+			}, nil
+		})
+
+		_, err := s.logicalHistoryPage(t.Context(), st, conv, historyParams{SessionID: "single-chat", Turns: 2})
+		if err == nil {
+			t.Fatal("expected mismatched-generation partial fallback to be refused")
+		}
+		st.mu.Lock()
+		observed := append([]string(nil), st.observed...)
+		st.mu.Unlock()
+		if len(observed) != 0 {
+			t.Fatalf("partial fallback must not call ObserveConversationSource, got %v", observed)
+		}
+	})
+
+	t.Run("serves matching-generation partial fallback without calling ObserveConversationSource", func(t *testing.T) {
+		st := newStore()
+		s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+			return map[string]any{
+				"history":  "h2",
+				"partial":  true,
+				"to_seq":   2,
+				"has_more": false,
+				"items": []proto.Item{
+					{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "current prompt"},
+					{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "current reply"},
+				},
+			}, nil
+		})
+
+		page, err := s.logicalHistoryPage(t.Context(), st, conv, historyParams{SessionID: "single-chat", Turns: 2})
+		if err != nil {
+			t.Fatalf("matching-generation partial fallback failed: %v", err)
+		}
+		if !page.Partial || len(page.Items) != 2 {
+			t.Fatalf("expected partial page with 2 items, got %+v", page)
+		}
+		st.mu.Lock()
+		observed := append([]string(nil), st.observed...)
+		st.mu.Unlock()
+		if len(observed) != 0 {
+			t.Fatalf("partial fallback must not call ObserveConversationSource, got %v", observed)
 		}
 	})
 }

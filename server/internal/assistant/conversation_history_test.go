@@ -1211,3 +1211,141 @@ func TestHistoryPageOmitsFromSeqOnNewestAndBeforePages(t *testing.T) {
 		t.Fatalf("unexpected through_seq page: %+v", foldRange)
 	}
 }
+
+func TestDurableHistoryOnlineSourceFailureRejectsStaleOrDirtyFallback(t *testing.T) {
+	seedStore := func(t *testing.T, st *memHistoryStore, fromSeq, throughSeq int, revision int64, history string) {
+		t.Helper()
+		items := make([]proto.Item, 0, throughSeq-fromSeq)
+		for seq := fromSeq + 1; seq <= throughSeq; seq++ {
+			role := "assistant"
+			if seq%2 == 1 {
+				role = "user"
+			}
+			items = append(items, proto.Item{ID: fmt.Sprintf("%s-%d", history, seq), Seq: seq, Role: role, Kind: proto.KindText, Text: fmt.Sprintf("msg %d", seq)})
+		}
+		if err := st.PutConversationPage(t.Context(), db.ConversationPage{
+			MachineID: "server", SessionID: "main-chat", History: history, Revision: revision,
+			FromSeq: fromSeq, ThroughSeq: throughSeq, Tail: true, Items: items,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setup := func(t *testing.T) (*Service, *fakeHub, *memHistoryStore) {
+		t.Helper()
+		st := newMemHistoryStore()
+		f := newFakeHub().withMachine()
+		s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+		setSettings(t, s, func(cfg *Settings) { cfg.Main = "main-chat" })
+		f.mu.Lock()
+		f.known["main-chat"] = true
+		f.mu.Unlock()
+		return s, f, st
+	}
+
+	t.Run("online node timeout with stale revision returns RPC error and wakes sync", func(t *testing.T) {
+		s, f, st := setup(t)
+		seedStore(t, st, 0, 4, 100, "h1")
+		f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Rev: 250})
+		rpcErr := errors.New("node rpc timed out")
+		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+			return nil, rpcErr
+		})
+
+		raw, handled, err := s.historyCall(t.Context(), "server", DeviceSessionItems, json.RawMessage(`{"session_id":"main-chat","turns":2,"lazy_images":true}`))
+		if !handled || err == nil || len(raw) != 0 {
+			t.Fatalf("expected RPC error instead of stale Postgres fallback: raw=%s handled=%v err=%v", raw, handled, err)
+		}
+		s.history.mu.Lock()
+		wake := s.history.wake
+		s.history.mu.Unlock()
+		if wake == nil || len(wake) == 0 {
+			t.Fatal("expected stale fallback refusal to wake background history sync")
+		}
+	})
+
+	t.Run("online node timeout with dirty history returns RPC error", func(t *testing.T) {
+		s, f, st := setup(t)
+		seedStore(t, st, 0, 4, 100, "h1")
+		f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Rev: 100})
+		s.historySignal("server", "session.items", json.RawMessage(`{"session_id":"main-chat"}`))
+		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+			return nil, errors.New("node rpc timed out")
+		})
+
+		raw, handled, err := s.historyCall(t.Context(), "server", DeviceSessionItems, json.RawMessage(`{"session_id":"main-chat","turns":2,"lazy_images":true}`))
+		if !handled || err == nil || len(raw) != 0 {
+			t.Fatalf("expected RPC error instead of dirty Postgres fallback: raw=%s handled=%v err=%v", raw, handled, err)
+		}
+	})
+
+	t.Run("online node timeout with fresh partial tail still degrades to partial durable page", func(t *testing.T) {
+		s, f, st := setup(t)
+		// Seed only partial tail coverage (seq 3..4, missing 0..2) at the exact live revision.
+		seedStore(t, st, 2, 4, 100, "h1")
+		f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Rev: 100})
+		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+			return nil, errors.New("runtime unavailable")
+		})
+
+		p := readHistory(t, s, "main-chat", map[string]any{"turns": 2, "lazy_images": true})
+		if !p.Partial || len(p.Items) != 2 || p.History != "h1" {
+			t.Fatalf("fresh partial durable fallback failed: %+v", p)
+		}
+	})
+
+	t.Run("offline machine still serves durable partial page even when revision lags or dirty", func(t *testing.T) {
+		s, f, st := setup(t)
+		seedStore(t, st, 0, 4, 100, "h1")
+		f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Rev: 250})
+		s.historySignal("server", "session.items", json.RawMessage(`{"session_id":"main-chat"}`))
+		f.mu.Lock()
+		if f.down == nil {
+			f.down = map[string]bool{}
+		}
+		f.down["server"] = true
+		f.mu.Unlock()
+		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+			return nil, errors.New("machine offline")
+		})
+
+		p := readHistory(t, s, "main-chat", map[string]any{"turns": 2, "lazy_images": true})
+		if !p.Partial || len(p.Items) != 4 || p.History != "h1" {
+			t.Fatalf("offline durable fallback failed: %+v", p)
+		}
+	})
+
+	t.Run("concurrent historyCall and historySignal are race-free", func(t *testing.T) {
+		s, f, st := setup(t)
+		seedStore(t, st, 0, 4, 100, "h1")
+		f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Rev: 250})
+		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+			return nil, errors.New("node rpc timed out")
+		})
+
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 4 {
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				for range 8 {
+					s.historySignal("server", "session.items", json.RawMessage(`{"session_id":"main-chat"}`))
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				for range 8 {
+					raw, handled, err := s.historyCall(t.Context(), "server", DeviceSessionItems, json.RawMessage(`{"session_id":"main-chat","turns":2,"lazy_images":true}`))
+					if !handled || err == nil || len(raw) != 0 {
+						t.Errorf("concurrent stale fallback escaped: raw=%s handled=%v err=%v", raw, handled, err)
+					}
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+	})
+}
