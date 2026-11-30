@@ -142,6 +142,10 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 	if task.RequestGate != "" {
 		result.after = s.requestBlockersForRows(ctx, task, rows)
 	}
+	requireAccepted := task.RequestGate != "" || v2 && todo.RequireAcceptedAfter
+	if task.RequestGate == "" && todo.PartOf != "" && s.hasRequestGate(todo.PartOf) {
+		requireAccepted = true
+	}
 	var last db.TodoBlockerRow
 	for _, row := range rows {
 		if row.LegacyAfter && !enforceLegacyAfter(task, v2) {
@@ -159,11 +163,20 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 		case db.TodoBlockerStateSatisfied:
 			if row.LegacyAfter {
 				if dep, ok := s.todoNow(row.TargetRef); ok {
-					p := prompts.SupervisePrerequisite{ID: dep.ID, Title: dep.Title, Reason: "done",
-						MergedPRs: todoObservedMergedPRs(dep, nil)}
 					if dep.DoneAt == nil {
-						p.Reason = "pr_merged"
+						p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted, v2)
+						if err != nil {
+							return todoReadiness{}, err
+						}
+						if !satisfied {
+							result.after = append(result.after, row.TargetRef)
+							continue
+						}
+						result.prerequisites = append(result.prerequisites, p)
+						continue
 					}
+					p := prompts.SupervisePrerequisite{ID: dep.ID, Title: dep.Title, Reason: "done",
+						MergedPRs: s.observedMergedPRs(ctx, dep, nil)}
 					result.prerequisites = append(result.prerequisites, p)
 				}
 			}

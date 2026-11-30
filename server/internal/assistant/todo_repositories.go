@@ -24,6 +24,12 @@ type todoRepositoryStore interface {
 	SetTodoRepositoryLinks(context.Context, string, string, repository.LinksInput) (repository.TaskSet, error)
 }
 
+// todoRepositoryLinkReceiptStore reads the URLs previously imported or edited on a to-do. Production keeps these
+// receipts to prevent replay from restoring removed links; older test adapters simply have no removal evidence.
+type todoRepositoryLinkReceiptStore interface {
+	TodoRepositoryLinkReceipts(context.Context, string) ([]string, error)
+}
+
 var _ todoRepositoryStore = (*repositorystore.Store)(nil)
 
 type todoPRLinkTitleStore interface {
@@ -180,6 +186,10 @@ func (s *Service) setTodoRepositories(ctx context.Context, id string, in reposit
 	if !ok {
 		return repository.TaskSet{}, repository.Problem("store_unavailable")
 	}
+	before, err := st.TodoRepositories(ctx, id)
+	if err != nil {
+		return repository.TaskSet{}, err
+	}
 	if err := s.importLegacyTodoRepositoryLinks(ctx, id); err != nil {
 		return repository.TaskSet{}, err
 	}
@@ -190,7 +200,11 @@ func (s *Service) setTodoRepositories(ctx context.Context, id string, in reposit
 	if err != nil {
 		return set, err
 	}
-	// Associations carry no task progress and need no in-memory Todo projection.
+	var explicit []repository.LinkInput
+	for _, row := range in.Repositories {
+		explicit = append(explicit, row.Links...)
+	}
+	s.reconcilePRLinkEdit(ctx, id, before, set, explicit)
 	s.todosChanged(ctx)
 	return s.describeTodoRepositories(ctx, set)
 }
@@ -198,6 +212,10 @@ func (s *Service) setTodoRepositoryLinks(ctx context.Context, id, repoID string,
 	st, ok := s.store().(todoRepositoryStore)
 	if !ok {
 		return repository.TaskSet{}, repository.Problem("store_unavailable")
+	}
+	before, err := st.TodoRepositories(ctx, id)
+	if err != nil {
+		return repository.TaskSet{}, err
 	}
 	if err := s.importLegacyTodoRepositoryLinks(ctx, id); err != nil {
 		return repository.TaskSet{}, err
@@ -209,6 +227,7 @@ func (s *Service) setTodoRepositoryLinks(ctx context.Context, id, repoID string,
 	if err != nil {
 		return set, err
 	}
+	s.reconcilePRLinkEdit(ctx, id, before, set, in.Links)
 	s.todosChanged(ctx)
 	return s.describeTodoRepositories(ctx, set)
 }

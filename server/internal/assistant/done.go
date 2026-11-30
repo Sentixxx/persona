@@ -1171,12 +1171,16 @@ func (s *Service) judgeTaskDone(ctx context.Context, t Todo) (taskDoneCheck, err
 	if t.hasStructuredDelivery(brief) {
 		d := t.Delivery
 		if d == nil {
-			bound, err := s.todoRepositoryBindings(ctx, t.ID)
+			delivery, err := s.todoDeliveryPRs(ctx, t)
 			d = &TodoDelivery{State: deliveryNone}
-			if err != nil || len(deliveryPRURLs(t, bound)) > 0 {
+			if err != nil || len(delivery) > 0 {
 				d.State = deliveryPR
 			}
-			if err == nil && len(prerequisiteMergedPRs(t, bound, s.settings(ctx).todosV2On())) > 0 {
+			var merged []string
+			if err == nil {
+				merged, err = s.todoPrerequisiteMergedPRs(ctx, t, s.settings(ctx).todosV2On())
+			}
+			if err == nil && len(merged) > 0 {
 				d.State = deliveryMerged
 			}
 		}

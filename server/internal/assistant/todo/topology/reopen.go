@@ -44,13 +44,7 @@ func (w Write) EditReopening(ctx context.Context, id string, edit db.TodoEdit, p
 			return nil, ErrChanged
 		}
 	}
-	_, err = w.tx.Exec(ctx, `UPDATE todo_blockers AS b
-		SET state = $4, edge_epoch = b.edge_epoch + 1, updated_at = $2,
-		    observed_at = NULL, resolved_at = NULL, wake_pending = false
-		FROM todos AS t
-		WHERE b.todo_id = t.id AND b.target_ref = $1 AND b.kind = 'todo_done' AND b.state = $3
-		  AND t.done_at IS NULL AND COALESCE(t.execution_state, 'idle') IN ('idle', 'queued', 'start_failed')
-		  AND NOT EXISTS (SELECT 1 FROM todo_agents a WHERE a.todo_id = t.id AND a.start_error = '')`, id, w.at, BlockerStateSatisfied().name, BlockerStateActive().name)
+	_, err = db.ReopenSatisfiedTodoDoneDependentsTx(ctx, w.tx, id, current, w.at)
 	return row, err
 }
 

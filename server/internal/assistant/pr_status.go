@@ -653,13 +653,13 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 	}
 }
 
-// stagePRExclusions lets saved link roles override old stage records when applying or routing PR facts.
+// stagePRExclusions lets saved link roles and removal receipts override old stage records when applying or routing PR facts.
 func (s *Service) stagePRExclusions(ctx context.Context, todoID string) (map[string]bool, error) {
 	bound, err := s.todoRepositoryBindings(ctx, todoID)
 	if err != nil {
 		return nil, err
 	}
-	return nonDeliveryPRKeys(bound), nil
+	return s.prExclusions(ctx, todoID, bound)
 }
 
 func (s *Service) stagePRDelivers(ctx context.Context, todoID, prURL string) bool {
@@ -709,6 +709,9 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 	}
 	bound, roleErr := s.todoRepositoryBindings(ctx, current.ID)
 	excluded := nonDeliveryPRKeys(bound)
+	if roleErr == nil {
+		excluded, roleErr = s.prExclusions(ctx, current.ID, bound)
+	}
 	if excluded[normalizePRKey(status.URL)] || roleErr != nil && isExternalParkPR {
 		if isExternalParkPR {
 			return s.applyExternalParkOnlyPRStatus(ctx, current, held, status)
@@ -803,7 +806,7 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 	if v2 && roleErr == nil {
 		projected := t
 		projected.PRURL, projected.PRs, projected.PRStatus, projected.OtherPRs = cur.PR, cur.PRs, cur.PRStatus, cur.otherPRFacts()
-		delivered = len(prerequisiteMergedPRs(projected, bound, true)) > 0
+		delivered = len(prerequisiteMergedPRsExcept(projected, bound, true, excluded)) > 0
 	}
 	if roleErr == nil && t.hasTaskRuntime() && (previous == nil || !status.sameRuntimeFacts(*previous) ||
 		previous.CheckedAt.Before(cur.RuntimeAt) && !status.CheckedAt.Before(cur.RuntimeAt)) {
@@ -855,10 +858,13 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 	}
 	isExternalParkPR := externalParkPRURL(held) != "" && externalParkPRURL(held) == triageNormalizePRURL(status.URL)
 	bound, err := s.todoRepositoryBindings(ctx, t.ID)
+	excluded := nonDeliveryPRKeys(bound)
+	if err == nil {
+		excluded, err = s.prExclusions(ctx, t.ID, bound)
+	}
 	if err != nil && !claim.ExternalOnly {
 		return err
 	}
-	excluded := nonDeliveryPRKeys(bound)
 	if !claim.ExternalOnly {
 		f := prFacts(t, status.URL)
 		if f == nil || !f.sameRuntimeFacts(status) || !s.stageFollows(t.ID, status.URL) || excluded[normalizePRKey(status.URL)] {

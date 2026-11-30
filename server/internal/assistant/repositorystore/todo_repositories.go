@@ -330,6 +330,18 @@ func repositoryURLs(rows []repository.TaskRepository) []string {
 	}
 	return urls
 }
+
+// TodoRepositoryLinkReceipts returns every URL previously imported or edited on the to-do. No receipt row is legacy
+// state with no removal evidence, not a storage failure.
+func (d *Store) TodoRepositoryLinkReceipts(ctx context.Context, id string) ([]string, error) {
+	var urls []string
+	err := d.QueryRow(ctx, `SELECT seen_urls FROM todo_repository_link_receipts WHERE todo_id=$1`, id).Scan(&urls)
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, db.ErrTodoNotFound) {
+		return nil, nil
+	}
+	return urls, err
+}
+
 func rememberTodoRepositoryLinksTx(ctx context.Context, tx pgx.Tx, id string, urls []string, legacy bool) error {
 	if urls == nil {
 		urls = []string{}

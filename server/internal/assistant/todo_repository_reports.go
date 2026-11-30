@@ -78,10 +78,12 @@ func (s *Service) importLegacyTodoRepositoryLinks(ctx context.Context, id string
 func (s *Service) toolTodoRepositoryLinksAdd(ctx context.Context, machine, self, name string, args json.RawMessage) (string, error) {
 	var in struct {
 		ID    string   `json:"id"`
+		Role  string   `json:"role,omitempty"`
 		URLs  []string `json:"urls"`
 		Links []struct {
 			URL   string `json:"url"`
 			Title string `json:"title,omitempty"`
+			Role  string `json:"role,omitempty"`
 		} `json:"links"`
 	}
 	if err := decodeTaskRepositoryInput(args, &in); err != nil {
@@ -89,6 +91,25 @@ func (s *Service) toolTodoRepositoryLinksAdd(ctx context.Context, machine, self,
 	}
 	if count := len(in.URLs) + len(in.Links); count == 0 || count > 50 {
 		return "", repository.Problem("invalid")
+	}
+	normalizeRole := func(raw string) (string, error) {
+		if raw == "" {
+			return "", nil // omission preserves the existing add semantics and saved role
+		}
+		role, problem := repository.NormalizeLinkRole(raw)
+		if problem != "" {
+			return "", problem
+		}
+		return role, nil
+	}
+	batchRole, err := normalizeRole(in.Role)
+	if err != nil {
+		return "", err
+	}
+	for _, link := range in.Links {
+		if _, err := normalizeRole(link.Role); err != nil {
+			return "", err
+		}
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
@@ -103,16 +124,28 @@ func (s *Service) toolTodoRepositoryLinksAdd(ctx context.Context, machine, self,
 	if _, ok := s.store().(todoRepositoryImportStore); !ok {
 		return "", repository.Problem("store_unavailable")
 	}
+	repoStore, ok := s.store().(todoRepositoryStore)
+	if !ok {
+		return "", repository.Problem("store_unavailable")
+	}
+	before, err := repoStore.TodoRepositories(ctx, in.ID)
+	if err != nil {
+		return "", err
+	}
 	if err := s.importLegacyTodoRepositoryLinks(ctx, in.ID); err != nil {
 		return "", err
 	}
 	// Links on an extension provider's repositories are resolved first, outside the store's transaction.
 	links := make([]repository.LinkInput, 0, len(in.URLs)+len(in.Links))
 	for _, raw := range in.URLs {
-		links = append(links, repository.LinkInput{URL: raw})
+		links = append(links, repository.LinkInput{URL: raw, Role: batchRole})
 	}
 	for _, link := range in.Links {
-		links = append(links, repository.LinkInput{URL: link.URL, Title: link.Title})
+		role := link.Role
+		if role == "" {
+			role = batchRole
+		}
+		links = append(links, repository.LinkInput{URL: link.URL, Title: link.Title, Role: role})
 	}
 	src, budget, resolved := s.linkSources(ctx, in.ID), withProviderBudget(ctx), false
 	for i := range links {
@@ -122,7 +155,7 @@ func (s *Service) toolTodoRepositoryLinksAdd(ctx context.Context, machine, self,
 		}
 		resolved = resolved || handled
 	}
-	if len(in.Links) == 0 && !resolved {
+	if len(in.Links) == 0 && in.Role == "" && !resolved {
 		if err := s.importTodoRepositoryLinks(ctx, in.ID, in.URLs, "explicit"); err != nil {
 			return "", err
 		}
@@ -133,6 +166,7 @@ func (s *Service) toolTodoRepositoryLinksAdd(ctx context.Context, machine, self,
 	if err != nil {
 		return "", err
 	}
+	s.reconcilePRLinkEdit(ctx, in.ID, before, set, links)
 	raw, err := json.Marshal(set)
 	return string(raw), err
 }

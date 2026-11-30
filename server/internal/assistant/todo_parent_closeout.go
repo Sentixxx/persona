@@ -72,7 +72,7 @@ func (s *Service) childDeliveryPRs(ctx context.Context, child Todo) ([]string, e
 		seen[k] = true
 		out = append(out, u)
 	}
-	for _, u := range todoObservedMergedPRs(child, delivery) {
+	for _, u := range s.observedMergedPRs(ctx, child, delivery) {
 		add(u)
 	}
 	for _, u := range delivery {

@@ -85,3 +85,15 @@ name and missed them.
   title edits, and check for it again before cleanup in case the link changed during forge verification.
 - When a change reads saved links, run the Postgres cases of every test file that reaches that gate on the hub. A name
   pattern such as `.*Delivery` is not enough.
+
+## Reconcile every delivery projection after a link edit (#18796)
+
+A `reference` role on the canonical repository link does not by itself clean an older stage mirror or a post-closure
+subscription. Polling, readiness and briefing code must share one exclusion rule, including normalized `seen_urls`
+receipts that prove a previously saved link was removed. Compare the saved set before legacy import with the committed
+set when pruning stage history; otherwise the import itself makes every old stage PR look like an explicit demotion.
+Keep valid default-role delivery bindings and unrelated legacy stage PRs untouched.
+
+A satisfied dependency is another delivery projection, not an immutable fact. If removing the merged-delivery evidence
+leaves the prerequisite open, revalidate it at the readiness boundary and reopen only eligible unfinished, unstarted
+dependents into a new epoch. Completed prerequisites and started or completed dependents keep their old round.
