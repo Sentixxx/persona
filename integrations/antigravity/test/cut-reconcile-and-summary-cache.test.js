@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -48,6 +48,11 @@ const server = createServer(async (req, res) => {
   const method = req.url.split('/').at(-1)
   appendFileSync(callsFile, JSON.stringify({ worker: process.pid, method, params }) + '\\n')
   const state = JSON.parse(readFileSync(dir + '/trajectory.json', 'utf8'))
+  if (method === 'GetCascadeTrajectorySteps') {
+    const offset = params.stepOffset ?? 0
+    res.end(JSON.stringify({ steps: state.trajectory.steps.slice(offset, offset + 8) }))
+    return
+  }
   if (method === 'GetCascadeTrajectory') {
     if (state.failTrajectory) {
       res.writeHead(500).end(JSON.stringify({ message: 'Transient trajectory error' }))
@@ -170,7 +175,7 @@ async function makeFixture(t, {
     writeFileSync(nativeFile, JSON.stringify({ ...cur, ...patch }))
   }
 
-  return { home, transcript, db, upsertSummary, node, runtime, calls, trajectoryCalls, refreshList, setNative }
+  return { home, transcript, conversationDb: join(config, 'conversations', `${RAW}.db`), db, upsertSummary, node, runtime, calls, trajectoryCalls, refreshList, setNative }
 }
 
 const textItems = (page) => page.items.filter((i) => i.kind === 'text')
@@ -243,6 +248,70 @@ test('running sessions skip GetCascadeTrajectory under both nativeWorking and ha
   await node.peer.call('session.items', { session_id: SESSION })
   assert.equal(trajectoryCalls(), 1, 'repeat read hits negative cache after turn ends')
   await node.peer.call('session.unwatch', { session_id: SESSION })
+})
+
+test('settled Persona turns keep native reconciliation when their files are recent', async (t) => {
+  const { node, conversationDb, trajectoryCalls } = await makeFixture(t, {
+    summary: { status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 0, step_count: 1, last_modified_time: '2026-01-01T00:00:10Z' },
+    extraState: { promptReply: 'Owned reply' },
+  })
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Run an owned turn' })
+  await until('owned turn settled', () => node.last('runtime.sessions')?.sessions[0]?.status !== 'working')
+
+  mkdirSync(join(conversationDb, '..'), { recursive: true })
+  writeFileSync(conversationDb, 'owned native store')
+  await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(trajectoryCalls(), 1, 'recent files must not disable reconciliation for a Persona-owned turn')
+})
+
+test('external sessions with an unspecified summary defer native cut reads until idle', async (t) => {
+  const { node, calls, trajectoryCalls, upsertSummary } = await makeFixture(t, {
+    summary: { status: '', not_fully_idle: 0, step_count: 2, last_modified_time: '2026-01-01T00:00:10Z' },
+  })
+
+  const page = await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(textItems(page).length, 4)
+  assert.equal(trajectoryCalls(), 0, 'an unverified external session must not be loaded for a passive cut check')
+  assert.equal(calls().filter((call) => call.method === 'session/resume').length, 0)
+
+  upsertSummary({ status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 0, step_count: 2, last_modified_time: '2026-01-01T00:00:11Z' })
+  await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(trajectoryCalls(), 1, 'an explicitly idle session keeps the existing reconciliation path')
+})
+
+test('external sessions with an unspecified summary defer native tail reads until idle', async (t) => {
+  const { node, calls, upsertSummary } = await makeFixture(t, {
+    steps: baseRecords.slice(0, 2),
+    nativeSteps: baseRecords.map(toNative),
+    summary: { status: '', not_fully_idle: 0, step_count: 4, last_modified_time: '2026-01-01T00:00:10Z' },
+  })
+  const tailCalls = () => calls().filter((call) => call.method === 'GetCascadeTrajectorySteps').length
+
+  await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(tailCalls(), 0, 'an unverified external session must not be loaded for passive tail backfill')
+  assert.equal(calls().filter((call) => call.method === 'session/resume').length, 0)
+
+  upsertSummary({ status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 0, step_count: 4, last_modified_time: '2026-01-01T00:00:11Z' })
+  await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(tailCalls(), 1, 'an explicitly idle session keeps the existing tail backfill path')
+})
+
+test('recent external trajectory writes defer native cut reads until the files are quiet', async (t) => {
+  const { node, calls, conversationDb, transcript, trajectoryCalls } = await makeFixture(t, {
+    summary: { status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 0, step_count: 2, last_modified_time: '2026-01-01T00:00:10Z' },
+  })
+  mkdirSync(join(conversationDb, '..'), { recursive: true })
+  writeFileSync(conversationDb, 'active native store')
+
+  await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(trajectoryCalls(), 0, 'recent external trajectory writes must suppress passive native loading')
+  assert.equal(calls().filter((call) => call.method === 'session/resume').length, 0)
+
+  const quiet = new Date(Date.now() - 120_000)
+  utimesSync(conversationDb, quiet, quiet)
+  utimesSync(transcript, quiet, quiet)
+  await node.peer.call('session.items', { session_id: SESSION })
+  assert.equal(trajectoryCalls(), 1, 'quiet files restore the existing idle-session reconciliation')
 })
 
 test('real rewind after negative-cached summary_behind invalidates cache and truncates accurately', async (t) => {
