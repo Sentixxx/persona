@@ -393,6 +393,10 @@ type relayBook struct {
 	// queued message waits, whatever its rank: the owner's own message always goes before the queue. A restart falls
 	// back on the persisted Spoke presence window (relay_presence.go).
 	ownerTurns map[string]ownerTurn
+	// ownerNoticeAnnounced: stable "<session>/<relayMsgID>" keys of verified owner-quote messages already surfaced
+	// in a tool-result waiting notice (#18709). In memory only: each queued correction is annotated at most once per
+	// hub process, keys are pruned when the message leaves the queue, and a restart may re-announce at most once.
+	ownerNoticeAnnounced map[string]struct{}
 	// replacing: the background supervisors being replaced (supervise_round.go backgroundOutgrown), in memory: nothing
 	// starts going into one, and what would go in straight queues, until what waits for it moved to its replacement or
 	// the replacement did not start.

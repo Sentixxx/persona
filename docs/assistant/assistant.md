@@ -1855,6 +1855,18 @@ other conversations) goes through one per-conversation queue (`assistant.relay`,
   unblocked: a gate holds the queue, never the owner's own answers (`relayMsg.Owner`).
 - **Not covered**: a meeting's feed (`meeting_feed.go`) is the live words of a meeting the owner had the conversation
   attend, so it is not held. Interrupting a round already running is F2 of the proposal.
+- **A waiting verified owner correction is announced at the next tool result (#18709).** While a round is running,
+  the queue is not drained into it, so an owner correction that arrives mid-turn can wait behind the rest of the
+  turn. At the successful return of every Persona tool call the hub checks the calling conversation's queue under the
+  relay lock and, when it holds a message whose `Quote` the hub verified (`relay_quote.go`), appends one separate
+  second text content block to the tool result, prefixed `[persona:owner-message-waiting]`, with the count, the newest
+  sender and age and a rune-clipped quote, bounded to 500 bytes. The first block (the tool's JSON) is untouched, so
+  every MCP runtime and every first-block parser sees the notice as an extra block; plain relays without a verified
+  quote never trigger it. Each queued message is annotated at most once per hub process (an in-memory key set pruned
+  when the message leaves the queue; a restart may re-announce once), and with nothing new the result is byte-for-byte
+  the unannotated one. The copy tells the model to stop starting irreversible external writes and end or yield the
+  turn so the full message is delivered; it changes no queue order, drain or delivery. Mid-turn delivery of the
+  correction through the interjection path remains the separate follow-up.
 
 ## Replies where it wrote as the user (#10777)
 
