@@ -468,7 +468,7 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 			purpose = purposeMain
 		}
 	}
-	if purpose == purposeAgent && p.Origin == OriginInbox {
+	if p.Origin == OriginInbox {
 		ctx = context.WithValue(ctx, inboxAssistantFitKey{}, true)
 	}
 	if p.Launcher != "" && !p.RequireLauncher {

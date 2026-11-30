@@ -143,5 +143,6 @@
   "orchestrator_hint": "为当前 Orchestrator 混合模型分别选择思考模型与执行模型；若模型包含多个思考深度档位，可单独选择对应深度。",
   "orchestrator_err_recursive": "Planner 与 Executor 不能再选择 Orchestrator 模型。",
   "orchestrator_err_model_id": "模型 ID 格式无效。",
-  "search_effort_words": "思考强度 推理深度"
+  "search_effort_words": "思考强度 推理深度",
+  "inherited_provider_incompatible": "从 Agents 继承的 {provider} 不能用于此用途。保存后会清除单独设置并跟随 Agents；如需运行，请在这里改选其他启动器。"
 }

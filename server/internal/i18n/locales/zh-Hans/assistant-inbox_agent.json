@@ -6,5 +6,6 @@
   "no_draft": "做完了但没有给出建议",
   "start_failed": "没能启动，未开始处理",
   "start_gave_up": "多次启动都没成功",
+  "launcher_incompatible": "当前启动器不支持运行 AI 分身，请在「设置 › 模型配置 › AI 分身执行」单独选择兼容的启动器。",
   "reply_policy_blocked": "已按回复策略留给你处理，不交给 AI 起草"
 }

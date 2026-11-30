@@ -245,6 +245,7 @@ function PurposeRow({ purpose: p, providers, sourceName, category, onOpen, onRes
   const form = executionForm(p, providers, machines);
   const directAPI = p.kind === "api" && !ownRecord(p) && providers.find((v) => v.id === p.effective.provider)?.kind === "api";
   const status = directAPI && p.status === UNVERIFIED_STATUS ? "" : p.status;
+  const incompatibleStatus = Boolean(p.provider_incompatible && status && status !== UNVERIFIED_STATUS);
   const [help, setHelp] = useState(false);
   const [pinned, setPinned] = useState(false);
   const row = useRef<HTMLDivElement>(null);
@@ -285,7 +286,7 @@ function PurposeRow({ purpose: p, providers, sourceName, category, onOpen, onRes
             {p.effective_resolved?.origin_label && p.effective_resolved.origin_label !== p.inherited_from && (
               <span data-testid="purpose-origin" className="whitespace-normal">{p.effective_resolved.origin_label}</span>
             )}
-            {status && <span>{status}</span>}
+            {status && <span className={incompatibleStatus ? "whitespace-normal text-red" : undefined}>{status}</span>}
           </div>
           {p.effective_resolved?.warning && (
             <div data-testid="purpose-warning" className="mt-1 whitespace-normal text-red">{p.effective_resolved.warning}</div>
@@ -412,8 +413,38 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
   // by the provider the draft runs on, not only by the fields the hub sent for the one in effect
   const effortAllowed = !!p && effortOffered(p, chosen, effectiveProvider, followsAgents,
     !!data?.providers.some((provider) => provider.chat_effort === true));
-  const unavailableInboxProvider = p?.id === "inbox.agent" && chosen && p.provider_ids && !p.provider_ids.includes(chosen.id);
-  const listProvider = p?.kind !== "plugin" && chosen?.kind === "launcher" && !unavailableInboxProvider && supportsField(p!, "model") ? chosen.id : "";
+  const isHeadlessOverride = Boolean(p && (p.id === "inbox.agent" || p.id === "lark.agent"));
+  const sameEffective = Boolean(runsOn && runsOn === p?.effective?.provider);
+  const clearingOverride = Boolean(
+    p
+    && overridden(p.override)
+    && !draft.provider
+    && !draft.model.trim()
+    && !draft.effort
+    && !draft.permission_mode,
+  );
+  // A current hub flags genuinely incompatible providers with `provider_incompatible` (including unlisted runtimes
+  // like Paseo on inbox.agent, without misclassifying offline/outdated compatible runtimes on lark.agent). Keep the
+  // listed-provider fallback for inbox.agent on older hubs and when previewing an inherited parent provider.
+  const listedUnavailable = Boolean(runsOn && chosen && p?.provider_ids && !p.provider_ids.includes(runsOn));
+  const unavailableHeadlessProvider = Boolean(
+    p
+    && isHeadlessOverride
+    && (sameEffective
+      ? (p.provider_incompatible || (p.id === "inbox.agent" && listedUnavailable))
+      : listedUnavailable),
+  );
+  const incompatibleProviderStatus = !unavailableHeadlessProvider
+    ? ""
+    : sameEffective && p?.provider_incompatible && p.status && p.status !== UNVERIFIED_STATUS
+      ? p.status
+      : !sameEffective
+        ? t("settings-modelconfiguration.inherited_provider_incompatible", {
+          provider: providerName(runsOn, data?.providers) ?? runsOn ?? "",
+        })
+        : "";
+  const blockIncompatibleSave = unavailableHeadlessProvider && !clearingOverride;
+  const listProvider = p?.kind !== "plugin" && chosen?.kind === "launcher" && !unavailableHeadlessProvider && supportsField(p!, "model") ? chosen.id : "";
   const { list: launcherList, reload: reloadList, hasPicker: picker } = useLauncherModels(listProvider, {
     manager,
     machine: p?.machine_id,
@@ -459,7 +490,7 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
   const targetOrchModel = (launcherBinding.model || effortModel || "").trim();
   const isOrchestratorModel =
     !directAPI &&
-    !unavailableInboxProvider &&
+    !unavailableHeadlessProvider &&
     p?.kind !== "plugin" &&
     (isOrchestratorModelId(targetOrchModel) || Boolean(launcherList.list?.models?.find((m) => m.id === targetOrchModel)?.orchestrator));
   const inheritedOrch = following
@@ -500,7 +531,7 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
   const previewForm = p ? executionForm({ ...p, effective: { ...p.effective, provider: runsOn, runtime: draft.runtime || p.effective?.runtime } }, data?.providers, machines) : undefined;
   const listMachine = machines.find((m) => m.id === launcherList.machine)?.name ?? launcherList.machine;
   const modelProblem = p && supportsField(p, "model") ? typedModelProblem(draft.model) : "";
-  const canSave = !!(writable || candidateChange) && !unavailableInboxProvider && !conflict && !(candidateChange && candidateError) && !modelProblem && !orchProblem;
+  const canSave = !!(writable || candidateChange) && !blockIncompatibleSave && !conflict && !(candidateChange && candidateError) && !modelProblem && !orchProblem;
   // The binding reset saves immediately. Keep a pending candidate draft until Save or Cancel.
   const canReset = writable && !conflict && !candidateChange;
   const save = async (restore = false) => {
@@ -513,7 +544,9 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
       // else the draft's fields, effort with them where the provider it runs on takes one
       const permissionAllowed = permissionModes.length > 0;
       const savedDraft = { ...draft, ...launcherBinding.legacy };
-      const patch = restore ? resetPatch(p, draft.runtime, draft.config_dir) : modelPatch(p, savedDraft, effortAllowed, permissionAllowed);
+      const patch = restore || (clearingOverride && ownRecord(p))
+        ? resetPatch(p, draft.runtime, draft.config_dir)
+        : modelPatch(p, savedDraft, effortAllowed, permissionAllowed);
       // Editing only the candidate order must not rewrite an independently inherited binding.
       const bindingUnchanged = !restore && candidateChange &&
         JSON.stringify(modelPatch(p, draft, effortAllowed, permissionAllowed)) === JSON.stringify(modelPatch(p, draftForPurpose(p), effortAllowed, permissionAllowed));
@@ -617,7 +650,7 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
           {p.kind === "launcher" && currentPermissionMode && <Row label={t("settings-modelconfiguration.permission_mode")}><span>{modeTitle(currentPermissionMode)}</span></Row>}
           {runtimes.length > 0 && <Row label={t("settings-modelconfiguration.runtime")}><span>{runtimeLabel(p.effective?.runtime, effectiveAgent)}</span></Row>}
           {configDirChoices(p, effectiveAgent).length > 0 && <Row label={t("settings-modelconfiguration.config_dir")}><span>{configDirLabel(p.effective?.config_dir)}</span></Row>}
-          {p.status && !(directAPI && p.status === UNVERIFIED_STATUS) && <Row label={t("settings-modelconfiguration.status")}><Pill>{p.status}</Pill></Row>}
+          {p.status && !(directAPI && p.status === UNVERIFIED_STATUS) && <Row label={t("settings-modelconfiguration.status")} stackOnNarrow={Boolean(p.provider_incompatible)}><span className={p.provider_incompatible ? "min-w-0 max-w-[220px]" : undefined}><Pill wrap={Boolean(p.provider_incompatible)} tone={p.provider_incompatible ? "red" : undefined}>{p.status}</Pill></span></Row>}
         </Group>
         {activeWarning && (
           <div role="alert" data-testid="purpose-local-warning" className="flex flex-col gap-2 rounded-control bg-inset px-3 py-2.5 text-label">
@@ -637,17 +670,18 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
             <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("settings-modelconfiguration.model_provider")}</span>
             <select className={inputClass} value={draft.provider} disabled={busy} onChange={(e) => setDraft((d) => chooseProvider(d, e.target.value))} aria-describedby={claudeCodeOnly(p) ? onlyClaudeID : undefined}>
               <option value="">{follow || t("settings-modelconfiguration.follow_default")}</option>
-              {draft.provider && !candidates.some((v) => v.id === draft.provider) && <option value={draft.provider} disabled={unavailableInboxProvider}>{draft.provider.startsWith("legacy.") ? t("settings-modelconfiguration.not_configured") : t("settings-modelconfiguration.provider_unavailable", { id: providerName(draft.provider, data?.providers) ?? draft.provider })}</option>}
+              {draft.provider && !candidates.some((v) => v.id === draft.provider) && <option value={draft.provider} disabled={unavailableHeadlessProvider}>{draft.provider.startsWith("legacy.") ? t("settings-modelconfiguration.not_configured") : t("settings-modelconfiguration.provider_unavailable", { id: providerName(draft.provider, data?.providers) ?? draft.provider })}</option>}
               {candidates.map((v) => <option key={v.id} value={v.id}>{v.hidden ? t("settings-modelconfiguration.provider_hidden", { name: modelProviderTitle(v) }) : modelProviderTitle(v)}</option>)}
             </select>
           </label>
+          {incompatibleProviderStatus && <p role="alert" data-incompatible-provider-status className="mt-1.5 rounded-control bg-inset px-3 py-2 text-xs leading-relaxed text-red">{incompatibleProviderStatus}</p>}
           {/* the In-meeting conversation: why only these providers are offered (#7980) */}
           {claudeCodeOnly(p) && <span id={onlyClaudeID} data-testid="claude-code-only" className="mt-1 block text-submeta text-ink-3">{t("settings-modelconfiguration.claude_code_only")}</span>}
         </div>}
         {previewForm && <div data-execution-preview><Pill wrap>{previewForm.label} · {previewForm.backend}</Pill></div>}
         {directAPI && <DirectAPIEditor key={`${manager}:${chosen.id}:${draft.provider}`} manager={manager} purpose={p} provider={chosen} draft={draft}
           disabled={busy} effortAllowed={effortAllowed} onChange={(patch) => setDraft((value) => ({ ...value, ...patch }))} />}
-        {!directAPI && !unavailableInboxProvider && supportsField(p, "model") && <div className="block">
+        {!directAPI && !unavailableHeadlessProvider && supportsField(p, "model") && <div className="block">
           <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("settings-modelconfiguration.specific_model")}</span>
           {p.kind === "plugin" ? <select aria-label={t("settings-modelconfiguration.specific_model")} className={inputClass} value={draft.model} disabled={busy || (!!modelsError && models.length === 0)} onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}>
             <option value="">{t("settings-modelconfiguration.follow_extension_default")}</option>
@@ -722,11 +756,11 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
             onChange={(orchestrator) => setDraft((d) => ({ ...d, orchestrator }))}
           />
         )}
-        {!directAPI && !unavailableInboxProvider && effortAllowed && !isOrchestratorModel && (chatEffort ? <DirectEffortSelect state={chatEffort} value={draft.effort} inherited={resolvedDefaultEffort} disabled={busy}
+        {!directAPI && !unavailableHeadlessProvider && effortAllowed && !isOrchestratorModel && (chatEffort ? <DirectEffortSelect state={chatEffort} value={draft.effort} inherited={resolvedDefaultEffort} disabled={busy}
           onChange={(effort) => setDraft((d) => ({ ...d, effort }))} /> : <LauncherEffortSelect
           {...launcherBinding} defaultEffort={launcherBinding.defaultEffort || resolvedDefaultEffort} className={inputClass} disabled={busy || launcherList.status === "loading"}
           onChange={(effort) => setDraft((d) => ({ ...d, ...launcherBinding.pickEffort(effort) }))} />)}
-        {!directAPI && permissionModes.length > 0 && <label className="block">
+        {!directAPI && !unavailableHeadlessProvider && permissionModes.length > 0 && <label className="block">
           <span className="mb-1 block text-label font-medium text-ink-2">{t("settings-modelconfiguration.permission_mode")}</span>
           <select data-permission-mode-select className={inputClass} value={draft.permission_mode ?? ""} disabled={busy}
             onChange={(e) => setDraft((d) => ({ ...d, permission_mode: e.target.value }))}>

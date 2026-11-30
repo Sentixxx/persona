@@ -1118,6 +1118,8 @@ export interface Launcher {
   name: string;
   /** A verified separate runtime channel, independent of ordinary Assistant support. */
   supervision_policy?: boolean;
+  /** A verified built-in companion enforcing Persona's Inbox origin attestation and isolation policy. */
+  inbox_policy?: boolean;
   assistant?: boolean;
   /** A Persona-managed provider's name for people, any language (#5029), or a runtime's name for a provider it runs
    *  (Paseo's label, "Grok", #8261); absent for an rc alias or from an older hub. Show it through lib/provider-names.ts. */

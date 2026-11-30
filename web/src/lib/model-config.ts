@@ -84,6 +84,8 @@ export interface ModelPurpose {
   revision: number;
   inherited_from?: string;
   status?: string;
+  /** True when the effective provider's type or capabilities cannot run this purpose (distinct from offline/missing). */
+  provider_incompatible?: boolean;
   fields?: string[];
   provider_ids?: string[];
   /** Candidate model settings are offered by an extension's own purpose. */

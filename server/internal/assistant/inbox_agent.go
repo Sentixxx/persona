@@ -687,21 +687,29 @@ func (s *Service) startInboxAgentAuthorized(ctx context.Context, cfg InboxAgentC
 
 // definiteStartError says a start refusal means nothing began on the node and a retry cannot help: no computer
 // (before the call or the hub's no_device answer), a computer still pending confirmation, Claude Code or the
-// launcher missing, or a node that must be updated first. Anything else (a timeout, a dropped RPC, an offline or
-// waking machine, an unknown error) leaves the result unknown and is retried.
+// launcher missing, an incompatible launcher for origin:inbox, or a node that must be updated first. Anything else
+// (a timeout, a dropped RPC, an offline or waking machine, an unknown error) leaves the result unknown and is retried.
 func definiteStartError(err error) bool {
-	if errors.Is(err, errNoInboxMachine) || errors.Is(err, ErrNoDevice) {
+	if errors.Is(err, errNoInboxMachine) || errors.Is(err, ErrNoDevice) || errors.Is(err, errInboxLauncherIncompatible) {
 		return true
 	}
 	var re *rpc.Error
 	if errors.As(err, &re) {
 		switch re.Code {
 		case proto.CodeNoMachine, proto.CodeMachinePending, proto.CodeClaudeMissing,
-			proto.CodeLauncherMissing, proto.CodeNodeOutdated:
+			proto.CodeLauncherMissing, proto.CodeLauncherIncompatible, proto.CodeNodeOutdated:
 			return true
 		}
 	}
 	return false
+}
+
+func isLauncherIncompatibleError(err error) bool {
+	if errors.Is(err, errInboxLauncherIncompatible) {
+		return true
+	}
+	var re *rpc.Error
+	return errors.As(err, &re) && re.Code == proto.CodeLauncherIncompatible
 }
 
 // requeueAgentStart settles an agent whose start answered without a conversation. A definite refusal fails it at
@@ -719,7 +727,9 @@ func (s *Service) requeueAgentStart(ctx context.Context, a *InboxAgent, err erro
 	}
 	a.RetryAfter = nil
 	a.State = AgentFailed
-	if !definite && canRetry { // retried until the attempts were spent
+	if isLauncherIncompatibleError(err) {
+		a.Error = i18n.T(s.lang(ctx), "assistant-inbox_agent.launcher_incompatible")
+	} else if !definite && canRetry { // retried until the attempts were spent
 		a.Error = i18n.T(s.lang(ctx), "assistant-inbox_agent.start_gave_up")
 	} else {
 		a.Error = i18n.T(s.lang(ctx), "assistant-inbox_agent.start_failed")

@@ -84,6 +84,9 @@ type runtimeHello struct {
 		// policy channel (separate from user messages) on session.start and session.send, and fails closed
 		// (assistant_supervision_runtime) when a nonempty policy cannot be applied (#11173).
 		SupervisionPolicy bool `json:"supervision_policy"`
+		// InboxPolicy: the built-in companion enforces Persona's Inbox origin attestation and isolation policy
+		// before exposing tools or running turns on origin:inbox.
+		InboxPolicy bool `json:"inbox_policy,omitempty"`
 		// AssistantEnvironment: the local runtime applies the generic Assistant process environment (including
 		// session-scoped gate proxy addresses, never Auth-held credentials or raw upstream sockets) only to dedicated
 		// Assistant workers, including replacements, and never to shared ordinary-Agent workers.
@@ -300,6 +303,24 @@ func (h *runtimeConn) supervisionPolicy() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.hello.Caps.Assistant && h.hello.Caps.SupervisionPolicy
+}
+
+// inboxPolicyLocked reports whether h is a verified built-in Antigravity companion that satisfies Persona's full Inbox
+// isolation policy trust boundary. Callers hold h.mu.
+func (h *runtimeConn) inboxPolicyLocked() bool {
+	return h != nil && h.builtinAgy && h.daemon == "" && h.hello.Runtime == agyRuntimeID &&
+		h.hello.Caps.Assistant && h.hello.Caps.InboxPolicy && h.hello.Caps.AssistantEnvironment && !h.hello.Caps.RemoteAgent
+}
+
+// inboxPolicy reports whether the runtime is a verified built-in Antigravity companion that satisfies Persona's full
+// Inbox isolation policy trust boundary (caps.inbox_policy).
+func (h *runtimeConn) inboxPolicy() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.inboxPolicyLocked()
 }
 
 // assistantEnvironment permits local, dedicated-worker runtimes to opt into the generic Assistant environment

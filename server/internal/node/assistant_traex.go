@@ -2,13 +2,17 @@ package node
 
 import (
 	"encoding/json"
-	"errors"
 	"os/exec"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var errTraexAssistantOrigin = errors.New("TRAE CLI headless execution requires an attested Inbox conversation")
+var errTraexAssistantOrigin = refusal(
+	proto.CodeLauncherIncompatible,
+	"TRAE CLI headless execution requires an attested Inbox conversation",
+	map[string]any{"retryable": false, "reason": "traex_inbox_only"},
+)
 
 func (n *Node) traexAssistantArgs(key, effort string) ([]string, bool) {
 	personaMCPOnly := n.hubSupportsPersonaContracts()

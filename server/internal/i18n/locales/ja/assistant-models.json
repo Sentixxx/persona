@@ -166,5 +166,9 @@
   "origin_provider": "{provider} プロバイダー既定",
   "origin_native_default": "{provider} の既定",
   "codex_invalid_model_warning": "config.toml に保存されたモデル「{model}」は無効な形式のため Codex で送信できません。有効なモデルを選ぶかクリアしてください。",
-  "codex_invalid_model_warning_suggest": "config.toml に保存されたモデル「{model}」は無効な形式のため Codex で送信できません。代わりに「{suggestion}」を使うかクリアしてください。"
+  "codex_invalid_model_warning_suggest": "config.toml に保存されたモデル「{model}」は無効な形式のため Codex で送信できません。代わりに「{suggestion}」を使うかクリアしてください。",
+  "status_inbox_agent_incompatible": "{launcher} は AI分身の実行に対応していません。ここで対応するランチャーを選んでください。",
+  "status_lark_agent_incompatible": "{launcher} は Lark /agent に対応していません。ここで対応するランチャーを選んでください。",
+  "err_inbox_agent_launcher": "AI分身の実行には Claude Code、Codex、TRAE CLI、Messages API 接続、または対応する内蔵ランチャーが必要です。",
+  "err_lark_agent_launcher": "Lark /agent にはバックグラウンド実行に対応するランチャー（Claude Code、Codex、またはアシスタント対応ランタイム）か Messages API 接続が必要です。"
 }

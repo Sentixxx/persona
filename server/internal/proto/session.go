@@ -592,6 +592,10 @@ const (
 	CodeMachinePending  = "machine_pending"  // the machine has not been confirmed as the user's yet
 	CodeClaudeMissing   = "claude_missing"   // Claude Code is not installed (or not on the launcher's PATH) there
 	CodeLauncherMissing = "launcher_missing" // the launcher (a ~/.zshrc function or alias) is not there
+	// CodeLauncherIncompatible: the resolved or requested launcher cannot run this execution mode or origin (for
+	// example an unattested runtime on origin:inbox, or TRAE CLI outside an attested Inbox conversation). Permanent;
+	// retrying cannot help.
+	CodeLauncherIncompatible = "launcher_incompatible"
 	// CodeTerminalNotReady: the new tab's terminal would not take the start command (herdr's pane_send_failed), or the
 	// start line never showed in an Orca tab and never ran (node/startevidence.go, #10588); nothing ran, the tab is
 	// closed, a retry may work (node/typedstart.go). 503, retryable.

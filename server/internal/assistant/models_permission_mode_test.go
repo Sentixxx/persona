@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestModelBindingPermissionModeEditInheritAndValidate(t *testing.T) {
@@ -697,10 +699,12 @@ func TestHeadlessStartDropsUnsupportedPerMachinePermissionMode(t *testing.T) {
 		"mac": {
 			{Name: "claude", Source: "zshrc"},
 			{Name: "grok", Agent: "paseo", Source: "paseo", Assistant: true, PermissionModes: proto.PermissionModeSetOf("default", "plan", "bypassPermissions")},
+			{Name: "agy", Agent: "agy", Source: "agy", Assistant: true, BuiltinCompanion: true, InboxPolicy: true, PermissionModes: proto.PermissionModeSetOf("default", "acceptEdits", "bypassPermissions")},
 		},
 		"server": {
 			{Name: "claude", Source: "zshrc"},
 			{Name: "grok", Agent: "paseo", Source: "paseo", Assistant: true, PermissionModes: proto.PermissionModeSetOf("default", "bypassPermissions")},
+			{Name: "agy", Agent: "agy", Source: "agy", Assistant: true, BuiltinCompanion: true, InboxPolicy: true, PermissionModes: proto.PermissionModeSetOf("default", "bypassPermissions")},
 		},
 	}
 	f.mu.Unlock()
@@ -733,15 +737,24 @@ func TestHeadlessStartDropsUnsupportedPerMachinePermissionMode(t *testing.T) {
 		t.Fatalf("headless start dropped explicit caller permission_mode: got %v, want plan", got)
 	}
 
-	// Inbox uses its own saved mode only when the resolved runtime supports it; otherwise it returns to safe default.
-	setModel(t, s, purposeAgent, ModelBinding{Provider: "launcher.grok", PermissionMode: "plan"})
+	// Non-inbox Paseo runtime is refused fail-fast for origin:inbox with CodeLauncherIncompatible.
+	setModel(t, s, purposeAgent, ModelBinding{Provider: "launcher.grok", PermissionMode: "bypassPermissions"})
+	before := len(f.sends)
+	_, err := s.startOn(ctx, "server", StartParams{Text: "inbox paseo refused", Purpose: purposeAgent, Origin: OriginInbox}, false)
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != proto.CodeLauncherIncompatible || len(f.sends) != before {
+		t.Fatalf("inbox.agent paseo startOn server: err=%v sends=%d->%d, want CodeLauncherIncompatible with 0 sends", err, before, len(f.sends))
+	}
+
+	// Inbox uses its own saved mode only when the resolved inbox-capable runtime supports it; otherwise it returns to safe default.
+	setModel(t, s, purposeAgent, ModelBinding{Provider: "launcher.agy", PermissionMode: "acceptEdits"})
 	if _, err := s.startOn(ctx, "server", StartParams{Text: "inbox unsupported", Purpose: purposeAgent, Origin: OriginInbox}, false); err != nil {
 		t.Fatalf("inbox.agent unsupported startOn server: %v", err)
 	}
 	if got := f.sends[len(f.sends)-1]["permission_mode"]; got != proto.ModeDefault {
 		t.Fatalf("inbox.agent forwarded unsupported saved mode: got %v, want default", got)
 	}
-	setModel(t, s, purposeAgent, ModelBinding{Provider: "launcher.grok", PermissionMode: "bypassPermissions"})
+	setModel(t, s, purposeAgent, ModelBinding{Provider: "launcher.agy", PermissionMode: "bypassPermissions"})
 	if _, err := s.startOn(ctx, "server", StartParams{Text: "inbox supported", Purpose: purposeAgent, Origin: OriginInbox}, false); err != nil {
 		t.Fatalf("inbox.agent supported startOn server: %v", err)
 	}

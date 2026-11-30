@@ -127,9 +127,11 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 	var out []LauncherView
 	checkedMachines := []string{}
 	agyAssistantMachines := []string{}
+	agyInboxMachines := []string{}
 	for _, m := range zshrc {
 		hasOwnCatalog := false
 		hasAgyAssistant := false
+		hasAgyInbox := false
 		for _, l := range m.Launchers {
 			src := cmp.Or(compat.Source(l.Source), "zshrc")
 			if src != "persona" && src != "builtin" {
@@ -137,6 +139,9 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 			}
 			if l.Agent == "agy" && l.Assistant {
 				hasAgyAssistant = true
+				if l.BuiltinCompanion && l.InboxPolicy {
+					hasAgyInbox = true
+				}
 			}
 		}
 		if hasOwnCatalog && !slices.Contains(checkedMachines, m.MachineID) {
@@ -144,6 +149,9 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 		}
 		if hasAgyAssistant && !slices.Contains(agyAssistantMachines, m.MachineID) {
 			agyAssistantMachines = append(agyAssistantMachines, m.MachineID)
+		}
+		if hasAgyInbox && !slices.Contains(agyInboxMachines, m.MachineID) {
+			agyInboxMachines = append(agyInboxMachines, m.MachineID)
 		}
 	}
 	managed := map[string]bool{}
@@ -154,9 +162,17 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 			switch l.Agent {
 			case "omp":
 				v.assistantMachines = []string{}
+				v.inboxMachines = []string{}
 			case "agy":
 				v.assistantCheckedMachines = slices.Clone(checkedMachines)
 				v.assistantMachines = slices.Clone(agyAssistantMachines)
+				// Managed agy is fail-closed for inbox.agent: it requires a scanned machine whose verified built-in
+				// companion explicitly advertises InboxPolicy (a non-nil empty slice denies unscanned machines too).
+				v.inboxMachines = slices.Clone(agyInboxMachines)
+			case "", "claude", "codex", "traex":
+				// Built-in/managed Claude, Codex, and TRAE CLI launchers are inbox-compatible within their device scope.
+			default:
+				v.inboxMachines = []string{}
 			}
 		}
 		out = append(out, v)
@@ -176,7 +192,7 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 				if l.Source != "" {
 					src = l.Source
 				}
-				v = &LauncherView{Name: l.Name, DisplayName: l.DisplayName, Source: src, Agent: l.Agent, BaseURL: l.BaseURL, Model: l.Model, Hidden: slices.Contains(hidden, l.Name), PermissionModes: l.PermissionModes, builtinCompanion: l.BuiltinCompanion, modelRunMachines: []string{}, assistantMachines: []string{}}
+				v = &LauncherView{Name: l.Name, DisplayName: l.DisplayName, Source: src, Agent: l.Agent, BaseURL: l.BaseURL, Model: l.Model, Hidden: slices.Contains(hidden, l.Name), PermissionModes: l.PermissionModes, builtinCompanion: l.BuiltinCompanion, modelRunMachines: []string{}, assistantMachines: []string{}, inboxMachines: []string{}}
 				byName[l.Name] = v
 				names = append(names, l.Name)
 				if l.PermissionModes == 0 {
@@ -197,11 +213,15 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 			if l.BuiltinCompanion {
 				v.builtinCompanion = true
 			}
-			if modelRunSourceSupported(l.Source, viewAgent(LauncherView{Name: l.Name, Agent: l.Agent}), l.BuiltinCompanion) && !slices.Contains(v.modelRunMachines, m.MachineID) {
+			agent := viewAgent(LauncherView{Name: l.Name, Agent: l.Agent})
+			if modelRunSourceSupported(l.Source, agent, l.BuiltinCompanion) && !slices.Contains(v.modelRunMachines, m.MachineID) {
 				v.modelRunMachines = append(v.modelRunMachines, m.MachineID)
 			}
 			if l.Assistant && !slices.Contains(v.assistantMachines, m.MachineID) {
 				v.assistantMachines = append(v.assistantMachines, m.MachineID)
+			}
+			if inboxLauncherCompatible(l, agent) && !slices.Contains(v.inboxMachines, m.MachineID) {
+				v.inboxMachines = append(v.inboxMachines, m.MachineID)
 			}
 			if rc := cmp.Or(m.Sync.RCFile, defaultRCFile); v.Source == "zshrc" && !slices.Contains(v.RCFiles, rc) {
 				v.RCFiles = append(v.RCFiles, rc)
@@ -333,11 +353,17 @@ func (s *Service) machineLaunchersFrom(ctx context.Context, machine string, res 
 	}
 	agyAssistant := slices.ContainsFunc(res.Launchers, func(l proto.LauncherEnvelope) bool { return l.Agent == "agy" && l.Assistant })
 	agyPolicy := slices.ContainsFunc(res.Launchers, func(l proto.LauncherEnvelope) bool { return l.Agent == "agy" && l.Assistant && l.SupervisionPolicy })
+	agyBuiltin := slices.ContainsFunc(res.Launchers, func(l proto.LauncherEnvelope) bool { return l.Agent == "agy" && l.Assistant && l.BuiltinCompanion })
+	agyInboxPolicy := slices.ContainsFunc(res.Launchers, func(l proto.LauncherEnvelope) bool {
+		return l.Agent == "agy" && l.Assistant && l.BuiltinCompanion && l.InboxPolicy
+	})
 	for _, m := range managed {
 		if m.Kind == "api" {
 			continue
 		}
-		out = append(out, proto.Launcher{Name: m.Name, BaseURL: m.BaseURL, Model: m.Model, Source: "persona", Agent: m.Agent, Assistant: m.Agent == "agy" && agyAssistant, SupervisionPolicy: m.Agent == "agy" && agyPolicy,
+		out = append(out, proto.Launcher{Name: m.Name, BaseURL: m.BaseURL, Model: m.Model, Source: "persona", Agent: m.Agent,
+			Assistant: m.Agent == "agy" && agyAssistant, SupervisionPolicy: m.Agent == "agy" && agyPolicy,
+			BuiltinCompanion: m.Agent == "agy" && agyBuiltin, InboxPolicy: m.Agent == "agy" && agyInboxPolicy,
 			PromptOptional: m.Agent == "codex" && codexOptional, RunHere: m.Agent == "codex" && codexHere, Pi: m.PiAPI() != ""})
 	}
 	return out, res.HostRuntime
@@ -445,7 +471,12 @@ func (s *Service) assistantLaunchers(ctx context.Context, machine string) ([]Con
 // assistantProviders are the launcher names whose current, merged configuration supports the main conversation on
 // machine. picker is the node's current list; managed and direct Messages providers are added from their stored records.
 func (s *Service) assistantProviders(ctx context.Context, machine string, picker []ConfiguredLauncher) (map[string]bool, error) {
-	p, err := s.modelPurposeDef(ctx, "assistant")
+	return s.purposeProviders(ctx, machine, "assistant", picker)
+}
+
+// purposeProviders returns the launcher names on machine whose current, merged configuration satisfies purposeID.
+func (s *Service) purposeProviders(ctx context.Context, machine, purposeID string, picker []ConfiguredLauncher) (map[string]bool, error) {
+	p, err := s.modelPurposeDef(ctx, purposeID)
 	if err != nil {
 		return nil, err
 	}
@@ -453,11 +484,17 @@ func (s *Service) assistantProviders(ctx context.Context, machine string, picker
 	stored := s.storedLaunchers(ctx)
 	current := slices.Clone(picker)
 	agyAssistant := picker == nil || slices.ContainsFunc(picker, func(l ConfiguredLauncher) bool { return cmp.Or(l.AgentType, l.Agent) == "agy" && l.Assistant })
+	agyBuiltin := picker != nil && slices.ContainsFunc(picker, func(l ConfiguredLauncher) bool { return cmp.Or(l.AgentType, l.Agent) == "agy" && l.Assistant && l.BuiltinCompanion })
+	agyInboxPolicy := picker != nil && slices.ContainsFunc(picker, func(l ConfiguredLauncher) bool {
+		return cmp.Or(l.AgentType, l.Agent) == "agy" && l.Assistant && l.BuiltinCompanion && l.InboxPolicy
+	})
 	for _, managed := range stored {
 		if !slices.ContainsFunc(current, func(l ConfiguredLauncher) bool { return l.Name == managed.Name }) {
 			current = append(current, ConfiguredLauncher{Launcher: proto.Launcher{
 				Name: managed.Name, BaseURL: managed.BaseURL, Model: managed.Model, Source: "persona", Agent: managed.Agent,
-				Assistant: managed.Agent == "agy" && agyAssistant,
+				Assistant:        managed.Agent == "agy" && agyAssistant,
+				BuiltinCompanion: managed.Agent == "agy" && agyBuiltin,
+				InboxPolicy:      managed.Agent == "agy" && agyInboxPolicy,
 			}})
 		}
 	}
@@ -477,8 +514,17 @@ func (s *Service) assistantProviders(ctx context.Context, machine string, picker
 
 // assistantLaunchersOf is assistantLaunchers from the machine's picker list (pickerLaunchers).
 func (s *Service) assistantLaunchersOf(ctx context.Context, machine string, picker []ConfiguredLauncher) ([]ConfiguredLauncher, error) {
+	return s.purposeLaunchersOf(ctx, machine, "assistant", picker)
+}
+
+// inboxLaunchersOf filters picker to launchers that satisfy inbox.agent (origin:inbox) on machine.
+func (s *Service) inboxLaunchersOf(ctx context.Context, machine string, picker []ConfiguredLauncher) ([]ConfiguredLauncher, error) {
+	return s.purposeLaunchersOf(ctx, machine, purposeAgent, picker)
+}
+
+func (s *Service) purposeLaunchersOf(ctx context.Context, machine, purposeID string, picker []ConfiguredLauncher) ([]ConfiguredLauncher, error) {
 	ctx = withSettingsMemo(ctx)
-	allowed, err := s.assistantProviders(ctx, machine, picker)
+	allowed, err := s.purposeProviders(ctx, machine, purposeID, picker)
 	if err != nil {
 		return nil, err
 	}

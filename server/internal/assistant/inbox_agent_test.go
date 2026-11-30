@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -216,10 +217,12 @@ func TestInboxDefiniteStartError(t *testing.T) {
 	}{
 		{"no inbox machine", errNoInboxMachine, true},
 		{"no device", ErrNoDevice, true},
+		{"inbox launcher incompatible sentinel", errInboxLauncherIncompatible, true},
 		{"no machine code", &rpc.Error{Code: proto.CodeNoMachine}, true},
 		{"machine pending", &rpc.Error{Code: proto.CodeMachinePending}, true},
 		{"claude missing", &rpc.Error{Code: proto.CodeClaudeMissing}, true},
 		{"launcher missing", &rpc.Error{Code: proto.CodeLauncherMissing}, true},
+		{"launcher incompatible code", &rpc.Error{Code: proto.CodeLauncherIncompatible}, true},
 		{"node outdated", &rpc.Error{Code: proto.CodeNodeOutdated}, true},
 		{"deadline", context.DeadlineExceeded, false},
 		{"dropped", rpc.ErrDropped, false},
@@ -322,6 +325,47 @@ func TestInboxAgentStartRefusalFails(t *testing.T) {
 	if it.Agent.Error != "没能启动，未开始处理" {
 		t.Fatalf("error = %q", it.Agent.Error)
 	}
+}
+
+// An incompatible launcher refusal (either from manager pre-check or node RPC) fails immediately with zero retries
+// and an actionable localized reason instead of looping through backoff retries and reporting start_gave_up.
+func TestInboxAgentStartLauncherIncompatibleFailsFastWithoutRetry(t *testing.T) {
+	t.Run("manager fail-fast on inherited incompatible launcher", func(t *testing.T) {
+		h := agentHub(t)
+		h.f.mu.Lock()
+		h.f.zshrc = map[string][]proto.Launcher{
+			"server": {
+				{Name: "claude", Source: "zshrc", Agent: "claude"},
+				{Name: "agy", Source: "agy", Agent: "agy", Assistant: true, BuiltinCompanion: true, InboxPolicy: false},
+			},
+		}
+		h.f.mu.Unlock()
+		setModel(t, h.Service, "agent.new", ModelBinding{Provider: "launcher.agy"})
+		it := actionItem("x-incompat-mgr", time.Now())
+		it.Agent = &InboxAgent{State: AgentQueued, Task: "t"}
+		h.inbox.items[it.ID] = it
+		h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+		want := i18n.T(h.lang(context.Background()), "assistant-inbox_agent.launcher_incompatible")
+		if it.Agent.State != AgentFailed || it.Agent.Attempts != 1 || it.Agent.RetryAfter != nil || it.Agent.Error != want {
+			t.Fatalf("agent = %+v, want failed attempts=1 retryAfter=nil error=%q", it.Agent, want)
+		}
+		if h.f.sent() != 0 {
+			t.Fatalf("manager sent %d RPCs to node for incompatible launcher", h.f.sent())
+		}
+	})
+
+	t.Run("node CodeLauncherIncompatible refusal fails without retry", func(t *testing.T) {
+		h := agentHub(t)
+		h.f.failAssistant = &rpc.Error{Code: proto.CodeLauncherIncompatible, Message: "inbox handling requires compatible launcher"}
+		it := actionItem("x-incompat-node", time.Now())
+		it.Agent = &InboxAgent{State: AgentQueued, Task: "t"}
+		h.inbox.items[it.ID] = it
+		h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+		want := i18n.T(h.lang(context.Background()), "assistant-inbox_agent.launcher_incompatible")
+		if it.Agent.State != AgentFailed || it.Agent.Attempts != 1 || it.Agent.RetryAfter != nil || it.Agent.Error != want {
+			t.Fatalf("agent = %+v, want failed attempts=1 retryAfter=nil error=%q", it.Agent, want)
+		}
+	})
 }
 
 // An item filed (replied or done) while its start was in flight never comes back queued: the failed start marks it

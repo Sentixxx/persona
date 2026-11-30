@@ -6,5 +6,6 @@
   "no_draft": "Finished without a suggestion",
   "start_failed": "Could not start, so it was not handled",
   "start_gave_up": "Could not start after retrying",
+  "launcher_incompatible": "The configured launcher can’t run AI twin runs. Choose a compatible launcher in Settings › Model configuration › AI twin runs.",
   "reply_policy_blocked": "Kept out of AI drafting by reply policy"
 }

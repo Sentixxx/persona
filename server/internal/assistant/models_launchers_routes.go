@@ -402,14 +402,7 @@ func sessionLaunchers(discovered, configured []ConfiguredLauncher) []ConfiguredL
 	}
 	for i := range list {
 		if list[i].AgentType == "" {
-			switch {
-			case list[i].Agent != "":
-				list[i].AgentType = list[i].Agent
-			case list[i].Name == "codex" || list[i].Name == "traex" || list[i].Name == "agy":
-				list[i].AgentType = list[i].Name
-			default:
-				list[i].AgentType = "claude"
-			}
+			list[i].AgentType = cmp.Or(viewAgent(LauncherView{Name: list[i].Name, Agent: list[i].Agent}), "claude")
 		}
 	}
 	return list

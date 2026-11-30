@@ -393,6 +393,114 @@ describe("a provider this use can't pick", () => {
     await open();
     expect(picked()).toBe(t("settings-modelconfiguration.provider_unavailable", { id: "launcher.gone" }));
   });
+
+  it.each([LARK, TWIN])("surfaces incompatible inherited status and blocks save on $name until a compatible launcher is chosen", async (target) => {
+    use = target;
+    readonly = { ...child(), ...(target === LARK ? TWIN : LARK), fields: [] };
+    const statusText = `${target.name}: Antigravity incompatible — pick another launcher.`;
+    current = {
+      ...child(),
+      effective: { provider: "launcher.agy" },
+      provider_ids: ["launcher.default", "launcher.codex"],
+      fields: ["provider", "model", "effort", "permission_mode"],
+      status: statusText,
+      provider_incompatible: true,
+    };
+    await render();
+    expect(row().textContent).toContain(statusText);
+    expect(row().querySelector(".text-red")?.textContent).toBe(statusText);
+
+    await open();
+    const banner = dialog().querySelector<HTMLElement>("[data-incompatible-provider-status]");
+    expect(banner?.getAttribute("role")).toBe("alert");
+    expect(banner?.textContent).toBe(statusText);
+    expect(dialog().querySelector(".break-all")).toBeNull();
+    expect(button(t("common.save"), dialog()).disabled).toBe(true);
+    expect(dialog().querySelector("[data-permission-mode-select]")).toBeNull();
+    expect(effort()).toBeUndefined();
+    const modelFetches = () => vi.mocked(fetch).mock.calls.map(([input]) => String(input).split("?")[0]).filter((p) => p.endsWith("/models"));
+    expect(modelFetches()).toEqual([]);
+
+    await choose("launcher.default");
+    expect(dialog().querySelector("[data-incompatible-provider-status]")).toBeNull();
+    expect(button(t("common.save"), dialog()).disabled).toBe(false);
+    expect(dialog().querySelector("[data-permission-mode-select]")).not.toBeNull();
+  });
+
+  it("blocks save for an explicit incompatible override on Lark /agent until switched or cleared", async () => {
+    use = LARK;
+    readonly = { ...child(), id: TWIN.id, name: "Inbox Agent", fields: [] };
+    const statusText = "Custom launcher can't run Lark /agent.";
+    current = {
+      ...child({ provider: "launcher.custom" }),
+      provider_ids: ["launcher.default"],
+      status: statusText,
+      provider_incompatible: true,
+    };
+    await render();
+    await open();
+    expect(dialog().querySelector("select")!.selectedOptions[0].disabled).toBe(true);
+    expect(dialog().querySelector("[data-incompatible-provider-status]")?.textContent).toBe(statusText);
+    expect(button(t("common.save"), dialog()).disabled).toBe(true);
+
+    // Switching back to Follow Agents (compatible parent) clears the warning and enables Save.
+    await choose("");
+    expect(dialog().querySelector("[data-incompatible-provider-status]")).toBeNull();
+    expect(button(t("common.save"), dialog()).disabled).toBe(false);
+  });
+
+  it("does not misclassify an offline or outdated compatible runtime on Lark /agent as incompatible", async () => {
+    use = LARK;
+    readonly = { ...child(), id: TWIN.id, name: "Inbox Agent", fields: [] };
+    for (const statusText of ["Machine offline", "Node needs an update"]) {
+      current = {
+        ...child(),
+        effective: { provider: "launcher.grok" },
+        provider_ids: ["launcher.default", "launcher.codex"],
+        status: statusText,
+      };
+      await render();
+      expect(row().textContent).toContain(statusText);
+      expect(row().querySelector(".text-red")).toBeNull();
+      await open();
+      expect(dialog().querySelector("[data-incompatible-provider-status]")).toBeNull();
+      expect(button(t("common.save"), dialog()).disabled).toBe(false);
+      await act(async () => button(t("common.cancel"), dialog()).click());
+    }
+  });
+
+  it("allows clearing an override back to Follow Agents with an alert when Agents uses an incompatible provider", async () => {
+    use = TWIN;
+    readonly = { ...child(), ...LARK, fields: [] };
+    const prevAgents = agents.effective;
+    agents.effective = { provider: "launcher.agy" };
+    try {
+      current = {
+        ...child({ provider: "launcher.default", model: "default-model" }, 12),
+        provider_ids: ["launcher.default", "launcher.codex"],
+      };
+      await render();
+      await open();
+      expect(dialog().querySelector("[data-incompatible-provider-status]")).toBeNull();
+
+      await choose("");
+      const banner = dialog().querySelector<HTMLElement>("[data-incompatible-provider-status]");
+      expect(banner?.getAttribute("role")).toBe("alert");
+      expect(banner?.textContent).toBe(t("settings-modelconfiguration.inherited_provider_incompatible", { provider: "Antigravity" }));
+      expect(effort()).toBeUndefined();
+      expect(button(t("common.save"), dialog()).disabled).toBe(false);
+
+      await act(async () => button(t("common.save"), dialog()).click());
+      await flush();
+      expect(writes).toEqual([{
+        path: `/api/v1/model-config/purposes/${TWIN.id}`,
+        method: "PATCH",
+        body: { revision: 12, provider: null, model: null, effort: null },
+      }]);
+    } finally {
+      agents.effective = prevAgents;
+    }
+  });
 });
 
 describe("API-kind purpose CLI backend badges (#12027)", () => {

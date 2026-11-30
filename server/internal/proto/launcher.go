@@ -63,7 +63,13 @@ type Launcher struct {
 	// BuiltinCompanion: this runtime launcher is backed by the node's own built-in Antigravity companion (wrapping the
 	// local `agy` CLI), not an external runtime. Set only by the node when the verified built-in companion registers.
 	BuiltinCompanion bool `json:"builtin_companion,omitempty"`
+	// InboxPolicy: this verified built-in companion enforces Persona's Inbox origin attestation and isolation policy
+	// on origin:inbox. Set only by the node when all built-in companion and local environment requirements hold.
+	InboxPolicy bool `json:"inbox_policy,omitempty"`
 }
+
+// SourceCodexApp is Launcher.Source for the Codex desktop app launcher ("codex-app").
+const SourceCodexApp = "codex_app"
 
 // StartInstead is what a new session's start asked for and does not run with, as an engine runtime that runs only its
 // own launchers answers session.start (caps.same_kind, Paseo; docs/integrations/paseo.md "A launcher Paseo does not

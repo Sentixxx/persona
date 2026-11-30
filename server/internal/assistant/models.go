@@ -57,11 +57,12 @@ type ModelProvider struct {
 	Models          []proto.ProviderModel   `json:"models,omitempty"`
 	ModelAliases    map[string]string       `json:"model_aliases,omitempty"`
 	Status          string                  `json:"status,omitempty"`
-	// Internal provenance for model.run and assistant compatibility checks (never serialized).
+	// Internal provenance for model.run, assistant, and inbox compatibility checks (never serialized).
 	builtinCompanion         bool
 	modelRunMachines         []string
 	assistantMachines        []string
 	assistantCheckedMachines []string
+	inboxMachines            []string
 }
 
 type ModelChoice = assistantwire.ModelChoice
@@ -78,22 +79,23 @@ type ModelPurpose struct {
 	Name       string     `json:"name"`
 	// Description is what the use is for, in a sentence in the request's language (#5086): wording only, it names no
 	// model and changes no binding. Built-in uses have one; a scheduled task's own, an extension's and a plugin's do not.
-	Description       string           `json:"description,omitempty"`
-	Group             string           `json:"group"`
-	Kind              string           `json:"kind"`
-	Launch            string           `json:"launch,omitempty"` // derived from the purpose, never stored or edited
-	Parent            string           `json:"parent,omitempty"`
-	MachineID         string           `json:"machine_id,omitempty"`
-	Override          ModelBinding     `json:"override"`
-	Effective         ModelBinding     `json:"effective"`
-	EffectiveResolved *ResolvedBinding `json:"effective_resolved,omitempty"`
-	Revision          int64            `json:"revision"`
-	InheritedFrom     string           `json:"inherited_from,omitempty"`
-	Status            string           `json:"status,omitempty"`
-	Limit             *ai.Pause        `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
-	Fields            []string         `json:"fields"`
-	ProviderIDs       []string         `json:"provider_ids"`
-	ConfigDirs        []string         `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
+	Description          string           `json:"description,omitempty"`
+	Group                string           `json:"group"`
+	Kind                 string           `json:"kind"`
+	Launch               string           `json:"launch,omitempty"` // derived from the purpose, never stored or edited
+	Parent               string           `json:"parent,omitempty"`
+	MachineID            string           `json:"machine_id,omitempty"`
+	Override             ModelBinding     `json:"override"`
+	Effective            ModelBinding     `json:"effective"`
+	EffectiveResolved    *ResolvedBinding `json:"effective_resolved,omitempty"`
+	Revision             int64            `json:"revision"`
+	InheritedFrom        string           `json:"inherited_from,omitempty"`
+	Status               string           `json:"status,omitempty"`
+	ProviderIncompatible bool             `json:"provider_incompatible,omitempty"`
+	Limit                *ai.Pause        `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
+	Fields               []string         `json:"fields"`
+	ProviderIDs          []string         `json:"provider_ids"`
+	ConfigDirs           []string         `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
 	// Candidates (an extension's purpose only, #10398): its candidate models as the extension sends them, and as the
 	// user keeps, switches off or replaces them (model_candidates.go).
 	Candidates *ModelCandidates `json:"candidates,omitempty"`
@@ -464,7 +466,7 @@ func (s *Service) voicePlugins(ctx context.Context) []assistantwire.VoicePlugin 
 
 // viewAgent is the CLI a launcher runs, its name telling when it says none.
 func viewAgent(v LauncherView) string {
-	if v.Agent == "" && slices.Contains([]string{"codex", "traex", "agy", "omp"}, v.Name) {
+	if v.Agent == "" && slices.Contains([]string{"codex", "traex", "agy", "omp", "pi", "cursor"}, v.Name) {
 		return v.Name
 	}
 	return v.Agent
@@ -512,7 +514,7 @@ func (s *Service) modelProviders(ctx context.Context) []ModelProvider {
 				}
 			}
 		}
-		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: v.HasKey, PermissionModes: v.PermissionModes, Models: v.Models, ModelAliases: aliases, builtinCompanion: v.builtinCompanion, modelRunMachines: v.modelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines})
+		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: v.HasKey, PermissionModes: v.PermissionModes, Models: v.Models, ModelAliases: aliases, builtinCompanion: v.builtinCompanion, modelRunMachines: v.modelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines})
 	}
 	if !slices.ContainsFunc(out, func(p ModelProvider) bool { return p.ID == "launcher.claude" }) {
 		p := ModelProvider{ID: "launcher.claude", Name: mc(l, "provider_claude_default"), Kind: "launcher", Source: "builtin", Agent: "claude"}

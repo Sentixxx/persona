@@ -193,5 +193,8 @@
   "engine_not_enabled": "{engine} isn’t turned on for this computer, so no session can start in it. Nothing was sent. Turn it on in Settings › Machines › Engine, or pick another engine.",
   "engine_none": "This computer has no terminal engine turned on, so no session can start or continue here. Nothing was sent. Turn one on (herdr, Herdr App, Orca, Paseo, Cindy or T3 Code) in Settings › Machines › this computer › Engine and try again.",
   "engine_unsupported": "{engine} on this computer can’t do this. Updating it may help.",
-  "orca_unsupported": "This Orca chat can’t do that, so nothing was changed."
+  "orca_unsupported": "This Orca chat can’t do that, so nothing was changed.",
+  "launcher_incompatible": "This launcher can’t run this kind of conversation. Choose a compatible launcher in Settings › Model configuration.",
+  "inbox_launcher_unsupported": "Inbox AI twin runs require a compatible built-in launcher (Claude Code, Codex, TRAE CLI, or a verified built-in companion). Choose one in Settings › Model configuration › AI twin runs.",
+  "traex_inbox_only": "TRAE CLI headless execution is only supported for Inbox AI twin runs. Choose another launcher for this conversation."
 }

@@ -153,13 +153,14 @@ type LauncherView struct {
 	Definitions map[string]string `json:"definitions,omitempty"`
 	// Details per machine (zshrc launchers, detail only): what the launcher really sets when run (node/launcherprobe.go).
 	Details map[string]proto.LauncherDetail `json:"details,omitempty"`
-	// Internal provenance for model.run and assistant compatibility checks (never serialized): whether this view came
-	// from a verified built-in Antigravity companion, which machines have a model.run-compatible entry, and which
-	// machines support assistant chats (non-nil when built from machine snapshots).
+	// Internal provenance for model.run, assistant, and inbox compatibility checks (never serialized): whether this view
+	// came from a verified built-in Antigravity companion, which machines have a model.run-compatible entry, and which
+	// machines support assistant or inbox chats (non-nil when built from machine snapshots).
 	builtinCompanion         bool
 	modelRunMachines         []string
 	assistantMachines        []string
 	assistantCheckedMachines []string
+	inboxMachines            []string
 }
 
 // launcherView is a managed launcher for the app: never the key or the headers.

@@ -405,7 +405,8 @@ var rpcFailureKeys = map[string]string{
 	"assistant_supervision_account":      "rpc-errors.assistant_supervision_account",
 	// a start whose engine runs only its own launchers and has none of the launcher's kind (#8140); the engine's own
 	// words, naming the launcher, stay in detail
-	proto.CodeLauncherKindMissing: "rpc-errors.launcher_kind_missing",
+	proto.CodeLauncherKindMissing:  "rpc-errors.launcher_kind_missing",
+	proto.CodeLauncherIncompatible: "rpc-errors.launcher_incompatible",
 	"assistant_in_doubt":          "rpc-errors.in_doubt",
 	"delivery_unknown":            "rpc-errors.in_doubt",
 	// queued messages sent now (#6088)
@@ -533,6 +534,10 @@ var reasonKeys = map[string]map[string]string{
 	},
 	"pane_foreground_unknown": {"unreadable": "rpc-errors.pane_foreground_unreadable"},
 	"unsupported":             {"engine_unsupported": "rpc-errors.engine_unsupported"},
+	proto.CodeLauncherIncompatible: {
+		"inbox_launcher_unsupported": "rpc-errors.inbox_launcher_unsupported",
+		"traex_inbox_only":           "rpc-errors.traex_inbox_only",
+	},
 }
 
 // reasonKey is the key reasonKeys words a refusal by, its code and data reason; "" for any other.
