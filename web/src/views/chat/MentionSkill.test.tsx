@@ -29,6 +29,10 @@ const skills = [
 ];
 const api = vi.fn(async (_path: string, _init?: unknown): Promise<unknown> => ({ catalog_version: 1, complete: true, skills }));
 vi.mock("../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../lib/api")>()), api: (path: string, init?: unknown) => api(path, init) }));
+// The Composer also starts its saved-prompt catalog when focused (Composer.tsx useSavedPromptRows), which reads
+// /assistant/saved-prompts through the same mocked api. This test counts only the skill-catalog reads: the point is one
+// catalog fetch when the @ palette opens, with the "@security" refinement filtered locally (no per-keystroke request).
+const skillApiCalls = () => api.mock.calls.filter(([path]) => typeof path === "string" && path.includes("/skills"));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;
 let root: Root;
@@ -84,8 +88,8 @@ it("searches name/description locally, disambiguates equal names, selects with k
   expect(host.querySelector("[data-picker-detail]")?.textContent).toContain("project · .");
   await type("Check @security please", { caret: "Check @security".length });
   expect(options()).toHaveLength(1);
-  expect(api).toHaveBeenCalledTimes(1);
-  expect(api.mock.calls[0][1]).toMatchObject({ headers: { "X-Persona-Manager": "helper-a" } });
+  expect(skillApiCalls()).toHaveLength(1);
+  expect(skillApiCalls()[0]?.[1]).toMatchObject({ headers: { "X-Persona-Manager": "helper-a" } });
   key("Enter");
   expect(text()).toBe("Check review please");
   expect(tokens()[0].title).toBe("project · .");
