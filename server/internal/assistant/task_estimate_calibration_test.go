@@ -64,7 +64,20 @@ func TestCalibratedEstimateUsesTheMostSpecificSupportedMedian(t *testing.T) {
 
 func startCalibrationFixture(t *testing.T, s *Service, title string, override any) (Todo, TaskBrief, string) {
 	t.Helper()
-	answer, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"title": title, "expect_minutes": override}))
+	args := map[string]any{"title": title, "expect_minutes": override}
+	var distinct []TaskDistinctFrom
+	s.todos.mu.RLock()
+	for _, existing := range s.todos.todos {
+		if existing.DoneAt == nil && !existing.Cancelled() {
+			distinct = append(distinct, TaskDistinctFrom{TodoID: existing.ID, Reason: "separate calibration fixture task"})
+		}
+	}
+	s.todos.mu.RUnlock()
+	if len(distinct) > 0 {
+		slices.SortFunc(distinct, func(a, b TaskDistinctFrom) int { return strings.Compare(a.TodoID, b.TodoID) })
+		args["distinct_from"] = distinct
+	}
+	answer, isErr := tool(t, s, "task_plan", briefTask(args))
 	if isErr {
 		t.Fatalf("task_plan: %s", answer)
 	}
