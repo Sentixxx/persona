@@ -47,6 +47,8 @@ const (
 	briefOriginTurns = 3
 	// briefLogMax is the most scope changes a brief takes: past it the work is another piece of work (task_scope says so).
 	briefLogMax = 40
+	// briefLogMaxModelLed is the hard safety ceiling for scope updates under model_led orchestration.
+	briefLogMaxModelLed = 100
 )
 
 // Automatic estimates are attached only to a task_plan dispatch, never to manual Agent work (#11685).
@@ -226,7 +228,8 @@ type briefRecord struct {
 	EstimateSource   string                `json:"estimate_source,omitempty"`
 	EstimateEvidence *TaskEstimateEvidence `json:"estimate_evidence,omitempty"`
 	OutOfBounds      []string              `json:"out_of_bounds,omitempty"`
-	DistinctFrom     []TaskDistinctFrom    `json:"distinct_from,omitempty"`
+	DistinctFrom                []TaskDistinctFrom    `json:"distinct_from,omitempty"`
+	RepositoryDuplicateWarnings []string              `json:"repository_duplicate_warnings,omitempty"`
 	// Reconstructed: made later from what the to-do still had (a task from before briefs): Handover is the prompt its
 	// agent was handed, which is not the owner's words, and nothing else was invented.
 	Reconstructed bool   `json:"reconstructed,omitempty"`

@@ -59,7 +59,18 @@ const (
 )
 
 // maxReparks is how many times in a row a task is parked again with no agent turn in between; one more is refused.
-const maxReparks = 3
+// maxReparksModelLed is the hard safety ceiling for consecutive re-parks in model_led orchestration mode.
+const (
+	maxReparks         = 3
+	maxReparksModelLed = 10
+)
+
+func reparkLimitForPolicy(modelLed bool) int {
+	if modelLed {
+		return maxReparksModelLed
+	}
+	return maxReparks
+}
 
 // Parked is what a parked task waits for, as the apps get it on the to-do (supervision.parked): the reason in one
 // sentence, until when, what kind of thing it waits on, and how many times in a row it was parked with no agent turn
@@ -213,8 +224,13 @@ func reparkError(id string, parks int) error {
 		"and cost_of_waiting", id, parks, parks-1)
 }
 
-// parkedAnswer is what task_review answers a park of task id.
+// parkedAnswer is what task_review answers a park of task id under the guided policy.
 func parkedAnswer(id string, p Parked, loc *time.Location) string {
+	return parkedAnswerForPolicy(id, p, loc, false)
+}
+
+// parkedAnswerForPolicy is what task_review answers a park of task id under the active orchestration policy.
+func parkedAnswerForPolicy(id string, p Parked, loc *time.Location, modelLed bool) string {
 	owner := ""
 	if p.WaitingOn == parkOwnerPriority {
 		owner = " The user's daily digest lists it as parked, waiting for their priority call, with your reason; it is not in their Needs you."
@@ -224,7 +240,7 @@ func parkedAnswer(id string, p Parked, loc *time.Location) string {
 		decided = " A decision the user records on the task (an answered card, a reply in its topic, one written in the apps) ends " +
 			"it too, and a supervision message brings you the decision."
 	}
-	left := 1 + maxReparks - p.Count
+	left := 1 + reparkLimitForPolicy(modelLed) - p.Count
 	asked := "the user is not asked"
 	if p.Evidence != nil && p.Evidence.InteractionID != "" {
 		asked = "no new request is created: the existing linked owner request remains actionable"
@@ -485,8 +501,9 @@ func (s *Service) parkedSession(machine, session string) bool {
 
 // parkedEntry is park r as a parked_due signal's entry carries it.
 func (s *Service) parkedEntry(ctx context.Context, r *TaskReview) *prompts.SuperviseParked {
+	limit := reparkLimitForPolicy(s.modelLedOrchestration(ctx))
 	return &prompts.SuperviseParked{Reason: r.Reason, WaitingOn: r.WaitingOn, Count: max(1, r.Parks),
-		Until: r.Until.In(s.location(ctx)).Format(toolTimeLayout), Left: max(0, 1+maxReparks-max(1, r.Parks))}
+		Until: r.Until.In(s.location(ctx)).Format(toolTimeLayout), Left: max(0, 1+limit-max(1, r.Parks))}
 }
 
 // parkedHealth is a parked task's supervision in the snapshot's words: until when and why.

@@ -205,7 +205,11 @@ func (s *Service) applyScope(ctx context.Context, t Todo, c scopeChange) (TaskBr
 			scopes++
 		}
 	}
-	if scopes >= briefLogMax {
+	scopeLimit := briefLogMax
+	if s.modelLedOrchestration(ctx) {
+		scopeLimit = briefLogMaxModelLed
+	}
+	if scopes >= scopeLimit {
 		return TaskBrief{}, fmt.Errorf("task %s's scope changed %d times already: this is other work by now; close it (task_review) and hand out a new task", t.ID, scopes)
 	}
 	estimateSource := ""
@@ -403,6 +407,17 @@ func (s *Service) toolTaskScope(ctx context.Context, machine, self string, args 
 		brief.DueAt.In(s.location(ctx)).Format("2006-01-02 15:04"))
 	if contract.WorkMode != "" {
 		fmt.Fprintf(&b, " Effective work_mode is %s.", brief.WorkModeNow)
+	}
+	if s.modelLedOrchestration(ctx) {
+		scopes := 0
+		for _, e := range brief.Log {
+			if e.Kind == briefEventScope || e.Kind == briefEventEstimate {
+				scopes++
+			}
+		}
+		if scopes > briefLogMax {
+			fmt.Fprintf(&b, " Note: this task has %d scope updates (hard limit %d); consider splitting into a new task if goals diverged.", scopes, briefLogMaxModelLed)
+		}
 	}
 	if contract.CompletionMode != "" {
 		fmt.Fprintf(&b, " Effective completion_mode is %s.", brief.CompletionModeNow)

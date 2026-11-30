@@ -170,7 +170,8 @@ type PlanTask struct {
 	HandoffID          string             `json:"handoff_id,omitempty"`
 	HandoffOperationID string             `json:"handoff_operation_id,omitempty"`
 	ScopeRevision      string             `json:"scope_revision,omitempty"`
-	DistinctFrom       []TaskDistinctFrom `json:"distinct_from,omitempty"`
+	DistinctFrom                []TaskDistinctFrom `json:"distinct_from,omitempty"`
+	RepositoryDuplicateWarnings []string           `json:"-"`
 	// StartedWhy: why the assistant starts this on its own, when the owner did not just ask for it.
 	StartedWhy string     `json:"started_why,omitempty"`
 	Brief      *TaskBrief `json:"brief,omitempty"`

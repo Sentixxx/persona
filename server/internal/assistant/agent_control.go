@@ -568,8 +568,9 @@ type handedTask struct {
 	supervisor string
 	task       sendTask
 	// wake: its card's (taskCard), wakeResumed when the agent was closed and the message resumes it
-	wake string
-	run  SessionRef // the agent the text goes to, which its routed line names (#10465)
+	wake          string
+	run           SessionRef // the agent the text goes to, which its routed line names (#10465)
+	otherWorkNote string
 }
 
 // sendTaskAllowed refuses agent_send's task before anything is sent: an agent working for the user's own todo or
@@ -591,6 +592,9 @@ func (s *Service) sendTaskAllowed(ctx context.Context, self string, am Device, c
 	}
 	if err := othersTask(c, t, self); err != nil {
 		return fmt.Errorf("%w; nothing was sent (send it without task to only send it)", err)
+	}
+	if s.modelLedOrchestration(ctx) {
+		return nil
 	}
 	return otherWork(c, t, task)
 }
@@ -685,10 +689,14 @@ func (s *Service) handTask(ctx context.Context, self string, am Device, c proto.
 		}
 		return &handedTask{todo: todo, made: true, self: self, supervisor: supervisor, wake: wake, run: SessionRef{MachineID: am.ID, SessionID: c.SessionID}}, nil
 	}
+	otherWorkNote := ""
 	if err := otherWork(c, todo, task); err != nil {
-		return nil, err
+		if !s.modelLedOrchestration(ctx) {
+			return nil, err
+		}
+		otherWorkNote = fmt.Sprintf(" Note: %s is already working on your task %s (%q); your message was routed under that task.", agentLabel(c), todo.ID, todo.Title)
 	}
-	return &handedTask{todo: todo, self: self, supervisor: supervisor, task: task, run: SessionRef{MachineID: am.ID, SessionID: c.SessionID}}, nil
+	return &handedTask{todo: todo, self: self, supervisor: supervisor, task: task, run: SessionRef{MachineID: am.ID, SessionID: c.SessionID}, otherWorkNote: otherWorkNote}, nil
 }
 
 // sent: the text went. A task made for it gets its card in the conversation; one it was on already gets task's
@@ -721,7 +729,7 @@ func (h *handedTask) sent(ctx context.Context, s *Service, text string) string {
 	}
 	if !h.made {
 		return fmt.Sprintf(" It already works for your task %s (%q): no new task was made, done_when %s.", h.todo.ID, h.todo.Title,
-			criteriaWords(nil, h.todo.Supervision)) + refused
+			criteriaWords(nil, h.todo.Supervision)) + refused + h.otherWorkNote
 	}
 	sup := h.supervisor
 	if h.todo.Supervision != nil && h.todo.Supervision.Supervisor != "" {

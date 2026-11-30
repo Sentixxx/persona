@@ -34,6 +34,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		WorkspaceRulesPatch    json.RawMessage `json:"workspace_rules"`
 		Permission             json.RawMessage `json:"default_permission_mode"`
 		Readonly               json.RawMessage `json:"readonly_mode"`
+		OrchestrationPolicyRaw json.RawMessage `json:"orchestration_policy"`
 		MinutesRetention       json.RawMessage `json:"minutes_days"`
 		TranscriptionMode      json.RawMessage `json:"meeting_transcription_default"`
 		Glossary               json.RawMessage `json:"meeting_glossary"`
@@ -84,6 +85,15 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if in.Readonly != nil {
 		if err := json.Unmarshal(in.Readonly, &in.ReadonlyMode); err != nil || !validReadonlyMode(in.ReadonlyMode) {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_readonly_mode"))
+			return
+		}
+		if !s.explicitSettingsTarget(w, r) {
+			return
+		}
+	}
+	if in.OrchestrationPolicyRaw != nil {
+		if err := json.Unmarshal(in.OrchestrationPolicyRaw, &in.OrchestrationPolicy); err != nil || !validOrchestrationPolicy(in.OrchestrationPolicy) {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_orchestration_policy"))
 			return
 		}
 		if !s.explicitSettingsTarget(w, r) {
@@ -417,6 +427,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Readonly != nil {
 			v.ReadonlyMode = in.ReadonlyMode
+		}
+		if in.OrchestrationPolicyRaw != nil {
+			v.OrchestrationPolicy = in.OrchestrationPolicy
 		}
 		if in.RecordingDays != nil { // the old name: a client from before #16412 sets the audio's days
 			v.RecordingAudioDays = in.RecordingDays

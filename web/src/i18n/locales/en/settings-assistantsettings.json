@@ -222,5 +222,10 @@
   "dictation_not_ready": "Hub transcription is not ready. Automatic mode will use this device.",
   "dictation_not_ready_hub": "Hub transcription is not ready. Choose an available speech service or use this device.",
   "dictation_unconfirmed": "The assistant did not confirm the dictation setting. Please retry.",
-  "dictation_service_missing": "Unavailable speech service"
+  "dictation_service_missing": "Unavailable speech service",
+  "orchestration_policy": "Task orchestration",
+  "orchestration_policy_hint": "Model-led keeps safety and approval guardrails, replaces step-by-step workflow rules with concise principles, and shows unstarted backlog after task closeout. Best with flagship models.",
+  "orchestration_policy_guided": "Guided (default)",
+  "orchestration_policy_model_led": "Model-led",
+  "orchestration_policy_unconfirmed": "The assistant did not confirm the task orchestration policy. Reload before trying again."
 }

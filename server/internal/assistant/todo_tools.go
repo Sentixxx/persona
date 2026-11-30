@@ -614,7 +614,7 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 		}
 	}
 	if complete {
-		return "Completed: " + todoLine(out, now, loc), nil
+		return "Completed: " + todoLine(out, now, loc) + s.supervisorBacklogHint(ctx, self, out.ID), nil
 	}
 	return "Reopened: " + todoLine(out, now, loc), nil
 }

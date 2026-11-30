@@ -293,6 +293,10 @@ interface AssistantState extends AgentAutoNamingState, CacheKeepaliveState {
   auto_supervision_mode?: string;
   supervision_triage?: boolean;
   delivery_gate?: string;
+  /** Task orchestration policy: "guided" (default) or "model_led"; unset from a hub before it. */
+  orchestration_policy?: string;
+  /** Days a closed session stays listed before it archives itself (#3618, docs/assistant/todos.md "Closed sessions
+   *  archive themselves"): 0 is never, at most 3650; unset from a hub before it. */
   archive_closed_days?: number;
   next_suggestions?: boolean;
   claude_interactive?: boolean;

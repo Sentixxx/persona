@@ -52,6 +52,7 @@ type AssistantMachine struct {
 // AssistantClaudeMD is the assistant directory's CLAUDE.md (assistant/claude_md).
 type AssistantClaudeMD struct {
 	WorkGuide    bool
+	ModelLed     bool
 	Owner        string // "" is "user"
 	Machines     []AssistantMachine
 	Notes        string // Settings › Assistant › About me, trimmed
@@ -502,6 +503,7 @@ func RenderSnapshotWorkflow(w SnapshotWorkflow) string {
 // saying so first (assistant/context). Node puts what changed of it at the start of each message (TurnContext).
 type AssistantContext struct {
 	ScheduledWorkPlan bool // Inline instructions for a granted scheduled round when the manager uses persona-work.
+	ModelLed          bool
 	Main              bool
 	Leader            bool // a direction lead supervises its planned tasks and explicitly assigned Agents
 	Owner             string

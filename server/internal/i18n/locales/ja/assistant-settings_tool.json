@@ -215,5 +215,7 @@
   "title_memory_extension_standing_bytes": "メモリ拡張の常駐メモリ容量",
   "change_memory_extension_standing_bytes": "メモリ拡張の常駐メモリ容量：{before} KB → {after} KB。次のメッセージから適用されます。容量を大きくすると、メインチャットの各メッセージに最大でその分のテキストが加わります。",
   "title_memory_dreaming": "好みをメモリに自動整理",
-  "change_memory_dreaming": "「好みをメモリに自動整理」：{before} → {after}"
+  "change_memory_dreaming": "「好みをメモリに自動整理」：{before} → {after}",
+  "title_orchestration_policy": "タスク編成スタイル",
+  "change_orchestration_policy": "タスク編成スタイル：{before} -> {after}。guided は段階的な手順と厳格な形式チェックを維持します。model_led は安全・承認・所有権・デリバリーゲート・暴走防止ガードレールをすべて維持したまま、細かい手順を簡潔な原則にまとめ、完了後に未着手タスクを提示します。guided に戻すと既定へ復元できます。"
 }

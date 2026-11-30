@@ -864,14 +864,20 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			return findingErr == nil
 		}
 	}
+	modelLed := s.modelLedOrchestration(ctx)
 	v, _, err := s.updateSupervisionGuardedWithClose(ctx, t.ID, guard, func(v *Supervision) bool {
 		if verdict == reviewAccepted {
-			if criteriaErr = completeReviewCriteriaError(v.DoneWhen, a.Checks); criteriaErr != nil {
+			if modelLed {
+				criteriaErr = modelLedReviewCriteriaError(v.DoneWhen, note, a.Checks)
+			} else {
+				criteriaErr = completeReviewCriteriaError(v.DoneWhen, a.Checks)
+			}
+			if criteriaErr != nil {
 				return false
 			}
 		}
 		if verdict == reviewRework {
-			if blocked, safetyCap, count := v.reworkBlocked(a.ReworkKind); blocked {
+			if blocked, safetyCap, count := v.reworkBlockedForPolicy(a.ReworkKind, modelLed); blocked {
 				verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
 			}
 		}

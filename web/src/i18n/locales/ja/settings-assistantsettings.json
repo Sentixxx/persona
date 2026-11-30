@@ -220,5 +220,10 @@
   "dictation_not_ready": "Hub の文字起こしはまだ利用できません。自動モードではこのデバイスを使います。",
   "dictation_not_ready_hub": "Hub の文字起こしはまだ利用できません。利用可能なサービスか、このデバイスを選んでください。",
   "dictation_unconfirmed": "音声入力の設定を確認できませんでした。もう一度お試しください。",
-  "dictation_service_missing": "利用できない音声文字起こしサービス"
+  "dictation_service_missing": "利用できない音声文字起こしサービス",
+  "orchestration_policy": "タスク編成スタイル",
+  "orchestration_policy_hint": "安全・承認ガードレールを維持したまま細かい手順を原則へ簡素化し、完了後に未着手タスクを提示します。高性能モデル向けです。",
+  "orchestration_policy_guided": "ガイド付き（既定）",
+  "orchestration_policy_model_led": "原則ベース",
+  "orchestration_policy_unconfirmed": "タスク編成スタイルの設定を確認できませんでした。再読み込みして再試行してください。"
 }

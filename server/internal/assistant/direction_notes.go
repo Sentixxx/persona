@@ -259,7 +259,7 @@ func (s *Service) leaderPolicy(ctx context.Context, id, policy string, idle bool
 		if !ok {
 			return "", fmt.Errorf("unknown supervision role %q", inEffect)
 		}
-		policy = supervisionPolicy(held)
+		policy = supervisionPolicyFor(held, s.modelLedOrchestration(ctx))
 	}
 	if block != "" {
 		policy += "\n\n" + block

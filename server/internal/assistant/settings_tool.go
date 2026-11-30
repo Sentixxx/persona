@@ -210,6 +210,14 @@ func (s *Service) allOwnSettings() []ownSetting {
 			Value: "sandbox or prompt"},
 			get: func(ctx context.Context) (string, error) { return readonlyModeOf(s.settings(ctx)), nil },
 			set: s.setReadonlyMode},
+		{Setting: Setting{Key: orchestrationPolicyKey, Title: "Task orchestration policy", Actions: getSet,
+			About: "guided (the default) keeps step-by-step workflow instructions and strict ceremony checks. " +
+				"model_led keeps all safety, ownership, delivery-gate, and anti-runaway guardrails while replacing " +
+				"tactical workflow scripts with concise principles, softening non-safety ceremony refusals into advisories, " +
+				"and surfacing unstarted backlog after task closeout. Switch back to guided to restore the default",
+			Value: "guided or model_led"},
+			get: func(ctx context.Context) (string, error) { return orchestrationPolicyOf(s.settings(ctx)), nil },
+			set: s.setOrchestrationPolicy},
 		{Setting: Setting{Key: "assistant.task_workspace_preference", Title: "Task workspace preference", Actions: getSet,
 			About: "prefer-existing (default) reuses a free task directory. prefer-new isolates writable Git tasks. Read-only tasks use their original directory. Busy Git directories use a new workspace. Explicit choices take precedence. New workspaces follow naming rules on supported computers",
 			Value: "prefer-existing or prefer-new"},
@@ -931,6 +939,7 @@ var settingTitles = map[string]string{modulesKey: "title_modules", standingAutho
 	"assistant.agy_idle_auto_compact": "title_agy_idle_auto_compact", "assistant.agy_idle_auto_compact_minutes": "title_agy_idle_auto_compact_minutes", "assistant.agy_idle_auto_compact_tokens": "title_agy_idle_auto_compact_tokens",
 	"assistant.idle_release_minutes":      "title_idle_release_minutes",
 	readonlyModeKey:                       "title_readonly_mode",
+	orchestrationPolicyKey:                "title_orchestration_policy",
 	"assistant.task_workspace_preference": "title_task_workspace_preference",
 	"assistant.start_requested_tasks":     "title_start_requested_tasks", "assistant.launcher": "title_launcher", "assistant.limit_fallbacks": "title_limit_fallbacks",
 	"assistant.machine_fallbacks": "title_machine_fallbacks", "assistant.machine_fallback_minutes": "title_machine_fallback_minutes",

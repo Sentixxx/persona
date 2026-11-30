@@ -328,6 +328,16 @@ Codex keeps its normal launcher configuration and Claude keeps its existing disp
 matching manager and full role; Agent-initiated changes require owner confirmation. Details and rollback:
 `docs/assistant/todos.md`.
 
+It also exposes `orchestration_policy` (`guided` by default, or the opt-in `model_led`), available in Web Settings
+(Settings › Assistant › Task supervision) and `persona_settings` as `assistant.orchestration_policy`. `guided` preserves
+existing step-by-step workflow instructions and strict ceremony checks unchanged. `model_led` keeps every safety,
+approval, ownership, delivery-gate, and anti-runaway guardrail intact while replacing tactical supervision scripts with
+concise principles, turning non-safety plan/review ceremony refusals into structured advisories, surfacing open
+unstarted backlog and direction capacity on task closeout, and attaching a bounded read-only `<persona-work-queue>` block
+to scheduled rounds. Writes require an explicit matching manager and full role (`400` on invalid values); MCP changes
+always require phone confirmation (never auto-approved). Switching back to `guided` immediately restores the default
+for new turns without migration. Details: `docs/assistant/todos.md`.
+
 To change the default, name the target explicitly with `X-Persona-Manager: <manager id>` or `?manager=<manager id>`, including the built-in `assistant`. Capture that id when opening the settings and use it for every read and save; do not read a later global page selection. Conflicting header and query targets, an omitted target, an unknown target, an invalid mode, an empty string or `null` are refused without saving mixed fields. Omitting the field preserves it; sending `default` restores ordinary approval mode. Existing role checks apply. Web and Android assistant/model configuration pages show the selected assistant and keep requests and responses scoped to it. Native runtime policy remains subject to node version and managed restrictions; a saved preference alone does not prove the next turn accepted it.
 
 The answering manager includes `permission_defaults: {"version":1,"manager":"<manager id>","modes":["default","acceptEdits","plan","auto","bypassPermissions"]}` in its configuration response. This describes its implemented scoped persistence and new-session inheritance; the Hub forwards it without synthesizing capabilities for older managers. Android enables the permission control only for version 1, a matching nonempty owner, and all five supported modes. Absent, partial, mismatched or unknown-version contracts leave it unavailable. Neither a manager identity nor an omitted optional setting proves support. Its save path validates the PUT owner and value, then separately reads GET and validates both again; responses from an earlier settings load cannot replace the current state. Other manager-scoped settings and navigation remain available.

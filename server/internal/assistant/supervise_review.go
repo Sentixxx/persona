@@ -152,10 +152,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	// A needs_user is a decision the owner can answer, or it is refused (#3804). A rework past its rounds becomes one
 	// too, so it may carry the decision; whether it has to is known once the task is read (below).
+	modelLed := s.modelLedOrchestration(ctx)
 	var decision reviewDecision
 	decided := false
 	if a.Verdict == reviewNeedsUser || a.Verdict == reviewRework && (a.WhyOwner != "" || len(a.Options) > 0) {
-		d, err := readDecision(a.WhyOwner, a.Reason, a.Recommend, a.CostOfWaiting, a.Options)
+		d, err := readDecisionForPolicy(a.WhyOwner, a.Reason, a.Recommend, a.CostOfWaiting, a.Options, modelLed)
 		if err != nil {
 			return "", err
 		}
@@ -229,12 +230,16 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if t.DoneAt != nil && (a.Verdict == reviewRework || a.Verdict == reviewNeedsUser || a.Verdict == reviewParked) {
 		return "", fmt.Errorf("task %s is done already (%s): hand out a new task for what is left", t.ID, cmp.Or(t.DoneReason, "closed"))
 	}
+	deferredScopeAdvisory := ""
 	if a.DeferredScope != "" && a.FollowUpTodoID == "" {
 		if ask, ok := s.askCopy(t.ID); !a.UserCheck && ok && t.Supervision.state(t) == reviewNeedsUser && decisionOpen(&ask, t) {
 			// Closing this to-do would retire its decide card. Keep the original decision answerable.
 			return fmt.Sprintf("Task %s remains open with its existing owner decision. No acceptance was recorded.", t.ID), nil
 		}
-		return "", deferredScopeError("")
+		if !modelLed {
+			return "", deferredScopeError("")
+		}
+		deferredScopeAdvisory = " Note: deferred_scope was recorded without a linked follow_up_todo_id."
 	}
 	if t.DoneAt != nil && t.DoneBy == db.DoneByReview && a.Verdict == reviewAccepted && !a.UserCheck {
 		plan, _, _ := s.taskTerminalPlan(ctx, t)
@@ -250,7 +255,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", err
 	}
 	if a.Verdict == reviewRework && !decided {
-		if blocked, safetyCap, count := t.Supervision.reworkBlocked(a.ReworkKind); blocked {
+		if blocked, safetyCap, count := t.Supervision.reworkBlockedForPolicy(a.ReworkKind, modelLed); blocked {
 			return "", reworkCapError(t.ID, safetyCap, count)
 		}
 	}
@@ -296,7 +301,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", ownerWaitError(t.ID, &w)
 		}
 		if a.Outcome != outcomeCannot && t.Supervision != nil {
-			if err := completeReviewCriteriaError(t.Supervision.DoneWhen, a.Checks); err != nil {
+			var err error
+			if modelLed {
+				err = modelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
+			} else {
+				err = completeReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
+			}
+			if err != nil {
 				return "", err
 			}
 		}
@@ -316,7 +327,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if verdict == reviewAccepted && a.UserCheck && t.DoneAt != nil {
 		if t.Supervision != nil && a.Outcome != outcomeCannot {
-			if err := completeReviewCriteriaError(t.Supervision.DoneWhen, a.Checks); err != nil {
+			var err error
+			if modelLed {
+				err = modelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
+			} else {
+				err = completeReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
+			}
+			if err != nil {
 				return "", err
 			}
 		}
@@ -355,7 +372,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 	}
 	var priorReply *decisionAgentReply
-	reworkOverPre, _, _ := t.Supervision.reworkBlocked(a.ReworkKind)
+	reworkOverPre, _, _ := t.Supervision.reworkBlockedForPolicy(a.ReworkKind, modelLed)
 	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
 	if mayRaiseDecision && scheduledCheckOf(ctx) == "" {
 		priorReply = s.priorDecisionReply(ctx, t, cmp.Or(strings.TrimSpace(a.QuestionQuote), decision.Reason))
@@ -476,7 +493,12 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				return false
 			}
 			if verdict == reviewAccepted && a.Outcome != outcomeCannot {
-				if criteriaErr = completeReviewCriteriaError(v.DoneWhen, a.Checks); criteriaErr != nil {
+				if modelLed {
+					criteriaErr = modelLedReviewCriteriaError(v.DoneWhen, note, a.Checks)
+				} else {
+					criteriaErr = completeReviewCriteriaError(v.DoneWhen, a.Checks)
+				}
+				if criteriaErr != nil {
 					return false
 				}
 			}
@@ -489,7 +511,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				v.Supervisor = t.Origin
 			}
 			if verdict == reviewRework {
-				if blocked, safetyCap, count := v.reworkBlocked(a.ReworkKind); blocked {
+				if blocked, safetyCap, count := v.reworkBlockedForPolicy(a.ReworkKind, modelLed); blocked {
 					if !decided {
 						refused, refusedSafetyCap, refusedCount = true, safetyCap, count // another rework took the last round meanwhile: nothing is written
 						return false
@@ -501,7 +523,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				// Parked again while it still is (its agent's turn would have ended that): one more in a row.
 				park.Count = 1
 				if prev := v.parking(); prev != nil {
-					if prev.Parks > maxReparks {
+					if prev.Parks > reparkLimitForPolicy(modelLed) {
 						parks = prev.Parks // refused: nothing is written
 						return false
 					}
@@ -672,7 +694,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			return fmt.Sprintf("Task %s is accepted by you and remains open awaiting the owner's verification (user_check). "+
 				"Its Agent stays available. The owner's \"Pass\" completes it; change feedback returns it to ongoing work. "+
-				"They can find the verification under Needs you in Persona. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deliveryNote, nil
+				"They can find the verification under Needs you in Persona. Don't ask them again. Terminal cleanup: skipped.", t.ID) + result.words() + deliveryNote + deferredScopeAdvisory, nil
 		}
 		reason, closed := closing.reason, closing.closed
 		carded := false
@@ -706,10 +728,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if verdict == reviewAccepted {
 			s.sendsAccepted(ctx, t.ID, time.Now()) // what was sent its agent before is answered: closed already, too (#7539)
 		}
+		backlogHint := s.supervisorBacklogHint(ctx, self, t.ID)
 		if verdict == reviewCancelled {
 			return fmt.Sprintf("Task %s is cancelled and closed; its Agent conversations stay usable. They will be stopped and "+
 				"archived only when idle and the user has been inactive for 10 minutes (their terminals stay). "+
-				"Tell the user only if they need to know.", t.ID), nil
+				"Tell the user only if they need to know.", t.ID) + backlogHint, nil
 		}
 		completed := completionOf(t)
 		if closing.row != nil {
@@ -719,10 +742,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		authorized := isMain || background || t.Supervision != nil && t.Supervision.Supervisor == self ||
 			t.Supervision == nil && t.Origin == self
 		cleanup := s.finishTaskTerminal(ctx, t, acceptedHere && authorized && a.Outcome != outcomeCannot && !a.UserCheck)
-		against := terminalCleanupWords(cleanup) + result.words() + deliveryNote
+		against := terminalCleanupWords(cleanup) + result.words() + deliveryNote + deferredScopeAdvisory
 		if gaps := result.unsettled(); len(gaps) > 0 {
 			against += " You accepted it with criteria of its brief not shown met: if one no longer applies, say so with task_scope before accepting next time."
 		}
+		against += backlogHint
 		if withdraw {
 			s.todoPushOver(t.ID) // the next push about the to-do may ring again; nothing new goes out now
 			return fmt.Sprintf("Task %s: you withdrew its needs_user and accepted it yourself; it is closed. Its decision card "+
@@ -865,7 +889,16 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return fmt.Sprintf("Task %s waits for the user. Ask them (ask_user, or in your answer, pushed with notify_user if they are away); "+
 			"review it again once they decide (that also ends the decision the briefing lists for it).%s", t.ID, pushed), nil
 	case reviewParked:
-		return parkedAnswer(t.ID, park, s.location(ctx)), nil
+		ans := parkedAnswerForPolicy(t.ID, park, s.location(ctx), modelLed)
+		if modelLed && park.Count > maxReparks {
+			left := max(0, 1+reparkLimitForPolicy(true)-park.Count)
+			if left > 0 {
+				ans += fmt.Sprintf(" Note: this task has been parked %d times in a row (re-parked %d time(s)) without an agent turn; %d re-park(s) remain before the hard safety limit of %d consecutive re-parks.", park.Count, park.Count-1, left, maxReparksModelLed)
+			} else {
+				ans += fmt.Sprintf(" Note: this task has reached the hard safety limit of %d consecutive re-parks (%d parks in a row) without an agent turn.", maxReparksModelLed, park.Count)
+			}
+		}
+		return ans, nil
 	}
 	displayMax := maxTotalReworkRounds
 	if isStalledReworkKind(a.ReworkKind) && v.Round <= maxReworkRounds {
@@ -878,6 +911,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", fmt.Errorf("recorded rework round %d, but sending it to the agent failed: %v (send it with agent_send)", v.Round, err)
 	}
 	stalled := v.stalledReworkRounds()
+	if modelLed {
+		roiNote := ""
+		if v.Round >= maxReworkRounds {
+			roiNote = fmt.Sprintf(" Note: this task is now on rework round %d/%d; evaluate ROI before requesting another rework.", v.Round, maxTotalReworkRounds)
+		}
+		return fmt.Sprintf("Rework round %d of %d is %s. ", v.Round, maxTotalReworkRounds, sent) + reviewAgainNote + roiNote, nil
+	}
 	if isStalledReworkKind(a.ReworkKind) && v.Round == stalled {
 		return fmt.Sprintf("Rework round %d of %d is %s. ", v.Round, maxReworkRounds, sent) + reviewAgainNote, nil
 	}

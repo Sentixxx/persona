@@ -215,5 +215,7 @@
   "title_memory_extension_standing_bytes": "记忆扩展常驻记忆容量",
   "change_memory_extension_standing_bytes": "记忆扩展常驻记忆容量：{before} KB → {after} KB。从下一条消息起生效；容量越大，主对话每条消息最多多带这么多文字。",
   "title_memory_dreaming": "自动整理偏好记忆",
-  "change_memory_dreaming": "「自动整理偏好记忆」：{before} → {after}"
+  "change_memory_dreaming": "「自动整理偏好记忆」：{before} → {after}",
+  "title_orchestration_policy": "任务编排方式",
+  "change_orchestration_policy": "任务编排方式：{before} -> {after}。guided 保留分步流程规约与严格仪式校验；model_led 保留全部安全、审批、权属、交付门禁与防失控护栏，将细碎流程脚本收敛为简洁原则，并在结单后提示剩余未启动待办。改回 guided 即可恢复默认。"
 }

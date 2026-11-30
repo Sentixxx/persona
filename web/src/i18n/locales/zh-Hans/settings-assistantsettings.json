@@ -220,5 +220,10 @@
   "dictation_not_ready": "Hub 语音转写尚未就绪，自动模式将使用本机识别。",
   "dictation_not_ready_hub": "Hub 语音转写尚未就绪。请选择可用的语音转写服务或使用本机识别。",
   "dictation_unconfirmed": "助手未确认语音输入设置，请重试。",
-  "dictation_service_missing": "语音转写服务不可用"
+  "dictation_service_missing": "语音转写服务不可用",
+  "orchestration_policy": "任务编排方式",
+  "orchestration_policy_hint": "「原则优先」保留所有安全与审批护栏，将细碎流程规则收敛为简洁原则，并在任务结单后提示剩余待办，适合主力强模型。",
+  "orchestration_policy_guided": "标准引导（默认）",
+  "orchestration_policy_model_led": "原则优先",
+  "orchestration_policy_unconfirmed": "助手未能确认任务编排方式设置，请重新加载后再试。"
 }

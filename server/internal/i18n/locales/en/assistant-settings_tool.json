@@ -215,5 +215,7 @@
   "title_memory_extension_standing_bytes": "Memory extension's always-on memory size",
   "change_memory_extension_standing_bytes": "Memory extension's always-on memory size: {before} KB → {after} KB. Applies from the next message; a larger size adds up to that much text to every main-chat message.",
   "title_memory_dreaming": "Consolidate preferences into memory",
-  "change_memory_dreaming": "“Consolidate preferences into memory”: {before} → {after}"
+  "change_memory_dreaming": "“Consolidate preferences into memory”: {before} → {after}",
+  "title_orchestration_policy": "Task orchestration",
+  "change_orchestration_policy": "Task orchestration: {before} -> {after}. guided keeps step-by-step workflow rules and strict ceremony checks. model_led keeps all safety, approval, ownership, delivery-gate, and anti-runaway guardrails while replacing tactical scripts with concise principles and surfacing unstarted backlog after closeout. Switch back to guided to restore the default."
 }

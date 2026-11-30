@@ -66,6 +66,24 @@ func completeReviewCriteriaError(doneWhen []string, checks []ReviewCheck) error 
 	return nil
 }
 
+// modelLedReviewCriteriaError relaxes 1:1 done_when repetition in model_led mode while still
+// requiring non-empty acceptance proof (a non-empty note or at least one check with evidence).
+// Uncovered done_when criteria remain visible via BriefResult.unsettled() audit records.
+func modelLedReviewCriteriaError(doneWhen []string, note string, checks []ReviewCheck) error {
+	if len(doneWhen) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(note) != "" {
+		return nil
+	}
+	for _, check := range checks {
+		if strings.TrimSpace(check.Evidence) != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("accepted: provide a non-empty note or at least one check with evidence; nothing was written")
+}
+
 // criterionReport uses the one-based position the agent saw in done_when. Text
 // matching remains the persisted identity, so later reordering cannot move evidence.
 type criterionReport struct {

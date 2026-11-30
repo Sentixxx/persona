@@ -203,13 +203,26 @@ func cleanDecisionText(s string) string {
 // readDecision checks a review's decision: every part there, the recommended option first among two to four. The
 // error names everything missing at once, and what to do when nothing needs the owner.
 func readDecision(why, reason, recommend, cost string, options []DecisionOption) (reviewDecision, error) {
+	return readDecisionForPolicy(why, reason, recommend, cost, options, false)
+}
+
+func readDecisionForPolicy(why, reason, recommend, cost string, options []DecisionOption, modelLed bool) (reviewDecision, error) {
 	d := reviewDecision{WhyOwner: strings.TrimSpace(why), Reason: clip(cleanDecisionText(reason), decisionReasonMaxRunes), Recommend: clip(oneLine(recommend), 120),
 		CostOfWaiting: clip(oneLine(cost), decisionCostOfWaitingMaxRunes)}
 	for _, o := range options {
 		o.Label, o.LeadsTo = clip(oneLine(o.Label), 120), clip(oneLine(o.LeadsTo), decisionOptionLeadsToMaxRunes)
+		if modelLed && o.Label != "" && o.LeadsTo == "" {
+			o.LeadsTo = o.Label
+		}
 		if o.Label != "" || o.LeadsTo != "" {
 			d.Options = append(d.Options, o)
 		}
+	}
+	if modelLed && d.Recommend == "" && len(d.Options) >= 2 && d.Options[0].Label != "" {
+		d.Recommend = d.Options[0].Label
+	}
+	if modelLed && d.CostOfWaiting == "" {
+		d.CostOfWaiting = "Delayed until decided."
 	}
 	var missing []string
 	if !slices.Contains(whyOwners, d.WhyOwner) {
@@ -224,7 +237,7 @@ func readDecision(why, reason, recommend, cost string, options []DecisionOption)
 	switch n := len(d.Options); {
 	case n < 2 || n > 4:
 		missing = append(missing, "options (2 to 4, the recommended first, each {label, leads_to})")
-	case slices.ContainsFunc(d.Options, func(o DecisionOption) bool { return o.Label == "" || o.LeadsTo == "" }):
+	case slices.ContainsFunc(d.Options, func(o DecisionOption) bool { return o.Label == "" || (!modelLed && o.LeadsTo == "") }):
 		missing = append(missing, "options (each needs a label and leads_to: what choosing it leads to)")
 	case d.Recommend != "":
 		i := slices.IndexFunc(d.Options, func(o DecisionOption) bool { return o.Label == d.Recommend })

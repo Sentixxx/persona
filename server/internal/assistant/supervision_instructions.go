@@ -117,7 +117,7 @@ func (s *Service) supervisionInstructions(ctx context.Context, machine, id strin
 			return s.leaderPolicy(ctx, id, policy, false, role)
 		}
 	}
-	policy := supervisionPolicy(policyRole)
+	policy := supervisionPolicyFor(policyRole, cfg.modelLedOn())
 	// A leader's own direction notes and leader/side role changes follow its role policy (direction_notes.go): both wait
 	// for an idle send and roll back together if that send is refused. Former leaders keep remaining tasks as side supervisors.
 	return s.leaderPolicy(ctx, id, policy, idle, role)
@@ -136,7 +136,7 @@ func (s *Service) putSupervisionInstructions(ctx context.Context, machine, id st
 			if !ok {
 				return fmt.Errorf("invalid supervision startup role %T", startup)
 			}
-			text = supervisionPolicy(role)
+			text = supervisionPolicyFor(role, s.modelLedOrchestration(ctx))
 		}
 	}
 	p["supervision_instructions"] = text

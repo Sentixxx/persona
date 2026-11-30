@@ -57,7 +57,8 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		// Leader sessions: attach bound-project extension memory and active scoped user decisions on start/resume/compaction.
 		snapshot = s.withLeaderMemory(ctx, p.MachineID, p.SessionID, snapshot)
 	}
-	c := prompts.AssistantContext{ScheduledWorkPlan: cleanRound && s.settings(ctx).workGuideOn(), Snapshot: snapshot, Owner: s.owner(ctx),
+	modelLed := s.modelLedOrchestration(ctx)
+	c := prompts.AssistantContext{ScheduledWorkPlan: cleanRound && s.settings(ctx).workGuideOn(), ModelLed: modelLed, Snapshot: snapshot, Owner: s.owner(ctx),
 		Main: s.isMain(ctx, p.SessionID), Leader: s.isLeader(ctx, p.SessionID), Background: background}
 	switch {
 	case c.Main:
@@ -73,7 +74,13 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		c.LeaderName = s.leaderNames(ctx, []string{p.SessionID})[p.SessionID]
 		c.LeaderStatus = s.directionStatus(ctx, p.SessionID)
 	}
-	return s.contextResult(ctx, p, prompts.RenderAssistantContext(c), c.BackgroundStarted, cleanRound)
+	text := prompts.RenderAssistantContext(c)
+	if modelLed && (cleanRound || s.runsScheduledTask(ctx, p.SessionID)) {
+		if q := s.scheduledWorkQueueBlock(ctx, p.SessionID); q != "" {
+			text = strings.TrimRight(text, "\n") + "\n\n" + q
+		}
+	}
+	return s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
 }
 
 // contextResult is Context's answer with text as its <persona-context> text: with the view errors to report, the

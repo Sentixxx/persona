@@ -59,6 +59,12 @@ func planRepositoryReferences(t PlanTask) (map[string]bool, error) {
 // checkPlanRepositoryDuplicates uses saved associations only, never the legacy
 // import-on-read path, title similarity, agent activity or bare issue numbers.
 func (s *Service) checkPlanRepositoryDuplicates(ctx context.Context, tasks []PlanTask) error {
+	_, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, tasks, false)
+	return err
+}
+
+func (s *Service) checkPlanRepositoryDuplicatesForPolicy(ctx context.Context, tasks []PlanTask, modelLed bool) ([]string, error) {
+	var warnings []string
 	type linkedTodo struct {
 		todo Todo
 		refs []string
@@ -69,11 +75,11 @@ func (s *Service) checkPlanRepositoryDuplicates(ctx context.Context, tasks []Pla
 		t := &tasks[i]
 		refs, err := planRepositoryReferences(*t)
 		if err != nil {
-			return fmt.Errorf("task %d: %w", i+1, err)
+			return nil, fmt.Errorf("task %d: %w", i+1, err)
 		}
 		if strings.TrimSpace(t.Continues) != "" || t.ReuseTodo != "" {
 			if len(t.DistinctFrom) != 0 {
-				return fmt.Errorf("task %d: distinct_from is only for new tasks without continues or todo_id", i+1)
+				return nil, fmt.Errorf("task %d: distinct_from is only for new tasks without continues or todo_id", i+1)
 			}
 			continue
 		}
@@ -82,7 +88,7 @@ func (s *Service) checkPlanRepositoryDuplicates(ctx context.Context, tasks []Pla
 			d := &t.DistinctFrom[j]
 			d.TodoID, d.Reason = strings.TrimSpace(d.TodoID), strings.TrimSpace(d.Reason)
 			if d.TodoID == "" || d.Reason == "" || distinct[d.TodoID] {
-				return fmt.Errorf("task %d: each distinct_from entry needs a unique todo_id and a nonempty reason", i+1)
+				return nil, fmt.Errorf("task %d: each distinct_from entry needs a unique todo_id and a nonempty reason", i+1)
 			}
 			distinct[d.TodoID] = true
 		}
@@ -102,11 +108,11 @@ func (s *Service) checkPlanRepositoryDuplicates(ctx context.Context, tasks []Pla
 			for _, todo := range open {
 				st, ok := s.store().(todoRepositoryStore)
 				if !ok {
-					return fmt.Errorf("task %d: repository links are unavailable; nothing was dispatched", i+1)
+					return nil, fmt.Errorf("task %d: repository links are unavailable; nothing was dispatched", i+1)
 				}
 				set, err := st.TodoRepositories(ctx, todo.ID)
 				if err != nil {
-					return fmt.Errorf("task %d: read repository links for to-do %s: %w; nothing was dispatched", i+1, todo.ID, err)
+					return nil, fmt.Errorf("task %d: read repository links for to-do %s: %w; nothing was dispatched", i+1, todo.ID, err)
 				}
 				row := linkedTodo{todo: todo}
 				for _, repo := range set.Repositories {
@@ -136,12 +142,27 @@ func (s *Service) checkPlanRepositoryDuplicates(ctx context.Context, tasks []Pla
 			conflicts = append(conflicts, fmt.Sprintf("to-do %s (%q): %s", row.todo.ID, row.todo.Title, strings.Join(shared, ", ")))
 		}
 		if len(conflicts) != 0 {
-			return fmt.Errorf("task %d (%s): repository references already belong to open %s. For the same work, send to its Agent with agent_send if available, or use continues "+
+			if modelLed {
+				label := fmt.Sprintf("task %d (%s)", i+1, t.Title)
+				if strings.TrimSpace(t.Title) == "" {
+					label = fmt.Sprintf("task %d", i+1)
+				}
+				warn := fmt.Sprintf("Advisory: %s references repository links already bound to open %s.",
+					label, strings.Join(conflicts, "; "))
+				for _, c := range conflicts {
+					if !slices.Contains(t.RepositoryDuplicateWarnings, c) {
+						t.RepositoryDuplicateWarnings = append(t.RepositoryDuplicateWarnings, c)
+					}
+				}
+				warnings = append(warnings, warn)
+				continue
+			}
+			return nil, fmt.Errorf("task %d (%s): repository references already belong to open %s. For the same work, send to its Agent with agent_send if available, or use continues "+
 				"with continues_why, or todo_id, naming that to-do; do not create another one. For different work, give "+
 				"distinct_from: [{\"todo_id\":\"<existing to-do>\",\"reason\":\"<why this is separate work>\"}] for every "+
 				"conflicting to-do; the reasons are kept in the new task's brief. Nothing was dispatched",
 				i+1, t.Title, strings.Join(conflicts, "; "))
 		}
 	}
-	return nil
+	return warnings, nil
 }
