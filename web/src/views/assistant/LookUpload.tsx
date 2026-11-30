@@ -27,7 +27,7 @@ import { fileDropGuard, useFileDrop, useWindowFileDropGuard } from "./lookDrop";
 import { StatePicturesSection, ThemeColorSection, type StateDrafts } from "./LookUploadExtras";
 import { MochiFace } from "./MochiFace";
 import { inputClass } from "./parts";
-import { PersonaAvatar } from "./Persona";
+import { PackagePersonaAvatar as PersonaAvatar } from "./PersonaFaces";
 
 /** What the dialog uses to read, export, extract color and send; tests give their own. */
 export interface LookUploadDeps {
