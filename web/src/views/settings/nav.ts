@@ -96,10 +96,9 @@ export const TAB_INFO: Record<CoreTab, { label: string; icon: IconName; hint: st
  *  on its own, untitled: its modules each say whose setting they hold (Labs.tsx). */
 export type NavGroup = "assistant" | "device" | "hub" | "labs";
 export const NAV_GROUPS: { key: NavGroup; tabs: CoreTab[] }[] = [
-  { key: "assistant", tabs: ["models", "persona", "prompts", "integrations", "channels", "connectors", "sources", "extensions", "knowledge", "agents"] },
-  { key: "device", tabs: ["general", "appearance", "messaging", "notifications", "shortcuts", "advanced"] },
+  { key: "assistant", tabs: ["models", "persona", "prompts", "integrations", "channels", "connectors", "extensions", "agents"] },
+  { key: "device", tabs: ["general", "appearance", "notifications", "shortcuts", "advanced"] },
   { key: "hub", tabs: ["hub", "avatar"] },
-  { key: "labs", tabs: ["labs"] },
 ];
 
 /** Hub-wide pages reached from Advanced, with their original category URLs and search entries. */

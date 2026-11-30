@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
-// The optional lark module and first-class Messages surface:
-// - First-class Messages (`/messages` + sidebar entry right after Inbox) is controlled solely by Settings › Messages
-//   (`messages.home`), completely independent of `module.lark` or any specific connector extension.
-// - The optional `lark` module only owns the shortcut row in Settings › Connectors › Lark pointing to Settings › Messages,
-//   and follows `module.lark` / Optional features cleanly without affecting `/messages`.
+// The optional lark module in minimal Persona Core:
+// - Owns only the shortcut row in Settings › Connectors › Lark, gated by `module.lark` and the local module switch.
+// - Does not inject pruned non-core pages (such as Messages or Inbox) into the sidebar.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,7 +15,6 @@ import { forgetModuleSwitches, setModuleSwitchedOff } from "../../core/module-sw
 import { t } from "../../i18n";
 import { setSidebarCollapsed } from "../../lib/layout";
 import { setMessagesHome } from "../../lib/messages-home";
-import { href, parse } from "../../lib/router";
 import { getState, reset, subscribe } from "../../lib/store";
 import { Sidebar } from "../../views/Sidebar";
 import { lark } from "./module";
@@ -39,7 +36,7 @@ const flush = async () => {
 };
 const links = () => [...host.querySelectorAll<HTMLAnchorElement>("a")].map((a) => a.textContent?.trim() ?? "");
 const sidebar = async () => {
-  act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+  act(() => root.render(<Sidebar route={{ name: "machines" }} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
 };
 const MESSAGES = () => t("sidebar.nav_messages");
@@ -69,27 +66,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("first-class Messages and the optional lark module", () => {
-  it("shows Messages right after Inbox when enabled in Settings › Messages, independent of module.lark", async () => {
+describe("optional lark module in minimal core", () => {
+  it("keeps pruned non-core pages out of the sidebar even if messages.home is toggled", async () => {
     registerModule(counted());
     await sidebar();
-    expect(links()).not.toContain(MESSAGES());
     act(() => setMessagesHome(true));
     await flush();
-    const pages = links();
-    expect(pages).toContain(MESSAGES());
-    expect(pages.indexOf(MESSAGES())).toBe(pages.indexOf(t("sidebar.nav_inbox")) + 1);
-    expect(host.querySelector('a[href="/messages"]')).not.toBeNull();
-    // Stays visible even when the hub publishes module flags without module.lark and without lark feature
-    setState({ features: [MODULES_FEATURE, "starred_messages"], loaded: true });
-    await sidebar();
-    expect(links()).toContain(MESSAGES());
-    expect(parse("/messages")).toEqual({ name: "messages", path: [] });
-    expect(parse("/messages/source/community_dm/c1")).toEqual({ name: "messages", path: ["source", "community_dm", "c1"] });
-    expect(href({ name: "messages", path: ["source", "community_dm", "c1"] })).toBe("/messages/source/community_dm/c1");
-    act(() => setMessagesHome(false));
-    await flush();
     expect(links()).not.toContain(MESSAGES());
+    expect(host.querySelector('a[href="/messages"]')).toBeNull();
     expect(chunk).not.toHaveBeenCalled();
     expect(catalog).not.toHaveBeenCalled();
   });
@@ -105,13 +89,9 @@ describe("first-class Messages and the optional lark module", () => {
     expect(chunk).toHaveBeenCalledTimes(1);
   });
 
-  it("hides only the Lark connector shortcut when switched off, while first-class Messages remains available", async () => {
+  it("hides the Lark connector shortcut when switched off", async () => {
     setModuleSwitchedOff("lark", true);
-    setMessagesHome(true);
     registerModule(counted());
-    await sidebar();
-    expect(links()).toContain(MESSAGES());
-    expect(parse("/messages")).toEqual({ name: "messages", path: [] });
     act(() => root.render(<SettingsRows place="connectors.lark" />));
     await flush();
     expect(host.textContent).toBe("");
@@ -119,14 +99,10 @@ describe("first-class Messages and the optional lark module", () => {
     expect(catalog).not.toHaveBeenCalled();
   });
 
-  it("gates the Lark connector shortcut on hub flag module.lark without gating /messages", async () => {
-    setMessagesHome(true);
+  it("gates the Lark connector shortcut on hub flag module.lark", async () => {
     registerModule(counted());
     expect(lark.feature).toBe("module.lark");
     setState({ features: [MODULES_FEATURE], loaded: true });
-    await sidebar();
-    expect(links()).toContain(MESSAGES());
-    expect(parse("/messages")).toEqual({ name: "messages", path: [] });
     act(() => root.render(<SettingsRows place="connectors.lark" />));
     await flush();
     expect(host.textContent).toBe("");

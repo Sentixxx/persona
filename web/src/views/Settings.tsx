@@ -24,7 +24,6 @@ import { SettingsChapter, SettingsTocLayout } from "./settings/SettingsToc";
 import { LanguageRow } from "./settings/LanguageRow";
 import { AgentIconStyleRows, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SidebarUsageRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker } from "./settings/LookSettings";
 import { UsageSettingsRow } from "./settings/UsageSettingsRow";
-import { setStarredEnabled, useStarredSetting } from "../lib/starred-summary";
 import { setNeedsYouAutoOpen, useNeedsYouAutoOpen } from "../lib/needs-you-auto-open";
 import { setReplyMotionEnabled, useReplyMotionSetting } from "../ui/stream/motion";
 import { setAgentDetails, useAgentDetails } from "../lib/context-usage";
@@ -32,7 +31,6 @@ import { setConfirmationEnabled, useApprovalConfirmation } from "../lib/approval
 import { setSidebarTerminals, useSidebarTerminals } from "../lib/sidebar-terminals";
 import { HubList } from "./Hubs";
 import { useDisconnect } from "./DisconnectBrowser";
-import { KnowledgeSelection } from "./settings/KnowledgeSelection";
 import { SavedPrompts } from "./settings/SavedPrompts";
 import { useInboxSourcesShown } from "../lib/subscriptions";
 import { ModelsSettings } from "./settings/ModelsSettings";
@@ -45,7 +43,6 @@ import { AgentSettings } from "./settings/AgentSettings";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
 import { StartPageGroup } from "./settings/StartPage";
 import { AgentsDisplayRow } from "./settings/AgentsDisplayRow";
-import { AgentGroup } from "./settings/AgentGroup";
 import { AssistantSettings } from "./settings/AssistantSettings";
 import { PersonaPicker } from "./assistant/PersonaPicker";
 import { TriageSettings } from "./settings/TriageSettings";
@@ -575,7 +572,6 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                 </Group>
               )}
               {tab === "notifications" && <NotificationSettings />}
-              {tab === "knowledge" && <KnowledgeSelection manager={linkedManager} />}
               {tab === "prompts" && <SavedPrompts />}
               {tab === "sources" && canShowIntegration && (
                 <Suspense fallback={<Loading />}>
@@ -678,12 +674,9 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               {tab === "shortcuts" && <ShortcutSettings />}
               {tab === "labs" && <Suspense fallback={<Loading />}><LabsSettings /></Suspense>}
               {tab === "devices" && <Devices />}
-              {tab === "hub" && (sub === "recovery" ? <RecoverySettings onBack={() => pick("hub")} /> : <>
+              {tab === "hub" && (sub === "recovery" ? <RecoverySettings onBack={() => pick("hub")} /> : (
                 <HubSettings onOpenRecovery={() => pick("hub", "recovery")} />
-                <SettingsChapter id="hub-agents" title={t("workspace-board.setting_group")} showHeading={false}>
-                  <AgentGroup />
-                </SettingsChapter>
-              </>)}
+              ))}
               {tab === "managers" && <ManagersSettings />}
               {!isCoreTab(tab) && <ModuleSettingsPage tab={tab} />}
     </>
@@ -1012,7 +1005,6 @@ function Appearance() {
 }
 
 function General({ onModel }: { onModel: () => void }) {
-  const starred = useStarredSetting();
   const autoOpenNeedsYou = useNeedsYouAutoOpen();
   const replyMotion = useReplyMotionSetting();
   const features = moduleFeaturesSource();
@@ -1026,9 +1018,6 @@ function General({ onModel }: { onModel: () => void }) {
             <Switch on={replyMotion} onChange={setReplyMotionEnabled} label={t("settings.reply_motion")} />
           </Row>
           <RecentChatsRow />
-          <Row label={t("settings.starred_messages")} hint={t("settings.starred_messages_hint")} wrapHint anchor="starred-messages">
-            <Switch on={starred} onChange={setStarredEnabled} label={t("settings.starred_messages")} />
-          </Row>
           <SidebarUsageRow />
           <UsageSettingsRow />
           <Row label={t("settings.needs_you_auto_open")} hint={t("settings.needs_you_auto_open_hint")} wrapHint stackOnNarrow anchor="needs-you-auto-open">

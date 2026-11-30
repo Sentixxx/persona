@@ -18,7 +18,7 @@ export function NotFound({ onToggleSidebar }: { onToggleSidebar: () => void }) {
           icon="search"
           title={t("not-found.page_title")}
           detail={t("not-found.page_detail")}
-          action={<Button tone="secondary" icon="home" onClick={() => navigate({ name: "home" })}>{t("not-found.page_back")}</Button>}
+          action={<Button tone="secondary" icon="home" onClick={() => navigate({ name: "persona" })}>{t("not-found.page_back")}</Button>}
         />
       </div>
     </div>

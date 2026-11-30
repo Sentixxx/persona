@@ -1,5 +1,5 @@
 // Session Tree feature module: plugs into Persona Core's shell via ModuleDescriptor with zero Core edits.
-// Contributes /session-tree, a sidebar navigation entry after To-dos, and a chat.bar slot in Assistant/Agent chats.
+// Contributes /session-tree, a sidebar navigation entry after Machines, and a chat.bar slot in Assistant/Agent chats.
 import type { ModuleDescriptor } from "../../core/module-host";
 
 export const sessionTree: ModuleDescriptor = {
@@ -15,7 +15,7 @@ export const sessionTree: ModuleDescriptor = {
       label: () => "Session Tree",
       short: () => "Tree",
       color: "blue",
-      after: "todos",
+      after: "machines",
     },
   ],
   chatSlots: ["chat.bar"],

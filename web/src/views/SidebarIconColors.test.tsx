@@ -39,13 +39,12 @@ const flush = async () => {
 const link = (label: string) => [...host.querySelectorAll<HTMLAnchorElement>("a")].find((a) => (a.getAttribute("aria-label") ?? a.textContent?.trim()) === label || a.title === label)!;
 /** A page row's (or a grid tile's) icon box: the span around its svg. */
 const iconBox = (label: string) => link(label).querySelector("svg")!.parentElement as HTMLElement;
-// the built-in pages' colors and the health module's own (src/modules/health/module.ts)
-const PAGE_COLORS = { ...BUILTIN_PAGE_COLORS, health: "pink" } as const;
-const ALL_PAGES = { 总览: "home", 收件箱: "inbox", 健康: "health", 待办: "todos", 定时任务: "routines", 知识库: "kb", 机器: "machines", 设置: "settings" } as const;
-const BUILT_IN: Partial<typeof ALL_PAGES> = HEALTH ? ALL_PAGES : Object.fromEntries(Object.entries(ALL_PAGES).filter(([, key]) => key !== "health"));
+// Minimal core built-in pages' colors.
+const PAGE_COLORS = { ...BUILTIN_PAGE_COLORS } as const;
+const BUILT_IN: Record<string, keyof typeof PAGE_COLORS> = { 机器: "machines", 设置: "settings" };
 const hues = () => [...host.querySelectorAll<HTMLElement>("[style]")].map((el) => el.style.color).filter((c) => c.includes("--hue-"));
 
-function DrawerPages({ active = "home" }: { active?: string }) {
+function DrawerPages({ active = "machines" }: { active?: string }) {
   const { pages, more } = useNavPages();
   return <NavGrid pages={pages} more={more} activeKey={active} go={() => () => {}} />;
 }
@@ -69,11 +68,11 @@ afterEach(() => {
 
 describe("Monochrome (the default)", () => {
   it("draws the sidebar's page rows as before: the quiet ink, the open one's ink, no style", async () => {
-    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => root.render(<Sidebar route={{ name: "machines" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     for (const label of [...Object.keys(BUILT_IN), "Garden", "Notes", "Odd"]) {
       const box = iconBox(label);
-      expect(box.className, label).toBe(label === "收件箱" ? "text-ink" : "text-ink-3");
+      expect(box.className, label).toBe(label === "机器" ? "text-ink" : "text-ink-3");
       expect(box.hasAttribute("style"), label).toBe(false);
     }
     expect(hues()).toEqual([]);
@@ -81,20 +80,20 @@ describe("Monochrome (the default)", () => {
   });
 
   it("draws the icon rail and a phone's grid as before", async () => {
-    act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => root.render(<SidebarRail route={{ name: "machines" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    for (const label of ["收件箱", "待办", "Garden"]) {
+    for (const label of ["设置", "Garden"]) {
       expect(link(label).className, label).toContain("text-ink-3 hover:bg-hover hover:text-ink");
       expect(link(label).hasAttribute("style"), label).toBe(false);
     }
-    expect(link("总览").hasAttribute("style")).toBe(false);
+    expect(link("机器").hasAttribute("style")).toBe(false);
     act(() => root.render(<DrawerPages />));
     await flush();
-    for (const label of ["收件箱", "待办", "Garden"]) {
+    for (const label of ["设置", "Garden"]) {
       expect(iconBox(label).className, label).toBe("relative text-ink-3");
       expect(iconBox(label).hasAttribute("style"), label).toBe(false);
     }
-    expect(iconBox("总览").className).toBe("relative text-ink");
+    expect(iconBox("机器").className).toBe("relative text-ink");
     expect(hues()).toEqual([]);
   });
 
@@ -103,7 +102,7 @@ describe("Monochrome (the default)", () => {
     const draw = async () => {
       act(() => root.unmount());
       root = createRoot(host);
-      act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+      act(() => root.render(<Sidebar route={{ name: "machines" }} onSearch={() => {}} onNewAgent={() => {}} />));
       await flush();
       return [...host.querySelectorAll("a")].map((a) => a.outerHTML.replace(/_r_\w+_/g, "")).join("\n");
     };
@@ -126,11 +125,11 @@ describe("Colored", () => {
   beforeEach(() => setSidebarIconMode("colored"));
 
   it("gives each built-in page its color and an extension page the one it names; the open page keeps its ink", async () => {
-    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => root.render(<Sidebar route={{ name: "machines" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     for (const [label, key] of Object.entries(BUILT_IN)) {
       const box = iconBox(label);
-      if (key === "inbox") {
+      if (key === "machines") {
         expect(box.className).toBe("text-ink");
         expect(box.hasAttribute("style")).toBe(false);
       } else {
@@ -144,20 +143,20 @@ describe("Colored", () => {
     expect(iconBox("Odd").hasAttribute("style")).toBe(false);
   });
 
-  it("uses the issue's anchors: Overview amber, Inbox orange, To-dos blue, each built-in page its own", () => {
-    expect([BUILTIN_PAGE_COLORS.home, BUILTIN_PAGE_COLORS.inbox, BUILTIN_PAGE_COLORS.todos]).toEqual(["amber", "orange", "blue"]);
+  it("assigns distinct non-red colors to every minimal core built-in page", () => {
+    expect([BUILTIN_PAGE_COLORS.machines, BUILTIN_PAGE_COLORS.settings]).toEqual(["teal", "gray"]);
     const colors = Object.values(BUILTIN_PAGE_COLORS);
     expect(new Set(colors).size).toBe(colors.length);
     expect(colors).not.toContain("red");
   });
 
   it("colors the pages under More too", async () => {
-    setPageShown("kb", false);
-    act(() => root.render(<Sidebar route={{ name: "kb" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    setPageShown("machines", false);
+    act(() => root.render(<Sidebar route={{ name: "machines" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    // the open page under More keeps the open row's ink; another put away takes its color
-    expect(iconBox("知识库").className).toBe("text-ink");
-    expect(iconBox("知识库").hasAttribute("style")).toBe(false);
+    // the open page under More keeps the open row's ink
+    expect(iconBox("机器").className).toBe("text-ink");
+    expect(iconBox("机器").hasAttribute("style")).toBe(false);
     if (HEALTH) {
       act(() => setPageShown("health", false));
       await flush();
@@ -166,34 +165,33 @@ describe("Colored", () => {
   });
 
   it("colors the icon rail, kept under the pointer, and the open page keeps its ink", async () => {
-    act(() => root.render(<SidebarRail route={{ name: "todos" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => root.render(<SidebarRail route={{ name: "settings" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    expect(link("收件箱").style.color).toBe("var(--hue-orange)");
-    expect(link("收件箱").className).toContain("text-ink-3 hover:bg-hover hover:text-ink");
+    expect(link("机器").style.color).toBe("var(--hue-teal)");
+    expect(link("机器").className).toContain("text-ink-3 hover:bg-hover hover:text-ink");
     expect(link("Garden").style.color).toBe("var(--hue-green)");
     expect(link("Notes").hasAttribute("style")).toBe(false);
-    expect(link("待办").hasAttribute("style")).toBe(false);
-    expect(link("待办").className).toContain("text-ink");
-    expect(link("待办").className).not.toContain("text-ink-3");
+    expect(link("设置").hasAttribute("style")).toBe(false);
+    expect(link("设置").className).toContain("text-ink");
+    expect(link("设置").className).not.toContain("text-ink-3");
   });
 
   it("colors a phone's grid of pages", async () => {
     act(() => root.render(<DrawerPages />));
     await flush();
-    expect(iconBox("总览").hasAttribute("style")).toBe(false);
-    expect(iconBox("收件箱").style.color).toBe("var(--hue-orange)");
-    expect(iconBox("待办").style.color).toBe("var(--hue-blue)");
+    expect(iconBox("机器").hasAttribute("style")).toBe(false);
+    expect(iconBox("设置").style.color).toBe("var(--hue-gray)");
     expect(iconBox("Garden").style.color).toBe("var(--hue-green)");
     expect(iconBox("Notes").hasAttribute("style")).toBe(false);
   });
 
   it("follows another tab's choice at once", async () => {
-    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => root.render(<Sidebar route={{ name: "machines" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    expect(iconBox("收件箱").style.color).toBe("var(--hue-orange)");
+    expect(iconBox("设置").style.color).toBe("var(--hue-gray)");
     localStorage.removeItem("persona.sidebar-icons");
     act(() => { dispatchEvent(new StorageEvent("storage", { key: "persona.sidebar-icons" })); });
     await flush();
-    expect(iconBox("收件箱").style.color).toBe("");
+    expect(iconBox("设置").style.color).toBe("");
   });
 });

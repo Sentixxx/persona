@@ -27,16 +27,15 @@ export type AgentGrouping = "repo" | "space" | "state" | "machine" | "todo";
 // lib/herdr-tree.ts). `short` is the segment's label, `label` the full name. "By pinned" (#4352) is gone (#6662): the
 // sidebar's 常驻 rows unfold to the same tree, so a picked one reads as By to-do.
 export const AGENT_GROUPINGS: { key: AgentGrouping; label: string; short: string }[] = [
-  { key: "todo", label: t("lib-agent-groups.by_todo"), short: t("lib-agent-groups.seg_todo") },
   { key: "machine", label: t("lib-agent-groups.by_machine"), short: t("lib-agent-groups.seg_machine") },
   { key: "repo", label: t("lib-agent-groups.by_repo"), short: t("lib-agent-groups.seg_repo") },
   { key: "space", label: t("lib-agent-groups.by_project"), short: t("lib-agent-groups.seg_project") },
   { key: "state", label: t("lib-agent-groups.by_state"), short: t("lib-agent-groups.seg_state") },
 ];
 
-// the grouping this browser chose last (persona.agentGrouping, #1836); by todo until it chooses (#2812, was by machine, #1990)
+// the grouping this browser chose last (persona.agentGrouping); defaults to by machine in minimal core
 export function agentGrouping(value: string | null): AgentGrouping {
-  return AGENT_GROUPINGS.find((g) => g.key === value)?.key ?? "todo";
+  return AGENT_GROUPINGS.find((g) => g.key === value)?.key ?? "machine";
 }
 
 // the host kinds a pane ref may be prefixed with (keep in step with Kinds in server/internal/host/host.go); herdr's ids go bare and may hold a colon

@@ -5,8 +5,6 @@ import { createRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, us
 import { t } from "../i18n";
 import { foldRows } from "../lib/folded-rows";
 import { resolveTab } from "../lib/herdr-tree";
-import { useInboxBadge } from "../lib/inbox";
-import { useMessagesHome } from "../lib/messages-home";
 import { agentKey } from "../lib/pins";
 import { enabledNavItems, useModuleStates } from "../core/module-host";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
@@ -20,14 +18,11 @@ import { BUILTIN_PAGE_COLORS, useSidebarIconMode } from "../lib/sidebar-icons";
 import { BADGE_TONE, navIcon, pageRoute } from "./extensions/ExtensionSlots";
 import { NavPageIcon } from "./extensions/NavPageIcon";
 import { href, inWorkView, navigate, parse, type Route } from "../lib/router";
-import { scoped, useScope, useScopedCounts } from "../lib/current-assistant";
+import { scoped, useScope } from "../lib/current-assistant";
 import { useChosenManager, useShownManager } from "../lib/manager-choice";
-import { useOwnerNeeds, useTodoBoard } from "../lib/todo-owner-needs";
 import { runtimeIdentity } from "../lib/runtime-list";
 import { mountAgentRowSource, useStore, type State } from "../lib/store";
 import { connPhase } from "../lib/connection";
-import { useStarredCount } from "../lib/starred-summary";
-import { useWorkspaceBoardSetting } from "../lib/workspace-board-setting";
 import type { Session } from "../lib/types";
 import type { MenuItem } from "../ui/atoms";
 import { agentsFoldAction, setAgentsFolded } from "../lib/sidebar-api";
@@ -111,75 +106,42 @@ export function pageLabel(p: NavPage): string {
   return p.badge === undefined ? p.label : `${p.label} ${p.badgeLabel ?? p.badge}`;
 }
 
-/** The sidebar's pages ("Overview" … "Settings", the extensions' pages) and the connection, shared by the sidebar and its rail. */
+/** Minimal Core sidebar pages (Machines, module pages such as Session Tree, extension pages, Settings). */
 export function useNavPages() {
   const phase = connPhase(useStore((s) => s.conn), useStore((s) => s.link));
-  // the counts on the pages are the current assistant's (docs/assistant/managers.md "Clients"); the other assistants' are in
-  // the switcher at the sidebar's head. Numbers, not the computers: a push of a computer's load or memory leaves them
-  // equal and doesn't draw the sidebar again.
   const scope = useScope();
   const online = useStore((s) => scoped(s.machines, scope).filter((m) => m.online).length);
   const total = useStore((s) => scoped(s.machines, scope).length);
   const assistant = useStore((s) => s.assistant);
-  const todosSupported = useStore((s) => s.todosSupported);
-  // Use the hub's deduplicated total under the Lab. Standard and older hubs keep the badge's owner marks (#11085, #11838).
-  const todoBoard = useTodoBoard(scope);
-  const legacyNeeds = useOwnerNeeds(!todoBoard);
-  const todosBadge = todoBoard?.counts.needs_you ?? legacyNeeds.size;
-  const todosBadgeLabel = todosBadge ? t("sidebar.todos_badge_title", { count: todosBadge }) : undefined;
-  const counts = useScopedCounts();
-  const inbox = useInboxBadge();
   const slotManager = useChosenManager() ?? undefined;
   const shown = useShownManager();
   const extensionPages = useExtensionSlot("nav_page", slotManager);
-  // Colored sidebar icons (#10822): a built-in page's color, an extension's page the one its manifest names; none otherwise
   const colored = useSidebarIconMode() === "colored";
   const tint = (p: NavPage, color: UIColor | undefined): NavPage => (colored && color ? { ...p, color } : p);
-  // off unless turned on in Settings › General › Agent (#2475); null until the hub answered
-  const board = useWorkspaceBoardSetting().enabled;
-  const boardOn = board === true;
-  const stars = useStarredCount(useStore((s) => s.features.includes("starred_messages")));
-  const messagesHome = useMessagesHome();
 
   const main = assistant?.main ? assistant.conversations.find((c) => c.session_id === assistant.main) : undefined;
   const page: Record<(typeof NAV_PAGES)[number], NavPage | false> = {
-    // Overview: `grid`, a dashboard of cards (its Arrange button's glyph), outside the icons an extension's page can name;
-    // `home` is the main chat's, as on iOS and Android (#16282)
-    home: { k: "home", to: { name: "home" }, icon: "grid", label: t("sidebar.nav_home"), short: t("sidebar.nav_home_short"), badge: counts.badge || undefined, badgeTone: "attention" },
-    inbox: { k: "inbox", to: { name: "inbox" }, icon: "inbox", label: t("sidebar.nav_inbox"), short: t("sidebar.nav_inbox_short"), badge: inbox || undefined, badgeTone: "attention", title: inbox ? t("sidebar.inbox_badge_title", { count: inbox }) : undefined },
-    messages: messagesHome && { k: "messages", to: { name: "messages", path: [] }, icon: "chat", label: t("sidebar.nav_messages"), short: t("sidebar.nav_messages_short") },
-    starred: stars != null && { k: "starred", to: { name: "starred" }, icon: "star", label: t("starred.title"), badge: stars || undefined, badgeLabel: t("starred.count", { count: stars }) },
-    "workspace-board": boardOn && { k: "workspace-board", to: { name: "workspace-board" }, icon: "layers", label: t("sidebar.nav_board"), short: t("sidebar.nav_board_short") },
-    todos: todosSupported !== false && { k: "todos", to: { name: "todos" }, icon: "todo", label: t("sidebar.nav_todos"), badge: todosBadge || undefined, badgeTone: "attention", badgeLabel: todosBadgeLabel, title: todosBadgeLabel },
-    routines: { k: "routines", to: { name: "routines" }, icon: "clock", label: t("sidebar.nav_routines"), short: t("sidebar.nav_routines_short") },
-    kb: { k: "kb", to: { name: "kb" }, icon: "book", label: t("sidebar.nav_kb"), short: t("sidebar.nav_kb_short") },
     machines: { k: "machines", to: { name: "machines" }, icon: "machine", label: t("sidebar.nav_machines"), short: t("sidebar.nav_machines_short"), hint: total ? `${online}/${total}` : undefined },
-    terminal: false, // History belongs to Agents, not the general Pages grid (#10240).
+    terminal: false, // History/Work belongs to Agents, not the general Pages list.
     settings: { k: "settings", to: { name: "settings" }, icon: "gear", label: t("sidebar.nav_settings") },
   };
-  // the enabled feature modules' pages (core/module-host.ts), each right after the page it names (one this version does
-  // not have: with the last of the built-in pages, before the extensions' and Settings)
   useModuleStates();
   const modulePages = enabledNavItems().map((m) => ((NAV_PAGES as readonly string[]).includes(m.after) && m.after !== "settings" ? m : { ...m, after: "terminal" }));
   const all = NAV_PAGES.flatMap((k): NavPage[] => [
-    // the extensions' pages (docs/extensions/extensions.md "UI slots" nav_page): one entry each, right before "Settings"
     ...(k === "settings"
       ? extensionPages.map((u) => {
           const key = extensionNavKey(u.extension, u.id);
           return tint({ k: key, to: pageRoute(u.extension, u.id), icon: navIcon(u.icon), ...(u.nav_icon_url ? { navIconUrl: u.nav_icon_url, manager: shown } : {}), label: u.title, badge: u.badge?.text || undefined, badgeTone: BADGE_TONE[toneOf(u.badge?.tone)], title: u.extension_name ? `${u.title} · ${u.extension_name}` : u.title, group: u.group }, colorOf(u.icon_color));
         })
       : []),
-    ...(page[k] ? [tint(page[k], k === "terminal" || k === "starred" ? undefined : BUILTIN_PAGE_COLORS[k])] : []),
+    ...(page[k] ? [tint(page[k], k === "terminal" ? undefined : BUILTIN_PAGE_COLORS[k])] : []),
     ...modulePages.filter((m) => m.after === k).map((m) => tint({ k: m.key, to: parse(m.path), icon: m.icon, label: m.label(), short: m.short?.() }, m.color)),
   ]);
 
-  // as arranged in Settings › General › Sidebar pages: the list, and the pages that wait under More (docs/web/web.md "The sidebar's pages")
-  // and in their groups (#9071): `pages` is every group's in order, for the rail, the drawer and ⌘K
   const { sections, more } = arrangeSections(all, useSidebarPrefs());
   const pages = sections.flatMap((s) => s.pages);
-  // the start page this load opened on, if it is not there after all, gives way to the main chat (lib/start-page.ts)
-  const starredKnown = stars !== undefined;
-  useStartPageCheck((k) => all.some((p) => p.k === k), board !== null, starredKnown, slotManager);
+  const starredKnown = true;
+  useStartPageCheck((k) => all.some((p) => p.k === k), true, starredKnown, slotManager);
 
   return { phase, online, total, main, pages, sections, more, all, starredKnown };
 }
