@@ -1,4 +1,6 @@
-import type { ChannelConfig, ExecutionCatalog } from "../../lib/execution";
+import { api } from "../../lib/api";
+import type { ChannelConfig, ChannelEndpoint, ExecutionCatalog } from "../../lib/execution";
+import type { ProviderModel } from "../../lib/providers";
 import type {
   ExecutionPoolCandidate,
   ExecutionPoolConfig,
@@ -455,4 +457,88 @@ export function buildPurposePatch(purpose: ModelPurpose, target: SlotBindingTarg
     runtime: purpose.override?.runtime || purpose.effective?.runtime || "",
     config_dir: purpose.override?.config_dir || purpose.effective?.config_dir,
   });
+}
+
+export type ProbeApiKind = "messages" | "responses" | "chat";
+
+/** Maps a managed channel's protocol endpoints to the probe API expected by /api/v1/launchers/discover & /test. */
+export function probeApiForEndpoints(endpoints: readonly Pick<ChannelEndpoint, "protocol">[]): ProbeApiKind {
+  const protos = new Set(endpoints.map((e) => e.protocol));
+  if (protos.has("anthropic_messages")) return "messages";
+  if (protos.has("openai_responses")) return "responses";
+  return "chat";
+}
+
+export interface GatewayProbeInput {
+  baseUrl: string;
+  apiKey?: string;
+  storedAlias?: string;
+  storedBaseUrl?: string;
+  endpoints: readonly Pick<ChannelEndpoint, "protocol">[];
+  model?: string;
+}
+
+export interface GatewayDiscoverResponse {
+  models: ProviderModel[];
+  error?: string;
+  code?: string;
+}
+
+export interface GatewayTestResponse {
+  ok: boolean;
+  ms?: number;
+  model?: string;
+  error?: string;
+  code?: string;
+  auth?: string;
+}
+
+/** Builds the request payload for POST /api/v1/launchers/discover or /test, reusing stored alias credentials when unchanged. */
+export function buildGatewayProbeBody(input: GatewayProbeInput): Record<string, unknown> {
+  const baseUrl = input.baseUrl.trim();
+  const apiKey = input.apiKey?.trim() ?? "";
+  const body: Record<string, unknown> = {
+    base_url: baseUrl,
+    api: probeApiForEndpoints(input.endpoints),
+    auth: "auto",
+  };
+  const baseUnchanged =
+    !input.storedBaseUrl || baseUrl.replace(/\/+$/, "") === input.storedBaseUrl.trim().replace(/\/+$/, "");
+  if (input.storedAlias && (!apiKey || baseUnchanged)) {
+    body.name = input.storedAlias;
+  }
+  if (apiKey) body.api_key = apiKey;
+  if (input.model?.trim()) body.model = input.model.trim();
+  return body;
+}
+
+/** Calls the real hub endpoint POST /api/v1/launchers/discover to fetch models directly from a gateway. */
+export async function discoverGatewayModels(input: GatewayProbeInput): Promise<GatewayDiscoverResponse> {
+  const res = await api<{ models?: ProviderModel[]; error?: string; code?: string }>("/launchers/discover", {
+    method: "POST",
+    json: buildGatewayProbeBody(input),
+  });
+  return {
+    models: Array.isArray(res.models) ? res.models : [],
+    error: res.error,
+    code: res.code,
+  };
+}
+
+/** Calls the real hub endpoint POST /api/v1/launchers/test to verify connectivity to a gateway. */
+export async function testGatewayConnection(input: GatewayProbeInput): Promise<GatewayTestResponse> {
+  return api<GatewayTestResponse>("/launchers/test", {
+    method: "POST",
+    json: buildGatewayProbeBody(input),
+  });
+}
+
+/** Formats a token context window into a compact readable label (e.g. 200000 -> "200k", 1048576 -> "1M"). */
+export function formatContextWindow(tokens?: number): string {
+  if (!tokens || tokens <= 0) return "";
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  return `${Math.round(tokens / 1000)}k`;
 }

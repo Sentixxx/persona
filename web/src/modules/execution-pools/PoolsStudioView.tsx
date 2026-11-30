@@ -24,6 +24,7 @@ import {
   classifyPool,
   CLI_TOOLS,
   CONCURRENCY_CHOICES,
+  discoverGatewayModels,
   draftToPoolConfig,
   EFFORT_CHOICES,
   emptyPoolDraft,
@@ -102,6 +103,8 @@ export function PoolsStudioView({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [resolveBusy, setResolveBusy] = useState(false);
   const [resolveResult, setResolveResult] = useState<ExecutionPoolResolveResult | null>(null);
+  const [liveGatewayModels, setLiveGatewayModels] = useState<Record<string, string[]>>({});
+  const [fetchingGateway, setFetchingGateway] = useState<string | null>(null);
 
   const onlineMachines = useMemo(() => {
     const map = new Map<string, { id: string; name: string; online: boolean }>();
@@ -214,6 +217,34 @@ export function PoolsStudioView({
       return { ...prev, routes: prev.routes.filter((_, i) => i !== idx) };
     });
     setDirty(true);
+  };
+
+  const handleFetchRouteModels = async (channelName: string) => {
+    const ch = managedChannels.find((c) => c.name === channelName);
+    if (!ch) return;
+    const alias =
+      ch.aliases?.[0]?.launcher ||
+      execCatalog?.aliases?.find((a) => a.spec.channel === ch.name)?.launcher;
+    setFetchingGateway(channelName);
+    try {
+      const res = await discoverGatewayModels({
+        baseUrl: ch.base_url,
+        storedBaseUrl: ch.base_url,
+        storedAlias: alias,
+        endpoints: ch.endpoints,
+      });
+      if (res.error) {
+        toast(res.error, "error");
+      } else {
+        const ids = res.models.map((m) => m.id);
+        setLiveGatewayModels((prev) => ({ ...prev, [channelName]: ids }));
+        toast(`已从「${ch.display_name || ch.name}」拉取 ${ids.length} 个模型`, "ok");
+      }
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      setFetchingGateway(null);
+    }
   };
 
   const handleSave = async () => {
@@ -663,7 +694,9 @@ export function PoolsStudioView({
                 </div>
                 <div className="space-y-3">
                   {draft.routes.map((route, idx) => {
-                    const quickModels = availableModelsForRoute(route, managedChannels, execCatalog);
+                    const baseModels = availableModelsForRoute(route, managedChannels, execCatalog);
+                    const liveModels = route.source === "gateway" && route.provider ? liveGatewayModels[route.provider] ?? [] : [];
+                    const quickModels = Array.from(new Set([...liveModels, ...baseModels]));
                     return (
                       <div key={idx} className="space-y-3 rounded-card border border-hairline bg-surface/65 p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -774,14 +807,27 @@ export function PoolsStudioView({
 
                         {/* Default Model input + Available Model chips */}
                         <div className="space-y-2">
-                          <input
-                            className={cx(inputCls, "font-mono")}
-                            placeholder="输入默认模型 ID（留空则继承提供商/CLI 默认）"
-                            value={route.model}
-                            onChange={(e) => patchRoute(idx, { model: e.target.value })}
-                            spellCheck={false}
-                          />
-                          <div className="flex flex-wrap gap-1.5">
+                          <div className="flex items-center gap-2">
+                            <input
+                              className={cx(inputCls, "flex-1 font-mono")}
+                              placeholder="输入默认模型 ID（留空则继承提供商/CLI 默认）"
+                              value={route.model}
+                              onChange={(e) => patchRoute(idx, { model: e.target.value })}
+                              spellCheck={false}
+                            />
+                            {route.source === "gateway" && route.provider && (
+                              <Button
+                                size="sm"
+                                tone="secondary"
+                                icon="download"
+                                busy={fetchingGateway === route.provider}
+                                onClick={() => void handleFetchRouteModels(route.provider)}
+                              >
+                                拉取模型
+                              </Button>
+                            )}
+                          </div>
+                          <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
                             {quickModels.map((m) => {
                               const picked = route.model === m;
                               const eng = inferEngine([m]);

@@ -3,11 +3,14 @@ import type { ExecutionPoolView } from "../../lib/execution-pools";
 import type { ModelProvider, ModelPurpose } from "../../lib/model-config";
 import {
   availableModelsForRoute,
+  buildGatewayProbeBody,
   classifyPool,
   draftToPoolConfig,
   emptyPoolDraft,
+  formatContextWindow,
   matchPoolForPurpose,
   poolToDraft,
+  probeApiForEndpoints,
   resolvePoolBindingForPurpose,
   routeToCandidate,
 } from "./helpers";
@@ -119,5 +122,39 @@ describe("execution-pools module", () => {
       null,
     );
     expect(models[0]).toBe("custom-model-v1");
+  });
+
+  it("builds gateway discovery probe payloads for new and stored gateways", () => {
+    expect(probeApiForEndpoints([{ protocol: "anthropic_messages" }, { protocol: "openai_responses" }])).toBe("messages");
+    expect(probeApiForEndpoints([{ protocol: "openai_responses" }])).toBe("responses");
+    expect(probeApiForEndpoints([{ protocol: "openai_chat" }])).toBe("chat");
+
+    const newBody = buildGatewayProbeBody({
+      baseUrl: "https://gw.example.com",
+      apiKey: "sk-demo",
+      endpoints: [{ protocol: "openai_chat" }],
+    });
+    expect(newBody).toEqual({
+      base_url: "https://gw.example.com",
+      api: "chat",
+      auth: "auto",
+      api_key: "sk-demo",
+    });
+
+    const storedBody = buildGatewayProbeBody({
+      baseUrl: "https://gw.example.com/",
+      storedBaseUrl: "https://gw.example.com",
+      storedAlias: "demo-claude",
+      endpoints: [{ protocol: "anthropic_messages" }],
+    });
+    expect(storedBody).toEqual({
+      base_url: "https://gw.example.com/",
+      api: "messages",
+      auth: "auto",
+      name: "demo-claude",
+    });
+
+    expect(formatContextWindow(200_000)).toBe("200k");
+    expect(formatContextWindow(1_000_000)).toBe("1M");
   });
 });
