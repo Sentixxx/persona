@@ -676,6 +676,7 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	if s.Launcher == "" {
 		s.Launcher = n.inferLauncher(s.SessionID)
 	}
+	n.setTerminalQuotaScope(s)
 	n.normalizeSessionRowModel(s) // keep the echoed model for display, clearing stand-in markers ("<synthetic>")
 	n.applyLauncherContextWindow(s)
 	if s.Title == "" && s.HerdrTabName() == "" {

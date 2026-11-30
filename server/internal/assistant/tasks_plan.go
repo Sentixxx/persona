@@ -115,6 +115,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	reused := map[string]bool{}
 	modes := map[string]string{} // each computer's Claude Code default mode, read once for this plan
+	quotaPreviews := make([]string, len(a.Tasks))
 	for i := range a.Tasks {
 		t := &a.Tasks[i]
 		t.WaitInputID = ""
@@ -288,10 +289,14 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		if m, ok := s.machineByName(ctx, t.Machine); ok && assistantWorkspace(m, t.Cwd) {
 			return "", fmt.Errorf("task %d: %w", i+1, i18n.Err("rpc-errors.agent_assistant_workspace"))
 		}
-		// Validate the tier now without pinning its model: it is resolved again at dispatch.
+		// Validate the tier now without pinning its route: it is resolved again at dispatch.
 		preview := *t
-		if err := s.applyTaskTier(ctx, &preview); err != nil {
+		pick, err := s.previewTaskTier(ctx, &preview)
+		if err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
+		}
+		if pick != nil && pick.quotaNote != "" {
+			quotaPreviews[i] = pick.quotaNote
 		}
 		if s.previewHealthPlacement(ctx, &preview) {
 			t.Placement = preview.Placement
@@ -599,7 +604,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		b.WriteString(s.inboxPlanNotes(ctx, started.Tasks))
 		b.WriteString(conflictHints)
 		b.WriteString(taskPlanEstimateNotes(started.Tasks))
-		b.WriteString(taskPlanRoutingNotes(started.Tasks))
+		b.WriteString(taskPlanRoutingNotes(started.Tasks) + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews))
 		return b.String(), nil
 	}
 	if !automatic {
@@ -616,7 +621,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		b.WriteString(s.inboxPlanNotes(ctx, p.Tasks))
 		b.WriteString(conflictHints)
 		b.WriteString(taskPlanEstimateNotes(p.Tasks))
-		b.WriteString(taskPlanRoutingNotes(p.Tasks))
+		b.WriteString(taskPlanRoutingNotes(p.Tasks) + quotaPreviewNotes(s.lang(ctx), p.Tasks, quotaPreviews))
 		if _, talking := s.ownersPresent(time.Now())[sessionID]; talking {
 			// The owner is talking in this very conversation: the card is in front of them, a push would only repeat it.
 			return b.String(), nil
@@ -708,7 +713,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	b.WriteString(taskPlanRoutingNotes(started.Tasks))
 	if wait > 0 && len(started.Tasks) == 1 && scope == nil && started.Tasks[0].Error == "" {
 		t := started.Tasks[0]
-		return s.waitAgentReply(ctx, b.String(), t.WaitInputID, wait, func(ctx context.Context) (string, string, error) {
+		receipt := s.waitAgentReply(ctx, b.String(), t.WaitInputID, wait, func(ctx context.Context) (string, string, error) {
 			todo, ok, err := s.todo(ctx, t.TodoID)
 			if !ok || err != nil {
 				return "", "", nil
@@ -721,9 +726,13 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				return a.MachineID, a.SessionID, nil
 			}
 			return "", "", nil
-		}), nil
+		})
+		if settled, err := s.loadPlan(ctx, started.ID); err == nil && len(settled.Tasks) == 1 && settled.Tasks[0].Dispatch != nil {
+			return receipt + taskPlanRoutingNotes(settled.Tasks), nil
+		}
+		return receipt + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews), nil
 	}
-	return b.String(), nil
+	return b.String() + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews), nil
 }
 
 // planSupervisor validates an optional initial leader assignment. A lead may name itself; main may choose

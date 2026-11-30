@@ -758,3 +758,18 @@ describe("collapsible multi-task hand-off groups (#17766)", () => {
     expect(card!.textContent).not.toContain(t("assistant-tasks.handoff_not_active"));
   });
 });
+
+it("shows the hub's selected account and recovery time on the dispatched task card", async () => {
+  const note = "Using Backup account instead. Primary account is expected to recover in about 2 hr.";
+  const plan: TaskPlan = {
+    id: "quota-plan", conversation, state: "started", created_at: at, tasks: [{
+      title: "Quota task", prompt: "Check the files", machine: agent.machine_id, cwd: "/example", todo_id: "quota-task",
+      dispatch: { reason: "unavailable", launcher: "backup", quota_note: note },
+    }],
+  };
+  getFeedState().plans[plan.id] = plan;
+  await show({ id: "quota-plan-event", conversation, at, kind: "plan", ref: plan.id },
+    [linked("quota-task", "Quota task", [agent])], [agent]);
+  expect(cards()).toHaveLength(1);
+  expect(cards()[0]!.textContent).toContain(note);
+});

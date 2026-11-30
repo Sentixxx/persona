@@ -7,9 +7,11 @@ import (
 )
 
 type Launcher struct {
-	Name    string `json:"name"`
-	BaseURL string `json:"base_url"`
-	Model   string `json:"model"`
+	Name string `json:"name"`
+	// QuotaScope is the opaque execution account instance advertised by the node.
+	QuotaScope string `json:"quota_scope,omitempty"`
+	BaseURL    string `json:"base_url"`
+	Model      string `json:"model"`
 	// Source: "zshrc" (a function in the machine's ~/.zshrc), "path" (a wrapper script on its PATH, node/pathlaunchers.go), "persona" (managed in Settings › Models, the manager's assistant/models_launchers.go) "claude_desktop" (claude-desktop, a new session in Claude's desktop app, node/claudedesktop_new.go) or "codex_app" (codex-app, a new chat in the Codex App, node/codexapp_new.go). Empty
 	// from an older node: zshrc.
 	Source string `json:"source,omitempty"`
@@ -97,12 +99,13 @@ type LauncherDetail struct {
 
 // LauncherCheck is one "Test" run: a real one-word request through the launcher.
 type LauncherCheck struct {
-	OK     bool   `json:"ok"`
-	Agent  string `json:"agent,omitempty"`
-	Model  string `json:"model,omitempty"` // which model answered
-	Answer string `json:"answer,omitempty"`
-	Millis int    `json:"millis"`
-	Error  string `json:"error,omitempty"`
+	QuotaScope string `json:"quota_scope,omitempty"`
+	OK         bool   `json:"ok"`
+	Agent      string `json:"agent,omitempty"`
+	Model      string `json:"model,omitempty"` // which model answered
+	Answer     string `json:"answer,omitempty"`
+	Millis     int    `json:"millis"`
+	Error      string `json:"error,omitempty"`
 	// AssistantTurn: the check ran as the assistant runs a turn of conversation (launchers.check assistant_turn, a node
 	// with launcher_check_assistant_turn, Claude Code launchers only); absent, it was the plain check.
 	AssistantTurn bool `json:"assistant_turn,omitempty"`

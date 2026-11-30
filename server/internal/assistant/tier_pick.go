@@ -44,21 +44,24 @@ type tierFacts struct {
 	Keep *tierKeep
 	// Launcher and Model are the start's explicit fields, applied before candidate validation: a different
 	// launcher bypasses the tier, while an explicit model replaces the saved candidate model for the check.
-	Launcher string
-	Model    string
+	Launcher     string
+	Model        string
+	taskDispatch bool
 }
 
 // tierPick is the candidate chosen for a start on a tier, and why.
 type tierPick struct {
-	Profile   string    // the profile's id
-	Active    bool      // the profile is the one in use (a trial's is not)
-	Name      string    // the tier's own name (an alias resolved)
-	Tier      ModelTier // the chosen candidate as a one-candidate tier, with the tier's description
-	Policy    string    // pace (the default) or ordered
-	Candidate int       // its position, 0 the first
-	Of        int       // how many the tier lists
-	Reason    string    // tierReasonOnly, tierReasonFirst, tierReasonUnavailable, or the ranker's
-	Checks    []tierCandidateCheck
+	Profile      string    // the profile's id
+	Active       bool      // the profile is the one in use (a trial's is not)
+	Name         string    // the tier's own name (an alias resolved)
+	Tier         ModelTier // the chosen candidate as a one-candidate tier, with the tier's description
+	Policy       string    // pace (the default) or ordered
+	Candidate    int       // its position, 0 the first
+	Of           int       // how many the tier lists
+	Reason       string    // tierReasonOnly, tierReasonFirst, tierReasonUnavailable, or the ranker's
+	Checks       []tierCandidateCheck
+	quotaNote    string
+	quotaBlocked bool
 	// Scores is every candidate's score, headroom and efficiency when the scorer chose (several candidates only).
 	Scores []candidateScore
 	// Args are the reason's arguments beyond the passed-over list: the kept candidate, the rule that switched.
@@ -77,6 +80,9 @@ type tierCandidateCheck struct {
 	Available     bool   `json:"available"`
 	ModelRejected bool   `json:"model_rejected,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+	label         string
+	quotaScope    string
+	quotaReset    time.Time
 }
 
 // tierRankInput is what a ranker is given: the tier, the computer, and every candidate as judged, the usable ones
@@ -152,6 +158,15 @@ func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile,
 	if pick.Candidate < 0 || pick.Candidate >= len(list) {
 		return tierPick{}, s.tierCandidatesRejected(ctx, name, pick.Checks)
 	}
+	if facts.taskDispatch && facts.Machine != "" && len(list) == 1 {
+		candidate := list[0]
+		status := s.availabilityOn(facts.Machine).checkQuota(ctx, candidate.Launcher)
+		if !status.reset.IsZero() {
+			pick.Checks = []tierCandidateCheck{{Launcher: candidate.Launcher, Available: status.available, Reason: status.reason,
+				label: status.label, quotaScope: status.scope, quotaReset: status.reset}}
+		}
+	}
+	pick.quotaNote, pick.quotaBlocked = pick.quotaExplanation(s.lang(ctx), time.Now())
 	c := list[pick.Candidate]
 	if proto.IsExternalLauncher(c.Launcher) {
 		return tierPick{}, i18n.Err("external-adapter.purpose_unsupported")
@@ -178,7 +193,9 @@ func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick 
 		} else if i == exclude {
 			check.Reason = "the previous Agent's candidate, switched away from"
 		} else {
-			check.Available, check.Reason, _ = avail.check(ctx, c.Launcher)
+			status := avail.checkQuota(ctx, c.Launcher)
+			check.Available, check.Reason = status.available, status.reason
+			check.label, check.quotaScope, check.quotaReset = status.label, status.scope, status.reset
 			if check.Available && strings.TrimSpace(c.Model) != "" {
 				resolved, offered := s.resolveLauncherModel(ctx, machine, c.Launcher, c.Model)
 				if offered {
@@ -263,9 +280,10 @@ type tierStartKey struct{}
 // tierStart carries a start's computer into applyStartTier and its pick back out, so resolveStart's signature stays
 // as every caller has it.
 type tierStart struct {
-	machine string
-	keep    *tierKeep // the previous Agent's candidate a continuation or retry keeps (candidate_keep.go)
-	pick    *tierPick // the tier's pick when the tier gave the start its launcher; nil otherwise
+	machine      string
+	taskDispatch bool
+	keep         *tierKeep // the previous Agent's candidate a continuation or retry keeps (candidate_keep.go)
+	pick         *tierPick // the tier's pick when the tier gave the start its launcher; nil otherwise
 }
 
 func withTierStart(ctx context.Context, machine string) (context.Context, *tierStart) {
@@ -291,13 +309,14 @@ type TaskDispatch struct {
 	Model     string         `json:"model,omitempty"`
 	Reason    string         `json:"reason"`
 	Args      map[string]any `json:"args,omitempty"`
+	QuotaNote string         `json:"quota_note,omitempty"`
 	// Failed counts this candidate's failed starts in a row for the task (a continuation re-picks at three).
 	Failed int `json:"failed,omitempty"`
 }
 
 // dispatch is the pick as a plan task records it.
 func (p tierPick) dispatch() *TaskDispatch {
-	d := &TaskDispatch{Tier: p.Name, Candidate: p.Candidate, Of: p.Of, Launcher: p.Tier.Launcher, Model: p.Tier.Model, Reason: p.Reason}
+	d := &TaskDispatch{Tier: p.Name, Candidate: p.Candidate, Of: p.Of, Launcher: p.Tier.Launcher, Model: p.Tier.Model, Reason: p.Reason, QuotaNote: p.quotaNote}
 	if p.Policy == candidatePolicyOrdered {
 		d.Args = map[string]any{dispatchPolicyArg: candidatePolicyOrdered}
 	}
@@ -388,6 +407,9 @@ func taskPlanRoutingNotes(tasks []PlanTask) string {
 	for _, task := range tasks {
 		if task.Dispatch == nil {
 			continue
+		}
+		if note := task.Dispatch.QuotaNote; note != "" {
+			b.WriteString("\n" + task.Title + ": " + note)
 		}
 		// Plans read back from storage decode argument arrays as []any.
 		raw, _ := json.Marshal(task.Dispatch.Args["passed_over_reasons"])

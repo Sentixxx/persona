@@ -97,17 +97,18 @@ const defaultRepairPermission = "bypassPermissions"
 
 // LauncherHealth is one launcher on one machine as last checked.
 type LauncherHealth struct {
-	Machine   string    `json:"machine"`
-	Launcher  string    `json:"launcher"`
-	Agent     string    `json:"agent,omitempty"` // claude, codex… (as the check ran it)
-	State     string    `json:"state"`
-	Kind      string    `json:"kind,omitempty"` // the error's class; "" when it works
-	Error     string    `json:"error,omitempty"`
-	Model     string    `json:"model,omitempty"` // which model answered
-	Millis    int       `json:"millis,omitempty"`
-	CheckedAt time.Time `json:"checked_at"`
-	Source    string    `json:"source"`          // check | start (an agent's start failed) | session (an agent's turn met a usage limit)
-	Fails     int       `json:"fails,omitempty"` // failures in a row
+	QuotaScope string    `json:"quota_scope,omitempty"`
+	Machine    string    `json:"machine"`
+	Launcher   string    `json:"launcher"`
+	Agent      string    `json:"agent,omitempty"` // claude, codex… (as the check ran it)
+	State      string    `json:"state"`
+	Kind       string    `json:"kind,omitempty"` // the error's class; "" when it works
+	Error      string    `json:"error,omitempty"`
+	Model      string    `json:"model,omitempty"` // which model answered
+	Millis     int       `json:"millis,omitempty"`
+	CheckedAt  time.Time `json:"checked_at"`
+	Source     string    `json:"source"`          // check | start (an agent's start failed) | session (an agent's turn met a usage limit)
+	Fails      int       `json:"fails,omitempty"` // failures in a row
 	// MissingFails: of those, the latest ones in a row that found no claude command ("command not found: claude"); any
 	// other outcome resets it. Readiness tells one such miss, which a Claude Code self-update can cause, from a removal.
 	MissingFails int `json:"missing_fails,omitempty"`
@@ -153,21 +154,23 @@ type machineRepair struct {
 
 // healthStore is what launchersHealthKey holds.
 type healthStore struct {
-	Records []LauncherHealth `json:"records"`
-	Repairs []machineRepair  `json:"repairs,omitempty"`
+	Records     []LauncherHealth    `json:"records"`
+	Repairs     []machineRepair     `json:"repairs,omitempty"`
+	QuotaLimits []accountQuotaLimit `json:"quota_limits,omitempty"`
 	// Counted are the app's failed starts already counted (launcher_health_starts.go), kept across a restart while the
 	// node may still list them.
 	Counted []countedStart `json:"counted_starts,omitempty"`
 }
 
 type healthBook struct {
-	mu       sync.Mutex
-	loaded   bool
-	recs     map[string]*LauncherHealth // by healthKey
-	rev      uint64                     // the latest LauncherHealth.rev given
-	repairs  map[string]*machineRepair  // by broken machine
-	online   map[string]bool            // reachable at the last look
-	checking map[string]bool            // machines being checked now
+	mu          sync.Mutex
+	loaded      bool
+	quotaLimits map[accountQuotaKey]accountQuotaLimit
+	recs        map[string]*LauncherHealth // by healthKey
+	rev         uint64                     // the latest LauncherHealth.rev given
+	repairs     map[string]*machineRepair  // by broken machine
+	online      map[string]bool            // reachable at the last look
+	checking    map[string]bool            // machines being checked now
 	// The app's starts answered at once (launcher_health_starts.go): those seen starting, by machine and session, and
 	// the failed ones already counted, when (kept with the records: healthStore.Counted).
 	starting  map[[2]string]startWatch
@@ -213,6 +216,7 @@ func (s *Service) healthLoadLocked(ctx context.Context) {
 	if b.loaded {
 		return
 	}
+	b.quotaLimits = map[accountQuotaKey]accountQuotaLimit{}
 	b.recs, b.repairs = map[string]*LauncherHealth{}, map[string]*machineRepair{}
 	if b.online == nil {
 		b.online, b.checking = map[string]bool{}, map[string]bool{}
@@ -234,6 +238,13 @@ func (s *Service) healthLoadLocked(ctx context.Context) {
 	for i := range stored.Records {
 		r := stored.Records[i]
 		b.recs[healthKey(r.Machine, r.Launcher)] = &r
+	}
+	b.quotaLimits = make(map[accountQuotaKey]accountQuotaLimit, len(stored.QuotaLimits))
+	now := time.Now()
+	for _, limit := range stored.QuotaLimits {
+		if limit.Reset.After(now) {
+			b.quotaLimits[limit.accountQuotaKey] = limit
+		}
 	}
 	for i := range stored.Repairs {
 		r := stored.Repairs[i]
@@ -263,6 +274,15 @@ func (s *Service) healthSaveLocked(ctx context.Context) {
 	}
 	sort.Slice(out.Records, func(i, j int) bool {
 		return healthKey(out.Records[i].Machine, out.Records[i].Launcher) < healthKey(out.Records[j].Machine, out.Records[j].Launcher)
+	})
+	for _, limit := range b.quotaLimits {
+		if limit.Reset.After(time.Now()) {
+			out.QuotaLimits = append(out.QuotaLimits, limit)
+		}
+	}
+	sort.Slice(out.QuotaLimits, func(i, j int) bool {
+		a, b := out.QuotaLimits[i], out.QuotaLimits[j]
+		return healthKey(a.Machine, a.Scope) < healthKey(b.Machine, b.Scope)
 	})
 	for _, r := range b.repairs {
 		out.Repairs = append(out.Repairs, *r)
@@ -433,7 +453,7 @@ func (s *Service) launcherUnusable(ctx context.Context, machine, launcher string
 	// A limit may predate this hub connection, so no turn-ended event will record it. Read only the cached
 	// matching sessions; a newer successful check must not be undone by an old stopped turn.
 	limited, _ := s.nodeSessionsWhere(machine, func(sess *proto.Session) bool {
-		return sess.Launcher == launcher && sess.TurnErrorKind == proto.TurnErrorUsageLimit &&
+		return sess.QuotaScope() == "" && sess.Launcher == launcher && sess.TurnErrorKind == proto.TurnErrorUsageLimit &&
 			sess.TurnError != "" && sess.TurnErrorResetsAt != nil && sess.TurnErrorResetsAt.After(time.Now()) &&
 			(!ok || r.State != healthOK || sess.UpdatedAt.After(r.CheckedAt))
 	})

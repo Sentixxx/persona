@@ -60,7 +60,8 @@ func (s *Service) healthyPlace(ctx context.Context, t *PlanTask) bool {
 	if !ok {
 		return false
 	}
-	alt, note, moved := s.healthDetour(ctx, m, s.startLauncher(ctx, t.Launcher), func(alt Device) bool {
+	launcher := s.startLauncher(ctx, t.Launcher)
+	suitable := func(alt Device) bool {
 		if t.scratchWorkspace() {
 			if !alt.ScratchWorkspace {
 				placementOf(ctx).hit(alt.ID, "scratch_unsupported", nil)
@@ -69,7 +70,22 @@ func (s *Service) healthyPlace(ctx context.Context, t *PlanTask) bool {
 			return true
 		}
 		return s.taskDirectoryExists(ctx, alt.ID, rehome(t.Cwd, m, alt))
-	})
+	}
+	var alt Device
+	var note string
+	var moved bool
+	if t.tierChoice != nil && t.tierChoice.quotaBlocked {
+		alt, moved = s.healthyMachine(ctx, launcher, m.ID, func(alt Device) bool {
+			ok, _, _ := s.availabilityOn(alt.ID).check(ctx, launcher)
+			return ok && suitable(alt)
+		})
+		if moved {
+			note = s.quotaMachineDetourNote(ctx, m, alt, t.tierChoice)
+			t.Dispatch.QuotaNote = note
+		}
+	} else {
+		alt, note, moved = s.healthDetour(ctx, m, launcher, suitable)
+	}
 	t.noteWhy(note)
 	if moved {
 		// Keep the machine the task was first placed on across repeated moves; each move refreshes the landing and the
@@ -365,6 +381,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		presetNote = s.applyStartPreset(ctx, t, caller, defaults, params)
 	}
 	tierCtx, tierSlot := withTierStart(ctx, t.Machine)
+	tierSlot.taskDispatch = true
 	// Another Agent of the same task (a retry, a continuation, a queued or restarted start read back) keeps the
 	// candidate its previous Agent ran on, unless this start names a launcher, a model or another tier of its own
 	// (candidate_keep.go, #14701): the tier's pick keeps it, or re-picks it on a clear problem.
@@ -426,6 +443,15 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}()
 	if err != nil {
 		return "", "", err
+	}
+	if tierSlot.pick != nil {
+		if m.ID != tierSlot.machine {
+			if t.Dispatch.QuotaNote == tierSlot.pick.quotaNote {
+				t.Dispatch.QuotaNote = "" // the estimate belongs to the original computer
+			}
+		} else if tierSlot.pick.quotaBlocked {
+			return "", "", errors.New(tierSlot.pick.quotaNote)
+		}
 	}
 	if t.Parent != "" && params["host"] == nil && s.taskWorktreeKind(ctx, t) == proto.EngineOrca {
 		params["host"] = proto.EngineOrca
@@ -498,7 +524,13 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		// login-shell checks and authentication gates are not bypassed.
 		// A failing record is probed once on the spot first, as a detour does: periodic checks may be off, and a
 		// record a fix made stale would otherwise refuse this machine until someone rechecked by hand.
-		if r, bad := s.launcherUnusableNow(ctx, m.ID, s.startLauncher(ctx, t.Launcher)); bad && !(retry && r.Kind == errKindNotInTerminal) {
+		launcher := s.startLauncher(ctx, t.Launcher)
+		r, bad := s.launcherUnusableNow(ctx, m.ID, launcher)
+		if bad && r.Kind == errKindUsageLimit && tierSlot.pick != nil {
+			available, _, _ := s.availabilityOn(m.ID).check(ctx, launcher)
+			bad = !available
+		}
+		if bad && !(retry && r.Kind == errKindNotInTerminal) {
 			return "", "", i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{
 				"machine": m.ID, "launcher": t.Launcher, "reason": r.Error,
 			})

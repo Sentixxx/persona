@@ -124,6 +124,28 @@ Tier dispatch records and synchronous task-plan responses include skipped candid
 Antigravity's `Individual quota reached` check output is a subscription limit; its `Resets in 72h` duration is
 anchored to the check time and kept within the existing maximum recovery horizon.
 
+### Account-aware tier dispatch
+
+A model profile groups model settings and tiers. Its ID is independent of the account a candidate runs on.
+A tier candidate addresses an execution through its launcher or runtime and channel. The node publishes one
+launcher per name on each computer. Configure two sign-ins as separately startable aliases or instances, or on
+different computers. Fixed tasks consider only candidates on their chosen computer. Flexible tasks can use the
+same launcher on another suitable computer if its account is available.
+
+When a node can identify the account instance on both the launcher and the turn, tier dispatch matches the
+computer and the node's opaque quota scope. A literal Claude Code configuration directory or Codex home uses
+a digest of its canonical path. A registered runtime such as the Antigravity companion uses its registration
+identity and launcher. Aliases pointing to the same known profile share its quota evidence. An older node or a
+launcher with no known scope uses the existing machine-and-launcher evidence. Subscription Usage row IDs and
+gateway sources describe reporting. They do not select credentials for a start. Provider-wide headroom cannot
+exclude a known account instance. An explicitly configured gateway pool still uses its own capacity.
+
+The hub retains observed account resets in its existing health settings even after a session closes. A
+confirmed limit with a future reset excludes that account. The dispatch card carries the localized choice and
+estimated wait at dispatch time. When every eligible candidate is unavailable and at least one reset is
+known, the refusal gives the earliest known recovery. A queued receipt may carry the estimate before
+dispatch, and the card refreshes from the actual decision.
+
 ## Error categories (`classifyLauncherError`)
 
 | Category | Matches | Automatic repair |

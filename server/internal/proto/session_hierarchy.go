@@ -36,6 +36,7 @@ func (s Session) IsSubtask() bool {
 // member is empty): these sparse fields inline would take every row past its size class (TestSessionFitsItsSizeClass).
 // The Deleted flag describes no ancestry; it shares this storage to preserve the allocation budget for ordinary rows.
 type SessionHierarchy struct {
+	QuotaScope string `json:"quota_scope,omitempty"` // opaque account instance of a usage-limited turn
 	// HiddenByDirectory is manager-owned visibility, not collection or archive state.
 	HiddenByDirectory bool `json:"hidden_by_directory,omitempty"`
 	// CompletedTodo is display-only task ownership. Keep this sparse reference out of every Session's hot row.
@@ -252,7 +253,7 @@ type SessionChildren struct {
 }
 
 func (h *SessionHierarchy) empty() bool {
-	return !h.HiddenByDirectory && h.ParentAgentID == "" && h.StartedAt.IsZero() && h.CreationID == "" && h.AskingParentSessionID == "" &&
+	return h.QuotaScope == "" && !h.HiddenByDirectory && h.ParentAgentID == "" && h.StartedAt.IsZero() && h.CreationID == "" && h.AskingParentSessionID == "" &&
 		h.FoldedUnder == "" && h.FoldedUnderMachineID == "" && h.FoldedAs == "" && h.FoldedSide == "" &&
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
@@ -403,6 +404,22 @@ func (s *Session) StartedAt() time.Time {
 		return time.Time{}
 	}
 	return s.Hierarchy.StartedAt
+}
+
+// QuotaScope identifies the node's execution account instance for a limited turn.
+func (s *Session) QuotaScope() string {
+	if s.Hierarchy == nil {
+		return ""
+	}
+	return s.Hierarchy.QuotaScope
+}
+
+func (s *Session) SetQuotaScope(scope string) {
+	if s.QuotaScope() != scope {
+		h := s.hierarchy()
+		h.QuotaScope = scope
+		s.setHierarchy(h)
+	}
 }
 
 // CreationID is the identity the node recorded for an assistant-dispatched start; "" for any other session.

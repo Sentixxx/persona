@@ -295,7 +295,9 @@ func mergeLaunchers(out string) (list []proto.Launcher, codex map[string][]strin
 	}
 	claudeAliases, settings := parseAliasLaunchers(aliases)
 	for _, l := range claudeAliases {
-		if _, listed := helperRows[l.Name]; !listed {
+		if i, listed := helperRows[l.Name]; listed {
+			list[i].ConfigDir = l.ConfigDir
+		} else {
 			list = append(list, l)
 		}
 	}
@@ -313,6 +315,7 @@ func mergeLaunchers(out string) (list []proto.Launcher, codex map[string][]strin
 		if i, listed := helperRows[l.Name]; listed {
 			// A name printed by the helper can still resolve to the file on PATH.
 			list[i].ConfigDir = l.ConfigDir
+			list[i].QuotaScope = l.QuotaScope
 			delete(pathSettings, l.Name)
 			delete(scripts, l.Name)
 			continue
@@ -606,7 +609,8 @@ func parseCodexAliases(out string) ([]proto.Launcher, map[string][]string) {
 		if !ok {
 			continue
 		}
-		list = append(list, proto.Launcher{Name: w[0], Model: model, Agent: "codex", Source: "zshrc", PromptOptional: true, RunHere: true})
+		scope := quotaProfileScope("codex", literalConfigDir(envValue(argv, "CODEX_HOME"), userHome()))
+		list = append(list, proto.Launcher{Name: w[0], Model: model, Agent: "codex", Source: "zshrc", PromptOptional: true, RunHere: true, QuotaScope: scope})
 		words[w[0]] = argv
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })

@@ -383,6 +383,7 @@ export function PlanCard({ plan }: { plan: TaskPlan }) {
 }
 
 function planDispatchReason(dispatch: PlanTask["dispatch"]): string {
+  if (dispatch?.quota_note) return dispatch.quota_note;
   if (!dispatch || !dispatch.reason || dispatch.reason === "only") return "";
   const rawArgs = dispatch.args ?? {};
   const args: Record<string, string | number> = {};
@@ -822,7 +823,7 @@ function PlanHandoffs({ plan, since, groupKey }: { plan: TaskPlan; since?: strin
       const id = planTaskTodo(plan, i, s.todos);
       // a later plan that continued the to-do holds it now; this plan's todo_id was cleared then (tasks_start.go)
       const superseded = Boolean(id && !task.todo_id && Object.values(plans).some((p) => p.id !== plan.id && p.tasks.some((x) => x.todo_id === id)));
-      return taskHandoffs(id ? s.todos.find((x) => x.id === id) : undefined, { key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: id, superseded, placementWait: taskPlacementWait(task) }, task.continues ? "continuation" : "started", plans, s.todosLoaded, since);
+      return taskHandoffs(id ? s.todos.find((x) => x.id === id) : undefined, { key: `${plan.id}/${i}`, title: task.title, error: task.error, todoId: id, superseded, placementWait: taskPlacementWait(task), quotaNote: task.dispatch?.quota_note }, task.continues ? "continuation" : "started", plans, s.todosLoaded, since);
     }),
   );
   return <HandoffCards handoffs={handoffs} groupKey={groupKey ?? plan.id} />;

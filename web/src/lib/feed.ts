@@ -43,6 +43,7 @@ export interface PlanTaskDispatch {
   launcher?: string;
   model?: string;
   reason: PlanTaskDispatchReason;
+  quota_note?: string;
   args?: Record<string, string | number | boolean>;
 }
 

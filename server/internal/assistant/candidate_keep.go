@@ -117,10 +117,13 @@ func (s *Service) keepTierCandidate(ctx context.Context, p *ModelProfile, machin
 		return false
 	}
 	c := list[i]
+	scope := ""
 	if len(list) > 1 {
-		if ok, _, _ := s.availabilityOn(machine).check(ctx, c.Launcher); !ok {
+		status := s.availabilityOn(machine).checkQuota(ctx, c.Launcher)
+		if !status.available {
 			return false
 		}
+		scope = status.scope
 		if c.Model != "" {
 			resolved, offered := s.resolveLauncherModel(ctx, machine, c.Launcher, c.Model)
 			if !offered {
@@ -132,7 +135,7 @@ func (s *Service) keepTierCandidate(ctx context.Context, p *ModelProfile, machin
 	}
 	now := time.Now()
 	facts := keepFacts{ReworkRounds: keep.Rework, FailStreak: keep.Prev.Failed,
-		Headroom: s.candidateHeadroomAtFor(ctx, s.usageAccounts(ctx), machine, c.Launcher, c.Model, now, pick.Policy)}
+		Headroom: s.dispatchHeadroom(ctx, c, scope, s.usageAccounts(ctx), machine, now, pick.Policy)}
 	rule, args := keepSwitch(facts, now)
 	if rule == "" || len(list) == 1 {
 		pick.Candidate, pick.Reason = i, dispatchKept

@@ -217,7 +217,7 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 	slot := tierStartOf(ctx)
 	facts := tierFacts{Launcher: launcher, Model: model}
 	if slot != nil {
-		facts.Machine, facts.Keep = slot.machine, slot.keep
+		facts.Machine, facts.Keep, facts.taskDispatch = slot.machine, slot.keep, slot.taskDispatch
 	}
 	pick, err := s.pickTierCandidate(ctx, tier, facts)
 	if err != nil {
@@ -275,10 +275,16 @@ func layTier(t ModelTier, launcher, model, effort *string) bool {
 }
 
 func (s *Service) applyTaskTier(ctx context.Context, t *PlanTask) error {
-	ctx, _ = withTierStart(ctx, t.Machine) // the preview picks the candidate the start on t.Machine would
+	_, err := s.previewTaskTier(ctx, t)
+	return err
+}
+
+func (s *Service) previewTaskTier(ctx context.Context, t *PlanTask) (*tierPick, error) {
+	ctx, slot := withTierStart(ctx, t.Machine) // the preview picks the candidate the start on t.Machine would
+	slot.taskDispatch = true
 	p := map[string]any{"tier": t.Tier, "launcher": t.Launcher, "model": t.Model, "effort": t.Effort, "speed": t.Speed, "permission_mode": t.Permission}
 	if err := s.applyStartTier(ctx, p); err != nil {
-		return err
+		return nil, err
 	}
 	t.Launcher, _ = p["launcher"].(string)
 	t.Model, _ = p["model"].(string)
@@ -287,7 +293,7 @@ func (s *Service) applyTaskTier(ctx context.Context, t *PlanTask) error {
 	if mode, _ := p["permission_mode"].(string); mode != "" && !t.Readonly {
 		t.Permission = mode
 	}
-	return nil
+	return slot.pick, nil
 }
 
 // modelProfileContext is the snapshot's model profile line: read outside the ordinary source cache so every turn

@@ -1453,6 +1453,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	launched := err == nil
 	linkedDone := false
 	if !launched && t.Dispatch != nil {
+		if t.tierChoice == nil || !t.tierChoice.quotaBlocked {
+			t.Dispatch.QuotaNote = ""
+		}
 		// A failed start keeps its dispatch, with the candidate's failed starts in a row, for the next try to read
 		// (candidate_keep.go: three re-pick).
 		write, stop := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)

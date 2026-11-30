@@ -1,4 +1,9 @@
 {
+  "quota_preview": "按当前额度预计。{route}",
+  "quota_detour": "改用 {selected}。{preferred} 预计约 {wait}后恢复。",
+  "quota_no_account": "当前没有可用账号，最早预计约 {wait}后恢复。",
+  "quota_wait_minutes": "{n} 分钟",
+  "quota_wait_hours": "{n} 小时",
   "workers_accepted": "{count} 个子任务已全部验收，负责的 Agent 已停止。请查看父任务及已记录的决定，处理剩余工作。",
   "investigation_handoff_open": "关闭这个后续待办前，请先完成或重新交接这条调研发现：{finding}",
   "investigation_parent_handoff_open": "删除这项调研任务前，请先完成已交接的后续待办：{finding}",

@@ -94,6 +94,10 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 	}
 	if h != nil {
 		if result, handled := n.runtimeLauncherCheck(ctx, h, name, dir, prompt, model); handled {
+			h.mu.Lock()
+			runtime := h.hello.Runtime
+			h.mu.Unlock()
+			result.QuotaScope = runtimeQuotaScope(runtime, name)
 			return result
 		}
 	}
@@ -171,6 +175,14 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		text, err = run("")
 	}
 	res := proto.LauncherCheck{Agent: agent, Millis: int(time.Since(start).Milliseconds()), AssistantTurn: turn.on}
+	if _, managed := n.managedLauncher(name); !managed && !turn.on {
+		for _, l := range launcherQuotaScopes(n.cachedLaunchers()) {
+			if l.Name == name {
+				res.QuotaScope = l.QuotaScope
+				break
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		// What it printed before the time ran out usually names the cause (an upstream 401 or 402, a proxy that
 		// refuses, a host that does not resolve); with nothing printed, how the command ended (#5951).
