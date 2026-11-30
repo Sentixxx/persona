@@ -16,11 +16,11 @@ import (
 )
 
 type fakeOutboundConnector struct {
-	id         string
-	caps       []connector.Capability
-	prepareFn  func(context.Context, connector.OutboundPrepare) (connector.OutboundPrepareResult, error)
-	sendFn     func(context.Context, connector.OutboundSend) (connector.OutboundSendResult, error)
-	sendCalls  atomic.Int32
+	id        string
+	caps      []connector.Capability
+	prepareFn func(context.Context, connector.OutboundPrepare) (connector.OutboundPrepareResult, error)
+	sendFn    func(context.Context, connector.OutboundSend) (connector.OutboundSendResult, error)
+	sendCalls atomic.Int32
 }
 
 func (f *fakeOutboundConnector) ID() string   { return f.id }

@@ -235,10 +235,10 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 		return
 	}
 	n.state.put(s.SessionID, sessionState{
-		Launcher:    launcher,
-		Cwd:         cmp.Or(s.Cwd, p.Cwd),
-		Model:       cmp.Or(s.Model, p.Model),
-		ModelEffort: cmp.Or(s.Effort, p.Effort),
+		Launcher:     launcher,
+		Cwd:          cmp.Or(s.Cwd, p.Cwd),
+		Model:        cmp.Or(s.Model, p.Model),
+		ModelEffort:  cmp.Or(s.Effort, p.Effort),
 		AppMode:      mode,
 		AutoDegraded: autoDegraded,
 		StartedAt:    time.Now().UTC(),

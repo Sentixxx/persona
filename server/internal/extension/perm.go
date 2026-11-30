@@ -160,11 +160,11 @@ func (r *NodeRuntime) consent() *nodeConsent {
 // and so does one whose connectors do not send as the user.
 func Digest(m *Manifest) string {
 	b, _ := json.Marshal(struct {
-		RunsCode    bool         `json:"runs_code"`
-		Permissions Permissions  `json:"permissions"`
-		Events      []string     `json:"events,omitempty"`
-		Surfaces    []string     `json:"surfaces,omitempty"`
-		Node        *nodeConsent `json:"node,omitempty"`
+		RunsCode        bool         `json:"runs_code"`
+		Permissions     Permissions  `json:"permissions"`
+		Events          []string     `json:"events,omitempty"`
+		Surfaces        []string     `json:"surfaces,omitempty"`
+		Node            *nodeConsent `json:"node,omitempty"`
 		Tools           []string     `json:"tools,omitempty"`
 		SendsAsUser     []string     `json:"sends_as_user,omitempty"`
 		OutboundSenders []string     `json:"outbound_senders,omitempty"`

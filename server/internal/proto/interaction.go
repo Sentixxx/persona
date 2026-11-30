@@ -366,8 +366,8 @@ type Resolution struct {
 	EditedText string `json:"edited_text,omitempty"`
 	// SelectedSender names the SenderOption.Key chosen by the owner when allowing a card with SenderOptions.
 	SelectedSender SenderKey `json:"selected_sender,omitempty"`
-	Keys       []string `json:"keys,omitempty"`
-	Text       string   `json:"text,omitempty"`
+	Keys           []string  `json:"keys,omitempty"`
+	Text           string    `json:"text,omitempty"`
 	// AnsweredBy is who answered when it was not the user in the app: AnsweredByAssistant for a question the
 	// assistant answered on their behalf (docs/assistant/assistant.md), AnsweredByTerminal for a terminal-decided
 	// dismissal, and AnsweredByDefault for recommended options taken at a deadline. Absent when the user answered.

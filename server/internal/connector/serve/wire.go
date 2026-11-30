@@ -15,28 +15,28 @@ import (
 
 // Methods the hub calls.
 const (
-	MInit        = "init" // InitParams → Manifest: build the connector and start it
-	MManifest    = "manifest"
-	MStatus      = "status"
-	MLoginStep   = "login.step"
-	MLogout      = "logout"
-	MChanges     = "archive.changes"
-	MCollect     = "inbox.collect"
-	MReply       = "inbox.reply"
-	MCatalog     = "catalog.list"
-	MCatalogCall = "catalog.call"
-	MTools       = "tools.list"
-	MCall        = "tools.call"
-	MActions     = "actions.list"
-	MDescribe    = "actions.describe"
-	MDo          = "actions.do" // only once the hub's gate let it through
-	MRecall      = "recall"     // legacy recall: kept for programs and hubs before recall.can / recall.do
-	MRecallCan   = "recall.can"
-	MRecallDo    = "recall.do" // only once the user agreed on their own full device
+	MInit            = "init" // InitParams → Manifest: build the connector and start it
+	MManifest        = "manifest"
+	MStatus          = "status"
+	MLoginStep       = "login.step"
+	MLogout          = "logout"
+	MChanges         = "archive.changes"
+	MCollect         = "inbox.collect"
+	MReply           = "inbox.reply"
+	MCatalog         = "catalog.list"
+	MCatalogCall     = "catalog.call"
+	MTools           = "tools.list"
+	MCall            = "tools.call"
+	MActions         = "actions.list"
+	MDescribe        = "actions.describe"
+	MDo              = "actions.do" // only once the hub's gate let it through
+	MRecall          = "recall"     // legacy recall: kept for programs and hubs before recall.can / recall.do
+	MRecallCan       = "recall.can"
+	MRecallDo        = "recall.do"        // only once the user agreed on their own full device
 	MOutboundPrepare = "outbound.prepare" // read-only preflight before an outbound approval card
 	MOutboundSend    = "outbound.send"    // only after explicit owner approval on the chosen option
-	MThread      = "thread.page"
-	MMedia       = "thread.media"
+	MThread          = "thread.page"
+	MMedia           = "thread.media"
 	// The knowledge base's items (connector.Items) and an archived message's attachment (connector.ArchiveMedia).
 	MItems        = "items.list"
 	MDocTitle     = "items.doc_title"

@@ -155,7 +155,11 @@ func TestAutoDegradedEndToEnd(t *testing.T) {
 			}
 			return map[string]any{"permission_mode": p.PermissionMode}, nil
 		}
-		ready := n.runtimes.ready(); var conn *runtimeConn; if len(ready) > 0 { conn = ready[0] }
+		ready := n.runtimes.ready()
+		var conn *runtimeConn
+		if len(ready) > 0 {
+			conn = ready[0]
+		}
 		if conn == nil {
 			t.Fatalf("runtime %q not registered", agyRuntimeID)
 		}

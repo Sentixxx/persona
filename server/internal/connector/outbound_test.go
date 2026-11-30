@@ -7,14 +7,16 @@ import (
 )
 
 type stubOutboundConnector struct {
-	id   string
-	caps []Capability
+	id    string
+	caps  []Capability
 	proxy bool
 }
 
-func (s *stubOutboundConnector) ID() string        { return s.id }
-func (s *stubOutboundConnector) Name() string      { return "Stub Outbound" }
-func (s *stubOutboundConnector) Manifest() Manifest { return Manifest{Capabilities: s.caps, Proxy: s.proxy} }
+func (s *stubOutboundConnector) ID() string   { return s.id }
+func (s *stubOutboundConnector) Name() string { return "Stub Outbound" }
+func (s *stubOutboundConnector) Manifest() Manifest {
+	return Manifest{Capabilities: s.caps, Proxy: s.proxy}
+}
 func (s *stubOutboundConnector) PrepareOutbound(context.Context, OutboundPrepare) (OutboundPrepareResult, error) {
 	return OutboundPrepareResult{Supported: true}, nil
 }
