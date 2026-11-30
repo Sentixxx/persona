@@ -575,7 +575,7 @@ func TestLogicalLeaseDualServiceConcurrentStress(t *testing.T) {
 		}
 		nodeCall := func(_ context.Context, p DeviceCall) (json.RawMessage, bool, error) {
 			if p.Method == DeviceAssistantSend || p.Method == "session.modes" {
-				time.Sleep(2 * time.Millisecond)
+				time.Sleep(2 * time.Millisecond) // sleep-ok: simulated 2ms node RPC latency in the dual-service stress mock to overlap concurrent lease calls
 				return json.RawMessage(`{"ok":true}`), true, nil
 			}
 			return nil, false, nil
@@ -687,7 +687,7 @@ func TestLogicalLeaseDualServiceConcurrentStress(t *testing.T) {
 					OperationID: opID, ExpectedEpoch: c.Epoch, SourceSegment: active.ID, Request: json.RawMessage(`{}`),
 				})
 				if errors.Is(err, db.ErrConversationSwitchBusy) || errors.Is(err, db.ErrConversationEpoch) {
-					time.Sleep(2 * time.Millisecond)
+					time.Sleep(2 * time.Millisecond) // sleep-ok: bounded 2ms poll backoff after a busy/epoch conflict; the switch loop enforces an explicit deadline
 					continue
 				}
 				if err != nil {
@@ -712,7 +712,7 @@ func TestLogicalLeaseDualServiceConcurrentStress(t *testing.T) {
 							wg.Wait()
 							t.Fatalf("PrepareConversationSegment(%s) timed out waiting for lock", opID)
 						}
-						time.Sleep(2 * time.Millisecond)
+						time.Sleep(2 * time.Millisecond) // sleep-ok: bounded 2ms poll interval while waiting for the Postgres lock/lease; each retry loop enforces its deadline
 						continue
 					}
 					if perr != nil {
@@ -730,7 +730,7 @@ func TestLogicalLeaseDualServiceConcurrentStress(t *testing.T) {
 							wg.Wait()
 							t.Fatalf("ActivateConversationSegment(%s) timed out waiting for lease", opID)
 						}
-						time.Sleep(2 * time.Millisecond)
+						time.Sleep(2 * time.Millisecond) // sleep-ok: bounded 2ms poll interval while waiting for the Postgres lock/lease; each retry loop enforces its deadline
 						continue
 					}
 					if aerr != nil {
@@ -748,7 +748,7 @@ func TestLogicalLeaseDualServiceConcurrentStress(t *testing.T) {
 							wg.Wait()
 							t.Fatalf("ResolveConversationSwitch(%s) timed out waiting for lock", opID)
 						}
-						time.Sleep(2 * time.Millisecond)
+						time.Sleep(2 * time.Millisecond) // sleep-ok: bounded 2ms poll interval while waiting for the Postgres lock/lease; each retry loop enforces its deadline
 						continue
 					}
 					if rerr != nil {
