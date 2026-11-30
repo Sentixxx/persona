@@ -68,6 +68,72 @@ func TestAgentInterrupt(t *testing.T) {
 	}
 }
 
+func TestAgentInterruptOwnedFollowUpRechecksBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		transfer   bool
+		duringStop bool
+	}{
+		{name: "supervision changes", transfer: true},
+		{name: "target space changes"},
+		{name: "target space changes while stopping", duringStop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newFakeHub().withMachine()
+			f.setSessions("server", proto.Session{SessionID: "conv1", Cwd: assistantHome, Assistant: true})
+			s := New(Options{Hub: f, Logf: testLogf(t)})
+			s.noBackground = true
+			setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "conv1", "server" })
+			agent := proto.Session{SessionID: "worker-1", MachineID: "box", Cwd: "/code/app", Status: proto.StatusWorking}
+			f.setSessions("box", agent)
+			todo, err := s.createTodo(ctx, "Review the budget", "", "conv1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.linkTodoAgent(ctx, todo.ID, agent.MachineID, agent.SessionID, "", agent.Cwd, "claude"); err != nil {
+				t.Fatal(err)
+			}
+			moved := agent
+			moved.Space = SpaceHealth
+			if tc.duringStop {
+				f.answerNode("session.interrupt", func(string, json.RawMessage) (any, error) {
+					f.sessions[agent.MachineID] = []proto.Session{moved}
+					return map[string]bool{"settled": true}, nil
+				})
+			} else {
+				f.mu.Lock()
+				f.beforeSessionGet = func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					// Let the initial source read authorize the follow-up, then change its boundary before revalidation.
+					f.beforeSessionGet = func() {
+						if tc.transfer {
+							if err := s.superviseTodo(ctx, todo.ID, "another-supervisor", nil, 0); err != nil {
+								t.Error(err)
+							}
+						} else {
+							f.setSessions(agent.MachineID, moved)
+						}
+					}
+				}
+				f.mu.Unlock()
+			}
+			_, err = s.runTool(ctx, "server", "conv1", "agent_interrupt", standingJSON(t, map[string]string{
+				"machine": agent.MachineID, "session_id": agent.SessionID, "then": "Review the $500 budget.",
+			}))
+			wantStops := 0
+			if tc.duringStop {
+				wantStops = 1
+			}
+			if err == nil || !strings.Contains(err.Error(), "the Agent's supervision or privacy space changed; nothing was sent") ||
+				len(f.interrupted()) != wantStops || len(sentToAgent(f)) != 0 {
+				t.Fatalf("changed boundary should withhold the follow-up: err=%v interrupts=%v sends=%q", err, f.interrupted(), sentToAgent(f))
+			}
+		})
+	}
+}
+
 // agent_supervise makes an agent the main conversation did not hand out one of its supervised tasks (a todo with
 // the agent, a card in the feed), whose report gets to the main conversation in a Supervision message; on its own task it
 // sets the criteria; another conversation's task stays theirs, and only the main conversation supervises.

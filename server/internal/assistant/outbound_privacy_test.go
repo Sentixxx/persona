@@ -2,10 +2,14 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -45,6 +49,106 @@ func TestOwnedSupervisorFollowUpSkipsPrivacyCard(t *testing.T) {
 				if ix.ToolName == "agent_send" {
 					t.Fatal("owned follow-up created a privacy card")
 				}
+			}
+		})
+	}
+}
+
+func TestAgentInterruptPrivacyConfirmation(t *testing.T) {
+	const then = "Check the $500 budget for the medical records review."
+	for _, tc := range []struct {
+		name, caller, supervisor, sourceSpace, targetSpace string
+		leaders, closed, unlinked, stopOnly, card          bool
+	}{
+		{name: "main supervisor", caller: "conv1"},
+		{name: "direction lead", caller: "lead1", leaders: true},
+		{name: "side chat", caller: "side-chat", supervisor: "side-chat", card: true},
+		{name: "another supervisor", caller: "lead1", supervisor: "conv1", leaders: true, card: true},
+		{name: "closed todo", caller: "conv1", closed: true, card: true},
+		{name: "unlinked Agent", caller: "conv1", unlinked: true, card: true},
+		{name: "health follow-up", caller: "conv1", sourceSpace: SpaceHealth, targetSpace: SpaceHealth, card: true},
+		{name: "cross-space target", caller: "conv1", targetSpace: SpaceHealth, card: true},
+		{name: "health stop only", caller: "conv1", sourceSpace: SpaceHealth, targetSpace: SpaceHealth, stopOnly: true, card: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRouteEnvWith(t, nil, tc.leaders, func(rows []proto.Session) {
+				if tc.caller == "side-chat" {
+					rows[1].SessionID = tc.caller
+				}
+				if tc.sourceSpace != "" {
+					rows[0].Cwd, rows[0].Space = "/home/u/.persona/health", tc.sourceSpace
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if tc.supervisor != "" {
+				if err := e.s.superviseTodo(ctx, e.todo.ID, tc.supervisor, nil, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.closed {
+				if err := e.s.failTodo(ctx, e.todo.ID, "Task closed"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agent := e.agents[0]
+			if tc.unlinked {
+				agent.SessionID = "unlinked-agent"
+			}
+			agent.Status, agent.State, agent.Space = proto.StatusWorking, proto.StateWorking, tc.targetSpace
+			e.sessions("mac", agent)
+			e.f.setSessions("mac", agent)
+			e.f.setHello(func(h *Hello) {
+				h.Models.AI = ai.Config{BaseURL: "https://example.invalid", APIKey: "fixture", Model: "fixture", ViaMachine: "mac"}
+			})
+			e.d.mu.Lock()
+			e.d.machines["mac"].call = func(method string, _ json.RawMessage) (any, error) {
+				if method == proto.MethodModelHTTP {
+					return proto.ModelHTTPAnswer{
+						Status: http.StatusOK,
+						Body:   []byte(`{"content":[{"type":"text","text":"{\"categories\":[\"finance\",\"health\"]}"}],"stop_reason":"end_turn"}`),
+					}, nil
+				}
+				return struct{}{}, nil
+			}
+			e.d.mu.Unlock()
+			if !e.s.infoTagConfigured(ctx) {
+				t.Fatal("the privacy model must be active in this fixture")
+			}
+			args := map[string]string{"machine": "mac", "session_id": agent.SessionID}
+			if !tc.stopOnly {
+				args["then"] = then
+			}
+			raw := standingJSON(t, args)
+			if !tc.card {
+				result, err := e.s.runTool(ctx, "server", tc.caller, "agent_interrupt", raw)
+				if err != nil || !slices.Equal(e.f.interrupted(), []string{"mac/" + agent.SessionID}) || !slices.Equal(sentToAgent(e.f), []string{then}) {
+					t.Fatalf("owned follow-up should stop and redirect: result=%q err=%v interrupts=%v sends=%q",
+						result, err, e.f.interrupted(), sentToAgent(e.f))
+				}
+				if len(e.d.callsTo("mac", proto.MethodModelHTTP)) != 0 || len(e.s.pendingQuestions()) != 0 {
+					t.Fatal("owned follow-up called the privacy model or created a phone card")
+				}
+				return
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := e.s.runTool(ctx, "server", tc.caller, "agent_interrupt", raw)
+				done <- err
+			}()
+			card, ok := awaitCard(e.s)
+			if !ok || card.ToolName != "agent_interrupt" || card.SessionID != tc.caller || !card.OwnerProposal {
+				t.Fatalf("expected an owner confirmation for the interrupt, got %+v", card)
+			}
+			if len(e.f.interrupted()) != 0 || len(sentToAgent(e.f)) != 0 {
+				t.Fatal("interrupt or redirect reached the node before confirmation")
+			}
+			if _, err := e.s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil || len(e.f.interrupted()) != 0 || len(sentToAgent(e.f)) != 0 {
+				t.Fatalf("declined interrupt: err=%v interrupts=%v sends=%q", err, e.f.interrupted(), sentToAgent(e.f))
 			}
 		})
 	}
