@@ -163,9 +163,6 @@
     }
   },
   "apple/Shared/ChatStore.swift" : {
-    "directory-listing" : {
-      "main" : 1
-    },
     "file-read" : {
       "main" : 1
     }
