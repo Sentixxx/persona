@@ -217,7 +217,18 @@ func (s *Service) recheckDigestTo(ctx context.Context, cfg Settings, g supervise
 	if t.Supervision.state(t) == reviewNeedsUser && g.Kind != sigAllStopped {
 		return cfg.Main
 	}
-	return lead
+	// A queued relay can predate the #5732 universal-main routing, so preserve a legacy lead only when it is still
+	// a configured direction Leader or a runtime origin that can own supervision policy. An unmarked side chat that
+	// is neither must hand a recovered wake back to main: otherwise a restart-recovered external-PR receipt is
+	// re-routed to a stale legacy side supervisor and never reaches the main conversation (issue #19003). This
+	// matches the eligibility digestTo applies to the same unmarked legacy ledgers.
+	if slices.Contains(cfg.Leaders, lead) {
+		return lead
+	}
+	if t.Origin == lead && !s.isLeader(ctx, lead) && s.runtimeWithSupervisionPolicy(ctx, cfg.MachineID, lead) {
+		return lead
+	}
+	return cfg.Main
 }
 
 // recheckDigestTarget resolves the delivery conversation for the supervisor preserved by recheckDigestTo.
