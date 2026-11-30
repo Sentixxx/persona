@@ -994,3 +994,80 @@ test('autonomous wake clears pending unpersisted tool-only settled state so late
   ].map((s) => JSON.stringify(s)).join('\n') + '\n')
   assert.equal((await refresh('after-wake-export')).status, 'unknown')
 })
+
+test('assistant conversation supports conversation-only rewind by target_item_id and expected_history (#18238)', async (t) => {
+  const { node, db, calls } = await fixture(t)
+  const assistantDir = join(node.dir ?? tmpdir(), '.persona', 'assistant')
+  mkdirSync(assistantDir, { recursive: true })
+  // Point the conversation summary to the assistant directory so isAssistant(RAW) is true.
+  const page0 = await node.peer.call('session.items', { session_id: SESSION })
+  const vis0 = visible(page0)
+  assert.equal(vis0.length, 4)
+
+  // Stale expected_history is rejected before any native revert call.
+  await assert.rejects(
+    node.peer.call('session.rewind', {
+      session_id: SESSION,
+      target_item_id: vis0[2].id,
+      expected_history: 'stale-history-token',
+      restore: 'conversation',
+      assistant: true,
+    }),
+    (e) => e.code === 'rewind_mismatch',
+  )
+  assert.equal(calls().filter((c) => c.method === 'RevertToCascadeStep').length, 0)
+
+  // Non-user assistant item is rejected with rewind_unsupported.
+  await assert.rejects(
+    node.peer.call('session.rewind', {
+      session_id: SESSION,
+      target_item_id: vis0[3].id,
+      restore: 'conversation',
+      assistant: true,
+    }),
+    (e) => e.code === 'rewind_unsupported',
+  )
+
+  // code_and_conversation is refused for assistant sessions.
+  await assert.rejects(
+    node.peer.call('session.rewind', {
+      session_id: SESSION,
+      target_item_id: vis0[2].id,
+      restore: 'code_and_conversation',
+      assistant: true,
+    }),
+    (e) => e.code === 'rewind_unsupported',
+  )
+
+  // Rewind to the second user message by target_item_id with assistant: true.
+  const res = await node.peer.call('session.rewind', {
+    session_id: SESSION,
+    target_item_id: vis0[2].id,
+    expected_history: page0.history,
+    restore: 'conversation',
+    reason: 'edit',
+    assistant: true,
+  })
+  assert.equal(res.prompt, 'Repeat')
+  assert.equal(res.code_restored, false)
+  assert.equal(res.input_cleared, true)
+  assert.equal(res.first_message, false)
+  assert.ok(res.history && res.history !== page0.history)
+
+  const page1 = await node.peer.call('session.items', { session_id: SESSION })
+  assert.deepEqual(texts(page1), ['Repeat', 'First answer'])
+
+  // Rewind to the first user message by target_item_id -> empty conversation, first_message: true.
+  const vis1 = visible(page1)
+  const resFirst = await node.peer.call('session.rewind', {
+    session_id: SESSION,
+    target_item_id: vis1[0].id,
+    expected_history: page1.history,
+    restore: 'conversation',
+    assistant: true,
+  })
+  assert.equal(resFirst.first_message, true)
+  const page2 = await node.peer.call('session.items', { session_id: SESSION })
+  assert.deepEqual(page2.items, [])
+  void db
+})

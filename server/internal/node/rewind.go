@@ -198,9 +198,22 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 		cctx, cancel := context.WithTimeout(ctx, rewindTotalLimit)
 		defer cancel()
 		var res map[string]any
-		params := map[string]any{"session_id": id, "prompt": o.Prompt, "occurrence": o.Occurrence, "restore": o.Restore}
+		params := map[string]any{"session_id": id, "restore": o.Restore}
+		if o.Prompt != "" {
+			params["prompt"] = o.Prompt
+			params["occurrence"] = o.Occurrence
+		}
 		if o.PromptsAfter != nil {
 			params["prompts_after"] = *o.PromptsAfter
+		}
+		if o.TargetItemID != "" {
+			params["target_item_id"] = o.TargetItemID
+		}
+		if o.ExpectedHistory != "" {
+			params["expected_history"] = o.ExpectedHistory
+		}
+		if o.Reason != "" {
+			params["reason"] = string(o.Reason)
 		}
 		finishAgy := n.runtimes.agyWorkBegin(h, "session.rewind", id)
 		err := h.peer.Call(cctx, "session.rewind", params, &res)

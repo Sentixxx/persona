@@ -37,13 +37,88 @@ func (n *Node) rewindAssistant(ctx context.Context, id string, o rewindOpts) (ma
 		return nil, rewindError(proto.CodeRewindRetiredSegment, "Messages from before switching engines or computers cannot be rewound.")
 	}
 	if n.runtimeAssistant(id) {
-		return nil, rewindError(rewindUnsupported, "This assistant launcher does not support rewinding yet.")
+		return n.rewindRuntimeAssistant(ctx, id, o)
 	}
 	agent := n.assistantConversationAgent(ctx, id, st)
-	if agent != "claude" {
+	switch agent {
+	case "claude":
+		return n.rewindClaudeAssistant(ctx, id, o)
+	case "codex":
+		return n.rewindCodexAssistant(ctx, id, o)
+	default:
 		return nil, rewindError(rewindUnsupported, "This assistant launcher does not support rewinding yet.")
 	}
-	return n.rewindClaudeAssistant(ctx, id, o)
+}
+
+func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOpts) (map[string]any, error) {
+	s, h, ok := n.runtimes.rowOf(id)
+	if !ok {
+		var label string
+		h, label, _ = n.runtimes.belongs(id)
+		if h == nil {
+			return nil, errRuntimeAway(label)
+		}
+	}
+	h.mu.Lock()
+	supported := h.hello.Caps.Rewind
+	h.mu.Unlock()
+	if !supported || s.IsSubagent || strings.Contains(id, subagentSep) ||
+		(s.Capabilities != nil && s.Capabilities.Rewind != nil && !*s.Capabilities.Rewind) {
+		return nil, rewindError(rewindUnsupported, "This assistant launcher does not support rewinding.")
+	}
+	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked || s.Status == proto.StatusOffline {
+		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")
+	}
+	if active := n.runtimes.activeCompaction(id); active != nil && !active.silent {
+		return nil, rewindError(rewindBusy, "Wait for compaction to finish before rewinding.")
+	}
+	var st sessionState
+	if n.state != nil {
+		st, _ = n.state.get(id)
+	}
+	cwd := n.runtimeAssistantCwd(id, "", st)
+	params := map[string]any{
+		"session_id": id,
+		"restore":    RestoreConversation,
+		"assistant":  true,
+	}
+	if o.Prompt != "" {
+		params["prompt"] = o.Prompt
+		params["occurrence"] = o.Occurrence
+	}
+	if o.PromptsAfter != nil {
+		params["prompts_after"] = *o.PromptsAfter
+	}
+	if o.TargetItemID != "" {
+		params["target_item_id"] = o.TargetItemID
+	}
+	if o.ExpectedHistory != "" {
+		params["expected_history"] = o.ExpectedHistory
+	}
+	if o.Reason != "" {
+		params["reason"] = string(o.Reason)
+	}
+	if env := n.assistantEnvForRuntime(h, cwd, id); env != nil {
+		params["env"] = env
+	}
+	if h.agent() == agyAgent {
+		if ch, err := n.agyChannelFor(ctx, st.Launcher); err == nil && ch != nil {
+			params["channel"] = ch
+		}
+	}
+	cctx, cancel := context.WithTimeout(ctx, rewindTotalLimit)
+	defer cancel()
+	var res map[string]any
+	finishAgy := n.runtimes.agyWorkBegin(h, "session.rewind", id)
+	err := h.peer.Call(cctx, "session.rewind", params, &res)
+	finishAgy(err, false)
+	if err != nil {
+		return nil, err
+	}
+	n.mu.Lock()
+	delete(n.ctxSent, id)
+	n.mu.Unlock()
+	return res, nil
 }
 
 func (n *Node) assistantConversationAgent(ctx context.Context, id string, st sessionState) string {
@@ -314,12 +389,20 @@ func (n *Node) assistantRewindCaps(s *proto.Session, st sessionState, pass *code
 	}
 	s.Capabilities.RewindCode = proto.Bool(false)
 	agent := cmp.Or(s.Agent, "claude")
-	if agent != "claude" || s.IsSubagent || s.Archived {
+	if s.IsSubagent || s.Archived {
 		s.Capabilities.Rewind = proto.Bool(false)
 		s.Capabilities.EditInPlace = false
 		return
 	}
-	supported := n.claudeAssistantRewindSupported(s.SessionID, st, pass)
+	var supported bool
+	switch agent {
+	case "claude":
+		supported = n.claudeAssistantRewindSupported(s.SessionID, st, pass)
+	case "codex":
+		supported = n.codexAssistantRewindSupported(s.SessionID, st)
+	default:
+		supported = false
+	}
 	s.Capabilities.Rewind = proto.Bool(supported)
 	s.Capabilities.EditInPlace = supported
 }

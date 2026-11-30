@@ -141,9 +141,10 @@ import (
 // Guarding external Antigravity sessions during background reads (#18837, +157 B on top of #17028's 335,469 B -> 335,626 B)
 // and isolating Antigravity ACP workers by working directory (#19011, +1,137 B -> 336,763 B) bring main to 336,763 B.
 // Antigravity Orchestrator catalog metadata and planner/executor role routing (#18799, +1,433 B) bring main to 338,196 B.
+// Antigravity Assistant conversation-only rewind by target_item_id and expected_history (#18238, +264 B) brings the total to 338,460 B.
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 338_196
+	const budget = 338_460
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

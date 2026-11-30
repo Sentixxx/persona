@@ -1,0 +1,427 @@
+package node
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+)
+
+func newDynamicFakeCodex(t *testing.T, n *Node, id, cwd string, handler func(method string, params map[string]any) (any, *codexError)) (*assistantProc, *codexConn) {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	p := &assistantProc{
+		id: id, agent: "codex", launcher: "codex", cwd: cwd,
+		stdin: inW, exited: make(chan struct{}),
+		born: time.Now(), lastActive: time.Now(),
+	}
+	c := &codexConn{
+		n: n, p: p, key: "proc-rewind", threadID: id,
+		pending: map[int64]chan codexReply{},
+		asks:    map[string]context.CancelFunc{},
+		files:   map[string][]string{},
+	}
+	p.cx = c
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sc := bufio.NewScanner(inR)
+		sc.Buffer(make([]byte, 64*1024), 4<<20)
+		for sc.Scan() {
+			var m codexMessage
+			if json.Unmarshal(sc.Bytes(), &m) != nil || m.Method == "" || len(m.ID) == 0 {
+				continue
+			}
+			var params map[string]any
+			_ = json.Unmarshal(m.Params, &params)
+			res, cerr := handler(m.Method, params)
+			var frame map[string]any
+			if cerr != nil {
+				frame = map[string]any{"id": m.ID, "error": cerr}
+			} else {
+				if res == nil {
+					res = map[string]any{}
+				}
+				frame = map[string]any{"id": m.ID, "result": res}
+			}
+			b, _ := json.Marshal(frame)
+			_, _ = outW.Write(append(b, '\n'))
+		}
+	}()
+	go c.read(outR)
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outW.Close()
+		<-done
+	})
+	return p, c
+}
+
+func writeAssistantCodexRollout(t *testing.T, path, threadID, cwd string, userPrompts [][2]string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	meta, _ := json.Marshal(map[string]any{
+		"type":    "session_meta",
+		"payload": map[string]any{"id": threadID, "cwd": cwd},
+	})
+	lines = append(lines, string(meta))
+	for i, pair := range userPrompts {
+		uLine, _ := json.Marshal(map[string]any{
+			"type": "event_msg",
+			"payload": map[string]any{
+				"type":    "item_completed",
+				"turn_id": pair[0],
+				"item": map[string]any{
+					"type": "UserMessage",
+					"id":   "u-" + pair[0],
+					"content": []map[string]any{
+						{"type": "text", "text": "<persona-context>live snapshot</persona-context>"},
+						{"type": "text", "text": pair[1]},
+					},
+				},
+			},
+		})
+		aLine, _ := json.Marshal(map[string]any{
+			"type": "event_msg",
+			"payload": map[string]any{
+				"type":    "item_completed",
+				"turn_id": pair[0],
+				"item": map[string]any{
+					"type": "AgentMessage",
+					"id":   "a-" + pair[0],
+					"content": []map[string]any{
+						{"type": "text", "text": "Reply " + pair[0]},
+					},
+				},
+			},
+		})
+		_ = i
+		lines = append(lines, string(uLine), string(aLine))
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCodexAssistantRewindRevertAndRollbackFallback(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "thread_revert"
+		if legacy {
+			name = "thread_rollback_fallback"
+		}
+		t.Run(name, func(t *testing.T) {
+			n := codexTestNode(t)
+			asstDir := identity.AssistantDir(n.home)
+			if err := os.MkdirAll(asstDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const sid = "11111111-2222-4333-8444-555555555501"
+			rollout := filepath.Join(n.home, ".codex", "sessions", "2026", "11", "30", "rollout-2026-"+sid+".jsonl")
+			pairs := [][2]string{{"t1", "first ask"}, {"t2", "second ask"}, {"t3", "third ask"}}
+			writeAssistantCodexRollout(t, rollout, sid, asstDir, pairs)
+
+			var mu sync.Mutex
+			turns := []codexRewindTurn{
+				rewindTurn("t1", "<persona-context>live snapshot</persona-context>\nfirst ask"),
+				rewindTurn("t2", "<persona-context>live snapshot</persona-context>\nsecond ask"),
+				rewindTurn("t3", "<persona-context>live snapshot</persona-context>\nthird ask"),
+			}
+			var methods []string
+			p, _ := newDynamicFakeCodex(t, n, sid, asstDir, func(method string, params map[string]any) (any, *codexError) {
+				mu.Lock()
+				defer mu.Unlock()
+				methods = append(methods, method)
+				switch method {
+				case "thread/read":
+					return map[string]any{"thread": map[string]any{"id": sid, "status": map[string]any{"type": "idle"}}}, nil
+				case "thread/turns/list":
+					return map[string]any{"data": turns}, nil
+				case "thread/revert":
+					if legacy {
+						return nil, &codexError{Code: -32601, Message: "method not found"}
+					}
+					beforeID, _ := params["beforeTurnId"].(string)
+					for i, tr := range turns {
+						if tr.ID == beforeID {
+							turns = turns[:i]
+							pairs = pairs[:i]
+							break
+						}
+					}
+					writeAssistantCodexRollout(t, rollout, sid, asstDir, pairs)
+					return map[string]any{"thread": map[string]any{"id": sid, "path": rollout}}, nil
+				case "thread/rollback":
+					num := int(params["numTurns"].(float64))
+					keep := max(0, len(turns)-num)
+					turns = turns[:keep]
+					pairs = pairs[:keep]
+					writeAssistantCodexRollout(t, rollout, sid, asstDir, pairs)
+					return map[string]any{"thread": map[string]any{"id": sid, "path": rollout}}, nil
+				}
+				return map[string]any{}, nil
+			})
+			n.mu.Lock()
+			n.procs[sid] = p
+			n.paths[sid] = rollout
+			if n.ctxSent == nil {
+				n.ctxSent = map[string]map[string]string{}
+			}
+			n.ctxSent[sid] = map[string]string{"k": "v"}
+			n.mu.Unlock()
+			n.state.put(sid, sessionState{Cwd: asstDir, Launcher: "codex"})
+
+			f, err := n.file(sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, _ = f.RefreshSpan()
+			itemsBefore, _, spanBefore := f.Page(0, 100)
+			var targetID string
+			for _, it := range itemsBefore {
+				if it.Role == "user" && strings.Contains(it.Text, "second ask") {
+					targetID = it.ID
+					break
+				}
+			}
+			if targetID == "" {
+				t.Fatalf("missing second ask item in rollout: %+v", itemsBefore)
+			}
+
+			// Rewind by target_item_id + expected_history.
+			res, err := n.rewind(context.Background(), sid, rewindOpts{
+				TargetItemID:    targetID,
+				ExpectedHistory: spanBefore.History,
+				Restore:         RestoreConversation,
+				Reason:          proto.RewindReasonEdit,
+			})
+			if err != nil {
+				t.Fatalf("codex assistant rewind failed: %v", err)
+			}
+			if res["prompt"] != "second ask" || res["code_restored"] != false || res["input_cleared"] != true || res["first_message"] != false {
+				t.Fatalf("unexpected rewind result: %+v", res)
+			}
+			n.mu.Lock()
+			ctxStillSent := len(n.ctxSent[sid]) > 0
+			n.mu.Unlock()
+			if ctxStillSent {
+				t.Fatal("expected n.ctxSent cleared after codex assistant rewind")
+			}
+
+			// Rewind first message too -> first_message=true.
+			itemsMid, _, _ := f.Page(0, 100)
+			if len(itemsMid) == 0 || strings.Contains(historyText(itemsMid), "second ask") {
+				t.Fatalf("expected second ask removed, got %+v", itemsMid)
+			}
+			resFirst, err := n.rewind(context.Background(), sid, rewindOpts{
+				TargetItemID: itemsMid[0].ID,
+				Restore:      RestoreConversation,
+			})
+			if err != nil {
+				t.Fatalf("first-message codex assistant rewind failed: %v", err)
+			}
+			if resFirst["first_message"] != true {
+				t.Fatalf("expected first_message=true, got %+v", resFirst)
+			}
+
+			mu.Lock()
+			usedRollback := false
+			for _, m := range methods {
+				if m == "thread/rollback" {
+					usedRollback = true
+				}
+			}
+			mu.Unlock()
+			if usedRollback != legacy {
+				t.Fatalf("usedRollback=%v want %v (methods=%v)", usedRollback, legacy, methods)
+			}
+		})
+	}
+}
+
+func TestCodexAssistantRewindRefusalsAndLauncherCapabilities(t *testing.T) {
+	n := codexTestNode(t)
+	asstDir := identity.AssistantDir(n.home)
+	if err := os.MkdirAll(asstDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const codexSID = "11111111-2222-4333-8444-555555555502"
+	const traexSID = "11111111-2222-4333-8444-555555555503"
+	n.state.put(codexSID, sessionState{Cwd: asstDir, Launcher: "codex"})
+	n.state.put(traexSID, sessionState{Cwd: asstDir, Launcher: "traex"})
+
+	// Codex assistant row advertises rewind=true, rewind_code=false, edit_in_place=true.
+	codexRow := proto.Session{SessionID: codexSID, Cwd: asstDir, Agent: "codex"}
+	n.decorate(&codexRow)
+	if codexRow.Capabilities == nil || codexRow.Capabilities.Rewind == nil || !*codexRow.Capabilities.Rewind ||
+		codexRow.Capabilities.RewindCode == nil || *codexRow.Capabilities.RewindCode || !codexRow.Capabilities.EditInPlace {
+		t.Fatalf("expected codex assistant rewind=true edit_in_place=true, got %+v", codexRow.Capabilities)
+	}
+
+	// TRAE CLI assistant row advertises rewind=false, edit_in_place=false and refuses rewind.
+	traexRow := proto.Session{SessionID: traexSID, Cwd: asstDir, Agent: traexAgent}
+	n.decorate(&traexRow)
+	if traexRow.Capabilities == nil || traexRow.Capabilities.Rewind == nil || *traexRow.Capabilities.Rewind || traexRow.Capabilities.EditInPlace {
+		t.Fatalf("expected traex assistant rewind=false edit_in_place=false, got %+v", traexRow.Capabilities)
+	}
+	n.mu.Lock()
+	n.procs[traexSID] = &assistantProc{id: traexSID, agent: traexAgent, cwd: asstDir, exited: make(chan struct{}), born: time.Now()}
+	n.mu.Unlock()
+	_, err := n.rewind(context.Background(), traexSID, rewindOpts{Prompt: "hi", Occurrence: 1, Restore: RestoreConversation})
+	if code := rewindRPCErrorCode(t, err); code != rewindUnsupported {
+		t.Fatalf("expected %s for traex assistant, got %q (%v)", rewindUnsupported, code, err)
+	}
+
+	// Busy Codex assistant is refused with rewind_busy.
+	busyCodex := &assistantProc{id: codexSID, agent: "codex", cwd: asstDir, busy: true, exited: make(chan struct{}), born: time.Now()}
+	n.mu.Lock()
+	n.procs[codexSID] = busyCodex
+	n.mu.Unlock()
+	_, err = n.rewind(context.Background(), codexSID, rewindOpts{Prompt: "hi", Occurrence: 1, Restore: RestoreConversation})
+	if code := rewindRPCErrorCode(t, err); code != rewindBusy {
+		t.Fatalf("expected %s for busy codex assistant, got %q (%v)", rewindBusy, code, err)
+	}
+
+	// code_and_conversation is refused on Codex assistant.
+	_, err = n.rewind(context.Background(), codexSID, rewindOpts{Prompt: "hi", Occurrence: 1, Restore: RestoreCodeAndConv})
+	if code := rewindRPCErrorCode(t, err); code != rewindUnsupported {
+		t.Fatalf("expected %s for code_and_conversation, got %q (%v)", rewindUnsupported, code, err)
+	}
+}
+
+func TestRuntimeAssistantRewindRoutingAndUnsupportedRuntimeCaps(t *testing.T) {
+	n := codexTestNode(t)
+	if n.runtimes == nil {
+		n.runtimes = newRuntimeRegistry()
+	}
+	asstDir := identity.AssistantDir(n.home)
+	if err := os.MkdirAll(asstDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Supported runtime (Antigravity with caps.rewind=true).
+	const agySID = "agy-11111111-2222-4333-8444-555555555510"
+	var gotParams map[string]any
+	agyConn, closeAgy := fakeRuntimePeer(t, func(method string, raw json.RawMessage) (any, error) {
+		if method == "session.rewind" {
+			_ = json.Unmarshal(raw, &gotParams)
+			return map[string]any{
+				"prompt":        "edited prompt",
+				"restore":       "conversation",
+				"code_restored": false,
+				"input_cleared": true,
+				"history":       "new-hist",
+			}, nil
+		}
+		return map[string]any{}, nil
+	})
+	defer closeAgy()
+	hAgy := n.runtimes.add(agyConn)
+	var agyHello runtimeHello
+	agyHello.Runtime, agyHello.Agent, agyHello.Name = "agy", agyAgent, "Antigravity"
+	agyHello.Caps.Assistant, agyHello.Caps.Send, agyHello.Caps.Interrupt, agyHello.Caps.Rewind = true, true, true, true
+	hAgy.mu.Lock()
+	hAgy.hello = agyHello
+	hAgy.mu.Unlock()
+	n.runtimes.setSessions(hAgy, normalizeRuntimeSessions(hAgy, []proto.Session{
+		{SessionID: agySID, Cwd: asstDir, Agent: agyAgent, Status: proto.StatusIdle},
+	}))
+	n.state.put(agySID, sessionState{Cwd: asstDir, Launcher: "agy", RuntimeAssistant: true})
+	n.mu.Lock()
+	if n.ctxSent == nil {
+		n.ctxSent = map[string]map[string]string{}
+	}
+	n.ctxSent[agySID] = map[string]string{"k": "v"}
+	n.mu.Unlock()
+
+	rawReq, _ := json.Marshal(map[string]any{
+		"session_id":       agySID,
+		"target_item_id":   "2#0",
+		"expected_history": "h1",
+		"restore":          "conversation",
+		"reason":           "edit",
+	})
+	out, err := n.handle(context.Background(), "session.rewind", rawReq)
+	if err != nil {
+		t.Fatalf("runtime assistant session.rewind failed: %v", err)
+	}
+	res := out.(map[string]any)
+	if res["prompt"] != "edited prompt" || res["history"] != "new-hist" {
+		t.Fatalf("unexpected runtime assistant rewind result: %+v", res)
+	}
+	if gotParams["assistant"] != true || gotParams["target_item_id"] != "2#0" || gotParams["expected_history"] != "h1" || gotParams["reason"] != "edit" {
+		t.Fatalf("runtime did not receive assistant rewind params: %+v", gotParams)
+	}
+	n.mu.Lock()
+	stillSent := len(n.ctxSent[agySID]) > 0
+	n.mu.Unlock()
+	if stillSent {
+		t.Fatal("expected n.ctxSent cleared after runtime assistant rewind")
+	}
+
+	// Verify listed capabilities on both supported (agy) and unsupported (customrt) runtime assistants.
+	const otherSID = "other-11111111-2222-4333-8444-555555555511"
+	otherConn, closeOther := fakeRuntimePeer(t, func(string, json.RawMessage) (any, error) { return map[string]any{}, nil })
+	defer closeOther()
+	hOther := n.runtimes.add(otherConn)
+	var otherHello runtimeHello
+	otherHello.Runtime, otherHello.Agent, otherHello.Name = "customrt", "custom", "Custom"
+	otherHello.Caps.Assistant, otherHello.Caps.Send, otherHello.Caps.Rewind = true, true, false
+	hOther.mu.Lock()
+	hOther.hello = otherHello
+	hOther.mu.Unlock()
+	n.runtimes.setSessions(hOther, normalizeRuntimeSessions(hOther, []proto.Session{
+		{SessionID: otherSID, Cwd: asstDir, Agent: "custom", Status: proto.StatusIdle},
+	}))
+	n.state.put(otherSID, sessionState{Cwd: asstDir, Launcher: "customrt", RuntimeAssistant: true})
+
+	if row, _, ok := n.runtimes.rowOf(agySID); !ok || row.Capabilities == nil || row.Capabilities.Rewind == nil || !*row.Capabilities.Rewind || !row.Capabilities.EditInPlace {
+		t.Fatalf("expected agy runtime assistant rewind=true edit_in_place=true, got %+v", row.Capabilities)
+	}
+	if row, _, ok := n.runtimes.rowOf(otherSID); !ok || row.Capabilities == nil || row.Capabilities.Rewind == nil || *row.Capabilities.Rewind || row.Capabilities.EditInPlace {
+		t.Fatalf("expected unsupported runtime assistant rewind=false edit_in_place=false, got %+v", row.Capabilities)
+	}
+
+	badReq, _ := json.Marshal(map[string]any{
+		"session_id": otherSID,
+		"prompt":     "hi",
+		"occurrence": 1,
+		"restore":    "conversation",
+	})
+	_, err = n.handle(context.Background(), "session.rewind", badReq)
+	if code := rewindRPCErrorCode(t, err); code != rewindUnsupported {
+		t.Fatalf("expected %s for unsupported runtime assistant, got %q (%v)", rewindUnsupported, code, err)
+	}
+}
+
+func fakeRuntimePeer(t *testing.T, onCall func(method string, params json.RawMessage) (any, error)) (*rpc.Peer, func()) {
+	t.Helper()
+	aR, bW := io.Pipe()
+	bR, aW := io.Pipe()
+	client := rpc.New("node", aW)
+	server := rpc.New("runtime", bW)
+	server.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		return onCall(method, params)
+	}
+	go func() { _ = client.Serve(context.Background(), aR) }()
+	go func() { _ = server.Serve(context.Background(), bR) }()
+	return client, func() {
+		_ = aW.Close()
+		_ = bW.Close()
+		_ = aR.Close()
+		_ = bR.Close()
+	}
+}

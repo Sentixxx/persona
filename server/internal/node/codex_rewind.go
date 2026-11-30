@@ -28,8 +28,10 @@ func (n *Node) codexRewindRow(id string, s *proto.Session) {
 		// Native panes previously allowed these operations through the clients' legacy capability fallback.
 		s.Capabilities = &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Approve: true, Terminal: true}
 	}
-	s.Capabilities.Rewind = proto.CanModes(!s.IsSubagent && n.canRewindCodex(id))
+	can := !s.IsSubagent && n.canRewindCodex(id)
+	s.Capabilities.Rewind = proto.CanModes(can)
 	s.Capabilities.RewindCode = proto.CanModes(false)
+	s.Capabilities.EditInPlace = can
 }
 
 type codexRewindTurn struct {
@@ -122,7 +124,23 @@ func (n *Node) rewindCodex(ctx context.Context, id string, o rewindOpts) (map[st
 	if err != nil {
 		return nil, err
 	}
-	target, prompt, err := codexRewindTarget(turns, o)
+	resolved := o
+	if targetID := strings.TrimSpace(o.TargetItemID); targetID != "" && strings.TrimSpace(o.Prompt) == "" {
+		if err := n.refreshCodexAppHistory(id); err != nil {
+			return nil, rewindError(rewindFailed, "Could not read the current Codex history: %v", err)
+		}
+		f, err := n.file(id)
+		if err != nil {
+			return nil, rewindError(rewindFailed, "Could not read the current Codex history: %v", err)
+		}
+		_, _, _ = f.RefreshSpan()
+		pText, occ, after, _, rerr := resolveCodexTargetItem(f, targetID)
+		if rerr != nil {
+			return nil, rerr
+		}
+		resolved.Prompt, resolved.Occurrence, resolved.PromptsAfter = pText, occ, &after
+	}
+	target, prompt, err := codexRewindTarget(turns, resolved)
 	if err != nil {
 		return nil, err
 	}

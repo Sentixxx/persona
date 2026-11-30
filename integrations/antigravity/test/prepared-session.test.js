@@ -197,7 +197,7 @@ test('assistant metadata and changed run options survive restart before the firs
   const before = f.calls().length
   const second = await f.launch()
   const row = second.node.last('runtime.sessions').sessions.find((row) => row.session_id === session)
-  assert.deepEqual(row.capabilities, { rewind: false })
+  assert.notEqual(row.capabilities?.rewind, false)
   assert.equal(row.permission_mode, 'bypassPermissions')
   assert.equal(row.effort, 'low')
   assert.equal(f.state(session).assistant, true)

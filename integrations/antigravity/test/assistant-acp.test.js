@@ -360,7 +360,7 @@ test('shared Agent worker exit withdraws a pending ask even after the session is
   await until('runtime returns to idle after dead shared worker ask is withdrawn', () => runtime.idle())
 })
 
-test('assistant sessions advertise capabilities.rewind = false while ordinary sessions keep rewind enabled', async (t) => {
+test('assistant sessions keep conversation rewind enabled and refuse code_and_conversation (#18238)', async (t) => {
   const { node, home, assistantDir, call } = await fixture(t)
   const startFull = (params = {}) => node.peer.call('session.start', { cwd: home, ...params })
   const rowOf = (sid) => node.last('runtime.sessions')?.sessions.find((row) => row.session_id === sid)
@@ -369,28 +369,28 @@ test('assistant sessions advertise capabilities.rewind = false while ordinary se
   const assistantByFlag = (await startFull({ assistant: true })).session
   const ordinary = (await startFull()).session
 
-  assert.equal(assistantByDir.capabilities?.rewind, false, 'assistant dir start must advertise rewind = false')
-  assert.equal(assistantByFlag.capabilities?.rewind, false, 'explicit assistant start must advertise rewind = false')
-  assert.notEqual(ordinary.capabilities?.rewind, false, 'ordinary session start must not disable rewind')
+  assert.notEqual(assistantByDir.capabilities?.rewind, false, 'assistant dir start must keep rewind enabled')
+  assert.notEqual(assistantByFlag.capabilities?.rewind, false, 'explicit assistant start must keep rewind enabled')
+  assert.notEqual(ordinary.capabilities?.rewind, false, 'ordinary session start must keep rewind enabled')
 
   await until('all three sessions listed', () =>
     rowOf(assistantByDir.session_id) && rowOf(assistantByFlag.session_id) && rowOf(ordinary.session_id))
-  assert.equal(rowOf(assistantByDir.session_id).capabilities?.rewind, false)
-  assert.equal(rowOf(assistantByFlag.session_id).capabilities?.rewind, false)
+  assert.notEqual(rowOf(assistantByDir.session_id).capabilities?.rewind, false)
+  assert.notEqual(rowOf(assistantByFlag.session_id).capabilities?.rewind, false)
   assert.notEqual(rowOf(ordinary.session_id).capabilities?.rewind, false)
 
-  // Assistant rewind still fails closed with rewind_unsupported.
+  // Code rewind remains unsupported for assistant conversations.
   await assert.rejects(
-    call('rewind', assistantByDir.session_id, { prompt: 'hello', occurrence: 1, restore: 'conversation' }),
+    call('rewind', assistantByDir.session_id, { prompt: 'hello', occurrence: 1, restore: 'code_and_conversation' }),
     (err) => err.code === 'rewind_unsupported',
   )
 
-  // Promoting an ordinary session to Assistant updates its listed row to rewind = false.
+  // Promoting an ordinary session to Assistant keeps conversation rewind enabled.
   await call('modes', ordinary.session_id, { assistant: true, model: 'test-model' })
-  await until('promoted assistant row advertises rewind = false', () => rowOf(ordinary.session_id)?.capabilities?.rewind === false)
+  assert.notEqual(rowOf(ordinary.session_id)?.capabilities?.rewind, false)
 })
 
-test('assistant sessions discovered from disk advertise capabilities.rewind = false while ordinary sessions do not', async (t) => {
+test('assistant sessions discovered from disk keep conversation rewind enabled (#18238)', async (t) => {
   const agyDir = mkdtempSync(join(tmpdir(), 'agy-disk-rewind-'))
   t.after(() => rmSync(agyDir, { recursive: true, force: true }))
   const home = mkdtempSync(join(tmpdir(), 'agy-disk-home-'))
@@ -424,7 +424,7 @@ test('assistant sessions discovered from disk advertise capabilities.rewind = fa
   await node.ready
   const rowOf = (rawId) => node.last('runtime.sessions')?.sessions.find((row) => row.session_id === `agy-${rawId}`)
   await until('both disk sessions listed', () => rowOf(asstId) && rowOf(agentId))
-  assert.equal(rowOf(asstId).capabilities?.rewind, false)
+  assert.notEqual(rowOf(asstId).capabilities?.rewind, false)
   assert.notEqual(rowOf(agentId).capabilities?.rewind, false)
 })
 

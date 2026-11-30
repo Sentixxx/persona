@@ -434,11 +434,11 @@ test('explicit mode/model overrides on fork or first send are not overwritten by
   })
 })
 
-test('assistant fork advertises capabilities.rewind = false on return and listed rows', async (t) => {
+test('assistant fork keeps conversation rewind enabled on return and listed rows (#18238)', async (t) => {
   const { fork, rowOf } = await fixture(t, { assistant: true, requireLoad: true })
   const result = await fork('4#0')
-  assert.equal(result.session.capabilities?.rewind, false)
-  await until('assistant fork listed with rewind false', () => rowOf(branched)?.capabilities?.rewind === false)
+  assert.notEqual(result.session.capabilities?.rewind, false)
+  await until('assistant fork listed with rewind enabled', () => rowOf(branched) && rowOf(branched).capabilities?.rewind !== false)
 })
 
 test('cold-session fork ignores loadSession resumeDefaults and preserves transcript model or falls back to configuredModel (#15537)', async (t) => {
