@@ -12,6 +12,7 @@ const PAGES = [
   "../Settings.tsx",
   "./LookSettings.tsx",
   "./LanguageRow.tsx",
+  "./AccountLanguageRow.tsx",
   "./TranslationSettings.tsx",
   "./AgentOpenSetting.tsx",
   "./TerminalModeSetting.tsx",

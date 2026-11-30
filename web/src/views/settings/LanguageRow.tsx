@@ -4,7 +4,7 @@ import { LANG_NAMES, LANGS, languagePreference, setLanguagePreference, systemLan
 import { cx } from "../../ui/atoms";
 import { Row } from "./SettingsParts";
 
-const controlClass = "h-8 rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]";
+export const controlClass = "h-8 rounded-control bg-field px-2.5 text-[12.5px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]";
 
 export function LanguageRow() {
   const [pref, setPref] = useState<LangPreference>(languagePreference);

@@ -462,6 +462,7 @@ agents.read          GET /api/v1/sessions/{mid}/{sid}/screen
 -                    GET /api/v1/sessions/{mid}/{sid}/share-catalog
 -                    GET /api/v1/sessions/{mid}/{sid}/share-preview/{preview_id}
 -                    GET /api/v1/sessions/{mid}/{sid}/skills
+-                    GET /api/v1/settings/account-language
 -                    GET /api/v1/settings/web-fonts
 -                    GET /api/v1/skills
 -                    GET /api/v1/subscriptions
@@ -1011,6 +1012,7 @@ push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/recordings/{id}/title
 -                    PUT /api/v1/resources
 agents.control       PUT /api/v1/sessions/tree/config
+-                    PUT /api/v1/settings/account-language
 -                    PUT /api/v1/settings/web-fonts
 -                    PUT /api/v1/subscriptions/{id}
 todos.write          PUT /api/v1/todos/{id}/agents/{mid}/{sid}

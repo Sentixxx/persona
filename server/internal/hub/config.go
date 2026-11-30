@@ -171,9 +171,10 @@ type Config struct {
 	ScreenLinkOff bool `json:"screen_link_off,omitempty"`
 	// Name is what people see this hub as (hubName); empty: its machine's host name.
 	Name string `json:"name,omitempty"`
-	// InitialLocale is the user's language until a device says one (locale.go, #5519): the language the installer ran
-	// in, written by a new install's `personad hub setup`. Once a device has said one (Postgres user_locale) it means
-	// nothing; empty, or a language the hub does not know, is zh-Hans as before.
+	// InitialLocale is the account-wide user language until a first full device seeds it or the explicit
+	// account-language setting changes it (locale.go, locale_http.go, #5519): the language the installer ran in,
+	// written by a new install's `personad hub setup`. Once Postgres user_locale exists it means nothing; empty, or a
+	// language the hub does not know, is zh-Hans as before.
 	InitialLocale i18n.Lang `json:"initial_locale,omitempty"`
 	// ShutdownTimeoutSeconds bounds the entire shutdown, including pool closure (default 8; policy, not a latency measurement).
 	ShutdownTimeoutSeconds int            `json:"shutdown_timeout_seconds,omitempty"`

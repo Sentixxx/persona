@@ -546,13 +546,17 @@ Legacy images cannot consume a retained run lock: require their explicit handove
 Measure actual RPC waiting separately from signal-to-readiness: preflight and idle-process drain can take time while requests
 still succeed. Online flags and successful retries alone do not prove uninterrupted blue-green transport.
 
-## A preference clients report is not "the last one wins" (#5238)
+## A client preference is not the account language (#5238, #18161)
 
 The user language was whatever full-role client sent `client_hello.locale` last. An English test simulator paired with
-a real hub, or simply an English Mac next to a Chinese iPhone, flipped it at every reconnect, and with it the Inbox
-summaries, folder names, the assistant's answers and pushes. Connecting is not choosing: remember what each device
-last reported and take only a device's own change (`server/internal/hub/locale.go`, `docs/protocol/i18n.md` "Protocol:
-telling hub the language"). Apply the same rule to any hub-wide value inferred from what several devices report.
+a real hub, or an English Mac next to a Chinese iPhone, flipped it at every reconnect, and with it the Inbox summaries,
+folder names, the assistant's answers and pushes. #5238 stopped unrelated devices from taking turns replacing it, but a
+known device's own locale change could still move the account-wide value. #18161 made the boundary explicit:
+`client_hello.locale` may seed `user_locale` only when it has never been stored; after that it scopes copy to that
+request or connection. Only the explicit `/api/v1/settings/account-language` setting changes the account language,
+generated instructions, and server-initiated notifications (`server/internal/hub/locale.go`, `locale_http.go`,
+`docs/protocol/i18n.md` "Protocol: telling hub the language"). Apply the same rule to any hub-wide value inferred from
+what several devices report: do not let a passive client report own an account-wide setting.
 
 ## Extension feature strings are not transport authority (#5258)
 

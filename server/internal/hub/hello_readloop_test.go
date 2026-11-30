@@ -409,9 +409,8 @@ func TestDeviceLocaleLoadFailureSkipsUserSave(t *testing.T) {
 	}
 }
 
-// Latest-per-device is not a valid locale coalescing rule. A changes to zh-Hans, B then changes to zh-Hans, and A
-// changes back to en. Applying all three in order finishes at en; dropping A's intermediate change would finish at zh.
-func TestLocaleBurstPreservesCrossDeviceOrder(t *testing.T) {
+// A locale burst still coalesces each device's last locale, while the already-saved account language stays put.
+func TestLocaleBurstCoalescesDeviceHistoryWithoutMovingUser(t *testing.T) {
 	h := newTestHub(t)
 	store := newHelloStore()
 	store.holdLoads = true
@@ -445,10 +444,11 @@ func TestLocaleBurstPreservesCrossDeviceOrder(t *testing.T) {
 	if h.userLang() != i18n.En {
 		t.Fatalf("the coalesced locale batch reordered or dropped intermediate changes: %s", h.userLang())
 	}
-	for _, key := range []string{deviceLocalesSetting, userLocaleSetting} {
-		if got := store.putCount(key); got != 1 {
-			t.Fatalf("%s was written %d times, want one final snapshot", key, got)
-		}
+	if got := store.putCount(deviceLocalesSetting); got != 1 {
+		t.Fatalf("%s was written %d times, want one final snapshot", deviceLocalesSetting, got)
+	}
+	if got := store.putCount(userLocaleSetting); got != 0 {
+		t.Fatalf("%s was written %d times by client locales, want no writes", userLocaleSetting, got)
 	}
 	var saved map[string]deviceLocale
 	store.savedSetting(t, deviceLocalesSetting, &saved)

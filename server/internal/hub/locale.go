@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
@@ -12,16 +13,16 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// The user's language (docs/protocol/i18n.md "Protocol"): the language the user chose in their apps, kept in Postgres
+// The user's language (docs/protocol/i18n.md "Protocol"): the account-wide language the user chose, kept in Postgres
 // settings. Whatever the hub writes for people without a request in front of it reads in it: pushes to a device that
 // gave no locale of its own, the assistant's answers, injected messages, task notifications, the bots' replies. Until
 // a client says one it is the language the hub was installed in (hub.json initial_locale, #5519), else zh-Hans, what
 // the hub wrote before.
 //
-// It moves only when a device's own interface language changes: each full-role device's last client_hello.locale is
-// kept (deviceLocalesSetting), and a device saying a different language than it did before is the user choosing
-// another one. Another device connecting in its own language, or the user picking up another device, is not: a
-// Mac in English and an iPhone in Chinese used to flip it at every reconnect, and the Inbox summaries with it.
+// client_hello.locale scopes its value to that connection and may seed this account-wide value only when it has never
+// been set. After that, only the explicit account-language setting changes it. Each full-role device's last locale is
+// still kept (deviceLocalesSetting) for compatibility, but it no longer decides the account-wide language: a Mac in
+// English and an iPhone in Chinese must not flip it, or the Inbox summaries and generated instructions, at reconnect.
 
 const (
 	userLocaleSetting    = "user_locale"
@@ -40,6 +41,7 @@ type deviceLocale struct {
 type userLangs struct {
 	mu         sync.Mutex
 	userLoaded bool                    // user_locale was read (or there is no store)
+	userSet    bool                    // user_locale exists in the store; only the explicit setting may change it from now on
 	loaded     bool                    // byDevice was read from the store
 	byDevice   map[string]deviceLocale // deviceLangKey -> its last locale
 	pendingMu  sync.Mutex
@@ -59,14 +61,28 @@ func (h *Hub) loadUserLangLocked(ctx context.Context) bool {
 		h.langs.userLoaded = true
 		return true
 	}
-	var s string
-	if _, err := h.store.Setting(ctx, userLocaleSetting, &s); err != nil {
+	var raw json.RawMessage
+	ok, err := h.store.Setting(ctx, userLocaleSetting, &raw)
+	if err != nil {
 		h.logf("load %s: %v", userLocaleSetting, err)
 		return false // read again at the next hello, before any decides it
 	}
 	h.langs.userLoaded = true
-	if l := i18n.Lang(s); i18n.Valid(l) {
+	// Existence is the seed boundary. A corrupt stored value is still not permission for the next client_hello to
+	// replace it; an explicit account-language write repairs it.
+	h.langs.userSet = ok
+	if !ok {
+		return true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		h.logf("ignoring %s: stored value is not a string", userLocaleSetting)
+		return true
+	}
+	if l := i18n.Lang(s); ok && i18n.Valid(l) {
 		h.userLocale.Store(l)
+	} else {
+		h.logf("ignoring invalid %s: %q", userLocaleSetting, s)
 	}
 	return true
 }
@@ -112,10 +128,9 @@ func (h *Hub) userLang() i18n.Lang {
 }
 
 // noteUserLang records the language l a full-role client said in client_hello from the device key (deviceLangKey).
-// The user's language becomes l when that device said another language before (the user changed it in that app, or the
-// system's changed under Match System), or when there is no user language yet (the first device's is taken); a
-// device saying one for the first time, or again the same, only has it remembered. A key of "" (a client that names
-// no device) can only give the first language.
+// The language is scoped to this connection. It seeds the account-wide user language only when user_locale has never
+// been set; after that only the explicit account-language setting changes it. A key of "" (a client that names no
+// device) may still provide the first-device seed.
 // The consumer applies reports in their hub-wide message order and saves at most one snapshot per locale setting.
 // The connection's own c.meta.Locale was already updated, so its replies never wait for this persistence (#6889).
 func (h *Hub) noteUserLang(key string, l i18n.Lang) {
@@ -166,49 +181,55 @@ func (h *Hub) prepareUserLangs(ctx context.Context, batch []userLangUpdate) bool
 func (h *Hub) writeUserLangsLoaded(ctx context.Context, batch []userLangUpdate) {
 	g := &h.langs
 	g.mu.Lock()
-	deviceDirty, userDirty := false, false
-	var userSnapshot i18n.Lang
+	deviceDirty := false
+	var seed i18n.Lang
+	wantsSeed := false
 	for _, update := range batch {
 		key, l := update.key, update.lang
-		cur, set := h.userLocale.Load().(i18n.Lang)
-		known, same := false, false
 		if key != "" {
 			var prev deviceLocale
-			prev, known = g.byDevice[key]
-			same = known && prev.Locale == l
+			prev, known := g.byDevice[key]
+			same := known && prev.Locale == l
 			if !same {
 				g.byDevice[key] = deviceLocale{Locale: l, At: update.at}
 				pruneDeviceLocales(g.byDevice)
 				deviceDirty = true
 			}
 		}
-		// The first language is taken, and saved even when it is the default so the next device does not take its
-		// place; after that only a device that said another one before moves it.
-		changed := (!set || known && !same) && !(set && cur == l)
-		if changed {
-			h.userLocale.Store(l)
-			userSnapshot, userDirty = l, true
+		if !g.userSet && !wantsSeed {
+			seed, wantsSeed = l, true
 		}
 	}
-	store := h.store
+	// Persist the first seed under the same lock an explicit update takes. Otherwise an explicit language that lands
+	// while this batch waits to write could be overwritten by the older client_hello value afterwards.
+	seeded := false
+	if wantsSeed {
+		savable := true
+		if h.store != nil {
+			if err := h.store.PutSetting(ctx, userLocaleSetting, string(seed)); err != nil {
+				h.logf("save %s: %v", userLocaleSetting, err)
+				savable = false // leave it unset so the next hello can retry
+			}
+		}
+		if savable {
+			h.userLocale.Store(seed)
+			g.userSet = true
+			seeded = true
+		}
+	}
 	var deviceSnapshot map[string]deviceLocale
 	if deviceDirty {
 		deviceSnapshot = maps.Clone(g.byDevice)
 	}
 	g.mu.Unlock()
 
-	if deviceDirty && store != nil {
-		if err := store.PutSetting(ctx, deviceLocalesSetting, deviceSnapshot); err != nil {
+	if deviceDirty && h.store != nil {
+		if err := h.store.PutSetting(ctx, deviceLocalesSetting, deviceSnapshot); err != nil {
 			h.logf("save %s: %v", deviceLocalesSetting, err)
 		}
 	}
-	if userDirty && store != nil {
-		if err := store.PutSetting(ctx, userLocaleSetting, string(userSnapshot)); err != nil {
-			h.logf("save %s: %v", userLocaleSetting, err)
-		}
-	}
-	if userDirty {
-		h.logf("user language: %s", userSnapshot)
+	if seeded {
+		h.logf("user language: %s", seed)
 		h.assistantUpdated() // its CLAUDE.md asks it to answer in this language
 	}
 }
