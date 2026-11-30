@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -118,6 +119,11 @@ func (p *assistantProc) missingCommand() bool {
 	case <-p.exited:
 	default:
 		return false
+	}
+	if p.runner != nil {
+		if p.runner.exitStatus() == 127 {
+			return true
+		}
 	}
 	if p.cmd != nil && p.cmd.ProcessState != nil && p.cmd.ProcessState.ExitCode() == 127 {
 		return true
@@ -376,7 +382,24 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	// The node resolves the original upstream before substituting the local endpoint.
 	// A launcher/policy overriding our final settings simply never reaches it.
 	startedCacheProxy := false
-	cacheProxy, cacheNoProxyUpper, cacheNoProxyLower := n.startCacheWarmWith(id, launcher, cwd, settings, configPath, compaction, execution, spare || guest || round.anchor != "")
+	var runner *runnerProcess
+	var cacheProxy assistantCacheProxy
+	var cacheNoProxyUpper, cacheNoProxyLower string
+	if runnerHostingEnabled() && !proto.IsExternalLauncher(launcher) {
+		runner, cacheProxy, cacheNoProxyUpper, cacheNoProxyLower, err = n.prepareClaudeRunner(startCtx, id, launcher, cwd, settings, configPath, compaction, execution, spare || guest || round.anchor != "")
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			runner.abort()
+		}()
+	} else {
+		local, upper, lower := n.startCacheWarmWith(id, launcher, cwd, settings, configPath, compaction, execution, spare || guest || round.anchor != "")
+		if local != nil {
+			cacheProxy = local
+		}
+		cacheNoProxyUpper, cacheNoProxyLower = upper, lower
+	}
 	if cacheProxy != nil {
 		compaction.cacheProxyBase = cacheProxy.BaseURL()
 		compaction.cacheProxyNoProxyUpper = cacheNoProxyUpper
@@ -477,6 +500,16 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 			releaseGates()
 		}
 	}()
+	if runner != nil {
+		gp := n.gates()
+		gp.mu.Lock()
+		local := ""
+		if gp.ln != nil {
+			local = gp.ln.Addr().String()
+		}
+		gp.mu.Unlock()
+		gateEnv = runnerGateEnv(gateEnv, runner.endpoints().GateBase, local)
+	}
 	env = identity.Environment(env, gateEnv...)
 	if guest {
 		env = withOpGuardEnv(env, n.dir)
@@ -519,32 +552,46 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	}
 	cmd.SysProcAttr = osproc.GroupAttr() // so stop() can kill the whole group
 	msysCmdLine(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, closeStderrWriter, err := assistantStderrPipe(cmd)
-	if err != nil {
-		return nil, err
-	}
+	var stdin io.WriteCloser
+	var stdout, stderr io.ReadCloser
 	instructions := instructionsDigest(cwd)
-	var startErr error
-	if proto.IsExternalLauncher(launcher) {
-		startErr = startExternalCommand(startCtx, cmd, stdin)
-	} else {
-		startErr = cmd.Start()
-	}
-	closeStderrWriter()
-	if startErr != nil {
-		_ = stderr.Close()
-		if proto.IsExternalLauncher(launcher) {
-			return nil, externalAdapterError(startCtx, startErr)
+	if runner != nil {
+		ctx, cancel := context.WithTimeout(startCtx, 30*time.Second)
+		err = runner.start(ctx, noderunner.CommandSpec(cmd))
+		cancel()
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("start %s: %w", launcher, startErr)
+		stdin, stdout, stderr = runner, runner.stdout, runner.stderr
+		cmd.Process, _ = os.FindProcess(runner.childPID)
+	} else {
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		var closeStderrWriter func()
+		stderr, closeStderrWriter, err = assistantStderrPipe(cmd)
+		if err != nil {
+			return nil, err
+		}
+		var startErr error
+		if proto.IsExternalLauncher(launcher) {
+			startErr = startExternalCommand(startCtx, cmd, stdin)
+		} else {
+			startErr = cmd.Start()
+		}
+		closeStderrWriter()
+		if startErr != nil {
+			_ = stderr.Close()
+			if proto.IsExternalLauncher(launcher) {
+				return nil, externalAdapterError(startCtx, startErr)
+			}
+			return nil, fmt.Errorf("start %s: %w", launcher, startErr)
+		}
 	}
 	started = true
 	if tuiLine != nil {
@@ -556,7 +603,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	// Effort is deliberately unconfirmed here: --effort cannot express auto and
 	// launcher environment/policy can override a flag. syncAssistantModes must
 	// receive its ACK before the user's first input, just as for live changes.
-	p := &assistantProc{cacheProxy: cacheProxy, id: id, agent: "claude", launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), ready: make(chan struct{}),
+	p := &assistantProc{runner: runner, cacheProxy: cacheProxy, id: id, agent: "claude", launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), ready: make(chan struct{}),
 		stderrDone: make(chan struct{}), born: time.Now(), lastActive: time.Now(), mode: startMode, canBypass: startMode == proto.ModeBypass, model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: n.processKey(launcher, processExecution),
 		instructions: instructions, personaMCPOnly: !legacyMCP, categories: categories, guest: guest, origin: execution.Origin, compactIdleAt: compaction.idle(), declaredWindow: compaction.declared(),
 		round: round.anchor != "", toolSet: round.toolSet, toolSearch: toolSearch, endpoint: compaction.endpoint, tui: tui, tuiNote: tuiNote}
@@ -574,10 +621,19 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		n.procs[id] = p
 		n.mu.Unlock()
 	}
-	go watchAssistantStderr(n.logger, p, stderr)
+	stderrLogger := n.logger
+	if runner != nil {
+		stderrLogger = log.New(io.Discard, "", 0)
+	}
+	go watchAssistantStderr(stderrLogger, p, stderr)
 	go n.readAssistant(p, stdout)
 	go func() {
-		waitErr := cmd.Wait()
+		var waitErr error
+		if runner != nil {
+			waitErr = runner.wait()
+		} else {
+			waitErr = cmd.Wait()
+		}
 		if cacheProxy != nil {
 			cacheProxy.CloseListener()
 		}
@@ -585,7 +641,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 			if !osproc.SweepGroup(cmd.Process.Pid, externalAdapterGroupSweep) {
 				n.logger.Printf("assistant %s: external process group cleanup budget exhausted", short(id))
 			}
-		} else if p.stopped.Load() {
+		} else if runner == nil && p.stopped.Load() {
 			osproc.SweepGroup(cmd.Process.Pid, assistantGroupSweep)
 		}
 		cleanupMCP()

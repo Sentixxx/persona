@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/cachewarm"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -38,7 +39,7 @@ var proxyEnvKeys = []string{
 }
 
 type assistantCacheEntry struct {
-	proxy     *cachewarm.Proxy
+	proxy     assistantCacheProxy
 	launcher  string
 	execution modelExecution
 	stamp     string
@@ -70,7 +71,7 @@ func (n *Node) cacheWarmPool() *assistantCachePool {
 	}
 	return n.cacheWarm
 }
-func (b *assistantCachePool) put(id string, p *cachewarm.Proxy, launcher string, e modelExecution, stamp string) {
+func (b *assistantCachePool) put(id string, p assistantCacheProxy, launcher string, e modelExecution, stamp string) {
 	b.mu.Lock()
 	old := b.entries[id]
 	if b.cacheWarmDisabled {
@@ -221,31 +222,12 @@ func (n *Node) startCacheWarm(id, launcher string, c assistantCompaction, e mode
 }
 
 func (n *Node) startCacheWarmWith(id, launcher, cwd, settings, configPath string, c assistantCompaction, e modelExecution, excluded bool) (*cachewarm.Proxy, string, string) {
-	if e.CacheKeepalive == nil || !e.CacheKeepalive.Valid() {
+	resources, route, stamp, ok := n.cacheWarmResources(id, launcher, cwd, settings, configPath, c, e, excluded)
+	if !ok {
 		return nil, "", ""
 	}
 	b := n.cacheWarmPool()
-	b.setCacheWarmEnabled(e.CacheKeepalive.Enabled)
-	if !e.CacheKeepalive.Enabled || excluded || e.Strict || proto.IsExternalLauncher(launcher) || !c.endpointKnown {
-		return nil, "", ""
-	}
-	// A disconnected managed runtime can fall back to an unknown shell probe in
-	// assistantAgent. Its catalog identity still rules it out for Claude replay.
-	if managed, ok := n.managedCatalog(launcher); ok && managed.AgentType() != "claude" {
-		return nil, "", ""
-	}
-	route := cacheWarmRoute{launcher, cmp.Or(c.endpoint, "https://"+proto.AnthropicAPIHost)}
-	stamp := n.cacheWarmLauncherStamp(launcher)
-	if b.cacheWarmBypassed(route, stamp) {
-		n.logf("cache_proxy launcher=%s circuit=bypassed (starting without cache warming)", launcher)
-		return nil, "", ""
-	}
-	agent, err := n.assistantAgent(context.Background(), launcher)
-	if err != nil || agent != "claude" {
-		return nil, "", ""
-	}
-	proxyEnv := n.claudeEffectiveProxyEnv(launcher, cwd, settings, configPath, c)
-	p, err := cachewarm.NewWithProxy(id, route.upstream, cacheWarmProxyFunc(proxyEnv), n.logf)
+	p, err := cachewarm.NewWithProxy(id, resources.CacheUpstream, cacheWarmProxyFunc(resources.ProxyEnv), n.logf)
 	if err != nil {
 		return nil, "", ""
 	}
@@ -254,8 +236,37 @@ func (n *Node) startCacheWarmWith(id, launcher, cwd, settings, configPath string
 			n.logf("cache_proxy launcher=%s circuit=tripped cooldown=%s", launcher, cacheWarmCooldown)
 		}
 	})
-	upper, lower := addNoProxy(cacheProxyLoopbackNoProxy, func(k string) string { return proxyEnv[k] })
+	upper, lower := addNoProxy(cacheProxyLoopbackNoProxy, func(k string) string { return resources.ProxyEnv[k] })
 	return p, upper, lower
+}
+
+// cacheWarmResources gives local and hosted starts identical scope, breaker checks, and precedence.
+func (n *Node) cacheWarmResources(id, launcher, cwd, settings, configPath string, c assistantCompaction, e modelExecution, excluded bool) (runnerproto.Resources, cacheWarmRoute, string, bool) {
+	if e.CacheKeepalive == nil || !e.CacheKeepalive.Valid() {
+		return runnerproto.Resources{}, cacheWarmRoute{}, "", false
+	}
+	b := n.cacheWarmPool()
+	b.setCacheWarmEnabled(e.CacheKeepalive.Enabled)
+	if !e.CacheKeepalive.Enabled || excluded || e.Strict || proto.IsExternalLauncher(launcher) || !c.endpointKnown {
+		return runnerproto.Resources{}, cacheWarmRoute{}, "", false
+	}
+	// A disconnected managed runtime can fall back to an unknown shell probe in
+	// assistantAgent. Its catalog identity still rules it out for Claude replay.
+	if managed, ok := n.managedCatalog(launcher); ok && managed.AgentType() != "claude" {
+		return runnerproto.Resources{}, cacheWarmRoute{}, "", false
+	}
+	route := cacheWarmRoute{launcher, cmp.Or(c.endpoint, "https://"+proto.AnthropicAPIHost)}
+	stamp := n.cacheWarmLauncherStamp(launcher)
+	if b.cacheWarmBypassed(route, stamp) {
+		n.logf("cache_proxy launcher=%s circuit=bypassed (starting without cache warming)", launcher)
+		return runnerproto.Resources{}, cacheWarmRoute{}, "", false
+	}
+	agent, err := n.assistantAgent(context.Background(), launcher)
+	if err != nil || agent != "claude" {
+		return runnerproto.Resources{}, cacheWarmRoute{}, "", false
+	}
+	proxyEnv := n.claudeEffectiveProxyEnv(launcher, cwd, settings, configPath, c)
+	return runnerproto.Resources{CachePolicy: e.CacheKeepalive, CacheUpstream: route.upstream, ProxyEnv: proxyEnv}, route, stamp, true
 }
 
 // claudeEffectiveProxyEnv resolves the effective proxy environment (both spellings of

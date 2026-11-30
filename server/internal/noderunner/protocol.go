@@ -12,7 +12,9 @@ import (
 )
 
 const MaxLogBytes int64 = 64 << 20
-const maxFrame = 2 << 20
+
+// A 16 MiB Claude stream-json line expands by 4/3 when encoded as event data.
+const maxFrame = 24 << 20
 
 var validID = lazyre.New(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 

@@ -88,6 +88,14 @@ func cliTestHome(t *testing.T, home func(*testing.T, string)) *cliFixture {
 	t.Setenv("CLI_FAKE_DIR", dir)
 	n := codexTestNode(t)
 	n.dir = t.TempDir()
+	if runnerHostingEnabled() {
+		dir, err := os.MkdirTemp("", "pr4-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		n.dir = dir
+	}
 	buf := &syncBuffer{}
 	n.logger = log.New(buf, "", 0)
 	fh := withFakeHub(t, n)

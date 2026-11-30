@@ -164,13 +164,17 @@ func stopAndWait(procs []*assistantProc) int {
 	var running []*assistantProc
 	for _, p := range procs {
 		p.stop()
-		if p.cmd != nil && p.cmd.Process != nil && p.exited != nil { // never started: nothing to wait for
+		if p.exited != nil && (p.runner != nil || p.cmd != nil && p.cmd.Process != nil) { // never started: nothing to wait for
 			running = append(running, p)
 		}
 	}
 	left := waitExited(running, keeperStopGrace)
 	for _, p := range left {
-		_ = osproc.StopGroup(p.cmd.Process.Pid, true)
+		if p.runner != nil {
+			_ = p.runner.signal(true)
+		} else {
+			_ = osproc.StopGroup(p.cmd.Process.Pid, true)
+		}
 	}
 	return len(waitExited(left, keeperKillWait))
 }

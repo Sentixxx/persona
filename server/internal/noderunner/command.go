@@ -18,6 +18,7 @@ func Command(ctx context.Context, args []string, version string) error {
 	fs.SetOutput(io.Discard)
 	dir := fs.String("data-dir", "", "private runtime data directory")
 	logs := fs.String("log-dir", "", "private diagnostic log directory")
+	bootstrap := fs.String("bootstrap", "", "private launch rendezvous")
 	conv := fs.String("conv", "", "conversation id")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -51,7 +52,11 @@ func Command(ctx context.Context, args []string, version string) error {
 	os.Stderr = write
 	drained := make(chan struct{})
 	go func() { _, _ = io.Copy(w, read); read.Close(); close(drained) }()
-	err = Run(ctx, Options{dataDir: *dir, conv: *conv, binaryVersion: version, command: fs.Args()})
+	if *bootstrap != "" {
+		err = runBootstrap(ctx, *bootstrap, *dir, *conv, version)
+	} else {
+		err = Run(ctx, Options{dataDir: *dir, conv: *conv, binaryVersion: version, command: fs.Args()})
+	}
 	if err != nil {
 		_, _ = io.WriteString(write, err.Error()+"\n")
 	}

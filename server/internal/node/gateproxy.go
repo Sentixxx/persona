@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1025,4 +1027,25 @@ func gateRefuse(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "from": "persona gate"})
+}
+
+// runnerGateSocket serves the existing credential-owning policy proxy over a
+// private local socket. Runner retries dialing it, never a dispatched API call.
+func (n *Node) runnerGateSocket(id string) (string, func(), error) {
+	root := filepath.Join(n.dir, "run", "runners")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", nil, err
+	}
+	socket := filepath.Join(root, id+".gate")
+	ln, err := osproc.Listen("unix", socket)
+	if err != nil {
+		return "", nil, err
+	}
+	if err = os.Chmod(socket, 0600); err != nil {
+		ln.Close()
+		return "", nil, err
+	}
+	server := &http.Server{Handler: n.gates(), ReadHeaderTimeout: 30 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	go func() { _ = server.Serve(ln) }()
+	return socket, func() { _ = server.Close(); _ = os.Remove(socket) }, nil
 }

@@ -20,7 +20,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/cachewarm"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -75,7 +74,8 @@ var errAssistantOriginUnknown = errors.New("manager origin attestation unavailab
 var errAssistantOriginBusy = errors.New("conversation origin changed while the previous assistant process is busy")
 
 type assistantProc struct {
-	cacheProxy *cachewarm.Proxy
+	cacheProxy assistantCacheProxy
+	runner     *runnerProcess
 	id         string
 	agent      string // "claude" (stream-json) or "codex" (app-server, assistant_codex.go)
 	cx         *codexConn

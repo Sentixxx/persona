@@ -6,8 +6,7 @@ package runnerproto
 
 const Protocol = "runner_v1"
 
-// Config is the reserved node configuration. Its zero value preserves legacy spawning.
-// PR-3 deliberately has no caller that enables runner hosting for conversations.
+// Config is the node-local hosting option. Its zero value preserves legacy spawning.
 type Config struct {
 	RunnerHost bool `json:"runner_host"`
 }
@@ -15,6 +14,8 @@ type Config struct {
 type Metadata struct {
 	Conv           string `json:"conv"`
 	PID            int    `json:"pid"`
+	ChildPID       int    `json:"child_pid,omitempty"`
+	ChildStartTime string `json:"child_start_time,omitempty"`
 	StartTime      string `json:"start_time"`
 	RunnerProtocol string `json:"runner_protocol"`
 	BinaryVersion  string `json:"binary_version"`
@@ -32,6 +33,7 @@ type Handshake struct {
 type RequestType string
 
 const (
+	RequestCache     RequestType = "cache"
 	RequestInput     RequestType = "input"
 	RequestSignal    RequestType = "signal"
 	RequestHeartbeat RequestType = "heartbeat"
@@ -41,6 +43,7 @@ const (
 
 type Request struct {
 	Type   RequestType `json:"type"`
+	Token  string      `json:"token,omitempty"`
 	Data   []byte      `json:"data,omitempty"`
 	Signal string      `json:"signal,omitempty"`
 	Idle   bool        `json:"idle,omitempty"`
@@ -49,6 +52,7 @@ type Request struct {
 type EventType string
 
 const (
+	EventCache     EventType = "cache"
 	EventReady     EventType = "ready"
 	EventOutput    EventType = "output"
 	EventHeartbeat EventType = "heartbeat"
@@ -57,10 +61,14 @@ const (
 )
 
 type Event struct {
-	Type   EventType `json:"type"`
-	Seq    uint64    `json:"seq,omitempty"`
-	Stream string    `json:"stream,omitempty"`
-	Data   []byte    `json:"data,omitempty"`
+	Type      EventType `json:"type"`
+	Token     string    `json:"token,omitempty"`
+	Seq       uint64    `json:"seq,omitempty"`
+	ExitCode  int       `json:"exit_code,omitempty"`
+	Discarded bool      `json:"discarded,omitempty"`
+	Tripped   bool      `json:"tripped,omitempty"`
+	Stream    string    `json:"stream,omitempty"`
+	Data      []byte    `json:"data,omitempty"`
 	// Message carries the diagnostic for EventError or EventExit in the runner_v1 error field.
 	Message string `json:"error,omitempty"`
 }

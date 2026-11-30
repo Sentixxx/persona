@@ -185,6 +185,19 @@ func (p *assistantProc) stop() {
 	if p.stopped.Swap(true) {
 		return
 	}
+	if p.runner != nil {
+		_ = p.runner.signal(false)
+		go func() {
+			timer := time.NewTimer(5 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-p.exited:
+			case <-timer.C:
+				_ = p.runner.signal(true)
+			}
+		}()
+		return
+	}
 	if p.stdin != nil {
 		_ = p.stdin.Close()
 	}

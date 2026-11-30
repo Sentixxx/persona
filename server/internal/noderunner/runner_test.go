@@ -44,6 +44,14 @@ func TestRunnerChild(t *testing.T) {
 			}
 			continue
 		}
+		if strings.HasPrefix(s, "large:") {
+			count, err := strconv.Atoi(strings.TrimPrefix(s, "large:"))
+			if err != nil || count < 0 || count > 16<<20 {
+				os.Exit(7)
+			}
+			fmt.Fprintln(os.Stdout, strings.Repeat("x", count))
+			continue
+		}
 		if s == "quit" {
 			os.Exit(0)
 		}
@@ -523,5 +531,21 @@ func TestSocketReservedUntilCleanup(t *testing.T) {
 		t.Fatalf("socket name released before cleanup completed: %v", err)
 	}
 	pending.Close()
+	waitExit(t, done)
+}
+
+// Claude's existing scanner accepts 16 MiB lines. Hosting must not impose the
+// old foundation's 1 MiB line limit or its 2 MiB encoded event limit.
+func TestRunnerLargeClaudeLineRoundTrip(t *testing.T) {
+	m, done, cancel := startHost(t, time.Hour)
+	c := dial(t, m, 0)
+	defer c.Close()
+	const size = 2 << 20
+	send(t, c, runnerproto.Request{Type: runnerproto.RequestInput, Data: []byte("large:2097152\n")})
+	event := next(t, c)
+	if event.Stream != "stdout" || len(event.Data) != size || event.Data[0] != 'x' || event.Data[size-1] != 'x' {
+		t.Fatal("large CLI output changed or truncated")
+	}
+	cancel()
 	waitExit(t, done)
 }
