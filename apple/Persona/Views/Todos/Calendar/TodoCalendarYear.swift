@@ -24,7 +24,8 @@ struct TodoCalendarYear: View {
 
     var body: some View {
         let year = calendar.component(.year, from: anchor)
-        let due = Set(entries.filter { !$0.done }.map { calendar.startOfDay(for: $0.start) })
+        // the year's dots are the open to-dos' (the phone's events are not counted here)
+        let due = Set(entries.filter { !$0.done && !$0.isEvent }.map { calendar.startOfDay(for: $0.start) })
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: Theme.Space.xl) {
                 ForEach((year - Self.around)...(year + Self.around), id: \.self) { y in
@@ -84,7 +85,7 @@ struct TodoCalendarYear: View {
     private func monthGrid(_ month: Date, due: Set<Date>) -> some View {
         let grid = TodoCalendar.monthGrid(month, calendar: calendar)
         let current = calendar.isDate(month, equalTo: .now, toGranularity: .month)
-        let count = entries.filter { !$0.done && calendar.isDate($0.start, equalTo: month, toGranularity: .month) }.count
+        let count = entries.filter { !$0.done && !$0.isEvent && calendar.isDate($0.start, equalTo: month, toGranularity: .month) }.count
         let cells = Array(repeating: GridItem(.flexible(), spacing: Theme.Space.flush), count: 7)
         return VStack(alignment: .leading, spacing: Theme.Space.xs) {
             Text(month.formatted(.dateTime.month(.abbreviated)))

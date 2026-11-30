@@ -215,7 +215,17 @@ struct TodoCalendarMonth: View {
                             .calendarLanding()
                     }
                     ForEach(fit.shown) { e in
-                        carried(CalendarMonthLine(entry: e, showsTime: wide), e)
+                        if e.isEvent {
+                            // shown, never moved: a button on an iPad, part of its day on a phone
+                            if wide {
+                                Button { open(e) } label: { CalendarMonthLine(entry: e, showsTime: wide) }
+                                    .buttonStyle(.plain)
+                            } else {
+                                CalendarMonthLine(entry: e, showsTime: wide)
+                            }
+                        } else {
+                            carried(CalendarMonthLine(entry: e, showsTime: wide), e)
+                        }
                     }
                     if fit.more > 0 {
                         Text(wide ? String(localized: "\(fit.more) more") : "+\(fit.more)")
@@ -238,7 +248,7 @@ struct TodoCalendarMonth: View {
             pickDay(day, size.width > 0 && size.height > 0 ? UnitPoint(x: p.x / size.width, y: p.y / size.height) : .center)
         }
         .modifier(MonthDayAccess(wide: wide && drawn == .stacked, label: day.formatted(date: .complete, time: .omitted),
-                                 count: mine.filter { !$0.done }.count))
+                                 count: mine.filter { !$0.done && !$0.isEvent }.count, events: mine.filter(\.isEvent).count))
         .accessibilityAddTraits(listed ? .isSelected : [])
         .accessibilityIdentifier("todo.calendar.monthDay")
     }
@@ -332,10 +342,15 @@ struct CalendarMonthLine: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.xxs) {
-            ThemedIcon(entry.done ? Theme.Icon.successFilled : Theme.Icon.unchecked)
-                .font(Theme.Font.label)
-                .foregroundStyle(entry.done ? AnyShapeStyle(Theme.accent)
-                                 : entry.overdue ? AnyShapeStyle(Theme.danger) : AnyShapeStyle(.secondary))
+            if entry.isEvent {
+                // an event (#18857) is shown, not ticked: its calendar's color where a to-do's ring would be
+                CalendarEventMark(entry: entry, small: true)
+            } else {
+                ThemedIcon(entry.done ? Theme.Icon.successFilled : Theme.Icon.unchecked)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(entry.done ? AnyShapeStyle(Theme.accent)
+                                     : entry.overdue ? AnyShapeStyle(Theme.danger) : AnyShapeStyle(.secondary))
+            }
             if showsTime && !entry.allDay {
                 Text(entry.start.formatted(date: .omitted, time: .shortened))
                     .foregroundStyle(.secondary)
@@ -352,7 +367,7 @@ struct CalendarMonthLine: View {
         .opacity(CalendarEntryLook(entry: entry).fade)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(CalendarEntryLook(entry: entry).spoken)
-        .accessibilityIdentifier("todo.calendar.entry")
+        .accessibilityIdentifier(entry.isEvent ? "todo.calendar.event" : "todo.calendar.entry")
     }
 }
 
