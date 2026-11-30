@@ -1,6 +1,7 @@
 // Source subscriptions (#2041, docs/extensions/subscriptions.md "Pages"): the manager draws the pages as declarative UI
 // (POST /api/v1/subscriptions/-/ui); the web opens them at /subscriptions and shows entry rows, once the manager reports
 // that subscriptions deliver to the Inbox and the knowledge base (feature source_subscriptions).
+import type { IntegrationSubscriptionAlertState } from "./integrations-projection-wire";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import { useEffect, useState } from "react";
 import { api } from "./api";
@@ -27,7 +28,7 @@ export type SubscriptionState =
   | "needs_recipe"
   | (string & {});
 
-export type SubscriptionAlertState = "failing" | "needs_recipe" | "rate_limited" | "not_connected";
+export type SubscriptionAlertState = IntegrationSubscriptionAlertState;
 
 export interface SubscriptionProblem {
   code: string;
@@ -61,7 +62,7 @@ export function isPushSubscription(sub: Pick<HubSubscription, "connector" | "rec
 }
 
 /** Whether a subscription is currently in a pull error or warning state that needs user attention. */
-export function isSubscriptionAlertState(state: string): state is SubscriptionAlertState {
+export function isSubscriptionAlertState(state: string): state is IntegrationSubscriptionAlertState {
   return state === "failing" || state === "needs_recipe" || state === "rate_limited" || state === "not_connected";
 }
 

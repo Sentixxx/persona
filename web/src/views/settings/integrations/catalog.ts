@@ -8,10 +8,12 @@ import { listAuthNote } from "../../../lib/extension-auth";
 import { channelOf, extensionState, extensionTone, type HubExtension } from "../../../lib/extensions";
 import { botSummary, botTone, type FeishuBotStatus } from "../../../lib/feishu-bot";
 import type {
+  IntegrationFilterCapability as IntegrationCapability,
   IntegrationOrigin,
   IntegrationRef,
   IntegrationRelationshipIssue,
   IntegrationState,
+  IntegrationSubscriptionAlertState as SubscriptionAlertState,
 } from "../../../lib/integrations-projection-wire";
 import { defaultManager, sameManager } from "../../../lib/manager-choice";
 import {
@@ -19,12 +21,10 @@ import {
   isSubscriptionAlertState,
   subscriptionSourceState,
   type HubSubscription,
-  type SubscriptionAlertState,
 } from "../../../lib/subscriptions";
 import { integrationManager, type IntegrationFilter, type IntegrationsRoute, type IntegrationView } from "../integrations-route";
 import type { IntegrationTarget } from "./model";
 
-export type IntegrationCapability = "channels" | "data" | "tools";
 export type IntegrationListFilter = IntegrationFilter | "attention";
 export type IntegrationListLayout = "flat" | "grouped";
 export type IntegrationAttentionGroup = "attention" | "in_use" | "off_and_builtin";

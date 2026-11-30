@@ -2,9 +2,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setPairedToken } from "./api";
 import { readIntegrationsCatalog, readIntegrationDetail, supportsIntegrationsProjection } from "./integrations-projection";
+import { INTEGRATION_SUBSCRIPTION_ALERT_STATES } from "./integrations-projection-wire";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice } from "./manager-choice";
 import { setRoster, type ManagerList } from "./managers";
 import { bindScopedAssistant, ownedAssistant, verifyScopedAssistantRoster } from "./scoped-assistant-api";
+import { isSubscriptionAlertState } from "./subscriptions";
 
 const roster: ManagerList = {
   default: "assistant",
@@ -36,6 +38,11 @@ afterEach(() => {
   setRoster(null);
   resetManagerChoice();
   vi.unstubAllGlobals();
+});
+
+it("narrows exactly the generated subscription alert states", () => {
+  for (const state of INTEGRATION_SUBSCRIPTION_ALERT_STATES) expect(isSubscriptionAlertState(state)).toBe(true);
+  for (const state of ["", "off", "ok", "paused", "future_state"]) expect(isSubscriptionAlertState(state)).toBe(false);
 });
 
 it("requires a positive announcement from the exact assistant", () => {

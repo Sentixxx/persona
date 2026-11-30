@@ -11,11 +11,10 @@ import {
 } from "../../../lib/configuration/contract";
 import { fieldErrorPath, type ExtensionField, type ExtensionSecret } from "../../../lib/extensions";
 import { sameManager } from "../../../lib/manager-choice";
+import type { IntegrationKind as IntegrationResourceKind } from "../../../lib/integrations-projection-wire";
 import type { ResourceConfiguration } from "./resourceConfiguration";
 
 export type BuiltinIntegrationId = "mail" | "feishu-bot" | "imessage" | "github" | "lark" | "larkcli" | (string & {});
-
-export type IntegrationResourceKind = "service" | "extension" | "channel" | "connector" | "push_source" | "subscription";
 
 export interface IntegrationResourceIdentity {
   manager: string;

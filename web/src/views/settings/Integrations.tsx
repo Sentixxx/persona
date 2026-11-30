@@ -18,6 +18,7 @@ import { EXTENSIONS_CHANGED } from "../../lib/extension-prompts";
 import { extensionDetail, listExtensionsInfo, type HubExtension, type HubExtensionDetail, type JsonObject } from "../../lib/extensions";
 import { ExtensionOwnerScope } from "../../lib/extension-owner";
 import { botStatus, type FeishuBotStatus } from "../../lib/feishu-bot";
+import type { IntegrationFilterCapability as IntegrationCapability } from "../../lib/integrations-projection-wire";
 import { lazyPage } from "../../lib/lazy-page";
 import { chooseManager, defaultManager, otherManager, sameManager, useShownManager } from "../../lib/manager-choice";
 import { managerOf, useRoster } from "../../lib/managers";
@@ -59,7 +60,6 @@ import {
   orderFlatIntegrationItems,
   resolveIntegrationTarget,
   resolveSourceItem,
-  type IntegrationCapability,
   type IntegrationItem,
   type IntegrationListFilter,
   type IntegrationListLayout,
