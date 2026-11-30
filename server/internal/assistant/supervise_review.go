@@ -311,6 +311,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				return "", err
 			}
 		}
+		if err := s.outboundCompletionError(ctx, t.ID); err != nil {
+			return "", err
+		}
 		if t.DoneAt == nil && !a.UserCheck {
 			if ownerDelivery, err = s.checkOwnerResultBeforeAccept(ctx, self, t, conclusion); err != nil {
 				return "", err
@@ -1066,6 +1069,11 @@ func (s *Service) reviewDoneTodoWithSupervision(ctx context.Context, id, reason 
 }
 
 func (s *Service) commitReviewedTodo(ctx context.Context, id string, close *taskReviewClose, ledger *Supervision, ownerPass bool) (*db.TodoRow, error) {
+	if close.accepted {
+		if err := s.outboundCompletionError(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	if !ownerPass {
 		s.loadSeen(ctx)
 		_ = s.loadTaskActivity(ctx)
