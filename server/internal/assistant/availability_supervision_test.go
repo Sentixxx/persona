@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -329,7 +330,12 @@ func superviseRun(t *testing.T, patch string) (run map[string]any, models []map[
 	waitFor(t, "main's supervision message", func() bool { return len(f.noticesTo("conv1")) == 1 })
 	// A legacy background conversation may still finish work assigned to it; no new one is started (#5732).
 	tellLegacyBackground(t, s, f, todo.ID, bg)
-	plain := func(v string) string { return strings.ReplaceAll(strings.ReplaceAll(v, todo.ID, "<todo>"), bg, "<bg>") }
+	// The relay id is made from the message and its time, each run's own (relay_once.go): the once_id below and, since
+	// #15564, the message-source block of the text carry it.
+	relayID := regexp.MustCompile(`relay-[0-9a-f]+`)
+	plain := func(v string) string {
+		return relayID.ReplaceAllString(strings.ReplaceAll(strings.ReplaceAll(v, todo.ID, "<todo>"), bg, "<bg>"), "<relay id>")
+	}
 	run = map[string]any{}
 	review := func(verdict, note string) {
 		t.Helper()
@@ -412,6 +418,15 @@ func TestSwitchingTheSuperviseModelChangesOnlyTheModel(t *testing.T) {
 	own, picked := superviseRun(t, `{"revision":0,"model":"another-model","effort":"low"}`)
 	if len(inherit["sent a"].(string)) == 0 || len(base) == 0 {
 		t.Fatalf("the run sent nothing to compare: %v", inherit)
+	}
+	// The relay id is each run's own and compared as <relay id>: both runs must still carry it in a message-source block.
+	for name, run := range map[string]map[string]any{"inherited": inherit, "its own": own} {
+		notices, _ := run["to the main conversation"].([]string)
+		if !slices.ContainsFunc(notices, func(n string) bool {
+			return strings.Contains(n, `<persona-context kind="message-source"`) && strings.Contains(n, `"relay_id":"<relay id>"`)
+		}) {
+			t.Fatalf("%s: no message-source block with a relay id in the main conversation: %q", name, notices)
+		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(own)) {
 		if !reflect.DeepEqual(inherit[k], own[k]) {
