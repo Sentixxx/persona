@@ -5237,3 +5237,63 @@ metadata. English, Simplified Chinese and Japanese ship together.
 The deployment detail stepper keeps its legacy idle/drain sequence for older nodes and uses
 transfer → switching → done after a hot switch has been observed. Assistant's existing update
 notice says people can keep chatting during switching, without exposing node or Runner terms.
+
+## In-place message editing and read-only history branches (#18238)
+
+Audience: everyday Assistant users editing or revising an earlier message, and Agents users revising a turn in any
+rewind-capable Agent session. Everyday Assistant copy uses plain words ("Edit", "Rewind to here", "Version 1/2") and
+never exposes transcript internals (`parentUuid`, JSONL, `compact_boundary`, or segment IDs). This is a bug fix enabled
+by default without any user-facing Labs toggle (Principles 1, 2, 3, 4, 6, and 7; Super Rules 0, 2, 4, and 5).
+
+- **Honest menu labeling (shared fixtures `spec/fixtures/rewind-edit/eligibility.json`)**:
+  - When a session and message support conversation rewind (`capabilities.rewind == true`, or legacy Claude terminal
+    Agent rows) and lie inside the editable boundary (not `before_compact`, not `retired_segment`, not a non-user
+    injected/supervision/followup item), the primary menu action is **Edit** (`编辑` / `編集`) and opens the inline
+    in-place editor; **Rewind to here** (`回退到这里` / `ここまで戻す`) remains in the secondary/more menu (offering
+    "Rewind Code and Chat" only when `capabilities.rewind_code` allows it, never on Assistant chats).
+  - When rewind is structurally unavailable (unsupported runtime/launcher, older node/CLI without Assistant rewind,
+    `before_compact`, `retired_segment`, sub-Agent, guest), the action is strictly labeled **Edit as new** (`编辑并重发` /
+    `編集して再送信`) and copies the message into the bottom composer. Never label a resend-as-new action as bare "Edit".
+  - When a rewind-capable session is temporarily blocked (`offline`, `switching`, `needs_you`, `working`, `queued`),
+    keep the label **Edit** disabled with the block hint rather than silently falling back to resend-as-new.
+  - Read-only viewers and archived sessions hide edit and rewind actions.
+- **In-place edit bubble and zero-side-effect cancel**:
+  - Choosing **Edit** turns that user bubble in place into an inline editor reusing existing input and surface tokens,
+    leaving any unsent draft in the bottom composer untouched. On desktop Web, pressing `↑` / `Esc Esc` in an empty
+    composer continues to jump directly into in-place editing of the last editable user message.
+  - Below the inline editor sit a single plain-language notice and two single-line, non-wrapping buttons (**Cancel** and
+    **Send**, with Send disabled when the text is unchanged):
+    - Agent session: sending replaces this message and folds N later turns into a historical branch without restoring
+      code files on the computer.
+    - Assistant conversation (Track A baseline, when `capabilities.rewind_impact` is absent/`false`): sending replaces
+      this message and folds N later turns into a historical branch, and explicitly states that tasks, messages, or
+      settings already issued will not be automatically undone.
+    - Track B reservation: when `capabilities.rewind_impact == true`, sending opens the lazy-loaded side-effect
+      confirmation sheet before mutating.
+  - Pressing **Cancel** or `Esc` restores the original bubble immediately with **zero network requests**.
+- **Optimistic feedback and two-phase failure recovery (Super Rule 5 / Principle 7)**:
+  - Submitting immediately updates the bubble locally with a clear updating state and collapses superseded turns.
+  - Execution runs `POST …/rewind` (`restore: "conversation"`, `target_item_id`, `expected_history`, `reason: "edit"`)
+    before `POST …/messages` (`client_msg_id`, `edit_group_id`). If the branch changed while editing, block submission,
+    keep the edited text, and ask the user to review and confirm again.
+  - If `rewind` fails, roll back the optimistic state, keep the full edited text in the inline editor, and never send a
+    new message. If `rewind` succeeds and `messages` fails, keep the failed bubble with the edited text and offer
+    **Retry send** without automatically re-running `rewind`.
+- **Read-only history branch switcher (shared fixtures `spec/fixtures/rewind-edit/branch_view.json`)**:
+  - The active branch is shown by default. An edited user bubble with prior versions displays a quiet pill **`‹ 2/2 ›`**
+    at its corner using secondary ink and hairline border tokens (accessible label naming the current and total
+    versions).
+  - Tapping `‹` lazily fetches `GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}` and swaps the
+    conversation from that message onward in place with the historical version's items and attributed `assistant_feed`
+    cards. Tool execution inside historical branches stays collapsed by default (Super Rule 2).
+  - While viewing history, show a calm read-only bar above the branch ("Viewing version 1/2 · Read-only" + "Return to
+    current (2/2)") and replace the bottom composer with a read-only prompt bar ("Return to the current version to keep
+    chatting"). Copying and quoting historical messages remain available; continuing a chat from an old branch is not
+    offered in Track A.
+  - After a pure **Rewind to here** with no replacement message yet, show a single quiet disclosure row at the bottom
+    ("1 rewound history · View") that opens the detached tail branch read-only on tap.
+- **Cross-platform parity and Web budget**:
+  - Web, iOS, Android, and HarmonyOS all validate their eligibility and branch-view logic against
+    `spec/fixtures/rewind-edit/eligibility.json` and `spec/fixtures/rewind-edit/branch_view.json`.
+  - On Web, the inline edit bubble, branch history viewer, and new localization strings load lazily off the first screen
+    so `FIRST_SCREEN_BUDGET` adds zero bytes.

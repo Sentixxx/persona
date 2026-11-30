@@ -683,16 +683,31 @@ Published files live in `apps/android/` under the hub's config directory, with A
 
 External Codex sessions keep using `(machine_id, session_id)`. The fixed legacy home keeps its existing raw thread IDs; threads in other canonical homes use an opaque ID of `c0de-` plus a deterministic digest. Changes in PID, endpoint or connection generation don't change the session ID. `source_thread_id` is the original thread ID; never put the opaque ID into `claude --resume`.
 
-New optional Session fields: `source_kind` (`codex_history` / `codex_app_server` / `identity_conflict`; Agent runtime sessions are `runtime`, see "Runtime ↔ node"; Claude Code sessions outside Persona's terminals are `claude_bg` (a background session), `claude_desktop` (Claude's desktop app) and `claude_cli` (a terminal Persona does not drive), sending through the owner's tmux pane for verified `owner_input`, otherwise through the session's peer inbox when the node can use it (a tmux row lists send and terminal even without an inbox), see `docs/integrations/claude-integration.md` "Claude outside Persona's terminals"), `source_thread_id`, `source_instance_id`, `parent_thread_id`, `read_only_reason`, `attached`, `capabilities` (six booleans: read/send/interrupt/approve/terminal/attach, and the optional `modes`, `close`, `rename`, `model`, `rewind`, `rewind_code`, `plugin_input` and `supervision_policy`, and the list `permission_modes`). `plugin_input: true` (a `claude_desktop` / `claude_cli` / `claude_bg` row with no tmux pane whose Persona plugin polls the node) means the owner's own messages go in as their input while the session rests (`docs/integrations/claude-integration.md` "Owner input through the Persona plugin"). `supervision_policy: true` (a non-sub-Agent runtime row whose runtime declared both `caps.assistant` and `caps.supervision_policy`, #11173) tells the hub that this runtime implements a dedicated out-of-band supervision policy channel; absent or false keeps the conservative non-capable runtime boundary (#10338, #11121). Old sources lacking these fields stay compatible; new sources lacking capabilities default to refusing writes. Without the terminal capability, terminal / keys / close pane are not shown.
+New optional Session fields: `source_kind` (`codex_history` / `codex_app_server` / `identity_conflict`; Agent runtime sessions are `runtime`, see "Runtime ↔ node"; Claude Code sessions outside Persona's terminals are `claude_bg` (a background session), `claude_desktop` (Claude's desktop app) and `claude_cli` (a terminal Persona does not drive), sending through the owner's tmux pane for verified `owner_input`, otherwise through the session's peer inbox when the node can use it (a tmux row lists send and terminal even without an inbox), see `docs/integrations/claude-integration.md` "Claude outside Persona's terminals"), `source_thread_id`, `source_instance_id`, `parent_thread_id`, `read_only_reason`, `attached`, `capabilities` (six booleans: read/send/interrupt/approve/terminal/attach, and the optional `modes`, `close`, `rename`, `model`, `rewind`, `rewind_code`, `edit_in_place`, `rewind_impact`, `plugin_input` and `supervision_policy`, and the list `permission_modes`). `plugin_input: true` (a `claude_desktop` / `claude_cli` / `claude_bg` row with no tmux pane whose Persona plugin polls the node) means the owner's own messages go in as their input while the session rests (`docs/integrations/claude-integration.md` "Owner input through the Persona plugin"). `supervision_policy: true` (a non-sub-Agent runtime row whose runtime declared both `caps.assistant` and `caps.supervision_policy`, #11173) tells the hub that this runtime implements a dedicated out-of-band supervision policy channel; absent or false keeps the conservative non-capable runtime boundary (#10338, #11121). Old sources lacking these fields stay compatible; new sources lacking capabilities default to refusing writes. Without the terminal capability, terminal / keys / close pane are not shown.
 
 `capabilities.takeover` is an optional object `{running, can_resume, reason?, app_owned?}`; `reason` is `encrypted_context`, `app_running`, or `unavailable`. The signed-in full-device manager route is not an assistant tool, and generic device-call APIs deny it. GET `/api/v1/machines/{mid}/codex/{sid}/takeover` returns `{token, cwd, transcript_path, continuation_prompt}` with a single-use token valid for two minutes. POST requires `confirm_stop: true` while a CLI writer is running or when taking over an idle, unowned Codex App thread (`app_owned: true`); when a CLI writer has exited, `false` is accepted. Takeover resumes the same thread and session ID in a new terminal tab under the same `CODEX_HOME`. A separate continue option alone starts an independent session with context and attached to-do preserved. `encrypted_context` and `app_running` permit continuation only.
 
 `capabilities.rewind` permits `session.rewind` to before a user message. `capabilities.rewind_code` additionally permits
-`code_and_conversation`. Absent values keep the Claude terminal heuristic. Codex advertises conversation rewind for a
-shared app-server with persistent paginated history and a node able to materialize that history. Runtime rows report
-`caps.rewind`, excluding sub-Agents. A runtime row may carry `capabilities` of its own for this: `rewind: false` takes
-the rewind away from that session, and `rewind_code: true` offers file restoration with it (Paseo: what each agent's
-provider can do); without it file restoration stays off. The web message menu reads both fields.
+`code_and_conversation`. Absent values keep the Claude terminal heuristic for Agent sessions; Assistant sessions never
+assume rewind support unless `capabilities.rewind` is explicitly `true`. Assistant sessions supported on Claude Code
+(`>= 2.1.322`), Codex app-server, or Antigravity advertise `capabilities.rewind: true` and `capabilities.rewind_code: false`
+unless disabled by the server operational switch (`assistant_rewind_enabled`, default `true`). Unsupported launchers,
+older Claude Code versions, sub-Agents, and guest conversations report `capabilities.rewind: false`. Codex advertises
+conversation rewind for a shared app-server with persistent paginated history and a node able to materialize that history.
+Runtime rows report `caps.rewind`, excluding sub-Agents. A runtime row may carry `capabilities` of its own for this:
+`rewind: false` takes the rewind away from that session, and `rewind_code: true` offers file restoration with it (Paseo:
+what each agent's provider can do); without it file restoration stays off.
+
+`capabilities.edit_in_place` (#18238) explicitly advertises server support for in-place message editing with collapsed
+read-only history branches (`target_item_id`, `expected_history`, `reason`, `edit_group_id`, `branch_group` overlay, and
+lazy branch reads). Absent on older hubs and nodes, where clients keep rewind-capable text editing for Agent sessions and
+never assume Assistant rewind without `capabilities.rewind: true`.
+
+`capabilities.rewind_impact` (#18238) is reserved for future Assistant side-effect preview and withdrawal (Track B). It is
+absent / `false` in Track A: Assistant edits and rewinds show the plain baseline notice that already-issued tasks,
+messages, or settings are not automatically undone, without calling a preview endpoint. When a future server sets
+`rewind_impact: true`, clients request the side-effect preview before confirming. All four clients share the eligibility
+and branch-view fixtures in `spec/fixtures/rewind-edit/eligibility.json` and `spec/fixtures/rewind-edit/branch_view.json`.
 
 `capabilities.model` permits model changes through `POST …/modes`. Runtime rows explicitly report whether the runtime
 advertised `caps.model`, excluding sub-Agent rows. Absent values preserve older clients' model-switch heuristics.
@@ -4505,14 +4520,28 @@ When Claude Code answers an upstream refusal with another model and keeps the se
 
 ### Rewinding to a message (#2436)
 
-`POST /api/v1/sessions/{mid}/{sid}/rewind`, callable **only by full-access devices** (it puts files back and deletes the conversation after that point; answer-only devices like the watch and extension tokens get 403,
+`POST /api/v1/sessions/{mid}/{sid}/rewind`, callable **only by full-access devices** (it puts files back or truncates conversation context after that point; answer-only devices like the watch and extension tokens get 403,
 `-` in `testdata/route_scopes.txt`). The body only accepts these fields; nothing else is passed to the node:
 
 ```json
-{"prompt": "<that message, exactly as in the transcript>", "occurrence": 2, "prompts_after": 3, "restore": "conversation"}
+{
+  "prompt": "<that message, exactly as in the transcript>",
+  "occurrence": 2,
+  "prompts_after": 3,
+  "restore": "conversation",
+  "target_item_id": "<optional exact item id, e.g. uuid#0 or seg_id:uuid#0>",
+  "expected_history": "<optional current Span.History optimistic lock>",
+  "reason": "rewind",
+  "withdraw_ids": [],
+  "optional_action_ids": []
+}
 ```
 
-- `prompt`: the user message to go back to; `occurrence`: counting back from the end, which **identical message** it is (1 = the last one); `prompts_after` (optional): how many user messages come after it;
+- `prompt`: the user message to go back to; `occurrence`: counting back from the end, which **identical message** it is (1 = the last one); `prompts_after` (optional): how many user messages come after it.
+  - `target_item_id` (optional, #18238): exact item ID of the target user message (for example `<uuid>#0` or `<seg_id>:<uuid>#0`). Headless Assistant rewinds address by `target_item_id` first so folded or silent background turns cannot drift prompt counts; legacy clients omitting it continue using `prompt` / `occurrence` / `prompts_after`. Clients sending both stay compatible with older nodes.
+  - `expected_history` (optional, #18238): optimistic concurrency check against the conversation's current `Span.History`. If the conversation moved on before the rewind ran, the server refuses with `409 rewind_mismatch` and changes nothing.
+  - `reason` (optional, #18238): `"rewind"` (default) or `"edit"`, recording whether the pre-rewind snapshot branch came from a pure rewind or an in-place edit.
+  - `withdraw_ids` and `optional_action_ids` (optional, #18238): reserved for Track B Assistant side-effect withdrawal; ignored in Track A.
   Codex uses `thread/revert {threadId, beforeTurnId}`, with `thread/rollback` on older servers that answer method-not-found.
   It verifies native user-message occurrence and position, requires an idle top-level thread, and reads back the retained
   prefix before answering. The selected input must begin a native turn. Its paginated history database supplies the
@@ -4521,17 +4550,58 @@ When Claude Code answers an upstream refusal with another model and keeps the se
   Antigravity uses its owned ACP process's native `RevertToCascadeStep` with `conversationOnly: true`, retaining the step
   immediately before the selected explicit user input. The runtime reads back native state, reconciles the summary's
   current step count with appended replacement exports, and changes the history token even when the result has zero items.
-  These two integrations support `restore: conversation`. The selected original message returns to the web composer.
+  These two integrations support `restore: conversation`.
+
+  **Assistant conversations (#18238)**:
+  - Supported for main, leader, ordinary, and health-space conversations (never guest rooms, read-only devices, or non-user injected/supervision/followup items) with `restore: "conversation"` only. Track A rewinds conversation context only and never automatically undoes already-issued tasks, messages, or settings.
+  - **Claude Code headless Assistant**: requires Claude Code `>= 2.1.322` and an idle process (no active turn, background tasks, compaction, or queued input). The node stops the settled process, clears prompt-cache warming, persists the pending anchor and cut UUID in node session state (so a node restart before the next send never resurrects truncated turns), marks the transcript with `File.RewoundAt`, and starts the next user turn with print-mode `--resume <id> --resume-session-at <anchor_uuid>` (temporarily bypassing `assistant-tui` for that single resume turn; failing closed with `rewind_failed` if the anchor is rejected, never silently falling back to plain `--resume`). Rewinding before the first user message (no predecessor anchor) activates a fresh logical segment under the same public `(machine_id, session_id)` so conversation identity, permissions, and links stay unchanged.
+  - **Codex and Antigravity Assistants**: use Codex `thread/revert` (with `thread/rollback` fallback) and Antigravity `RevertToCascadeStep(..., conversationOnly: true)` respectively; unsupported launchers (such as TRAE CLI or runtimes without `caps.rewind`) report `capabilities.rewind: false`.
+  - **Boundaries**: messages earlier than the latest `compact_boundary` carry `before_compact: true` on `Item` and are refused with `409 rewind_before_compact`; messages in a `retired` logical segment carry `retired_segment: true` on `Item` and are refused with `409 rewind_retired_segment`.
+  - **Operational kill switch**: the Assistant Manager keeps a default-on operational setting `assistant_rewind_enabled` (default `true`); setting it to `false` advertises `capabilities.rewind: false` on Assistant conversations and refuses new Assistant rewinds without affecting read-only viewing of already saved history branches.
 
   `restore`: `conversation` (rewind the conversation only) or `code_and_conversation` (put the files back too). Both Claude Code's list and the App's chat count from the end, so earlier pages not yet loaded don't matter.
 - The node's `session.rewind` types `/rewind` in the session's terminal, presses ↑ to reach that message, picks the mode and presses Enter, **reading the screen before every step** (`server/internal/node/rewind.go`, `screen/rewind.go`):
   if anything in any step differs from what's expected (the text of that row in the list, its position (`prompts_after`), the whole message quoted on the confirmation page, the option names (chosen by name, not number: when there are no code changes after the message, there are only "Restore conversation", "Summarize…", "Never mind"))
   it presses Esc to leave the panel, changes nothing, and returns 409. When `code_and_conversation` hits "no code changes after this", it only rewinds the conversation, with `code_restored: false` in the result.
-- Success: `{prompt, restore, code_restored, input_cleared}`. Claude puts that message back in its own input box; the node clears it (`ctrl+k ctrl+u` for one line, `ctrl+c` for several),
-  and when `input_cleared: true` the App puts it in its own input box; when false (couldn't clear, e.g. the input box has other text), it only shows a note.
-- Rejections (409, `code` plus an explanation, nothing changed): `dialog_open`, `input_draft` (as in "Sending messages"), `rewind_busy` (working or waiting for an answer), `rewind_unsupported` (not a Claude session in a terminal),
-  `rewind_nothing` (Claude has no messages to rewind to), `rewind_mismatch` (the message isn't in the list, the position doesn't match, or the confirmation page shows something else), `rewind_failed` (the screen doesn't look the way the next step needs, or the panel didn't close after confirming).
-  Old nodes return 409 `node_outdated`. If the panel doesn't close after confirming, the node presses no more keys (the rewind may already have happened, and Esc can't undo it).
+- Success: `{prompt, restore, code_restored, input_cleared, branch_id?, branch_group_id?, history?, withdrawn?}`.
+  - `branch_id` (`br_<hex>`) and `branch_group_id` (`bg_<hex>`) identify the committed pre-rewind snapshot branch when stored by the Assistant Manager. For an in-place edit, the client passes `edit_group_id: branch_group_id` (and optionally `reuse_images_from_item_id` when editing text on an image-bearing message) on the follow-up `POST /api/v1/sessions/{mid}/{sid}/messages` request so the replacement message binds to the same version switcher. `withdrawn` is reserved for Track B.
+  - On terminal Claude sessions, Claude puts that message back in its own input box; the node clears it (`ctrl+k ctrl+u` for one line, `ctrl+c` for several), and when `input_cleared: true` older apps put it in their composer; when false (couldn't clear, e.g. the input box has other text), clients show a note.
+- Rejections (409, `code` plus an explanation, nothing changed): `dialog_open`, `input_draft` (as in "Sending messages"), `rewind_busy` (working, switching segments, pending queued/logical input, or waiting for an answer), `rewind_unsupported` (session or launcher does not support the requested rewind, or Assistant rewind disabled), `rewind_before_compact` (message is earlier than the latest context compaction), `rewind_retired_segment` (message belongs to a retired logical segment),
+  `rewind_nothing` (no messages to rewind to), `rewind_mismatch` (the message isn't in the list, `expected_history` changed, the position doesn't match, or the confirmation page shows something else), `rewind_failed` (the screen or anchor didn't match what the next step needed, or the result couldn't be confirmed).
+  Old nodes return 409 `node_outdated`. If the terminal panel doesn't close after confirming, the node presses no more keys (the rewind may already have happened, and Esc can't undo it).
+
+#### History branches and in-place edit projection (#18238)
+
+Before forwarding `session.rewind` to a node, the Assistant Manager snapshots `[target_item_id .. tail]` into `conversation_branches` and `conversation_branch_items` (bounded to the 50 most recent branches per conversation and at most 2,000 items per branch, retaining head and tail with `partial: true` if exceeded) as `pending`, commits the branch on node success (discarding it on failure), attributes superseded `assistant_feed` cards to that branch, and marks cached `assistant.quotes` referencing truncated `message_id`s as superseded so later relays cannot quote replaced user text while preserving existing `task_briefs` / `todo_decisions` audit history.
+
+- **Lightweight projection on `GET /api/v1/sessions/{mid}/{sid}/items`**:
+  - Edited user `Item`s carry an optional `branch_group` object (`{group_id, anchor_item_id, current_index, total, versions[]}`), merging Hub snapshots with Claude JSONL siblings exported from `server/internal/transcript/branch.go` without embedding old branch item bodies. Each version entry holds `{version_index, branch_id?, current?, item_id?, kind?, preview?, item_count?, created_at?, source?}` (`kind`: `"edit"` | `"rewind"`, `source`: `"hub"` | `"node"`).
+  - The top-level `session.items` response carries an optional `tail_branches` array (`[{branch_id, group_id, anchor_item_id, kind, preview, item_count, created_at, source}]`) for pure rewinds that have not yet been followed by a replacement message (including first-message rewinds where `items` is empty).
+  - Older clients ignore `branch_group`, `tail_branches`, `before_compact`, and `retired_segment` and continue rendering the active branch cleanly.
+- **On-demand historical branch read**: `GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}` (relayed through the hub to the Assistant Manager for both Assistant conversations and Agent sessions, using the same conversation read and health-space visibility checks as `session.items`). Optional query parameters: `fold_work=1` (default `1`, keeping tool execution collapsed per Super Rule 2) and `lazy_images=1`. Returns:
+
+```json
+{
+  "branch_id": "br_111122223333",
+  "group_id": "bg_a1b2c3d4e5f6",
+  "anchor_item_id": "a1#0",
+  "replaced_item_id": "u2_v1#0",
+  "superseded_by_item_id": "u2_v2#0",
+  "version_index": 1,
+  "kind": "edit",
+  "source": "hub",
+  "read_only": true,
+  "partial": false,
+  "item_count": 4,
+  "created_at": "2026-12-01T10:00:00Z",
+  "items": [],
+  "feed": []
+}
+```
+
+- **Reference fallback**: when `GET /api/v1/sessions/{mid}/{sid}/items/{iid}/full` (`session.item`) does not find an item on the active branch, the Assistant Manager falls back to `conversation_branch_items` and attaches `branch_ref: {branch_id, group_id, version_index, total}` so clients can open the corresponding historical branch read-only and highlight the referenced message.
+- **Cross-platform contract fixtures**: `spec/fixtures/rewind-edit/eligibility.json` and `spec/fixtures/rewind-edit/branch_view.json` lock action labels, boundary blocks, and branch-view rendering across Go, Web, iOS, Android, and HarmonyOS.
+
 - **Claude Code doesn't delete the rewound part of the transcript** (observed on 2.1.318): the file is a tree (`parentUuid`); after a rewind, the next message hangs under the message before the target, and the rewound turns are still in the file.
   When reading the transcript, the node **follows the branch that wasn't abandoned** (`transcript/branch.go`): when one `parentUuid` has two of the user's own messages under it and the earlier one **got a reply** (assistant lines grew from it), the earlier one and every line that grew from it are the abandoned branch and produce no items
   (item `seq` is still the line number in the file, so the abandoned lines become gaps). **An earlier message nobody replied to doesn't count as a rewind** (#3036): pressing Esc to cancel a message that hadn't been answered and sending again (the same words or different ones) makes Claude write the second as a sibling of the first,

@@ -1,0 +1,666 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "single_edit_active_view",
+      "description": "After one in-place edit of u2, the active view shows the replacement u2_v2 with a 2/2 version switcher and an editable composer.",
+      "input": {
+        "active_items": [
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Hi" },
+          { "id": "a1#0", "seq": 2, "role": "assistant", "kind": "text", "text": "Hello! How can I help?" },
+          {
+            "id": "u2_v2#0",
+            "seq": 5,
+            "role": "user",
+            "kind": "text",
+            "text": "Plan a 3-day Kyoto trip",
+            "branch_group": {
+              "group_id": "bg_single",
+              "anchor_item_id": "a1#0",
+              "current_index": 2,
+              "total": 2,
+              "versions": [
+                {
+                  "branch_id": "br_v1",
+                  "version_index": 1,
+                  "kind": "edit",
+                  "preview": "Plan a 2-day Osaka trip",
+                  "item_count": 2,
+                  "created_at": "2026-12-01T10:00:00Z",
+                  "source": "hub"
+                },
+                {
+                  "version_index": 2,
+                  "current": true,
+                  "item_id": "u2_v2#0",
+                  "preview": "Plan a 3-day Kyoto trip"
+                }
+              ]
+            }
+          },
+          { "id": "a2_v2#0", "seq": 6, "role": "assistant", "kind": "text", "text": "Here is your 3-day Kyoto itinerary." }
+        ],
+        "active_feed": [],
+        "tail_branches": [],
+        "branch_payloads": {},
+        "selected_branch": null
+      },
+      "expected": {
+        "viewing_history": false,
+        "composer_read_only": false,
+        "banner": null,
+        "visible_item_ids": ["u1#0", "a1#0", "u2_v2#0", "a2_v2#0"],
+        "visible_feed_ids": [],
+        "switchers": {
+          "u2_v2#0": {
+            "group_id": "bg_single",
+            "current_index": 2,
+            "total": 2,
+            "can_prev": true,
+            "can_next": false
+          }
+        },
+        "tail_disclosure": null
+      }
+    },
+    {
+      "name": "single_edit_viewing_v1_readonly",
+      "description": "Selecting version 1/2 keeps the prefix before the anchor, replaces the tail with br_v1 items, shows the read-only banner, and locks the composer.",
+      "input": {
+        "active_items": [
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Hi" },
+          { "id": "a1#0", "seq": 2, "role": "assistant", "kind": "text", "text": "Hello! How can I help?" },
+          {
+            "id": "u2_v2#0",
+            "seq": 5,
+            "role": "user",
+            "kind": "text",
+            "text": "Plan a 3-day Kyoto trip",
+            "branch_group": {
+              "group_id": "bg_single",
+              "anchor_item_id": "a1#0",
+              "current_index": 2,
+              "total": 2,
+              "versions": [
+                {
+                  "branch_id": "br_v1",
+                  "version_index": 1,
+                  "kind": "edit",
+                  "preview": "Plan a 2-day Osaka trip",
+                  "item_count": 4,
+                  "created_at": "2026-12-01T10:00:00Z",
+                  "source": "hub"
+                },
+                {
+                  "version_index": 2,
+                  "current": true,
+                  "item_id": "u2_v2#0",
+                  "preview": "Plan a 3-day Kyoto trip"
+                }
+              ]
+            }
+          },
+          { "id": "a2_v2#0", "seq": 6, "role": "assistant", "kind": "text", "text": "Here is your 3-day Kyoto itinerary." }
+        ],
+        "active_feed": [],
+        "tail_branches": [],
+        "branch_payloads": {
+          "br_v1": {
+            "branch_id": "br_v1",
+            "group_id": "bg_single",
+            "anchor_item_id": "a1#0",
+            "replaced_item_id": "u2_v1#0",
+            "superseded_by_item_id": "u2_v2#0",
+            "version_index": 1,
+            "kind": "edit",
+            "source": "hub",
+            "read_only": true,
+            "partial": false,
+            "item_count": 4,
+            "created_at": "2026-12-01T10:00:00Z",
+            "items": [
+              { "id": "u2_v1#0", "seq": 3, "role": "user", "kind": "text", "text": "Plan a 2-day Osaka trip" },
+              { "id": "a2_v1#0", "seq": 4, "role": "assistant", "kind": "text", "text": "Here is an Osaka plan." },
+              { "id": "u3_old#0", "seq": 5, "role": "user", "kind": "text", "text": "Add dinner spots" },
+              { "id": "a3_old#0", "seq": 6, "role": "assistant", "kind": "text", "text": "Try Dotonbori." }
+            ],
+            "feed": []
+          }
+        },
+        "selected_branch": {
+          "group_id": "bg_single",
+          "branch_id": "br_v1"
+        }
+      },
+      "expected": {
+        "viewing_history": true,
+        "composer_read_only": true,
+        "banner": {
+          "version_index": 1,
+          "total": 2,
+          "return_version_index": 2
+        },
+        "visible_item_ids": ["u1#0", "a1#0", "u2_v1#0", "a2_v1#0", "u3_old#0", "a3_old#0"],
+        "visible_feed_ids": [],
+        "switchers": {
+          "u2_v1#0": {
+            "group_id": "bg_single",
+            "current_index": 1,
+            "total": 2,
+            "can_prev": false,
+            "can_next": true
+          }
+        },
+        "tail_disclosure": null
+      }
+    },
+    {
+      "name": "multiple_edits_same_anchor_viewing_middle_version",
+      "description": "Editing the same message twice produces 3 versions; viewing version 2/3 enables both previous and next navigation and returns to 3/3.",
+      "input": {
+        "active_items": [
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Start" },
+          { "id": "a1#0", "seq": 2, "role": "assistant", "kind": "text", "text": "Ready." },
+          {
+            "id": "u2_v3#0",
+            "seq": 9,
+            "role": "user",
+            "kind": "text",
+            "text": "Version 3 prompt",
+            "branch_group": {
+              "group_id": "bg_multi",
+              "anchor_item_id": "a1#0",
+              "current_index": 3,
+              "total": 3,
+              "versions": [
+                {
+                  "branch_id": "br_m1",
+                  "version_index": 1,
+                  "kind": "edit",
+                  "preview": "Version 1 prompt",
+                  "item_count": 2,
+                  "created_at": "2026-12-01T10:00:00Z",
+                  "source": "hub"
+                },
+                {
+                  "branch_id": "br_m2",
+                  "version_index": 2,
+                  "kind": "edit",
+                  "preview": "Version 2 prompt",
+                  "item_count": 2,
+                  "created_at": "2026-12-01T10:05:00Z",
+                  "source": "hub"
+                },
+                {
+                  "version_index": 3,
+                  "current": true,
+                  "item_id": "u2_v3#0",
+                  "preview": "Version 3 prompt"
+                }
+              ]
+            }
+          },
+          { "id": "a2_v3#0", "seq": 10, "role": "assistant", "kind": "text", "text": "Reply 3." }
+        ],
+        "active_feed": [],
+        "tail_branches": [],
+        "branch_payloads": {
+          "br_m2": {
+            "branch_id": "br_m2",
+            "group_id": "bg_multi",
+            "anchor_item_id": "a1#0",
+            "replaced_item_id": "u2_v2#0",
+            "superseded_by_item_id": "u2_v3#0",
+            "version_index": 2,
+            "kind": "edit",
+            "source": "hub",
+            "read_only": true,
+            "partial": false,
+            "item_count": 2,
+            "created_at": "2026-12-01T10:05:00Z",
+            "items": [
+              { "id": "u2_v2#0", "seq": 5, "role": "user", "kind": "text", "text": "Version 2 prompt" },
+              { "id": "a2_v2#0", "seq": 6, "role": "assistant", "kind": "text", "text": "Reply 2." }
+            ],
+            "feed": []
+          }
+        },
+        "selected_branch": {
+          "group_id": "bg_multi",
+          "branch_id": "br_m2"
+        }
+      },
+      "expected": {
+        "viewing_history": true,
+        "composer_read_only": true,
+        "banner": {
+          "version_index": 2,
+          "total": 3,
+          "return_version_index": 3
+        },
+        "visible_item_ids": ["u1#0", "a1#0", "u2_v2#0", "a2_v2#0"],
+        "visible_feed_ids": [],
+        "switchers": {
+          "u2_v2#0": {
+            "group_id": "bg_multi",
+            "current_index": 2,
+            "total": 3,
+            "can_prev": true,
+            "can_next": true
+          }
+        },
+        "tail_disclosure": null
+      }
+    },
+    {
+      "name": "nested_edits_active_shows_both_switchers",
+      "description": "When an earlier turn and a later turn on the active branch were each edited, the active view exposes both independent switchers.",
+      "input": {
+        "active_items": [
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Intro" },
+          { "id": "a1#0", "seq": 2, "role": "assistant", "kind": "text", "text": "Ack" },
+          {
+            "id": "u2_v2#0",
+            "seq": 5,
+            "role": "user",
+            "kind": "text",
+            "text": "Outer edited",
+            "branch_group": {
+              "group_id": "bg_outer",
+              "anchor_item_id": "a1#0",
+              "current_index": 2,
+              "total": 2,
+              "versions": [
+                {
+                  "branch_id": "br_outer_v1",
+                  "version_index": 1,
+                  "kind": "edit",
+                  "preview": "Outer original",
+                  "item_count": 2,
+                  "created_at": "2026-12-01T10:00:00Z",
+                  "source": "hub"
+                },
+                {
+                  "version_index": 2,
+                  "current": true,
+                  "item_id": "u2_v2#0",
+                  "preview": "Outer edited"
+                }
+              ]
+            }
+          },
+          { "id": "a2_v2#0", "seq": 6, "role": "assistant", "kind": "text", "text": "Outer reply" },
+          {
+            "id": "u3_v2#0",
+            "seq": 9,
+            "role": "user",
+            "kind": "text",
+            "text": "Inner edited",
+            "branch_group": {
+              "group_id": "bg_inner",
+              "anchor_item_id": "a2_v2#0",
+              "current_index": 2,
+              "total": 2,
+              "versions": [
+                {
+                  "branch_id": "br_inner_v1",
+                  "version_index": 1,
+                  "kind": "edit",
+                  "preview": "Inner original",
+                  "item_count": 2,
+                  "created_at": "2026-12-01T10:10:00Z",
+                  "source": "hub"
+                },
+                {
+                  "version_index": 2,
+                  "current": true,
+                  "item_id": "u3_v2#0",
+                  "preview": "Inner edited"
+                }
+              ]
+            }
+          },
+          { "id": "a3_v2#0", "seq": 10, "role": "assistant", "kind": "text", "text": "Inner reply" }
+        ],
+        "active_feed": [],
+        "tail_branches": [],
+        "branch_payloads": {},
+        "selected_branch": null
+      },
+      "expected": {
+        "viewing_history": false,
+        "composer_read_only": false,
+        "banner": null,
+        "visible_item_ids": ["u1#0", "a1#0", "u2_v2#0", "a2_v2#0", "u3_v2#0", "a3_v2#0"],
+        "visible_feed_ids": [],
+        "switchers": {
+          "u2_v2#0": {
+            "group_id": "bg_outer",
+            "current_index": 2,
+            "total": 2,
+            "can_prev": true,
+            "can_next": false
+          },
+          "u3_v2#0": {
+            "group_id": "bg_inner",
+            "current_index": 2,
+            "total": 2,
+            "can_prev": true,
+            "can_next": false
+          }
+        },
+        "tail_disclosure": null
+      }
+    },
+    {
+      "name": "nested_edits_viewing_outer_hides_inner_switcher",
+      "description": "Viewing the outer branch's historical version replaces everything from the outer anchor onward, so the inner active-branch switcher does not appear.",
+      "input": {
+        "active_items": [
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Intro" },
+          { "id": "a1#0", "seq": 2, "role": "assistant", "kind": "text", "text": "Ack" },
+          {
+            "id": "u2_v2#0",
+            "seq": 5,
+            "role": "user",
+            "kind": "text",
+            "text": "Outer edited",
+            "branch_group": {
+              "group_id": "bg_outer",
+              "anchor_item_id": "a1#0",
+              "current_index": 2,
+              "total": 2,
+              "versions": [
+                {
+                  "branch_id": "br_outer_v1",
+                  "version_index": 1,
+                  "kind": "edit",
+                  "preview": "Outer original",
+                  "item_count": 2,
+                  "created_at": "2026-12-01T10:00:00Z",
+                  "source": "hub"
+                },
+                {
+                  "version_index": 2,
+                  "current": true,
+                  "item_id": "u2_v2#0",
+                  "preview": "Outer edited"
+                }
+              ]
+            }
+          },
+          { "id": "a2_v2#0", "seq": 6, "role": "assistant", "kind": "text", "text": "Outer reply" },
+          {
+            "id": "u3_v2#0",
+            "seq": 9,
+            "role": "user",
+            "kind": "text",
+            "text": "Inner edited",
+            "branch_group": {
+              "group_id": "bg_inner",
+              "anchor_item_id": "a2_v2#0",
+              "current_index": 2,
+              "total": 2,
+              "versions": [
+                {
+                  "branch_id": "br_inner_v1",
+                  "version_index": 1,
+                  "kind": "edit",
+                  "preview": "Inner original",
+                  "item_count": 2,
+                  "created_at": "2026-12-01T10:10:00Z",
+                  "source": "hub"
+                },
+                {
+                  "version_index": 2,
+                  "current": true,
+                  "item_id": "u3_v2#0",
+                  "preview": "Inner edited"
+                }
+              ]
+            }
+          },
+          { "id": "a3_v2#0", "seq": 10, "role": "assistant", "kind": "text", "text": "Inner reply" }
+        ],
+        "active_feed": [],
+        "tail_branches": [],
+        "branch_payloads": {
+          "br_outer_v1": {
+            "branch_id": "br_outer_v1",
+            "group_id": "bg_outer",
+            "anchor_item_id": "a1#0",
+            "replaced_item_id": "u2_v1#0",
+            "superseded_by_item_id": "u2_v2#0",
+            "version_index": 1,
+            "kind": "edit",
+            "source": "hub",
+            "read_only": true,
+            "partial": false,
+            "item_count": 2,
+            "created_at": "2026-12-01T10:00:00Z",
+            "items": [
+              { "id": "u2_v1#0", "seq": 3, "role": "user", "kind": "text", "text": "Outer original" },
+              { "id": "a2_v1#0", "seq": 4, "role": "assistant", "kind": "text", "text": "Original outer reply" }
+            ],
+            "feed": []
+          }
+        },
+        "selected_branch": {
+          "group_id": "bg_outer",
+          "branch_id": "br_outer_v1"
+        }
+      },
+      "expected": {
+        "viewing_history": true,
+        "composer_read_only": true,
+        "banner": {
+          "version_index": 1,
+          "total": 2,
+          "return_version_index": 2
+        },
+        "visible_item_ids": ["u1#0", "a1#0", "u2_v1#0", "a2_v1#0"],
+        "visible_feed_ids": [],
+        "switchers": {
+          "u2_v1#0": {
+            "group_id": "bg_outer",
+            "current_index": 1,
+            "total": 2,
+            "can_prev": false,
+            "can_next": true
+          }
+        },
+        "tail_disclosure": null
+      }
+    },
+    {
+      "name": "pure_rewind_first_message_tail_disclosure",
+      "description": "Rewinding before the first user message leaves active items empty and displays a clickable rewound-history disclosure row.",
+      "input": {
+        "active_items": [],
+        "active_feed": [],
+        "tail_branches": [
+          {
+            "branch_id": "br_first",
+            "group_id": "bg_first",
+            "anchor_item_id": "",
+            "kind": "rewind",
+            "preview": "First message that was rewound",
+            "item_count": 2,
+            "created_at": "2026-12-01T10:20:00Z",
+            "source": "hub"
+          }
+        ],
+        "branch_payloads": {},
+        "selected_branch": null
+      },
+      "expected": {
+        "viewing_history": false,
+        "composer_read_only": false,
+        "banner": null,
+        "visible_item_ids": [],
+        "visible_feed_ids": [],
+        "switchers": {},
+        "tail_disclosure": {
+          "count": 1,
+          "branch_ids": ["br_first"]
+        }
+      }
+    },
+    {
+      "name": "pure_rewind_viewing_tail_branch",
+      "description": "Opening a detached tail branch enters read-only history view after the anchor and hides the bottom disclosure row until returning.",
+      "input": {
+        "active_items": [
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Keep this" },
+          { "id": "a1#0", "seq": 2, "role": "assistant", "kind": "text", "text": "Kept." }
+        ],
+        "active_feed": [],
+        "tail_branches": [
+          {
+            "branch_id": "br_tail",
+            "group_id": "bg_tail",
+            "anchor_item_id": "a1#0",
+            "kind": "rewind",
+            "preview": "Rewound question",
+            "item_count": 2,
+            "created_at": "2026-12-01T10:25:00Z",
+            "source": "hub"
+          }
+        ],
+        "branch_payloads": {
+          "br_tail": {
+            "branch_id": "br_tail",
+            "group_id": "bg_tail",
+            "anchor_item_id": "a1#0",
+            "replaced_item_id": "u2_rewound#0",
+            "superseded_by_item_id": "",
+            "version_index": 1,
+            "kind": "rewind",
+            "source": "hub",
+            "read_only": true,
+            "partial": false,
+            "item_count": 2,
+            "created_at": "2026-12-01T10:25:00Z",
+            "items": [
+              { "id": "u2_rewound#0", "seq": 3, "role": "user", "kind": "text", "text": "Rewound question" },
+              { "id": "a2_rewound#0", "seq": 4, "role": "assistant", "kind": "text", "text": "Rewound answer" }
+            ],
+            "feed": []
+          }
+        },
+        "selected_branch": {
+          "group_id": "bg_tail",
+          "branch_id": "br_tail"
+        }
+      },
+      "expected": {
+        "viewing_history": true,
+        "composer_read_only": true,
+        "banner": {
+          "version_index": 1,
+          "total": 2,
+          "return_version_index": 2
+        },
+        "visible_item_ids": ["u1#0", "a1#0", "u2_rewound#0", "a2_rewound#0"],
+        "visible_feed_ids": [],
+        "switchers": {},
+        "tail_disclosure": null
+      }
+    },
+    {
+      "name": "historical_branch_with_feed_cards_and_folded_work",
+      "description": "Assistant feed cards belonging to an archived branch stay hidden on the active branch and reappear alongside folded tool work when viewing version 1/2.",
+      "input": {
+        "active_items": [
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Compare hotels" },
+          { "id": "a1#0", "seq": 2, "role": "assistant", "kind": "text", "text": "Sure, which dates?" },
+          {
+            "id": "u2_v2#0",
+            "seq": 6,
+            "role": "user",
+            "kind": "text",
+            "text": "Next Saturday",
+            "branch_group": {
+              "group_id": "bg_feed",
+              "anchor_item_id": "a1#0",
+              "current_index": 2,
+              "total": 2,
+              "versions": [
+                {
+                  "branch_id": "br_feed_v1",
+                  "version_index": 1,
+                  "kind": "edit",
+                  "preview": "This Friday",
+                  "item_count": 3,
+                  "created_at": "2026-12-01T10:30:00Z",
+                  "source": "hub"
+                },
+                {
+                  "version_index": 2,
+                  "current": true,
+                  "item_id": "u2_v2#0",
+                  "preview": "Next Saturday"
+                }
+              ]
+            }
+          },
+          { "id": "a2_v2#0", "seq": 7, "role": "assistant", "kind": "text", "text": "Here are Saturday options." }
+        ],
+        "active_feed": [
+          { "id": "feed_prefix", "kind": "conclusion", "after_item_id": "a1#0", "title": "Search preferences" },
+          { "id": "feed_new", "kind": "view", "after_item_id": "a2_v2#0", "title": "Saturday hotels" }
+        ],
+        "tail_branches": [],
+        "branch_payloads": {
+          "br_feed_v1": {
+            "branch_id": "br_feed_v1",
+            "group_id": "bg_feed",
+            "anchor_item_id": "a1#0",
+            "replaced_item_id": "u2_v1#0",
+            "superseded_by_item_id": "u2_v2#0",
+            "version_index": 1,
+            "kind": "edit",
+            "source": "hub",
+            "read_only": true,
+            "partial": false,
+            "item_count": 3,
+            "created_at": "2026-12-01T10:30:00Z",
+            "items": [
+              { "id": "u2_v1#0", "seq": 3, "role": "user", "kind": "text", "text": "This Friday" },
+              { "id": "f_old#0", "seq": 4, "role": "assistant", "kind": "fold", "fold": { "calls": 2, "errors": 0 } },
+              { "id": "a2_v1#0", "seq": 5, "role": "assistant", "kind": "text", "text": "Here are Friday options." }
+            ],
+            "feed": [
+              { "id": "feed_old", "kind": "view", "after_item_id": "a2_v1#0", "title": "Friday hotels" }
+            ]
+          }
+        },
+        "selected_branch": {
+          "group_id": "bg_feed",
+          "branch_id": "br_feed_v1"
+        }
+      },
+      "expected": {
+        "viewing_history": true,
+        "composer_read_only": true,
+        "banner": {
+          "version_index": 1,
+          "total": 2,
+          "return_version_index": 2
+        },
+        "visible_item_ids": ["u1#0", "a1#0", "u2_v1#0", "f_old#0", "a2_v1#0"],
+        "visible_feed_ids": ["feed_prefix", "feed_old"],
+        "switchers": {
+          "u2_v1#0": {
+            "group_id": "bg_feed",
+            "current_index": 1,
+            "total": 2,
+            "can_prev": false,
+            "can_next": true
+          }
+        },
+        "tail_disclosure": null
+      }
+    }
+  ]
+}
