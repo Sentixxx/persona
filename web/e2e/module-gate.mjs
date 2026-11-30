@@ -6,9 +6,9 @@
 //   node web/e2e/module-gate.mjs <spec.json>
 //
 // spec: { base, token, phase, hub: "test" | "mock", expect: { <id>: true | false }, modules: { <id>: { entries, chunks } },
-//         shots, out, schemes: ["light", "dark"] }
+//         shots, out, schemes: ["light", "dark"], viewports?: [{ name, width, height }] }
 // An entry (scripts/ci/module-e2e.py MODULES): { name, hubs, page, ready, selector | text, opens?: { selector | text | url },
-// off_page?: { path, text }, off?: { kept: [{ name, selector | text, shows: [{ name, selector | text }] }],
+// off_page?: { path, text }, sidebar?: open the phone drawer before checking, off?: { kept: [{ name, selector | text, shows: [{ name, selector | text }] }],
 // hides: [{ name, selector | text }] } }. `off` is for data the user already has (#13430): with the module off each
 // kept item is still listed on the entry's page, opens, shows what it stored and none of the module's controls.
 // Writes { checks: [{ module, check, scheme, ok, detail }], hello, requested } to `out`.
@@ -23,6 +23,13 @@ const checks = [];
 const record = (module, check, scheme, ok, detail = "", warn = false) => checks.push({ module, check, scheme, ok: Boolean(ok), warn, detail: String(detail).slice(0, 400) });
 const hellos = {};
 const requestedByModule = {};
+const CORE_PAGES = [
+  { name: "overview", path: "/overview", ready: { selector: "main button[aria-label='Arrange Overview']" } },
+  { name: "inbox", path: "/inbox", ready: { selector: "main h1:text-is(\"Inbox\")" } },
+  { name: "knowledge", path: "/kb", ready: { selector: "main h1:text-is(\"Knowledge\")" } },
+  { name: "to-dos", path: "/todos", ready: { selector: "[data-testid='todos-list-column']" } },
+  { name: "settings-advanced", path: "/settings?tab=advanced", ready: { selector: "[data-settings-group='outward-confirmation']" } },
+];
 
 const locate = (page, e) => (e.selector ? page.locator(e.selector) : page.getByText(new RegExp(e.text, "i")));
 
@@ -35,10 +42,31 @@ async function visible(page, e, ms) {
   }
 }
 
+async function openPhoneSidebar(page) {
+  await page.getByRole("button", { name: /sidebar/i }).first().click();
+  try {
+    await page.waitForFunction(() => {
+      const el = document.querySelector("[data-sidebar-column]");
+      if (!el || el.closest("[inert]")) return false;
+      const r = el.getBoundingClientRect();
+      return r.left >= -1 && r.left < innerWidth && r.right > 0 && r.right <= innerWidth + 1;
+    }, null, { timeout: 10000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const browser = await chromium.launch();
 try {
-  for (const scheme of spec.schemes) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, colorScheme: scheme, reducedMotion: "reduce", locale: "en-US" });
+  const viewports = spec.viewports ?? [{ name: "desktop", width: 1280, height: 820 }];
+  const runs = spec.schemes.flatMap((colorScheme) => viewports.map((viewport) => ({
+    colorScheme,
+    viewport,
+    scheme: spec.viewports ? `${colorScheme}-${viewport.name}` : colorScheme,
+  })));
+  for (const { colorScheme, viewport, scheme } of runs) {
+    const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, hasTouch: viewport.width < 600, colorScheme, reducedMotion: "reduce", locale: "en-US" });
     await context.addInitScript(({ token }) => {
       localStorage.setItem("persona.token", token);
       localStorage.setItem("persona.language", "en");
@@ -80,10 +108,21 @@ try {
     record("core", "assistant page renders its composer", scheme, composer, page.url());
     await page.waitForTimeout(1500);
     await shot("assistant");
-    await go("/agents");
+    if (viewport.width < 600) {
+      record("core", "the phone sidebar opens on screen", scheme, await openPhoneSidebar(page), page.url());
+      await shot("sidebar");
+    }
+    const agentsHello = await go("/agents");
     const agents = await visible(page, { selector: "main" }, 20000) && (await page.locator("main").first().innerText()).includes("Agents");
-    record("core", "agents page renders", scheme, agents, page.url());
+    record("core", "agents page gets its hello and renders", scheme, agentsHello && agents, page.url());
     await shot("agents");
+    for (const p of CORE_PAGES) {
+      const navigated = await go(p.path);
+      const ready = await visible(page, p.ready, 20000);
+      const missing = await visible(page, { text: "^Page not found$" }, 1000);
+      record("core", `${p.name} page gets its hello and renders its own content`, scheme, navigated && ready && !missing, page.url());
+      await shot(`core-${p.name}`);
+    }
     const features = hello?.features ?? [];
     hellos[scheme] = features.filter((f) => f === "modules" || f.startsWith("module."));
     record("core", "the browser got a hello", scheme, Boolean(hello), hello ? `${features.length} features` : "no hello frame");
@@ -96,9 +135,12 @@ try {
       else record(id, `hello ${on ? "has" : "lacks"} module.${id}, marker ${marker ? "there" : "missing"}`, scheme, flag === on && (marker || spec.hub === "mock"), `marker ${marker}, flag ${flag}`);
       for (const e of m.entries.filter((e) => e.hubs.includes(spec.hub))) {
         await go(e.page);
+        let phoneSidebar = true;
+        if (viewport.width < 600 && e.sidebar) phoneSidebar = await openPhoneSidebar(page);
         const ready = await visible(page, e.ready, 30000);
-        record(id, `${e.name}: its page renders`, scheme, ready, e.page);
-        const there = await visible(page, e, on || e.off ? 15000 : 4000);
+        record(id, `${e.name}: its page renders`, scheme, ready && phoneSidebar, e.page);
+        const visibleEntry = await visible(page, e, on || e.off ? 15000 : 4000);
+        const there = visibleEntry && phoneSidebar;
         // An entry with `off` is the user's data: it stays while the module is off (checked item by item below).
         if (on || !e.off) record(id, `${e.name} ${on ? "present" : "absent"}`, scheme, there === on, `${e.selector ?? e.text} on ${e.page}`);
         await shot(`${id}-${e.name.replace(/\W+/g, "-")}`);

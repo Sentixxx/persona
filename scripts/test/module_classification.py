@@ -114,7 +114,7 @@ def inventory(files, settings_text):
           if f.endswith(".go") and (f.startswith("server/") or f.startswith("sdk/go/")) and "testdata" not in f.split("/")}
     apple = {d for d in dirs if re.fullmatch(r"apple/[^/]+", d) and d not in ("apple/Persona", "apple/Packages")}
     apple |= {d for d in dirs if re.fullmatch(r"apple/(Persona|Packages)/[^/]+", d)}
-    web = {d for d in dirs if re.fullmatch(r"web/src/[^/]+(/[^/]+)?", d)}
+    web = {d for d in dirs if d.startswith("web/src/")}
     return {"go": go, "apple": apple, "gradle": set(gradle_projects(settings_text)), "web": web}, dirs
 
 
