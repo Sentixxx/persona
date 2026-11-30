@@ -56,10 +56,10 @@ export function firstAndCurrent<T>(list: readonly T[], n: number, isCurrent: (x:
   return current ? [...first, current] : first;
 }
 
-/** Minimal Core page entries under Persona, in sidebar order.
+/** Built-in page entries under Persona, in sidebar order (Assistant, Overview, Inbox, Messages, Todos, Routines, Machines, Settings).
  *  Enabled feature modules' pages (core/module-host.ts navItems) insert right after the page each names (`after`),
  *  and extensions' nav_page entries go right before Settings. */
-export const NAV_PAGES = ["machines", "terminal", "settings"] as const;
+export const NAV_PAGES = ["home", "inbox", "messages", "todos", "routines", "machines", "terminal", "settings"] as const;
 
 /**
  * Where the page goes when another assistant becomes the current one (the sidebar's switcher): a page about one thing

@@ -20,6 +20,11 @@ const KEY = "persona.sidebar-icons";
  * (core/module-host.ts ModuleNavItem.color; the health module's is pink).
  */
 export const BUILTIN_PAGE_COLORS: Record<Exclude<(typeof NAV_PAGES)[number], "terminal">, UIColor> = {
+  home: "amber",
+  inbox: "orange",
+  messages: "green",
+  todos: "blue",
+  routines: "purple",
   machines: "teal",
   settings: "gray",
 };

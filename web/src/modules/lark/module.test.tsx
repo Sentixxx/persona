@@ -66,14 +66,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("optional lark module in minimal core", () => {
-  it("keeps pruned non-core pages out of the sidebar even if messages.home is toggled", async () => {
+describe("optional lark module", () => {
+  it("shows Messages in the sidebar when messages.home is enabled without loading the optional lark module", async () => {
     registerModule(counted());
     await sidebar();
+    expect(links()).not.toContain(MESSAGES());
     act(() => setMessagesHome(true));
     await flush();
-    expect(links()).not.toContain(MESSAGES());
-    expect(host.querySelector('a[href="/messages"]')).toBeNull();
+    expect(links()).toContain(MESSAGES());
+    expect(host.querySelector('a[href="/messages"]')).not.toBeNull();
     expect(chunk).not.toHaveBeenCalled();
     expect(catalog).not.toHaveBeenCalled();
   });

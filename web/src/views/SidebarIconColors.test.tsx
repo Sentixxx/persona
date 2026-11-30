@@ -41,7 +41,14 @@ const link = (label: string) => [...host.querySelectorAll<HTMLAnchorElement>("a"
 const iconBox = (label: string) => link(label).querySelector("svg")!.parentElement as HTMLElement;
 // Minimal core built-in pages' colors.
 const PAGE_COLORS = { ...BUILTIN_PAGE_COLORS } as const;
-const BUILT_IN: Record<string, keyof typeof PAGE_COLORS> = { 机器: "machines", 设置: "settings" };
+const BUILT_IN: Record<string, keyof typeof PAGE_COLORS> = {
+  总览: "home",
+  收件箱: "inbox",
+  待办: "todos",
+  定时任务: "routines",
+  机器: "machines",
+  设置: "settings",
+};
 const hues = () => [...host.querySelectorAll<HTMLElement>("[style]")].map((el) => el.style.color).filter((c) => c.includes("--hue-"));
 
 function DrawerPages({ active = "machines" }: { active?: string }) {
@@ -143,8 +150,16 @@ describe("Colored", () => {
     expect(iconBox("Odd").hasAttribute("style")).toBe(false);
   });
 
-  it("assigns distinct non-red colors to every minimal core built-in page", () => {
-    expect([BUILTIN_PAGE_COLORS.machines, BUILTIN_PAGE_COLORS.settings]).toEqual(["teal", "gray"]);
+  it("assigns distinct non-red colors to every built-in page", () => {
+    expect([
+      BUILTIN_PAGE_COLORS.home,
+      BUILTIN_PAGE_COLORS.inbox,
+      BUILTIN_PAGE_COLORS.messages,
+      BUILTIN_PAGE_COLORS.todos,
+      BUILTIN_PAGE_COLORS.routines,
+      BUILTIN_PAGE_COLORS.machines,
+      BUILTIN_PAGE_COLORS.settings,
+    ]).toEqual(["amber", "orange", "green", "blue", "purple", "teal", "gray"]);
     const colors = Object.values(BUILTIN_PAGE_COLORS);
     expect(new Set(colors).size).toBe(colors.length);
     expect(colors).not.toContain("red");

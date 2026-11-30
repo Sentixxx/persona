@@ -468,8 +468,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
         {sections
           .filter((g) => (g.id ? g.pages.length > 0 : !narrow))
           .map((g, i) => <PageGroup showHubNotice={active} key={g.id || "pages"} group={g} more={g.id ? [] : more} first={i === 0 && !narrow} reg={reg} hover={hover} activeKey={activeKey} go={go} />)}
-        {/* Minimal Persona Core sidebar: consolidated around Assistant + multi-level Sessions + infrastructure (Machines/Settings). */}
-        {false && chats && (
+        {chats && (
           <Section
             top
             title={t("sidebar.persona_chats")}
@@ -532,7 +531,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           </Section>
         )}
 
-        {false && <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />}
+        <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />
 
         {false && active && (workBrowserReady ? <PendingAgents route={route} reg={reg} hover={hover} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} />
           : !(narrow && route.name === "agent-list") && <AgentsBlock reg={reg} hover={hover} activeKey={activeKey} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} workspaceActions={workspaceActions} foldable />)}

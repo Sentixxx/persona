@@ -22,7 +22,8 @@ import { setTheme, useTheme, type Theme } from "./theme";
 import { Group, Row, Pill, RowConfirm, SettingsHint, Switch } from "./settings/SettingsParts";
 import { SettingsChapter, SettingsTocLayout } from "./settings/SettingsToc";
 import { LanguageRow } from "./settings/LanguageRow";
-import { AgentIconStyleRows, FontRows, PhoneNavRow, SidebarIconsRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker } from "./settings/LookSettings";
+import { AgentIconStyleRows, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker } from "./settings/LookSettings";
+import { setNeedsYouAutoOpen, useNeedsYouAutoOpen } from "../lib/needs-you-auto-open";
 import { setReplyMotionEnabled, useReplyMotionSetting } from "../ui/stream/motion";
 import { setConfirmationEnabled, useApprovalConfirmation } from "../lib/approval-confirmation";
 import { HubList } from "./Hubs";
@@ -36,8 +37,11 @@ import { ChannelAliasNote, ChannelAliasPill, launcherWriteFailed } from "./setti
 import { HiddenAgentDirs } from "./settings/HiddenAgentDirs";
 import { HerdrSessions } from "./settings/HerdrSessions";
 import { AgentSettings } from "./settings/AgentSettings";
+import { SidebarPagesGroup } from "./settings/SidebarPages";
+import { StartPageGroup } from "./settings/StartPage";
 import { AssistantSettings } from "./settings/AssistantSettings";
 import { PersonaPicker } from "./assistant/PersonaPicker";
+import { TriageSettings } from "./settings/TriageSettings";
 import { ShortcutSettings } from "./settings/ShortcutSettings";
 import { NotificationSettings } from "./settings/NotificationSettings";
 import { DevModeRows } from "./settings/DevModeSettings";
@@ -553,7 +557,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               {advancedChild && !phone && (
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
-              {tab === "persona" && <AssistantProfile manager={linkedManager} />}
+              {tab === "persona" && <AssistantProfile manager={linkedManager} onTriageModel={() => pick("models", "agent.triage", "model-config")} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
                   <PersonaPicker onExtensions={() => pick("extensions")} />
@@ -992,6 +996,7 @@ function Appearance() {
 }
 
 function General() {
+  const autoOpenNeedsYou = useNeedsYouAutoOpen();
   const replyMotion = useReplyMotionSetting();
   const features = moduleFeaturesSource();
 
@@ -1003,7 +1008,14 @@ function General() {
           <Row label={t("settings.reply_motion")} hint={t("settings.reply_motion_hint")} wrapHint anchor="reply-motion">
             <Switch on={replyMotion} onChange={setReplyMotionEnabled} label={t("settings.reply_motion")} />
           </Row>
+          <RecentChatsRow />
+          <Row label={t("settings.needs_you_auto_open")} hint={t("settings.needs_you_auto_open_hint")} wrapHint stackOnNarrow anchor="needs-you-auto-open">
+            <Switch on={autoOpenNeedsYou} onChange={setNeedsYouAutoOpen} label={t("settings.needs_you_auto_open")} />
+          </Row>
         </Group>
+
+        <StartPageGroup />
+        <SidebarPagesGroup />
       </SettingsChapter>
 
       {features && (
@@ -1051,9 +1063,14 @@ function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
   );
 }
 
-/** Minimal Core assistant profile (without pruned inbox/todo triage settings). */
-function AssistantProfile({ manager }: { manager?: string }) {
-  return <AssistantSettings bare manager={manager} />;
+/** The assistant's profile (About me, memory, skills, supervision rules, and session triage). */
+function AssistantProfile({ onTriageModel, manager }: { onTriageModel: () => void; manager?: string }) {
+  return (
+    <>
+      <AssistantSettings bare manager={manager} />
+      <TriageSettings onModel={onTriageModel} />
+    </>
+  );
 }
 
 /** Settings › General's line under "Runs on": the computer by name; none yet ("" from the hub) says so; nothing before it is read. */
