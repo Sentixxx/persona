@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -245,6 +244,7 @@ func TestChatTitleUsesCacheAndHonorsVisibilityBoundary(t *testing.T) {
 }
 
 func TestChatTitleClassifiesChatTypeAndBlocksConcurrentExclusionTOCTOU(t *testing.T) {
+	requirePOSIXThreadTest(t)
 	dir := t.TempDir()
 
 	// 1. ChatType="p2p" with empty ChatMode must classify as dm via directChatType
@@ -275,10 +275,10 @@ func TestChatTitleClassifiesChatTypeAndBlocksConcurrentExclusionTOCTOU(t *testin
 	//    re-verified after GetChat returns (no TOCTOU metadata leak).
 	readyFIFO := filepath.Join(dir, "ready.fifo")
 	goFIFO := filepath.Join(dir, "go.fifo")
-	if err := syscall.Mkfifo(readyFIFO, 0600); err != nil {
+	if err := makeThreadTestFIFO(readyFIFO); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(goFIFO, 0600); err != nil {
+	if err := makeThreadTestFIFO(goFIFO); err != nil {
 		t.Fatal(err)
 	}
 	raceBin := filepath.Join(dir, "fake-toctou.sh")
