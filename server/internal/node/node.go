@@ -191,6 +191,8 @@ type Node struct {
 	agyShown map[string]agyShown
 	// agyStopped: agy conversation -> the pane the user closed or stopped it in, and when (agystopped.go).
 	agyStopped map[string]agyStop
+	// agyCompactions holds checkpoint cursors. Each cursor is accessed under its session's typing lock.
+	agyCompactions map[string]*agyCompactionCursor
 	// projectGlobs counts globProjects calls, each a read of every projects directory: one per row looked up again
 	// was a few hundred a list on a computer with many parked sessions, past the half minute a found path is trusted for.
 	projectGlobs  atomic.Int64

@@ -182,6 +182,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	}
 	var agyChannel *agyChannelSpec
 	isAgy := h.agent() == agyAgent
+	localAgy := isAgy && localAgyCompactionRuntime(h)
 	if isAgy {
 		var err error
 		agyChannel, err = n.agyChannelFor(ctx, launcher)
@@ -240,6 +241,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			mode = s.PermissionMode
 		}
 		id = s.SessionID
+		if localAgy && id != "" {
+			defer n.typing.lock(id)()
+		}
 		if id == "" {
 			releaseEnv()
 		} else {
@@ -273,6 +277,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	}
 	n.persistModes(id, mode, pickedEffort, modeExplicit)
 	if !hasInput {
+		if localAgy && startedNew {
+			n.observeAgyCompactionsLocked(id, true)
+		}
 		awaitList(n.notifySessionsSoon())
 		return id, nil
 	}
@@ -280,6 +287,11 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if err := n.agyIdleCompactBeforeInput(ctx, h, id, text, images, true, true); err != nil {
 			return "", err
 		}
+	}
+	var agyCompaction *agyCompactionCursor
+	if localAgy {
+		agyCompaction = n.observeAgyCompactionsLocked(id, startedNew)
+		defer n.observeAgyCompactionsLocked(id, false)
 	}
 	// A message that is only a slash command goes on its own: with the context block in front, an agent that runs its own
 	// commands (Antigravity's /compact) takes the line for plain text, records it as `/compact/compact` and runs nothing.
@@ -393,7 +405,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if compactCommand {
 		// The runtime summarizes the conversation: the blocks it was told are gone, so the next message tells it everything
 		// again, as after Persona's own compaction.
-		n.contextCompacted(id)
+		n.explicitRuntimeContextCompacted(id, agyCompaction)
 	}
 	awaitList(n.notifySessionsSoon()) // as a Claude conversation's send: not the whole list's time
 	return id, nil

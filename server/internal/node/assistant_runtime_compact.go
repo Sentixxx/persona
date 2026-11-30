@@ -74,6 +74,11 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	if err != nil {
 		return nil, err
 	}
+	var agyCompaction *agyCompactionCursor
+	if isAssistant && localAgyCompactionRuntime(host) {
+		agyCompaction = n.observeAgyCompactionsLocked(id, false)
+		defer n.observeAgyCompactionsLocked(id, false)
+	}
 	n.publishSessionsSoon()
 	params := map[string]any{"session_id": id, "text": "/compact"}
 	if isAssistant {
@@ -101,7 +106,7 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 		n.publishSessionsSoon()
 	}
 	if isAssistant {
-		n.contextCompacted(id)
+		n.explicitRuntimeContextCompacted(id, agyCompaction)
 	}
 	if reply.Queued {
 		const message = "Compaction was queued, so its completion could not be tracked."

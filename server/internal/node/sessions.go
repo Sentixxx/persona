@@ -468,7 +468,8 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			continue
 		}
 		n.decorateState(s, false)
-		if n.runtimeAssistant(s.SessionID) { // the assistant keeps its mode (assistant_runtime.go)
+		isAssistant := n.runtimeAssistant(s.SessionID)
+		if isAssistant { // the assistant keeps its mode (assistant_runtime.go)
 			if m := n.assistantModeOf(s.SessionID); m != "" {
 				s.PermissionMode = m
 			}
@@ -493,6 +494,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				s.SetAliases(aliases)
 			}
 		} else if s.Agent == agyAgent {
+			if !s.IsSubagent {
+				n.refreshAgyCompactions(s.SessionID, isAssistant)
+			}
 			n.resolveAgyContextWindow(s)
 			if s.SourceInstanceID == agyRuntimeID {
 				agyBackgroundTasks{running: s.Background, ended: s.BackgroundEnded()}.apply(s)

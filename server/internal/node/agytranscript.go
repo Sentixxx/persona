@@ -87,6 +87,8 @@ type agyTranscriptUsage struct {
 	contextWindow int
 	outputTokens  int
 	compactions   int
+	checkpoints   []agyCheckpoint // folded transcript identities, populated by extractAgyUsage
+	lastInput     string          // last ordinary user input's step key, populated by extractAgyUsage
 	turns         int
 	compacted     bool
 	hasUsage      bool

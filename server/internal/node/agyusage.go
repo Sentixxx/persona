@@ -167,15 +167,18 @@ func (u *agyTranscriptUsage) observePlanner(step agyStep) (proto.TokenUsage, boo
 // keeps the first message the user typed.
 func extractAgyUsage(steps []agyStep) agyTranscriptUsage {
 	var u agyTranscriptUsage
+	explicitCompact := false
 	for _, step := range steps {
 		u.observeContextStep(step)
 		switch step.Type {
 		case "USER_INPUT":
 			if step.Source == "" || step.Source == "USER_EXPLICIT" {
 				text := agyUserText(step.Content)
-				if isAgyCompactCommand(text) {
+				explicitCompact = isAgyCompactCommand(text)
+				if explicitCompact {
 					break
 				}
+				u.lastInput = step.key
 				u.turns++
 				if u.first == "" {
 					u.first = text
@@ -183,6 +186,8 @@ func extractAgyUsage(steps []agyStep) agyTranscriptUsage {
 			}
 		case "CHECKPOINT":
 			u.observeCheckpoint()
+			u.checkpoints = append(u.checkpoints, agyCheckpoint{key: step.key, afterInput: u.lastInput, explicit: explicitCompact})
+			explicitCompact = false
 		case "PLANNER_RESPONSE":
 			u.observePlanner(step)
 		}
