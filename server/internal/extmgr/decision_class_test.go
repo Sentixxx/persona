@@ -121,3 +121,15 @@ func TestAnswerComputerElicitStampsInPersonDecisionClass(t *testing.T) {
 		t.Fatalf("AnswerComputerElicit DecisionClass = %q, want %q (card=%+v)", seen.DecisionClass, proto.DecisionInPerson, seen)
 	}
 }
+
+func TestExtensionSelfSettingsStampsOwnerKnows(t *testing.T) {
+	if got := proto.SettingDecisionClass("extension.enkeep-memory", "set", false); got != proto.DecisionOwnerKnows {
+		t.Fatalf("extension.enkeep-memory SettingDecisionClass = %q, want %q", got, proto.DecisionOwnerKnows)
+	}
+	if got := proto.SettingDecisionClass("mail.accounts", "add", true); got != proto.DecisionInPerson {
+		t.Fatalf("mail.accounts add SettingDecisionClass = %q, want %q", got, proto.DecisionInPerson)
+	}
+	if got := proto.SettingDecisionClass("mail.accounts", "remove", false); got != proto.DecisionIrreversible {
+		t.Fatalf("mail.accounts remove SettingDecisionClass = %q, want %q", got, proto.DecisionIrreversible)
+	}
+}

@@ -388,6 +388,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 		if name := personaToolTitle(l, ix.ToolName, nil); name != ix.ToolTitle {
 			ix.ToolNameTitle = name // the tool alone, for what Always covers: no report's kind
 		}
+		ix.DecisionClass = permissionDecisionClass(ix)
 	}
 	ix.Detachable = ix.Detachable && ix.Kind == proto.IxPermission && ix.SessionID != "" && inAssistant &&
 		len(ix.ToolInput) > 0 && ix.ExecutionCwd != ""

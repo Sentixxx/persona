@@ -169,13 +169,18 @@ func userScreen(ix proto.Interaction) string {
 	return ""
 }
 
-// screenDecisionClass classifies a hub-parsed terminal dialog (createScreenInteraction) that userScreen
-// reserves for the owner into its trusted decision class, or "" when a supervisor may handle it or the
-// screen has no parsed dialog.
+// screenDecisionClass classifies a hub-produced terminal screen card (createScreenInteraction) that
+// stays with the owner — either because a supervisor cannot read or answer it (!supervisedScreen: unparsed
+// raw terminal screens, free-text-only prompts, or private screens) or because userScreen reserves the parsed
+// dialog for the owner — into its trusted DecisionClass. Ordinary parsed dialogs supervisors decide on
+// return "" so they keep their supervisor route; secrets and forms return "" so they keep agent_secret_form.
 func screenDecisionClass(ix proto.Interaction) proto.DecisionClass {
-	d := ix.Dialog
-	if d == nil || ix.Secret || len(ix.Fields) > 0 {
+	if ix.Kind != proto.IxScreen || secretOrForm(ix) {
 		return ""
+	}
+	d := ix.Dialog
+	if d == nil {
+		return proto.DecisionInPerson
 	}
 	for _, o := range d.Options {
 		label := strings.ToLower(strings.TrimSpace(o.Label))
@@ -189,6 +194,18 @@ func screenDecisionClass(ix proto.Interaction) proto.DecisionClass {
 		return proto.DecisionIrreversible
 	}
 	text := strings.ToLower(strings.Join([]string{d.Question, d.Command, d.Description}, "\n"))
+	if class := approvalWordsDecisionClass(text); class.Valid() {
+		return class
+	}
+	if !supervisedScreen(ix) {
+		return proto.DecisionInPerson
+	}
+	return ""
+}
+
+// approvalWordsDecisionClass maps the owner-decision risk words shared by userScreen and userApproval
+// to their trusted DecisionClass (money, irreversible, or outward), or "" when none match.
+func approvalWordsDecisionClass(text string) proto.DecisionClass {
 	for _, w := range []string{"购买", "付费", "续费", "充值"} { // i18n-ignore: matched against the card
 		if strings.Contains(text, w) {
 			return proto.DecisionMoney
@@ -887,6 +904,28 @@ func userApproval(ix proto.Interaction) string {
 		return fmt.Sprintf("would send, reply or comment in the user's name, spend money or delete (%s)", strings.Join(hit, ", "))
 	}
 	return ""
+}
+
+// permissionDecisionClass classifies a node- or Codex-originated permission card that userApproval
+// reserves for the owner (by tool action verb or owner-decision risk word) into its trusted six-class
+// DecisionClass. Ordinary execution permissions, local file edits, Skill loads, secrets/forms, and
+// already-marked OutwardWrite/OwnerProposal cards return "" so routing and existing sources stay unchanged.
+func permissionDecisionClass(ix proto.Interaction) proto.DecisionClass {
+	if ix.Kind != proto.IxPermission || secretOrForm(ix) || ix.OutwardWrite || ix.Elicitation != nil ||
+		ix.OwnerProposal || ix.ApprovalBatchID != "" || ix.ToolName == proto.SecretHandoffTool {
+		return ""
+	}
+	if ix.ToolName == "Skill" || localFileEditPermission(ix) {
+		return ""
+	}
+	if verb := connector.WriteVerb(ix.ToolName); slices.Contains(outboundVerbs, verb) || slices.Contains(userApprovalActionVerbs, verb) {
+		if class := proto.ConnectorVerbDecisionClass(verb); class.Valid() {
+			return class
+		}
+	}
+	text := strings.ToLower(strings.Join([]string{ix.ToolName, ix.ToolTitle, ix.Summary, ix.Reason, ix.Plan, ix.EditableText,
+		string(ix.ToolInput)}, "\n"))
+	return approvalWordsDecisionClass(text)
 }
 
 // answeredApproval allows (or denies) permission or plan card ix of task todo for its supervisor, conversation self,

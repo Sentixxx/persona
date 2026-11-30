@@ -127,6 +127,7 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 	defer s.standingMu.Unlock()
 	now, lang := time.Now().UTC(), s.lang(ctx)
 	var summary string
+	var decisionClass proto.DecisionClass
 	if proposal.Privacy != "" {
 		if proposal.Scope != nil || proposal.Identity != "" || !validOutboundPrivacyMode(proposal.Privacy) {
 			return ix, errors.New("invalid outbound privacy setting proposal")
@@ -137,6 +138,7 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 		}
 		proposal.Before = before
 		summary = outboundPrivacyChange(lang, before, proposal.Privacy)
+		decisionClass = proto.SettingDecisionClass(outboundPrivacyKey, "set", false)
 	} else if proposal.Scope == nil {
 		if !validMessageIdentity(proposal.Identity) {
 			return ix, errors.New("identity must be bot or user")
@@ -147,6 +149,7 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 		}
 		proposal.Before = before
 		summary = i18n.T(lang, "assistant-outbound.identity_change", i18n.Args{"identity": i18n.T(lang, "assistant-outbound."+proposal.Identity)})
+		decisionClass = proto.SettingDecisionClass(outboundIdentityKey, "set", false)
 	} else {
 		before, err := s.standingAuthorizations(ctx)
 		if err != nil {
@@ -156,6 +159,7 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 			return ix, err
 		}
 		summary = messageScopeText(lang, *proposal.Scope)
+		decisionClass = proto.DecisionOutward
 	}
 	raw, err := json.Marshal(proposal)
 	if err != nil {
@@ -178,7 +182,7 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 	}
 	ix = s.ownCard(ctx, proto.Interaction{ID: outboundSettingsCardPrefix + rand.Text(),
 		Kind: proto.IxPermission, ToolName: "persona_settings", SessionTitle: "Persona", Summary: summary,
-		ToolInput: raw, CreatedAt: now, ExpiresAt: now.Add(outboundSettingsCardTTL), Resumable: true})
+		ToolInput: raw, DecisionClass: decisionClass, CreatedAt: now, ExpiresAt: now.Add(outboundSettingsCardTTL), Resumable: true})
 	if err := st.InsertInteraction(ctx, ix); err != nil {
 		return proto.Interaction{}, err
 	}
