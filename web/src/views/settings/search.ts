@@ -174,7 +174,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "notifications", group: t("settings-notifications.system_title"), anchor: "system" },
   { tab: "notifications", group: t("settings-notifications.system"), anchor: "notify-system" },
   { tab: "notifications", group: t("settings-notifications.system_always"), anchor: "notify-system-always" },
-  { tab: "notifications", group: t("settings-notifications.webpush"), hint: words(t("settings-notifications.webpush_title"), t("settings-notifications.webpush_test_label")), anchor: "web-push" },
+  { tab: "notifications", group: t("settings-notifications.webpush_title"), hint: t("settings-notifications.webpush_test_label"), anchor: "system" },
   { tab: "notifications", group: t("settings-notifications.sound"), anchor: "notify-sound" },
   { tab: "notifications", group: t("settings-notifications.input"), anchor: "notify-input" },
   { tab: "notifications", group: t("settings-notifications.done_title"), anchor: "done" },

@@ -69,14 +69,18 @@ class WebPushMock(unittest.TestCase):
         st = call("GET", "/api/v1/push/web/web-3")[2]
         self.assertEqual((st["status"], "failed_at" in st), (410, True))
 
+    def test_optional_shell_reads_stay_on_the_loopback_hub(self):
+        self.assertEqual(call("GET", "/api/v1/workspace-board/settings"), (True, 200, {"enabled": False, "can_write": False}))
+        self.assertEqual(call("GET", "/api/v1/settings/web-fonts"), (True, 200, {}))
+
     def test_an_older_hub_answers_none_of_it(self):
         with mock.patch.dict(os.environ, {"MOCK_WEB_PUSH": ""}):
             self.assertEqual(call("GET", "/api/v1/push/web"), (False, None, None))
 
     def test_services_by_host(self):
-        self.assertEqual([m.service(h) for h in ("fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com",
+        self.assertEqual([m.service(h) for h in ("fcm.googleapis.com", "jmt17.google.com", "updates.push.services.mozilla.com", "web.push.apple.com",
                                                  "wns2-par02p.notify.windows.com", "notfcm.googleapis.com")],
-                         ["FCM", "Mozilla", "Apple", "Windows", ""])
+                         ["FCM", "FCM", "Mozilla", "Apple", "Windows", ""])
 
 
 if __name__ == "__main__":

@@ -1,14 +1,14 @@
-// End-to-end check of Web Push (#7459, docs/web/web.md "Web Push") in a real Chrome, as the user does it: Settings ›
-// Notifications › "Notify this browser when Persona is closed" subscribes the browser at its real push service (FCM)
-// with the hub's key and hands the hub the subscription; Send Test; a push the service worker gets shows as the hub's
-// message says, under the page's tag, opening the conversation; a pushed notification whose event is over goes once a
-// page opens; turning it off unsubscribes. --live also has the Go sender (server/internal/webpush TestLiveDelivery)
-// push one through FCM and waits for the service worker to show it.
+// End-to-end check of unified Browser notifications and Web Push (#18024, #7459, docs/web/web.md "Web Push") in a real
+// Chrome, as the user does it: Settings › Notifications › "Browser notifications" turns on local notifications and
+// subscribes the browser at its real push service (FCM) with the hub's key; Send Test; a push the service worker gets
+// shows as the hub's message says, under the page's tag, opening the conversation; a pushed notification whose event is
+// over goes once a page opens; turning the same switch off unsubscribes. --live also has the Go sender
+// (server/internal/webpush TestLiveDelivery) push one through FCM and waits for the service worker to show it.
 //
 // Needs the built web app (Vite's dev server registers no service worker), the fake hub with MOCK_WEB_PUSH=1, and
 // Chrome (Edge with --channel msedge, any Chromium through --executable):
 //
-//   MOCK_WEB_PUSH=1 PORT=18799 python3 scripts/mock/mock_hub.py &
+//   MOCK_WEB_PUSH=1 MOCK_HUB_UPDATE=current MOCK_SPACES=1 MOCK_TASKS=1 PORT=18799 python3 scripts/mock/mock_hub.py &
 //   (cd web && npm run build && PERSONA_HUB_URL=http://127.0.0.1:18799 npx vite preview --host 127.0.0.1 --port 5799 --strictPort &)
 //   node web/e2e/web-push.mjs http://127.0.0.1:5799 --hub http://127.0.0.1:18799 [--shots <dir>] [--live <server dir>]
 //
@@ -87,7 +87,21 @@ await ctx.addInitScript(() => localStorage.setItem("persona.language", "en"));
 const page = ctx.pages()[0] ?? (await ctx.newPage());
 page.setDefaultTimeout(20000);
 const errors = [];
-page.on("pageerror", (e) => errors.push(e.message));
+page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+page.on("console", (msg) => { if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`); });
+page.on("response", (response) => {
+  if (response.status() >= 400) errors.push(`HTTP ${response.status()}: ${response.url()}`);
+});
+const browserFailure = async (e) => {
+  console.log(`FAIL browser driver: ${e?.stack ?? e}`);
+  console.log(`browser errors: ${errors.join(" | ") || "none"}`);
+  console.log(`page text: ${(await page.locator("body").innerText().catch(() => "unavailable")).slice(0, 12000)}`);
+  if (shots) await page.screenshot({ path: join(shots, "failure.png") }).catch(() => {});
+  cleanup();
+  process.exit(1);
+};
+process.once("uncaughtException", browserFailure);
+process.once("unhandledRejection", browserFailure);
 
 const theme = async (scheme) => {
   await page.emulateMedia({ colorScheme: scheme });
@@ -96,11 +110,11 @@ const theme = async (scheme) => {
 const shot = async (name) => {
   if (!shots) return;
   await page.waitForTimeout(400);
-  const group = page.locator('[data-settings-group="web-push"]');
+  const group = page.locator('[data-settings-group="system"]');
   if (await group.count()) await group.scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(shots, `${name}.png`) });
 };
-const toggle = () => page.getByRole("switch", { name: "Notify this browser" });
+const toggle = () => page.getByRole("switch", { name: "Browser notifications", exact: true });
 const hint = (text) => page.getByText(text, { exact: false }).first().waitFor({ state: "visible" });
 const notifications = () =>
   page.evaluate(async () =>
@@ -123,9 +137,10 @@ await page.goto(`${base}/settings?tab=notifications`);
 await page.waitForFunction(() => navigator.serviceWorker?.controller, null, { timeout: 20000 }).catch(() => page.reload());
 await page.waitForFunction(() => navigator.serviceWorker?.controller, null, { timeout: 20000 }).catch(() => fail("the service worker never took the page (is this the built app, not Vite's dev server?)"));
 await toggle().waitFor({ state: "visible" });
-await hint("Cards, finished turns and alerts reach this browser even when no Persona page is open.");
-if ((await toggle().getAttribute("aria-checked")) !== "false") fail("Web Push is on before it was turned on");
-ok("Settings › Notifications offers Web Push, off");
+await hint("Your browser asks for permission when you turn this on");
+if ((await toggle().getAttribute("aria-checked")) !== "false") fail("Browser notifications are on before they were turned on");
+if (await page.getByRole("switch", { name: "Notify this browser" }).count()) fail("the retired Web Push switch is still rendered");
+ok("Settings › Notifications has one unified Browser notifications switch, off");
 await shot("wide-light-1-off");
 
 // On: the browser subscribes at its push service with the hub's key, and the hub gets it.
@@ -134,7 +149,8 @@ await hint("On, through FCM.");
 const device = await page.evaluate(() => localStorage.getItem("persona.notifyDevice"));
 const sub = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.toJSON());
 const kept = (await hubGet("/mock/web_push")).subscriptions?.[device];
-if (!sub?.endpoint?.startsWith("https://fcm.googleapis.com/")) fail(`the browser has no FCM subscription: ${JSON.stringify(sub)}`);
+const endpointHost = sub?.endpoint ? new URL(sub.endpoint).hostname : "";
+if (!["fcm.googleapis.com", "jmt17.google.com"].includes(endpointHost)) fail(`the browser has no FCM subscription: ${JSON.stringify(sub)}`);
 if (!kept || kept.endpoint !== sub.endpoint || kept.key !== VAPID.public || kept.locale !== "en" || !kept.features?.includes("elicitation") || !/^Chrome · /.test(kept.browser))
   fail(`the hub got ${JSON.stringify(kept)} for ${device}`);
 ok(`turning it on subscribes at FCM with the hub's key; the hub has it (${kept.browser}, en)`);
@@ -197,7 +213,7 @@ if (live) {
   if (/answered 410/.test(out)) {
     console.log("    FCM said the new subscription is gone (410); subscribing again");
     await toggle().click();
-    await hint("Cards, finished turns and alerts reach this browser even when no Persona page is open.");
+    await waitFor("the unified switch to turn off", async () => (await toggle().getAttribute("aria-checked")) === "false");
     await toggle().click();
     await hint("On, through FCM.");
     const again = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.toJSON());
@@ -210,6 +226,10 @@ if (live) {
 }
 
 await page.setViewportSize({ width: 390, height: 844 });
+await theme("light");
+await page.reload();
+await hint("On, through FCM.");
+await shot("phone-light-1-on");
 await theme("dark");
 await page.reload();
 await hint("On, through FCM.");
@@ -221,12 +241,12 @@ await shot("wide-dark-1-on");
 
 // Off: the hub forgets it, and the browser unsubscribes.
 await toggle().click();
-await hint("Cards, finished turns and alerts reach this browser even when no Persona page is open.");
+await waitFor("the unified switch to turn off", async () => (await toggle().getAttribute("aria-checked")) === "false");
 const after = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).pushManager.getSubscription())?.endpoint ?? null);
 if (after !== null || (await hubGet("/mock/web_push")).subscriptions?.[device]) fail(`turned off, the browser has ${after}, the hub ${JSON.stringify((await hubGet("/mock/web_push")).subscriptions?.[device])}`);
 ok("turning it off unsubscribes the browser and the hub forgets it");
 
-if (errors.length) fail(`page errors: ${errors.join(" | ")}`);
+if (errors.length) fail(`browser console/page errors: ${errors.join(" | ")}`);
 cleanup();
 console.log(`PASS web push: every check passed${live ? " (with a live push through FCM)" : ""}`);
 process.exit(0);

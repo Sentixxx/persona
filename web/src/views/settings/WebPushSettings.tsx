@@ -1,13 +1,11 @@
-// Settings › Notifications › When Persona is closed (#7459, docs/web/web.md "Web Push"): this browser's Web Push, off
-// until turned on here. What it needs is said in the row when the browser can't (https, the Home Screen app on iPhone
-// and iPad, not the desktop app), its state when it can (through which push service, the last delivery or failure),
-// and a test that shows a notification at once.
-import { useEffect, useState } from "react";
+// Settings › Notifications › Browser notifications (#18024): the closed-page delivery status and test that belong to the
+// unified switch in NotificationSettings. This component deliberately has no switch of its own. The browser subscribes
+// when that switch turns on where Web Push is supported; elsewhere these rows explain the local-only fallback (#7459).
 import { formatDate, t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { loadWebPush, sendTestPush, turnOffWebPush, turnOnWebPush, useWebPush, WebPushError, webPushSupport, type WebPushState, type WebPushSupport } from "../../lib/web-push";
+import { sendTestPush, type WebPushState, type WebPushSupport } from "../../lib/web-push";
 import { Button, toast } from "../../ui/atoms";
-import { Group, Pill, Row, Switch } from "./SettingsParts";
+import { Pill, Row } from "./SettingsParts";
 
 const SUPPORT_KEY: Record<Exclude<WebPushSupport, "ok">, string> = {
   "desktop-app": "settings-notifications.webpush_desktop_app",
@@ -19,15 +17,16 @@ const SUPPORT_KEY: Record<Exclude<WebPushSupport, "ok">, string> = {
 };
 
 type Permission = NotificationPermission | "unsupported";
-const currentPermission = (): Permission => (typeof Notification === "undefined" ? "unsupported" : Notification.permission);
 
-/** The row's second line: why it can't, or how it stands. */
+/** The closed-page row's second line: why it is unavailable, or how its subscription stands. */
 export function webPushHint(support: WebPushSupport, s: WebPushState, permission: Permission): string {
   if (support !== "ok") return t(SUPPORT_KEY[support]);
   if (s.hubMissing) return t("settings-notifications.webpush_old_hub");
   if (!s.loaded) return t("settings-notifications.webpush_loading");
   if (permission === "denied") return t("settings-notifications.webpush_denied");
   const st = s.status;
+  if (s.error && !st?.subscribed) return t("settings-notifications.webpush_auto_failed", { error: s.error });
+  if (s.working) return t("settings-notifications.webpush_loading");
   if (!st?.subscribed) return t("settings-notifications.webpush_off");
   if (st.failed_at) return t("settings-notifications.webpush_failed", { error: st.error ?? "" });
   if (st.current === false) return t("settings-notifications.webpush_renewing");
@@ -36,28 +35,9 @@ export function webPushHint(support: WebPushSupport, s: WebPushState, permission
   return t("settings-notifications.webpush_on", { service });
 }
 
-export function WebPushSettings() {
-  const [support] = useState(webPushSupport);
-  const s = useWebPush();
-  const [permission, setPermission] = useState(currentPermission);
-  useEffect(() => {
-    if (support === "ok") void loadWebPush();
-  }, [support]);
-
+export function WebPushSettings({ active, support, state: s, permission }: { active: boolean; support: WebPushSupport; state: WebPushState; permission: Permission }) {
   const on = !!s.status?.subscribed;
   const usable = support === "ok" && s.loaded && !s.hubMissing;
-
-  const toggle = async (next: boolean) => {
-    try {
-      if (next) await turnOnWebPush();
-      else await turnOffWebPush();
-    } catch (e) {
-      if (e instanceof WebPushError) toast(t(e.reason === "denied" ? "settings-notifications.webpush_denied" : "settings-notifications.webpush_no_worker"), "error");
-      else toast(t("settings-notifications.webpush_toggle_failed", { error: errorText(e) }), "error");
-    } finally {
-      setPermission(currentPermission());
-    }
-  };
 
   const test = async () => {
     try {
@@ -68,17 +48,11 @@ export function WebPushSettings() {
     }
   };
 
+  if (!active) return null;
   return (
-    <Group title={t("settings-notifications.webpush_title")} anchor="web-push" footer={t("settings-notifications.webpush_footer")}>
-      <Row icon="send" label={t("settings-notifications.webpush")} hint={webPushHint(support, s, permission)} wrapHint>
-        {on && s.status?.failed_at && <Pill tone="orange">{t("settings-notifications.webpush_failed_pill")}</Pill>}
-        {usable && !on && permission === "denied" && <Pill tone="orange">{t("settings-notifications.denied_pill")}</Pill>}
-        <Switch
-          on={on}
-          onChange={(next) => void toggle(next)}
-          disabled={!usable || s.working || (!on && permission === "denied")}
-          label={t("settings-notifications.webpush")}
-        />
+    <>
+      <Row icon="send" anchor="web-push" label={t("settings-notifications.webpush_title")} hint={webPushHint(support, s, permission)} wrapHint>
+        {on && s.status?.failed_at ? <Pill tone="orange">{t("settings-notifications.webpush_failed_pill")}</Pill> : undefined}
       </Row>
       {on && usable && (
         <Row label={t("settings-notifications.webpush_test_label")} hint={t("settings-notifications.webpush_test_hint")} wrapHint>
@@ -87,6 +61,6 @@ export function WebPushSettings() {
           </Button>
         </Row>
       )}
-    </Group>
+    </>
   );
 }

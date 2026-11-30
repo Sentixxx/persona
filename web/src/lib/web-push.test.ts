@@ -17,6 +17,7 @@ const {
   turnOffWebPush,
   turnOnWebPush,
   WebPushError,
+  webPushSnapshot,
   webPushSupport,
 } = await import("./web-push");
 const { deviceId } = await import("./device-id");
@@ -207,6 +208,78 @@ describe("turning Web Push on and off", () => {
     expect(localStorage.getItem("persona.webPush")).toBeNull();
   });
 
+  it("finishes local cleanup when an older hub answers DELETE 404", async () => {
+    current = new FakeSubscription("https://fcm.googleapis.com/fcm/send/old-hub", KEY);
+    const sub = current;
+    localStorage.setItem("persona.webPush", "1");
+    api.mockRejectedValue(new ApiError(404, "not found", {}));
+    await turnOffWebPush();
+    expect(sub.unsubscribed).toBe(true);
+    expect(localStorage.getItem("persona.webPush")).toBeNull();
+    expect(webPushSnapshot().status?.subscribed).toBe(false);
+  });
+
+  it("can clean a browser subscription whose hub registration response failed", async () => {
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return Promise.reject(new Error("response lost"));
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+    await expect(turnOnWebPush()).rejects.toThrow("response lost");
+    const sub = current;
+    expect(sub).not.toBeNull();
+    expect(localStorage.getItem("persona.webPush")).toBeNull();
+    api.mockResolvedValue({ ok: true });
+    await turnOffWebPush();
+    expect(sub!.unsubscribed).toBe(true);
+    expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("does not let an older status response overwrite a completed subscription", async () => {
+    let finishOld!: (status: { subscribed: boolean }) => void;
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return Promise.resolve({ subscribed: true, service: "FCM", current: true });
+      if (path.startsWith("/push/web/") && !init?.method) return new Promise<{ subscribed: boolean }>((resolve) => { finishOld = resolve; });
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+    const older = loadWebPush();
+    await turnOnWebPush();
+    finishOld({ subscribed: false });
+    expect(await older).toMatchObject({ status: { subscribed: true, service: "FCM" } });
+  });
+
+  it("cleans a manual enable that finishes after another tab turns Push off", async () => {
+    let finish!: (status: { subscribed: boolean }) => void;
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return new Promise<{ subscribed: boolean }>((resolve) => { finish = resolve; });
+      if (init?.method === "DELETE") return Promise.resolve({ ok: true });
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+    const enabling = turnOnWebPush();
+    await vi.waitFor(() => expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(1));
+    localStorage.removeItem("persona.webPush");
+    window.dispatchEvent(new StorageEvent("storage", { key: "persona.webPush", newValue: null }));
+    finish({ subscribed: true });
+    await enabling;
+    expect(localStorage.getItem("persona.webPush")).toBeNull();
+    expect(webPushSnapshot().status?.subscribed).toBe(false);
+    expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("follows another tab turning Push off and on", async () => {
+    api.mockResolvedValue({ subscribed: true, service: "FCM" });
+    await loadWebPush();
+    expect(webPushSnapshot().status?.subscribed).toBe(true);
+    localStorage.removeItem("persona.webPush");
+    window.dispatchEvent(new StorageEvent("storage", { key: "persona.webPush", newValue: null }));
+    expect(webPushSnapshot().status?.subscribed).toBe(false);
+    localStorage.setItem("persona.webPush", "1");
+    window.dispatchEvent(new StorageEvent("storage", { key: "persona.webPush", newValue: "1" }));
+    await vi.waitFor(() => expect(webPushSnapshot().status?.subscribed).toBe(true));
+  });
+
   it("says an older hub has none", async () => {
     api.mockRejectedValue(new ApiError(404, "not found", {}));
     expect(await loadWebPush()).toMatchObject({ loaded: true, hubMissing: true });
@@ -271,6 +344,46 @@ describe("syncWebPush", () => {
     await syncWebPush();
     expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(2);
     expect(subscribed).toEqual([KEY]);
+  });
+
+  it("removes a late renewal after another tab turns Push off", async () => {
+    stubSyncSupport();
+    localStorage.setItem("persona.webPush", "1");
+    let finish!: (status: { subscribed: boolean }) => void;
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return new Promise<{ subscribed: boolean }>((resolve) => { finish = resolve; });
+      if (init?.method === "DELETE") return Promise.resolve({ ok: true });
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+    const renewal = syncWebPush("off-during-renewal");
+    await vi.waitFor(() => expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(1));
+    localStorage.removeItem("persona.webPush");
+    window.dispatchEvent(new StorageEvent("storage", { key: "persona.webPush", newValue: null }));
+    finish({ subscribed: true });
+    await renewal;
+    expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1);
+    expect(webPushSnapshot().status?.subscribed).toBe(false);
+  });
+
+  it("cleans a rejected renewal after another tab turns Push off", async () => {
+    stubSyncSupport();
+    localStorage.setItem("persona.webPush", "1");
+    let fail!: (error: Error) => void;
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === "/push/web") return Promise.resolve({ key: KEY });
+      if (init?.method === "PUT") return new Promise<{ subscribed: boolean }>((_, reject) => { fail = reject; });
+      if (init?.method === "DELETE") return Promise.resolve({ ok: true });
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+    const renewal = syncWebPush("rejected-after-off");
+    await vi.waitFor(() => expect(api.mock.calls.filter((c) => c[1]?.method === "PUT")).toHaveLength(1));
+    localStorage.removeItem("persona.webPush");
+    window.dispatchEvent(new StorageEvent("storage", { key: "persona.webPush", newValue: null }));
+    fail(new Error("response lost"));
+    await renewal;
+    expect(api.mock.calls.filter((c) => c[1]?.method === "DELETE")).toHaveLength(1);
+    expect(webPushSnapshot().status?.subscribed).toBe(false);
   });
 
   it("coalesces concurrent calls until their shared registration succeeds", async () => {

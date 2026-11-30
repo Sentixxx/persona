@@ -17,8 +17,8 @@ from urllib.parse import unquote, urlparse
 
 # RFC 8291 Appendix A: the application server's public key (its private key is in web/e2e/web-push.mjs).
 EXAMPLE_KEY = "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8"
-SERVICES = (("FCM", "fcm.googleapis.com", False), ("Mozilla", "push.services.mozilla.com", True),
-            ("Apple", "push.apple.com", True), ("Windows", "notify.windows.com", True))
+SERVICES = (("FCM", "fcm.googleapis.com", False), ("FCM", "jmt17.google.com", False),
+            ("Mozilla", "push.services.mozilla.com", True), ("Apple", "push.apple.com", True), ("Windows", "notify.windows.com", True))
 PREFIX = "/api/v1/push/web"
 
 SUBS = {}  # device -> what it PUT, with created_at / updated_at and its last delivery
@@ -69,6 +69,14 @@ def route(h, method, p, body=b""):
         return False
     if p == "/mock/web_push" and method == "GET":
         h.send_json({"key": key(), "subscriptions": SUBS})
+        return True
+    # Unrelated optional reads made by the real shell during the Web Push browser flow. Keep them on the loopback hub
+    # instead of teaching the browser to tolerate console errors or mocking its native fetch / WebSocket.
+    if p == "/api/v1/workspace-board/settings" and method == "GET":
+        h.send_json({"enabled": False, "can_write": False})
+        return True
+    if p == "/api/v1/settings/web-fonts" and method == "GET":
+        h.send_json({})
         return True
     if p == PREFIX and method == "GET":
         h.send_json({"key": key()})

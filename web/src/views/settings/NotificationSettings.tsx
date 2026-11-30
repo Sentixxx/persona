@@ -1,11 +1,12 @@
-// Settings › Notifications (#2971, the app's NotificationSettingsView): this browser's system notifications, and what it is told
+// Settings › Notifications (#2971, the app's NotificationSettingsView): this browser's notifications, and what it is told
 // about: "When something needs you" and "When an agent finishes" ("Don't notify" / "Long tasks only" / "Every time"). The two choices are kept by the hub per device
-// (GET / PUT /devices/{id}/prefs, lib/notify.ts), as the phone's are. The "Alert sound" switch sits here too, under the system
-// one (#4057): it is this browser's alone (lib/attention.ts), so it shows while the hub's prefs load, and it follows them.
-// Under them, "When Persona is closed": this browser's Web Push (#7459, WebPushSettings.tsx), and in the desktop app on a Mac
-// "Show at the MacBook notch" (#7669, DesktopIslandSettings.tsx). Last, after the note that the rest is this browser's:
+// (GET / PUT /devices/{id}/prefs, lib/notify.ts), as the phone's are. One "Browser notifications" switch owns both the page's
+// notifications and, where this browser and hub support it, their Web Push subscription (#18024). A push failure leaves the
+// page's notifications on and says why. The "Alert sound" switch sits here too (#4057): it is this browser's alone
+// (lib/attention.ts), so it shows while the hub's prefs load, and it follows them. In the desktop app on a Mac,
+// "Show at the MacBook notch" follows (#7669, DesktopIslandSettings.tsx). Last, after the note that the rest is this browser's:
 // low-distraction mode, the hub's switch for every device (#8157, LowDistractionSettings.tsx).
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatDate, t } from "../../i18n";
 import { errorText, isAbort } from "../../lib/api";
 import { setAttentionSoundEnabled, useAttentionSoundSetting } from "../../lib/attention";
@@ -14,6 +15,8 @@ import { Button, cx, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { LowDistractionSettings } from "./LowDistractionSettings";
 import { Group, Pill, Row, Switch } from "./SettingsParts";
+// Keep Web Push after LowDistractionSettings: their lazy preload order also changes App's measured first-screen bytes.
+import { loadWebPush, turnOffWebPush, turnOnWebPush, useWebPush, WebPushError, webPushFlag, webPushSupport } from "../../lib/web-push";
 import { WebPushSettings } from "./WebPushSettings";
 import { DesktopIslandSettings } from "./DesktopIslandSettings";
 
@@ -53,14 +56,22 @@ function systemFooter(p: Permission, active: boolean, always: boolean): string {
   return t(active && always ? "settings-notifications.system_footer_always" : "settings-notifications.system_footer");
 }
 
+function pushFailure(e: unknown): string {
+  if (e instanceof WebPushError) return t(e.reason === "denied" ? "settings-notifications.webpush_denied" : "settings-notifications.webpush_no_worker");
+  return t("settings-notifications.webpush_auto_failed", { error: errorText(e) });
+}
+
 export function NotificationSettings() {
   const prefs = useNotifyPrefs();
   const generation = useNotifyPrefsGeneration();
   const system = useSystemNotify();
   const sound = useAttentionSoundSetting();
+  const [pushSupport] = useState(webPushSupport);
+  const push = useWebPush();
   const [loaded, setLoaded] = useState<{ generation: typeof generation; state: "loading" | "ready" | { error: string } }>({ generation, state: "loading" });
   const state = loaded.generation === generation ? loaded.state : "loading";
   const [asking, setAsking] = useState(false);
+  const reconciled = useRef(false);
 
   const load = useCallback(() => {
     setLoaded({ generation, state: "loading" });
@@ -70,16 +81,61 @@ export function NotificationSettings() {
     );
   }, [generation]);
   useEffect(load, [load]);
+  useEffect(() => {
+    if (pushSupport === "ok") void loadWebPush();
+  }, [pushSupport]);
+  useEffect(() => {
+    if (reconciled.current || asking || system.permission !== "granted") return;
+    const pushOptIn = !!push.status?.subscribed || webPushFlag();
+    if (pushSupport === "ok" && !push.loaded) return;
+    if (!system.on && !pushOptIn) {
+      reconciled.current = true;
+      return;
+    }
+    // Reconcile the two independent choices older versions could leave behind, without asking for permission on load.
+    if (system.on && pushSupport !== "ok") {
+      reconciled.current = true;
+      return;
+    }
+    reconciled.current = true;
+    if (!system.on && pushOptIn) {
+      void setSystemNotify(true).catch((e) => toast(t("settings-notifications.system_toggle_failed", { error: errorText(e) }), "error"));
+    }
+    if (pushSupport === "ok" && !push.hubMissing && !push.status?.subscribed) void turnOnWebPush().catch((e) => toast(pushFailure(e), "error"));
+  }, [asking, system.on, system.permission, push.loaded, push.hubMissing, push.status?.subscribed, pushSupport]);
 
   const save = (patch: Parameters<typeof saveNotifyPrefs>[0]) => saveNotifyPrefs(patch).catch((e) => {
     if (!isAbort(e)) toast(t("settings-notifications.save_failed", { error: errorText(e) }), "error");
   });
 
   const toggleSystem = async (on: boolean) => {
+    reconciled.current = true; // An explicit choice supersedes legacy reconciliation, including after a failed attempt.
     setAsking(true);
     try {
       const p = await setSystemNotify(on);
-      if (on && p === "denied") toast(t("settings-notifications.system_denied"), "error");
+      if (on) {
+        if (p === "denied") {
+          toast(t("settings-notifications.system_denied"), "error");
+          return;
+        }
+        if (p !== "granted" || pushSupport !== "ok" || push.status?.subscribed) return;
+        try {
+          // A status read already in flight may be older than this subscription. Finish a read of our own first.
+          const current = push.loaded ? push : await loadWebPush();
+          if (!current.hubMissing && !current.status?.subscribed) await turnOnWebPush();
+        } catch (e) {
+          // Local notifications remain on when background delivery is unavailable.
+          toast(pushFailure(e), "error");
+        }
+      } else if (pushSupport === "ok" || push.status?.subscribed || webPushFlag()) {
+        try {
+          await turnOffWebPush();
+        } catch (e) {
+          toast(t("settings-notifications.webpush_toggle_failed", { error: errorText(e) }), "error");
+        }
+      }
+    } catch (e) {
+      toast(t("settings-notifications.system_toggle_failed", { error: errorText(e) }), "error");
     } finally {
       setAsking(false);
     }
@@ -87,6 +143,8 @@ export function NotificationSettings() {
 
   const ready = state === "ready";
   const systemActive = system.on && system.permission === "granted";
+  const pushActive = !!push.status?.subscribed;
+  const browserActive = systemActive || pushActive;
   const quiet = prefs.quiet ?? DEFAULT_QUIET;
   const saveQuiet = (patch: Partial<QuietHours>) => void save({ quiet: { ...quiet, tz: browserZone(), ...patch } });
   const long = durationText(prefs.long_turn_seconds, {
@@ -96,23 +154,22 @@ export function NotificationSettings() {
 
   return (
     <>
-      <Group title={t("settings-notifications.system_title")} anchor="system" footer={systemFooter(system.permission, systemActive, system.always)}>
-        <Row icon="bell" anchor="notify-system" label={t("settings-notifications.system")} hint={permissionHint(system.permission, system.on, system.always)}>
+      <Group title={t("settings-notifications.system_title")} anchor="system" footer={systemFooter(system.permission, browserActive, system.always)}>
+        <Row icon="bell" anchor="notify-system" label={t("settings-notifications.system")} hint={permissionHint(system.permission, browserActive, system.always)}>
           {system.permission === "denied" && <Pill tone="orange">{t("settings-notifications.denied_pill")}</Pill>}
           <Switch
-            on={systemActive}
+            on={browserActive}
             onChange={(on) => void toggleSystem(on)}
-            disabled={asking || system.permission === "unsupported" || system.permission === "denied"}
+            disabled={asking || push.working || system.permission === "unsupported" || (system.permission === "denied" && !pushActive)}
             label={t("settings-notifications.system")}
           />
         </Row>
-        {/* depends on the switch above (#2451): reads off and can't be changed until notifications go out at all */}
+        {/* depends on the page's own notifications (#2451): reads off and can't be changed until they go out */}
         <Row icon="appWindow" anchor="notify-system-always" label={t("settings-notifications.system_always")} hint={t(systemActive ? "settings-notifications.system_always_hint" : "settings-notifications.system_always_needs")}>
           <Switch on={systemActive && system.always} onChange={setSystemNotifyAlways} disabled={!systemActive} label={t("settings-notifications.system_always")} />
         </Row>
+        <WebPushSettings active={browserActive} support={pushSupport} state={push} permission={system.permission} />
       </Group>
-
-      <WebPushSettings />
 
       <DesktopIslandSettings />
 

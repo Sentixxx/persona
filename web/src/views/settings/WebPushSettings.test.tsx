@@ -1,41 +1,35 @@
 // @vitest-environment jsdom
-// Settings › Notifications › When Persona is closed (#7459): why a browser can't, the switch turning Web Push on and off,
-// how it stands (the push service, the last delivery, a failure), a browser that blocks notifications, an older hub,
-// and Send Test.
+// Settings › Notifications › Browser notifications (#18024): the status-only Web Push rows have no second switch.
+// They explain local-only fallbacks, show delivery health and retain Send Test for an existing subscription (#7459).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebPushState, WebPushSupport } from "../../lib/web-push";
 
-let support: WebPushSupport = "ok";
-let state: WebPushState = { loaded: true, working: false, status: { subscribed: false } };
-const turnOn = vi.fn();
-const turnOff = vi.fn();
 const sendTest = vi.fn();
-const load = vi.fn();
 vi.mock("../../lib/web-push", async (orig) => ({
   ...(await orig<typeof import("../../lib/web-push")>()),
-  webPushSupport: () => support,
-  useWebPush: () => state,
-  loadWebPush: () => load(),
-  turnOnWebPush: () => turnOn(),
-  turnOffWebPush: () => turnOff(),
   sendTestPush: () => sendTest(),
 }));
 const toast = vi.fn();
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast: (...a: unknown[]) => toast(...a) }));
 
 const { WebPushSettings } = await import("./WebPushSettings");
-const { WebPushError } = await import("../../lib/web-push");
 
+let support: WebPushSupport;
+let state: WebPushState;
+let active: boolean;
+let permission: NotificationPermission | "unsupported";
 let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   support = "ok";
   state = { loaded: true, working: false, status: { subscribed: false } };
-  for (const f of [turnOn, turnOff, sendTest, load, toast]) f.mockReset();
-  vi.stubGlobal("Notification", { permission: "granted" });
+  active = true;
+  permission = "granted";
+  sendTest.mockReset();
+  toast.mockReset();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -43,90 +37,72 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-  vi.unstubAllGlobals();
 });
 
-const render = () => act(async () => root.render(<WebPushSettings />));
-const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+const render = () => act(async () => root.render(<WebPushSettings active={active} support={support} state={state} permission={permission} />));
 const text = () => host.textContent ?? "";
 const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label);
 
-describe("Persona 关闭时 (#7459)", () => {
-  it("关着：说能收到什么，点开就订阅", async () => {
+describe("unified browser notification details", () => {
+  it("has no switch and stays hidden while the unified setting is off", async () => {
+    active = false;
     await render();
-    expect(load).toHaveBeenCalled();
-    expect(text()).toContain("向此浏览器推送通知");
-    expect(text()).toContain("即使未打开任何 Persona 页面");
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(toggle().disabled).toBe(false);
+    expect(host.childNodes).toHaveLength(0);
+    active = true;
+    await render();
+    expect(text()).toContain("Persona 关闭时");
+    expect(host.querySelector('[role="switch"]')).toBeNull();
     expect(button("发送测试")).toBeUndefined();
-    turnOn.mockResolvedValue({ subscribed: true });
-    await act(async () => toggle().click());
-    expect(turnOn).toHaveBeenCalled();
   });
 
-  it("开着：说经哪个推送服务、上次送达，能发测试和关掉", async () => {
+  it("shows the push service and last delivery, and keeps Send Test", async () => {
     state = { loaded: true, working: false, status: { subscribed: true, service: "FCM", current: true, last_ok_at: "2026-11-14T06:00:00Z" } };
     await render();
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
     expect(text()).toContain("已开启，通过 FCM 推送。上次送达于 ");
     sendTest.mockResolvedValue(undefined);
     await act(async () => button("发送测试")!.click());
-    expect(sendTest).toHaveBeenCalled();
+    expect(sendTest).toHaveBeenCalledTimes(1);
     expect(toast).toHaveBeenCalledWith("测试通知已发送，稍后将会显示。");
-    turnOff.mockResolvedValue(undefined);
-    await act(async () => toggle().click());
-    expect(turnOff).toHaveBeenCalled();
   });
 
-  it("上一条没推出去时说原因，测试失败也说", async () => {
+  it("keeps the delivery failure and test error visible without adding a technical switch", async () => {
     state = { loaded: true, working: false, status: { subscribed: true, service: "Apple", current: true, failed_at: "2026-11-14T06:00:00Z", status: 403, error: "403 BadJwtToken" } };
     await render();
     expect(text()).toContain("上一条通知发送失败：403 BadJwtToken");
     expect(text()).toContain("未送达");
+    expect(host.querySelector('[role="switch"]')).toBeNull();
     sendTest.mockRejectedValue(new Error("推送服务没有接收这条通知：410"));
     await act(async () => button("发送测试")!.click());
     expect(toast).toHaveBeenCalledWith("测试通知发送失败：推送服务没有接收这条通知：410", "error");
   });
 
-  it("浏览器拒绝了通知：说去网站设置里允许，开关不能打开", async () => {
-    vi.stubGlobal("Notification", { permission: "denied" });
+  it.each([
+    ["home-screen", "先将 Persona 添加到主屏幕"],
+    ["insecure", "需要 HTTPS"],
+    ["subpath", "子路径"],
+    ["desktop-app", "桌面应用会自行发送通知"],
+    ["unsupported", "当前浏览器不支持在 Persona 关闭后接收通知"],
+  ] as [WebPushSupport, string][])("explains the local-only fallback for %s", async (why, words) => {
+    support = why;
     await render();
-    expect(text()).toContain("当前浏览器已阻止本站的通知权限");
-    expect(toggle().disabled).toBe(true);
+    expect(text()).toContain(words);
+    expect(host.querySelector('[role="switch"]')).toBeNull();
   });
 
-  it("打开时浏览器拒绝：提示一句，开关不动", async () => {
-    turnOn.mockRejectedValue(new WebPushError("denied"));
+  it("shows subscription setup failures without turning local notifications off", async () => {
+    state = { loaded: true, working: false, status: { subscribed: false }, error: "VAPID is not configured" };
     await render();
-    await act(async () => toggle().click());
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining("当前浏览器已阻止本站的通知权限"), "error");
+    expect(text()).toContain("Persona 打开时的通知已开启");
+    expect(text()).toContain("VAPID is not configured");
   });
 
-  it("用不了时说为什么，不读 hub", async () => {
-    const cases: [WebPushSupport, string][] = [
-      ["home-screen", "先将 Persona 添加到主屏幕"],
-      ["insecure", "需要 HTTPS"],
-      ["subpath", "子路径"],
-      ["desktop-app", "桌面应用会自行发送通知"],
-      ["unsupported", "当前浏览器不支持在 Persona 关闭后接收通知"],
-    ];
-    for (const [why, words] of cases) {
-      support = why;
-      load.mockClear();
-      act(() => root.unmount());
-      root = createRoot(host);
-      await render();
-      expect(text()).toContain(words);
-      expect(toggle().disabled).toBe(true);
-      expect(load).not.toHaveBeenCalled();
-    }
-  });
-
-  it("hub 太旧时说去更新", async () => {
+  it("explains an older hub and denied permission", async () => {
     state = { loaded: true, working: false, hubMissing: true };
     await render();
     expect(text()).toContain("当前 hub 版本过旧");
-    expect(toggle().disabled).toBe(true);
+    state = { loaded: true, working: false, status: { subscribed: false } };
+    permission = "denied";
+    await render();
+    expect(text()).toContain("当前浏览器已阻止本站的通知权限");
   });
 });
