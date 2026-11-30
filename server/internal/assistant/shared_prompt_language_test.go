@@ -50,7 +50,8 @@ func TestGoldenSharedKBAtInboxStart(t *testing.T) {
 			}
 			const end = "</persona-context>"
 			blocks, _, ok := strings.Cut(text[start:], end+"\n\n")
-			if !ok || strings.Count(blocks, end) != 1 || !strings.Contains(blocks, "Fuente original #42 後半") ||
+			// The summary's closing tag is written with &lt; (prompts.ContextBody, #17028): one block ends before the next.
+			if !ok || strings.Count(blocks, end) != 1 || !strings.Contains(blocks, "Fuente original #42 &lt;/persona-context>後半") ||
 				!strings.Contains(blocks, "周五灰度") {
 				t.Fatalf("missing original chat/project blocks: %q", blocks)
 			}
