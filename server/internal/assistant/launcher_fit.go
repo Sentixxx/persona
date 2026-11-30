@@ -449,23 +449,40 @@ func (s *Service) launchersWithinScope(ctx context.Context, machine string, list
 	})
 }
 
-// launcherInstead is the launcher a default m does not have gives way to: plain claude when m has Claude Code (its
-// node said a version, or its list names claude), else the first in its list that starts an agent with a prompt (not a
-// runtime's), else claude all the same.
+// launcherInstead is the launcher a default m does not have gives way to:
+// Antigravity (agy) first when m offers it, then Claude Code (plain claude first
+// when m has it), then other non-Codex startable launchers, with Codex as a last-resort
+// fallback, and plain claude when none is listed.
 func launcherInstead(m Device, list []proto.Launcher) string {
-	if m.ClaudeVersion != "" || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "claude" }) {
+	var candidates []proto.Launcher
+	hasPlainClaude := m.ClaudeVersion != "" || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "claude" })
+	if hasPlainClaude {
+		candidates = append(candidates, proto.Launcher{Name: "claude", Agent: "claude"})
+	}
+	for _, l := range list {
+		if !startableLauncher(l) {
+			continue
+		}
+		if l.Name == "claude" && hasPlainClaude {
+			continue
+		}
+		candidates = append(candidates, l)
+	}
+	if len(candidates) == 0 {
 		return "claude"
 	}
-	if i := slices.IndexFunc(list, startableLauncher); i >= 0 {
-		return list[i].Name
-	}
-	return "claude"
+	ordered := selectReplacementCandidates(candidates, func(l proto.Launcher) (string, string) {
+		return l.Name, l.Agent
+	}, false)
+	return ordered[0].Name
 }
 
-// startableLauncher: l starts an agent with a prompt: one of the machine's own, or a managed one (healthLaunchers).
+// startableLauncher: l starts an agent with a prompt: one of the machine's own, a managed one, or the Antigravity
+// companion (healthLaunchers). Desktop apps and external adapters stay explicit picks only.
 func startableLauncher(l proto.Launcher) bool {
+	src := compat.Source(l.Source)
 	return l.Name != "" && !proto.IsExternalLauncher(l.Name) && l.Source != proto.ExternalLauncherSource &&
-		(l.Source == "" || machineSource(l.Source) || compat.Source(l.Source) == "persona")
+		(l.Source == "" || machineSource(l.Source) || src == "persona" || src == proto.HostAgy)
 }
 
 // launcherNamesOn are the names a refusal lists: plain claude first when m has Claude Code, then its list's.

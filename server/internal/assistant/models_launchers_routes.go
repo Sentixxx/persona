@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -425,28 +426,65 @@ type pickerTier struct {
 }
 
 // pickerTiers are the presets the New Agent form offers on a machine with these launchers: the tiers of the profile
-// in use, by name, each on its first candidate the machine has, but those with no candidate the machine has (a direct
-// API provider is in no machine's list) or the list leaves out because its latest check failed. None when no profile is in use or it cannot be read: the
-// form then has no preset row.
+// in use, by name. Under an explicit ordered policy (or single-candidate tier) each is shown on its first candidate the
+// machine has; under the default pace policy multi-candidate tiers align with pickTierCandidate's default priority
+// (agy > Claude family > other non-Codex > Codex fallback). Tiers with no candidate the machine has (a direct API
+// provider is in no machine's list) or whose latest check failed are omitted. None when no profile is in use or it
+// cannot be read: the form then has no preset row.
 func (s *Service) pickerTiers(ctx context.Context, machine string, launchers []ConfiguredLauncher) (*ModelProfile, []pickerTier) {
 	p, _, err := s.activeModelProfile(ctx)
 	if err != nil || p == nil {
 		return nil, nil
 	}
 	hidden := s.hiddenLaunchers(ctx)
+	agentByLauncher := make(map[string]string, len(launchers))
+	for _, l := range launchers {
+		if l.Name != "" && agentByLauncher[l.Name] == "" {
+			agentByLauncher[l.Name] = cmp.Or(l.AgentType, l.Agent)
+		}
+	}
+	type matchedCandidate struct {
+		index int
+		cand  TierCandidate
+		agent string
+	}
 	var out []pickerTier
 	for _, name := range slices.Sorted(maps.Keys(p.Tiers)) {
 		t := p.Tiers[name]
-		for i, c := range t.list() {
+		list := t.list()
+		var matched []matchedCandidate
+		for i, c := range list {
 			if proto.IsExternalLauncher(c.Launcher) {
 				continue
 			}
-			if slices.ContainsFunc(launchers, func(l ConfiguredLauncher) bool { return l.Name == c.Launcher }) ||
-				slices.Contains(hidden, c.Launcher) && s.hiddenUsable(ctx, machine, c.Launcher) { // hidden still runs (#4661)
-				out = append(out, pickerTier{ModelTier: t.on(c), Name: name, Candidate: i})
-				break
+			if agent, ok := agentByLauncher[c.Launcher]; ok {
+				matched = append(matched, matchedCandidate{index: i, cand: c, agent: agent})
+				if t.policy() == candidatePolicyOrdered || len(list) <= 1 {
+					break
+				}
+				continue
+			}
+			if slices.Contains(hidden, c.Launcher) {
+				if hiddenList, known, usable := s.hiddenLauncherInventory(ctx, machine, c.Launcher); usable { // hidden still runs (#4661)
+					agent := s.candidateAgentLookup(ctx, machine, hiddenList, known)(c.Launcher)
+					matched = append(matched, matchedCandidate{index: i, cand: c, agent: agent})
+					if t.policy() == candidatePolicyOrdered || len(list) <= 1 {
+						break
+					}
+				}
 			}
 		}
+		if len(matched) == 0 {
+			continue
+		}
+		chosen := matched[0]
+		if t.policy() != candidatePolicyOrdered && len(matched) > 1 {
+			ordered := selectReplacementCandidates(matched, func(m matchedCandidate) (string, string) {
+				return m.cand.Launcher, m.agent
+			}, isRunbookOpsTier(name, t.Description))
+			chosen = ordered[0]
+		}
+		out = append(out, pickerTier{ModelTier: t.on(chosen.cand), Name: name, Candidate: chosen.index})
 	}
 	return p, out
 }

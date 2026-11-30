@@ -185,8 +185,15 @@ func TestContinuationKeepsTheCandidate(t *testing.T) {
 	}
 	saveTier(t, s, "deep", ModelTier{Launcher: "other", Model: "model-zero", Candidates: []TierCandidate{
 		{Launcher: "other", Model: "model-zero"}, {Launcher: "second", Model: "model-two", Effort: "low"}}})
+	// Default pace prefers non-Codex ("second") over Codex ("other") when re-picking for a non-ops tier.
+	if got := continueOn(t, s, f, todo, nil); got != [3]string{"second", "model-two", "low"} {
+		t.Fatalf("continuation started %v, want non-Codex re-pick [second model-two low]", got)
+	}
+	// An explicit ordered policy preserves declared order even when the first candidate is Codex.
+	saveTier(t, s, "deep", ModelTier{Launcher: "other", Model: "model-zero", CandidatePolicy: candidatePolicyOrdered, Candidates: []TierCandidate{
+		{Launcher: "other", Model: "model-zero"}, {Launcher: "third", Model: "model-three"}}})
 	if got := continueOn(t, s, f, todo, nil); got[0] != "other" || got[1] != "model-zero" {
-		t.Fatalf("continuation started %v, want the tier's first candidate now [other model-zero]", got)
+		t.Fatalf("ordered continuation started %v, want declared first candidate [other model-zero]", got)
 	}
 }
 

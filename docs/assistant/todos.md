@@ -493,12 +493,14 @@ its health record keeps it off a fixed computer, or its error reads as its key, 
 limit. Retrying the same task then fails the same way, and the health record of a terminal failure stays for 6 hours.
 Since #10365 (`assistant/start_retry_launcher.go`):
 
-- **Suggested, never swapped by itself**: such a failure fills the plan task's `retry_with`: the other launchers of the
-  same computer it may start with, plain `claude` first when the computer has Claude Code, then the computer's own and
-  the Persona-managed ones, only those running the same agent as the failed one, never the failed one or one its health
-  record says cannot run there now, and no managed launcher while the terminal could not run `personad` itself (every
-  managed launcher starts through it). The supervision message's failed entry lists them, and the task notice names the
-  first. Any other failure (offline, a dropped link, a stalled tab) suggests none.
+- **Suggested, never swapped by itself**: such a failure fills the plan task's `retry_with`: the other healthy startable
+  launchers of the same computer it may start with, ordered by default replacement priority (`agy` first, then Claude
+  family with plain `claude` first when the computer has Claude Code, then other non-Codex launchers, and Codex only as
+  a last-resort fallback — omitted for non-runbook tasks while any non-Codex launcher is available). Read-only tasks only
+  receive read-only-capable launchers (Antigravity companion, Claude Code, or Codex). The failed launcher, unhealthy
+  launchers, and managed launchers while the terminal could not run `personad` itself are excluded. The supervision
+  message's failed entry lists them, and the task notice names the first. Any other failure (offline, a dropped link, a
+  stalled tab) suggests none.
 - **Asked for**: `task_retry` with `launcher` (and `model`), or the apps' **Use <launcher> instead** (`POST
   /api/v1/todos/{id}/retry` with `{"launcher","model"?}`, hello feature `task_retry_launcher`). The launcher is checked
   before anything is reopened: it must be on that computer, usable there now, and hold a read-only task read-only. A

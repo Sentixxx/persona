@@ -54,6 +54,7 @@ type tierPick struct {
 	Profile      string    // the profile's id
 	Active       bool      // the profile is the one in use (a trial's is not)
 	Name         string    // the tier's own name (an alias resolved)
+	description  string    // the tier's description, used for runbook/ops classification
 	Tier         ModelTier // the chosen candidate as a one-candidate tier, with the tier's description
 	Policy       string    // pace (the default) or ordered
 	Candidate    int       // its position, 0 the first
@@ -80,6 +81,7 @@ type tierCandidateCheck struct {
 	Available     bool   `json:"available"`
 	ModelRejected bool   `json:"model_rejected,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+	agent         string
 	label         string
 	quotaScope    string
 	quotaReset    time.Time
@@ -88,13 +90,15 @@ type tierCandidateCheck struct {
 // tierRankInput is what a ranker is given: the tier, the computer, and every candidate as judged, the usable ones
 // (Available) in the user's order.
 type tierRankInput struct {
-	Profile string
-	Active  bool
-	Tier    string
-	Machine string
-	Policy  string
-	List    []TierCandidate
-	Checks  []tierCandidateCheck
+	Profile     string
+	Active      bool
+	Tier        string
+	Description string
+	Machine     string
+	Policy      string
+	Exclude     int
+	List        []TierCandidate
+	Checks      []tierCandidateCheck
 }
 
 // tierRanker picks among the usable candidates: the index of one of them with its reason, or false to keep the
@@ -139,7 +143,7 @@ func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile,
 	t := p.Tiers[name]
 	configured := slices.Clone(s.reprojectCandidates(ctx, t.list()))
 	list := slices.Clone(configured)
-	pick := tierPick{Profile: p.ID, Active: active, Name: name, Policy: t.policy(), Of: len(list), Reason: tierReasonOnly}
+	pick := tierPick{Profile: p.ID, Active: active, Name: name, description: t.Description, Policy: t.policy(), Of: len(list), Reason: tierReasonOnly}
 	if facts.Launcher != "" && facts.Launcher != list[0].Launcher {
 		pick.Candidate, pick.Bypass = -1, true
 		return pick, nil
@@ -195,7 +199,7 @@ func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick 
 		} else {
 			status := avail.checkQuota(ctx, c.Launcher)
 			check.Available, check.Reason = status.available, status.reason
-			check.label, check.quotaScope, check.quotaReset = status.label, status.scope, status.reset
+			check.agent, check.label, check.quotaScope, check.quotaReset = status.agent, status.label, status.scope, status.reset
 			if check.Available && strings.TrimSpace(c.Model) != "" {
 				resolved, offered := s.resolveLauncherModel(ctx, machine, c.Launcher, c.Model)
 				if offered {
@@ -233,8 +237,8 @@ func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick 
 	default:
 		pick.Candidate, pick.Reason = usable, tierReasonUnavailable
 	}
-	in := tierRankInput{Profile: pick.Profile, Active: pick.Active, Tier: pick.Name, Machine: machine, Policy: pick.Policy,
-		List: list, Checks: pick.Checks}
+	in := tierRankInput{Profile: pick.Profile, Active: pick.Active, Tier: pick.Name, Description: pick.description,
+		Machine: machine, Policy: pick.Policy, Exclude: exclude, List: list, Checks: pick.Checks}
 	if s.tierRank == nil || pick.Policy == candidatePolicyOrdered {
 		choice := s.scoreTier(ctx, in)
 		pick.Scores = choice.Scores

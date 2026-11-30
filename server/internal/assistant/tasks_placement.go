@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -185,8 +186,8 @@ func (s *Service) readonlyLauncherRefusal(ctx context.Context, m Device, params 
 }
 
 // readonlyLaunchersOn are the launchers of m a read-only task can start on, as its picker lists them (plain claude
-// when m has Claude Code, its own, hub.json's and the managed ones): those that start Claude Code or Codex. Only plain
-// claude when the list can't be read and m has Claude Code; none otherwise.
+// when m has Claude Code, its own, hub.json's and the managed ones): Antigravity companion, Claude Code, or Codex,
+// ordered agy > Claude > Codex. Only plain claude when the list can't be read and m has Claude Code; none otherwise.
 func (s *Service) readonlyLaunchersOn(ctx context.Context, m Device) []string {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -194,11 +195,24 @@ func (s *Service) readonlyLaunchersOn(ctx context.Context, m Device) []string {
 	if err != nil && m.ClaudeVersion != "" {
 		return []string{"claude"}
 	}
-	var names []string
+	var matched []ConfiguredLauncher
+	seen := map[string]bool{}
 	for _, l := range list {
-		if (l.AgentType == "claude" || l.AgentType == "codex") && l.Name != "" && !slices.Contains(names, l.Name) {
-			names = append(names, l.Name)
+		if l.Name == "" || seen[l.Name] {
+			continue
 		}
+		if replacementReadonlyCompatible(l.Name, l.AgentType, l.Source) &&
+			(l.AgentType == "claude" || l.AgentType == "codex" || (l.AgentType == "agy" && compat.Source(l.Source) == proto.HostAgy)) {
+			seen[l.Name] = true
+			matched = append(matched, l)
+		}
+	}
+	sortReplacementOrder(matched, func(l ConfiguredLauncher) (string, string) {
+		return l.Name, l.AgentType
+	})
+	names := make([]string, 0, len(matched))
+	for _, l := range matched {
+		names = append(names, l.Name)
 	}
 	return names
 }

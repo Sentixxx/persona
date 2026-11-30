@@ -112,11 +112,25 @@ func median(v []float64) float64 {
 type scoreInput struct {
 	Index    int
 	Launcher string
+	Agent    string
 	Model    string
 	// Usable: the launcher is on this computer and its health check does not rule it out.
 	Usable   bool
 	Headroom candidateHeadroom
 	Stats    candidateStats
+}
+
+// scoreOptions controls default replacement priority and Codex fallback guards
+// applied on top of the pace scorer for real tier dispatches. Explicit ordered
+// tiers and direct scoreCandidates calls keep their pure behavior unchanged.
+type scoreOptions struct {
+	// CodexFallbackOnly keeps Codex candidates out of competition while any
+	// non-Codex candidate is eligible (or usable under over_pace).
+	CodexFallbackOnly bool
+	// PreferReplacementOrder narrows the winning competition pool to the highest
+	// available replacement priority (agy > Claude family > other non-Codex > Codex)
+	// before applying the score and tie-breaker within that priority tier.
+	PreferReplacementOrder bool
 }
 
 // candidateScore is one candidate's line in the dispatch detail (model_routing, PlanTask.dispatch args).
@@ -162,12 +176,17 @@ func shrink(n int, observed, prior float64) float64 {
 // short-circuit (reason only); here it is scored like any other. Under the ordered policy the first eligible candidate
 // in declared order wins even when another has a better score.
 func scoreCandidates(in []scoreInput, prior candidateStats, policy string) candidateChoice {
+	return scoreCandidatesWithOptions(in, prior, policy, scoreOptions{})
+}
+
+func scoreCandidatesWithOptions(in []scoreInput, prior candidateStats, policy string, opts scoreOptions) candidateChoice {
 	tPrior, fpPrior := scorePriorMinutes, scorePriorPass
 	if prior.N > 0 {
 		tPrior, fpPrior = prior.MinutesP50, prior.FirstPass
 	}
 	out := candidateChoice{Index: -1, Scores: make([]candidateScore, len(in))}
 	firstUsable := -1
+	var usable []int
 	var eligible []int
 	for i, c := range in {
 		line := candidateScore{Index: c.Index, Launcher: c.Launcher, Model: c.Model, Stats: c.Stats, Headroom: c.Headroom}
@@ -178,6 +197,7 @@ func scoreCandidates(in []scoreInput, prior candidateStats, policy string) candi
 			if firstUsable < 0 {
 				firstUsable = i
 			}
+			usable = append(usable, i)
 			if c.Headroom.Known && c.Headroom.H <= 0 {
 				line.Skip = dispatchQuota
 				break
@@ -199,7 +219,14 @@ func scoreCandidates(in []scoreInput, prior candidateStats, policy string) candi
 		return out
 	}
 	if len(eligible) == 0 {
-		out.Index, out.Reason = in[firstUsable].Index, dispatchOverPace
+		chosen := firstUsable
+		if policy != candidatePolicyOrdered && (opts.CodexFallbackOnly || opts.PreferReplacementOrder) {
+			pool := filterScorePool(in, usable, opts)
+			if len(pool) > 0 {
+				chosen = pool[0]
+			}
+		}
+		out.Index, out.Reason = in[chosen].Index, dispatchOverPace
 		return out
 	}
 	if policy == candidatePolicyOrdered {
@@ -208,12 +235,13 @@ func scoreCandidates(in []scoreInput, prior candidateStats, policy string) candi
 		out.Reason = choiceReason(out.Scores, chosen, eligible[0])
 		return out
 	}
+	pool := filterScorePool(in, eligible, opts)
 	least := math.Inf(1)
-	for _, i := range eligible {
+	for _, i := range pool {
 		least = math.Min(least, *out.Scores[i].Score)
 	}
-	chosen := eligible[0]
-	for _, i := range eligible {
+	chosen := pool[0]
+	for _, i := range pool {
 		if *out.Scores[i].Score-least < scoreTie {
 			chosen = i
 			break
@@ -222,6 +250,46 @@ func scoreCandidates(in []scoreInput, prior candidateStats, policy string) candi
 	out.Index = in[chosen].Index
 	out.Reason = choiceReason(out.Scores, chosen, eligible[0])
 	return out
+}
+
+// filterScorePool narrows eligible or usable candidate positions according to opts:
+//   - CodexFallbackOnly excludes Codex while any non-Codex candidate is in pool;
+//   - PreferReplacementOrder narrows to the best available replacement priority tier
+//     (agy > Claude family > other non-Codex > Codex) while preserving declared order
+//     within that tier.
+func filterScorePool(in []scoreInput, pool []int, opts scoreOptions) []int {
+	if len(pool) <= 1 {
+		return pool
+	}
+	if opts.CodexFallbackOnly {
+		var nonCodex []int
+		for _, i := range pool {
+			if !isCodexReplacement(in[i].Launcher, in[i].Agent) {
+				nonCodex = append(nonCodex, i)
+			}
+		}
+		if len(nonCodex) > 0 {
+			pool = nonCodex
+		}
+	}
+	if opts.PreferReplacementOrder && len(pool) > 1 {
+		best := replacementPriority(in[pool[0]].Launcher, in[pool[0]].Agent)
+		for _, i := range pool[1:] {
+			if p := replacementPriority(in[i].Launcher, in[i].Agent); p < best {
+				best = p
+			}
+		}
+		var top []int
+		for _, i := range pool {
+			if replacementPriority(in[i].Launcher, in[i].Agent) == best {
+				top = append(top, i)
+			}
+		}
+		if len(top) > 0 {
+			pool = top
+		}
+	}
+	return pool
 }
 
 // choiceReason names why position chosen won: first when nothing before it was passed over, score when an earlier
@@ -279,9 +347,13 @@ func (s *Service) scoreTier(ctx context.Context, in tierRankInput) candidateChoi
 		if i < len(in.Checks) {
 			check = in.Checks[i]
 		}
-		inputs[i] = scoreInput{Index: i, Launcher: c.Launcher, Model: c.Model, Usable: check.Available,
+		inputs[i] = scoreInput{Index: i, Launcher: c.Launcher, Agent: check.agent, Model: c.Model, Usable: check.Available,
 			Headroom: s.dispatchHeadroom(ctx, c, check.quotaScope, accounts, in.Machine, now, in.Policy),
 			Stats:    stats.By[candidateStatsKey{c.Launcher, c.Model}]}
 	}
-	return scoreCandidates(inputs, stats.Prior, in.Policy)
+	opts := scoreOptions{
+		CodexFallbackOnly:      !isRunbookOpsTier(in.Tier, in.Description),
+		PreferReplacementOrder: true,
+	}
+	return scoreCandidatesWithOptions(inputs, stats.Prior, in.Policy, opts)
 }

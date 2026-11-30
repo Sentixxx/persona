@@ -175,7 +175,9 @@ func (a *launcherAvailability) checkQuota(ctx context.Context, launcher string) 
 }
 
 // candidates are the presets names (or their aliases) on machine: a preset with several candidates is available when
-// any is, and offers the first available one in its order; with none available it says why its first is not.
+// any is. Under an explicit ordered policy it offers the first available candidate in declared order; under the default
+// pace policy it matches pickTierCandidate's default priority (agy > Claude family > other non-Codex > Codex fallback).
+// With none available it says why its first is not.
 func (p profileCandidateSource) candidates(ctx context.Context, machine string, names []string) (map[string]startCandidate, error) {
 	prof, _, err := p.s.activeModelProfile(ctx)
 	if err != nil {
@@ -193,17 +195,42 @@ func (p profileCandidateSource) candidates(ctx context.Context, machine string, 
 		if !ok {
 			continue
 		}
-		var c startCandidate
-		for i, cand := range p.s.reprojectCandidates(ctx, prof.Tiers[own].list()) {
+		tier := prof.Tiers[own]
+		list := p.s.reprojectCandidates(ctx, tier.list())
+		if tier.policy() == candidatePolicyOrdered || len(list) <= 1 {
+			var c startCandidate
+			for i, cand := range list {
+				available, reason, agent := avail.check(ctx, cand.Launcher)
+				if i == 0 || available {
+					c = startCandidate{Name: name, Launcher: cand.Launcher, Agent: agent, Available: available, Reason: reason}
+				}
+				if available {
+					break
+				}
+			}
+			out[name] = c
+			continue
+		}
+		var first startCandidate
+		var availableList []startCandidate
+		for i, cand := range list {
 			available, reason, agent := avail.check(ctx, cand.Launcher)
-			if i == 0 || available {
-				c = startCandidate{Name: name, Launcher: cand.Launcher, Agent: agent, Available: available, Reason: reason}
+			row := startCandidate{Name: name, Launcher: cand.Launcher, Agent: agent, Available: available, Reason: reason}
+			if i == 0 {
+				first = row
 			}
 			if available {
-				break
+				availableList = append(availableList, row)
 			}
 		}
-		out[name] = c
+		if len(availableList) == 0 {
+			out[name] = first
+			continue
+		}
+		ordered := selectReplacementCandidates(availableList, func(c startCandidate) (string, string) {
+			return c.Launcher, c.Agent
+		}, isRunbookOpsTier(own, tier.Description))
+		out[name] = ordered[0]
 	}
 	return out, nil
 }
