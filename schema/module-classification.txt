@@ -268,6 +268,7 @@ go server/internal/runtimepkg core
 go server/internal/runtimepkg/gen core
 go server/internal/scriptcli core
 go server/internal/secretkey core
+go server/internal/selfprofile core
 go server/internal/sessionhistory core
 go server/internal/sessionlist core
 go server/internal/sessionorigin core
