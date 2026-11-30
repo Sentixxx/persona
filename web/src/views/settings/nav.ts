@@ -96,7 +96,7 @@ export const TAB_INFO: Record<CoreTab, { label: string; icon: IconName; hint: st
  *  on its own, untitled: its modules each say whose setting they hold (Labs.tsx). */
 export type NavGroup = "assistant" | "device" | "hub" | "labs";
 export const NAV_GROUPS: { key: NavGroup; tabs: CoreTab[] }[] = [
-  { key: "assistant", tabs: ["persona", "extensions"] },
+  { key: "assistant", tabs: ["integrations", "connectors", "extensions"] },
   { key: "device", tabs: ["general", "appearance"] },
   { key: "hub", tabs: ["hub", "devices"] },
 ];
