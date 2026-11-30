@@ -118,7 +118,7 @@ func (d *Store) ListDueAutoSyncRepoMirrors(ctx context.Context, now time.Time) (
 
 // UpsertRepoMirrorConfig saves per-(machine, repo_id) mirror preferences while preserving prior sync observations.
 func (d *Store) UpsertRepoMirrorConfig(ctx context.Context, cfg repository.RepoMirrorRecord) (repository.RepoMirrorRecord, error) {
-	if !repository.ValidateMirrorMachineID(cfg.MachineID) || !repository.ValidateMirrorRepoID(cfg.RepoID) {
+	if !repository.ValidateMirrorMachineID(cfg.MachineID.String()) || !repository.ValidateMirrorRepoID(string(cfg.RepoID)) {
 		return repository.RepoMirrorRecord{}, repository.Problem("invalid")
 	}
 	if cfg.AutoSync && !cfg.Enabled {

@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestRepoMirrorsStoreCRUDAndQueries(t *testing.T) {
@@ -144,5 +146,57 @@ func TestCreateOnDemandRepoMirrorKeepsSavedConfig(t *testing.T) {
 	}
 	if due, err := d.ListDueAutoSyncRepoMirrors(ctx, now.Add(time.Hour)); err != nil || len(due) != 0 {
 		t.Fatalf("on-demand enrollment should not schedule periodic sync: %+v, %v", due, err)
+	}
+}
+
+func TestRepoMirrorRecordPGXTextCodecAndValidation(t *testing.T) {
+	m := pgtype.NewMap()
+	for _, formatCode := range []int16{pgtype.TextFormatCode, pgtype.BinaryFormatCode} {
+		machineIn := wireids.MachineID("dev1")
+		encMachine := m.PlanEncode(pgtype.TextOID, formatCode, machineIn)
+		if encMachine == nil {
+			t.Fatalf("format %d: no pgx encode plan for wireids.MachineID", formatCode)
+		}
+		machineBytes, err := encMachine.Encode(machineIn, nil)
+		if err != nil {
+			t.Fatalf("format %d: encode MachineID: %v", formatCode, err)
+		}
+		var rec repository.RepoMirrorRecord
+		if err := m.Scan(pgtype.TextOID, formatCode, machineBytes, &rec.MachineID); err != nil {
+			t.Fatalf("format %d: scan MachineID: %v", formatCode, err)
+		}
+		if rec.MachineID != machineIn {
+			t.Fatalf("format %d: MachineID round-trip got %q want %q", formatCode, rec.MachineID, machineIn)
+		}
+
+		repoIn := repository.RepositoryID("repo_web")
+		encRepo := m.PlanEncode(pgtype.TextOID, formatCode, repoIn)
+		if encRepo == nil {
+			t.Fatalf("format %d: no pgx encode plan for repository.RepositoryID", formatCode)
+		}
+		repoBytes, err := encRepo.Encode(repoIn, nil)
+		if err != nil {
+			t.Fatalf("format %d: encode RepoID: %v", formatCode, err)
+		}
+		if err := m.Scan(pgtype.TextOID, formatCode, repoBytes, &rec.RepoID); err != nil {
+			t.Fatalf("format %d: scan RepoID: %v", formatCode, err)
+		}
+		if rec.RepoID != repoIn {
+			t.Fatalf("format %d: RepoID round-trip got %q want %q", formatCode, rec.RepoID, repoIn)
+		}
+	}
+
+	var st Store
+	if _, err := st.UpsertRepoMirrorConfig(t.Context(), repository.RepoMirrorRecord{
+		MachineID: "bad/machine",
+		RepoID:    "repo_web",
+	}); err == nil {
+		t.Fatal("expected invalid MachineID to be rejected before DB access")
+	}
+	if _, err := st.UpsertRepoMirrorConfig(t.Context(), repository.RepoMirrorRecord{
+		MachineID: "dev1",
+		RepoID:    "../escape",
+	}); err == nil {
+		t.Fatal("expected invalid RepoID to be rejected before DB access")
 	}
 }

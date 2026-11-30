@@ -14,6 +14,7 @@ const (
 	MaxMirrorSyncIntervalMinutes     = repositorywire.MaxMirrorSyncIntervalMinutes
 )
 
+type RepositoryID = repositorywire.RepositoryID
 type MirrorEnsureRequest = repositorywire.MirrorEnsureRequest
 type MirrorStatusRequest = repositorywire.MirrorStatusRequest
 type MirrorRemoveRequest = repositorywire.MirrorRemoveRequest

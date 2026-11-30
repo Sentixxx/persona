@@ -1,9 +1,11 @@
 package repositorywire
 
 import (
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Node RPC method names for managed bare repository mirrors under ~/.persona/repos/.
@@ -130,19 +132,19 @@ type MirrorRemoveResponse struct {
 
 // RepoMirrorRecord is the Manager-persisted configuration and sync status for one (machine, repo_id) pair.
 type RepoMirrorRecord struct {
-	MachineID           string     `json:"machine_id"`
-	RepoID              string     `json:"repo_id"`
-	Enabled             bool       `json:"enabled"`
-	AutoSync            bool       `json:"auto_sync"`
-	SyncIntervalMinutes int        `json:"sync_interval_minutes"`
-	LastSyncedAt        *time.Time `json:"last_synced_at,omitempty"`
-	LastHeadCommit      string     `json:"last_head_commit,omitempty"`
-	LastDefaultRef      string     `json:"last_default_ref,omitempty"`
-	LastError           string     `json:"last_error,omitempty"`
-	DiskBytes           int64      `json:"disk_bytes"`
-	ConsecutiveFailures int        `json:"consecutive_failures"`
-	NextSyncAt          *time.Time `json:"next_sync_at,omitempty"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	MachineID           wireids.MachineID `json:"machine_id"`
+	RepoID              RepositoryID      `json:"repo_id"`
+	Enabled             bool              `json:"enabled"`
+	AutoSync            bool              `json:"auto_sync"`
+	SyncIntervalMinutes int               `json:"sync_interval_minutes"`
+	LastSyncedAt        *time.Time        `json:"last_synced_at,omitempty"`
+	LastHeadCommit      string            `json:"last_head_commit,omitempty"`
+	LastDefaultRef      string            `json:"last_default_ref,omitempty"`
+	LastError           string            `json:"last_error,omitempty"`
+	DiskBytes           int64             `json:"disk_bytes"`
+	ConsecutiveFailures int               `json:"consecutive_failures"`
+	NextSyncAt          *time.Time        `json:"next_sync_at,omitempty"`
+	UpdatedAt           time.Time         `json:"updated_at"`
 }
 
 // RepoMirrorSyncUpdate carries the outcome of a mirror sync attempt to persist in Manager storage.

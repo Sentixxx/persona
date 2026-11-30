@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -70,19 +71,19 @@ func (m *memRepoMirrorStore) ListRepoMirrors(_ context.Context, machineID, repoI
 	defer m.mmu.Unlock()
 	out := []repository.RepoMirrorRecord{}
 	for _, rec := range m.mirrors {
-		if machineID != "" && rec.MachineID != machineID {
+		if machineID != "" && rec.MachineID.String() != machineID {
 			continue
 		}
-		if repoID != "" && rec.RepoID != repoID {
+		if repoID != "" && string(rec.RepoID) != repoID {
 			continue
 		}
 		out = append(out, rec)
 	}
 	slices.SortFunc(out, func(a, b repository.RepoMirrorRecord) int {
 		if a.MachineID != b.MachineID {
-			return strings.Compare(a.MachineID, b.MachineID)
+			return strings.Compare(a.MachineID.String(), b.MachineID.String())
 		}
-		return strings.Compare(a.RepoID, b.RepoID)
+		return strings.Compare(string(a.RepoID), string(b.RepoID))
 	})
 	return out, nil
 }
@@ -97,8 +98,8 @@ func (m *memRepoMirrorStore) CreateOnDemandRepoMirror(_ context.Context, machine
 	rec, ok := m.mirrors[key]
 	if !ok {
 		rec = repository.RepoMirrorRecord{
-			MachineID:           machineID,
-			RepoID:              repoID,
+			MachineID:           wireids.MachineID(machineID),
+			RepoID:              repository.RepositoryID(repoID),
 			Enabled:             true,
 			SyncIntervalMinutes: repository.DefaultMirrorSyncIntervalMinutes,
 			UpdatedAt:           now,
@@ -126,7 +127,7 @@ func (m *memRepoMirrorStore) ListDueAutoSyncRepoMirrors(_ context.Context, now t
 func (m *memRepoMirrorStore) UpsertRepoMirrorConfig(_ context.Context, cfg repository.RepoMirrorRecord) (repository.RepoMirrorRecord, error) {
 	m.mmu.Lock()
 	defer m.mmu.Unlock()
-	key := mirrorKey(cfg.MachineID, cfg.RepoID)
+	key := mirrorKey(cfg.MachineID.String(), string(cfg.RepoID))
 	existing, ok := m.mirrors[key]
 	if ok {
 		existing.Enabled = cfg.Enabled
@@ -245,7 +246,8 @@ func TestRepoMirrorHTTPRoutesValidationAndLifecycle(t *testing.T) {
 		t.Fatalf("GET default: %d %s", w.Code, w.Body)
 	}
 	var got struct{ Mirror repository.RepoMirrorRecord }
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Mirror.Enabled || got.Mirror.AutoSync {
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Mirror.Enabled || got.Mirror.AutoSync ||
+		got.Mirror.MachineID != wireids.MachineID("dev1") || got.Mirror.RepoID != repository.RepositoryID("repo_web") {
 		t.Fatalf("expected default disabled mirror: %+v (%v)", got, err)
 	}
 
