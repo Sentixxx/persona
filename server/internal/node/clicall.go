@@ -98,20 +98,24 @@ func (n *Node) assistantRoots() map[int]string {
 // the hub with: a conversation's, the warm spare's (its MCP server lists the tools as it starts, before a conversation
 // adopts it), and a Codex process's key until its thread exists (the key its MCP server says, resolveAssistantKey).
 func (n *Node) localAssistantRoots() map[int]string {
-	roots := map[int]string{}
+	type root struct {
+		id, start string
+	}
+	found := map[int]root{}
 	add := func(id string, p *assistantProc) {
-		if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		// A process that has exited, or whose Wait has returned, no longer owns its pid: the system may have given it
+		// to another process, which must not speak as this conversation.
+		if p == nil || p.cmd == nil || p.cmd.Process == nil || !p.attributable() {
 			return
 		}
 		if id == "" && p.cx != nil {
 			id = p.cx.key
 		}
 		if id != "" {
-			roots[p.cmd.Process.Pid] = id
+			found[p.cmd.Process.Pid] = root{id, p.pidStart}
 		}
 	}
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	for id, p := range n.procs {
 		add(id, p)
 	}
@@ -120,6 +124,17 @@ func (n *Node) localAssistantRoots() map[int]string {
 	}
 	if n.spare != nil {
 		add(n.spare.id, n.spare)
+	}
+	n.mu.Unlock()
+	roots := make(map[int]string, len(found))
+	for pid, r := range found {
+		// Read outside n.mu (it reads the system's process table). A pid whose start mark has changed since the
+		// process started is another process now; without a mark at start ("" where the system does not tell) the
+		// liveness above is all there is.
+		if r.start != "" && procStartMarkOf(pid) != r.start {
+			continue
+		}
+		roots[pid] = r.id
 	}
 	return roots
 }
@@ -192,6 +207,43 @@ func (n *Node) runtimeWorkerCaller(c net.Conn, rt *runtimeConn, session string) 
 		return err == nil && slices.Contains(lineage(pid, parentPID), w.pid)
 	}
 	return true
+}
+
+// runtimeCallerImpersonates: the process at the other end of c descends from an assistant worker runtime rt reported
+// (runtime.assistant_pids, verified) for a conversation other than session, and from none of session's own: one
+// conversation's process naming another's session. Without reported workers, without the caller's pid (errNoPeer) or
+// when no reported worker is its ancestor, nothing says it is another conversation's, and the runtime's word stands.
+func (n *Node) runtimeCallerImpersonates(c net.Conn, rt *runtimeConn, session string) bool {
+	if rt == nil {
+		return false
+	}
+	workers := n.runtimes.assistantWorkers()
+	if len(workers) == 0 {
+		return false
+	}
+	pid, err := peerPID(c)
+	if err != nil {
+		return false
+	}
+	return otherAssistantWorker(workers, rt, session, lineage(pid, parentPID), func(worker string) bool {
+		return worker == session || n.canonicalAssistantSession(worker) == n.canonicalAssistantSession(session)
+	})
+}
+
+// otherAssistantWorker: line (a caller and its ancestors) holds a worker of rt's, and every such worker runs a
+// conversation other than session (same tells a worker's session is session's).
+func otherAssistantWorker(workers []runtimeAssistantWorker, rt *runtimeConn, session string, line []int, same func(worker string) bool) bool {
+	other := false
+	for _, w := range workers {
+		if w.host != rt || !slices.Contains(line, w.pid) {
+			continue
+		}
+		if same(w.session) {
+			return false
+		}
+		other = true
+	}
+	return other
 }
 
 // assistantSession: session is the one a process this node runs for the assistant goes to the hub with.

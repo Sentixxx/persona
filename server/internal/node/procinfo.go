@@ -7,3 +7,7 @@ func parentPID(pid int) (int, error) { return procinfo.Parent(pid) }
 
 // procStartMark is when pid started ("" where the system does not tell, or the process is gone): procinfo.StartMark.
 func procStartMark(pid int) string { return procinfo.StartMark(pid) }
+
+// procStartMarkOf is procStartMark where a check on an assistant's pid reads it (localAssistantRoots); tests replace it
+// to stand for a pid the system gave to another process.
+var procStartMarkOf = procStartMark

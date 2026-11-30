@@ -606,7 +606,8 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	p := &assistantProc{runner: runner, cacheProxy: cacheProxy, id: id, agent: "claude", launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), ready: make(chan struct{}),
 		stderrDone: make(chan struct{}), born: time.Now(), lastActive: time.Now(), mode: startMode, canBypass: startMode == proto.ModeBypass, model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: n.processKey(launcher, processExecution),
 		instructions: instructions, personaMCPOnly: !legacyMCP, categories: categories, guest: guest, origin: execution.Origin, compactIdleAt: compaction.idle(), declaredWindow: compaction.declared(),
-		round: round.anchor != "", toolSet: round.toolSet, toolSearch: toolSearch, endpoint: compaction.endpoint, tui: tui, tuiNote: tuiNote}
+		round: round.anchor != "", toolSet: round.toolSet, toolSearch: toolSearch, endpoint: compaction.endpoint, tui: tui, tuiNote: tuiNote,
+		pidStart: assistantPIDStart(cmd)}
 	startedCacheProxy = true
 	if cacheProxy != nil {
 		n.cacheWarmPool().put(id, cacheProxy, launcher, processExecution, n.executionFingerprint(launcher, modelExecution{}))
@@ -634,6 +635,9 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		} else {
 			waitErr = cmd.Wait()
 		}
+		// Out of the tables before anything slower: the pid is free for the system to reuse from here on.
+		// A retry that recycles its tripped proxy is already taking over this turn.
+		owner, wasSpare, recovery := n.detachReaped(p, id, "", func() bool { return !p.stopped.Load() || !p.cacheWarmTripped() })
 		if cacheProxy != nil {
 			cacheProxy.CloseListener()
 		}
@@ -650,30 +654,16 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		liveAssistants.Delete(p)
 		close(p.exited)
 		if n.keeper != nil {
-			n.keeper.forget(p) // exited between two connections
+			n.keeper.forget(p) // kept by a handover while its group was being swept
 		}
-		n := p.ownerOr(n)
-		n.mu.Lock()
-		wasSpare := n.spare == p
-		if wasSpare {
-			n.spare = nil
-		}
-		var recovery *assistantTurnRecovery
-		if n.procs[id] == p {
-			delete(n.procs, id)
-			// A retry that recycles its tripped proxy is already taking over this turn.
-			if !p.stopped.Load() || !p.cacheWarmTripped() {
-				recovery = n.recoveries[id] // an unexpected exit must not leave a working placeholder
-			}
-		}
-		n.mu.Unlock()
 		if wasSpare {
 			return
 		}
 		if recovery != nil {
-			n.finishAssistantRecoveryOnExit(p, recovery)
+			owner.finishAssistantRecoveryOnExit(p, recovery)
 			return
 		}
+		n := p.ownerOr(owner)
 		n.recordAssistantExitError(id, p, waitErr)
 		n.emitDelta(id, "")
 		n.notifySessions()

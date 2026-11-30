@@ -277,11 +277,14 @@ func TestSourcePermissionA2ASendEndToEndMCPTransport(t *testing.T) {
 	if n.sourcePermissionIn([]int{os.Getpid()}, sidB, "a2a_send", args).Valid() {
 		t.Fatal("sourcePermissionIn attested a2a_send for another session")
 	}
-	// Exited process omits source_permission (fail closed).
+	// An exited process is attested nothing (fail closed), and its pid no longer names sidA at all: the call is refused
+	// on the node before it reaches the hub (localAssistantRoots).
 	close(p.exited)
-	req["session_id"] = sidA
-	if got = ask(req); got["source_permission"] != nil {
-		t.Fatalf("a2a_send from exited process must omit source_permission: %v", got)
+	if n.sourcePermissionIn([]int{os.Getpid()}, sidA, "a2a_send", args).Valid() {
+		t.Fatal("an exited process was attested a2a_send")
+	}
+	if id, ok := n.localAssistantRoots()[os.Getpid()]; ok {
+		t.Fatalf("an exited process's pid still names %q", id)
 	}
 }
 

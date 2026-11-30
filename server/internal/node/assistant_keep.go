@@ -230,7 +230,7 @@ func (k *assistantKeeper) keep(owner *Node, procs map[string]*assistantProc, rec
 	// handOverAssistants holds owner.mu. Preserve recognition of existing gate and CLI commands, but none of their allows.
 	k.larkCfg, k.larkCfgKept = denyAssistantLark(owner.larkCfg), true
 	for id, p := range procs {
-		if (p.agent == "claude" || p.agent == "codex" || p.agent == traexAgent) && p.alive() {
+		if (p.agent == "claude" || p.agent == "codex" || p.agent == traexAgent) && p.attributable() {
 			k.procs[id] = p
 			if recoveries[id] != nil {
 				k.recoveryOwners[id] = owner
@@ -322,7 +322,7 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 	var out []*assistantProc
 	var resume []adoptedFailure
 	for id, p := range kept {
-		if !p.alive() {
+		if !p.attributable() {
 			continue
 		}
 		previous := recoveryOwners[id]
@@ -350,20 +350,16 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 			}
 		}
 		n.mu.Lock()
-		p.owner.Store(n)
-		n.procs[id] = p
-		if p.cx != nil {
-			n.akeys[p.cx.key] = p
-		}
-		if r != nil {
-			if n.recoveries == nil {
-				n.recoveries = map[string]*assistantTurnRecovery{}
-			}
-			n.recoveries[id] = r
-		}
+		installed := n.installAdoptedLocked(id, p, r)
 		n.mu.Unlock()
+		if !installed && r != nil {
+			previous.recoveries[id] = r // left where it was, as for a process found dead before the handover
+		}
 		if previous != nil {
 			previous.mu.Unlock()
+		}
+		if !installed {
+			continue
 		}
 		out = append(out, p)
 		if pending != nil && r != nil {
@@ -374,6 +370,31 @@ func (k *assistantKeeper) adopt(n *Node) []*assistantProc {
 	n.adoptedFailures = append(n.adoptedFailures, resume...)
 	n.mu.Unlock()
 	return out
+}
+
+// installAdoptedLocked makes n the owner of a kept process and puts it in n's tables, with r its turn recovery (nil
+// for none), unless it has exited meanwhile: false then, and nothing of it is in n's tables. n.mu is held.
+//
+// The process may exit at any point of adopt. Its exit (detachReaped) marks it reaped before it reads its owner, and
+// this reads reaped after storing the owner: either this sees it reaped and leaves it out, or the exit sees n and takes
+// it out of n's tables once n.mu is free. A dead process never stays in n.procs or n.akeys, where its pid, once the
+// system gives it to another process, would name the conversation (localAssistantRoots).
+func (n *Node) installAdoptedLocked(id string, p *assistantProc, r *assistantTurnRecovery) bool {
+	p.owner.Store(n)
+	if !p.attributable() {
+		return false
+	}
+	n.procs[id] = p
+	if p.cx != nil {
+		n.akeys[p.cx.key] = p
+	}
+	if r != nil {
+		if n.recoveries == nil {
+			n.recoveries = map[string]*assistantTurnRecovery{}
+		}
+		n.recoveries[id] = r
+	}
+	return true
 }
 
 // adoptedFailure is a failed turn a handover carried, with its recovery and the result to resume it from.
