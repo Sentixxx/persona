@@ -57,6 +57,7 @@ export async function deliverLaunch(id: string, clearDraft?: string) {
       allowed_machines: allowedMachines,
       workspace_id: launch.workspaceId || undefined,
       desktop_project_id: launch.desktopProjectId || undefined,
+      runtime: launch.runtime || undefined, channel: launch.channel || undefined,
       launcher: launch.launcher || undefined, agent_type: launch.agentType, work_session: launch.workSession,
       model: launch.model || undefined, effort: launch.effort || undefined, host: launch.host || undefined, todo_id: launch.todoId || undefined,
       pool,

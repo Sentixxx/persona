@@ -36,8 +36,8 @@ beforeEach(async () => {
   view = {
     revision: 7,
     channels: [
-      { name: "gw", display_name: "Team gateway", base_url: "https://gw.example", endpoints: [{ protocol: "anthropic_messages" }], aliases: [{ launcher: "gw-claude", spec: { runtime: "claude", channel: "gw" } }], has_key: true, has_headers: true, share: "all" },
-      { name: "bare", base_url: "https://bare.example", endpoints: [{ protocol: "openai_responses" }], aliases: [{ launcher: "bare-codex", spec: { runtime: "codex", channel: "bare" } }], models: [{ canonical: "gpt-x" }], share: "none" },
+      { name: "gw", display_name: "Team gateway", base_url: "https://gw.example", endpoints: [{ protocol: "anthropic_messages" }], has_key: true, has_headers: true, share: "all" },
+      { name: "bare", base_url: "https://bare.example", endpoints: [{ protocol: "openai_responses" }], models: [{ canonical: "gpt-x" }], share: "none" },
     ],
     rollbacks: points,
   };
@@ -84,6 +84,17 @@ async function card() {
   await flush();
 }
 
+it("refreshes a saved channel and reloads authoritative models, with recoverable errors", async () => {
+  await card();
+  await click(testId("channel-refresh-gw"));
+  expect(writes()).toEqual([expect.objectContaining({ method: "POST", body: { revision: 7 }, url: expect.stringMatching(/execution\/channels\/gw\/refresh-models$/) })]);
+  expect(calls.filter((c) => c.method === "GET")).toHaveLength(2);
+  writeStatus = 500;
+  await click(testId("channel-refresh-gw"));
+  expect(toast).toHaveBeenLastCalledWith(expect.any(String), "error");
+  expect(testId<HTMLButtonElement>("channel-refresh-gw")!.disabled).toBe(false);
+});
+
 describe("Channels", () => {
   it("lists the channels with only whether a key and headers are kept, and ten points to go back to", async () => {
     await card();
@@ -91,7 +102,7 @@ describe("Channels", () => {
     expect(gw.textContent).toContain("Team gateway");
     expect(gw.textContent).toContain(t("execution.key_saved"));
     expect(gw.textContent).toContain(t("execution.headers_saved"));
-    expect(gw.textContent).toContain("Claude Code · gw-claude");
+    expect(gw.textContent).not.toContain("gw-claude");
     expect(document.querySelector('[data-channel="bare"]')!.textContent).toContain(t("execution.key_none"));
     expect(document.querySelectorAll("[data-rollback]")).toHaveLength(10);
     expect(document.body.textContent).toContain(t("execution.channels_footer"));
@@ -219,7 +230,6 @@ describe("Engines", () => {
     const catalog: ExecutionCatalog = {
       runtimes: [{ runtime: "codex", protocols: ["openai_responses"], efforts: ["low", "high"] }, { runtime: "pi", protocols: [] }],
       channels: [],
-      aliases: [],
       machines: [
         { machine: "m1", name: "Mac", online: true, known: true, runtimes: ["codex"] },
         { machine: "m2", name: "Linux box", online: false, known: true, runtimes: ["codex"] },

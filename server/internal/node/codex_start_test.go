@@ -1228,3 +1228,23 @@ for arg do printf 'arg=%s\n' "$arg"; done
 		}
 	}
 }
+
+func TestCodexExecutionDefaultPlaceholder(t *testing.T) {
+	for _, argv := range [][]string{{"codex", "exec"}, {"codex", "--model", "default", "exec"}, {"codex", "--model=default", "exec", "--"}} {
+		for _, model := range []string{"", "default"} {
+			got := codexExecutionArgs(argv, modelExecution{Model: model})
+			for _, arg := range got {
+				if arg == "default" || arg == "--model=default" {
+					t.Fatalf("placeholder reached Codex: %v", got)
+				}
+			}
+		}
+	}
+}
+
+func TestCodexPlaceholderKeepsLauncherDefault(t *testing.T) {
+	got := codexExecutionArgs([]string{"codex", "--model", "configured-model", "exec"}, modelExecution{Model: "default"})
+	if !slices.Contains(got, "configured-model") {
+		t.Fatalf("lost target launcher default: %v", got)
+	}
+}

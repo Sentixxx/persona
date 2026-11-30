@@ -67,6 +67,16 @@ describe("本地优先启动", () => {
     expect(navigate).toHaveBeenCalledTimes(1);
   });
 
+  it("carries an explicit execution route to session creation without a launcher alias", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ session })).mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", fetcher);
+    launchAgent({ ...input, runtime: "codex", channel: "gateway", model: "vendor/custom", effort: "high" });
+    await advanceDelivery(0);
+    const body = JSON.parse(fetcher.mock.calls[0][1].body);
+    expect(body).toMatchObject({ runtime: "codex", channel: "gateway", model: "vendor/custom", effort: "high" });
+    expect(body).not.toHaveProperty("launcher");
+  });
+
   it("sends images and uploaded file paths together after creation", async () => {
     const image = pickAttachment(new File([new Uint8Array([1, 2, 3])], "figure.png", { type: "image/png" }));
     const file = pickAttachment(new File(["report"], "report.txt", { type: "text/plain" }));

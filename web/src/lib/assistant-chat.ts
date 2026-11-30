@@ -93,7 +93,18 @@ export function pickedLauncher(key: string): string | undefined {
 export function pickLauncher(key: string, name: string | undefined) {
   if (name) picks.set(key, name);
   else picks.delete(key);
+  executionRoutes.delete(key);
   models.delete(key); // another launcher: back to its default model
+  listeners.forEach((l) => l());
+}
+
+const executionRoutes = new Map<string, { runtime?: string; channel?: string }>();
+
+export const pickedExecutionRoute = (key: string) => executionRoutes.get(key);
+
+export function pickExecutionRoute(key: string, route: { runtime?: string; channel?: string } | undefined) {
+  if (route?.runtime || route?.channel) executionRoutes.set(key, { runtime: route.runtime, channel: route.channel });
+  else executionRoutes.delete(key);
   listeners.forEach((l) => l());
 }
 
@@ -152,6 +163,7 @@ onManagerChoice(() => pickServiceTier(undefined));
 /** Drop key's whole pick, launcher, model, effort and speed together: none of it outlives the others (the
  *  new-conversation page's would go with the start, and a hub that keeps picks would keep what nobody chose). */
 export function dropPick(key: string) {
+  executionRoutes.delete(key);
   picks.delete(key);
   models.delete(key);
   efforts.delete(key);

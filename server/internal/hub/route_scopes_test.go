@@ -217,3 +217,13 @@ func TestTodoHandoffRequiresFullCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestModelRefreshRequiresFullCredentials(t *testing.T) {
+	const pattern = "POST /api/v1/execution/channels/{name}/refresh-models"
+	if !slices.Contains(routePatterns(t), pattern) {
+		t.Fatalf("missing refresh relay: %s", pattern)
+	}
+	if scope := extwire.RouteScopes[pattern]; scope != "" {
+		t.Fatalf("refresh must not grant extension tokens: %s", scope)
+	}
+}

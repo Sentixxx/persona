@@ -358,3 +358,25 @@ func TestCodexWebStartEffortOnSharedDaemon(t *testing.T) {
 		})
 	}
 }
+
+// Legacy hubs can send the UI placeholder before this node chooses the shared-daemon route.
+func TestCodexStartParamsDefaultPlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"codex"}, ""},
+		{[]string{"codex", "--model", "default"}, ""},
+		{[]string{"codex", "--model=default"}, ""},
+		{[]string{"codex", "-m", "default"}, ""},
+		{[]string{"codex", "--model", "configured-model"}, "configured-model"},
+	} {
+		for _, model := range []string{"", "default"} {
+			params, _ := codexStartParams(tc.argv, "/workspace", modelExecution{Model: model, Effort: "high"})
+			got, _ := params["model"].(string)
+			if params == nil || got != tc.want {
+				t.Fatalf("shared-daemon model: argv=%v model=%q params=%v", tc.argv, model, params)
+			}
+		}
+	}
+}

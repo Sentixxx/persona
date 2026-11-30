@@ -977,6 +977,9 @@ func writeSessionLists(w http.ResponseWriter, lists []stampedList) {
 }
 
 type sessionStartRequest struct {
+	// Runtime and Channel are the requested execution dimensions; the manager resolves their legacy launcher.
+	Runtime          string             `json:"runtime,omitempty"`
+	Channel          string             `json:"channel,omitempty"`
 	ModelAliases     proto.ModelAliases `json:"model_aliases,omitempty"`
 	MachineID        string             `json:"machine_id"`
 	Cwd              string             `json:"cwd"`
@@ -1128,8 +1131,10 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 			AllowedMachines: allowed,
 			MachineDirs:     p.MachineDirs,
 			SpecOverride: proto.ExecutionSpec{
-				Model:  strings.TrimSpace(p.Model),
-				Effort: strings.TrimSpace(p.Effort),
+				Runtime: strings.TrimSpace(p.Runtime),
+				Channel: strings.TrimSpace(p.Channel),
+				Model:   strings.TrimSpace(p.Model),
+				Effort:  strings.TrimSpace(p.Effort),
 			},
 		})
 		poolReservation = reservationID
@@ -1164,8 +1169,15 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 		p.MachineID = resolved.Machine
 		p.Cwd = cmp.Or(strings.TrimSpace(p.Cwd), resolved.ResolvedCwd)
-		requirePoolLauncher = strings.TrimSpace(p.Launcher) == "" && resolved.Launcher != ""
-		p.Launcher = cmp.Or(strings.TrimSpace(p.Launcher), resolved.Launcher)
+		explicitLauncher := strings.TrimSpace(p.Launcher)
+		explicitRuntime := strings.TrimSpace(p.Runtime)
+		explicitChannel := strings.TrimSpace(p.Channel)
+		requirePoolLauncher = explicitLauncher == "" && resolved.Launcher != ""
+		p.Launcher = cmp.Or(explicitLauncher, resolved.Launcher)
+		if explicitLauncher == "" || explicitRuntime != "" || explicitChannel != "" {
+			p.Runtime = cmp.Or(explicitRuntime, resolved.Spec.Runtime)
+			p.Channel = cmp.Or(explicitChannel, resolved.Spec.Channel)
+		}
 		p.Model = cmp.Or(strings.TrimSpace(p.Model), resolved.Spec.Model)
 		p.Effort = cmp.Or(strings.TrimSpace(p.Effort), resolved.Spec.Effort)
 		p.Speed = cmp.Or(strings.TrimSpace(p.Speed), resolved.Speed)

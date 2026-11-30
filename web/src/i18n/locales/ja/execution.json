@@ -82,8 +82,6 @@
   "model_policy": "使えるモデル",
   "model_policy_passthrough": "任意のモデル ID（一覧はおすすめ）",
   "model_policy_fixed": "一覧のモデルのみ",
-  "channel_aliases": "ランチャー名",
-  "direct_api": "直接 API",
   "err_fixed_needs_models": "モデルを 1 つ以上挙げるか、任意のモデル ID を許可してください。",
   "pools_title": "実行プール",
   "pools_footer": "ローカル CLI サインインと共有ゲートウェイを 1 つのプール ID にまとめます。保存したプールだけが表示されます。",
@@ -134,5 +132,9 @@
   "models_page_uses_hint": "用途ごとに個別のモデルを指定します。",
   "pool_conflict_kept": "プールはほかの場所で変更されました。編集内容は残し、それ以外は最新の内容にしました。もう一度保存してください。",
   "pool_conflict_clash": "編集した箇所が、ほかの場所でも変更されています。表示しているのはあなたの内容で、保存するとその箇所の変更を上書きします。",
-  "pool_deleted_elsewhere": "このプールはほかの場所で削除されました。編集内容は残っています。保存するともう一度作成されます。"
+  "pool_deleted_elsewhere": "このプールはほかの場所で削除されました。編集内容は残っています。保存するともう一度作成されます。",
+  "recommended_models": "おすすめのモデル",
+  "model_id": "モデル ID",
+  "refresh_models": "モデルを更新",
+  "models_refreshed": "モデルを更新しました"
 }

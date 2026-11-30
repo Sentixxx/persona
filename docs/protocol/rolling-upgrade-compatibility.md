@@ -391,6 +391,23 @@ pair), and `CombinationVerdict.launcher` and `LastGoodSpec.launcher` are gone; t
 hub, and the apps never read them. Segments written before carry an empty `runtime` and `channel` and are read through
 their launcher.
 
+### Read-only execution aliases during P7
+
+`POST /api/v1/sessions` now accepts `runtime` and `channel`: the Hub relays them to the manager, which validates
+them and supplies the legacy launcher and `exec` for the node. An older client still submits only a launcher.
+
+The Web no longer reads `ExecutionCatalog.aliases` or a channel's read-only `aliases` to choose an execution spec.
+The Hub retains these two output projections during the rolling-upgrade window: the shipped Android
+`ExecutionRules.aliasSpec` and `aliasFor` still read the catalog projection, and older clients and
+`personad launch <alias>` need the managed channel aliases described above. They are not writable configuration or
+a second routing authority. Remove the projections after those clients migrate and one compatibility version has
+elapsed; P7 alone provides no evidence that the window has elapsed. Apple does not declare `ExecutionCatalog`.
+
+An unlisted literal `default` in an execution spec is read as an empty model, so the target launcher/runtime chooses
+its own default. A channel explicitly listing that model ID keeps its declared meaning at validation. Codex launch
+arguments discard placeholder `--model default`, including legacy launcher arguments; display labels never become
+model routing IDs.
+
 ### New omp sessions in herdr and Orca (#11964)
 
 Both old and new nodes can return an empty model list for `omp`. New clients request the launcher models for the

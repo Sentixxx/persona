@@ -48,6 +48,11 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 		params = map[string]any{}
 	}
 	delete(params, "external")
+	if resume, _ := params["resume_session_id"].(string); resume == "" {
+		if err := s.projectStartSpec(ctx, p.MachineID, params); err != nil {
+			return nil, badRequest(err, s.appLang(ctx, p.Lang))
+		}
+	}
 	if launcher, _ := params["launcher"].(string); proto.IsExternalLauncher(launcher) {
 		return nil, badRequest(i18n.Err("external-adapter.purpose_unsupported"), s.appLang(ctx, p.Lang))
 	}

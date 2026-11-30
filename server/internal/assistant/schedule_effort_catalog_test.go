@@ -89,7 +89,11 @@ func TestScheduledAssistantUsesExecutionCatalog(t *testing.T) {
 					t.Fatalf("scheduled dispatch: runs=%+v sends=%d", runs, f.sent())
 				}
 				got := f.lastSend(t)
-				if got["launcher"] != "shared" || got["effort"] != "xhigh" || model != "" && got["model"] != model || model == "" && got["model"] != nil {
+				wantModel := model
+				if model == "default" {
+					wantModel = "" // a virtual default inherits the launcher's model instead of forwarding the placeholder
+				}
+				if got["launcher"] != "shared" || got["effort"] != "xhigh" || wantModel != "" && got["model"] != wantModel || wantModel == "" && got["model"] != nil {
 					t.Fatalf("requested binding changed: %v", got)
 				}
 				if current, err := s.resolveModel(t.Context(), "assistant"); err != nil || current != binding {

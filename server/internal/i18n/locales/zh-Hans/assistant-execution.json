@@ -45,5 +45,6 @@
   "err_pool_saturated": "{pool} 正在运行的任务数已达上限。请等一个任务完成后再试。",
   "err_start_manager_outdated": "请更新管理器，以便使用执行池或实体关联启动会话。",
   "err_start_destination": "请选择一台电脑或一个执行池来启动智能体。",
-  "err_link_direction": "未知的关联方向“{direction}”。请使用“to”或“from”。"
+  "err_link_direction": "未知的关联方向“{direction}”。请使用“to”或“from”。",
+  "err_discovery": "无法刷新模型清单，请检查连接设置后重试。"
 }

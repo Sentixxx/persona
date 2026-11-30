@@ -156,6 +156,9 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   // this start's model (an id from the list; "": the default) and effort ("": the launcher's), never saved
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  const [executionRoute, setExecutionRoute] = useState<{ runtime?: string; channel?: string }>({});
+  useEffect(() => setExecutionRoute({}), [mid]);
+  const explicitRoute = !launcher && Boolean(executionRoute.runtime || executionRoute.channel);
   // the presets this computer offers (tiers of the profile in use), and the one picked: it fills the launcher, model and
   // effort as picking them by hand would; a pick by hand after it unmarks it. Never saved.
   const [tiers, setTiers] = useState<PickerTier[]>([]);
@@ -611,7 +614,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const followed = followedBinding(launcher, unified ? configured : null);
   const listLauncher = launchersOf === mid ? pickerLauncher(launcher, followed) : "";
   const listEntry = launchers.find((l) => l.name === listLauncher);
-  const desktopStart = startsInDesktopApp(listEntry);
+  const desktopStart = !explicitRoute && startsInDesktopApp(listEntry);
   const opensIn = desktopStart ? undefined : workspace?.host ?? (host || undefined);
   const hosts = picked ? startHosts(picked) : [];
   const hostDefault = picked ? currentHosts(picked).default : "";
@@ -626,8 +629,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const models = useModelList(open ? mid : "", listLauncher, catalogHost);
   // an older hub has no list (null): no model is picked
   useEffect(() => {
-    if (!tier && models.list === null) setModel("");
-  }, [models.list, tier]);
+    if (!explicitRoute && !tier && models.list === null) setModel("");
+  }, [models.list, tier, explicitRoute]);
   // A choice made by hand (a model or the follow row picked in the panel, a preset, Try anyway): the launcher, model and
   // effort it runs on. A preset is marked until something else is picked (picking its own setup again keeps it).
   const pickModel = (c: ModelChoice, preset: PickerTier | null = null) => {
@@ -642,6 +645,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       setProviderMode(presetModeRestore.current.providerMode);
       presetModeRestore.current = null;
     }
+    setExecutionRoute({ runtime: c.runtime, channel: c.channel });
     setLauncher(c.launcher);
     setModel(c.model);
     setEffort(c.effort);
@@ -676,7 +680,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
 
   // Where it opens, when the machine enables more than one engine (#2576).
   useEffect(() => { setHost(""); }, [open, mid]);
-  const agent = launcherAgent(listLauncher, launchers, models.list);
+  const agent = explicitRoute && executionRoute.runtime ? executionRoute.runtime : launcherAgent(listLauncher, launchers, models.list);
   const nativeOmp = nativeOmpStart(agent, listEntry, startHost);
   const previousCatalog = useRef({ host: opensIn, nativeOmp, launcher: listLauncher, agent });
   useLayoutEffect(() => {
@@ -861,8 +865,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const effortsKey = efforts.join(" ");
   const effortsSettled = rule !== "listed" || models.list !== undefined || Boolean(models.error);
   useEffect(() => {
-    if (!tier && effortsSettled) setEffort((e) => fitEffort(e, effortsKey ? effortsKey.split(" ") : []));
-  }, [effortsKey, effortsSettled, tier]);
+    if (!explicitRoute && !tier && effortsSettled) setEffort((e) => fitEffort(e, effortsKey ? effortsKey.split(" ") : []));
+  }, [effortsKey, effortsSettled, tier, explicitRoute]);
   // offered with Claude Code whose effort can be set here; grayed when this computer's Claude Code is known to be too old
   const ultracodeShown = !desktopStart && !loadingModels && efforts.length > 0 && ultracodeStartOffered(features, agent);
   // what of the picked preset this launcher can't take, said once its list is in
@@ -987,7 +991,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     // what every start of this sheet goes with (each run of a comparison too)
     const launcherDefaultEffort = agent === "agy" && !!launcher && !picks.effort;
     const serviceTier = startSpeedTier(speedModel, speed);
-    const target = { launcher: projectDocument || desktopStart || serviceTier ? listLauncher : launcher, ...picks, serviceTier,
+    const target = { ...(explicitRoute ? executionRoute : {}), launcher: explicitRoute ? "" : projectDocument || desktopStart || serviceTier ? listLauncher : launcher, ...picks, ...(explicitRoute ? { model: model || undefined, effort: effort || undefined } : {}), serviceTier,
       nameHint: projectDocument ? `${projectDocument.snapshot.project}/${projectDocument.snapshot.document} r${projectDocument.snapshot.revision}` : undefined,
       launcherDefaultEffort: launcherDefaultEffort || undefined, permissionMode: permissionMode || undefined,
       host: projectDocument ? documentHost : opensIn, ultracode: ultra,
@@ -1512,7 +1516,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                     launchers={launchers}
                     ready={settled}
                     onRetry={launchersFailed ? retryLaunchers : undefined}
-                    choice={{ launcher, model, effort }}
+                    choice={{ launcher, model, effort, ...(explicitRoute ? executionRoute : {}) }}
                     runs={runs}
                     configured={unified ? configured : null}
                     tiers={tiers}
@@ -1598,10 +1602,12 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
               <ExecutionCheck
                 machine={mid}
                 launcher={runs}
+                runtime={explicitRoute ? executionRoute.runtime : undefined}
+                channel={explicitRoute ? executionRoute.channel : undefined}
                 model={model}
                 effort={effort}
                 onBlocked={setExecBlocked}
-                onPick={(p) => pickModel({ launcher: p.launcher, model: p.model ?? "", effort: p.effort ?? "" })}
+                onPick={(p) => pickModel({ ...p, model: p.model ?? "", effort: p.effort ?? "" })}
               />
             </div>
             {helpLauncher && helpBlock && (

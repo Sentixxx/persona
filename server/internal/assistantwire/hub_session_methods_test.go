@@ -22,7 +22,7 @@ func TestHubSessionMethodsWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkMethodWire[assistantwire.StartParams, assistantwire.StartResult](t, assistantwire.StartMethod, "assistant.start",
-		`{"text":"Start a conversation","machine_id":"box"}`, `{"session":`+string(session)+`}`)
+		`{"text":"Start a conversation","runtime":"codex","channel":"gateway","machine_id":"box"}`, `{"session":`+string(session)+`}`)
 
 	checkMethodWire[assistantwire.KeepUndeliveredParams, assistantwire.KeepUndeliveredResult](t,
 		assistantwire.KeepUndeliveredMethod, "assistant.keep_undelivered",

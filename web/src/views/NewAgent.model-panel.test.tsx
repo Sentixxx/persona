@@ -27,6 +27,7 @@ vi.mock("react-dom", async (original) => ({ ...(await original<typeof import("re
 const launched = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock("../lib/new-agent", async (original) => ({ ...(await original<typeof import("../lib/new-agent")>()), launchAgent: (input: Record<string, unknown>) => { launched.push(input); return "local-1"; } }));
 
+import { clearExecutionCatalogCache, type ExecutionCatalog } from "../lib/execution";
 import { NewAgent } from "./NewAgent";
 import { t } from "../i18n";
 import type { PickerTier } from "../lib/launcher-models";
@@ -58,6 +59,7 @@ let failList = "";
 let failLaunchersOf = "";
 let workspaceRows: HostWorkspace[] = [];
 let tiers: PickerTier[] = [];
+let executionCatalog: ExecutionCatalog | null = null;
 let wideScreen = false;
 const asked: string[] = [];
 
@@ -86,6 +88,8 @@ const key = (el: Element, k: string) => act(() => { el.dispatchEvent(new Keyboar
 
 beforeEach(() => {
   resetModelListsForTests();
+  clearExecutionCatalogCache();
+  executionCatalog = null;
   state.features = [];
   state.machines = [{ id: "mac", name: "Mac", online: true }, { id: "studio", name: "Studio", online: true }];
   launched.length = 0;
@@ -109,6 +113,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     asked.push(url);
+    if (url.includes("/execution/catalog")) return json(executionCatalog);
+    if (url.includes("/execution/validate")) return json({ spec: {}, level: "allowed", recommended: true });
     if (url.endsWith("/workspaces")) return json({ workspaces: workspaceRows });
     if (url.includes("/model-config/purposes/")) return json({ ...PURPOSE, purpose: { ...PURPOSE.purpose, effective } });
     const list = /\/machines\/([^/]+)\/launchers\/([^/?]+)\/models/.exec(url);
@@ -466,6 +472,25 @@ describe("New agent's model panel (#5104)", () => {
     } finally {
       LAUNCHERS.mac = LAUNCHERS.mac.filter((l) => l.name !== "broken");
     }
+  });
+
+  it.each([false, true])("submits arbitrary IDs through a passthrough channel after discovery (wide=%s)", async (wide) => {
+    wideScreen = wide;
+    executionCatalog = {
+      runtimes: [{ runtime: "claude" }], machines: [],
+      channels: [{ name: "gateway", display_name: "Team gateway", kind: "managed", runtimes: ["claude"], model_policy: { mode: "passthrough" }, models: [{ canonical: "listed-model", name: "Recommended model" }] }],
+    };
+    await open();
+    await openPanel();
+    type(panel()!.querySelector<HTMLInputElement>("input")!, "vendor/unlisted-model");
+    await flush();
+    const typed = row("typed:execution:gateway:claude\nvendor/unlisted-model");
+    expect(typed).toBeTruthy();
+    act(() => typed.click());
+    await flush();
+    if (panel()) { act(() => pill().click()); await flush(); }
+    start();
+    expect(launched[0]).toMatchObject({ launcher: "", runtime: "claude", channel: "gateway", model: "vendor/unlisted-model" });
   });
 
   it("sends a model ID typed in the search (Enter picks its “Use …” row)", async () => {

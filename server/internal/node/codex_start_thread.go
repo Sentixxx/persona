@@ -20,6 +20,10 @@ import (
 // Translate only settings that can be preserved on the server that will own the
 // thread. For example, a profile or a provider wrapper can change its identity.
 func codexStartParams(argv []string, cwd string, e modelExecution) (params map[string]any, endpoint string) {
+	argv = withoutCodexDefaultModel(argv)
+	if e.Model == "default" {
+		e.Model = ""
+	}
 	if len(argv) == 0 || filepath.Base(argv[0]) != "codex" {
 		return nil, ""
 	}

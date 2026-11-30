@@ -82,8 +82,6 @@
   "model_policy": "可用模型",
   "model_policy_passthrough": "任意模型 ID（清单只作推荐）",
   "model_policy_fixed": "只限清单里的模型",
-  "channel_aliases": "启动器名",
-  "direct_api": "直连 API",
   "err_fixed_needs_models": "至少列一个模型，或者改成允许任意模型 ID。",
   "pools_title": "能力池",
   "pools_footer": "把本机 CLI 登录态与共享网关收口为统一的能力池。这里只列出你保存的能力池。",
@@ -134,5 +132,9 @@
   "models_page_uses_hint": "给某一种用途单独指定模型。",
   "pool_conflict_kept": "能力池刚在别处改过。你的修改还在，其余内容已换成最新版本：再保存一次即可。",
   "pool_conflict_clash": "你改过的地方在别处也被改了。现在显示的是你的版本：保存会覆盖那边的改动。",
-  "pool_deleted_elsewhere": "这个能力池已在别处删除。你的修改还在：保存会重新创建它。"
+  "pool_deleted_elsewhere": "这个能力池已在别处删除。你的修改还在：保存会重新创建它。",
+  "recommended_models": "推荐模型",
+  "model_id": "模型 ID",
+  "refresh_models": "刷新模型",
+  "models_refreshed": "模型已刷新"
 }

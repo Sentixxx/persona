@@ -1,6 +1,6 @@
 // Settings › Models › Channels (docs/web/web.md "Four dimensions in the Web"): the managed channels a model is reached through
 // — a gateway or an API, its Base URL, key and headers (write-only: a view says only whether there are any), the
-// protocols it serves (every engine that speaks one runs on it; the hub names each a launcher, shown read-only), how it
+// protocols it serves (every engine that speaks one runs on it), how it
 // treats a model it does not list, which computers may use it — and the last ten changes, each one a
 // point to go back to. GET / PUT / DELETE /execution/channels carry the catalog's revision: a change made on an older
 // one is refused (409) and the card reads the catalog again. Nothing here stops a running session: new sessions and
@@ -9,7 +9,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import {
-  deleteExecutionChannel, executionChannels, isRevisionConflict, rollbackExecutionChannels, runtimeLabel, saveExecutionChannel,
+  deleteExecutionChannel, executionChannels, isRevisionConflict, rollbackExecutionChannels, refreshExecutionChannelModels, saveExecutionChannel,
   type ChannelCatalogView, type ChannelConfig, type ChannelEndpoint, type ChannelRevision, type ModelPolicyMode,
 } from "../../lib/execution";
 import { ago } from "../../lib/format";
@@ -118,6 +118,18 @@ export function ExecutionChannelsCard() {
       setBusy(false);
     }
   };
+  const refreshLock = useRef(false);
+  const refresh = async (name: string) => {
+    if (refreshLock.current) return;
+    refreshLock.current = true;
+    setBusy(true);
+    try {
+      await refreshExecutionChannelModels(name, view?.revision);
+      toast(t("execution.models_refreshed"), "ok");
+      reload();
+    } catch (e) { failed(e); }
+    finally { refreshLock.current = false; setBusy(false); }
+  };
   const rollback = async (revision?: number) => {
     setBusy(true);
     try {
@@ -153,11 +165,6 @@ export function ExecutionChannelsCard() {
               {c.has_headers && <Pill size="sm">{t("execution.headers_saved")}</Pill>}
             </div>
             <div className="truncate font-mono text-submeta text-ink-3">{c.base_url}</div>
-            <div className="flex flex-wrap gap-1">
-              {(c.aliases ?? []).map((a) => (
-                <Pill key={a.launcher} size="sm">{`${a.spec.runtime ? runtimeLabel(a.spec.runtime) : t("execution.direct_api")} · ${a.launcher}`}</Pill>
-              ))}
-            </div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-submeta text-ink-3">{c.share === "selected" ? t("execution.scope_selected", { count: c.scope_machines?.length ?? 0 }) : c.share === "none" ? t("execution.scope_none") : t("execution.scope_all")}</span>
               <span className="flex-1" />
@@ -168,6 +175,7 @@ export function ExecutionChannelsCard() {
                 </>
               ) : (
                 <>
+                  <Button size="sm" disabled={busy} testId={`channel-refresh-${c.name}`} onClick={() => void refresh(c.name)}>{t("execution.refresh_models")}</Button>
                   <Button size="sm" tone="quiet" disabled={busy} testId={`channel-delete-${c.name}`} onClick={() => setRemoving(c.name)}>{t("execution.channel_delete")}</Button>
                   <Button size="sm" disabled={busy} testId={`channel-edit-${c.name}`} onClick={() => setEditing(c)}>{t("execution.channel_edit")}</Button>
                 </>
@@ -349,16 +357,6 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
             <option value="fixed">{t("execution.model_policy_fixed")}</option>
           </select>
         </label>
-        {!isNew && (channel?.aliases?.length ?? 0) > 0 && (
-          <div className="flex flex-col gap-1">
-            <span className="text-label font-medium text-ink-2">{t("execution.channel_aliases")}</span>
-            <div className="flex flex-wrap gap-1">
-              {channel!.aliases!.map((a) => (
-                <Pill key={a.launcher} size="sm">{`${a.spec.runtime ? runtimeLabel(a.spec.runtime) : t("execution.direct_api")} · ${a.launcher}`}</Pill>
-              ))}
-            </div>
-          </div>
-        )}
         <fieldset className="flex flex-col gap-1">
           <legend className="mb-1 text-label font-medium text-ink-2">{t("execution.channel_scope")}</legend>
           <select className={field} value={draft.share || "all"} disabled={busy} onChange={(e) => set({ share: e.target.value })}>

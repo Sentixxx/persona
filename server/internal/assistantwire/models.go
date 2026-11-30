@@ -183,7 +183,8 @@ var modelRoutes = []string{
 	"PUT /api/v1/execution/channels/{name}",
 	"DELETE /api/v1/execution/channels/{name}",
 	"POST /api/v1/execution/channels/rollback",
-	"POST /api/v1/execution/channels/{name}/rotate-key", // read a channel key's reference again (execution_channel_credentials.go)
+	"POST /api/v1/execution/channels/{name}/refresh-models", // explicit bounded model discovery (execution_discover.go)
+	"POST /api/v1/execution/channels/{name}/rotate-key",     // read a channel key's reference again (execution_channel_credentials.go)
 	"GET /api/v1/execution/catalog",
 	"POST /api/v1/execution/validate",
 	"GET /api/v1/execution/pools", // execution pools across machines (execution_pools_routes.go)

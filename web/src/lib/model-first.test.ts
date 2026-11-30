@@ -58,6 +58,13 @@ describe("modelFirstView", () => {
     unavailable: "Antigravity companion is not connected on this computer.",
   };
 
+  it("retains the hub recommended runtime and channel without launcher aliases", () => {
+    const recommendation = rec("gpt-6.2-sol", "low", "codex", "codex", "gateway");
+    delete recommendation.launcher;
+    const res = modelFirstView({ providers: [codex], state: { current: null, recommended: [] }, query: "gpt-6.2-sol", favorites: [], recent: [], overrides: {}, openFamilies: new Set(), recommended: [recommendation] });
+    expect(res.rows[0].setup).toMatchObject({ runtime: "codex", channel: "gateway", model: "gpt-6.2-sol" });
+  });
+
   it("filters out unavailable providers, deduplicates shared models by route priority, and merges families", () => {
     const state: PanelState = {
       current: { provider: "codex", model: "gpt-6.2-sol", effort: "low" },

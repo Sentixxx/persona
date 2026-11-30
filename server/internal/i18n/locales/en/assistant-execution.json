@@ -45,5 +45,6 @@
   "err_pool_saturated": "{pool} is already running its maximum number of tasks. Try again when one finishes.",
   "err_start_manager_outdated": "Update the manager to start a session with an execution pool or entity links.",
   "err_start_destination": "Choose a machine or an execution pool to start the agent.",
-  "err_link_direction": "Unknown link direction \"{direction}\". Use \"to\" or \"from\"."
+  "err_link_direction": "Unknown link direction \"{direction}\". Use \"to\" or \"from\".",
+  "err_discovery": "Could not refresh models. Check the connection settings and try again."
 }

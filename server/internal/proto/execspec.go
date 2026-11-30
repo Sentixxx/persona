@@ -265,18 +265,20 @@ const ModelPolicyPassthrough ModelPolicyMode = "passthrough"
 // Valid reports whether m is one of the modes.
 func (m ModelPolicyMode) Valid() bool { return m == ModelPolicyFixed || m == ModelPolicyPassthrough }
 
-// ModelDiscover is where the hub reads a channel's models from (reserved: no reader yet).
+// ModelDiscover is where the hub reads a channel's models from on explicit refresh or save.
 type ModelDiscover struct {
 	// Path is the upstream's model list path ("/v1/models").
 	Path string `json:"path"`
 	// Protocol is the protocol the list is read over.
 	Protocol WireProtocol `json:"protocol,omitempty"`
-	// Refresh is how often it is read again ("save", "manual", a duration).
+	// Refresh is "save" to discover on save, or "manual" (the default); never polled per turn.
 	Refresh string `json:"refresh,omitempty"`
 }
 
 // ModelPolicy is how a channel declares its models.
 type ModelPolicy struct {
+	// DiscoveredAt is the last successful complete discovery, never a failed attempt.
+	DiscoveredAt time.Time `json:"discovered_at,omitzero"`
 	// Mode is fixed or passthrough.
 	Mode ModelPolicyMode `json:"mode"`
 	// Discover, when set, is where the model list is read from.
@@ -487,7 +489,7 @@ type ChannelRevision struct {
 	Revision int64 `json:"revision"`
 	// At is when the change that replaced it was made.
 	At time.Time `json:"at"`
-	// Action is that change: "save", "delete", "rollback" or "rotate" (a key read again from its reference).
+	// Action is "save", "delete", "rollback", "discover" (models refreshed) or "rotate" (a key read again).
 	Action string `json:"action"`
 	// Channel is the channel that change was about; empty for a rollback.
 	Channel string `json:"channel,omitempty"`
@@ -632,7 +634,9 @@ type ExecutionCatalog struct {
 	Channels []ChannelSupply `json:"channels"`
 	// Machines are the computers' readiness.
 	Machines []MachineReadiness `json:"machines"`
-	// Aliases are the launchers, each as the alias of the combination it runs, by name: read-only, for the names
+	// Aliases is a deprecated read-only compatibility projection for older app versions (notably Android).
+	// Keep it through the rolling-upgrade window; new Web code must not depend on it.
+	// These are the launchers, each as the alias of the combination it runs, by name, for the names
 	// `personad launch` and older computers use. No pick or verdict is made of them.
 	Aliases []LauncherAlias `json:"aliases"`
 	// Verdicts are, with ?machine=, the verdict there of every (runtime, channel) pair the declarations run, once for

@@ -8,7 +8,7 @@ import { assistantSwitchNeeded } from "./assistant-execution";
 // code: the panel's own data is lib/assistant-panel.ts, loaded with the panel.
 import { agentId, isMarked, providerAgent, sessionAgent } from "./agent-kind";
 import { explicitLauncherModel } from "./compatibility";
-import { conversationKey, launcherOffered, NEW_CONVERSATION, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, type AssistantLauncher } from "./assistant-chat";
+import { conversationKey, launcherOffered, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, type AssistantLauncher } from "./assistant-chat";
 import { effortOfModel, type LauncherDefault } from "./launcher-models";
 import { providerTitle } from "./provider-names";
 import { currentModelRow, pillModel, sessionModelHost, type AssistantLaunchers, type ModelList, type PillView } from "./session-models";
@@ -57,11 +57,15 @@ export const assistantPickKey = (c: Pick<AssistantChat, "session">) => (c.sessio
 
 /** The chat's own pick: `model_pick` on a hub that keeps it, else this page's (an older hub, the new-conversation page). */
 export function assistantPick(c: AssistantChat): ModelPick | undefined {
-  if (c.session && c.kept) return c.session.model_pick?.launcher ? c.session.model_pick : undefined;
+  if (c.session && c.kept) {
+    const pick = c.session.model_pick;
+    return pick && (pick.launcher || pick.runtime || pick.channel) ? pick : undefined;
+  }
   const key = assistantPickKey(c);
   const launcher = pickedLauncher(key);
-  if (!launcher) return undefined;
-  const out: ModelPick = { launcher };
+  const route = pickedExecutionRoute(key);
+  if (!launcher && !route) return undefined;
+  const out: ModelPick = { launcher: launcher ?? "", ...route };
   const model = pickedModel(key);
   const effort = pickedEffort(key);
   if (model) out.model = model;
@@ -183,7 +187,7 @@ export function assistantSetup(c: AssistantChat, info: AssistantLaunchers | unde
   const speed = tier ? { speed: speedId(tier) } : {};
   // An Antigravity variant pick carries its effort in the new model ID.
   const sessionEffort = (model?: string) => s?.agent === "agy" && model && model !== s.model ? undefined : s?.effort;
-  if (pick) return { provider: pick.launcher, model: pick.model, effort: pick.effort ?? sessionEffort(pick.model), ...speed, source: "pick" };
+  if (pick) return { provider: pick.launcher || (pick.runtime && pick.channel ? `execution:${encodeURIComponent(pick.channel)}:${encodeURIComponent(pick.runtime)}` : pick.channel || pick.runtime || ""), model: pick.model, effort: pick.effort ?? sessionEffort(pick.model), ...speed, source: "pick" };
   const def = c.def === undefined ? info?.def : c.def;
   const mismatch = mainChatAgentMismatch(c, info);
   if (s && mismatch) return { provider: mismatch.actualLauncher, model: s.model, effort: s.effort, ...speed, source: "own" };

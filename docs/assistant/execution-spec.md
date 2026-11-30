@@ -46,7 +46,7 @@ A managed channel declares:
   `<model>-<level>`), and per protocol an edge: `native`, `bridged_stable` or `bridged_experimental`, with an optional
   wire model id, effort transport and warnings.
 - `model_policy`: `fixed` runs only the listed models; `passthrough` runs any id and the list is a recommendation;
-  `discover` (a path, protocol and refresh) is reserved for reading the list from the gateway. A channel with no
+  `discover` (a path, protocol and refresh) reads the gateway list on explicit refresh or an opted-in save. A channel with no
   policy is `passthrough` when it lists no models and `fixed` when it lists some, as before the field existed.
 - its usage source (`quota`: a gateway source and the `claude` or `codex` provider).
 
@@ -116,6 +116,51 @@ the value under a key derived from `secret.key`, cut to 16 hex digits; it tells 
 Both sealed fields are listed in `db.SealedSettings` (for the catalog and the ledger), so the key rotation re-seals
 them; the `credential` object holds nothing secret. None of this is a database migration: `execution.channels` is a
 JSON setting.
+
+### New Agent start boundary
+
+`POST /api/v1/sessions` accepts top-level `runtime` and `channel` alongside `model` and `effort`. The Hub relays them;
+the manager validates and projects the spec before applying Agent defaults. An explicit spec wins over an optional
+legacy launcher. The client never needs the alias catalog to submit the selection. The manager supplies the alias
+for older nodes and carries the canonical identity in `exec`; the old SDK `runtime` hint does not reach the node.
+Unknown explicit channels or runtimes are refused rather than silently using a previous launcher.
+
+`POST /assistant/conversations` and the typed `assistant.start` bus request also accept `runtime` and `channel`.
+Persona and Space fresh drafts resolve their explicit route before applying defaults, refuse an unavailable route,
+and keep its canonical spec for later turns. An explicit route supersedes a cleared main conversation's carried pick;
+launcher-only starts retain their existing compatibility behavior.
+
+### Model discovery
+
+Audience: people configuring a connection in Settings › Models › Connections. The model selector keeps recommended
+models and, for a passthrough channel, accepts any model ID. Fixed channels still accept only their configured list.
+The saved channel's Refresh models action performs one Hub request; it never runs while sending a conversation turn.
+An unlisted UI `default` placeholder inherits the target route's model. Codex terminal arguments and shared-daemon
+`thread/start` parameters also discard this placeholder, while preserving a concrete launcher model.
+
+`model_policy.discover` selects a `path` (normally `/v1/models`) and optional endpoint
+`protocol`; `refresh: "save"` also fetches on an explicit channel save, while omitted or `"manual"` fetches only on
+request. Other refresh values are rejected. The standard model path retains the endpoint's API prefix without doubling `/v1`; other explicit paths are
+origin-relative. The Hub uses that endpoint's address, the channel's decrypted stored key,
+headers and proxy; it never resolves a secret-provider reference for discovery. Redirects are refused. A fetch has a
+15-second total timeout, 16-page limit, 4 MiB total response limit and 256 unique-model limit. Requests send `limit=100`
+and the preceding page's `last_id` as `after_id`; a missing, repeated or cycling cursor fails the whole refresh.
+
+Standard `{data: [{id}]}` lists work without additional metadata. Optional `display_name`, `family`, `protocols`,
+`max_input_tokens`, `max_tokens`, `capabilities` and `effort` enrich the existing channel `models` list. Unknown fields
+are ignored; missing capabilities and edges remain unknown and use the channel/runtime defaults. Effort metadata
+is capped at 16 distinct levels and model-ID-sized suffix templates, so expanding optional metadata cannot bypass
+the response-size bound. `bridged` protocols
+are experimental bridges. Effort suffixes expand `{id}` and `{level}`. Models remain in `ChannelConfig.models` and
+`ChannelSupply.models`; `ModelPolicy` describes how this one list is used, rather than duplicating the list.
+
+A successful complete fetch merges into `models` and records `model_policy.discovered_at`. Existing configured fields
+are manual overrides; later edits remain owned by the user even if they once matched discovery. Capability objects,
+edges and effort mappings are whole-field overrides because their wire representation has no per-value presence bits.
+Unlisted manual models remain available. The previous upstream snapshot and field ownership stay private to the
+stored channel and rollback ledger. Failures leave the saved list, timestamp and revision unchanged. Concurrent saves
+win over a stale in-flight refresh (409). A successful refresh moves the catalog revision, while the process revision
+and credential fingerprint stay unchanged, so no running process restarts.
 
 ### Changes never stop a running session
 
@@ -250,6 +295,7 @@ on it.
 | `PUT /api/v1/execution/channels/{name}` | `ChannelConfig` plus optional `revision` (409 when the catalog moved on); `{ok, channel, revision}`. `api_key` is the key itself, `api_key_reference` a reference read once ("Channel credentials"). Full role. |
 | `DELETE /api/v1/execution/channels/{name}?revision=` | `{ok, revision}`; 404 for an unknown channel. Full role. |
 | `POST /api/v1/execution/channels/rollback` | `{revision?}`; `{ok, revision}`; 404 with no such point. Full role. |
+| `POST /api/v1/execution/channels/{name}/refresh-models` | `{revision?}`; `{ok, revision}`. Full role; 404 if absent, 409 if stale, 400 on discovery failure with the old list kept. |
 | `POST /api/v1/execution/channels/{name}/rotate-key` | `{revision?}`; `{ok, channel, revision, changed}`; 400 for a key typed in, 404 for an unknown channel, 409 / 503 `launcher_key_unresolved` when the provider does not answer ("Channel credentials"). Full role. |
 | `GET /api/v1/execution/catalog?machine=` | `ExecutionCatalog {runtimes, channels, machines, aliases, verdicts?}`; `aliases` read-only; with `machine`, every runtime × channel pair's verdict there, per listed model and effort |
 | `POST /api/v1/execution/validate` | `ExecutionValidateRequest {spec, machine?}` → `CombinationVerdict` |

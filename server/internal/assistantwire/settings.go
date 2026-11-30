@@ -164,6 +164,8 @@ type StartParams struct {
 	Text                string        `json:"text"`
 	Images              []proto.Image `json:"images,omitempty"`
 	Launcher            string        `json:"launcher,omitempty"`
+	Runtime             string        `json:"runtime,omitempty"` // explicit execution identity; Launcher is a legacy boundary hint
+	Channel             string        `json:"channel,omitempty"`
 	Model               string        `json:"model,omitempty"`      // the first message's model, picked as a message's is (#5033)
 	ConfigDir           string        `json:"config_dir,omitempty"` // Claude profile on the target machine; "" private, "legacy" old resolution, "default" unset
 	PermissionMode      string        `json:"permission_mode,omitempty"`

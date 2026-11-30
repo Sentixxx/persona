@@ -59,7 +59,7 @@ function matchesRecommended(pick: ModelFirstRecommendation, row: PanelRow): bool
   const launcherMatches = pick.launcher
     ? pick.launcher === row.provider.id
     : Boolean(pick.spec.runtime && pick.spec.runtime === row.provider.engine);
-  if (!launcherMatches || !pick.model) return false;
+  if (!launcherMatches || !pick.model || (row.provider.channel && pick.spec.channel !== row.provider.channel)) return false;
   const target = pick.model.toLowerCase();
   const candidates = [row.model.id, row.model.resolved, row.model.variants?.base, ...(row.model.aliases ?? [])];
   return candidates.some((c) => c?.toLowerCase() === target);
@@ -128,7 +128,10 @@ export function modelFirstView({
     for (const [rowIdx, row] of providerRows.entries()) {
       if (blocked && !row.current) continue;
       if (hasConcrete && isSyntheticDefault(row) && !row.current) continue;
-      const isRec = recommended.some((rec) => matchesRecommended(rec, row));
+      const routes = recommended.filter((rec) => matchesRecommended(rec, row));
+      const recommendedRoute = routes.find((rec) => rec.effort === (row.setup.effort ?? "")) ?? routes[0];
+      const isRec = Boolean(recommendedRoute);
+      if (recommendedRoute) row.setup = { ...row.setup, runtime: recommendedRoute.spec.runtime, channel: recommendedRoute.spec.channel };
       const sameEngine = Boolean(currentEngine && p.engine === currentEngine);
       candidates.push({
         row,
@@ -178,7 +181,7 @@ export function modelFirstView({
           kind: "typed",
           provider: targetProvider,
           model,
-          setup: { provider: targetProvider.id, model: typed },
+          setup: { provider: targetProvider.id, runtime: targetProvider.runtime, channel: targetProvider.channel, model: typed },
           current: false,
           customized: false,
         });

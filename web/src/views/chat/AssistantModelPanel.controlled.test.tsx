@@ -672,10 +672,6 @@ describe("AssistantModelPanel default fallback compatibility", () => {
       runtimes: [{ runtime: "claude" }, { runtime: "codex" }],
       channels: [{ name: "native:claude", kind: "native", runtimes: ["claude"], models: [{ canonical: "opus", name: "Opus 5.5", efforts: ["low", "high"] }] }],
       machines: [{ machine: "example-machine", online: true, known: true, runtimes: ["claude", "codex"], channels: ["native:claude", "native:codex"] }],
-      aliases: [
-        { launcher: "claude", spec: { runtime: "claude", channel: "native:claude" } },
-        { launcher: "codex", spec: { runtime: "codex", channel: "native:codex" } },
-      ],
       verdicts: [
         { spec: { runtime: "claude", channel: "native:claude", model: "opus", effort: "high" }, level: "allowed", tier: "native", recommended: true },
       ],

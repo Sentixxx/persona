@@ -17,7 +17,6 @@ vi.mock("../execution/hooks", () => ({
       runtimes: [{ runtime: "claude" }, { runtime: "codex" }],
       channels: [{ name: "gw", display_name: "Team Gateway", kind: "managed", runtimes: ["claude", "codex"] }],
       machines: [{ machine: "m1", online: true, known: true, runtimes: ["claude", "codex"], channels: ["gw", "native:claude"] }],
-      aliases: [],
     },
     loading: false,
     error: "",

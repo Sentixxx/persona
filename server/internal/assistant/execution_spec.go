@@ -421,6 +421,12 @@ func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 		v.add(proto.ReasonChannelUnknown, "channel", i18n.Args{"channel": s.Channel})
 		return v
 	}
+	// "default" is a UI placeholder unless this channel explicitly offers that ID.
+	if s.Model == "default" {
+		if _, _, listed := findModel(ch, s.Model); !listed {
+			s.Model, v.spec.Model = "", ""
+		}
+	}
 	label := cmp.Or(ch.DisplayName, ch.Name)
 	m, suffixEffort, listed := findModel(ch, s.Model)
 	if listed {

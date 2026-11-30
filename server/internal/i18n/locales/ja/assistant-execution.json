@@ -45,5 +45,6 @@
   "err_pool_saturated": "{pool} で実行中のタスクが上限に達しました。いずれかのタスクが完了したら、もう一度お試しください。",
   "err_start_manager_outdated": "実行プールやエンティティ間のリンクを使ってセッションを開始するには、マネージャーを更新してください。",
   "err_start_destination": "エージェントを開始するコンピュータまたは実行プールを選んでください。",
-  "err_link_direction": "リンクの方向「{direction}」を認識できません。「to」または「from」を指定してください。"
+  "err_link_direction": "リンクの方向「{direction}」を認識できません。「to」または「from」を指定してください。",
+  "err_discovery": "モデル一覧を更新できませんでした。接続設定を確認して再試行してください。"
 }

@@ -75,6 +75,9 @@ export interface EffortVariants {
 
 /** One provider: a launcher (rc-file alias, PATH wrapper, built-in claude, Persona-managed) or a hosted provider. */
 export interface PanelProvider {
+  /** Hub-declared execution route; the picker id is never submitted as a launcher. */
+  runtime?: string;
+  channel?: string;
   /** Launcher name: what a pick sends as the provider. */
   id: string;
   /** What the rail tooltip, group header and second lines call it. */
@@ -109,6 +112,9 @@ export interface PanelProvider {
 
 /** A setup: what a pick applies, what a favorite or a recent entry keeps. */
 export interface PanelConfig {
+  /** Explicit execution dimensions supplied by the hub, retained across picker edits. */
+  runtime?: string;
+  channel?: string;
   provider: string;
   model: string;
   effort?: string;
@@ -160,13 +166,13 @@ export const overrideKey = (provider: string, model: string) => `${provider}\n${
 
 /** A setup without empty effort or speed values. */
 export function cleanSetup(c: PanelConfig): PanelConfig {
-  return { provider: c.provider, model: c.model, ...(c.effort ? { effort: c.effort } : {}), ...(c.speed ? { speed: c.speed } : {}) };
+  return { provider: c.provider, model: c.model, ...(c.runtime ? { runtime: c.runtime } : {}), ...(c.channel ? { channel: c.channel } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(c.speed ? { speed: c.speed } : {}) };
 }
 
 /** The same setup: provider, model, effort and speed all alike. Legacy saved setups without speed are Standard. */
 export function sameSetup(a: PanelConfig | null | undefined, b: PanelConfig | null | undefined): boolean {
   if (!a || !b) return false;
-  return a.provider === b.provider && a.model === b.model && (a.effort || "") === (b.effort || "") && (a.speed || "standard") === (b.speed || "standard");
+  return (a.runtime || "") === (b.runtime || "") && (a.channel || "") === (b.channel || "") && a.provider === b.provider && a.model === b.model && (a.effort || "") === (b.effort || "") && (a.speed || "standard") === (b.speed || "standard");
 }
 
 /** Favorites with `config` saved as a copy at the end; an identical setup already saved is not saved twice. */
@@ -236,14 +242,14 @@ const takes = (model: Pick<PanelModel, "efforts">, effort: string | undefined) =
  * running now no longer carries over to another model, so a model always opens at what it was left at). New agy starts
  * use their native effort unless the user picks one. Speed comes from the override when offered.
  */
-export function rowSetup(provider: Pick<PanelProvider, "id" | "models"> & { engine?: string }, model: PanelModel, state: Pick<PanelState, "current" | "currentEffortDisplayOnly" | "starting">, override?: PanelOverride): PanelConfig {
+export function rowSetup(provider: Pick<PanelProvider, "id" | "models" | "runtime" | "channel"> & { engine?: string }, model: PanelModel, state: Pick<PanelState, "current" | "currentEffortDisplayOnly" | "starting">, override?: PanelOverride): PanelConfig {
   const current = state.current;
   const now = runsNow(provider, model, current);
   const displayOnly = state.currentEffortDisplayOnly === "all" || (state.currentEffortDisplayOnly === "agy" && provider.engine === "agy");
   const currentEffort = displayOnly ? undefined : current?.effort;
   const effort = now ? (state.starting ? takes(model, currentEffort) : currentEffort) : takes(model, override?.effort);
   const speed = now && !state.starting ? current?.speed : takesSpeed(model, now ? current?.speed : override?.speed);
-  return cleanSetup({ provider: provider.id, model: model.id, effort, speed });
+  return cleanSetup({ provider: provider.id, runtime: provider.runtime, channel: provider.channel, model: model.id, effort, speed });
 }
 
 const takesSpeed = (model: PanelModel, speed: string | undefined) => model.speeds?.some((choice) => choice.id === speed) ? speed : undefined;
@@ -251,7 +257,7 @@ const takesSpeed = (model: PanelModel, speed: string | undefined) => model.speed
 /** A saved copy as it applies to the model now, without choices the model no longer offers. */
 export function copySetup(copy: PanelConfig, model: PanelModel, listed: boolean): PanelConfig {
   if (!listed) return cleanSetup(copy);
-  return cleanSetup({ provider: copy.provider, model: model.id, effort: takes(model, copy.effort), speed: takesSpeed(model, copy.speed ?? "standard") });
+  return cleanSetup({ ...copy, provider: copy.provider, model: model.id, effort: takes(model, copy.effort), speed: takesSpeed(model, copy.speed ?? "standard") });
 }
 
 /** The effort a setup runs at: its own, else the model's default (the triple and the slider show this). */
@@ -354,7 +360,7 @@ function modelRows(p: PanelProvider, models: PanelModel[], state: PanelState, ov
 export function levelSetup(row: Pick<PanelRow, "provider" | "model" | "setup">, effort: string): PanelConfig | undefined {
   const level = row.model.variants?.levels.find((l) => l.effort === effort);
   if (!level) return undefined;
-  return cleanSetup({ provider: row.provider.id, model: level.id, speed: row.setup.speed });
+  return cleanSetup({ ...row.setup, provider: row.provider.id, model: level.id, effort: undefined, speed: row.setup.speed });
 }
 
 /** What the list shows: one rail cell's view. A search shows "all" whatever cell is on. */
@@ -541,7 +547,7 @@ export function panelSections({ providers, state, view: chosen, query, favorites
     // names a listed model is a search, not an ID
     if (typed && p.typable && !p.unavailable && !p.locked && validModelId(typed) && !p.models.some((m) => matchesQuery({ name: "" }, m, q))) {
       const model: PanelModel = { id: typed, name: typed, efforts: [], custom: true };
-      rows.push({ key: `typed:${p.id}\n${typed}`, kind: "typed", provider: p, model, setup: { provider: p.id, model: typed }, current: false, customized: false });
+      rows.push({ key: `typed:${p.id}\n${typed}`, kind: "typed", provider: p, model, setup: { provider: p.id, runtime: p.runtime, channel: p.channel, model: typed }, current: false, customized: false });
     }
     // a list on its way under rows already shown (the running model's while its list is read): the spinner too
     if (!rows.length) continue;

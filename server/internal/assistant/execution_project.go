@@ -90,6 +90,9 @@ func (d execDecl) projectSpec(launcher string, spec proto.ExecutionSpec, machine
 	if spec.Runtime == "" && spec.Channel == "" {
 		got, ok := d.specOfLauncher(launcher, spec.Model, spec.Effort)
 		if !ok {
+			if spec.Model == "default" {
+				spec.Model = ""
+			} // an unreported launcher has no declaration making this a real ID
 			return projected{spec: spec, launcher: launcher}, nil
 		}
 		if got.Model != "" {
@@ -110,7 +113,7 @@ func (d execDecl) projectSpec(launcher string, spec proto.ExecutionSpec, machine
 // projectPick is in as the spec it runs on the conversation's computer, with the alias that runs it there
 // (projectSpec): the model stays canonical, never the upstream's id.
 func (s *Service) projectPick(ctx context.Context, sid, machine string, in proto.ModelPick) (proto.ModelPick, error) {
-	if proto.IsExternalLauncher(in.Launcher) {
+	if proto.IsExternalLauncher(in.Launcher) && strings.TrimSpace(in.Runtime) == "" && strings.TrimSpace(in.Channel) == "" {
 		return in, nil
 	}
 	on := ""
@@ -172,6 +175,10 @@ func (s *Service) withExecTurn(ctx context.Context, p map[string]any, pick model
 	}
 	p["exec"] = out.turn
 	p["launcher"], pick.Launcher = out.launcher, out.launcher
+	if spec.Model == "default" && out.turn.Spec.Model == "" {
+		pick.Model = ""
+		delete(p, "model") // also clean a placeholder saved before normalization existed
+	}
 	if out.turn.WireModel != "" {
 		pick.Model = out.turn.WireModel
 	}
@@ -205,6 +212,9 @@ func (s *Service) withBindingTurn(ctx context.Context, p map[string]any, launche
 		return
 	}
 	p["exec"] = out.turn
+	if model == "default" && out.turn.Spec.Model == "" {
+		delete(p, "model")
+	}
 	if out.folded && out.turn.WireModel != "" {
 		p["model"] = out.turn.WireModel
 		delete(p, "effort")
@@ -216,7 +226,7 @@ func (s *Service) withBindingTurn(ctx context.Context, p map[string]any, launche
 // declaration stands for (an external adapter, a computer's own) is p as it is.
 func (s *Service) specSwitchRequest(ctx context.Context, p logicalSwitchRequest) (logicalSwitchRequest, error) {
 	p.Launcher, p.Runtime, p.Channel = strings.TrimSpace(p.Launcher), strings.TrimSpace(p.Runtime), strings.TrimSpace(p.Channel)
-	if proto.IsExternalLauncher(p.Launcher) || p.Launcher == "" && p.Runtime == "" && p.Channel == "" {
+	if (proto.IsExternalLauncher(p.Launcher) && p.Runtime == "" && p.Channel == "") || p.Launcher == "" && p.Runtime == "" && p.Channel == "" {
 		return p, nil
 	}
 	on := ""
@@ -315,4 +325,60 @@ func (s *Service) reportedLauncher(ctx context.Context, name string) bool {
 		}
 	}
 	return name == "claude" && len(seen) > 0
+}
+
+// projectStartSpec translates a new client's explicit dimensions at the start boundary. Clients need no alias
+// catalog. finishModel carries the resulting identity in exec and drops the old runtime hint for legacy nodes.
+func (s *Service) projectStartSpec(ctx context.Context, machine string, params map[string]any) error {
+	runtime, _ := params["runtime"].(string)
+	channel, _ := params["channel"].(string)
+	runtime, channel = strings.TrimSpace(runtime), strings.TrimSpace(channel)
+	if strings.TrimSpace(runtime) == "" && strings.TrimSpace(channel) == "" {
+		return nil
+	}
+	d := s.execDecl(ctx)
+	if channel == "" && (runtime == "agentsdk" || runtime == "cli") {
+		return nil
+	} // an older client's SDK/CLI runtime hint
+	launcher, _ := params["launcher"].(string)
+	model, _ := params["model"].(string)
+	effort, _ := params["effort"].(string)
+	pick, err := d.projectSpec(launcher, proto.ExecutionSpec{Runtime: runtime, Channel: channel, Model: model, Effort: effort}, machine)
+	if err != nil {
+		return err
+	}
+	if reqLauncher, _ := params["require_launcher"].(bool); reqLauncher && launcher != "" {
+		if a, ok := d.alias(launcher); ok && a.spec.Runtime == pick.spec.Runtime && a.spec.Channel == pick.spec.Channel {
+			pick.launcher = launcher
+		}
+	}
+	params["launcher"], params["runtime"], params["channel"] = pick.launcher, pick.spec.Runtime, pick.spec.Channel
+	params["agent_type"] = pick.spec.Runtime // a stale client launcher hint cannot select a different engine
+	if pick.spec.Model != "" {
+		params["model"] = pick.spec.Model
+	} else {
+		delete(params, "model")
+	}
+	if pick.spec.Effort != "" {
+		params["effort"] = pick.spec.Effort
+	} else {
+		delete(params, "effort")
+	}
+	return nil
+}
+
+// projectConversationStart resolves an explicit conversation route before launch defaults or recovery can replace it.
+func (s *Service) projectConversationStart(ctx context.Context, machine string, p StartParams) (StartParams, error) {
+	p.Runtime, p.Channel = strings.TrimSpace(p.Runtime), strings.TrimSpace(p.Channel)
+	if p.Runtime == "" && p.Channel == "" {
+		return p, nil
+	}
+	pick, err := s.execDecl(ctx).projectSpec(p.Launcher, proto.ExecutionSpec{Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort}, machine)
+	if err != nil {
+		return p, err
+	}
+	p.Launcher, p.Runtime, p.Channel = pick.launcher, pick.spec.Runtime, pick.spec.Channel
+	p.Model, p.Effort = pick.spec.Model, pick.spec.Effort
+	p.RequireLauncher = true
+	return p, nil
 }

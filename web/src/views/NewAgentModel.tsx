@@ -10,6 +10,9 @@ import type { ModelBinding } from "../lib/model-config";
 import type { PanelConfig } from "../lib/model-panel";
 import type { SpeedOption } from "../lib/session-speed";
 import { lazyPage } from "../lib/lazy-page";
+import { errorText } from "../lib/api";
+import { refreshExecutionChannelModels } from "../lib/execution";
+import { useExecutionCatalog } from "./execution/hooks";
 import { formChoice, newAgentPanel, newAgentPill, type ModelChoice } from "../lib/new-agent-panel";
 import { launcherBlock } from "../lib/launcher-health";
 import { forgetModel, modelList, readModels, subscribeModelLists, useModelLists, type ModelList } from "../lib/session-models";
@@ -112,10 +115,11 @@ function NewAgentPanel({ mid, host, startHost, launchers, choice, runs, configur
     for (const l of launchers) if (l.name === runs || !launcherBlock(l)) void readModels(mid, l.name, { again: true, first: l.name === runs, host: catalogHost(l.name) });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh on opening or when the selected host changes
   }, [host, startHost]);
+  const { catalog, reload: reloadExecution } = useExecutionCatalog(mid || undefined);
   const { providers, state, presets } = useMemo(
-    () => newAgentPanel({ launchers, listOf: (name) => modelList(mid, name, undefined, catalogHost(name)), choice, configured, runs, tiers, unavailable, startHost }),
+    () => newAgentPanel({ catalog, machine: mid, launchers, listOf: (name) => modelList(mid, name, undefined, catalogHost(name)), choice, configured, runs, tiers, unavailable, startHost }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` stands for what was read
-    [launchers, mid, host, choice.launcher, choice.model, choice.effort, configured, runs, tiers, unavailable, version, startHost],
+    [launchers, mid, host, choice.launcher, choice.model, choice.effort, configured, runs, tiers, unavailable, version, startHost, catalog, choice.runtime, choice.channel],
   );
 
   const onPick = async (config: PanelConfig) => {
@@ -140,7 +144,11 @@ function NewAgentPanel({ mid, host, startHost, launchers, choice, runs, configur
       scope="agent"
       onPick={onPick}
       onApplyCurrent={onApplyCurrent}
-      onReload={(provider) => void readModels(mid, provider, { refresh: true, first: provider === runs, host: catalogHost(provider) })}
+      onReload={(provider) => {
+        const route = providers.find((p) => p.id === provider);
+        if (route?.channel) void refreshExecutionChannelModels(route.channel).then(reloadExecution).catch((e) => toast(errorText(e), "error"));
+        else void readModels(mid, provider, { refresh: true, first: provider === runs, host: catalogHost(provider) });
+      }}
       onForget={onForget}
       currentExtra={speed ? <SpeedSwitch options={speed.options} speed={speed.value} disabled={false} onSpeed={speed.onChange} /> : ultracode}
       currentExtraReset={speed?.value && speed.value !== "standard" ? () => speed.onChange("standard") : undefined}

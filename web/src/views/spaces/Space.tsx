@@ -5,7 +5,7 @@
 // keeps its own page (modules/health/Health.tsx).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
-import { NEW_CONVERSATION, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, pickEffort, pickLauncher, pickServiceTier } from "../../lib/assistant-chat";
+import { NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, pickEffort, pickLauncher, pickServiceTier } from "../../lib/assistant-chat";
 import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../../lib/assistant-models";
 import { ago } from "../../lib/format";
 import { noteConversation } from "../../lib/manager-choice";
@@ -153,18 +153,20 @@ function SpaceHome({ track, readOnly, onToggleSidebar }: { track: Track; readOnl
   const start = async (out: Outgoing): Promise<boolean> => {
     setStarting(true);
     const launcher = pickedLauncher(NEW_CONVERSATION);
+    const route = pickedExecutionRoute(NEW_CONVERSATION);
     try {
       const r = await startSpaceConversation(slug, {
+        ...route,
         prompt: out.text,
         images: out.images.length ? out.images : undefined,
         launcher,
-        model: launcher ? pickedModel(NEW_CONVERSATION) : undefined,
+        model: launcher || route ? pickedModel(NEW_CONVERSATION) : undefined,
         effort: pickedEffort(NEW_CONVERSATION),
         service_tier: startServiceTier ? pickedServiceTier() : undefined,
       });
       noteConversation(r.session.session_id, undefined);
       noteSent(r.session.machine_id, r.session.session_id, out);
-      if (launcher) pickLauncher(NEW_CONVERSATION, undefined);
+      if (launcher || route) pickLauncher(NEW_CONVERSATION, undefined);
       pickEffort(NEW_CONVERSATION, undefined);
       pickServiceTier(undefined);
       navigate({ name: "track", slug, sid: r.session.session_id });

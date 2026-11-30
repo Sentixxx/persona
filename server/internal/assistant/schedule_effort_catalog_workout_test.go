@@ -45,7 +45,11 @@ func TestScheduledCatalogWorkoutDoesNotDispatchDefaultRoutine(t *testing.T) {
 					t.Fatalf("workout dispatch: runs=%+v sends=%d", runs, f.sent())
 				}
 				got := f.lastSend(t)
-				if got["launcher"] != "shared" || got["model"] != model || got["effort"] != "xhigh" {
+				wantModel := model
+				if model == "default" {
+					wantModel = "" // A virtual default inherits the target launcher model.
+				}
+				if got["launcher"] != "shared" || got["effort"] != "xhigh" || wantModel != "" && got["model"] != wantModel || wantModel == "" && got["model"] != nil {
 					t.Fatalf("requested binding changed: %v", got)
 				}
 			})

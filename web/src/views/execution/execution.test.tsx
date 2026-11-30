@@ -6,11 +6,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
+import { dropPick, NEW_CONVERSATION, pickedExecutionRoute, pickedModel } from "../../lib/assistant-chat";
 import { anyBlocked, clearExecutionCatalogCache, modelLabel, type CombinationVerdict, type ExecutionCatalog } from "../../lib/execution";
 import type { AssistantChat, AssistantSetup } from "../../lib/assistant-models";
 import type { AssistantLaunchers, ModelList } from "../../lib/session-models";
 import { effortTitle } from "../../lib/session-actions";
 import type { ModelPick, Session } from "../../lib/types";
+import { RouteFields } from "./RouteFields";
 import { ExecutionCheck } from "./ExecutionCheck";
 import { VerdictNote } from "./VerdictNote";
 
@@ -42,11 +44,6 @@ const catalog: ExecutionCatalog = {
     { name: "solo", kind: "managed", runtimes: ["claude"], models: [{ canonical: "m9" }] },
   ],
   machines: [{ machine: "mac", name: "Mac", online: true, known: true, runtimes: ["claude", "codex"], channels: ["native:claude", "gw", "solo"] }],
-  aliases: [
-    { launcher: "claude", spec: { runtime: "claude", channel: "native:claude" } },
-    { launcher: "gw-claude", spec: { runtime: "claude", channel: "gw" } },
-    { launcher: "gw-codex", spec: { runtime: "codex", channel: "gw" } },
-  ],
   verdicts: [
     allowed({ runtime: "claude", channel: "native:claude", model: "opus", effort: "high" }),
     allowed({ runtime: "claude", channel: "native:claude", model: "opus", effort: "low" }),
@@ -71,6 +68,7 @@ beforeEach(async () => {
   localStorage.clear();
   clearExecutionCatalogCache();
   await initI18n("en");
+  dropPick(NEW_CONVERSATION);
   calls = [];
   validate = (body) => ({ spec: body.spec as CombinationVerdict["spec"], level: "allowed", recommended: true });
   lastGood = null;
@@ -110,6 +108,7 @@ const settle = async () => {
 };
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 const testId = <T extends Element = HTMLElement>(id: string) => $<T>(`[data-testid="${id}"]`);
+const options = (id: string) => Array.from(testId<HTMLSelectElement>(id)!.options, (option) => option.textContent);
 async function choose(id: string, value: string) {
   await act(async () => {
     const el = testId<HTMLSelectElement>(id)!;
@@ -159,11 +158,11 @@ describe("a Persona chat's model panel", () => {
     },
   };
 
-  async function openPanel(props: { kept?: Session; setup?: AssistantSetup; onKeepPick?: (s: Session, p: ModelPick) => Promise<boolean>; onNotice?: () => void } = {}) {
+  async function openPanel(props: { kept?: Session; setup?: AssistantSetup; onKeepPick?: (s: Session, p: ModelPick) => Promise<boolean>; onNotice?: () => void; catalog?: ExecutionCatalog; fresh?: boolean } = {}) {
     const onKeepPick = props.onKeepPick ?? vi.fn(async () => true);
     const onClose = vi.fn();
     const s = props.kept ?? session;
-    const chat: AssistantChat = { session: s, isMain: true, followsDefault: true, kept: true };
+    const chat: AssistantChat = props.fresh ? { isMain: true, followsDefault: true, kept: false } : { session: s, isMain: true, followsDefault: true, kept: true };
     const setup: AssistantSetup = props.setup ?? { provider: "claude", model: "opus", effort: "high", source: "default" };
     await act(async () => root.render(
       <AssistantModelPanel
@@ -183,12 +182,31 @@ describe("a Persona chat's model panel", () => {
         onKeepPick={onKeepPick}
         onDropPick={vi.fn()}
         onNotice={props.onNotice ?? vi.fn()}
-        execution={catalog}
+        execution={props.catalog ?? catalog}
       />,
     ));
     await flush();
     return { onKeepPick, onClose };
   }
+
+  it.each([false, true])("submits a custom ID through a discovered passthrough route in the live picker (fresh=%s)", async (fresh) => {
+    const gateway: ExecutionCatalog = { ...catalog, channels: catalog.channels.map((c) => c.name === "gw" ? { ...c, model_policy: { mode: "passthrough" } } : c) };
+    const { onKeepPick } = await openPanel({ catalog: gateway, fresh });
+    await click($<HTMLElement>("[data-panel-view-toggle]"));
+    const search = $<HTMLInputElement>("[data-model-panel] input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "vendor/unlisted-model");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    const row = [...document.querySelectorAll<HTMLElement>("[data-panel-row]")].find((el) => el.dataset.panelRow === "typed:execution:gw:claude\nvendor/unlisted-model");
+    expect(row).toBeTruthy();
+    await click(row!);
+    if (fresh) {
+      expect(pickedExecutionRoute(NEW_CONVERSATION)).toEqual({ runtime: "claude", channel: "gw" });
+      expect(pickedModel(NEW_CONVERSATION)).toBe("vendor/unlisted-model");
+    } else expect(onKeepPick).toHaveBeenCalledWith(session, { launcher: "", runtime: "claude", channel: "gw", model: "vendor/unlisted-model" });
+  });
 
   it("opens directly in an anchored model-first popover (never a modal) with human model labels and one-click switching", async () => {
     expect(modelLabel(catalog, "gpt-6.2-sol")).toBe("GPT-6.2 Sol");
@@ -218,7 +236,6 @@ describe("a Persona chat's model panel", () => {
     const agyCatalog: ExecutionCatalog = {
       ...catalog,
       runtimes: [...catalog.runtimes, { runtime: "agy" }],
-      aliases: [...catalog.aliases, { launcher: "agy", spec: { runtime: "agy", channel: "native:agy" } }],
     };
     const s = session;
     const onKeepPick = vi.fn(async () => true);
@@ -257,7 +274,7 @@ describe("a Persona chat's model panel", () => {
     expect($<HTMLElement>("[data-panel-side-note]")).toBeNull();
     expect($<HTMLElement>('[data-verdict="blocked"]')?.textContent).toContain("Antigravity cannot run assistant chats.");
     await click(testId("verdict-alternative-0"));
-    expect(onKeepPick).toHaveBeenCalledWith(s, { launcher: "claude", model: "opus", effort: "high" });
+    expect(onKeepPick).toHaveBeenCalledWith(s, { launcher: "", runtime: "claude", channel: "native:claude", model: "opus", effort: "high" });
   });
 
   it("brings back the last working setup of a kept chat in one click", async () => {
@@ -302,7 +319,7 @@ describe("a combination's three levels", () => {
     const onBlocked = vi.fn();
     const onPick = vi.fn();
     await act(async () => root.render(
-      <ExecutionCheck machine="mac" launcher="gw-codex" model="m9" effort="high" catalog={catalog} scope="form-a" part="cand-1" onBlocked={onBlocked} onPick={onPick} />,
+      <ExecutionCheck machine="mac" launcher="gw-codex" runtime="codex" channel="gw" model="m9" effort="high" catalog={catalog} scope="form-a" part="cand-1" onBlocked={onBlocked} onPick={onPick} />,
     ));
     await settle();
     expect(calls.filter((c) => c.url.includes("/execution/validate"))[0]?.body).toEqual({ spec: { runtime: "codex", channel: "gw", model: "m9", effort: "high" }, machine: "mac" });
@@ -310,7 +327,7 @@ describe("a combination's three levels", () => {
     expect(anyBlocked("form-a")).toBe(true);
     expect(host.textContent).toContain("The channel doesn't offer m9.");
     await click(testId("verdict-alternative-0"));
-    expect(onPick).toHaveBeenCalledWith({ launcher: "gw-claude", runtime: "claude", channel: "gw", model: "m1", effort: "high" });
+    expect(onPick).toHaveBeenCalledWith({ launcher: "", runtime: "claude", channel: "gw", model: "m1", effort: "high" });
     // unmounted, the form is no longer held
     act(() => root.render(<></>));
     expect(anyBlocked("form-a")).toBe(false);
@@ -319,7 +336,7 @@ describe("a combination's three levels", () => {
   it("picks another route through the engine and channel fields", async () => {
     validate = (body) => ({ spec: body.spec as CombinationVerdict["spec"], level: "allowed", recommended: true });
     const onPick = vi.fn();
-    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" model="m1" effort="high" catalog={catalog} onPick={onPick} />));
+    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" runtime="claude" channel="native:claude" model="m1" effort="high" catalog={catalog} onPick={onPick} />));
     await settle();
     expect($('[data-verdict]')).toBeNull();
     await click(testId("execution-route-toggle"));
@@ -327,19 +344,46 @@ describe("a combination's three levels", () => {
     await choose("route-channel", "gw");
     await settle();
     await click(testId("execution-route-use"));
-    expect(onPick).toHaveBeenCalledWith({ launcher: "gw-claude", runtime: "claude", channel: "gw", model: "m1", effort: "high" });
+    expect(onPick).toHaveBeenCalledWith({ launcher: "", runtime: "claude", channel: "gw", model: "m1", effort: "high" });
   });
 
-  it("never falls back to the form's launcher for a route no alias runs", async () => {
+  it("takes explicit routes without catalog aliases", async () => {
     validate = (body) => ({ spec: body.spec as CombinationVerdict["spec"], level: "allowed", recommended: true });
     const onPick = vi.fn();
-    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" model="m9" catalog={catalog} onPick={onPick} />));
+    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" runtime="claude" channel="native:claude" model="m9" catalog={catalog} onPick={onPick} />));
     await settle();
     await click(testId("execution-route-toggle"));
     await choose("route-channel", "solo");
     await settle();
     await click(testId("execution-route-use"));
-    expect(onPick).not.toHaveBeenCalled();
+    expect(onPick).toHaveBeenCalledWith({ launcher: "", runtime: "claude", channel: "solo", model: "m9" });
+  });
+
+  it("validates launcher-only legacy callers without catalog aliases", async () => {
+    validate = (body) => {
+      const spec = body.spec as CombinationVerdict["spec"];
+      return spec.channel === "gw" && spec.runtime === "codex"
+        ? { spec, level: "blocked", recommended: false, reasons: [{ code: "model_not_offered", text: "The channel doesn't offer m9." }] }
+        : { spec, level: "allowed", recommended: true };
+    };
+    const onBlocked = vi.fn();
+    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="gw-codex" model="m9" catalog={catalog} onBlocked={onBlocked} onPick={vi.fn()} />));
+    await settle();
+    expect(calls.filter((c) => c.url.includes("/execution/validate"))[0]?.body).toEqual({
+      spec: { runtime: "codex", channel: "gw", model: "m9" },
+      machine: "mac",
+    });
+    expect(onBlocked).toHaveBeenLastCalledWith(true);
+    expect(host.textContent).toContain("The channel doesn't offer m9.");
+
+    calls = [];
+    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" model="opus" catalog={catalog} onBlocked={onBlocked} onPick={vi.fn()} />));
+    await settle();
+    expect(calls.filter((c) => c.url.includes("/execution/validate"))[0]?.body).toEqual({
+      spec: { runtime: "claude", channel: "native:claude", model: "opus" },
+      machine: "mac",
+    });
+    expect(onBlocked).toHaveBeenLastCalledWith(false);
   });
 
   it("checks nothing for a launcher the hub doesn't know as an alias", async () => {
@@ -348,4 +392,35 @@ describe("a combination's three levels", () => {
     expect(calls.filter((c) => c.url.includes("/execution/validate"))).toEqual([]);
     expect(testId("execution-route-toggle")).not.toBeNull();
   });
+});
+
+it("offers recommendations and an arbitrary ID only for passthrough channels", async () => {
+  const onChange = vi.fn();
+  const passthrough = { ...catalog, channels: catalog.channels.map((c) => ({ ...c, model_policy: { mode: "passthrough" as const } })) };
+  await act(async () => root.render(<RouteFields catalog={passthrough} spec={{ channel: "gw", model: "custom/id" }} onChange={onChange} />));
+  expect(testId<HTMLInputElement>("route-model-id")!.value).toBe("custom/id");
+  expect(options("route-model")).toContain("Model One");
+  await act(async () => {
+    const input = testId<HTMLInputElement>("route-model-id")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "vendor/new-model");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(onChange).toHaveBeenLastCalledWith({ channel: "gw", model: "vendor/new-model" });
+  await choose("route-model", "m1");
+  expect(onChange).toHaveBeenLastCalledWith({ channel: "gw", model: "m1" });
+  await act(async () => root.render(<RouteFields catalog={catalog} spec={{ channel: "gw" }} onChange={onChange} />));
+  expect(testId("route-model-id")).toBeNull();
+});
+
+it("renders an unlisted default as Automatic, and permits IDs on legacy empty channels", async () => {
+  const onChange = vi.fn();
+  const legacy = { ...catalog, channels: [{ name: "legacy", kind: "managed" as const }] };
+  await act(async () => root.render(<RouteFields catalog={legacy} spec={{ channel: "legacy", model: "default" }} onChange={onChange} />));
+  expect(testId<HTMLSelectElement>("route-model")!.value).toBe("");
+  expect(options("route-model")).toEqual([t("execution.automatic")]);
+  expect(testId<HTMLInputElement>("route-model-id")!.value).toBe("");
+  const listed = { ...catalog, channels: [{ name: "fixed", kind: "managed" as const, models: [{ canonical: "default" }] }] };
+  await act(async () => root.render(<RouteFields catalog={listed} spec={{ channel: "fixed", model: "default" }} onChange={onChange} />));
+  expect(testId<HTMLSelectElement>("route-model")!.value).toBe("default");
+  expect(testId("route-model-id")).toBeNull();
 });

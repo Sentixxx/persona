@@ -84,8 +84,6 @@
   "model_policy": "Models it runs",
   "model_policy_passthrough": "Any model id (the list is a suggestion)",
   "model_policy_fixed": "Only the listed models",
-  "channel_aliases": "Launcher names",
-  "direct_api": "Direct API",
   "err_fixed_needs_models": "List at least one model, or let it run any model id.",
   "pools_title": "Execution pools",
   "pools_footer": "Bundle local CLI sign-ins and shared gateways behind one stable pool ID. Only the pools you save are listed.",
@@ -136,5 +134,9 @@
   "models_page_uses_hint": "Give a single use its own model.",
   "pool_conflict_kept": "Execution pools changed elsewhere. Your edits are kept and the rest is now the latest version: save again.",
   "pool_conflict_clash": "This pool was also changed elsewhere in what you edited. Your version is shown: saving replaces the other change there.",
-  "pool_deleted_elsewhere": "This pool was deleted elsewhere. Your edits are kept: saving creates it again."
+  "pool_deleted_elsewhere": "This pool was deleted elsewhere. Your edits are kept: saving creates it again.",
+  "recommended_models": "Recommended models",
+  "model_id": "Model ID",
+  "refresh_models": "Refresh models",
+  "models_refreshed": "Models refreshed"
 }

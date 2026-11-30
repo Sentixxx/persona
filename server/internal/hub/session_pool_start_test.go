@@ -858,4 +858,71 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 			t.Fatalf("resolve=%d reserve=%d release=%d, want 1/0/0", resolveCalls.Load(), reserveCalls.Load(), releaseCalls.Load())
 		}
 	})
+
+	t.Run("partial runtime or channel override propagates pool-resolved spec dimensions to agent start params", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "runtime_only", body: `{"pool":"coding","runtime":"codex","prompt":"hi"}`},
+			{name: "channel_only", body: `{"pool":"coding","channel":"gw","prompt":"hi"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newTestHub(t)
+				startReceiptNode(t, h, func(_ context.Context, _ json.RawMessage) (any, error) {
+					return map[string]any{"session": proto.Session{SessionID: "sess-pool-override", State: proto.StateWorking}}, nil
+				})
+				left, right := net.Pipe()
+				t.Cleanup(func() { left.Close(); right.Close() })
+				hubRPC, managerRPC := rpc.New("h", left), rpc.New("m", right)
+
+				var gotStartParams map[string]any
+				managerRPC.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+					switch method {
+					case assistantwire.MethodExecutionPoolReserve:
+						return assistantwire.ExecutionPoolReserveResult{
+							Result: proto.ExecutionPoolResolveResult{
+								PoolID:   "coding",
+								Kind:     proto.ExecutionPoolNode,
+								Machine:  "machine",
+								Launcher: "gw-codex",
+								Spec: proto.ExecutionSpec{
+									Runtime: "codex",
+									Channel: "gw",
+									Model:   "m1",
+								},
+								Verdict: proto.CombinationVerdict{Level: proto.CombinationAllowed},
+							},
+						}, nil
+					case assistantwire.MethodAgentStartParams:
+						var p assistantwire.AgentStartParams
+						_ = json.Unmarshal(raw, &p)
+						gotStartParams = p.Params
+						return map[string]any{"params": p.Params}, nil
+					}
+					return nil, nil
+				}
+				go hubRPC.Serve(t.Context(), left)
+				go managerRPC.Serve(t.Context(), right)
+				h.bus.current = map[string]*busConn{assistantwire.AssistantID: {
+					peer: hubRPC,
+					presence: busPresence{
+						ID:           assistantwire.AssistantID,
+						Capabilities: []string{assistantwire.CapabilityExecutionPools, assistantwire.CapabilityExecutionPoolReserve},
+					},
+				}}
+
+				r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(tc.body))
+				r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull}))
+				w := httptest.NewRecorder()
+				h.startSession(inboxLocaleWriter{w, i18n.En}, r)
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s start = %d %s", tc.name, w.Code, w.Body.String())
+				}
+				if gotStartParams["runtime"] != "codex" || gotStartParams["channel"] != "gw" || gotStartParams["launcher"] != "gw-codex" {
+					t.Fatalf("%s forwarded start params = %+v, want runtime=codex channel=gw launcher=gw-codex", tc.name, gotStartParams)
+				}
+			})
+		}
+	})
 }

@@ -2,11 +2,11 @@
 // the combination is checked on the computer (POST /execution/validate) — nothing shown when it is allowed, the hub's
 // words when it runs with a notice (an experimental bridge marked), its reason in red and the form's confirm disabled
 // when it is blocked, each alternative a one-tap replacement. "Engine and channel" folds out the route: the engines and
-// channels narrow one another, and the pick goes back as the launcher alias the hub resolved (old clients keep working).
+// channels narrow one another, and the pick carries explicit dimensions back to the form.
 import { useEffect, useState } from "react";
 import { t } from "../../i18n";
 import {
-  aliasSpec, channelLabel, cleanSpec, pickOfSpec, reportBlocked, runtimeLabel, verdictBlocks,
+  channelLabel, cleanSpec, pickOfSpec, reportBlocked, runtimeLabel, verdictBlocks,
   type ExecutionCatalog, type ExecutionSpec, type SpecPick,
 } from "../../lib/execution";
 import { Button } from "../../ui/atoms";
@@ -27,21 +27,46 @@ export interface ExecutionCheckProps {
   part?: string;
   /** The verdict's level changed: blocked or not. */
   onBlocked?: (blocked: boolean) => void;
-  /** An alternative or a route was taken: the form applies the pick (launcher alias, model, effort, runtime, channel). */
+  /** An alternative or a route was taken: the form applies explicit model, effort, runtime and channel dimensions. */
   onPick: (pick: SpecPick) => void;
   disabled?: boolean;
   /** Controlled catalog (tests, a parent that read it). */
   catalog?: ExecutionCatalog | null;
 }
 
+function launcherFallbackSpec(catalog: ExecutionCatalog | null, launcher: string): ExecutionSpec | null {
+  const name = launcher.trim();
+  if (!catalog || !name) return null;
+  for (const c of catalog.channels) {
+    if (c.kind === "native" && (c.name === `native:${name}` || c.runtime === name)) {
+      return { runtime: c.runtime || name, channel: c.name };
+    }
+    if (c.kind === "external_shell" && c.name === `shell:${name}`) {
+      return c.runtime ? { runtime: c.runtime, channel: c.name } : { channel: c.name };
+    }
+  }
+  for (const c of catalog.channels) {
+    if (c.kind !== "managed") continue;
+    const runtimes = c.runtimes ?? [];
+    if (c.name === name && runtimes.length === 1) {
+      return { runtime: runtimes[0], channel: c.name };
+    }
+    for (const r of runtimes) {
+      if (name === `${c.name}-${r}`) {
+        return { runtime: r, channel: c.name };
+      }
+    }
+  }
+  return null;
+}
+
 export function ExecutionCheck({ machine, launcher, model, effort, runtime, channel, scope, part, onBlocked, onPick, disabled, catalog: controlled }: ExecutionCheckProps) {
   const { catalog } = useExecutionCatalog(machine || undefined, true, controlled);
-  const alias = aliasSpec(catalog, launcher);
-  // what the form runs: its own runtime and channel, else its launcher's; nothing to check for a launcher the hub
-  // does not know as an alias (an older hub, or no launcher chosen and no route either)
-  const known = Boolean(catalog && (runtime || channel || alias));
+  // Explicit dimensions win; callers that still pass a known launcher keep compatibility validation without catalog aliases.
+  const fallback = !runtime && !channel ? launcherFallbackSpec(catalog, launcher) : null;
+  const known = Boolean(catalog && (runtime || channel || fallback));
   const spec: ExecutionSpec | null = known
-    ? cleanSpec({ runtime: runtime || alias?.runtime, channel: channel || alias?.channel, model: model || alias?.model, effort: effort || alias?.effort })
+    ? cleanSpec({ runtime: runtime || fallback?.runtime, channel: channel || fallback?.channel, model, effort })
     : null;
   const { verdict } = useVerdict(spec, machine);
   const blocked = verdictBlocks(verdict);
@@ -61,10 +86,9 @@ export function ExecutionCheck({ machine, launcher, model, effort, runtime, chan
   if (!catalog || !known && !open) {
     return catalog && catalog.runtimes.length > 0 ? <RouteToggle open={open} onToggle={() => setOpen((o) => !o)} disabled={disabled} /> : null;
   }
-  // these forms start by launcher: a spec no alias runs is not taken, rather than started on another launcher
+  // The hub validates explicit routes without requiring a legacy launcher mapping.
   const take = (alt: ExecutionSpec) => {
-    const pick = pickOfSpec(catalog, alt);
-    if (pick.launcher) onPick(pick);
+    onPick(pickOfSpec(alt));
   };
   const current = spec ?? {};
   const routeText = [runtimeLabel(current.runtime), channelLabel(catalog, current.channel)].filter(Boolean).join(" · ");
