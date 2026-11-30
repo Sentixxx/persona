@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -227,6 +228,102 @@ func TestSupervisionRelayInDoubtKeepsItsHoldOnlyWhenItWentIn(t *testing.T) {
 				t.Fatalf("pushes held %v, want %v", got, wentIn)
 			}
 		})
+	}
+}
+
+// A logical relay can reach the model before it appears in the manager's first transcript read.
+func TestLogicalSupervisionFinishAfterUnconfirmedSend(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		for _, state := range []string{"landed", "legacy_echo", "absent", "other_id", "no_id", "owner_paste", "newer_input", "owner_spoke", "turn_ended", "promoted"} {
+			t.Run(fmt.Sprintf("queued=%v/%s", queued, state), func(t *testing.T) {
+				store := &memStore{}
+				s, f := newQuietServiceOn(t, store)
+				ctx := context.Background()
+				at := time.Now()
+				text := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{{Kind: "review", Title: "Example task"}}})
+				msg := relayMsg{Tool: superviseTool, Text: text, At: at}
+				relayID := relayMsgID("conv1", msg)
+				var sentText string
+				f.mu.Lock()
+				f.onAssistantSend = func(_ *fakeHub, params map[string]any) {
+					if params["once_id"] == relayID {
+						sentText, _ = params["text"].(string)
+					}
+				}
+				f.failAssistant = context.DeadlineExceeded
+				f.mu.Unlock()
+				if queued {
+					s.queueRelay("conv1", msg)
+					t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+					idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+					drainRelayTest(t, s, idle)
+					stopRelayTimer(s, "conv1")
+				} else if err := s.tryDirectRelay(ctx, "server", "conv1", &msg); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("initial send error = %v", err)
+				}
+				if s.supervising("conv1") {
+					t.Fatal("an unconfirmed delivery is still suppressing pushes")
+				}
+				f.mu.Lock()
+				delivered := sentText
+				f.mu.Unlock()
+				if got := prompts.RelayMessageID(delivered); got != relayID {
+					t.Fatalf("sent relay envelope ID = %q, want %q", got, relayID)
+				}
+				// The node records synthetic IDs as delivery receipts separately
+				// and omits them from current runtime transcript items.
+				var clientID string
+				switch state {
+				case "legacy_echo":
+					clientID = proto.SegmentOnceIDPrefix + relayID
+				case "other_id":
+					delivered = prompts.RelayMessageText(text, msg.source(), relayID+"-different")
+				case "no_id":
+					delivered = prompts.MessageSourceText(text, msg.source())
+				case "owner_paste":
+					delivered = prompts.ProtectUserMessage(delivered)
+				}
+				f.mu.Lock()
+				if state != "absent" {
+					f.items = []proto.Item{
+						{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Earlier owner request"},
+						{Seq: 2, Role: "user", Kind: proto.KindText, TS: at, ClientMsgID: clientID, Text: delivered},
+						{Seq: 3, Role: "system", Kind: proto.KindNotice, Text: "Example runtime notice"},
+					}
+				}
+				if state == "newer_input" {
+					f.items = append(f.items, proto.Item{Seq: 4, Role: "user", Kind: proto.KindText, Text: "Next owner request"})
+				}
+				f.mu.Unlock()
+				if state == "other_id" {
+					if arrived, err := s.relayArrived("server", "conv1", msg); arrived || err != nil {
+						t.Fatalf("a different delivery with the same words confirmed the relay: arrived=%v err=%v", arrived, err)
+					}
+				}
+				switch state {
+				case "owner_spoke":
+					s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
+				case "turn_ended":
+					s.endSupervisionTurn(ctx, "conv1", time.Now(), false)
+				case "promoted":
+					if err := s.promoteSupervision("conv1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				receipt, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Checked the example task."}`))
+				if state == "landed" || state == "legacy_echo" {
+					if err != nil || !strings.Contains(receipt, `"visibility":"silent"`) || !s.supervising("conv1") {
+						t.Fatalf("late delivery did not keep its supervision hold: result %q, error %v", receipt, err)
+					}
+					restarted, _ := newQuietServiceOn(t, store)
+					if !restarted.supervising("conv1") {
+						t.Fatal("verified supervision hold was lost on restart")
+					}
+				} else if err == nil {
+					t.Fatalf("%s allowed a silent finish: %s", state, receipt)
+				}
+			})
+		}
 	}
 }
 

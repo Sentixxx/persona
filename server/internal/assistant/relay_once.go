@@ -120,7 +120,10 @@ func (s *Service) relayArrived(machine, to string, msg relayMsg) (bool, error) {
 		if !it.TS.IsZero() && it.TS.Before(msg.TriedAt.Add(-relayClockSlack)) {
 			continue
 		}
-		if msg.TodoDeliveryID != "" {
+		// New supervision sends carry a delivery ID. A different attempt
+		// with the same rendered words cannot confirm this one.
+		markedSupervision := msg.Tool == superviseTool && prompts.RelayMessageID(it.Text) != ""
+		if msg.TodoDeliveryID != "" || markedSupervision {
 			if !it.Queued && prompts.RelayMessageID(it.Text) == relayMsgID(to, msg) {
 				return true, nil
 			}
@@ -299,7 +302,7 @@ func (s *Service) tryDirectRelay(ctx context.Context, machine, to string, msg *r
 	}
 	msg.DoubtedAt = tried
 	s.noteDoubt(to, *msg, tried)
-	s.releasePushes(context.Background(), to)
+	s.deferSupervisionHold(machine, to, relayMsgID(to, *msg), res.holdAt)
 	if err != nil {
 		return err
 	}
@@ -377,7 +380,7 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 		return msg, 0, errSupervisionConfirmExhausted
 	}
 	s.recordQueuedDoubt(to, &msg)
-	s.releasePushes(context.Background(), to)
+	s.deferSupervisionHold(machine, to, relayMsgID(to, msg), res.holdAt)
 	return msg, relayLookGap, nil
 }
 

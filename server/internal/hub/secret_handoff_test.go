@@ -197,9 +197,8 @@ func TestAConversationsFirstMessageIsAPersonsOnlyFromAFullDevice(t *testing.T) {
 	}
 }
 
-// The client_msg_id the manager gives a conversation's first message (assistantwire.FirstMessageIDPrefix) is never an
-// app's: a send that names one is refused before anything is typed, so no later line can carry it.
-func TestAnAppNeverSendsAFirstMessagesID(t *testing.T) {
+// App sends cannot use delivery IDs reserved for the manager.
+func TestAppRejectsReservedDeliveryIDs(t *testing.T) {
 	h := newTestHub(t)
 	var sends atomic.Int32
 	pipeNode(t, h, "box", func(context.Context) error { sends.Add(1); return nil })
@@ -207,16 +206,21 @@ func TestAnAppNeverSendsAFirstMessagesID(t *testing.T) {
 	m.mu.Lock()
 	m.sessions = []proto.Session{{SessionID: "s1", Capabilities: &proto.SessionCapabilities{Send: true}}}
 	m.mu.Unlock()
-	for _, prefix := range []string{assistantwire.FirstMessageIDPrefix, proto.A2ADeliveryPrefix} {
+	for _, prefix := range []string{assistantwire.FirstMessageIDPrefix, proto.A2ADeliveryPrefix, proto.SegmentOnceIDPrefix + "relay-"} {
 		code, out := call(t, h.routes(), "POST", sendPath, h.cfg.Token, `{"text":"fix CI","client_msg_id":"`+prefix+`0123"}`)
 		if code != http.StatusBadRequest || out["code"] != "client_msg_id_reserved" || sends.Load() != 0 {
-			t.Fatalf("a send with a reserved id: %d %v, typed %d", code, out, sends.Load())
+			t.Errorf("a send with reserved id prefix %q: %d %v, typed %d", prefix, code, out, sends.Load())
 		}
 	}
-	code, out := call(t, h.routes(), "POST", "/api/v1/sessions", h.cfg.Token,
-		`{"machine_id":"box","resume_session_id":"s1","prompt":"fix CI","client_msg_id":"`+proto.A2ADeliveryPrefix+`0123"}`)
-	if code != http.StatusBadRequest || out["code"] != "client_msg_id_reserved" || sends.Load() != 0 {
-		t.Fatalf("a resume with a reserved id: %d %v, typed %d", code, out, sends.Load())
+	for _, prefix := range []string{proto.A2ADeliveryPrefix, proto.SegmentOnceIDPrefix + "relay-"} {
+		code, out := call(t, h.routes(), "POST", "/api/v1/sessions", h.cfg.Token,
+			`{"machine_id":"box","resume_session_id":"s1","prompt":"fix CI","client_msg_id":"`+prefix+`0123"}`)
+		if code != http.StatusBadRequest || out["code"] != "client_msg_id_reserved" || sends.Load() != 0 {
+			t.Errorf("a resume with reserved id prefix %q: %d %v, typed %d", prefix, code, out, sends.Load())
+		}
+	}
+	if t.Failed() {
+		return
 	}
 	if code, out := call(t, h.routes(), "POST", sendPath, h.cfg.Token, `{"text":"fix CI","client_msg_id":"c-1"}`); code != http.StatusOK || sends.Load() != 1 {
 		t.Fatalf("an app's own id: %d %v, typed %d", code, out, sends.Load())
