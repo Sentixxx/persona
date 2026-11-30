@@ -798,9 +798,10 @@ function AgentsBlock(props: AgentsBlockProps) {
 
 /** The Agents block's title, the paged list's as the complete list's (#6662): unpinning changes nothing above the list. */
 const AGENTS_TITLE = "min-w-0 flex-1 text-[11px] font-semibold text-ink-3";
-/** The title row's icon buttons (Filter, ⋯, +) sit 4 px apart: a touch screen gives each a real 44 px box, as the fold-all
- *  button has, since centred touch-hit squares would overlap and the later button would take the earlier one's taps. */
-const TITLE_ICON_TOUCH = "[@media(pointer:coarse)]:size-11";
+/** The title row's ⋯ and + keep their 12 px icons on a 28 px box, with a transparent 2 px outset (32 px total).
+ *  On a touch screen each takes a real 44 px box 4 px apart, as the fold-all button has: centred touch-hit squares
+ *  would overlap and the later button would take the earlier one's taps. */
+const TITLE_ICON_TOUCH = "size-7 before:absolute before:-inset-0.5 before:content-[''] [@media(pointer:coarse)]:size-11";
 /** And the row drops its end padding there, so its last box ends where the rows' ⋯ boxes do, its icon in their column. */
 const TITLE_ROW_TOUCH = "[@media(pointer:coarse)]:pr-0";
 
@@ -808,7 +809,7 @@ const TITLE_ROW_TOUCH = "[@media(pointer:coarse)]:pr-0";
 function ListMenuButton({ open, onClick }: { open: boolean; onClick: React.MouseEventHandler<HTMLButtonElement> }) {
   const label = t("sidebar.list_menu");
   return (
-    <button type="button" title={label} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={onClick} className={cx("touch-hit relative z-10 flex size-5 shrink-0 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover hover:text-ink-2", TITLE_ICON_TOUCH, open && "bg-hover")}>
+    <button type="button" title={label} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={onClick} className={cx("touch-hit relative z-10 flex shrink-0 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover hover:text-ink-2", TITLE_ICON_TOUCH, open && "bg-hover")}>
       <Icon name="more" size={12} stroke={2} />
     </button>
   );

@@ -25,7 +25,7 @@
   "sidebar_icons_monochrome": "Monochrome",
   "sidebar_icons_colored": "Colored",
   "phone_nav": "Phone navigation",
-  "phone_nav_hint": "Top switch keeps \"Assistant | Agents\" in the top bar, as before. Tab bar puts the main chat, Agents, External (chats Lark /agent and other extensions opened) and Settings along the bottom. Narrow screens only; saved in this browser only.",
+  "phone_nav_hint": "Top switch keeps \"Assistant | Agents\" in the top bar, as before. Tab bar puts the main chat, Agents and Settings along the bottom, with Channel chats when an external source has opened a conversation. Narrow screens only; saved in this browser only.",
   "phone_nav_switch": "Top switch",
   "phone_nav_tabs": "Tab bar",
   "small": "Small",

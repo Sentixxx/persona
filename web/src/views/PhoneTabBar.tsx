@@ -1,10 +1,11 @@
-// The phone's tab bar (lib/phone-nav.ts "Tab bar"): the main chat, Agents, External (the chats Lark /agent and other
-// extensions opened, `/history/external`) and Settings along the bottom of a narrow screen, instead of the top bar's
-// "Assistant | Agents" switch. Shown only on those four places; any other page (a conversation, an Agent, To-dos…)
+// The phone's tab bar (lib/phone-nav.ts "Tab bar"): the main chat, Agents, Channel chats when an external source has
+// opened one (`/history/external`) and Settings along the bottom of a narrow screen, instead of the top bar's
+// "Assistant | Agents" switch. Shown only on those places; any other page (a conversation, an Agent, To-dos…)
 // keeps its own header and its way back, as with the switch. Agents carries how many agents are waiting for you, as
 // the switch does. Hidden while the phone's keyboard is up (styles.css, `data-kb`), so the composer keeps its room.
 import type { MouseEvent } from "react";
 import { t } from "../i18n";
+import { externalOrigin } from "../lib/conversation-origins";
 import { useScopedCounts } from "../lib/current-assistant";
 import { useMessagesHome } from "../lib/messages-home";
 import { href, onLinkClick, type Route } from "../lib/router";
@@ -63,23 +64,25 @@ function tabLabel(tab: PhoneTab): string {
 
 export function PhoneTabBar({ route }: { route: Route }) {
   const main = useStore((s) => s.assistant?.main);
+  const hasExternal = useStore((s) => Boolean(s.assistant?.conversations.some((c) => externalOrigin(c))));
   const showMessages = useMessagesHome();
   const tab = phoneTabOf(route, main, showMessages);
   const waiting = useScopedCounts().badge;
   if (!tab) return null;
-  return <PhoneTabBarView tab={tab} waiting={waiting} showMessages={showMessages} />;
+  return <PhoneTabBarView tab={tab} waiting={waiting} showMessages={showMessages} showExternal={hasExternal} />;
 }
 
 /** The bar itself: `tab` is the current one, `waiting` the count on Agents (0: no badge). */
-export function PhoneTabBarView({ tab, waiting, showMessages = false, onNavigate }: {
+export function PhoneTabBarView({ tab, waiting, showMessages = false, showExternal = false, onNavigate }: {
   tab: PhoneTab;
   waiting: number;
   showMessages?: boolean;
+  showExternal?: boolean;
   onNavigate?: (e: MouseEvent<HTMLAnchorElement>, to: Route) => void;
 }) {
-  const tabs = showMessages
-    ? [BASE_TABS[0]!, BASE_TABS[1]!, MESSAGES_TAB, BASE_TABS[2]!, BASE_TABS[3]!]
-    : BASE_TABS;
+  // Keep the current destination visible even when its source has since gone; its existing route still works.
+  const tabs = BASE_TABS.filter((x) => x.tab !== "external" || showExternal || tab === "external");
+  if (showMessages) tabs.splice(2, 0, MESSAGES_TAB);
   return (
     <nav
       data-phone-tabs

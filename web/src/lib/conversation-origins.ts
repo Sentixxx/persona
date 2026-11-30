@@ -15,7 +15,7 @@ export type AutoOrigin = (typeof AUTO_ORIGINS)[number];
 
 /** What "All chats" can be filtered to: everything, the user's own, one group of automatic ones, or every chat an
  *  external source opened (`external`: Lark /agent's and other extensions', EXTERNAL_ORIGINS; the phone tab bar's
- *  External, lib/phone-nav.ts). */
+ *  Channel chats, lib/phone-nav.ts). */
 export type OriginFilter = "all" | "mine" | "external" | AutoOrigin;
 
 const USER_ORIGINS = new Set(["", "user", "channel"]);

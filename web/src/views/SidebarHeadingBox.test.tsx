@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../i18n";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -154,6 +155,20 @@ describe("the headings' icon buttons on a touch screen (#11511)", () => {
     await render(["sessions_list", "sessions_lookup", "sessions_todo", "sessions_agents_only"]);
     expect(classes(add("[data-sidebar-agents]"))).toContain(TOUCH_BOX);
     expect(classes(add("[data-sidebar-agents]")?.parentElement)).toEqual(expect.arrayContaining(["px-2", ROW_END]));
+  });
+
+  it("give the Agents list menu and add buttons 28 px boxes with a 32 px transparent hit area", async () => {
+    await render(["agent_session_archives"]);
+    const menu = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.list_menu")}"]`)!;
+    const addButton = add("[data-sidebar-agents-controls]")!;
+    for (const button of [menu, addButton]) {
+      expect(classes(button)).toEqual(expect.arrayContaining(["size-7", "before:absolute", "before:-inset-0.5", "before:content-['']", TOUCH_BOX]));
+      expect(button.querySelector("svg")).not.toBeNull();
+    }
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+    act(() => menu.click());
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
   });
 
   it("leave Pending's + alone at its heading's end", async () => {

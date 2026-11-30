@@ -25,7 +25,7 @@
   "sidebar_icons_monochrome": "单色",
   "sidebar_icons_colored": "彩色",
   "phone_nav": "手机导航",
-  "phone_nav_hint": "「顶部切换」会在顶栏保留「助手 | Agents」。「底部标签栏」则将主对话、Agents、外部（飞书 /agent 及其他扩展开启的对话）与设置放置在屏幕底部。仅适用于窄屏设备，且仅保存在当前浏览器。",
+  "phone_nav_hint": "「顶部切换」会在顶栏保留「助手 | Agents」。「底部标签栏」会将主对话、Agents 与设置放在屏幕底部；有外部来源开启的对话时，还会显示「渠道对话」。仅适用于窄屏设备，且仅保存在当前浏览器。",
   "phone_nav_switch": "顶部切换",
   "phone_nav_tabs": "底部标签栏",
   "small": "小",
