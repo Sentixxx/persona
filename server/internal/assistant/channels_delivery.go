@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type channelDelivery struct {
@@ -374,7 +375,7 @@ func (s *Service) dispatchChannelTurn(ctx context.Context, binding threadBinding
 				return nil, err
 			}
 			var receipt proto.SessionEchoStatus
-			echo := proto.SessionEchoParams{SessionID: run.SessionID, ClientMsgID: run.MsgIDs[0]}
+			echo := proto.SessionEchoParams{SessionID: wireids.SessionID(run.SessionID), ClientMsgID: wireids.ClientMsgID(run.MsgIDs[0])}
 			if probe := s.call(ctx, run.MachineID, proto.MethodSessionEchoStatus, echo, &receipt); probe != nil || receipt.State != proto.EchoSeen {
 				if uncertain && time.Since(run.Started) < channel.QueuedMost {
 					return nil, channelDeliveryRetry{err}

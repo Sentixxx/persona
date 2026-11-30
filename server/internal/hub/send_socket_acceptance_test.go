@@ -272,7 +272,7 @@ func TestSendReceiptOverHTTPAndWebSocket(t *testing.T) {
 			at := time.Now() // recipient socket acceptance, not the hub's queue time
 			var state proto.MessageSendState
 			if json.Unmarshal(raw, &state) == nil && state.Type == "message_send_state" && state.State == proto.MessageSendProcessing {
-				times.mark(proto.SendTraceID(state.ClientMsgID), "ws.processing_received", at)
+				times.mark(proto.SendTraceID(string(state.ClientMsgID)), "ws.processing_received", at)
 				seen <- state
 			}
 		}

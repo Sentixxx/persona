@@ -67,6 +67,9 @@ func hubSentTypes(t *testing.T) []string {
 	for _, typ := range proto.HubEventTypes { // the typed events the hub sends (proto/hub_events.go, #15397 P7)
 		add(string(typ))
 	}
+	for _, typ := range proto.SendStateEventTypes {
+		add(string(typ))
+	}
 	inString := func(s string) {
 		for _, part := range strings.Split(s, `"type":"`)[1:] {
 			if end := strings.IndexByte(part, '"'); end > 0 {

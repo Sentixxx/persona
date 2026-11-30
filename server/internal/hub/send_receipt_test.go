@@ -145,8 +145,9 @@ func TestSendReceiptPrecedesManagerPreparation(t *testing.T) {
 
 func TestSendReceiptTerminalOutcomesAndRetry(t *testing.T) {
 	for _, tc := range []struct {
-		name, state string
-		err         error
+		name  string
+		state proto.MessageSendStatus
+		err   error
 	}{
 		{"delivered", proto.MessageSendDelivered, nil},
 		{"refused", proto.MessageSendFailed, &rpc.Error{Code: "input_draft", Message: "draft", Data: json.RawMessage(`{"delivered":"none"}`)}},

@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // FeatureMessageSendState is informational: extension features can appear in
@@ -18,15 +20,73 @@ const (
 	MessageSendStateVersion = 1
 )
 
+// SendStateEventType names the WebSocket event type of a hub-authored send-state receipt.
+type SendStateEventType string
+
 const (
-	MessageSendProcessing = "processing"
-	MessageSendDelivered  = "delivered"
-	MessageSendFailed     = "failed"
-	MessageSendUnknown    = "unknown"
+	MessageSendStateEventType SendStateEventType = FeatureMessageSendState
+	TodoSendStateEventType    SendStateEventType = FeatureTodoSendState
+)
+
+// SendStateEventTypes lists every SendStateEventType, in a fixed order.
+var SendStateEventTypes = []SendStateEventType{
+	MessageSendStateEventType,
+	TodoSendStateEventType,
+}
+
+// Valid reports whether t is one of SendStateEventTypes.
+func (t SendStateEventType) Valid() bool {
+	for _, known := range SendStateEventTypes {
+		if t == known {
+			return true
+		}
+	}
+	return false
+}
+
+// String returns the event type as it is on the wire.
+func (t SendStateEventType) String() string { return string(t) }
+
+// MessageSendStatus is the wire transport state reported by MessageSendState and TodoSendState.
+type MessageSendStatus string
+
+const (
+	MessageSendProcessing MessageSendStatus = "processing"
+	MessageSendDelivered  MessageSendStatus = "delivered"
+	MessageSendFailed     MessageSendStatus = "failed"
+	MessageSendUnknown    MessageSendStatus = "unknown"
 	// MessageSendKept: nothing went in, and the assistant conversation's manager keeps the message and sends it again
 	// by itself (the HTTP answer is 202 {"delivered":"later"}; the row's undelivered list shows it, #10194).
-	MessageSendKept = "kept"
+	MessageSendKept MessageSendStatus = "kept"
 )
+
+// MessageSendStatuses lists every MessageSendStatus, in a fixed order.
+var MessageSendStatuses = []MessageSendStatus{
+	MessageSendProcessing,
+	MessageSendDelivered,
+	MessageSendFailed,
+	MessageSendUnknown,
+	MessageSendKept,
+}
+
+// Valid reports whether s is one of MessageSendStatuses.
+func (s MessageSendStatus) Valid() bool {
+	for _, known := range MessageSendStatuses {
+		if s == known {
+			return true
+		}
+	}
+	return false
+}
+
+// String returns the status as it is on the wire.
+func (s MessageSendStatus) String() string { return string(s) }
+
+// ClientOpID is the client-supplied idempotency key (X-Persona-Op-Id) for a to-do write.
+type ClientOpID string
+
+// String returns the operation ID as it is on the wire.
+func (v ClientOpID) String() string { return string(v) }
 
 // Held-message reconciliation methods are used between the devices manager and the node.
 const (
@@ -37,8 +97,8 @@ const (
 
 // SessionEchoParams identifies one send in one session.
 type SessionEchoParams struct {
-	SessionID   string `json:"session_id"`
-	ClientMsgID string `json:"client_msg_id"`
+	SessionID   wireids.SessionID   `json:"session_id"`
+	ClientMsgID wireids.ClientMsgID `json:"client_msg_id"`
 }
 
 // SessionEchoState describes the evidence the node has for a send.
@@ -74,12 +134,12 @@ func SendTraceID(id string) string {
 // Clients consume early events only when their current authenticated hello has
 // message_send_state equal to version 1; a feature-array entry alone is not proof.
 type MessageSendState struct {
-	Type        string    `json:"type"`
-	MachineID   string    `json:"machine_id"`
-	SessionID   string    `json:"session_id"`
-	ClientMsgID string    `json:"client_msg_id"`
-	State       string    `json:"state"`
-	At          time.Time `json:"at"`
+	Type        SendStateEventType  `json:"type"`
+	MachineID   wireids.MachineID   `json:"machine_id"`
+	SessionID   wireids.SessionID   `json:"session_id"`
+	ClientMsgID wireids.ClientMsgID `json:"client_msg_id"`
+	State       MessageSendStatus   `json:"state"`
+	At          time.Time           `json:"at"`
 }
 
 // FeatureTodoSendState is informational as FeatureMessageSendState is: trust only the authenticated hello's top-level
@@ -98,9 +158,9 @@ const (
 // devices that declared todo_send_state, outside the event log. The HTTP answer, or the op id's receipt, stays
 // authoritative.
 type TodoSendState struct {
-	Type       string    `json:"type"`
-	TodoID     string    `json:"todo_id"`
-	ClientOpID string    `json:"client_op_id"`
-	State      string    `json:"state"`
-	At         time.Time `json:"at"`
+	Type       SendStateEventType `json:"type"`
+	TodoID     wireids.TodoID     `json:"todo_id"`
+	ClientOpID ClientOpID         `json:"client_op_id"`
+	State      MessageSendStatus  `json:"state"`
+	At         time.Time          `json:"at"`
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // A to-do's relayed writes that keep an operation receipt (#10465, #11084): creating one, including its images;
@@ -89,8 +90,9 @@ func (h *Hub) todoRelay(kind string, by ownerOf) http.HandlerFunc {
 // todoFlight is one claimed to-do write under an op id, as withTodoReceipt follows it: the to-do it names, the op id,
 // how the relay ended, and whether the receipt was stored.
 type todoFlight struct {
-	todo, op, state string
-	stored          bool
+	todo, op string
+	state    proto.MessageSendStatus
+	stored   bool
 }
 
 // todoFlightKey carries a request's *todoFlight from withTodoReceipt's outer wrapper to the handler withClientOp runs.
@@ -172,7 +174,7 @@ func todoOfWrite(kind string, r *http.Request) string {
 // conversation route answers 409 for a send whose result it does not know too); a newer one says delivered on every
 // refusal of a to-do's write (spec/fixtures/todo-writes). The same op id gets the recorded answer back; only a new one
 // could type it twice.
-func todoSendOutcome(status int, body []byte) string {
+func todoSendOutcome(status int, body []byte) proto.MessageSendStatus {
 	var out struct {
 		Delivered string `json:"delivered"`
 		Code      string `json:"code"`
@@ -208,8 +210,8 @@ func todoReceiptState(status int, body []byte) string {
 // todoSendState tells the full devices that asked for todo_send_state (client_hello or ?features=) where the write
 // under op id op for to-do todo stands. Outside the event log: a phone that missed it reads the HTTP answer, or asks
 // the op id again.
-func (h *Hub) todoSendState(todo, op, state string) {
-	b, err := json.Marshal(proto.TodoSendState{Type: "todo_send_state", TodoID: todo, ClientOpID: op, State: state, At: time.Now().UTC()})
+func (h *Hub) todoSendState(todo, op string, state proto.MessageSendStatus) {
+	b, err := json.Marshal(proto.TodoSendState{Type: proto.TodoSendStateEventType, TodoID: wireids.TodoID(todo), ClientOpID: proto.ClientOpID(op), State: state, At: time.Now().UTC()})
 	if err == nil {
 		h.toFullWanting(proto.FeatureTodoSendState, b)
 	}

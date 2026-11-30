@@ -40,6 +40,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // heldStore keeps the held messages (db.DB); a store without it holds none: a send fails as before.
@@ -968,7 +969,7 @@ func heldEchoState(ctx context.Context, m *Machine, session, id string) (proto.S
 		return proto.EchoUnknown, errOffline
 	}
 	var status proto.SessionEchoStatus
-	err := m.call(ctx, proto.MethodSessionEchoStatus, proto.SessionEchoParams{SessionID: session, ClientMsgID: id}, &status)
+	err := m.call(ctx, proto.MethodSessionEchoStatus, proto.SessionEchoParams{SessionID: wireids.SessionID(session), ClientMsgID: wireids.ClientMsgID(id)}, &status)
 	if err != nil && !errors.Is(err, errEchoStatusUnsupported) {
 		return proto.EchoUnknown, err
 	}
