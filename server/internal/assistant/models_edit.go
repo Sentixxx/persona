@@ -613,7 +613,10 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 			}
 			return r.refusal
 		}
-		if !r.verified && p.ID != purposeMeetingRoom {
+		// A launcher the machine's list could not confirm still runs an ordinary headless purpose: an unreadable list is
+		// not proof of a miss (#6884). Only the Inbox AI twin and the Lark agent, whose launchers must be checked
+		// compatible, require the purpose's own list to name it (#19060).
+		if !r.verified && (p.ID == purposeAgent || p.ID == purposeLarkAgent) {
 			if provider != nil {
 				if !slices.Contains(p.ProviderIDs, b.Provider) {
 					if len(provider.Machines) > 0 && !slices.Contains(provider.Machines, p.MachineID) && s.purposeProviderTypeCompatible(p, *provider, s.storedLaunchers(ctx)) {
