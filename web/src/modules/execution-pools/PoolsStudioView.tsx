@@ -1,0 +1,1060 @@
+import { useEffect, useMemo, useState } from "react";
+import { errorText } from "../../lib/api";
+import { isRevisionConflict, type ChannelConfig, type ExecutionCatalog } from "../../lib/execution";
+import {
+  deleteExecutionPool,
+  resolveExecutionPool,
+  rollbackExecutionPools,
+  saveExecutionPool,
+  type ExecutionPoolCatalogView,
+  type ExecutionPoolResolveResult,
+  type ExecutionPoolView,
+  type ExecutionTopologyView,
+} from "../../lib/execution-pools";
+import { ago } from "../../lib/format";
+import type { ModelConfigurationBody, ModelPurpose } from "../../lib/model-config";
+import { saveModelPurpose } from "../../lib/model-config-execution";
+import type { Machine } from "../../lib/types";
+import { Button, cx, Pill, toast } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
+import { ProviderMark } from "../../ui/model-panel/ProviderMark";
+import {
+  availableModelsForRoute,
+  buildPurposePatch,
+  classifyPool,
+  CLI_TOOLS,
+  CONCURRENCY_CHOICES,
+  draftToPoolConfig,
+  EFFORT_CHOICES,
+  emptyPoolDraft,
+  inferEngine,
+  matchPoolForPurpose,
+  PERMISSION_MODES,
+  poolPrimaryEngine,
+  poolSubtitle,
+  poolToDraft,
+  resolvePoolBindingForPurpose,
+  type PoolCategory,
+  type PoolDraft,
+  type RouteDraft,
+  type RouteSource,
+} from "./helpers";
+
+const inputCls =
+  "h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
+
+const selectCls =
+  "h-8 rounded-control border border-hairline bg-surface px-2.5 text-[12.5px] text-ink outline-none focus:border-[var(--accent)]";
+
+interface Props {
+  poolCatalog: ExecutionPoolCatalogView | null;
+  execCatalog: ExecutionCatalog | null;
+  managedChannels: readonly ChannelConfig[];
+  topology: ExecutionTopologyView | null;
+  modelConfig: ModelConfigurationBody | null;
+  machines: readonly Machine[];
+  initialPoolId?: string | null;
+  createPreset?: (Parameters<typeof emptyPoolDraft>[0] & { nonce: number }) | null;
+  onReload: () => Promise<void>;
+  onOpenProviders: () => void;
+  onOpenTopology: () => void;
+}
+
+type FilterKind = "all" | PoolCategory;
+
+interface SlotSpec {
+  key: "chat" | "background" | "agent";
+  label: string;
+  purposeIds: readonly string[];
+}
+
+const DEFAULT_SLOTS: readonly SlotSpec[] = [
+  { key: "chat", label: "主对话", purposeIds: ["assistant.main", "assistant"] },
+  { key: "background", label: "后台任务", purposeIds: ["assistant.supervise", "kb"] },
+  { key: "agent", label: "默认 Agent", purposeIds: ["agent.new"] },
+];
+
+export function PoolsStudioView({
+  poolCatalog,
+  execCatalog,
+  managedChannels,
+  topology,
+  modelConfig,
+  machines,
+  initialPoolId,
+  createPreset,
+  onReload,
+  onOpenProviders,
+  onOpenTopology,
+}: Props) {
+  const pools = useMemo(() => poolCatalog?.pools ?? [], [poolCatalog]);
+  const rollbacks = useMemo(() => poolCatalog?.rollbacks ?? [], [poolCatalog]);
+  const providers = useMemo(() => modelConfig?.providers ?? [], [modelConfig]);
+  const purposes = useMemo(() => modelConfig?.purposes ?? [], [modelConfig]);
+
+  const [filter, setFilter] = useState<FilterKind>("all");
+  const [selectedId, setSelectedId] = useState<string | null>(initialPoolId ?? null);
+  const [draft, setDraft] = useState<PoolDraft | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [slotBusy, setSlotBusy] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [resolveBusy, setResolveBusy] = useState(false);
+  const [resolveResult, setResolveResult] = useState<ExecutionPoolResolveResult | null>(null);
+
+  const onlineMachines = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; online: boolean }>();
+    for (const m of machines) {
+      map.set(m.id, { id: m.id, name: m.name || m.id, online: Boolean(m.online) });
+    }
+    for (const r of execCatalog?.machines ?? []) {
+      const existing = map.get(r.machine);
+      map.set(r.machine, {
+        id: r.machine,
+        name: existing?.name || r.name || r.machine,
+        online: Boolean(r.online),
+      });
+    }
+    return Array.from(map.values());
+  }, [machines, execCatalog]);
+
+  const totalMachineCount = onlineMachines.length;
+
+  const filteredPools = useMemo(() => {
+    if (filter === "all") return pools;
+    return pools.filter((p) => classifyPool(p) === filter);
+  }, [pools, filter]);
+
+  const selectedPool: ExecutionPoolView | undefined = useMemo(
+    () => (selectedId ? pools.find((p) => p.id === selectedId) : undefined),
+    [pools, selectedId],
+  );
+
+  // Open pre-filled new pool when triggered from Providers view.
+  useEffect(() => {
+    if (!createPreset) return;
+    setSelectedId(null);
+    setDraft(emptyPoolDraft(createPreset));
+    setDirty(true);
+    setConfirmDelete(false);
+    setResolveResult(null);
+  }, [createPreset]);
+
+  // Sync initial selection when pools load or initialPoolId changes.
+  useEffect(() => {
+    if (initialPoolId && pools.some((p) => p.id === initialPoolId)) {
+      const target = pools.find((p) => p.id === initialPoolId)!;
+      setSelectedId(target.id);
+      setDraft(poolToDraft(target));
+      setDirty(false);
+      setResolveResult(null);
+      setConfirmDelete(false);
+      return;
+    }
+    if (!draft && pools.length > 0) {
+      const first = pools[0]!;
+      setSelectedId(first.id);
+      setDraft(poolToDraft(first));
+      setDirty(false);
+    }
+  }, [initialPoolId, pools, draft]);
+
+  const selectPool = (pool: ExecutionPoolView) => {
+    setSelectedId(pool.id);
+    setDraft(poolToDraft(pool));
+    setDirty(false);
+    setConfirmDelete(false);
+    setResolveResult(null);
+  };
+
+  const startNewPool = (preset?: Parameters<typeof emptyPoolDraft>[0]) => {
+    setSelectedId(null);
+    setDraft(emptyPoolDraft(preset));
+    setDirty(true);
+    setConfirmDelete(false);
+    setResolveResult(null);
+  };
+
+  const patchDraft = (patch: Partial<PoolDraft>) => {
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    setDirty(true);
+  };
+
+  const patchRoute = (idx: number, patch: Partial<RouteDraft>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const routes = prev.routes.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+      return { ...prev, routes };
+    });
+    setDirty(true);
+  };
+
+  const addRoute = () => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const next: RouteDraft = {
+        source: prev.kind === "api" ? "gateway" : managedChannels.length > 0 ? "gateway" : "local",
+        cliTool: prev.kind === "api" ? "" : "claude",
+        provider: managedChannels[0]?.name ?? "",
+        model: "",
+        effort: "",
+        launcher: "",
+        speed: "",
+        permissionMode: "",
+      };
+      return { ...prev, routes: [...prev.routes, next] };
+    });
+    setDirty(true);
+  };
+
+  const removeRoute = (idx: number) => {
+    setDraft((prev) => {
+      if (!prev || prev.routes.length <= 1) return prev;
+      return { ...prev, routes: prev.routes.filter((_, i) => i !== idx) };
+    });
+    setDirty(true);
+  };
+
+  const handleSave = async () => {
+    if (!draft) return;
+    if (!draft.name.trim() && !draft.id.trim()) {
+      toast("请填写能力池名称", "error");
+      return;
+    }
+    if (draft.kind === "api" && draft.routes.some((r) => !r.provider.trim())) {
+      toast("纯 API 池需要选择一个提供商 / 网关", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      const existingIds = new Set(pools.map((p) => p.id));
+      const cfg = draftToPoolConfig(draft, existingIds);
+      const res = await saveExecutionPool(cfg, poolCatalog?.revision);
+      toast(`已保存能力池「${cfg.name || cfg.id}」`, "ok");
+      setSelectedId(res.pool?.id || cfg.id);
+      setDirty(false);
+      await onReload();
+      // Re-hydrate draft from fresh server view if returned
+      if (res.pool) {
+        setDraft(
+          poolToDraft({
+            ...res.pool,
+            ready_machines: selectedPool?.ready_machines ?? [],
+            active_tasks: selectedPool?.active_tasks ?? 0,
+            available_slots: selectedPool?.available_slots ?? 0,
+          }),
+        );
+      }
+    } catch (e) {
+      if (isRevisionConflict(e)) {
+        toast("能力池配置已被其他操作更新，已刷新最新状态", "error");
+        await onReload();
+      } else {
+        toast(errorText(e), "error");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!selectedPool || poolCatalog == null) return;
+    setBusy(true);
+    try {
+      await deleteExecutionPool(selectedPool.id, poolCatalog.revision);
+      toast(`已删除能力池「${selectedPool.name || selectedPool.id}」`, "ok");
+      setSelectedId(null);
+      setDraft(null);
+      setDirty(false);
+      setConfirmDelete(false);
+      setResolveResult(null);
+      await onReload();
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResolve = async () => {
+    if (!selectedPool) {
+      toast("请先保存能力池后再测试分配", "error");
+      return;
+    }
+    setResolveBusy(true);
+    try {
+      const res = await resolveExecutionPool({ pool: selectedPool.id });
+      setResolveResult(res);
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      setResolveBusy(false);
+    }
+  };
+
+  const handleRollback = async (rev?: number) => {
+    setBusy(true);
+    try {
+      await rollbackExecutionPools(rev);
+      toast("已回滚能力池配置", "ok");
+      setDraft(null);
+      setDirty(false);
+      await onReload();
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const findPrimaryPurpose = (spec: SlotSpec): ModelPurpose | undefined => {
+    for (const id of spec.purposeIds) {
+      const found = purposes.find((p) => p.id === id);
+      if (found) return found;
+    }
+    return undefined;
+  };
+
+  const handleSlotChange = async (spec: SlotSpec, value: string) => {
+    const primary = findPrimaryPurpose(spec);
+    if (!primary) {
+      toast("当前后端未暴露该用途的模型配置", "error");
+      return;
+    }
+    setSlotBusy(spec.key);
+    try {
+      let target: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
+      if (value.startsWith("pool:")) {
+        const poolId = value.slice("pool:".length);
+        const pool = pools.find((p) => p.id === poolId);
+        if (!pool) return;
+        target = resolvePoolBindingForPurpose(pool, primary, providers, execCatalog);
+        if (!target) {
+          toast(`能力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先检查提供商与网关配置`, "error");
+          return;
+        }
+      } else if (value.startsWith("provider:")) {
+        const providerId = value.slice("provider:".length);
+        target = { providerId, model: "", effort: "", permissionMode: "" };
+      } else {
+        target = { providerId: "", model: "", effort: "", permissionMode: "" };
+      }
+
+      const patch = buildPurposePatch(primary, target);
+      await saveModelPurpose(primary, patch);
+      toast(`已更新「${spec.label}」默认模型绑定`, "ok");
+      await onReload();
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      setSlotBusy(null);
+    }
+  };
+
+  const draftPrimaryEngine = useMemo(() => {
+    if (!draft) return "claude";
+    const first = draft.routes[0];
+    return inferEngine([first?.cliTool, first?.model, first?.provider, draft.name, draft.id]) || "claude";
+  }, [draft]);
+
+  const filterTabs: Array<{ id: FilterKind; label: string }> = [
+    { id: "all", label: "全部" },
+    { id: "hybrid", label: "混合" },
+    { id: "local", label: "本机登录" },
+    { id: "gateway", label: "网关" },
+    { id: "api", label: "纯 API" },
+  ];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Top Default Model Bindings Bar (aligned with screenshot) */}
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-hairline bg-surface/60 px-5 py-2.5">
+        {DEFAULT_SLOTS.map((slot) => {
+          const purpose = findPrimaryPurpose(slot);
+          const currentVal = matchPoolForPurpose(purpose, pools, providers, execCatalog);
+          const currentSummary = purpose?.effective?.model || purpose?.effective?.provider || "未配置";
+          const allowedPools = pools.filter((p) => (slot.key === "background" ? true : (p.kind || "node") === "node"));
+          return (
+            <label key={slot.key} className="flex items-center gap-2 text-[12.5px]">
+              <span className="text-ink-3">{slot.label}</span>
+              <select
+                className={selectCls}
+                value={currentVal}
+                disabled={slotBusy === slot.key || !purpose}
+                onChange={(e) => void handleSlotChange(slot, e.target.value)}
+                title={`当前生效：${currentSummary}`}
+              >
+                <option value="">未指定（跟随默认）</option>
+                {allowedPools.length > 0 && (
+                  <optgroup label="能力池">
+                    {allowedPools.map((p) => (
+                      <option key={p.id} value={`pool:${p.id}`}>
+                        {p.name || p.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {providers.length > 0 && (
+                  <optgroup label="直接绑定提供商 / 本机 CLI">
+                    {providers.map((pr) => (
+                      <option key={pr.id} value={`provider:${pr.id}`}>
+                        {pr.name || pr.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+          );
+        })}
+      </div>
+
+      {/* Master-Detail Split Body */}
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        {/* Left Pool List */}
+        <aside className="flex w-full shrink-0 flex-col border-b border-hairline bg-surface/35 lg:w-[272px] lg:border-r lg:border-b-0">
+          <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5">
+            <span className="text-[12.5px] font-medium text-ink-2">{pools.length} 个能力池</span>
+            <Button size="sm" tone="primary" icon="plus" onClick={() => startNewPool()}>
+              新建能力池
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-1 border-b border-hairline px-3 pb-2.5">
+            {filterTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={cx(
+                  "rounded-control px-2 py-1 text-[11.5px] font-medium transition-colors",
+                  filter === tab.id ? "bg-surface text-ink shadow-xs ring-1 ring-inset ring-[var(--hairline)]" : "text-ink-3 hover:text-ink",
+                )}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+            {filteredPools.length === 0 ? (
+              <div className="rounded-card border border-dashed border-hairline px-3.5 py-6 text-center">
+                <p className="text-[12.5px] text-ink-3">
+                  {pools.length === 0 ? "还没有配置能力池" : "该分类下暂无能力池"}
+                </p>
+                {pools.length === 0 && (
+                  <div className="mt-3 flex flex-col gap-1.5">
+                    <Button
+                      size="sm"
+                      tone="secondary"
+                      onClick={() => startNewPool({ name: "Claude 本机登录", source: "local", cliTool: "claude", model: "claude-sonnet-4-6" })}
+                    >
+                      快速创建本机 Claude 池
+                    </Button>
+                    <Button size="sm" tone="quiet" onClick={onOpenProviders}>
+                      先去配置提供商 / 网关 →
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              filteredPools.map((pool) => {
+                const active = selectedId === pool.id && !draft?.isNew;
+                const readyCount = pool.ready_machines?.length ?? 0;
+                const isApi = pool.kind === "api";
+                return (
+                  <button
+                    key={pool.id}
+                    type="button"
+                    onClick={() => selectPool(pool)}
+                    className={cx(
+                      "flex w-full items-center gap-2.5 rounded-card px-2.5 py-2 text-left transition-colors",
+                      active
+                        ? "bg-surface shadow-xs ring-1 ring-inset ring-[var(--hairline)]"
+                        : "hover:bg-hover/70",
+                    )}
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-field">
+                      <ProviderMark engine={poolPrimaryEngine(pool)} size={16} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-ink">{pool.name || pool.id}</div>
+                      <div className="truncate text-[11.5px] text-ink-3">{poolSubtitle(pool)}</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-ink-3">
+                      {!isApi && <span>{readyCount}/{totalMachineCount}</span>}
+                      <span
+                        className={cx(
+                          "h-2 w-2 rounded-full",
+                          isApi
+                            ? "bg-purple-500"
+                            : readyCount > 0
+                              ? "bg-emerald-500"
+                              : "border border-ink-3/60 bg-transparent",
+                        )}
+                      />
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        {/* Right Detail Editor */}
+        <section className="min-h-0 flex-1 overflow-y-auto px-5 py-5 lg:px-8">
+          {!draft ? (
+            <div className="mx-auto flex max-w-2xl flex-col items-center justify-center rounded-card border border-dashed border-hairline bg-surface/40 px-6 py-14 text-center">
+              <Icon name="layers" size={26} className="text-ink-3" />
+              <h3 className="mt-3 text-[15px] font-semibold text-ink">选择一个能力池或新建能力池</h3>
+              <p className="mt-1.5 max-w-md text-[12.5px] text-ink-3">
+                能力池将本机 CLI 登录态、API 网关提供商、默认模型与思考强度编排为统一的执行供给，供主对话、后台任务和子会话直接调用。
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                <Button tone="primary" icon="plus" onClick={() => startNewPool({ name: "Claude 本机登录", source: "local", cliTool: "claude", model: "claude-sonnet-4-6" })}>
+                  新建本机登录能力池
+                </Button>
+                <Button tone="secondary" icon="plug" onClick={onOpenProviders}>
+                  配置提供商与网关
+                </Button>
+                <Button tone="quiet" icon="hub" onClick={onOpenTopology}>
+                  查看设备拓扑
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto max-w-3xl space-y-6">
+              {/* Editor Header */}
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-hairline pb-4">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-card bg-field shadow-inset-field">
+                    <ProviderMark engine={draftPrimaryEngine} size={20} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <input
+                      className="w-full bg-transparent text-[17px] font-semibold text-ink outline-none placeholder:text-ink-3"
+                      placeholder="输入能力池名称，例如 Claude 本机登录"
+                      value={draft.name}
+                      onChange={(e) => patchDraft({ name: e.target.value })}
+                    />
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
+                      {draft.isNew ? (
+                        <input
+                          className="w-44 rounded-control bg-field px-2 py-0.5 font-mono text-[11.5px] text-ink outline-none placeholder:text-ink-3"
+                          placeholder="自动生成 ID (slug)"
+                          value={draft.id}
+                          onChange={(e) => patchDraft({ id: e.target.value })}
+                          spellCheck={false}
+                        />
+                      ) : (
+                        <span className="font-mono text-[12px] text-ink-3">{draft.id}</span>
+                      )}
+                      <Pill>独立配置</Pill>
+                      {dirty && (
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                          有未保存更改
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {!draft.isNew && (
+                    <Button size="sm" tone="secondary" icon="play" busy={resolveBusy} onClick={() => void handleResolve()}>
+                      测试分配
+                    </Button>
+                  )}
+                  {!draft.isNew &&
+                    (confirmDelete ? (
+                      <>
+                        <Button size="sm" tone="quiet" disabled={busy} onClick={() => setConfirmDelete(false)}>
+                          取消
+                        </Button>
+                        <Button size="sm" tone="danger" busy={busy} onClick={() => void handleDelete()}>
+                          确认删除
+                        </Button>
+                      </>
+                    ) : (
+                      <Button size="sm" tone="quiet" disabled={busy} onClick={() => setConfirmDelete(true)}>
+                        <span className="text-red-500">删除</span>
+                      </Button>
+                    ))}
+                  <Button size="sm" tone="primary" busy={busy} onClick={() => void handleSave()}>
+                    保存更改
+                  </Button>
+                </div>
+              </div>
+
+              {/* Resolve Diagnostics Panel */}
+              {resolveResult && (
+                <div className="rounded-card border border-hairline bg-surface p-4 text-[12.5px]">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 font-medium text-ink">
+                      <Icon name={resolveResult.verdict?.level === "blocked" ? "warning" : "check"} size={14} />
+                      <span>分配诊断结果</span>
+                      <Pill>{resolveResult.verdict?.level || "ok"}</Pill>
+                    </div>
+                    <button type="button" className="text-[11.5px] text-ink-3 hover:text-ink" onClick={() => setResolveResult(null)}>
+                      收起
+                    </button>
+                  </div>
+                  <div className="mt-2 grid grid-cols-1 gap-2 text-ink-2 sm:grid-cols-2">
+                    <div>目标机器：<span className="font-mono text-ink">{resolveResult.machine || "纯 API（无机器）"}</span></div>
+                    <div>命中方案：<span className="font-mono text-ink">#{resolveResult.candidate} / {resolveResult.of}</span></div>
+                    <div>通道 / 模型：<span className="font-mono text-ink">{resolveResult.spec?.channel || "自动"} · {resolveResult.spec?.model || "默认"}</span></div>
+                    <div>并发占用：<span className="font-mono text-ink">{resolveResult.active_tasks}{resolveResult.max_concurrent_tasks ? ` / ${resolveResult.max_concurrent_tasks}` : " / 不限"}</span></div>
+                  </div>
+                  {resolveResult.reason && <p className="mt-2 text-[12px] text-ink-3">{resolveResult.reason}</p>}
+                </div>
+              )}
+
+              {/* 1. Pool Kind */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-[170px_1fr]">
+                <div>
+                  <div className="text-[13px] font-medium text-ink">池子形态</div>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-3">
+                    在机器上跑 Agent，可自由混排本机登录态与 API 网关
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => patchDraft({ kind: "node" })}
+                    className={cx(
+                      "inline-flex items-center gap-2 rounded-control border px-3.5 py-2 text-[12.5px] font-medium transition-colors",
+                      draft.kind === "node"
+                        ? "border-ink bg-surface text-ink shadow-xs"
+                        : "border-hairline bg-field/60 text-ink-3 hover:text-ink",
+                    )}
+                  >
+                    <Icon name="monitor" size={14} />
+                    Agent 执行池
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchDraft({
+                        kind: "api",
+                        routes: draft.routes.map((r) => ({ ...r, source: "gateway", cliTool: "" })),
+                      })
+                    }
+                    className={cx(
+                      "inline-flex items-center gap-2 rounded-control border px-3.5 py-2 text-[12.5px] font-medium transition-colors",
+                      draft.kind === "api"
+                        ? "border-ink bg-surface text-ink shadow-xs"
+                        : "border-hairline bg-field/60 text-ink-3 hover:text-ink",
+                    )}
+                  >
+                    <Icon name="bolt" size={14} />
+                    纯 API 池
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Supply Routes */}
+              <div className="grid grid-cols-1 gap-3 border-t border-hairline pt-5 sm:grid-cols-[170px_1fr]">
+                <div>
+                  <div className="text-[13px] font-medium text-ink">供给方案</div>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-3">
+                    支持混合编排多个来源，也支持不指定 CLI 工具按机器自动匹配
+                  </p>
+                </div>
+                <div className="space-y-3">
+                  {draft.routes.map((route, idx) => {
+                    const quickModels = availableModelsForRoute(route, managedChannels, execCatalog);
+                    return (
+                      <div key={idx} className="space-y-3 rounded-card border border-hairline bg-surface/65 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {/* Source switcher */}
+                          <div className="inline-flex rounded-control bg-field p-0.5">
+                            {(draft.kind === "api"
+                              ? ([{ id: "gateway", label: "API 网关", icon: "web" }] as const)
+                              : ([
+                                  { id: "local", label: "本机登录态", icon: "monitor" },
+                                  { id: "gateway", label: "API 网关", icon: "web" },
+                                  { id: "auto", label: "自动匹配", icon: "sparkles" },
+                                ] as const)
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  const nextSource = opt.id as RouteSource;
+                                  patchRoute(idx, {
+                                    source: nextSource,
+                                    provider: nextSource === "gateway" ? route.provider || managedChannels[0]?.name || "" : "",
+                                    cliTool: nextSource === "local" ? route.cliTool || "claude" : route.cliTool,
+                                  });
+                                }}
+                                className={cx(
+                                  "inline-flex items-center gap-1.5 rounded-control px-2.5 py-1 text-[12px] font-medium transition-colors",
+                                  route.source === opt.id
+                                    ? "bg-surface text-ink shadow-xs"
+                                    : "text-ink-3 hover:text-ink",
+                                )}
+                              >
+                                <Icon name={opt.icon} size={12} />
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          {draft.routes.length > 1 && (
+                            <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
+                              <span>方案 #{idx + 1}</span>
+                              <button
+                                type="button"
+                                className="text-red-500 hover:underline"
+                                onClick={() => removeRoute(idx)}
+                              >
+                                移除
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Gateway provider selector */}
+                        {route.source === "gateway" && (
+                          <div className="flex items-center gap-2">
+                            <select
+                              className={cx(inputCls, "flex-1")}
+                              value={route.provider}
+                              onChange={(e) => patchRoute(idx, { provider: e.target.value })}
+                            >
+                              <option value="">选择提供商 / API 网关…</option>
+                              {managedChannels.map((ch) => (
+                                <option key={ch.name} value={ch.name}>
+                                  {ch.display_name || ch.name} ({ch.base_url})
+                                </option>
+                              ))}
+                            </select>
+                            <Button size="sm" tone="secondary" icon="plus" onClick={onOpenProviders}>
+                              提供商
+                            </Button>
+                          </div>
+                        )}
+
+                        {/* CLI Engine selector (for node pools) */}
+                        {draft.kind === "node" && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {route.source !== "local" && (
+                              <button
+                                type="button"
+                                onClick={() => patchRoute(idx, { cliTool: "" })}
+                                className={cx(
+                                  "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1.5 text-[12px] font-medium transition-colors",
+                                  !route.cliTool
+                                    ? "border-ink bg-surface text-ink"
+                                    : "border-hairline bg-field/50 text-ink-2 hover:text-ink",
+                                )}
+                              >
+                                不指定（自动）
+                              </button>
+                            )}
+                            {CLI_TOOLS.map((tool) => (
+                              <button
+                                key={tool.id}
+                                type="button"
+                                onClick={() => patchRoute(idx, { cliTool: tool.id })}
+                                className={cx(
+                                  "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1.5 text-[12px] font-medium transition-colors",
+                                  route.cliTool === tool.id
+                                    ? "border-ink bg-surface text-ink"
+                                    : "border-hairline bg-field/50 text-ink-2 hover:text-ink",
+                                )}
+                              >
+                                <ProviderMark engine={tool.id} size={13} />
+                                {tool.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Default Model input + Available Model chips */}
+                        <div className="space-y-2">
+                          <input
+                            className={cx(inputCls, "font-mono")}
+                            placeholder="输入默认模型 ID（留空则继承提供商/CLI 默认）"
+                            value={route.model}
+                            onChange={(e) => patchRoute(idx, { model: e.target.value })}
+                            spellCheck={false}
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {quickModels.map((m) => {
+                              const picked = route.model === m;
+                              const eng = inferEngine([m]);
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => patchRoute(idx, { model: picked ? "" : m })}
+                                  className={cx(
+                                    "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 font-mono text-[11.5px] transition-colors",
+                                    picked
+                                      ? "border-ink bg-ink text-canvas"
+                                      : "border-hairline bg-field/60 text-ink-2 hover:text-ink",
+                                  )}
+                                >
+                                  {eng && <ProviderMark engine={eng} size={12} />}
+                                  {m}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Thinking Effort */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <span className="text-[12px] text-ink-3">思考强度</span>
+                          <div className="inline-flex rounded-control bg-field p-0.5">
+                            {EFFORT_CHOICES.map((ef) => (
+                              <button
+                                key={ef.id || "auto"}
+                                type="button"
+                                onClick={() => patchRoute(idx, { effort: ef.id })}
+                                className={cx(
+                                  "rounded-control px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                                  route.effort === ef.id
+                                    ? "bg-surface text-ink shadow-xs"
+                                    : "text-ink-3 hover:text-ink",
+                                )}
+                              >
+                                {ef.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <Button size="sm" tone="secondary" icon="plus" onClick={addRoute}>
+                    添加混合 / 兜底方案
+                  </Button>
+                </div>
+              </div>
+
+              {/* 3. Topology Ready Nodes */}
+              {draft.kind === "node" && (
+                <div className="grid grid-cols-1 gap-3 border-t border-hairline pt-5 sm:grid-cols-[170px_1fr]">
+                  <div>
+                    <div className="text-[13px] font-medium text-ink">拓扑就绪节点</div>
+                    <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-3">
+                      实时反映当前设备拓扑中满足本池供给的机器；网络域与机器管理请前往「设备拓扑」
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-hairline bg-surface/50 px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-ink-3">
+                      {selectedPool && selectedPool.ready_machines.length > 0 ? (
+                        selectedPool.ready_machines.map((mid) => (
+                          <span
+                            key={mid}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[12px] font-medium text-emerald-700 dark:text-emerald-300"
+                          >
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            {onlineMachines.find((m) => m.id === mid)?.name || mid}
+                          </span>
+                        ))
+                      ) : (
+                        <span>
+                          {draft.isNew
+                            ? "保存后自动匹配设备拓扑中的就绪节点"
+                            : "暂未匹配到在线机器（机器接入后自动匹配）"}
+                        </span>
+                      )}
+                    </div>
+                    <Button size="sm" tone="secondary" onClick={onOpenTopology}>
+                      查看设备拓扑 →
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {/* 4. Max Concurrent Tasks */}
+              <div className="grid grid-cols-1 gap-3 border-t border-hairline pt-5 sm:grid-cols-[170px_1fr]">
+                <div>
+                  <div className="text-[13px] font-medium text-ink">最大并发任务数</div>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-3">
+                    达到上限后，新任务自动排队等待空位释放
+                  </p>
+                </div>
+                <div className="inline-flex w-fit rounded-control bg-field p-0.5">
+                  {CONCURRENCY_CHOICES.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => patchDraft({ maxConcurrent: n })}
+                      className={cx(
+                        "rounded-control px-3 py-1.5 text-[12px] font-medium transition-colors",
+                        draft.maxConcurrent === n
+                          ? "bg-surface text-ink shadow-xs"
+                          : "text-ink-3 hover:text-ink",
+                      )}
+                    >
+                      {n === 0 ? "不限" : String(n)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 5. Advanced Options */}
+              <div className="border-t border-hairline pt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="flex w-full items-center justify-between py-1 text-left text-[13px] font-medium text-ink-2 hover:text-ink"
+                >
+                  <span>高级选项（备注、别名、池级机器限定、权限与历史回滚）</span>
+                  <Icon name={showAdvanced ? "up" : "chevron"} size={14} className={showAdvanced ? "" : "rotate-90"} />
+                </button>
+
+                {showAdvanced && (
+                  <div className="mt-3 space-y-4 rounded-card border border-hairline bg-surface/50 p-4">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="block space-y-1">
+                        <span className="text-[12px] text-ink-2">备注说明</span>
+                        <input
+                          className={inputCls}
+                          placeholder="例如：主力编程池，优先本机登录态"
+                          value={draft.description}
+                          onChange={(e) => patchDraft({ description: e.target.value })}
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[12px] text-ink-2">别名（逗号分隔）</span>
+                        <input
+                          className={cx(inputCls, "font-mono")}
+                          placeholder="coding, fast"
+                          value={draft.aliasesText}
+                          onChange={(e) => patchDraft({ aliasesText: e.target.value })}
+                          spellCheck={false}
+                        />
+                      </label>
+                    </div>
+
+                    {draft.kind === "node" && (
+                      <div className="space-y-2">
+                        <span className="text-[12px] text-ink-2">池级机器限定</span>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => patchDraft({ memberMode: "auto_matching" })}
+                            className={cx(
+                              "rounded-control border px-3 py-1.5 text-[12px]",
+                              draft.memberMode === "auto_matching"
+                                ? "border-ink bg-surface text-ink"
+                                : "border-hairline text-ink-3",
+                            )}
+                          >
+                            自动匹配所有满足条件的机器
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => patchDraft({ memberMode: "explicit" })}
+                            className={cx(
+                              "rounded-control border px-3 py-1.5 text-[12px]",
+                              draft.memberMode === "explicit"
+                                ? "border-ink bg-surface text-ink"
+                                : "border-hairline text-ink-3",
+                            )}
+                          >
+                            仅限指定机器
+                          </button>
+                        </div>
+
+                        {draft.memberMode === "explicit" && (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {onlineMachines.map((m) => {
+                              const checked = draft.machines.includes(m.id);
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() =>
+                                    patchDraft({
+                                      machines: checked
+                                        ? draft.machines.filter((x) => x !== m.id)
+                                        : [...draft.machines, m.id],
+                                    })
+                                  }
+                                  className={cx(
+                                    "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 text-[12px]",
+                                    checked
+                                      ? "border-ink bg-surface text-ink"
+                                      : "border-hairline bg-field/50 text-ink-3",
+                                  )}
+                                >
+                                  <span className={cx("h-1.5 w-1.5 rounded-full", m.online ? "bg-emerald-500" : "bg-ink-3/50")} />
+                                  {m.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Permission Mode for primary route */}
+                    {draft.kind === "node" && draft.routes[0] && (
+                      <label className="block space-y-1">
+                        <span className="text-[12px] text-ink-2">默认权限模式（主方案）</span>
+                        <select
+                          className={inputCls}
+                          value={draft.routes[0].permissionMode}
+                          onChange={(e) => patchRoute(0, { permissionMode: e.target.value })}
+                        >
+                          {PERMISSION_MODES.map((pm) => (
+                            <option key={pm.id || "inherit"} value={pm.id}>
+                              {pm.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    {/* Topology Zones hint */}
+                    {topology && topology.zones.length > 0 && (
+                      <div className="text-[11.5px] text-ink-3">
+                        当前已配置 {topology.zones.length} 个网络域：{topology.zones.map((z) => z.name || z.id).join("、")}
+                      </div>
+                    )}
+
+                    {/* Rollback history */}
+                    {rollbacks.length > 0 && (
+                      <div className="space-y-2 border-t border-hairline pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[12px] font-medium text-ink-2">变更历史（可一键回滚）</span>
+                          <Button size="sm" tone="quiet" icon="undo" disabled={busy} onClick={() => void handleRollback()}>
+                            撤销上次更改
+                          </Button>
+                        </div>
+                        <div className="space-y-1">
+                          {rollbacks.slice(0, 6).map((rev) => (
+                            <div
+                              key={rev.revision}
+                              className="flex items-center justify-between rounded-control bg-field/60 px-3 py-1.5 text-[12px]"
+                            >
+                              <div className="truncate text-ink-2">
+                                <span className="font-mono text-ink-3">r{rev.revision}</span> · {rev.action} {rev.pool || ""} ·{" "}
+                                <span className="text-ink-3">{ago(rev.at)}</span>
+                              </div>
+                              <Button size="sm" tone="quiet" disabled={busy} onClick={() => void handleRollback(rev.revision)}>
+                                回滚
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
