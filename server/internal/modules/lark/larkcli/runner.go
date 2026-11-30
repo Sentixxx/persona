@@ -547,6 +547,69 @@ func (r *Runner) GetChat(ctx context.Context, chatID string) (Chat, error) {
 	return chat, nil
 }
 
+// GetChatAs reads one chat's metadata (`im chats get`) under an explicit
+// identity ("bot" or "user") with a short bounded cache for definitive outcomes
+// (success and KindBotNotInChat) so repeated outbound prepares do not hammer
+// lark-cli.
+func (r *Runner) GetChatAs(ctx context.Context, identity, chatID string) (Chat, error) {
+	if r == nil {
+		return Chat{}, &Error{Kind: KindNotInstalled}
+	}
+	if identity != "bot" && identity != "user" {
+		return Chat{}, ErrInvalidIdentity
+	}
+	if !ValidChatID(chatID) {
+		return Chat{}, ErrInvalidChatID
+	}
+	profile, err := r.resolveProfile(ctx)
+	if err != nil {
+		return Chat{}, err
+	}
+	cacheKey := profile + "\x00" + identity + "\x00" + chatID
+	now := r.cacheNow()
+	if chat, cachedErr, ok := r.cachedChatAs(cacheKey, now); ok {
+		return chat, cachedErr
+	}
+	r.cache.mu.Lock()
+	gen := r.cache.authGen
+	r.cache.mu.Unlock()
+	out, err := r.executeAs(ctx, []string{"im", "chats", "get", "--chat-id=" + chatID}, outputJSON, identity)
+	if err != nil {
+		if identity == "bot" && KindOf(err) == KindBotNotInChat && ctx.Err() == nil {
+			r.storeChatAs(cacheKey, gen, Chat{}, err, r.cacheNow())
+		}
+		return Chat{}, err
+	}
+	var env struct {
+		OK    *bool           `json:"ok"`
+		Code  json.RawMessage `json:"code"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(out, &env); err != nil {
+		return Chat{}, cliError(KindOther, errors.New("invalid chat JSON"))
+	}
+	code := parseErrorCode(env.Code)
+	if (env.OK != nil && !*env.OK) || (code != "" && code != "0") || hasJSONError(env.Error) {
+		classified := classifyFailure(commandResult{stdout: out})
+		if classified == nil {
+			classified = cliError(KindOther, errors.New("chat query failed"))
+		}
+		if identity == "bot" && KindOf(classified) == KindBotNotInChat && ctx.Err() == nil {
+			r.storeChatAs(cacheKey, gen, Chat{}, classified, r.cacheNow())
+		}
+		return Chat{}, classified
+	}
+	var chat Chat
+	if err := decodeData(out, &chat); err != nil {
+		return Chat{}, cliError(KindOther, errors.New("invalid chat JSON"))
+	}
+	chat.ChatID = chatID
+	if ctx.Err() == nil {
+		r.storeChatAs(cacheKey, gen, chat, nil, r.cacheNow())
+	}
+	return chat, nil
+}
+
 // ListDirectChats lists the user's direct (p2p) chats, most recently active
 // first. It needs the user identity, like every Inbox read.
 func (r *Runner) ListDirectChats(ctx context.Context, limit int) (ChatList, error) {
@@ -1035,17 +1098,41 @@ func (r *Runner) ReplyTextAs(ctx context.Context, identity, messageID, text, ide
 	return r.RunAs(ctx, identity, args...)
 }
 
-const maxMessageIDLen = 200
+const (
+	maxMessageIDLen = 200
+	maxChatIDLen    = 200
+)
 
-// Safe, secret-free errors returned by DeleteMessageAs.
+// Safe, secret-free errors returned by DeleteMessageAs and GetChatAs.
 var (
 	ErrInvalidMessageID     = errors.New("invalid lark message id")
+	ErrInvalidChatID        = errors.New("invalid lark chat id")
 	ErrInvalidIdentity      = errors.New("unsupported message sender identity")
 	ErrDeleteNotRecallable  = errors.New("message cannot be recalled")
 	ErrDeleteRefused        = errors.New("lark-cli refused to recall message")
 	ErrDeleteStartFailed    = errors.New("could not start lark-cli")
 	ErrDeleteOutcomeUnknown = errors.New("could not confirm whether the message was recalled")
 )
+
+// ValidChatID reports whether id is a safe, non-empty Lark chat id matching
+// [A-Za-z0-9][A-Za-z0-9_-]* within maxChatIDLen bytes, rejecting flag,
+// whitespace, path, or control-character injection.
+func ValidChatID(id string) bool {
+	if id == "" || len(id) > maxChatIDLen {
+		return false
+	}
+	first := id[0]
+	if !(first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z' || first >= '0' && first <= '9') {
+		return false
+	}
+	for i := 1; i < len(id); i++ {
+		ch := id[i]
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // ValidMessageID reports whether id is a safe, non-empty Lark message id
 // suitable for passing to lark-cli without flag, path, or control-character

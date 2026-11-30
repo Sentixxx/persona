@@ -165,8 +165,9 @@ func Digest(m *Manifest) string {
 		Events      []string     `json:"events,omitempty"`
 		Surfaces    []string     `json:"surfaces,omitempty"`
 		Node        *nodeConsent `json:"node,omitempty"`
-		Tools       []string     `json:"tools,omitempty"`
-		SendsAsUser []string     `json:"sends_as_user,omitempty"`
+		Tools           []string     `json:"tools,omitempty"`
+		SendsAsUser     []string     `json:"sends_as_user,omitempty"`
+		OutboundSenders []string     `json:"outbound_senders,omitempty"`
 		// HostIntegrations are existing configured CLI profiles, not downloaded
 		// tools or arbitrary host commands; a new integration needs consent.
 		HostIntegrations []string `json:"host_integrations,omitempty"`
@@ -176,7 +177,7 @@ func Digest(m *Manifest) string {
 		// RepositoryHosts: being asked about the repositories and links on these hosts is agreed to like a permission
 		// (empty for any other extension, so their digests are what they were).
 		RepositoryHosts []string `json:"repository_hosts,omitempty"`
-	}{m.Runtime != nil, m.Permissions.normalized(), m.Topics(), m.Surfaces(), m.NodeProgram().consent(), m.ToolsConsent(), sendsAsUserIDs(m),
+	}{m.Runtime != nil, m.Permissions.normalized(), m.Topics(), m.Surfaces(), m.NodeProgram().consent(), m.ToolsConsent(), sendsAsUserIDs(m), outboundSenderIDs(m),
 		hostIntegrationConsent(m), sortedSchemes(m), sortedRepositoryHosts(m)})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -254,6 +255,43 @@ func sendsAsUserLine(l i18n.Lang, title string, list []ConnectorItem) Permission
 	}
 	return PermissionLine{Key: "sends_as_user", Title: title,
 		Detail: permissionText(l, "sends_as_user_detail", i18n.Args{"names": strings.Join(names, permissionText(l, "list_separator"))})}
+}
+
+// outboundSenderIDs are the ids of m's connectors declaring outbound_send, sorted: what the digest holds of them.
+func outboundSenderIDs(m *Manifest) []string {
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for _, c := range m.OutboundSenders() {
+		if !slices.Contains(out, c.ID) {
+			out = append(out, c.ID)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// newOutboundSenders are m's connectors declaring outbound_send that old did not declare so.
+func newOutboundSenders(old, m *Manifest) []ConnectorItem {
+	was := outboundSenderIDs(old)
+	var out []ConnectorItem
+	for _, c := range m.OutboundSenders() {
+		if !slices.Contains(was, c.ID) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// outboundSendersLine is the line for connectors participating in outbound sender selection.
+func outboundSendersLine(l i18n.Lang, title string, list []ConnectorItem) PermissionLine {
+	var names []string
+	for _, c := range list {
+		names = append(names, c.Name)
+	}
+	return PermissionLine{Key: "outbound_send", Title: title,
+		Detail: permissionText(l, "outbound_send_detail", i18n.Args{"names": strings.Join(names, permissionText(l, "list_separator"))})}
 }
 
 // toolsLine is the tools as the install screen shows them.
@@ -499,6 +537,9 @@ func ExplainWith(l i18n.Lang, m *Manifest, config json.RawMessage) []PermissionL
 	if sends := m.SendsAsUser(); len(sends) > 0 {
 		out = append(out, sendsAsUserLine(l, permissionText(l, "sends_as_user_title"), sends))
 	}
+	if outbounds := m.OutboundSenders(); len(outbounds) > 0 {
+		out = append(out, outboundSendersLine(l, permissionText(l, "outbound_send_title"), outbounds))
+	}
 	// What it can take back is shown, not agreed to: only here, never in the digest, in AddedIn or in MorePermissions, as a
 	// recall happens only once the user asked for it on their own device.
 	if recalls := m.Recalls(); len(recalls) > 0 {
@@ -683,6 +724,9 @@ func AddedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage) []Permissi
 	}
 	if sends := newSendsAsUser(old, m); len(sends) > 0 {
 		out = append(out, sendsAsUserLine(l, permissionText(l, "sends_as_user_more_title"), sends))
+	}
+	if outbounds := newOutboundSenders(old, m); len(outbounds) > 0 {
+		out = append(out, outboundSendersLine(l, permissionText(l, "outbound_send_more_title"), outbounds))
 	}
 	var topics []string
 	for _, t := range m.Topics() {

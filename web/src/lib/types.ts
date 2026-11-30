@@ -978,6 +978,19 @@ export function isSessionReview(ix: Pick<Interaction, "kind" | "tool_name">): bo
   return ix.kind === "question" && ix.tool_name === SESSION_REVIEW_TOOL;
 }
 
+/** One manager-prepared sender choice on an outbound approval card (proto.SenderOption). */
+export interface SenderOption {
+  key: string;
+  label: string;
+  detail?: string;
+  connector: string;
+  identity: "bot" | "user";
+  chat_scope?: "group" | "owner_dm" | "bot_dm" | "unknown";
+  disabled?: boolean;
+  unavailable_reason?: string;
+  hint?: string;
+}
+
 export interface Interaction {
   id: string;
   can_queue_answer?: boolean;
@@ -1007,8 +1020,11 @@ export interface Interaction {
   tool_input?: Record<string, unknown>;
   /** A trusted connector gate marked this as an outward write on behalf of the owner. */
   outward_write?: boolean;
-  /** The outgoing text the server lets the user edit before Allow, only for a Claude Code Lark send/reply card. */
+  /** The outgoing text the server lets the user edit before Allow, only for an eligible outbound send/reply card. */
   editable_text?: string;
+  /** Manager-prepared sender choices for an outbound approval card, and the initial default matching the owner's configured channel identity (never auto-promoted from bot to user or to another connector's personal option). */
+  sender_options?: SenderOption[];
+  default_sender?: string;
   /** Script asks opt into Markdown for their summary or question; absent and unknown values stay plain (#10857). */
   format?: "markdown" | (string & {});
   summary?: string;

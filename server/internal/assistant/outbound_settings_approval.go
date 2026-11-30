@@ -194,6 +194,9 @@ func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r 
 	if !devicewire.IsOwnerAnswer(ctx) {
 		return errOutboundOwnerAnswer
 	}
+	if r.SelectedSender != "" {
+		return errInvalidSenderSelection
+	}
 	if r.Always || r.EditedText != "" || !(r.UserAllowed() || r.UserDenied() || r.Dismiss && r.Allow == nil) {
 		return errInvalidEditedAnswer
 	}

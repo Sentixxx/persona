@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The inbox (docs/assistant/inbox.md) is the manager's: the items and their state (admission, triage, events, mutes, done,
@@ -107,6 +108,12 @@ const (
 	// InboxChatTitle: InboxChatTitleParams → InboxChatTitleResult: best-effort read-only lookup
 	// of a chat's display name for outbound approval cards.
 	InboxChatTitle = "inbox.chat_title"
+	// InboxOutboundPrepare: InboxOutboundPrepareParams → InboxOutboundPrepareResult:
+	// concurrent read-only preflight across enabled connectors declaring CapOutboundSend.
+	InboxOutboundPrepare = "inbox.outbound_prepare"
+	// InboxOutboundSend: InboxOutboundSendParams → InboxOutboundSendResult:
+	// dispatch an approved outbound send to a single explicitly chosen connector and option.
+	InboxOutboundSend = "inbox.outbound_send"
 	// InboxMailBody: InboxMailRef → InboxMailMessage: a mail read in full (peeked: it stays unread).
 	InboxMailBody = "inbox.mail_body"
 	// InboxMailFlags: InboxMailFlagsAsk → InboxMailFlags: which of a mailbox's mails are still there, read or not (a mail
@@ -176,6 +183,63 @@ type InboxChatTitleParams struct {
 // InboxChatTitleResult carries the resolved display name, or empty when unknown.
 type InboxChatTitleResult struct {
 	Title string `json:"title,omitempty"`
+}
+
+// InboxOutboundPrepareParams asks the extension manager to prepare outbound
+// sender options across enabled CapOutboundSend connectors before showing a
+// manual message_send approval card.
+type InboxOutboundPrepareParams struct {
+	Channel         string                          `json:"channel"`
+	Target          string                          `json:"target"`
+	Text            string                          `json:"text"`
+	Mentions        []connectorwire.OutboundMention `json:"mentions,omitempty"`
+	DefaultIdentity connectorwire.OutboundIdentity  `json:"default_identity,omitempty"`
+}
+
+// InboxOutboundOption is one connector-qualified, sanitized sender option
+// returned by InboxOutboundPrepare.
+type InboxOutboundOption struct {
+	Key               proto.SenderKey                 `json:"key"`
+	Connector         string                          `json:"connector"`
+	OptionKey         string                          `json:"option_key"`
+	Label             string                          `json:"label"`
+	Detail            string                          `json:"detail,omitempty"`
+	Identity          connectorwire.OutboundIdentity  `json:"identity"`
+	ChatScope         connectorwire.OutboundChatScope `json:"chat_scope,omitempty"`
+	ResolvedTarget    string                          `json:"resolved_target,omitempty"`
+	ResolvedName      string                          `json:"resolved_name,omitempty"`
+	Disabled          bool                            `json:"disabled,omitempty"`
+	UnavailableReason string                          `json:"unavailable_reason,omitempty"`
+	Hint              string                          `json:"hint,omitempty"`
+}
+
+// InboxOutboundPrepareResult is the deterministically ordered list of sender
+// options aggregated across enabled CapOutboundSend connectors.
+type InboxOutboundPrepareResult struct {
+	Options []InboxOutboundOption `json:"options,omitempty"`
+}
+
+// InboxOutboundSendParams dispatches an owner-approved outbound message to a
+// single connector and sender option.
+type InboxOutboundSendParams struct {
+	Connector      string                          `json:"connector"`
+	OptionKey      string                          `json:"option_key"`
+	RequestKey     string                          `json:"request_key"`
+	Channel        string                          `json:"channel"`
+	Target         string                          `json:"target"`
+	ResolvedTarget string                          `json:"resolved_target,omitempty"`
+	Text           string                          `json:"text"`
+	Mentions       []connectorwire.OutboundMention `json:"mentions,omitempty"`
+}
+
+// InboxOutboundSendResult carries the single-channel delivery outcome and
+// recall settlement metadata returned by the chosen connector.
+type InboxOutboundSendResult struct {
+	Outcome      connectorwire.OutboundOutcome `json:"outcome"`
+	MessageRef   string                        `json:"message_ref,omitempty"`
+	RecallAction string                        `json:"recall_action,omitempty"`
+	Target       map[string]string             `json:"target,omitempty"`
+	Reason       string                        `json:"reason,omitempty"`
 }
 
 // Error codes of the inbox on the bus.

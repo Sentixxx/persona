@@ -335,6 +335,12 @@ func (s *Service) sessionReviewResolve(ctx context.Context, id string, r proto.R
 	if e.State != sessionReviewPending {
 		return true, s.resolveAnswer(ctx, id, r, true, nil, approver)
 	}
+	if r.EditedText != "" {
+		return true, errInvalidEditedAnswer
+	}
+	if r.SelectedSender != "" {
+		return true, errInvalidSenderSelection
+	}
 	action := sessionReviewAnswerKind(ix, r)
 	if action == "" {
 		return true, &rpc.Error{Code: "bad_request", Message: "a review card takes Send to agent or Dismiss"}
@@ -371,6 +377,12 @@ func (s *Service) sessionReviewAction(ctx context.Context, id string, r proto.Re
 	}
 	if e.State != sessionReviewPending {
 		return true, nil
+	}
+	if r.EditedText != "" {
+		return true, errInvalidEditedAnswer
+	}
+	if r.SelectedSender != "" {
+		return true, errInvalidSenderSelection
 	}
 	action := sessionReviewAnswerKind(ix, r)
 	if action == "" {

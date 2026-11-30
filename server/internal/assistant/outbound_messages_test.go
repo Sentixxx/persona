@@ -87,7 +87,11 @@ func (st *outboundMemoryStore) SetSentAsUserOutcome(ctx context.Context, id int6
 	return st.SetSentAsUserResult(ctx, id, outcome, "")
 }
 
-func (st *outboundMemoryStore) SetSentAsUserResult(_ context.Context, id int64, outcome, messageRef string) error {
+func (st *outboundMemoryStore) SetSentAsUserResult(ctx context.Context, id int64, outcome, messageRef string) error {
+	return st.SetSentAsUserSettlement(ctx, id, outcome, messageRef, "", nil)
+}
+
+func (st *outboundMemoryStore) SetSentAsUserSettlement(_ context.Context, id int64, outcome, messageRef, action string, targetMerge map[string]string) error {
 	st.auditMu.Lock()
 	defer st.auditMu.Unlock()
 	if st.failOutcome {
@@ -95,10 +99,26 @@ func (st *outboundMemoryStore) SetSentAsUserResult(_ context.Context, id int64, 
 	}
 	var through map[string]string
 	_ = json.Unmarshal(st.audit[id-1].LetThrough, &through)
+	wasPending := through["outcome"] == "" || through["outcome"] == "pending"
 	through["outcome"] = outcome
 	st.audit[id-1].LetThrough, _ = json.Marshal(through)
 	if ref := proto.CleanMessageRef(messageRef); ref != "" && st.audit[id-1].MessageRef == "" {
 		st.audit[id-1].MessageRef = ref
+	}
+	if act := strings.TrimSpace(action); act != "" && wasPending {
+		st.audit[id-1].Action = act
+	}
+	if len(targetMerge) > 0 {
+		existing := map[string]string{}
+		_ = json.Unmarshal(st.audit[id-1].Target, &existing)
+		merged := map[string]string{}
+		for k, v := range targetMerge {
+			merged[k] = v
+		}
+		for k, v := range existing {
+			merged[k] = v
+		}
+		st.audit[id-1].Target, _ = json.Marshal(merged)
 	}
 	return nil
 }

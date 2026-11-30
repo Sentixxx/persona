@@ -18,5 +18,22 @@
   "send_mentions": "Mentions: {mentions}",
   "send_body": "Message text:\n{text}",
   "scope_changed": "The authorization, recipient, or sender changed. Nothing was sent. Refresh the settings and confirm the intended scope.",
-  "already_delivered": "This send ID was delivered earlier. This attempt sent nothing, and does not verify the attempted text. Inspect the previous message at its destination before retrying."
+  "already_delivered": "This send ID was delivered earlier. This attempt sent nothing, and does not verify the attempted text. Inspect the previous message at its destination before retrying.",
+  "sender_bot_label": "Bot (lark-cli)",
+  "sender_user_label": "Me (lark-cli)",
+  "sender_user_label_named": "Me ({name})",
+  "scope_group": "Group “{name}”",
+  "scope_group_unnamed": "Group chat",
+  "scope_owner_dm": "1:1 direct chat with {name}",
+  "scope_owner_dm_unnamed": "Your 1:1 direct chat",
+  "scope_bot_dm": "Bot 1:1 chat with {name} (not your direct chat)",
+  "scope_bot_dm_unnamed": "Bot 1:1 chat (not your direct chat)",
+  "bot_not_in_chat": "The bot is not in this chat and cannot send as the bot.",
+  "bot_not_in_dm": "The bot cannot send into your 1:1 direct chat.",
+  "larkcli_unavailable": "lark-cli is unavailable right now.",
+  "larkcli_not_installed": "lark-cli is not installed or needs an update.",
+  "larkcli_missing_permission": "lark-cli lacks permission to send to this chat.",
+  "larkcli_not_signed_in": "lark-cli is not signed in or its login expired.",
+  "larkcli_missing_send_as_user": "lark-cli does not have the im:message:send_as_user permission.",
+  "larkcli_unsupported_target": "lark-cli requires an oc_ chat ID."
 }

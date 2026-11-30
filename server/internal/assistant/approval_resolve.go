@@ -33,6 +33,9 @@ func (s *Service) resolvePreparedAnswerAt(ctx context.Context, p *pending, r pro
 	if !editedAnswerAllowed(p.ix, r) {
 		return errInvalidEditedAnswer
 	}
+	if err := validateSenderSelection(p.ix, r); err != nil {
+		return err
+	}
 	for _, f := range p.ix.Fields {
 		if r.Allow != nil && *r.Allow && !f.Optional && strings.TrimSpace(r.Values[f.Key]) == "" {
 			return i18n.Err("hub-hub.fill_in", i18n.Args{"field": f.Label})

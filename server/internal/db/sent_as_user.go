@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -48,12 +51,111 @@ func (d *DB) SetSentAsUserOutcome(ctx context.Context, id int64, outcome string)
 // is written only while message_ref is still empty, so repeated updates never
 // overwrite an already-recorded receipt and an empty ref leaves it untouched.
 func (d *DB) SetSentAsUserResult(ctx context.Context, id int64, outcome, messageRef string) error {
+	return d.SetSentAsUserSettlement(ctx, id, outcome, messageRef, "", nil)
+}
+
+const (
+	sentAsUserActionMaxBytes = 200
+	sentAsUserTargetMaxKeys  = 16
+	sentAsUserTargetKeyMax   = 64
+	sentAsUserTargetValMax   = 200
+)
+
+// SetSentAsUserSettlement completes a durable, pre-send audit attempt with its
+// outcome, optional message_ref, optional recall action, and optional target
+// metadata merged into the existing JSONB target object in one atomic update.
+// Existing non-empty message_ref is never overwritten, and existing hub target
+// keys take precedence over merged keys so connector metadata cannot tamper
+// with hub-recorded identity/chat/connector fields.
+func (d *DB) SetSentAsUserSettlement(ctx context.Context, id int64, outcome, messageRef, action string, targetMerge map[string]string) error {
 	ref := proto.CleanMessageRef(messageRef)
+	act := cleanSentAsUserRecallAction(action)
+	mergeJSON := cleanSentAsUserTargetMerge(targetMerge)
 	_, err := d.pool.Exec(ctx, `UPDATE sent_as_user
 		SET let_through = let_through || jsonb_build_object('outcome', $2::text),
-			message_ref = CASE WHEN $3 <> '' AND message_ref = '' THEN $3 ELSE message_ref END
-		WHERE id = $1`, id, outcome, ref)
+			message_ref = CASE WHEN $3 <> '' AND message_ref = '' THEN $3 ELSE message_ref END,
+			action = CASE WHEN $4 <> '' AND COALESCE(let_through->>'outcome', 'pending') = 'pending' THEN $4 ELSE action END,
+			target = CASE WHEN $5::jsonb <> '{}'::jsonb THEN $5::jsonb || target ELSE target END
+		WHERE id = $1`, id, outcome, ref, act, mergeJSON)
 	return err
+}
+
+func isUnsafeSentAsUserBidi(r rune) bool {
+	return r == 0x061C || r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
+func cleanSentAsUserRecallAction(raw string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" || len(val) > sentAsUserActionMaxBytes {
+		return ""
+	}
+	for i := 0; i < len(val); i++ {
+		ch := val[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+			ch == '.' || ch == '_' || ch == ':' || ch == '-'
+		if !ok {
+			return ""
+		}
+	}
+	return val
+}
+
+func isReservedSentAsUserTargetKey(key string) bool {
+	switch strings.ToLower(key) {
+	case "command", "chat", "identity", "connector":
+		return true
+	default:
+		return false
+	}
+}
+
+func cleanSentAsUserToken(raw string, maxBytes int) string {
+	val := strings.TrimSpace(raw)
+	if val == "" || len(val) > maxBytes || !utf8.ValidString(val) {
+		return ""
+	}
+	for _, r := range val {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 || isUnsafeSentAsUserBidi(r) {
+			return ""
+		}
+	}
+	return val
+}
+
+func cleanSentAsUserTargetMerge(in map[string]string) []byte {
+	if len(in) == 0 {
+		return []byte(`{}`)
+	}
+	keys := make([]string, 0, len(in))
+	for k := range in {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	clean := make(map[string]string, min(len(keys), sentAsUserTargetMaxKeys))
+	for _, k := range keys {
+		if len(clean) >= sentAsUserTargetMaxKeys {
+			break
+		}
+		ck := cleanSentAsUserToken(k, sentAsUserTargetKeyMax)
+		if ck == "" || isReservedSentAsUserTargetKey(ck) {
+			continue
+		}
+		cv := cleanSentAsUserToken(in[k], sentAsUserTargetValMax)
+		if cv == "" {
+			continue
+		}
+		clean[ck] = cv
+	}
+	if len(clean) == 0 {
+		return []byte(`{}`)
+	}
+	b, err := json.Marshal(clean)
+	if err != nil {
+		return []byte(`{}`)
+	}
+	return b
 }
 
 func objectOrEmpty(raw json.RawMessage) []byte {

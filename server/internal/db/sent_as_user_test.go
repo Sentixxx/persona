@@ -375,3 +375,104 @@ func TestSentAsUserSetResult(t *testing.T) {
 		t.Fatalf("oversize ref was persisted: %+v %v", row2, err)
 	}
 }
+
+func TestSentAsUserSetSettlement(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	id, err := d.RecordSentAsUser(ctx, SentAsUser{
+		Connector:  "plugone",
+		Action:     "message_send",
+		Target:     json.RawMessage(`{"chat":"oc_example_group","identity":"user","connector":"plugone"}`),
+		Text:       "hello plugin",
+		LetThrough: json.RawMessage(`{"kind":"card","selected_sender":"plugone:user","outcome":"pending"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Merge new recall metadata while preserving hub-owned identity/chat/connector keys and dropping command.
+	if err := d.SetSentAsUserSettlement(ctx, id, "sent", "om_plug_123", "outbound_send", map[string]string{
+		"conversation": "feed_example_42",
+		"account":      "1",
+		"identity":     "bot",      // must NOT overwrite existing hub key "user"
+		"chat":         "oc_other", // must NOT overwrite existing hub key
+		"command":      "evil_cmd", // reserved gate key must be stripped
+		"Command":      "evil_cmd", // case-folded reserved gate key must be stripped
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	row, ok, err := d.SentAsUserByID(ctx, id)
+	if err != nil || !ok {
+		t.Fatalf("read back: ok=%v err=%v", ok, err)
+	}
+	if row.MessageRef != "om_plug_123" || row.Action != "outbound_send" {
+		t.Fatalf("settled row = %+v", row)
+	}
+	var through map[string]string
+	_ = json.Unmarshal(row.LetThrough, &through)
+	if through["outcome"] != "sent" || through["selected_sender"] != "plugone:user" {
+		t.Fatalf("let_through = %s", row.LetThrough)
+	}
+	var target map[string]string
+	_ = json.Unmarshal(row.Target, &target)
+	if target["conversation"] != "feed_example_42" || target["account"] != "1" ||
+		target["chat"] != "oc_example_group" || target["identity"] != "user" || target["connector"] != "plugone" {
+		t.Fatalf("merged target = %+v", target)
+	}
+	if _, hasCmd := target["command"]; hasCmd {
+		t.Fatalf("reserved command key leaked into target: %+v", target)
+	}
+	if _, hasCmd := target["Command"]; hasCmd {
+		t.Fatalf("reserved Command key leaked into target: %+v", target)
+	}
+
+	// Subsequent call after pending -> sent cannot overwrite action or message_ref.
+	if err := d.SetSentAsUserSettlement(ctx, id, "sent", "om_other", "mutated_action", nil); err != nil {
+		t.Fatal(err)
+	}
+	row, _, err = d.SentAsUserByID(ctx, id)
+	if err != nil || row.MessageRef != "om_plug_123" || row.Action != "outbound_send" {
+		t.Fatalf("after second settlement: %+v err=%v", row, err)
+	}
+}
+
+func TestSentAsUserSettlementSanitizers(t *testing.T) {
+	// Non-gate action token validation rejects gate-like "METHOD /path", whitespace, BiDi, and slashes.
+	for _, bad := range []string{"", "POST /messages", "GET /v1/send", "action with space", "a/b", "act\u202eevil", "act\u2028x"} {
+		if got := cleanSentAsUserRecallAction(bad); got != "" {
+			t.Fatalf("cleanSentAsUserRecallAction(%q) = %q, want empty", bad, got)
+		}
+	}
+	for _, good := range []string{"outbound_send", "message_send", "plug.send:v1-ok"} {
+		if got := cleanSentAsUserRecallAction(good); got != good {
+			t.Fatalf("cleanSentAsUserRecallAction(%q) = %q, want %q", good, got, good)
+		}
+	}
+
+	// Token sanitizer filters BiDi and Unicode line/paragraph separators.
+	if got := cleanSentAsUserToken("ok\u202ebad", 64); got != "" {
+		t.Fatalf("BiDi token was not rejected: %q", got)
+	}
+	if got := cleanSentAsUserToken("ok\u2028bad", 64); got != "" {
+		t.Fatalf("line separator token was not rejected: %q", got)
+	}
+
+	// Reserved keys stripped case-insensitively from target merge.
+	merged := cleanSentAsUserTargetMerge(map[string]string{
+		"command":      "fake",
+		"Command":      "fake2",
+		"chat":         "oc_spoof",
+		"Identity":     "bot",
+		"connector":    "other",
+		"conversation": "feed_ok",
+		"bad_bidi":     "val\u202e",
+	})
+	var got map[string]string
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["conversation"] != "feed_ok" {
+		t.Fatalf("cleanSentAsUserTargetMerge = %+v, want only conversation=feed_ok", got)
+	}
+}

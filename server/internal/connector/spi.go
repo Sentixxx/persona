@@ -56,6 +56,16 @@ type (
 	Secrets             = connectorwire.Secrets
 	SentMessage         = connectorwire.SentMessage
 	Recaller            = connectorwire.Recaller
+	OutboundIdentity    = connectorwire.OutboundIdentity
+	OutboundChatScope   = connectorwire.OutboundChatScope
+	OutboundOutcome     = connectorwire.OutboundOutcome
+	OutboundMention     = connectorwire.OutboundMention
+	OutboundOption      = connectorwire.OutboundOption
+	OutboundPrepare     = connectorwire.OutboundPrepare
+	OutboundPrepareResult = connectorwire.OutboundPrepareResult
+	OutboundSend        = connectorwire.OutboundSend
+	OutboundSendResult  = connectorwire.OutboundSendResult
+	OutboundSender      = connectorwire.OutboundSender
 	ChatTitleReader     = connectorwire.ChatTitleReader
 	Archive             = connectorwire.Archive
 	ArchiveMedia        = connectorwire.ArchiveMedia
@@ -119,6 +129,18 @@ const (
 	CapInboxVisibility                   = connectorwire.CapInboxVisibility
 	CapHistory                           = connectorwire.CapHistory
 	CapHistoryAnchors                    = connectorwire.CapHistoryAnchors
+	CapOutboundSend                      = connectorwire.CapOutboundSend
+	OutboundIdentityBot                  = connectorwire.OutboundIdentityBot
+	OutboundIdentityUser                 = connectorwire.OutboundIdentityUser
+	OutboundChatScopeGroup               = connectorwire.OutboundChatScopeGroup
+	OutboundChatScopeOwnerDM             = connectorwire.OutboundChatScopeOwnerDM
+	OutboundChatScopeBotDM               = connectorwire.OutboundChatScopeBotDM
+	OutboundChatScopeUnknown             = connectorwire.OutboundChatScopeUnknown
+	OutboundOutcomeSent                  = connectorwire.OutboundOutcomeSent
+	OutboundOutcomeAlreadyDelivered      = connectorwire.OutboundOutcomeAlreadyDelivered
+	OutboundOutcomeRefused               = connectorwire.OutboundOutcomeRefused
+	OutboundOutcomeUnavailable           = connectorwire.OutboundOutcomeUnavailable
+	OutboundOutcomeUnknown               = connectorwire.OutboundOutcomeUnknown
 	ApprovalProtocolGuardedAutoConfirmV1 = connectorwire.ApprovalProtocolGuardedAutoConfirmV1
 	ApprovalModeAutoConfirm              = connectorwire.ApprovalModeAutoConfirm
 	AutoConfirmTokenMaxLen               = connectorwire.AutoConfirmTokenMaxLen
@@ -138,6 +160,7 @@ var (
 	Write             = connectorwire.Write
 	WriteWithApproval = connectorwire.WriteWithApproval
 	RecallerOf        = connectorwire.RecallerOf
+	OutboundSenderOf  = connectorwire.OutboundSenderOf
 	ChatTitleReaderOf = connectorwire.ChatTitleReaderOf
 	CheckKinds        = connectorwire.CheckKinds
 )

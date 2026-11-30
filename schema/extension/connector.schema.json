@@ -17,6 +17,8 @@
     "connector.recall": {"from": "hub", "params": "ConnectorRecallParams", "result": "ConnectorRecallResult"},
     "connector.recall.can": {"from": "hub", "params": "ConnectorRecallCanParams", "result": "ConnectorRecallCanResult"},
     "connector.recall.do": {"from": "hub", "params": "ConnectorRecallDoParams", "result": "ConnectorRecallDoResult"},
+    "connector.outbound.prepare": {"from": "hub", "params": "ConnectorOutboundPrepareParams", "result": "ConnectorOutboundPrepareResult"},
+    "connector.outbound.send": {"from": "hub", "params": "ConnectorOutboundSendParams", "result": "ConnectorOutboundSendResult"},
     "connector.thread.page": {"from": "hub", "params": "ConnectorThreadParams", "result": "ConnectorThreadPage"},
     "connector.thread.media": {"from": "hub", "params": "ConnectorMediaParams", "result": "ConnectorMedia"},
     "connector.inbox.collect": {"from": "hub", "params": "ConnectorParams", "result": "ConnectorCollectResult"},
@@ -328,11 +330,11 @@
       "enum": ["rate_limited", "no_machine", "offline", "node_too_old", "no_gh", "not_signed_in", "not_recallable", "recall_unknown", "not_read_only"]
     },
     "ConnectorCapability": {
-      "description": "What a connector declares (ConnectorItem.capabilities): the hub calls only the methods of declared ones. fallback has no method: every inbox thing promises extra.rule_tier. recall is the program's word that it can take back what it sent: the hub calls recall.can / recall.do after the user agreed, or legacy connector.recall for a program without those methods, and the install preview says so. history (needs archive) is history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses only that capability.",
+      "description": "What a connector declares (ConnectorItem.capabilities): the hub calls only the methods of declared ones. fallback has no method: every inbox thing promises extra.rule_tier. recall is the program's word that it can take back what it sent: the hub calls recall.can / recall.do after the user agreed, or legacy connector.recall for a program without those methods, and the install preview says so. outbound_send is the program's word that it can participate in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses only that capability.",
       "type": "string",
       "enum": ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login",
                "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history",
-               "history_anchors", "catalog", "inbox_visibility"]
+               "history_anchors", "catalog", "inbox_visibility", "outbound_send"]
     },
     "ConnectorState": {
       "description": "ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready yet, not broken; error may carry a short neutral progress sentence). disabled is the hub's own (the user switched it off); a program never answers it.",
@@ -618,6 +620,99 @@
         "error": {"type": "string"}
       },
       "required": ["status"]
+    },
+    "ConnectorOutboundIdentity": {
+      "description": "Whether an outbound sender option delivers as a bot or as the owner's own user account.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["bot", "user"]
+    },
+    "ConnectorOutboundChatScope": {
+      "description": "Which conversation window an outbound sender option delivers into: a group chat, the owner's 1:1 direct chat with the recipient, a separate 1:1 chat between a bot and the recipient, or unknown.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["group", "owner_dm", "bot_dm", "unknown"]
+    },
+    "ConnectorOutboundOutcome": {
+      "description": "outbound.send's outcome. Only sent and already_delivered confirm delivery. unknown means the request may have taken effect and is never treated as success or refusal.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["sent", "already_delivered", "refused", "unavailable", "unknown"]
+    },
+    "ConnectorOutboundMention": {
+      "description": "One validated @mention reference carried alongside outbound message text.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "maxLength": 128},
+        "name": {"type": "string", "maxLength": 200}
+      },
+      "required": ["ref"]
+    },
+    "ConnectorOutboundPrepareParams": {
+      "description": "outbound.prepare's read-only preflight before showing an outbound approval card. Must never send a message or mutate remote state.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "channel": {"type": "string", "minLength": 1, "maxLength": 64},
+        "target": {"type": "string", "minLength": 1, "maxLength": 256},
+        "text": {"type": "string", "maxLength": 16384},
+        "mentions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ConnectorOutboundMention"}}
+      },
+      "required": ["contribution", "channel", "target", "text"]
+    },
+    "ConnectorOutboundOption": {
+      "description": "One sender option offered by a connector for an outbound approval card.",
+      "type": "object",
+      "properties": {
+        "option_key": {"type": "string", "minLength": 1, "maxLength": 128},
+        "label": {"type": "string", "minLength": 1, "maxLength": 120},
+        "detail": {"type": "string", "maxLength": 200},
+        "identity": {"$ref": "#/$defs/ConnectorOutboundIdentity"},
+        "chat_scope": {"$ref": "#/$defs/ConnectorOutboundChatScope"},
+        "resolved_target": {"type": "string", "maxLength": 256},
+        "resolved_name": {"type": "string", "maxLength": 200},
+        "disabled": {"type": "boolean"},
+        "unavailable_reason": {"type": "string", "maxLength": 240},
+        "hint": {"type": "string", "maxLength": 240}
+      },
+      "required": ["option_key", "label", "identity"]
+    },
+    "ConnectorOutboundPrepareResult": {
+      "description": "outbound.prepare's answer. supported false tells the hub this connector does not handle the channel and should be skipped silently.",
+      "type": "object",
+      "properties": {
+        "supported": {"type": "boolean"},
+        "options": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/ConnectorOutboundOption"}}
+      },
+      "required": ["supported"]
+    },
+    "ConnectorOutboundSendParams": {
+      "description": "outbound.send delivers one message after explicit owner approval on the chosen sender option. request_key is stable across retries of the same approval; the connector must deduplicate concurrent calls and replay a confirmed delivery without sending twice.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "request_key": {"type": "string", "minLength": 1, "maxLength": 200},
+        "option_key": {"type": "string", "minLength": 1, "maxLength": 128},
+        "channel": {"type": "string", "minLength": 1, "maxLength": 64},
+        "target": {"type": "string", "minLength": 1, "maxLength": 256},
+        "resolved_target": {"type": "string", "maxLength": 256},
+        "text": {"type": "string", "minLength": 1, "maxLength": 16384},
+        "mentions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ConnectorOutboundMention"}}
+      },
+      "required": ["contribution", "request_key", "option_key", "channel", "target", "text"]
+    },
+    "ConnectorOutboundSendResult": {
+      "description": "outbound.send's result. Only sent and already_delivered confirm delivery; an empty or unrecognized outcome is treated as unknown by the hub.",
+      "type": "object",
+      "properties": {
+        "outcome": {"$ref": "#/$defs/ConnectorOutboundOutcome"},
+        "message_ref": {"type": "string", "maxLength": 200},
+        "recall_action": {"type": "string", "maxLength": 200},
+        "target": {"type": "object", "additionalProperties": {"type": "string"}},
+        "reason": {"type": "string", "maxLength": 240}
+      },
+      "required": ["outcome"]
     },
 
     "ConnectorThreadParams": {

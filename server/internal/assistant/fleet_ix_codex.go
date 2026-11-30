@@ -41,8 +41,9 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 	listed := map[string]proto.Interaction{}
 	lang := s.commandInputLang(p.Interactions)
 	for _, ix := range p.Interactions {
-		// Display-copy identity is manager-owned at every node-controlled ingress.
+		// Display-copy and outbound-sender fields are manager-owned at every node-controlled ingress.
 		ix.MirrorOf, ix.MirrorMain, ix.AnswerDelivery = "", false, ""
+		ix.SenderOptions, ix.DefaultSender = nil, ""
 		// A command-input card comes only from this list, in its own shape (fleet_ix_command.go).
 		input := proto.IsCommandInputCard(ix)
 		if reservedCard(ix) && !input {

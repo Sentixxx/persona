@@ -24,6 +24,10 @@ const (
 	// failureTTL keeps a burst of callers from each spawning a failing command, while "not installed" and
 	// transient failures are still read again within seconds.
 	failureTTL = 5 * time.Second
+	// chatAsCacheTTL bounds repeated bot/user chat-membership preflight reads (GetChatAs)
+	// so repeated approval-card prepares do not spawn redundant lark-cli subprocesses.
+	chatAsCacheTTL   = 45 * time.Second
+	chatAsCacheLimit = 128
 )
 
 type statusCache struct {
@@ -31,7 +35,15 @@ type statusCache struct {
 	version versionEntry
 	auth    authEntry
 	authGen uint64
+	chatAs  map[string]chatAsEntry
 	flights singleflight.Group
+}
+
+type chatAsEntry struct {
+	chat Chat
+	err  error
+	gen  uint64
+	at   time.Time
 }
 
 type executableIdentity struct {
@@ -60,6 +72,9 @@ type authEntry struct {
 func (r *Runner) cacheNow() time.Time {
 	if r.clock != nil {
 		return r.clock()
+	}
+	if r != nil && r.cfg.Now != nil {
+		return r.cfg.Now()
 	}
 	return time.Now()
 }
@@ -226,7 +241,54 @@ func (r *Runner) invalidateAuth() {
 	r.cache.mu.Lock()
 	r.cache.authGen++
 	r.cache.auth = authEntry{}
+	r.cache.chatAs = nil
 	r.cache.mu.Unlock()
+}
+
+func (r *Runner) cachedChatAs(key string, now time.Time) (Chat, error, bool) {
+	r.cache.mu.Lock()
+	defer r.cache.mu.Unlock()
+	e, ok := r.cache.chatAs[key]
+	if !ok {
+		return Chat{}, nil, false
+	}
+	if e.gen != r.cache.authGen || now.Sub(e.at) >= chatAsCacheTTL || now.Before(e.at) {
+		delete(r.cache.chatAs, key)
+		return Chat{}, nil, false
+	}
+	return e.chat, e.err, true
+}
+
+func (r *Runner) storeChatAs(key string, gen uint64, chat Chat, err error, now time.Time) {
+	r.cache.mu.Lock()
+	defer r.cache.mu.Unlock()
+	if r.cache.authGen != gen {
+		return
+	}
+	if r.cache.chatAs == nil {
+		r.cache.chatAs = map[string]chatAsEntry{}
+	}
+	if _, exists := r.cache.chatAs[key]; !exists && len(r.cache.chatAs) >= chatAsCacheLimit {
+		for k, v := range r.cache.chatAs {
+			if v.gen != r.cache.authGen || now.Sub(v.at) >= chatAsCacheTTL || now.Before(v.at) {
+				delete(r.cache.chatAs, k)
+			}
+		}
+		for len(r.cache.chatAs) >= chatAsCacheLimit {
+			oldestKey := ""
+			var oldestAt time.Time
+			for k, v := range r.cache.chatAs {
+				if oldestKey == "" || v.at.Before(oldestAt) {
+					oldestKey, oldestAt = k, v.at
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(r.cache.chatAs, oldestKey)
+		}
+	}
+	r.cache.chatAs[key] = chatAsEntry{chat: chat, err: err, gen: gen, at: now}
 }
 
 // signedOut reports the errors that mean the account itself lost its sign-in. Missing-permission errors are left

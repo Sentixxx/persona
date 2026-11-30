@@ -142,6 +142,12 @@ type Interaction struct {
 	// a local assistant_environment runtime command gate, or the node's MCP command-gate tool) may let the user edit
 	// before allowing. Only those command gates set it; untrusted runtimes and other cards cannot declare it.
 	EditableText string `json:"editable_text,omitempty"`
+	// SenderOptions lists manager-prepared sender choices for an outbound approval card, and DefaultSender names
+	// the initial default matching the owner's configured channel identity (never auto-promoted from bot to user
+	// or to another connector's personal option). Only manager-internal outbound send preparation sets these fields;
+	// untrusted runtimes, nodes, and hub/extension bridges cannot declare them.
+	SenderOptions []SenderOption `json:"sender_options,omitempty"`
+	DefaultSender SenderKey      `json:"default_sender,omitempty"`
 	// OutwardWrite marks a permission card raised by a trusted connector gate for an outward write acting as
 	// the owner (node/larkgate.go). Runtimes cannot declare it (node/runtimes_events.go clears it), and the
 	// manager honors it only on permission cards.
@@ -289,6 +295,40 @@ type Field struct {
 	Optional    bool   `json:"optional,omitempty"`
 }
 
+// SenderKey identifies one sender option on an outbound approval card ("<connector>:<option_key>").
+type SenderKey string
+
+// OutboundIdentity names whether an outbound sender option sends as a bot or as the owner's own account.
+type OutboundIdentity string
+
+const (
+	OutboundIdentityBot  OutboundIdentity = "bot"
+	OutboundIdentityUser OutboundIdentity = "user"
+)
+
+// OutboundChatScope describes which conversation window an outbound sender option delivers into.
+type OutboundChatScope string
+
+const (
+	OutboundChatScopeGroup   OutboundChatScope = "group"
+	OutboundChatScopeOwnerDM OutboundChatScope = "owner_dm"
+	OutboundChatScopeBotDM   OutboundChatScope = "bot_dm"
+	OutboundChatScopeUnknown OutboundChatScope = "unknown"
+)
+
+// SenderOption is one manager-prepared sender choice shown on an outbound approval card.
+type SenderOption struct {
+	Key               SenderKey         `json:"key"`
+	Label             string            `json:"label"`
+	Detail            string            `json:"detail,omitempty"`
+	Connector         string            `json:"connector"`
+	Identity          OutboundIdentity  `json:"identity"`
+	ChatScope         OutboundChatScope `json:"chat_scope,omitempty"`
+	Disabled          bool              `json:"disabled,omitempty"`
+	UnavailableReason string            `json:"unavailable_reason,omitempty"`
+	Hint              string            `json:"hint,omitempty"`
+}
+
 // Elicitation carries the hook's original schema or URL without interpreting its fields.
 type Elicitation struct {
 	Mode            string          `json:"mode"`
@@ -323,7 +363,9 @@ type Resolution struct {
 	Message  string            `json:"message,omitempty"`
 	// EditedText is the replacement body text on a plain Allow of an editable_text card, and nothing else in the
 	// answer: no route, target, recipients, tool or other arguments can be changed from the card.
-	EditedText string   `json:"edited_text,omitempty"`
+	EditedText string `json:"edited_text,omitempty"`
+	// SelectedSender names the SenderOption.Key chosen by the owner when allowing a card with SenderOptions.
+	SelectedSender SenderKey `json:"selected_sender,omitempty"`
 	Keys       []string `json:"keys,omitempty"`
 	Text       string   `json:"text,omitempty"`
 	// AnsweredBy is who answered when it was not the user in the app: AnsweredByAssistant for a question the

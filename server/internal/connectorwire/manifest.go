@@ -46,6 +46,9 @@ const (
 	// needs CapHistory.
 	CapHistory        Capability = "history"         // History
 	CapHistoryAnchors Capability = "history_anchors" // HistoryAnchorsReader
+	// CapOutboundSend declares that a connector participates in owner-approved outbound sends
+	// (connector.outbound.prepare + connector.outbound.send).
+	CapOutboundSend Capability = "outbound_send" // OutboundSender
 )
 
 // Manifest is what a connector says it is and does, in one place (docs/extensions/connectors.md "Capability declarations: one explicit manifest"): read whenever the

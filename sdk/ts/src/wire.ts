@@ -4288,13 +4288,15 @@ export const CONNECTOR_ERROR_CODES = ["rate_limited", "no_machine", "offline", "
  * What a connector declares (ConnectorItem.capabilities): the hub calls only the methods of declared ones. fallback
  * has no method: every inbox thing promises extra.rule_tier. recall is the program's word that it can take back what
  * it sent: the hub calls recall.can / recall.do after the user agreed, or legacy connector.recall for a program
- * without those methods, and the install preview says so. history (needs archive) is history.chats and
- * archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable read-only sources
- * and calls their short tool names. An extension's connector with one this hub does not know loses only that
- * capability.
+ * without those methods, and the install preview says so. outbound_send is the program's word that it can participate
+ * in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval
+ * card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is
+ * history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable
+ * read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses
+ * only that capability.
  */
-export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "catalog" | "inbox_visibility" | (string & {});
-export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility"] as const;
+export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
+export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
 
 /**
  * ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready
@@ -4697,6 +4699,144 @@ export const CONNECTOR_RECALL_OUTCOMES = ["done", "already_recalled", "not_recal
 export interface ConnectorRecallDoResult {
   status: ConnectorRecallOutcome;
   error?: string;
+}
+
+/**
+ * Whether an outbound sender option delivers as a bot or as the owner's own user account.
+ */
+export type ConnectorOutboundIdentity = "bot" | "user";
+export const CONNECTOR_OUTBOUND_IDENTITIES: readonly ConnectorOutboundIdentity[] = ["bot", "user"];
+
+/** A ConnectorOutboundIdentity this app does not know, kept as it came. */
+export interface UnknownConnectorOutboundIdentity {
+  unknown: string;
+}
+
+/** A raw ConnectorOutboundIdentity: one this app knows, or UnknownConnectorOutboundIdentity with the raw value. */
+export function parseConnectorOutboundIdentity(raw: string): ConnectorOutboundIdentity | UnknownConnectorOutboundIdentity {
+  const known = CONNECTOR_OUTBOUND_IDENTITIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOutboundIdentity = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Which conversation window an outbound sender option delivers into: a group chat, the owner's 1:1 direct chat with
+ * the recipient, a separate 1:1 chat between a bot and the recipient, or unknown.
+ */
+export type ConnectorOutboundChatScope = "group" | "owner_dm" | "bot_dm" | "unknown";
+export const CONNECTOR_OUTBOUND_CHAT_SCOPES: readonly ConnectorOutboundChatScope[] = ["group", "owner_dm", "bot_dm", "unknown"];
+
+/** A ConnectorOutboundChatScope this app does not know, kept as it came. */
+export interface UnknownConnectorOutboundChatScope {
+  unknown: string;
+}
+
+/** A raw ConnectorOutboundChatScope: one this app knows, or UnknownConnectorOutboundChatScope with the raw value. */
+export function parseConnectorOutboundChatScope(raw: string): ConnectorOutboundChatScope | UnknownConnectorOutboundChatScope {
+  const known = CONNECTOR_OUTBOUND_CHAT_SCOPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOutboundChatScope = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * outbound.send's outcome. Only sent and already_delivered confirm delivery. unknown means the request may have taken
+ * effect and is never treated as success or refusal.
+ */
+export type ConnectorOutboundOutcome = "sent" | "already_delivered" | "refused" | "unavailable" | "unknown";
+export const CONNECTOR_OUTBOUND_OUTCOMES: readonly ConnectorOutboundOutcome[] = ["sent", "already_delivered", "refused", "unavailable", "unknown"];
+
+/** A ConnectorOutboundOutcome this app does not know, kept as it came. */
+export interface UnknownConnectorOutboundOutcome {
+  unknown: string;
+}
+
+/** A raw ConnectorOutboundOutcome: one this app knows, or UnknownConnectorOutboundOutcome with the raw value. */
+export function parseConnectorOutboundOutcome(raw: string): ConnectorOutboundOutcome | UnknownConnectorOutboundOutcome {
+  const known = CONNECTOR_OUTBOUND_OUTCOMES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOutboundOutcome = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * One validated @mention reference carried alongside outbound message text.
+ */
+export interface ConnectorOutboundMention {
+  ref: string;
+  name?: string;
+}
+
+/**
+ * outbound.prepare's read-only preflight before showing an outbound approval card. Must never send a message or
+ * mutate remote state.
+ */
+export interface ConnectorOutboundPrepareParams {
+  contribution: string;
+  channel: string;
+  target: string;
+  text: string;
+  mentions?: ConnectorOutboundMention[];
+}
+
+/**
+ * One sender option offered by a connector for an outbound approval card.
+ */
+export interface ConnectorOutboundOption {
+  option_key: string;
+  label: string;
+  detail?: string;
+  identity: ConnectorOutboundIdentity;
+  chat_scope?: ConnectorOutboundChatScope;
+  resolved_target?: string;
+  resolved_name?: string;
+  disabled?: boolean;
+  unavailable_reason?: string;
+  hint?: string;
+}
+
+/**
+ * outbound.prepare's answer. supported false tells the hub this connector does not handle the channel and should be
+ * skipped silently.
+ */
+export interface ConnectorOutboundPrepareResult {
+  supported: boolean;
+  options?: ConnectorOutboundOption[];
+}
+
+/**
+ * outbound.send delivers one message after explicit owner approval on the chosen sender option. request_key is stable
+ * across retries of the same approval; the connector must deduplicate concurrent calls and replay a confirmed
+ * delivery without sending twice.
+ */
+export interface ConnectorOutboundSendParams {
+  contribution: string;
+  request_key: string;
+  option_key: string;
+  channel: string;
+  target: string;
+  resolved_target?: string;
+  text: string;
+  mentions?: ConnectorOutboundMention[];
+}
+
+/**
+ * outbound.send's result. Only sent and already_delivered confirm delivery; an empty or unrecognized outcome is
+ * treated as unknown by the hub.
+ */
+export interface ConnectorOutboundSendResult {
+  outcome: ConnectorOutboundOutcome;
+  message_ref?: string;
+  recall_action?: string;
+  target?: Record<string, string>;
+  reason?: string;
 }
 
 /**
@@ -9178,6 +9318,8 @@ export const CALLS: Record<string, Call> = {
   "connector.recall": { from: "hub", params: "ConnectorRecallParams", result: "ConnectorRecallResult" },
   "connector.recall.can": { from: "hub", params: "ConnectorRecallCanParams", result: "ConnectorRecallCanResult" },
   "connector.recall.do": { from: "hub", params: "ConnectorRecallDoParams", result: "ConnectorRecallDoResult" },
+  "connector.outbound.prepare": { from: "hub", params: "ConnectorOutboundPrepareParams", result: "ConnectorOutboundPrepareResult" },
+  "connector.outbound.send": { from: "hub", params: "ConnectorOutboundSendParams", result: "ConnectorOutboundSendResult" },
   "connector.thread.page": { from: "hub", params: "ConnectorThreadParams", result: "ConnectorThreadPage" },
   "connector.thread.media": { from: "hub", params: "ConnectorMediaParams", result: "ConnectorMedia" },
   "connector.inbox.collect": { from: "hub", params: "ConnectorParams", result: "ConnectorCollectResult" },

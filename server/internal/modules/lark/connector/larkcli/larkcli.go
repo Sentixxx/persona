@@ -120,7 +120,7 @@ func (c *Connector) Profile() string {
 }
 
 func (c *Connector) Manifest() connectorwire.Manifest {
-	return connectorwire.Manifest{Capabilities: []connectorwire.Capability{connectorwire.CapStatus, connectorwire.CapTools, connectorwire.CapEvents, connectorwire.CapInbox, connectorwire.CapOptions, connectorwire.CapLogin, connectorwire.CapThreads, connectorwire.CapInboxVisibility}, Kinds: []string{"dm", "bot", "mention", "group", "doc", "bot_handoff", connectorwire.OwnerPromiseKind}}
+	return connectorwire.Manifest{Capabilities: []connectorwire.Capability{connectorwire.CapStatus, connectorwire.CapTools, connectorwire.CapEvents, connectorwire.CapInbox, connectorwire.CapOptions, connectorwire.CapLogin, connectorwire.CapThreads, connectorwire.CapInboxVisibility, connectorwire.CapOutboundSend}, Kinds: []string{"dm", "bot", "mention", "group", "doc", "bot_handoff", connectorwire.OwnerPromiseKind}}
 }
 
 func (c *Connector) Tools() []proto.Tool {

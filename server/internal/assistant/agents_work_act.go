@@ -453,6 +453,9 @@ func (s *Service) workAnswerCommit(ctx context.Context, id string, r proto.Resol
 	if r.Cancel && !r.IsQuestionCancel() {
 		return true, errInvalidQuestionCancel
 	}
+	if r.SelectedSender != "" {
+		return true, errInvalidSenderSelection
+	}
 	if !s.loadWork(ctx) {
 		return true, errors.New("the agents' work could not be read yet") // not final: the hub tries again
 	}

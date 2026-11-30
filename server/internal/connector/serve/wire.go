@@ -33,6 +33,8 @@ const (
 	MRecall      = "recall"     // legacy recall: kept for programs and hubs before recall.can / recall.do
 	MRecallCan   = "recall.can"
 	MRecallDo    = "recall.do" // only once the user agreed on their own full device
+	MOutboundPrepare = "outbound.prepare" // read-only preflight before an outbound approval card
+	MOutboundSend    = "outbound.send"    // only after explicit owner approval on the chosen option
 	MThread      = "thread.page"
 	MMedia       = "thread.media"
 	// The knowledge base's items (connector.Items) and an archived message's attachment (connector.ArchiveMedia).
@@ -280,8 +282,12 @@ type (
 
 // The history queries go on the wire as they are (with the contribution under the plugin protocol).
 type (
-	HistoryParams        = connectorwire.HistoryQuery        // archive.history's
-	HistoryAnchorsParams = connectorwire.HistoryAnchorsQuery // history.anchors'
+	HistoryParams         = connectorwire.HistoryQuery        // archive.history's
+	HistoryAnchorsParams  = connectorwire.HistoryAnchorsQuery // history.anchors'
+	OutboundPrepareParams = connectorwire.OutboundPrepare     // outbound.prepare's
+	OutboundPrepareResult = connectorwire.OutboundPrepareResult
+	OutboundSendParams    = connectorwire.OutboundSend // outbound.send's
+	OutboundSendResult    = connectorwire.OutboundSendResult
 )
 
 // Error codes a program answers with (rpc.Error.Code), for callers that act on the kind of failure.

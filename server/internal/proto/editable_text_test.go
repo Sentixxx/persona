@@ -14,6 +14,8 @@ func TestPlainAllowWithEditedText(t *testing.T) {
 		want bool
 	}{
 		{"allow and text", Resolution{Allow: &yes, EditedText: "edited"}, true},
+		{"allow text and selected sender", Resolution{Allow: &yes, EditedText: "edited", SelectedSender: "larkcli:bot"}, true},
+		{"allow text selected sender and always", Resolution{Allow: &yes, EditedText: "edited", SelectedSender: "larkcli:bot", Always: true}, false},
 		{"no text", Resolution{Allow: &yes}, false},
 		{"deny with text", Resolution{Allow: &no, EditedText: "edited"}, false},
 		{"message", Resolution{Allow: &yes, EditedText: "edited", Message: "why"}, false},

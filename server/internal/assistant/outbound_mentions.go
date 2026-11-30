@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -757,4 +758,97 @@ func replaceOutboundMentionTokens(text string, bindings []outboundMentionBinding
 	}
 	replaceGap(pos, len(text))
 	return out.String(), nil
+}
+
+// preparedOutboundMentions converts validated mention bindings into generic
+// connectorwire.OutboundMention entries using the human-readable display token
+// that appears literally after '@' in editableText.
+func preparedOutboundMentions(bindings []outboundMentionBinding) []connectorwire.OutboundMention {
+	if len(bindings) == 0 {
+		return nil
+	}
+	out := make([]connectorwire.OutboundMention, 0, len(bindings))
+	for _, b := range bindings {
+		out = append(out, connectorwire.OutboundMention{
+			Ref:  b.userID,
+			Name: b.token,
+		})
+	}
+	return out
+}
+
+// survivingOutboundMentions returns only the validated mention bindings whose
+// @<token> still appears in prose (outside code fences, inline code, links,
+// bare URLs, email addresses, and raw <at> tags) in edited, preserving their
+// original binding order and deduplicating repeated occurrences.
+func survivingOutboundMentions(edited string, bindings []outboundMentionBinding) []connectorwire.OutboundMention {
+	if len(bindings) == 0 || edited == "" || !strings.ContainsRune(edited, '@') {
+		return nil
+	}
+	sorted := append([]outboundMentionBinding(nil), bindings...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if len(sorted[i].token) != len(sorted[j].token) {
+			return len(sorted[i].token) > len(sorted[j].token)
+		}
+		return sorted[i].order < sorted[j].order
+	})
+
+	survived := make(map[string]bool, len(bindings))
+	scanGap := func(segStart, segEnd int) {
+		if segEnd <= segStart {
+			return
+		}
+		seg := edited[segStart:segEnd]
+		if !strings.ContainsRune(seg, '@') {
+			return
+		}
+		for i := 0; i < len(seg); {
+			if seg[i] == '@' {
+				prevIsEmail := false
+				if i > 0 {
+					prevIsEmail = isEmailLocalChar(seg[i-1])
+				} else if segStart > 0 {
+					prevIsEmail = isEmailLocalChar(edited[segStart-1])
+				}
+				if !prevIsEmail {
+					rest := seg[i+1:]
+					matched := false
+					for _, b := range sorted {
+						if b.token != "" && strings.HasPrefix(rest, b.token) && isOutboundMentionBoundary(edited[segStart+i+1+len(b.token):]) {
+							survived[b.userID] = true
+							i += 1 + len(b.token)
+							matched = true
+							break
+						}
+					}
+					if matched {
+						continue
+					}
+				}
+			}
+			i++
+		}
+	}
+
+	spans := findProtectedOutboundSpans(edited)
+	pos := 0
+	for _, sp := range spans {
+		scanGap(pos, sp.start)
+		pos = sp.end
+	}
+	scanGap(pos, len(edited))
+
+	if len(survived) == 0 {
+		return nil
+	}
+	out := make([]connectorwire.OutboundMention, 0, len(survived))
+	for _, b := range bindings {
+		if survived[b.userID] {
+			out = append(out, connectorwire.OutboundMention{
+				Ref:  b.userID,
+				Name: b.token,
+			})
+		}
+	}
+	return out
 }

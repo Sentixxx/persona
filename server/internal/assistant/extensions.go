@@ -167,12 +167,14 @@ func (s *Service) AskCard(ctx context.Context, ix proto.Interaction) (proto.Reso
 // AskPreparedCard is the extensions' prepared-assistant-operation bridge. Only
 // callers that supply an executable owner operation get CanClarify.
 func (s *Service) AskPreparedCard(ctx context.Context, ix proto.Interaction, op approvalops.Operation) (approvalops.Outcome, error) {
+	ix.SenderOptions, ix.DefaultSender = nil, ""
 	return s.waitPreparedCard(ctx, ix, op)
 }
 
 // askPreparedHub coordinates a hub-owned retained setting. Only its opaque ID
 // and replacement scope are public; the apply closure remains in the hub.
 func (b *BusHub) askPreparedHub(ctx context.Context, ix proto.Interaction, replacement string) (approvalops.Outcome, error) {
+	ix.SenderOptions, ix.DefaultSender = nil, ""
 	op := approvalops.Operation{
 		Replacement: replacement,
 		Denied:      "The user declined the change: nothing changed.",

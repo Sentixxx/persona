@@ -57,6 +57,18 @@ func (m *Manifest) Recalls() []ConnectorItem {
 	return out
 }
 
+// OutboundSenders are the connectors that declare the outbound_send capability so they can appear as sender options
+// on owner outbound-message approval cards and deliver messages once the owner explicitly selects and approves them.
+func (m *Manifest) OutboundSenders() []ConnectorItem {
+	var out []ConnectorItem
+	for _, c := range m.Connectors() {
+		if slices.Contains(c.Capabilities, "outbound_send") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // APIs are the manifest's contributions to api.
 func (m *Manifest) APIs() []APIItem {
 	var out []APIItem

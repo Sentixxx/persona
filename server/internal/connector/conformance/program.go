@@ -36,10 +36,11 @@ const (
 // programCaps are the capabilities the hub can reach in a program: connector/proc.Conn implements their interfaces, and a
 // manifest declaring another one does not pass connector.Check there. CapFallback has none: it is a promise about the
 // inbox things (checkCollect holds them to it). CapRecall has none either: it is a program's word that recall is there.
-// CheckProgram never calls recall, recall.do (a recall deletes a message) or recall.can (execution-time preflight only).
+// CheckProgram never calls recall, recall.do (a recall deletes a message), recall.can (execution-time preflight only),
+// or outbound.send (writes only run after explicit owner approval).
 var programCaps = []connector.Capability{connector.CapStatus, connector.CapTools, connector.CapActions, connector.CapEvents,
 	connector.CapInbox, connector.CapArchive, connector.CapItems, connector.CapLogin, connector.CapThreads, connector.CapFallback,
-	connector.CapRecall, connector.CapHistory, connector.CapHistoryAnchors, connector.CapCatalog}
+	connector.CapRecall, connector.CapHistory, connector.CapHistoryAnchors, connector.CapCatalog, connector.CapOutboundSend}
 
 // ProgramOption tunes CheckProgram.
 type ProgramOption func(*programOptions)

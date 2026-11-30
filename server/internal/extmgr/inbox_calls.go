@@ -137,6 +137,16 @@ func (h *Manager) inboxAppCall(ctx context.Context, p assistantwire.AppCall) (js
 			}
 			out = res
 		}
+	case assistantwire.AppInbox + " " + assistantwire.InboxOutboundPrepare:
+		var a assistantwire.InboxOutboundPrepareParams
+		if err = json.Unmarshal(p.Params, &a); err == nil {
+			out, err = h.outboundPrepare(ctx, a)
+		}
+	case assistantwire.AppInbox + " " + assistantwire.InboxOutboundSend:
+		var a assistantwire.InboxOutboundSendParams
+		if err = json.Unmarshal(p.Params, &a); err == nil {
+			out, err = h.outboundSend(ctx, a)
+		}
 	case assistantwire.AppInbox + " " + assistantwire.InboxReplyMail:
 		var a struct {
 			assistantwire.InboxMailRef

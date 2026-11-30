@@ -39,6 +39,7 @@ var capabilities = []capability{
 	{CapInboxVisibility, nil, false},
 	{CapHistory, reflect.TypeFor[History](), true},
 	{CapHistoryAnchors, reflect.TypeFor[HistoryAnchors](), true},
+	{CapOutboundSend, reflect.TypeFor[OutboundSender](), false},
 }
 
 // Known says whether this hub has capability cp (Check refuses a connector declaring one it does not).

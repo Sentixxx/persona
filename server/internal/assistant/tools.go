@@ -1864,6 +1864,9 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 	if !editedAnswerAllowed(q.ix, r) {
 		return ActionResult{}, errInvalidEditedAnswer
 	}
+	if err := validateSenderSelection(q.ix, r); err != nil {
+		return ActionResult{}, err
+	}
 	r = honest(q.ix, r)
 	if err := s.ledgerCardDecisions(ctx, q.ix, r, "resolved"); err != nil {
 		return ActionResult{}, err
