@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/nwverse/persona/server/internal/compat"
 	"math/rand/v2"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -55,6 +56,13 @@ func (c *client) wants(feature string) bool {
 	return c.urlFeatures[feature] || c.meta.features[feature]
 }
 
+// osName reports the client's OS name from client_hello (e.g. "iOS", "iPadOS").
+func (c *client) osName() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return strings.TrimSpace(c.meta.OS.Name)
+}
+
 func (h *Hub) onClientHello(c *client, data []byte) {
 	var msg struct {
 		clientMeta
@@ -102,6 +110,14 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	c.meta = msg.clientMeta
 	updates, done := c.meta.updates, c.meta.done
 	c.mu.Unlock()
+	if osName := strings.TrimSpace(msg.OS.Name); osName != "" && c.device != "" && !strings.HasPrefix(c.device, "pair_") {
+		h.mu.Lock()
+		if h.clientOS == nil {
+			h.clientOS = map[string]string{}
+		}
+		h.clientOS[c.device] = osName
+		h.mu.Unlock()
+	}
 	if c.role != roleReadOnly {
 		// Last, after the cards it can now answer: the notify events kept while it had no ws_notify socket (notifyring.go).
 		defer h.replayNotifyRing(c)

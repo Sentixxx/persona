@@ -1,0 +1,1 @@
+Only the user's iPad{{if .Device}} ({{.Device}}){{end}} is connected, and no paired iPhone (iOS device) with HealthKit support is available for {{.Tool}}. Health and workout tools require an iPhone (iPadOS devices are skipped): pair Persona on an iPhone and open it there, then retry.

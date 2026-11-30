@@ -52,6 +52,16 @@ Each call goes to one of them (`callPhoneWithWait` in `server/internal/hub/hub.g
   replaces the older ones under the same credential (a reinstall keeps the credential and starts a new push id), so
   tools no app offers any more are not listed to the model or woken for (`dropReplacedPhoneToolsLocked`,
   `ReplacePhoneTools`).
+- **Health and workout tools prefer iOS and skip iPadOS**: HealthKit tools (`phone_health_*`, `phone_workouts_*`,
+  `phone_workout_*`) skip `iPadOS` devices (identified from `client_hello.os.name`, saved `hub.client_apps`, or push
+  device kind) and prefer `iOS` (iPhone) devices for both live routing and silent-push wake (`phone_health_route.go`).
+  When a paired iPhone is offline or fails to wake while an iPad stays connected, the hub reports the iPhone's
+  offline/wake failure instead of falling back to the connected iPad's `tools/phone_tool_not_offered.md`. When only an
+  iPad is connected and no paired HealthKit-capable phone exists, the hub returns `tools/phone_health_no_ios_device.md`.
+  Non-health tools (`phone_device_info`, calendar, location, etc.) keep their normal routing so an iPad still serves
+  them when it is the only device online. On Apple clients, `HealthAccess` returns `PhoneAuthStatus.unavailable`
+  (`isUsable == false`) when `HKHealthStore.isHealthDataAvailable()` is false, so unsupported iPads never announce
+  Health tools in `register_phone`.
 
 The health AI write tool's per-sample confirmation and no-deletion rule apply to `phone_health_write_sample` only.
 It never writes water or protein. Separately, explicit opt-in intake sync in Settings › Health writes and removes

@@ -58,13 +58,18 @@ func (h *Hub) loadPhonePrimary(ctx context.Context) {
 // is what its app offers now: a registration is written after the connection learns the tools, and a failed write
 // leaves it behind. Away, it is its latest registration (an older app's, kept under the credential itself, may be left
 // beside it). A primary device that does not offer the tool (that data source is off there, or the tool is another
-// platform's) leaves the call to the automatic order. The caller holds h.mu.
-func (h *Hub) primaryPhoneLocked(tool string) (credential string, offers bool) {
+// platform's, or it is an iPadOS device asked for a Health/workout tool) leaves the call to the automatic order. The
+// caller holds h.mu.
+func (h *Hub) primaryPhoneLocked(tool string, hints phoneDeviceHints) (credential string, offers bool) {
 	id := h.primaryPhone.CredentialID
 	if id == "" {
 		return "", false
 	}
-	if c := h.phoneClientLocked("", id); c != nil {
+	health := isPhoneHealthTool(tool)
+	if c := h.phoneClientMatchingLocked("", id, hints, false, false); c != nil {
+		if health && h.isClientIPadLocked(c, hints) {
+			return id, false
+		}
 		return id, tool == "" || c.phoneToolNames[tool]
 	}
 	var latest *db.PhoneToolRegistration
@@ -76,6 +81,9 @@ func (h *Hub) primaryPhoneLocked(tool string) (credential string, offers bool) {
 	if latest == nil {
 		return "", false
 	}
+	if health && h.isRegIPadLocked(*latest, hints) {
+		return id, false
+	}
 	for _, t := range latest.Tools {
 		if tool == "" || t.Name == tool {
 			return id, true
@@ -86,16 +94,22 @@ func (h *Hub) primaryPhoneLocked(tool string) (credential string, offers bool) {
 
 // primaryPhoneFor is primaryPhoneLocked under h.mu, with the primary device's name for what the model is told.
 func (h *Hub) primaryPhoneFor(tool string) (credential, name string, offers bool) {
+	return h.primaryPhoneForWithHints(tool, h.phoneDeviceHints())
+}
+
+func (h *Hub) primaryPhoneForWithHints(tool string, hints phoneDeviceHints) (credential, name string, offers bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	credential, offers = h.primaryPhoneLocked(tool)
+	credential, offers = h.primaryPhoneLocked(tool, hints)
 	return credential, h.primaryPhone.Name, offers
 }
 
-// phoneClientLocked is the connected phone that takes tool ("" any): only credential's connections when it is not
-// empty; real devices before simulators, then the one that sent a message last. The caller holds h.mu.
-func (h *Hub) phoneClientLocked(tool, credential string) *client {
+// phoneClientMatchingLocked is the connected phone that takes tool ("" any): only credential's connections when it is
+// not empty; real devices before simulators, optionally skipping iPadOS and preferring iOS (for Health/workout tools),
+// then the one that sent a message last. The caller holds h.mu.
+func (h *Hub) phoneClientMatchingLocked(tool, credential string, hints phoneDeviceHints, skipIPad, preferIOS bool) *client {
 	var best *client
+	bestIOS := false
 	for c := range h.clients {
 		select {
 		case <-c.done:
@@ -105,43 +119,65 @@ func (h *Hub) phoneClientLocked(tool, credential string) *client {
 		if !c.phone || (tool != "" && !c.phoneToolNames[tool]) || (credential != "" && c.device != credential) {
 			continue
 		}
-		if best == nil || (best.sim && !c.sim) || (best.sim == c.sim &&
-			(c.activeAt.After(best.activeAt) || (c.activeAt.Equal(best.activeAt) && c.since.After(best.since)))) {
+		if skipIPad && h.isClientIPadLocked(c, hints) {
+			continue
+		}
+		ios := preferIOS && h.isClientIOSPhoneLocked(c, hints)
+		if best == nil ||
+			(best.sim && !c.sim) ||
+			(best.sim == c.sim && preferIOS && ios != bestIOS && ios) ||
+			(best.sim == c.sim && (!preferIOS || ios == bestIOS) &&
+				(c.activeAt.After(best.activeAt) || (c.activeAt.Equal(best.activeAt) && c.since.After(best.since)))) {
 			best = c
+			bestIOS = ios
 		}
 	}
 	return best
 }
 
+// phoneClientLocked is the connected phone that takes tool ("" any): only credential's connections when it is not
+// empty; Health/workout tools skip iPadOS and prefer iOS; real devices before simulators, then the one active last.
+// The caller holds h.mu.
+func (h *Hub) phoneClientLocked(tool, credential string, hints phoneDeviceHints) *client {
+	health := isPhoneHealthTool(tool)
+	return h.phoneClientMatchingLocked(tool, credential, hints, health, health)
+}
+
 // phoneClientOf is phoneClientLocked under h.mu: credential's connection, or with credential "" the automatic order.
 func (h *Hub) phoneClientOf(tool, credential string) *client {
+	hints := h.phoneDeviceHints()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.phoneClientLocked(tool, credential)
+	return h.phoneClientLocked(tool, credential, hints)
 }
 
 // phoneClientPreferring is the connected phone that takes tool: primary's connection while it has one, else the
 // automatic order. Unlike phoneClient it does not read the setting again, so one call keeps the primary it started with.
 func (h *Hub) phoneClientPreferring(tool, primary string) *client {
+	return h.phoneClientPreferringWithHints(tool, primary, h.phoneDeviceHints())
+}
+
+func (h *Hub) phoneClientPreferringWithHints(tool, primary string, hints phoneDeviceHints) *client {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if primary != "" {
-		if c := h.phoneClientLocked(tool, primary); c != nil {
+		if c := h.phoneClientLocked(tool, primary, hints); c != nil {
 			return c
 		}
 	}
-	return h.phoneClientLocked(tool, "")
+	return h.phoneClientLocked(tool, "", hints)
 }
 
 // queuedWriteClient is where a queued write is delivered: the primary device when one is chosen and offers the tool
 // (queued writes wait for it, even while another device is connected), otherwise the automatic order.
 func (h *Hub) queuedWriteClient(tool string) *client {
+	hints := h.phoneDeviceHints()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if primary, offers := h.primaryPhoneLocked(tool); offers {
-		return h.phoneClientLocked(tool, primary)
+	if primary, offers := h.primaryPhoneLocked(tool, hints); offers {
+		return h.phoneClientLocked(tool, primary, hints)
 	}
-	return h.phoneClientLocked(tool, "")
+	return h.phoneClientLocked(tool, "", hints)
 }
 
 // phonePrimaryView is what Settings › Devices reads: tokens are the hub's credentials, revoked ones included, and a

@@ -154,6 +154,7 @@ type Hub struct {
 	deltas     map[[2]string]string
 	ttft       hubTTFTTracker
 	phoneTools map[string]db.PhoneToolRegistration
+	clientOS   map[string]string // credential -> latest client_hello.os.name ("iOS", "iPadOS", …); guarded by mu
 	calls      map[string]chan proto.ToolResult
 	wokeAt     map[string]time.Time // device -> last silent push to wake it for a tool call
 	live       *liveActivities      // the lock screen / Dynamic Island activity (liveactivity.go)
@@ -577,6 +578,7 @@ func dropReplacedPhoneToolsLocked(registrations map[string]db.PhoneToolRegistrat
 // phoneToolList is the phones' tools, one of each name (the longest description wins): what the manager lists
 // first for every conversation and agent (app.call phone, fleet_link.go).
 func (h *Hub) phoneToolList() []proto.Tool {
+	hints := h.phoneDeviceHints()
 	h.mu.Lock()
 	ids := make([]string, 0, len(h.phoneTools))
 	for id := range h.phoneTools {
@@ -586,7 +588,12 @@ func (h *Hub) phoneToolList() []proto.Tool {
 	var tools []proto.Tool
 	byName := map[string]int{}
 	for _, id := range ids {
-		for _, tool := range h.phoneTools[id].Tools {
+		reg := h.phoneTools[id]
+		isIPad := h.isRegIPadLocked(reg, hints)
+		for _, tool := range reg.Tools {
+			if isIPad && isPhoneHealthTool(tool.Name) {
+				continue
+			}
 			if i, ok := byName[tool.Name]; ok {
 				if len([]rune(tool.Description)) > len([]rune(tools[i].Description)) ||
 					(tool.Description == tools[i].Description && len(tool.InputSchema) > len(tools[i].InputSchema)) {
@@ -632,24 +639,34 @@ func (h *Hub) callPhoneWithWait(ctx context.Context, name string, args json.RawM
 		}
 	}
 	// Which device takes it (docs/apple/phone-tools.md "Which device takes a call"): the primary device the owner chose
-	// while it offers the tool, else the automatic order (phone_primary.go).
-	primary, primaryName, offers := h.primaryPhoneFor(name)
+	// while it offers the tool, else the automatic order (phone_primary.go). Health and workout tools skip iPadOS and
+	// prefer iOS (phone_health_route.go).
+	hints := h.phoneDeviceHints()
+	primary, primaryName, offers := h.primaryPhoneForWithHints(name, hints)
 	wakeFor := ""
 	if offers {
 		wakeFor = primary
 	}
-	c := h.phoneClientPreferring(name, wakeFor)
+	c := h.phoneClientPreferringWithHints(name, wakeFor, hints)
+	attemptedWake := false
 	if c == nil || (offers && c.device != primary) { // nobody connected takes it, or the primary device is not connected
 		switch {
 		case queue: // waits for the phone: with a primary device, for that one, even while another is connected
 			return h.enqueuePhoneWrite(ctx, name, args)
 		case phoneOnScreenTools[name]: // never woken for (#4192); a connected device stands in
 			if c == nil {
+				if isPhoneHealthTool(name) {
+					if ipadName, onlyIPad := h.onlyIPadConnectedForHealth(); onlyIPad {
+						return proto.TextResult(prompts.RenderPhoneHealthNoIOSDevice(prompts.PhoneHealthNoIOSDevice{Device: ipadName, Tool: name}), true)
+					}
+				}
 				return proto.TextResult(phoneNotOnScreen, true)
 			}
 		default:
 			c = nil
-			if woken := h.wakePhone(ctx, name, wakeFor); woken != nil {
+			var woken *client
+			woken, attemptedWake = h.wakePhone(ctx, name, wakeFor)
+			if woken != nil {
 				c = woken
 			} else if offers && ctx.Err() == nil {
 				// The primary device did not come: another connected device answers, unless the caller has gone
@@ -662,10 +679,17 @@ func (h *Hub) callPhoneWithWait(ctx context.Context, name string, args json.RawM
 		return proto.TextResult(prompts.RenderPhonePrimaryOffline(prompts.PhonePrimaryOffline{Primary: primaryName}), true)
 	}
 	if c == nil {
-		if device, connected := h.connectedPhoneWithout(name); connected {
-			// A phone is connected and answers its other tools, but its app does not offer this one: the data source
-			// is off or not allowed there. "Not connected" sent the user to open an app that was already open.
-			return proto.TextResult(prompts.RenderPhoneToolNotOffered(prompts.PhoneToolNotOffered{Device: device, Tool: name}), true)
+		if !attemptedWake {
+			if device, connected := h.connectedPhoneWithout(name); connected {
+				// A phone is connected and answers its other tools, but its app does not offer this one: the data source
+				// is off or not allowed there. "Not connected" sent the user to open an app that was already open.
+				return proto.TextResult(prompts.RenderPhoneToolNotOffered(prompts.PhoneToolNotOffered{Device: device, Tool: name}), true)
+			}
+			if isPhoneHealthTool(name) {
+				if ipadName, onlyIPad := h.onlyIPadConnectedForHealth(); onlyIPad {
+					return proto.TextResult(prompts.RenderPhoneHealthNoIOSDevice(prompts.PhoneHealthNoIOSDevice{Device: ipadName, Tool: name}), true)
+				}
+			}
 		}
 		return proto.TextResult(phoneNotConnected, true)
 	}
@@ -771,11 +795,14 @@ const phoneNotOnScreen = "Persona is not open on the user's phone, and the phone
 const phoneNotConnected = "The user's iPhone is not connected and did not wake up in the background: ask them to open the Persona app, then retry."
 
 // connectedPhoneWithout is the connected phone a call would pick were it not for the tool (real devices before
-// simulators, then the one active last): its name ("" when it gave none), and whether it is connected without tool.
+// simulators, skipping iPadOS and preferring iOS for Health/workout tools, then the one active last): its name ("" when
+// it gave none), and whether it is connected without tool.
 func (h *Hub) connectedPhoneWithout(tool string) (string, bool) {
+	hints := h.phoneDeviceHints()
+	health := isPhoneHealthTool(tool)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	c := h.phoneClientLocked("", "")
+	c := h.phoneClientMatchingLocked("", "", hints, health, health)
 	if c == nil || c.phoneToolNames[tool] {
 		return "", false
 	}
@@ -810,13 +837,18 @@ func (h *Hub) requestPhoneWake(name string) bool {
 	if !h.push.ready() {
 		return false
 	}
+	hints := h.phoneDeviceHints()
+	health := isPhoneHealthTool(name)
 	h.mu.Lock()
-	primary, offers := h.primaryPhoneLocked(name)
+	primary, offers := h.primaryPhoneLocked(name, hints)
 	connected := h.connectedPhoneIDsLocked()
 	var candidates []db.PhoneToolRegistration
 	for _, r := range h.phoneTools {
 		if r.Platform != "" && r.Platform != "ios" {
 			continue
+		}
+		if health && h.isRegIPadLocked(r, hints) {
+			continue // never wake an iPadOS device for Health/workout tools
 		}
 		if connected[r.DeviceID] || (r.CredentialID != "" && connected[r.CredentialID]) {
 			continue // already connected without the tool: a wake changes nothing, and the call would wait 20 s for it
@@ -832,6 +864,12 @@ func (h *Hub) requestPhoneWake(name string) bool {
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool {
+		if health {
+			iosI, iosJ := h.isRegIOSPhoneLocked(candidates[i], hints), h.isRegIOSPhoneLocked(candidates[j], hints)
+			if iosI != iosJ {
+				return iosI
+			}
+		}
 		if candidates[i].UpdatedAt.Equal(candidates[j].UpdatedAt) {
 			return candidates[i].DeviceID < candidates[j].DeviceID
 		}
@@ -867,10 +905,11 @@ func (h *Hub) requestPhoneWake(name string) bool {
 }
 
 // wakePhone asks iOS to wake the app in the background (silent push) and waits briefly for it to connect: with primary
-// not empty, for the primary device's app (another device connecting does not end the wait), else for any phone's.
-func (h *Hub) wakePhone(ctx context.Context, name, primary string) *client {
+// not empty, for the primary device's app (another device connecting does not end the wait), else for any eligible
+// phone's. It also reports whether an offline provider wake was attempted.
+func (h *Hub) wakePhone(ctx context.Context, name, primary string) (*client, bool) {
 	if !h.requestPhoneWake(name) {
-		return nil
+		return nil, false
 	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -880,12 +919,12 @@ func (h *Hub) wakePhone(ctx context.Context, name, primary string) *client {
 	for {
 		if c := h.phoneClientOf(name, primary); c != nil {
 			h.logf("phone woke up for a tool call in %d ms", time.Since(start).Milliseconds())
-			return c
+			return c, true
 		}
 		select {
 		case <-ctx.Done():
 			h.logf("phone did not wake up for a tool call within 20 s")
-			return nil
+			return nil, true
 		case <-t.C:
 		}
 	}

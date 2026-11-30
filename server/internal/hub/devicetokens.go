@@ -713,6 +713,7 @@ func (h *Hub) revoked(id string) {
 			delete(h.wokeAt, deviceID)
 		}
 	}
+	delete(h.clientOS, id)
 	delete(h.rings.devices, id) // its kept notify events (notifyring.go)
 	var gone []*client
 	for c := range h.clients {
