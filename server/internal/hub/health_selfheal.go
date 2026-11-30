@@ -380,12 +380,13 @@ func (h *Hub) healthMonitorLoop(ctx context.Context) {
 }
 
 type hubDeepSection struct {
-	DBReachable                 bool                         `json:"db_reachable"`
-	DBError                     string                       `json:"db_error,omitempty"`
-	Pools                       []assistantwire.PoolStatView `json:"pools"`
-	AgedIdleInTx                int                          `json:"aged_idle_in_tx"`
-	DBPoolReentrantAcquireTotal int64                        `json:"db_pool_reentrant_acquire_total"`
-	DBPoolSaturatedTotal        int64                        `json:"db_pool_saturated_total"`
+	DBReachable                 bool                          `json:"db_reachable"`
+	DBError                     assistantwire.HealthDBFailure `json:"db_error,omitempty"`
+	DBErrorMessage              string                        `json:"db_error_message,omitempty"`
+	Pools                       []assistantwire.PoolStatView  `json:"pools"`
+	AgedIdleInTx                int                           `json:"aged_idle_in_tx"`
+	DBPoolReentrantAcquireTotal int64                         `json:"db_pool_reentrant_acquire_total"`
+	DBPoolSaturatedTotal        int64                         `json:"db_pool_saturated_total"`
 }
 
 type healthDeepResponse struct {
@@ -406,7 +407,9 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	if h.healthMon.probeHubPG != nil {
 		ok, errMsg := h.healthMon.probeHubPG(ctx)
 		sec.DBReachable = ok
-		sec.DBError = errMsg
+		if !ok {
+			sec.DBError, sec.DBErrorMessage = assistantwire.HealthDBUnreachable, errMsg
+		}
 		return sec
 	}
 	hdb, ok := h.store.(healthProbeStore)
@@ -419,7 +422,7 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	for _, p := range stats.Pools {
 		sat := p.MaxConns > 0 && p.Acquired >= p.MaxConns && p.Waiting > 0
 		sec.Pools = append(sec.Pools, assistantwire.PoolStatView{
-			Role:        p.Role,
+			Role:        assistantwire.PoolRole(p.Role),
 			Application: p.Application,
 			MaxConns:    p.MaxConns,
 			Total:       p.Total,
@@ -435,9 +438,9 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	if err := hdb.QueryRow(pctx, `SELECT 1`).Scan(&one); err != nil || one != 1 {
 		sec.DBReachable = false
 		if err != nil {
-			sec.DBError = err.Error()
+			sec.DBError, sec.DBErrorMessage = assistantwire.HealthDBPingFailure(err), err.Error()
 		} else {
-			sec.DBError = "unexpected ping result"
+			sec.DBError = assistantwire.HealthDBUnexpectedPing
 		}
 		return sec
 	}
@@ -468,7 +471,7 @@ func managerReportSaturated(rep assistantwire.HealthDeepReport) (bool, string) {
 		return true, "manager_db_unreachable"
 	}
 	for _, p := range rep.Pools {
-		if (p.Role == db.PoolForeground.String() || p.Role == "") && p.MaxConns > 0 && p.Acquired >= p.MaxConns && p.Waiting > 0 {
+		if (p.Role == assistantwire.PoolRoleForeground || p.Role == assistantwire.PoolRoleSingle) && p.MaxConns > 0 && p.Acquired >= p.MaxConns && p.Waiting > 0 {
 			return true, "manager_fg_pool_saturated"
 		}
 	}

@@ -209,7 +209,8 @@ func TestHealthCircuitPostgresOutageNeverTriggersRestartStorm(t *testing.T) {
 	var dumpCount, restartCount atomic.Int32
 	h.healthMon.probeHubPG = func(context.Context) (bool, string) { return false, "connection refused" }
 	h.healthMon.probeManager = func(context.Context) (assistantwire.HealthDeepReport, bool, error) {
-		return assistantwire.HealthDeepReport{OK: false, DBReachable: false, DBError: "connection refused"}, true, nil
+		return assistantwire.HealthDeepReport{OK: false, DBReachable: false, DBError: assistantwire.HealthDBUnreachable,
+			DBErrorMessage: "connection refused"}, true, nil
 	}
 	h.healthMon.circuit = newHealthCircuit(
 		defaultHealthCircuitConfig(),

@@ -52,7 +52,7 @@ func (s *Service) healthDeepReport(ctx context.Context, ext Extensions) assistan
 			fgSaturated = true
 		}
 		rep.Pools = append(rep.Pools, assistantwire.PoolStatView{
-			Role:        p.Role,
+			Role:        assistantwire.PoolRole(p.Role),
 			Application: p.Application,
 			MaxConns:    p.MaxConns,
 			Total:       p.Total,
@@ -70,9 +70,9 @@ func (s *Service) healthDeepReport(ctx context.Context, ext Extensions) assistan
 		rep.DBReachable = false
 		rep.OK = false
 		if err != nil {
-			rep.DBError = err.Error()
+			rep.DBError, rep.DBErrorMessage = assistantwire.HealthDBPingFailure(err), err.Error()
 		} else {
-			rep.DBError = "unexpected ping result"
+			rep.DBError = assistantwire.HealthDBUnexpectedPing
 		}
 		return rep
 	}
