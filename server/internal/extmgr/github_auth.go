@@ -218,6 +218,7 @@ func (h *Manager) githubAuthRoutes(api *http.ServeMux) {
 			detail["machine"] = a.Machine
 		}
 		h.auditConnector(r.Context(), c.ID(), auditConnectorAuthSource, detail)
+		h.clearGitHubExtToken()
 		if ext := h.githubExtension(); ext != nil {
 			if _, err := h.applyGitHubExtensionSource(r.Context(), ext, a); err != nil {
 				writeErr(w, http.StatusBadGateway, err)

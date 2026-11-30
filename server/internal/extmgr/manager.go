@@ -165,6 +165,7 @@ type Manager struct {
 	subsLive         atomic.Pointer[subscriptions.Service]
 	connectorsOff    sync.Map // connector ID -> true for connectors that default to off
 	migrated         sync.Map
+	githubExt        githubExtREST
 	media            mediaCache
 	avatars          *remoteimage.Fetcher // the avatars route's (avatars.go)
 	recalls          recallLocks

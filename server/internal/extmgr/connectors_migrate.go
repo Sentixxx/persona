@@ -63,6 +63,9 @@ func (h *Manager) removeExtensionConnector(id string) {
 	ch := h.connectorChange(id)
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
+	if id == "github" {
+		h.clearGitHubExtToken()
+	}
 	h.connectors.Remove(id)
 	h.restoreOwnConnector(id)
 }

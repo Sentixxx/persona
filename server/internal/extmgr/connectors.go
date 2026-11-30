@@ -584,6 +584,9 @@ func (s connectorSecrets) Save(ctx context.Context, data []byte) error {
 	if err := st.PutConnectorSecret(ctx, s.id, sealed); err != nil {
 		return err
 	}
+	if s.id == "github" {
+		s.h.clearGitHubExtToken()
+	}
 	if s.id == "wechat" {
 		return s.h.reportWeChatIdentity(ctx, data)
 	}
@@ -597,6 +600,9 @@ func (s connectorSecrets) Delete(ctx context.Context) error {
 	}
 	if err := st.DeleteConnectorSecret(ctx, s.id); err != nil {
 		return err
+	}
+	if s.id == "github" {
+		s.h.clearGitHubExtToken()
 	}
 	if s.id == "wechat" {
 		return s.h.reportWeChatIdentity(ctx, nil)

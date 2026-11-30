@@ -244,7 +244,7 @@ func (s *Service) checkGitHubPRDelivery(ctx context.Context, t Todo, pr, gate st
 			return "", nil, nil
 		}
 	}
-	if r.Err != nil && allowNonPRCleanup {
+	if r.Err != nil && !errors.Is(r.Err, errGitHubUnconfigured) && allowNonPRCleanup {
 		if refreshed, err := s.tryForgetNonPR(ctx, t, pr, m[1], number); refreshed != nil || err != nil {
 			return "", refreshed, err
 		}

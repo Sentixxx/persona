@@ -218,12 +218,14 @@ func (s *Service) checkPRDeployment(ctx context.Context, pr string, checkMerge b
 			r.State = deployNotIn // as far as the file goes, not deployed
 		}
 	}
-	p.mu.Lock()
-	if p.cache == nil || len(p.cache) > 500 {
-		p.cache = map[string]deployCached{}
+	if !(r.State == deployUnknown && errors.Is(r.Err, errGitHubUnconfigured)) {
+		p.mu.Lock()
+		if p.cache == nil || len(p.cache) > 500 {
+			p.cache = map[string]deployCached{}
+		}
+		p.cache[key] = deployCached{r: r, at: time.Now(), hasList: hasList}
+		p.mu.Unlock()
 	}
-	p.cache[key] = deployCached{r: r, at: time.Now(), hasList: hasList}
-	p.mu.Unlock()
 	return r
 }
 
@@ -242,6 +244,11 @@ func (s *Service) compareGitHub(ctx context.Context, repo string, number int, hu
 	}
 	r := s.compareGitHubNow(ctx, repo, number, hub)
 	if r.State == deployUnknown && !errors.Is(r.Err, errForgeNotFound) && !errors.Is(r.Err, errForgeUnprocessable) {
+		if errors.Is(r.Err, errGitHubUnconfigured) {
+			// Missing local GitHub authentication is not evidence that GitHub is down; allow immediate recovery once connected.
+			s.logf("deploy verification unavailable: %v; no global pause for unconfigured authentication", r.Err)
+			return r
+		}
 		var response *githubReadError
 		if errors.As(r.Err, &response) && response.kind == "permission" {
 			// Authorization failures are not evidence that GitHub is down for other PRs.

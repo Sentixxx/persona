@@ -2,16 +2,23 @@ package extmgr
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connector/serve"
 	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/netproxy"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -131,4 +138,269 @@ func parseGitHubSnapshot(text, repo string, number int) (githubwire.PRCheckSnaps
 	}
 	result.Finish()
 	return result, true
+}
+
+// githubExtREST holds the hub-side REST read state for a standalone GitHub extension (*proc.Conn).
+// Standalone GitHub extensions (e.g. github 0.5.3) expose human-readable read tools only, while their credentials
+// are hub-managed (machine gh_login via h.ghToken or device flow in h.secretsFor("github")) and their proxy/host
+// settings live in the extension registry. Keeping a per-Manager memory cache avoids fetching gh_token on every
+// REST call and invalidates immediately on 401, auth-source changes, secret writes, or connector handoffs.
+type githubExtREST struct {
+	mu         sync.Mutex
+	source     string
+	machine    string
+	token      string
+	proxy      string
+	targetHost string
+	client     *http.Client
+	apiRoot    string // empty => "https://api.github.com"; tests override
+}
+
+// githubAuthReader is implemented by *proc.Conn (and test doubles) to report the extension's live auth source.
+type githubAuthReader interface {
+	Auth(ctx context.Context) (serve.AuthView, error)
+}
+
+func (h *Manager) clearGitHubExtToken() {
+	h.githubExt.mu.Lock()
+	h.githubExt.source, h.githubExt.machine, h.githubExt.token = "", "", ""
+	h.githubExt.mu.Unlock()
+}
+
+func (h *Manager) invalidateGitHubExtToken(tok string) {
+	h.githubExt.mu.Lock()
+	if h.githubExt.token == tok {
+		h.githubExt.source, h.githubExt.machine, h.githubExt.token = "", "", ""
+	}
+	h.githubExt.mu.Unlock()
+}
+
+// githubExtensionSettings reads the standalone GitHub extension's host and proxy configuration. When the extension
+// is registered in h.extensions.reg, its own saved config is authoritative (even when proxy was explicitly cleared).
+func (h *Manager) githubExtensionSettings(c connector.Connector) (host, proxy string) {
+	extID := "github"
+	if idConn, ok := c.(connector.IdentifiedConnector); ok {
+		if ident, ok := idConn.ExtensionIdentity(); ok && ident.Extension != "" {
+			extID = ident.Extension
+		}
+	}
+	if h.extensions != nil && h.extensions.reg != nil {
+		if p := h.extensions.reg.Snapshot(extID); p != nil {
+			saved, _ := h.extensions.reg.ConfigSnapshot(p)
+			var cfg struct {
+				Host  string `json:"host"`
+				Proxy string `json:"proxy"`
+			}
+			if len(saved) > 0 && json.Unmarshal(saved, &cfg) == nil {
+				return strings.TrimSpace(cfg.Host), strings.TrimSpace(cfg.Proxy)
+			}
+			return "", ""
+		}
+	}
+	if h.cfg != nil && h.cfg.GitHub != nil {
+		return strings.TrimSpace(h.cfg.GitHub.Auth.Host), strings.TrimSpace(h.cfg.GitHub.Proxy)
+	}
+	return "", ""
+}
+
+func (h *Manager) githubExtensionPublicHost(c connector.Connector) bool {
+	if !githubChecksPublicHost(c) {
+		return false
+	}
+	host, _ := h.githubExtensionSettings(c)
+	return host == "" || strings.EqualFold(host, "github.com")
+}
+
+func (h *Manager) githubExtensionAuth(ctx context.Context, c connector.Connector) (githubAuth, error) {
+	if ar, ok := c.(githubAuthReader); ok {
+		av, err := ar.Auth(ctx)
+		if err == nil && av.Source != "" {
+			return githubAuth{Source: av.Source, Machine: av.Machine}, nil
+		}
+		if ctx.Err() != nil {
+			return githubAuth{}, ctx.Err()
+		}
+	}
+	a, _ := h.githubChoice(ctx)
+	return a, nil
+}
+
+func (h *Manager) githubExtToken(ctx context.Context, auth githubAuth, forceRefresh bool) (tok string, cached, hasCred bool, err error) {
+	if !forceRefresh {
+		h.githubExt.mu.Lock()
+		if h.githubExt.token != "" && h.githubExt.source == auth.Source && h.githubExt.machine == auth.Machine {
+			tok = h.githubExt.token
+			h.githubExt.mu.Unlock()
+			return tok, true, true, nil
+		}
+		h.githubExt.mu.Unlock()
+	}
+	switch {
+	case auth.Source == githubwire.SourceMachine && auth.Machine != "":
+		tok, err = h.ghToken(auth.Machine)(ctx, "github.com")
+		if err != nil {
+			return "", false, true, err
+		}
+		h.githubExt.mu.Lock()
+		h.githubExt.source, h.githubExt.machine, h.githubExt.token = auth.Source, auth.Machine, tok
+		h.githubExt.mu.Unlock()
+		return tok, false, true, nil
+	default:
+		raw, err := h.secretsFor("github").Load(ctx)
+		if err != nil {
+			if errors.Is(err, errNoDatabase) {
+				return "", false, false, nil
+			}
+			return "", false, true, err
+		}
+		if len(raw) == 0 {
+			return "", false, false, nil
+		}
+		var sec struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(raw, &sec); err != nil {
+			return "", false, true, fmt.Errorf("invalid stored GitHub credential: %w", err)
+		}
+		tok = strings.TrimSpace(sec.Token)
+		if tok == "" {
+			return "", false, false, nil
+		}
+		h.githubExt.mu.Lock()
+		h.githubExt.source, h.githubExt.machine, h.githubExt.token = auth.Source, "", tok
+		h.githubExt.mu.Unlock()
+		return tok, false, true, nil
+	}
+}
+
+func (h *Manager) githubExtClient(proxy, apiRoot string) (*http.Client, error) {
+	parsed, err := url.Parse(apiRoot)
+	if err != nil || parsed.Host == "" {
+		return nil, fmt.Errorf("invalid GitHub API root")
+	}
+	targetHost := parsed.Host
+
+	h.githubExt.mu.Lock()
+	if h.githubExt.client != nil && h.githubExt.proxy == proxy && h.githubExt.targetHost == targetHost {
+		cl := h.githubExt.client
+		h.githubExt.mu.Unlock()
+		return cl, nil
+	}
+	h.githubExt.mu.Unlock()
+
+	cl, err := netproxy.Egress{Proxy: proxy}.HTTPClient(30 * time.Second)
+	if err != nil {
+		return nil, err
+	}
+	cl.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || !strings.EqualFold(req.URL.Host, targetHost) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+
+	h.githubExt.mu.Lock()
+	h.githubExt.proxy, h.githubExt.targetHost, h.githubExt.client = proxy, targetHost, cl
+	h.githubExt.mu.Unlock()
+	return cl, nil
+}
+
+func (h *Manager) githubExtAPIRoot() string {
+	h.githubExt.mu.Lock()
+	root := h.githubExt.apiRoot
+	h.githubExt.mu.Unlock()
+	if root != "" {
+		return strings.TrimRight(root, "/")
+	}
+	return "https://api.github.com"
+}
+
+func (h *Manager) githubExtensionGet(ctx context.Context, registered connector.Connector, path string, out any) (bool, error) {
+	if !h.githubExtensionPublicHost(registered) {
+		return false, nil
+	}
+	if _, ok := connector.As[connector.Accounts](registered); !ok {
+		return false, nil
+	}
+	status := connector.StatusOf(ctx, registered)
+	if status.State == connector.StateRateLimited {
+		detail := githubwire.Scrub(cmp.Or(strings.TrimSpace(status.Error), "rate limit"))
+		return true, fmt.Errorf("GitHub GET %s: 429 rate limited (%s)", path, detail)
+	}
+	if status.State != connector.StateOK {
+		return false, nil
+	}
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.ContainsAny(path, "\r\n") {
+		return true, fmt.Errorf("GitHub GET: invalid path %q", path)
+	}
+	auth, err := h.githubExtensionAuth(ctx, registered)
+	if err != nil {
+		return true, fmt.Errorf("GitHub GET %s: %s", path, githubwire.Scrub(err.Error()))
+	}
+	_, proxy := h.githubExtensionSettings(registered)
+	apiRoot := h.githubExtAPIRoot()
+	client, err := h.githubExtClient(proxy, apiRoot)
+	if err != nil {
+		return true, fmt.Errorf("GitHub GET %s: invalid proxy: %v", path, err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		tok, cached, hasCred, err := h.githubExtToken(ctx, auth, attempt > 0)
+		if err != nil {
+			return true, fmt.Errorf("GitHub GET %s: %s", path, githubwire.Scrub(err.Error()))
+		}
+		if !hasCred {
+			return false, nil
+		}
+		code, err := h.githubExtDoGet(ctx, client, apiRoot, path, tok, out)
+		if code == http.StatusUnauthorized {
+			h.invalidateGitHubExtToken(tok)
+			if attempt == 0 && cached {
+				continue
+			}
+		}
+		return true, err
+	}
+	return true, fmt.Errorf("GitHub GET %s: 401 token is not valid", path)
+}
+
+func (h *Manager) githubExtDoGet(ctx context.Context, client *http.Client, apiRoot, path, tok string, out any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiRoot+path, nil)
+	if err != nil {
+		return 0, fmt.Errorf("GitHub GET %s: %s", path, githubwire.Scrub(err.Error()))
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("User-Agent", "persona-hub")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("GitHub GET %s: %s", path, githubwire.Scrub(err.Error()))
+	}
+	defer resp.Body.Close()
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusUnauthorized {
+		var e struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(raw, &e)
+		return resp.StatusCode, fmt.Errorf("GitHub GET %s: 401 %s", path, githubwire.Scrub(cmp.Or(strings.TrimSpace(e.Message), "token is not valid")))
+	}
+	if resp.StatusCode >= 300 {
+		var e struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(raw, &e)
+		return resp.StatusCode, fmt.Errorf("GitHub GET %s: %d %s", path, resp.StatusCode, githubwire.Scrub(strings.TrimSpace(e.Message)))
+	}
+	if readErr != nil {
+		return resp.StatusCode, fmt.Errorf("GitHub GET %s: read response: %s", path, githubwire.Scrub(readErr.Error()))
+	}
+	if b, ok := out.(*[]byte); ok {
+		*b = raw
+	} else if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return resp.StatusCode, fmt.Errorf("GitHub GET %s: %v", path, err)
+		}
+	}
+	return resp.StatusCode, nil
 }

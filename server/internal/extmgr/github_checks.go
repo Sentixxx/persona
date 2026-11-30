@@ -44,7 +44,8 @@ func (h *Manager) PRChecks(ctx context.Context, repo string, number int) (github
 	return snapshot, c.PRChecksRateReset(), true, err
 }
 
-// GitHubConnected reports whether the built-in GitHub connector is enabled, signed in, and targeting github.com.
+// GitHubConnected reports whether the active GitHub connector (built-in or standalone extension) is enabled, signed in,
+// and targeting github.com, using local cached state only (zero remote calls).
 func (h *Manager) GitHubConnected(ctx context.Context) bool {
 	if !h.ready(ctx) || h.connectors == nil || !h.connectors.Enabled("github") {
 		return false
@@ -53,13 +54,22 @@ func (h *Manager) GitHubConnected(ctx context.Context) bool {
 	if registered == nil || !githubChecksPublicHost(registered) {
 		return false
 	}
-	c, builtin := registered.(githubwire.Connector)
-	return builtin && c.Status(ctx).State == connector.StateOK
+	if c, builtin := registered.(githubwire.Connector); builtin {
+		return c.Status(ctx).State == connector.StateOK
+	}
+	if !h.githubExtensionPublicHost(registered) {
+		return false
+	}
+	if _, ok := connector.As[connector.Accounts](registered); !ok {
+		return false
+	}
+	state := connector.StatusOf(ctx, registered).State
+	return state == connector.StateOK || state == connector.StateRateLimited
 }
 
-// GitHubGet reads path (a GitHub REST path) into out with the built-in GitHub connector, when it is enabled, signed in
-// and on github.com; ok false when there is none to read with (the caller reads some other way). The assistant's deploy
-// check uses it (assistant deploy_check.go, #3205).
+// GitHubGet reads path (a GitHub REST path) into out with the active GitHub connector (built-in or standalone
+// extension), when it is enabled, signed in and on github.com; ok false when there is none to read with (the caller
+// reads some other way). The assistant's deploy check uses it (assistant deploy_check.go, #3205).
 func (h *Manager) GitHubGet(ctx context.Context, path string, out any) (bool, error) {
 	if !h.ready(ctx) || h.connectors == nil || !h.connectors.Enabled("github") {
 		return false, nil
@@ -68,10 +78,12 @@ func (h *Manager) GitHubGet(ctx context.Context, path string, out any) (bool, er
 	if registered == nil || !githubChecksPublicHost(registered) {
 		return false, nil
 	}
-	c, builtin := registered.(githubwire.Connector)
-	if !builtin || c.Status(ctx).State != connector.StateOK {
-		return false, nil
+	if c, builtin := registered.(githubwire.Connector); builtin {
+		if c.Status(ctx).State != connector.StateOK {
+			return false, nil
+		}
+		_, err := c.Get(ctx, path, out)
+		return true, err
 	}
-	_, err := c.Get(ctx, path, out)
-	return true, err
+	return h.githubExtensionGet(ctx, registered, path, out)
 }

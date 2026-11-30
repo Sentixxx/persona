@@ -1651,8 +1651,11 @@ func (h *Manager) addExtensionConnector(ctx context.Context, c *proc.Conn, off b
 		return err
 	}
 	h.restoreConnectorPreferences(c, cs, readErr, ch)
-	if c.ID() == "github" && readErr == nil {
-		h.githubExtensionTaken(ctx, c, cs)
+	if c.ID() == "github" {
+		h.clearGitHubExtToken()
+		if readErr == nil {
+			h.githubExtensionTaken(ctx, c, cs)
+		}
 	}
 	return nil
 }
