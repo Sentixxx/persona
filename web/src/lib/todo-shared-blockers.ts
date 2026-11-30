@@ -3,9 +3,10 @@
 // supporting external blockers (PR/issue/external target) and internal prerequisite to-dos with readable titles.
 
 import { t } from "../i18n";
+import type { TodoSharedBlockerKind } from "./todo-board-wire";
 import type { Todo } from "./todos";
 
-export type SharedBlockerKind = "pull_request" | "issue" | "todo" | "external_target";
+export type SharedBlockerKind = TodoSharedBlockerKind;
 export type SharedBlockerTargetStatus = "open" | "done" | "cancelled" | "needs_you" | (string & {});
 
 export interface SharedBlocker {

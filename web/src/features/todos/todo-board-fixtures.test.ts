@@ -1,17 +1,23 @@
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { getState, refreshTodos, reset } from "../../lib/store";
 import {
+  TODO_DECISION_SUGGESTION_KINDS,
+  TODO_SHARED_BLOCKER_KINDS,
   parseTodoActiveBlockerKind,
   parseTodoBoardSectionKey,
   parseTodoRepoGateState,
   type TodoBoardRead,
   type TodoDecisionGroupsResponse,
+  type TodoDecisionSuggestionKind,
   type TodoPageMetadata,
   type TodoReadMetadata,
+  type TodoSharedBlockerKind,
   type TodoWriteDelta,
 } from "../../lib/todo-board-wire";
 import { parseTodoWaitTargetKind } from "../../lib/todo-wait-wire";
+import { ruleSuggestion, type RuleKind } from "../../lib/rule-suggestion";
+import { parseSharedBlockers, type SharedBlockerKind } from "../../lib/todo-shared-blockers";
 import { updateTodo, type Todo } from "../../lib/todos";
 import { fetchTodoDecisionGroups } from "./dialogs/decision-queue-api";
 import { boardSectionMap, consumeBoardStatusGroups, type BoardStatusConsumption } from "./board-consumer";
@@ -143,5 +149,32 @@ describe("shared to-do v2 wire fixtures", () => {
     expect(repoGateTone(row.repo_gate!.state)).toBe(expected.repo_gate_tone);
     expect(drawStatus().goalFold.triaged.sections.other.map(({ key }) => key)).toEqual([row.id]);
     expect(drawStatus().sectionOrder[0]).toBe(expected.section);
+  });
+
+  it("reuses generated kind types and keeps runtime guards aligned", () => {
+    expectTypeOf<RuleKind>().toEqualTypeOf<TodoDecisionSuggestionKind>();
+    expectTypeOf<SharedBlockerKind>().toEqualTypeOf<TodoSharedBlockerKind>();
+
+    for (const kind of TODO_DECISION_SUGGESTION_KINDS) {
+      expect(ruleSuggestion({ id: `rule_${kind}`, kind, text: "Rule" })?.kind).toBe(kind);
+    }
+    for (const kind of TODO_SHARED_BLOCKER_KINDS) {
+      expect(parseSharedBlockers([{
+        key: `shared:${kind}`,
+        kind,
+        label: "Shared target",
+        todo_ids: ["todo_a", "todo_b"],
+        count: 2,
+      }])[0]?.kind).toBe(kind);
+    }
+
+    expect(ruleSuggestion({ id: "rule_future", kind: "future_rule", text: "Rule" })).toBeUndefined();
+    expect(parseSharedBlockers([{
+      key: "shared:future",
+      kind: "future_blocker",
+      label: "Future",
+      todo_ids: ["todo_a", "todo_b"],
+      count: 2,
+    }])[0]?.kind).toBe("external_target");
   });
 });

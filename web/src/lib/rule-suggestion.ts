@@ -6,6 +6,7 @@
 // requests; the view is views/assistant/RuleSuggestionLine.tsx.
 import { t } from "../i18n";
 import { api, ApiError, credentialOwner, enc } from "./api";
+import type { TodoDecisionSuggestionKind } from "./todo-board-wire";
 
 /** What a suggested rule would cover; empty for `delegate`, whose setting is not per directory. */
 export interface RuleScope {
@@ -20,7 +21,7 @@ export interface RuleScope {
   quote?: string;
 }
 
-export type RuleKind = "plan_start" | "standing_authorization" | "delegate";
+export type RuleKind = TodoDecisionSuggestionKind;
 
 /** The line a card carries. `text` is the hub's sentence, in the request's language. */
 export interface RuleSuggestion {
