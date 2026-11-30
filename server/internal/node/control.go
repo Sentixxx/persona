@@ -361,12 +361,7 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 		if execution.ModelAliases != nil {
 			aliases = *execution.ModelAliases
 		}
-		requested := execution.Model
-		if nativeClaudeModel.MatchString(proto.TrimModelWindow(requested)) &&
-			!strings.EqualFold(proto.TrimModelWindow(requested), proto.TrimModelWindow(execution.ExplicitModel)) {
-			requested = ""
-		}
-		settings, modelArg, err = n.claudeModelAliasSettings(ctx, launcher, cwd, settings, aliases, requested)
+		settings, modelArg, err = n.claudeModelAliasSettings(ctx, launcher, cwd, settings, aliases, claudeAliasRequest(execution, managed, managedHere))
 		if err != nil {
 			return nil, err
 		}

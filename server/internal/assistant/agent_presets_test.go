@@ -68,15 +68,15 @@ func TestAgentStartsAnotherOnATier(t *testing.T) {
 	processMemA2A(t, s, st, s.a2aConfig(ctx), id)
 	waitFor(t, "the launch on the tier", func() bool { return len(startsOf(h.fakeHub)) == 1 })
 	if got := startsOf(h.fakeHub)[0]; got["launcher"] != "gateway" || got["model"] != "gw-big" || got["effort"] != "max" ||
-		got["speed"] != "fast" || got["permission_mode"] != "plan" {
-		t.Fatalf("the launch did not run the preset in plan: %v", got)
+		got["speed"] != "fast" || got["permission_mode"] != "plan" || got["explicit_model"] != "gw-big" {
+		t.Fatalf("the launch did not run the preset's model explicitly in plan: %v", got)
 	}
 
 	id = presetsTaskID(t, presetsCall(ctx, s, parent, "a2a_send",
 		`{"machine_id":"box","cwd":"/code/app","launcher":"codex","tier":"review","message_id":"m-own","text":"Review it with Codex."}`))
 	processMemA2A(t, s, st, s.a2aConfig(ctx), id)
 	waitFor(t, "the launch on its own launcher", func() bool { return len(startsOf(h.fakeHub)) == 2 })
-	if got := startsOf(h.fakeHub)[1]; got["launcher"] != "codex" || !unset(got["model"]) || !unset(got["speed"]) || got["permission_mode"] != "plan" {
+	if got := startsOf(h.fakeHub)[1]; got["launcher"] != "codex" || !unset(got["model"]) || !unset(got["explicit_model"]) || !unset(got["speed"]) || got["permission_mode"] != "plan" {
 		t.Fatalf("a launcher of the caller's own took from the tier: %v", got)
 	}
 
@@ -86,8 +86,9 @@ func TestAgentStartsAnotherOnATier(t *testing.T) {
 		t.Fatalf("dispatch_start on a tier: %s", resultText(res))
 	}
 	got := startsOf(h.fakeHub)[2]
-	if got["launcher"] != "gateway" || got["model"] != "gw-big" || got["effort"] != "max" || got["speed"] != "fast" {
-		t.Fatalf("dispatch_start did not run the preset: %v", got)
+	if got["launcher"] != "gateway" || got["model"] != "gw-big" || got["effort"] != "max" || got["speed"] != "fast" ||
+		got["explicit_model"] != "gw-big" {
+		t.Fatalf("dispatch_start did not run the preset's model explicitly: %v", got)
 	}
 	if got["permission_mode"] == "bypassPermissions" {
 		t.Fatalf("dispatch_start took the tier's permission mode: %v", got)

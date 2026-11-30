@@ -40,6 +40,24 @@ func nonClaudeDispatchModel(models ...string) string {
 	return "deepseek-chat"
 }
 
+// claudeAliasRequest is the model a Claude start with per-start alias settings asks for. A native Claude ID that only
+// came from a default (not named for this start) is dropped on a gateway that serves other models, so the start runs
+// the gateway's non-Claude dispatch model. A gateway whose own default model is a Claude ID serves Claude IDs: the
+// start keeps the one it was given, so a preset's model is never replaced with a dispatch model the gateway lacks.
+func claudeAliasRequest(execution modelExecution, managed proto.ManagedLauncher, managedHere bool) string {
+	requested := proto.TrimModelWindow(execution.Model)
+	if !nativeClaudeModel.MatchString(requested) || strings.EqualFold(requested, proto.TrimModelWindow(execution.ExplicitModel)) ||
+		managedHere && servesClaudeIDs(managed) {
+		return execution.Model
+	}
+	return ""
+}
+
+// servesClaudeIDs reports whether managed launcher l runs Claude model IDs: its own default model is one.
+func servesClaudeIDs(l proto.ManagedLauncher) bool {
+	return nativeClaudeModel.MatchString(proto.TrimModelWindow(l.Model))
+}
+
 func dispatchClaudeEnv(env map[string]any, aliases proto.ModelAliases, model string, defaults map[string]string) string {
 	get := func(key string) string {
 		value, _ := env[key].(string)

@@ -864,7 +864,8 @@ changes gateway accounting/enforcement.
 The other keys are `opus_model` and `fable_model`. For these starts and managed Claude gateway terminal starts,
 omitted aliases keep non-Claude launcher values, then use the non-Claude default model (`deepseek-chat` if none
 is configured). Claude Code's own refusal fallback is disabled. A concrete Claude ID can still be named explicitly
-for this start. Overrides cannot set arbitrary environment variables and do not change the shared launcher or
+for this start; a preset (tier) names its model this way on every start path, `dispatch_start` and `a2a_send` included,
+and a gateway whose own default model is a Claude ID keeps any Claude ID a start gives it rather than the non-Claude default. Overrides cannot set arbitrary environment variables and do not change the shared launcher or
 assistant model. Both the manager and the target node must support this option; a node without
 `session_start_model_aliases` is refused with `409 node_outdated` instead of starting on the launcher's models.
 To launch a Muster flow directly, pass the same object as `muster run --model-aliases '<json>'` instead.
