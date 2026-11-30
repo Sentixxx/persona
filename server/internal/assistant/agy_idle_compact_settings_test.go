@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,8 +118,9 @@ func TestAgyIdleCompactSettingsToolAndNodeConfig(t *testing.T) {
 	}
 	want := assistantwire.AgyIdleCompaction{
 		Enabled: true, IdleMinutes: 10, ContextTokens: 200_000, AssistantIdleMinutes: 30, AssistantContextTokens: 300_000,
+		MainCompactWindow: 400_000,
 	}
-	if got := connectedPolicy(); got != want {
+	if got := connectedPolicy(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("default agy_idle_compaction = %+v, want %+v", got, want)
 	}
 	off, minutes, tokens := false, 45, 450_000
@@ -125,7 +128,69 @@ func TestAgyIdleCompactSettingsToolAndNodeConfig(t *testing.T) {
 		v.IdleAutoCompact, v.IdleAutoCompactMinutes, v.IdleAutoCompactTokens = &off, &minutes, &tokens
 	})
 	want.AssistantOff, want.AssistantIdleMinutes, want.AssistantContextTokens = true, minutes, tokens
-	if got := connectedPolicy(); got != want {
+	if got := connectedPolicy(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("configured agy_idle_compaction = %+v, want %+v", got, want)
 	}
+}
+
+func TestAgyWarmCompactionConfigTracksActiveSessionAndSettings(t *testing.T) {
+	ctx := t.Context()
+	active := reloadSegment("two", 2, "agy-active", "agy", "agy", "active")
+	active.MachineID = "second"
+	s, _, _ := newMemLogicalFixture(t, active)
+	d := newFleetDevs()
+	d.add("server", "Computer")
+	d.add("second", "Second computer")
+	s.devs = d
+	s.directions.mu.Lock()
+	s.directions.loaded = true
+	s.directions.m = map[string]*direction{
+		"direction-outside": {Outside: &directionOutside{MachineID: "server", SessionID: "outside-agent"}},
+	}
+	s.directions.mu.Unlock()
+
+	setSettings(t, s, func(v *Settings) {
+		v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"
+		v.Leaders = []string{"lead", "direction-outside"}
+		v.BackgroundSupervisor = "background"
+	})
+	decode := func(raw json.RawMessage) *assistantwire.AgyIdleCompaction {
+		t.Helper()
+		var p struct {
+			Policy *assistantwire.AgyIdleCompaction `json:"agy_idle_compaction"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p.Policy
+	}
+	check := func(machine string, window int, sessions ...string) {
+		t.Helper()
+		matches := func(p *assistantwire.AgyIdleCompaction) bool {
+			return p != nil && p.MainCompactWindow == window && slices.Equal(p.MainCompactSessions, sessions)
+		}
+		waitFor(t, "live compaction policy for "+machine, func() bool {
+			for _, raw := range slices.Backward(d.callsTo(machine, "node.configure")) {
+				if p := decode(raw); p != nil {
+					return matches(p)
+				}
+			}
+			return false
+		})
+		call, ok := s.agyNodeConfigureCall(ctx, machine)
+		if !ok || !matches(decode(call.Params)) {
+			t.Fatalf("connect policy for %s = %s, want window %d, sessions %v", machine, call.Params, window, sessions)
+		}
+	}
+	check("server", 400_000, "lead")
+	check("second", 400_000, "agy-active")
+
+	window := 520_000
+	setSettings(t, s, func(v *Settings) { v.MainCompactWindow = &window })
+	check("second", 520_000, "agy-active")
+	setSettings(t, s, func(v *Settings) { v.Leaders = nil })
+	check("server", 520_000)
+	off := 0
+	setSettings(t, s, func(v *Settings) { v.MainCompactWindow = &off })
+	check("second", 0, "agy-active")
 }

@@ -37,13 +37,18 @@ func ReleaseTokensValid(t int) bool  { return t >= MinReleaseTokens && t <= MaxR
 // AssistantIdleMinutes and AssistantContextTokens are assistant.idle_auto_compact_minutes and _tokens. They are left out
 // while unset on the wire (an older manager): the node then keeps the same 30 minutes and 300,000 tokens the assistant
 // defaults to, never the task Agents' tighter ones, and an older node ignores them.
+//
+// MainCompactSessions names the current main and direction lead sessions on the receiving node. They can also compact
+// between turns at MainCompactWindow (assistant.main_compact_window). Zero or an omitted window disables this trigger.
 type AgyIdleCompaction struct {
-	Enabled                bool `json:"enabled"`
-	IdleMinutes            int  `json:"idle_minutes"`
-	ContextTokens          int  `json:"context_tokens"`
-	AssistantOff           bool `json:"assistant_off,omitempty"`
-	AssistantIdleMinutes   int  `json:"assistant_idle_minutes,omitempty"`
-	AssistantContextTokens int  `json:"assistant_context_tokens,omitempty"`
+	Enabled                bool     `json:"enabled"`
+	IdleMinutes            int      `json:"idle_minutes"`
+	ContextTokens          int      `json:"context_tokens"`
+	AssistantOff           bool     `json:"assistant_off,omitempty"`
+	AssistantIdleMinutes   int      `json:"assistant_idle_minutes,omitempty"`
+	AssistantContextTokens int      `json:"assistant_context_tokens,omitempty"`
+	MainCompactWindow      int      `json:"main_compact_window,omitempty"`
+	MainCompactSessions    []string `json:"main_compact_sessions,omitempty"`
 }
 
 // AgyIdleThresholds is what one session is held to: AgyIdleCompaction.For picks the assistant's or the task Agents'.

@@ -98,8 +98,8 @@ func (s *Service) agyIdleAutoCompactTokens(ctx context.Context) int {
 // agyIdleCompactionPolicy is what node.configure carries (agy_idle_compaction). The agy_idle_auto_compact_* settings
 // hold the task Agents to their thresholds; Antigravity assistant conversations (the main chat and the leaders' among
 // them) follow the assistant's own idle_auto_compact_* settings, as Claude Code main chats do (#17260), and the agy
-// switch still turns all of it off.
-func (s *Service) agyIdleCompactionPolicy(ctx context.Context) assistantwire.AgyIdleCompaction {
+// switch still turns all of it off. The main and lead chats also have a shorter trigger at main_compact_window.
+func (s *Service) agyIdleCompactionPolicy(ctx context.Context, cfg Settings) assistantwire.AgyIdleCompaction {
 	return assistantwire.AgyIdleCompaction{
 		Enabled:                s.agyIdleAutoCompact(ctx),
 		IdleMinutes:            s.agyIdleAutoCompactMinutes(ctx),
@@ -107,14 +107,63 @@ func (s *Service) agyIdleCompactionPolicy(ctx context.Context) assistantwire.Agy
 		AssistantOff:           !s.idleAutoCompact(ctx),
 		AssistantIdleMinutes:   s.idleAutoCompactMinutes(ctx),
 		AssistantContextTokens: s.idleAutoCompactTokens(ctx),
+		MainCompactWindow:      mainCompactWindowOf(cfg),
 	}
+}
+
+// agyMainCompactSessions places the main and direction lead conversations on the nodes that run their active
+// sessions. The broader model-following role also includes the background supervisor.
+func (s *Service) agyMainCompactSessions(ctx context.Context, cfg Settings) map[string][]string {
+	refs := s.leadSessions(ctx, cfg)
+	// Outside directions map a synthetic leader ID to an Agent. Only assistant leads qualify here.
+	refs = slices.DeleteFunc(refs, func(ref SessionRef) bool {
+		return ref.SessionID == cfg.BackgroundSupervisor || !slices.Contains(cfg.Leaders, ref.SessionID)
+	})
+	if cfg.Main != "" {
+		refs = append(refs, SessionRef{MachineID: cfg.mainRouteMachine(), SessionID: cfg.Main})
+	}
+	store, hasLogical := s.store().(logicalConversationStore)
+	byMachine := make(map[string][]string)
+	for _, ref := range refs {
+		if hasLogical {
+			c, err := store.LogicalConversation(ctx, ref.MachineID, ref.SessionID)
+			if err != nil {
+				continue
+			}
+			if c != nil {
+				active, ok := c.Active()
+				if c.Deleted || !ok {
+					continue
+				}
+				ref = SessionRef{MachineID: active.MachineID, SessionID: active.SessionID}
+			}
+		}
+		if ref.MachineID != "" && ref.SessionID != "" {
+			byMachine[ref.MachineID] = append(byMachine[ref.MachineID], ref.SessionID)
+		}
+	}
+	return byMachine
 }
 
 type agyNodeConfigPush struct {
 	mu          sync.Mutex
+	policyMu    sync.Mutex // serialize policy snapshots for connects and live updates
 	pushMu      sync.Mutex
-	lastPolicy  *assistantwire.AgyIdleCompaction
+	lastPolicy  map[string]string
 	pendingByID map[string][]string
+}
+
+func (b *agyNodeConfigPush) rememberPolicy(machine, policy string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.lastPolicy[machine] == policy {
+		return false
+	}
+	if b.lastPolicy == nil {
+		b.lastPolicy = make(map[string]string)
+	}
+	b.lastPolicy[machine] = policy
+	return true
 }
 
 func (s *Service) pendingInteractionSessionsFor(machine string) []string {
@@ -139,15 +188,24 @@ func (s *Service) pendingInteractionSessionsFor(machine string) []string {
 }
 
 func (s *Service) agyNodeConfigureCall(ctx context.Context, machine string) (devicewire.NodeCall, bool) {
-	policy := s.agyIdleCompactionPolicy(ctx)
+	s.agyNodePush.policyMu.Lock()
+	defer s.agyNodePush.policyMu.Unlock()
+	cfg := s.settings(ctx)
+	policy := s.agyIdleCompactionPolicy(ctx, cfg)
+	policy.MainCompactSessions = s.agyMainCompactSessions(ctx, cfg)[machine]
+	encoded, err := json.Marshal(policy)
+	if err != nil {
+		return devicewire.NodeCall{}, false
+	}
 	pending := s.pendingInteractionSessionsFor(machine)
 	raw, err := json.Marshal(map[string]any{
-		"agy_idle_compaction":          policy,
+		"agy_idle_compaction":          json.RawMessage(encoded),
 		"pending_interaction_sessions": pending,
 	})
 	if err != nil {
 		return devicewire.NodeCall{}, false
 	}
+	s.agyNodePush.rememberPolicy(machine, string(encoded))
 	s.agyNodePush.mu.Lock()
 	if s.agyNodePush.pendingByID == nil {
 		s.agyNodePush.pendingByID = map[string][]string{}
@@ -162,31 +220,46 @@ func (s *Service) syncAgyIdleCompactionToNodes(ctx context.Context) {
 	if d == nil {
 		return
 	}
-	policy := s.agyIdleCompactionPolicy(ctx)
-	s.agyNodePush.mu.Lock()
-	if s.agyNodePush.lastPolicy != nil && *s.agyNodePush.lastPolicy == policy {
-		s.agyNodePush.mu.Unlock()
-		return
-	}
-	pCopy := policy
-	s.agyNodePush.lastPolicy = &pCopy
-	s.agyNodePush.mu.Unlock()
-	raw, err := json.Marshal(map[string]any{"agy_idle_compaction": policy})
-	if err != nil {
-		return
-	}
+	s.agyNodePush.policyMu.Lock()
+	defer s.agyNodePush.policyMu.Unlock()
+	cfg := s.settings(ctx)
+	policy := s.agyIdleCompactionPolicy(ctx, cfg)
+	sessions := s.agyMainCompactSessions(ctx, cfg)
 	for _, m := range d.List() {
 		if !m.Online || s.machinePending(ctx, m.ID) {
 			continue
 		}
-		machineID := m.ID
+		policy.MainCompactSessions = sessions[m.ID]
+		encoded, err := json.Marshal(policy)
+		if err != nil {
+			continue
+		}
+		raw, err := json.Marshal(map[string]json.RawMessage{"agy_idle_compaction": encoded})
+		if err != nil {
+			continue
+		}
+		key := string(encoded)
+		if !s.agyNodePush.rememberPolicy(m.ID, key) {
+			continue
+		}
 		go func() {
 			s.agyNodePush.pushMu.Lock()
 			defer s.agyNodePush.pushMu.Unlock()
+			s.agyNodePush.mu.Lock()
+			current := s.agyNodePush.lastPolicy[m.ID] == key
+			s.agyNodePush.mu.Unlock()
+			if !current {
+				return
+			}
 			cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			if _, err := d.CallNode(cctx, machineID, "node.configure", raw); err != nil {
-				s.logf("[%s] agy idle compaction configure: %v", machineID, err)
+			if _, err := d.CallNode(cctx, m.ID, "node.configure", raw); err != nil {
+				s.agyNodePush.mu.Lock()
+				if s.agyNodePush.lastPolicy[m.ID] == key {
+					delete(s.agyNodePush.lastPolicy, m.ID)
+				}
+				s.agyNodePush.mu.Unlock()
+				s.logf("[%s] agy idle compaction configure: %v", m.ID, err)
 			}
 		}()
 	}

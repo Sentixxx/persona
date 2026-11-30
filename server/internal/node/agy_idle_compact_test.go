@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -58,7 +59,9 @@ func pushAgyRow(t *testing.T, n *Node, host *fakeRuntime, rows ...proto.Session)
 
 // agyIdleReadyNow is agyIdleReady with the thresholds the node holds row's session to.
 func agyIdleReadyNow(n *Node, h *runtimeConn, row proto.Session, now time.Time) (time.Duration, bool) {
-	return n.agyIdleReady(h, row, n.agyIdleCompactionPolicy().For(n.agyIdleAssistant(row.SessionID)), now)
+	limits := n.agyIdleLimits(n.agyIdleCompactionPolicy(), row.SessionID, false)
+	match := n.agyIdleReady(h, row, limits, now, true)
+	return match.idleFor, match.threshold != 0
 }
 
 // sameAgyIdleThresholds holds assistant conversations to the task Agents' default thresholds, so a test of the
@@ -799,7 +802,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshotAndClockRollback(
 		t.Fatalf("stale snapshot reverted st.host to %v, want h2 (%v)", ownerAfterStaleSnap, h2)
 	}
 	// Non-owner h1 still has rowS1 in h1.sessions, so h1.row(s1) is true; runAgyIdleCompaction must refuse it.
-	n.runAgyIdleCompaction(t.Context(), h1, s1, 240_000, 15*time.Minute)
+	n.runAgyIdleCompaction(t.Context(), h1, s1)
 	if sends := host1.got("session.send"); len(sends) != 0 {
 		t.Fatalf("non-owner companion unexpectedly received /compact: %s", sends)
 	}
@@ -820,7 +823,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshotAndClockRollback(
 		SessionID: s2, Cwd: cwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 240_000, UpdatedAt: base,
 	})
 	h3Old := n.runtimes.ownerOf(s2)
-	n.markAgyIdleAttempt(h3Old, s2, clock.get())
+	n.markAgyIdleAttempt(h3Old, s2, clock.get(), false)
 	// Replacement connection says hello with the same runtime+instance -> supersedes host3Old before pushing sessions.
 	host3New := dialRuntime(t, n, hello3)
 	waitFor(t, "host3Old removed while host3New has not listed sessions yet", func() bool {
@@ -861,7 +864,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshotAndClockRollback(
 	hClosed.ready = true
 	hClosed.mu.Unlock()
 	n.runtimes.setSessions(hClosed, []proto.Session{{SessionID: s3, Cwd: cwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 240_000}})
-	n.markAgyIdleAttempt(hClosed, s3, clock.get())
+	n.markAgyIdleAttempt(hClosed, s3, clock.get(), false)
 	// Sweep while hClosed.peer is closed but reg.remove(hClosed) has not run yet (ownerOf(s3) == hClosed).
 	n.sweepAgyIdleCompactions(t.Context(), clock.get())
 	n.agyIdleMu.Lock()
@@ -871,7 +874,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshotAndClockRollback(
 		t.Fatalf("sweep wiped latch during peer.Close()->reg.remove failover window: %+v", stClosing)
 	}
 	// Also verify closed hClosed cannot execute runAgyIdleCompaction.
-	n.runAgyIdleCompaction(t.Context(), hClosed, s3, 240_000, 15*time.Minute)
+	n.runAgyIdleCompaction(t.Context(), hClosed, s3)
 	n.runtimes.remove(hClosed)
 	// After remove(hClosed), s3 is truly unowned -> sweep prunes it.
 	n.sweepAgyIdleCompactions(t.Context(), clock.get())
@@ -903,7 +906,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshotAndClockRollback(
 	n.agyIdleMu.Unlock()
 	staleCand := agyIdlePruneCandidate{id: toctouID, host: h1, state: orig, gen: orig.gen}
 	// Same pointer mutated (gen bumped by markAgyIdleAttempt) must NOT be deleted by stale candidate.
-	n.markAgyIdleAttempt(h1, toctouID, clock.get())
+	n.markAgyIdleAttempt(h1, toctouID, clock.get(), false)
 	n.deleteAgyIdleCandidates([]agyIdlePruneCandidate{staleCand})
 	n.agyIdleMu.Lock()
 	afterGenBump := n.agyIdleSessions[toctouID]
@@ -939,25 +942,26 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshotAndClockRollback(
 	n.agyIdleMu.Lock()
 	n.agyIdleSessions[s1] = &agyIdleState{host: h1, gen: 1}
 	n.agyIdleMu.Unlock()
-	tok1, prevAtt1, prevLast1 := n.markAgyIdleAttempt(h1, s1, clock.get())
+	attempt := n.markAgyIdleAttempt(h1, s1, clock.get(), true)
 	// h2 (current owner) updates st.host to h2 before h1's failure callback runs.
-	n.updateAgyIdleState(h2, proto.Session{SessionID: s1, Cwd: cwd, Status: proto.StatusDone, Rev: 5, ContextTokens: 240_000, UpdatedAt: base}, true, 200_000, clock.get())
-	n.recordAgyIdleFailure(h1, s1, clock.get(), tok1, prevAtt1, prevLast1)
+	limits := n.agyIdleLimits(n.agyIdleCompactionPolicy(), s1, false)
+	n.updateAgyIdleState(h2, proto.Session{SessionID: s1, Cwd: cwd, Status: proto.StatusDone, Rev: 5, ContextTokens: 240_000, UpdatedAt: base}, true, limits, clock.get())
+	n.recordAgyIdleFailure(h1, s1, clock.get(), attempt)
 	n.agyIdleMu.Lock()
 	stRestored := *n.agyIdleSessions[s1]
 	n.agyIdleMu.Unlock()
-	if stRestored.host != h2 || stRestored.attempted || !stRestored.lastAttempt.IsZero() || stRestored.attemptToken != 0 {
+	if stRestored.host != h2 || stRestored.attempted || !stRestored.lastAttempt.IsZero() || stRestored.attemptToken != 0 || stRestored.warmAttempt {
 		t.Fatalf("stale-owner failure after host takeover did not roll back cleanly: %+v", stRestored)
 	}
 
-	tokOld, prevAttOld, prevLastOld := n.markAgyIdleAttempt(h1, s1, clock.get())
+	oldAttempt := n.markAgyIdleAttempt(h1, s1, clock.get(), true)
 	tNew := clock.get().Add(time.Minute)
-	tokNew, _, _ := n.markAgyIdleAttempt(h2, s1, tNew)
-	n.recordAgyIdleFailure(h1, s1, tNew.Add(time.Second), tokOld, prevAttOld, prevLastOld)
+	newAttempt := n.markAgyIdleAttempt(h2, s1, tNew, false)
+	n.recordAgyIdleFailure(h1, s1, tNew.Add(time.Second), oldAttempt)
 	n.agyIdleMu.Lock()
 	stNewAttempt := *n.agyIdleSessions[s1]
 	n.agyIdleMu.Unlock()
-	if stNewAttempt.host != h2 || !stNewAttempt.attempted || !stNewAttempt.lastAttempt.Equal(tNew) || stNewAttempt.attemptToken != tokNew {
+	if stNewAttempt.host != h2 || !stNewAttempt.attempted || !stNewAttempt.lastAttempt.Equal(tNew) || stNewAttempt.attemptToken != newAttempt.token || stNewAttempt.warmAttempt {
 		t.Fatalf("stale-owner late failure clobbered newer owner attempt: %+v", stNewAttempt)
 	}
 }
@@ -976,6 +980,10 @@ func TestAgyIdleAutoCompactAssistantFollowsAssistantSettings(t *testing.T) {
 	n.state.put(mainID, sessionState{Launcher: "agy", Cwd: assistantCwd, IsMain: true})
 	n.state.put(leaderID, sessionState{Launcher: "agy", Cwd: assistantCwd})
 	n.state.put(taskID, sessionState{Launcher: "agy", Cwd: filepath.Join(n.home, "proj")})
+	policy := assistantwire.DefaultAgyIdleCompaction()
+	policy.MainCompactWindow = 400_000
+	policy.MainCompactSessions = []string{mainID, leaderID}
+	n.setAgyIdleCompaction(policy)
 	rows := func(rev int64, assistantTokens, taskTokens int32, at time.Time) []proto.Session {
 		return []proto.Session{
 			{SessionID: mainID, Cwd: assistantCwd, Status: proto.StatusDone, Rev: rev, ContextTokens: assistantTokens, UpdatedAt: at},
@@ -1000,7 +1008,6 @@ func TestAgyIdleAutoCompactAssistantFollowsAssistantSettings(t *testing.T) {
 		return out
 	}
 
-	policy := n.agyIdleCompactionPolicy()
 	if got := policy.For(n.agyIdleAssistant(mainID)); !got.Enabled || got.IdleMinutes != 30 || got.ContextTokens != 300_000 {
 		t.Fatalf("main chat thresholds = %+v, want on, 30 minutes, 300000 tokens", got)
 	}
@@ -1111,6 +1118,7 @@ func TestAgyIdleAutoCompactAssistantSettingsFromConfigure(t *testing.T) {
 	if _, ready := agyIdleReadyNow(n, h, mainRow, clock.get()); !ready {
 		t.Fatal("main chat should compact at its configured 15 minutes / 150,000 tokens")
 	}
+	n.markAgyIdleAttempt(h, mainID, clock.get(), false)
 	if _, ready := agyIdleReadyNow(n, h, routineRow, clock.get()); !ready {
 		t.Fatal("scheduled assistant chat should become ready at the configured assistant thresholds")
 	}
@@ -1134,6 +1142,207 @@ func TestAgyIdleAutoCompactAssistantSettingsFromConfigure(t *testing.T) {
 	configure(assistantwire.AgyIdleCompaction{Enabled: true, IdleMinutes: 10, ContextTokens: 200_000})
 	if got := n.agyIdleCompactionPolicy().For(n.agyIdleAssistant(mainID)); !got.Enabled || got.IdleMinutes != 30 || got.ContextTokens != 300_000 {
 		t.Fatalf("main chat thresholds from an older manager = %+v, want on, 30 minutes, 300000 tokens", got)
+	}
+	n.observeAgySessions(h, []proto.Session{mainRow, taskRow, routineRow})
+	n.agyIdleMu.Lock()
+	latched := n.agyIdleSessions[mainID].attempted
+	n.agyIdleMu.Unlock()
+	if latched {
+		t.Fatal("raising the backstop threshold above the current context should clear its attempt latch")
+	}
+}
+
+func TestAgyWarmCompactionSweepsOnlyMainAndDirectionLead(t *testing.T) {
+	base := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	n, host, _ := runtimeCompactFixture(t)
+	clock := setAgyIdleClock(n, base)
+	main := runtimeCompactTestID
+	lead := "agy-66666666-7777-8888-9999-aaaaaaaaaaaa"
+	background := "agy-77777777-8888-9999-aaaa-bbbbbbbbbbbb"
+	task := "agy-88888888-9999-aaaa-bbbb-cccccccccccc"
+	rows := []proto.Session{
+		{SessionID: main, Status: proto.StatusWorking, ContextTokens: 399_999},
+		{SessionID: lead, Status: proto.StatusWorking, ContextTokens: 400_000},
+		{SessionID: background, Status: proto.StatusDone, ContextTokens: 400_000},
+		{SessionID: task, Status: proto.StatusDone, ContextTokens: 400_000},
+	}
+	for i := range rows {
+		row := &rows[i]
+		row.Cwd = filepath.Join(n.home, "project", row.SessionID)
+		row.Rev, row.UpdatedAt = 2, base
+		n.state.put(row.SessionID, sessionState{Launcher: "agy", Cwd: row.Cwd, RuntimeAssistant: row.SessionID != task,
+			FollowsSetting: row.SessionID == lead || row.SessionID == background})
+	}
+	configure := func(p assistantwire.AgyIdleCompaction) {
+		t.Helper()
+		if _, err := nodeCall(t, n, "node.configure", map[string]any{"agy_idle_compaction": p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policy := assistantwire.DefaultAgyIdleCompaction()
+	policy.MainCompactWindow = 400_000
+	policy.MainCompactSessions = []string{main, lead}
+	configure(policy)
+	pushAgyRow(t, n, host, rows...)
+	owner := n.runtimes.ownerOf(main)
+	ready := func(row proto.Session, at time.Time) bool {
+		_, ok := agyIdleReadyNow(n, owner, row, at)
+		return ok
+	}
+	if ready(rows[1], base.Add(time.Minute)) {
+		t.Fatal("running leader was eligible for warm compaction")
+	}
+	settled := base.Add(time.Minute)
+	clock.set(settled)
+	for i := range rows[:2] {
+		rows[i].Status, rows[i].Rev, rows[i].UpdatedAt = proto.StatusDone, 3, settled
+	}
+	pushAgyRow(t, n, host, rows...)
+	// Observe the safe transition before advancing the clock, even if the session list was published first.
+	for _, row := range rows[:2] {
+		if ready(row, settled) {
+			t.Fatalf("%s was eligible on the turn's settling update", row.SessionID)
+		}
+	}
+	atGrace := settled.Add(time.Minute)
+	if ready(rows[0], atGrace) || ready(rows[1], atGrace.Add(-time.Second)) {
+		t.Fatal("warm compaction started below the context threshold or before a minute of safe idle")
+	}
+	// Usage may arrive in a later export of the same completed turn.
+	rows[0].ContextTokens = 400_000
+	pushAgyRow(t, n, host, rows...)
+	clock.set(atGrace)
+	for _, disabled := range []assistantwire.AgyIdleCompaction{
+		{Enabled: false, MainCompactWindow: 400_000, MainCompactSessions: []string{main, lead}},
+		{Enabled: true, AssistantOff: true, MainCompactWindow: 400_000, MainCompactSessions: []string{main, lead}},
+		{Enabled: true, MainCompactSessions: []string{main, lead}},
+		{Enabled: true}, // Older manager policy.
+	} {
+		configure(disabled)
+		if ready(rows[0], atGrace) || ready(rows[1], atGrace) {
+			t.Fatalf("warm compaction stayed eligible with policy %+v", disabled)
+		}
+	}
+	configure(policy)
+	for _, row := range rows[2:] {
+		if ready(row, atGrace) {
+			t.Fatalf("unregistered session %s eligible for warm compaction", row.SessionID)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := n.agyIdleCompactBeforeInput(ctx, owner, main, "next message", nil, true, false); err != nil || len(host.got("session.send")) != 0 {
+		t.Fatalf("the short grace must not start a pre-input compaction: %v, %s", err, host.got("session.send"))
+	}
+	n.sweepAgyIdleCompactions(t.Context(), atGrace)
+	waitFor(t, "main and lead warm compactions", func() bool { return len(host.got("session.send")) == 2 })
+	want := map[string]bool{main: true, lead: true}
+	for _, raw := range host.got("session.send") {
+		var p struct {
+			SessionID string `json:"session_id"`
+			Text      string `json:"text"`
+			Assistant bool   `json:"assistant"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil || !p.Assistant || p.Text != "/compact" || !want[p.SessionID] {
+			t.Fatalf("unexpected compaction call %s (%v)", raw, err)
+		}
+		delete(want, p.SessionID)
+		if c := n.runtimes.activeCompaction(p.SessionID); c == nil || !c.silent {
+			t.Fatalf("%s compaction is not silent: %+v", p.SessionID, c)
+		}
+	}
+	for i := range rows[:2] {
+		rows[i].ContextTokens, rows[i].Rev, rows[i].UpdatedAt = 350_000, 4, atGrace
+	}
+	pushAgyRow(t, n, host, rows...)
+	waitFor(t, "context below the soft threshold rearms both sessions", func() bool {
+		n.agyIdleMu.Lock()
+		defer n.agyIdleMu.Unlock()
+		return n.agyIdleInFlight == 0 && !n.agyIdleSessions[main].attempted && !n.agyIdleSessions[lead].attempted
+	})
+}
+
+func TestAgyWarmCompactionRequiresRecentAndContinuousSafeIdle(t *testing.T) {
+	base := time.Date(2026, 11, 30, 11, 0, 0, 0, time.UTC)
+	n, host, _ := runtimeCompactFixture(t)
+	setAgyIdleClock(n, base)
+	id := runtimeCompactTestID
+	cwd := filepath.Join(n.home, "project")
+	n.state.put(id, sessionState{Launcher: "agy", Cwd: cwd})
+	n.setAgyIdleCompaction(assistantwire.AgyIdleCompaction{
+		Enabled: true, MainCompactWindow: 150_000, MainCompactSessions: []string{id},
+	})
+	row := proto.Session{SessionID: id, Cwd: cwd, Status: proto.StatusDone, Rev: 2, ContextTokens: 150_000, UpdatedAt: base}
+	n.setPendingInteractionSessions([]string{id})
+	pushAgyRow(t, n, host, row)
+	waitFor(t, "guarded row observed", func() bool {
+		n.agyIdleMu.Lock()
+		defer n.agyIdleMu.Unlock()
+		st := n.agyIdleSessions[id]
+		return st != nil && st.lastRowTime.Equal(base) && st.safeIdleSince.IsZero()
+	})
+	owner := n.runtimes.ownerOf(id)
+	ready := func(at time.Duration) bool {
+		_, ready := agyIdleReadyNow(n, owner, row, base.Add(at))
+		return ready
+	}
+	if ready(time.Minute) {
+		t.Fatal("compaction was eligible while a hub interaction was pending")
+	}
+	n.setPendingInteractionSessions(nil)
+	if ready(time.Minute) || ready(2*time.Minute-time.Second) {
+		t.Fatal("clearing a guard must start a full safe-idle grace even with a recent row timestamp")
+	}
+	if !ready(2 * time.Minute) {
+		t.Fatal("the configured soft threshold should work below the backstop's token threshold")
+	}
+	if ready(agyWarmCompactMaxAge + time.Second) {
+		t.Fatal("a stale turn should wait for the idle backstop")
+	}
+}
+
+func TestAgyWarmCompactionSharesBackoffWithIdleBackstop(t *testing.T) {
+	base := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	n, host, _ := runtimeCompactFixture(t)
+	clock := setAgyIdleClock(n, base)
+	id := runtimeCompactTestID
+	cwd := filepath.Join(n.home, "project")
+	n.state.put(id, sessionState{Launcher: "agy", Cwd: cwd, RuntimeAssistant: true})
+	n.setAgyIdleCompaction(assistantwire.AgyIdleCompaction{
+		Enabled: true, AssistantIdleMinutes: 2, MainCompactWindow: 400_000, MainCompactSessions: []string{id},
+	})
+	row := proto.Session{SessionID: id, Cwd: cwd, Status: proto.StatusDone, Rev: 2, ContextTokens: 400_000, UpdatedAt: base}
+	pushAgyRow(t, n, host, row)
+	owner := n.runtimes.ownerOf(id)
+	if _, ready := agyIdleReadyNow(n, owner, row, base); ready {
+		t.Fatal("compaction was eligible before the grace elapsed")
+	}
+	host.mu.Lock()
+	host.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.send" {
+			return nil, &rpc.Error{Code: "failed", Message: "Antigravity conversation operation timed out"}
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	host.mu.Unlock()
+	for _, check := range []struct {
+		at   time.Duration
+		want int
+	}{
+		{time.Minute, 1}, // Warm attempt, before the backstop becomes eligible.
+		{6*time.Minute - time.Second, 1},
+		{6 * time.Minute, 2}, // The backstop may retry after the shared five-minute cooldown.
+		{16*time.Minute - time.Second, 2},
+		{16 * time.Minute, 3},
+	} {
+		clock.set(base.Add(check.at))
+		if !n.tryAcquireAgyIdleSlot() {
+			t.Fatal("failed to reserve a slot")
+		}
+		n.runAgyIdleCompaction(t.Context(), owner, id)
+		if got := len(host.got("session.send")); got != check.want {
+			t.Fatalf("at %s got %d compaction attempts, want %d", check.at, got, check.want)
+		}
 	}
 }
 
@@ -1168,7 +1377,7 @@ func TestAgyIdleAutoCompactFailedStartsBackOff(t *testing.T) {
 			t.Fatal("failed to reserve a sweep slot for the compaction attempt")
 		}
 		// Run the sweep's worker synchronously so the failure uses this exact clock reading.
-		n.runAgyIdleCompaction(t.Context(), h, taskID, int(row.ContextTokens), at.Sub(row.UpdatedAt))
+		n.runAgyIdleCompaction(t.Context(), h, taskID)
 		if got := len(host.got("session.send")); got != want {
 			t.Fatalf("compaction attempts at %s after start = %d, want %d", at.Sub(base), got, want)
 		}
@@ -1246,6 +1455,18 @@ func TestAgyIdleAutoCompactSweepCapsConcurrency(t *testing.T) {
 		}
 		started[p.SessionID] = true
 	}
+	for _, id := range ids {
+		if started[id] {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		err := n.agyIdleCompactBeforeInput(ctx, n.runtimes.ownerOf(id), id, "next message", nil, false, false)
+		cancel()
+		if err != nil || len(host.got("session.send")) != agyIdleCompactMaxConcurrent {
+			t.Fatalf("pre-input compaction used a slot beyond the node's cap: %v, %s", err, host.got("session.send"))
+		}
+		break
+	}
 	for i := range rows {
 		if started[rows[i].SessionID] {
 			rows[i].Rev = 2
@@ -1321,7 +1542,7 @@ func TestAgyIdleAutoCompactPermanentUnreadableSkipsUntilActivityOrReset(t *testi
 				if !n.tryAcquireAgyIdleSlot() {
 					t.Fatal("failed to reserve sweep slot")
 				}
-				n.runAgyIdleCompaction(t.Context(), h, taskID, int(row.ContextTokens), at.Sub(row.UpdatedAt))
+				n.runAgyIdleCompaction(t.Context(), h, taskID)
 				if got := len(host.got("session.send")); got != want {
 					t.Fatalf("compaction attempts at +%s = %d, want %d", at.Sub(base), got, want)
 				}
@@ -1394,7 +1615,7 @@ func TestAgyIdleAutoCompactPermanentUnreadableSurvivesNodeRestart(t *testing.T) 
 	if !n1.tryAcquireAgyIdleSlot() {
 		t.Fatal("failed to reserve sweep slot on node1")
 	}
-	n1.runAgyIdleCompaction(t.Context(), n1.runtimes.ownerOf(taskID), taskID, int(row.ContextTokens), time.Minute)
+	n1.runAgyIdleCompaction(t.Context(), n1.runtimes.ownerOf(taskID), taskID)
 	if got := len(host1.got("session.send")); got != 1 {
 		t.Fatalf("node1 attempts = %d, want 1", got)
 	}

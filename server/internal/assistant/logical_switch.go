@@ -895,6 +895,9 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 			s.sealLogicalSource(ctx, source, retiredEpoch+1)
 		}
 		s.logicalRebind(ctx, c)
+		if c != nil && s.supervises(ctx, c.SessionID) {
+			s.syncAgyIdleCompactionToNodes(ctx)
+		}
 	}
 	if c == nil {
 		return nil
