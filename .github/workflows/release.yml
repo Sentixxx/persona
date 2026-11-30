@@ -526,7 +526,7 @@ jobs:
           assert info.get("isPrerelease") is True and info.get("isDraft") is False, "beta-channel must remain a published prerelease"
           PY
           else
-            gh release create beta-channel --repo "$GH_REPO" --prerelease --latest=false --title "Persona beta updates" --notes "The beta-channel pointer only. Binaries remain on immutable versioned prereleases."
+            gh release create beta-channel --repo "$GH_REPO" --prerelease --title "Persona beta updates" --notes "The beta-channel pointer only. Binaries remain on immutable versioned prereleases."
           fi
 
           base_args=()

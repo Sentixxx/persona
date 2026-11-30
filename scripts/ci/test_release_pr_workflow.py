@@ -410,13 +410,96 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('release-publish owns its exact artifacts', text)
         self.assertIn('for name in VERSION SHA256SUMS android.json latest.json', PUBLISH.read_text())
 
+    def test_darwin_sign_gate_checks_only_secret_presence_and_skips_gracefully(self):
+        required_secrets = (
+            "MAC_CSC_LINK",
+            "MAC_CSC_KEY_PASSWORD",
+            "APPLE_API_KEY",
+            "APPLE_API_KEY_ID",
+            "APPLE_API_ISSUER",
+        )
+        gate_job = self.publish["jobs"]["darwin-sign-gate"]
+        self.assertEqual(gate_job["needs"], ["source", "authorize"])
+        self.assertEqual(gate_job["runs-on"], "ubuntu-latest")
+        self.assertEqual(gate_job["timeout-minutes"], "5")
+        self.assertEqual(gate_job["environment"], "persona-desktop-release")
+        self.assertEqual(gate_job["outputs"], {"enabled": "${{ steps.gate.outputs.enabled }}"})
+        self.assertEqual(len(gate_job["steps"]), 1)
+
+        gate_step = gate_job["steps"][0]
+        self.assertEqual(gate_step["id"], "gate")
+        self.assertEqual(
+            gate_step["env"],
+            {f"HAS_{name}": f"${{{{ secrets.{name} != '' }}}}" for name in required_secrets},
+        )
+        gate_yaml = PUBLISH.read_text().split("\n  darwin-sign-gate:\n", 1)[1].split("\n  darwin-sign:\n", 1)[0]
+        for line in gate_yaml.splitlines():
+            if "secrets." in line:
+                self.assertRegex(line, r"^\s+HAS_[A-Z_]+: \$\{\{ secrets\.[A-Z_]+ != '' \}\}$")
+
+        def run_gate(present_flags):
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory, "github-output")
+                summary = Path(directory, "github-summary")
+                env = {
+                    "PATH": os.environ["PATH"],
+                    "GITHUB_OUTPUT": str(output),
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                    **present_flags,
+                }
+                result = subprocess.run(
+                    ["bash", "-c", gate_step["run"]],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                return outputs, result.stdout, summary.read_text()
+
+        outputs, stdout, summary = run_gate({f"HAS_{name}": "true" for name in required_secrets})
+        enabled_msg = "Darwin CLI signing enabled: persona-desktop-release credentials configured."
+        self.assertEqual(outputs, {"enabled": "true"})
+        self.assertIn(f"::notice title=Darwin CLI signing::{enabled_msg}", stdout)
+        self.assertIn(enabled_msg, summary)
+
+        for label, flags in (
+            ("all-false", {f"HAS_{name}": "false" for name in required_secrets}),
+            ("all-unset", {}),
+        ):
+            with self.subTest(case=label):
+                outputs, stdout, summary = run_gate(flags)
+                skipped_all = (
+                    "Darwin CLI signing skipped: Environment secrets not configured: "
+                    + " ".join(required_secrets)
+                    + "."
+                )
+                self.assertEqual(outputs, {"enabled": "false"})
+                self.assertIn(f"::notice title=Darwin CLI signing::{skipped_all}", stdout)
+                self.assertIn(skipped_all, summary)
+
+        for absent in required_secrets:
+            with self.subTest(absent=absent):
+                flags = {
+                    f"HAS_{name}": ("false" if name == absent else "true")
+                    for name in required_secrets
+                }
+                outputs, stdout, summary = run_gate(flags)
+                skipped_one = f"Darwin CLI signing skipped: Environment secrets not configured: {absent}."
+                self.assertEqual(outputs, {"enabled": "false"})
+                self.assertIn(f"::notice title=Darwin CLI signing::{skipped_one}", stdout)
+                self.assertIn(skipped_one, summary)
+
     def test_formal_release_pr_signs_darwin_clis_in_protected_darwin_sign_job(self):
         pr_cli_web = self.pr["jobs"]["cli-web"]
         self.assertNotIn("environment", pr_cli_web)
         self.assertNotIn("secrets.", str(pr_cli_web))
 
         darwin_sign = self.publish["jobs"]["darwin-sign"]
-        self.assertEqual(darwin_sign["needs"], ["source", "authorize"])
+        self.assertEqual(darwin_sign["needs"], ["source", "authorize", "darwin-sign-gate"])
+        self.assertEqual(darwin_sign["if"], "needs.darwin-sign-gate.outputs.enabled == 'true'")
         self.assertEqual(darwin_sign["environment"], "persona-desktop-release")
         self.assertEqual(darwin_sign["runs-on"], "macos-latest")
 
@@ -446,11 +529,30 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(steps.index(rebind), steps.index(upload))
 
         cli_web = self.publish["jobs"]["cli-web"]
-        self.assertEqual(cli_web["needs"], ["source", "authorize", "darwin-sign"])
-        download = next(step for step in cli_web["steps"] if step.get("uses") == "actions/download-artifact@v4")
-        self.assertTrue(download["with"]["name"].startswith("release-pr-signed-"))
+        self.assertEqual(cli_web["needs"], ["source", "authorize", "darwin-sign-gate", "darwin-sign"])
+        self.assertIn("!cancelled()", cli_web["if"])
+        self.assertNotIn("always()", cli_web["if"])
+        self.assertIn("needs.authorize.result == 'success'", cli_web["if"])
+        self.assertIn("needs.darwin-sign-gate.result == 'success'", cli_web["if"])
+        self.assertIn(
+            "(needs.darwin-sign.result == 'success' || (needs.darwin-sign.result == 'skipped' && needs.darwin-sign-gate.outputs.enabled == 'false'))",
+            cli_web["if"],
+        )
+        downloads = [step for step in cli_web["steps"] if step.get("uses") == "actions/download-artifact@v4"]
+        self.assertEqual(len(downloads), 2)
+        self.assertEqual(downloads[0]["if"], "needs.darwin-sign-gate.outputs.enabled == 'true'")
+        self.assertTrue(downloads[0]["with"]["name"].startswith("release-pr-signed-"))
+        self.assertEqual(downloads[0]["with"]["path"], "release")
+        self.assertEqual(downloads[1]["if"], "needs.darwin-sign-gate.outputs.enabled != 'true'")
+        self.assertTrue(downloads[1]["with"]["name"].startswith("release-pr-verified-"))
+        self.assertEqual(downloads[1]["with"]["path"], "release")
+
         verify_step = next(step for step in cli_web["steps"] if "verify-artifacts" in step.get("run", ""))
-        self.assertIn("plan.get('darwin_cli_signed') is True", verify_step["run"])
+        self.assertEqual(verify_step["env"]["DARWIN_SIGN_ENABLED"], "${{ needs.darwin-sign-gate.outputs.enabled }}")
+        self.assertIn(
+            "if os.environ.get('DARWIN_SIGN_ENABLED') == 'true':\n    assert plan.get('darwin_cli_signed') is True",
+            verify_step["run"],
+        )
         self.assertIn("hashlib.sha256((Path('release/downloads')/name).read_bytes()).hexdigest()==by_name[name]", verify_step["run"])
 
     def test_stable_latest_promotion_follows_independent_artifact_verification(self):

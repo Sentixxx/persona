@@ -230,9 +230,51 @@ jobs:
             sleep 20
           done
 
+  darwin-sign-gate:
+    name: Darwin CLI signing gate
+    needs: [source, authorize]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Environment secrets are visible only in this protected context. Keep the existence check here, not in an
+    # unbound job: the documented environment-only configuration would otherwise report every credential missing.
+    environment: persona-desktop-release
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
+    steps:
+      - name: Check whether Darwin CLI signing credentials are configured
+        id: gate
+        env:
+          # Only whether each secret exists reaches the shell, never its value.
+          HAS_MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK != '' }}
+          HAS_MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD != '' }}
+          HAS_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
+          HAS_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
+          HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in MAC_CSC_LINK MAC_CSC_KEY_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            var="HAS_${name}"
+            if [[ "${!var:-false}" != "true" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} == 0 )); then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            msg="Darwin CLI signing enabled: persona-desktop-release credentials configured."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            msg="Darwin CLI signing skipped: Environment secrets not configured: ${missing[*]}."
+          fi
+          printf '::notice title=Darwin CLI signing::%s\n' "$msg"
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            printf '%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   darwin-sign:
     name: Sign and notarize Darwin command-line programs
-    needs: [source, authorize]
+    needs: [source, authorize, darwin-sign-gate]
+    if: needs.darwin-sign-gate.outputs.enabled == 'true'
     runs-on: macos-latest
     timeout-minutes: 90
     environment: persona-desktop-release
@@ -343,7 +385,8 @@ jobs:
 
   cli-web:
     name: Attach the release PR's verified CLI and Web downloads
-    needs: [source, authorize, darwin-sign]
+    needs: [source, authorize, darwin-sign-gate, darwin-sign]
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && needs.darwin-sign-gate.result == 'success' && (needs.darwin-sign.result == 'success' || (needs.darwin-sign.result == 'skipped' && needs.darwin-sign-gate.outputs.enabled == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -355,9 +398,17 @@ jobs:
           ref: ${{ needs.authorize.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - name: Download signed release PR artifacts
+        if: needs.darwin-sign-gate.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
         with:
           name: release-pr-signed-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
+          path: release
+      - name: Download verified release PR artifacts
+        if: needs.darwin-sign-gate.outputs.enabled != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-pr-verified-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
           path: release
       - name: Wait for the tag-triggered container and Release workflow
         env:
@@ -386,6 +437,7 @@ jobs:
           COMMIT: ${{ needs.authorize.outputs.commit }}
           MERGE_COMMIT: ${{ needs.authorize.outputs.merge_commit }}
           CHANNEL: ${{ needs.authorize.outputs.channel }}
+          DARWIN_SIGN_ENABLED: ${{ needs.darwin-sign-gate.outputs.enabled }}
           PYTHONPATH: scripts/operations
         run: |
           set -euo pipefail
@@ -402,7 +454,8 @@ jobs:
           assert manifest['version']==os.environ['TAG'][1:]
           assert manifest['commit']==os.environ['COMMIT']
           plan=json.loads(Path('release/plan.json').read_text())
-          assert plan.get('darwin_cli_signed') is True
+          if os.environ.get('DARWIN_SIGN_ENABLED') == 'true':
+              assert plan.get('darwin_cli_signed') is True
           assert manifest['build']==plan['build']
           assert manifest.get('channel','release')==plan['channel']
           by_name={item['name']:item['sha256'] for item in plan['artifacts']}

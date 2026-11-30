@@ -123,12 +123,16 @@ The `darwin-cli-sign` job in `release.yml` signs `personad`, `persona-node`,
 under fixed `com.nwverse.<program>` identifiers on standalone stable and prerelease
 version tags. For formal release PRs (`release-pr.yml` → `release-publish.yml`),
 `release.yml`'s `publish` job synchronously resolves any merged `release:` PR owner via
-`scripts/operations/release_pr.py` (`find-release-pr`) so `darwin-cli-sign` never races,
-while `release-publish.yml`'s `darwin-sign` job downloads the verified artifacts into
-`persona-desktop-release`, signs and notarizes all 10 Darwin binaries with
-`sign_darwin_cli.py --notarize`, rebuilds `SHA256SUMS` and `latest.json`, and audits
-every unchanged non-Darwin digest via `rebind-signed-darwin` before `cli-web` attaches them.
-It uses the existing Developer ID certificate in the protected
+`scripts/operations/release_pr.py` (`find-release-pr`) so `darwin-cli-sign` never races.
+In `release-publish.yml`, `darwin-sign-gate` first checks boolean secret presence in
+`persona-desktop-release` for all five signing and notarization credentials (`MAC_CSC_LINK`,
+`MAC_CSC_KEY_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`): when any
+secret is absent, `darwin-sign` is skipped with a notice and `cli-web` publishes the
+verified `release-pr-verified-...` artifacts unchanged; once all five are configured,
+`darwin-sign` runs fail-closed (`sign_darwin_cli.py --notarize`, rebuilt `SHA256SUMS` and
+`latest.json`, and `rebind-signed-darwin` auditing every unchanged non-Darwin digest)
+before `cli-web` attaches the signed `release-pr-signed-...` artifacts.
+On standalone tags, `darwin-cli-sign` uses the existing Developer ID certificate in the protected
 `persona-desktop-release` environment, never an ad-hoc signature. Its availability
 check needs only `MAC_CSC_LINK` and `MAC_CSC_KEY_PASSWORD`, independently of the
 desktop package version gate and its notarization credentials. If either is

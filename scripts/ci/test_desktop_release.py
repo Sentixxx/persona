@@ -338,7 +338,8 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(upload_idx, merge_idx)
         merge_run = pub_steps[merge_idx]["run"]
         self.assertIn("gh release create beta-channel", merge_run)
-        self.assertIn("--prerelease --latest=false", merge_run)
+        self.assertIn("--prerelease", merge_run)
+        self.assertNotIn("--latest", merge_run)
         self.assertIn("gh release upload beta-channel", merge_run)
         self.assertNotIn("latest.json", merge_run)
         self.assertNotIn("android.json", merge_run)
