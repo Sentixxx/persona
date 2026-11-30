@@ -28,9 +28,15 @@ WKWebView ─ http://localhost:5173 ─▶ local 127.0.0.1:5173 (App listens)
   process table with the same parent, terminal and name, the last answer is used again, less any other process in it that exited or whose pid now names a different process (a reused pid could belong to another pane). A shell first (the Agent not started yet) is asked for on every scan,
   so claude starting under it is not taken for one of the pane's servers. Before this, every scan made one herdr call per pane (about 10 calls/s with 40 Agents at work).
 - **How it scans**: on Linux it reads `/proc` directly (`/proc/*/stat` for the process tree; LISTEN sockets in `/proc/net/tcp{,6}` are matched to process fds by inode),
-  with no child processes. On macOS it uses `ps -Ao pid=,ppid=,tty=,comm=` plus `lsof -a -p <these processes> -nP -iTCP -sTCP:LISTEN -Fpcn`.
+  with no child processes. On macOS it reads the process table in-process (#19101, `ports_sysctl_darwin.go`): pid, parent, terminal and start time from one
+  `kern.proc.all` sysctl, and each process's name as `ps -o comm` prints it, the base name of `argv[0]` from `kern.procargs2`. The name is read once per
+  process (pid + start time + kernel name) and again on each scan while the process is under 30 s old, the time a program has to rename itself; a
+  process whose arguments cannot be read (another user's) keeps the kernel's 16-byte name, and an unreaped one is `<defunct>`; terminal names come
+  from `/dev`. If the sysctl fails it runs `ps -Ao pid=,ppid=,tty=,comm=` as before. The listening sockets still come from
+  `lsof -a -p <these processes> -nP -iTCP -sTCP:LISTEN -Fpcn`.
   `lsof` exits 1 when one of the pids has exited / is a zombie but still prints results, so results are used as-is; when a scan really fails, the same error is logged only once.
-  On macOS one scan costs about 0.17 s CPU (on a machine with about 3,700 processes, `ps` is most of it).
+  On a Mac with about 1,700 processes the process table takes about 2 ms (`ps` took about 0.19 s of CPU, mostly reading every process's arguments in the kernel,
+  and ran every 4 s while agents were working) and `lsof` about 0.08 s.
   Windows (#2098) also spawns no child processes: the process tree comes from a Toolhelp snapshot (`CreateToolhelp32Snapshot`), listening sockets and their owning processes come from iphlpapi's
   `GetExtendedTcpTable` (`TCP_TABLE_OWNER_PID_LISTENER`, one table each for IPv4 and IPv6), in `server/internal/node/ports_windows.go`.
   Windows has no controlling terminal, so ownership is by process tree only. After a parent exits, Windows still reports its pid, and pids get reused, so when the parent started later than the child

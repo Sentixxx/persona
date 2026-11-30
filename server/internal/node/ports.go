@@ -32,9 +32,9 @@ import (
 // runs on its terminal — and the TCP ports they listen on that answer HTTP, with the page's title. They go out with
 // the session list; the list is pushed again only when they change.
 //
-// A scan costs a process listing and a socket listing: on Linux both are read from /proc, on macOS `ps` and `lsof`
-// (about 0.17 s of CPU with ~3,700 processes), on Windows a Toolhelp snapshot and GetExtendedTcpTable
-// (ports_windows.go). It runs every portSweep while there are live agents, and sooner
+// A scan costs a process listing and a socket listing: on Linux both are read from /proc, on macOS the kern.proc sysctl
+// (ports_sysctl_darwin.go, ~2 ms with ~1,700 processes) and `lsof` (~0.08 s), on Windows a Toolhelp snapshot and
+// GetExtendedTcpTable (ports_windows.go). It runs every portSweep while there are live agents, and sooner
 // (portKickGap after the last) when an agent's transcript grew — a dev server is usually started by a tool call — or
 // a forward found its port gone. The host is asked for a pane's foreground processes only when its first one is no
 // longer the process it was (#5515): with agents at work, asking for each pane on each scan was ~10 herdr calls/s.
@@ -396,13 +396,19 @@ func pageTitle(page string) string {
 	return t
 }
 
-// listProcs reads the process table.
+// listProcs reads the process table: in-process on Linux (/proc), macOS (the kern.proc sysctl; ps if that fails) and
+// Windows (a Toolhelp snapshot), with ps elsewhere.
 func listProcs(ctx context.Context) (map[int]proc, error) {
 	switch runtime.GOOS {
 	case "linux":
 		return procfsProcs("/proc")
 	case "windows":
 		return winProcs()
+	case "darwin":
+		if procs, err := sysctlProcs(); err == nil {
+			return procs, nil
+		}
+		return psProcs(ctx)
 	default:
 		return psProcs(ctx)
 	}
@@ -494,7 +500,7 @@ func owned(roots []int, procs map[int]proc) map[int]bool {
 	return out
 }
 
-// psProcs lists processes with ps (macOS): "pid ppid tty comm".
+// psProcs lists processes with ps: "pid ppid tty comm" (macOS when its sysctl fails, other Unix systems).
 func psProcs(ctx context.Context) (map[int]proc, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
