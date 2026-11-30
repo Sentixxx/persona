@@ -105,6 +105,8 @@
   "rewind_mismatch": "The selected message moved. Reload the conversation before rewinding.",
   "rewind_nothing": "There is no message to rewind to.",
   "rewind_failed": "Rewind could not be confirmed. Reload the conversation to check its current history.",
+  "rewind_before_compact": "Messages before a context compaction cannot be rewound. You can branch to a new chat from there instead.",
+  "rewind_retired_segment": "Messages from before switching engines or computers cannot be rewound.",
   "not_loaded": "This agent isn’t running in Paseo. Its conversation loads while its chat is open.",
   "preview_no_terminal": "This computer has no terminal engine to run the server in. Turn one on in this computer’s settings, then try again.",
   "space_gone": "No engine on this computer lists this space any more. Refresh and try again.",

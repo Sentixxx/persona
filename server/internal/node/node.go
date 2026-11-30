@@ -2600,6 +2600,21 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return nil, fmt.Errorf("bad params: %w", err)
 		}
 		return n.rewind(ctx, p.SessionID, o)
+	case "session.branches": // read-only Claude JSONL abandoned branch summaries (#18238)
+		branches, err := n.sessionBranches(p.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"branches": branches}, nil
+	case "session.branch_subtree": // read-only abandoned branch subtree items (#18238)
+		var a struct {
+			RootUUID string `json:"root_uuid"`
+			Unfolded bool   `json:"unfolded"`
+		}
+		if err := json.Unmarshal(params, &a); err != nil {
+			return nil, fmt.Errorf("bad params: %w", err)
+		}
+		return n.sessionBranchSubtree(p.SessionID, a.RootUUID, !a.Unfolded)
 	case "codex.answer": // the phone's answer to a Codex question or approval card (codexask.go)
 		var a struct {
 			ID            string           `json:"id"`
@@ -2850,6 +2865,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		one := []proto.Item{it}
 		n.toolViews.attach(p.SessionID, one, false, f)
 		n.ttft.annotate(p.SessionID, one, false)
+		f.MarkBeforeCompact(one)
 		it = n.echoed(p.SessionID, f, one)[0]
 		if p.StrictRead {
 			return struct {
@@ -2929,6 +2945,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				items = f.WithImages(items)
 			}
 			agentUsage(f, items)
+			f.MarkBeforeCompact(items)
 			return nonNil(n.echoed(p.SessionID, f, items))
 		}
 		limit := p.Limit

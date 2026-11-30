@@ -277,6 +277,14 @@ type Item struct {
 	// SupervisionUser is a user's visible action folded into this work item. Ordinary items retain it across pages
 	// and cache restores, matching the iOS model; old items without the field stay unmarked.
 	SupervisionUser bool `json:"supervision_user,omitempty"`
+	// BeforeCompact marks items earlier than the latest active compact_boundary, which cannot be rewound (#18238).
+	BeforeCompact bool `json:"before_compact,omitempty"`
+	// RetiredSegment marks items belonging to a retired logical segment before an engine/machine switch (#18238).
+	RetiredSegment bool `json:"retired_segment,omitempty"`
+	// BranchGroup is overlaid by the Assistant Manager on edited user items to drive the read-only version switcher (#18238).
+	BranchGroup *BranchGroup `json:"branch_group,omitempty"`
+	// BranchRef is attached when session.item falls back to an archived historical branch item (#18238).
+	BranchRef *BranchRef `json:"branch_ref,omitempty"`
 	// Task: a background task notice, or a subagent tool result associated with its launching call.
 	Task         *TaskNote     `json:"task,omitempty"`
 	TurnDuration *TurnDuration `json:"turn_duration,omitempty"`

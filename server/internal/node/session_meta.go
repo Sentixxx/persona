@@ -176,6 +176,12 @@ func (n *Node) meta(path string, st os.FileInfo) quickMeta {
 	n.mu.Lock()
 	m, ok := n.metas[path]
 	n.mu.Unlock()
+	if len(m.rewound) == 0 {
+		if rw := n.persistedRewindLines(path); len(rw) > 0 {
+			m.rewound = rw
+			ok = false
+		}
+	}
 	// A working agent's transcript grows all the time and every list rebuild (each herdr event) would re-read its
 	// 384 KB tail and scan the new bytes: a dozen busy agents with large transcripts kept a node reading ~20 MB/s.
 	// A growing file's meta is re-read at most every metaMinInterval; the list's rev comes from stat, so it stays exact.

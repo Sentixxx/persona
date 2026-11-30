@@ -417,14 +417,19 @@ func (n *Node) transcriptFile(id string) (*transcript.File, error) {
 		f = transcript.NewFile(p)
 	}
 	n.mu.Lock()
+	created := false
 	if existing := n.files[id]; existing != nil {
 		f = existing
 	} else {
 		n.files[id] = f
+		created = true
 	}
 	n.used(id)
 	n.evictFiles()
 	n.mu.Unlock()
+	if created {
+		n.applyPersistedRewind(id, f)
+	}
 	return f, nil
 }
 

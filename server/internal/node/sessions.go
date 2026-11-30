@@ -701,6 +701,7 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	n.modeRestartRow(s)                                       // mode_restart.go
 	n.ultracodeRow(s, pass)
 	n.wakeEffortChange(s)
+	n.assistantRewindCaps(s, st, pass)
 }
 
 // decorateState restores metadata recorded when Persona started the session.

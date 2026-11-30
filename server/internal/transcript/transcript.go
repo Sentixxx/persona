@@ -653,7 +653,8 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return nil
 	}
 	meta.tree = treeLine{uuid: e.UUID, parent: e.ParentUUID, sidechain: e.IsSidechain, assistant: e.Type == "assistant",
-		system: e.Type == "system", turnEnd: e.Type == "system" && e.Subtype == "turn_duration", raw: line}
+		user: e.Type == "user" && !e.IsMeta, system: e.Type == "system", turnEnd: e.Type == "system" && e.Subtype == "turn_duration",
+		compact: e.Type == "system" && e.Subtype == "compact_boundary", ts: e.Timestamp, raw: line}
 	if e.Type == "user" {
 		meta.sawUser = true
 	}

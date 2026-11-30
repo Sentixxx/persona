@@ -70,9 +70,13 @@ const roundBuiltinTools = "Bash,Read,Write,Skill,ToolSearch"
 // roundToolSet names the round's tool set to the manager (PERSONA_TOOL_SET, mcp.tools tool_set).
 const roundToolSet = "supervise"
 
-// spawnRound is how a process starts for a round: resumed at anchor, with tool set toolSet. The zero value is an
-// ordinary start, with every tool: what any message that is no round starting from the first turn needs.
-type spawnRound struct{ anchor, toolSet string }
+// spawnRound is how a process starts for a round or a pending assistant rewind: resumed at anchor, with tool set
+// toolSet. When rewind is true, the process is a normal full-tool conversation resuming at a rewind anchor (fail-closed
+// on anchor rejection, never a supervision round). The zero value is an ordinary start, with every tool.
+type spawnRound struct {
+	anchor, toolSet string
+	rewind          bool
+}
 
 // roundResult is what became of a round asked for by one assistant.send, for its answer.
 type roundResult struct {

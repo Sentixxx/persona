@@ -8,8 +8,8 @@ import (
 
 func TestSessionCapabilitiesTakeoverAndRewindRoundTrip(t *testing.T) {
 	for _, raw := range []string{
-		`{"session_id":"s","capabilities":{"takeover":{"running":true,"can_resume":true},"rewind":true,"rewind_code":false}}`,
-		`{"session_id":"s","capabilities":{"takeover":{"running":false,"can_resume":true,"app_owned":true}}}`,
+		`{"session_id":"s","capabilities":{"takeover":{"running":true,"can_resume":true},"rewind":true,"rewind_code":false,"edit_in_place":true}}`,
+		`{"session_id":"s","capabilities":{"takeover":{"running":false,"can_resume":true,"app_owned":true},"edit_in_place":true,"rewind_impact":true}}`,
 		`{"session_id":"s","capabilities":{"takeover":{"running":false,"can_resume":false,"reason":"app_running","app_owned":true}}}`,
 		`{"session_id":"s","capabilities":{"takeover":{"running":false,"can_resume":false,"reason":"encrypted_context"}}}`,
 		`{"session_id":"s","capabilities":{"rewind":false,"rewind_code":true}}`,
@@ -32,7 +32,7 @@ func TestSessionCapabilitiesTakeoverAndRewindRoundTrip(t *testing.T) {
 		if err := json.Unmarshal(encoded, &after); err != nil {
 			t.Fatal(err)
 		}
-		for _, key := range []string{"takeover", "rewind", "rewind_code"} {
+		for _, key := range []string{"takeover", "rewind", "rewind_code", "edit_in_place", "rewind_impact"} {
 			if !reflect.DeepEqual(before.Capabilities[key], after.Capabilities[key]) {
 				t.Errorf("%s changed %s: %v -> %v", raw, key, before.Capabilities[key], after.Capabilities[key])
 			}

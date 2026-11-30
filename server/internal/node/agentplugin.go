@@ -97,6 +97,13 @@ func (c *claudeVersionCache) get(ctx context.Context) string {
 	return c.v
 }
 
+// cached returns the last observed Claude Code version without shelling out.
+func (c *claudeVersionCache) cached() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.v
+}
+
 // versionAtLeast says whether version v ("2.1.318", "2.1.0-beta") is min or later; false when it is not one.
 func versionAtLeast(v string, min [3]int) bool {
 	parts := strings.SplitN(strings.SplitN(v, "-", 2)[0], ".", 3)

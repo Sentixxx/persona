@@ -47,6 +47,12 @@ type rewindOpts struct {
 	PromptsAfter *int `json:"prompts_after"`
 	// Restore is RestoreConversation or RestoreCodeAndConv.
 	Restore string `json:"restore"`
+	// TargetItemID is the exact item id of the target user message (preferred on headless Assistant sessions, #18238).
+	TargetItemID string `json:"target_item_id,omitempty"`
+	// ExpectedHistory is an optimistic concurrency token matching the session's current Span.History (#18238).
+	ExpectedHistory string `json:"expected_history,omitempty"`
+	// Reason records whether this rewind was triggered directly ("rewind") or for an in-place edit ("edit", #18238).
+	Reason proto.RewindReason `json:"reason,omitempty"`
 }
 
 // How long the steps wait for the TUI. Variables so the tests need not wait.
@@ -150,11 +156,15 @@ func (r *rewindRun) abort(ctx context.Context, err error) error {
 
 // rewind runs session.rewind for the session id (see the comment at the top of this file).
 func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]any, error) {
-	if strings.TrimSpace(o.Prompt) == "" || o.Occurrence < 1 || (o.PromptsAfter != nil && *o.PromptsAfter < 0) {
-		return nil, fmt.Errorf("bad params: rewind needs the prompt, its occurrence and where it is")
+	hasTargetID := strings.TrimSpace(o.TargetItemID) != ""
+	if (!hasTargetID && (strings.TrimSpace(o.Prompt) == "" || o.Occurrence < 1)) || (o.PromptsAfter != nil && *o.PromptsAfter < 0) {
+		return nil, fmt.Errorf("bad params: rewind needs target_item_id or prompt and occurrence")
 	}
 	if o.Restore != RestoreConversation && o.Restore != RestoreCodeAndConv {
 		return nil, fmt.Errorf("bad params: restore is %q or %q", RestoreConversation, RestoreCodeAndConv)
+	}
+	if !o.Reason.Valid() {
+		return nil, fmt.Errorf("bad params: invalid rewind reason %q", o.Reason)
 	}
 	if err := n.switchingRefusal(id); err != nil { // a launcher switch, maybe on the last connection's Node
 		return nil, err
@@ -162,7 +172,15 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 	// Typing into the pane: one thing at a time (a message sent meanwhile would land in the panel).
 	defer n.typing.lock(id)()
 	if n.isAssistantSession(id) {
-		return nil, rewindError(rewindUnsupported, "助手的对话不能回退。")
+		return n.rewindAssistant(ctx, id, o)
+	}
+	if o.ExpectedHistory != "" {
+		if f, err := n.file(id); err == nil {
+			_, _, _ = f.RefreshSpan()
+			if cur := f.End().History; cur != "" && cur != o.ExpectedHistory {
+				return nil, rewindError(rewindMismatch, "The conversation changed before rewinding. Reload and try again.")
+			}
+		}
 	}
 	if s, h, ok := n.runtimes.rowOf(id); ok {
 		h.mu.Lock()

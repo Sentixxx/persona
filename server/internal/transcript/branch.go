@@ -1,9 +1,12 @@
 package transcript
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 	"unicode"
@@ -48,9 +51,12 @@ type treeLine struct {
 	uuid, parent string
 	sidechain    bool
 	assistant    bool // the line is the assistant's (a reply, a tool call): the message it grew from was answered
+	user         bool // any non-meta user line (including compact summary, usable as --resume-session-at anchor)
 	system       bool // a system line (a recap, a turn's duration, a notice)
 	turnEnd      bool
+	compact      bool // compact_boundary system line
 	turnStart    bool // an image-only or task-notification skipped prompt opened a model turn
+	ts           time.Time
 	raw          []byte
 	// said / saidAt: the agent's words on this line (Meta.LastText / LastTextAt as it set them); spoke says it wrote
 	// text at all (said is "" for botmux's sentinel alone).
@@ -67,20 +73,27 @@ type treeRec struct {
 	uuid, parent string
 	prompt       bool
 	reply        bool
+	user         bool
 	system       bool
 	turnEnd      bool
+	compact      bool
 	turnStart    bool
 	wake         bool
 	raw          []byte
 	errorLine    string
 	hasOutcome   bool
 	round        bool
+	preview      string
+	ts           time.Time
 }
 
 // branchTree tracks the lines read so far (file order) and which of them lie on abandoned branches.
 type branchTree struct {
 	recs    []treeRec
 	replies map[string]bool     // lines that are the assistant's
+	users   map[string]bool     // non-meta user lines (including compact summary)
+	prompts map[string]bool     // user prompt lines
+	compact map[string]bool     // compact_boundary lines
 	rounds  map[string]bool     // the background supervisor's rounds (treeRec.round)
 	ends    map[string]bool     // turn_duration lines
 	kids    map[string][]string // parent → the lines hanging from it
@@ -101,7 +114,8 @@ type branchTree struct {
 func (t *branchTree) init() {
 	if t.kids == nil {
 		t.kids, t.last, t.hidden, t.roots = map[string][]string{}, map[string]string{}, map[string]bool{}, map[string]bool{}
-		t.replies, t.ends, t.up, t.rounds = map[string]bool{}, map[string]bool{}, map[string]string{}, map[string]bool{}
+		t.replies, t.users, t.prompts, t.compact = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+		t.ends, t.up, t.rounds = map[string]bool{}, map[string]string{}, map[string]bool{}
 	}
 }
 
@@ -117,6 +131,15 @@ func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 	}
 	if r.reply {
 		t.replies[r.uuid] = true
+	}
+	if r.user {
+		t.users[r.uuid] = true
+	}
+	if r.prompt {
+		t.prompts[r.uuid] = true
+	}
+	if r.compact {
+		t.compact[r.uuid] = true
 	}
 	if r.turnEnd {
 		t.ends[r.uuid] = true
@@ -143,6 +166,11 @@ func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 		return false, nil
 	}
 	prev := t.last[r.parent]
+	if prev == "" && r.prompt {
+		// Headless --resume-session-at <assistant_uuid> attaches the new prompt directly under the assistant
+		// reply while the earlier prompt hung under a turn_duration/hook metadata line below that same reply.
+		prev = t.earlierPromptUnder(r.parent, r.uuid)
+	}
 	if r.prompt {
 		t.last[r.parent] = r.uuid
 	}
@@ -160,6 +188,32 @@ func (t *branchTree) add(r treeRec) (drop bool, newly []string) {
 	}
 	t.roots[prev] = true
 	return false, t.hideFrom(prev)
+}
+
+// earlierPromptUnder finds the latest non-hidden user prompt descending from parent strictly through non-message
+// metadata lines (such as turn_duration or hook attachments), excluding excludeUUID.
+func (t *branchTree) earlierPromptUnder(parent, excludeUUID string) string {
+	var found string
+	seen := map[string]bool{parent: true, excludeUUID: true}
+	queue := append([]string(nil), t.kids[parent]...)
+	for len(queue) > 0 {
+		u := queue[0]
+		queue = queue[1:]
+		if seen[u] || t.hidden[u] {
+			continue
+		}
+		seen[u] = true
+		if t.prompts[u] {
+			found = u
+			continue
+		}
+		// Never cross a conversation reply, user line, or compaction boundary.
+		if t.replies[u] || t.users[u] || t.compact[u] {
+			continue
+		}
+		queue = append(queue, t.kids[u]...)
+	}
+	return found
 }
 
 // manualRootOf is the manual root an abandoned line lies under, "" when it lies under another.
@@ -344,8 +398,41 @@ func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]prot
 
 func (tl treeLine) rec(items []proto.Item) treeRec {
 	prompt := isMessage(items)
-	return treeRec{uuid: tl.uuid, parent: tl.parent, prompt: prompt, reply: tl.assistant, system: tl.system, turnEnd: tl.turnEnd,
-		round: prompt && isSuperviseRound(items)}
+	var preview string
+	if prompt {
+		for _, it := range items {
+			if it.Role == "user" && it.Kind == proto.KindText && !it.Queued && !it.Wake && it.From == "" {
+				if clean := strings.TrimSpace(StripInjected(it.Text)); clean != "" {
+					preview = clipRunes(clean, 160)
+					break
+				}
+			}
+		}
+	}
+	return treeRec{
+		uuid:    tl.uuid,
+		parent:  tl.parent,
+		prompt:  prompt,
+		reply:   tl.assistant,
+		user:    tl.user,
+		system:  tl.system,
+		turnEnd: tl.turnEnd,
+		compact: tl.compact,
+		round:   prompt && isSuperviseRound(items),
+		preview: preview,
+		ts:      tl.ts,
+	}
+}
+
+func clipRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return strings.Clone(s)
+	}
+	return string(runes[:maxRunes])
 }
 
 // isSuperviseRound says the items of a message are a supervision message sent as a round of the background supervisor
@@ -623,6 +710,11 @@ func (f *File) RewoundAt(uuid string) (Span, bool) {
 	if f.tree == nil || uuid == "" || f.tree.hidden[uuid] {
 		return Span{}, false
 	}
+	for !f.tree.hasRec(uuid) && f.base > 0 {
+		if f.loadOlder() == 0 {
+			break
+		}
+	}
 	return f.rewoundAt(uuid)
 }
 
@@ -742,4 +834,352 @@ func (f *File) branchToken() string {
 		return ""
 	}
 	return fmt.Sprintf(".r%d", len(f.tree.roots))
+}
+
+// MaxBranchItems bounds a single exported historical branch subtree (#18238).
+const MaxBranchItems = 2000
+
+// BranchPoints returns read-only summaries of every abandoned branch root currently recorded in f's tree,
+// ordered in file appearance order (oldest first). Supervision rounds (#7315) and unanswered siblings (#3036)
+// are never roots and therefore never appear here.
+func (f *File) BranchPoints() []proto.BranchPoint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tree == nil || len(f.tree.roots) == 0 {
+		return nil
+	}
+	out := make([]proto.BranchPoint, 0, len(f.tree.roots))
+	for _, r := range f.tree.recs {
+		if !f.tree.roots[r.uuid] {
+			continue
+		}
+		anchor := f.tree.conversationAnchor(r.uuid)
+		superseded := f.tree.activeSiblingPrompt(r.parent, anchor, r.uuid)
+		out = append(out, proto.BranchPoint{
+			RootUUID:       proto.LineUUID(r.uuid),
+			AnchorUUID:     proto.LineUUID(anchor),
+			SupersededUUID: proto.LineUUID(superseded),
+			ReplacedItemID: proto.ItemID(r.uuid + "#0"),
+			Preview:        r.preview,
+			ItemCount:      len(f.tree.subtree(r.uuid)),
+			Manual:         f.tree.manual[r.uuid],
+			CreatedAt:      r.ts.UTC(),
+		})
+	}
+	return out
+}
+
+// conversationAnchor walks upward from uuid skipping non-message metadata lines (turn_duration, hooks) to find
+// the nearest conversation line (assistant reply, user/compact summary, or compact_boundary) that serves as a
+// valid --resume-session-at anchor. Returns "" when uuid has no predecessor anchor (first user message).
+func (t *branchTree) conversationAnchor(uuid string) string {
+	seen := map[string]bool{uuid: true}
+	compactFallback := ""
+	for u := t.up[uuid]; u != "" && !seen[u]; u = t.up[u] {
+		seen[u] = true
+		if t.replies[u] || t.users[u] {
+			return u
+		}
+		if t.compact[u] && compactFallback == "" {
+			compactFallback = u
+		}
+	}
+	return compactFallback
+}
+
+// activeSiblingPrompt finds the active (non-hidden) user prompt that superseded an abandoned branch hanging under
+// directParent or conversationAnchor. Returns "" if no replacement prompt exists yet (pure rewind).
+func (t *branchTree) activeSiblingPrompt(directParent, anchor, rootUUID string) string {
+	check := func(parent string) string {
+		if parent == "" {
+			return ""
+		}
+		if last := t.last[parent]; last != "" && last != rootUUID && !t.hidden[last] && !t.rounds[last] {
+			return last
+		}
+		for _, k := range t.kids[parent] {
+			if k != rootUUID && !t.hidden[k] && t.prompts[k] && !t.rounds[k] {
+				return k
+			}
+		}
+		return ""
+	}
+	if s := check(directParent); s != "" {
+		return s
+	}
+	if anchor != "" && anchor != directParent {
+		return check(anchor)
+	}
+	return ""
+}
+
+// BranchSubtree reads and parses the items belonging to the abandoned subtree rooted at rootUUID from f.Path.
+// When foldWork is true, intermediate tool calls are collapsed with FoldWork (Super Rule 2). At most MaxBranchItems
+// items are returned; when exceeded, head and tail halves are kept and partial is true.
+func (f *File) BranchSubtree(rootUUID string, foldWork bool) (items []proto.Item, partial bool, err error) {
+	f.mu.Lock()
+	if f.tree == nil || rootUUID == "" || !f.tree.roots[rootUUID] {
+		f.mu.Unlock()
+		return nil, false, fmt.Errorf("branch %s not found", rootUUID)
+	}
+	for f.base > 0 {
+		if f.loadOlder() == 0 {
+			break
+		}
+	}
+	want := setOf(f.tree.subtree(rootUUID))
+	path := f.Path
+	sidechain := f.meta.Sidechain
+	codex := f.meta.Codex
+	f.mu.Unlock()
+
+	fh, err := openTranscript(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer fh.Close()
+
+	var all []proto.Item
+	meta := Meta{Sidechain: sidechain, Codex: codex}
+	r := bufio.NewReaderSize(fh, 64<<10)
+	seq := 0
+	for {
+		line, readErr := r.ReadBytes('\n')
+		if len(line) > 0 {
+			seq++
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 {
+				parsed := ParseLine(seq, trimmed, &meta)
+				tl := meta.tree
+				meta.tree = treeLine{}
+				if tl.uuid != "" && !tl.sidechain && want[tl.uuid] {
+					for _, it := range parsed {
+						kept, _ := light(it, false)
+						all = append(all, kept)
+					}
+				}
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return nil, false, readErr
+		}
+	}
+	if foldWork {
+		all = f.FoldPage(all, false)
+	}
+	if len(all) > MaxBranchItems {
+		half := MaxBranchItems / 2
+		bounded := make([]proto.Item, 0, MaxBranchItems)
+		bounded = append(bounded, all[:half]...)
+		bounded = append(bounded, all[len(all)-half:]...)
+		return bounded, true, nil
+	}
+	return all, false, nil
+}
+
+// RewindPlan is the resolved Claude headless assistant rewind target and anchor (#18238).
+type RewindPlan struct {
+	targetUUID    string
+	targetItemID  string
+	prompt        string
+	anchorUUID    string
+	firstMessage  bool
+	beforeCompact bool
+	nonUser       bool
+	found         bool
+	history       string
+}
+
+func (p RewindPlan) TargetUUID() string   { return p.targetUUID }
+func (p RewindPlan) TargetItemID() string { return p.targetItemID }
+func (p RewindPlan) Prompt() string       { return p.prompt }
+func (p RewindPlan) AnchorUUID() string   { return p.anchorUUID }
+func (p RewindPlan) FirstMessage() bool   { return p.firstMessage }
+func (p RewindPlan) BeforeCompact() bool  { return p.beforeCompact }
+func (p RewindPlan) NonUser() bool        { return p.nonUser }
+func (p RewindPlan) Found() bool          { return p.found }
+func (p RewindPlan) History() string      { return p.history }
+
+// authoredUserLine reports whether items on one transcript line constitute an editable/rewindable authored user turn.
+func authoredUserLine(items []proto.Item) (raw string, authored bool, imageOnly bool) {
+	hasText := false
+	hasImage := false
+	for _, it := range items {
+		if it.Role != "user" || it.Queued || it.Wake || it.From != "" || it.Injected != nil || it.Source != nil {
+			return "", false, false
+		}
+		switch it.Kind {
+		case proto.KindText:
+			if prompts.IsSuperviseRound(it.Text) {
+				return "", false, false
+			}
+			if it.ClientMsgID == "" && prompts.ParseInjected(it.Text) != nil {
+				return "", false, false
+			}
+			if raw != "" && it.Text != "" {
+				raw += "\n"
+			}
+			raw += it.Text
+			hasText = true
+		case proto.KindImage:
+			if it.ToolUseID != "" {
+				return "", false, false
+			}
+			hasImage = true
+		default:
+			return "", false, false
+		}
+	}
+	if !hasText && !hasImage {
+		return "", false, false
+	}
+	return raw, true, !hasText && hasImage
+}
+
+// PlanRewind resolves a Claude assistant rewind target by exact targetItemID (preferred) or legacy prompt/occurrence.
+// It inspects active (non-abandoned) items only, rejects non-user lines and messages before the latest active
+// compact_boundary, and computes the --resume-session-at anchor UUID (or FirstMessage when no predecessor exists).
+func (f *File) PlanRewind(targetItemID, prompt string, occurrence int, promptsAfter *int) RewindPlan {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for f.base > 0 {
+		if f.loadOlder() == 0 {
+			break
+		}
+	}
+	plan := RewindPlan{history: f.history()}
+	if f.tree == nil || len(f.items) == 0 {
+		return plan
+	}
+	compactSeq := f.latestCompactSeqLocked()
+
+	type lineGroup struct {
+		uuid    string
+		firstID string
+		seq     int
+		items   []proto.Item
+	}
+	var groups []lineGroup
+	byUUID := map[string]int{}
+	for _, it := range f.items {
+		u := uuidOf(it.ID)
+		if idx, ok := byUUID[u]; ok {
+			groups[idx].items = append(groups[idx].items, it)
+			continue
+		}
+		byUUID[u] = len(groups)
+		groups = append(groups, lineGroup{uuid: u, firstID: it.ID, seq: it.Seq, items: []proto.Item{it}})
+	}
+
+	var chosen *lineGroup
+	var chosenRaw string
+
+	if targetItemID != "" {
+		wantUUID := uuidOf(targetItemID)
+		idx, ok := byUUID[wantUUID]
+		if !ok {
+			return plan
+		}
+		g := &groups[idx]
+		raw, authored, _ := authoredUserLine(g.items)
+		plan.found = true
+		plan.targetUUID = g.uuid
+		plan.targetItemID = g.firstID
+		if !authored {
+			plan.nonUser = true
+			return plan
+		}
+		chosen, chosenRaw = g, raw
+	} else {
+		want := squash(prompt)
+		if want == "" || occurrence < 1 {
+			return plan
+		}
+		type userPrompt struct {
+			g   *lineGroup
+			raw string
+		}
+		var promptsList []userPrompt
+		for i := range groups {
+			raw, authored, _ := authoredUserLine(groups[i].items)
+			if !authored {
+				continue
+			}
+			promptsList = append(promptsList, userPrompt{g: &groups[i], raw: raw})
+		}
+		seen := 0
+		for i := len(promptsList) - 1; i >= 0; i-- {
+			raw := promptsList[i].raw
+			if squash(raw) != want && squash(StripInjected(raw)) != want {
+				continue
+			}
+			seen++
+			if seen != occurrence {
+				continue
+			}
+			if promptsAfter != nil && len(promptsList)-1-i != *promptsAfter {
+				return plan
+			}
+			chosen, chosenRaw = promptsList[i].g, raw
+			plan.found = true
+			plan.targetUUID = chosen.uuid
+			plan.targetItemID = chosen.firstID
+			break
+		}
+		if chosen == nil {
+			return plan
+		}
+	}
+
+	plan.prompt = chosenRaw
+	if compactSeq > 0 && chosen.seq < compactSeq {
+		plan.beforeCompact = true
+		return plan
+	}
+	anchor := f.tree.conversationAnchor(chosen.uuid)
+	if anchor == "" {
+		plan.firstMessage = true
+	} else {
+		plan.anchorUUID = anchor
+	}
+	return plan
+}
+
+// LatestCompactSeq returns the seq of the newest active compact_boundary item currently loaded in f (0 if none).
+func (f *File) LatestCompactSeq() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.latestCompactSeqLocked()
+}
+
+// MarkBeforeCompact sets BeforeCompact on any item in items whose Seq precedes f's latest active compact_boundary.
+// Applied on read responses (session.items / session.item) rather than inside File.Page so File's streaming invariant
+// (items returned by Refresh equal items held in Page) stays exact when a compaction line arrives later.
+func (f *File) MarkBeforeCompact(items []proto.Item) {
+	if len(items) == 0 {
+		return
+	}
+	compactSeq := f.LatestCompactSeq()
+	if compactSeq <= 0 {
+		return
+	}
+	for i := range items {
+		if items[i].Seq < compactSeq {
+			items[i].BeforeCompact = true
+		}
+	}
+}
+
+// latestCompactSeqLocked returns the seq of the newest active compact_boundary item in f.items (0 if none).
+// Callers hold f.mu.
+func (f *File) latestCompactSeqLocked() int {
+	for i := len(f.items) - 1; i >= 0; i-- {
+		if f.items[i].Compact != nil {
+			return f.items[i].Seq
+		}
+	}
+	return 0
 }
