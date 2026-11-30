@@ -193,28 +193,36 @@ func scanCodexProcessesChecked() ([]codexProcess, bool) {
 	}
 	var out []codexProcess
 	ok := true
-	if runtime.GOOS == "linux" {
-		// The shared walk of this user's /proc entries (userProcesses), as macOS's ps -U below.
-		procs := userProcesses()
+	// The shared walk of this user's processes (userProcesses: /proc, or macOS's process table), which the Claude scan
+	// took moments ago in steady state (runCodex).
+	if procs, _, listed := userProcessArgv(false); listed {
 		for _, pid := range slices.Sorted(maps.Keys(procs)) {
 			args := procs[pid]
 			// Read no environments of unrelated processes.
 			if _, ok := codexProcessArgs(pid, args, ""); !ok {
 				continue
 			}
-			env, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+			env, err := readProcEnviron(pid)
 			if err != nil {
 				if !os.IsNotExist(err) { // exited since the walk is fine; unreadable is not
 					ok = false
 				}
 				continue
 			}
-			if p, ok := codexProcessArgs(pid, args, string(env)); ok {
+			if p, ok := codexProcessArgs(pid, args, env); ok {
 				out = append(out, p)
 			}
 		}
 		return out, ok
 	}
+	return scanCodexProcessesPS()
+}
+
+// scanCodexProcessesPS is the scan from `ps -E`, which prints every process of the user with its environment: what
+// macOS runs when its process table cannot be listed in-process (userProcessArgv).
+func scanCodexProcessesPS() ([]codexProcess, bool) {
+	var out []codexProcess
+	ok := true
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	b, err := exec.CommandContext(ctx, "ps", "-E", "-ww", "-o", "pid=,command=", "-U", strconv.Itoa(os.Getuid())).Output()

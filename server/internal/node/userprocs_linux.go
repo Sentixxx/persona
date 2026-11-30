@@ -92,3 +92,11 @@ func readInto(buf []byte, path string) ([]byte, error) {
 		}
 	}
 }
+
+// readProcEnviron is pid's environment as /proc/<pid>/environ holds it (NAME=value strings, each ending in a NUL);
+// an error satisfying os.IsNotExist when the process has exited. The Claude and Codex scans read it only for their
+// own processes; it is never logged.
+func readProcEnviron(pid int) (string, error) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+	return string(b), err
+}

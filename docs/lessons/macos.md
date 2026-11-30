@@ -452,3 +452,9 @@ the same cause. Recheck scrolling, folding and layout separately with synthetic 
   `p_comm`: an exec changes `p_comm` without changing pid or start time). A non-root process cannot read another user's arguments, while `ps` (setuid
   root) can: compare such tables with `ps` only over the user's own processes. The size query of `kern.procargs2` returns that process's real size
   (a few KB); a buffer smaller than it returns the wrong bytes, not an error.
+- `kern.procargs2` holds more than the arguments (2026-12-01, #19113): after the executable path, padding and the argc arguments come the environment
+  strings up to the first empty one, then padding and the kernel's own strings (`ptr_munge=`, `executable_file=`, `main_stack=`…). Read the environment
+  up to that empty string, and only for the processes that need it (the node reads it for claude / codex only and never logs it). `ps -E` joins
+  arguments and environment with spaces, so a value parsed out of its line runs into the environment when its option is the last argument
+  (`psMCPConfigs`); argv from `kern.procargs2` has no such edge.
+
