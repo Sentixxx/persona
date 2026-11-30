@@ -560,12 +560,12 @@ test('a discovery that times out reports an expired sign-in', async (t) => {
 
 // #11106: discoveries that keep timing out back off, doubling the wait; one that answers brings the usual pace back.
 test('periodic discovery backs off while it keeps timing out', { timeout: 30_000 }, async (t) => {
-  const { catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogEveryMs: 250, catalogMaxMs: 10_000 })
-  await until('startup discovery finishes', () => modelsCalls().length === 1)
+  const { n, catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogEveryMs: 1000, catalogMaxMs: 10_000 })
+  await until('startup discovery finishes', () => modelsCalls().length === 1 && n.last('runtime.launchers')?.launchers[0].models.length === entries.length)
   catalog({ hang: true })
   await until('four periodic discoveries', () => modelsCalls().length >= 5, 20_000)
   const at = modelsCalls()
-  // at[0] is the start's own discovery; each periodic one that times out doubles the next wait (250, 500, 1000, 2000 ms).
+  // at[0] is the start's own discovery; each periodic one that times out doubles the next wait (1s, 2s, 4s, 8s).
   const gaps = [at[2] - at[1], at[3] - at[2], at[4] - at[3]]
   assert.ok(gaps[1] > gaps[0] * 1.4 && gaps[2] > gaps[1] * 1.4, `gaps grow: ${gaps.join(', ')}`)
   catalog({ models: entries })
@@ -573,7 +573,7 @@ test('periodic discovery backs off while it keeps timing out', { timeout: 30_000
   await until('a discovery answers', () => modelsCalls().length > before, 20_000)
   await until('the usual pace again', () => modelsCalls().length >= before + 2, 20_000)
   const after = modelsCalls()
-  assert.ok(after.at(-1) - after.at(-2) < 1000, `back to every 250 ms: ${after.at(-1) - after.at(-2)} ms`)
+  assert.ok(after.at(-1) - after.at(-2) < 1500, `back to every 1000 ms: ${after.at(-1) - after.at(-2)} ms`)
 })
 
 test('default runtime discovers models once at startup and refreshes on demand without periodic background polling', async (t) => {

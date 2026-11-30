@@ -132,7 +132,9 @@ test('AGY companion clears TimerCondition-cancelled and expired one-shot timers 
   ])
 
   // 2) One-shot timer whose deadline + 60s grace passes with NO further transcript writes clears automatically.
-  const soonStart = new Date(Date.now() - 60_600).toISOString()
+  // Leave a full polling margin inside the grace window, even on a loaded CI runner; the row must first be observed
+  // running and then expire without another transcript write. The expiry assertions below stay unchanged.
+  const soonStart = new Date(Date.now() - 59_000).toISOString()
   append(
     { step_index: 4, type: 'PLANNER_RESPONSE', created_at: soonStart, tool_calls: [{ name: 'schedule', args: { DurationSeconds: 1 } }] },
     { step_index: 5, type: 'GENERIC', status: 'RUNNING', created_at: soonStart, content: `Created At: ${soonStart}\nTool is running as a background task with task id: ${taskID(3)}\nTask Description: Timer: 1s, Prompt: Quiet expiry` },
