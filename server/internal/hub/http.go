@@ -2287,11 +2287,14 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 	c.mu.Unlock()
 	after := since
 	for page := 0; ; page++ {
-		params := map[string]any{"session_id": sid, "turns": 2, "lazy_images": lazy} // the last two exchanges, however many rows they are
+		params := map[string]any{"session_id": sid, "lazy_images": lazy}
 		if since > 0 {
 			params["after_seq"] = after
-		} else if fold {
-			params["fold_work"] = true
+		} else {
+			params["turns"] = 2 // the last two exchanges, however many rows they are
+			if fold {
+				params["fold_work"] = true
+			}
 		}
 		var res struct {
 			Items     []proto.Item `json:"items"`

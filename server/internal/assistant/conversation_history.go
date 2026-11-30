@@ -447,11 +447,12 @@ func (s *Service) historyPage(ctx context.Context, st conversationHistoryStore, 
 		}
 	}
 	hasMore := pageFrom > 0
-	answer := historyPage{Items: items, History: h.History, FromSeq: &pageFrom, ToSeq: &pageTo,
+	answer := historyPage{Items: items, History: h.History, ToSeq: &pageTo,
 		Partial: payloadIncomplete || unknownTail || !conversationlog.Covers(h.Coverage, 0, *h.TailSeq)}
 	if newest {
 		answer.HasMore = &hasMore
 	} else {
+		answer.FromSeq = &pageFrom
 		answer.MoreAfter = pageTo < *h.TailSeq
 	}
 	if p.Through != nil {

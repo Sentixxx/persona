@@ -1157,3 +1157,57 @@ func TestHistoryRememberHonorsServiceShutdown(t *testing.T) {
 		t.Fatalf("expected no page persisted after service shutdown, got %d", len(st.pages))
 	}
 }
+
+func TestHistoryPageOmitsFromSeqOnNewestAndBeforePages(t *testing.T) {
+	st := newMemHistoryStore()
+	f := newFakeHub().withMachine()
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+	setSettings(t, s, func(cfg *Settings) { cfg.Main = "main-chat" })
+	f.known["main-chat"] = true
+	f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Rev: 100})
+	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		return nil, fmt.Errorf("unexpected live fallback read: %s", raw)
+	})
+
+	err := st.PutConversationPage(t.Context(), db.ConversationPage{
+		MachineID: "server", SessionID: "main-chat", History: "h1", Revision: 100,
+		FromSeq: 0, ThroughSeq: 6, Tail: true,
+		Items: []proto.Item{
+			{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "q1"},
+			{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "a1"},
+			{ID: "u2", Seq: 3, Role: "user", Kind: proto.KindText, Text: "q2"},
+			{ID: "a2", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "a2"},
+			{ID: "u3", Seq: 5, Role: "user", Kind: proto.KindText, Text: "q3"},
+			{ID: "a3", Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "a3"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newest := readHistory(t, s, "main-chat", map[string]any{"turns": 2, "lazy_images": true})
+	if newest.FromSeq != nil {
+		t.Fatalf("newest page must omit from_seq, got %d", *newest.FromSeq)
+	}
+	if newest.ToSeq == nil || *newest.ToSeq != 6 || newest.HasMore == nil || !*newest.HasMore || len(newest.Items) != 4 {
+		t.Fatalf("unexpected newest page: %+v", newest)
+	}
+
+	older := readHistory(t, s, "main-chat", map[string]any{"before_seq": 3, "limit": 80, "lazy_images": true})
+	if older.FromSeq != nil {
+		t.Fatalf("before_seq page must omit from_seq, got %d", *older.FromSeq)
+	}
+	if older.ToSeq == nil || *older.ToSeq != 2 || older.HasMore == nil || *older.HasMore || len(older.Items) != 2 {
+		t.Fatalf("unexpected older page: %+v", older)
+	}
+
+	catchUp := readHistory(t, s, "main-chat", map[string]any{"after_seq": 2, "lazy_images": true})
+	if catchUp.FromSeq == nil || *catchUp.FromSeq != 2 || catchUp.ToSeq == nil || *catchUp.ToSeq != 6 || catchUp.HasMore != nil || len(catchUp.Items) != 4 {
+		t.Fatalf("unexpected after_seq page: %+v", catchUp)
+	}
+
+	foldRange := readHistory(t, s, "main-chat", map[string]any{"from_seq": 2, "through_seq": 4, "lazy_images": true})
+	if foldRange.FromSeq == nil || *foldRange.FromSeq != 1 || foldRange.ToSeq == nil || *foldRange.ToSeq != 4 || foldRange.HasMore != nil {
+		t.Fatalf("unexpected through_seq page: %+v", foldRange)
+	}
+}

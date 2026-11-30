@@ -337,6 +337,13 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 				to = max(to, it.Seq)
 			}
 		}
+		if !forward && source.FromSeq == nil && (source.HasMore == nil || *source.HasMore) {
+			if len(source.Items) > 0 {
+				from = max(0, source.Items[0].Seq-1)
+			} else if source.HasMore != nil && *source.HasMore {
+				from = to
+			}
+		}
 		var err error
 		coverage, end, err = mergeLogicalSpan(coverage, end, seg, from, to)
 		if err != nil {
@@ -359,6 +366,9 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		if (p.After != nil || p.Through != nil) && seg.FrozenEnd != nil && (source.MoreAfter || source.More) {
 			break // finish this segment before advancing to its successor
 		}
+		if !forward && (from > 0 || (source.HasMore != nil && *source.HasMore)) {
+			break // this segment still has older lines before its window; do not skip across them to an older segment
+		}
 		if len(page.Items) >= limit && (p.Turns <= 0 || forward) {
 			moreSource = moreSource || forward && index+1 < len(segs)
 			break
@@ -376,6 +386,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		}
 	}
 	sort.SliceStable(page.Items, func(i, j int) bool { return page.Items[i].Seq < page.Items[j].Seq })
+	trimmedFront := false
 	if len(page.Items) > limit {
 		if forward {
 			last := limit
@@ -388,6 +399,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			for first > 0 && page.Items[first].Seq == page.Items[first-1].Seq {
 				first--
 			}
+			trimmedFront = first > 0
 			page.Items = page.Items[first:]
 		}
 	}
@@ -401,6 +413,9 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		}
 		for first > 0 && page.Items[first].Seq == page.Items[first-1].Seq {
 			first--
+		}
+		if first > 0 {
+			trimmedFront = true
 		}
 		page.Items = page.Items[first:]
 	}
@@ -419,20 +434,19 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 	if p.Before != nil && *p.Before > 0 {
 		to = min(to, *p.Before-1)
 	}
-	if len(page.Items) > 0 && len(page.Items) >= limit {
-		if forward {
-			to = min(to, page.Items[len(page.Items)-1].Seq)
-		} else {
-			from = max(from, page.Items[0].Seq-1)
-		}
+	if forward && len(page.Items) > 0 && len(page.Items) >= limit {
+		to = min(to, page.Items[len(page.Items)-1].Seq)
 	}
-	if p.Turns > 0 && !forward && len(page.Items) > 0 {
+	if trimmedFront && len(page.Items) > 0 {
 		from = max(from, page.Items[0].Seq-1)
 	}
 	if to < from {
 		to = from
 	}
-	page.FromSeq, page.ToSeq = &from, &to
+	page.ToSeq = &to
+	if forward || p.Strict {
+		page.FromSeq = &from
+	}
 	if p.Strict && strictQueried > 0 && allStrict {
 		page.StrictRead = true
 	}

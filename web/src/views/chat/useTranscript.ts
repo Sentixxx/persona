@@ -384,6 +384,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     let latest = cached?.items ?? [];
     let latestMore = cached?.hasMore ?? false;
     let pendingItems: Item[] = []; // pushes after the HTTP request started win over its answer
+    let pendingSpans: { from?: number; to?: number; first?: number; last?: number; more?: boolean }[] = [];
     let pendingHistory = "";
     // The first read was refused as not_loaded (isNotLoaded): the chat keeps loading until the subscribe's items come,
     // instead of showing the refusal for the second or three the load takes (#8321). It shows the refusal, with Retry,
@@ -440,8 +441,14 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         }
       }, FEED_CACHE_SAVE_MS);
     };
+    const recordPending = (e: Pick<ItemsEvent, "items" | "from_seq" | "to_seq" | "more_after">) => {
+      const b = e.items ?? [];
+      pendingItems = mergeItems(pendingItems, b);
+      if (b.length || e.from_seq !== undefined || e.to_seq !== undefined || e.more_after) {
+        pendingSpans.push({ from: e.from_seq, to: e.to_seq, first: b[0]?.seq, last: b.at(-1)?.seq, more: e.more_after });
+      }
+    };
     const remember = (batch: Item[], gap = false) => {
-      if (!ready) pendingItems = mergeItems(pendingItems, batch);
       latest = mergeItems(latest, batch);
       if (gap) cancelSave();
       else if (ready) scheduleSave(); // a page with a hole is not kept: the fill saves once it is closed
@@ -458,6 +465,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       covered.current = 0;
       latest = [];
       pendingItems = [];
+      pendingSpans = [];
       pendingHistory = nextHistory;
       replacementReplay = undefined;
       pendingDelta = undefined;
@@ -685,7 +693,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       }
       if (replacing.current) {
         if (e.history) pendingHistory = e.history;
-        pendingItems = mergeItems(pendingItems, e.items ?? []);
+        recordPending(e);
         if (e.has_more !== undefined && !e.partial) replacementReplay = e;
         if (ready && replacementReplay) {
           // A failed/refused GET may recover from the authoritative newest page on the socket.
@@ -700,11 +708,13 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       const batch = e.items ?? [];
       let visible = batch;
       const replay = e.has_more !== undefined && authoritative;
+      let replacedCache = false;
       if (e.has_more !== undefined) {
         latestMore = e.has_more;
         recovered();
         // The first replay can stand in for a failed read. Later replays describe only the newest two turns.
         const skips = !replay && skipsCached(batch);
+        replacedCache = skips;
         if (skips) itemCoalescer.cancel();
         else itemCoalescer.flush();
         if (!replay) updateHasMore(latestMore);
@@ -715,15 +725,19 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         latest = skips ? [] : withoutFolded(latest, batch);
         if (replay) visible = keepExpanded(batch);
         if (!e.partial) authoritative = true;
-        const folds = visible;
-        setItems(have => skips ? [] : withoutFolded(have, folds));
+        if (skips || visible.length) {
+          const update = (have: Item[]) => mergeItems(skips ? [] : withoutFolded(have, visible), visible);
+          if (isLargeItemsBatch(visible)) startTransition(() => setItems(update));
+          else setItems(update);
+        }
       }
-      const gap = covered.current > 0 && ((e.from_seq ?? covered.current) > covered.current || (replay && batch.length > 0 && batch[0].seq > covered.current + 1));
+      const gap = !replacedCache && covered.current > 0 && ((e.from_seq ?? covered.current) > covered.current || (replay && batch.length > 0 && batch[0].seq > covered.current + 1));
       const clearedPartial = partialPage && !e.partial && !gap && !e.more_after && e.has_more !== undefined;
       if (clearedPartial) {
         partialPage = false;
         setPartial(false);
       }
+      if (!ready) recordPending(e);
       remember(e.items ?? [], gap || partialPage);
       const prevLiveShown = liveShown.current;
       showLive(e.items ?? []);
@@ -735,8 +749,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       if (!partialPage && !gap && !tallyNotLive(tally) && (clearedPartial || e.items?.length || e.has_more !== undefined)) {
         setNotLive(false);
       }
-      itemCoalescer.push(visible, e.has_more !== undefined || liveHandoff);
-      if (!gap && e.to_seq) covered.current = Math.max(covered.current, e.to_seq);
+      if (e.has_more === undefined) itemCoalescer.push(visible, liveHandoff);
+      if (!gap && e.to_seq && (ready || authoritative)) covered.current = Math.max(replacedCache ? 0 : covered.current, e.to_seq);
       if (gap || e.more_after) queueGapFill();
     };
 
@@ -772,7 +786,9 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       if (replacing.current || changed || skips || (!batch.length && !isPartial && itemsRef.current.length > 0)) {
         setReplaceEpoch((n) => n + 1);
       }
-      const pushes = changed && !replacing.current && pendingHistory !== p.history ? [] : pendingItems;
+      const keepPushes = !(changed && !replacing.current && pendingHistory !== p.history);
+      const pushes = keepPushes ? pendingItems : [];
+      const spans = keepPushes ? pendingSpans : [];
       const refreshed = (have: Item[], page: Item[]) => mergeItems(mergeItems(replace ? [] : withoutFolded(have, page), page), withoutFolded(pushes, page));
       const visible = active ? keepExpanded(batch) : batch;
       setItems(have => refreshed(buffered.length ? mergeItems(have, buffered) : have, visible));
@@ -788,20 +804,41 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       recovered();
       replacementReplay = undefined;
       pendingItems = [];
+      pendingSpans = [];
       pendingHistory = "";
+      const pageTo = p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq));
+      let nextCovered = Math.max(replace ? 0 : covered.current, pageTo);
+      let pendingGap = false;
+      if (!isPartial && spans.length) {
+        spans.sort((a, b) => (a.from ?? (a.first !== undefined ? a.first - 1 : 0)) - (b.from ?? (b.first !== undefined ? b.first - 1 : 0)));
+        for (const s of spans) {
+          if (s.from !== undefined) {
+            if (s.from > nextCovered) { pendingGap = true; break; }
+            if (s.to !== undefined) nextCovered = Math.max(nextCovered, s.to);
+          } else if (s.first !== undefined) {
+            if (s.first > nextCovered + 1) { pendingGap = true; break; }
+            nextCovered = Math.max(nextCovered, s.to ?? s.last ?? 0);
+          } else if (s.to !== undefined && s.to > nextCovered) {
+            pendingGap = true; break;
+          }
+          if (s.more) pendingGap = true;
+        }
+      }
+      if (!isPartial && !replace && !active && cached?.items.some((i) => i.seq <= nextCovered) && latest.some((i) => i.seq > nextCovered + 1)) pendingGap = true;
       if (isPartial) {
         setNotLive(true);
         cancelSave();
-        covered.current = Math.max(replace ? 0 : covered.current, p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq)));
+        covered.current = nextCovered;
         if (covered.current > 0) queueGapFill();
-      } else if (gap) {
+      } else if (gap || pendingGap) {
+        if (!gap) covered.current = nextCovered;
         cancelSave();
         queueGapFill();
       } else {
         pendingGapFill = false;
         cancelSave();
+        covered.current = nextCovered;
         save();
-        covered.current = Math.max(replace ? 0 : covered.current, p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq)));
         if (!tallyNotLive(tally)) setNotLive(false);
       }
       showLive(batch);

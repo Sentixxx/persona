@@ -178,3 +178,48 @@ func TestBacklogFoldsOnlyTheLatestPage(t *testing.T) {
 		}
 	}
 }
+
+func TestBacklogCatchUpOmitsTurnsAndFoldWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	h2nR, h2nW := io.Pipe()
+	n2hR, n2hW := io.Pipe()
+	hubSide := rpc.New("h", h2nW)
+	nodeSide := rpc.New("n", n2hW)
+	asked := make(chan map[string]any, 4)
+	nodeSide.OnRequest = func(_ context.Context, _ string, params json.RawMessage) (any, error) {
+		var decoded map[string]any
+		if err := json.Unmarshal(params, &decoded); err != nil {
+			return nil, err
+		}
+		asked <- decoded
+		return map[string]any{"items": []proto.Item{}, "history": "h1", "to_seq": 5}, nil
+	}
+	go func() { _ = hubSide.Serve(ctx, n2hR) }()
+	go func() { _ = nodeSide.Serve(ctx, h2nR) }()
+	t.Cleanup(func() { cancel(); _ = h2nW.Close(); _ = n2hW.Close() })
+	m := newMachine(&Hub{}, MachineConfig{ID: "m1", Name: "m1"})
+	m.peer = hubSide
+
+	cCatchUp := &client{out: make(chan []byte, 8), subs: map[[2]string]bool{}, fold: true, lazy: true}
+	(&Hub{}).sendBacklog(context.Background(), cCatchUp, m, "s1", 5)
+	catchUpParams := <-asked
+	if catchUpParams["after_seq"] != float64(5) {
+		t.Fatalf("catch-up after_seq = %v, want 5", catchUpParams["after_seq"])
+	}
+	if _, hasTurns := catchUpParams["turns"]; hasTurns {
+		t.Fatalf("catch-up must omit turns, got %+v", catchUpParams)
+	}
+	if _, hasFold := catchUpParams["fold_work"]; hasFold {
+		t.Fatalf("catch-up must omit fold_work, got %+v", catchUpParams)
+	}
+
+	cInitial := &client{out: make(chan []byte, 8), subs: map[[2]string]bool{}, fold: true, lazy: true}
+	(&Hub{}).sendBacklog(context.Background(), cInitial, m, "s1", 0)
+	initialParams := <-asked
+	if initialParams["turns"] != float64(2) || initialParams["fold_work"] != true {
+		t.Fatalf("initial backlog params = %+v, want turns=2 and fold_work=true", initialParams)
+	}
+	if _, hasAfter := initialParams["after_seq"]; hasAfter {
+		t.Fatalf("initial backlog must omit after_seq, got %+v", initialParams)
+	}
+}

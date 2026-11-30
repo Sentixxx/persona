@@ -1,0 +1,243 @@
+package assistant
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
+	f := newFakeHub().withMachine()
+	frozenEnd := 6
+	seg1 := reloadSegment("seg-1", 1, "main-chat", "claude", "claude", "retired")
+	seg1.SourceHistory = "h1"
+	seg1.Offset = 0
+	seg1.FrozenEnd = &frozenEnd
+
+	seg2 := reloadSegment("seg-2", 2, "target-chat", "codex", "codex", "active")
+	seg2.SourceHistory = "h2"
+	seg2.Offset = 6
+
+	conv := &db.LogicalConversation{
+		MachineID: "server",
+		SessionID: "main-chat",
+		History:   "logical-h1",
+		Segments:  []conversationlog.Segment{seg1, seg2},
+	}
+
+	singleSeg := reloadSegment("seg-1", 1, "single-chat", "claude", "claude", "active")
+	singleSeg.SourceHistory = "h1"
+	singleConv := &db.LogicalConversation{
+		MachineID: "server",
+		SessionID: "single-chat",
+		History:   "logical-single",
+		Segments:  []conversationlog.Segment{singleSeg},
+	}
+
+	st := &memLogicalStore{
+		Store: newMemHistoryStore(),
+		convs: map[[2]string]*db.LogicalConversation{
+			{"server", "main-chat"}:   conv,
+			{"server", "single-chat"}: singleConv,
+		},
+	}
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+
+	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		var p historyParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p.SessionID == "main-chat" {
+			// Line 2 is a non-item line after from_seq=1; lines 3..6 contain 2 prompts.
+			from := max(0, intValue(p.From)-1)
+			to := 6
+			return map[string]any{
+				"history":  "h1",
+				"from_seq": from,
+				"to_seq":   to,
+				"items": []proto.Item{
+					{ID: "u2", Seq: 3, Role: "user", Kind: proto.KindText, Text: "q2"},
+					{ID: "a2", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "a2"},
+					{ID: "u3", Seq: 5, Role: "user", Kind: proto.KindText, Text: "q3"},
+					{ID: "a3", Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "a3"},
+				},
+			}, nil
+		}
+		// Active segment after Offset=6 carries a 3rd prompt after the catch-up cursor.
+		if p.SessionID == "target-chat" {
+			if p.Turns != 0 {
+				t.Fatalf("forward read sent turns=%d to active segment", p.Turns)
+			}
+			return map[string]any{
+				"history":  "h2",
+				"from_seq": 0,
+				"to_seq":   3,
+				"items": []proto.Item{
+					{ID: "u4", Seq: 2, Role: "user", Kind: proto.KindText, Text: "q4"},
+					{ID: "a4", Seq: 3, Role: "assistant", Kind: proto.KindText, Text: "a4"},
+				},
+			}, nil
+		}
+		return nil, errors.New("unexpected session read")
+	})
+
+	t.Run("forward catch-up ignores Turns and keeps from_seq across non-item gap", func(t *testing.T) {
+		after := 1
+		page, err := s.logicalHistoryPage(t.Context(), st, conv, historyParams{
+			SessionID: "main-chat",
+			After:     &after,
+			Turns:     2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) != 6 {
+			t.Fatalf("expected all 6 items across segments, got %d (%+v)", len(page.Items), page.Items)
+		}
+		if page.FromSeq == nil || *page.FromSeq != 1 {
+			t.Fatalf("expected from_seq=1, got %v", page.FromSeq)
+		}
+		if page.ToSeq == nil || *page.ToSeq != 9 {
+			t.Fatalf("expected to_seq=9, got %v", page.ToSeq)
+		}
+		if page.MoreAfter || page.Partial || page.HasMore != nil {
+			t.Fatalf("unexpected flags on complete catch-up: %+v", page)
+		}
+	})
+
+	t.Run("newest turns page omits from_seq and avoids false has_more on leading non-item lines", func(t *testing.T) {
+		f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+			return map[string]any{
+				"history":  "h1",
+				"to_seq":   3,
+				"has_more": false,
+				"items": []proto.Item{
+					{ID: "u1", Seq: 2, Role: "user", Kind: proto.KindText, Text: "q1"},
+					{ID: "a1", Seq: 3, Role: "assistant", Kind: proto.KindText, Text: "a1"},
+				},
+			}, nil
+		})
+		page, err := s.logicalHistoryPage(t.Context(), st, singleConv, historyParams{
+			SessionID: "single-chat",
+			Turns:     2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.FromSeq != nil {
+			t.Fatalf("newest page must omit from_seq, got %d", *page.FromSeq)
+		}
+		if page.HasMore == nil || *page.HasMore || page.Partial {
+			t.Fatalf("unexpected flags for complete newest page: %+v", page)
+		}
+	})
+
+	t.Run("newest turns page derives truncated span from items when source omits from_seq and has_more is true", func(t *testing.T) {
+		f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+			return map[string]any{
+				"history":  "h1",
+				"to_seq":   8,
+				"has_more": true,
+				"items": []proto.Item{
+					{ID: "u2", Seq: 5, Role: "user", Kind: proto.KindText, Text: "q2"},
+					{ID: "a2", Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "a2"},
+					{ID: "u3", Seq: 7, Role: "user", Kind: proto.KindText, Text: "q3"},
+					{ID: "a3", Seq: 8, Role: "assistant", Kind: proto.KindText, Text: "a3"},
+				},
+			}, nil
+		})
+		page, err := s.logicalHistoryPage(t.Context(), st, singleConv, historyParams{
+			SessionID: "single-chat",
+			Turns:     2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.FromSeq != nil {
+			t.Fatalf("newest page must omit from_seq, got %d", *page.FromSeq)
+		}
+		if page.HasMore == nil || !*page.HasMore {
+			t.Fatalf("expected has_more=true, got %+v", page)
+		}
+		if page.Partial {
+			t.Fatalf("expected partial=false for truncated node page without from_seq, got %+v", page)
+		}
+	})
+
+	t.Run("strict newest page keeps from_seq", func(t *testing.T) {
+		f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+			return map[string]any{
+				"history":  "h1",
+				"from_seq": 0,
+				"to_seq":   3,
+				"has_more": false,
+				"items": []proto.Item{
+					{ID: "u1", Seq: 2, Role: "user", Kind: proto.KindText, Text: "q1"},
+					{ID: "a1", Seq: 3, Role: "assistant", Kind: proto.KindText, Text: "a1"},
+				},
+			}, nil
+		})
+		page, err := s.logicalHistoryPage(t.Context(), st, singleConv, historyParams{
+			SessionID: "single-chat",
+			Turns:     2,
+			Strict:    true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.FromSeq == nil || *page.FromSeq != 0 {
+			t.Fatalf("strict newest page must include from_seq=0, got %v", page.FromSeq)
+		}
+	})
+
+	t.Run("newest turns page stops at truncated active segment instead of skipping its unread prefix", func(t *testing.T) {
+		f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+			var p historyParams
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
+			if p.SessionID == "main-chat" {
+				t.Fatalf("must not skip truncated active segment prefix into retired segment: %s", raw)
+			}
+			if p.SessionID == "target-chat" {
+				return map[string]any{
+					"history":  "h2",
+					"to_seq":   11,
+					"has_more": true,
+					"items": []proto.Item{
+						{ID: "u5", Seq: 10, Role: "user", Kind: proto.KindText, Text: "q5"},
+						{ID: "a5", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "a5"},
+					},
+				}, nil
+			}
+			return nil, errors.New("unexpected session read")
+		})
+		page, err := s.logicalHistoryPage(t.Context(), st, conv, historyParams{
+			SessionID: "main-chat",
+			Turns:     2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) != 2 || page.Items[0].Seq != 16 || page.Items[1].Seq != 17 {
+			t.Fatalf("expected truncated active segment items at seq 16..17, got %+v", page.Items)
+		}
+		if page.FromSeq != nil {
+			t.Fatalf("newest page must omit from_seq, got %d", *page.FromSeq)
+		}
+		if page.ToSeq == nil || *page.ToSeq != 17 {
+			t.Fatalf("expected to_seq=17, got %v", page.ToSeq)
+		}
+		if page.HasMore == nil || !*page.HasMore {
+			t.Fatalf("expected has_more=true, got %+v", page)
+		}
+		if page.Partial {
+			t.Fatalf("expected partial=false when stopping cleanly at truncated segment, got %+v", page)
+		}
+	})
+}

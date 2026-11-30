@@ -144,4 +144,24 @@ describe("a cached page before the hub's newest page", () => {
     expect(noReply()).toBe(true);
     expect(retry()).toBeDefined();
   });
+
+  it("folds cached background rounds on cold start before AssistantInfo arrives", async () => {
+    const relayed: Item = {
+      id: "r1#0", seq: 8, role: "user", kind: "text",
+      text: '<persona-context kind="message-source">{"kind":"conversation","conversation_id":"side-1","title":"Release desk"}</persona-context>\nCheck the release notes.',
+      ts: "2026-01-02T02:59:00Z",
+    };
+    const relayedAnswer: Item = { id: "ra1#0", seq: 9, role: "assistant", kind: "text", text: "Checking.", narration: true, ts: "2026-01-02T02:59:10Z" };
+    hub = new SyncHub(chat([relayed, relayedAnswer, question, search, found, reply]), "a");
+    FakeSocket.hub = hub;
+    vi.stubGlobal("fetch", hub.fetch);
+    const scope = feedCacheScope()!;
+    expect(store.getState().assistant).toBeNull();
+    expect(writeFeedCache(scope, { machineID: MID, sessionID: SID, items: [relayed, relayedAnswer, question, reply], hasMore: false, history: "h1" })).toBe(true);
+    hub.hold("/items");
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} />));
+    expect(store.getState().assistant).toBeNull();
+    expect(shown()).toEqual([{ from: "user", text: question.text, state: "shown" }, { from: "agent", text: reply.text }]);
+  });
 });
