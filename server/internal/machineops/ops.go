@@ -113,8 +113,8 @@ func validateProcessesParams(p proto.MachineProcessesParams) (proto.MachineProce
 }
 
 func validateServiceLogsParams(p proto.MachineServiceLogsParams) (proto.MachineServiceLogsParams, error) {
-	p.Kind = strings.ToLower(strings.TrimSpace(p.Kind))
-	p.ID = strings.TrimSpace(p.ID)
+	p.Kind = proto.ServiceKind(strings.ToLower(strings.TrimSpace(p.Kind.String())))
+	p.ID = proto.ServiceID(strings.TrimSpace(p.ID.String()))
 	if err := proto.ValidateServiceID(p.Kind, p.ID); err != nil {
 		return p, err
 	}

@@ -406,7 +406,7 @@ func mcpToolDefinitions() []map[string]any {
 				"properties": map[string]any{
 					"kind": map[string]any{
 						"type":        "string",
-						"enum":        []string{proto.ServiceKindSystemd, proto.ServiceKindLaunchd, proto.ServiceKindDocker},
+						"enum":        []string{proto.ServiceKindSystemd.String(), proto.ServiceKindLaunchd.String(), proto.ServiceKindDocker.String()},
 						"description": "Service manager kind: systemd, launchd, or docker.",
 					},
 					"id": map[string]any{

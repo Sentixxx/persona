@@ -75,7 +75,7 @@ func TestMachineServicesLinuxListAndProtection(t *testing.T) {
 		t.Errorf("first service = %#v, want broken.service (failed)", report.Services[0])
 	}
 	// Persona units are flagged as protected.
-	protectedMap := map[string]bool{}
+	protectedMap := map[proto.ServiceID]bool{}
 	for _, s := range report.Services {
 		protectedMap[s.ID] = s.Protected
 	}
@@ -185,7 +185,7 @@ func TestMachineServicesMacOSLaunchd(t *testing.T) {
 	if len(report.Services) != 3 {
 		t.Fatalf("launchd services = %#v, want 3 (filtered com.apple/application)", report.Services)
 	}
-	byID := map[string]proto.MachineServiceItem{}
+	byID := map[proto.ServiceID]proto.MachineServiceItem{}
 	for _, s := range report.Services {
 		byID[s.ID] = s
 	}

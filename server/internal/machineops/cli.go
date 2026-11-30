@@ -273,8 +273,8 @@ func runServiceLogs(ctx context.Context, prog string, provider Provider, args []
 		return exitUsage
 	}
 	params, err := validateServiceLogsParams(proto.MachineServiceLogsParams{
-		Kind:  *kind,
-		ID:    *id,
+		Kind:  proto.ServiceKind(*kind),
+		ID:    proto.ServiceID(*id),
 		Lines: *lines,
 	})
 	if err != nil {

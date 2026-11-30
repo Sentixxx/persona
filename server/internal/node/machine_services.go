@@ -206,7 +206,7 @@ func (n *Node) machineServiceAction(ctx context.Context, params json.RawMessage)
 	}
 
 	r := n.servicesRunner()
-	if protected, note := isProtectedService(a.Kind, a.ID, a.ID); protected {
+	if protected, note := isProtectedService(a.Kind, a.ID, a.ID.String()); protected {
 		return nil, &rpc.Error{Code: proto.CodeServiceProtected, Message: note}
 	}
 
@@ -267,7 +267,8 @@ func parseSystemdUnits(output string) []proto.MachineServiceItem {
 			continue
 		}
 		unit, load, active, sub := fields[0], fields[1], fields[2], fields[3]
-		if proto.ValidateServiceID(proto.ServiceKindSystemd, unit) != nil {
+		unitID := proto.ServiceID(unit)
+		if proto.ValidateServiceID(proto.ServiceKindSystemd, unitID) != nil {
 			continue
 		}
 		if load == "not-found" && active == "inactive" {
@@ -282,10 +283,10 @@ func parseSystemdUnits(output string) []proto.MachineServiceItem {
 		if sub != "" {
 			statusText = fmt.Sprintf("%s (%s)", active, sub)
 		}
-		protected, protectNote := isProtectedService(proto.ServiceKindSystemd, unit, unit)
+		protected, protectNote := isProtectedService(proto.ServiceKindSystemd, unitID, unit)
 		items = append(items, proto.MachineServiceItem{
 			Kind:        proto.ServiceKindSystemd,
-			ID:          unit,
+			ID:          unitID,
 			Name:        unit,
 			State:       state,
 			SubState:    sub,
@@ -298,7 +299,7 @@ func parseSystemdUnits(output string) []proto.MachineServiceItem {
 	return items
 }
 
-func normalizeSystemdState(active, sub string) string {
+func normalizeSystemdState(active, sub string) proto.ServiceState {
 	switch strings.ToLower(active) {
 	case "active":
 		if strings.ToLower(sub) == "failed" {
@@ -316,7 +317,7 @@ func normalizeSystemdState(active, sub string) string {
 	}
 }
 
-func (r *machineServiceRunner) systemdLogs(ctx context.Context, unit string, lines int) (proto.MachineServiceLogsResult, error) {
+func (r *machineServiceRunner) systemdLogs(ctx context.Context, unit proto.ServiceID, lines int) (proto.MachineServiceLogsResult, error) {
 	res := proto.MachineServiceLogsResult{
 		Kind:   proto.ServiceKindSystemd,
 		ID:     unit,
@@ -330,7 +331,7 @@ func (r *machineServiceRunner) systemdLogs(ctx context.Context, unit string, lin
 	cctx, cancel := context.WithTimeout(ctx, serviceLogsTimeout)
 	defer cancel()
 	out, truncated, err := r.run(cctx, proto.ServiceLogsMaxBytes, "journalctl", "--user",
-		"-u", unit, "-n", strconv.Itoa(lines), "--no-pager", "--output=short-iso")
+		"-u", unit.String(), "-n", strconv.Itoa(lines), "--no-pager", "--output=short-iso")
 	content, byteTrimmed := trimLogBytes(out, truncated)
 	res.Content = content
 	res.Truncated = byteTrimmed
@@ -345,13 +346,13 @@ func (r *machineServiceRunner) systemdLogs(ctx context.Context, unit string, lin
 	return res, nil
 }
 
-func (r *machineServiceRunner) systemdAction(ctx context.Context, unit, action string) (proto.MachineServiceActionResult, error) {
+func (r *machineServiceRunner) systemdAction(ctx context.Context, unit proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
 	if _, err := r.lookPath("systemctl"); err != nil {
 		return proto.MachineServiceActionResult{}, errors.New("systemctl not found")
 	}
 	cctx, cancel := context.WithTimeout(ctx, serviceActionTimeout)
 	defer cancel()
-	out, _, err := r.run(cctx, 16*1024, "systemctl", "--user", action, "--", unit)
+	out, _, err := r.run(cctx, 16*1024, "systemctl", "--user", action, "--", unit.String())
 	if err != nil {
 		if cctx.Err() != nil {
 			return proto.MachineServiceActionResult{}, &rpc.Error{Code: "timeout", Message: "systemctl timed out"}
@@ -423,7 +424,8 @@ func parseLaunchdList(output string, userLabels map[string]bool) []proto.Machine
 			continue
 		}
 		pidStr, statusStr, label := fields[0], fields[1], fields[2]
-		if proto.ValidateServiceID(proto.ServiceKindLaunchd, label) != nil {
+		labelID := proto.ServiceID(label)
+		if proto.ValidateServiceID(proto.ServiceKindLaunchd, labelID) != nil {
 			continue
 		}
 		// Keep user LaunchAgents and non-Apple third-party agents; skip Apple's
@@ -453,10 +455,10 @@ func parseLaunchdList(output string, userLabels map[string]bool) []proto.Machine
 			subState = fmt.Sprintf("exit %d", exitCode)
 			statusText = fmt.Sprintf("exited (%d)", exitCode)
 		}
-		protected, protectNote := isProtectedService(proto.ServiceKindLaunchd, label, label)
+		protected, protectNote := isProtectedService(proto.ServiceKindLaunchd, labelID, label)
 		items = append(items, proto.MachineServiceItem{
 			Kind:        proto.ServiceKindLaunchd,
-			ID:          label,
+			ID:          labelID,
 			Name:        label,
 			State:       state,
 			SubState:    subState,
@@ -468,13 +470,14 @@ func parseLaunchdList(output string, userLabels map[string]bool) []proto.Machine
 	}
 	// Also include unloaded user LaunchAgents present in ~/Library/LaunchAgents.
 	for label := range userLabels {
-		if seen[label] || proto.ValidateServiceID(proto.ServiceKindLaunchd, label) != nil {
+		labelID := proto.ServiceID(label)
+		if seen[label] || proto.ValidateServiceID(proto.ServiceKindLaunchd, labelID) != nil {
 			continue
 		}
-		protected, protectNote := isProtectedService(proto.ServiceKindLaunchd, label, label)
+		protected, protectNote := isProtectedService(proto.ServiceKindLaunchd, labelID, label)
 		items = append(items, proto.MachineServiceItem{
 			Kind:        proto.ServiceKindLaunchd,
-			ID:          label,
+			ID:          labelID,
 			Name:        label,
 			State:       proto.ServiceStateStopped,
 			SubState:    "unloaded",
@@ -488,7 +491,8 @@ func parseLaunchdList(output string, userLabels map[string]bool) []proto.Machine
 
 var plistLogPathRe = lazyre.New(`(?s)<key>(?:StandardErrorPath|StandardOutPath)</key>\s*<string>([^<]+)</string>`)
 
-func (r *machineServiceRunner) launchdLogs(ctx context.Context, label string, lines int) (proto.MachineServiceLogsResult, error) {
+func (r *machineServiceRunner) launchdLogs(ctx context.Context, label proto.ServiceID, lines int) (proto.MachineServiceLogsResult, error) {
+	rawLabel := label.String()
 	res := proto.MachineServiceLogsResult{
 		Kind:  proto.ServiceKindLaunchd,
 		ID:    label,
@@ -496,7 +500,7 @@ func (r *machineServiceRunner) launchdLogs(ctx context.Context, label string, li
 	}
 	// Prefer the agent's configured StandardErrorPath/StandardOutPath from ~/Library/LaunchAgents/<label>.plist.
 	if r.home != "" && r.readFile != nil {
-		plistPath := filepath.Join(r.home, "Library", "LaunchAgents", label+".plist")
+		plistPath := filepath.Join(r.home, "Library", "LaunchAgents", rawLabel+".plist")
 		if plistBytes, err := r.readFile(plistPath); err == nil {
 			for _, m := range plistLogPathRe.FindAllStringSubmatch(string(plistBytes), -1) {
 				logPath := strings.TrimSpace(m[1])
@@ -518,7 +522,7 @@ func (r *machineServiceRunner) launchdLogs(ctx context.Context, label string, li
 	}
 	cctx, cancel := context.WithTimeout(ctx, serviceLogsTimeout)
 	defer cancel()
-	predicate := fmt.Sprintf(`subsystem == "%s"`, label)
+	predicate := fmt.Sprintf(`subsystem == "%s"`, rawLabel)
 	out, truncated, err := r.run(cctx, proto.ServiceLogsMaxBytes, "log", "show", "--last", "1h",
 		"--style", "compact", "--predicate", predicate)
 	res.Source = "log"
@@ -534,7 +538,7 @@ func (r *machineServiceRunner) launchdLogs(ctx context.Context, label string, li
 	return res, nil
 }
 
-func (r *machineServiceRunner) launchdAction(ctx context.Context, label, action string) (proto.MachineServiceActionResult, error) {
+func (r *machineServiceRunner) launchdAction(ctx context.Context, label proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
 	if _, err := r.lookPath("launchctl"); err != nil {
 		return proto.MachineServiceActionResult{}, errors.New("launchctl not found")
 	}
@@ -617,16 +621,17 @@ func parseDockerContainers(output string) []proto.MachineServiceItem {
 		if len(id) > 12 {
 			id = id[:12]
 		}
-		if proto.ValidateServiceID(proto.ServiceKindDocker, id) != nil {
+		serviceID := proto.ServiceID(id)
+		if proto.ValidateServiceID(proto.ServiceKindDocker, serviceID) != nil {
 			continue
 		}
 		if name == "" {
 			name = id
 		}
-		protected, protectNote := isProtectedService(proto.ServiceKindDocker, id, name)
+		protected, protectNote := isProtectedService(proto.ServiceKindDocker, serviceID, name)
 		items = append(items, proto.MachineServiceItem{
 			Kind:        proto.ServiceKindDocker,
-			ID:          id,
+			ID:          serviceID,
 			Name:        name,
 			State:       normalizeDockerState(rawState, statusText),
 			SubState:    rawState,
@@ -639,7 +644,7 @@ func parseDockerContainers(output string) []proto.MachineServiceItem {
 	return items
 }
 
-func normalizeDockerState(rawState, statusText string) string {
+func normalizeDockerState(rawState, statusText string) proto.ServiceState {
 	switch strings.ToLower(rawState) {
 	case "running":
 		return proto.ServiceStateRunning
@@ -659,7 +664,7 @@ func normalizeDockerState(rawState, statusText string) string {
 	}
 }
 
-func (r *machineServiceRunner) dockerLogs(ctx context.Context, id string, lines int) (proto.MachineServiceLogsResult, error) {
+func (r *machineServiceRunner) dockerLogs(ctx context.Context, id proto.ServiceID, lines int) (proto.MachineServiceLogsResult, error) {
 	res := proto.MachineServiceLogsResult{
 		Kind:   proto.ServiceKindDocker,
 		ID:     id,
@@ -673,7 +678,7 @@ func (r *machineServiceRunner) dockerLogs(ctx context.Context, id string, lines 
 	cctx, cancel := context.WithTimeout(ctx, serviceLogsTimeout)
 	defer cancel()
 	out, truncated, err := r.run(cctx, proto.ServiceLogsMaxBytes, "docker", "logs",
-		"--tail", strconv.Itoa(lines), "--timestamps", "--", id)
+		"--tail", strconv.Itoa(lines), "--timestamps", "--", id.String())
 	content, byteTrimmed := trimLogBytes(out, truncated)
 	res.Content = content
 	res.Truncated = byteTrimmed
@@ -688,14 +693,15 @@ func (r *machineServiceRunner) dockerLogs(ctx context.Context, id string, lines 
 	return res, nil
 }
 
-func (r *machineServiceRunner) dockerAction(ctx context.Context, id, action string) (proto.MachineServiceActionResult, error) {
+func (r *machineServiceRunner) dockerAction(ctx context.Context, id proto.ServiceID, action string) (proto.MachineServiceActionResult, error) {
 	if _, err := r.lookPath("docker"); err != nil {
 		return proto.MachineServiceActionResult{}, errors.New("docker not found")
 	}
+	rawID := id.String()
 	// Resolve the container name before acting so Persona's own containers
 	// (e.g. persona-postgres) cannot be controlled by passing a container ID.
 	inspectCtx, inspectCancel := context.WithTimeout(ctx, serviceListTimeout)
-	inspectOut, _, inspectErr := r.run(inspectCtx, 4096, "docker", "inspect", "--format", "{{.Name}}", "--", id)
+	inspectOut, _, inspectErr := r.run(inspectCtx, 4096, "docker", "inspect", "--format", "{{.Name}}", "--", rawID)
 	inspectCancel()
 	if inspectErr == nil {
 		resolvedName := strings.TrimPrefix(strings.TrimSpace(string(inspectOut)), "/")
@@ -706,7 +712,7 @@ func (r *machineServiceRunner) dockerAction(ctx context.Context, id, action stri
 
 	cctx, cancel := context.WithTimeout(ctx, serviceActionTimeout)
 	defer cancel()
-	out, _, err := r.run(cctx, 16*1024, "docker", action, "--", id)
+	out, _, err := r.run(cctx, 16*1024, "docker", action, "--", rawID)
 	if err != nil {
 		if cctx.Err() != nil {
 			return proto.MachineServiceActionResult{}, &rpc.Error{Code: "timeout", Message: "docker command timed out"}
@@ -747,8 +753,8 @@ var protectedPrefixes = []string{
 // isProtectedService identifies Persona's own hub, node, link, manager, and
 // database services/containers so lifecycle actions cannot sever the active
 // Persona connection or corrupt hub state.
-func isProtectedService(kind, id, name string) (bool, string) {
-	for _, candidate := range []string{id, name} {
+func isProtectedService(kind proto.ServiceKind, id proto.ServiceID, name string) (bool, string) {
+	for _, candidate := range []string{id.String(), name} {
 		norm := normalizeProtectedCandidate(kind, candidate)
 		if norm == "" {
 			continue
@@ -765,7 +771,7 @@ func isProtectedService(kind, id, name string) (bool, string) {
 	return false, ""
 }
 
-func normalizeProtectedCandidate(kind, raw string) string {
+func normalizeProtectedCandidate(kind proto.ServiceKind, raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = strings.TrimPrefix(s, "/")
 	if kind == proto.ServiceKindSystemd {
@@ -783,7 +789,7 @@ func normalizeProtectedCandidate(kind, raw string) string {
 }
 
 func sortServiceItems(items []proto.MachineServiceItem) {
-	rank := func(state string) int {
+	rank := func(state proto.ServiceState) int {
 		switch state {
 		case proto.ServiceStateFailed:
 			return 0

@@ -74,8 +74,8 @@ func (h *Hub) machineServicesLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q := r.URL.Query()
-		kind := q.Get("kind")
-		id := q.Get("id")
+		kind := proto.ServiceKind(q.Get("kind"))
+		id := proto.ServiceID(q.Get("id"))
 		if err := proto.ValidateServiceID(kind, id); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
