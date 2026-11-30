@@ -25,9 +25,14 @@ func TestPRLifecycleDemotionReopensSatisfiedDependentPostgres(t *testing.T) {
 		t.Fatalf("seed delivery binding = %+v, %v", set, err)
 	}
 	mergedAt := time.Now().UTC()
+	s.setTaskStage(ctx, pre.ID, "merge", delivery)
+	s.reports.mu.Lock()
+	stage := s.reports.stages[pre.ID]
+	stage.PRStatus = &TodoPRStatus{URL: delivery, State: "merged", CheckedAt: mergedAt}
+	s.reports.stages[pre.ID] = stage
+	s.reports.mu.Unlock()
 	s.todos.mu.Lock()
-	s.todos.todos[pre.ID].PRURL = delivery
-	s.todos.todos[pre.ID].PRStatus = &TodoPRStatus{URL: delivery, State: "merged", CheckedAt: mergedAt}
+	s.todos.todos[pre.ID].PRStatus = stage.PRStatus
 	s.todos.mu.Unlock()
 	summary, err := s.ReconcileTodoBlockers(ctx, pre.ID)
 	if err != nil || len(summary.ResolvedIDs) != 1 {
@@ -54,7 +59,15 @@ func TestPRLifecycleDemotionReopensSatisfiedDependentPostgres(t *testing.T) {
 	if prereqs, ready, err := s.checkTodoAfterReady(ctx, dep); err != nil || ready {
 		t.Fatalf("demoted prerequisite released dependent: %+v, %v, %v", prereqs, ready, err)
 	}
-	if got := todoNow(s, pre.ID); got.DoneAt != nil || got.PRURL != "" || len(got.PRs) != 0 {
-		t.Fatalf("demotion changed prerequisite lifecycle or left stage PRs: %+v", got)
+	if got := todoNow(s, pre.ID); got.DoneAt != nil || got.PRURL != "" || len(got.PRs) != 0 || got.PRStatus != nil || len(got.OtherPRs) != 0 {
+		t.Fatalf("demotion changed prerequisite lifecycle or left in-memory stage PRs: %+v", got)
+	}
+	var persisted map[string]todoStage
+	ok, err := st.Setting(ctx, reportStagesKey, &persisted)
+	if err != nil || !ok {
+		t.Fatalf("read persisted stage ledger: ok=%v, %v", ok, err)
+	}
+	if stage := persisted[pre.ID]; stage.PR != "" || len(stage.PRs) != 0 || stage.PRStatus != nil || len(stage.EarlierPRStatus) != 0 {
+		t.Fatalf("demotion left persisted stage PRs: %+v", stage)
 	}
 }

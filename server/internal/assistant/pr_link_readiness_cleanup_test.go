@@ -78,6 +78,9 @@ func TestPRLifecycleLinkEditsPruneOnlyStageDelta(t *testing.T) {
 			}
 			st.setRepo(todo.ID, repository.TaskSet{Revision: 1, Repositories: []repository.TaskRepository{{
 				RepoID: "repo_1",
+				SourceSnapshot: repository.SourceSnapshot{Identity: repository.Identity{
+					Provider: "github", InstanceURL: "https://github.com", Path: "o/r", CanonicalURL: "https://github.com/o/r",
+				}},
 				Links: []repository.TaskLink{
 					{Kind: "pull_request", CanonicalURL: keep},
 					{Kind: "pull_request", CanonicalURL: remove},
@@ -152,6 +155,55 @@ func TestPRLifecycleLinkEditsPruneOnlyStageDelta(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("number-only reference cleans a legacy stage import", func(t *testing.T) {
+		const target = "https://github.com/o/r/pull/605"
+		st := newPRLifecycleStore()
+		s, _ := newQuietServiceOn(t, st)
+		todo, err := s.createPlainTodo(ctx, "number-only reference", "", db.TodoEdit{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.setRepo(todo.ID, repository.TaskSet{Revision: 1, Repositories: []repository.TaskRepository{{
+			RepoID: "repo_1",
+			SourceSnapshot: repository.SourceSnapshot{Identity: repository.Identity{
+				Provider: "github", InstanceURL: "https://github.com", Path: "o/r", CanonicalURL: "https://github.com/o/r",
+			}},
+			Links: []repository.TaskLink{},
+		}}})
+		s.setTaskStage(ctx, todo.ID, "review", target)
+		if err := st.UpsertPRFollowups(ctx, todo.ID, fupSup, "conv_origin", []string{target}, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		before, err := st.TodoRepositories(ctx, todo.ID)
+		if err != nil || len(lifecycleLinks(before)) != 0 {
+			t.Fatalf("target was bound before legacy import: %+v, %v", before, err)
+		}
+		revision := before.Revision
+		_, err = s.setTodoRepositoryLinks(ctx, todo.ID, "repo_1", repository.LinksInput{
+			ExpectedRevision: &revision,
+			Links:            []repository.LinkInput{{Kind: "pull_request", Number: "605", Role: repository.LinkRoleReference}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := st.TodoRepositories(ctx, todo.ID)
+		if err != nil || lifecycleLinks(after)[target].Role != repository.LinkRoleReference {
+			t.Fatalf("number-only reference was not committed: %+v, %v", after, err)
+		}
+		if got := todoNow(s, todo.ID); got.PRURL != "" || len(got.PRs) != 0 {
+			t.Fatalf("number-only reference left in-memory stage PRs: %+v", got)
+		}
+		var persisted map[string]todoStage
+		raw, ok := st.rawSetting(reportStagesKey)
+		if !ok || json.Unmarshal(raw, &persisted) != nil || persisted[todo.ID].PR != "" || len(persisted[todo.ID].PRs) != 0 {
+			t.Fatalf("number-only reference left persisted stage PRs: %s", raw)
+		}
+		rows, err := st.ListPRFollowups(ctx)
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("number-only reference left follow-ups: %+v, %v", rows, err)
+		}
+	})
 }
 
 func TestPRLifecycleReadinessFiltersEvidenceAndKeepsDeliveryControl(t *testing.T) {

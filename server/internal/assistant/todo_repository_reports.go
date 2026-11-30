@@ -166,7 +166,7 @@ func (s *Service) toolTodoRepositoryLinksAdd(ctx context.Context, machine, self,
 	if err != nil {
 		return "", err
 	}
-	s.reconcilePRLinkEdit(ctx, in.ID, before, set, links)
+	s.reconcilePRLinkEdit(ctx, in.ID, before, set, prLinkEditInputs("", links))
 	raw, err := json.Marshal(set)
 	return string(raw), err
 }

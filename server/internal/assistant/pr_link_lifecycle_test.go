@@ -37,6 +37,31 @@ func newPRLifecycleStore() *prLifecycleStore {
 	}
 }
 
+// prLifecycleReloadStore supplies the durable todo rows needed to exercise the inventory-loading window after restart.
+// The embedded interface keeps unrelated DB capabilities out of this focused fixture; inventory loading calls only the
+// five read methods below before consulting the shared settings, repository, and follow-up state.
+type prLifecycleReloadStore struct {
+	*prLifecycleStore
+	todoStore
+	rows []db.TodoRow
+}
+
+func (m *prLifecycleReloadStore) ListTodos(context.Context) ([]db.TodoRow, error) {
+	return slices.Clone(m.rows), nil
+}
+func (m *prLifecycleReloadStore) ListAllTodoSpaces(context.Context) ([]db.TodoSpaceRow, error) {
+	return nil, nil
+}
+func (m *prLifecycleReloadStore) ListAllTodoAgents(context.Context) ([]db.TodoAgentRow, error) {
+	return nil, nil
+}
+func (m *prLifecycleReloadStore) ListTodoThreads(context.Context) (map[string]db.TodoThread, error) {
+	return nil, nil
+}
+func (m *prLifecycleReloadStore) ListTodoSources(context.Context) (map[string]db.TodoSource, error) {
+	return nil, nil
+}
+
 func (m *prLifecycleStore) TodoRepositories(_ context.Context, id string) (repository.TaskSet, error) {
 	m.repoMu.Lock()
 	defer m.repoMu.Unlock()
@@ -113,7 +138,13 @@ func (m *prLifecycleStore) SetTodoRepositoryLinks(_ context.Context, id, repoID 
 		}
 		links := make([]repository.TaskLink, 0, len(in.Links))
 		for _, input := range in.Links {
-			_, link, err := repository.ParseTaskLinkInput(input)
+			var link repository.TaskLink
+			var err error
+			if input.URL == "" && input.Resolved == nil {
+				link, err = repository.NormalizeLink(row.SourceSnapshot.Identity, input)
+			} else {
+				_, link, err = repository.ParseTaskLinkInput(input)
+			}
 			if err != nil {
 				return repository.TaskSet{}, err
 			}
@@ -522,6 +553,31 @@ func TestPRLifecycleFollowupsFilterReferencesAndRemoved(t *testing.T) {
 		rows, err := st.ListPRFollowups(ctx)
 		if err != nil || len(rows) != 1 || rows[0].PRURL != delivery {
 			t.Fatalf("subscriptions after stale cleanup = %+v, %v; want only delivery", rows, err)
+		}
+	})
+
+	t.Run("stale briefing loads todos before filtering", func(t *testing.T) {
+		_, st, todo := newFixture(t)
+		createdAt := time.Now().UTC().Add(-48 * time.Hour)
+		if err := st.UpsertPRFollowups(ctx, todo.ID, fupSup, "conv_origin", []string{reference, removed, delivery}, createdAt); err != nil {
+			t.Fatal(err)
+		}
+		reload := &prLifecycleReloadStore{prLifecycleStore: st, rows: []db.TodoRow{{
+			ID: todo.ID, Title: todo.Title, DoneAt: todo.DoneAt, DoneBy: todo.DoneBy,
+			CreatedAt: todo.CreatedAt, UpdatedAt: todo.UpdatedAt, Origin: todo.Origin,
+		}}}
+		restarted, _ := newQuietServiceOn(t, reload)
+		restarted.todos.mu.Lock()
+		restarted.todos.loaded = false
+		restarted.todos.todos = nil
+		restarted.todos.mu.Unlock()
+		stale := restarted.stalePRFollowups(ctx, time.Now().UTC())
+		if len(stale) != 1 || stale[0].PRURL != delivery {
+			t.Fatalf("stale follow-ups before inventory load = %+v; want only delivery", stale)
+		}
+		rows, err := st.ListPRFollowups(ctx)
+		if err != nil || len(rows) != 1 || rows[0].PRURL != delivery {
+			t.Fatalf("subscriptions after reload = %+v, %v; want only delivery", rows, err)
 		}
 	})
 }

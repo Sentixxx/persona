@@ -473,6 +473,9 @@ func (s *Service) stalePRFollowups(ctx context.Context, now time.Time) []reposit
 	if st == nil {
 		return nil
 	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return nil
+	}
 	subs, err := st.StalePRFollowups(ctx, now.Add(-followupStaleAfter))
 	if err != nil {
 		s.logf("PR follow-ups: stale list failed: %v", err)

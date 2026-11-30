@@ -200,9 +200,9 @@ func (s *Service) setTodoRepositories(ctx context.Context, id string, in reposit
 	if err != nil {
 		return set, err
 	}
-	var explicit []repository.LinkInput
+	var explicit []prLinkEditInput
 	for _, row := range in.Repositories {
-		explicit = append(explicit, row.Links...)
+		explicit = append(explicit, prLinkEditInputs(row.RepoID, row.Links)...)
 	}
 	s.reconcilePRLinkEdit(ctx, id, before, set, explicit)
 	s.todosChanged(ctx)
@@ -227,7 +227,7 @@ func (s *Service) setTodoRepositoryLinks(ctx context.Context, id, repoID string,
 	if err != nil {
 		return set, err
 	}
-	s.reconcilePRLinkEdit(ctx, id, before, set, in.Links)
+	s.reconcilePRLinkEdit(ctx, id, before, set, prLinkEditInputs(repoID, in.Links))
 	s.todosChanged(ctx)
 	return s.describeTodoRepositories(ctx, set)
 }
