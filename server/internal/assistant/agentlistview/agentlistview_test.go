@@ -119,3 +119,35 @@ func TestOnlyTheUpdatedOrderReadsAsActivity(t *testing.T) {
 	var zero agentlistview.Order
 	raises(t, "agentlistview.Order.Accept: the zero Order", func() { zero.ReadsAsActivity() })
 }
+
+// rowStyleNames is the test's own visitor: it keeps the name of each row style it is told.
+type rowStyleNames struct{ names []string }
+
+func (r *rowStyleNames) VisitAvatar()  { r.names = append(r.names, "avatar") }
+func (r *rowStyleNames) VisitCompact() { r.names = append(r.names, "compact") }
+func (r *rowStyleNames) VisitCards()   { r.names = append(r.names, "cards") }
+func (r *rowStyleNames) VisitList()    { r.names = append(r.names, "list") }
+
+func TestTheZeroRowStyleIsADefect(t *testing.T) {
+	var zero agentlistview.RowStyle
+	raises(t, "agentlistview.RowStyle.Accept: the zero RowStyle", func() { zero.Accept(nil) })
+}
+
+func TestParseRowStyleKnowsEveryWordAndRefusesTheRest(t *testing.T) {
+	var got rowStyleNames
+	for _, word := range []string{"avatar", "compact", "cards", "list"} {
+		r, f := outcome.Unpack(agentlistview.ParseRowStyle(word))
+		if f != nil {
+			t.Fatalf("ParseRowStyle(%q) failed: %v", word, f)
+		}
+		r.Accept(&got)
+	}
+	if want := []string{"avatar", "compact", "cards", "list"}; !slices.Equal(got.names, want) {
+		t.Errorf("told %q, want %q", got.names, want)
+	}
+	for _, word := range []string{"", "Cards", "thin", "two_lines"} {
+		if _, f := outcome.Unpack(agentlistview.ParseRowStyle(word)); f == nil {
+			t.Errorf("ParseRowStyle(%q) passed, want a failure", word)
+		}
+	}
+}

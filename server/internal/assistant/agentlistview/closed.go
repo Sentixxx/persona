@@ -99,3 +99,43 @@ func (o Order) Accept(v OrderVisitor) {
 		defect.Raise("agentlistview.Order.Accept", "the zero Order")
 	}
 }
+
+// RowStyle is how the Agents list draws a row, as agentlistview knows it: avatar, compact, cards or list.
+// The zero RowStyle is no style; only its constructors make one, and Accept raises a defect on it.
+type RowStyle struct{ rowStyle uint8 }
+
+// RowStyleAvatar is the avatar style: the agent's avatar, its title and time, what it last said and where it runs.
+func RowStyleAvatar() RowStyle { return RowStyle{rowStyle: 1} }
+
+// RowStyleCompact is the two-line style: its title and time, then one line of what it last said.
+func RowStyleCompact() RowStyle { return RowStyle{rowStyle: 2} }
+
+// RowStyleCards is the state-cards style: a card per agent, its state's colour down the side.
+func RowStyleCards() RowStyle { return RowStyle{rowStyle: 3} }
+
+// RowStyleList is the compact list: one line per agent, its state, title and time.
+func RowStyleList() RowStyle { return RowStyle{rowStyle: 4} }
+
+// RowStyleVisitor is told which row style it is.
+type RowStyleVisitor interface {
+	VisitAvatar()
+	VisitCompact()
+	VisitCards()
+	VisitList()
+}
+
+// Accept tells v which row style it is; the zero RowStyle is a defect.
+func (r RowStyle) Accept(v RowStyleVisitor) {
+	switch r.rowStyle {
+	case 1:
+		v.VisitAvatar()
+	case 2:
+		v.VisitCompact()
+	case 3:
+		v.VisitCards()
+	case 4:
+		v.VisitList()
+	default:
+		defect.Raise("agentlistview.RowStyle.Accept", "the zero RowStyle")
+	}
+}

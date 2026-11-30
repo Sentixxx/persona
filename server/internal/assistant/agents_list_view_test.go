@@ -137,3 +137,51 @@ func TestAgentsListViewReadsOlderAndUnknownSavedValues(t *testing.T) {
 		t.Fatalf("unknown saved words: %+v %v", got, err)
 	}
 }
+
+// The row style (#18851): every word round-trips, others are refused, and it and the other fields leave each other be.
+func TestAgentsListViewRowStyle(t *testing.T) {
+	ctx := context.Background()
+	st := &agentsDisplayStore{settingsBoardStore: newSettingsBoardStore()}
+	s, _ := navigationService(t, st)
+	call := func(body, role string) (int, agentsDisplay) {
+		t.Helper()
+		w := boardCall(s, "PUT", "/api/v1/agents/display-settings", body, role)
+		var got agentsDisplay
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		return w.Code, got
+	}
+	if got, err := s.readAgentsDisplay(ctx); err != nil || got.RowStyle != "" {
+		t.Fatalf("fresh hub: %+v %v", got, err)
+	}
+	for _, body := range []string{`{"grouping":"machine"}`, `{"sort":"priority"}`} {
+		if code, _ := call(body, roleFull); code != 200 {
+			t.Fatalf("%s: %d", body, code)
+		}
+	}
+	for _, style := range []string{"avatar", "compact", "cards", "list"} {
+		code, got := call(`{"row_style":"`+style+`"}`, roleFull)
+		if code != 200 || string(got.RowStyle) != style || got.Grouping != "machine" || got.Sort != "priority" {
+			t.Fatalf("row_style %s: %d %+v", style, code, got)
+		}
+	}
+	for _, body := range []string{`{"row_style":"thin"}`, `{"row_style":""}`, `{"row_style":"List"}`, `{"row_style":2}`, `{"row_style":null}`,
+		`{"row_style":"cards","grouping":"machine"}`, `{"row_style":"cards","sort_by_activity":true}`} {
+		if code, _ := call(body, roleFull); code != http.StatusBadRequest {
+			t.Fatalf("%s: %d, want 400", body, code)
+		}
+	}
+	if code, _ := call(`{"row_style":"cards"}`, roleAnswer); code != http.StatusForbidden {
+		t.Fatalf("answer-only: %d", code)
+	}
+	for _, body := range []string{`{"show_filter":true}`, `{"show_botmux":false}`, `{"use_herdr_tab_name":true}`, `{"sort_by_activity":true}`, `{"grouping":"state"}`, `{"sort":"updated"}`} {
+		if code, got := call(body, roleFull); code != 200 || got.RowStyle != "list" {
+			t.Fatalf("%s changed the row style: %d %+v", body, code, got)
+		}
+	}
+	if err := st.PutSetting(ctx, agentsRowStyleKey, "mosaic"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.readAgentsDisplay(ctx); err != nil || got.RowStyle != "" {
+		t.Fatalf("unknown saved word: %+v %v", got, err)
+	}
+}

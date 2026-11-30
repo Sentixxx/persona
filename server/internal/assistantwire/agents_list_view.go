@@ -14,3 +14,7 @@ type AgentsOrder struct {
 	Sort           AgentsSort `json:"sort"`
 	SortByActivity bool       `json:"sort_by_activity"`
 }
+
+// AgentsRowStyle is how the Agents list draws a row (#18851): avatar, compact, cards or list (the iPhone's words); ""
+// while nobody chose one.
+type AgentsRowStyle string

@@ -23,6 +23,9 @@ const agentsShowFilterKey = "agents.show_filter"
 const agentsGroupingKey = "agents.grouping"
 const agentsSortKey = "agents.sort"
 
+// The Agents list's row style (#18851), the same words as the iPhone's.
+const agentsRowStyleKey = "agents.row_style"
+
 // agentsDisplay is the answer of GET / PUT display-settings. SortByActivity and ShowFilter are the effective values: the
 // saved choice, else manager.json's agents.sort_by_activity / agents.show_filter, else off.
 // BotmuxOwnerUnionID is the BotMux Owner Union ID, "" for none (agents_botmux_owner.go); always sent, so a client knows
@@ -38,6 +41,7 @@ type agentsDisplay struct {
 	BotmuxOwnerUnionID proto.BotmuxOwnerUnionID     `json:"botmux_owner_union_id"`
 	Grouping           assistantwire.AgentsGrouping `json:"grouping"`
 	Sort               assistantwire.AgentsSort     `json:"sort"`
+	RowStyle           assistantwire.AgentsRowStyle `json:"row_style"`
 }
 
 func (s *Service) readAgentsDisplay(ctx context.Context) (agentsDisplay, error) {
@@ -92,6 +96,13 @@ func readAgentsListView(ctx context.Context, st interface {
 	} else if activityKnown {
 		out.Sort = agentlistviewadapt.OrderOfActivity(out.SortByActivity).Sort
 	}
+	var style assistantwire.AgentsRowStyle
+	if found, err = st.Setting(ctx, agentsRowStyleKey, &style); err != nil {
+		return err
+	}
+	if found {
+		out.RowStyle, _ = agentlistviewadapt.RowStyle(style)
+	}
 	return nil
 }
 
@@ -140,6 +151,7 @@ func (s *Service) agentsDisplayRoutes() {
 			// Grouping and Sort: one of the words agentlistviewadapt knows (#18750); any other is a 400.
 			Grouping    *assistantwire.AgentsGrouping `json:"grouping"`
 			Sort        *assistantwire.AgentsSort     `json:"sort"`
+			RowStyle    *assistantwire.AgentsRowStyle `json:"row_style"`
 			OnlyIfUnset bool                          `json:"only_if_unset"`
 		}
 		err := decodeBody(w, r, &in, 1<<16)
@@ -149,18 +161,25 @@ func (s *Service) agentsDisplayRoutes() {
 				sent++
 			}
 		}
-		for _, set := range []bool{in.BotmuxOwnerUnionID != nil, in.Grouping != nil, in.Sort != nil} {
+		for _, set := range []bool{in.BotmuxOwnerUnionID != nil, in.Grouping != nil, in.Sort != nil, in.RowStyle != nil} {
 			if set {
 				sent++
 			}
 		}
 		if err != nil || sent != 1 || in.OnlyIfUnset && in.ShowBotmux == nil {
-			writeBodyErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, botmux_owner_union_id, grouping or sort, with only_if_unset allowed for show_botmux"))
+			writeBodyErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed for show_botmux"))
 			return
 		}
 		var grouping assistantwire.AgentsGrouping
 		if in.Grouping != nil {
 			if grouping, err = agentlistviewadapt.Grouping(*in.Grouping); err != nil {
+				apierr.Write(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		var style assistantwire.AgentsRowStyle
+		if in.RowStyle != nil {
+			if style, err = agentlistviewadapt.RowStyle(*in.RowStyle); err != nil {
 				apierr.Write(w, http.StatusBadRequest, err)
 				return
 			}
@@ -207,6 +226,8 @@ func (s *Service) agentsDisplayRoutes() {
 			}
 		} else if in.Grouping != nil {
 			err = st.PutSetting(r.Context(), agentsGroupingKey, grouping)
+		} else if in.RowStyle != nil {
+			err = st.PutSetting(r.Context(), agentsRowStyleKey, style)
 		} else if in.BotmuxOwnerUnionID != nil {
 			err = st.PutSetting(r.Context(), agentsBotmuxOwnerKey, string(owner))
 		} else {

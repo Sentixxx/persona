@@ -39,3 +39,16 @@ func TestTheActivitySwitchStandsForASort(t *testing.T) {
 		t.Errorf("off = %+v", got)
 	}
 }
+
+func TestEveryRowStyleRoundTripsAndOthersAreRefused(t *testing.T) {
+	for _, word := range []assistantwire.AgentsRowStyle{"avatar", "compact", "cards", "list"} {
+		if got, err := agentlistviewadapt.RowStyle(word); err != nil || got != word {
+			t.Errorf("RowStyle(%q) = %q, %v", word, got, err)
+		}
+	}
+	for _, word := range []assistantwire.AgentsRowStyle{"", "List", "thin", "priority"} {
+		if got, err := agentlistviewadapt.RowStyle(word); err == nil || got != "" {
+			t.Errorf("RowStyle(%q) = %q, %v, want a refusal", word, got, err)
+		}
+	}
+}

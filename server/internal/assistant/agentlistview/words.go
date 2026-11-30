@@ -55,3 +55,20 @@ type knownOrder struct{}
 func (knownOrder) VisitPriority()   {}
 func (knownOrder) VisitUpdated()    {}
 func (knownOrder) VisitStructural() {}
+
+// ParseRowStyle is the row style raw names (the iPhone's words: avatar, compact, cards, list); any other word, ""
+// included, is invalid.
+func ParseRowStyle(raw string) (out outcome.Of[RowStyle, Fail]) {
+	switch raw {
+	case "avatar":
+		return out.Ok(RowStyleAvatar())
+	case "compact":
+		return out.Ok(RowStyleCompact())
+	case "cards":
+		return out.Ok(RowStyleCards())
+	case "list":
+		return out.Ok(RowStyleList())
+	default:
+		return out.Err(wrong("row_style.invalid", "rowStyle"))
+	}
+}

@@ -11,6 +11,7 @@ import (
 var (
 	errGrouping = errors.New("grouping must be one of repo, space, todo, state, machine, app, recent or direction")
 	errOrder    = errors.New("sort must be one of priority, updated or structural")
+	errRowStyle = errors.New("row_style must be one of avatar, compact, cards or list")
 )
 
 // Grouping is raw written back as the grouping it names; an error for any other word, "" included.
@@ -32,6 +33,17 @@ func Order(raw assistantwire.AgentsSort) (assistantwire.AgentsOrder, error) {
 		return assistantwire.AgentsOrder{}, errOrder
 	}
 	return orderOf(o), nil
+}
+
+// RowStyle is raw written back as the row style it names; an error for any other word, "" included.
+func RowStyle(raw assistantwire.AgentsRowStyle) (assistantwire.AgentsRowStyle, error) {
+	r, f := outcome.Unpack(agentlistview.ParseRowStyle(string(raw)))
+	if f != nil {
+		return "", errRowStyle
+	}
+	var w words
+	r.Accept(&w)
+	return assistantwire.AgentsRowStyle(w.word), nil
 }
 
 // OrderOfActivity is the sort the older sort_by_activity switch stands for: updated when on, structural (what the web
@@ -63,3 +75,7 @@ func (w *words) VisitDirection()  { w.word = "direction" }
 func (w *words) VisitPriority()   { w.word = "priority" }
 func (w *words) VisitUpdated()    { w.word = "updated" }
 func (w *words) VisitStructural() { w.word = "structural" }
+func (w *words) VisitAvatar()     { w.word = "avatar" }
+func (w *words) VisitCompact()    { w.word = "compact" }
+func (w *words) VisitCards()      { w.word = "cards" }
+func (w *words) VisitList()       { w.word = "list" }
