@@ -447,6 +447,7 @@ agents.read          GET /api/v1/saved-agent-searches
 agents.read          GET /api/v1/sessions
 agents.archive_idle  GET /api/v1/sessions/archive-idle/audit
 agents.read          GET /api/v1/sessions/archived
+agents.read          GET /api/v1/sessions/tree
 -                    GET /api/v1/sessions/{mid}/{sid}/agent-messages
 agents.read          GET /api/v1/sessions/{mid}/{sid}/info
 agents.read          GET /api/v1/sessions/{mid}/{sid}/items
@@ -808,6 +809,10 @@ push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/resources/{action}
 -                    POST /api/v1/saved-agent-searches
 agents.control       POST /api/v1/sessions
+agents.control       POST /api/v1/sessions/tree/cancel
+agents.control       POST /api/v1/sessions/tree/roots
+agents.control       POST /api/v1/sessions/tree/spawn
+agents.control       POST /api/v1/sessions/tree/state
 -                    POST /api/v1/sessions/{mid}/{sid}/agent-messages
 -                    POST /api/v1/sessions/{mid}/{sid}/archive
 agents.archive_idle  POST /api/v1/sessions/{mid}/{sid}/archive-idle

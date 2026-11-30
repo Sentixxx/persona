@@ -338,7 +338,8 @@ type Service struct {
 	execChannels execChannelBook
 	execPools    execPoolBook
 	// lastGood: see execChannels.
-	lastGood lastGoodBook
+	lastGood    lastGoodBook
+	sessionTree sessionTreeBook // session_tree.go: fallback store when running without Postgres
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
@@ -538,6 +539,7 @@ func New(o Options) *Service {
 	s.lastGoodRoutes()      // execution_lastgood.go
 	s.executionRoutes()     // execution_routes.go
 	s.executionPoolRoutes() // execution_pools_routes.go
+	s.sessionTreeRoutes()   // session_tree.go
 	s.agentArchiveRoutes()
 	s.idleArchiveRoutes()
 	s.agentNamingRoutes()  // agent_naming_request.go
