@@ -442,7 +442,8 @@ jobs:
           set -euo pipefail
           identity="$(cat "${RUNNER_TEMP}/persona-link-signing-identity")"
           export PERSONA_LINK_SIGNING_IDENTITY="$identity"
-          export PERSONA_LINK_BUILD="$(date -u +%Y%m%d%H%M)"
+          PERSONA_LINK_BUILD="$(date -u +%Y%m%d%H%M)"
+          export PERSONA_LINK_BUILD
           if [[ "$RELEASE_TAG" == *-beta.* ]]; then
             export PERSONA_LINK_SPARKLE_FEED_URL="https://github.com/$GH_REPO/releases/download/beta-channel/appcast-beta.xml"
           else

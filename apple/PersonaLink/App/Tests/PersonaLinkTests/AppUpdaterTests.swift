@@ -103,9 +103,10 @@ private final class TestUnixSocketServer: @unchecked Sendable {
         }
 
         self.listenFD = fd
-        let thread = Thread { [weak self] in
+        let body: @Sendable () -> Void = { [weak self] in
             self?.serve(handler: handler)
         }
+        let thread = Thread(block: body)
         self.acceptThread = thread
         thread.start()
     }
