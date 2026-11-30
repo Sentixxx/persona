@@ -9,9 +9,9 @@ import { conversationPage } from "../../lib/conversation-page";
 import { shownManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import {
-  BYPASS, CRON_EXAMPLES, DAY_NAMES, everyLabel, fromLocalInput, grantKinds, INTERVALS, lastRunText, MAX_EVERY, MIN_EVERY, momentLabel, nextRun, normalizeDays,
+  BYPASS, DAY_NAMES, everyLabel, fromLocalInput, grantKinds, INTERVALS, lastRunText, MAX_EVERY, MIN_EVERY, momentLabel, nextRun, normalizeDays,
   parseTime, PERMISSION_MODES, repeatsLabel, sameTask, taskBody, taskStartsFresh, taskTitle, toLocalInput, untilLabel, validateTask,
-  TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type CronPreview, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task,
+  TASK_CRON_FEATURE, TASK_INBOX_FEATURE, TASK_PUSH_FEATURE, WEEKEND, withPush, withRepeat, WORKDAYS, type GrantKind, type InboxMode, type Push, type Repeat, type Run, type Task,
 } from "../../lib/routines";
 import { hubHas, useStore } from "../../lib/store";
 import { Button, cx, Dialog, Spinner, toast, useNow } from "../../ui/atoms";
@@ -20,7 +20,8 @@ import { scrollBehavior } from "../../ui/stream/motion";
 import { Field, inputClass, Segmented, SectionTitle, Switch, textareaClass } from "./parts";
 import { RunLine, RunMark } from "./RunLine";
 import { lazyPage } from "../../lib/lazy-page";
-import { formatDate, t } from "../../i18n";
+import { t } from "../../i18n";
+import { CronScheduleFields } from "./CronScheduleFields";
 
 export { RunLine, RunMark };
 
@@ -80,8 +81,9 @@ export function TaskEditor({
 
   /** What the hub said is wrong with the cron expression being typed ("" while it is fine or not checked yet). */
   const [cronProblem, setCronProblem] = useState("");
-  const problem = validateTask(draft, now, saved) || (draft.repeat === "cron" && cronProblem ? cronProblem : null);
   const changed = !saved || !sameTask(saved, draft);
+  // An unchanged task is already stored by the hub: a pending or failed preview must not block Run now.
+  const problem = validateTask(draft, now, saved) || (changed && draft.repeat === "cron" && cronProblem ? cronProblem : null);
   /** The user changed a field since it opened: a new task says what is missing only from then on; until then a grey
    *  Add is enough (a blank one opened in red before anything was typed). */
   const [edited, setEdited] = useState(false);
@@ -219,7 +221,7 @@ export function TaskEditor({
       {!creating && (
         <Button tone="quiet" icon="trash" className="text-red enabled:hover:text-red" disabled={working} onClick={() => setConfirmDelete(true)}>{t("assistant-taskeditor.delete")}</Button>
       )}
-      <span className={cx("mr-auto min-w-0 truncate text-[11.5px]", problem ? "text-red" : "text-ink-3")}>{changed && (edited || !creating) && problem ? problem : ""}</span>
+      <span className={cx("mr-auto min-w-0 truncate text-[11.5px]", problem ? "text-red" : "text-ink-3")}>{(changed || (draft.repeat === "cron" && !!cronProblem)) && (edited || !creating) && problem ? problem : ""}</span>
       <Button tone="quiet" disabled={working} onClick={onClose}>{t("common.cancel")}</Button>
       <Button tone="primary" busy={busy === "save"} disabled={working || !!problem || (!creating && !changed)} onClick={() => void save()}>{creating ? t("assistant-taskeditor.add") : t("common.save")}</Button>
     </>
@@ -269,7 +271,7 @@ export function TaskEditor({
               {draft.repeat === "once" && <OnceWhen draft={draft} now={now} onChange={(at) => set({ at })} />}
               {draft.repeat === "daily" && <DailyWhen draft={draft} onChange={set} />}
               {draft.repeat === "interval" && <IntervalWhen minutes={draft.every_minutes ?? 0} onChange={(m) => set({ every_minutes: m })} />}
-              {draft.repeat === "cron" && <CronWhen cron={draft.cron ?? ""} onChange={(cron) => set({ cron })} onProblem={setCronProblem} />}
+              {draft.repeat === "cron" && <CronScheduleFields cron={draft.cron ?? ""} onChange={(cron) => set({ cron })} onProblem={setCronProblem} />}
               {draft.repeat !== "once" && <UntilWhen draft={draft} now={now} onChange={(until) => set({ until })} />}
             </div>
             <p className={HINT}>
@@ -686,94 +688,6 @@ function IntervalWhen({ minutes, onChange }: { minutes: number; onChange: (m: nu
           </button>
         ))}
       </div>
-    </div>
-  );
-}
-
-/** The next runs of a preview on the user's clock (its time zone; the browser's when the hub has none): "Thu, Nov 12, 09:00". */
-function cronMoment(iso: string, zone: string): string {
-  const tz = zone && zone !== "Local" ? zone : undefined;
-  const opts: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
-  try {
-    return formatDate(iso, tz ? { ...opts, timeZone: tz } : opts);
-  } catch {
-    return formatDate(iso, opts); // a zone this browser does not know
-  }
-}
-
-function CronWhen({ cron, onChange, onProblem }: { cron: string; onChange: (cron: string) => void; onProblem: (problem: string) => void }) {
-  const [preview, setPreview] = useState<CronPreview | null>(null);
-  const [error, setError] = useState("");
-  const [checking, setChecking] = useState(false);
-  useEffect(() => onProblem(error), [error, onProblem]);
-  useEffect(() => {
-    const expr = cron.trim();
-    setError("");
-    if (!expr) {
-      setPreview(null);
-      return;
-    }
-    let live = true;
-    setChecking(true);
-    // the hub reads it as it will run it: in words, in the user's time zone, the next runs; or what is wrong
-    const timer = setTimeout(() => {
-      api<CronPreview>(`/assistant/tasks/cron?cron=${enc(expr)}`)
-        .then((p) => live && setPreview(p))
-        .catch((e) => {
-          if (!live) return;
-          setPreview(null);
-          setError(errorText(e));
-        })
-        .finally(() => live && setChecking(false));
-    }, 300);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [cron]);
-  const runs = preview?.next_runs ?? [];
-  return (
-    <div className="flex flex-col gap-2">
-      <Field label={t("assistant-taskeditor.cron_label")} note={error || (checking && !preview ? t("assistant-taskeditor.cron_checking") : undefined)} error={!!error}>
-        <input
-          className={cx(inputClass, "font-mono tabular-nums", error && "shadow-[inset_0_0_0_1px_var(--red)]")}
-          value={cron}
-          placeholder={CRON_EXAMPLES[1].cron}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          onChange={(e) => onChange(e.target.value)}
-        />
-      </Field>
-      <div role="group" aria-label={t("assistant-taskeditor.cron_examples")} className="flex flex-wrap gap-1.5">
-        {CRON_EXAMPLES.map((x) => (
-          <button
-            key={x.cron}
-            type="button"
-            aria-pressed={x.cron === cron.trim()}
-            title={x.cron}
-            onClick={() => onChange(x.cron)}
-            className={cx(CHIP, x.cron === cron.trim() ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-3 hover:text-ink-2")}
-          >
-            {x.label}
-          </button>
-        ))}
-      </div>
-      {preview && !error && (
-        <div aria-live="polite" className="flex flex-col gap-1 px-1 text-[11.5px] leading-relaxed">
-          {preview.text && <p className="text-[12px] text-ink-2">{preview.text}</p>}
-          {runs.length > 0 && (
-            <>
-              <p className="text-ink-3">{t("assistant-taskeditor.cron_next", { zone: preview.timezone })}</p>
-              <ul className="flex flex-col gap-0.5 tabular-nums text-ink-2">
-                {runs.map((r) => (
-                  <li key={r}>{cronMoment(r, preview.timezone)}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
     </div>
   );
 }
