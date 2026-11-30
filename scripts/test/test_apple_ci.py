@@ -17,6 +17,22 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/ci/apple.sh"
+# The regular iPad diagnostic's evidence collection in the readiness step's exit trap, as apple.sh writes it.
+DIAGNOSTIC_COLLECTION = (
+    '        if [ "$lane" = ios-ipad-diagnostic ]; then\n'
+    '          # Bounded by GNU timeout where there is one (coreutils on Linux, gtimeout on macOS), else unbounded under\n'
+    '          # the deadline of this step. A failed collection is printed with its exit code; it never changes the verdict.\n'
+    '          limit=()\n'
+    '          if command -v timeout >/dev/null; then\n'
+    '            limit=(timeout --kill-after=5s 180s)\n'
+    '          elif command -v gtimeout >/dev/null; then\n'
+    '            limit=(gtimeout --kill-after=5s 180s)\n'
+    '          fi\n'
+    '          ${limit[@]+"${limit[@]}"} python3 "$ci_root/scripts/ci/apple_diagnostics.py" \\\n'
+    '            "$output" "$diagnostics" --scope regular \\\n'
+    '            || printf "%s\\n" "apple-ci: regular iPad diagnostics failed (exit $?); the readiness verdict stands" >&2\n'
+    '        fi\n'
+)
 sys.path.insert(0, str(ROOT / "scripts/ci"))
 import apple_runtime
 import apple_result
@@ -251,7 +267,10 @@ class AppleCIPreparationTests(unittest.TestCase):
             self.assertIn(step, steps)
         script = SCRIPT.read_text()
         self.assertIn('if [ "$LANE" = ios-ipad-diagnostic ]; then\n      # A deliberate app-host diagnostic stops', script)
-        self.assertIn('if [ "$lane" = ios-ipad-diagnostic ]; then\n          timeout --kill-after=5s 180s python3 "$ci_root/scripts/ci/apple_diagnostics.py"', script)
+        # The iPad diagnostic collects its evidence bounded by GNU timeout (or gtimeout) where there is one; a failed
+        # collection is printed with its exit code and never changes the readiness verdict (`exit "$code"` follows).
+        self.assertIn(DIAGNOSTIC_COLLECTION + '        exit "$code"\n', script)
+        self.assertNotIn('--scope regular || true', script)
         self.assertIn('"$OUTPUT" "$DIAGNOSTICS" "$LANE" "${IOS_COMMON[@]}"', script)
         self.assertIn("ci_run 'Verify hosted regular iPad test readiness' 900", script)
         self.assertIn("ci_run 'iOS regular-width About visual test on real iPad' 600", script)
@@ -466,7 +485,7 @@ class AppleCIPreparationTests(unittest.TestCase):
       watcher=$!''')
             current = current.replace('      "$CI_ROOT" "$CI_BUNDLE_ID" "$OUTPUT" "$DIAGNOSTICS" "$LANE" "${IOS_COMMON[@]}" \\',
                                       '      "$CI_ROOT" "$CI_BUNDLE_ID" "$OUTPUT" "${IOS_COMMON[@]}" \\')
-            current = current.replace('        if [ "$lane" = ios-ipad-diagnostic ]; then\n          timeout --kill-after=5s 180s python3 "$ci_root/scripts/ci/apple_diagnostics.py" \\\n            "$output" "$diagnostics" --scope regular || true\n        fi\n', '')
+            current = current.replace(DIAGNOSTIC_COLLECTION, '')
             current = current.replace('    local scope=all\n    if [ "$LANE" = ios-ipad-diagnostic ]; then\n      scope=regular\n    fi\n', '')
             current = current.replace('      "$OUTPUT" "$DIAGNOSTICS" --scope "$scope"', '      "$OUTPUT" "$DIAGNOSTICS"')
             current = current.replace('  else\n    # pipefail keeps the bounded command\'s failure status. The existing failure\n    # collector retains this allowlisted console log with its xcresult.\n    ci_run "$@" 2>&1 | tee "$OUTPUT/$name.log"\n  fi\n}', '  else\n    ci_run "$@"\n  fi\n}')

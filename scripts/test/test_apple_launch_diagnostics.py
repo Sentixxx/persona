@@ -815,8 +815,14 @@ class LiveLaunchTests(unittest.TestCase):
                  f"send({later!r})\n"
                  "signal.pause()\n")
 
+        # The watchdog's own command, as it is started: its lifetime is the last argument. Read here rather than
+        # from /proc, which macOS does not have.
+        reapers = []
+
         def spawn(command, **kwargs):
             actual = [sys.executable, "-c", child] if command[0] == "/usr/bin/log" else command
+            if command[:3] == [sys.executable, "-c", launch.REAPER]:
+                reapers.append(command)
             return subprocess.Popen(actual, **kwargs)
 
         # `now` is 1 minute after the scope started; the scope window still
@@ -834,8 +840,8 @@ class LiveLaunchTests(unittest.TestCase):
                          "live end was clamped to startup instead of the scope window")
         # The watchdog lifetime must cover the scope window (plus the 10s
         # margin), not collapse to ~10 seconds as in the regression.
-        reaper_cmdline = Path(f"/proc/{self.live.reaper.pid}/cmdline").read_bytes()
-        lifetime_arg = float(reaper_cmdline.split(b"\x00")[-2])
+        self.assertEqual(len(reapers), 1, "one watchdog started")
+        lifetime_arg = float(reapers[0][-1])
         expected_lifetime = (expected_end - (START + timedelta(minutes=1))).total_seconds() + 10
         self.assertGreater(lifetime_arg, 60,
                            f"watchdog lifetime {lifetime_arg}s collapsed to the startup margin")

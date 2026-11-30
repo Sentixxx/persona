@@ -611,8 +611,17 @@ fi
         fi
         wait "$watcher" || true
         if [ "$lane" = ios-ipad-diagnostic ]; then
-          timeout --kill-after=5s 180s python3 "$ci_root/scripts/ci/apple_diagnostics.py" \
-            "$output" "$diagnostics" --scope regular || true
+          # Bounded by GNU timeout where there is one (coreutils on Linux, gtimeout on macOS), else unbounded under
+          # the deadline of this step. A failed collection is printed with its exit code; it never changes the verdict.
+          limit=()
+          if command -v timeout >/dev/null; then
+            limit=(timeout --kill-after=5s 180s)
+          elif command -v gtimeout >/dev/null; then
+            limit=(gtimeout --kill-after=5s 180s)
+          fi
+          ${limit[@]+"${limit[@]}"} python3 "$ci_root/scripts/ci/apple_diagnostics.py" \
+            "$output" "$diagnostics" --scope regular \
+            || printf "%s\n" "apple-ci: regular iPad diagnostics failed (exit $?); the readiness verdict stands" >&2
         fi
         exit "$code"
       }
