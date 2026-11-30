@@ -72,8 +72,8 @@ func TestTodoRepositoriesFirstLegacyReadReturnsCommittedLinks(t *testing.T) {
 				t.Fatal("legacy read resurrected removed links", w.Code, w.Body)
 			}
 			text, err := restarted.toolTodo(t.Context(), "", "", "todo_get", args)
-			if err != nil || !strings.Contains(text, "repositories (revision 2):") || !strings.Contains(text, "stage review") {
-				t.Fatal("canonical removal changed legacy progress", text, err)
+			if err != nil || !strings.Contains(text, "repositories (revision 2):") || !strings.Contains(text, "stage develop") {
+				t.Fatal("canonical removal did not prune removed legacy PR stage", text, err)
 			}
 			for _, url := range urls {
 				if strings.Contains(text, url) {

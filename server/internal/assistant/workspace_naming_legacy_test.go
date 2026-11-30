@@ -159,8 +159,12 @@ func TestWorkspaceNamingLegacyImportBeforeResolution(t *testing.T) {
 					t.Fatal("removed legacy links resurrected", after)
 				}
 			}
-			if todo := todoNow(restarted, id); todo.Stage != "review" || todo.PRURL != latest {
-				t.Fatal("naming changed legacy task progress", todo)
+			wantPR := latest
+			if edit == "links" {
+				wantPR = urls[1]
+			}
+			if todo := todoNow(restarted, id); todo.Stage != "review" || todo.PRURL != wantPR || edit == "links" && len(todo.PRs) != 0 {
+				t.Fatal("unexpected legacy task progress", todo)
 			}
 			t.Logf("Node source revision=%d, saved source revision=%d, current revision=%d, Node calls=%d; restart retry identical", source.Repositories.Revision, saved.Source.Repositories.Revision, after.Revision, calls.Load())
 		})

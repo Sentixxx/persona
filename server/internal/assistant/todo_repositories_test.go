@@ -346,11 +346,11 @@ func TestTodoRepositoryLegacyPRsImportOnceBeforeFirstEdit(t *testing.T) {
 	if err != nil || len(got.Repositories) != 0 {
 		t.Fatal("removed history returned on restart", got, err)
 	}
-	if old := todoNow(next, todo.ID); old.Stage != "review" || old.PRURL != "https://github.com/example/web/pull/8" {
-		t.Fatal("legacy progress changed", old)
+	if old := todoNow(next, todo.ID); old.Stage != "develop" || old.PRURL != "" || len(old.PRs) != 0 {
+		t.Fatal("canonical removal did not prune legacy stage PRs", old)
 	}
 	text, err := next.toolTodoGet(t.Context(), "", "", json.RawMessage(fmt.Sprintf(`{"id":%q}`, todo.ID)))
-	if err != nil || strings.Contains(text, "/pull/7") || strings.Contains(text, "/pull/8") || !strings.Contains(text, "stage review") {
+	if err != nil || strings.Contains(text, "/pull/7") || strings.Contains(text, "/pull/8") || !strings.Contains(text, "stage develop") {
 		t.Fatal("agent context resurrected removed legacy PR", text, err)
 	}
 	next.advanceTaskReply(t.Context(), todoNow(next, todo.ID), "", "", "Opened https://code.example.com/Example/Api/pull/17.")
@@ -365,8 +365,8 @@ func TestTodoRepositoryLegacyPRsImportOnceBeforeFirstEdit(t *testing.T) {
 			}
 		}
 	}
-	if old := todoNow(next, todo.ID); old.PRURL != "https://github.com/example/web/pull/8" {
-		t.Fatal("an unlinked report overwrote the legacy PR without ownership", old)
+	if old := todoNow(next, todo.ID); old.PRURL != "" {
+		t.Fatal("an unlinked report set the stage PR without ownership", old)
 	}
 }
 
