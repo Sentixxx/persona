@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"github.com/nwverse/persona/server/internal/hubedge"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"os"
 	"path/filepath"
@@ -213,5 +214,63 @@ func TestHubOnlySlotKeepsRemoteOrcaAgentsIndependent(t *testing.T) {
 	m.cfg.Kind = "local"
 	if len(h.updateBusy()) != 2 {
 		t.Fatal("local Orca agents were not protected")
+	}
+}
+
+func TestUpdateBusyRunnerCapabilityMatrix(t *testing.T) {
+	for _, capability := range []bool{false, true} {
+		for _, resident := range []bool{false, true} {
+			for _, local := range []bool{false, true} {
+				for _, slots := range []bool{false, true} {
+					for _, auto := range []bool{false, true} {
+						p := newPublisher(t, "v2-202611021700", 202611021700)
+						h, m, _, _ := updatingHub(t, p, "release")
+						h.cfg.AutoUpdateNodes = auto
+						if slots {
+							h.slot = &hubedge.Slot{}
+						} else {
+							h.slot = nil
+						}
+						if local {
+							m.cfg.Kind = "local"
+						}
+						m.info.NodeUpdate = resident
+						m.info.Protocol = nodeproto.Version
+						if capability {
+							m.info.Capabilities = []string{nodeproto.NodeRunner}
+						}
+						setSessions(m, proto.Session{SessionID: "conversation", Status: proto.StatusWorking}, proto.Session{SessionID: "approval", State: proto.StateNeedsYou})
+						wantBusy := !(slots && !local && resident && (capability || !auto))
+						got := h.updateBusy()
+						if (len(got) > 0) != wantBusy {
+							t.Fatalf("runner=%v resident=%v local=%v slot=%v auto=%v busy=%+v", capability, resident, local, slots, auto, got)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestUpdateBusyRunnerStillProtectsDeploymentAndLegacyHandshake(t *testing.T) {
+	p := newPublisher(t, "v2-202611021700", 202611021700)
+	h, m, _, _ := updatingHub(t, p, "release")
+	h.cfg.AutoUpdateNodes = true
+	h.slot = &hubedge.Slot{}
+	setSessions(m, proto.Session{SessionID: "conversation", Status: proto.StatusWorking})
+	m.mu.Lock()
+	m.info.NodeUpdate = true
+	m.info.Capabilities = []string{nodeproto.NodeRunner}
+	m.info.Protocol = 0
+	m.mu.Unlock()
+	if len(h.updateBusy()) != 1 {
+		t.Fatal("pre-handshake peer incorrectly trusted")
+	}
+	m.mu.Lock()
+	m.info.Protocol = nodeproto.Version
+	m.snap = &proto.Machine{Deploying: true}
+	m.mu.Unlock()
+	if got := h.updateBusy(); len(got) != 1 || got[0].SessionID != "" {
+		t.Fatalf("deploying computer not protected: %+v", got)
 	}
 }
