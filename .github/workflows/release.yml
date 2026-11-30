@@ -176,10 +176,18 @@ jobs:
           printf '%s\n' "$identity" > "${RUNNER_TEMP}/persona-cli-signing-identity"
       - name: Sign and verify fixed-identifier binaries
         if: steps.owner.outputs.release_pr == 'false' && steps.resume.outputs.coordinated == 'false'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           identity="$(cat "${RUNNER_TEMP}/persona-cli-signing-identity")"
           test -n "$identity" || { echo 'Darwin CLI signing blocked: No Developer ID Application signing identity is available.' >&2; exit 1; }
-          python3 scripts/release/sign_darwin_cli.py build-publish/bin --identity "$identity"
+          extra=()
+          if [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+            extra+=(--notarize)
+          fi
+          python3 scripts/release/sign_darwin_cli.py build-publish/bin --identity "$identity" "${extra[@]}"
       - name: Rebuild the manifest from the signed downloads
         if: steps.owner.outputs.release_pr == 'false' && steps.resume.outputs.coordinated == 'false'
         env:
@@ -250,6 +258,7 @@ jobs:
       mac: ${{ steps.gate.outputs.mac }}
       win: ${{ steps.gate.outputs.win }}
       darwin_cli: ${{ steps.gate.outputs.darwin_cli }}
+      mac_link: ${{ steps.gate.outputs.mac_link }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -260,6 +269,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           # Only whether each secret exists reaches the script, never its value.
           HAS_PERSONA_DESKTOP_APP_ID: ${{ secrets.PERSONA_DESKTOP_APP_ID != '' }}
+          HAS_PERSONA_LINK_BUNDLE_ID: ${{ secrets.PERSONA_LINK_BUNDLE_ID != '' }}
           HAS_MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK != '' }}
           HAS_MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD != '' }}
           HAS_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
@@ -267,6 +277,8 @@ jobs:
           HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
           HAS_WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK != '' }}
           HAS_WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD != '' }}
+          HAS_SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY != '' }}
+          HAS_SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY != '' }}
         run: scripts/ci/desktop-release-gate.sh
   desktop-mac:
     name: macOS desktop packages
@@ -357,11 +369,87 @@ jobs:
             desktop/release/latest.yml
           if-no-files-found: error
           retention-days: 7
+  persona-link-mac:
+    name: Persona Link macOS bundle
+    needs: [authorize, desktop-gate]
+    if: needs.desktop-gate.outputs.mac_link == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: persona-desktop-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+      - name: Install the existing signing certificate
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          PERSONA_SIGNING_KEYCHAIN: ${{ runner.temp }}/persona-link-release.keychain
+        run: |
+          set -euo pipefail
+          umask 077
+          packet="$(mktemp "${RUNNER_TEMP}/persona-link-signing-XXXXXX.p12")"
+          trap 'rm -f "$packet"' EXIT
+          printf '%s' "$MAC_CSC_LINK" | base64 --decode > "$packet"
+          security create-keychain -p "$MAC_CSC_KEY_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$PERSONA_SIGNING_KEYCHAIN"
+          security unlock-keychain -p "$MAC_CSC_KEY_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          security import "$packet" -k "$PERSONA_SIGNING_KEYCHAIN" -P "$MAC_CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MAC_CSC_KEY_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          identity="$(security find-identity -v -p codesigning "$PERSONA_SIGNING_KEYCHAIN" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
+          test -n "$identity" || { echo 'Persona Link macOS bundle skipped: No Developer ID Application signing identity is available.' >&2; exit 1; }
+          printf '%s\n' "$identity" > "${RUNNER_TEMP}/persona-link-signing-identity"
+      - name: Build signed, notarized Persona Link bundle and Sparkle appcast
+        env:
+          PERSONA_LINK_VERSION: ${{ needs.desktop-gate.outputs.version }}
+          PERSONA_LINK_BUNDLE_ID: ${{ secrets.PERSONA_LINK_BUNDLE_ID }}
+          PERSONA_SIGNING_KEYCHAIN: ${{ runner.temp }}/persona-link-release.keychain
+          PERSONA_LINK_SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          identity="$(cat "${RUNNER_TEMP}/persona-link-signing-identity")"
+          export PERSONA_LINK_SIGNING_IDENTITY="$identity"
+          export PERSONA_LINK_BUILD="$(date -u +%Y%m%d%H%M)"
+          if [[ "$RELEASE_TAG" == *-beta.* ]]; then
+            export PERSONA_LINK_SPARKLE_FEED_URL="https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/appcast-beta.xml"
+          else
+            export PERSONA_LINK_SPARKLE_FEED_URL="https://github.com/$GH_REPO/releases/latest/download/appcast.xml"
+          fi
+          export PERSONA_LINK_DOWNLOAD_BASE_URL="https://github.com/$GH_REPO/releases/download/$RELEASE_TAG"
+          scripts/app/mac-link.sh release persona-link-release
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/persona-link-release.keychain" "${RUNNER_TEMP}/persona-link-signing-identity"
+      - name: Verify the signature and notarization
+        run: |
+          app="apple/PersonaLink/build/Persona Link.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          xcrun stapler validate "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: persona-desktop-release-mac-link
+          path: |
+            persona-link-release/*.zip
+            persona-link-release/*.dmg
+            persona-link-release/*.xml
+          if-no-files-found: error
+          retention-days: 7
   desktop-publish:
     name: Attach desktop packages to the Release
-    needs: [publish, desktop-gate, desktop-mac, desktop-win]
+    needs: [publish, desktop-gate, desktop-mac, desktop-win, persona-link-mac]
     # One platform's packages are attached even when the other was skipped or failed.
-    if: ${{ !cancelled() && needs.publish.result == 'success' && (needs.desktop-mac.result == 'success' || needs.desktop-win.result == 'success') }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' && (needs.desktop-mac.result == 'success' || needs.desktop-win.result == 'success' || needs.persona-link-mac.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -380,7 +468,7 @@ jobs:
         run: |
           shopt -s nullglob
           packages=(desktop-release/*.dmg desktop-release/*.zip desktop-release/*.exe desktop-release/*.blockmap)
-          metadata=(desktop-release/*.yml)
+          metadata=(desktop-release/*.yml desktop-release/*.xml)
           if (( ${#packages[@]} == 0 || ${#metadata[@]} == 0 )); then
             echo "No desktop packages or update metadata were built." >&2
             exit 1

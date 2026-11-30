@@ -48,6 +48,5 @@
   "node_recovery_pending": "The previous update has not recovered safely: {err}",
   "node_unwritable": "The resident node’s executable directory is not writable.",
   "node_mac_app_bundle": "The resident node runs inside a macOS .app bundle and cannot be replaced in place as a single binary. Update or reinstall the full Persona Link.app bundle instead.",
-  "node_mac_launchd_adhoc": "This Mac’s launchd resident node is ad-hoc signed, so in-place replacement can trigger a macOS Launch Constraint Violation (BTM EX_CONFIG 78). Reinstall a signed Persona Link build, configure node-signing.json, or set PERSONA_ALLOW_ADHOC_MAC_UPDATE=1 for local development.",
   "node_busy": "node_update_busy: An agent is still working or waiting for input. Try again later."
 }

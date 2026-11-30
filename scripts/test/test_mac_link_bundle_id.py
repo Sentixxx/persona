@@ -24,7 +24,9 @@ COPIED = ('scripts/app/mac-link.sh', 'scripts/persona_config.py', 'scripts/perso
           'apple/PersonaLink/Input/Package.swift', 'apple/PersonaLink/Input/PersonaInput-Info.plist',
           'apple/PersonaLink/Input/Sources/PersonaInput/main.swift', 'apple/PersonaLink/Input/Sources/PersonaInput/UnixSocket.swift',
           'apple/Packages/PersonaInputKit/Package.swift', 'apple/Packages/PersonaInputKit/Sources/PersonaInputKit/ScrollRecord.swift',
-          'apple/PersonaLink/Package.swift', 'apple/PersonaLink/App/Info.plist', 'apple/PersonaLink/App/AppIcon.png')
+          'apple/PersonaLink/Package.swift', 'apple/PersonaLink/App/Info.plist', 'apple/PersonaLink/App/AppIcon.png',
+          'apple/PersonaLink/App/LaunchAgents/com.persona.node.agent.plist',
+          'apple/PersonaLink/App/LaunchAgents/com.persona.link.agent.plist')
 # Whole folders: Persona Screen, the kit it is built from, and a PersonaScreenKit file it is not built from.
 COPIED_TREES = ('apple/PersonaLink/Sources/PersonaScreen', 'apple/Packages/PersonaScreenCore/Sources',
                 'apple/Packages/PersonaScreenKit/Sources')
@@ -193,6 +195,94 @@ class MacLinkBundleIdTests(unittest.TestCase):
 
     def test_no_placeholder_id_is_left_in_the_script(self):
         self.assertNotIn('com.example', (ROOT / 'scripts/app/mac-link.sh').read_text())
+
+    def test_bundled_smappservice_launchagents_substitute_bundle_id(self):
+        self.built_ids(self.build({'app': {'bundle_id': 'org.sample.assistant'}}))
+        launch_agents = self.root / 'apple/PersonaLink/build/Persona Link.app/Contents/Library/LaunchAgents'
+        expected = {
+            'com.persona.node.agent.plist': {
+                'Label': 'com.persona.link.node',
+                'BundleProgram': 'Contents/Helpers/persona-node',
+                'ProgramArguments': ['Contents/Helpers/persona-node', 'node', '--attach', '--mac-service'],
+                'ProcessType': 'Interactive',
+                'KeepAlive': True,
+                'ThrottleInterval': 10,
+            },
+            'com.persona.link.agent.plist': {
+                'Label': 'com.persona.link.connector',
+                'BundleProgram': 'Contents/Helpers/persona-link',
+                'ProgramArguments': ['Contents/Helpers/persona-link', 'run', '--mac-service'],
+                'KeepAlive': True,
+                'ThrottleInterval': 5,
+            },
+        }
+        for filename, fields in expected.items():
+            plist_path = launch_agents / filename
+            self.assertTrue(plist_path.is_file(), f'missing {plist_path}')
+            with open(plist_path, 'rb') as f:
+                parsed = plistlib.load(f)
+            self.assertEqual(parsed['AssociatedBundleIdentifiers'], ['org.sample.assistant.link'])
+            for key, value in fields.items():
+                self.assertEqual(parsed[key], value)
+
+    def test_release_signing_orders_sparkle_and_helpers_inside_out_with_timestamp(self):
+        # Provide a fake Sparkle.framework in the temp repo's Xcodebuild product layout to test signing order.
+        xcode_stub = self.tmp / 'bin/xcodebuild'
+        xcode_stub.write_text(
+            '#!/bin/bash\n'
+            'while [ $# -gt 0 ]; do case $1 in -derivedDataPath) d=$2;; esac; shift; done\n'
+            'p="$d/Build/Products/Release"; mkdir -p "$p/PersonaLink_PersonaLink.bundle"\n'
+            ': > "$p/PersonaLink"; chmod +x "$p/PersonaLink"\n'
+            'fw="$p/Sparkle.framework/Versions/Current"\n'
+            'mkdir -p "$fw/XPCServices/Downloader.xpc/Contents/MacOS" "$fw/XPCServices/Installer.xpc/Contents/MacOS" "$fw/Updater.app/Contents/MacOS"\n'
+            ': > "$fw/Autoupdate"\n'
+        )
+        xcode_stub.chmod(xcode_stub.stat().st_mode | stat.S_IXUSR)
+
+        # Refuse ad-hoc '-' when release signing is enabled.
+        bad = self.build(
+            {'app': {'bundle_id': 'org.sample.assistant'}},
+            PERSONA_LINK_RELEASE_SIGNING='1',
+        )
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('PERSONA_LINK_SIGNING_IDENTITY', bad.stderr)
+
+        screen, signed = self.built_ids(self.build(
+            {'app': {'bundle_id': 'org.sample.assistant'}},
+            PERSONA_LINK_RELEASE_SIGNING='1',
+            PERSONA_LINK_SIGNING_IDENTITY='Developer ID Application: Sample (TEAM123)',
+            PERSONA_LINK_VERSION='1.2.3',
+            PERSONA_LINK_BUILD='202611301200',
+            PERSONA_LINK_SPARKLE_FEED_URL='https://github.com/nwverse/persona/releases/latest/download/appcast.xml',
+            PERSONA_LINK_SPARKLE_PUBLIC_ED_KEY='dGVzdC1wdWJsaWMta2V5',
+        ))
+        self.assertEqual(screen, 'org.sample.assistant.link.screen')
+        self.assertEqual(signed, ['org.sample.assistant.link', 'org.sample.assistant.link.helper', 'org.sample.assistant.link.persona-node'])
+
+        log_lines = [line for line in self.log.read_text().splitlines() if line.startswith('--force ')]
+        self.assertTrue(all('--options runtime' in line and '--timestamp ' in line for line in log_lines), log_lines)
+        self.assertTrue(all('--timestamp=none' not in line and '--deep' not in line for line in log_lines), log_lines)
+
+        def idx(suffix):
+            return next(i for i, line in enumerate(log_lines) if line.endswith(suffix))
+
+        # Inside-out order: nested Sparkle XPCs/Updater/Autoupdate -> Sparkle.framework -> Helpers -> Outer App.
+        self.assertLess(idx('XPCServices/Downloader.xpc'), idx('Sparkle.framework'))
+        self.assertLess(idx('XPCServices/Installer.xpc'), idx('Sparkle.framework'))
+        self.assertLess(idx('Updater.app'), idx('Sparkle.framework'))
+        self.assertLess(idx('Autoupdate'), idx('Sparkle.framework'))
+        self.assertLess(idx('Sparkle.framework'), idx('Persona Link.app'))
+        self.assertLess(idx('Contents/Helpers/persona-link'), idx('Persona Link.app'))
+        self.assertLess(idx('Contents/Helpers/persona-node'), idx('Persona Link.app'))
+        self.assertLess(idx('Contents/Helpers/Persona Screen.app'), idx('Persona Link.app'))
+        self.assertLess(idx('Contents/Helpers/Persona Input.app'), idx('Persona Link.app'))
+
+        with open(self.root / 'apple/PersonaLink/build/Persona Link.app/Contents/Info.plist', 'rb') as f:
+            info = plistlib.load(f)
+        self.assertEqual(info['CFBundleShortVersionString'], '1.2.3')
+        self.assertEqual(info['CFBundleVersion'], '202611301200')
+        self.assertEqual(info['SUFeedURL'], 'https://github.com/nwverse/persona/releases/latest/download/appcast.xml')
+        self.assertEqual(info['SUPublicEDKey'], 'dGVzdC1wdWJsaWMta2V5')
 
 
 if __name__ == '__main__':

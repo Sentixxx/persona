@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodesign"
+	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -94,6 +95,8 @@ var screenCopyDir = func() string {
 // screenHelpers resolves which helper to run, once per change of the installed one.
 var screenHelpers = &helperResolver{}
 
+var screenOfficialSigned = nodeupdate.OfficialSigned
+
 type helperResolver struct {
 	mu     sync.Mutex
 	source string // the installed helper this was resolved for
@@ -118,6 +121,9 @@ func (r *helperResolver) helper(ctx context.Context, logf func(string, ...any)) 
 		return r.path
 	}
 	r.source, r.stamp, r.path = source, stamp, source
+	if screenOfficialSigned(ctx, source) {
+		return source
+	}
 	bundleID := plistString(ctx, filepath.Join(source, "Contents", "Info.plist"), "CFBundleIdentifier")
 	signer, err := screenSigner(bundleID)
 	if err != nil {

@@ -17,6 +17,14 @@ import (
 type ResidentTransport struct {
 	Listener net.Listener
 	lock     *os.File
+	reload   *ResidentReload
+}
+
+// SetReload attaches the resident's reload coordinator so standby mode can also serve bundle_update.* socket calls.
+func (t *ResidentTransport) SetReload(reload *ResidentReload) {
+	if t != nil {
+		t.reload = reload
+	}
 }
 
 func OpenResidentTransport() (*ResidentTransport, error) {

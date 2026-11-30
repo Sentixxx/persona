@@ -47,6 +47,8 @@ type Machine struct {
 	// DeploySource is the verified program used for this deployment, when known.
 	DeploySource string `json:"deploy_source,omitempty"`
 	DeployReason string `json:"deploy_reason,omitempty"`
+	// UpdateManagedBy names the external bundle updater (e.g., Persona Link.app) when node updates are bundle-managed.
+	UpdateManagedBy UpdateManagedBy `json:"update_managed_by,omitempty"`
 	// DeployNoPackage: the node itself could be updated from here, and what stops it is the hub's side: no node build it
 	// can send for its platform now (none, or the release site cannot be reached; DeployReason says which): not a node
 	// to reinstall (#10566).
@@ -133,6 +135,17 @@ func OrcaChatStartsOf(on bool) OrcaChatStarts {
 	}
 	return OrcaChatStartsOff
 }
+
+// UpdateManagedBy identifies an external bundle updater (such as Persona Link.app) that replaces the entire .app bundle.
+type UpdateManagedBy string
+
+const (
+	// UpdateManagedByPersonaLinkApp indicates updates are managed atomically by Persona Link.app.
+	UpdateManagedByPersonaLinkApp UpdateManagedBy = "persona_link_app"
+)
+
+// Valid reports whether m is a recognized UpdateManagedBy value.
+func (m UpdateManagedBy) Valid() bool { return m == UpdateManagedByPersonaLinkApp }
 
 // MachineRoute is how the center reaches a machine now (docs/archive/operations/plan-hub-center.md 5): via one of its own ways (local |
 // service | link | ssh | tailcat, hops 0) or through a member hub (hub, hops 1); RTTMS is the node's round trip
@@ -223,6 +236,7 @@ type NodeInfo struct {
 	Capabilities       []string            `json:"capabilities,omitempty"`
 	NodeUpdate         bool                `json:"node_update,omitempty"`
 	NodeUpdateReason   string              `json:"node_update_reason,omitempty"`
+	UpdateManagedBy    UpdateManagedBy     `json:"update_managed_by,omitempty"`
 	UpdateDraining     *NodeUpdateDraining `json:"update_draining,omitempty"`
 	ModelConfiguration bool                `json:"model_configuration,omitempty"`
 	Hostname           string              `json:"hostname"`

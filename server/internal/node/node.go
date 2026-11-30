@@ -66,12 +66,14 @@ type Node struct {
 	memoryMerged     map[string]map[string]bool
 	memoryMergeRetry map[string]time.Time
 
-	memoryMu     sync.Mutex
-	scratchMu    sync.Mutex
-	Version      string
-	skillImports assistantskills.Importer
-	updater      *nodeupdate.Manager // resident-owned, shared across attach connections
-	reload       *ResidentReload     // admission/draining while the attach transport stays available
+	memoryMu           sync.Mutex
+	scratchMu          sync.Mutex
+	Version            string
+	skillImports       assistantskills.Importer
+	updater            *nodeupdate.Manager // resident-owned, shared across attach connections
+	reload             *ResidentReload     // admission/draining while the attach transport stays available
+	bundleOS           string
+	launchBundleUpdate func(context.Context, string, string) error
 
 	// dataDirOnce finds the data folder the path guard refuses the credentials of (pathguard.go dataDirs).
 	dataDirOnce sync.Once
@@ -3522,6 +3524,7 @@ func (n *Node) info(ctx context.Context) proto.NodeInfo {
 		Capabilities:       n.capabilities(), // secret_env only from a resident node (secretenv.go)
 		NodeUpdate:         canUpdate,
 		NodeUpdateReason:   updateReason,
+		UpdateManagedBy:    n.updateManagedBy(),
 		UpdateDraining:     n.reload.UpdateDraining(),
 		ModelConfiguration: true,
 		Hostname:           host,

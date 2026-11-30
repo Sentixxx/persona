@@ -530,7 +530,7 @@ func (d *Devices) updateNodes(ctx context.Context) {
 		online, info := m.online, m.info
 		offlineLinked := !online && !temporary && m.rpcDeploymentLocked()
 		m.mu.Unlock()
-		if temporary {
+		if temporary || isMacBundleManaged(info) {
 			continue
 		}
 		if offlineLinked {
@@ -582,7 +582,7 @@ func (m *Machine) updateOnConnect(ctx context.Context) {
 	online, deploying, info := m.online, m.deploying, m.info
 	temporary := m.cfg.Kind == "local" && !m.residentUpdateLocked()
 	m.mu.Unlock()
-	if temporary || m.d.hubVersion() == "" || !online || deploying {
+	if temporary || isMacBundleManaged(info) || m.d.hubVersion() == "" || !online || deploying {
 		return
 	}
 	if m.d.linkSwitchUnfinished(m.cfg.ID) { // nothing recorded: the next connection after the switch looks again

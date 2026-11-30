@@ -139,6 +139,9 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 	// No manager connected yet (or between connections): standby answers node.sock (spool_standby.go).
 	sp := openSpool(SpoolPath())
 	sb := newStandby(sp, logf)
+	if transport != nil {
+		sb.reload = transport.reload
+	}
 	sb.want()
 	defer sb.unwant()
 	var mu sync.Mutex        // served, cur, and standby's want / unwant with them

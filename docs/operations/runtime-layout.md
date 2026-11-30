@@ -121,6 +121,7 @@ older deployment paths such as `releases/`, `deps/`, and `hub.json.bak-*` on exi
 | `link-service.*` | [Persona Link](../../server/cmd/persona-link/supervise_windows.go) | No | No | Persona Link Windows supervisor log and lock files. |
 | `link-tls/` | [Persona Link](../../server/internal/link/tlsid.go) | No | No | Persona Link's passive connection identity is owned by that installation. |
 | `persona-link-task.xml` | [Persona Link](../../server/cmd/persona-link/winservice.go) | No | No | Persona Link's Windows service registration. |
+| `migration-backup/` | [Persona Link migration](../../apple/PersonaLink/App/Sources/PersonaLink/LegacyMigration.swift) | No | No | Local backups of legacy macOS LaunchAgents and helper binaries created during SMAppService migration. |
 | `node-switch.*` | [Persona Link Node switch](../../server/cmd/persona-link/nodeswitch.go) | No | No | Local Node service switch lock and retained service preimage. |
 | `machine-uid` | [Node](../../server/internal/node/machineuid.go) | No | No | Stable machine identity that belongs to the Node. |
 | `node-signing.json` | [Node signing](../../server/internal/nodesign/nodesign.go) | No | No | Local Node signing preferences belong to that computer. |

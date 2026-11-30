@@ -419,3 +419,25 @@ func TestTheSignedHelperCopy(t *testing.T) {
 		t.Fatal("a failed copy was left behind")
 	}
 }
+
+func TestOfficialSignedScreenHelperSkipsCopy(t *testing.T) {
+	app := fakeHelperBundle(t, t.TempDir(), "com.example.persona.link.screen", "v1")
+	copies := t.TempDir()
+	signer := &fakeSigner{}
+	swap(t, &screenHelperSource, func() string { return app })
+	swap(t, &screenCopyDir, func() string { return copies })
+	swap(t, &screenSigner, func(string) (helperSigner, error) { return signer, nil })
+	swap(t, &screenOfficialSigned, func(context.Context, string) bool { return true })
+
+	r := &helperResolver{}
+	got := r.helper(context.Background(), func(string, ...any) {})
+	if got != app {
+		t.Fatalf("helper = %q, want bundle helper %q", got, app)
+	}
+	if signer.signs.Load() != 0 {
+		t.Fatalf("official signed helper should not be re-signed (signs=%d)", signer.signs.Load())
+	}
+	if _, err := os.Stat(filepath.Join(copies, screenHelperName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected copied helper bundle in %s: %v", copies, err)
+	}
+}

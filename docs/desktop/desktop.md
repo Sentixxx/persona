@@ -190,9 +190,9 @@ The update state lives in the tray menu, between **Open Persona** and **Quit Per
 A stable `v<major>.<minor>.<patch>` tag or a `v<major>.<minor>.<patch>-beta.<N>` tag runs `.github/workflows/release.yml` (`docs/operations/release.md`, "Desktop packages on version tags"). Behind the same administrator-only gate as the hub image, it:
 
 1. decides per platform whether every signing secret below is configured (`scripts/ci/desktop-release-gate.sh`; only whether a secret exists reaches the script, never its value);
-2. builds on native runners with `scripts/ci/desktop-package.sh`: the universal macOS DMG and ZIP, signed and notarized, and the Windows NSIS installer, signed. The package version is the tag without its `v`; the app ID comes from the `PERSONA_DESKTOP_APP_ID` secret and is never written in the repository;
+2. builds on native runners with `scripts/ci/desktop-package.sh`: the universal macOS DMG and ZIP, signed and notarized, and the Windows NSIS installer, signed; plus when Persona Link release secrets are configured, `persona-link-mac` builds the signed and notarized universal `Persona Link.app` bundle (`Persona-Link-<version>-mac-universal.zip` and `.dmg`) and Sparkle 2 EdDSA appcast (`appcast.xml` / `appcast-beta.xml`) with `scripts/app/mac-link.sh release`. The package version is the tag without its `v`; the app IDs come from the `PERSONA_DESKTOP_APP_ID` and `PERSONA_LINK_BUNDLE_ID` secrets and are never written in the repository;
 3. verifies the result (`codesign` and Gatekeeper's `spctl` on macOS, `Get-AuthenticodeSignature` on Windows);
-4. attaches the packages and their block maps to the GitHub Release the workflow already created, and only then the update metadata (`latest-mac.yml`, `latest.yml`), so an installed app never reads metadata naming a package that is not there yet.
+4. attaches the packages and their block maps to the GitHub Release the workflow already created, and only then the update metadata (`latest-mac.yml`, `latest.yml`, `appcast.xml` / `appcast-beta.xml`), so an installed app never reads metadata naming a package that is not there yet.
 
 **A release never ships an unsigned package as if it were final.** When a platform's secrets are missing, that platform is skipped, the run's summary names the missing secrets, and the hub image and GitHub Release are published as before. In release mode the package script refuses to build without a certificate or with the placeholder app ID instead of falling back to the unsigned development build. Stable and beta desktop channels are distinct: stable versions use `latest.yml` / `latest-mac.yml`; beta versions use `beta.yml` / `beta-mac.yml` on their immutable prerelease, so the stable update channel does not opt into prereleases. The separate hub beta setting does not silently change a desktop's update channel.
 
@@ -205,11 +205,14 @@ No certificate exists yet, so no release has published desktop packages. Before 
 | Secret | What it is |
 | --- | --- |
 | `PERSONA_DESKTOP_APP_ID` | The app's registered identifier (reverse-DNS, the macOS bundle ID). It must stay the same for every release: macOS ties the signature and Windows ties the installed copy to it. |
+| `PERSONA_LINK_BUNDLE_ID` | The registered macOS bundle ID for `Persona Link.app` (`<id>.helper`, `<id>.persona-node`, `<id>.screen`, `<id>.input`, and `SMAppService` agents derive from it). Must stay constant so TCC and `SMAppService` identities persist across Sparkle updates. |
 | `MAC_CSC_LINK` | Base64 of a `.p12` export holding a **Developer ID Application** certificate with its private key. Apple Development, Apple Distribution (App Store) and Developer ID Installer certificates do not work. |
 | `MAC_CSC_KEY_PASSWORD` | The password chosen when exporting that `.p12`. |
 | `APPLE_API_KEY` | The text of an App Store Connect API key file (`AuthKey_<key id>.p8`), used for notarization. The build writes it to a private temporary file and removes it afterwards. |
 | `APPLE_API_KEY_ID` | That key's ID. |
 | `APPLE_API_ISSUER` | The issuer ID shown on the App Store Connect API keys page. |
+| `SPARKLE_EDDSA_PRIVATE_KEY` | Base64 Ed25519 private seed exported by Sparkle `generate_keys`, used by `scripts/release/sparkle_appcast.py` to sign `Persona Link.app` update archives in `appcast.xml` / `appcast-beta.xml`. |
+| `SPARKLE_PUBLIC_ED_KEY` | Base64 Ed25519 public key embedded into `Persona Link.app`'s `Info.plist` (`SUPublicEDKey`) and checked against `SPARKLE_EDDSA_PRIVATE_KEY` before publishing an appcast. |
 | `WIN_CSC_LINK` | Base64 of a `.pfx` holding an Authenticode code-signing certificate (OV or EV) with its private key. |
 | `WIN_CSC_KEY_PASSWORD` | The password of that `.pfx`. |
 

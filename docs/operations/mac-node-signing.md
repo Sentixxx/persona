@@ -125,11 +125,35 @@ tags. It uses the existing Developer ID certificate in the protected
 `persona-desktop-release` environment, never an ad-hoc signature. Its availability
 check needs only `MAC_CSC_LINK` and `MAC_CSC_KEY_PASSWORD`, independently of the
 desktop package version gate and its notarization credentials. If either is
-missing, the gate reports `Darwin CLI signing blocked` and the job does not build
-or upload. `sign_darwin_cli.py` verifies each signature and rejects a remaining
-ad-hoc `cdhash`; the downloads are then recompressed from the signed binaries and
-the manifest is rebuilt before upload, so a release feed never carries stale
-ad-hoc bytes or a mismatched binary digest. When this job is enabled, it produces
+missing, the gate reports `Darwin CLI signing blocked` with the missing secret
+names and the job does not build or upload. `sign_darwin_cli.py` signs with
+Hardened Runtime and a secure Apple timestamp (`--options runtime --timestamp`),
+verifies each signature and rejects a remaining ad-hoc `cdhash`, and runs
+`xcrun notarytool submit --wait` (`--notarize`) when `APPLE_API_KEY`,
+`APPLE_API_KEY_ID`, and `APPLE_API_ISSUER` are supplied; the downloads are then
+recompressed from the signed binaries and the manifest is rebuilt before upload, so
+a release feed never carries stale ad-hoc bytes or a mismatched binary digest.
+
+On the same version tags, when the `Persona Link` secrets in `persona-desktop-release`
+(`PERSONA_LINK_BUNDLE_ID`, `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_API_KEY`,
+`APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `SPARKLE_EDDSA_PRIVATE_KEY`,
+`SPARKLE_PUBLIC_ED_KEY`) are present, `.github/workflows/release.yml`'s
+`persona-link-mac` job runs `scripts/app/mac-link.sh` (`release` subcommand):
+
+1. **Inside-out Developer ID signing** (`--options runtime --timestamp`, never `--deep`):
+   nested `Sparkle.framework` XPC services (`Downloader.xpc`, `Installer.xpc`),
+   `Updater.app`, `Autoupdate`, and `Sparkle.framework`, followed by `Contents/Helpers/persona-link`,
+   `Contents/Helpers/persona-node`, `Persona Screen.app`, `Persona Input.app`, and finally
+   `Persona Link.app` itself.
+2. **Notarization and stapling**: archives the `.app` with `ditto`, submits to `xcrun notarytool`,
+   staples and assesses via `xcrun stapler` and `spctl --assess --type execute`, then builds,
+   signs, notarizes, and staples the universal `.dmg`.
+3. **Sparkle 2 appcast generation**: `scripts/release/sparkle_appcast.py` signs the stapled universal
+   `.zip` with `SPARKLE_EDDSA_PRIVATE_KEY` (verified against `SPARKLE_PUBLIC_ED_KEY`) and emits
+   `appcast.xml` (stable) or `appcast-beta.xml` (`-beta.*`). `desktop-publish` uploads packages
+   before appcast XML files.
+
+When this job is enabled, it produces
 CI's artifact set: every non-Windows archive, `install.sh`, `VERSION` and the
 staging `ci-latest.json` and `ci-SHA256SUMS`, without `--clobber`. An existing asset with the same
 digest is skipped, a missing one is uploaded and read back for digest

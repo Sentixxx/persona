@@ -329,6 +329,10 @@ func (m *Machine) snapshot() proto.Machine {
 	if m.online && version != "" && m.info.Version == version {
 		deployErr = ""
 	}
+	var updateManagedBy proto.UpdateManagedBy
+	if (m.online || warm) && isMacBundleManaged(m.info) {
+		updateManagedBy = cmp.Or(m.info.UpdateManagedBy, proto.UpdateManagedByPersonaLinkApp)
+	}
 	var link *proto.MachineLink
 	if m.link != nil {
 		link = m.link.info()
@@ -345,7 +349,8 @@ func (m *Machine) snapshot() proto.Machine {
 		NodeProtocol: m.info.Protocol, NodeIncompatible: incompatible,
 		Deploying: m.deploying, DeployError: deployErr,
 		DeploySource: source, CanDeploy: &canDeploy, DeployReason: deployReason, DeployNoPackage: onlyPackage, DeployPhase: m.deployPhase,
-		Transport: m.via, TailcatPath: m.path, Tailcat: m.cfg.TailcatAddr != "",
+		UpdateManagedBy: updateManagedBy,
+		Transport:       m.via, TailcatPath: m.path, Tailcat: m.cfg.TailcatAddr != "",
 		Engine: engine, Engines: engines, EngineHosts: choice.Hosts, EngineDefault: choice.Default,
 		EngineSuggested: suggested, EngineSetsUnsupported: setsUnsupported, Link: link, System: d.metrics.system(m.cfg.ID),
 		Clipboard:      m.clipboardStateLocked(clipboardOn),

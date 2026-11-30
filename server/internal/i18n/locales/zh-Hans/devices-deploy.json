@@ -46,6 +46,5 @@
   "node_recovery_pending": "上次更新尚未安全恢复：{err}",
   "node_unwritable": "常驻 node 的执行文件目录不可写",
   "node_mac_app_bundle": "常驻 node 位于 macOS .app 应用包内，不能原地替换单个二进制文件：请更新或重新安装完整的 Persona Link.app",
-  "node_mac_launchd_adhoc": "这台 Mac 的 launchd 常驻 node 使用临时签名（ad-hoc），原地替换会触发 macOS 启动约束失败（LWCR / BTM EX_CONFIG 78）：请安装带签名的 Persona Link 版本、配置 node-signing.json，或仅在开发调试时设置 PERSONA_ALLOW_ADHOC_MAC_UPDATE=1",
   "node_busy": "node_update_busy: Agent 仍在工作或等待操作，请稍后重试"
 }

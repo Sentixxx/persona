@@ -54,3 +54,14 @@ type NodeUpdateDraining struct {
 	ID     NodeUpdateID `json:"id"`
 	Target string       `json:"target,omitempty"`
 }
+
+// NodeUpdateTriggerBundleParams asks a bundle-managed macOS node to trigger an app-bundle update check.
+type NodeUpdateTriggerBundleParams struct {
+	Channel string `json:"channel,omitempty"`
+}
+
+// NodeUpdateTriggerBundleResult reports whether the bundle update check was triggered.
+type NodeUpdateTriggerBundleResult struct {
+	Triggered bool   `json:"triggered"`
+	Reason    string `json:"reason,omitempty"`
+}

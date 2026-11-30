@@ -243,13 +243,26 @@ func (m *Machine) rpcDeploymentLocked() bool {
 	return m.residentUpdateLocked() || m.cfg.Kind == kindLink || m.cfg.Kind == kindService || m.derived || m.via == viaHub
 }
 
+func isMacBundleManaged(info proto.NodeInfo) bool {
+	return info.UpdateManagedBy == proto.UpdateManagedByPersonaLinkApp || nodeHas(info, nodeproto.MacBundleUpdate)
+}
+
 func (m *Machine) residentUpdateLocked() bool {
+	if isMacBundleManaged(m.info) {
+		return false
+	}
 	return m.info.NodeUpdate && nodeHas(m.info, nodeproto.NodeUpdate)
 }
 
 // canDeployLocked: nil when the machine's node can be updated from here, else why not (an i18n.Message, but for
 // the node's own reason, which comes in its words).
 func (m *Machine) canDeployLocked() error {
+	if isMacBundleManaged(m.info) {
+		if m.info.NodeUpdateReason != "" {
+			return errors.New(m.info.NodeUpdateReason)
+		}
+		return i18n.Err("devices-deploy.node_mac_app_bundle")
+	}
 	if m.cfg.Kind == "local" && !m.residentUpdateLocked() {
 		return i18n.Err("hub-machine.deploy_local")
 	}
@@ -883,7 +896,7 @@ func (m *Machine) nodeUpdateConnected(ctx context.Context, peer *rpc.Peer, info 
 		}
 		return
 	}
-	if !linked {
+	if !linked || isMacBundleManaged(info) {
 		return
 	}
 	drainingNow := record.Phase == "draining" && matchesDrainingInfo(record, info)
@@ -945,6 +958,9 @@ func (m *Machine) queueOfflineNodeUpdate(ctx context.Context) error {
 	m.mu.Lock()
 	info := m.info // as it was last connected
 	m.mu.Unlock()
+	if isMacBundleManaged(info) {
+		return nil
+	}
 	pkg, known := m.d.resolvedPackageKnown(ctx, info)
 	if !known {
 		return errors.New("which build it should run is not known now (the release site does not answer): queued on its next connection instead")
@@ -955,4 +971,29 @@ func (m *Machine) queueOfflineNodeUpdate(ctx context.Context) error {
 	}
 	record := nodeDeployRecord{Development: pkg.development, Target: pkg.Version, State: "queued", Phase: "waiting_idle", At: time.Now().UTC()}
 	return m.saveDeployRecord(ctx, record)
+}
+
+// TriggerBundleUpdate asks a bundle-managed macOS node (mac_bundle_update_v1) to check for a Persona Link.app update.
+func (d *Devices) TriggerBundleUpdate(ctx context.Context, id, channel string) (proto.NodeUpdateTriggerBundleResult, error) {
+	if err := ctx.Err(); err != nil {
+		return proto.NodeUpdateTriggerBundleResult{}, err
+	}
+	m := d.machineByID(id)
+	if m == nil {
+		return proto.NodeUpdateTriggerBundleResult{}, errUnknownMachine
+	}
+	m.mu.Lock()
+	online, info := m.online, m.info
+	m.mu.Unlock()
+	if !online {
+		return proto.NodeUpdateTriggerBundleResult{}, i18n.Err("hub-machine.deploy_offline")
+	}
+	if !isMacBundleManaged(info) {
+		return proto.NodeUpdateTriggerBundleResult{}, errors.New("machine updates are not bundle-managed")
+	}
+	var res proto.NodeUpdateTriggerBundleResult
+	if err := m.call(ctx, nodeproto.MethodUpdateTriggerBundle, proto.NodeUpdateTriggerBundleParams{Channel: channel}, &res); err != nil {
+		return proto.NodeUpdateTriggerBundleResult{}, err
+	}
+	return res, nil
 }

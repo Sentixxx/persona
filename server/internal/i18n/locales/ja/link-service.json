@@ -10,5 +10,7 @@
   "passive_mac_next": "次に persona-link install --listen を実行してログイン時に起動する launchd ユーザーエージェントをインストールするか、フォアグラウンドで persona-link run を実行してください。",
   "status_missing": "バックグラウンドサービス：未インストール（persona-link install）",
   "status_loaded": "バックグラウンドサービス：launchd ユーザーエージェント {label} · {state} · ログイン時に起動",
-  "status_not_loaded": "バックグラウンドサービス：launchd ユーザーエージェント {label} はインストール済みですが未ロードです（{path}）：persona-link install"
+  "status_not_loaded": "バックグラウンドサービス：launchd ユーザーエージェント {label} はインストール済みですが未ロードです（{path}）：persona-link install",
+  "smappservice_active": "バックグラウンドサービスは Persona Link.app が管理しています（SMAppService {label}）。独立した LaunchAgent plist は作成しませんでした。",
+  "smappservice_uninstall_hint": "バックグラウンドサービス（{label}）は Persona Link.app が管理しています。persona-link uninstall ではなく、システム設定 › 一般 › ログイン項目 でオフにしてください。"
 }

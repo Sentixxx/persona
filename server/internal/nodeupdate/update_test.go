@@ -567,7 +567,7 @@ func TestSupervisorReplacementLoadedBeforeRollbackMustExecRestoredBinary(t *test
 	// This replacement has already loaded new code, but is paused before New
 	// can publish its PID, exactly overlapping the independent rollback.
 	cmd := exec.Command(m.exe, "node", "--attach")
-	cmd.Env = append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", allowAdHocMacUpdateEnv+"=1", "FIXTURE_PROOF="+proof, "FIXTURE_GATE_VERSION=next", "FIXTURE_BOOT_GATE="+gate)
+	cmd.Env = append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", "FIXTURE_PROOF="+proof, "FIXTURE_GATE_VERSION=next", "FIXTURE_BOOT_GATE="+gate)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -744,7 +744,7 @@ func testSupervisedProcessExec(t *testing.T, adopt bool) {
 	proof := filepath.Join(dir, "proof.json")
 	cmd := exec.Command(link, "node", "--attach", "kept-argument")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "HOME="+home, "PERSONA_HOME="+root, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", allowAdHocMacUpdateEnv+"=1", "FIXTURE_PROOF="+proof, "FIXTURE_SENTINEL=retained")
+	cmd.Env = append(os.Environ(), "HOME="+home, "PERSONA_HOME="+root, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", "FIXTURE_PROOF="+proof, "FIXTURE_SENTINEL=retained")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -916,7 +916,7 @@ func TestNewProcessCrashAndMissingConfirmationRollbackWithoutHub(t *testing.T) {
 			}
 			oldHash := hash(t, exe)
 			proof := filepath.Join(dir, "proof")
-			env := append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", allowAdHocMacUpdateEnv+"=1", "FIXTURE_PROOF="+proof)
+			env := append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", "FIXTURE_PROOF="+proof)
 			if crash {
 				env = append(env, "FIXTURE_CRASH=next")
 			}
@@ -1055,9 +1055,6 @@ func TestDeclaredSupervisorNeedsPsThatReportsStartTimes(t *testing.T) {
 	}
 	if got := i18n.T(i18n.ZhHans, "devices-deploy.node_mac_app_bundle"); got != macAppBundleUpdate {
 		t.Fatalf("hub catalog has %q for the node's %q", got, macAppBundleUpdate)
-	}
-	if got := i18n.T(i18n.ZhHans, "devices-deploy.node_mac_launchd_adhoc"); got != macLaunchdAdHocUpdate {
-		t.Fatalf("hub catalog has %q for the node's %q", got, macLaunchdAdHocUpdate)
 	}
 }
 

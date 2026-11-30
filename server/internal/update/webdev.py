@@ -141,6 +141,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("link-service.*", "excluded", False, False, "link_service", "Persona Link Windows supervisor log and lock files."),
     RuntimePathSpec("link-tls/", "excluded", False, False, "link_tls", "Persona Link's passive connection identity is owned by that installation."),
     RuntimePathSpec("persona-link-task.xml", "excluded", False, False, "link_scheduled_task", "Persona Link's Windows service registration."),
+    RuntimePathSpec("migration-backup/", "excluded", False, False, "mac_service_migration_backup", "Local backups of legacy macOS LaunchAgents and helper binaries created during SMAppService migration."),
     RuntimePathSpec("node-switch.*", "excluded", False, False, "node_switch", "Local Node service switch lock and retained service preimage."),
     RuntimePathSpec("machine-uid", "excluded", False, False, "node_machine_uid", "Stable machine identity that belongs to the Node."),
     RuntimePathSpec("node-signing.json", "excluded", False, False, "node_signing", "Local Node signing preferences belong to that computer."),

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -58,6 +59,8 @@ var inputHelperSource = func() string {
 // inputHelpers resolves which helper to run, once per change of the installed one.
 var inputHelpers = &inputResolver{}
 
+var inputOfficialSigned = nodeupdate.OfficialSigned
+
 type inputResolver struct {
 	mu     sync.Mutex
 	source string
@@ -82,6 +85,9 @@ func (r *inputResolver) current(ctx context.Context, logf func(string, ...any)) 
 		return r.path, r.stamp
 	}
 	r.source, r.stamp, r.path = source, stamp, source
+	if inputOfficialSigned(ctx, source) {
+		return r.path, r.stamp
+	}
 	bundleID := plistString(ctx, filepath.Join(source, "Contents", "Info.plist"), "CFBundleIdentifier")
 	signer, err := screenSigner(bundleID)
 	if err != nil {

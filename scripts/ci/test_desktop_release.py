@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "scripts/ci/desktop-release-gate.sh"
 PACKAGE = ROOT / "scripts/ci/desktop-package.sh"
 MAC = ("PERSONA_DESKTOP_APP_ID", "MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER")
+MAC_LINK = ("PERSONA_LINK_BUNDLE_ID", "MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER", "SPARKLE_EDDSA_PRIVATE_KEY", "SPARKLE_PUBLIC_ED_KEY")
 WIN = ("PERSONA_DESKTOP_APP_ID", "WIN_CSC_LINK", "WIN_CSC_KEY_PASSWORD")
 DARWIN_CLI = ("MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD")
 
@@ -32,38 +33,44 @@ class DesktopReleaseGateTests(unittest.TestCase):
 
     def test_no_secrets_skips_both_platforms_and_names_what_is_missing(self):
         values, summary = self.gate("v1.2.0")
-        self.assertEqual(values, {"version": "1.2.0", "mac": "false", "win": "false", "darwin_cli": "false"})
+        self.assertEqual(values, {"version": "1.2.0", "mac": "false", "win": "false", "darwin_cli": "false", "mac_link": "false"})
         self.assertIn("macOS desktop packages skipped: Environment secrets not configured: " + " ".join(MAC), summary)
         self.assertIn("Windows desktop package skipped: Environment secrets not configured: " + " ".join(WIN), summary)
         self.assertIn("Darwin CLI signing blocked: Environment secrets not configured: " + " ".join(DARWIN_CLI), summary)
+        self.assertIn("Persona Link macOS bundle skipped: Environment secrets not configured: " + " ".join(MAC_LINK), summary)
 
     def test_each_platform_needs_all_of_its_own_secrets(self):
         values, summary = self.gate("v1.2.0", MAC)
-        self.assertEqual((values["mac"], values["win"]), ("true", "false"))
+        self.assertEqual((values["mac"], values["win"], values["mac_link"]), ("true", "false", "false"))
         self.assertIn("WIN_CSC_LINK WIN_CSC_KEY_PASSWORD", summary)
         values, _ = self.gate("v1.2.0", WIN)
-        self.assertEqual((values["mac"], values["win"]), ("false", "true"))
+        self.assertEqual((values["mac"], values["win"], values["mac_link"]), ("false", "true", "false"))
         for absent in MAC:
             with self.subTest(absent=absent):
                 values, summary = self.gate("v1.2.0", [name for name in MAC if name != absent])
                 self.assertEqual(values["mac"], "false")
                 self.assertIn(absent, summary)
-        values, _ = self.gate("v1.2.0", set(MAC) | set(WIN))
-        self.assertEqual(values, {"version": "1.2.0", "mac": "true", "win": "true", "darwin_cli": "true"})
+        for absent in MAC_LINK:
+            with self.subTest(link_absent=absent):
+                values, summary = self.gate("v1.2.0", [name for name in MAC_LINK if name != absent])
+                self.assertEqual(values["mac_link"], "false")
+                self.assertIn(absent, summary)
+        values, _ = self.gate("v1.2.0", set(MAC) | set(WIN) | set(MAC_LINK))
+        self.assertEqual(values, {"version": "1.2.0", "mac": "true", "win": "true", "darwin_cli": "true", "mac_link": "true"})
 
     def test_the_version_is_the_tag_and_a_stable_or_beta_semver(self):
-        self.assertEqual(self.gate("v10.20.30", set(MAC) | set(WIN))[0], {"version": "10.20.30", "mac": "true", "win": "true", "darwin_cli": "true"})
+        self.assertEqual(self.gate("v10.20.30", set(MAC) | set(WIN) | set(MAC_LINK))[0], {"version": "10.20.30", "mac": "true", "win": "true", "darwin_cli": "true", "mac_link": "true"})
         for tag in ("v1.2", "vnext", "v1.2.0+build", "v1.2.0 x"):
             with self.subTest(tag=tag):
-                values, summary = self.gate(tag, set(MAC) | set(WIN))
-                self.assertEqual((values["mac"], values["win"], values["darwin_cli"]), ("false", "false", "false"))
+                values, summary = self.gate(tag, set(MAC) | set(WIN) | set(MAC_LINK))
+                self.assertEqual((values["mac"], values["win"], values["darwin_cli"], values["mac_link"]), ("false", "false", "false", "false"))
                 self.assertIn("is not v<major>.<minor>.<patch>", summary)
-        values, summary = self.gate("v1.3.0-rc1", set(MAC) | set(WIN))
-        self.assertEqual(values, {"version": "1.3.0-rc1", "mac": "false", "win": "false", "darwin_cli": "true"})
+        values, summary = self.gate("v1.3.0-rc1", set(MAC) | set(WIN) | set(MAC_LINK))
+        self.assertEqual(values, {"version": "1.3.0-rc1", "mac": "false", "win": "false", "darwin_cli": "true", "mac_link": "false"})
         self.assertIn("is not v<major>.<minor>.<patch>", summary)
         for tag in ("v1.3.0-beta.2",):
-            values, summary = self.gate(tag, set(MAC) | set(WIN))
-            self.assertEqual(values, {"version": tag[1:], "mac": "true", "win": "true", "darwin_cli": "true"})
+            values, summary = self.gate(tag, set(MAC) | set(WIN) | set(MAC_LINK))
+            self.assertEqual(values, {"version": tag[1:], "mac": "true", "win": "true", "darwin_cli": "true", "mac_link": "true"})
             self.assertIn("beta channel", summary)
             self.assertIn("stable latest.yml is not replaced", summary)
 
@@ -179,8 +186,24 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
     def test_update_metadata_is_uploaded_after_the_packages(self):
         script = self.jobs["desktop-publish"]["steps"][-1]["run"]
         self.assertLess(script.index('"${packages[@]}" --clobber'), script.index('"${metadata[@]}" --clobber'))
-        for pattern in ("*.dmg", "*.zip", "*.exe", "*.blockmap", "*.yml"):
+        for pattern in ("*.dmg", "*.zip", "*.exe", "*.blockmap", "*.yml", "*.xml"):
             self.assertIn(pattern, script)
+
+    def test_persona_link_mac_job_runs_in_protected_environment_with_isolated_certificate(self):
+        job = self.jobs["persona-link-mac"]
+        self.assertEqual(job["needs"], ["authorize", "desktop-gate"])
+        self.assertEqual(job["if"], "needs.desktop-gate.outputs.mac_link == 'true'")
+        self.assertEqual(job["environment"], "persona-desktop-release")
+        self.assertNotIn("permissions", job)
+        install = next(step for step in job["steps"] if "security import" in step.get("run", ""))
+        for name in DARWIN_CLI:
+            self.assertEqual(install["env"][name], f"${{{{ secrets.{name} }}}}")
+            for step in job["steps"]:
+                if step is not install:
+                    self.assertNotIn(f"secrets.{name}", str(step))
+        self.assertEqual(self.jobs["desktop-gate"]["outputs"].get("mac_link"), "${{ steps.gate.outputs.mac_link }}")
+        self.assertIn("persona-link-mac", self.jobs["desktop-publish"]["needs"])
+        self.assertIn("needs.persona-link-mac.result == 'success'", self.jobs["desktop-publish"]["if"])
 
     def test_prerelease_cli_job_uses_cli_availability_version_and_beta_channel(self):
         job = self.jobs["darwin-cli-sign"]
@@ -283,11 +306,11 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         environment = re.search(r"create the `([a-z0-9-]+)` GitHub Environment", text).group(1)
         self.assertEqual(environment, "persona-desktop-release")
         release = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
-        for name in sorted(set(MAC) | set(WIN)):
+        for name in sorted(set(MAC) | set(WIN) | set(MAC_LINK)):
             self.assertIn(f"`{name}`", text)
             self.assertIn(f"secrets.{name}", str(release))
         for name, job in release["jobs"].items():
-            if any(f"secrets.{secret}" in str(job) for secret in set(MAC) | set(WIN)):
+            if any(f"secrets.{secret}" in str(job) for secret in set(MAC) | set(WIN) | set(MAC_LINK)):
                 self.assertEqual(job.get("environment"), environment,
                                  f"{name} must use the documented Environment")
 
@@ -295,7 +318,7 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         # Signing and notarization are release-only; a manually dispatched branch cannot sign arbitrary code.
         text = (ROOT / ".github/workflows/desktop-test.yml").read_text()
         self.assertNotIn("inputs.signed", text)
-        for name in sorted(set(MAC) | set(WIN)):
+        for name in sorted(set(MAC) | set(WIN) | set(MAC_LINK)):
             self.assertNotIn(f"secrets.{name}", text)
 
 

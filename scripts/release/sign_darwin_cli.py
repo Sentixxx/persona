@@ -9,8 +9,11 @@ import argparse
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
+import tempfile
+import zipfile
 
 PROGRAMS = ("personad", "persona-node", "persona-link", "persona-hub", "persona-manager")
 NAME = re.compile(r"^(personad|persona-node|persona-link|persona-hub|persona-manager)-darwin-(?:amd64|arm64)$")
@@ -29,7 +32,7 @@ def run(args, secret=False):
 def sign_one(path, identity, verify=True):
     identifier = "com.nwverse." + path.name.rsplit("-darwin-", 1)[0]
     signing = ["codesign", "--force", "--sign", identity, "--identifier", identifier,
-               "--timestamp=none", "--options", "runtime"]
+               "--timestamp", "--options", "runtime"]
     if keychain := os.environ.get("PERSONA_SIGNING_KEYCHAIN"):
         signing += ["--keychain", keychain]
     run(signing + [str(path)], secret=True)
@@ -42,10 +45,64 @@ def sign_one(path, identity, verify=True):
             raise RuntimeError(f"{path.name}: unexpected designated requirement")
 
 
+def notarize_files(files, key_id, issuer, key_text="", key_path=None):
+    if not files:
+        raise RuntimeError("no darwin command-line binaries to notarize")
+    key_id = (key_id or "").strip()
+    issuer = (issuer or "").strip()
+    key_text = (key_text or "").strip()
+    if not key_id or not issuer or (not key_text and key_path is None):
+        raise RuntimeError("notarization requires APPLE_API_KEY_ID, APPLE_API_ISSUER, and APPLE_API_KEY or --api-key-path")
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        archive = root / "darwin-cli-notarize.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in files:
+                zinfo = zipfile.ZipInfo(item.name)
+                zinfo.create_system = 3
+                zinfo.external_attr = (stat.S_IFREG | 0o755) << 16
+                zf.writestr(zinfo, item.read_bytes())
+
+        temp_key = None
+        submit_key = key_path
+        if key_text:
+            temp_key = root / "AuthKey.p8"
+            fd = os.open(temp_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, (key_text + "\n").encode("utf-8"))
+            finally:
+                os.close(fd)
+            submit_key = temp_key
+
+        try:
+            run(
+                [
+                    "xcrun",
+                    "notarytool",
+                    "submit",
+                    str(archive),
+                    "--key",
+                    str(submit_key),
+                    "--key-id",
+                    key_id,
+                    "--issuer",
+                    issuer,
+                    "--wait",
+                ],
+                secret=True,
+            )
+        finally:
+            if temp_key is not None and temp_key.exists():
+                temp_key.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--identity", required=True, help="certificate name or SHA-1, supplied via the environment")
+    parser.add_argument("--notarize", action="store_true", help="submit signed binaries in a temporary zip to Apple notarytool")
+    parser.add_argument("--api-key-path", type=Path, help="optional path to App Store Connect .p8 key when APPLE_API_KEY is unset")
     args = parser.parse_args()
     if not args.directory.is_dir() or args.directory.is_symlink():
         raise RuntimeError("release binary directory must be a real directory")
@@ -54,7 +111,17 @@ def main():
         raise RuntimeError("no darwin command-line binaries to sign")
     for path in files:
         sign_one(path, args.identity)
-    print(f"Signed and verified {len(files)} darwin command-line binaries with fixed identifiers")
+    if args.notarize:
+        notarize_files(
+            files,
+            key_id=os.environ.get("APPLE_API_KEY_ID", ""),
+            issuer=os.environ.get("APPLE_API_ISSUER", ""),
+            key_text=os.environ.get("APPLE_API_KEY", ""),
+            key_path=args.api_key_path,
+        )
+        print(f"Signed, verified, and notarized {len(files)} darwin command-line binaries with fixed identifiers")
+    else:
+        print(f"Signed and verified {len(files)} darwin command-line binaries with fixed identifiers")
 
 
 if __name__ == "__main__":

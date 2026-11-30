@@ -396,6 +396,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('releases/latest/download', (ROOT / 'scripts/operations/ci_release_config.py').read_text())
         self.assertIn('targetCommitish', publish)
         self.assertLess(publish.index('for name in VERSION SHA256SUMS android.json latest.json'), publish.index('Independently download every uploaded artifact'))
+        self.assertLess(publish.index('latest.json|SHA256SUMS|VERSION|android.json|appcast.xml|appcast-beta.xml'), publish.index('for name in appcast.xml appcast-beta.xml'))
+        self.assertLess(publish.index('for name in appcast.xml appcast-beta.xml'), publish.index('Independently download every uploaded artifact'))
         self.assertLess(publish.index('Wait for the tag-triggered container and Release workflow'), publish.index('Upload verified downloads'))
         self.assertIn('github.event.workflow_run.actor.login', publish)
         self.assertIn('PERSONA_APPLE_DISTRIBUTION_P12_BASE64', pr)

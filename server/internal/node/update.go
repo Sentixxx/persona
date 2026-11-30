@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -17,6 +18,9 @@ import (
 func (n *Node) SetUpdater(updater *nodeupdate.Manager) { n.updater = updater }
 
 func (n *Node) handleUpdate(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if method == nodeproto.MethodUpdateTriggerBundle {
+		return n.handleTriggerBundleUpdate(ctx, params)
+	}
 	if ok, reason := n.updater.Capability(); !ok {
 		return nil, fmt.Errorf("node update unavailable: %s", reason)
 	}

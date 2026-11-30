@@ -46,6 +46,5 @@
   "node_recovery_pending": "前回の更新がまだ安全に復旧していません：{err}",
   "node_unwritable": "常駐ノードの実行ファイルのディレクトリに書き込めません",
   "node_mac_app_bundle": "常駐ノードは macOS の .app バンドル内で実行されているため、単一のバイナリをそのまま置き換えることはできません。Persona Link.app バンドル全体を更新または再インストールしてください",
-  "node_mac_launchd_adhoc": "この Mac の launchd 常駐ノードはアドホック署名のため、その場での置き換えは macOS の起動制約違反（LWCR / BTM EX_CONFIG 78）を引き起こす可能性があります。署名済みの Persona Link ビルドを再インストールするか、node-signing.json を設定するか、ローカル開発時のみ PERSONA_ALLOW_ADHOC_MAC_UPDATE=1 を設定してください",
   "node_busy": "node_update_busy: エージェントがまだ作業中か操作を待っています。後で再試行してください"
 }

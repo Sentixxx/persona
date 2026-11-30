@@ -75,9 +75,11 @@ func newFakeEnv(t *testing.T) *fakeEnv {
 			}
 			return fileExists(p)
 		},
-		now:   func() time.Time { return clock },
-		sleep: func(d time.Duration) { clock = clock.Add(d) },
-		wait:  5 * time.Second}
+		now:          func() time.Time { return clock },
+		sleep:        func(d time.Duration) { clock = clock.Add(d) },
+		wait:         5 * time.Second,
+		smAppService: func(string) bool { return false },
+	}
 	f.command = func(name string, args ...string) (string, error) {
 		call := name + " " + strings.Join(args, " ")
 		f.calls = append(f.calls, call)

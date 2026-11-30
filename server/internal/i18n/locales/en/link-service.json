@@ -10,5 +10,7 @@
   "passive_mac_next": "Next: persona-link install --listen installs a launchd user agent that listens at login, or run persona-link run in the foreground.",
   "status_missing": "Background service: not installed (persona-link install)",
   "status_loaded": "Background service: launchd user agent {label} · {state} · starts at login",
-  "status_not_loaded": "Background service: launchd user agent {label} is installed but not loaded ({path}): persona-link install"
+  "status_not_loaded": "Background service: launchd user agent {label} is installed but not loaded ({path}): persona-link install",
+  "smappservice_active": "Background service is managed by Persona Link.app (SMAppService {label}); left the loose LaunchAgent plist untouched.",
+  "smappservice_uninstall_hint": "Background service ({label}) is managed by Persona Link.app; turn it off in System Settings › General › Login Items instead of persona-link uninstall."
 }

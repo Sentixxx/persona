@@ -549,10 +549,15 @@ func TestNodeDoctorOptionsStayInsideTheNode(t *testing.T) {
 	if (opts.LaunchAgent != "") != (runtime.GOOS == "darwin") {
 		t.Errorf("LaunchAgent %q on %s", opts.LaunchAgent, runtime.GOOS)
 	}
-	// No agent in this home: today's label, where a new install writes it.
-	if runtime.GOOS == "darwin" && (opts.LaunchAgent != NodeLaunchAgentPath(e.n.home, NodeLaunchdLabel) ||
-		!strings.HasSuffix(opts.LaunchdTarget, "/"+NodeLaunchdLabel)) {
-		t.Errorf("LaunchAgent %q %q", opts.LaunchAgent, opts.LaunchdTarget)
+	// No agent in this home: today's loose plist label or an active SMAppService node agent on this Mac.
+	if runtime.GOOS == "darwin" {
+		wantLoose := opts.LaunchAgent == NodeLaunchAgentPath(e.n.home, NodeLaunchdLabel) &&
+			strings.HasSuffix(opts.LaunchdTarget, "/"+NodeLaunchdLabel)
+		wantBundle := opts.LaunchAgent == SMAppServiceNodeLaunchdLabel &&
+			strings.HasSuffix(opts.LaunchdTarget, "/"+SMAppServiceNodeLaunchdLabel)
+		if !wantLoose && !wantBundle {
+			t.Errorf("LaunchAgent %q %q", opts.LaunchAgent, opts.LaunchdTarget)
+		}
 	}
 	if (opts.Preflight != nil) != (runtime.GOOS != "windows") {
 		t.Error("preflight")
@@ -563,7 +568,7 @@ func TestNodeDoctorOptionsStayInsideTheNode(t *testing.T) {
 // The doctor looks at the one whose plist is there and, with both there, at the
 // one launchd has loaded: that is the running node, and the one --fix has to reload.
 func TestPickNodeLaunchdLabel(t *testing.T) {
-	const fresh, legacy = NodeLaunchdLabel, legacyNodeLaunchdLabel
+	const fresh, legacy, bundled = NodeLaunchdLabel, legacyNodeLaunchdLabel, SMAppServiceNodeLaunchdLabel
 	for _, tc := range []struct {
 		name           string
 		plists, loaded []string
@@ -572,7 +577,11 @@ func TestPickNodeLaunchdLabel(t *testing.T) {
 		want           string
 		asks           bool // launchctl is asked
 	}{
-		{name: "neither", want: fresh},
+		{name: "neither", want: fresh, asks: true},
+		{name: "no plists, SMAppService loaded", loaded: []string{bundled}, want: bundled, asks: true},
+		{name: "no plists, under SMAppService", self: bundled, want: bundled},
+		{name: "both plists, under SMAppService", plists: []string{fresh, legacy}, self: bundled, want: bundled},
+		{name: "both plists unloaded, SMAppService loaded", plists: []string{fresh, legacy}, loaded: []string{bundled}, want: bundled, asks: true},
 		{name: "only the new one", plists: []string{fresh}, loaded: []string{fresh}, want: fresh},
 		{name: "only the old one", plists: []string{legacy}, loaded: []string{legacy}, want: legacy},
 		{name: "only the old one, not loaded", plists: []string{legacy}, want: legacy},
@@ -607,8 +616,12 @@ func TestPickNodeLaunchdLabel(t *testing.T) {
 			}
 			var opts DoctorOptions
 			opts.withLaunchAgent(context.Background(), home, "gui/501", tc.self, launchctl)
-			if opts.LaunchAgent != NodeLaunchAgentPath(home, tc.want) || opts.LaunchdTarget != "gui/501/"+tc.want {
-				t.Errorf("picked %q %q, want %s", opts.LaunchAgent, opts.LaunchdTarget, tc.want)
+			wantPath := NodeLaunchAgentPath(home, tc.want)
+			if tc.want == bundled {
+				wantPath = bundled
+			}
+			if opts.LaunchAgent != wantPath || opts.LaunchdTarget != "gui/501/"+tc.want {
+				t.Errorf("picked %q %q, want %s", opts.LaunchAgent, opts.LaunchdTarget, wantPath)
 			}
 			if asked := len(calls) > 0; asked != tc.asks {
 				t.Errorf("launchctl calls %q", calls)
@@ -655,13 +668,62 @@ func TestDoctorFixesTheAgentUnderTheOldLabel(t *testing.T) {
 	}
 }
 
+func TestDoctorHandlesSMAppServiceNodeAgent(t *testing.T) {
+	home := t.TempDir()
+	opts, f := launchdDoctorAt(t, home, SMAppServiceNodeLaunchdLabel, true, "interactive")
+	f.loaded = true
+	f.spawn = "interactive"
+	opts.withLaunchAgent(context.Background(), home, "gui/501", SMAppServiceNodeLaunchdLabel, f.run)
+	f.calls = nil
+	opts.Fix = true
+	rep := RunDoctor(context.Background(), opts)
+	c := wantStatus(t, rep, launchdCheck, DoctorOK, "")
+	if !strings.Contains(c.Detail, "SMAppService") || !strings.Contains(c.Detail, "interactive") {
+		t.Errorf("detail %q", c.Detail)
+	}
+	if len(rep.Fixed) != 0 || len(f.calls) == 0 || slices.ContainsFunc(f.calls, func(call string) bool { return !strings.HasPrefix(call, "print ") }) {
+		t.Errorf("SMAppService fix should not rewrite or bootout/bootstrap: fixed=%v calls=%q", rep.Fixed, f.calls)
+	}
+	if _, err := os.Stat(NodeLaunchAgentPath(home, NodeLaunchdLabel)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("legacy plist should not be created under %s", home)
+	}
+
+	// Stale spawn type surfaces a Persona Link warning without writing a legacy plist.
+	f.spawn = "daemon"
+	f.calls = nil
+	rep = RunDoctor(context.Background(), opts)
+	c = wantStatus(t, rep, launchdCheck, DoctorWarn, "")
+	if !strings.Contains(c.Detail, "daemon") || !strings.Contains(c.Hint, "Persona Link.app") || !slices.Equal(c.Items, []string{SMAppServiceNodeLaunchdLabel}) {
+		t.Errorf("stale SMAppService check = %+v", c)
+	}
+	if len(rep.Fixed) != 0 || len(f.calls) == 0 || slices.ContainsFunc(f.calls, func(call string) bool { return !strings.HasPrefix(call, "print ") }) {
+		t.Errorf("stale SMAppService fix should not bootout/bootstrap: fixed=%v calls=%q", rep.Fixed, f.calls)
+	}
+}
+
 func TestIsNodeLaunchdLabel(t *testing.T) {
 	for name, want := range map[string]bool{
-		NodeLaunchdLabel: true, legacyNodeLaunchdLabel: true,
-		"": false, "0": false, "application.com.apple.Terminal.123": false, "com.persona.hub": false,
+		SMAppServiceNodeLaunchdLabel:         true,
+		SMAppServiceConnectorLaunchdLabel:    false,
+		NodeLaunchdLabel:                     true,
+		legacyNodeLaunchdLabel:               true,
+		"":                                   false,
+		"0":                                  false,
+		"application.com.apple.Terminal.123": false,
+		"com.persona.hub":                    false,
 	} {
 		if isNodeLaunchdLabel(name) != want {
 			t.Errorf("%q: %v", name, !want)
+		}
+	}
+	for name, want := range map[string]bool{
+		SMAppServiceNodeLaunchdLabel:      true,
+		SMAppServiceConnectorLaunchdLabel: true,
+		NodeLaunchdLabel:                  false,
+		legacyNodeLaunchdLabel:            false,
+	} {
+		if isSMAppServiceLaunchdLabel(name) != want {
+			t.Errorf("isSMAppServiceLaunchdLabel(%q) = %v, want %v", name, !want, want)
 		}
 	}
 }

@@ -182,6 +182,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 	}
 
 	var resp any
+	var postWrite func()
 	var recoveryDelivered *compactRecoveryHookOutput
 	var waitID string
 	var wait *pendingMCPWait
@@ -209,7 +210,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		n.mu.Lock()
 		machine := n.machineID
 		n.mu.Unlock()
-		pong := map[string]any{"ok": true, "program": n.Program, "version": n.Version}
+		pong := map[string]any{"ok": true, "program": n.Program, "version": n.Version, "pid": pidPayload()}
 		if machine != "" {
 			pong["machine_id"] = machine
 		}
@@ -349,15 +350,25 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		n.toolViews.stripResult(viewSession, req.Name, &res)
 		resp = res
 	default:
-		resp = map[string]any{"error": "unknown kind"}
+		if bundleResp, bundlePostWrite, handled := handleBundleSockRequest(ctx, n.reload, req); handled {
+			resp = bundleResp
+			postWrite = bundlePostWrite
+		} else {
+			resp = map[string]any{"error": "unknown kind"}
+		}
 	}
 	if wait != nil {
 		n.finishMCPWait(waitID, wait, resp)
 		return
 	}
 	b, _ := json.Marshal(resp)
-	if written, err := c.Write(append(b, '\n')); err == nil && written == len(b)+1 && recoveryDelivered != nil {
-		n.compactRecoveryHookDelivered(recoveryDelivered)
+	if written, err := c.Write(append(b, '\n')); err == nil && written == len(b)+1 {
+		if recoveryDelivered != nil {
+			n.compactRecoveryHookDelivered(recoveryDelivered)
+		}
+		if postWrite != nil {
+			postWrite()
+		}
 	}
 }
 

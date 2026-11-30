@@ -10,5 +10,7 @@
   "passive_mac_next": "接下来：persona-link install --listen（装成登录时启动的 launchd 用户代理，一直监听），或者前台跑 persona-link run。",
   "status_missing": "后台服务：没装（persona-link install）",
   "status_loaded": "后台服务：launchd 用户代理 {label} · {state} · 登录时启动",
-  "status_not_loaded": "后台服务：launchd 用户代理 {label} 已装但未加载（{path}）：persona-link install"
+  "status_not_loaded": "后台服务：launchd 用户代理 {label} 已装但未加载（{path}）：persona-link install",
+  "smappservice_active": "后台服务正由 Persona Link.app 托管（SMAppService {label}），未写入松散 LaunchAgent plist。",
+  "smappservice_uninstall_hint": "后台服务（{label}）由 Persona Link.app 托管：请在 系统设置 › 通用 › 登录项 中关闭，不需要跑 persona-link uninstall。"
 }

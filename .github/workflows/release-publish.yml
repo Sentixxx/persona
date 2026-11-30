@@ -314,8 +314,8 @@ jobs:
             test -f "$path"
             name="$(basename "$path")"
             case "$name" in
-              latest.json|SHA256SUMS|VERSION|android.json)
-                # Update indexes go last: a hub must never see metadata whose referenced downloads are absent.
+              latest.json|SHA256SUMS|VERSION|android.json|appcast.xml|appcast-beta.xml)
+                # Update indexes go last: a hub or app must never see metadata whose referenced downloads are absent.
                 continue
                 ;;
               *.verification.json|receipt.json|plan.json|release.json|merged-pr.json|store-verified.json|authorization.json|beta-receipt.json)
@@ -330,6 +330,15 @@ jobs:
             printf 'verified %s %s\n' "$name" "$expected"
           done
           for name in VERSION SHA256SUMS android.json latest.json; do
+            path="release/downloads/$name"
+            test -f "$path" || continue
+            gh release upload "$TAG" "$path" --repo "$REPOSITORY" --clobber
+            expected="$(shasum -a 256 "$path" | awk '{print $1}')"
+            remote="$(gh api "repos/$REPOSITORY/releases/tags/$TAG" --jq '.assets[] | select(.name == "'"$name"'") | .digest')"
+            test "$remote" = "sha256:$expected"
+            printf 'verified %s %s\n' "$name" "$expected"
+          done
+          for name in appcast.xml appcast-beta.xml; do
             path="release/downloads/$name"
             test -f "$path" || continue
             gh release upload "$TAG" "$path" --repo "$REPOSITORY" --clobber

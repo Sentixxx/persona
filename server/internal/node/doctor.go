@@ -151,7 +151,12 @@ func (o *DoctorOptions) withLaunchd(home string) {
 func (o *DoctorOptions) withLaunchAgent(ctx context.Context, home, domain, self string,
 	launchctl func(context.Context, ...string) (string, error)) {
 	label := pickNodeLaunchdLabel(ctx, home, domain, self, launchctl)
-	o.LaunchAgent, o.LaunchdTarget, o.Launchctl = NodeLaunchAgentPath(home, label), domain+"/"+label, launchctl
+	o.LaunchdTarget, o.Launchctl = domain+"/"+label, launchctl
+	if isSMAppServiceNodeLabel(label) {
+		o.LaunchAgent = label
+		return
+	}
+	o.LaunchAgent = NodeLaunchAgentPath(home, label)
 }
 
 // RunDoctor runs the checks. With opts.Fix it first puts right what it may (the generated files; outside the node, the

@@ -35,6 +35,11 @@ type ResidentReload struct {
 	peers                 map[*rpc.Peer]func()
 	logger                *log.Logger
 	draining              *proto.NodeUpdateDraining
+	bundleMu              sync.Mutex
+	bundleExit            func()
+	bundleParked          bool
+	bundleParkToken       string
+	bundleParkTimer       *time.Timer
 }
 
 func (r *ResidentReload) enter() (func(), error) {

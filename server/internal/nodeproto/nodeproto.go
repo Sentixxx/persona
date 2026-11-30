@@ -18,6 +18,9 @@ const (
 // MethodConfigure hands startup settings or a partial update to the node.
 const MethodConfigure = "node.configure"
 
+// MethodUpdateTriggerBundle asks a bundle-managed macOS node to trigger its enclosing Persona Link.app updater.
+const MethodUpdateTriggerBundle = "node.update.trigger_bundle"
+
 // RPCReadLimit is the inbound message budget on both ends of an established node RPC connection.
 // Whole snapshots can exceed 64 MiB even on a link that splits them into small frames.
 const RPCReadLimit = 128 << 20
@@ -108,6 +111,9 @@ const (
 	// NodeUpdate: the node.update.* methods (docs/operations/node-update.md). Whether an update can run right now is still
 	// node.info's node_update / node_update_reason.
 	NodeUpdate = "node_update"
+	// MacBundleUpdate indicates the macOS resident node runs inside Persona Link.app and updates via the
+	// atomic .app bundle updater (Sparkle 2 + node.sock bundle_update.* handover) rather than raw Mach-O RPC push.
+	MacBundleUpdate = "mac_bundle_update_v1"
 	// Engines: engine.use and node.info's engine / engines (docs/integrations/engines.md).
 	Engines = "engines"
 	// MachineUID: node.info's machine_uid (docs/server/mesh.md).
