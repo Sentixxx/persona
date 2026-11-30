@@ -93,12 +93,21 @@ export interface SessionTreeSpawnRequest {
   kind?: SessionTreeNodeKind;
   title?: string;
   prompt?: string;
+  pool?: string;
   launcher?: string;
   tier?: string;
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
   policy?: Partial<SessionTreePolicy>;
   create_worktree?: boolean;
+}
+
+export interface ExecutionPoolSummary {
+  id: string;
+  name?: string;
+  kind?: string;
+  ready_machines?: number;
+  max_concurrency?: number;
 }
 
 export interface SessionTreeStateRequest {
@@ -129,6 +138,7 @@ export interface AssistantSessionAdapter {
   readonly label: string;
   listTrees(): Promise<SessionTreeView[]>;
   getTree(machineId: string, sessionId: string): Promise<SessionTreeView>;
+  listPools?(): Promise<ExecutionPoolSummary[]>;
   registerRoot(req: SessionTreeRootRequest): Promise<SessionTreeNode>;
   spawnChild(req: SessionTreeSpawnRequest): Promise<SessionTreeNode>;
   updateState(req: SessionTreeStateRequest): Promise<SessionTreeNode>;
@@ -138,6 +148,45 @@ export interface AssistantSessionAdapter {
 
 export function nodeKey(n: Pick<SessionTreeNode, "machine_id" | "session_id">): string {
   return `${n.machine_id}/${n.session_id}`;
+}
+
+/** Encodes a Session node as one URL-clean nested route segment (e.g. "macbook~sid"). */
+export function encodeNodeSegment(n: Pick<SessionTreeNode, "machine_id" | "session_id">): string {
+  return `${n.machine_id}~${n.session_id}`;
+}
+
+/** Decodes a nested route segment ("mid~sid" or "mid:sid") back into a canonical nodeKey ("mid/sid"). */
+export function decodeNodeSegment(segment: string): string | null {
+  const s = segment.trim();
+  const tilde = s.indexOf("~");
+  if (tilde > 0 && tilde < s.length - 1) return `${s.slice(0, tilde)}/${s.slice(tilde + 1)}`;
+  const colon = s.indexOf(":");
+  if (colon > 0 && colon < s.length - 1) return `${s.slice(0, colon)}/${s.slice(colon + 1)}`;
+  return null;
+}
+
+export type KanbanColumnId = "active" | "waiting" | "in_review" | "done";
+
+export interface KanbanColumnSpec {
+  id: KanbanColumnId;
+  label: string;
+  targetState: SessionTreeState;
+  states: readonly SessionTreeState[];
+}
+
+/** Multica-style Kanban columns mapped cleanly onto homogeneous Session states. */
+export const KANBAN_COLUMNS: readonly KanbanColumnSpec[] = [
+  { id: "active", label: "In Progress", targetState: "active", states: ["active"] },
+  { id: "waiting", label: "Waiting", targetState: "waiting", states: ["waiting"] },
+  { id: "in_review", label: "In Review", targetState: "in_review", states: ["in_review", "needs_you"] },
+  { id: "done", label: "Done", targetState: "completed", states: ["completed", "failed", "canceled"] },
+];
+
+export function columnForState(state: SessionTreeState): KanbanColumnId {
+  for (const col of KANBAN_COLUMNS) {
+    if (col.states.includes(state)) return col.id;
+  }
+  return "active";
 }
 
 export function isTerminalState(state: SessionTreeState): boolean {
@@ -172,6 +221,41 @@ export function findNodeInTrees(
     if (found) return { tree, view: found, path: [...stack] };
   }
   return null;
+}
+
+/** Resolves a multi-level nested route path (/session-tree/seg0/seg1/...) to the target Session and its ancestor chain. */
+export function resolveRoutePath(
+  trees: readonly SessionTreeView[],
+  path: readonly string[],
+): { tree: SessionTreeView; view: SessionTreeView; ancestors: SessionTreeNode[]; canonicalPath: string[] } | null {
+  if (path.length === 0) return null;
+  // Support legacy 2-segment [mid, sid] links when neither segment contains "~" or ":".
+  if (path.length === 2 && !path[0].includes("~") && !path[0].includes(":") && !path[1].includes("~") && !path[1].includes(":")) {
+    const legacy = findNodeInTrees(trees, `${path[0]}/${path[1]}`);
+    if (legacy) {
+      return {
+        tree: legacy.tree,
+        view: legacy.view,
+        ancestors: legacy.path,
+        canonicalPath: legacy.path.map(encodeNodeSegment),
+      };
+    }
+  }
+  const lastKey = decodeNodeSegment(path[path.length - 1]);
+  if (!lastKey) return null;
+  const hit = findNodeInTrees(trees, lastKey);
+  if (!hit) return null;
+  return {
+    tree: hit.tree,
+    view: hit.view,
+    ancestors: hit.path,
+    canonicalPath: hit.path.map(encodeNodeSegment),
+  };
+}
+
+export function routePathForNode(trees: readonly SessionTreeView[], key: string): string[] {
+  const hit = findNodeInTrees(trees, key);
+  return hit ? hit.path.map(encodeNodeSegment) : [];
 }
 
 /** Mirrors the Go kernel's monotonic capability and worktree isolation gates (server/internal/sessiontree). */
@@ -242,6 +326,20 @@ export function createHubSessionTreeAdapter(): AssistantSessionAdapter {
     async getTree(machineId, sessionId) {
       const q = new URLSearchParams({ machine_id: machineId, session_id: sessionId });
       return api<SessionTreeView>(`/sessions/tree?${q.toString()}`);
+    },
+    async listPools() {
+      try {
+        const res = await api<{ pools?: Array<{ id: string; name?: string; kind?: string; ready_machines?: number; max_concurrency?: number }> }>("/execution/pools");
+        return (res.pools ?? []).map((p) => ({
+          id: p.id,
+          name: p.name,
+          kind: p.kind,
+          ready_machines: p.ready_machines,
+          max_concurrency: p.max_concurrency,
+        }));
+      } catch {
+        return [];
+      }
     },
     async registerRoot(req) {
       const res = await api<{ node: SessionTreeNode }>("/sessions/tree/roots", { method: "POST", json: req });
