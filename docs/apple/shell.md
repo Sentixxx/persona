@@ -131,7 +131,15 @@ As long as room is made through the window's safe area, it can't be fixed cleanl
 - **Appears immediately**: nothing moves, so there's no need to wait for the finger to lift; as soon as `ConnectionStatus.shown` is set it goes to `ShellNotices` (`onShown`), without relying on a view redraw.
 - **One-off results are toasts**: the result of something just done (archived, deleted, pinned, copied, submitted, send failed, deploy failed…, i.e. every `AppModel.toast`),
   short (info / success 2.5 s, error 4 s), one at a time, the new one replacing the old. It looks like the design system's `ToastCapsule`; connection status is `ShellLinkPill` (the same capsule:
-  Liquid Glass, or the raised capsule under the BeautifulUI style). The keyboard is at the bottom and these are at the top, so they're never covered.
+  Liquid Glass, or the raised capsule under the BeautifulUI style). The keyboard is at the bottom and these are at the top, so they're never covered (on the Inbox list the toast sits above it, below).
+- **At the bottom on the Inbox list** (#19082): under the top bar a toast lay on the Inbox's section bar and source chips, the next thing to tap after
+  Done or its Undo. While the Inbox list is in front (`.toastsAtBottom()`), the toast sits at the bottom of the list's column instead, just above its
+  search field (or the selection bar, or the keyboard), over that column alone on an iPad with an item beside it; the connection pill stays at the top.
+  The list says where its column ends through a zero-height probe at the foot of its safe area (`ToastDock`), measured after layout and again when a
+  push or pop ends (at its start the list may still stand where it slides in from). A toast takes the dock there is as it comes; a dock that comes or
+  moves while it shows takes it (the list back from an item's page closed with Done, the keyboard); one that goes leaves it where it is, so it never jumps
+  up the screen (`ToastPlace`). Nothing while a sheet or cover is up over the list: the toast is then the sheet's, at the top, where its keyboard can't cover it.
+  Every other page keeps the toast under the top bar.
 - **Said once**: while a page whose own title shows connection status is in front (an agent's conversation, a subagent's included; Inbox and Machines pushed in the shell, `ConnectionTitle`),
   it registers with `.titleSaysLink()` and the shell's pill stays away (`ShellNotices.pill`), so "Connecting…" is not said again under the title; back on a page whose title doesn't show it (Assistant, the Agents list) the pill shows as before.
 - iPad and iPhone Duo at regular width: the toast floats in a toast window of the same kind (`ToastWindowHook` on `RootTabs`, no connection pill; nothing to tap but its button),
