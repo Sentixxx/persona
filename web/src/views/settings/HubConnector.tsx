@@ -280,7 +280,7 @@ function ConnectorResource({ id, manager, onBack, onChannel, client }: Connector
       {onChannel && <ChannelLink id={id} manager={manager} onOpen={onChannel} />}
       {/* source subscriptions (#2041) are the default manager's */}
       {c && !manager && <SubscriptionsEntry pick={(l) => l.connector === id} scope={{ c: id }} />}
-      {c && <ConnectorExternalSourceSettings ids={[id]} manager={manager} />}
+      {c && !startingState && <ConnectorExternalSourceSettings ids={[id]} manager={manager} />}
       {c && showConnectorHubSideNote(c) && (
         <p className="-mt-4 mb-6 px-1 text-[11.5px] leading-relaxed text-ink-3">{t("settings-hubconnector.hub_side_note")}</p>
       )}
