@@ -410,6 +410,49 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('release-publish owns its exact artifacts', text)
         self.assertIn('for name in VERSION SHA256SUMS android.json latest.json', PUBLISH.read_text())
 
+    def test_formal_release_pr_signs_darwin_clis_in_protected_darwin_sign_job(self):
+        pr_cli_web = self.pr["jobs"]["cli-web"]
+        self.assertNotIn("environment", pr_cli_web)
+        self.assertNotIn("secrets.", str(pr_cli_web))
+
+        darwin_sign = self.publish["jobs"]["darwin-sign"]
+        self.assertEqual(darwin_sign["needs"], ["source", "authorize"])
+        self.assertEqual(darwin_sign["environment"], "persona-desktop-release")
+        self.assertEqual(darwin_sign["runs-on"], "macos-latest")
+
+        steps = darwin_sign["steps"]
+        install = next(step for step in steps if "security import" in step.get("run", ""))
+        sign = next(step for step in steps if "sign_darwin_cli.py" in step.get("run", ""))
+        rebind = next(step for step in steps if "rebind-signed-darwin" in step.get("run", ""))
+        cleanup = next(step for step in steps if step.get("name") == "Clean up temporary signing keychain")
+        upload = next(step for step in steps if step.get("uses") == "actions/upload-artifact@v4")
+
+        self.assertEqual(install["env"]["MAC_CSC_LINK"], "${{ secrets.MAC_CSC_LINK }}")
+        self.assertEqual(install["env"]["MAC_CSC_KEY_PASSWORD"], "${{ secrets.MAC_CSC_KEY_PASSWORD }}")
+        for step in steps:
+            if step is not install:
+                self.assertNotIn("secrets.MAC_CSC_", str(step))
+        self.assertEqual(sign["env"]["APPLE_API_KEY"], "${{ secrets.APPLE_API_KEY }}")
+        self.assertEqual(sign["env"]["APPLE_API_KEY_ID"], "${{ secrets.APPLE_API_KEY_ID }}")
+        self.assertEqual(sign["env"]["APPLE_API_ISSUER"], "${{ secrets.APPLE_API_ISSUER }}")
+        self.assertIn("--notarize", sign["run"])
+        self.assertEqual(cleanup["if"], "always()")
+        self.assertIn("release manifest", rebind["run"])
+        self.assertIn("release verify", rebind["run"])
+        self.assertIn("rebind-signed-darwin", rebind["run"])
+        self.assertTrue(upload["with"]["name"].startswith("release-pr-signed-"))
+        self.assertLess(steps.index(install), steps.index(sign))
+        self.assertLess(steps.index(sign), steps.index(rebind))
+        self.assertLess(steps.index(rebind), steps.index(upload))
+
+        cli_web = self.publish["jobs"]["cli-web"]
+        self.assertEqual(cli_web["needs"], ["source", "authorize", "darwin-sign"])
+        download = next(step for step in cli_web["steps"] if step.get("uses") == "actions/download-artifact@v4")
+        self.assertTrue(download["with"]["name"].startswith("release-pr-signed-"))
+        verify_step = next(step for step in cli_web["steps"] if "verify-artifacts" in step.get("run", ""))
+        self.assertIn("plan.get('darwin_cli_signed') is True", verify_step["run"])
+        self.assertIn("hashlib.sha256((Path('release/downloads')/name).read_bytes()).hexdigest()==by_name[name]", verify_step["run"])
+
     def test_stable_latest_promotion_follows_independent_artifact_verification(self):
         text = PUBLISH.read_text()
         self.assertLess(text.index('Independently download every uploaded artifact'), text.index('stable_release.py'))

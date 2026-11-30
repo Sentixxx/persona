@@ -44,7 +44,7 @@ nonisolated struct NodeSockBundleClient: Sendable {
         try? exchange(request: ["kind": "ping"], timeout: timeout, as: PingReply.self)
     }
 
-    func prepareBundleUpdate(handoffGraceSeconds: Int = 15, parkTTLSeconds: Int = 20) throws -> PrepareReply {
+    func prepareBundleUpdate(handoffGraceSeconds: Int = 15, parkTTLSeconds: Int = 60) throws -> PrepareReply {
         let payload: [String: Any] = [
             "kind": "bundle_update.prepare",
             "input": [
@@ -259,7 +259,7 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
     /// Parks an active resident node across the brief `.app` bundle replacement without blind `SIGKILL`.
     func prepareForInstall(
         handoffGraceSeconds: Int = 15,
-        parkTTLSeconds: Int = 20,
+        parkTTLSeconds: Int = 60,
         now: Date = Date()
     ) -> PrepareOutcome {
         let linkPID = readLiveLinkPID()
@@ -306,11 +306,61 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
         _ = try? NodeSockBundleClient(socketURL: socketURL).cancelBundlePark(token: handoff.token)
     }
 
+    static func readBundledNodeVersion(
+        bundleURL: URL,
+        fallbackShortVersion: String? = nil,
+        timeout: TimeInterval = 2
+    ) -> String? {
+        let helperURL = bundleURL.appendingPathComponent("Contents/Helpers/persona-node")
+        if FileManager.default.isExecutableFile(atPath: helperURL.path) {
+            let process = Process()
+            let stdout = Pipe()
+            let done = DispatchSemaphore(value: 0)
+            process.executableURL = helperURL
+            process.arguments = ["version"]
+            process.standardOutput = stdout
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            process.terminationHandler = { _ in done.signal() }
+            if (try? process.run()) != nil {
+                let waitResult = done.wait(timeout: .now() + max(0.2, timeout))
+                if waitResult == .timedOut {
+                    if process.isRunning {
+                        process.terminate()
+                    }
+                    _ = done.wait(timeout: .now() + 0.5)
+                } else if process.terminationStatus == 0 {
+                    let data = stdout.fileHandleForReading.readDataToEndOfFile()
+                    if let output = String(data: data, encoding: .utf8) {
+                        let line = output
+                            .split(whereSeparator: \.isNewline)
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .first { !$0.isEmpty }
+                        if let line, !line.isEmpty {
+                            return line
+                        }
+                    }
+                }
+            }
+        }
+        if let fallback = fallbackShortVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !fallback.isEmpty {
+            return fallback
+        }
+        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        if let data = try? Data(contentsOf: plistURL),
+           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+           let shortVersion = (plist["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !shortVersion.isEmpty {
+            return shortVersion
+        }
+        return nil
+    }
+
     /// Reconciles `SMAppService.agent` plists on launch, exits any parked old helper processes gracefully,
     /// and verifies `node.sock` responds with the new bundle version.
     func reconcileAfterLaunch(
         bundledNodeVersion: String? = nil,
-        pollTimeout: TimeInterval = 30,
+        pollTimeout: TimeInterval = 45,
         now: Date = Date()
     ) -> PostLaunchOutcome {
         let handoff = loadHandoff()
@@ -375,10 +425,6 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
         }
 
         // Ask parked old `persona-node` to exit gracefully (never SIGKILL) and send SIGTERM to old `persona-link`.
-        let client = NodeSockBundleClient(socketURL: socketURL)
-        if !freshHandoff.token.isEmpty, FileManager.default.fileExists(atPath: socketURL.path) {
-            _ = try? client.commitBundleExit(token: freshHandoff.token)
-        }
         if let oldLinkPID = freshHandoff.oldLinkPID, oldLinkPID > 0, oldLinkPID != Darwin.getpid() {
             _ = sendSignal(oldLinkPID, SIGTERM)
         }
@@ -387,24 +433,65 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
             return .reconciled(registeredAgents: didRegisterAgents, verifiedNodeVersion: nil, snapshot: snapshot)
         }
 
+        let client = NodeSockBundleClient(socketURL: socketURL)
+        let expectedVersion = bundledNodeVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func versionMatches(_ reply: NodeSockBundleClient.PingReply) -> Bool {
+            if let expectedVersion, !expectedVersion.isEmpty {
+                return reply.version == expectedVersion
+            }
+            return true
+        }
+        var knownOldPID = freshHandoff.oldPID
+        func isConfirmedNewNode(_ reply: NodeSockBundleClient.PingReply, hasCommitted: Bool) -> Bool {
+            guard reply.ok == true else { return false }
+            if let old = knownOldPID {
+                guard let current = reply.pid, current != old else { return false }
+                return versionMatches(reply)
+            }
+            if let expectedVersion, !expectedVersion.isEmpty {
+                guard reply.version == expectedVersion else { return false }
+                return freshHandoff.oldVersion != expectedVersion || hasCommitted
+            }
+            return hasCommitted
+        }
+
+        var activeToken = freshHandoff.token
+        var lastCommitSuccessAt: Date?
         let deadline = Date().addingTimeInterval(max(0.1, pollTimeout))
         while Date() < deadline {
-            if let reply = client.ping(), reply.ok == true {
-                let pidChanged = freshHandoff.oldPID.map { old in
-                    guard let current = reply.pid else { return false }
-                    return current != old
-                } ?? true
-                let versionMatches = bundledNodeVersion.map { expected in
-                    expected.isEmpty || reply.version == expected
-                } ?? true
-                if pidChanged && versionMatches {
+            if let currentPing = client.ping(), currentPing.ok == true {
+                if isConfirmedNewNode(currentPing, hasCommitted: lastCommitSuccessAt != nil) {
                     return .reconciled(
                         registeredAgents: didRegisterAgents,
-                        verifiedNodeVersion: reply.version,
+                        verifiedNodeVersion: currentPing.version,
                         snapshot: serviceManager.snapshot()
                     )
                 }
+
+                // Confirmed old node (or stale version) is still serving `node.sock`: commit exit (or re-park if busy)
+                // on a cooldown so a slow launchd respawn never triggers blind re-commits on a freshly started node.
+                let shouldCommit = lastCommitSuccessAt.map { Date().timeIntervalSince($0) >= 2.0 } ?? true
+                if shouldCommit, FileManager.default.fileExists(atPath: socketURL.path) {
+                    if knownOldPID == nil, let observedPID = currentPing.pid {
+                        knownOldPID = observedPID
+                    }
+                    if let reply = try? client.commitBundleExit(token: activeToken.isEmpty ? nil : activeToken), reply.ok {
+                        lastCommitSuccessAt = Date()
+                    } else {
+                        let remaining = max(1, Int(deadline.timeIntervalSinceNow.rounded(.down)))
+                        if let prep = try? client.prepareBundleUpdate(
+                            handoffGraceSeconds: min(5, remaining),
+                            parkTTLSeconds: min(15, max(5, remaining))
+                        ), prep.ok, let freshToken = prep.token, !freshToken.isEmpty {
+                            activeToken = freshToken
+                            if let retryReply = try? client.commitBundleExit(token: activeToken), retryReply.ok {
+                                lastCommitSuccessAt = Date()
+                            }
+                        }
+                    }
+                }
             }
+
             Thread.sleep(forTimeInterval: max(0.02, pollInterval))
         }
 
@@ -442,36 +529,42 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
 @MainActor @Observable final class AppUpdater: NSObject, SPUUpdaterDelegate {
     private(set) var isConfigured: Bool
     private(set) var canCheckForUpdates = false
+    private(set) var automaticallyUpdates: Bool
     private(set) var note: String?
 
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
     @ObservationIgnored private var allowedChannelsOverride: Set<String>?
     @ObservationIgnored private let bundle: Bundle
     @ObservationIgnored private let customCoordinator: BundleUpdateCoordinator?
-    @ObservationIgnored private let retryAttempts: Int
     @ObservationIgnored private let retryDelay: Duration
+    @ObservationIgnored private let maxRetryDelay: Duration
     @ObservationIgnored private var canCheckObservation: NSKeyValueObservation?
+    @ObservationIgnored private var autoUpdatesObservation: NSKeyValueObservation?
     @ObservationIgnored private var postponeRetryTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingInstallHandler: (() -> Void)?
+
+    var hasPendingInstall: Bool { pendingInstallHandler != nil }
 
     init(
         bundle: Bundle = .main,
         coordinator: BundleUpdateCoordinator? = nil,
         startSparkle: Bool? = nil,
-        retryAttempts: Int = 6,
-        retryDelay: Duration = .seconds(5)
+        retryDelay: Duration = .seconds(5),
+        maxRetryDelay: Duration = .seconds(30)
     ) {
         self.bundle = bundle
         self.customCoordinator = coordinator
-        self.retryAttempts = max(1, retryAttempts)
         self.retryDelay = retryDelay
+        self.maxRetryDelay = max(retryDelay, maxRetryDelay)
         let validConfig = Self.isConfigurationValid(infoDictionary: bundle.infoDictionary)
         self.isConfigured = validConfig
+        self.automaticallyUpdates = Self.defaultAutomaticallyUpdates(infoDictionary: bundle.infoDictionary)
         super.init()
 
         let runningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let isSnapshot = CommandLine.arguments.contains("--snapshot")
         let shouldStart = startSparkle ?? (validConfig && !runningTests && !isSnapshot)
-        guard shouldStart else { return }
+        guard shouldStart, validConfig else { return }
 
         let updaterController = SPUStandardUpdaterController(
             startingUpdater: true,
@@ -480,12 +573,35 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
         )
         self.controller = updaterController
         self.canCheckForUpdates = updaterController.updater.canCheckForUpdates
+        self.automaticallyUpdates = updaterController.updater.automaticallyDownloadsUpdates
         self.canCheckObservation = updaterController.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
             let canCheck = updater.canCheckForUpdates
             Task { @MainActor [weak self] in
                 self?.canCheckForUpdates = canCheck
             }
         }
+        self.autoUpdatesObservation = updaterController.updater.observe(\.automaticallyDownloadsUpdates, options: [.initial, .new]) { [weak self] updater, _ in
+            let autoUpdates = updater.automaticallyDownloadsUpdates
+            Task { @MainActor [weak self] in
+                self?.automaticallyUpdates = autoUpdates
+            }
+        }
+    }
+
+    nonisolated static func defaultAutomaticallyUpdates(infoDictionary: [String: Any]?) -> Bool {
+        (infoDictionary?["SUAutomaticallyUpdate"] as? Bool) ?? false
+    }
+
+    func setAutomaticallyUpdates(_ enabled: Bool) {
+        automaticallyUpdates = enabled
+        controller?.updater.automaticallyDownloadsUpdates = enabled
+    }
+
+    nonisolated static func backoffDelay(attempt: Int, base: Duration, maxDelay: Duration) -> Duration {
+        let shift = min(max(0, attempt), 10)
+        let factor = 1 << shift
+        let upper = max(base, maxDelay)
+        return min(base * factor, upper)
     }
 
     nonisolated static func isConfigurationValid(infoDictionary: [String: Any]?) -> Bool {
@@ -497,15 +613,70 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
         let feed = rawFeed.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !feed.isEmpty,
-              !key.isEmpty,
               !feed.contains("__SPARKLE_"),
+              !key.isEmpty,
               !key.contains("__SPARKLE_"),
-              let url = URL(string: feed),
-              url.scheme?.lowercased() == "https",
-              !(url.host ?? "").isEmpty else {
+              let components = URLComponents(string: feed),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              let host = components.host,
+              !host.isEmpty else {
             return false
         }
         return true
+    }
+
+    nonisolated static func feedURLString(forAllowedChannels channels: Set<String>, infoDictionary: [String: Any]?) -> String? {
+        guard let rawFeed = infoDictionary?["SUFeedURL"] as? String else {
+            return nil
+        }
+        let feed = rawFeed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !feed.isEmpty,
+              !feed.contains("__SPARKLE_"),
+              let components = URLComponents(string: feed),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              let host = components.host,
+              !host.isEmpty else {
+            return nil
+        }
+        guard host.lowercased() == "github.com" else {
+            return feed
+        }
+        guard components.port == nil else {
+            return nil
+        }
+        let segments = components.path.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.count >= 5,
+              segments[0].isEmpty,
+              segments[3] == "releases" else {
+            return nil
+        }
+        let owner = String(segments[1])
+        let repo = String(segments[2])
+        guard isSafeGitHubSegment(owner), isSafeGitHubSegment(repo) else {
+            return nil
+        }
+        if channels.contains("beta") {
+            return "https://github.com/\(owner)/\(repo)/releases/download/beta-channel/appcast-beta.xml"
+        }
+        return "https://github.com/\(owner)/\(repo)/releases/latest/download/appcast.xml"
+    }
+
+    private nonisolated static func isSafeGitHubSegment(_ value: String) -> Bool {
+        guard !value.isEmpty, value != ".", value != ".." else {
+            return false
+        }
+        return value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 48 && scalar.value <= 57)
+                || (scalar.value >= 65 && scalar.value <= 90)
+                || (scalar.value >= 97 && scalar.value <= 122)
+                || scalar.value == 45
+                || scalar.value == 46
+                || scalar.value == 95
+        }
     }
 
     var currentAllowedChannels: Set<String> {
@@ -561,6 +732,10 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
         currentAllowedChannels
     }
 
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        Self.feedURLString(forAllowedChannels: currentAllowedChannels, infoDictionary: bundle.infoDictionary)
+    }
+
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
         scheduleInstallWhenIdle(proceed: immediateInstallHandler)
         return true
@@ -568,6 +743,10 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
         if BundleUpdateCoordinator.hasFreshHandoff(defaultsSuiteName: customCoordinator?.defaultsSuiteName) {
+            postponeRetryTask?.cancel()
+            postponeRetryTask = nil
+            pendingInstallHandler = nil
+            note = nil
             return false
         }
         scheduleInstallWhenIdle(proceed: installHandler)
@@ -575,44 +754,72 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        handleUpdateAborted()
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        handleUpdateCycleFinished(error: error)
+    }
+
+    func cancelPendingInstall() {
         postponeRetryTask?.cancel()
         postponeRetryTask = nil
+        pendingInstallHandler = nil
+        note = nil
         let coordOverride = customCoordinator
         Task.detached(priority: .utility) {
             (coordOverride ?? BundleUpdateCoordinator()).cancelParkIfAny()
         }
+    }
+
+    func handleUpdateAborted() {
+        cancelPendingInstall()
         canCheckForUpdates = controller?.updater.canCheckForUpdates ?? false
     }
 
-    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+    func handleUpdateCycleFinished(error: Error?) {
+        if error != nil {
+            cancelPendingInstall()
+        }
         canCheckForUpdates = controller?.updater.canCheckForUpdates ?? false
     }
 
     func scheduleInstallWhenIdle(proceed: @escaping () -> Void) {
         postponeRetryTask?.cancel()
+        pendingInstallHandler = proceed
         let coordOverride = customCoordinator
-        let attempts = retryAttempts
-        let delay = retryDelay
+        let baseDelay = retryDelay
+        let maxDelay = maxRetryDelay
         postponeRetryTask = Task { @MainActor [weak self] in
-            for attempt in 0..<attempts {
-                if Task.isCancelled { return }
+            var attempt = 0
+            while !Task.isCancelled {
                 let outcome = await Task.detached(priority: .userInitiated) {
                     (coordOverride ?? BundleUpdateCoordinator()).prepareForInstall()
                 }.value
-                if Task.isCancelled { return }
+                if Task.isCancelled {
+                    if case .ready = outcome {
+                        Task.detached(priority: .utility) {
+                            (coordOverride ?? BundleUpdateCoordinator()).cancelParkIfAny()
+                        }
+                    }
+                    return
+                }
                 switch outcome {
                 case .ready:
-                    self?.note = nil
-                    proceed()
+                    guard let self else { return }
+                    let handler = self.pendingInstallHandler
+                    self.pendingInstallHandler = nil
+                    self.postponeRetryTask = nil
+                    self.note = nil
+                    handler?()
                     return
                 case .postponed(let reason):
                     self?.note = linkText("Waiting for active assistant work to finish before installing update: \(reason)")
-                    if attempt < attempts - 1 {
-                        try? await Task.sleep(for: delay)
-                    }
+                    let delay = Self.backoffDelay(attempt: attempt, base: baseDelay, maxDelay: maxDelay)
+                    attempt += 1
+                    try? await Task.sleep(for: delay)
                 }
             }
-            self?.note = linkText("Update paused while assistant work stays active. Try again when idle.")
         }
     }
 }

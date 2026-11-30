@@ -2,6 +2,7 @@
 """Generate and verify Sparkle 2 EdDSA-signed RSS 2.0 appcast feeds without external Python deps."""
 import argparse
 import base64
+import copy
 from datetime import datetime, timezone
 from email.utils import format_datetime
 import hashlib
@@ -277,6 +278,133 @@ def build_appcast_xml(
     return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(rss, encoding="unicode") + "\n"
 
 
+_SEMVER_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?\Z")
+_BUILD_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*\Z")
+
+
+def _version_sort_key(short_version, build_version):
+    sv_match = _SEMVER_RE.fullmatch((short_version or "").strip())
+    if sv_match is None:
+        raise ValueError(f"invalid appcast shortVersionString: {short_version!r}")
+    bv = (build_version or "").strip()
+    if _BUILD_RE.fullmatch(bv) is None:
+        raise ValueError(f"invalid appcast sparkle:version: {build_version!r}")
+    major, minor, patch = int(sv_match.group(1)), int(sv_match.group(2)), int(sv_match.group(3))
+    prerelease = sv_match.group(4)
+    if prerelease is None:
+        is_stable = 1
+        pre_key = ()
+    else:
+        is_stable = 0
+        parts = prerelease.split(".")
+        if any(not part for part in parts):
+            raise ValueError(f"invalid appcast shortVersionString prerelease: {short_version!r}")
+        pre_key = tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in parts)
+    build_key = tuple(int(part) for part in bv.split("."))
+    return (major, minor, patch, is_stable, pre_key, build_key)
+
+
+def _extract_item_meta(item):
+    if item.tag != "item":
+        raise ValueError(f"expected <item>, got <{item.tag}>")
+    v_el = item.find(_tag("version"))
+    sv_el = item.find(_tag("shortVersionString"))
+    if v_el is None or not (v_el.text or "").strip():
+        raise ValueError("appcast item missing sparkle:version")
+    if sv_el is None or not (sv_el.text or "").strip():
+        raise ValueError("appcast item missing sparkle:shortVersionString")
+    enc = item.find("enclosure")
+    if enc is None:
+        raise ValueError("appcast item missing enclosure")
+    url = (enc.attrib.get("url") or "").strip()
+    if not url.startswith("https://"):
+        raise ValueError(f"appcast enclosure url must use https://: {url!r}")
+    length_str = (enc.attrib.get("length") or "").strip()
+    if not length_str.isdigit():
+        raise ValueError(f"appcast enclosure length must be numeric: {length_str!r}")
+    ed_sig = (enc.attrib.get(_tag("edSignature")) or "").strip()
+    if not ed_sig:
+        raise ValueError("appcast item enclosure missing sparkle:edSignature")
+    ch_el = item.find(_tag("channel"))
+    raw_channel = (ch_el.text or "").strip() if ch_el is not None else ""
+    if raw_channel == "":
+        channel_bucket = "stable"
+    elif raw_channel == "beta":
+        channel_bucket = "beta"
+    else:
+        raise ValueError(f"unsupported sparkle:channel: {raw_channel!r}")
+    sort_key = _version_sort_key(sv_el.text.strip(), v_el.text.strip())
+    return channel_bucket, sort_key
+
+
+def _uses_namespace(element, ns_uri):
+    prefix = f"{{{ns_uri}}}"
+    for node in element.iter():
+        if node.tag.startswith(prefix) or any(key.startswith(prefix) for key in node.attrib):
+            return True
+    return False
+
+
+def _parse_feed_root(xml_text, label):
+    root = ET.fromstring(xml_text)
+    if root.tag != "rss":
+        raise ValueError(f"{label} appcast root must be <rss>, got <{root.tag}>")
+    channel = root.find("channel")
+    if channel is None:
+        raise ValueError(f"{label} appcast missing <channel>")
+    return channel
+
+
+def merge_appcast_xml(base_xml, incoming_xml, *, title="Persona Link"):
+    if not (incoming_xml or "").strip():
+        raise ValueError("incoming appcast XML is empty")
+    in_channel = _parse_feed_root(incoming_xml, "incoming")
+    in_items = list(in_channel.findall("item"))
+    if not in_items:
+        raise ValueError("incoming appcast contains no <item> entries")
+
+    base_items = []
+    if base_xml is not None:
+        if not base_xml.strip():
+            raise ValueError("base appcast XML is empty")
+        base_channel = _parse_feed_root(base_xml, "base")
+        base_items = list(base_channel.findall("item"))
+
+    best = {}
+    for item in base_items:
+        bucket, sort_key = _extract_item_meta(item)
+        if bucket not in best or sort_key > best[bucket][0]:
+            best[bucket] = (sort_key, copy.deepcopy(item))
+    for item in in_items:
+        bucket, sort_key = _extract_item_meta(item)
+        if bucket not in best or sort_key >= best[bucket][0]:
+            best[bucket] = (sort_key, copy.deepcopy(item))
+
+    ET.register_namespace("sparkle", SPARKLE_NS)
+    ET.register_namespace("dc", DC_NS)
+
+    rss = ET.Element("rss", {"version": "2.0"})
+    ch_el = ET.SubElement(rss, "channel")
+    in_title_el = in_channel.find("title")
+    ch_title = ET.SubElement(ch_el, "title")
+    ch_title.text = (in_title_el.text or "").strip() if in_title_el is not None and (in_title_el.text or "").strip() else title
+    ch_lang = ET.SubElement(ch_el, "language")
+    ch_lang.text = "en"
+
+    for _, item in sorted(best.values(), key=lambda entry: entry[0], reverse=True):
+        ch_el.append(item)
+
+    if not _uses_namespace(rss, SPARKLE_NS):
+        rss.attrib["xmlns:sparkle"] = SPARKLE_NS
+    if not _uses_namespace(rss, DC_NS):
+        rss.attrib["xmlns:dc"] = DC_NS
+
+    ET.indent(rss, space="  ")
+    output = '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(rss, encoding="unicode") + "\n"
+    ET.fromstring(output)
+    return output
+
+
 def verify_appcast_xml(xml_text, archive_path, public_key_b64, expected_url=None):
     root = ET.fromstring(xml_text)
     items = root.findall("./channel/item")
@@ -329,6 +457,12 @@ def main(argv=None):
     ver.add_argument("--public-key-env", default="SPARKLE_PUBLIC_ED_KEY")
     ver.add_argument("--url", default="")
 
+    merge = sub.add_parser("merge")
+    merge.add_argument("--base", type=Path)
+    merge.add_argument("--incoming", type=Path, required=True)
+    merge.add_argument("--out", type=Path, required=True)
+    merge.add_argument("--title", default="Persona Link")
+
     args = parser.parse_args(argv)
     if args.command == "public-key":
         priv = read_secret_input(args.private_key_env, args.private_key_file)
@@ -338,6 +472,14 @@ def main(argv=None):
         pub = (args.public_key or os.environ.get(args.public_key_env, "")).strip()
         verify_appcast_xml(args.appcast.read_text(encoding="utf-8"), args.archive, pub, expected_url=args.url or None)
         print(f"Verified {args.appcast.name} against {args.archive.name}")
+        return 0
+    if args.command == "merge":
+        base_xml = args.base.read_text(encoding="utf-8") if args.base and args.base.is_file() else None
+        incoming_xml = args.incoming.read_text(encoding="utf-8")
+        merged = merge_appcast_xml(base_xml, incoming_xml, title=args.title)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(merged, encoding="utf-8")
+        print(f"Merged Sparkle appcast {args.out}")
         return 0
 
     priv = read_secret_input(args.private_key_env, args.private_key_file)

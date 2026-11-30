@@ -30,8 +30,10 @@ def previous_source(repo, repository, pointer, gh):
     if pointer.get("draft") or not pointer.get("prerelease") or pointer.get("tag_name") != POINTER:
         raise ConfigError("beta-channel must be a prerelease, never a stable Release")
     assets = pointer.get("assets", [])
-    if not assets and pointer.get("target_commitish") in ("", None):
-        return None, None  # the pointer Release has just been created; its first index establishes the source
+    index_assets = [item for item in assets if item.get("name") != "appcast-beta.xml"]
+    target_commitish = str(pointer.get("target_commitish") or "")
+    if not index_assets and not re.fullmatch(r"[0-9a-f]{40}", target_commitish):
+        return None, None  # the pointer Release has just been created or holds only Sparkle metadata; its first index establishes the source
     latest = next((item for item in assets if item.get("name") == "latest.json"), None)
     if not isinstance(latest, dict):
         raise ConfigError("the existing beta pointer has no latest.json to authenticate")

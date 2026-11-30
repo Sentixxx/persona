@@ -152,14 +152,26 @@ menu_app() {
       break
     fi
   done
-  if [ -n "$sparkle_fw" ]; then
-    mkdir -p "$APP/Contents/Frameworks"
-    cp -R "$sparkle_fw" "$APP/Contents/Frameworks/Sparkle.framework"
-    if command -v otool >/dev/null 2>&1 && command -v install_name_tool >/dev/null 2>&1; then
-      if ! otool -l "$APP/Contents/MacOS/PersonaLink" | grep -q '@executable_path/../Frameworks'; then
-        install_name_tool -add_rpath '@executable_path/../Frameworks' "$APP/Contents/MacOS/PersonaLink" 2>/dev/null || true
-      fi
-    fi
+  if [ -z "$sparkle_fw" ]; then
+    sparkle_fw="$(find "$OUT/dd" -maxdepth 8 -type d -name 'Sparkle.framework' 2>/dev/null | head -n 1 || true)"
+  fi
+  if [ -z "$sparkle_fw" ] || [ ! -d "$sparkle_fw" ]; then
+    echo "PersonaLink: Sparkle.framework was not found under $OUT/dd or $APP_PKG/.build" >&2
+    exit 1
+  fi
+  mkdir -p "$APP/Contents/Frameworks"
+  rm -rf "$APP/Contents/Frameworks/Sparkle.framework"
+  ditto "$sparkle_fw" "$APP/Contents/Frameworks/Sparkle.framework"
+  if ! command -v otool >/dev/null 2>&1 || ! command -v install_name_tool >/dev/null 2>&1; then
+    echo "PersonaLink: otool and install_name_tool are required to embed Sparkle.framework" >&2
+    exit 1
+  fi
+  if ! otool -l "$APP/Contents/MacOS/PersonaLink" | grep -q '@executable_path/../Frameworks'; then
+    install_name_tool -add_rpath '@executable_path/../Frameworks' "$APP/Contents/MacOS/PersonaLink"
+  fi
+  if ! otool -l "$APP/Contents/MacOS/PersonaLink" | grep -q '@executable_path/../Frameworks'; then
+    echo "PersonaLink: failed to configure @executable_path/../Frameworks rpath" >&2
+    exit 1
   fi
   # xcodebuild links the package with the SDK version left at the deployment target (vtool -show-build: sdk 15.0),
   # and macOS keeps an app linked against an old SDK in the old look: a square, bordered menu bar panel instead of
@@ -210,18 +222,27 @@ sign_release_bundle() {
   [ -z "${PERSONA_SIGNING_KEYCHAIN:-}" ] || common+=(--keychain "$PERSONA_SIGNING_KEYCHAIN")
 
   local sparkle="$APP/Contents/Frameworks/Sparkle.framework"
-  if [ -d "$sparkle" ]; then
-    local sparkle_cur="$sparkle/Versions/Current"
-    for item in \
-      "$sparkle_cur/XPCServices/Downloader.xpc" \
-      "$sparkle_cur/XPCServices/Installer.xpc" \
-      "$sparkle_cur/Updater.app" \
-      "$sparkle_cur/Autoupdate" \
-      "$sparkle"; do
-      if [ -e "$item" ]; then
-        codesign "${common[@]}" "$item"
-      fi
-    done
+  [ -d "$sparkle" ] || { echo "PersonaLink: missing embedded Sparkle.framework for release signing" >&2; exit 1; }
+  local sparkle_cur="$sparkle/Versions/Current"
+  for required in \
+    "$sparkle_cur/XPCServices/Downloader.xpc" \
+    "$sparkle_cur/XPCServices/Installer.xpc" \
+    "$sparkle_cur/Updater.app" \
+    "$sparkle_cur/Autoupdate"; do
+    [ -e "$required" ] || { echo "PersonaLink: missing Sparkle component for release signing: $required" >&2; exit 1; }
+  done
+
+  codesign "${common[@]}" --preserve-metadata=entitlements "$sparkle_cur/XPCServices/Downloader.xpc"
+  codesign "${common[@]}" --preserve-metadata=entitlements "$sparkle_cur/XPCServices/Installer.xpc"
+  codesign "${common[@]}" "$sparkle_cur/Autoupdate"
+  codesign "${common[@]}" "$sparkle_cur/Updater.app"
+  codesign "${common[@]}" "$sparkle"
+  codesign --verify --strict --verbose=2 "$sparkle"
+  local dl_entitlements=""
+  dl_entitlements="$(codesign -d --entitlements - --xml "$sparkle_cur/XPCServices/Downloader.xpc")"
+  if ! grep -q 'com.apple.security.network.client' <<< "$dl_entitlements"; then
+    echo "PersonaLink: Downloader.xpc is missing com.apple.security.network.client entitlement after signing" >&2
+    exit 1
   fi
 
   codesign "${common[@]}" --identifier "$ID.helper" "$APP/Contents/Helpers/persona-link"

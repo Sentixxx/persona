@@ -57,6 +57,27 @@ private final class CommandRecorder: @unchecked Sendable {
     }
 }
 
+private final class LockedTestValue<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ value: Value) {
+        self.storage = value
+    }
+
+    func get() -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func set(_ value: Value) {
+        lock.lock()
+        storage = value
+        lock.unlock()
+    }
+}
+
 final class LegacyMigrationTests: XCTestCase {
     private var previousHomeKey: String { LegacyNames.product.uppercased() + "_HOME" }
 
@@ -567,5 +588,200 @@ final class LegacyMigrationTests: XCTestCase {
         XCTAssertTrue(outcomes.contains { if case .alreadyMigrated = $0 { return true }; return false }, "outcomes: \(outcomes)")
         XCTAssertEqual(controller.unregisterCalls, [], "serialized callers must never roll back an in-flight migration")
         XCTAssertEqual(controller.registerCalls, [.connector, .node])
+    }
+
+    func testDefaultVerifyStartupTimeoutIs20Seconds() {
+        XCTAssertEqual(LegacyMigration.defaultVerifyStartupTimeout, 20)
+    }
+
+    func testDefaultVerifyStartupRejectsExcludedPreMigrationPIDsUntilNewPIDsAppear() throws {
+        let shortHome = URL(fileURLWithPath: "/tmp/lm-\(String(UUID().uuidString.prefix(8)))", isDirectory: true)
+        try FileManager.default.createDirectory(at: shortHome, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: shortHome) }
+
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["10"]
+        try sleeper.run()
+        defer { if sleeper.isRunning { sleeper.terminate() } }
+
+        let oldLinkPID = Darwin.getpid()
+        let newLinkPID = sleeper.processIdentifier
+        let oldNodePID: Int32 = 4101
+        let newNodePID: Int32 = 4102
+
+        let statusURL = shortHome.appendingPathComponent("link.status.json")
+        func writeLinkStatus(pid: Int32) throws {
+            let payload: [String: Any] = [
+                "state": "connected",
+                "pid": Int(pid),
+                "writer": "persona-link",
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            try data.write(to: statusURL, options: [.atomic])
+        }
+        try writeLinkStatus(pid: oldLinkPID)
+
+        let sockURL = shortHome.appendingPathComponent("node.sock")
+        let currentNodePID = LockedTestValue<Int32>(oldNodePID)
+        let sockFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(sockFD, 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(sockURL.path.utf8)
+        XCTAssertLessThan(bytes.count, MemoryLayout.size(ofValue: addr.sun_path))
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.initializeMemory(as: UInt8.self, repeating: 0)
+            for (idx, b) in bytes.enumerated() {
+                raw[idx] = b
+            }
+        }
+        let bindRC = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bindRC, 0)
+        XCTAssertEqual(Darwin.listen(sockFD, 16), 0)
+
+        let isStopped = LockedTestValue(false)
+        DispatchQueue.global(qos: .userInitiated).async {
+            while true {
+                if isStopped.get() { break }
+                let client = Darwin.accept(sockFD, nil, nil)
+                if client < 0 { break }
+                var buf = [UInt8](repeating: 0, count: 512)
+                _ = Darwin.read(client, &buf, buf.count)
+                let pidToSend = currentNodePID.get()
+                let resp = Data("{\"ok\":true,\"pid\":\(pidToSend)}\n".utf8)
+                _ = resp.withUnsafeBytes { raw in Darwin.write(client, raw.baseAddress, raw.count) }
+                Darwin.close(client)
+            }
+        }
+        defer {
+            isStopped.set(true)
+            _ = Darwin.shutdown(sockFD, SHUT_RDWR)
+            Darwin.close(sockFD)
+        }
+
+        // Returning only pre-migration PIDs must fail verification within the timeout.
+        XCTAssertFalse(
+            LegacyMigration.defaultVerifyStartup(
+                personaHome: shortHome,
+                excludingLinkPID: oldLinkPID,
+                excludingNodePID: oldNodePID,
+                timeout: 0.15,
+                pollInterval: 0.02
+            )
+        )
+
+        // Updating only link PID while node PID is still the excluded old PID must still fail.
+        try writeLinkStatus(pid: newLinkPID)
+        XCTAssertFalse(
+            LegacyMigration.defaultVerifyStartup(
+                personaHome: shortHome,
+                excludingLinkPID: oldLinkPID,
+                excludingNodePID: oldNodePID,
+                timeout: 0.15,
+                pollInterval: 0.02
+            )
+        )
+
+        // Once both new link and new node PIDs are live, verification succeeds.
+        currentNodePID.set(newNodePID)
+        XCTAssertTrue(
+            LegacyMigration.defaultVerifyStartup(
+                personaHome: shortHome,
+                excludingLinkPID: oldLinkPID,
+                excludingNodePID: oldNodePID,
+                timeout: 1.0,
+                pollInterval: 0.02
+            )
+        )
+    }
+
+    func testMigrateRollsBackWhenOnlyPreMigrationPIDsRespond() throws {
+        let tmp = try makeTempDir("stale-pids-rollback")
+        let home = tmp.appendingPathComponent("home", isDirectory: true)
+        let xdg = tmp.appendingPathComponent("xdg", isDirectory: true)
+        let shortHome = URL(fileURLWithPath: "/tmp/lm-\(String(UUID().uuidString.prefix(8)))", isDirectory: true)
+        try FileManager.default.createDirectory(at: shortHome, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: shortHome) }
+
+        let oldLinkPID = Darwin.getpid()
+        let oldNodePID: Int32 = 5201
+        let statusData = try JSONSerialization.data(withJSONObject: [
+            "state": "connected",
+            "pid": Int(oldLinkPID),
+            "writer": "persona-link",
+        ])
+        try statusData.write(to: shortHome.appendingPathComponent("link.status.json"), options: [.atomic])
+
+        let sockURL = shortHome.appendingPathComponent("node.sock")
+        let sockFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(sockFD, 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(sockURL.path.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.initializeMemory(as: UInt8.self, repeating: 0)
+            for (idx, b) in bytes.enumerated() {
+                raw[idx] = b
+            }
+        }
+        XCTAssertEqual(withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(sockFD, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }, 0)
+        XCTAssertEqual(Darwin.listen(sockFD, 8), 0)
+
+        let isStopped = LockedTestValue(false)
+        DispatchQueue.global(qos: .userInitiated).async {
+            while true {
+                if isStopped.get() { break }
+                let client = Darwin.accept(sockFD, nil, nil)
+                if client < 0 { break }
+                var buf = [UInt8](repeating: 0, count: 512)
+                _ = Darwin.read(client, &buf, buf.count)
+                let resp = Data("{\"ok\":true,\"pid\":\(oldNodePID)}\n".utf8)
+                _ = resp.withUnsafeBytes { raw in Darwin.write(client, raw.baseAddress, raw.count) }
+                Darwin.close(client)
+            }
+        }
+        defer {
+            isStopped.set(true)
+            _ = Darwin.shutdown(sockFD, SHUT_RDWR)
+            Darwin.close(sockFD)
+        }
+
+        _ = try writePlist(
+            in: home.appendingPathComponent("Library/LaunchAgents"),
+            filename: "com.persona.node.plist",
+            label: "com.persona.node",
+            env: ["PERSONA_HOME": shortHome.path]
+        )
+        let controller = MigrationMockController()
+        let bundleURL = try makeBundle(in: tmp)
+        let migration = LegacyMigration(
+            home: home,
+            bundleURL: bundleURL,
+            environment: ["XDG_CONFIG_HOME": xdg.path],
+            uid: 501,
+            serviceManager: ServiceManager(controller: controller, bundleURL: bundleURL),
+            runCommand: { _, _ in LegacyMigration.CommandResult(exitCode: 0) },
+            isOfficialSigned: { _ in false },
+            rollbackBootstrapRetryDelay: 0,
+            verifyStartupTimeout: 0.15,
+            verifyStartupPollInterval: 0.02
+        )
+
+        guard case .rolledBack(let reason, _, let rollbackError) = migration.migrate() else {
+            return XCTFail("expected rollback when only dying pre-migration PIDs respond")
+        }
+        XCTAssertNil(rollbackError)
+        XCTAssertTrue(reason.contains("did not become ready"))
+        XCTAssertEqual(controller.statuses[.connector], .notRegistered)
+        XCTAssertEqual(controller.statuses[.node], .notRegistered)
     }
 }

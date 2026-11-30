@@ -396,6 +396,14 @@ final class AppUpdaterTests: XCTestCase {
             "SUPublicEDKey": "__SPARKLE_PUBLIC_ED_KEY__",
         ]))
         XCTAssertFalse(AppUpdater.isConfigurationValid(infoDictionary: [
+            "SUFeedURL": "https://github.com/nwverse/persona/releases/latest/download/appcast.xml",
+            "SUPublicEDKey": "__SPARKLE_PUBLIC_ED_KEY__",
+        ]))
+        XCTAssertFalse(AppUpdater.isConfigurationValid(infoDictionary: [
+            "SUFeedURL": "https://github.com/nwverse/persona/releases/latest/download/appcast.xml",
+            "SUPublicEDKey": "   ",
+        ]))
+        XCTAssertFalse(AppUpdater.isConfigurationValid(infoDictionary: [
             "SUFeedURL": "http://example.com/appcast.xml",
             "SUPublicEDKey": "dGVzdC1wdWJsaWMta2V5",
         ]))
@@ -428,6 +436,70 @@ final class AppUpdaterTests: XCTestCase {
         updater.checkForUpdates(channel: "beta", userInitiated: false)
         XCTAssertEqual(updater.currentAllowedChannels, ["beta"])
         XCTAssertNil(updater.note, "background check without Sparkle controller must not set user-visible error note")
+    }
+
+    func testFeedURLStringSwitchesChannelsWithinSignedRepoAndRejectsTampering() {
+        let stableInfo: [String: Any] = [
+            "SUFeedURL": "https://github.com/nwverse/persona/releases/latest/download/appcast.xml",
+            "SUPublicEDKey": "dGVzdC1wdWJsaWMta2V5",
+        ]
+        XCTAssertEqual(
+            AppUpdater.feedURLString(forAllowedChannels: [], infoDictionary: stableInfo),
+            "https://github.com/nwverse/persona/releases/latest/download/appcast.xml"
+        )
+        XCTAssertEqual(
+            AppUpdater.feedURLString(forAllowedChannels: ["beta"], infoDictionary: stableInfo),
+            "https://github.com/nwverse/persona/releases/download/beta-channel/appcast-beta.xml"
+        )
+
+        let betaInfo: [String: Any] = [
+            "SUFeedURL": "https://github.com/nwverse/persona/releases/download/beta-channel/appcast-beta.xml",
+            "SUPublicEDKey": "dGVzdC1wdWJsaWMta2V5",
+        ]
+        XCTAssertEqual(
+            AppUpdater.feedURLString(forAllowedChannels: ["beta"], infoDictionary: betaInfo),
+            "https://github.com/nwverse/persona/releases/download/beta-channel/appcast-beta.xml"
+        )
+        XCTAssertEqual(
+            AppUpdater.feedURLString(forAllowedChannels: [], infoDictionary: betaInfo),
+            "https://github.com/nwverse/persona/releases/latest/download/appcast.xml"
+        )
+
+        // Custom non-GitHub HTTPS feeds remain untouched regardless of channel.
+        let customInfo: [String: Any] = [
+            "SUFeedURL": "https://updates.example.com/persona/appcast.xml",
+            "SUPublicEDKey": "dGVzdC1wdWJsaWMta2V5",
+        ]
+        XCTAssertEqual(
+            AppUpdater.feedURLString(forAllowedChannels: ["beta"], infoDictionary: customInfo),
+            "https://updates.example.com/persona/appcast.xml"
+        )
+
+        // Lookalike GitHub host never rewrites to github.com.
+        let lookalikeInfo: [String: Any] = [
+            "SUFeedURL": "https://github.com.evil.com/nwverse/persona/releases/latest/download/appcast.xml",
+            "SUPublicEDKey": "dGVzdC1wdWJsaWMta2V5",
+        ]
+        XCTAssertEqual(
+            AppUpdater.feedURLString(forAllowedChannels: ["beta"], infoDictionary: lookalikeInfo),
+            "https://github.com.evil.com/nwverse/persona/releases/latest/download/appcast.xml"
+        )
+
+        // Tampered, non-HTTPS, userinfo, custom-port, traversal, or unconfigured URLs are rejected.
+        for badFeed in [
+            "http://github.com/nwverse/persona/releases/latest/download/appcast.xml",
+            "https://user@github.com/nwverse/persona/releases/latest/download/appcast.xml",
+            "https://github.com:8443/nwverse/persona/releases/latest/download/appcast.xml",
+            "https://github.com/../evil/releases/latest/download/appcast.xml",
+            "https://github.com/nwverse/persona/archive/v1.0.0.zip",
+            "__SPARKLE_FEED_URL__",
+            "",
+        ] {
+            XCTAssertNil(
+                AppUpdater.feedURLString(forAllowedChannels: ["beta"], infoDictionary: ["SUFeedURL": badFeed]),
+                "expected nil for \(badFeed)"
+            )
+        }
     }
 
     func testPairLinkAndModelRouteUpdateCheckURLsSeparatelyFromPairing() {
@@ -474,8 +546,8 @@ final class AppUpdaterTests: XCTestCase {
         let updater = AppUpdater(
             coordinator: coord,
             startSparkle: false,
-            retryAttempts: 4,
-            retryDelay: .milliseconds(25)
+            retryDelay: .milliseconds(25),
+            maxRetryDelay: .milliseconds(50)
         )
 
         let proceedCalled = LockedValue(false)
@@ -488,13 +560,449 @@ final class AppUpdaterTests: XCTestCase {
         // First attempt hits busy node and sets waiting note.
         try await Task.sleep(for: .milliseconds(20))
         XCTAssertNotNil(updater.note)
+        XCTAssertTrue(updater.hasPendingInstall)
         XCTAssertFalse(proceedCalled.withLock { $0 })
 
         // Node finishes turn and transitions to idle.
         busyState.withLock { $0 = false }
         await fulfillment(of: [exp], timeout: 2.0)
         XCTAssertTrue(proceedCalled.withLock { $0 })
+        XCTAssertFalse(updater.hasPendingInstall)
         XCTAssertNil(updater.note)
         XCTAssertTrue(coord.hasFreshHandoff())
+    }
+
+    func testScheduleInstallWhenIdleExceedsSixRetriesWithoutDroppingHandler() async throws {
+        let stateDir = try makeShortTempDir()
+        let sockURL = stateDir.appendingPathComponent("node.sock")
+        let suite = makeSuiteName()
+
+        let prepareAttempts = LockedValue(0)
+        let server = try TestUnixSocketServer(socketURL: sockURL) { req in
+            switch req["kind"] as? String {
+            case "ping":
+                return ["ok": true, "version": "1.0.0", "pid": 555]
+            case "bundle_update.prepare":
+                let attempt = prepareAttempts.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if attempt < 9 {
+                    return ["ok": false, "error": "assistant busy"]
+                }
+                return ["ok": true, "parked": true, "token": "tok_after_9"]
+            default:
+                return ["ok": false]
+            }
+        }
+        defer { server.stop() }
+
+        let coord = BundleUpdateCoordinator(stateURL: stateDir, defaultsSuiteName: suite)
+        let updater = AppUpdater(
+            coordinator: coord,
+            startSparkle: false,
+            retryDelay: .milliseconds(10),
+            maxRetryDelay: .milliseconds(20)
+        )
+
+        let exp = expectation(description: "install proceeds after more than 6 busy attempts")
+        let proceedCalled = LockedValue(false)
+        updater.scheduleInstallWhenIdle {
+            proceedCalled.withLock { $0 = true }
+            exp.fulfill()
+        }
+
+        await fulfillment(of: [exp], timeout: 3.0)
+        XCTAssertGreaterThanOrEqual(prepareAttempts.withLock { $0 }, 9)
+        XCTAssertTrue(proceedCalled.withLock { $0 })
+        XCTAssertFalse(updater.hasPendingInstall)
+        XCTAssertNil(updater.note)
+        XCTAssertTrue(coord.hasFreshHandoff())
+    }
+
+    func testUpdateAbortAndCycleFinishCleanUpPendingPostponeAndPark() async throws {
+        let stateDir = try makeShortTempDir()
+        let sockURL = stateDir.appendingPathComponent("node.sock")
+        let suite = makeSuiteName()
+
+        let canceledTokens = LockedValue<[String]>([])
+        let server = try TestUnixSocketServer(socketURL: sockURL) { req in
+            switch req["kind"] as? String {
+            case "ping":
+                return ["ok": true, "version": "1.0.0", "pid": 555]
+            case "bundle_update.prepare":
+                return ["ok": false, "error": "assistant busy"]
+            case "bundle_update.cancel":
+                let input = req["input"] as? [String: Any]
+                if let tok = input?["token"] as? String {
+                    canceledTokens.withLock { $0.append(tok) }
+                }
+                return ["ok": true, "canceled": true]
+            default:
+                return ["ok": false]
+            }
+        }
+        defer { server.stop() }
+
+        let coord = BundleUpdateCoordinator(stateURL: stateDir, defaultsSuiteName: suite)
+        coord.saveHandoff(BundleUpdateHandoff(
+            token: "tok_abort",
+            oldVersion: "1.0.0",
+            oldPID: 555,
+            oldLinkPID: nil,
+            createdAt: Date()
+        ))
+
+        let updater = AppUpdater(
+            coordinator: coord,
+            startSparkle: false,
+            retryDelay: .milliseconds(15),
+            maxRetryDelay: .milliseconds(30)
+        )
+        let proceedCalled = LockedValue(false)
+        updater.scheduleInstallWhenIdle {
+            proceedCalled.withLock { $0 = true }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertTrue(updater.hasPendingInstall)
+
+        updater.handleUpdateAborted()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertFalse(updater.hasPendingInstall)
+        XCTAssertNil(updater.note)
+        XCTAssertFalse(proceedCalled.withLock { $0 })
+        XCTAssertFalse(coord.hasFreshHandoff())
+        XCTAssertEqual(canceledTokens.withLock { $0 }, ["tok_abort"])
+
+        // Normal cycle completion when no postpone task is waiting preserves a prepared relaunch handoff.
+        coord.saveHandoff(BundleUpdateHandoff(
+            token: "tok_keep",
+            oldVersion: "1.0.0",
+            oldPID: 555,
+            oldLinkPID: nil,
+            createdAt: Date()
+        ))
+        updater.handleUpdateCycleFinished(error: nil)
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(coord.hasFreshHandoff())
+
+        // Cycle completion while a postpone retry is active cancels both retry and park when error != nil.
+        updater.scheduleInstallWhenIdle {
+            proceedCalled.withLock { $0 = true }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        updater.handleUpdateCycleFinished(error: NSError(domain: "SparkleTest", code: 1))
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertFalse(updater.hasPendingInstall)
+        XCTAssertNil(updater.note)
+        XCTAssertFalse(proceedCalled.withLock { $0 })
+        XCTAssertFalse(coord.hasFreshHandoff())
+        XCTAssertEqual(canceledTokens.withLock { $0 }, ["tok_abort", "tok_keep"])
+    }
+
+    func testUpdateCycleFinishWithNilErrorPreservesPendingWillInstallUpdateOnQuit() async throws {
+        let stateDir = try makeShortTempDir()
+        let sockURL = stateDir.appendingPathComponent("node.sock")
+        let suite = makeSuiteName()
+
+        let busyState = LockedValue(true)
+        let canceled = LockedValue(false)
+        let prepareHits = LockedValue(0)
+        let server = try TestUnixSocketServer(socketURL: sockURL) { req in
+            switch req["kind"] as? String {
+            case "ping":
+                return ["ok": true, "version": "1.0.0", "pid": 555]
+            case "bundle_update.prepare":
+                prepareHits.withLock { $0 += 1 }
+                if busyState.withLock({ $0 }) {
+                    return ["ok": false, "error": "assistant busy"]
+                }
+                return ["ok": true, "parked": true, "token": "tok_bg_ok"]
+            case "bundle_update.cancel":
+                canceled.withLock { $0 = true }
+                return ["ok": true, "canceled": true]
+            default:
+                return ["ok": false]
+            }
+        }
+        defer { server.stop() }
+
+        let coord = BundleUpdateCoordinator(stateURL: stateDir, defaultsSuiteName: suite)
+        let updater = AppUpdater(
+            coordinator: coord,
+            startSparkle: false,
+            retryDelay: .milliseconds(20),
+            maxRetryDelay: .milliseconds(40)
+        )
+
+        let proceedCalled = LockedValue(false)
+        let exp = expectation(description: "background willInstallUpdateOnQuit proceeds when idle")
+        updater.scheduleInstallWhenIdle {
+            proceedCalled.withLock { $0 = true }
+            exp.fulfill()
+        }
+
+        // Wait deterministically until the busy retry loop has hit bundle_update.prepare at least once,
+        // then simulate Sparkle calling didFinishUpdateCycleFor(error: nil).
+        for _ in 0..<50 where prepareHits.withLock({ $0 }) == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(prepareHits.withLock { $0 }, 0)
+        updater.handleUpdateCycleFinished(error: nil)
+
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(updater.hasPendingInstall)
+        XCTAssertFalse(canceled.withLock { $0 })
+        XCTAssertFalse(proceedCalled.withLock { $0 })
+
+        busyState.withLock { $0 = false }
+        await fulfillment(of: [exp], timeout: 2.0)
+        XCTAssertTrue(proceedCalled.withLock { $0 })
+        XCTAssertFalse(updater.hasPendingInstall)
+        XCTAssertNil(updater.note)
+        XCTAssertTrue(coord.hasFreshHandoff())
+    }
+
+    func testPrepareForInstallUses60SecondDefaultParkTTL() throws {
+        let stateDir = try makeShortTempDir()
+        let sockURL = stateDir.appendingPathComponent("node.sock")
+        let suite = makeSuiteName()
+
+        let seenTTL = LockedValue<Int?>(nil)
+        let server = try TestUnixSocketServer(socketURL: sockURL) { req in
+            switch req["kind"] as? String {
+            case "ping":
+                return ["ok": true, "version": "1.0.0", "pid": 555]
+            case "bundle_update.prepare":
+                let input = req["input"] as? [String: Any]
+                seenTTL.withLock { $0 = input?["park_ttl_seconds"] as? Int }
+                return ["ok": true, "parked": true, "token": "tok_60"]
+            default:
+                return ["ok": false]
+            }
+        }
+        defer { server.stop() }
+
+        let coord = BundleUpdateCoordinator(stateURL: stateDir, defaultsSuiteName: suite)
+        guard case .ready = coord.prepareForInstall() else {
+            return XCTFail("expected ready outcome")
+        }
+        XCTAssertEqual(seenTTL.withLock { $0 }, 60)
+    }
+
+    func testReconcileAfterLaunchRecoversFromBusyNodeAndEnforcesNewPIDAndVersion() throws {
+        let stateDir = try makeShortTempDir()
+        let sockURL = stateDir.appendingPathComponent("node.sock")
+        let suite = makeSuiteName()
+        let bundleURL = try makeMockBundle()
+        let controller = UpdaterMockController()
+        controller.statuses = [.connector: .enabled, .node: .enabled]
+        let manager = ServiceManager(controller: controller, bundleURL: bundleURL)
+
+        let coordinator = BundleUpdateCoordinator(
+            stateURL: stateDir,
+            defaultsSuiteName: suite,
+            serviceManager: manager,
+            pollInterval: 0.02
+        )
+        XCTAssertEqual(coordinator.reconcileAfterLaunch(), .noAction)
+
+        coordinator.saveHandoff(BundleUpdateHandoff(
+            token: "tok_expired",
+            oldVersion: "1.0.0",
+            oldPID: 1001,
+            oldLinkPID: nil,
+            createdAt: Date()
+        ))
+
+        let commitAttempts = LockedValue(0)
+        let prepareAttempts = LockedValue(0)
+        let pingAfterCommit = LockedValue(0)
+        let exited = LockedValue(false)
+        let server = try TestUnixSocketServer(socketURL: sockURL) { req in
+            switch req["kind"] as? String {
+            case "bundle_update.commit_exit":
+                let token = (req["input"] as? [String: Any])?["token"] as? String
+                let count = commitAttempts.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if token == "tok_expired" {
+                    return ["ok": false, "error": "node is busy; call bundle_update.prepare first"]
+                }
+                if token == "tok_repark" && count >= 2 {
+                    exited.withLock { $0 = true }
+                    return ["ok": true, "exiting": true]
+                }
+                return ["ok": false, "error": "node is busy"]
+            case "bundle_update.prepare":
+                let attempt = prepareAttempts.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if attempt == 1 {
+                    return ["ok": false, "error": "assistant busy"]
+                }
+                return ["ok": true, "parked": true, "token": "tok_repark"]
+            case "ping":
+                if !exited.withLock({ $0 }) {
+                    return ["ok": true, "version": "1.0.0", "pid": 1001]
+                }
+                let p = pingAfterCommit.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if p == 1 {
+                    // Reject stale version even if PID changed transiently.
+                    return ["ok": true, "version": "1.0.0", "pid": 4001]
+                }
+                return ["ok": true, "version": "1.0.1", "pid": 4002]
+            default:
+                return ["ok": false]
+            }
+        }
+        defer { server.stop() }
+
+        let outcome = coordinator.reconcileAfterLaunch(bundledNodeVersion: "1.0.1", pollTimeout: 3)
+        guard case .reconciled(_, let verifiedVersion, _) = outcome else {
+            return XCTFail("expected reconciled, got \(outcome)")
+        }
+        XCTAssertEqual(verifiedVersion, "1.0.1")
+        XCTAssertGreaterThanOrEqual(prepareAttempts.withLock { $0 }, 2)
+        XCTAssertGreaterThanOrEqual(commitAttempts.withLock { $0 }, 2)
+    }
+
+    func testReadBundledNodeVersionExecutesHelperAndFallsBackToPlist() throws {
+        let tmp = try makeShortTempDir()
+        let helperBundle = tmp.appendingPathComponent("WithHelper.app", isDirectory: true)
+        let helperDir = helperBundle.appendingPathComponent("Contents/Helpers", isDirectory: true)
+        try FileManager.default.createDirectory(at: helperDir, withIntermediateDirectories: true)
+        let helper = helperDir.appendingPathComponent("persona-node")
+        try "#!/bin/sh\necho '1.4.2-beta.3'\n".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+
+        XCTAssertEqual(
+            BundleUpdateCoordinator.readBundledNodeVersion(bundleURL: helperBundle, fallbackShortVersion: "0.1"),
+            "1.4.2-beta.3"
+        )
+
+        let plistOnlyBundle = try makeMockBundle(info: [
+            "CFBundleIdentifier": "org.sample.persona.link",
+            "CFBundleShortVersionString": "2.0.0",
+        ])
+        XCTAssertEqual(
+            BundleUpdateCoordinator.readBundledNodeVersion(bundleURL: plistOnlyBundle),
+            "2.0.0"
+        )
+        XCTAssertEqual(
+            BundleUpdateCoordinator.readBundledNodeVersion(bundleURL: plistOnlyBundle, fallbackShortVersion: "2.1.0"),
+            "2.1.0"
+        )
+    }
+
+    func testAutomaticallyUpdatesDefaultsAndToggle() throws {
+        XCTAssertTrue(AppUpdater.defaultAutomaticallyUpdates(infoDictionary: ["SUAutomaticallyUpdate": true]))
+        XCTAssertFalse(AppUpdater.defaultAutomaticallyUpdates(infoDictionary: ["SUAutomaticallyUpdate": false]))
+        XCTAssertFalse(AppUpdater.defaultAutomaticallyUpdates(infoDictionary: nil))
+
+        let bundleURL = try makeMockBundle(info: [
+            "CFBundleIdentifier": "org.sample.persona.link",
+            "CFBundleShortVersionString": "1.2.0",
+            "CFBundleVersion": "202611300001",
+            "SUFeedURL": "https://github.com/nwverse/persona/releases/latest/download/appcast.xml",
+            "SUPublicEDKey": "dGVzdC1wdWJsaWMta2V5",
+            "SUAutomaticallyUpdate": true,
+        ])
+        let bundle = try XCTUnwrap(Bundle(url: bundleURL))
+        let updater = AppUpdater(bundle: bundle, startSparkle: false)
+        XCTAssertTrue(updater.automaticallyUpdates)
+
+        updater.setAutomaticallyUpdates(false)
+        XCTAssertFalse(updater.automaticallyUpdates)
+
+        updater.setAutomaticallyUpdates(true)
+        XCTAssertTrue(updater.automaticallyUpdates)
+    }
+
+    func testReconcileAfterLaunchDoesNotKillRespawnedNodeAfterTwoSecondCooldown() throws {
+        let stateDir = try makeShortTempDir()
+        let sockURL = stateDir.appendingPathComponent("node.sock")
+        let suite = makeSuiteName()
+        let bundleURL = try makeMockBundle()
+        let controller = UpdaterMockController()
+        controller.statuses = [.connector: .enabled, .node: .enabled]
+        let manager = ServiceManager(controller: controller, bundleURL: bundleURL)
+
+        let coordinator = BundleUpdateCoordinator(
+            stateURL: stateDir,
+            defaultsSuiteName: suite,
+            serviceManager: manager,
+            pollInterval: 0.05
+        )
+        XCTAssertEqual(coordinator.reconcileAfterLaunch(), .noAction)
+
+        coordinator.saveHandoff(BundleUpdateHandoff(
+            token: "tok_old",
+            oldVersion: "1.0.0",
+            oldPID: 100,
+            oldLinkPID: nil,
+            createdAt: Date()
+        ))
+
+        let commitReceived = DispatchSemaphore(value: 0)
+        let oldServer = try TestUnixSocketServer(socketURL: sockURL) { req in
+            switch req["kind"] as? String {
+            case "ping":
+                return ["ok": true, "version": "1.0.0", "pid": 100]
+            case "bundle_update.commit_exit":
+                commitReceived.signal()
+                return ["ok": true, "exiting": true]
+            default:
+                return ["ok": false]
+            }
+        }
+        defer { oldServer.stop() }
+
+        let capturedOutcome = LockedValue<BundleUpdateCoordinator.PostLaunchOutcome?>(nil)
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = coordinator.reconcileAfterLaunch(bundledNodeVersion: "1.0.1", pollTimeout: 8)
+            capturedOutcome.withLock { $0 = result }
+            done.signal()
+        }
+
+        XCTAssertEqual(commitReceived.wait(timeout: .now() + 3), .success)
+        oldServer.stop()
+        try? FileManager.default.removeItem(at: sockURL)
+
+        // Simulate slow cold launch longer than the 2.0s commit cooldown while socket is absent.
+        Thread.sleep(forTimeInterval: 2.2)
+
+        let newNodeCommits = LockedValue(0)
+        let newNodePrepares = LockedValue(0)
+        let newServer = try TestUnixSocketServer(socketURL: sockURL) { req in
+            switch req["kind"] as? String {
+            case "ping":
+                return ["ok": true, "version": "1.0.1", "pid": 200]
+            case "bundle_update.commit_exit":
+                newNodeCommits.withLock { $0 += 1 }
+                return ["ok": true, "exiting": true]
+            case "bundle_update.prepare":
+                newNodePrepares.withLock { $0 += 1 }
+                return ["ok": true, "parked": true, "token": "unexpected"]
+            default:
+                return ["ok": false]
+            }
+        }
+        defer { newServer.stop() }
+
+        XCTAssertEqual(done.wait(timeout: .now() + 6), .success)
+        let outcome = capturedOutcome.withLock { $0 }
+        guard case .reconciled(_, let verifiedVersion, _) = outcome else {
+            return XCTFail("expected reconciled, got \(String(describing: outcome))")
+        }
+        XCTAssertEqual(verifiedVersion, "1.0.1")
+        XCTAssertEqual(newNodeCommits.withLock { $0 }, 0, "newly spawned node must never receive commit_exit")
+        XCTAssertEqual(newNodePrepares.withLock { $0 }, 0, "newly spawned node must never receive prepare")
     }
 }

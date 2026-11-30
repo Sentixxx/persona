@@ -95,6 +95,133 @@ class SparkleAppcastTests(unittest.TestCase):
                     self.PRIV_B64,
                 )
 
+    def _make_item_xml(self, short_version, version, channel="release"):
+        sparkle_ns = sparkle_appcast.SPARKLE_NS
+        channel_el = f"      <sparkle:channel>{channel}</sparkle:channel>\n" if channel == "beta" else ""
+        return (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            f'<rss version="2.0" xmlns:sparkle="{sparkle_ns}" xmlns:dc="{sparkle_appcast.DC_NS}">\n'
+            "  <channel>\n"
+            "    <title>Persona Link</title>\n"
+            "    <language>en</language>\n"
+            "    <item>\n"
+            f"      <title>Persona Link {short_version}</title>\n"
+            f"      <sparkle:version>{version}</sparkle:version>\n"
+            f"      <sparkle:shortVersionString>{short_version}</sparkle:shortVersionString>\n"
+            f"{channel_el}"
+            "      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>\n"
+            "      <pubDate>Mon, 30 Nov 2026 12:00:00 +0000</pubDate>\n"
+            f'      <enclosure url="https://github.com/nwverse/persona/releases/download/v{short_version}/Persona-Link-{short_version}-mac-universal.zip" '
+            f'length="1234" type="application/octet-stream" sparkle:edSignature="{self.KNOWN_VECTOR_SIG}" />\n'
+            "    </item>\n"
+            "  </channel>\n"
+            "</rss>\n"
+        )
+
+    def _items_summary(self, xml_text):
+        root = ET.fromstring(xml_text)
+        ns = sparkle_appcast.SPARKLE_NS
+        out = []
+        for item in root.findall("./channel/item"):
+            sv = item.find(f"{{{ns}}}shortVersionString").text
+            v = item.find(f"{{{ns}}}version").text
+            ch_el = item.find(f"{{{ns}}}channel")
+            ch = ch_el.text if ch_el is not None else None
+            out.append((sv, v, ch))
+        return out
+
+    def test_merge_appcast_retains_highest_stable_and_beta_with_semver_order(self):
+        # Bootstrap without base XML.
+        beta1 = self._make_item_xml("1.2.0-beta.1", "202611300100", channel="beta")
+        bootstrapped = sparkle_appcast.merge_appcast_xml(None, beta1)
+        self.assertEqual(self._items_summary(bootstrapped), [("1.2.0-beta.1", "202611300100", "beta")])
+        self.assertIn(f'xmlns:sparkle="{sparkle_appcast.SPARKLE_NS}"', bootstrapped)
+        self.assertIn(f'xmlns:dc="{sparkle_appcast.DC_NS}"', bootstrapped)
+
+        # beta.1 -> beta.2 -> beta.10 (numeric prerelease comparison, not string lexicographical).
+        beta2 = self._make_item_xml("1.2.0-beta.2", "202611300200", channel="beta")
+        merged_b2 = sparkle_appcast.merge_appcast_xml(bootstrapped, beta2)
+        self.assertEqual(self._items_summary(merged_b2), [("1.2.0-beta.2", "202611300200", "beta")])
+
+        beta10 = self._make_item_xml("1.2.0-beta.10", "202611301000", channel="beta")
+        merged_b10 = sparkle_appcast.merge_appcast_xml(merged_b2, beta10)
+        self.assertEqual(self._items_summary(merged_b10), [("1.2.0-beta.10", "202611301000", "beta")])
+
+        # Stale older beta arriving later must not downgrade beta.10.
+        merged_no_downgrade = sparkle_appcast.merge_appcast_xml(merged_b10, beta2)
+        self.assertEqual(self._items_summary(merged_no_downgrade), [("1.2.0-beta.10", "202611301000", "beta")])
+
+        # Beta -> GA graduation keeps both highest stable (first) and highest beta.
+        ga120 = self._make_item_xml("1.2.0", "202611301200", channel="release")
+        graduated = sparkle_appcast.merge_appcast_xml(merged_b10, ga120)
+        self.assertEqual(
+            self._items_summary(graduated),
+            [("1.2.0", "202611301200", None), ("1.2.0-beta.10", "202611301000", "beta")],
+        )
+
+        # Newer beta 1.3.0-beta.1 keeps GA 1.2.0 while putting 1.3.0-beta.1 first.
+        beta130 = self._make_item_xml("1.3.0-beta.1", "202612010100", channel="beta")
+        next_beta = sparkle_appcast.merge_appcast_xml(graduated, beta130)
+        self.assertEqual(
+            self._items_summary(next_beta),
+            [("1.3.0-beta.1", "202612010100", "beta"), ("1.2.0", "202611301200", None)],
+        )
+
+        # Older GA 1.1.0 does not replace existing GA 1.2.0.
+        ga110 = self._make_item_xml("1.1.0", "202611290000", channel="release")
+        keep_ga120 = sparkle_appcast.merge_appcast_xml(next_beta, ga110)
+        self.assertEqual(
+            self._items_summary(keep_ga120),
+            [("1.3.0-beta.1", "202612010100", "beta"), ("1.2.0", "202611301200", None)],
+        )
+
+        # Same shortVersionString with larger numeric build wins; idempotent rerun keeps 2 items.
+        beta130_rebuild = self._make_item_xml("1.3.0-beta.1", "202612010200", channel="beta")
+        rebuilt = sparkle_appcast.merge_appcast_xml(keep_ga120, beta130_rebuild)
+        self.assertEqual(
+            self._items_summary(rebuilt),
+            [("1.3.0-beta.1", "202612010200", "beta"), ("1.2.0", "202611301200", None)],
+        )
+        idempotent = sparkle_appcast.merge_appcast_xml(rebuilt, beta130_rebuild)
+        self.assertEqual(
+            self._items_summary(idempotent),
+            [("1.3.0-beta.1", "202612010200", "beta"), ("1.2.0", "202611301200", None)],
+        )
+
+    def test_merge_cli_and_invalid_xml_rejection(self):
+        beta1 = self._make_item_xml("1.2.0-beta.1", "202611300100", channel="beta")
+        ga120 = self._make_item_xml("1.2.0", "202611301200", channel="release")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base_path = root / "absent-base.xml"
+            incoming_path = root / "incoming.xml"
+            out_path = root / "out/appcast-beta.xml"
+            incoming_path.write_text(beta1, encoding="utf-8")
+
+            rc = sparkle_appcast.main(["merge", "--base", str(base_path), "--incoming", str(incoming_path), "--out", str(out_path)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(self._items_summary(out_path.read_text(encoding="utf-8")), [("1.2.0-beta.1", "202611300100", "beta")])
+
+            # Merge GA onto existing output.
+            ga_path = root / "ga.xml"
+            ga_path.write_text(ga120, encoding="utf-8")
+            rc = sparkle_appcast.main(["merge", "--base", str(out_path), "--incoming", str(ga_path), "--out", str(out_path)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                self._items_summary(out_path.read_text(encoding="utf-8")),
+                [("1.2.0", "202611301200", None), ("1.2.0-beta.1", "202611300100", "beta")],
+            )
+
+        with self.assertRaises(ET.ParseError):
+            sparkle_appcast.merge_appcast_xml("<not-valid-xml", ga120)
+        with self.assertRaises(ValueError):
+            sparkle_appcast.merge_appcast_xml(beta1, "<rss version='2.0'><channel></channel></rss>")
+        with self.assertRaisesRegex(ValueError, "unsupported sparkle:channel"):
+            sparkle_appcast.merge_appcast_xml(
+                None,
+                beta1.replace("<sparkle:channel>beta</sparkle:channel>", "<sparkle:channel>nightly</sparkle:channel>"),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

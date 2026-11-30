@@ -148,6 +148,77 @@ class BetaChannelReleaseTest(unittest.TestCase):
             tag_release.verify_remote_assets("example/project", "v0.7.0-beta.1", [latest],
                                              [{"name": "latest.json", "digest": "sha256:" + digest}])
 
+    def test_pointer_allows_appcast_beta_xml_coexistence_and_bootstrap(self):
+        # Bootstrap case: beta-channel created by desktop-publish with only appcast-beta.xml before latest.json exists.
+        bootstrap_pointer = {
+            "tag_name": beta.POINTER,
+            "draft": False,
+            "prerelease": True,
+            "target_commitish": "main",
+            "assets": [{"name": "appcast-beta.xml", "digest": "sha256:" + ("0" * 64)}],
+        }
+        self.assertEqual(beta.previous_source(self.root, "example/project", bootstrap_pointer, "gh"), (None, None))
+
+        # A 40-char commit target_commitish without latest.json still fails closed.
+        missing_latest_pointer = {
+            "tag_name": beta.POINTER,
+            "draft": False,
+            "prerelease": True,
+            "target_commitish": "b" * 40,
+            "assets": [{"name": "appcast-beta.xml", "digest": "sha256:" + ("0" * 64)}],
+        }
+        with self.assertRaisesRegex(tag_release.ConfigError, "no latest.json"):
+            beta.previous_source(self.root, "example/project", missing_latest_pointer, "gh")
+
+        # Advancing from an existing beta pointer with appcast-beta.xml keeps appcast-beta.xml untouched.
+        previous = "b" * 40
+        old = self.root / "old.json"
+        old.write_text(json.dumps({"version": "0.7.0-beta.1", "channel": "beta", "commit": previous}))
+        old_digest = "sha256:" + hashlib.sha256(old.read_bytes()).hexdigest()
+        appcast_asset = {"name": "appcast-beta.xml", "digest": "sha256:" + ("1" * 64)}
+        uploaded = []
+
+        def output(gh, path):
+            if path.endswith("/" + beta.POINTER):
+                return {
+                    "tag_name": beta.POINTER,
+                    "draft": False,
+                    "prerelease": True,
+                    "target_commitish": self.commit if uploaded else previous,
+                    "assets": [appcast_asset, {"name": "latest.json", "digest": self.digest if uploaded else old_digest}],
+                }
+            return {
+                "tag_name": "v0.7.0-beta.2",
+                "draft": False,
+                "prerelease": True,
+                "assets": [{"name": "latest.json", "digest": self.digest}],
+            }
+
+        def run(argv, **kwargs):
+            if argv[:3] == ["gh", "release", "download"]:
+                shutil.copyfile(old, Path(argv[-1]))
+            if argv[:3] == ["gh", "release", "upload"]:
+                uploaded.append(argv)
+            return beta.subprocess.CompletedProcess(argv, 0)
+
+        manifest = json.loads(self.manifest.read_text())
+        manifest["version"] = "0.7.0-beta.2"
+        self.manifest.write_text(json.dumps(manifest))
+        self.receipt.write_text(json.dumps({"commit": self.commit, "assets": [{"path": str(self.manifest),
+            "name": "latest.json", "sha256": hashlib.sha256(self.manifest.read_bytes()).hexdigest()}]}))
+        self.digest = "sha256:" + hashlib.sha256(self.manifest.read_bytes()).hexdigest()
+        with patch.object(beta, "resolve_tag", side_effect=[self.commit, previous]), \
+                patch.object(beta, "get_json", side_effect=output), \
+                patch.object(beta.subprocess, "check_output", return_value=json.dumps(
+                    {"tag_name": "v0.7.0-beta.2", "draft": False, "prerelease": True,
+                     "assets": [{"name": "latest.json", "digest": self.digest}]})), \
+                patch.object(beta.subprocess, "run", side_effect=run), \
+                patch.object(beta.sys, "argv", ["beta", "--repo", str(self.root), "--repository", "example/project",
+                                                "--tag", "v0.7.0-beta.2", "--receipt", str(self.receipt)]):
+            beta.main()
+        self.assertEqual(len(uploaded), 1)
+        self.assertFalse(any(arg.endswith("appcast-beta.xml") for arg in uploaded[0]))
+
 
 if __name__ == "__main__":
     unittest.main()

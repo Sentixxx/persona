@@ -56,6 +56,8 @@ nonisolated struct LegacyMigration: Sendable {
     private static var previousHomeKey: String { LegacyNames.product.uppercased() + "_HOME" }
     private static var legacyNodeFilename: String { "com.\(LegacyNames.product).node.plist" }
     private static var legacyNodeExtraPrefix: String { "com.\(LegacyNames.product).node." }
+    static let defaultVerifyStartupTimeout: TimeInterval = 20
+
     private static let linkPlistFilename = "com.persona.link.plist"
     private static let nodePlistFilename = "com.persona.node.plist"
     private static let helperBinaryNames = ["persona-node", "persona-link"]
@@ -72,6 +74,8 @@ nonisolated struct LegacyMigration: Sendable {
     let verifyStartupOverride: (@Sendable (URL) -> Bool)?
     let now: @Sendable () -> Date
     let rollbackBootstrapRetryDelay: TimeInterval
+    let verifyStartupTimeout: TimeInterval
+    let verifyStartupPollInterval: TimeInterval
 
     init(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -83,7 +87,9 @@ nonisolated struct LegacyMigration: Sendable {
         isOfficialSigned: (@Sendable (URL) -> Bool)? = nil,
         verifyStartup: (@Sendable (URL) -> Bool)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
-        rollbackBootstrapRetryDelay: TimeInterval = 0.3
+        rollbackBootstrapRetryDelay: TimeInterval = 0.3,
+        verifyStartupTimeout: TimeInterval = LegacyMigration.defaultVerifyStartupTimeout,
+        verifyStartupPollInterval: TimeInterval = 0.2
     ) {
         self.home = home
         self.bundleURL = bundleURL
@@ -96,6 +102,8 @@ nonisolated struct LegacyMigration: Sendable {
         self.verifyStartupOverride = verifyStartup
         self.now = now
         self.rollbackBootstrapRetryDelay = rollbackBootstrapRetryDelay
+        self.verifyStartupTimeout = verifyStartupTimeout
+        self.verifyStartupPollInterval = verifyStartupPollInterval
     }
 
     private func isHelperOfficialSigned(_ helperURL: URL) -> Bool {
@@ -105,11 +113,21 @@ nonisolated struct LegacyMigration: Sendable {
         return Self.defaultIsOfficialSigned(helperURL, runCommand: runCommand)
     }
 
-    private func checkStartupReady(personaHome: URL) -> Bool {
+    private func checkStartupReady(
+        personaHome: URL,
+        excludingLinkPID: Int32? = nil,
+        excludingNodePID: Int32? = nil
+    ) -> Bool {
         if let override = verifyStartupOverride {
             return override(personaHome)
         }
-        return Self.defaultVerifyStartup(personaHome: personaHome)
+        return Self.defaultVerifyStartup(
+            personaHome: personaHome,
+            excludingLinkPID: excludingLinkPID,
+            excludingNodePID: excludingNodePID,
+            timeout: verifyStartupTimeout,
+            pollInterval: verifyStartupPollInterval
+        )
     }
 
     private var launchAgentsDir: URL {
@@ -292,6 +310,9 @@ nonisolated struct LegacyMigration: Sendable {
             try writeMacServiceProfile(mergedProfile, to: profileURL)
             wroteProfile = true
 
+            let oldLinkPID = Self.readLiveLinkPID(personaHome: targetHomeURL)
+            let oldNodePID = Self.pingNodeSocketInfo(at: targetHomeURL.appendingPathComponent("node.sock").path).pid
+
             for entry in retiredBackups {
                 _ = runCommand("/bin/launchctl", ["bootout", "gui/\(uid)/\(entry.info.label)"])
                 try fm.removeItem(at: entry.info.url)
@@ -315,7 +336,11 @@ nonisolated struct LegacyMigration: Sendable {
                 )
             }
 
-            if !checkStartupReady(personaHome: targetHomeURL) {
+            if !checkStartupReady(
+                personaHome: targetHomeURL,
+                excludingLinkPID: oldLinkPID,
+                excludingNodePID: oldNodePID
+            ) {
                 return performRollback(reason: "new SMAppService agents did not become ready")
             }
 
@@ -762,37 +787,66 @@ nonisolated struct LegacyMigration: Sendable {
         return runCommand("/usr/bin/codesign", ["--verify", "--strict", helperURL.path]).exitCode == 0
     }
 
-    private static func defaultVerifyStartup(personaHome: URL) -> Bool {
+    static func readLiveLinkPID(personaHome: URL) -> Int32? {
         let statusURL = personaHome.appendingPathComponent("link.status.json")
+        guard let data = try? Data(contentsOf: statusURL),
+              let status = try? LinkModel.decoder.decode(LinkStatus.self, from: data),
+              LinkModel.alive(status),
+              let pid = status.pid,
+              pid > 0 else {
+            return nil
+        }
+        return Int32(pid)
+    }
+
+    static func defaultVerifyStartup(
+        personaHome: URL,
+        excludingLinkPID: Int32? = nil,
+        excludingNodePID: Int32? = nil,
+        timeout: TimeInterval = defaultVerifyStartupTimeout,
+        pollInterval: TimeInterval = 0.2
+    ) -> Bool {
         let nodeSockURL = personaHome.appendingPathComponent("node.sock")
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(max(0.05, timeout))
         while Date() < deadline {
+            let liveLinkPID = readLiveLinkPID(personaHome: personaHome)
             let linkAlive: Bool
-            if let data = try? Data(contentsOf: statusURL),
-               let status = try? LinkModel.decoder.decode(LinkStatus.self, from: data) {
-                linkAlive = LinkModel.alive(status)
+            if let liveLinkPID {
+                linkAlive = excludingLinkPID.map { liveLinkPID != $0 } ?? true
             } else {
                 linkAlive = false
             }
-            let nodeReady = pingNodeSocket(at: nodeSockURL.path)
+
+            let nodePing = pingNodeSocketInfo(at: nodeSockURL.path)
+            let nodeReady: Bool
+            if nodePing.ok {
+                if let excludedNode = excludingNodePID {
+                    nodeReady = nodePing.pid.map { $0 != excludedNode } ?? false
+                } else {
+                    nodeReady = true
+                }
+            } else {
+                nodeReady = false
+            }
+
             if linkAlive && nodeReady {
                 return true
             }
-            Thread.sleep(forTimeInterval: 0.2)
+            Thread.sleep(forTimeInterval: max(0.01, pollInterval))
         }
         return false
     }
 
-    private static func pingNodeSocket(at socketPath: String) -> Bool {
+    static func pingNodeSocketInfo(at socketPath: String) -> (ok: Bool, pid: Int32?) {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
+        guard fd >= 0 else { return (false, nil) }
         defer { Darwin.close(fd) }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
         let bytes = Array(socketPath.utf8)
-        guard bytes.count < maxLen else { return false }
+        guard bytes.count < maxLen else { return (false, nil) }
         withUnsafeMutableBytes(of: &addr.sun_path) { raw in
             raw.initializeMemory(as: UInt8.self, repeating: 0)
             for (idx, b) in bytes.enumerated() {
@@ -808,20 +862,27 @@ nonisolated struct LegacyMigration: Sendable {
                 Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard connectResult == 0 else { return false }
+        guard connectResult == 0 else { return (false, nil) }
         let payload = Array("{\"kind\":\"ping\"}\n".utf8)
         let written = payload.withUnsafeBytes { raw in
             Darwin.write(fd, raw.baseAddress, raw.count)
         }
-        guard written == payload.count else { return false }
+        guard written == payload.count else { return (false, nil) }
         var buffer = [UInt8](repeating: 0, count: 512)
         let readCount = Darwin.read(fd, &buffer, buffer.count)
         guard readCount > 0,
               let response = try? JSONSerialization.jsonObject(with: Data(buffer[..<readCount])) as? [String: Any],
               let ok = response["ok"] as? Bool else {
-            return false
+            return (false, nil)
         }
-        return ok
+        let pidValue: Int32?
+        if let rawPID = response["pid"] as? NSNumber {
+            let candidate = rawPID.int32Value
+            pidValue = candidate > 0 ? candidate : nil
+        } else {
+            pidValue = nil
+        }
+        return (ok, pidValue)
     }
 
     static func normalizePersonaHome(_ raw: String, home: URL) -> String? {

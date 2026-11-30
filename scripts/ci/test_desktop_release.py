@@ -184,7 +184,9 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("always()", self.jobs["desktop-publish"]["if"])
 
     def test_update_metadata_is_uploaded_after_the_packages(self):
-        script = self.jobs["desktop-publish"]["steps"][-1]["run"]
+        steps = self.jobs["desktop-publish"]["steps"]
+        upload = next(step for step in steps if '"${packages[@]}" --clobber' in step.get("run", ""))
+        script = upload["run"]
         self.assertLess(script.index('"${packages[@]}" --clobber'), script.index('"${metadata[@]}" --clobber'))
         for pattern in ("*.dmg", "*.zip", "*.exe", "*.blockmap", "*.yml", "*.xml"):
             self.assertIn(pattern, script)
@@ -320,6 +322,42 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("inputs.signed", text)
         for name in sorted(set(MAC) | set(WIN) | set(MAC_LINK)):
             self.assertNotIn(f"secrets.{name}", text)
+
+    def test_persona_link_uses_rolling_feeds_and_merges_beta_appcast(self):
+        mac_link = self.jobs["persona-link-mac"]
+        build = next(step for step in mac_link["steps"] if "scripts/app/mac-link.sh release" in step.get("run", ""))
+        script = build["run"]
+        self.assertIn('PERSONA_LINK_SPARKLE_FEED_URL="https://github.com/$GH_REPO/releases/download/beta-channel/appcast-beta.xml"', script)
+        self.assertIn('PERSONA_LINK_SPARKLE_FEED_URL="https://github.com/$GH_REPO/releases/latest/download/appcast.xml"', script)
+        self.assertNotIn('PERSONA_LINK_SPARKLE_FEED_URL="https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/', script)
+        self.assertIn('PERSONA_LINK_DOWNLOAD_BASE_URL="https://github.com/$GH_REPO/releases/download/$RELEASE_TAG"', script)
+
+        pub_steps = self.jobs["desktop-publish"]["steps"]
+        upload_idx = next(i for i, step in enumerate(pub_steps) if '"${packages[@]}" --clobber' in step.get("run", ""))
+        merge_idx = next(i for i, step in enumerate(pub_steps) if "sparkle_appcast.py merge" in step.get("run", ""))
+        self.assertLess(upload_idx, merge_idx)
+        merge_run = pub_steps[merge_idx]["run"]
+        self.assertIn("gh release create beta-channel", merge_run)
+        self.assertIn("--prerelease --latest=false", merge_run)
+        self.assertIn("gh release upload beta-channel", merge_run)
+        self.assertNotIn("latest.json", merge_run)
+        self.assertNotIn("android.json", merge_run)
+        self.assertIn(".digest", merge_run)
+
+    def test_release_publish_ownership_is_resolved_synchronously_and_keychain_cleaned(self):
+        publish = self.jobs["publish"]
+        self.assertEqual(publish["outputs"]["release_pr"], "${{ steps.create-release.outputs.release_pr }}")
+        create = next(step for step in publish["steps"] if step.get("id") == "create-release")
+        self.assertIn("find-release-pr", create["run"])
+        self.assertIn('--notes "release-pr: $release_pr_number"', create["run"])
+        self.assertLess(create["run"].index("find-release-pr"), create["run"].index('gh release create "$RELEASE_TAG"'))
+
+        cli_sign = self.jobs["darwin-cli-sign"]
+        owner = next(step for step in cli_sign["steps"] if step.get("id") == "owner")
+        self.assertEqual(owner["env"]["PUBLISH_RELEASE_PR"], "${{ needs.publish.outputs.release_pr }}")
+        self.assertLess(owner["run"].index("PUBLISH_RELEASE_PR"), owner["run"].index("gh release view"))
+        cleanup = next(step for step in cli_sign["steps"] if "Clean up temporary signing keychain" == step.get("name"))
+        self.assertEqual(cleanup["if"], "always()")
 
 
 if __name__ == "__main__":

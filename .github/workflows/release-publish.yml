@@ -230,9 +230,120 @@ jobs:
             sleep 20
           done
 
+  darwin-sign:
+    name: Sign and notarize Darwin command-line programs
+    needs: [source, authorize]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: persona-desktop-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.authorize.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-pr-verified-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
+          path: release
+      - name: Verify pre-sign release plan and artifacts
+        env:
+          REPOSITORY: ${{ github.repository }}
+          CHANNEL: ${{ needs.authorize.outputs.channel }}
+          COMMIT: ${{ needs.authorize.outputs.commit }}
+          MERGE_COMMIT: ${{ needs.authorize.outputs.merge_commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
+      - name: Install the existing signing certificate
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          PERSONA_SIGNING_KEYCHAIN: ${{ runner.temp }}/persona-cli-release.keychain
+        run: |
+          set -euo pipefail
+          test -n "$MAC_CSC_LINK" || { echo 'Darwin CLI signing blocked: MAC_CSC_LINK is empty.' >&2; exit 1; }
+          test -n "$MAC_CSC_KEY_PASSWORD" || { echo 'Darwin CLI signing blocked: MAC_CSC_KEY_PASSWORD is empty.' >&2; exit 1; }
+          umask 077
+          packet="$(mktemp "${RUNNER_TEMP}/persona-signing-XXXXXX.p12")"
+          trap 'rm -f "$packet"' EXIT
+          printf '%s' "$MAC_CSC_LINK" | base64 --decode > "$packet"
+          security create-keychain -p "$MAC_CSC_KEY_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$PERSONA_SIGNING_KEYCHAIN"
+          security unlock-keychain -p "$MAC_CSC_KEY_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          security import "$packet" -k "$PERSONA_SIGNING_KEYCHAIN" -P "$MAC_CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MAC_CSC_KEY_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          identity="$(security find-identity -v -p codesigning "$PERSONA_SIGNING_KEYCHAIN" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
+          test -n "$identity" || { echo 'Darwin CLI signing blocked: No Developer ID Application signing identity is available.' >&2; exit 1; }
+          printf '%s\n' "$identity" > "${RUNNER_TEMP}/persona-cli-signing-identity"
+      - name: Sign, verify, and notarize Darwin command-line programs
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          PERSONA_SIGNING_KEYCHAIN: ${{ runner.temp }}/persona-cli-release.keychain
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_API_KEY" || { echo 'Darwin CLI notarization blocked: APPLE_API_KEY is empty.' >&2; exit 1; }
+          test -n "$APPLE_API_KEY_ID" || { echo 'Darwin CLI notarization blocked: APPLE_API_KEY_ID is empty.' >&2; exit 1; }
+          test -n "$APPLE_API_ISSUER" || { echo 'Darwin CLI notarization blocked: APPLE_API_ISSUER is empty.' >&2; exit 1; }
+          identity="$(cat "${RUNNER_TEMP}/persona-cli-signing-identity")"
+          test -n "$identity" || { echo 'Darwin CLI signing blocked: No Developer ID Application signing identity is available.' >&2; exit 1; }
+          staging="${RUNNER_TEMP}/darwin-cli-staging"
+          rm -rf "$staging"
+          mkdir -p "$staging"
+          for program in personad persona-node persona-link persona-hub persona-manager; do
+            for architecture in amd64 arm64; do
+              archive="release/downloads/${program}-darwin-${architecture}.gz"
+              bin="$staging/${program}-darwin-${architecture}"
+              test -f "$archive"
+              gzip -dc "$archive" > "$bin"
+              chmod 0755 "$bin"
+            done
+          done
+          python3 scripts/release/sign_darwin_cli.py "$staging" --identity "$identity" --notarize
+          for program in personad persona-node persona-link persona-hub persona-manager; do
+            for architecture in amd64 arm64; do
+              bin="$staging/${program}-darwin-${architecture}"
+              archive="release/downloads/${program}-darwin-${architecture}.gz"
+              gzip -n -9 -c "$bin" > "$archive"
+            done
+          done
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/persona-cli-release.keychain" "${RUNNER_TEMP}/persona-cli-signing-identity"
+      - name: Rebuild manifest, verify, and rebind release plan
+        env:
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.authorize.outputs.version }}
+          COMMIT: ${{ needs.authorize.outputs.commit }}
+          MERGE_COMMIT: ${{ needs.authorize.outputs.merge_commit }}
+          CHANNEL: ${{ needs.authorize.outputs.channel }}
+        run: |
+          set -euo pipefail
+          staging="${RUNNER_TEMP}/darwin-cli-staging"
+          host="$staging/personad-darwin-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          build="$(python3 -c 'import json; print(json.load(open("release/plan.json"))["build"])')"
+          (cd release/downloads && shasum -a 256 -- *.gz > SHA256SUMS)
+          "$host" release manifest --dir release/downloads --version "$VERSION" --build "$build" --commit "$COMMIT" --channel "$CHANNEL" --out release/downloads/latest.json
+          "$host" release verify --dir release/downloads --manifest release/downloads/latest.json
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" rebind-signed-darwin --plan release/plan.json --downloads release/downloads --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
+          rm -rf "$staging"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-pr-signed-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
+          path: |
+            release/plan.json
+            release/store-verified.json
+            release/downloads/
+          if-no-files-found: error
+          retention-days: 7
+
   cli-web:
     name: Attach the release PR's verified CLI and Web downloads
-    needs: [source, authorize]
+    needs: [source, authorize, darwin-sign]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -246,7 +357,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: release-pr-verified-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
+          name: release-pr-signed-${{ needs.authorize.outputs.pr || inputs.pr }}-${{ needs.authorize.outputs.commit }}
           path: release
       - name: Wait for the tag-triggered container and Release workflow
         env:
@@ -273,12 +384,15 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           TAG: v${{ needs.authorize.outputs.version }}
           COMMIT: ${{ needs.authorize.outputs.commit }}
+          MERGE_COMMIT: ${{ needs.authorize.outputs.merge_commit }}
+          CHANNEL: ${{ needs.authorize.outputs.channel }}
           PYTHONPATH: scripts/operations
         run: |
           set -euo pipefail
+          python3 scripts/operations/release_pr.py --repository "$REPOSITORY" --channel "$CHANNEL" verify-artifacts --plan release/plan.json --commit "$COMMIT" --merge-commit "$MERGE_COMMIT"
           gh release view "$TAG" --repo "$REPOSITORY" --json tagName,isDraft,isPrerelease,targetCommitish > release/release.json
           python3 - <<'PY'
-          import json,os,subprocess
+          import hashlib,json,os,subprocess
           from pathlib import Path
           release=json.loads(Path('release/release.json').read_text())
           assert release['tagName']==os.environ['TAG'] and not release['isDraft']
@@ -288,8 +402,21 @@ jobs:
           assert manifest['version']==os.environ['TAG'][1:]
           assert manifest['commit']==os.environ['COMMIT']
           plan=json.loads(Path('release/plan.json').read_text())
+          assert plan.get('darwin_cli_signed') is True
           assert manifest['build']==plan['build']
           assert manifest.get('channel','release')==plan['channel']
+          by_name={item['name']:item['sha256'] for item in plan['artifacts']}
+          for program in ('personad','persona-node','persona-link','persona-hub','persona-manager'):
+              for arch in ('amd64','arm64'):
+                  name=f'{program}-darwin-{arch}.gz'
+                  plat=f'darwin-{arch}'
+                  entry=(manifest['files'].get(plat) if program=='personad'
+                         else manifest['links'].get(plat) if program=='persona-link'
+                         else manifest['nodes'].get(program,{}).get(plat) if program=='persona-node'
+                         else manifest['programs'].get(program,{}).get(plat))
+                  assert entry and entry['name']==name
+                  assert entry['sha256']==by_name[name]
+                  assert hashlib.sha256((Path('release/downloads')/name).read_bytes()).hexdigest()==by_name[name]
           from windows_release import check_windows_artifacts
           assets=[{'name':item['name'],'path':item['path']} for item in plan['artifacts']]
           check_windows_artifacts(assets,plan['version'])
