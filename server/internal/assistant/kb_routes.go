@@ -45,6 +45,7 @@ func (s *Service) kbRoutes() {
 	s.taskLessonRoutes(engine)
 	s.kbRecordingRoutes(engine)
 	s.kbRecordingMediaRoutes(engine)
+	s.kbStatsRoutes(engine)
 	s.handle("GET /api/v1/kb/{kind}", func(w http.ResponseWriter, r *http.Request) {
 		e := engine(w, r)
 		kind := r.PathValue("kind")

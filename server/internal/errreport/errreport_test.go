@@ -315,3 +315,30 @@ func TestTee(t *testing.T) {
 		t.Fatalf("only error lines while on, whole, without the time; a reported write skipped: %+v", got)
 	}
 }
+
+// Seen counts every error line, a line written in parts once, and a reported write once, whether or not reports
+// are taken; it builds no report of its own.
+func TestTeeSeen(t *testing.T) {
+	var buf bytes.Buffer
+	seen, reports := 0, 0
+	on := false
+	tee := &Tee{W: &buf, On: func() bool { return on }, Sink: func(wire.ErrorReport) { reports++ }, Seen: func() { seen++ }}
+	_, _ = tee.Write([]byte("2026/11/06 09:00:00 inbox: round failed: x\n2026/11/06 09:00:00 all good\n"))
+	_, _ = tee.Write([]byte("2026/11/06 09:00:02 mail: sync error: "))
+	_, _ = tee.Write([]byte("refused\n"))
+	_, _ = tee.Write([]byte(Reported + " handler GET /x: panic\nstack error\n"))
+	if seen != 3 || reports != 0 {
+		t.Fatalf("off: seen %d, reports %d", seen, reports)
+	}
+	on = true
+	_, _ = tee.Write([]byte("2026/11/06 09:00:03 relay: dial failed\n"))
+	if seen != 4 || reports != 1 {
+		t.Fatalf("on: seen %d, reports %d", seen, reports)
+	}
+	// Neither taken nor counted: nothing is kept of a line in parts.
+	quiet := &Tee{W: &buf}
+	_, _ = quiet.Write([]byte("2026/11/06 09:00:04 x error"))
+	if len(quiet.part) != 0 {
+		t.Fatalf("kept %q", quiet.part)
+	}
+}

@@ -34,6 +34,8 @@ type hubErrors struct {
 	// on: an extension takes error reports, as the managers' last reports said (errorReportsChanged). Read without
 	// a lock: the log's writer asks it, under whatever lock the line was logged.
 	on atomic.Bool
+	// count: the errors of the last hours, counted whether or not an extension takes reports (process_status.go).
+	count errorCount
 }
 
 // errorReportsOn says whether an extension takes error reports now.
@@ -53,9 +55,10 @@ func (h *Hub) errorBuild() errreport.Build {
 	return b
 }
 
-// teeErrors makes the hub's log also report its error lines.
+// teeErrors makes the hub's log also report its error lines, and count them (process_status.go).
 func (h *Hub) teeErrors() {
-	h.logger.SetOutput(&errreport.Tee{W: h.logger.Writer(), Build: h.errorBuild(), On: h.errorReportsOn, Sink: h.reportError})
+	h.logger.SetOutput(&errreport.Tee{W: h.logger.Writer(), Build: h.errorBuild(), On: h.errorReportsOn, Sink: h.reportError,
+		Seen: func() { h.errs.count.add(time.Now()) }})
 }
 
 // reportError queues one of the hub's reports. Never blocks and never logs: the log's writer calls it.

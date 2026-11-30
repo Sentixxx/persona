@@ -137,6 +137,9 @@ type Tee struct {
 	Build Build
 	On    func() bool
 	Sink  func(wire.ErrorReport)
+	// Seen, when set, is called once for every error line and every write marked Reported, whether or not reports
+	// are taken: a count of the log's errors (the hub's, GET /api/v1/hub/update's process). It must not log.
+	Seen func()
 
 	mu   sync.Mutex
 	part []byte
@@ -145,7 +148,12 @@ type Tee struct {
 // Write passes p on, then reports its error lines.
 func (t *Tee) Write(p []byte) (int, error) {
 	n, err := t.W.Write(p)
-	if t.On == nil || t.Sink == nil || bytes.Contains(p, []byte(Reported)) || !t.On() {
+	reported := bytes.Contains(p, []byte(Reported))
+	if reported && t.Seen != nil {
+		t.Seen()
+	}
+	report := !reported && t.On != nil && t.Sink != nil && t.On()
+	if reported || !report && t.Seen == nil {
 		t.mu.Lock()
 		t.part = t.part[:0]
 		t.mu.Unlock()
@@ -167,7 +175,13 @@ func (t *Tee) Write(p []byte) (int, error) {
 	}
 	t.mu.Unlock()
 	for _, l := range lines {
-		if IsErrorLine(l) {
+		if !IsErrorLine(l) {
+			continue
+		}
+		if t.Seen != nil {
+			t.Seen()
+		}
+		if report {
 			t.Sink(t.Build.Line(l))
 		}
 	}

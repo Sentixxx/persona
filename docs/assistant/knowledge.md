@@ -1225,6 +1225,27 @@ and a disabled knowledge base (`kb.enabled: false`) returns 503 as before.
 | `GET /api/v1/kb/moments/{id}` | One archived Moments post (`post`, `markdown`: body + all comments), opened from a project's Related Moments |
 | `GET /api/v1/kb/chats/{id}/context` | What the knowledge base knows about a chat (`chat_id`, `chat_name`, `kind`, `summary`, first three projects as `projects: [{name, summary}]`), same context the hub puts in prompts; read-only, used by plugin /agent (#1484) |
 | `GET /api/v1/kb/chats/{id}/days/{day}` | All messages for a chat day (`messages[].n` is the file line number), and neighboring days with messages (`prev` / `next`) |
+| `GET /api/v1/kb/stats` | The knowledge base at a glance, for the Overview (hub feature `kb_stats`, full credentials only, `assistant/kb_stats.go`): see "Stats" below |
+
+### Stats
+
+`GET /api/v1/kb/stats` answers `{entries, disk, search_index}` (`assistantwire.KBStats`), worked out in the manager so
+every client shows the same numbers:
+
+- **`entries`**: how many entries each kind's list shows (`Engine.List`, as `GET /api/v1/kb/{kind}`: a person marked
+  ignored, a document, meeting or event without a title and a merged project are in none), one field per kind, and
+  `total`, their sum. A recording counts under `recordings` whether or not an imported meeting is its too.
+- **`disk`**: the size of the files in the data directory in bytes (`kb.Store.DiskUse`: what the files hold, not the
+  blocks they take; links are not followed). `bytes` leaves the search index out, since `.search/` is a cache worked
+  out from the files that can be removed at any time, and `index_bytes` is the index's own, so the two add up to the
+  directory. Notes directories outside it (`kb.extra_dirs`) and the history import's backups beside it
+  (`kb-backups/`) are not counted. The walk stats every file, about a second at a few hundred thousand files, so the
+  manager keeps a measure for 10 minutes (`kbStatsDiskEvery`) and says when it took it (`measured_at`); requests
+  during a walk wait for its answer.
+- **`search_index`**: `ready` once the index's first build finished (`kb.Store.SearchIndexReady`), and `updated_at`
+  when it last took in a change: the time its manifest was written, which an update does whenever it read, dropped
+  or merged anything (`kb.Store.SearchIndexUpdated`; "Search index" below). Absent while there is no index; an index
+  that is up to date with files that have not changed keeps the time of its last change.
 
 ## A chat's Inbox items
 

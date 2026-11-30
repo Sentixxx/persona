@@ -635,13 +635,14 @@ var TransferRoutes = []string{
 
 // MetricsRoutes are the machines' monitoring's routes (internal/devices metrics.go), relayed the same way: every
 // machine's latest sample and its last hour, one machine's history, the token usage (all, one machine's range, the
-// history: the days, the last days by the hour, and by project: usage_projects.go).
+// history: the days, one day by machine and by model, the last days by the hour, and by project: usage_projects.go).
 var MetricsRoutes = []string{
 	"GET /api/v1/metrics",
 	"GET /api/v1/machines/{id}/metrics",
 	"GET /api/v1/machines/{id}/usage",
 	"GET /api/v1/usage",
 	"GET /api/v1/usage/days",
+	"GET /api/v1/usage/day", // one day by machine and by model (usage_day.go)
 	"GET /api/v1/usage/hours",
 	"GET /api/v1/usage/projects",
 	"GET /api/v1/usage/projects/detail",

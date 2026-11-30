@@ -754,6 +754,9 @@ type updateView struct {
 	// code contains (Build.Behind, #8108): the source looks stopped, and nothing newer will come from it until update.url
 	// names another. Left out otherwise.
 	SourceBehind bool `json:"source_behind,omitempty"`
+	// Process is this hub process: when it started and its errors of the last hours (process_status.go). Absent
+	// from an older hub.
+	Process processView `json:"process"`
 }
 
 type latestView struct {
@@ -783,7 +786,8 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 		CanCancel: u.attempt != nil, Cancelling: u.attempt != nil && u.attempt.cancelling,
 		State: u.state, Progress: u.progress, Busy: u.busy, Error: u.errText, Auto: u.settings.auto() && selfUpdates,
 		AutoNotice: selfUpdates && !u.settings.AutoNoticeSeen, Confirmed: u.confirmed,
-		AutoUpdateNodes: u.nodesEnabledLocked(), UpdateURL: source.url, UpdateFrom: source.from, UpdateProxy: proxyShown(source.proxy)}
+		AutoUpdateNodes: u.nodesEnabledLocked(), UpdateURL: source.url, UpdateFrom: source.from, UpdateProxy: proxyShown(source.proxy),
+		Process: u.h.process(time.Now())}
 	if p := u.developmentProgress; p != nil && p.Phase == u.state {
 		progress := *p
 		progress.ElapsedSeconds = max(progress.ElapsedSeconds, int64(time.Since(u.developmentStarted)/time.Second))

@@ -312,6 +312,22 @@ so a day's number is the same sum as today's tokens on the Machines page.
   in a zone whose clock is not a whole hour from UTC.
 - Without Postgres (`stored: false`) both come from the buckets in memory, the last 26 hours.
 
+### One day by machine and model
+
+The Overview's look at yesterday in one request (`GET /api/v1/usage/day?date=YYYY-MM-DD`, hub feature `usage_day`;
+`devices/usage_day.go`, `devicewire/usage_day.go`): one calendar day in the user's zone, midnight to midnight
+(yesterday without `date`; any of the calendar's 371 days, today included), with every machine's tokens (`total`, the
+same sum as that day in **Days** above) and each machine's and each model's part, largest first.
+
+- **Sums**: one read of the rows by directory with their detail (`db.UsageDirSpans`, as a project's breakdown reads
+  them, "Token usage by project" below), which name the machine and the model of every row; Go adds them up both ways.
+  Without Postgres they come from memory, so only the last 26 hours have any.
+- **No cost**: the nodes meter tokens from the Agents' transcripts, and no amount a gateway or provider reported is
+  stored with them, so the day has no cost field. The only money a gateway reports is a launcher key's own spending
+  in its quota (`GET /api/v1/launchers/{name}/quota`'s `usage[].cost_usd`, today, this week or this month as the
+  quota extension reads it, kept a minute), which is by key, not by machine or model, and not kept by day. A day's
+  cost would have to be recorded from such reports first; it is never worked out from a price list.
+
 ### Token usage by project
 
 The token usage page's **By Project** (#16530): today's, the last 3 days' and the last 7 days' tokens by project, across
