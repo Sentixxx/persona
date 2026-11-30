@@ -295,7 +295,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 	// Launcher default model and effort, as an explicit switch to it would be; the permission mode goes with it as
 	// the switch carries it, so the restore's fence finds the target as it was prepared.
 	target := conversationExecution{Launcher: launcher, PermissionMode: cmp.Or(current.PermissionMode, "default")}
-	item := s.planConversationSwitchItem(ctx, state, st, machine, sid, target, nil, resolve)
+	item := s.planConversationSwitchItem(ctx, state, st, machine, sid, target, false, nil, resolve)
 	if item.Outcome == conversationSwitchRefused {
 		s.logf("limit fallback %s/%s: not switched to %s: %s", machine, short(sid), launcher, item.Reason)
 		return

@@ -727,7 +727,7 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 				if err != nil {
 					return err
 				}
-				handoff, err = json.Marshal(h)
+				handoff, err = json.Marshal(boundLogicalHandoffSummary(h))
 				if err != nil {
 					return err
 				}
@@ -1353,6 +1353,18 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	return h, nil
 }
 
+// logicalHandoffSummaryMaxBytes keeps the generated continuation summary to one bounded page even if a model
+// ignores its output-token budget. Recent turns retain their own existing collection bounds.
+const logicalHandoffSummaryMaxBytes = 12000
+
+func boundLogicalHandoffSummary(h mainHandoff) mainHandoff {
+	if len(h.Summary) > logicalHandoffSummaryMaxBytes {
+		h.Summary = clipUTF8Bytes(h.Summary, logicalHandoffSummaryMaxBytes)
+		h.Partial = true
+	}
+	return h
+}
+
 // logicalSummaryTimeout bounds the one attempt a switch makes at a new handoff summary. The summary is a nicety: a
 // switch never waits on the knowledge-processing model past it. A variable so tests can shorten it.
 var logicalSummaryTimeout = 20 * time.Second
@@ -1368,6 +1380,7 @@ func summarizeLogicalHandoff(ctx context.Context, h mainHandoff, previousSummary
 	result, err := waitLogicalSummary(ctx, run)
 	if err == nil && strings.TrimSpace(result.Text) != "" {
 		h.Summary = result.Text
+		h = boundLogicalHandoffSummary(h)
 		return h, "", nil
 	}
 	if ctx.Err() != nil {

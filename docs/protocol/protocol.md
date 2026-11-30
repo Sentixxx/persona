@@ -7764,7 +7764,11 @@ this operation; older clients retain the existing cross-engine refusal.
 
 For an explicit multi-conversation operation, a full-access client sends
 `POST /api/v1/assistant/conversation-switches` with `{conversation_ids, machine_id?, launcher, model?, effort?,
-permission_mode?, preview?}`. A preview is read-only and creates no batch, operation or confirmation. Execution returns a
+permission_mode?, fresh_segment?, preview?}`. `fresh_segment: true` selects a clean handoff segment even when the target
+execution is unchanged; it is valid on a forward request and as an explicit restore override. A fresh item is refused
+with `code: "busy"` rather than queued unless active work, queued input, background work, compaction and pending
+interactions have all settled. The item retains the flag, so restoring a fresh batch always starts another real segment
+toward its before-image. A preview is read-only and creates no batch, operation or confirmation. Execution returns a
 batch ID, per-item before/target images, expected epochs, operation IDs and outcomes. `ready`, `queued`, `switching`,
 `switched` and `refused` distinguish the plan and its progress. `GET /api/v1/assistant/conversation-switches/{batch}`
 reconciles and reads the durable batch. A batch has at most 50 items; items are independent: one refusal does not roll back the others.

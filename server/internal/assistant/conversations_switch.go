@@ -60,6 +60,10 @@ type conversationSwitchItem struct {
 	OperationID    string                `json:"operation_id,omitempty"`
 	Outcome        string                `json:"outcome"`
 	Reason         string                `json:"reason,omitempty"`
+	Code           string                `json:"code,omitempty"`
+	// FreshSegment explicitly selects a handoff and an empty new segment even when Before and Target are the same
+	// execution. It stays on the item so restore_batch_id cannot turn that rotation back into an in-place pick.
+	FreshSegment bool `json:"fresh_segment,omitempty"`
 	// Level is how it switched (classifySwitch), once it started: a live switch or a resume keeps the epoch, a
 	// handoff (and an item saved before levels) begins the next one.
 	Level proto.SwitchLevel `json:"level,omitempty"`
@@ -122,6 +126,7 @@ type conversationsSwitchArgs struct {
 	Model           string   `json:"model,omitempty"`
 	Effort          string   `json:"effort,omitempty"`
 	PermissionMode  string   `json:"permission_mode,omitempty"`
+	FreshSegment    bool     `json:"fresh_segment,omitempty"`
 	Preview         bool     `json:"preview,omitempty"`
 	RestoreBatchID  string   `json:"restore_batch_id,omitempty"`
 	BatchID         string   `json:"batch_id,omitempty"`
@@ -149,7 +154,7 @@ func (a *conversationsSwitchArgs) validate(status bool) error {
 		a.ConversationIDs[i] = strings.TrimSpace(a.ConversationIDs[i])
 	}
 	if status {
-		if a.BatchID == "" || a.RestoreBatchID != "" || len(a.ConversationIDs) != 0 || a.Machine != "" || a.Launcher != "" || a.Runtime != "" || a.Channel != "" || a.Model != "" || a.Effort != "" || a.PermissionMode != "" || a.Preview {
+		if a.BatchID == "" || a.RestoreBatchID != "" || len(a.ConversationIDs) != 0 || a.Machine != "" || a.Launcher != "" || a.Runtime != "" || a.Channel != "" || a.Model != "" || a.Effort != "" || a.PermissionMode != "" || a.FreshSegment || a.Preview {
 			return errors.New("batch_id alone selects a batch status")
 		}
 		return nil
@@ -238,8 +243,8 @@ func conversationSwitchPending(state conversationSwitchState, machine, id string
 	return false
 }
 
-func (s *Service) planConversationSwitchItem(ctx context.Context, state conversationSwitchState, st logicalSwitchStore, machine, id string, target conversationExecution, require *conversationExecution, resolve conversationSwitchResolver) conversationSwitchItem {
-	item := conversationSwitchItem{Machine: machine, ConversationID: id, Target: target}
+func (s *Service) planConversationSwitchItem(ctx context.Context, state conversationSwitchState, st logicalSwitchStore, machine, id string, target conversationExecution, freshSegment bool, require *conversationExecution, resolve conversationSwitchResolver) conversationSwitchItem {
+	item := conversationSwitchItem{Machine: machine, ConversationID: id, Target: target, FreshSegment: freshSegment}
 	refuse := func(reason string) conversationSwitchItem {
 		item.Outcome, item.Reason = conversationSwitchRefused, reason
 		return item
@@ -283,7 +288,12 @@ func (s *Service) planConversationSwitchItem(ctx context.Context, state conversa
 		return refuse("the conversation changed independently; its newer settings were left untouched")
 	}
 	if s.conversationSwitchBusy(machine, id, row) {
-		item.Outcome = conversationSwitchQueued
+		if freshSegment {
+			item.Outcome, item.Code = conversationSwitchRefused, assistantwire.CodeConversationBusy
+			item.Reason = logicalRefusal(ctx, "busy").Error()
+		} else {
+			item.Outcome = conversationSwitchQueued
+		}
 	} else {
 		item.Outcome = conversationSwitchReady
 	}
@@ -321,7 +331,7 @@ func (s *Service) planConversationSwitches(ctx context.Context, state conversati
 		}
 		items := make([]conversationSwitchItem, 0, len(a.ConversationIDs))
 		for _, id := range a.ConversationIDs {
-			items = append(items, s.planConversationSwitchItem(ctx, state, st, a.Machine, id, target, nil, resolve))
+			items = append(items, s.planConversationSwitchItem(ctx, state, st, a.Machine, id, target, a.FreshSegment, nil, resolve))
 		}
 		return items, checkConversationSwitchUnique(items)
 	}
@@ -349,7 +359,7 @@ func (s *Service) planConversationSwitches(ctx context.Context, state conversati
 		if require.PermissionMode == "" {
 			require.PermissionMode = old.Before.PermissionMode
 		}
-		items = append(items, s.planConversationSwitchItem(ctx, state, st, old.Machine, old.ConversationID, old.Before, &require, resolve))
+		items = append(items, s.planConversationSwitchItem(ctx, state, st, old.Machine, old.ConversationID, old.Before, old.FreshSegment || a.FreshSegment, &require, resolve))
 	}
 	return items, checkConversationSwitchUnique(items)
 }
@@ -603,7 +613,7 @@ func (s *Service) runConversationSwitchItem(ctx context.Context, st logicalSwitc
 	}
 	target := item.Target
 	target.PermissionMode = permission
-	if level := s.execDecl(ctx).classifySwitch(current, target); level != switchHandoff {
+	if level := s.execDecl(ctx).classifySwitch(current, target); !item.FreshSegment && level != switchHandoff {
 		return s.runConversationSwitchInPlace(ctx, item, level)
 	}
 	item.Level = switchHandoff
@@ -621,6 +631,10 @@ func (s *Service) runConversationSwitchItem(ctx context.Context, st logicalSwitc
 		}
 	}
 	if conversationSwitchBusyError(err) {
+		if item.FreshSegment {
+			item.Outcome, item.Code, item.Reason = conversationSwitchRefused, assistantwire.CodeConversationBusy, err.Error()
+			return true
+		}
 		item.Outcome = conversationSwitchQueued
 		return false
 	}

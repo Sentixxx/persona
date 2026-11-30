@@ -1,0 +1,251 @@
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+type freshSegmentSwitchTestItem struct {
+	ConversationID string                          `json:"conversation_id"`
+	OperationID    string                          `json:"operation_id"`
+	Outcome        string                          `json:"outcome"`
+	Code           string                          `json:"code"`
+	Reason         string                          `json:"reason"`
+	FreshSegment   bool                            `json:"fresh_segment"`
+	Level          proto.SwitchLevel               `json:"level"`
+	Before         conversationSwitchTestExecution `json:"before"`
+	Target         conversationSwitchTestExecution `json:"target"`
+}
+
+type freshSegmentSwitchTestReport struct {
+	BatchID   string                       `json:"batch_id"`
+	RestoreOf string                       `json:"restore_of"`
+	Items     []freshSegmentSwitchTestItem `json:"items"`
+}
+
+func freshSegmentSwitchToolCall(t *testing.T, s *Service, arguments string) freshSegmentSwitchTestReport {
+	t.Helper()
+	text, err := s.runTool(ownerConfirmed(context.Background()), "server", "main-chat", "conversations_switch", json.RawMessage(arguments))
+	if err != nil {
+		t.Fatalf("conversations_switch: %v", err)
+	}
+	var report freshSegmentSwitchTestReport
+	if err := json.Unmarshal([]byte(text), &report); err != nil {
+		t.Fatalf("decode conversations_switch response %q: %v", text, err)
+	}
+	if len(report.Items) != 1 {
+		t.Fatalf("conversation switch items: %+v", report)
+	}
+	return report
+}
+
+func TestConversationSwitchFreshSegmentToolSchema(t *testing.T) {
+	for _, language := range []string{"", "en", "ja"} {
+		tool := prompts.Tool("conversations_switch", language)
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := schema.Properties["fresh_segment"]; !ok {
+			t.Errorf("language %q does not expose fresh_segment: %s", language, tool.InputSchema)
+		}
+	}
+}
+
+func TestConversationSwitchFreshSegmentSameAgyExecution(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	ctx := context.Background()
+	model := "test-model"
+	r.f.mu.Lock()
+	r.f.known["agy-chat"] = true
+	r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{
+		SessionID: "agy-chat", MachineID: "server", Assistant: true, Agent: "agy", Launcher: "gem-agy",
+		Model: model, RequestedModel: &model, Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100,
+	})
+	r.f.mu.Unlock()
+	putLaunchers(t, r.s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{
+		Name: "gem-agy", Agent: "agy", BaseURL: "https://provider.example", Model: model,
+		Models: []proto.ProviderModel{{ID: model}},
+	}})
+	r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
+		return segmentTarget{Registered: true, Engine: "agy", SupervisionPolicy: true, Prepare: true}, nil
+	})
+	const handoff = "Open to-do: todo-123; unresolved wait: the owner's decision; key file: docs/assistant/assistant.md."
+	r.f.answerNode(DeviceAssistantHandoff, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"summary": handoff}, nil
+	})
+
+	started := freshSegmentSwitchToolCall(t, r.s, `{"conversation_ids":["agy-chat"],"launcher":"gem-agy","model":"test-model","fresh_segment":true}`)
+	if started.BatchID == "" || !started.Items[0].FreshSegment || started.Items[0].OperationID == "" {
+		t.Fatalf("fresh same-execution switch was not durably planned: %+v", started)
+	}
+	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"agy-chat": conversationSwitchSwitched})
+	logical, err := r.d.LogicalConversation(ctx, "server", "agy-chat")
+	if err != nil || logical == nil || logical.Epoch != 2 || len(logical.Segments) != 2 || len(visibleSegments(logical)) != 2 {
+		t.Fatalf("same-execution rotation did not retain two segments at epoch 2: %+v, %v", logical, err)
+	}
+	active, ok := logical.Active()
+	if !ok || active.ID == logical.Segments[0].ID || active.Launcher != "gem-agy" || active.Model != model || logical.Switch != nil {
+		t.Fatalf("fresh target is not the active same-execution segment: %+v", logical)
+	}
+	preparations := conversationSwitchTestPreparations(r)
+	if len(preparations) != 1 || preparations[0]["launcher"] != "gem-agy" || preparations[0]["model"] != model {
+		t.Fatalf("fresh target preparations: %+v", preparations)
+	}
+	if _, exists := preparations[0]["text"]; exists {
+		t.Fatalf("the prepared target was not empty: %+v", preparations[0])
+	}
+	conversationSwitchTestNoSyntheticMessage(t, r)
+
+	var mu sync.Mutex
+	var sent []map[string]any
+	r.f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		sent = append(sent, p)
+		mu.Unlock()
+		return map[string]any{"ok": true, "session_id": p["session_id"]}, nil
+	})
+	to := func(id string) []map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []map[string]any
+		for _, p := range sent {
+			if p["session_id"] == id {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	send := func(text, id string) {
+		t.Helper()
+		if err := r.s.call(ctx, "server", DeviceSessionSend, map[string]any{"session_id": "agy-chat", "text": text, "client_msg_id": id}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("continue with the current request", "fresh-owner-1")
+	waitFor(t, "the first input on the fresh agy segment", func() bool {
+		r.s.logicalSweep(ctx)
+		return len(to("prepared-chat-1")) == 1
+	})
+	first := to("prepared-chat-1")[0]
+	firstText := fmt.Sprint(first["text"])
+	if first["client_msg_id"] != "fresh-owner-1" || !strings.Contains(firstText, handoff) ||
+		!strings.Contains(firstText, "continue with the current request") || strings.Count(firstText, "<persona-context") != 1 {
+		t.Fatalf("the first fresh-segment input did not carry the handoff once: %+v", first)
+	}
+	send("the following input", "fresh-owner-2")
+	waitFor(t, "the second input on the fresh agy segment", func() bool {
+		r.s.logicalSweep(ctx)
+		return len(to("prepared-chat-1")) == 2
+	})
+	secondText := fmt.Sprint(to("prepared-chat-1")[1]["text"])
+	if strings.Contains(secondText, "<persona-context") || strings.Contains(secondText, handoff) {
+		t.Fatalf("the handoff was injected more than once: %q", secondText)
+	}
+	if got := to("agy-chat"); len(got) != 0 {
+		t.Fatalf("input reached the retired source: %+v", got)
+	}
+
+	restoring := freshSegmentSwitchToolCall(t, r.s, `{"restore_batch_id":"`+started.BatchID+`"}`)
+	if restoring.RestoreOf != started.BatchID || !restoring.Items[0].FreshSegment {
+		t.Fatalf("restore lost the fresh-segment intent: %+v", restoring)
+	}
+	conversationSwitchTestDrive(t, r.s, restoring.BatchID, map[string]string{"agy-chat": conversationSwitchSwitched})
+	logical, err = r.d.LogicalConversation(ctx, "server", "agy-chat")
+	if err != nil || logical == nil || logical.Epoch != 3 || len(logical.Segments) != 3 || len(visibleSegments(logical)) != 3 {
+		t.Fatalf("same-execution restore did not create a third retained segment: %+v, %v", logical, err)
+	}
+	preparations = conversationSwitchTestPreparations(r)
+	if len(preparations) != 2 || preparations[1]["launcher"] != "gem-agy" || preparations[1]["model"] != model {
+		t.Fatalf("restore did not prepare the exact saved execution: %+v", preparations)
+	}
+}
+
+func TestConversationSwitchFreshSegmentRefusesBusyAndPendingInteraction(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		state func(*proto.Session)
+	}{
+		{"working", func(row *proto.Session) { row.Status, row.State = proto.StatusWorking, proto.StateWorking }},
+		{"pending interaction", func(row *proto.Session) {
+			row.Status, row.State, row.PendingInteractions = proto.StatusIdle, proto.StateNeedsYou, 1
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newConversationSwitchTestRig(t)
+			r.setTurn(proto.StatusIdle)
+			r.f.mu.Lock()
+			for i := range r.f.sessions["server"] {
+				if r.f.sessions["server"][i].SessionID == "busy-chat" {
+					test.state(&r.f.sessions["server"][i])
+				}
+			}
+			r.f.mu.Unlock()
+			const target = `"conversation_ids":["busy-chat"],"launcher":"sub","model":"old-model","effort":"medium"`
+			report := freshSegmentSwitchToolCall(t, r.s, `{`+target+`,"fresh_segment":true}`)
+			item := report.Items[0]
+			if report.BatchID != "" || item.Outcome != conversationSwitchRefused || item.Code != assistantwire.CodeConversationBusy || item.OperationID != "" {
+				t.Fatalf("non-idle fresh segment was not refused with busy: %+v", report)
+			}
+			if logical, err := r.d.LogicalConversation(context.Background(), "server", "busy-chat"); err != nil || logical != nil {
+				t.Fatalf("refused fresh segment changed the conversation: %+v, %v", logical, err)
+			}
+			if calls := conversationSwitchTestOperationCallsFor(r, "busy-chat"); len(calls) != 0 {
+				t.Fatalf("refused fresh segment reached the node: %+v", calls)
+			}
+
+			// The same busy conversation keeps the existing queued behavior when fresh_segment is omitted.
+			ordinary := freshSegmentSwitchToolCall(t, r.s, `{`+target+`}`)
+			if ordinary.BatchID == "" || ordinary.Items[0].Outcome != conversationSwitchQueued || ordinary.Items[0].FreshSegment {
+				t.Fatalf("ordinary busy switch no longer queues: %+v", ordinary)
+			}
+		})
+	}
+}
+
+func TestLogicalSummaryHasABoundedUTF8Page(t *testing.T) {
+	calls := 0
+	h, fallback, err := summarizeLogicalHandoff(t.Context(), logicalSummaryTestHandoff(), "", func(context.Context) (assistantwire.ModelCompleteResult, error) {
+		calls++
+		return assistantwire.ModelCompleteResult{Text: strings.Repeat("界", 5000)}, nil
+	})
+	if err != nil || fallback != "" || calls != 1 {
+		t.Fatalf("summary call: calls=%d fallback=%q err=%v", calls, fallback, err)
+	}
+	if len(h.Summary) > 12000 || !utf8.ValidString(h.Summary) || !h.Partial || !strings.HasSuffix(h.Summary, "…") {
+		t.Fatalf("over-page summary was not bounded and marked partial: bytes=%d runes=%d partial=%v", len(h.Summary), utf8.RuneCountInString(h.Summary), h.Partial)
+	}
+}
+
+func TestSegmentSummaryPromptNamesContinuityState(t *testing.T) {
+	for _, test := range []struct {
+		language string
+		want     []string
+	}{
+		{"en", []string{"open or in-flight work", "unresolved decisions or waits", "key file references"}},
+		{"", []string{"开放或进行中的工作", "未决决定或等待", "关键文件引用"}},
+		{"ja", []string{"未完了または進行中の作業", "未解決の決定事項や待機", "重要なファイル参照"}},
+	} {
+		text := prompts.RenderSegmentSummary(test.language)
+		for _, want := range test.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("language %q summary prompt lacks %q: %q", test.language, want, text)
+			}
+		}
+	}
+}

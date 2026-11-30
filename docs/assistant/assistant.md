@@ -3127,7 +3127,10 @@ The handoff summary never holds a switch up: `summarizeLogicalHandoff` makes one
 within `logicalSummaryTimeout` (20 seconds). When that model is paused, not set up, fails, returns nothing or does not
 answer in time, the switch goes on at once with the recent turns, the earlier summary if any, and the handoff marked
 partial, so the new session is told some history is missing. Waiting out a paused model used to keep switches
-`preparing` for hours while their conversations refused every message.
+`preparing` for hours while their conversations refused every message. The summary prompt names open or in-flight work,
+unresolved decisions or waits, tool evidence and key file references. Before the handoff is persisted, its summary is
+capped at 12,000 UTF-8 bytes; truncation is valid UTF-8, keeps the trailing ellipsis and marks the handoff partial.
+The existing recent-turn count and text bounds still apply independently.
 
 A switch that has not activated its target (`preparing`, `prepared`, or a preparation whose receipt stays unknown,
 `in_doubt` at the expected epoch) is bounded (#15317). Its retries keep the latest failure on the operation; 5 minutes
@@ -3142,7 +3145,14 @@ epoch fence with activation, so an activation that wins is left alone. Activated
 ambiguous input delivery are never timed out.
 
 The batch response distinguishes queued, switching, switched and refused items; one refusal does not cancel independent
-items. `restore_batch_id` creates a new, itself-restorable batch toward the original per-conversation settings rather
+items. A forward request with `fresh_segment: true` explicitly selects the handoff path even when every execution
+dimension is unchanged, including on `agy`. It prepares an empty new segment under the same public conversation. A fresh
+item requires strict idleness: active or starting work, a blocked turn, background work, queued input, running
+compaction or a pending interaction returns `refused` with `code: "busy"` instead of entering the ordinary busy queue.
+The per-item intent is durable, so `restore_batch_id` also makes a real handoff segment toward the saved before-image
+rather than turning a same-execution restore into an in-place pick. Omitting `fresh_segment` preserves the ordinary
+classifier and queue behavior.
+`restore_batch_id` creates a new, itself-restorable batch toward the original per-conversation settings rather
 than a global default. It only includes completed items whose current epoch and execution still match that batch's
 target. An item still `switching` whose operation has not activated is restored by cancelling that operation instead:
 only while the conversation is at the item's expected epoch, on its saved before-image, with the operation's source

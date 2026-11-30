@@ -1,6 +1,6 @@
 {
   "name": "conversations_switch",
-  "description": "Switch Assistant chats' runtime/channel/model (or launcher); preview unless confirmed. Busy chats switch at turn end. Returns a batch ID: `restore_batch_id` restores it, `batch_id` reads status.",
+  "description": "Preview switches. `fresh_segment` makes a clean same-execution segment when idle; non-idle refuses `busy`. Ordinary busy chats wait. Returns batch/restore IDs.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -33,6 +33,9 @@
       },
       "permission_mode": {
         "type": "string"
+      },
+      "fresh_segment": {
+        "type": "boolean"
       },
       "preview": {
         "type": "boolean"

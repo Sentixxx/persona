@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -404,14 +405,14 @@ func TestLogicalHandoffSummaryFallsBackAtOnce(t *testing.T) {
 		}, "did not answer"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := 0
+			var calls atomic.Int32 // The callback can finish concurrently with the timeout fallback.
 			began := time.Now()
 			out, fallback, err := summarizeLogicalHandoff(t.Context(), logicalSummaryTestHandoff(), "fake earlier summary", func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
-				calls++
+				calls.Add(1)
 				return tt.run(ctx)
 			})
-			if err != nil || calls != 1 || !strings.Contains(fallback, tt.want) {
-				t.Fatalf("the switch must go on without the model after one call: calls=%d fallback=%q err=%v", calls, fallback, err)
+			if err != nil || calls.Load() != 1 || !strings.Contains(fallback, tt.want) {
+				t.Fatalf("the switch must go on without the model after one call: calls=%d fallback=%q err=%v", calls.Load(), fallback, err)
 			}
 			if time.Since(began) > 5*time.Second {
 				t.Fatalf("the fallback waited %s", time.Since(began))

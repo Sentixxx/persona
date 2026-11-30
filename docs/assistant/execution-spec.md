@@ -266,6 +266,12 @@ leaves is the one it ran on (`epochAfter`); only a `handoff` begins the next epo
 compare executions as the declarations read them (`sameExecutionNow`): a session row's wire model (`g-xhigh`) and a
 kept canonical target (`g` at `xhigh`) are the same execution.
 
+A forward `conversations_switch` item with `fresh_segment: true` explicitly overrides that unchanged-execution result
+to `handoff`: the caller wants a clean new segment, not a model pick. Fresh items refuse non-idle conversations with
+`code: "busy"` instead of waiting in the ordinary queue. The intent stays on the durable item, so restoring that batch
+also starts a real segment toward the before-image. The default classification of every request without the flag is
+unchanged.
+
 A computer keys its processes by what they were started with. The hub sends each managed launcher a `proc_rev`
 beside its `rev`: everything `rev` follows except the model list (`storedLauncher.procRev`), so editing a channel's
 models restarts nothing, while a rotated key or another address restarts only the processes on it. A node keeps a
