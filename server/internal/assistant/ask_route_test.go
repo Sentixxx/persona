@@ -25,6 +25,13 @@ type routeEnv struct {
 
 func newRouteEnv(t *testing.T, st Store, leaders bool) *routeEnv {
 	t.Helper()
+	return newRouteEnvWith(t, st, leaders, nil)
+}
+
+// newRouteEnvWith is newRouteEnv with server's first session list (conv1, lead1) changed by server before anything
+// reads it: a background sessions pass can read the list, then act on it after the test has moved on (#18868).
+func newRouteEnvWith(t *testing.T, st Store, leaders bool, server func(convs []proto.Session)) *routeEnv {
+	t.Helper()
 	old := askHoldFor
 	t.Cleanup(func() { askHoldFor = old }) // after the fleet drains below (Cleanup is LIFO), never beside a late digest
 	var ft *fleetTest
@@ -43,6 +50,9 @@ func newRouteEnv(t *testing.T, st Store, leaders bool) *routeEnv {
 	ft.d.add("server", "Server")
 	convs := []proto.Session{{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
 		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}}
+	if server != nil {
+		server(convs)
+	}
 	ft.sessions("server", convs...)
 	f.setSessions("server", convs...)
 	agents := []proto.Session{

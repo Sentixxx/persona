@@ -291,7 +291,10 @@ func TestInternalAskUserAcceptsAnswerItems(t *testing.T) {
 
 // A supervising conversation's own terminal card is an internal card and takes the same structured input.
 func TestInternalScreenAcceptsAnswerItems(t *testing.T) {
-	e := newRouteEnv(t, nil, true)
+	// lead1 is listed as blocked on its dialog from the first list on, so a background syncScreenInteractions pass (the
+	// origins backfill republishes server's sessions) sees a live screen dialog, not a stale card for an idle session
+	// (#18868), whichever list it read.
+	e := newRouteEnvWith(t, nil, true, func(convs []proto.Session) { convs[1].Status = proto.StatusBlocked })
 	ix := commandScreen("ix_internal_structured_screen", "lead1")
 	ix.MachineID = "server"
 	answered := e.raise(ix)
