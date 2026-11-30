@@ -35,8 +35,8 @@ def register(d):
         _wr_todo("twr_reply", "Confirm conference venue booking", 12,
                  wait={
                      "kind": "person_reply",
-                     "waiting_on": "Alex Chen",
-                     "reason": "Waiting for Alex Chen to confirm room availability and catering quote",
+                     "waiting_on": "Alex Rivera",
+                     "reason": "Waiting for Alex Rivera to confirm room availability and catering quote",
                      "wake_condition": "Alex replies in the booking email thread",
                      "until": hub.ago(hours=-30),
                      "since": hub.ago(hours=3),

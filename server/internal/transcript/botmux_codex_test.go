@@ -27,7 +27,7 @@ func codexBotmuxLines(t *testing.T, command, output string) []string {
 		}
 		return string(b)
 	}
-	wrapper := "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nsummarize the cart fields\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_owner\" name=\"Alex Chen\" />"
+	wrapper := "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nsummarize the cart fields\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_owner\" name=\"Alex Rivera\" />"
 	args := marshal(map[string]any{"cmd": command, "workdir": "/r/fake", "yield_time_ms": 30000})
 	return []string{
 		codexTestSession,
@@ -56,7 +56,7 @@ func codexBotmuxTurn(replies ...BotmuxTurnReply) []BotmuxTurn {
 	return []BotmuxTurn{{
 		TurnID: "t1", Seq: 1,
 		Inbound: []BotmuxTurnInbound{{MessageID: "om_example_in", Text: "summarize the cart fields", Via: "lark",
-			Sender: &BotmuxTurnSender{Type: "user", OpenID: "ou_example_owner", Name: "Alex Chen"}}},
+			Sender: &BotmuxTurnSender{Type: "user", OpenID: "ou_example_owner", Name: "Alex Rivera"}}},
 		Replies: replies,
 		Anchor:  &BotmuxTurnAnchor{CLIID: "codex", CLIEntryID: codexBotmuxUserID},
 	}}

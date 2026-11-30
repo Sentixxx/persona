@@ -123,11 +123,11 @@ func TestSharedBlockersNormalizationFilteringAndDeterministicOrder(t *testing.T)
 	// 2 open tasks share a pure external target (whitespace + casing normalization).
 	target1 := parkedFact("todo_tgt_2", true, &ParkEvidence{
 		Kind:   "person_reply",
-		Target: "  Alice   Chen  ",
+		Target: "  Alice   Rivera  ",
 	})
 	target2 := parkedFact("todo_tgt_1", true, &ParkEvidence{
 		Kind:   "person_reply",
-		Target: "alice chen",
+		Target: "alice rivera",
 	})
 
 	// Singletons must not be aggregated (including 1 open + 1 closed on the same PR).
@@ -173,9 +173,9 @@ func TestSharedBlockersNormalizationFilteringAndDeterministicOrder(t *testing.T)
 			Count:   2,
 		},
 		{
-			Key:     "target:alice chen",
+			Key:     "target:alice rivera",
 			Kind:    assistantwire.TodoSharedBlockerKindExternalTarget,
-			Label:   "Alice Chen",
+			Label:   "Alice Rivera",
 			TodoIds: []wireids.TodoID{"todo_tgt_1", "todo_tgt_2"},
 			Count:   2,
 		},

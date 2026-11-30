@@ -36,7 +36,7 @@ const speakersEditPath = `/recordings/${id}/speakers`;
 const MINOR_SEC = 20.0;
 const EPS = 1e-9;
 
-// Synthetic copy per language (strictly invented names: Ada, Grace, Bo, Chen).
+// Synthetic copy per language (strictly invented names: Ada, Grace, Bo, Rivera).
 const WORDS = {
   "zh-Hans": {
     title: "导出方案评审 · 发言人示例",
@@ -102,7 +102,7 @@ const WORDS = {
         at: 900,
         positions: [
           { stance: "默认开启，便于回顾决定", at: 900, speaker: "s2" },
-          { stance: "默认关闭，减少未订阅打扰", at: 1050, speaker: "s3", speaker_unsure: true, who: "Chen" },
+          { stance: "默认关闭，减少未订阅打扰", at: 1050, speaker: "s3", speaker_unsure: true, who: "Rivera" },
         ],
       },
     ],
@@ -173,7 +173,7 @@ const WORDS = {
         at: 900,
         positions: [
           { stance: "Default on so people see the recap", at: 900, speaker: "s2" },
-          { stance: "Default off to avoid unsolicited email", at: 1050, speaker: "s3", speaker_unsure: true, who: "Chen" },
+          { stance: "Default off to avoid unsolicited email", at: 1050, speaker: "s3", speaker_unsure: true, who: "Rivera" },
         ],
       },
     ],
@@ -244,7 +244,7 @@ const WORDS = {
         at: 900,
         positions: [
           { stance: "既定でオンにして決定事項を振り返りやすくする", at: 900, speaker: "s2" },
-          { stance: "既定でオフにして通知過多を避ける", at: 1050, speaker: "s3", speaker_unsure: true, who: "Chen" },
+          { stance: "既定でオフにして通知過多を避ける", at: 1050, speaker: "s3", speaker_unsure: true, who: "Rivera" },
         ],
       },
     ],
@@ -317,7 +317,7 @@ function buildDetail(lang, mode = "ready", { reason = "too_long", readOnly = fal
       title: w.title,
       when: "2026-11-10 14:00–14:30",
       where: w.where,
-      attendees: ["Ada", "Grace", "Bo", "Chen"],
+      attendees: ["Ada", "Grace", "Bo", "Rivera"],
       points: all.filter((b) => !b.decision).map((b) => ({ text: b.text, at: b.at })),
       decisions: all.filter((b) => b.decision).map((b) => ({ text: b.text, at: b.at })),
       actions: structuredClone(w.actions),
@@ -348,7 +348,7 @@ function buildDetail(lang, mode = "ready", { reason = "too_long", readOnly = fal
       quality: mode === "low" ? "low" : "ok",
       source: "hub",
       people: basePeople().map((p) => (mode === "trimmed" ? { ...p, samples: undefined } : p)),
-      candidates: ["Ada", "Grace", "Bo", "Chen"],
+      candidates: ["Ada", "Grace", "Bo", "Rivera"],
       spans: mode === "trimmed" ? [] : [[120, 420, "s1"], [510, 590, "s2"], [780, 840, "s3"], [1200, 1209, "s4"]],
       covered: mode === "trimmed" ? [] : [[0, 1800]],
       trimmed: mode === "trimmed",

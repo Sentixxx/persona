@@ -76,7 +76,7 @@ func TestBotmuxMessageTrustsOnlyTopLevelTask(t *testing.T) {
 // mis-decorated), and DecorateBotmux + FoldWork populates the user line and completed `botmux send` replies.
 func TestBotmuxParseAndFold(t *testing.T) {
 	lines := []string{
-		`{"type":"user","uuid":"u1","timestamp":"2026-11-19T01:00:00Z","message":{"role":"user","content":"<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nship it\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Chen\" />"}}`,
+		`{"type":"user","uuid":"u1","timestamp":"2026-11-19T01:00:00Z","message":{"role":"user","content":"<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nship it\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Rivera\" />"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-11-19T01:00:01Z","message":{"role":"assistant","id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./..."}}]}}`,
 		`{"type":"user","uuid":"r1","timestamp":"2026-11-19T01:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`,
 		`{"type":"assistant","uuid":"a2","timestamp":"2026-11-19T01:00:03Z","message":{"role":"assistant","id":"m2","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"botmux send --response-kind final 'shipped'"}}]}}`,
@@ -97,7 +97,7 @@ func TestBotmuxParseAndFold(t *testing.T) {
 	}
 	items = DecorateBotmux(items)
 	user := items[0]
-	if user.Botmux == nil || user.Botmux.Text != "ship it" || user.Botmux.Sender != "Alex Chen" {
+	if user.Botmux == nil || user.Botmux.Text != "ship it" || user.Botmux.Sender != "Alex Rivera" {
 		t.Fatalf("user botmux = %+v", user.Botmux)
 	}
 	if user.Text == "ship it" {

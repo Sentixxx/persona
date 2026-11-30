@@ -12,9 +12,9 @@ import { SegmentView } from "./SegmentView";
 
 // A botmux session's exchange as the node sends it (docs/protocol/protocol.md "BotMux messages"): the message with
 // botmux's blocks, and the `botmux send` call that answered it in Lark.
-const raw = "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nship it\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Chen\" />";
+const raw = "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nship it\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Rivera\" />";
 const items: Item[] = [
-  { id: "u1#0", seq: 1, role: "user", kind: "text", text: raw, botmux: { kind: "message", text: "ship it", sender: "Alex Chen", sender_type: "user" } },
+  { id: "u1#0", seq: 1, role: "user", kind: "text", text: raw, botmux: { kind: "message", text: "ship it", sender: "Alex Rivera", sender_type: "user" } },
   { id: "a1#0", seq: 2, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "t1", tool_input: { command: "botmux send --response-kind final 'shipped v2'" }, botmux: { kind: "reply", text: "shipped v2", final: true } },
   { id: "r1#0", seq: 3, role: "user", kind: "tool_result", tool_use_id: "t1", text: "{\"ok\":true}" },
 ];
@@ -40,7 +40,7 @@ describe("botmux sessions in the chat", () => {
     const html = await render();
     expect(html).toContain('data-botmux-message="message"');
     expect(html).toContain("ship it");
-    expect(html).toContain("Alex Chen");
+    expect(html).toContain("Alex Rivera");
     expect(html).not.toContain("&lt;user_message&gt;");
     expect(html).toContain("data-botmux-original");
     expect(html).toContain("data-botmux-reply");

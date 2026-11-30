@@ -3,8 +3,8 @@ import { botmuxReplies, botmuxTags, decodedUser } from "./botmux";
 import type { Step, UserMessage } from "./turns";
 import type { Item } from "./types";
 
-const raw = "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nship it\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Chen\" />";
-const item: Item = { id: "u1#0", seq: 1, role: "user", kind: "text", text: raw, botmux: { kind: "message", text: "ship it", sender: "Alex Chen", sender_type: "user", quoted: true, attachments: 2, mentions: ["Review Bot"] } };
+const raw = "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nship it\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Rivera\" />";
+const item: Item = { id: "u1#0", seq: 1, role: "user", kind: "text", text: raw, botmux: { kind: "message", text: "ship it", sender: "Alex Rivera", sender_type: "user", quoted: true, attachments: 2, mentions: ["Review Bot"] } };
 const msg: UserMessage = { id: "u1#0", text: raw, images: [], contexts: [], rawInput: [item], botmux: item.botmux };
 
 describe("decodedUser", () => {
@@ -19,7 +19,7 @@ describe("decodedUser", () => {
 
 describe("botmuxTags", () => {
   it("names the sender and the facts, mentions last (the tests read zh-Hans)", () => {
-    expect(botmuxTags(item.botmux!)).toEqual(["Alex Chen", "引用了消息", "2 个附件", "@Review Bot"]);
+    expect(botmuxTags(item.botmux!)).toEqual(["Alex Rivera", "引用了消息", "2 个附件", "@Review Bot"]);
   });
   it("says a trigger came from Persona and a reply went to Lark", () => {
     expect(botmuxTags({ kind: "trigger", text: "go", source: "Persona" })).toEqual(["从 Persona 发送"]);

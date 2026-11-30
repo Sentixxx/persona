@@ -5,11 +5,11 @@
     {
       "name": "first_turn_in_topic",
       "description": "First turn: the topic hint line, sender, mentions and the bot roster.",
-      "text": "<user_message>\n[本条是话题内的回复，此话题在你之前已有前情消息（话题根 + 可能的其它回复），你没有留存。需要这些前情时用 `botmux history` 查看（默认读本话题；用 `--limit` 控制条数，`botmux quoted <消息id>` 取某条的附件）。]\n帮我看下这个构建为什么失败了\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Chen\" email=\"alex@example.com\" />\n\n<mentions>\n  <mention name=\"Review Bot\" open_id=\"ou_example_bot\" />\n</mentions>\n\n<available_bots hint=\"可 @ 协作\" count=\"2\">\n群里有 2 个可协作 bot：Review Bot、Docs Bot。\n</available_bots>",
+      "text": "<user_message>\n[本条是话题内的回复，此话题在你之前已有前情消息（话题根 + 可能的其它回复），你没有留存。需要这些前情时用 `botmux history` 查看（默认读本话题；用 `--limit` 控制条数，`botmux quoted <消息id>` 取某条的附件）。]\n帮我看下这个构建为什么失败了\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Rivera\" email=\"alex@example.com\" />\n\n<mentions>\n  <mention name=\"Review Bot\" open_id=\"ou_example_bot\" />\n</mentions>\n\n<available_bots hint=\"可 @ 协作\" count=\"2\">\n群里有 2 个可协作 bot：Review Bot、Docs Bot。\n</available_bots>",
       "want": {
         "kind": "message",
         "text": "帮我看下这个构建为什么失败了",
-        "sender": "Alex Chen",
+        "sender": "Alex Rivera",
         "sender_type": "user",
         "topic_context": true,
         "mentions": [
@@ -20,11 +20,11 @@
     {
       "name": "follow_up_in_thread",
       "description": "A follow-up: reminder first, then the words, sender, location and mentions.",
-      "text": "<botmux_reminder>发给你的消息至少 botmux send 回应一次,别沉默;发什么、发几条你自己判断。只有根本不是发给你的消息才让 final 只输出 BOTMUX_NOTHING_TO_SEND</botmux_reminder>\n\n<message_location message_id=\"om_example_102\" placement=\"thread\" root_message_id=\"om_example_100\" />\n\n<user_message>\n好的，那就先回滚\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Chen\" email=\"alex@example.com\" />\n\n<mentions>\n  <mention name=\"Review Bot\" open_id=\"ou_example_bot\" />\n</mentions>",
+      "text": "<botmux_reminder>发给你的消息至少 botmux send 回应一次,别沉默;发什么、发几条你自己判断。只有根本不是发给你的消息才让 final 只输出 BOTMUX_NOTHING_TO_SEND</botmux_reminder>\n\n<message_location message_id=\"om_example_102\" placement=\"thread\" root_message_id=\"om_example_100\" />\n\n<user_message>\n好的，那就先回滚\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Rivera\" email=\"alex@example.com\" />\n\n<mentions>\n  <mention name=\"Review Bot\" open_id=\"ou_example_bot\" />\n</mentions>",
       "want": {
         "kind": "message",
         "text": "好的，那就先回滚",
-        "sender": "Alex Chen",
+        "sender": "Alex Rivera",
         "sender_type": "user",
         "thread": true,
         "mentions": [
@@ -48,11 +48,11 @@
     {
       "name": "merged_follow_ups",
       "description": "Messages buffered before the session started are one body, blank-line separated.",
-      "text": "<session_id>example-session</session_id>\n\n<user_message>\n第一条\n\n第二条补充\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Chen\" email=\"alex@example.com\" />",
+      "text": "<session_id>example-session</session_id>\n\n<user_message>\n第一条\n\n第二条补充\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Rivera\" email=\"alex@example.com\" />",
       "want": {
         "kind": "message",
         "text": "第一条\n\n第二条补充",
-        "sender": "Alex Chen",
+        "sender": "Alex Rivera",
         "sender_type": "user"
       }
     },
@@ -131,7 +131,7 @@
     {
       "name": "follow_up_with_speakers",
       "description": "BotMux 3.59.20: a follow-up with several speakers in the turn carries a <botmux_credentials> block.",
-      "text": "<botmux_reminder>发给你的消息至少 botmux send 回应一次,别沉默;发什么、发几条你自己判断。只有根本不是发给你的消息才让 final 只输出 BOTMUX_NOTHING_TO_SEND</botmux_reminder>\n\n<botmux_credentials>\n  本轮有多人发言：Alex Chen (ou_example_alex), Sam Lee (ou_example_sam)。受管命令默认以发起本轮的人的身份运行。\n</botmux_credentials>\n\n<message_location message_id=\"om_example_202\" placement=\"thread\" root_message_id=\"om_example_200\" />\n\n<user_message>\n我也同意，合吧\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_sam\" name=\"Sam Lee\" email=\"sam@example.com\" />",
+      "text": "<botmux_reminder>发给你的消息至少 botmux send 回应一次,别沉默;发什么、发几条你自己判断。只有根本不是发给你的消息才让 final 只输出 BOTMUX_NOTHING_TO_SEND</botmux_reminder>\n\n<botmux_credentials>\n  本轮有多人发言：Alex Rivera (ou_example_alex), Sam Lee (ou_example_sam)。受管命令默认以发起本轮的人的身份运行。\n</botmux_credentials>\n\n<message_location message_id=\"om_example_202\" placement=\"thread\" root_message_id=\"om_example_200\" />\n\n<user_message>\n我也同意，合吧\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_sam\" name=\"Sam Lee\" email=\"sam@example.com\" />",
       "want": {
         "kind": "message",
         "text": "我也同意，合吧",
@@ -143,11 +143,11 @@
     {
       "name": "compact_first_turn",
       "description": "BotMux 3.59.20's compact first-turn wrapper (TraeX RPC sessions): a skill index block and escaped role text before the words.",
-      "text": "<role context=\"group\" chat_id=\"oc_example_1\">\nYou review pull requests for this group. &lt;b&gt;Be brief.&lt;/b&gt;\n</role>\n\n<botmux_builtin_skills>\n  <instruction>Trigger index; run `botmux skill show &lt;name&gt;` before using a matching skill.</instruction>\n  <skill name=\"example-skill\" trigger=\"when asked for an example\" />\n</botmux_builtin_skills>\n\n<message_location message_id=\"om_example_301\" placement=\"chat\" />\n\n<user_message>\nreview the latest PR please\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Chen\" />",
+      "text": "<role context=\"group\" chat_id=\"oc_example_1\">\nYou review pull requests for this group. &lt;b&gt;Be brief.&lt;/b&gt;\n</role>\n\n<botmux_builtin_skills>\n  <instruction>Trigger index; run `botmux skill show &lt;name&gt;` before using a matching skill.</instruction>\n  <skill name=\"example-skill\" trigger=\"when asked for an example\" />\n</botmux_builtin_skills>\n\n<message_location message_id=\"om_example_301\" placement=\"chat\" />\n\n<user_message>\nreview the latest PR please\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Rivera\" />",
       "want": {
         "kind": "message",
         "text": "review the latest PR please",
-        "sender": "Alex Chen",
+        "sender": "Alex Rivera",
         "sender_type": "user"
       }
     },
@@ -160,11 +160,11 @@
     {
       "name": "first_turn_nested_routing",
       "description": "A first turn whose routing and identity blocks hold child tags (and quote a sender tag as an example): blocks end at their own closing tag, and facts come from the top-level <sender />.",
-      "text": "<botmux_routing>\n你运行在飞书（Lark）话题里，用户看不到终端输出，回复用 `botmux send`。\n<routing_rules>\n  <rule>别人的消息会带 &lt;sender /&gt;，例如 <sender type=\"user\" name=\"Example\" />。</rule>\n</routing_rules>\n</botmux_routing>\n\n<identity>\n<name>Review Bot</name>\n<open_id>ou_example_bot</open_id>\n</identity>\n\n<session_id>example-session</session_id>\n\n<message_location message_id=\"om_example_401\" placement=\"chat\" />\n\n<user_message>\n帮我跑一下发布前检查\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Chen\" />\n\n<available_bots hint=\"可 @ 协作\" count=\"1\">\n  <bot name=\"Docs Bot\" open_id=\"ou_example_docs\" />\n</available_bots>",
+      "text": "<botmux_routing>\n你运行在飞书（Lark）话题里，用户看不到终端输出，回复用 `botmux send`。\n<routing_rules>\n  <rule>别人的消息会带 &lt;sender /&gt;，例如 <sender type=\"user\" name=\"Example\" />。</rule>\n</routing_rules>\n</botmux_routing>\n\n<identity>\n<name>Review Bot</name>\n<open_id>ou_example_bot</open_id>\n</identity>\n\n<session_id>example-session</session_id>\n\n<message_location message_id=\"om_example_401\" placement=\"chat\" />\n\n<user_message>\n帮我跑一下发布前检查\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_alex\" name=\"Alex Rivera\" />\n\n<available_bots hint=\"可 @ 协作\" count=\"1\">\n  <bot name=\"Docs Bot\" open_id=\"ou_example_docs\" />\n</available_bots>",
       "want": {
         "kind": "message",
         "text": "帮我跑一下发布前检查",
-        "sender": "Alex Chen",
+        "sender": "Alex Rivera",
         "sender_type": "user"
       }
     }
@@ -181,17 +181,26 @@
     {
       "name": "inline_comment",
       "command": "botmux send 'done' # notify Lark",
-      "want": { "kind": "reply", "text": "done" }
+      "want": {
+        "kind": "reply",
+        "text": "done"
+      }
     },
     {
       "name": "literal_hashes",
       "command": "# prepare reply\nbotmux send done#1 '#quoted' \\#escaped # ignored",
-      "want": { "kind": "reply", "text": "done#1 #quoted #escaped" }
+      "want": {
+        "kind": "reply",
+        "text": "done#1 #quoted #escaped"
+      }
     },
     {
       "name": "heredoc_comment_and_literal_hash",
       "command": "botmux send <<'EOF' # send heading\n# Heading\nEOF",
-      "want": { "kind": "reply", "text": "# Heading" }
+      "want": {
+        "kind": "reply",
+        "text": "# Heading"
+      }
     },
     {
       "name": "compound_sends",
@@ -519,7 +528,7 @@
                 "sender": {
                   "type": "user",
                   "openId": "ou_example_owner",
-                  "name": "Alex Chen"
+                  "name": "Alex Rivera"
                 },
                 "via": "lark",
                 "quotedMessageId": "om_example_prev",
@@ -566,7 +575,7 @@
             ],
             "anchor": {
               "cliId": "claude-code",
-              "inputSha256": "ea10289baf1c524b0692df0b64dd860a26828b40f1a25536c8f6fdb58f3b1d97"
+              "inputSha256": "2c88b5d1cb3c1f2655cf7b4dc3e91e007b38d1f1978d030fb74eca114c5d61a2"
             }
           }
         ]
@@ -578,7 +587,7 @@
           "seq": 1,
           "role": "user",
           "kind": "text",
-          "text": "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nplease ship v2\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_owner\" name=\"Alex Chen\" />"
+          "text": "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nplease ship v2\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_owner\" name=\"Alex Rivera\" />"
         },
         {
           "id": "a1#0",
@@ -623,7 +632,7 @@
         {
           "kind": "message",
           "text": "please ship v2",
-          "sender": "Alex Chen",
+          "sender": "Alex Rivera",
           "sender_type": "user",
           "quoted": true,
           "thread": true,
@@ -735,7 +744,7 @@
                 "sender": {
                   "type": "user",
                   "openId": "ou_example_owner",
-                  "name": "Alex Chen"
+                  "name": "Alex Rivera"
                 },
                 "via": "owner_actor",
                 "placement": {
@@ -754,7 +763,7 @@
             ],
             "anchor": {
               "cliId": "claude-code",
-              "inputSha256": "74026594ac9333373d7171ee19589555663201940dcd29115016d3a1be106d45"
+              "inputSha256": "203eceea1145a941ccf740a354e63afdc6f7a018c4d3b90bff86ed1b32dcb2ef"
             }
           }
         ]
@@ -792,7 +801,7 @@
           "seq": 4,
           "role": "user",
           "kind": "text",
-          "text": "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nfollow up as owner\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_owner\" name=\"Alex Chen\" /><message_location placement=\"thread\" />"
+          "text": "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nfollow up as owner\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_owner\" name=\"Alex Rivera\" /><message_location placement=\"thread\" />"
         },
         {
           "id": "a_new#0",
@@ -830,7 +839,7 @@
         {
           "kind": "message",
           "text": "follow up as owner",
-          "sender": "Alex Chen",
+          "sender": "Alex Rivera",
           "sender_type": "user",
           "thread": true
         },
@@ -911,7 +920,7 @@
                 "sender": {
                   "type": "user",
                   "openId": "ou_example_owner",
-                  "name": "Alex Chen"
+                  "name": "Alex Rivera"
                 },
                 "via": "lark"
               }
@@ -937,7 +946,7 @@
           "seq": 1,
           "role": "user",
           "kind": "text",
-          "text": "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nsummarize the cart fields\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_owner\" name=\"Alex Chen\" />"
+          "text": "<botmux_reminder>reply with botmux send</botmux_reminder>\n\n<user_message>\nsummarize the cart fields\n</user_message>\n\n<sender type=\"user\" open_id=\"ou_example_owner\" name=\"Alex Rivera\" />"
         },
         {
           "id": "a_card#0",
@@ -970,7 +979,7 @@
         {
           "kind": "message",
           "text": "summarize the cart fields",
-          "sender": "Alex Chen",
+          "sender": "Alex Rivera",
           "sender_type": "user"
         },
         {
