@@ -125,6 +125,7 @@ describe.each(["agents", "assistant"] as const)("%s: the timeline", (style) => {
     draw(seg(running), true, style);
     expect(groupsShown()).toHaveLength(1);
     expect(title(outer())).toContain("正在工作…");
+    expect(head(outer()).querySelector("[data-work-elapsed]")).not.toBeNull();
     expect(head(outer()).getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-latest-text]")?.textContent).toContain("Checking once more.");
     tap(head(outer()));

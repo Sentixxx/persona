@@ -234,6 +234,8 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [foldKey, expandFold, attempt]);
   const compactHeader = !p.nested && !g.live;
+  const hasLiveClock = !p.nested && g.live && g.startedAt !== undefined;
+  const inlineElapsed = hasLiveClock && !p.hideClock;
   const disclosure = opens && <Icon name="chevronRight" size={14} stroke={2.2} className="shrink-0 text-tool-ink transition-transform duration-150 motion-reduce:transition-none" style={{ transform: open ? "rotate(90deg)" : "none" }} />;
   const leadingIcon = p.nested && actions.text && actions.icon
     ? <Icon name={actions.icon} size={14} />
@@ -258,16 +260,20 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
         className={cx("flex w-full min-w-0 items-center gap-1.5 py-[2px] text-left select-none [@media(pointer:coarse)]:-my-[7.5px] [@media(pointer:coarse)]:min-h-10", opens ? "cursor-pointer transition-opacity hover:opacity-80" : "cursor-default")}
       >
         {!compactHeader && leadingIcon && <span className="inline-flex h-[1lh] shrink-0 items-center text-tool-ink">{leadingIcon}</span>}
-        <span className={cx("translate-y-[1px] text-[length:var(--chat-secondary)] text-tool-ink", compactHeader || !summary ? "min-w-0 truncate" : "shrink-0")}>{heading}</span>
+        <span className={cx("translate-y-[1px] text-[length:var(--chat-secondary)] text-tool-ink", compactHeader || (!inlineElapsed && !summary) ? "min-w-0 truncate" : "shrink-0")}>{heading}</span>
         {compactHeader && disclosure}
         {summary && (
           <span className="min-w-0 translate-y-[1px] truncate text-[length:var(--chat-secondary)] text-ink-3" data-work-summary>
             · {summary}
           </span>
         )}
-        {(loading || (!p.nested && g.live && g.startedAt !== undefined)) && <span className="flex-1" />}
         {loading && <Spinner size={11} />}
-        {!p.nested && g.live && g.startedAt !== undefined && (p.hideClock ? <LiveClockPresence /> : <Elapsed since={g.startedAt} />)}
+        {hasLiveClock && (p.hideClock ? <LiveClockPresence /> : (
+          <>
+            <span className="shrink-0 translate-y-[1px] text-[length:var(--chat-secondary)] text-ink-3" aria-hidden="true">·</span>
+            <Elapsed since={g.startedAt!} />
+          </>
+        ))}
         {!compactHeader && disclosure}
       </button>
       {open && failed && !loading && (
@@ -510,5 +516,5 @@ function Elapsed({ since }: { since: number }) {
     count?.(1);
     return () => count?.(-1);
   }, [count]);
-  return <span data-work-elapsed className="shrink-0 font-mono text-[12px] text-tool-ink tabular-nums">{workDuration(Math.max(0, now - since))}</span>;
+  return <span data-work-elapsed className="shrink-0 translate-y-[1px] font-mono text-[12px] text-tool-ink tabular-nums">{workDuration(Math.max(0, now - since))}</span>;
 }
