@@ -23,8 +23,8 @@ func (s *Service) decorateWork(mid string, sess *proto.Session, asking map[strin
 	on := r.workOn
 	reported, ok := r.work[[2]string{mid, sess.SessionID}]
 	r.mu.RUnlock()
-	if !on && !(ok && transientPending(reported) && sess.Status != proto.StatusWorking && sameTurn(*sess, reported.TurnAt)) {
-		return // the triage off: only a "Continue" on its way after a transient error is told (transient_retry, #3208)
+	if !on && !(ok && transientReported(reported) && sess.Status != proto.StatusWorking && sameTurn(*sess, reported.TurnAt)) {
+		return // the triage off: only mechanical retry states are reported
 	}
 	var e *proto.WorkState
 	if ok {
@@ -155,9 +155,9 @@ func selfWakes(w *proto.WorkState) bool {
 	return managerWaits(w) && w.WakeAt == nil
 }
 
-// transientPending: w is a transient model error whose "Continue" the manager sends by itself (wake_at).
-func transientPending(w proto.WorkState) bool {
-	return w.Phase == proto.WorkBlocked && w.On == proto.WaitTransient && w.WakeAt != nil
+// transientReported is a pending continuation or a transient failure with a retry budget to report.
+func transientReported(w proto.WorkState) bool {
+	return w.Phase == proto.WorkBlocked && w.On == proto.WaitTransient && !w.Deferred && w.RetiredAt == nil && (w.WakeAt != nil || w.Max > 0)
 }
 
 // wakeGrace is how late a reported wake may be and still count: the Agents business sends what is due within its

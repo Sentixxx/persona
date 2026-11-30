@@ -16,16 +16,22 @@ func TestTemporaryModelContinuation(t *testing.T) {
 			name = "assistant"
 		}
 		t.Run(name, func(t *testing.T) {
-			s, f := transientService(t)
-			for i := 0; i < 12; i++ {
+			s, f := modelRetryService(t)
+			for i := 0; i <= 4; i++ {
 				c := apiErrorTurn("s1", "API Error: 503 Service Unavailable")
 				c.Assistant = main
 				c.UpdatedAt = turnEnd.Add(time.Duration(i) * time.Minute)
 				f.setSessions("box", c)
 				triage(t, s, "s1")
 				e := entryOf(t, s, "s1")
-				if e.Work.On != proto.WaitTransient || e.WakeAt == nil || e.Work.Max != 0 {
-					t.Fatalf("attempt %d did not remain scheduled without a limit: %+v", i, e)
+				if i == 4 {
+					if e.WakeAt != nil || e.Work.WakeAt != nil || e.Work.Attempts != 4 || e.Work.Max != 4 {
+						t.Fatalf("retry budget did not stop the session: %+v", e)
+					}
+					break
+				}
+				if e.Work.On != proto.WaitTransient || e.WakeAt == nil || e.Work.Max != 4 {
+					t.Fatalf("attempt %d was not scheduled within the budget: %+v", i, e)
 				}
 				s.workTick(context.Background(), *e.WakeAt)
 				s.workTick(context.Background(), *e.WakeAt)

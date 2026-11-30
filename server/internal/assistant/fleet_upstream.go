@@ -9,13 +9,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ---- consecutive upstream 5xx / account-pool exhaustion visibility (#13372) ----
+// ---- consecutive gateway and upstream failure visibility (#13372) ----
 //
-// A single non-pool-exhaustion 5xx failure stays unmarked so normal transient retries run quietly. Explicit upstream
+// A single gateway or upstream failure stays unmarked so normal transient retries run quietly. Explicit upstream
 // account-pool exhaustion (modelretry.AccountExhausted) marks TurnErrorUpstreamUnavailable immediately; otherwise >= 2
-// consecutive failed turns of upstream 5xx errors with no substantive assistant work in between mark it. Nodes compute
-// the authoritative streak from Claude Code and Codex transcripts (surviving hub restarts); the hub keeps a bounded
-// fallback book over observed stopped rows for rolling upgrades and non-transcript sessions.
+// consecutive failures with no substantive assistant work in between mark it. Nodes compute the upstream 5xx streak
+// from Claude Code and Codex transcripts (surviving hub restarts). The hub also tracks gateway timeouts and connection
+// failures in its bounded book of observed stopped rows.
 
 const (
 	upstreamStallAfter = 2
@@ -55,9 +55,8 @@ func (u upstreamStreak) holdsRow(c proto.Session) bool {
 	return u.sameErrorText(c)
 }
 
-// upstreamServerFailure returns the turn's upstream 5xx/pool-exhaustion error text when c carries one, and false when
-// the turn succeeded or failed for another reason (auth, sign-in, 429/usage limit, tool search, unrecoverable, silent).
-func upstreamServerFailure(c proto.Session) (string, bool) {
+// gatewayOrUpstreamTurnFailure returns the turn's gateway or upstream error, including an exhausted account pool.
+func gatewayOrUpstreamTurnFailure(c proto.Session) (string, bool) {
 	if proto.SilentTurnKind(c.TurnErrorKind) || c.TurnErrorKind == proto.TurnErrorUsageLimit ||
 		c.TurnErrorKind == proto.TurnErrorUnrecoverable {
 		return "", false
@@ -68,16 +67,16 @@ func upstreamServerFailure(c proto.Session) (string, bool) {
 	}
 	switch turnErrorCode(text) {
 	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorRateLimited,
-		proto.TurnErrorToolSearchUnsupported, proto.TurnErrorModelFallbackUnavailable:
+		proto.TurnErrorToolSearchUnsupported, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge:
 		return "", false
 	}
-	if !modelretry.UpstreamServerError(text) {
+	if !modelretry.GatewayOrUpstreamFailure(text) {
 		return "", false
 	}
 	return text, true
 }
 
-// noteUpstreamRow updates the hub's consecutive upstream-5xx streak for a raw session row from machine. Working rows
+// noteUpstreamRow updates the hub's consecutive gateway/upstream streak for a raw session row from machine. Working rows
 // mark that a new turn ran so the next stopped failure counts even inside quietSlack; offline rows leave the count as is.
 func (s *Service) noteUpstreamRow(machine string, c proto.Session, now time.Time) {
 	ref := [2]string{machine, c.SessionID}
@@ -94,7 +93,7 @@ func (s *Service) noteUpstreamRow(machine string, c proto.Session, now time.Time
 	if c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
 		return
 	}
-	text, ok := upstreamServerFailure(c)
+	text, ok := gatewayOrUpstreamTurnFailure(c)
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	if !ok {

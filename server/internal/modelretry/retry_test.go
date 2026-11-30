@@ -6,7 +6,12 @@ import (
 )
 
 func TestTemporary(t *testing.T) {
-	for _, text := range []string{"408 request timeout", "429 too many requests", "500 internal server error", "502 bad gateway", "503 unavailable", "504 gateway timeout", "529 overloaded", "connection lost", "ECONNRESET", "deadline exceeded", "stream disconnected before completion"} {
+	for _, text := range []string{
+		"408 request timeout", "429 too many requests", "500 internal server error", "502 bad gateway", "503 unavailable",
+		"504 gateway timeout", "522 Connection Timed Out", "529 overloaded", "connection lost", "ECONNRESET", "deadline exceeded",
+		"stream disconnected before completion", "Request timed out", "connection refused", "no route to host", "i/o timeout",
+		"upstream request failed", "upstream unavailable",
+	} {
 		if !Temporary(text) {
 			t.Errorf("temporary failure rejected: %s", text)
 		}
@@ -110,9 +115,27 @@ func TestUpstreamServerError(t *testing.T) {
 	if allocs := testing.AllocsPerRun(100, func() { _ = AccountExhausted(sample) }); allocs != 0 {
 		t.Fatalf("AccountExhausted allocated %v per call, want 0", allocs)
 	}
-	// Warm lazy-compiled regexes once, then verify steady-state calls allocate zero bytes.
-	_ = UpstreamServerError("API Error: 503 Service Unavailable")
 	if allocs := testing.AllocsPerRun(100, func() { _ = UpstreamServerError("API Error: 503 Service Unavailable") }); allocs != 0 {
 		t.Fatalf("UpstreamServerError allocated %v per call, want 0", allocs)
+	}
+}
+
+func TestGatewayOrUpstreamFailure(t *testing.T) {
+	for _, text := range []string{
+		"Request timed out", "API Error: Connection error.", "dial tcp: connection refused",
+		"dial tcp: no route to host", "read tcp: i/o timeout", "upstream request failed", "HTTP 502", "HTTP 521",
+	} {
+		if !GatewayOrUpstreamFailure(text) || !Temporary(text) {
+			t.Errorf("gateway failure not recognized: %q", text)
+		}
+	}
+	for _, text := range []string{
+		"401 upstream request failed", "403 connection refused", "429 while upstream request timed out",
+		"rate_limit_error: upstream unavailable", "usage limit reached", "unable to connect to API: SSL certificate verification failed",
+		"connection lost mid-response", "stream error",
+	} {
+		if GatewayOrUpstreamFailure(text) {
+			t.Errorf("unrelated failure classified as a gateway failure: %q", text)
+		}
 	}
 }

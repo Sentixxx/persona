@@ -21,6 +21,15 @@ func transientService(t *testing.T) (*Service, *fakeHub) {
 	return s, f
 }
 
+func modelRetryService(t *testing.T) (*Service, *fakeHub) {
+	t.Helper()
+	f := newFakeHub()
+	f.sessions["box"] = nil
+	st := &memStore{}
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
+	return s, f
+}
+
 // failAgain: s1 went on (the manager's "Continue", or the user) and its next turn, the i-th, ended on errText.
 func failAgain(t *testing.T, s *Service, f *fakeHub, i int, errText string) {
 	t.Helper()
@@ -103,7 +112,7 @@ func TestTransientContinuedWithTriageOff(t *testing.T) {
 		}
 	}
 	e := entryOf(t, s, "s1")
-	if e.WakeAt == nil || e.Work.On != proto.WaitTransient || e.Work.By != "rule" || e.Work.Max != 0 {
+	if e.WakeAt == nil || e.Work.On != proto.WaitTransient || e.Work.By != "rule" || e.Work.Max != 4 {
 		t.Fatalf("entry %+v", e)
 	}
 	if d := time.Until(*e.WakeAt); d < 7*time.Second || d > 16*time.Second {
@@ -185,14 +194,14 @@ func TestHerdrIdleStillCancelsAnOpenTaskWake(t *testing.T) {
 // Each "Continue" that errs again waits twice as long; after the cap the session is left as it was (its error and
 // the apps' Retry), with no card. A turn that ends normally starts the count again.
 func TestTransientCapAndReset(t *testing.T) {
-	s, f := transientService(t)
+	s, f := modelRetryService(t)
 	ctx := context.Background()
-	const errText = "API Error: 529 {\"type\":\"overloaded_error\"}"
+	const errText = "Request timed out"
 	f.setSessions("box", apiErrorTurn("s1", errText))
 	triage(t, s, "s1")
-	for i := 1; i <= 20; i++ {
+	for i := 1; i <= 4; i++ {
 		e := entryOf(t, s, "s1")
-		if e.WakeAt == nil || e.Work.On != proto.WaitTransient || e.Work.Max != 0 {
+		if e.WakeAt == nil || e.Work.On != proto.WaitTransient || e.Work.Attempts != i-1 || e.Work.Max != 4 {
 			t.Fatalf("attempt %d stopped: %+v", i, e)
 		}
 		d := e.WakeAt.Sub(e.Work.At)
@@ -202,10 +211,16 @@ func TestTransientCapAndReset(t *testing.T) {
 		s.workTick(ctx, *e.WakeAt)
 		failAgain(t, s, f, i, errText)
 	}
-	if len(f.sentToAgents()) != 20 || len(s.workCards()) != 0 {
+	if e := entryOf(t, s, "s1"); e.WakeAt != nil || e.Work.WakeAt != nil || e.Work.Attempts != 4 || e.Work.Max != 4 {
+		t.Fatalf("exhausted retry still pending or missing its count: %+v", e)
+	}
+	if w, ok := reportOf(t, s, "s1"); !ok || w.Phase != proto.WorkBlocked || w.WakeAt != nil || !strings.Contains(w.Line, errText) {
+		t.Fatalf("exhausted retry not reported as stopped: %+v", w)
+	}
+	s.workTick(ctx, time.Now().Add(time.Hour))
+	if len(f.sentToAgents()) != 4 || len(s.workCards()) != 0 {
 		t.Fatalf("sent %v, cards %+v", f.sentToAgents(), s.workCards())
 	}
-	e := entryOf(t, s, "s1")
 
 	// The user tapped Retry and the turn ended normally: the next transient error counts from the start again.
 	s.workStarted(ctx, "box", "s1", time.Now())
@@ -217,12 +232,135 @@ func TestTransientCapAndReset(t *testing.T) {
 		t.Fatalf("count after a normal turn: %d", e.Retries)
 	}
 	failAgain(t, s, f, 61, errText)
-	e = entryOf(t, s, "s1")
+	e := entryOf(t, s, "s1")
 	if e.WakeAt == nil || e.Retries != 0 || e.Work.Attempts != 0 {
 		t.Fatalf("after a normal turn: %+v", e)
 	}
 	if d := e.WakeAt.Sub(e.Work.At); d > 20*time.Second {
 		t.Fatalf("first continue again in %v", d)
+	}
+}
+
+func TestTransientWakeRechecksTheRetryBudget(t *testing.T) {
+	s, f := modelRetryService(t)
+	ctx := context.Background()
+	const errText = "Request timed out"
+	f.setHello(func(h *Hello) { h.Agents.Triage.MaxRetries = 2 })
+	f.setSessions("box", apiErrorTurn("s1", errText))
+	triage(t, s, "s1")
+	first := entryOf(t, s, "s1")
+	if first.WakeAt == nil {
+		t.Fatal("first retry not scheduled")
+	}
+	s.workTick(ctx, *first.WakeAt)
+	failAgain(t, s, f, 1, errText)
+	pending := entryOf(t, s, "s1")
+	if pending.WakeAt == nil {
+		t.Fatal("second retry not scheduled")
+	}
+	pending.Work.Wait = "" // A restored wake can lack its original error text.
+	s.putWork(ctx, pending)
+	f.setHello(func(h *Hello) { h.Agents.Triage.MaxRetries = 1 })
+	s.workTick(ctx, *pending.WakeAt)
+	if got := f.sentToAgents(); len(got) != 1 {
+		t.Fatalf("retry sent after budget was lowered: %v", got)
+	}
+	e := entryOf(t, s, "s1")
+	if e.WakeAt != nil || e.Work.WakeAt != nil || e.Work.Attempts != 1 || e.Work.Max != 1 || !strings.Contains(e.Work.Line, errText) {
+		t.Fatalf("due wake did not report exhausted retries: %+v", e)
+	}
+}
+
+func TestCancelledTransientWakeLeavesNoRetryReport(t *testing.T) {
+	s, f := modelRetryService(t)
+	c := apiErrorTurn("s1", "Request timed out")
+	f.setSessions("box", c)
+	triage(t, s, "s1")
+	pending := entryOf(t, s, "s1")
+	if pending.WakeAt == nil {
+		t.Fatal("retry not scheduled")
+	}
+
+	c.Status = proto.StatusIdle
+	f.setSessions("box", c)
+	s.workTick(context.Background(), *pending.WakeAt)
+	if w, ok := reportOf(t, s, "s1"); ok || len(f.sentToAgents()) != 0 {
+		t.Fatalf("cancelled wake still reported or sent: %+v, %v", w, f.sentToAgents())
+	}
+}
+
+func TestTransientRetryStopsWithUnusableLauncher(t *testing.T) {
+	for _, when := range []string{"at triage", "before the wake"} {
+		t.Run(when, func(t *testing.T) {
+			s, f := modelRetryService(t)
+			ctx := context.Background()
+			const errText = "Request timed out"
+			c := apiErrorTurn("s1", errText)
+			c.Launcher = "primary"
+			f.setSessions("box", c)
+			markUnusable := func() { setGatewayHealth(s, "box", c.Launcher) }
+			if when == "at triage" {
+				markUnusable()
+			}
+			triage(t, s, "s1")
+			if when == "before the wake" {
+				pending := entryOf(t, s, "s1")
+				if pending.WakeAt == nil {
+					t.Fatal("retry not scheduled with unknown launcher health")
+				}
+				markUnusable()
+				s.workTick(ctx, *pending.WakeAt)
+			}
+			e := entryOf(t, s, "s1")
+			if e.WakeAt != nil || e.Work.WakeAt != nil || e.Work.Max != 4 || e.Work.Attempts != 0 || !strings.Contains(e.Work.Line, errText) {
+				t.Fatalf("unusable launcher did not stop the retry: %+v", e)
+			}
+			if w, ok := reportOf(t, s, "s1"); !ok || w.WakeAt != nil || !strings.Contains(w.Line, errText) {
+				t.Fatalf("unusable launcher was not reported as stopped: %+v", w)
+			}
+			s.workTick(ctx, time.Now().Add(time.Hour))
+			if sent := f.sentToAgents(); len(sent) != 0 {
+				t.Fatalf("unusable launcher received a continuation: %v", sent)
+			}
+		})
+	}
+}
+
+func setGatewayHealth(s *Service, machine, launcher string) {
+	s.health.mu.Lock()
+	defer s.health.mu.Unlock()
+	s.healthLoadLocked(context.Background())
+	s.health.recs[healthKey(machine, launcher)] = &LauncherHealth{Machine: machine, Launcher: launcher,
+		State: healthFailing, Kind: errKindTimeout, CheckedAt: time.Now()}
+}
+
+func TestAssistantTransientBudgetResetsAfterSuccess(t *testing.T) {
+	s, f := modelRetryService(t)
+	ctx := context.Background()
+	f.setHello(func(h *Hello) { h.Agents.Triage.MaxRetries = 1 })
+	failed := apiErrorTurn("s1", "Request timed out")
+	failed.Assistant = true
+	f.setSessions("box", failed)
+	triage(t, s, "s1")
+	pending := entryOf(t, s, "s1")
+	if pending.WakeAt == nil {
+		t.Fatal("first retry not scheduled")
+	}
+	s.workTick(ctx, *pending.WakeAt)
+	if len(f.sentToAgents()) != 1 {
+		t.Fatal("first retry was not sent")
+	}
+
+	recovered := stopped("s1", "Finished")
+	recovered.Assistant, recovered.UpdatedAt = true, turnEnd.Add(time.Minute)
+	f.setSessions("box", recovered)
+	triage(t, s, "s1")
+
+	failed.UpdatedAt = turnEnd.Add(2 * time.Minute)
+	f.setSessions("box", failed)
+	triage(t, s, "s1")
+	if e := entryOf(t, s, "s1"); e.WakeAt == nil || e.Work.Attempts != 0 || e.Work.Max != 1 {
+		t.Fatalf("successful Assistant turn did not reset its retry budget: %+v", e)
 	}
 }
 

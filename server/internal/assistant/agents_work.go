@@ -48,8 +48,8 @@ type TriageSwitches struct {
 	ReplyReminder *bool `json:"reply_reminder,omitempty"`
 	// ReplyReminderMinutes: after how long since the user looked. 0: 30 (a PUT with 0 keeps it, a negative one clears it).
 	ReplyReminderMinutes int `json:"reply_reminder_minutes,omitempty"`
-	// TransientRetry: "Continue" after a transient model error (a dropped connection, a 5xx, overloaded), with backoff
-	// capped delays and no attempt limit (#10444). A rule, no triage model call: independent of Enabled, and unset is on.
+	// TransientRetry: "Continue" after a transient model error, with bounded attempts and backoff.
+	// A rule with no triage model call, independent of Enabled and on when unset.
 	TransientRetry *bool `json:"transient_retry,omitempty"`
 }
 
@@ -86,6 +86,13 @@ func switchesOf(c assistantwire.TriageConfig) TriageSwitches {
 }
 
 func maxWakes(c assistantwire.TriageConfig) int { return cmp0(c.MaxWakes, 6) }
+
+const defaultTransientMaxRetries = 4
+
+func transientMaxRetries(c assistantwire.TriageConfig) int {
+	return cmp0(c.MaxRetries, defaultTransientMaxRetries)
+}
+
 func settleOf(c assistantwire.TriageConfig) time.Duration {
 	return time.Duration(cmp0(c.SettleSeconds, 15)) * time.Second
 }
@@ -429,7 +436,7 @@ func (s *Service) putTriageSwitches(ctx context.Context, sw TriageSwitches) erro
 			e.InteractionID, e.Work.InteractionID = "", ""
 			stale = append(stale, *e)
 		} else if e.WakeAt != nil && off {
-			e.WakeAt, e.Work.WakeAt = nil, nil
+			clearWorkWake(e)
 			stale = append(stale, *e)
 		}
 	}
@@ -450,6 +457,15 @@ func (s *Service) putTriageSwitches(ctx context.Context, sw TriageSwitches) erro
 func (s *Service) workDB() workStore {
 	st, _ := s.store().(workStore)
 	return st
+}
+
+// clearWorkWake removes a completed or cancelled wake and its retry display.
+// A failure that stops at the retry policy keeps its counts instead.
+func clearWorkWake(e *db.SessionWork) {
+	e.WakeAt, e.Work.WakeAt = nil, nil
+	if e.Work.On == proto.WaitTransient {
+		e.Work.Attempts, e.Work.Max = 0, 0
+	}
 }
 
 // sameTurn: c is still on the turn that ended at turnAt (a stopped transcript does not change).
@@ -719,8 +735,8 @@ func (s *Service) cardSuperseded(e db.SessionWork, id string, out bool) {
 	s.workEvent(e.MachineID, e.SessionID, "withdrawn", map[string]any{"by": "turn"})
 }
 
-// putTriageWork commits a scheduled external wait only if no session activity
-// arrived while triage was reading its transcript.
+// putTriageWork commits work that can trigger an automatic action only if no
+// session activity arrived during triage.
 func (s *Service) putTriageWork(e db.SessionWork, generation uint64) bool {
 	key := [2]string{e.MachineID, e.SessionID}
 	s.work.mu.Lock()
@@ -787,8 +803,8 @@ func (s *Service) workReport(ctx context.Context) *WorkReport {
 		if !workShown(&e.Work) {
 			continue // unsure: nothing shown
 		}
-		if !r.On && !transientPending(e.Work) {
-			continue // triage off: only a "Continue" on its way is told (fleet_work.go)
+		if !r.On && !transientReported(e.Work) {
+			continue // triage off: report only mechanical retries and their stopped failures
 		}
 		w := e.Work
 		w.CI, w.RetiredAt, w.RetiredTurnAt, w.CloseoutAsk = nil, nil, nil, "" // internal state stays in the manager's store

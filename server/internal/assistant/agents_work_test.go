@@ -268,19 +268,25 @@ func TestTransientErrorIsContinued(t *testing.T) {
 		t.Fatalf("sent %v", got)
 	}
 
-	for i := 1; i <= 10; i++ {
+	for i := 1; i <= 4; i++ {
 		s.workStarted(ctx, "box", "s1", time.Now())
 		c := apiErrorTurn("s1", errText)
 		c.UpdatedAt = turnEnd.Add(time.Duration(i) * time.Minute)
 		f.setSessions("box", c)
 		triage(t, s, "s1")
 		e = entryOf(t, s, "s1")
+		if i == 4 {
+			if e.WakeAt != nil || e.Work.WakeAt != nil || e.Work.Attempts != e.Work.Max || e.Work.Max != 4 {
+				t.Fatalf("retry limit did not stop the session: %+v", e)
+			}
+			break
+		}
 		if e.WakeAt == nil || e.Work.On != proto.WaitTransient {
-			t.Fatalf("attempt %d stopped: %+v", i, e)
+			t.Fatalf("attempt %d stopped early: %+v", i, e)
 		}
 		s.workTick(ctx, *e.WakeAt)
 	}
-	if len(f.sentToAgents()) != 11 || len(s.workCards()) != 0 {
+	if len(f.sentToAgents()) != 4 || len(s.workCards()) != 0 {
 		t.Fatalf("sent %v, cards %+v", f.sentToAgents(), s.workCards())
 	}
 }

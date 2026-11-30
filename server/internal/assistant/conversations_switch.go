@@ -81,7 +81,7 @@ type conversationSwitchBatch struct {
 	// summary of what went before; an activated item with none pending waits for one instead of being accepted idle.
 	// The usage-limit fallback's batches (limit_fallback.go) are made so; a batch someone asks for is not.
 	FirstTurn bool `json:"first_turn,omitempty"`
-	// Fallback marks a batch the usage-limit fallback opened (limit_fallback.go).
+	// Fallback marks a batch that moves a stopped conversation to a backup launcher (limit_fallback.go).
 	Fallback *conversationSwitchFallback `json:"fallback,omitempty"`
 	// MachineFallback marks a batch automatic cross-machine failover opened (machine_fallback.go).
 	MachineFallback *conversationSwitchMachineFallback `json:"machine_fallback,omitempty"`
@@ -546,8 +546,12 @@ func (s *Service) runConversationSwitchItem(ctx context.Context, st logicalSwitc
 		return true
 	}
 	// Reconcile an operation already begun even if the reset passed before its batch was saved.
-	if fb := batch.Fallback; fb != nil && !time.Now().Before(fb.ResetsAt) {
-		item.Outcome, item.Reason = conversationSwitchRefused, "the usage limit reset before the switch could start"
+	if fb := batch.Fallback; fb != nil && !time.Now().Before(batch.limitFallbackDeadline()) {
+		item.Outcome = conversationSwitchRefused
+		item.Reason = "the usage limit reset before the switch could start"
+		if !fb.FailedTurnAt.IsZero() {
+			item.Reason = "the switch could not start in the gateway recovery window"
+		}
 		return true
 	}
 	automaticRestore := batch.RestoreOf != "" && batch.FirstTurn
@@ -573,6 +577,11 @@ func (s *Service) runConversationSwitchItem(ctx context.Context, st logicalSwitc
 			item.Outcome, item.Reason = conversationSwitchRefused, "the conversation is no longer available"
 			return true
 		}
+	}
+	if fb := batch.Fallback; fb != nil && !fb.FailedTurnAt.IsZero() &&
+		!s.gatewayFallbackStillStopped(ctx, item.Machine, item.ConversationID, row, fb.FailedTurnAt) {
+		item.Outcome, item.Reason = conversationSwitchRefused, "the conversation is no longer stopped on this gateway failure"
+		return true
 	}
 	c, err := st.LogicalConversation(ctx, item.Machine, item.ConversationID)
 	if err != nil {

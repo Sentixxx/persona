@@ -7,12 +7,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 var permanentStatusCodes = []string{"400", "401", "402", "403", "404", "405", "409", "410", "413", "422", "501", "505"}
-var temporaryStatus = lazyre.New(`\b(?:408|429|500|502|503|504|529)\b`)
 var upstream5xxStatusCodes = []string{"500", "502", "503", "504", "520", "521", "522", "523", "524", "529"}
+var timeoutStatusCodes = []string{"408"}
 var rateLimitStatusCodes = []string{"429"}
 
 func isASCIIWordByte(b byte) bool {
@@ -50,29 +49,20 @@ func containsFoldASCII(text, lowerMarker string) bool {
 	return false
 }
 
-// Temporary requires positive evidence of a recoverable failure. Permanent
-// evidence wins even when an error also quotes an upstream temporary failure.
-func Temporary(text string) bool {
-	t := strings.ToLower(text)
-	if Permanent(t) {
-		return false
-	}
-	if temporaryStatus.MatchString(t) {
-		return true
-	}
-	for _, word := range []string{
-		"rate limit", "rate_limit", "too many requests", "overloaded", "at capacity", "no eligible upstream", "no other eligible upstream",
-		"timed out", "timeout", "deadline exceeded", "socket hang up", "econnreset", "econnrefused", "eai_again",
-		"connection reset", "connection refused", "connection closed", "connection error", "connection lost", "network error",
-		"upstream connect error", "upstream request timeout", "network is unreachable", "fetch failed", "stream disconnected", "stream error",
-		"internal server error", "service unavailable", "bad gateway", "temporarily unavailable",
-		"can't reach the api server", "unable to connect to api", "no response from api",
-	} {
-		if strings.Contains(t, word) {
+func containsMarker(text string, markers []string) bool {
+	for _, marker := range markers {
+		if containsFoldASCII(text, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+// Temporary requires positive evidence of a recoverable failure. Permanent
+// evidence wins even when an error also quotes an upstream temporary failure.
+func Temporary(text string) bool {
+	return !Permanent(text) && (AccountExhausted(text) || RateLimited(text) || upstreamFailure(text) ||
+		gatewayFailure(text) || containsMarker(text, transientNetworkWords))
 }
 
 var accountExhaustedWords = []string{
@@ -95,7 +85,19 @@ var upstreamServerWords = []string{
 	"temporarily unavailable",
 	"upstream connect error",
 	"upstream request timeout",
+	"upstream request failed",
 	"upstream unavailable",
+}
+
+var gatewayFailureWords = []string{
+	"timed out", "timeout", "deadline exceeded", "econnrefused", "eai_again",
+	"connection refused", "connection error", "network is unreachable", "no route to host",
+	"can't reach the api server", "unable to connect to api", "no response from api",
+}
+
+var transientNetworkWords = []string{
+	"socket hang up", "econnreset", "connection reset", "connection closed", "connection lost", "network error",
+	"fetch failed", "stream disconnected", "stream error",
 }
 
 var permanentWords = []string{
@@ -112,56 +114,38 @@ var permanentWords = []string{
 // account pool has no account available for another attempt. It remains a
 // transient classification; the caller's policy decides whether to retry it.
 func AccountExhausted(text string) bool {
-	for _, word := range accountExhaustedWords {
-		if containsFoldASCII(text, word) {
-			return true
-		}
-	}
-	return false
+	return containsMarker(text, accountExhaustedWords)
+}
+
+// RateLimited recognizes throttling by HTTP status or provider error text.
+func RateLimited(text string) bool {
+	return hasStatusCode(text, rateLimitStatusCodes) || containsMarker(text, rateLimitWords)
+}
+
+func upstreamFailure(text string) bool {
+	return hasStatusCode(text, upstream5xxStatusCodes) || containsMarker(text, upstreamServerWords)
+}
+
+func gatewayFailure(text string) bool {
+	return hasStatusCode(text, timeoutStatusCodes) || containsMarker(text, gatewayFailureWords)
 }
 
 // UpstreamServerError recognizes an upstream 5xx or gateway/capacity outage
 // (including explicit account-pool exhaustion), distinct from 4xx client/auth
 // failures, 429 rate limits, subscription usage limits, and local socket timeouts.
 func UpstreamServerError(text string) bool {
-	if AccountExhausted(text) {
-		return true
-	}
-	if Permanent(text) || hasStatusCode(text, rateLimitStatusCodes) {
-		return false
-	}
-	for _, rl := range rateLimitWords {
-		if containsFoldASCII(text, rl) {
-			return false
-		}
-	}
-	if hasStatusCode(text, upstream5xxStatusCodes) {
-		return true
-	}
-	for _, word := range upstreamServerWords {
-		if containsFoldASCII(text, word) {
-			return true
-		}
-	}
-	return false
+	return AccountExhausted(text) || !Permanent(text) && !RateLimited(text) && upstreamFailure(text)
+}
+
+// GatewayOrUpstreamFailure also recognizes timeouts and failed connections to
+// the gateway, which need not carry a server response.
+func GatewayOrUpstreamFailure(text string) bool {
+	return AccountExhausted(text) || !Permanent(text) && !RateLimited(text) && (upstreamFailure(text) || gatewayFailure(text))
 }
 
 // Permanent recognizes explicit evidence that continuation cannot fix.
 func Permanent(text string) bool {
-	if hasStatusCode(text, permanentStatusCodes) {
-		return true
-	}
-	for _, word := range assistantwire.AuthErrorWords {
-		if containsFoldASCII(text, word) {
-			return true
-		}
-	}
-	for _, word := range permanentWords {
-		if containsFoldASCII(text, word) {
-			return true
-		}
-	}
-	return false
+	return hasStatusCode(text, permanentStatusCodes) || containsMarker(text, assistantwire.AuthErrorWords) || containsMarker(text, permanentWords)
 }
 
 const MaxDelay = 30 * time.Minute

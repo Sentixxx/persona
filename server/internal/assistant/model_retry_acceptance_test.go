@@ -6,15 +6,17 @@ import (
 	"time"
 )
 
-func TestTemporaryFailuresContinueBeyondFive(t *testing.T) {
-	s, f := transientService(t)
+func TestTemporaryFailuresRespectConfiguredBudget(t *testing.T) {
+	s, f := modelRetryService(t)
 	ctx := context.Background()
 	const errText = "API Error: 529 {\"type\":\"overloaded_error\"}"
+	const budget = 6
+	f.setHello(func(h *Hello) { h.Agents.Triage.MaxRetries = budget })
 
 	f.setSessions("box", apiErrorTurn("s1", errText))
 	triage(t, s, "s1")
 
-	for continuation := 1; continuation <= 6; continuation++ {
+	for continuation := 1; continuation <= budget; continuation++ {
 		e := entryOf(t, s, "s1")
 		if e.WakeAt == nil {
 			t.Fatalf("continuation %d was not scheduled after %d failed continuations: entry %+v; sent %v",
@@ -31,13 +33,10 @@ func TestTemporaryFailuresContinueBeyondFive(t *testing.T) {
 			t.Fatalf("continuation %d sent %q, want %q", continuation, got[continuation-1], want)
 		}
 
-		// The continuation's turn fails transiently again. Recovery must keep the
-		// same session eligible for the next continuation, including past five.
 		failAgain(t, s, f, continuation, errText)
 	}
 
-	if e := entryOf(t, s, "s1"); e.WakeAt == nil {
-		t.Fatalf("seventh continuation was not scheduled after six failed continuations: entry %+v; sent %v",
-			e, f.sentToAgents())
+	if e := entryOf(t, s, "s1"); e.WakeAt != nil || e.Work.WakeAt != nil || e.Work.Attempts != budget || e.Work.Max != budget {
+		t.Fatalf("the configured retry budget did not stop the session: %+v", e)
 	}
 }

@@ -48,6 +48,14 @@ func usageLimitTurn(reset time.Time) func(*proto.Session) {
 	}
 }
 
+func gatewayFailureTurn(at time.Time, text string) func(*proto.Session) {
+	return func(row *proto.Session) {
+		row.Assistant, row.Agent, row.Launcher = true, "claude", "sub"
+		row.Status, row.State = proto.StatusDone, proto.StateUnread
+		row.UpdatedAt, row.TurnError, row.LastText = at, text, text
+	}
+}
+
 // limitSends records the sends that reached a node, by physical session.
 type limitSends struct {
 	mu   sync.Mutex
@@ -261,6 +269,110 @@ func TestLimitFallbackMovesMainToABackupAndBack(t *testing.T) {
 	fallbacks, restores = limitFallbackBatches(limitFallbackState(t, r.s))
 	if len(restores) != 1 || !fallbacks[1].Fallback.RestoreAt.Equal(laterReset.Add(time.Hour)) {
 		t.Fatalf("a later reset should retain the cooldown: %+v, restores=%d", fallbacks[1].Fallback, len(restores))
+	}
+}
+
+func TestGatewayFallbackContinuesOnBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name, errText string
+		unusable      bool
+	}{
+		{name: "retry budget exhausted", errText: "Request timed out"},
+		{name: "launcher becomes unusable before wake", errText: "upstream request failed", unusable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, sends := newLimitFallbackRig(t)
+			ctx := context.Background()
+			const id = "main-chat"
+			key := [2]string{"server", id}
+			r.f.setHello(func(h *Hello) { h.Agents.Triage.MaxRetries = 1 })
+			setSettings(t, r.s, func(cfg *Settings) { cfg.LimitFallbacks = []string{"sub", "unusable", "backup"} })
+			setGatewayHealth(r.s, "server", "unusable")
+			at := time.Now().Add(-time.Minute)
+			limitRow(r, id, gatewayFailureTurn(at, tc.errText))
+			r.s.workTurnSettled(ctx, "server", id)
+			pending, ok := r.s.workEntry(key)
+			if !ok || pending.WakeAt == nil {
+				t.Fatalf("first failure should schedule a retry: %+v", pending)
+			}
+			if fallbacks, _ := limitFallbackBatches(limitFallbackState(t, r.s)); len(fallbacks) != 0 {
+				t.Fatalf("first failure switched launchers before trying again: %+v", fallbacks)
+			}
+			if tc.unusable {
+				setGatewayHealth(r.s, "server", "sub")
+			}
+			r.s.workTick(ctx, *pending.WakeAt)
+			if !tc.unusable {
+				if got := r.f.sentToAgents(); len(got) != 1 {
+					t.Fatalf("first retry did not reach original launcher: %v", got)
+				}
+				r.s.workStarted(ctx, "server", id, time.Now())
+				limitRow(r, id, func(row *proto.Session) { row.UpdatedAt = at.Add(30 * time.Second) })
+				r.s.workTurnSettled(ctx, "server", id)
+			}
+			stopped, ok := r.s.workEntry(key)
+			if !ok || stopped.WakeAt != nil || stopped.Work.WakeAt != nil {
+				t.Fatalf("fallback left an automatic retry pending: %+v", stopped)
+			}
+			fallbacks, _ := limitFallbackBatches(limitFallbackState(t, r.s))
+			if len(fallbacks) != 1 || !fallbacks[0].FirstTurn || fallbacks[0].Items[0].Target.Launcher != "backup" {
+				t.Fatalf("expected one FirstTurn switch to backup: %+v", fallbacks)
+			}
+			forward := fallbacks[0]
+			if !forward.Fallback.ResetsAt.IsZero() || !forward.Fallback.RestoreAt.After(forward.CreatedAt) {
+				t.Fatalf("gateway fallback needs a recheck time without a quota reset: %+v", forward.Fallback)
+			}
+			conversationSwitchTestDrive(t, r.s, forward.ID, map[string]string{id: conversationSwitchSwitched})
+			first := sends.to("prepared-chat-1")
+			if len(first) != 1 || first[0]["client_msg_id"] != forward.Fallback.ContinueID || !strings.Contains(fmt.Sprint(first[0]["text"]), "<persona-context") {
+				t.Fatalf("backup did not get exactly one continuation with the summary: %+v", first)
+			}
+			requireAutoContinueSource(t, first[0])
+			r.s.workTick(ctx, time.Now().Add(time.Hour))
+			wantRetries := 1
+			if tc.unusable {
+				wantRetries = 0
+			}
+			if len(sends.to(id)) != 0 || len(r.f.sentToAgents()) != wantRetries {
+				t.Fatalf("automatic retries continued on the original launcher: %v %v", sends.to(id), r.f.sentToAgents())
+			}
+			setGatewayHealth(r.s, "server", "sub")
+			checkedAt := time.Now()
+			forceLimitRestoreDue(t, r.s, forward.ID)
+			conversationSwitchTestStatus(t, r.s, forward.ID)
+			fallbacks, restores := limitFallbackBatches(limitFallbackState(t, r.s))
+			if len(restores) != 0 || fallbacks[0].Fallback.RestoreAt.Before(checkedAt.Add(limitFallbackRecheck)) {
+				t.Fatalf("return was not postponed while the original launcher was unusable: %+v, restores=%+v", fallbacks, restores)
+			}
+		})
+	}
+}
+
+func TestQueuedGatewayFallbackYieldsToANewerTurn(t *testing.T) {
+	r, sends := newLimitFallbackRig(t)
+	ctx := context.Background()
+	const id = "main-chat"
+	at := time.Now().Add(-time.Minute)
+	limitRow(r, id, gatewayFailureTurn(at, "Request timed out"))
+	limitRow(r, id, func(row *proto.Session) {
+		row.Background = []proto.BackgroundTask{{ID: "shell-1", Kind: "shell"}}
+	})
+	setGatewayHealth(r.s, "server", "sub")
+	r.s.workTurnSettled(ctx, "server", id)
+	fallbacks, _ := limitFallbackBatches(limitFallbackState(t, r.s))
+	if len(fallbacks) != 1 || fallbacks[0].Items[0].Outcome != conversationSwitchQueued {
+		t.Fatalf("expected a fallback waiting for the background task: %+v", fallbacks)
+	}
+
+	limitRow(r, id, func(row *proto.Session) {
+		row.Background = nil
+		row.UpdatedAt, row.TurnError, row.LastText = at.Add(30*time.Second), "", "Finished"
+	})
+	forward := fallbacks[0]
+	conversationSwitchTestDrive(t, r.s, forward.ID, map[string]string{id: conversationSwitchRefused})
+	op, err := r.d.ConversationSwitch(ctx, "server", id, forward.Items[0].OperationID)
+	if err != nil || op != nil || len(sends.to(id)) != 0 || len(conversationSwitchTestPreparations(r)) != 0 {
+		t.Fatalf("queued fallback acted on a newer turn: operation=%+v err=%v sends=%v", op, err, sends.to(id))
 	}
 }
 
@@ -653,17 +765,29 @@ func TestLimitFallbackBookkeeping(t *testing.T) {
 		return &conversationSwitchFallback{ResetsAt: now.Add(time.Hour), RestoreAt: restoreAt, Done: done, Continued: continued}
 	}
 	t.Run("blocked", func(t *testing.T) {
+		var noFailedTurn time.Time
 		open := conversationSwitchState{Batches: []conversationSwitchBatch{{ID: "a", Items: item(conversationSwitchSwitched), Fallback: fb(false, true, now.Add(time.Hour))}}}
-		if limitFallbackBlocked(open, "server", "main-chat", now) == "" || limitFallbackBlocked(open, "server", "other", now) != "" {
+		if limitFallbackBlocked(open, "server", "main-chat", now, noFailedTurn) == "" || limitFallbackBlocked(open, "server", "other", now, noFailedTurn) != "" {
 			t.Fatal("an open fallback must block only its own conversation")
 		}
 		refused := conversationSwitchState{Batches: []conversationSwitchBatch{{ID: "a", Items: item(conversationSwitchRefused), Fallback: fb(true, false, now)}}}
-		if limitFallbackBlocked(refused, "server", "main-chat", now) == "" || limitFallbackBlocked(refused, "server", "main-chat", now.Add(2*time.Hour)) != "" {
+		if limitFallbackBlocked(refused, "server", "main-chat", now, noFailedTurn) == "" || limitFallbackBlocked(refused, "server", "main-chat", now.Add(2*time.Hour), noFailedTurn) != "" {
 			t.Fatal("a refused fallback blocks until its limit resets")
 		}
 		restored := conversationSwitchState{Batches: []conversationSwitchBatch{{ID: "a", Items: item(conversationSwitchSwitched), Fallback: fb(true, true, now)}}}
-		if why := limitFallbackBlocked(restored, "server", "main-chat", now); why != "" {
+		if why := limitFallbackBlocked(restored, "server", "main-chat", now, noFailedTurn); why != "" {
 			t.Fatalf("a finished fallback blocks: %s", why)
+		}
+	})
+	t.Run("gateway refusal blocks the same failed turn", func(t *testing.T) {
+		failedAt := now.Add(-time.Minute)
+		state := conversationSwitchState{Batches: []conversationSwitchBatch{{ID: "g", Items: item(conversationSwitchRefused),
+			Fallback: &conversationSwitchFallback{Done: true, FailedTurnAt: failedAt}}}}
+		if limitFallbackBlocked(state, "server", "main-chat", now.Add(time.Hour), failedAt) == "" {
+			t.Fatal("the same failed turn can start another fallback after refusal")
+		}
+		if why := limitFallbackBlocked(state, "server", "main-chat", now, now); why != "" {
+			t.Fatalf("the old refusal blocked a new failed turn: %s", why)
 		}
 	})
 	t.Run("due and pending", func(t *testing.T) {
