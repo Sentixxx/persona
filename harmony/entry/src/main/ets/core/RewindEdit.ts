@@ -2,7 +2,7 @@ import type { JsonObject, JsonValue, TranscriptItem } from './Domain';
 
 export type ViewerRole = 'full' | 'read_only' | 'answer_only';
 export type EditActionLabel = 'edit' | 'edit_as_new' | 'none';
-export type RewindConfirmNotice = 'agent_conversation' | 'assistant_baseline' | 'assistant_impact_preview';
+export type RewindConfirmNotice = 'agent_conversation' | 'assistant_baseline';
 export type RewindBlockReason =
   | 'read_only'
   | 'archived'
@@ -25,7 +25,6 @@ export interface RewindCapabilities {
   readonly rewind?: boolean | null;
   readonly rewindCode?: boolean | null;
   readonly editInPlace?: boolean;
-  readonly rewindImpact?: boolean;
 }
 
 export interface RewindEligibilitySession {
@@ -308,10 +307,7 @@ export function evaluateRewindEligibility(
     }
   }
 
-  let notice: RewindConfirmNotice = 'agent_conversation';
-  if (session.assistant) {
-    notice = caps !== null && caps.rewindImpact === true ? 'assistant_impact_preview' : 'assistant_baseline';
-  }
+  const notice: RewindConfirmNotice = session.assistant ? 'assistant_baseline' : 'agent_conversation';
 
   const editInPlace = caps !== null && caps.editInPlace === true;
   if (item.imageOnly) {
