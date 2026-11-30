@@ -531,8 +531,9 @@ describe("the meeting uses' models (#7980)", () => {
     await act(async () => picker()!.click());
     await flush();
     // not the launcher's own default: with nothing of its own it runs Main chat's model
-    expect(option("Default")!.textContent).toBe("Defaultclaude-model");
-    await act(async () => option("Default")!.click());
+    const follow = t("settings-modelconfiguration.follow_inherited_default");
+    expect(option(follow)!.textContent).toBe(`${follow}claude-model`);
+    await act(async () => option(follow)!.click());
     await flush();
     expect(picker()!.textContent).toContain("claude-model");
     await act(async () => button("Save", dialog())!.click());
