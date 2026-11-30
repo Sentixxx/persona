@@ -231,6 +231,9 @@ type extensions struct {
 	runtimeLocks map[string]*runtimeApplyLock
 	// messaging coalesces the messaging sources' changes before they reach the apps (extension_messaging.go).
 	messaging messagingChanges
+	// dropLogs folds repeated contribution-mismatch drop lines per (extension, gate, target)
+	// (drop_log_ratelimit.go); it only aggregates log output, the drop gates themselves are unchanged.
+	dropLogs dropLogLimiter
 	// skillsSent remembers which skill digests each machine was sent (machine id → *sync.Map of name → digest), so
 	// the files go once (again after the hub restarts).
 	skillsSent sync.Map

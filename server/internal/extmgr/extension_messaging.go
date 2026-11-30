@@ -350,7 +350,8 @@ func (ps *extensions) messagingChanged(id string, params json.RawMessage) {
 	}
 	p := ps.reg.Get(id)
 	if p == nil || !slices.ContainsFunc(p.Manifest.Messaging(), func(it wire.MessagingItem) bool { return it.ID == ev.Source }) {
-		ps.logf("extension %s: messaging.changed for a source it does not have (%q): dropped", id, ev.Source)
+		ps.logDrop(dropLogKey{extension: id, kind: dropLogMessagingChanged, target: ev.Source},
+			"extension %s: messaging.changed for a source it does not have (%q): dropped", id, ev.Source)
 		return
 	}
 	c := &ps.messaging

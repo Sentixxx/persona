@@ -163,7 +163,8 @@ func (ps *extensions) apiBroadcast(id string, params json.RawMessage) {
 			return
 		}
 	}
-	ps.logf("plugin %s: api.broadcast of a type it did not declare (%q): dropped", id, typ)
+	ps.logDrop(dropLogKey{extension: id, kind: dropLogAPIBroadcast, target: typ},
+		"plugin %s: api.broadcast of a type it did not declare (%q): dropped", id, typ)
 }
 
 // hubOwns says whether the hub has any route under /api/v1/<prefix>: probed once per prefix.
