@@ -29,6 +29,7 @@ vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" })
 const { ChatView } = await import("./ChatView");
 const { getState, reset, upsertSession } = await import("../../lib/store");
 const { t } = await import("../../i18n");
+const { ago } = await import("../../lib/format");
 const { loadPages } = await import("../../lib/lazy-page");
 await loadPages();
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -234,6 +235,18 @@ describe("a Persona conversation's own approval card (#4883)", () => {
     act(() => row!.click());
     expect(host.querySelector("[data-tray-list]")).toBeNull();
     expect(card(workerBash.id)).not.toBeNull();
+  });
+
+  it("dates a card's Needs you row and gives its deadline, as the other rows do (#18758)", async () => {
+    withWorker();
+    const asked = new Date(Date.now() - 5 * 60_000).toISOString();
+    const due = new Date(Date.now() + 30 * 60_000).toISOString();
+    Object.assign(getState(), { interactions: [{ ...workerQuestion, created_at: asked, deadline: due, reversible: false }], answered: {} });
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>('[data-tray-entry="needs"]')!.click());
+    const time = host.querySelector(`[data-own-ask="${workerQuestion.id}"] [data-needs-time]`);
+    expect(time?.textContent).toBe(`${t("assistant-tasks.time_asked", { when: ago(asked) })} · ${t("assistant-tasks.time_left", { span: t("assistant-tasks.time_minutes", { count: 30 }) })}`);
   });
 
   it("cycles to the next unanswered card of a session folded under it, expanding the existing stack and wrapping (#10347)", async () => {

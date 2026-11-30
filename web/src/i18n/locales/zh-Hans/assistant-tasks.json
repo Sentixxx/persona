@@ -228,5 +228,15 @@
   "overview_summary_queued_one": "排队中 {count} 项",
   "overview_summary_queued_other": "排队中 {count} 项",
   "overview_queued_group": "排队中 · {count} 项",
-  "overview_status_queued": "排队中"
+  "overview_status_queued": "排队中",
+  "time_asked": "{when}问的",
+  "time_due": "截止 {time}",
+  "time_left": "还剩 {span}",
+  "time_overdue": "已过截止 {span}",
+  "time_still_waiting": "仍在等你",
+  "time_minutes": "{count} 分钟",
+  "time_hours": "{count} 小时",
+  "time_days": "{count} 天",
+  "time_left_under_minute": "不到 1 分钟",
+  "time_just_overdue": "刚过截止"
 }

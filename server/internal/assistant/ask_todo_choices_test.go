@@ -425,3 +425,85 @@ func TestExpiredQuestionEmptyStructuredAnswersNeverTakeRecommendation(t *testing
 		})
 	}
 }
+
+// An expired question's to-do tells the Needs you row when it was asked, its deadline and what happens at it (#18758):
+// asked_at is the question's own time from its record, and the deadline and default read as a task decision's do.
+func TestExpiredQuestionAskCarriesItsDeadline(t *testing.T) {
+	old := askInlineSlack
+	askInlineSlack = 2 * time.Minute // the 1m question's card expires at once, a minute before its deadline
+	t.Cleanup(func() { askInlineSlack = old })
+	deadlineView := func(e *askTodoEnv, id string) (askedAt, deadline time.Time, def string) {
+		t.Helper()
+		var payload struct {
+			Todos []struct {
+				ID  string `json:"id"`
+				Ask *struct {
+					AskedAt  time.Time `json:"asked_at"`
+					Deadline time.Time `json:"deadline"`
+					Default  string    `json:"default"`
+				} `json:"ask"`
+			} `json:"todos"`
+		}
+		if err := json.Unmarshal(e.must("GET", "/api/v1/todos", "").Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		for _, todo := range payload.Todos {
+			if todo.ID == id && todo.Ask != nil {
+				return todo.Ask.AskedAt, todo.Ask.Deadline, todo.Ask.Default
+			}
+		}
+		t.Fatalf("question to-do %s has no ask in the list", id)
+		return
+	}
+	for _, tc := range []struct {
+		name, args, want string
+		deadline         bool
+	}{
+		{"reversible", strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1), defaultTaken, true},
+		{"irreversible past its deadline", strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "1m", 1), "%s", "false", 1), defaultNever, true},
+		{"without a deadline", "", "", false},
+		{"reversible whose default failed", strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", "6h", 1), "%s", "true", 1), defaultNever, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAskTodoEnv(t, nil)
+			if tc.args == "" {
+				e.expire()
+			} else {
+				e.expireWith(tc.args)
+			}
+			todo := e.onlyAskTodo()
+			switch tc.name {
+			case "irreversible past its deadline":
+				e.s.sweepDecisionDeadlines(time.Now().Add(48 * time.Hour)) // reminded, still waiting
+			case "reversible whose default failed":
+				// handled (DueAt) and reserved for its default, as askTodoDue leaves it; then the default could not be sent
+				e.s.askTodos.mu.Lock()
+				for i := range e.s.askTodos.list {
+					if e.s.askTodos.list[i].TodoID == todo.ID {
+						e.s.askTodos.list[i].DueAt, e.s.askTodos.list[i].ByDefault = time.Now().UTC(), true
+					}
+				}
+				e.s.askTodos.mu.Unlock()
+				before := e.s.trevision.writes.Load()
+				e.s.askDefaultFailed(context.Background(), todo.ID)
+				if e.s.trevision.writes.Load() == before {
+					t.Fatal("a failed default left an open list's revision as it was")
+				}
+			}
+			rec, ok := e.s.askTodoOf(context.Background(), todo.ID)
+			if !ok {
+				t.Fatal("no question record")
+			}
+			askedAt, deadline, def := deadlineView(e, todo.ID)
+			if !askedAt.Equal(rec.AskedAt) {
+				t.Fatalf("asked_at %s, want the question's own %s", askedAt, rec.AskedAt)
+			}
+			if tc.deadline && (rec.Deadline.IsZero() || !deadline.Equal(rec.Deadline)) || !tc.deadline && !deadline.IsZero() {
+				t.Fatalf("deadline %s, record %s", deadline, rec.Deadline)
+			}
+			if def != tc.want {
+				t.Fatalf("default %q, want %q", def, tc.want)
+			}
+		})
+	}
+}

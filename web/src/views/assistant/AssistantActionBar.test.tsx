@@ -12,6 +12,7 @@ import { getState, putTodo, refresh, refreshTodos, reset, upsertSession } from "
 import { interactionID } from "../../lib/ids-wire";
 import type { Todo } from "../../lib/todos";
 import { stateName } from "../../lib/state-labels";
+import { ago } from "../../lib/format";
 import { usageLimitLabel } from "../../lib/usage-limit";
 import type { Interaction, Session } from "../../lib/types";
 import { Toasts } from "../../ui/atoms";
@@ -875,6 +876,66 @@ describe("Assistant Needs you / In progress trays", () => {
     const rounds = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/accept")).map(([, init]) => JSON.parse(String(init?.body)).asked_at);
     expect(rounds).toEqual([at, nextRound]);
     expect(writes.filter((path) => path.includes("message"))).toEqual([]);
+  });
+
+  it("tells on a folded Needs you row when it was asked and its deadline, amber before it and red past it (#18758)", async () => {
+    const row = () => host.querySelector<HTMLElement>('button[data-needs-row="task:tray-task"] [data-needs-time]');
+    const ask = { outcome: "decide" as const, verdict: "Choose the demo rollout", recommend: "Use the demo rollout", asked_at: at };
+    // half an hour left on a decision asked an hour ago
+    todo = { ...todo, ask: { ...ask, deadline: "2026-11-10T09:30:00Z", default: "taken" }, supervision: { ...todo.supervision!, state: "needs_user" } };
+    await act(async () => putTodo(todo));
+    await act(async () => { entry("needs").click(); await import("./TaskDecision"); });
+    const asked = t("assistant-tasks.time_asked", { when: ago(at, now.getTime()) });
+    expect(row()?.textContent).toBe(`${asked} · ${t("assistant-tasks.time_left", { span: t("assistant-tasks.time_minutes", { count: 30 }) })}`);
+    expect(row()?.querySelector('[data-time-tone="soon"]')?.className).toContain("text-orange");
+    // past its deadline, one that is never taken by default says it still waits, in red
+    todo = { ...todo, ask: { ...ask, deadline: "2026-11-10T07:00:00Z", default: "never" } };
+    await act(async () => putTodo(todo));
+    expect(row()?.textContent).toBe(`${asked} · ${t("assistant-tasks.time_overdue", { span: t("assistant-tasks.time_hours", { count: 2 }) })} · ${t("assistant-tasks.time_still_waiting")}`);
+    expect([...row()!.querySelectorAll('[data-time-tone="overdue"]')].every((el) => el.className.includes("text-red"))).toBe(true);
+    // an opened row answers in place: its time line is folded away with its summary line
+    await openRows("task:tray-task");
+    expect(host.querySelector("[data-needs-time]")).toBeNull();
+    // folded again later, it reads the clock at once rather than a minute later
+    vi.setSystemTime(new Date("2026-11-10T11:00:00Z"));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-needs-open] button[aria-expanded="true"]')!.click());
+    expect(row()?.textContent).toContain(t("assistant-tasks.time_overdue", { span: t("assistant-tasks.time_hours", { count: 4 }) }));
+  });
+
+  it("turns a folded row's last minute to past due when its deadline passes, without reopening it (#18758)", async () => {
+    const row = () => host.querySelector<HTMLElement>('button[data-needs-row="task:tray-task"] [data-needs-time]');
+    // 61 s before: a whole minute left; it turns to under a minute at the minute's turn, not at the next tick
+    todo = { ...todo, ask: { outcome: "decide" as const, verdict: "Choose", recommend: "A", asked_at: at, deadline: "2026-11-10T09:01:00.300Z", default: "never" }, supervision: { ...todo.supervision!, state: "needs_user" } };
+    await act(async () => putTodo(todo));
+    await act(async () => entry("needs").click());
+    expect(row()?.querySelector('[data-time-tone="soon"]')?.textContent).toBe(t("assistant-tasks.time_left", { span: t("assistant-tasks.time_minutes", { count: 1 }) }));
+    vi.setSystemTime(new Date("2026-11-10T09:00:10Z"));
+    await act(() => new Promise((done) => setTimeout(done, 600)));
+    expect(row()?.querySelector('[data-time-tone="soon"]')?.textContent).toBe(t("assistant-tasks.time_left_under_minute"));
+    // and at the deadline itself to past due (a deadline 0.3 s ahead, so the turn's timer fires within the test)
+    todo = { ...todo, ask: { ...todo.ask!, deadline: "2026-11-10T09:00:10.300Z" } };
+    await act(async () => putTodo(todo));
+    vi.setSystemTime(new Date("2026-11-10T09:00:11Z"));
+    await act(() => new Promise((done) => setTimeout(done, 600)));
+    expect(row()?.querySelector('[data-time-tone="overdue"]')?.textContent).toBe(t("assistant-tasks.time_just_overdue"));
+    // a refresh that brings a deadline already passed reads the clock then, not at the last minute's tick
+    todo = { ...todo, ask: { ...todo.ask!, asked_at: "2026-11-10T08:30:00Z", deadline: "2026-11-10T08:55:00Z" } };
+    vi.setSystemTime(new Date("2026-11-10T09:10:00Z"));
+    await act(async () => putTodo(todo));
+    expect(row()?.querySelector('[data-time-tone="overdue"]')?.textContent).toBe(t("assistant-tasks.time_overdue", { span: t("assistant-tasks.time_minutes", { count: 15 }) }));
+  });
+
+  it("dates a Needs you row by its card, and an expired question by when it was asked, not when it became a to-do (#18758)", async () => {
+    moreInteractions = [{ id: "ix-1", machine_id: "demo", session_id: "worker", kind: "permission", created_at: "2026-11-10T08:48:00Z", tool_name: "Bash", summary: "npm test" } as Interaction];
+    const question = { id: "todo_ask_q1", title: "Merge the release PR now?", origin: conversation, created_at: "2026-11-10T08:55:00Z", updated_at: "2026-11-10T08:55:00Z",
+      ask: { outcome: "decide" as const, verdict: "Merge the release PR now?", question: "Merge the release PR now?", asked_at: "2026-11-08T14:05:00Z", questions: [{ question: "Merge the release PR now?" }] } } as Todo;
+    moreTodos = [question];
+    await act(async () => { await refresh(); await refreshTodos(); });
+    await act(async () => entry("needs").click());
+    const time = (key: string) => host.querySelector(`button[data-needs-row="${key}"] [data-needs-time]`)?.textContent;
+    expect(time("task:tray-task")).toBe(ago("2026-11-10T08:48:00Z", now.getTime()));
+    const yesterday = formatDate(Date.parse("2026-11-08T14:05:00Z"), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    expect(time("task:todo_ask_q1")).toBe(t("assistant-tasks.time_asked", { when: yesterday }));
   });
 
   it("removes a directly finished decision from Needs you without sending or accepting anything", async () => {

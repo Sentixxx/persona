@@ -243,5 +243,18 @@
   "overview_summary_queued_one": "{count} queued",
   "overview_summary_queued_other": "{count} queued",
   "overview_queued_group": "Queued · {count}",
-  "overview_status_queued": "Queued"
+  "overview_status_queued": "Queued",
+  "time_asked": "asked {when}",
+  "time_due": "due {time}",
+  "time_left": "{span} left",
+  "time_overdue": "{span} past due",
+  "time_still_waiting": "still waiting for you",
+  "time_minutes_one": "{count} min",
+  "time_minutes_other": "{count} min",
+  "time_hours_one": "{count} hr",
+  "time_hours_other": "{count} hr",
+  "time_days_one": "{count} day",
+  "time_days_other": "{count} days",
+  "time_left_under_minute": "under a minute left",
+  "time_just_overdue": "just past due"
 }

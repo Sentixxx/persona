@@ -22,6 +22,7 @@ import { conversationTitle } from "./conversations";
 import { RunningModeToggle, RunningOverviewList } from "./RunningOverview";
 import { SOURCE_INLINE, SOURCE_NARROW, taskSourceId } from "../../lib/task-source";
 import { TaskSourceLabel } from "./TaskSourceLabel";
+import { interactionTime, needsYouTime, needsYouTimeParts, type NeedsYouTime } from "../../lib/needs-you-time";
 
 /** What a Needs you row says folded (#5569): its mark, the title and, under it, what it waits for, with the kind at the
  *  end. None for the rows that are one line already (an Agent with no question, a task that only waits, a failed start). */
@@ -42,6 +43,39 @@ function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; lin
   if (reviewState(item.todo) === "user_check") return { title: item.todo.title, line: ask?.verdict || item.todo.supervision?.reviews?.at(-1)?.note, kicker: t("assistant-tasks.review_user_check") };
   if (ask) return { title: item.todo.title, line: ask.verdict, kicker: ask.for_briefing === true ? t("todos.ask_held") : stateName("needs_you") };
   return undefined;
+}
+
+/** The next of `deadline`'s turns after `now` (an hour before it, a minute before it, the deadline), where the time line
+ *  reads differently; none (Infinity) past it or without one. */
+function nextTurn(deadline: string | undefined, now: number): number {
+  const at = deadline ? Date.parse(deadline) : NaN;
+  return [at - 3600_000, at - 60_000, at].find((turn) => turn > now) ?? Infinity;
+}
+
+/** A folded Needs you row's time line (#18758): when it started waiting, then its deadline, amber under an hour before
+ *  it and red past it; the exact time on hover. */
+function NeedsYouTimeLine({ time }: { time: NeedsYouTime }) {
+  // mounted while the row is folded and again for each new round or deadline (its key), so the clock is read at once
+  // then; after that once a minute, and at each of the deadline's turns (an hour before, a minute before, the deadline),
+  // so the line changes when they pass rather than up to a minute later
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const wait = Math.min(60_000, nextTurn(time.deadline, now) - now);
+    const tick = window.setTimeout(() => setNow(Date.now()), Math.max(0, wait) + 50);
+    return () => window.clearTimeout(tick);
+  }, [time.deadline, now]);
+  const parts = needsYouTimeParts(time, now);
+  if (!parts.length) return null;
+  return (
+    <span data-needs-time className="block truncate text-xs text-ink-3">
+      {parts.map((part, i) => (
+        <span key={i}>
+          {i > 0 && " · "}
+          <span title={part.title} data-time-tone={part.tone} className={cx(part.tone === "soon" && "text-orange", part.tone === "overdue" && "text-red")}>{part.text}</span>
+        </span>
+      ))}
+    </span>
+  );
 }
 
 /** What a Needs you row's open state is kept under: its key and the round it asks, so the same task or Agent asking
@@ -100,6 +134,7 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
       else openTask(shown.todo.id);
     } : undefined;
   const line = !open && folded.line && folded.line !== folded.kicker ? folded.line : undefined;
+  const time = !open ? needsYouTime(shown) : undefined;
   const label = <>
     {verify ? <span aria-hidden className="size-2 shrink-0 rounded-full bg-orange" /> : <StatusMark state="needs_you" />}
     {sourceTodo ? (
@@ -113,11 +148,13 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
           <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} />
           {line && <span className="min-w-0 flex-1 truncate text-xs text-ink-2">{line}</span>}
         </span>
+        {time && <NeedsYouTimeLine key={`${time.since}|${time.deadline}`} time={time} />}
       </span>
     ) : (
       <span className="min-w-0 flex-1">
         <span className="block truncate font-semibold">{folded.title}</span>
         {line && <span className="block truncate text-xs text-ink-2">{line}</span>}
+        {time && <NeedsYouTimeLine key={`${time.since}|${time.deadline}`} time={time} />}
       </span>
     )}
   </>;
@@ -208,10 +245,14 @@ function QueuedTaskRow({ entry }: { entry: QueuedRunningTask }) {
 /** One of the conversation's own cards in Needs you (#4883): the card itself is in the chat above the composer, as on
  *  iOS (ActionTrayContent's asks); its row says what it waits for and closes the tray onto it. */
 function OwnAskRow({ ix, onOpen }: { ix: Interaction; onOpen: () => void }) {
+  const time = interactionTime(ix);
   return (
     <button type="button" data-own-ask={ix.id} onClick={onOpen} className="flex items-center gap-2 rounded-control bg-field px-3 py-2 text-left text-sm">
       <StatusMark state="needs_you" />
-      <span className="min-w-0 flex-1 truncate">{cardLine(ix)}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{cardLine(ix)}</span>
+        {time && <NeedsYouTimeLine key={`${time.since}|${time.deadline}`} time={time} />}
+      </span>
       <span className="shrink-0 whitespace-nowrap text-xs text-ink-2">{interactionKicker(ix)}</span>
     </button>
   );

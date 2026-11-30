@@ -182,7 +182,11 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 				// Never taken: it cannot be undone, others will see it, the owner asked for the background first, or its
 				// default did not reach the agent.
 				a.Default = defaultNever
-				if d := w.ask.Deadline; !d.IsZero() && w.ask.DueAt.IsZero() {
+				// Kept once handled at or after it (the reminder, a default that failed there): the decision still waits and
+				// its row says by how long (#18758). One handled before it (the owner answered, asked for the background) has
+				// nothing more to happen at it and stays unlisted. By the record, not the clock, so the list stays the same
+				// bytes while nothing changes.
+				if d := w.ask.Deadline; !d.IsZero() && (w.ask.DueAt.IsZero() || !w.ask.DueAt.Before(d)) {
 					a.Deadline = d
 				}
 			}

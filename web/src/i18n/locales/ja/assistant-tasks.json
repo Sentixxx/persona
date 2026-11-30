@@ -228,5 +228,15 @@
   "overview_summary_queued_one": "待機中 {count} 件",
   "overview_summary_queued_other": "待機中 {count} 件",
   "overview_queued_group": "待機中 · {count} 件",
-  "overview_status_queued": "待機中"
+  "overview_status_queued": "待機中",
+  "time_asked": "{when}に質問",
+  "time_due": "期限 {time}",
+  "time_left": "残り {span}",
+  "time_overdue": "期限を{span}過ぎています",
+  "time_still_waiting": "まだあなたを待っています",
+  "time_minutes": "{count} 分",
+  "time_hours": "{count} 時間",
+  "time_days": "{count} 日",
+  "time_left_under_minute": "残り 1 分未満",
+  "time_just_overdue": "期限を過ぎたところです"
 }
