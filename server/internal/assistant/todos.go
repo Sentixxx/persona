@@ -92,6 +92,7 @@ type Todo struct {
 	WaitState           *assistantwire.TaskWaitState `json:"wait_state,omitempty"`
 	runtimeAt           time.Time
 	runtimeObservedWait bool
+	runtimeBlock        *taskRuntimeBlock
 	// Stage is how far its work got (plan, develop, review, merge, deploy, verify; "" not known) and PRURL the PR it
 	// named, read off its agents' replies (reports.go, #2768); the apps draw the stage bar from them.
 	Stage    string        `json:"stage,omitempty"`

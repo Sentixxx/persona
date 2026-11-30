@@ -866,6 +866,9 @@ func taskHealth(t Todo, agents []proto.Session, now time.Time) (string, int) {
 	if deliveryAwaitsReview(t, agents) {
 		return "已交付·待看", 1 // i18n-ignore: the snapshot is the assistant's prompt
 	}
+	if b := t.stoppedRuntimeBlock(agents); b != nil {
+		return b.health(now), 2
+	}
 	for _, c := range agents {
 		if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 {
 			if wait := now.Sub(cmp.Or(c.StateSince, c.UpdatedAt)); wait >= time.Minute {

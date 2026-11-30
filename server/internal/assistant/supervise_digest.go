@@ -1181,6 +1181,11 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			return prompts.SuperviseEntry{}, false // progress came, or it was parked or reviewed, meanwhile
 		}
 	case sigIdle, sigUnjudged, sigStalled:
+		if g.reportedBlock() {
+			if b := t.currentRuntimeBlock(); b == nil || b.key() != g.Key {
+				return prompts.SuperviseEntry{}, false
+			}
+		}
 		if st == reviewParked || st == reviewClosing || st == reviewTimedOut || v.handoffResult() != nil {
 			return prompts.SuperviseEntry{}, false // a hold or its handoff result superseded the old stop
 		}

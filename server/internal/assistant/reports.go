@@ -400,6 +400,7 @@ type todoStage struct {
 	RuntimeAt       time.Time                    `json:"runtime_at,omitzero"` // most recent report or observed start
 	MergeTrain      map[string]mergeTrainTiming  `json:"merge_train,omitempty"`
 	ObservedWait    bool                         `json:"observed_wait,omitempty"` // wait supplied by a provider
+	BlockedReport   *taskRuntimeBlock            `json:"blocked_report,omitempty"`
 }
 
 // otherPRFacts are st's facts for its earlier PRs, newest first: what Todo.OtherPRs carries.

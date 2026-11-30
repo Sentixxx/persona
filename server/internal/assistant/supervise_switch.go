@@ -79,7 +79,9 @@ func supervisionSignalAllowed(mode string, g superviseSignal) bool {
 		return g.Report == checkDecidedReport
 	case sigInbox:
 		return g.inboxForwardFailed()
-	case sigStalled, sigNoProgress, sigLeaderStuck, sigEstimateDue, sigOverdue, sigReviewNudge, sigStarted,
+	case sigStalled:
+		return g.reportedBlock()
+	case sigNoProgress, sigLeaderStuck, sigEstimateDue, sigOverdue, sigReviewNudge, sigStarted,
 		sigParkedSummary, sigPRConflict, sigDraftPR, sigPREvent:
 		return false
 	}

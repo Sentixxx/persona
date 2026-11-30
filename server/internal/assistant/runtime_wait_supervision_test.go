@@ -95,7 +95,7 @@ func TestRuntimeExternalWaitDeliversParkedDue(t *testing.T) {
 			} else {
 				c.UpdatedAt = now.Add(time.Minute)
 				f.setSessions(c.MachineID, c)
-				raw, err := json.Marshal(map[string]any{"kind": "blocked", "text": "A deployment is running.", "wait_state": wait})
+				raw, err := json.Marshal(map[string]any{"kind": "progress", "text": "A deployment is running.", "wait_state": wait})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -128,6 +128,107 @@ func TestRuntimeExternalWaitDeliversParkedDue(t *testing.T) {
 			s.parkedDueTold(t.Context(), due)
 			if g := watchSignals(todoNow(s, task.ID), nil, deadline); len(g) != 0 {
 				t.Fatalf("already delivered reminder was raised again immediately: %+v", g)
+			}
+		})
+	}
+}
+
+func TestStoppedReportedBlockReachesDirectionSupervisor(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		wait      *assistantwire.TaskWaitState
+		delay     time.Duration
+		immediate bool
+	}{
+		{"no target", nil, time.Hour, true},
+		{"unsupported check and lock", &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+			Target: assistantwire.TaskWaitTarget{Ref: "https://checks.example.org/runs/421?state=pending"},
+			Reason: "Wait for the check and shared deployment lock to clear"}, time.Hour, true},
+		{"file lock", &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+			Target: assistantwire.TaskWaitTarget{Ref: "file:///tmp/release.lock"},
+			Reason: "Wait for the shared deployment lock"}, time.Hour, true},
+		{"opaque work item", &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+			Target: assistantwire.TaskWaitTarget{Ref: "release-42"}, Reason: "Wait for the release"},
+			time.Hour, true},
+		{"explicit deadline", &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitDate,
+			Reason: "Recheck after the release window"}, 90 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, task, c, at := runtimeWaitFixture(t)
+			ctx := t.Context()
+			s.noReportHold = false
+			f.setSessions("server", proto.Session{MachineID: "server", SessionID: "direction1",
+				Assistant: true, State: proto.StateIdle, Status: proto.StatusIdle})
+			s.todos.mu.Lock()
+			s.todos.todos[task.ID].Supervision.Supervisor = "direction1"
+			s.todos.mu.Unlock()
+
+			deadline := at.Add(tc.delay)
+			wait := tc.wait
+			if wait != nil && !tc.immediate {
+				copy := *wait
+				copy.Until = deadline
+				wait = &copy
+			}
+			c.State, c.Status = proto.StateWorking, proto.StatusWorking
+			f.setSessions(c.MachineID, c)
+			raw, err := json.Marshal(map[string]any{"kind": "blocked", "phase": "waiting",
+				"text": "Waiting for external work", "wait_state": wait})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.reportToSupervisor(ctx, c.MachineID, c.SessionID, raw, at); err != nil {
+				t.Fatal(err)
+			}
+			s.supervise.mu.Lock()
+			report := s.supervise.pending[task.ID+"|"+sigReport+":"+upReportBlocked]
+			s.supervise.mu.Unlock()
+			if report.Report != upReportBlocked || report.NotBefore.IsZero() != tc.immediate {
+				t.Fatalf("blocked report was not queued with the expected hold: %+v", report)
+			}
+			if to := s.routeTo(ctx, s.settings(ctx), report, func(string) bool { return true }); to != "direction1" {
+				t.Fatalf("report routed to %q", to)
+			}
+
+			c.State, c.Status, c.UpdatedAt = proto.StateIdle, proto.StatusDone, at.Add(time.Minute)
+			f.setSessions(c.MachineID, c)
+			cur := todoNow(s, task.ID)
+			if tc.immediate && s.parkCloseout(ctx, cur, c, c.UpdatedAt) {
+				t.Fatal("an unobserved blocker entered automatic parking")
+			}
+			if tc.immediate && wait == nil && cur.Phase == assistantwire.TaskPhaseWaiting {
+				t.Fatal("a missing target left the task waiting")
+			}
+			reason := "Waiting for external work"
+			if wait != nil {
+				reason = wait.Reason
+			}
+			if health, _ := taskHealth(cur, []proto.Session{c}, at.In(time.FixedZone("local", 8*3600))); !strings.Contains(health, reason) ||
+				!strings.Contains(health, at.Add(8*time.Hour).Format("15:04")) {
+				t.Fatalf("snapshot lost the blocker or start time: %q", health)
+			}
+			if early := watchSignals(cur, []proto.Session{c}, deadline.Add(-time.Nanosecond)); len(early) != 0 {
+				t.Fatalf("premature recheck: %+v", early)
+			}
+			got := watchSignals(cur, []proto.Session{c}, deadline)
+			if len(got) != 1 || got[0].Kind != sigStalled || got[0].Detail != reason || !got[0].immediate() ||
+				!supervisionSignalAllowed(supervisionModeOutcomes, got[0]) {
+				t.Fatalf("missing actionable stalled signal: %+v", got)
+			}
+			if to := s.routeTo(ctx, s.settings(ctx), got[0], func(string) bool { return true }); to != "direction1" {
+				t.Fatalf("stalled routed to %q", to)
+			}
+			if _, ok := s.digestEntry(ctx, got[0], ""); !ok {
+				t.Fatal("current blocked deadline was discarded by the digest")
+			}
+			// A second sweep produces the same signal identity. A resumed turn invalidates it even if it was queued.
+			repeat := watchSignals(cur, []proto.Session{c}, deadline.Add(time.Minute))
+			if len(repeat) != 1 || repeat[0].Key != got[0].Key {
+				t.Fatalf("unstable deadline signal: %+v", repeat)
+			}
+			s.taskRuntimeWorking(ctx, cur, deadline.Add(time.Minute))
+			if _, ok := s.digestEntry(ctx, got[0], ""); ok {
+				t.Fatal("the old block was still deliverable after work resumed")
 			}
 		})
 	}

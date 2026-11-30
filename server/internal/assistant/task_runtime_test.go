@@ -3,6 +3,7 @@ package assistant
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -295,6 +296,8 @@ func TestCIWatchRequiresExactStructuredWaitAndProviderChecks(t *testing.T) {
 		watch  bool
 	}{
 		{assistantwire.WaitExternal, pr, "pending", true},
+		{assistantwire.WaitExternal, pr + "/checks?check_run_id=42", "pending", true},
+		{assistantwire.WaitExternal, "https://github.com/example/app/pull/13/checks", "pending", false},
 		{assistantwire.WaitExternal, pr, "success", false},
 		{assistantwire.WaitExternal, "https://github.com/example/app/pull/13", "pending", false},
 		{assistantwire.WaitUser, pr, "pending", false},
@@ -303,6 +306,9 @@ func TestCIWatchRequiresExactStructuredWaitAndProviderChecks(t *testing.T) {
 		fact.Checks = tc.checks
 		task.WaitState = &assistantwire.TaskWaitState{WaitingOn: tc.on, Reason: "Waiting for a manual review",
 			Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: tc.target}}
+		if strings.Contains(tc.target, "/checks") {
+			task.WaitState.Target.Kind = assistantwire.WaitTargetURL
+		}
 		e := db.SessionWork{Work: *taskRuntimeWork(task, "")}
 		startRuntimeCIWatch(task, &e, now, fallback)
 		if w := e.Work.CI; (w != nil) != tc.watch || w != nil && (w.Number != 12 || w.Repo != "example/app" || !w.FallbackAt.Equal(fallback)) {

@@ -280,7 +280,7 @@ func (s *Service) taskWorks(ctx context.Context, t Todo, nativeLoop bool) {
 	}
 	s.interruptsSoon()          // an interrupted receipt of it reads resumed now (interruptions.go)
 	s.clearTaskCheck(ctx, t.ID) // it judged the work before this turn (task_check.go)
-	if t.hasTaskRuntime() {
+	if t.hasTaskRuntime() || t.runtimeBlock != nil {
 		s.taskRuntimeWorking(ctx, t, now)
 	} else {
 		s.setTaskStage(ctx, t.ID, "develop", "")

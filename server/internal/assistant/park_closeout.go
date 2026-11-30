@@ -338,6 +338,12 @@ func runtimeCloseoutPark(t Todo, now time.Time) (Parked, bool) {
 	if t.Phase != assistantwire.TaskPhaseWaiting || w == nil {
 		return Parked{}, false
 	}
+	if b := t.currentRuntimeBlock(); b != nil {
+		_, checksTab := runtimeWaitPR(w.Target.Ref)
+		if b.Recheck || checksTab {
+			return Parked{}, false // the recorded recheck covers unsupported waits and checks
+		}
+	}
 	e := &ParkEvidence{Target: w.Target.Ref, Wake: w.Reason, NextActor: nextActorExternal}
 	var until string
 	if !w.Until.IsZero() {

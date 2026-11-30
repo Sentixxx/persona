@@ -1049,6 +1049,9 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	default:
 		return "", fmt.Errorf("kind must be progress, question, blocked or done")
 	}
+	if a.Kind == upReportBlocked {
+		fillReportedWaitTime(a.Wait)
+	}
 	phase, err := readTaskRuntimeReport(a.Phase, a.Wait)
 	if err != nil {
 		return "", err
@@ -1130,7 +1133,19 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 		a.Kind, phase, a.Wait = upReportBlocked, assistantwire.TaskPhaseWorking, nil
 	}
-	if err := s.recordTaskRuntimeReport(ctx, t, machine, session, a.Kind, phase, a.Wait, a.PR, now); err != nil {
+	blocked := a.Kind == upReportBlocked && !supervisorWait && (phase == assistantwire.TaskPhaseWaiting || phase == "")
+	immediate := supervisorWait
+	var block *taskRuntimeBlock
+	if blocked {
+		block, immediate = newTaskRuntimeBlock(t, SessionRef{MachineID: machine, SessionID: session}, a.Wait, a.PR, text, now)
+		if a.Wait == nil && phase == "" && a.PR == "" && taskRepositoryAgentLinkedAt(t, machine, session).IsZero() {
+			block = nil // A legacy assignment without a link timestamp still gets the immediate report.
+		}
+		if a.Wait == nil && (phase == assistantwire.TaskPhaseWaiting || t.Phase == assistantwire.TaskPhaseWaiting) {
+			phase = assistantwire.TaskPhaseWorking
+		}
+	}
+	if err := s.recordTaskRuntimeReport(ctx, t, machine, session, a.Kind, phase, a.Wait, a.PR, block, now); err != nil {
 		return "", err
 	}
 	evidence := make([]string, 0, len(a.Evidence))
@@ -1163,7 +1178,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 		return prefix + res, err
 	}
-	res, err := s.reportNow(ctx, t, machine, session, a.Kind, text, evidence, step, steps, now, supervisorWait)
+	res, err := s.reportNow(ctx, t, machine, session, a.Kind, text, evidence, step, steps, now, immediate)
 	if err == nil {
 		if a.Kind == upReportDone {
 			s.noteSpawnedDone(machine, session, now)

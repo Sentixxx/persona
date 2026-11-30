@@ -94,13 +94,16 @@ func startCIWatch(c proto.Session, e *db.SessionWork, now time.Time, ask, reply 
 // and fresh pending checks on its current head.
 func startRuntimeCIWatch(t Todo, e *db.SessionWork, now, fallback time.Time) {
 	w := t.WaitState
-	if t.Phase != assistantwire.TaskPhaseWaiting || w == nil || w.WaitingOn != assistantwire.WaitExternal ||
-		w.Target.Kind != assistantwire.WaitTargetPR {
+	if t.Phase != assistantwire.TaskPhaseWaiting || w == nil || w.WaitingOn != assistantwire.WaitExternal {
+		return
+	}
+	ref, checksTab := runtimeWaitPR(w.Target.Ref)
+	if !checksTab && w.Target.Kind != assistantwire.WaitTargetPR {
 		return
 	}
 	for _, u := range polledPRs(t) {
 		p := prFacts(t, u)
-		if !sameReplyPR(u, w.Target.Ref) || p == nil || p.State != "open" || p.HeadOID == "" ||
+		if !sameReplyPR(u, ref) || p == nil || p.State != "open" || p.HeadOID == "" ||
 			p.Checks != "pending" || prNeedsWork(*p) || p.CheckedAt.After(now) || now.Sub(p.CheckedAt) > triagePRStatusFreshFor {
 			continue
 		}

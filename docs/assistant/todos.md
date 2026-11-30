@@ -690,9 +690,12 @@ dependency or date), a `wait_target` with a reference and optional kind and summ
 deadline. A new phase outside waiting clears the wait. A typed work contract can start tracking phase from the kind
 of its first report. The existing stage ledger keeps these optional fields in both to-do modes and across restarts.
 An external wait that explicitly asks the task's supervisor to act becomes an immediate blocked report. The task
-stays actionable for the supervisor. An external wait without a watched source or an explicit deadline is due for
-recheck two hours after the report. Once the Agent stops and the wait is parked, the usual parked reminder goes to
-the supervisor at expiry. The reminder asks for a recheck and carries no claim that the external work finished.
+stays actionable for the supervisor. A blocked report without a watched source or deadline goes straight to the
+supervisor. If the Agent stops, the snapshot shows the reported blocker and its start time. The supervision watch
+raises a stalled reminder after one hour for an unsupported blocker, or at an explicit deadline if no park already
+handles it. A progress-only external wait retains its two-hour default and the usual parked reminder. A reminder
+asks for a recheck. A registered PR, observed check or matching Inbox event can still wake the task earlier. A bare
+file-lock path or private check URL supplies context until a connector publishes an event for it.
 
 For a structured task, an explicit `delivery_pr` uses a saved delivery link or the Agent's verified checkout.
 The hub uses the linked PR's draft, review and check status, and the running build's commit, to update the phase and
