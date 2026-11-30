@@ -178,6 +178,16 @@ func (s *Service) execDeclOf(ctx context.Context, computers bool, purpose string
 	}
 	cfg := s.admissionSettings(ctx)
 	stored := s.storedLaunchers(ctx)
+	var mkeys []machineKey
+	if st := s.store(); st != nil {
+		_, _ = memoSetting(ctx, st, launchersMachineKeysKey, &mkeys)
+	}
+	hasMachineKey := map[string]bool{}
+	for _, k := range mkeys {
+		if k.KeySealed != "" {
+			hasMachineKey[k.Launcher] = true
+		}
+	}
 	storedByName := map[string]storedLauncher{}
 	for _, l := range stored {
 		if l.Kind == "api" && !messagesAPI(l.API) {
@@ -187,6 +197,12 @@ func (s *Service) execDeclOf(ctx context.Context, computers bool, purpose string
 		runtime := l.AgentType()
 		addRuntime(runtime)
 		channel := cmp.Or(l.Channel, l.Name)
+		if runtime == "claude" && l.KeySealed == "" && l.APIKey == "" && l.EnvSealed == "" && l.Env == "" && !hasMachineKey[l.Name] {
+			if d.claudeOAuthManaged == nil {
+				d.claudeOAuthManaged = map[string]bool{}
+			}
+			d.claudeOAuthManaged[channel] = true
+		}
 		if _, ok := d.channels[channel]; !ok || l.Channel == "" {
 			// A Persona-managed launcher of its own (not yet folded into a channel) is a channel of one runtime:
 			// nothing else starts on it.

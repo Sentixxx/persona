@@ -641,6 +641,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			v := shown[list[i].SessionID]
 			list[i].Origin, list[i].OriginRef, list[i].OpenedBy = v.Origin, v.OriginRef, v.OpenedBy // origins.go
 			list[i].ModelPick = v.ModelPick                                                         // what its next messages run on (model_pick.go)
+			reconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after
 			// the user's own (the node's), and counted so the apps leave them alone: the assistant delivers them when the
 			// turn ends, and the queue's actions are claude's (#4342).
@@ -705,6 +706,23 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		s.foldSubset(machine, list) // a complete list is folded once its archive is applied (archivedInventory)
 	}
 	return s.deletionRows(context.Background(), machine, list, false)
+}
+
+// reconcileFoldedEffort aligns row.Effort with the active folded suffix effort when the session is already running a
+// model ID carrying that suffix (for example gemini-4-neon-high with model_pick {model: "gemini-4-neon", effort: "high"}),
+// preventing an older node or stale transcript mode from displaying the previous model's effort.
+func reconcileFoldedEffort(row *proto.Session) {
+	if row == nil || row.ModelPick == nil || row.ModelPick.Effort == "" || row.Model == "" {
+		return
+	}
+	base, suffixEffort, ok := splitEffortSuffix(proto.TrimModelWindow(row.Model))
+	if !ok || suffixEffort != row.ModelPick.Effort {
+		return
+	}
+	pickModel := proto.TrimModelWindow(row.ModelPick.Model)
+	if pickModel == base || pickModel == proto.TrimModelWindow(row.Model) {
+		row.Effort = suffixEffort
+	}
 }
 
 // decoratedSession is one of the machine's sessions as the apps get it. Each row is decorated on its own, so the one

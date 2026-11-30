@@ -32,6 +32,15 @@ func gatewayFixture(t *testing.T) (*httptest.Server, *http.Header, *int) {
 			`{"id":"claude-opus-4-8","display_name":"Claude Opus 4.8"},`+
 			`{"id":"anthropic-compat/glm-5.3"},`+
 			`{"id":"glm-5.3"},`+
+			`{"id":"gemini-4-neon-high","display_name":"Gemini 4 Neon (high)"},`+
+			`{"id":"gemini-4-neon-xhigh"},`+
+			`{"id":"text-embedding-3-large"},`+
+			`{"id":"tts-1"},`+
+			`{"id":"whisper-1"},`+
+			`{"id":"dall-e-3"},`+
+			`{"id":"gpt-image-1"},`+
+			`{"id":"omni-moderation-latest"},`+
+			`{"id":"bge-reranker-v2-m3"},`+
 			`{"id":"claude-opus-5-5"},`+
 			`{"id":"vendor/claude-x","description":"a vendor's Claude"}]}`)
 	}))
@@ -62,17 +71,18 @@ func modelIDs(models []proto.AgentModel) []string {
 	return out
 }
 
-// With discovery on in the user's settings, the node lists the gateway's models as Claude Code would: the launch's
-// credential and headers, only ids with claude or anthropic in them, the name and description it gives.
+// With discovery on in the user's settings, the node lists chat models from multi-model Anthropic Messages gateways
+// (including Claude, Gemini, GLM, etc.) while filtering out non-chat models (embeddings, TTS, whisper, image, moderation).
 func TestGatewayModelsFollowsClaudeCodeDiscovery(t *testing.T) {
 	srv, got, _ := gatewayFixture(t)
 	n := gatewayNode(t, `{"env":{"`+gatewayDiscoveryVar+`":"1"}}`)
 	l := proto.ManagedLauncher{Name: "gw", BaseURL: srv.URL + "/v1", APIKey: "sk-test", Headers: "x-team: blue"}
 	models := n.gatewayModels(context.Background(), l)
-	if want := []string{"claude-opus-4-8", "anthropic-compat/glm-5.3", "claude-opus-5-5", "vendor/claude-x"}; !slices.Equal(modelIDs(models), want) {
+	want := []string{"claude-opus-4-8", "anthropic-compat/glm-5.3", "glm-5.3", "gemini-4-neon-high", "gemini-4-neon-xhigh", "claude-opus-5-5", "vendor/claude-x"}
+	if !slices.Equal(modelIDs(models), want) {
 		t.Fatalf("models %v, want %v", modelIDs(models), want)
 	}
-	if models[0].Name != "Claude Opus 4.8" || models[0].Description != "From gateway" || models[3].Description != "a vendor's Claude" {
+	if models[0].Name != "Claude Opus 4.8" || models[0].Description != "From gateway" || models[3].Name != "Gemini 4 Neon (high)" || models[6].Description != "a vendor's Claude" {
 		t.Fatalf("names: %+v", models)
 	}
 	if got.Get("x-api-key") != "sk-test" || got.Get("Authorization") != "" || got.Get("anthropic-version") == "" || got.Get("x-team") != "blue" {
@@ -198,7 +208,7 @@ echo '{"type":"control_response","response":{"subtype":"success","request_id":"p
 				}
 				want := []string{"relay/model-x-1m", "relay/window"}
 				if tc.exact {
-					want = append(want, "anthropic-compat/glm-5.3", "vendor/claude-x")
+					want = append(want, "anthropic-compat/glm-5.3", "glm-5.3", "gemini-4-neon-high", "gemini-4-neon-xhigh", "vendor/claude-x")
 				}
 				if !slices.Equal(modelIDs(got.Models), want) {
 					t.Fatalf("model ids = %v, want %v", modelIDs(got.Models), want)

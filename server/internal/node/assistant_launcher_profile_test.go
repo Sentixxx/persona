@@ -114,3 +114,88 @@ func TestAssistantLauncherProfileOwnershipWithoutCurrentLauncher(t *testing.T) {
 		})
 	}
 }
+
+// Same-protocol managed API-key Claude gateways carry their credentials exclusively in providerEnv and do not rely on
+// OAuth login state in the profile directory. Resuming in the transcript's existing configDir preserves full history
+// across channels without 409, while OAuth-only or non-managed profiles remain isolated.
+func TestAssistantLauncherSwitchAllowsSameProtocolManagedAPIKeyChannels(t *testing.T) {
+	f := cliTestBash(t)
+	n := f.n
+	n.home = os.Getenv("HOME")
+	n.dir = filepath.Join(n.home, ".persona")
+	n.cdirs = newClaudeDirs()
+	n.cdirs.scan = func() map[int]procEnv { return nil }
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	os.Unsetenv("CLAUDE_CONFIG_DIR")
+	f.fakeLaunch(t)
+	n.setManaged([]proto.ManagedLauncher{
+		{Name: "gw-a", Kind: "api", API: "messages", BaseURL: "https://gw-a.example.com", APIKey: "sk-gw-a", Model: "claude-sonnet-5-5"},
+		{Name: "gw-b", Kind: "api", API: "messages", BaseURL: "https://gw-b.example.com", APIKey: "sk-gw-b", Auth: "bearer", Model: "claude-sonnet-5-5"},
+		{Name: "gw-oauth", Kind: "launcher", BaseURL: "https://gw-oauth.example.com"},
+		{Name: "gw-custom-dir", Kind: "api", API: "messages", BaseURL: "https://gw-c.example.com", APIKey: "sk-gw-c", Env: "CLAUDE_CONFIG_DIR=/tmp/custom-claude"},
+	})
+	id := "a5500000-0000-4000-8000-000000000456"
+	cwd := filepath.Join(n.dir, "assistant")
+	profileA := filepath.Join(n.dir, "profiles", "gw-a")
+	writeProfileTranscript(t, profileA, cwd, id)
+	putSessionState(t, n, id, map[string]any{"launcher": "gw-a", "cwd": cwd, "config_dir": profileA, "model": "claude-sonnet-5-5"})
+
+	// Same-protocol managed API-key -> managed API-key reuses gw-a's configDir so --resume finds the transcript.
+	got, err := n.assistantProfileSelection(context.Background(), id, "gw-b", "", true)
+	if err != nil {
+		t.Fatalf("gw-a -> gw-b profile selection failed: %v", err)
+	}
+	if !sameScopePath(got, profileA) {
+		t.Fatalf("configDir = %q, want original transcript profile %q", got, profileA)
+	}
+
+	// End-to-end send on gw-b resumes cleanly without HTTP 409.
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"session_id": id, "launcher": "gw-b", "text": "continue on gw-b",
+		"model": "claude-sonnet-5-5", "model_fingerprint": "fp-gwb", "proc_fingerprint": "proc-gwb",
+	}); err != nil {
+		t.Fatalf("assistant.send across same-protocol managed API-key channels failed: %v", err)
+	}
+	f.idle(t, id)
+	if st, ok := n.state.get(id); !ok || st.Launcher != "gw-b" || !sameScopePath(st.ConfigDir, profileA) {
+		t.Fatalf("state after cross-channel resume = %+v (want launcher=gw-b, config_dir=%q)", st, profileA)
+	}
+
+	// Isolation boundaries still refuse non-managed, OAuth-only, and custom-config-dir launchers.
+	for _, target := range []string{"claude", "gw-oauth", "gw-custom-dir"} {
+		_, err := n.assistantProfileSelection(context.Background(), id, target, "", true)
+		var message *rpc.Error
+		if !errors.As(err, &message) || message.Code != "assistant_launcher_profile_switch" {
+			t.Fatalf("gw-a -> %s: got %v, want assistant_launcher_profile_switch", target, err)
+		}
+	}
+
+	// A profile holding OAuth credentials on disk must remain isolated even when the target is an API-key launcher.
+	if err := os.WriteFile(filepath.Join(profileA, ".credentials.json"), []byte(`{"oauth":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = n.assistantProfileSelection(context.Background(), id, "gw-b", "", true)
+	var message *rpc.Error
+	if !errors.As(err, &message) || message.Code != "assistant_launcher_profile_switch" {
+		t.Fatalf("oauth-tainted profile -> gw-b: got %v, want assistant_launcher_profile_switch", err)
+	}
+}
+
+func TestCrossManagedProfileEnvSkipsAPIKeyApproval(t *testing.T) {
+	nodeDir := t.TempDir()
+	otherProfile := filepath.Join(nodeDir, "profiles", "gw-a")
+	ownProfile := filepath.Join(nodeDir, "profiles", "gw-b")
+	externalProfile := t.TempDir()
+	if !crossManagedProfileEnv([]string{"CLAUDE_CONFIG_DIR=" + otherProfile}, "gw-b", nodeDir) {
+		t.Fatal("other managed launcher profile must be detected as cross-profile")
+	}
+	if crossManagedProfileEnv([]string{"CLAUDE_CONFIG_DIR=" + ownProfile}, "gw-b", nodeDir) {
+		t.Fatal("own managed profile must not be flagged as cross-profile")
+	}
+	if crossManagedProfileEnv([]string{"CLAUDE_CONFIG_DIR=" + externalProfile}, "gw-b", nodeDir) {
+		t.Fatal("non-Persona config dir must not be flagged as cross-profile")
+	}
+	if crossManagedProfileEnv(nil, "gw-b", nodeDir) {
+		t.Fatal("unset CLAUDE_CONFIG_DIR must not be flagged as cross-profile")
+	}
+}

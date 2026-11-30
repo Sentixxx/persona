@@ -71,7 +71,7 @@ func (d execDecl) classifySwitch(before, after conversationExecution) proto.Swit
 		return switchHandoff // the target does not run: nothing to resume on
 	}
 	if from.Channel != to.Channel {
-		if rc.ResumeAcrossChannel {
+		if rc.ResumeAcrossChannel && d.canResumeAcrossChannels(to.Runtime, from.Channel, to.Channel) {
 			return switchResume
 		}
 		return switchHandoff
@@ -92,6 +92,26 @@ func (d execDecl) classifySwitch(before, after conversationExecution) proto.Swit
 		}
 	}
 	return switchLive
+}
+
+// canResumeAcrossChannels reports whether runtime may resume the same session across fromChannel and toChannel.
+// For Claude Code, this mirrors the node's private profile boundary (node/assistant_config_dir.go): managed API-key
+// channels share transcripts across channels by injecting target providerEnv in memory, whereas switching out of a
+// managed private profile to a non-managed launcher or switching across profile-bound OAuth managed profiles requires
+// a handoff rather than failing later on send with assistant_launcher_profile_switch.
+func (d execDecl) canResumeAcrossChannels(runtime, fromChannel, toChannel string) bool {
+	if runtime != "claude" {
+		return true
+	}
+	fromCh := d.channels[fromChannel]
+	toCh := d.channels[toChannel]
+	if fromCh.Kind == proto.ChannelManaged && toCh.Kind != proto.ChannelManaged {
+		return false
+	}
+	if d.claudeOAuthManaged[fromChannel] || d.claudeOAuthManaged[toChannel] {
+		return false
+	}
+	return true
 }
 
 // normalExecution is e as a fence compares it: its spec filled from its launcher and its model canonical, so a

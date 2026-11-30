@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -145,13 +146,17 @@ func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, aske
 	if resume {
 		profile := n.assistantConfigPath(selected)
 		owner := filepath.Base(profile)
-		// A managed connection's private profile is not the new launcher's
-		// sign-in. Refuse before stopping the old process or delivering input,
-		// including a provider-only model. Inspect the actual profile even if
-		// an older node saved the wrong launcher (or no launcher) in state.
+		// A managed connection's private profile is not another launcher's sign-in. Refuse before stopping the old
+		// process or delivering input, including a provider-only model — except when both the profile owner and the
+		// target launcher are managed API-key Claude gateways whose credentials travel purely in providerEnv and do not
+		// rely on OAuth sign-in state in the profile directory. Reusing the transcript's configDir then lets
+		// `claude --resume` continue the full conversation across same-protocol managed channels with zero compaction
+		// or handoff while `personad launch` injects only the target channel's base URL and key in memory.
 		if _, managed := n.managedCatalog(owner); managed && owner != launcher &&
 			n.privateProfile(profile) && sameScopePath(profile, filepath.Join(n.assistantProfilesRoot(), owner)) {
-			return "", refusal("assistant_launcher_profile_switch", i18n.T(i18n.From(ctx), "rpc-errors.assistant_launcher_profile_switch"), nil)
+			if !n.canResumeAcrossManagedClaudeProfile(owner, launcher, profile) {
+				return "", refusal("assistant_launcher_profile_switch", i18n.T(i18n.From(ctx), "rpc-errors.assistant_launcher_profile_switch"), nil)
+			}
 		}
 	}
 	if resume && asked != "" {
@@ -487,6 +492,68 @@ func (n *Node) launcherCommandIn(name, dir string, q func(string) string) string
 		cmd = q(n.bin) + " launch " + name
 	}
 	return commandInProfile(cmd, dir, q)
+}
+
+// canResumeAcrossManagedClaudeProfile reports whether target launcher may resume a conversation whose transcript lives
+// in managed owner's private profile directory. Allowed only when both owner and target are managed Anthropic Messages
+// Claude launchers authenticated by env-injected API keys / bearer tokens (not profile-bound OAuth sign-in state).
+func (n *Node) canResumeAcrossManagedClaudeProfile(owner, launcher, profile string) bool {
+	target, ok := n.managedLauncher(launcher)
+	if !ok || target.Withheld || !isManagedAPIKeyClaude(target) {
+		return false
+	}
+	if ownerFull, ok := n.managedLauncher(owner); ok && !ownerFull.Withheld {
+		return isManagedAPIKeyClaude(ownerFull) && !profileHasOAuthLogin(profile)
+	}
+	ownerCat, ok := n.managedCatalog(owner)
+	if !ok || ownerCat.AgentType() != "claude" || !ownerCat.MessagesBase() || strings.TrimSpace(ownerCat.BaseURL) == "" {
+		return false
+	}
+	return !profileHasOAuthLogin(profile)
+}
+
+// isManagedAPIKeyClaude reports whether l is a managed Claude Messages gateway launcher whose credentials come
+// exclusively from providerEnv (ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN) without pinning a custom config/OAuth dir.
+func isManagedAPIKeyClaude(l proto.ManagedLauncher) bool {
+	if l.AgentType() != "claude" || !l.MessagesBase() {
+		return false
+	}
+	env := providerEnv(l, "", "", true)
+	if env["ANTHROPIC_API_KEY"] == "" && env["ANTHROPIC_AUTH_TOKEN"] == "" {
+		return false
+	}
+	if _, hasDir := env["CLAUDE_CONFIG_DIR"]; hasDir {
+		return false
+	}
+	if strings.TrimSpace(env["CLAUDE_CODE_CUSTOM_OAUTH_URL"]) != "" {
+		return false
+	}
+	return true
+}
+
+// profileHasOAuthLogin reports whether Claude profile dir holds OAuth sign-in state that must stay isolated to its
+// owning launcher.
+func profileHasOAuthLogin(profile string) bool {
+	if profile == "" {
+		return false
+	}
+	for _, name := range []string{".credentials.json", ".claude-custom-oauth.json"} {
+		if fileExists(filepath.Join(profile, name)) {
+			return true
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(profile, ".claude.json"))
+	if err != nil {
+		return false
+	}
+	var cfg map[string]any
+	if json.Unmarshal(raw, &cfg) != nil {
+		return false
+	}
+	if acct, ok := cfg["oauthAccount"]; ok && acct != nil {
+		return true
+	}
+	return false
 }
 
 // commandInProfile is shell command cmd run in Claude profile dir ("" for "default").

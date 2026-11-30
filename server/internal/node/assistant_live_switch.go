@@ -20,16 +20,44 @@ func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string
 	}
 	p.mu.Lock()
 	before, key := p.model, p.procKey
-	claude := p.agent == "claude" && !p.tui && p.cx == nil
-	codex := p.agent == "codex" && p.cx != nil
+	agent, tui := p.agent, p.tui
+	claude := agent == "claude" && !tui && p.cx == nil
+	codex := agent == "codex" && p.cx != nil
 	working := p.workingLocked()
 	p.mu.Unlock()
-	if working || !claude && !codex || key == "" || sameTurn(before, execution) || key != n.processKey(launcher, execution) {
+	if sameTurn(before, execution) {
+		return false
+	}
+	if working {
+		n.logf("assistant %s: live switch skipped (working): %s/%s -> %s/%s", short(p.id), before.Model, before.Effort, execution.Model, execution.Effort)
+		return false
+	}
+	if !claude && !codex {
+		reason := "set_model unsupported"
+		if agent == "claude" && tui {
+			reason = "interactive tui"
+		}
+		n.logf("assistant %s: live switch skipped (%s): %s/%s -> %s/%s", short(p.id), reason, before.Model, before.Effort, execution.Model, execution.Effort)
+		return false
+	}
+	if key == "" {
+		n.logf("assistant %s: live switch skipped (empty procKey): %s/%s -> %s/%s", short(p.id), before.Model, before.Effort, execution.Model, execution.Effort)
+		return false
+	}
+	if key != n.processKey(launcher, execution) {
+		n.logf("assistant %s: live switch skipped (procKey mismatch: %s): %s/%s -> %s/%s", short(p.id), n.processKeyDiff(launcher, before, execution), before.Model, before.Effort, execution.Model, execution.Effort)
 		return false
 	}
 	if claude && before.Model != execution.Model {
-		wire, err := n.resolveClaudeModelArg(ctx, launcher, execution.Model)
+		targetModel := execution.Model
+		if targetModel == "" {
+			if l, ok := n.managedLauncher(launcher); ok && l.Model != "" {
+				targetModel = l.Model
+			}
+		}
+		wire, err := n.resolveClaudeModelArg(ctx, launcher, targetModel)
 		if err != nil || wire == "" {
+			n.logf("assistant %s: live switch skipped (wire empty for %q: %v)", short(p.id), execution.Model, err)
 			return false // the launcher's default has no name to switch to: a new process starts on it
 		}
 		if err := p.control(ctx, map[string]any{"subtype": "set_model", "model": wire}); err != nil {
@@ -40,6 +68,7 @@ func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string
 	p.mu.Lock()
 	p.model.Model, p.model.ExplicitModel, p.model.ModelAliases = execution.Model, execution.ExplicitModel, execution.ModelAliases
 	p.model.Effort, p.model.UseEffort = execution.Effort, execution.UseEffort
+	p.model.Exec = execution.Exec
 	p.model.Fingerprint, p.model.ProcFingerprint = execution.Fingerprint, execution.ProcFingerprint // the hub's includes the model
 	model := p.model
 	p.mu.Unlock()

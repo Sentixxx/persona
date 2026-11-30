@@ -33,8 +33,16 @@ const gatewayDiscoveryVar = "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"
 // gatewayModelsTimeout bounds the node's own /v1/models request; it runs beside the CLI's start, which takes longer.
 var gatewayModelsTimeout = 10 * time.Second
 
-// gatewayModelKept: the ids Claude Code keeps from a gateway's list (the others are not Claude models to it).
-var gatewayModelKept = lazyre.New(`(?i)(claude|anthropic)`)
+// gatewayNonChatModel matches obvious non-chat / non-text-generation models (embeddings, TTS/ASR, image/video
+// generation, moderation, rerankers, legacy base completions) that multi-model Anthropic Messages gateways may list
+// alongside chat models on /v1/models.
+var gatewayNonChatModel = lazyre.New(`(?i)(?:^|[-_/.:])(?:text-embedding|embeddings?|embed|tts|whisper|transcribe|transcription|speech|audio|realtime|dall-?e|imagen|image|image-?gen|midjourney|flux|sdxl|stable-?diffusion|sora|veo|video|moderation|rerank(?:er)?|babbage|davinci)(?:$|[-_/.:])`)
+
+// gatewayChatModelID reports whether id from an Anthropic Messages gateway's /v1/models list is a usable chat model ID.
+func gatewayChatModelID(id string) bool {
+	id = strings.TrimSpace(id)
+	return id != "" && proto.ValidModelID(id) && !gatewayNonChatModel.MatchString(id)
+}
 
 // gatewayEnv is the environment a managed provider's claude reads its discovery switch, credential, headers and proxy
 // from, lowest first: the node's environment, the user's settings env (Claude Code applies it over the environment) and
@@ -145,10 +153,11 @@ func (n *Node) gatewayModels(ctx context.Context, l proto.ManagedLauncher) []pro
 	}
 	var out []proto.AgentModel
 	for _, m := range body.Data {
-		if m.ID == "" || !gatewayModelKept.MatchString(m.ID) {
+		id := strings.TrimSpace(m.ID)
+		if !gatewayChatModelID(id) {
 			continue
 		}
-		out = append(out, proto.AgentModel{ID: m.ID, Name: cmp.Or(strings.TrimSpace(m.DisplayName), m.ID),
+		out = append(out, proto.AgentModel{ID: id, Name: cmp.Or(strings.TrimSpace(m.DisplayName), id),
 			Description: cmp.Or(strings.TrimSpace(m.Description), "From gateway")})
 	}
 	return out

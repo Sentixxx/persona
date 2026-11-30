@@ -1,12 +1,14 @@
 package node
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 
@@ -290,21 +292,73 @@ func (n *Node) catalogFingerprint(launcher string) string {
 }
 
 // modelStartKey is what a start of l on model takes from the model beyond its name: the environment providerEnv writes
-// for it without the model variables that only follow the model (a live switch changes those), and its declared window.
+// for it without the model variables that only follow the session model (a live switch changes those), and its declared
+// window. Explicitly configured tier/small/subagent routes (configuredClaudeRoute or l.Env) are fixed process settings
+// and stay in the key even when the session switches to the same model ID.
 func modelStartKey(l proto.ManagedLauncher, model string) []byte {
+	env, window := modelStartEnv(l, model)
+	raw, _ := json.Marshal(struct {
+		Env    map[string]string
+		Window int
+	}{env, window})
+	return raw
+}
+
+func modelStartEnv(l proto.ManagedLauncher, model string) (map[string]string, int) {
 	env := providerEnv(l, model, "", true)
-	run := env["ANTHROPIC_MODEL"]
+	gateway := !anthropicEndpoint(managedBaseURL(l))
+	explicitEnv := map[string]bool{}
+	for _, kv := range launcherEnvOverrides(l.Env) {
+		if kv[1] != "" {
+			explicitEnv[kv[0]] = true
+		}
+	}
 	for _, k := range tierModelVars {
-		if k == "ANTHROPIC_MODEL" || env[k] == run {
+		if k == "ANTHROPIC_MODEL" || (configuredClaudeRoute(l, k, gateway) == "" && !explicitEnv[k]) {
 			delete(env, k)
 		}
 	}
 	pm, _ := providerModel(l, cmp.Or(model, l.Model))
-	raw, _ := json.Marshal(struct {
-		Env    map[string]string
-		Window int
-	}{env, pm.ContextWindow})
-	return raw
+	return env, pm.ContextWindow
+}
+
+// processKeyDiff returns a privacy-safe category naming why before and after produce different processKey values on
+// launcher, for liveSwitch fallback diagnostics.
+func (n *Node) processKeyDiff(launcher string, before, after modelExecution) string {
+	strip := func(m modelExecution) modelExecution {
+		m.Origin = assistantOriginToolPolicy(m.Origin)
+		m.Source.Session = ""
+		m.Model, m.Effort, m.UseEffort = "", "", false
+		m.Fingerprint = cmp.Or(m.ProcFingerprint, m.Fingerprint)
+		return m
+	}
+	b, a := strip(before), strip(after)
+	if b.Fingerprint != a.Fingerprint {
+		return "proc_fingerprint"
+	}
+	rb, _ := json.Marshal(b)
+	ra, _ := json.Marshal(a)
+	if !bytes.Equal(rb, ra) {
+		return "execution_fields"
+	}
+	if l, ok := n.managedCatalog(launcher); ok {
+		eb, wb := modelStartEnv(l, before.Model)
+		ea, wa := modelStartEnv(l, after.Model)
+		if wb != wa {
+			return "window"
+		}
+		if eb[maxOutputEnv] != ea[maxOutputEnv] {
+			return "max_output_tokens"
+		}
+		if eb["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] != ea["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] ||
+			eb["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] != ea["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] {
+			return "context_env"
+		}
+		if !maps.Equal(eb, ea) {
+			return "model_start_env"
+		}
+	}
+	return "catalog_rev"
 }
 
 func executionOption(options []modelExecution) modelExecution {

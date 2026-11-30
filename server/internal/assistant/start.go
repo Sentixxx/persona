@@ -585,6 +585,11 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 		s.humanSent.noteForReply(sess.SessionID, firstReplySendID, p.Text)
 	}
 	sess.Effort, _ = params["effort"].(string)
+	if sess.Effort == "" {
+		if turn, ok := params["exec"].(proto.ExecTurn); ok && turn.WireEffort == "" && turn.Spec.Effort != "" {
+			sess.Effort = turn.Spec.Effort
+		}
+	}
 	sess.Model, _ = params["model"].(string) // what it was started with ("": the launcher's default)
 	if (p.Runtime != "" || p.Channel != "") && p.Purpose == "" && p.GuestTools == nil {
 		// An explicit route remains this conversation's choice, including a new Space conversation.

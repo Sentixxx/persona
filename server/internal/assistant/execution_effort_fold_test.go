@@ -72,3 +72,71 @@ func TestFoldEffortVariantsOneRowPerModel(t *testing.T) {
 		t.Fatal("a lone suffixed id was folded")
 	}
 }
+
+// channelModels must classify synthesized edges for suffixed models by model family vs protocol: cross-family models
+// (e.g. Gemini served over Anthropic Messages for Claude Code) are bridged_experimental, while same-family models stay
+// native; neither is blocked from running.
+func TestChannelModelsCrossFamilyFoldedEdgeTier(t *testing.T) {
+	models := channelModels([]proto.ProviderModel{
+		{ID: "gemini-4-neon-high", ContextWindow: 1 << 20},
+		{ID: "gemini-4-neon-xhigh", ContextWindow: 1 << 20},
+		{ID: "claude-sonnet-5-5-low"},
+		{ID: "claude-sonnet-5-5-high"},
+	}, proto.ProtocolAnthropicMessages)
+	if len(models) != 2 {
+		t.Fatalf("models = %+v", models)
+	}
+	if models[0].Canonical != "gemini-4-neon" || len(models[0].Edges) != 1 || models[0].Edges[0].Tier != proto.EdgeBridgedExperimental {
+		t.Fatalf("cross-family folded model = %+v, want bridged_experimental edge", models[0])
+	}
+	if models[1].Canonical != "claude-sonnet-5-5" || len(models[1].Edges) != 1 || models[1].Edges[0].Tier != proto.EdgeNative {
+		t.Fatalf("same-family folded model = %+v, want native edge", models[1])
+	}
+	d := execDecl{runtimes: mergeRuntimeCaps(builtinRuntimeCaps(), nil), channels: map[string]proto.ChannelSupply{},
+		machines: map[string]proto.MachineReadiness{}}
+	d.channels["gw"] = proto.ChannelSupply{Name: "gw", Kind: proto.ChannelManaged, Runtime: "claude",
+		Endpoints: []proto.WireProtocol{proto.ProtocolAnthropicMessages}, Models: models}
+	d.aliases = []execAlias{{name: "gw", spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw"}}}
+
+	vGem := d.judge(proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "gemini-4-neon", Effort: "high"}, "")
+	if vGem.blocked() || vGem.level() != proto.CombinationNotice || vGem.tier != proto.EdgeBridgedExperimental ||
+		vGem.recommended() || vGem.wireModel != "gemini-4-neon-high" || vGem.wireEffort != "" ||
+		!slices.Contains(reasonCodes(vGem), proto.ReasonBridgedExperimental) {
+		t.Fatalf("claude + gemini verdict = %+v", vGem)
+	}
+	vClaude := d.judge(proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "claude-sonnet-5-5", Effort: "high"}, "")
+	if vClaude.blocked() || vClaude.level() != proto.CombinationAllowed || vClaude.tier != proto.EdgeNative || !vClaude.recommended() {
+		t.Fatalf("claude + claude verdict = %+v", vClaude)
+	}
+	// Same family on Gemini native stays native; cross-family Claude on OpenAI Responses is bridged_experimental.
+	gemNative := channelModels([]proto.ProviderModel{{ID: "gemini-4-neon-high"}, {ID: "gemini-4-neon-xhigh"}}, proto.ProtocolGeminiNative)
+	if gemNative[0].Edges[0].Tier != proto.EdgeNative {
+		t.Fatalf("gemini on gemini_native = %+v", gemNative[0].Edges)
+	}
+	claudeOnResp := channelModels([]proto.ProviderModel{{ID: "claude-sonnet-5-5-low"}, {ID: "claude-sonnet-5-5-high"}}, proto.ProtocolOpenAIResponses)
+	if claudeOnResp[0].Edges[0].Tier != proto.EdgeBridgedExperimental {
+		t.Fatalf("claude on openai_responses = %+v", claudeOnResp[0].Edges)
+	}
+}
+
+func TestReconcileFoldedEffortOnSessionRow(t *testing.T) {
+	row := proto.Session{
+		Model:     "gemini-4-neon-high",
+		Effort:    "medium",
+		ModelPick: &proto.ModelPick{Model: "gemini-4-neon", Effort: "high"},
+	}
+	reconcileFoldedEffort(&row)
+	if row.Effort != "high" {
+		t.Fatalf("reconciled effort = %q, want high", row.Effort)
+	}
+	// Before the next turn runs on the new folded model, keep the previous model's actual effort.
+	pending := proto.Session{
+		Model:     "claude-sonnet-5-5",
+		Effort:    "medium",
+		ModelPick: &proto.ModelPick{Model: "gemini-4-neon", Effort: "high"},
+	}
+	reconcileFoldedEffort(&pending)
+	if pending.Effort != "medium" {
+		t.Fatalf("pending turn effort = %q, want medium", pending.Effort)
+	}
+}

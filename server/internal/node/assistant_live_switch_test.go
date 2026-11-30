@@ -131,3 +131,174 @@ func TestProcessKeySplitsTheCatalogRevision(t *testing.T) {
 		t.Fatal("a new ProcRev kept the process")
 	}
 }
+
+// Explicit small_model / tier routes must stay in modelStartKey even when the session switches to that same model ID,
+// so switching claude-sonnet-5-5 -> claude-haiku-5-5 or gemini-4-neon-high -> gemini-4-neon-xhigh hits liveSwitch
+// (set_model) instead of drifting processKey and restarting.
+func TestModelStartKeyKeepsConfiguredSmallModelRouteAndLiveSwitches(t *testing.T) {
+	f := cliTestBash(t)
+	f.fakeLaunch(t)
+	gw := proto.ManagedLauncher{
+		Name:       "gw",
+		Kind:       "api",
+		API:        "messages",
+		BaseURL:    "https://gw.example.com",
+		APIKey:     "sk-test",
+		Model:      "claude-sonnet-5-5",
+		SmallModel: "claude-haiku-5-5",
+		ProcRev:    "r1",
+		Rev:        "1",
+		Models: []proto.ProviderModel{
+			{ID: "claude-sonnet-5-5", ContextWindow: 200000},
+			{ID: "claude-haiku-5-5", ContextWindow: 200000},
+			{ID: "gemini-4-neon-high", ContextWindow: 1000000, MaxOutputTokens: 65536},
+			{ID: "gemini-4-neon-xhigh", ContextWindow: 1000000, MaxOutputTokens: 65536},
+		},
+	}
+	f.n.setManaged([]proto.ManagedLauncher{gw})
+	modelProbeCache.Lock()
+	for _, m := range []string{"claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-neon-high", "gemini-4-neon-xhigh"} {
+		modelProbeCache.results[f.n.home+"\x00gw\x00"+m] = modelProbeResult{at: time.Now(), agent: "claude"}
+	}
+	modelProbeCache.Unlock()
+
+	sonnetKey := f.n.processKey("gw", modelExecution{Model: "claude-sonnet-5-5", Fingerprint: "fp-s", ProcFingerprint: "proc"})
+	haikuKey := f.n.processKey("gw", modelExecution{Model: "claude-haiku-5-5", Fingerprint: "fp-h", ProcFingerprint: "proc"})
+	if sonnetKey != haikuKey {
+		t.Fatalf("small_model match drifted processKey: diff=%s", f.n.processKeyDiff("gw", modelExecution{Model: "claude-sonnet-5-5", ProcFingerprint: "proc"}, modelExecution{Model: "claude-haiku-5-5", ProcFingerprint: "proc"}))
+	}
+	gHighKey := f.n.processKey("gw", modelExecution{Model: "gemini-4-neon-high", Fingerprint: "fp-gh", ProcFingerprint: "proc"})
+	gXHighKey := f.n.processKey("gw", modelExecution{Model: "gemini-4-neon-xhigh", Fingerprint: "fp-gx", ProcFingerprint: "proc"})
+	if gHighKey != gXHighKey {
+		t.Fatalf("same-window folded gemini variants drifted processKey: diff=%s", f.n.processKeyDiff("gw", modelExecution{Model: "gemini-4-neon-high", ProcFingerprint: "proc"}, modelExecution{Model: "gemini-4-neon-xhigh", ProcFingerprint: "proc"}))
+	}
+
+	// End-to-end live switch: claude-sonnet-5-5 -> claude-haiku-5-5 -> launcher default "" stays in 1 process.
+	cwd := t.TempDir()
+	id, err := f.n.assistantSend(context.Background(), "", cwd, "gw", "turn 1", nil, "default", "", modelExecution{Model: "claude-sonnet-5-5", Fingerprint: "fp-s", ProcFingerprint: "proc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, id)
+	p := f.proc(id)
+	if _, err := f.n.assistantSend(context.Background(), id, cwd, "gw", "turn 2", nil, "", "", modelExecution{Model: "claude-haiku-5-5", Fingerprint: "fp-h", ProcFingerprint: "proc"}); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, id)
+	if f.proc(id) != p || f.starts() != 1 {
+		t.Fatalf("sonnet -> haiku (small_model) restarted process (%d starts)", f.starts())
+	}
+	// Returning to launcher default "" resolves gw.Model and switches live too.
+	if _, err := f.n.assistantSend(context.Background(), id, cwd, "gw", "turn 3", nil, "", "", modelExecution{Model: "", Fingerprint: "fp-def", ProcFingerprint: "proc"}); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, id)
+	if f.proc(id) != p || f.starts() != 1 {
+		t.Fatalf("haiku -> launcher default restarted process (%d starts)", f.starts())
+	}
+	stdin := f.file("stdin.jsonl")
+	if !strings.Contains(stdin, `"model":"claude-haiku-5-5"`) || !strings.Contains(stdin, `"model":"claude-sonnet-5-5"`) {
+		t.Fatalf("expected set_model requests in stdin: %s", stdin)
+	}
+}
+
+// Switching from a standard-effort model (medium) to a folded-suffix model (gemini-4-neon-high -> gemini-4-neon-xhigh)
+// must update displayed effort (modesOf / sessionInfo) without sending redundant apply_flag_settings to Claude Code.
+func TestFoldedSuffixEffortUpdatesDisplayedEffortWithoutWireControl(t *testing.T) {
+	f := cliTestBash(t)
+	modelProbeCache.Lock()
+	for _, m := range []string{"claude-sonnet-5-5", "gemini-4-neon-high", "gemini-4-neon-xhigh"} {
+		modelProbeCache.results[f.n.home+"\x00claude\x00"+m] = modelProbeResult{at: time.Now(), agent: "claude"}
+	}
+	modelProbeCache.Unlock()
+	cwd := t.TempDir()
+	id, err := f.n.assistantSend(context.Background(), "", cwd, "claude", "turn 1", nil, "default", "medium",
+		modelExecution{Model: "claude-sonnet-5-5", Effort: "medium", UseEffort: true, Fingerprint: "fp-1", ProcFingerprint: "proc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, id)
+	if _, eff := f.n.modesOf(id); eff != "medium" {
+		t.Fatalf("initial effort = %q, want medium", eff)
+	}
+	p := f.proc(id)
+
+	// Switch to folded gemini-4-neon-high: wire effort is "" (omitted), Exec.Spec.Effort is "high".
+	beforeFlagCount := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`)
+	highExec := &proto.ExecTurn{
+		Spec:      proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "gemini-4-neon", Effort: "high"},
+		WireModel: "gemini-4-neon-high",
+	}
+	if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 2", nil, "", "",
+		(modelExecution{Model: "gemini-4-neon-high", Effort: "", UseEffort: true, Fingerprint: "fp-2", ProcFingerprint: "proc"}).withExec(highExec)); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, id)
+	if f.proc(id) != p || f.starts() != 1 {
+		t.Fatalf("folded switch restarted process (%d starts)", f.starts())
+	}
+	if _, eff := f.n.modesOf(id); eff != "high" {
+		t.Fatalf("effort after folded high = %q, want high (stale effort must not linger)", eff)
+	}
+	if got := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`); got != beforeFlagCount {
+		t.Fatalf("folded model sent extra apply_flag_settings (%d -> %d)", beforeFlagCount, got)
+	}
+
+	// Switch to folded gemini-4-neon-xhigh: displayed effort moves to xhigh, still zero apply_flag_settings and zero restart.
+	xhighExec := &proto.ExecTurn{
+		Spec:      proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "gemini-4-neon", Effort: "xhigh"},
+		WireModel: "gemini-4-neon-xhigh",
+	}
+	if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 3", nil, "", "",
+		(modelExecution{Model: "gemini-4-neon-xhigh", Effort: "", UseEffort: true, Fingerprint: "fp-3", ProcFingerprint: "proc"}).withExec(xhighExec)); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, id)
+	if f.proc(id) != p || f.starts() != 1 {
+		t.Fatalf("folded high -> xhigh restarted process (%d starts)", f.starts())
+	}
+	if _, eff := f.n.modesOf(id); eff != "xhigh" {
+		t.Fatalf("effort after folded xhigh = %q, want xhigh", eff)
+	}
+	if got := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`); got != beforeFlagCount {
+		t.Fatalf("folded xhigh sent extra apply_flag_settings (%d -> %d)", beforeFlagCount, got)
+	}
+}
+
+// liveSwitch logs explicit fallback reasons for non-live paths and safely falls back to --resume on refused set_model.
+func TestLiveSwitchLogsFallbackReasons(t *testing.T) {
+	f, _, p := liveSwitchStart(t)
+
+	// 1. procKey mismatch logs diagnostic reason.
+	before := f.log.String()
+	if f.n.liveSwitch(context.Background(), p, "claude", modelExecution{Model: "m2", Fingerprint: "fp-m2", ProcFingerprint: "other"}) {
+		t.Fatal("procKey mismatch should not live switch")
+	}
+	if added := strings.TrimPrefix(f.log.String(), before); !strings.Contains(added, "procKey mismatch: proc_fingerprint") {
+		t.Fatalf("missing procKey mismatch log: %s", added)
+	}
+
+	// 2. working process logs working reason.
+	before = f.log.String()
+	p.mu.Lock()
+	p.busy = true
+	p.mu.Unlock()
+	if f.n.liveSwitch(context.Background(), p, "claude", modelExecution{Model: "m2", Fingerprint: "fp-m2", ProcFingerprint: "proc"}) {
+		t.Fatal("working process should not live switch")
+	}
+	p.mu.Lock()
+	p.busy = false
+	p.mu.Unlock()
+	if added := strings.TrimPrefix(f.log.String(), before); !strings.Contains(added, "live switch skipped (working)") {
+		t.Fatalf("missing working log: %s", added)
+	}
+
+	// 3. empty wire model (unmanaged launcher default "") logs wire empty reason.
+	before = f.log.String()
+	if f.n.liveSwitch(context.Background(), p, "claude", modelExecution{Model: "", Fingerprint: "fp-def", ProcFingerprint: "proc"}) {
+		t.Fatal("empty wire model should not live switch")
+	}
+	if added := strings.TrimPrefix(f.log.String(), before); !strings.Contains(added, "wire empty") {
+		t.Fatalf("missing wire empty log: %s", added)
+	}
+}

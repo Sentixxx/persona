@@ -119,3 +119,42 @@ func TestEpochAfterFollowsTheLevel(t *testing.T) {
 		t.Fatal("a resumed fallback does not own the epoch it kept")
 	}
 }
+
+// Hub classifySwitch must agree with the node's private-profile boundary for Claude Code: managed API-key channels
+// resume across channels, while leaving a managed private profile for native/shell or touching an OAuth-only managed
+// profile hands off cleanly instead of saving a pick that later fails with HTTP 409 on send.
+func TestClassifySwitchClaudeManagedProfileIsolation(t *testing.T) {
+	d := switchDecl()
+	native := proto.NativeChannel("claude")
+	shell := proto.ShellChannel("myclaude")
+	d.channels[native] = proto.ChannelSupply{Name: native, Kind: proto.ChannelNative, Runtime: "claude"}
+	d.channels[shell] = proto.ChannelSupply{Name: shell, Kind: proto.ChannelExternalShell, Runtime: "claude"}
+	d.channels["gw-oauth"] = proto.ChannelSupply{Name: "gw-oauth", Kind: proto.ChannelManaged,
+		Endpoints: []proto.WireProtocol{proto.ProtocolAnthropicMessages}}
+	d.aliases = append(d.aliases,
+		execAlias{name: "claude", spec: proto.ExecutionSpec{Runtime: "claude", Channel: native}},
+		execAlias{name: "myclaude", spec: proto.ExecutionSpec{Runtime: "claude", Channel: shell}},
+		execAlias{name: "gw-oauth", spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw-oauth"}},
+	)
+	d.claudeOAuthManaged = map[string]bool{"gw-oauth": true}
+	on := func(ch string) conversationExecution {
+		return conversationExecution{Machine: "m1", Runtime: "claude", Channel: ch, Model: "opus"}
+	}
+	cases := []struct {
+		name     string
+		from, to string
+		want     proto.SwitchLevel
+	}{
+		{"managed api-key to managed api-key", "gw", "gw2", switchResume},
+		{"managed api-key to native claude", "gw", native, switchHandoff},
+		{"managed api-key to shell launcher", "gw", shell, switchHandoff},
+		{"native claude to managed api-key", native, "gw", switchResume},
+		{"managed api-key to managed oauth", "gw", "gw-oauth", switchHandoff},
+		{"managed oauth to managed api-key", "gw-oauth", "gw", switchHandoff},
+	}
+	for _, tc := range cases {
+		if got := d.classifySwitch(on(tc.from), on(tc.to)); got != tc.want {
+			t.Errorf("%s: classifySwitch = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
