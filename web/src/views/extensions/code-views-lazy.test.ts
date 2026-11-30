@@ -23,8 +23,30 @@ describe("the first screen's extension files", () => {
     const source = read("./ExtensionSlots.tsx");
     expect(staticImports(source)).not.toContain("../settings/ExtensionView");
     expect(source).toMatch(/import\(\s*["']\.\.\/settings\/ExtensionView["']\s*\)/);
-    // the page, a card and a section each wait under their own Suspense, not App's (the owner scoping sits inside)
-    expect(source.match(/<Suspense fallback=\{<Loading \/>\}>\s*<OwnerScope extension=\{[^}]+\}>\s*<ExtensionUI /g)).toHaveLength(3);
+    // The page, a card and a section each wait under their own Suspense with the Loading fallback, not App's.
+    // The owner boundary used to be an <OwnerScope> directly inside all three blocks. #18681 moved the scope into
+    // the shared lazy ExtensionUI wrapper (ExtensionView renders ExtensionOwnerScope partitioned by hub, credential
+    // owner and assistant manager); #18702/#18712 then dropped the redundant outer wrappers on the page and the card,
+    // while the machine section keeps its explicit OwnerScope.
+    const boundaries = [
+      ...source.matchAll(
+        /<Suspense fallback=\{<Loading \/>\}>\s*(?:<OwnerScope extension=\{[^}]+\}>\s*)?<ExtensionUI\b[\s\S]*?<\/Suspense>/g,
+      ),
+    ].map((match) => match[0]);
+    expect(boundaries).toHaveLength(3);
+    // source order: ExtensionNavPage's full page, an Overview card, a MachineSection
+    expect(boundaries[0]).toContain("manager={slotManager}");
+    expect(boundaries[0]).toContain("setupOwner={active}");
+    expect(boundaries[0]).not.toContain("<OwnerScope");
+    expect(boundaries[1]).toContain("manager={manager}");
+    expect(boundaries[1]).not.toContain("<OwnerScope");
+    expect(boundaries[2]).toContain("<OwnerScope extension={place.extension}>");
+    expect(boundaries[2]).toContain("manager={manager}");
+    // the shared lazy wrapper every surface renders supplies the owner scope itself, partitioned per assistant
+    const extensionView = read("../settings/ExtensionView.tsx");
+    expect(extensionView).toMatch(
+      /export function ExtensionUI\b[\s\S]*?<ExtensionOwnerScope\s+owner=\{props\.extension\}\s+partition=\{partition\}\s*>/,
+    );
   });
 
   it("the assistant's cards load their body on demand and register view-sections-lazy on the first screen (#3614)", () => {
