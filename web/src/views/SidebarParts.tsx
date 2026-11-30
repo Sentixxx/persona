@@ -126,17 +126,23 @@ export function useNavPages() {
     settings: { k: "settings", to: { name: "settings" }, icon: "gear", label: t("sidebar.nav_settings") },
   };
   useModuleStates();
-  const modulePages = enabledNavItems().map((m) => ((NAV_PAGES as readonly string[]).includes(m.after) && m.after !== "settings" ? m : { ...m, after: "terminal" }));
-  const all = NAV_PAGES.flatMap((k): NavPage[] => [
-    ...(k === "settings"
-      ? extensionPages.map((u) => {
-          const key = extensionNavKey(u.extension, u.id);
-          return tint({ k: key, to: pageRoute(u.extension, u.id), icon: navIcon(u.icon), ...(u.nav_icon_url ? { navIconUrl: u.nav_icon_url, manager: shown } : {}), label: u.title, badge: u.badge?.text || undefined, badgeTone: BADGE_TONE[toneOf(u.badge?.tone)], title: u.extension_name ? `${u.title} · ${u.extension_name}` : u.title, group: u.group }, colorOf(u.icon_color));
-        })
-      : []),
-    ...(page[k] ? [tint(page[k], k === "terminal" ? undefined : BUILTIN_PAGE_COLORS[k])] : []),
-    ...modulePages.filter((m) => m.after === k).map((m) => tint({ k: m.key, to: parse(m.path), icon: m.icon, label: m.label(), short: m.short?.() }, m.color)),
-  ]);
+  const modulePages = enabledNavItems().map((m) =>
+    m.after === "top" || ((NAV_PAGES as readonly string[]).includes(m.after) && m.after !== "settings") ? m : { ...m, after: "terminal" },
+  );
+  const mapModule = (m: (typeof modulePages)[number]) => tint({ k: m.key, to: parse(m.path), icon: m.icon, label: m.label(), short: m.short?.() }, m.color);
+  const all = [
+    ...modulePages.filter((m) => m.after === "top").map(mapModule),
+    ...NAV_PAGES.flatMap((k): NavPage[] => [
+      ...(k === "settings"
+        ? extensionPages.map((u) => {
+            const key = extensionNavKey(u.extension, u.id);
+            return tint({ k: key, to: pageRoute(u.extension, u.id), icon: navIcon(u.icon), ...(u.nav_icon_url ? { navIconUrl: u.nav_icon_url, manager: shown } : {}), label: u.title, badge: u.badge?.text || undefined, badgeTone: BADGE_TONE[toneOf(u.badge?.tone)], title: u.extension_name ? `${u.title} · ${u.extension_name}` : u.title, group: u.group }, colorOf(u.icon_color));
+          })
+        : []),
+      ...(page[k] ? [tint(page[k], k === "terminal" ? undefined : BUILTIN_PAGE_COLORS[k])] : []),
+      ...modulePages.filter((m) => m.after === k).map(mapModule),
+    ]),
+  ];
 
   const { sections, more } = arrangeSections(all, useSidebarPrefs());
   const pages = sections.flatMap((s) => s.pages);

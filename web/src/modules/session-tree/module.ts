@@ -1,21 +1,22 @@
-// Session Tree feature module: plugs into Persona Core's shell via ModuleDescriptor with zero Core edits.
-// Contributes /session-tree, a sidebar navigation entry after Machines, and a chat.bar slot in Assistant/Agent chats.
+// Sessions feature module: plugs into Persona Core's shell via ModuleDescriptor with zero Core edits.
+// Contributes /session-tree (multi-level nested routing over homogeneous Sessions), a top-level sidebar entry,
+// and a chat.bar breadcrumb slot inside Assistant/Agent chats.
 import type { ModuleDescriptor } from "../../core/module-host";
 
 export const sessionTree: ModuleDescriptor = {
   id: "session-tree",
-  title: () => "Session Tree",
-  description: () => "Arbitrary-depth hierarchical Session workspace with isolated worktrees and monotonic policy gates.",
-  routes: [{ base: "session-tree", title: () => "Session Tree" }],
+  title: () => "Sessions",
+  description: () => "Homogeneous multi-level Sessions with recursive Multica boards, isolated worktrees, and monotonic policy gates.",
+  routes: [{ base: "session-tree", title: () => "Sessions" }],
   navItems: [
     {
       key: "session-tree",
       path: "/session-tree",
       icon: "workflow",
-      label: () => "Session Tree",
-      short: () => "Tree",
+      label: () => "Sessions",
+      short: () => "Sessions",
       color: "blue",
-      after: "machines",
+      after: "top",
     },
   ],
   chatSlots: ["chat.bar"],

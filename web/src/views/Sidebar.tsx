@@ -468,19 +468,15 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
         {sections
           .filter((g) => (g.id ? g.pages.length > 0 : !narrow))
           .map((g, i) => <PageGroup showHubNotice={active} key={g.id || "pages"} group={g} more={g.id ? [] : more} first={i === 0 && !narrow} reg={reg} hover={hover} activeKey={activeKey} go={go} />)}
-
-        {chats && (
+        {/* Minimal Persona Core sidebar: consolidated around Assistant + multi-level Sessions + infrastructure (Machines/Settings). */}
+        {false && chats && (
           <Section
             top
             title={t("sidebar.persona_chats")}
             folded={personaFolded}
             onToggle={togglePersona}
-            // New chat lives with the chats it makes (#3231, after #2303 moved it above the main chat): the compose icon at
-            // the end of the section's title, as on the phone's sidebar, folded or not
             right={
               <>
-                {/* folded, what the leaders have going stays: the working arc while anything under one runs, and their
-                    tasks waiting on you (#6626: the arc, never "在做 N" as well) */}
                 {(countsLabel(leaderTotal, t) || userCheckLabel(leaderTotal, t) || (personaFolded && leaderTotal.running)) && (
                   <span data-direction-counts data-running={leaderTotal.running || undefined} className="flex min-w-0 items-center gap-1 text-[11px] tabular-nums text-ink-3">
                     {leaderTotal.running && <StatusMark state="working" size="sm" />}
@@ -536,11 +532,11 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           </Section>
         )}
 
-        <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />
+        {false && <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />}
 
-        {active && (workBrowserReady ? <PendingAgents route={route} reg={reg} hover={hover} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} />
+        {false && active && (workBrowserReady ? <PendingAgents route={route} reg={reg} hover={hover} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} />
           : !(narrow && route.name === "agent-list") && <AgentsBlock reg={reg} hover={hover} activeKey={activeKey} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} workspaceActions={workspaceActions} foldable />)}
-        {!workBrowserReady && <NavRow k="terminal" reg={reg} hover={hover} active={activeKey === "terminal"} to={{ name: "terminal" }} go={go} label={t("work-entry.title")} icon={HISTORY_ICON} />}
+        {false && !workBrowserReady && <NavRow k="terminal" reg={reg} hover={hover} active={activeKey === "terminal"} to={{ name: "terminal" }} go={go} label={t("work-entry.title")} icon={HISTORY_ICON} />}
         </div>
       </div>
       </div>
