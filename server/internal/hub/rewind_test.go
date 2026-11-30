@@ -160,7 +160,7 @@ func TestRewindRefusalsAndOldNodes(t *testing.T) {
 	}
 }
 
-// Track A / #18238: optional target_item_id, expected_history, reason, and Track B reserved fields pass through cleanly.
+// #18238: optional target_item_id, expected_history, and reason fields pass through cleanly.
 func TestRewindTargetItemIDAndOptionalFields(t *testing.T) {
 	rn := newRewindNode(t)
 	rn.answer = map[string]any{
@@ -172,7 +172,7 @@ func TestRewindTargetItemIDAndOptionalFields(t *testing.T) {
 		"branch_group_id": "bg_def456",
 		"history":         "h2",
 	}
-	w := rn.post(roleFull, "s1", `{"target_item_id":"u2#0","expected_history":"h1","reason":"edit","restore":"conversation","withdraw_ids":["w1"],"optional_action_ids":["a1"]}`)
+	w := rn.post(roleFull, "s1", `{"target_item_id":"u2#0","expected_history":"h1","reason":"edit","restore":"conversation"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("target_item_id rewind failed: %d %s", w.Code, w.Body.String())
 	}

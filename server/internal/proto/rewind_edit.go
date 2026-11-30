@@ -14,10 +14,6 @@ type (
 	LineUUID string
 	// FeedID identifies one assistant_feed row attributed to a conversation or historical branch.
 	FeedID string
-	// WithdrawID identifies a Track B withdrawable side-effect candidate (reserved in Track A).
-	WithdrawID string
-	// ActionID identifies a Track B optional side-effect action (reserved in Track A).
-	ActionID string
 )
 
 // Rewind refusal codes added for boundary protection (#18238).

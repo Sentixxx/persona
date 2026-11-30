@@ -5268,11 +5268,8 @@ by default without any user-facing Labs toggle (Principles 1, 2, 3, 4, 6, and 7;
     **Send**, with Send disabled when the text is unchanged):
     - Agent session: sending replaces this message and folds N later turns into a historical branch without restoring
       code files on the computer.
-    - Assistant conversation (Track A baseline, when `capabilities.rewind_impact` is absent/`false`): sending replaces
-      this message and folds N later turns into a historical branch, and explicitly states that tasks, messages, or
-      settings already issued will not be automatically undone.
-    - Track B reservation: when `capabilities.rewind_impact == true`, sending opens the lazy-loaded side-effect
-      confirmation sheet before mutating.
+    - Assistant conversation: sending replaces this message and folds N later turns into a historical branch, and
+      explicitly states that tasks, messages, or settings already issued will not be automatically undone.
   - Pressing **Cancel** or `Esc` restores the original bubble immediately with **zero network requests**.
 - **Optimistic feedback and two-phase failure recovery (Super Rule 5 / Principle 7)**:
   - Submitting immediately updates the bubble locally with a clear updating state and collapses superseded turns.
@@ -5292,7 +5289,7 @@ by default without any user-facing Labs toggle (Principles 1, 2, 3, 4, 6, and 7;
   - While viewing history, show a calm read-only bar above the branch ("Viewing version 1/2 · Read-only" + "Return to
     current (2/2)") and replace the bottom composer with a read-only prompt bar ("Return to the current version to keep
     chatting"). Copying and quoting historical messages remain available; continuing a chat from an old branch is not
-    offered in Track A.
+    offered.
   - After a pure **Rewind to here** with no replacement message yet, show a single quiet disclosure row at the bottom
     ("1 rewound history · View") that opens the detached tail branch read-only on tap.
 - **Cross-platform parity and Web budget**:

@@ -3,7 +3,7 @@
   "cases": [
     {
       "name": "assistant_main_claude_eligible",
-      "description": "Main assistant conversation on a rewind-capable Claude node supports in-place edit and conversation-only rewind with the Track A baseline notice.",
+      "description": "Main assistant conversation on a rewind-capable Claude node supports in-place edit and conversation-only rewind with the assistant confirmation notice.",
       "input": {
         "viewer_role": "full",
         "session": {
@@ -28,8 +28,7 @@
             "send": true,
             "rewind": true,
             "rewind_code": false,
-            "edit_in_place": true,
-            "rewind_impact": false
+            "edit_in_place": true
           }
         },
         "item": {
@@ -85,8 +84,7 @@
             "send": true,
             "rewind": true,
             "rewind_code": false,
-            "edit_in_place": true,
-            "rewind_impact": false
+            "edit_in_place": true
           }
         },
         "item": {
@@ -142,8 +140,7 @@
             "send": true,
             "rewind": true,
             "rewind_code": false,
-            "edit_in_place": true,
-            "rewind_impact": false
+            "edit_in_place": true
           }
         },
         "item": {
@@ -199,8 +196,7 @@
             "send": true,
             "rewind": true,
             "rewind_code": false,
-            "edit_in_place": true,
-            "rewind_impact": false
+            "edit_in_place": true
           }
         },
         "item": {
@@ -256,8 +252,7 @@
             "send": true,
             "rewind": true,
             "rewind_code": false,
-            "edit_in_place": true,
-            "rewind_impact": false
+            "edit_in_place": true
           }
         },
         "item": {
@@ -366,8 +361,7 @@
             "send": true,
             "rewind": false,
             "rewind_code": false,
-            "edit_in_place": false,
-            "rewind_impact": false
+            "edit_in_place": false
           }
         },
         "item": {
@@ -394,63 +388,6 @@
         "can_rewind_code": false,
         "block_reason": "unsupported",
         "confirm_notice": null
-      }
-    },
-    {
-      "name": "assistant_track_b_impact_preview_reserved",
-      "description": "When a future Track B server sets capabilities.rewind_impact=true on an assistant session, clients select the impact preview confirmation flow.",
-      "input": {
-        "viewer_role": "full",
-        "session": {
-          "session_id": "conv-track-b",
-          "assistant": true,
-          "assistant_kind": "main",
-          "agent": "claude",
-          "source_kind": null,
-          "is_subagent": false,
-          "guest": false,
-          "archived": false,
-          "read_only": false,
-          "state": "idle",
-          "starting": false,
-          "pending_interactions": 0,
-          "has_queued_messages": false,
-          "has_pending_input": false,
-          "switching": false,
-          "local_sending": false,
-          "capabilities": {
-            "read": true,
-            "send": true,
-            "rewind": true,
-            "rewind_code": false,
-            "edit_in_place": true,
-            "rewind_impact": true
-          }
-        },
-        "item": {
-          "id": "66666666-6666-4666-8666-666666666666#0",
-          "role": "user",
-          "kind": "text",
-          "text": "Start the release check",
-          "has_images": false,
-          "image_only": false,
-          "queued": false,
-          "wake": false,
-          "from": "",
-          "injected": false,
-          "source_kind": "",
-          "before_compact": false,
-          "retired_segment": false
-        }
-      },
-      "expected": {
-        "show_edit_action": true,
-        "action_label": "edit",
-        "can_edit_in_place": true,
-        "can_rewind": true,
-        "can_rewind_code": false,
-        "block_reason": null,
-        "confirm_notice": "assistant_impact_preview"
       }
     },
     {

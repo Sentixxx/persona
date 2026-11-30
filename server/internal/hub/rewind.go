@@ -42,15 +42,13 @@ func (h *Hub) rewindSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 		return
 	}
 	var body struct {
-		Prompt            string             `json:"prompt"`
-		Occurrence        int                `json:"occurrence"`
-		PromptsAfter      *int               `json:"prompts_after"`
-		Restore           string             `json:"restore"`
-		TargetItemID      proto.ItemID       `json:"target_item_id"`
-		ExpectedHistory   string             `json:"expected_history"`
-		Reason            proto.RewindReason `json:"reason"`
-		WithdrawIDs       []proto.WithdrawID `json:"withdraw_ids"`
-		OptionalActionIDs []proto.ActionID   `json:"optional_action_ids"`
+		Prompt          string             `json:"prompt"`
+		Occurrence      int                `json:"occurrence"`
+		PromptsAfter    *int               `json:"prompts_after"`
+		Restore         string             `json:"restore"`
+		TargetItemID    proto.ItemID       `json:"target_item_id"`
+		ExpectedHistory string             `json:"expected_history"`
+		Reason          proto.RewindReason `json:"reason"`
 	}
 	if err := decodeJSONBody(w, r, &body, rewindMaxPrompt+8<<10); err != nil {
 		writeBodyErr(w, err, errors.New("bad request body"))
@@ -85,9 +83,6 @@ func (h *Hub) rewindSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 	case len(body.ExpectedHistory) > 512:
 		writeErr(w, http.StatusBadRequest, errors.New("expected_history is too long"))
 		return
-	case len(body.WithdrawIDs) > 256 || len(body.OptionalActionIDs) > 256:
-		writeErr(w, http.StatusBadRequest, errors.New("too many side-effect action ids"))
-		return
 	}
 	params := map[string]any{"session_id": sid, "restore": body.Restore}
 	if body.Prompt != "" {
@@ -107,12 +102,6 @@ func (h *Hub) rewindSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 	}
 	if body.Reason != "" {
 		params["reason"] = string(body.Reason)
-	}
-	if len(body.WithdrawIDs) > 0 {
-		params["withdraw_ids"] = body.WithdrawIDs
-	}
-	if len(body.OptionalActionIDs) > 0 {
-		params["optional_action_ids"] = body.OptionalActionIDs
 	}
 	out, ok := h.callNode(w, r, m, assistantwire.DeviceSessionRewind, params, rewindTimeout, "hub-rewind.outdated", nil)
 	if !ok {

@@ -181,11 +181,7 @@ func TestRewindEditEligibilityFixtures(t *testing.T) {
 				}
 				notice := "agent_conversation"
 				if s.Assistant {
-					if caps != nil && caps.RewindImpact {
-						notice = "assistant_impact_preview"
-					} else {
-						notice = "assistant_baseline"
-					}
+					notice = "assistant_baseline"
 				}
 				editInPlace := caps != nil && caps.EditInPlace
 				if it.ImageOnly {

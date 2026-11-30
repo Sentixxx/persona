@@ -121,9 +121,6 @@ func capsFmt(c *proto.SessionCapabilities) string {
 	if c.EditInPlace {
 		key += " edit_in_place=true"
 	}
-	if c.RewindImpact {
-		key += " rewind_impact=true"
-	}
 	if c.PluginInput {
 		key += " plugin_input=true"
 	}
@@ -266,7 +263,6 @@ func listKeyVariants() (proto.Session, map[string]proto.Session) {
 		"caps_rewind":             func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Rewind: proto.CanModes(true)} },
 		"caps_rewind_code":        func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{RewindCode: proto.CanModes(true)} },
 		"caps_edit_in_place":      func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{EditInPlace: true} },
-		"caps_rewind_impact":      func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{RewindImpact: true} },
 		"caps_model":              func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Model: proto.CanModes(false)} },
 		"caps_close":              func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Close: proto.CanModes(true)} },
 		"caps_rename":             func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Rename: proto.CanModes(true)} },

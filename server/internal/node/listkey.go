@@ -289,9 +289,6 @@ func (w *keyWriter) caps(c *proto.SessionCapabilities) {
 	if c.EditInPlace {
 		w.b.WriteString(" edit_in_place=true")
 	}
-	if c.RewindImpact {
-		w.b.WriteString(" rewind_impact=true")
-	}
 	if c.PluginInput {
 		w.b.WriteString(" plugin_input=true")
 	}

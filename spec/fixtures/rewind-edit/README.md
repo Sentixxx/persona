@@ -16,8 +16,8 @@ Web, iOS, Android, HarmonyOS, and the Go server (`Refs #18238`).
 
 Each case defines:
 
-- `input.session`: session metadata and `capabilities` (`read`, `send`, `rewind`, `rewind_code`, `edit_in_place`,
-  `rewind_impact`), runtime activity state (`idle`, `working`, `needs_you`, `offline`), `starting`,
+- `input.session`: session metadata and `capabilities` (`read`, `send`, `rewind`, `rewind_code`, `edit_in_place`),
+  runtime activity state (`idle`, `working`, `needs_you`, `offline`), `starting`,
   `pending_interactions`, `has_queued_messages`, `has_pending_input`, `switching`, `local_sending`, `assistant`,
   `assistant_kind`, `agent`, `source_kind`, `is_subagent`, `guest`, `archived`, `read_only`.
 - `input.item`: candidate item metadata (`id`, `role`, `kind`, `text`, `has_images`, `image_only`, `queued`, `wake`,
@@ -33,9 +33,9 @@ Each case defines:
   - `block_reason` (`string | null`): canonical reason when `can_edit_in_place` or `can_rewind` is blocked:
     `read_only`, `archived`, `guest`, `non_user_item`, `unsupported`, `retired_segment`, `before_compact`,
     `offline`, `switching`, `needs_you`, `working`, `queued`, `image_only`, `images_unsupported`.
-  - `confirm_notice` (`"agent_conversation" | "assistant_baseline" | "assistant_impact_preview" | null`):
-    which notice the in-place edit / rewind confirmation shows (`assistant_impact_preview` is reserved for Track B
-    when `capabilities.rewind_impact` is `true`).
+  - `confirm_notice` (`"agent_conversation" | "assistant_baseline" | null`):
+    which notice the in-place edit / rewind confirmation shows (`assistant_baseline` states that already-issued tasks,
+    messages, and settings are not automatically undone).
 
 ### `branch_view.json`
 
@@ -53,7 +53,7 @@ Each case defines:
 - `input.selected_branch`: `null` for the current active branch, or `{ "group_id", "branch_id" }` when viewing a
   historical branch.
 - `expected`:
-  - `viewing_history` (`bool`) and `composer_read_only` (`bool`): historical branches are strictly read-only in Track A.
+  - `viewing_history` (`bool`) and `composer_read_only` (`bool`): historical branches are strictly read-only.
   - `banner` (`null` or `{ "version_index", "total", "return_version_index" }`): read-only history banner state.
   - `visible_item_ids`: ordered item IDs rendered on screen (prefix up to anchor + selected branch items when viewing
     history).
