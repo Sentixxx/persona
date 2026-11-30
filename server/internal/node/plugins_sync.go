@@ -29,12 +29,12 @@ func (ph *pluginHost) validateSync(p proto.PluginNodeSync) error {
 		return errors.New("stale or legacy extension identity sync")
 	}
 	for slot := range ph.identities {
-		if slices.Contains(p.Installed, slot) && !slices.ContainsFunc(p.InstalledSlots, func(s proto.PluginNodeIdentity) bool { return s.StorageID == slot }) {
+		if slices.Contains(p.Installed, slot) && !slices.ContainsFunc(p.InstalledSlots, func(s proto.PluginNodeIdentity) bool { return s.StorageID.String() == slot }) {
 			return errors.New("committed extension slot missing from identity-aware sync")
 		}
 	}
 	for _, s := range p.InstalledSlots {
-		if err := ph.checkIdentity(s.ID, s.StorageID, s.Revision); err != nil {
+		if err := ph.checkIdentity(s.ID.String(), s.StorageID.String(), s.Revision); err != nil {
 			return err
 		}
 	}
@@ -42,7 +42,7 @@ func (ph *pluginHost) validateSync(p proto.PluginNodeSync) error {
 		if err := checkProgram(prog); err != nil {
 			return err
 		}
-		if err := ph.checkIdentity(prog.ID, prog.StorageKey(), prog.Revision); err != nil {
+		if err := ph.checkIdentity(prog.ID.String(), prog.StorageKey(), prog.Revision); err != nil {
 			return err
 		}
 	}
@@ -85,7 +85,7 @@ func (ph *pluginHost) syncRequest(p proto.PluginNodeSync) (proto.PluginNodeState
 		}
 		version, wanted := want[id]
 		if !wanted {
-			if slices.ContainsFunc(p.InstalledSlots, func(s proto.PluginNodeIdentity) bool { return s.StorageID == id }) {
+			if slices.ContainsFunc(p.InstalledSlots, func(s proto.PluginNodeIdentity) bool { return s.StorageID.String() == id }) {
 				// Disabled migrated installations retain rollback packages as well as data.
 				continue
 			}

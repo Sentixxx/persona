@@ -36,7 +36,7 @@ func TestBuiltinLive(t *testing.T) {
 	} {
 		oldOut, oldErr := pluginCall(t, n, c.old, c.params)
 		raw, _ := json.Marshal(c.params)
-		newOut, newErr := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: c.id, Method: c.method, Params: raw})
+		newOut, newErr := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: proto.PluginNodeExtensionID(c.id), Method: c.method, Params: proto.PluginNodeCallParams(raw)})
 		a, _ := json.Marshal(oldOut)
 		b, _ := json.Marshal(newOut)
 		t.Logf("%s %s: old %s err %v | new %s err %v", c.old, c.method, shape(a), oldErr != nil, shape(b), newErr != nil)

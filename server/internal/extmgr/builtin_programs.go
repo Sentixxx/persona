@@ -63,7 +63,7 @@ func (m *Machine) callBuiltin(ctx context.Context, method string, params any, ou
 		if err != nil {
 			return err
 		}
-		return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: id, Method: short, Params: raw}, out)
+		return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: proto.PluginNodeExtensionID(id), Method: short, Params: proto.PluginNodeCallParams(raw)}, out)
 	}
 	return m.call(ctx, method, params, out)
 }
@@ -81,7 +81,7 @@ func (m *Machine) callBuiltinProgram(ctx context.Context, id, method string, par
 	if err != nil {
 		return err
 	}
-	return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: id, Method: method, Params: raw}, out)
+	return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: proto.PluginNodeExtensionID(id), Method: method, Params: proto.PluginNodeCallParams(raw)}, out)
 }
 
 // builtinProgramModules are the built-in node programs a module provides (internal/modules/all/node): the program's id

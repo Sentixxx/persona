@@ -43,7 +43,7 @@ type renewSeen struct {
 
 type renewCall struct {
 	at    time.Time
-	ids   []string
+	ids   []proto.PluginNodeExtensionID
 	lease int
 }
 

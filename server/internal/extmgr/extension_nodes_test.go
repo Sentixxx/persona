@@ -160,7 +160,7 @@ func TestPluginIdentityCapabilityBeforeAnyDestructivePhase(t *testing.T) {
 		t.Fatal("capable node did not apply identity and synchronize")
 	}
 	// A late old revision cannot replace the newly recorded node state.
-	h.extensions.keepNodeState(p.Record.ID, p.Record.Version, modern.cfg.ID, proto.PluginNodeState{ID: p.Record.ID, Version: p.Record.Version, Revision: 1, State: "error"})
+	h.extensions.keepNodeState(p.Record.ID, p.Record.Version, modern.cfg.ID, proto.PluginNodeState{ID: proto.PluginNodeExtensionID(p.Record.ID), Version: p.Record.Version, Revision: 1, State: "error"})
 	for _, st := range h.extensions.nodes.views(p.Record.ID) {
 		if st.MachineID == modern.cfg.ID && st.State != "running" {
 			t.Fatalf("late revision overwrote current state: %+v", st)
@@ -222,7 +222,7 @@ func extensionNodeMachine(t *testing.T, h *Manager, id, goos, goarch string, old
 				return nil, err
 			}
 			for _, slot := range request.Slots {
-				bound[slot.StorageID] = slot
+				bound[slot.StorageID.String()] = slot
 			}
 			reply := proto.PluginNodeIdentityReply{Supported: true}
 			for _, slot := range bound {

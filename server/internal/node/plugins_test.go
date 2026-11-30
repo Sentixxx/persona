@@ -47,7 +47,7 @@ func TestPluginIdentitySlotPersistenceAndStaleOperations(t *testing.T) {
 	oldRun := ph.running["notes"]
 	ph.mu.Unlock()
 	identity := proto.PluginNodeIdentity{ID: "renamed-notes", StorageID: "notes", Revision: 2}
-	t.Cleanup(func() { ph.stop(identity.ID) })
+	t.Cleanup(func() { ph.stop(identity.ID.String()) })
 	if err := ph.applyIdentities([]proto.PluginNodeIdentity{identity}); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestPluginIdentitySlotPersistenceAndStaleOperations(t *testing.T) {
 	if _, err := os.Stat(ph.versionDir("notes", "1.1.0")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(ph.dir, identity.ID)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(ph.dir, identity.ID.String())); !os.IsNotExist(err) {
 		t.Fatalf("second slot created: %v", err)
 	}
 	if st, _ := oldRun.proc.Status(); st != "stopped" {
@@ -86,7 +86,7 @@ func TestPluginIdentitySlotPersistenceAndStaleOperations(t *testing.T) {
 		t.Fatal("disabled migrated slot lost rollback package")
 	}
 	// A legacy or older-revision sync must not delete the committed slot.
-	ph.sync(proto.PluginNodeSync{Installed: []string{identity.ID}})
+	ph.sync(proto.PluginNodeSync{Installed: []string{identity.ID.String()}})
 	ph.sync(proto.PluginNodeSync{Identity: true, InstalledSlots: []proto.PluginNodeIdentity{{ID: "notes", StorageID: "notes", Revision: 1}}})
 	if _, err := os.Stat(filepath.Join(data, "sentinel")); err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestPluginIdentityUninstallThenFreshCanonicalReinstall(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ph.dir, "notes")); !os.IsNotExist(err) {
 		t.Fatalf("uninstalled slot remains: %v", err)
 	}
-	fresh := proto.PluginNodeIdentity{ID: old.ID, StorageID: old.ID, Revision: 4, InstalledAt: 3}
+	fresh := proto.PluginNodeIdentity{ID: old.ID, StorageID: proto.PluginNodeStorageID(old.ID), Revision: 4, InstalledAt: 3}
 	if err := ph.applyIdentities([]proto.PluginNodeIdentity{fresh}); err != nil {
 		t.Fatal(err)
 	}
@@ -151,11 +151,11 @@ func TestPluginIdentityUninstallThenFreshCanonicalReinstall(t *testing.T) {
 	}
 	start := startParams("1.1.0", "rpc")
 	start.ID, start.StorageID, start.Revision = fresh.ID, fresh.StorageID, fresh.Revision
-	t.Cleanup(func() { ph.stop(fresh.ID) })
+	t.Cleanup(func() { ph.stop(fresh.ID.String()) })
 	if st, err := ph.start(context.Background(), start); err != nil || st.State != "running" {
 		t.Fatalf("fresh canonical run: %+v %v", st, err)
 	}
-	data := ph.dataDir(fresh.StorageID)
+	data := ph.dataDir(fresh.StorageID.String())
 	if err := os.WriteFile(filepath.Join(data, "new-sentinel"), []byte("fresh"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func put(t *testing.T, n *Node, prog proto.PluginNodeProgram, pkg []byte) error 
 	id, _ := begun["upload_id"].(string)
 	for off := 0; off < len(pkg); off += 1000 {
 		end := min(off+1000, len(pkg))
-		if _, err := call("plugin.node.put.chunk", proto.PluginNodePutChunk{UploadID: id, Offset: int64(off), Data: pkg[off:end]}); err != nil {
+		if _, err := call("plugin.node.put.chunk", proto.PluginNodePutChunk{UploadID: proto.PluginNodeUploadID(id), Offset: int64(off), Data: pkg[off:end]}); err != nil {
 			return err
 		}
 	}
@@ -328,7 +328,7 @@ func put(t *testing.T, n *Node, prog proto.PluginNodeProgram, pkg []byte) error 
 func startParams(version, mode string) proto.PluginNodeStart {
 	init, _ := json.Marshal(extension.InitializeParams{Extension: extension.ExtensionInfo{ID: "notes", Version: version}, Secrets: map[string]string{"api_key": "k-1"}})
 	return proto.PluginNodeStart{ID: "notes", Name: "Notes", Version: version, Command: "node/helper", RPC: true, Keep: extension.KeepLease,
-		LeaseSeconds: 1800, Env: map[string]string{"NODE_TEST_PLUGIN": mode, "NODE_TEST_VERSION": version, "PERSONA_HUB_TOKEN": "no"}, Init: init}
+		LeaseSeconds: 1800, Env: map[string]string{"NODE_TEST_PLUGIN": mode, "NODE_TEST_VERSION": version, "PERSONA_HUB_TOKEN": "no"}, Init: proto.PluginNodeInitPayload(init)}
 }
 
 func pluginCall(t *testing.T, n *Node, method string, params any) (any, error) {
@@ -436,7 +436,7 @@ func TestPluginProgramUpgradeRollbackAndSync(t *testing.T) {
 	if len(st) != 1 || st[0].Version != "1.1.0" {
 		t.Fatalf("back on 1.1.0: %+v", st)
 	}
-	if _, err := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "notes", Method: "demo.echo", Params: json.RawMessage(`"hi"`)}); err != nil {
+	if _, err := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "notes", Method: "demo.echo", Params: proto.PluginNodeCallParams(`"hi"`)}); err != nil {
 		t.Fatal(err)
 	}
 

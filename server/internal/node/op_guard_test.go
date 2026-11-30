@@ -242,7 +242,7 @@ sleep 30
 	initRaw, _ := json.Marshal(extension.InitializeParams{})
 	spec := proto.PluginNodeStart{
 		ID: "onepassword", Version: "0.4.6", Revision: 1, Keep: extension.KeepAlways,
-		Command: "ext-probe", Init: initRaw,
+		Command: "ext-probe", Init: proto.PluginNodeInitPayload(initRaw),
 	}
 	run, err := ph.run(spec, specSum(spec))
 	if err != nil {

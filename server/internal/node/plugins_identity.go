@@ -50,40 +50,41 @@ func (ph *pluginHost) applyIdentities(slots []proto.PluginNodeIdentity) error {
 	seen := map[string]bool{}
 	reset := map[string]bool{}
 	for _, s := range slots {
-		if s.Retired || !extension.ValidID(s.ID) || !extension.ValidID(s.StorageID) || s.Revision <= 0 || seen[s.StorageID] {
+		id, slot := s.ID.String(), s.StorageID.String()
+		if s.Retired || !extension.ValidID(id) || !extension.ValidID(slot) || s.Revision <= 0 || seen[slot] {
 			return errors.New("invalid extension identity slot")
 		}
-		seen[s.StorageID] = true
-		if old, ok := next[s.StorageID]; ok && (s.Revision < old.Revision || s.Revision == old.Revision && s.ID != old.ID) {
+		seen[slot] = true
+		if old, ok := next[slot]; ok && (s.Revision < old.Revision || s.Revision == old.Revision && s.ID != old.ID) {
 			return errors.New("stale extension identity revision")
 		}
-		if _, err := os.Lstat(filepath.Join(ph.dir, s.StorageID)); err == nil && !ph.owns(s.StorageID) {
+		if _, err := os.Lstat(filepath.Join(ph.dir, slot)); err == nil && !ph.owns(slot) {
 			return errors.New("extension slot is not owned by this node")
 		}
 		for key, old := range next {
-			if key != s.StorageID && old.ID != s.ID {
+			if key != slot && old.ID != s.ID {
 				continue
 			}
 			if s.Revision < old.Revision || s.InstalledAt < old.InstalledAt {
 				return errors.New("stale extension installation")
 			}
-			if key != s.StorageID && s.InstalledAt <= old.InstalledAt {
+			if key != slot && s.InstalledAt <= old.InstalledAt {
 				return errors.New("extension identity belongs to another slot")
 			}
-			if old.Retired && key == s.StorageID && s.InstalledAt <= old.InstalledAt {
+			if old.Retired && key == slot && s.InstalledAt <= old.InstalledAt {
 				return errors.New("retired extension installation")
 			}
 			if s.InstalledAt > old.InstalledAt && s.Revision > old.Revision {
 				reset[key] = true // Explicit uninstall/reinstall, never an identity upgrade.
-				if key != s.StorageID {
+				if key != slot {
 					old.Retired = true
 					next[key] = old
 				}
 			}
 		}
-		next[s.StorageID] = s
+		next[slot] = s
 	}
-	public := map[string]string{}
+	public := map[proto.PluginNodeExtensionID]string{}
 	for slot, s := range next {
 		if s.Retired {
 			continue
@@ -142,7 +143,7 @@ func (ph *pluginHost) applyIdentities(slots []proto.PluginNodeIdentity) error {
 	ph.mu.Lock()
 	var retire []string
 	for id, r := range ph.running {
-		if s, ok := next[r.spec.StorageKey()]; ok && (s.ID != id || r.spec.Revision != s.Revision) {
+		if s, ok := next[r.spec.StorageKey()]; ok && (s.ID.String() != id || r.spec.Revision != s.Revision) {
 			retire = append(retire, id)
 		}
 	}
@@ -162,12 +163,12 @@ func (ph *pluginHost) checkIdentity(id, slot string, revision int64) error {
 		return errors.New("invalid extension storage slot")
 	}
 	for key, s := range ph.identities {
-		if !s.Retired && s.ID == id && key != slot {
+		if !s.Retired && s.ID.String() == id && key != slot {
 			return errors.New("extension identity belongs to another slot")
 		}
 	}
 	if s, ok := ph.identities[slot]; ok {
-		if s.Retired || s.ID != id || s.Revision != revision {
+		if s.Retired || s.ID.String() != id || s.Revision != revision {
 			return errors.New("stale extension identity revision")
 		}
 	} else if slot != id || revision != 0 {
@@ -177,7 +178,7 @@ func (ph *pluginHost) checkIdentity(id, slot string, revision int64) error {
 }
 
 func checkProgram(p proto.PluginNodeProgram) error {
-	if !extension.ValidID(p.ID) {
+	if !extension.ValidID(p.ID.String()) {
 		return fmt.Errorf("plugin id %q", p.ID)
 	}
 	if _, err := extension.ParseVersion(p.Version); err != nil {

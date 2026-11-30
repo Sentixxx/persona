@@ -5,14 +5,71 @@ import "encoding/json"
 // Plugins' programs on computers (docs/plans/plan-extensions.md"7", #1830): what the hub and a node say to each other
 // about them (extmgr/extension_nodes.go, node/plugins.go). The hub keeps what should run where; the node does it.
 
+// PluginNodeExtensionID is the public extension identifier carried in hub/node plugin program wire messages.
+type PluginNodeExtensionID string
+
+// String returns the raw extension identifier.
+func (id PluginNodeExtensionID) String() string { return string(id) }
+
+// PluginNodeStorageID is the durable installation storage slot identifier on a node.
+type PluginNodeStorageID string
+
+// String returns the raw storage slot identifier.
+func (id PluginNodeStorageID) String() string { return string(id) }
+
+// PluginNodeUploadID is the identifier of an in-flight plugin package upload to a node.
+type PluginNodeUploadID string
+
+// String returns the raw upload identifier.
+func (id PluginNodeUploadID) String() string { return string(id) }
+
+// PluginNodeInitPayload is the opaque JSON initialize payload delivered to a computer's plugin program.
+type PluginNodeInitPayload json.RawMessage
+
+// MarshalJSON writes the initialize payload as raw JSON (null when empty).
+func (p PluginNodeInitPayload) MarshalJSON() ([]byte, error) {
+	return json.RawMessage(p).MarshalJSON()
+}
+
+// UnmarshalJSON keeps a copy of the initialize payload as raw JSON.
+func (p *PluginNodeInitPayload) UnmarshalJSON(data []byte) error {
+	return (*json.RawMessage)(p).UnmarshalJSON(data)
+}
+
+// PluginNodeCallParams is the opaque JSON parameters of a plugin.node.call request to a computer's plugin program.
+type PluginNodeCallParams json.RawMessage
+
+// MarshalJSON writes the params as raw JSON (null when empty).
+func (p PluginNodeCallParams) MarshalJSON() ([]byte, error) {
+	return json.RawMessage(p).MarshalJSON()
+}
+
+// UnmarshalJSON keeps a copy of the params as raw JSON.
+func (p *PluginNodeCallParams) UnmarshalJSON(data []byte) error {
+	return (*json.RawMessage)(p).UnmarshalJSON(data)
+}
+
+// PluginNodeEventParams is the opaque JSON parameters of a plugin.node.event notification from a computer's plugin program.
+type PluginNodeEventParams json.RawMessage
+
+// MarshalJSON writes the params as raw JSON (null when empty).
+func (p PluginNodeEventParams) MarshalJSON() ([]byte, error) {
+	return json.RawMessage(p).MarshalJSON()
+}
+
+// UnmarshalJSON keeps a copy of the params as raw JSON.
+func (p *PluginNodeEventParams) UnmarshalJSON(data []byte) error {
+	return (*json.RawMessage)(p).UnmarshalJSON(data)
+}
+
 // PluginNodeProgram is one plugin version that should be on a machine: Digest is the sha256 of the package the hub
 // sends it (a tar.gz of the installed package, with that platform's program only).
 type PluginNodeProgram struct {
-	StorageID string `json:"storage_id,omitempty"`
-	Revision  int64  `json:"identity_revision,omitempty"`
-	ID        string `json:"id"`
-	Version   string `json:"version"`
-	Digest    string `json:"digest"`
+	StorageID PluginNodeStorageID   `json:"storage_id,omitempty"`
+	Revision  int64                 `json:"identity_revision,omitempty"`
+	ID        PluginNodeExtensionID `json:"id"`
+	Version   string                `json:"version"`
+	Digest    string                `json:"digest"`
 }
 
 // PluginNodeIdentity binds a public identity to one durable installation slot.
@@ -21,10 +78,10 @@ type PluginNodeIdentity struct {
 	// InstalledAt distinguishes an explicit fresh installation from an identity upgrade.
 	InstalledAt int64 `json:"installed_at,omitempty"`
 	// Retired is reply-only: a tombstone preventing delayed operations from reopening a removed slot.
-	Retired   bool   `json:"retired,omitempty"`
-	ID        string `json:"id"`
-	StorageID string `json:"storage_id"`
-	Revision  int64  `json:"revision"`
+	Retired   bool                  `json:"retired,omitempty"`
+	ID        PluginNodeExtensionID `json:"id"`
+	StorageID PluginNodeStorageID   `json:"storage_id"`
+	Revision  int64                 `json:"revision"`
 }
 
 // PluginNodeIdentityRequest is also the authenticated capability probe when Slots is empty.
@@ -40,16 +97,16 @@ type PluginNodeIdentityReply struct {
 
 func (p PluginNodeProgram) StorageKey() string {
 	if p.StorageID != "" {
-		return p.StorageID
+		return p.StorageID.String()
 	}
-	return p.ID
+	return p.ID.String()
 }
 
 func (p PluginNodeStart) StorageKey() string {
 	if p.StorageID != "" {
-		return p.StorageID
+		return p.StorageID.String()
 	}
-	return p.ID
+	return p.ID.String()
 }
 
 // PluginNodeHave: plugin.node.have, whether the node has that package (and its digest matches).
@@ -65,28 +122,28 @@ type PluginNodePutBegin struct {
 
 // PluginNodePutChunk: one chunk, at its offset.
 type PluginNodePutChunk struct {
-	UploadID string `json:"upload_id"`
-	Offset   int64  `json:"offset"`
-	Data     []byte `json:"data"`
+	UploadID PluginNodeUploadID `json:"upload_id"`
+	Offset   int64              `json:"offset"`
+	Data     []byte             `json:"data"`
 }
 
 // PluginNodeStart: plugin.node.start, run (or keep running) that version of the plugin's program. Init is the
 // initialize the program gets (configuration and the secrets its computers get: kept in memory only).
 type PluginNodeStart struct {
-	StorageID string            `json:"storage_id,omitempty"`
-	Revision  int64             `json:"identity_revision,omitempty"`
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Version   string            `json:"version"`
-	Command   string            `json:"command"` // inside the package
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	RPC       bool              `json:"rpc"`
-	HTTP      bool              `json:"http,omitempty"`
+	StorageID PluginNodeStorageID   `json:"storage_id,omitempty"`
+	Revision  int64                 `json:"identity_revision,omitempty"`
+	ID        PluginNodeExtensionID `json:"id"`
+	Name      string                `json:"name"`
+	Version   string                `json:"version"`
+	Command   string                `json:"command"` // inside the package
+	Args      []string              `json:"args,omitempty"`
+	Env       map[string]string     `json:"env,omitempty"`
+	RPC       bool                  `json:"rpc"`
+	HTTP      bool                  `json:"http,omitempty"`
 	// Keep: "lease" (stopped once Lease runs out without a renewal) or "always".
-	Keep         string          `json:"keep"`
-	LeaseSeconds int             `json:"lease_seconds,omitempty"`
-	Init         json.RawMessage `json:"init"`
+	Keep         string                `json:"keep"`
+	LeaseSeconds int                   `json:"lease_seconds,omitempty"`
+	Init         PluginNodeInitPayload `json:"init"`
 }
 
 // PluginNodeSync: plugin.node.sync, everything that should run on the machine; the node stops the rest and removes
@@ -103,11 +160,11 @@ type PluginNodeSync struct {
 // PluginNodeState is how a plugin's program is on a machine: State is host's (running, starting, stopped, error…),
 // or "missing" (no package of that version), "lease_expired" (the hub did not renew it in time).
 type PluginNodeState struct {
-	Revision int64  `json:"identity_revision,omitempty"`
-	ID       string `json:"id"`
-	Version  string `json:"version"`
-	State    string `json:"state"`
-	Error    string `json:"error,omitempty"`
+	Revision int64                 `json:"identity_revision,omitempty"`
+	ID       PluginNodeExtensionID `json:"id"`
+	Version  string                `json:"version"`
+	State    string                `json:"state"`
+	Error    string                `json:"error,omitempty"`
 }
 
 // PluginNodeStates: what plugin.node.sync and plugin.node.status answer.
@@ -117,23 +174,23 @@ type PluginNodeStates struct {
 
 // PluginNodeCall: plugin.node.call, a method of the plugin protocol to the program.
 type PluginNodeCall struct {
-	ID     string          `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params,omitempty"`
+	ID     PluginNodeExtensionID `json:"id"`
+	Method string                `json:"method"`
+	Params PluginNodeCallParams  `json:"params,omitempty"`
 }
 
 // PluginNodeRenew: plugin.node.renew, the hub is still there: the programs it keeps on a lease go on.
 type PluginNodeRenew struct {
-	IDs          []string `json:"ids"`
-	LeaseSeconds int      `json:"lease_seconds"`
+	IDs          []PluginNodeExtensionID `json:"ids"`
+	LeaseSeconds int                     `json:"lease_seconds"`
 }
 
 // PluginNodeEvent is the event plugin.node.event: something a program said (event), for the hub to pass on.
 type PluginNodeEvent struct {
-	Revision int64           `json:"identity_revision,omitempty"`
-	ID       string          `json:"id"`
-	Event    string          `json:"event"`
-	Params   json.RawMessage `json:"params,omitempty"`
+	Revision int64                 `json:"identity_revision,omitempty"`
+	ID       PluginNodeExtensionID `json:"id"`
+	Event    string                `json:"event"`
+	Params   PluginNodeEventParams `json:"params,omitempty"`
 }
 
 // MethodPluginNodeHubCall is a node's request plugin.node.hub_call: a program on that computer calls one of the hub's
@@ -141,9 +198,6 @@ type PluginNodeEvent struct {
 // the methods on its allowlist, with the extension's own granted scopes, as for its program on the hub; an older hub
 // answers that it does not know the method.
 const MethodPluginNodeHubCall = "plugin.node.hub_call"
-
-// PluginNodeExtensionID is the id of the extension whose program on a computer makes a call.
-type PluginNodeExtensionID string
 
 // PluginNodeHubCallParams is the opaque JSON parameters of a hub call relayed from a computer's plugin program.
 type PluginNodeHubCallParams json.RawMessage

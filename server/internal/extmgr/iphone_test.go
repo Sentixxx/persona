@@ -49,7 +49,7 @@ func iphoneMac(t *testing.T, h *Manager, id string, devices []proto.IPhoneDevice
 		if c.ID != iphoneExtensionID {
 			t.Errorf("plugin.node.call %s.%s", c.ID, c.Method)
 		}
-		method, params = "iphone."+c.Method, c.Params
+		method, params = "iphone."+c.Method, json.RawMessage(c.Params)
 		mu.Lock()
 		defer mu.Unlock()
 		switch method {

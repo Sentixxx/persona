@@ -35,11 +35,11 @@ func fakeBuiltinRoute(t *testing.T, builtin bool, method string, params json.Raw
 			t.Errorf("plugin.node.call %s.%s to a node without built-in programs", c.ID, c.Method)
 		}
 		if c.ID == imessageExtensionID { // its methods keep their names (connector.*)
-			return c.Method, c.Params
+			return c.Method, json.RawMessage(c.Params)
 		}
 		for prefix, id := range builtinPrefixes {
-			if id == c.ID {
-				return prefix + c.Method, c.Params
+			if id == c.ID.String() {
+				return prefix + c.Method, json.RawMessage(c.Params)
 			}
 		}
 		t.Errorf("plugin.node.call to %q", c.ID)
@@ -137,7 +137,7 @@ func TestCallBuiltinRoutes(t *testing.T) {
 			if builtin {
 				var call proto.PluginNodeCall
 				_ = json.Unmarshal(gotParams, &call)
-				if gotMethod != "plugin.node.call" || call.ID != c.id || call.Method != c.short || string(call.Params) != string(want) {
+				if gotMethod != "plugin.node.call" || call.ID.String() != c.id || call.Method != c.short || string(call.Params) != string(want) {
 					t.Errorf("%s to a node with built-in programs: %s %s", c.old, gotMethod, gotParams)
 				}
 				if out["answered"] != "plugin.node.call" {

@@ -37,7 +37,7 @@ func TestBuiltinProgramsAnswerLikeTheirOldNames(t *testing.T) {
 	} {
 		oldOut, oldErr := pluginCall(t, n, c.old, c.params)
 		raw, _ := json.Marshal(c.params)
-		newOut, newErr := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: c.id, Method: c.method, Params: raw})
+		newOut, newErr := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: proto.PluginNodeExtensionID(c.id), Method: c.method, Params: proto.PluginNodeCallParams(raw)})
 		if (oldErr == nil) != (newErr == nil) || (oldErr != nil && oldErr.Error() != newErr.Error()) {
 			t.Errorf("%s: errors %v / %v", c.old, oldErr, newErr)
 			continue
@@ -126,7 +126,7 @@ func TestBuiltinProgramsInInfoAndNeverAPackage(t *testing.T) {
 		t.Fatalf("node.info's builtin_programs %v, want %v", got, want)
 	}
 	for _, id := range builtinProgramIDs {
-		s := proto.PluginNodeStart{ID: id, Version: "1.0.0", Command: "x", RPC: true, Keep: extension.KeepLease}
+		s := proto.PluginNodeStart{ID: proto.PluginNodeExtensionID(id), Version: "1.0.0", Command: "x", RPC: true, Keep: extension.KeepLease}
 		if _, err := pluginCall(t, n, "plugin.node.start", s); err == nil || !strings.Contains(err.Error(), "built into") {
 			t.Errorf("start %s: %v", id, err)
 		}

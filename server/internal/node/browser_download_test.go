@@ -105,7 +105,7 @@ func TestBrowserDownloadInfoAndChunks(t *testing.T) {
 				var err error
 				if builtin {
 					raw, _ := json.Marshal(params)
-					res, err = pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "ego", Method: method, Params: raw})
+					res, err = pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "ego", Method: method, Params: proto.PluginNodeCallParams(raw)})
 				} else {
 					res, err = pluginCall(t, n, "browser."+method, params)
 				}

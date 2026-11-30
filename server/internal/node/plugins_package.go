@@ -56,7 +56,7 @@ func (ph *pluginHost) owns(id string) bool {
 func (ph *pluginHost) has(p proto.PluginNodeProgram) bool {
 	ph.lifecycle.Lock()
 	defer ph.lifecycle.Unlock()
-	if ph.checkIdentity(p.ID, p.StorageKey(), p.Revision) != nil {
+	if ph.checkIdentity(p.ID.String(), p.StorageKey(), p.Revision) != nil {
 		return false
 	}
 	if checkProgram(p) != nil {
@@ -69,7 +69,7 @@ func (ph *pluginHost) has(p proto.PluginNodeProgram) bool {
 func (ph *pluginHost) begin(p proto.PluginNodePutBegin) (string, error) {
 	ph.lifecycle.Lock()
 	defer ph.lifecycle.Unlock()
-	if err := ph.checkIdentity(p.ID, p.StorageKey(), p.Revision); err != nil {
+	if err := ph.checkIdentity(p.ID.String(), p.StorageKey(), p.Revision); err != nil {
 		return "", err
 	}
 	if err := checkProgram(p.PluginNodeProgram); err != nil {
@@ -81,7 +81,7 @@ func (ph *pluginHost) begin(p proto.PluginNodePutBegin) (string, error) {
 	if err := os.MkdirAll(filepath.Join(ph.dir, ".uploads"), 0o700); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(filepath.Join(ph.dir, ".uploads"), p.ID+"-*.tgz")
+	f, err := os.CreateTemp(filepath.Join(ph.dir, ".uploads"), p.ID.String()+"-*.tgz")
 	if err != nil {
 		return "", err
 	}
@@ -109,7 +109,7 @@ func (ph *pluginHost) dropStaleLocked() {
 func (ph *pluginHost) chunk(p proto.PluginNodePutChunk) error {
 	ph.mu.Lock()
 	defer ph.mu.Unlock()
-	u := ph.uploads[p.UploadID]
+	u := ph.uploads[p.UploadID.String()]
 	switch {
 	case u == nil:
 		return errors.New("no such upload")
@@ -139,7 +139,7 @@ func (ph *pluginHost) commit(uploadID string) error {
 	}
 	defer os.Remove(u.file.Name())
 	u.file.Close()
-	if err := ph.checkIdentity(u.prog.ID, u.prog.StorageKey(), u.prog.Revision); err != nil {
+	if err := ph.checkIdentity(u.prog.ID.String(), u.prog.StorageKey(), u.prog.Revision); err != nil {
 		return err
 	}
 	if u.offset != u.size {
@@ -162,11 +162,11 @@ func (ph *pluginHost) commit(uploadID string) error {
 		return err
 	}
 	ph.mu.Lock()
-	r := ph.running[u.prog.ID]
+	r := ph.running[u.prog.ID.String()]
 	busy := r != nil && r.spec.Version == u.prog.Version
 	ph.mu.Unlock()
 	if busy { // the same version with other bytes (a package rebuilt): stop it before its files change under it
-		ph.stop(u.prog.ID)
+		ph.stop(u.prog.ID.String())
 	}
 	_ = os.RemoveAll(dir)
 	return os.Rename(tmp, dir)
