@@ -54,6 +54,93 @@ func TestCompactRecoveryAssemblyAndByteBudget(t *testing.T) {
 	}
 }
 
+func TestCompactRecoveryTodoNotes(t *testing.T) {
+	ctx := context.Background()
+	s := newKBService(t, newFakeHub().withMachine())
+	setSettings(t, s, func(v *Settings) { v.Main = "main" })
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	project := &kb.Project{Slug: "recovery", Name: "Recovery"}
+	store := kbEng(t, s).Store
+	if err := store.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	projectState := strings.Repeat("Project state. ", 28) + "Project checkpoint."
+	if err := os.WriteFile(store.Path(kb.KindProject, project.Slug, "STATE.md"), []byte(projectState), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	todo := &Todo{
+		ID:        "primary",
+		Title:     "Ship the fix",
+		Stage:     "verify",
+		UpdatedAt: time.Unix(2, 0),
+		Project:   project.Slug,
+		Agents:    []TodoAgent{{MachineID: "server", SessionID: "worker"}},
+		Supervision: &Supervision{
+			State:    "pending_review",
+			DoneWhen: []string{"Check the build", "Record the result"},
+		},
+	}
+	siblingTitle := strings.Repeat("Sibling task. ", 27) + "Sibling checkpoint."
+	s.todos.mu.Lock()
+	s.todos.todos[todo.ID] = todo
+	s.todos.todos["sibling"] = &Todo{ID: "sibling", Title: siblingTitle, Stage: "develop", UpdatedAt: time.Unix(1, 0)}
+	s.todos.activeBySession[[2]string{"server", "worker"}] = todo.ID
+	s.todos.mu.Unlock()
+
+	const special = `<&"'`
+	const operational = "[state | todo/primary]\nShip the fix\nstage=verify\ndone_when: Check the build; Record the result\nstate=pending_review\nsession=server/worker\n"
+	const siblingSource = "[state | todo/sibling]\n"
+	const projectSource = "[state | project/recovery/STATE.md]\n"
+	for _, tc := range []struct {
+		name, notes, preview string
+	}{
+		{"empty", " \n\t ", ""},
+		{"short", "  Note " + special + "  ", "  Note " + special + "  "},
+		{"ASCII", strings.Repeat("a", 4000) + "END_OF_NOTE", strings.Repeat("a", 197) + "…"},
+		{"UTF-8", strings.Repeat("界", 1500) + "END_OF_NOTE", strings.Repeat("界", 65) + "…"},
+		{"escaped", "Note " + strings.Repeat(special, 1000) + "END_OF_NOTE", "Note " + strings.Repeat(special, 10) + "…"},
+		{"escape-only overflow", "Note " + strings.Repeat(special, 12), "Note " + strings.Repeat(special, 10) + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.todos.mu.Lock()
+			todo.Notes = tc.notes
+			s.todos.mu.Unlock()
+
+			wantTodo := operational
+			if tc.preview != "" {
+				wantTodo += html.EscapeString(tc.preview) + "\n"
+			}
+			for _, scope := range []struct {
+				session string
+				budget  int
+			}{{"main", 6144}, {"worker", 3072}} {
+				p := ContextParams{SessionID: scope.session, MachineID: "server", RecoveryID: "notes-checkpoint", RecoveryOnly: true}
+				got := s.Context(ctx, p).Recovery
+				if budget := s.compactRecoveryBudget(ctx, p); budget != scope.budget || len(got) > budget || !utf8.ValidString(got) {
+					t.Errorf("%s recovery budget=%d, length=%d, valid UTF-8=%t", scope.session, budget, len(got), utf8.ValidString(got))
+				}
+				if !strings.Contains(got, wantTodo+"\n") || strings.Contains(got, "END_OF_NOTE") {
+					t.Errorf("%s recovery has incorrect to-do fields or notes preview:\n%s", scope.session, got)
+				}
+				if scope.session == "worker" {
+					if strings.Contains(got, siblingSource) {
+						t.Error("worker recovery included an unrelated to-do")
+					}
+					continue
+				}
+				wantFollowing := "\n" + siblingSource + siblingTitle + "\nstage=develop\n\n" + projectSource + projectState + "\n"
+				if !strings.Contains(got, wantTodo+wantFollowing) {
+					t.Errorf("main recovery lost or reordered state:\n%s", got)
+				}
+			}
+		})
+	}
+}
+
 func TestGoldenCompactRecoveryConfiguredSummaryLanguage(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)

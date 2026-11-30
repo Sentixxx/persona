@@ -1235,11 +1235,13 @@ idle-aware compaction is refreshed at delivery only when that input originally r
 omitted guest/public context never triggers a recovery fetch. The block accompanies the next real input and does not start a turn.
 
 The manager collects scoped to-do state, direction instructions, project `STATE.md` (falling back to the existing
-project summary), effective user decisions and recent user inputs. Main and direction recovery includes the last seven
-days of decisions; a worker keeps its own standing decisions without that age limit. Agent decisions and reported
-outcomes are never labeled as user decisions. Each quote keeps a durable source reference and is included whole or
-omitted; only state prose can be shortened. XML-sensitive source text is escaped. The deterministic assembler accepts
-source records separately from collection so a unified ledger can replace the legacy sources without changing delivery.
+project summary), effective user decisions and recent user inputs. A to-do lists its title, stage, supervision and
+session references before its notes preview, which uses at most 200 bytes after escaping, including any ellipsis.
+Main and direction recovery includes the last seven days of decisions; a worker keeps its own standing decisions
+without that age limit. Agent decisions and reported outcomes are never labeled as user decisions. Each quote keeps a
+durable source reference and is included whole or omitted; only state prose can be shortened. XML-sensitive source text
+is escaped. The deterministic assembler accepts source records separately from collection so a unified ledger can
+replace the legacy sources without changing delivery.
 Guest, clean scheduled rounds, unrelated machine/session pairs and unmanaged conversations receive no recovery.
 
 Summary instructions follow the configured user language. Simplified Chinese explicitly forbids drifting to English;
