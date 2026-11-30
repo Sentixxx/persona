@@ -364,7 +364,8 @@ func TestBindingRetried(t *testing.T) {
 	f := newFixture(t, `{"assistant":{"mode":"service"}}`)
 	f.bindErrs = []error{errors.New("the hub did not answer"), errors.New("still not")}
 	stop := running(t, f.e.hubContainer)
-	waitFor(t, "the manager", func() bool { return len(f.starts("assistant")) == 1 })
+	// Both: the hub starts alongside the bindings, and its child records that start on its own time (#18811).
+	waitFor(t, "both started", func() bool { return len(f.starts("hub")) == 1 && len(f.starts("assistant")) == 1 })
 	_ = stop()
 	if h := f.starts("hub"); len(h) != 1 {
 		t.Fatalf("hub starts %v", h)
