@@ -170,6 +170,11 @@ func TestAlwaysHonoredIsTheManagersWord(t *testing.T) {
 		}
 		<-time.After(5 * time.Millisecond)
 	}
-	_ = s.resolve("ix_todo", proto.Resolution{Allow: &no})
+	// The card reaches the queue the phone answers through in a goroutine of its own (askOnPhone): answered before it
+	// is there, it is not pending, and the ask would wait out its hour.
+	ft.waitPending(1)
+	if err := s.resolve("ix_todo", proto.Resolution{Allow: &no}); err != nil {
+		t.Fatal(err)
+	}
 	<-done
 }
