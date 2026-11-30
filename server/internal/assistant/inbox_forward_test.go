@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -711,7 +712,7 @@ func TestInboxTodoForwardDeliveryStatesAndFallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("stopped non-user agent resumes and delivers", func(t *testing.T) {
+	t.Run("stopped non-user agent goes to the supervisor", func(t *testing.T) {
 		s, f := newQuietService(t)
 		in := newFakeInbox()
 		f.inbox, in.svc = in, s
@@ -738,25 +739,18 @@ func TestInboxTodoForwardDeliveryStatesAndFallbacks(t *testing.T) {
 		s.inbox.items[it.ID] = it
 		s.inbox.mu.Unlock()
 		s.forwardInboxToTodos(ctx)
-		if it.TodoForward == nil || it.TodoForward.Status != TodoForwardResumed || it.TodoForward.SessionID != "sec00001" {
-			t.Fatalf("expected resumed status, got %+v", it.TodoForward)
+		if it.TodoForward == nil || it.TodoForward.Status != TodoForwardFallback || it.TodoForward.SessionID != "conv1" {
+			t.Fatalf("expected supervisor delivery, got %+v", it.TodoForward)
 		}
-		// Verify DeviceSessionStart was called with resume_session_id and untrusted envelope prompt.
+		if !hasFallbackDelivery(s, f, "conv1", it.ID) {
+			t.Fatal("stopped Agent's event did not reach the supervisor")
+		}
 		f.mu.Lock()
-		resumed := false
+		defer f.mu.Unlock()
 		for _, call := range f.calls {
-			if call.Method == DeviceSessionStart {
-				var p map[string]any
-				if json.Unmarshal(call.Params, &p) == nil && p["resume_session_id"] == "sec00001" && p["resume_automatic"] == true {
-					if prompt, _ := p["prompt"].(string); strings.Contains(prompt, "<persona-untrusted-inbox-event>") {
-						resumed = true
-					}
-				}
+			if call.Method == DeviceSessionStart && strings.Contains(string(call.Params), "resume_session_id") {
+				t.Fatal("Inbox event restarted a stopped Agent")
 			}
-		}
-		f.mu.Unlock()
-		if !resumed {
-			t.Fatal("expected session.start resume call with untrusted-content envelope")
 		}
 	})
 
@@ -1200,10 +1194,11 @@ func TestInboxTodoForwardMandatoryFallbackWorksWithoutInboxSignalsAndHandlesUnac
 		}
 	})
 
-	t.Run("unaccepted fallback stays uncommitted and surfaces failed until accepted", func(t *testing.T) {
+	t.Run("unaccepted fallback persists a supervisor signal", func(t *testing.T) {
 		st := &flakyLedgerStore{memStore: &memStore{}, failRelay: true}
 		f := newFakeHub().withMachine()
 		s := newServiceOn(t, f, st)
+		s.superviseTimes.gather = time.Hour
 		if _, err := s.updateSettings(ctx, func(v *Settings) error { v.Main = "conv1"; return nil }); err != nil {
 			t.Fatal(err)
 		}
@@ -1228,29 +1223,23 @@ func TestInboxTodoForwardMandatoryFallbackWorksWithoutInboxSignalsAndHandlesUnac
 		s.inbox.items[it.ID] = it
 		s.inbox.mu.Unlock()
 
-		// Pass 1: relay queue save fails -> status is failed and ledger stays uncommitted.
-		s.forwardInboxToTodos(ctx)
-		if it.TodoForward == nil || it.TodoForward.Status != TodoForwardFailed {
-			t.Fatalf("expected failed status when supervisor delivery not accepted, got %+v", it.TodoForward)
-		}
-		key := inboxTodoForwardKey(it.ID, todo.ID)
-		s.inbox.forwardMu.Lock()
-		_, committed := s.inbox.forwardLedger[key]
-		s.inbox.forwardMu.Unlock()
-		if committed {
-			t.Fatal("unaccepted fallback must not commit a terminal ledger record")
-		}
-
-		// Pass 2: relay store recovers -> retries and commits fallback.
-		st.mu.Lock()
-		st.failRelay = false
-		st.mu.Unlock()
 		s.forwardInboxToTodos(ctx)
 		if it.TodoForward == nil || it.TodoForward.Status != TodoForwardFallback {
-			t.Fatalf("expected retry to succeed with fallback once supervisor queue recovers, got %+v", it.TodoForward)
+			t.Fatalf("missing supervisor fallback after refused relay: %+v", it.TodoForward)
 		}
-		if !hasFallbackDelivery(s, f, "conv1", it.ID) {
-			t.Fatal("expected accepted fallback delivery after recovery")
+		want := superviseSignal{Todo: todo.ID, Kind: sigInbox, Report: inboxForwardFailure, Key: it.ID + "@" + it.Last,
+			Inbox: &prompts.SuperviseInbox{Item: it.ID}}
+		box, _ := s.todoOutbox()
+		row, found, err := box.Lookup(ctx, wakeDeliveryKey(want))
+		if err != nil || !found {
+			t.Fatalf("failed forwarding did not persist a supervisor wake: %v", err)
+		}
+		var g superviseSignal
+		if err := row.Decode(&g); err != nil {
+			t.Fatal(err)
+		}
+		if e, ok := s.digestEntry(ctx, g, ""); !ok || e.Inbox == nil || e.Inbox.Item != it.ID {
+			t.Fatalf("signal did not render for supervision: %+v, %v", e, ok)
 		}
 	})
 }

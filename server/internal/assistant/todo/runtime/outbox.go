@@ -20,6 +20,7 @@ func ParentWake() Purpose          { return Purpose{"parent_closeout"} }
 func PRMergeWake() Purpose         { return Purpose{"pr_merged"} }
 func PREvent() Purpose             { return Purpose{"pr_event"} }
 func PRStatusWake() Purpose        { return Purpose{"pr_status_wake"} }
+func InboxForwardWake() Purpose    { return Purpose{"inbox_forward_wake"} }
 func RestartRecovery() Purpose     { return Purpose{"restart_recovery"} }
 func ExternalRunFollowUp() Purpose { return Purpose{"external_run_follow_up"} }
 

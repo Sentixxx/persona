@@ -35,6 +35,8 @@ func wakeDeliveryKey(g superviseSignal) todoruntime.Key {
 		return todoruntime.NewKey(g.Todo, g.Key, todoruntime.PRMergeWake())
 	case sigRecovered:
 		return todoruntime.NewKey(g.Todo, g.Key, todoruntime.RestartRecovery())
+	case sigInbox:
+		return todoruntime.NewKey(g.Todo, g.Key, todoruntime.InboxForwardWake())
 	default:
 		return todoruntime.NewKey(g.Todo, g.Kind+"\n"+g.Key, todoruntime.PRStatusWake())
 	}

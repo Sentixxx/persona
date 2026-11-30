@@ -90,10 +90,11 @@ See [External source bindings](../protocol/protocol.md#external-source-bindings)
 
 ### Move existing forwarding rules
 
-Existing Lark topic links and the Inbox option to forward matching GitHub pull-request and issue updates continue
-working. The option is saved as `inbox.todo_forward.enabled` in Assistant settings. Existing repository links
-are available to the new routing rules. Persona also recognizes an already linked Lark topic when you inspect that
-topic. You can continue opening work and replying to it through the Lark bot as before.
+The Inbox forwarding option is saved as `inbox.todo_forward.enabled` in Assistant settings. Persona first matches a
+connector's exact object link to a registered task link, then to a task's current wait. A comment on a pull request
+or a change from another connector can reach the matched Agent while the task is parked. The next Agent turn ends
+the park. If the Agent has stopped or delivery fails, the matched task's supervisor gets the event. If neither
+delivery can be arranged, the item stays in Needs you. Existing Lark topic links keep their verified topic routing.
 
 1. Ask Persona in the main conversation to inspect a specific source and check whether the destination you expect
    is already linked. For an older rule that matched a link in message text, add an explicit source link if you want

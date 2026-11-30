@@ -79,6 +79,8 @@ func supervisionBatchImmediate(g superviseSignal) bool {
 		return g.Report == checkDecidedReport
 	case sigReport:
 		return g.Report == upReportQuestion || g.Report == upReportBlocked
+	case sigInbox:
+		return g.inboxForwardFailed()
 	}
 	return g.todoV2Wake()
 }
