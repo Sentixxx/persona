@@ -6,6 +6,11 @@ Pitfalls, odd behavior and the trade-offs made at the time (formerly in `CLAUDE.
   hooks return `setMode` directly with a recorded `plan_then` fallback. Preserve authenticated actor metadata outside
   client bodies, and distinguish a returned hook decision from runtime confirmation.
 
+- A clean ready task workspace can still hold a stopped launch receipt. Continuation recovery must release that
+  exact receipt through the Node before replacing the manager's workspace head; checkout drift is not required.
+  Preserve the old directory and choose a separate directory and generated branch for the replacement. A changed
+  branch alone does not avoid a collision with a to-do's stable directory name (#18771).
+
 - Disposable Postgres containers need `docker rm -fv`, not only `docker rm -f` (#8832): the image creates an anonymous
   data volume even without a mount argument. Remove only the current fixture's container; never prune historical
   volumes or change persistent database cleanup to repair a test fixture leak.

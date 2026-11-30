@@ -236,7 +236,8 @@ func (s *Service) admitDispatchedWorkspace(ctx context.Context, t *PlanTask) err
 	if err != nil {
 		return err
 	}
-	if head != nil && head.State == "failed" && head.Error != nil && head.Error.Code == "workspace_drift" {
+	if head != nil && (head.State == "failed" && head.Error != nil && head.Error.Code == "workspace_drift" ||
+		t.Continues != "" && head.OperationID != op && (head.State == "ready" || head.State == "cancelled")) {
 		if replaced, err := s.replaceDriftedDispatch(ctx, st, t, op, head); replaced || err != nil {
 			return err
 		}
@@ -258,9 +259,9 @@ func (s *Service) admitDispatchedWorkspace(ctx context.Context, t *PlanTask) err
 	return err
 }
 
-// replaceDriftedDispatch leaves the old checkout and branch on disk. The Node
-// must attest drift and release every old launch before the manager can replace
-// its head. A timeout, lost reply or different Node is not proof of drift.
+// replaceDriftedDispatch preserves the old checkout. The Node must attest drift,
+// or a clean continuation, and release every old launch before replacement.
+// A timeout, lost reply or different Node never authorizes replacement.
 func (s *Service) replaceDriftedDispatch(ctx context.Context, st taskWorkspaceStore, t *PlanTask, op string, old *taskworkspace.Record) (bool, error) {
 	if old.Plan.Source.MachineID != t.Machine || old.Plan.Source.Manager != s.managerIdentity() {
 		return false, nil
@@ -271,8 +272,17 @@ func (s *Service) replaceDriftedDispatch(ctx context.Context, st taskWorkspaceSt
 	}
 	observed := view.Observation
 	if observed == nil || observed.OperationID != old.OperationID || observed.NodeOperationID != old.OperationID ||
-		observed.WorkspaceID != old.WorkspaceID || observed.InputDigest != old.InputDigest ||
-		observed.Error == nil || observed.Error.Code != "workspace_drift" {
+		observed.WorkspaceID != old.WorkspaceID || observed.InputDigest != old.InputDigest {
+		return false, nil
+	}
+	drifted := observed.Error != nil && observed.Error.Code == "workspace_drift"
+	cleanContinuation := t.Continues != "" && old.OperationID != op && (old.State == "ready" || old.State == "cancelled") &&
+		observed.State == old.State && observed.Error == nil && old.Cleanup == nil && observed.Cleanup == nil &&
+		(observed.Launch != nil && len(old.Uses) > 0 || observed.Launch == nil && len(old.Uses) == 0)
+	for _, repo := range observed.Repositories {
+		cleanContinuation = cleanContinuation && repo.State == "ready" && !repo.Dirty && !repo.Removed && repo.Error == nil
+	}
+	if !drifted && !cleanContinuation {
 		return false, nil
 	}
 	if err := s.releaseStoppedBackendUses(ctx, old, ""); err != nil {

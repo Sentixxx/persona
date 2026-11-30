@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -559,7 +560,13 @@ func (s *Service) releaseStoppedBackendUses(ctx context.Context, r *taskworkspac
 			return taskworkspace.Failure("worktree_in_use", "release", r.OperationID, "", r.Plan.RootPath)
 		}
 		if _, err = s.ReleaseBackendWorkspace(ctx, r.Plan.Source.TodoID, r.OperationID, use); err != nil {
-			return err
+			session := use
+			if obs.Launch != nil && obs.Launch.SessionID != "" {
+				session = obs.Launch.SessionID
+			}
+			return fmt.Errorf("%w: %s", err, i18n.T(s.lang(ctx), "assistant-tasks_workspace.launch_owner", i18n.Args{
+				"owner": r.Plan.Source.MachineID + "/" + session, "operation": r.OperationID, "path": r.Plan.RootPath,
+			}))
 		}
 	}
 	return nil

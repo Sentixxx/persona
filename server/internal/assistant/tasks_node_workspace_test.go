@@ -238,13 +238,24 @@ func TestTaskDispatchRecoversNamingPlanSavedBeforeTaskUpdate(t *testing.T) {
 
 func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		retry   bool
-		oldLive bool
+		name          string
+		retry         bool
+		oldLive       bool
+		clean         bool
+		defaultBranch bool
+		cancelled     bool
+		dirty         bool
 	}{
 		{name: "retry frozen operation", retry: true},
 		{name: "continues with a different branch"},
 		{name: "continues cannot release a live launch", oldLive: true},
+		{name: "clean continuation default branch", clean: true, defaultBranch: true},
+		{name: "clean continuation new branch", clean: true},
+		{name: "clean continuation live owner", clean: true, oldLive: true},
+		{name: "cancelled clean continuation", clean: true, cancelled: true, defaultBranch: true},
+		{name: "cancelled clean new branch", clean: true, cancelled: true},
+		{name: "cancelled live owner", clean: true, cancelled: true, oldLive: true},
+		{name: "dirty continuation preserves ownership", clean: true, dirty: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -301,9 +312,20 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.cancelled {
+				if _, err := st.MutateTaskWorkspace(ctx, todo.ID, op, use.Revision, "cancel", ""); err != nil {
+					t.Fatal(err)
+				}
+				h.mu.Lock()
+				h.physical[op].State = "cancelled"
+				h.mu.Unlock()
+			}
 			drift := taskworkspace.Failure("workspace_drift", "inspect", op, "local", prepared.Plan.RootPath)
 			h.mu.Lock()
-			h.physical[op].Error = drift
+			if !tc.clean {
+				h.physical[op].Error = drift
+			}
+			h.physical[op].Repositories[0].Dirty = tc.dirty
 			h.physical[op].Launch = &taskworkspace.Launch{UseID: oldUse, SessionID: "previous-agent", TaskDispatch: true}
 			h.mu.Unlock()
 			release := h.f.nodes["task.workspace.release"]
@@ -332,10 +354,14 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
+				var workspace any = map[string]any{"new": map[string]any{"branch": "topic/replacement"}}
+				if tc.defaultBranch {
+					workspace = "new"
+				}
 				raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
 					"title": todo.Title, "prompt": todo.Notes, "machine": "box", "cwd": "/code/app",
 					"continues": todo.ID, "continues_why": "The previous checkout drifted", "readonly": true,
-					"workspace": map[string]any{"new": map[string]any{"branch": "topic/replacement"}},
+					"workspace": workspace,
 				}}})
 				if err != nil {
 					t.Fatal(err)
@@ -349,7 +375,7 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 				if !ok {
 					return false
 				}
-				return len(todo.Agents) == 1 || tc.oldLive && strings.Contains(todo.StartError, "worktree_in_use")
+				return len(todo.Agents) == 1 || tc.oldLive && strings.Contains(todo.StartError, "worktree_in_use") || tc.dirty && strings.Contains(todo.StartError, "operation_conflict")
 			})
 			head, err := st.TaskWorkspace(ctx, todo.ID, "")
 			if err != nil {
@@ -359,7 +385,13 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.oldLive {
+			if tc.oldLive || tc.dirty {
+				if tc.clean && tc.oldLive {
+					errText := todoNow(h.s, todo.ID).StartError
+					if !strings.Contains(errText, "previous-agent") || !strings.Contains(errText, op) {
+						t.Fatalf("missing owner and recovery guidance: %s", errText)
+					}
+				}
 				if head.OperationID != op || len(prior.Uses) != 1 {
 					t.Fatalf("the live launch lost its workspace: head=%+v prior=%+v", head, prior)
 				}
@@ -373,7 +405,7 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 			if agent.Cwd != head.Plan.RootPath || !strings.Contains(agent.Cwd, "-retry-") {
 				t.Fatalf("agent did not start in the fresh checkout: %+v", agent)
 			}
-			if !tc.retry && head.Repositories[0].TaskBranch != "topic/replacement" {
+			if !tc.retry && !tc.defaultBranch && head.Repositories[0].TaskBranch != "topic/replacement" {
 				t.Fatalf("continuation lost the requested branch: %+v", head.Repositories)
 			}
 			if tc.retry && head.Repositories[0].TaskBranch == prior.Repositories[0].TaskBranch {

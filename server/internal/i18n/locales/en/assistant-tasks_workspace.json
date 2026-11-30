@@ -1,4 +1,5 @@
 {
+  "launch_owner": "Agent {owner} holds this workspace. Confirm it stopped, then retry; inspect uncertain state (operation {operation}, path {path}).",
   "leader_placement_pending": "The leader’s workspace on this computer is not confirmed yet. Retry the worker after the leader is ready.",
   "infer": "Cannot infer the task workspace on {machine}; choose a workspace explicitly",
   "resolve": "Cannot resolve the task workspace {path}",

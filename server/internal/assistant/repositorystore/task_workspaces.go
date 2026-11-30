@@ -112,7 +112,7 @@ func (d *Store) BeginTaskWorkspace(ctx context.Context, todo, op, manager string
 		if len(replacing) > 0 {
 			prior := replacing[0]
 			if current == nil || current.OperationID != prior.OperationID || current.Revision != prior.Revision ||
-				(current.State != "failed" && current.State != "ready") || current.Plan.Source.Manager != manager ||
+				(current.State != "failed" && current.State != "ready" && current.State != "cancelled") || current.Plan.Source.Manager != manager ||
 				len(current.Uses) != 0 || current.Plan.RootPath == plan.RootPath {
 				return workspaceProblem("operation_conflict", op)
 			}

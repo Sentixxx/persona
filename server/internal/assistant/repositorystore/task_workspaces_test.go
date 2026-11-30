@@ -255,3 +255,52 @@ func TestBackendWorkspaceFailedCorrectionKeepsNodeOwner(t *testing.T) {
 		t.Fatal("correction targeted an operation never admitted by Node", corrected, err)
 	}
 }
+
+func TestBackendWorkspaceReplacesCancelledHeadAfterRelease(t *testing.T) {
+	d := backendDB(t)
+	ctx := t.Context()
+	empty := func(source *workspacenaming.Source) {
+		source.Layout = repository.LayoutContainer
+		source.Repositories, _ = repository.Snapshot(source.Manager, source.TodoID, source.Repositories.Revision, nil, nil)
+	}
+	backendPlan(t, d, "operation_old", empty)
+	old, err := d.BeginTaskWorkspace(ctx, "backend", "operation_old", "assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := *old
+	ready.State = "ready"
+	old, err = d.SaveTaskWorkspaceResult(ctx, "backend", old.OperationID, old.Revision, ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err = d.MutateTaskWorkspace(ctx, "backend", old.OperationID, old.Revision, "acquire", "launch_old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err = d.MutateTaskWorkspace(ctx, "backend", old.OperationID, old.Revision, "cancel", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendPlan(t, d, "operation_next", func(source *workspacenaming.Source) {
+		empty(source)
+		source.Rules.TaskDirectoryTemplate += "-next"
+	})
+	if _, err := d.BeginTaskWorkspace(ctx, "backend", "operation_next", "assistant", old); err == nil {
+		t.Fatal("replaced a cancelled workspace with an outstanding use")
+	}
+	released, err := d.MutateTaskWorkspace(ctx, "backend", old.OperationID, old.Revision, "release", "launch_old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.BeginTaskWorkspace(ctx, "backend", "operation_next", "assistant", old); err == nil {
+		t.Fatal("replaced a workspace using a stale revision")
+	}
+	next, err := d.BeginTaskWorkspace(ctx, "backend", "operation_next", "assistant", released)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.WorkspaceID == old.WorkspaceID || next.Plan.RootPath == old.Plan.RootPath || next.PreviousOperationID != "" {
+		t.Fatalf("replacement did not get an independent workspace: %+v", next)
+	}
+}
