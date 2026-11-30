@@ -1,5 +1,13 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Unavailable history is not a stopped turn (#19096)
+
+A bounded history scan can retain a session as Unknown with no read capability. Do not decorate that placeholder
+with cached work: its old turn timestamp can match, but the current execution state is unavailable. Replaying a
+stored Done report makes the task projection invent an unfinished-stop follow-up, then remove it when readable
+Offline history returns. Preserve current questions and readable stopped work; test both session transitions and
+the resulting task view.
+
 ## Assistant does not mean the owner is present (#18619)
 
 The scheduled runner, inbox worker and an interactive side chat all have `Assistant=true`. A routing exception for

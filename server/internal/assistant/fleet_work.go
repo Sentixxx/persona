@@ -120,6 +120,11 @@ func workOf(l i18n.Lang, sess proto.Session, reported *proto.WorkState, asking m
 	if sess.Status == proto.StatusBlocked && !asks {
 		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: i18n.T(l, "hub-agents_link.screen")}
 	}
+	// Unreadable history retains identity, not evidence of a stopped turn.
+	// Replaying cached work here would manufacture a task follow-up.
+	if sess.Status == proto.StatusUnknown && sess.Capabilities != nil && !sess.Capabilities.Read {
+		return nil
+	}
 	if reported == nil || !workShown(reported) || !sameTurn(sess, reported.TurnAt) {
 		return nil
 	}
