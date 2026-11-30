@@ -8,6 +8,7 @@
   "quote": "引用",
   "me": "自分",
   "edit": "編集して再送信",
+  "edit_in_place": "編集",
   "fork": "新しいセッションで続ける",
   "copy_message": "メッセージをコピー",
   "copy_reply": "返信をコピー",

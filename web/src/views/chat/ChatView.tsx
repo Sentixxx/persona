@@ -44,13 +44,10 @@ import { beginMessageSend, observeMessageItems, settleMessageEcho, useMessageFee
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
 import { splitSkillDraft } from "../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../lib/todos";
-import { t as tr } from "../../i18n";
-import { lastEditablePrompt, promptsOf, rewindBlock, rewindDone, rewindSession, rewindTarget, type RewindRestore } from "../../lib/rewind";
-import { EDIT_SEND_SETTLE_MS } from "../../lib/edit-last-key";
 import { sendDraft, type CommentImagePicker } from "../../lib/drafts";
 import { chatLines, freshWords, isUserInput, openRecap, parseUserText, segments, withSessionTurnError, type ChatLine, type UserMessage } from "../../lib/turns";
 import { foldsBackgroundRounds, relayNeedsAttention } from "../../lib/background-fold";
-import type { Interaction, Item, Session, Subagent } from "../../lib/types";
+import type { BranchRef, Interaction, Item, Session, Subagent } from "../../lib/types";
 import { REVIEW_FEATURE, SESSION_REVIEW_FEATURE } from "../../lib/types";
 import { orcaChatRenamesSpace } from "../../lib/host-abilities";
 import { anchoredScroll, followsAgain, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, followsAfterUnfold, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
@@ -162,6 +159,7 @@ import { t } from "../../i18n";
 import { lazyDialog, lazyOverlay } from "../LazyOverlay";
 import { AssistantUpdateSlot } from "./AssistantUpdateSlot";
 import { askChoice } from "../../lib/node-ask";
+import type { RewindEditIntent, RewindEditSnapshot } from "./RewindEditController";
 
 // The terminal view (TerminalPanel and its stream / cell parsing) loads on demand: most visits only read the chat, so it
 // stays out of the main chunk. A page that can switch to it fetches it in the background (loadTerminal below), so the
@@ -208,9 +206,12 @@ const SessionReviewMenuItem = lazyPage(() => import("./SessionReviewMenuItem").t
 const UndeliveredBubble = lazyPage(() => import("./UndeliveredBubbles").then((m) => m.UndeliveredBubble));
 const DeliveryBanner = lazyPage(() => import("./UndeliveredBubbles").then((m) => m.DeliveryBanner));
 const BackgroundActivity = lazyDialog(() => import("./BackgroundActivity").then((m) => m.default));
+// In-place editing and read-only history branch viewer load lazily off the first screen (#18238).
+const RewindEditController = lazy(() => import("./RewindEditController"));
 
 const NO_FEED: FeedItem[] = [];
 const NO_DISPLAY_LINES: DisplayLine[] = [];
+const NO_EXPAND_FOLD = async () => false;
 const navTargetFailed = () => toast(t("chat-navrail.target_failed"), "error");
 // Below this many exchanges the ordinary immediate mount is cheaper than observing rows. Past it, completed off-screen
 // bodies mount a viewport at a time (SegmentView); their sections, estimates and live / final-two rules stay as they were.
@@ -300,17 +301,22 @@ async function forkAt(mid: string, sid: string, itemId: string, assistant: boole
   }
 }
 
-/** "Rewind to here" (#2436): the node drives Claude's /rewind to before the message; the message then goes back into the composer.
- *  `declared`: the session's node declares rewind (a runtime's session or a Codex thread, #6294), which goes back by itself:
- *  there is no Claude input box on the computer to have kept the message. */
-async function rewindTo(mid: string, sid: string, draftKey: string, items: Item[], messageId: string, text: string, restore: RewindRestore, declared: boolean) {
-  const target = rewindTarget(items, messageId);
-  if (!target) throw new Error(tr("rewind.no_text"));
-  const res = await rewindSession(mid, sid, target, restore);
-  const done = rewindDone(res, restore);
-  toast(done.text, done.tone);
-  if (res.input_cleared) sendDraft(draftKey, { type: "replace", text });
-  else if (!declared) toast(tr("rewind.input_kept"), "info");
+/** Fast first-screen check for whether the newest user turn can open the quick ↑ / Esc Esc in-place editor (#18238). */
+function hasEditableLastMessage(items: readonly Item[], allowImages: boolean): boolean {
+  let entry = "";
+  let text = false;
+  let img = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.role !== "user" || it.queued || !(it.kind === "text" || (it.kind === "image" && !it.tool_use_id))) continue;
+    const e = it.id.split("#")[0];
+    if (!entry) entry = e;
+    else if (e !== entry) break;
+    if (it.full_size || it.from || it.wake || it.injected || it.source || it.before_compact || it.retired_segment) return false;
+    if (it.kind === "text" && it.text?.trim()) text = true;
+    if (it.kind === "image") img = true;
+  }
+  return text && (!img || allowImages);
 }
 
 /** A session's own pane can return to its chat. An independent Agent, task or link beside it stays open. */
@@ -776,80 +782,81 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const directionName = useDirectionName(sid);
   const title = isMain ? mainTitle : notFound ? t("chat-chatview.not_found_title") : named ? (directionName ?? (assistant ? conversationTitle(named) : sessionTitle(named))) : assistant ? t("chat-chatview.new_chat") : t("chat-chatview.session");
   const canFork = Boolean(session?.can_fork);
-  // "Rewind to here" (#2436): offered on your messages of a session in a terminal; off with a reason while it cannot. Live
-  // (chat-actions.ts): it changes with every turn, and in `actions` it would render every message's actions again.
-  const rewindOff = rewindBlock(session, working);
+  const composerBox = useRef<HTMLDivElement>(null);
+  // "Rewind to here" and in-place bubble editing (#2436, #18238): capability-driven across Agent and Assistant chats.
+  // Live block code changes on every turn without re-rendering every message's actions; localized lazily off the first screen.
+  const canRewind = Boolean(
+    canCompose &&
+    !archivedHere &&
+    !session?.archived &&
+    !session?.guest &&
+    !session?.is_subagent &&
+    !sid.includes("@") &&
+    (assistant
+      ? session?.capabilities?.rewind === true
+      : session?.capabilities?.rewind !== undefined
+        ? Boolean(session.capabilities.rewind)
+        : Boolean(session && !session.source_kind && (!session.agent || session.agent === "claude"))),
+  );
+  const hasUserQueued = (session?.queued?.length ?? 0) > (session?.queued_relayed ?? 0) || Boolean(session?.pending_input);
+  const rewindOff = !canRewind
+    ? "unsupported"
+    : state === "offline" || session?.starting
+      ? "offline"
+      : session?.switching
+        ? "switching"
+        : state === "needs_you" || (session?.pending_interactions ?? 0) > 0
+          ? "needs_you"
+          : working
+            ? "working"
+            : hasUserQueued
+              ? "queued"
+              : "";
   const [rewindLive] = useState(() => liveValue(rewindOff));
   useLayoutEffect(() => rewindLive.set(rewindOff), [rewindLive, rewindOff]);
-  const canRewind = canCompose && !assistant;
-  // Legacy terminals retain both choices. Native rewind needs explicit file-restoration support.
-  const rewindCode = session?.capabilities?.rewind_code ?? !session?.capabilities?.rewind;
-  const rewindDeclared = session?.capabilities?.rewind === true;
-  // Edit last message (#2945) and ↑ in an empty box (#4503), Slack's way: ↑, Esc twice or the safeguards card's button put
-  // the last prompt in the box with an "Editing" bar, and the conversation-only rewind to before it runs when the edit is
-  // sent (commitEdit), so starting or cancelling an edit changes nothing on the computer. One edit, of this conversation:
-  // another one shown is not editing. `editingLast`: that rewind is running (the composer read-only).
-  const [editingLast, setEditingLast] = useState(false);
-  const editLastBusy = useRef(false);
-  const [editTarget, setEditTarget] = useState<{ key: string; id: string } | null>(null);
-  const editing = editTarget?.key === draftKey ? editTarget : null;
-  const editNow = useRef(editing);
-  editNow.current = editing;
-  const editLastMessage = useCallback(() => {
-    if (editLastBusy.current || !canRewind || rewindLive.get() || noRow || tr.loading || tr.error) return;
-    const last = lastEditablePrompt(itemsNow.current);
-    if (!last) return;
-    setEditTarget({ key: draftKey, id: last.id });
-    sendDraft(draftKey, { type: "replace", text: last.raw, edit: true });
-  }, [canRewind, rewindLive, noRow, tr.loading, tr.error, draftKey]);
-  const commitEdit = useCallback(async (): Promise<boolean | { clearDraft: string }> => {
-    const target = editNow.current;
-    if (!target) return true;
-    if (editLastBusy.current) return false;
-    // another message came after it: rewinding to before the old one would take that one too
-    if (promptsOf(itemsNow.current).at(-1)?.id !== target.id) {
-      setEditTarget(null);
-      toast(t("rewind.edit_ended"), "info");
-      return false;
-    }
-    const block = rewindLive.get();
-    if (block) {
-      toast(t("rewind.edit_wait", { reason: block }), "error");
-      return false;
-    }
-    const at = rewindTarget(itemsNow.current, target.id);
-    if (!at) {
-      setEditTarget(null);
-      toast(t("rewind.no_text"), "error");
-      return false;
-    }
-    editLastBusy.current = true;
-    setEditingLast(true);
-    try {
-      const res = await rewindSession(mid, sid, at, "conversation");
-      setEditTarget((cur) => (cur === target ? null : cur));
-      // Claude puts the old prompt back into its box a moment after the rewind answers, even when the node saw it empty
-      // (#4605): wait for that, then the send clears exactly that prompt before typing (refused otherwise, kept in the box)
-      await new Promise((r) => setTimeout(r, EDIT_SEND_SETTLE_MS));
-      return { clearDraft: res.prompt || at.prompt };
-    } catch (e) {
-      toast(errorText(e), "error");
-      return false;
-    } finally {
-      editLastBusy.current = false;
-      setEditingLast(false);
-    }
-  }, [mid, sid, rewindLive]);
-  // The last message changed while editing (one from the phone, a rewind from the menu): the words stay as a new message.
-  const lastPromptId = useMemo(() => promptsOf(live.items).at(-1)?.id, [live.items]);
+  // Legacy terminals retain both choices. Assistant conversations never rewind code files.
+  const rewindCode = assistant ? false : (session?.capabilities?.rewind_code ?? !session?.capabilities?.rewind);
+  const editInPlaceCap = Boolean(session?.capabilities?.edit_in_place);
+
+  // Lazy controller bridge (#18238): keeps edit state machine + history branch viewer off the first screen.
+  const [reCtlState, setReCtl] = useState<RewindEditSnapshot | null>(null);
+  const reCtl = reCtlState?.key === draftKey ? reCtlState : null;
+  const [reMounted, setReMounted] = useState(false);
+  const [reIntent, setReIntent] = useState<RewindEditIntent | null>(null);
+  const clearReIntent = useCallback(() => setReIntent(null), []);
   useEffect(() => {
-    if (!editing || editingLast || live.loading || !live.items.length || lastPromptId === editing.id) return;
-    setEditTarget(null);
-    toast(t("rewind.edit_ended"), "info");
-  }, [editing, editingLast, live.loading, live.items.length, lastPromptId]);
-  const editProp = useMemo(() => (editing ? { commit: commitEdit, cancel: () => setEditTarget(null) } : undefined), [editing, commitEdit]);
-  const editableLast = useMemo(() => lastEditablePrompt(live.items), [live.items]);
-  const onEditLastMessage = canRewind && !rewindOff && !noRow && !tr.loading && !tr.error && !editingLast && editableLast ? editLastMessage : undefined;
+    setReMounted(false);
+    setReIntent(null);
+    setReCtl((cur) => (cur?.key === draftKey ? cur : null));
+  }, [draftKey]);
+  const dispatchReIntent = useCallback((next: RewindEditIntent) => {
+    setReMounted(true);
+    setReIntent(next);
+  }, []);
+  const viewingHistory = Boolean(reCtl?.viewingHistory);
+  const composerLockedByHistory = Boolean(reCtl?.composerLocked);
+  const editingLast = Boolean(reCtl?.editingSubmitting);
+  const startInPlaceEdit = useCallback((msg: UserMessage, editText?: string) => {
+    dispatchReIntent({ kind: "edit", msg, editText });
+  }, [dispatchReIntent]);
+  const editLastMessage = useCallback(() => {
+    if (!canRewind || rewindLive.get() || noRow || tr.loading || tr.error || composerLockedByHistory || reCtl?.inPlaceEdit?.targetId) return;
+    dispatchReIntent({ kind: "edit_last" });
+  }, [canRewind, rewindLive, noRow, tr.loading, tr.error, composerLockedByHistory, reCtl, dispatchReIntent]);
+  const openArchivedBranch = useCallback(
+    (ref: BranchRef) => new Promise<boolean>((resolve) => dispatchReIntent({ kind: "open_branch", ref, resolve })),
+    [dispatchReIntent],
+  );
+  const mountRewindEdit = Boolean(
+    reMounted || reIntent || (tr.tailBranches && tr.tailBranches.length > 0) ||
+    outbox.some((e) => e.afterRewind) ||
+    earlier.liveItems.some((it) => it.branch_group && it.branch_group.total > 1),
+  );
+  const editableLast = useMemo(() => hasEditableLastMessage(live.items, editInPlaceCap), [live.items, editInPlaceCap]);
+  const onEditLastMessage = canRewind && !rewindOff && !noRow && !tr.loading && !tr.error && !composerLockedByHistory && !reCtl?.inPlaceEdit?.targetId && editableLast ? editLastMessage : undefined;
+  const inPlaceEditActions = useMemo<ChatActions["inPlaceEdit"]>(() => (
+    reCtl?.inPlaceEdit ?? (canRewind && !detached && !viewingHistory ? { start: startInPlaceEdit } : undefined)
+  ), [reCtl?.inPlaceEdit, canRewind, detached, viewingHistory, startInPlaceEdit]);
   // the chat a forward comes from, read when Forward is picked (lib/forward.ts): a push does not draw every message again
   const forwardChat = useRef<{ session?: Session; title: string }>({ title });
   forwardChat.current = { session: session ?? archivedHere ?? undefined, title };
@@ -875,10 +882,20 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       images: () => items.current.filter((i) => i.kind === "image"),
       fork: canFork ? (itemId: string) => void forkAt(mid, sid, itemId, Boolean(assistant), session?.space, session?.manager) : undefined,
       assistant: Boolean(assistant),
-      // Rewind identifies a prompt by counting from the live end. A detached window cannot supply that count.
-      rewind: canRewind && !detached ? { block: rewindLive, code: rewindCode, run: (messageId, text, restore) => rewindTo(mid, sid, draftKey, items.current, messageId, text, restore, rewindDeclared) } : undefined,
+      // Rewind identifies a prompt by target_item_id (or counting from the live end). A detached window cannot supply that.
+      rewind: canRewind && !detached && !viewingHistory ? {
+        block: rewindLive,
+        code: rewindCode,
+        editInPlace: editInPlaceCap,
+        assistant: Boolean(assistant),
+        run: (messageId, text, restore) => new Promise<void>((resolve, reject) => dispatchReIntent({ kind: "rewind_to", messageId, text, restore, resolve, reject })),
+      } : undefined,
+      inPlaceEdit: inPlaceEditActions,
+      viewingHistory,
+      branchSwitchers: reCtl?.branchSwitchers,
+      retrySendLabel: reCtl?.retrySendLabel,
     }),
-    [draftKey, title, session?.manager, mainCache?.manager, canCompose, canFork, canRewind, detached, rewindCode, rewindDeclared, rewindLive, mid, sid, assistant, persona.name, forwardFrom, picker],
+    [draftKey, title, session?.manager, mainCache?.manager, canCompose, canFork, canRewind, detached, viewingHistory, rewindCode, editInPlaceCap, rewindLive, inPlaceEditActions, reCtl?.branchSwitchers, reCtl?.retrySendLabel, dispatchReIntent, mid, sid, assistant, persona.name, forwardFrom, picker],
   );
   // the assistant works on any computer, so its @ menu offers workspaces too
   const skillLauncher = usePickedLauncher(conversationKey(mid, sid));
@@ -1462,7 +1479,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const internalCompactIds = useRef(new Set<string>());
   // true: it went, or it stays in the chat as a failed bubble (`failed`); false: it never went and nothing shows it
   const deliver = useCallback(
-    async (out: Outgoing, id: string, clearDraft?: string, attempt = 0, keepInBox = false): Promise<boolean> => {
+    async (
+      out: Outgoing,
+      id: string,
+      clearDraft?: string,
+      attempt = 0,
+      keepInBox = false,
+      meta?: { editGroupId?: string; reuseImagesFromItemId?: string; afterRewind?: boolean },
+    ): Promise<boolean> => {
       // the main conversation's setup gate holds every path that sends, not only the composer (4.4)
       if (blockedRef.current) {
         blockedRef.current.onClick?.();
@@ -1479,7 +1503,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         recent.set(id, { text: out.text, images: out.images.map((img) => ({ mime: img.mime, data: img.data })) });
       }
       const flight = beginMessageSend(mid, sid, id, out.text);
-      const queueing = queuesWhileWorking(row) && !out.sendNow && !out.edit &&
+      const queueing = queuesWhileWorking(row) && !out.sendNow && !out.edit && !meta?.afterRewind &&
         (out.images.length > 0 || !/^\/(compact|exit|quit)$/.test(out.text.trim()));
       const p: Pending = { id, raw: out.text, images: out.images, at: Date.now(), posting: true, queueing,
         msg: { id: `pending:${id}`, ...parseUserText(out.text), images: out.images.map((image, i) => ({ id: `pending:${id}#${i}`, seq: 0, role: "user", kind: "image", image })) } };
@@ -1496,7 +1520,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       const key = outboxKey(mid, sid);
       const launcher = assistant ? pickedLauncher(conversationKey(mid, sid)) : undefined;
       const model = assistant ? pickedModel(conversationKey(mid, sid)) : undefined;
-      keepOutgoing(key, { id, text: out.text, images: out.images, at: p.at, launcher, model });
+      keepOutgoing(key, {
+        id, text: out.text, images: out.images, at: p.at, launcher, model,
+        editGroupId: meta?.editGroupId, reuseImagesFromItemId: meta?.reuseImagesFromItemId, afterRewind: meta?.afterRewind,
+      });
       if (queueing) cancelBeforePost.current.set(id, () => {
         cancelBeforePost.current.delete(id);
         flight.finish("failed");
@@ -1518,8 +1545,17 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             opId: id,
             // a switch to another launcher the user picked for this Agent goes with their own message from here, and only
             // with it (#5035): the agent restarts there first
-            json: { text: out.text, images: out.images.length ? out.images : undefined, client_msg_id: id, clear_draft: clearDraft, launcher, model,
-              apply_switch: !assistant && row?.pending_switch ? true : undefined },
+            json: {
+              text: out.text,
+              images: out.images.length ? out.images : undefined,
+              client_msg_id: id,
+              clear_draft: clearDraft,
+              launcher,
+              model,
+              apply_switch: !assistant && row?.pending_switch ? true : undefined,
+              edit_group_id: meta?.editGroupId || undefined,
+              reuse_images_from_item_id: meta?.reuseImagesFromItemId || undefined,
+            },
           });
         });
         if (!flight.current()) return true;
@@ -1560,8 +1596,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             setPending((ps) => ps.filter((x) => x.id !== id));
             if (through) {
               forgetOutgoing(key, id);
-              void deliver(out, uuid(), clearDraft, attempt + 1);
-            } else failed(e, out, p);
+              void deliver(out, uuid(), clearDraft, attempt + 1, false, meta);
+            } else failed(e, out, p, meta);
           });
           return true;
         }
@@ -1575,7 +1611,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           toast(errorText(e), "error");
           return false;
         }
-        failed(e, out, p);
+        failed(e, out, p, meta);
         return true;
       } finally {
         flight.finish(); // release the request even if an early echo made its late HTTP error irrelevant
@@ -1589,8 +1625,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
    *  (lib/outbox.ts keepFailed; as in the apps, #1122). The bubble says why (lib/outbox.ts failureText), so no toast
    *  repeats it; what needs you more gets more: the computer's draft (a dialog that can clear it), the main
    *  conversation's setup (a card above the composer with what to do). */
-  function failed(e: unknown, out: Outgoing, p: Pending) {
-    keepFailed(mid, sid, { id: p.id, text: out.text, images: out.images, at: p.at, launcher: assistant ? pickedLauncher(conversationKey(mid, sid)) : undefined, model: assistant ? pickedModel(conversationKey(mid, sid)) : undefined }, e);
+  function failed(e: unknown, out: Outgoing, p: Pending, meta?: { editGroupId?: string; reuseImagesFromItemId?: string; afterRewind?: boolean }) {
+    keepFailed(mid, sid, {
+      id: p.id, text: out.text, images: out.images, at: p.at,
+      launcher: assistant ? pickedLauncher(conversationKey(mid, sid)) : undefined,
+      model: assistant ? pickedModel(conversationKey(mid, sid)) : undefined,
+      editGroupId: meta?.editGroupId,
+      reuseImagesFromItemId: meta?.reuseImagesFromItemId,
+      afterRewind: meta?.afterRewind,
+    }, e);
     if (e instanceof ApiError && e.code === "input_draft") {
       setDraftRefusal({ id: p.id, draft: String(e.body.draft ?? ""), clearable: typeof e.body.clearable === "string" ? e.body.clearable : undefined });
     } else if (assistant && !(e instanceof ApiError && (e.code === "dialog_open" || e.body.delivered === "unknown"))) {
@@ -1854,26 +1897,28 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     interactions.some((ix) => ix.machine_id === mid && ix.session_id === sid);
   const waitingOnUser = !detached && (state === "needs_you" || hasOwnPendingInteraction);
   const stateUnknown = !detached && state === "unknown" && !turnFailure;
+  const displayItems = reCtl?.items ?? earlier.liveItems;
+  const displayFeed = reCtl?.feed ?? feed;
   const allLines = useMemo(
-    () => stabilizeLines(lastLines.current, chatLines(earlier.liveItems, { live: lastLive && !outgoing, background: foldBackground, main: isMain, foldRoutineRelayReplies, latestReplyNeedsAttention, stale, needsYou: waitingOnUser, statusUnknown: stateUnknown })),
-    [earlier.liveItems, lastLive, outgoing, foldBackground, isMain, foldRoutineRelayReplies, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown],
+    () => stabilizeLines(lastLines.current, chatLines(displayItems, { live: !viewingHistory && lastLive && !outgoing, background: foldBackground, main: isMain, foldRoutineRelayReplies, latestReplyNeedsAttention, stale, needsYou: waitingOnUser, statusUnknown: stateUnknown })),
+    [displayItems, viewingHistory, lastLive, outgoing, foldBackground, isMain, foldRoutineRelayReplies, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown],
   );
   lastLines.current = allLines;
   // The timeline split and the assistant display use the same history boundary: one feed walk per items change.
-  const historyFrom = useMemo(() => (tr.hasMore ? loadedFrom(tr.items) : undefined), [tr.hasMore, tr.items]);
+  const historyFrom = useMemo(() => (tr.hasMore ? loadedFrom(displayItems) : undefined), [tr.hasMore, displayItems]);
   // While an Assistant transcript is still loading its first page, tr.items is empty and historyFrom is undefined:
   // hold unanchored timelineFeed cards until items arrive so they do not push the centered <Loading /> out of view.
-  const holdUnanchoredFeed = Boolean(assistant && tr.loading && !tr.items.length);
+  const holdUnanchoredFeed = Boolean(assistant && tr.loading && !displayItems.length);
   // A canonical, completed silent round leaves no empty row or feed card in the main timeline. Its full projection is
   // retained for Background activity; running, legacy quiet and every promoted round keep their existing rendering.
   const quiet = useMemo(() => {
-    const through = detached && Date.parse(tr.items.at(-1)?.ts ?? "");
-    const scoped = holdUnanchoredFeed ? NO_FEED : through === false ? feed : Number.isFinite(through) ? feed.filter((item) => Date.parse(item.at) <= through) : NO_FEED;
+    const through = detached && Date.parse(displayItems.at(-1)?.ts ?? "");
+    const scoped = holdUnanchoredFeed ? NO_FEED : through === false ? displayFeed : Number.isFinite(through) ? displayFeed.filter((item) => Date.parse(item.at) <= through) : NO_FEED;
     return splitBackgroundActivity(allLines, scoped, historyFrom);
-  }, [allLines, feed, historyFrom, detached, tr.items, holdUnanchoredFeed]);
+  }, [allLines, displayFeed, historyFrom, detached, displayItems, holdUnanchoredFeed]);
   const lines = useMemo(
-    () => withSessionTurnError(quiet.timeline, !detached && !working && !lastLive && !waitingOnUser && !stale ? session : undefined),
-    [quiet.timeline, detached, working, lastLive, waitingOnUser, stale, session],
+    () => withSessionTurnError(quiet.timeline, !detached && !viewingHistory && !working && !lastLive && !waitingOnUser && !stale ? session : undefined),
+    [quiet.timeline, detached, viewingHistory, working, lastLive, waitingOnUser, stale, session],
   );
   // a DayLine over the first line of each new calendar day (#8160); day-only keys keep them stable as pages and
   // midnight arrivals land. Days the earlier stretches already open with a divider are not repeated here.
@@ -2237,7 +2282,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       land(el, el.getBoundingClientRect().top - sc.getBoundingClientRect().top);
       lightRow(el);
     },
-  }), [ctx.scope, follow, lightRow, land]);
+    openBranch: openArchivedBranch,
+  }), [ctx.scope, follow, lightRow, land, openArchivedBranch]);
   // the work the hub folded, fetched for the search while it is open (useFoldSearch, #6281): a hit in it opens its fold
   // into the chat first, as "Jump to the step" does (jump.ts seekCall)
   const folds = useFoldSearch(mid, sid, tr.history, earlier.liveItems, search.open);
@@ -2450,7 +2496,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const short = useMedia(SHORT);
   const [typing, setTyping] = useState(false);
   const keyboard = typing && !fine;
-  const composerBox = useRef<HTMLDivElement>(null);
   // after a switch the keyboard goes to what is now shown (not on a touch screen: that would raise the keyboard)
   const termLayer = useRef<HTMLDivElement>(null);
   const shown = useRef(view);
@@ -2830,6 +2875,34 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           <LazyCloseoutCard key={`${mid}/${sid}`} session={session} segment={closeoutSegment} expandFold={tr.expandFold} />
         </Suspense>
       )}
+      {mountRewindEdit && (
+        <Suspense fallback={null}>
+          <RewindEditController
+            key={draftKey}
+            mid={mid}
+            sid={sid}
+            assistant={Boolean(assistant)}
+            session={session}
+            manager={session?.manager ?? mainCache?.manager}
+            canRewind={canRewind}
+            detached={detached}
+            rewindLive={rewindLive}
+            fine={fine}
+            outgoing={outgoing}
+            liveItems={earlier.liveItems}
+            live={live}
+            tailBranches={tr.tailBranches}
+            feed={feed}
+            intent={reIntent}
+            onIntentConsumed={clearReIntent}
+            onState={setReCtl}
+            deliver={deliver}
+            scroller={scroller}
+            composerBox={composerBox}
+          />
+        </Suspense>
+      )}
+      {reCtl?.banner}
       <div className="relative min-h-0 flex-1">
         <div ref={scrollRef} onScroll={onScroll} data-chat-scroll data-chat-draft-key={draftKey} data-chat-context-window={detached || undefined} className="relative h-full overflow-y-auto [overflow-anchor:none]">
           <ChatActionsContext.Provider value={actions}>
@@ -2881,7 +2954,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             )}
             <LiveClockContext.Provider value={countClock}>
             <LatestMessageTime.Provider value={latestTime}>
-            {!tr.loading && !tr.error && !starting && !embedded && tr.items.length === 0 && !tr.streaming && shownPending.length === 0 && outbox.length === 0 && (!assistant || feed.length === 0) && (
+            {!tr.loading && !tr.error && !starting && !embedded && !viewingHistory && !reCtl?.tailRow && displayItems.length === 0 && !tr.streaming && shownPending.length === 0 && outbox.length === 0 && (!assistant || feed.length === 0) && (
               <LazyChatEmptyState
                 assistant={assistant}
                 personaName={persona.name}
@@ -2911,8 +2984,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                         line={d.line}
                         mid={mid}
                         sid={sid}
-                        streaming={wordsFor(d.line)}
-                        expandFold={tr.expandFold}
+                        streaming={viewingHistory ? undefined : wordsFor(d.line)}
+                        expandFold={viewingHistory ? NO_EXPAND_FOLD : tr.expandFold}
                         launcher={session?.launcher}
                         fix={d.line.id === lastLine?.id ? turnFix : undefined}
                         turnErrorCode={d.line.id === lastLine?.id ? session?.turn_error_code : undefined}
@@ -2920,10 +2993,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                         exhausted={d.line.kind === "apiError" && d.line.id === lastLine?.id ? exhausted : undefined}
                         assistant={assistant}
                         offscreen={offscreen(d.line)}
-                        latestReplyId={d.line.id === latestReplyLine?.id ? latestReply?.id : undefined}
-                        busy={d.line.id === busySegment || undefined}
-                        retryEmpty={!detached && d.line.kind === "segment" && d.line.seg.emptyResponse && d.line.id === lastLine?.id ? emptyAction : undefined}
-                        dockTurnClock={("live" in d.line && d.line.live && dockTurnClock) || undefined}
+                        latestReplyId={!viewingHistory && d.line.id === latestReplyLine?.id ? latestReply?.id : undefined}
+                        busy={!viewingHistory && d.line.id === busySegment || undefined}
+                        retryEmpty={!detached && !viewingHistory && d.line.kind === "segment" && d.line.seg.emptyResponse && d.line.id === lastLine?.id ? emptyAction : undefined}
+                        dockTurnClock={!viewingHistory && ("live" in d.line && d.line.live && dockTurnClock) || undefined}
                       />
                     ),
                   ])
@@ -2940,17 +3013,17 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                   // only a live line streams: the others keep their memo
                   mid={mid}
                   sid={sid}
-                  streaming={wordsFor(row.line)}
-                  expandFold={tr.expandFold}
+                  streaming={viewingHistory ? undefined : wordsFor(row.line)}
+                  expandFold={viewingHistory ? NO_EXPAND_FOLD : tr.expandFold}
                   turnErrorCode={row.line.id === lastLine?.id ? session?.turn_error_code : undefined}
                   limit={row.line.kind === "apiError" && row.line.id === limitOn ? limitLine : undefined}
                   exhausted={row.line.kind === "apiError" && row.line.id === lastLine?.id ? exhausted : undefined}
                   assistant={assistant}
                   offscreen={offscreen(row.line)}
-                  latestReplyId={row.line.id === latestReplyLine?.id ? latestReply?.id : undefined}
-                  busy={row.line.id === busySegment || undefined}
-                  retryEmpty={!detached && row.line.kind === "segment" && row.line.seg.emptyResponse && row.line.id === lastLine?.id ? emptyAction : undefined}
-                  dockTurnClock={("live" in row.line && row.line.live && dockTurnClock) || undefined}
+                  latestReplyId={!viewingHistory && row.line.id === latestReplyLine?.id ? latestReply?.id : undefined}
+                  busy={!viewingHistory && row.line.id === busySegment || undefined}
+                  retryEmpty={!detached && !viewingHistory && row.line.kind === "segment" && row.line.seg.emptyResponse && row.line.id === lastLine?.id ? emptyAction : undefined}
+                  dockTurnClock={!viewingHistory && ("live" in row.line && row.line.live && dockTurnClock) || undefined}
                 />
               )])}
               </CardConversation.Provider>
@@ -2959,7 +3032,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             </LatestMessageTime.Provider>
             </LiveClockContext.Provider>
             {/* what is on its way, and failed messages with nothing sent after them, in the order they were written */}
-            {!detached && [...shownPending.map((p) => ({ at: p.at, el: (
+            {!detached && !viewingHistory && [...shownPending.map((p) => ({ at: p.at, el: (
               <div key={p.id} className="flex flex-col gap-3">
                 <UserBubble msg={p.msg} mid={mid} sid={sid} pending={Boolean(p.posting)} sendState={p.posting ? "sending" : "sent"}
                   dimmed={Boolean((p.posting && !online) || p.waits)}
@@ -2975,11 +3048,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               ) }))]
               .sort((a, b) => a.at - b.at)
               .map((x) => x.el)}
-            {!detached && !loadingChat && (hasFeedback || processing) && (
+            {!detached && !viewingHistory && !loadingChat && (hasFeedback || processing) && (
               <div className="flex items-center gap-2.5" data-message-feedback={sendFeedback || (feedbackProcessing ? "processing" : "sending")}>
                 {sendFeedback === "unknown" ? <span role="status" className="text-ink-3">{t("lib-outbox.delivery_unknown")}</span> : <Loading label={waitingPending ? t("ultracode.send_waits") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")} />}
               </div>
             )}
+            {reCtl?.tailRow}
             {detached ? hasLater && (
               <Suspense fallback={null}>
                 <TranscriptWindowPager direction="after" loading={loadingLater} disabled={earlier.loadingEarlier} onClick={loadLater} />
@@ -3028,7 +3102,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         {/* everything over the composer: it shrinks and scrolls before the composer does (the composer grew, and its
             cards, task questions and notes stood taller than the dock, drawn up over the chat or pushing it to nothing);
             the box clips what is in it, so its children keep a little room for their shadows (p-1; -m-1 gives it back) */}
-        <div ref={dockAbove} data-chat-dock-above data-scroll-box hidden={Boolean(picker)} className="-m-1 flex min-h-0 shrink flex-col gap-2 overflow-y-auto overscroll-contain p-1 empty:hidden">
+        <div ref={dockAbove} data-chat-dock-above data-scroll-box hidden={Boolean(picker) || composerLockedByHistory} className="-m-1 flex min-h-0 shrink flex-col gap-2 overflow-y-auto overscroll-contain p-1 empty:hidden">
         {/* a phone on its side: the plan's pill, the run's status and the queue share one line. One wrapper either way
             (no box of its own otherwise), so the pill and a flyout pinned on it stay when the phone turns */}
         {(pills || running || (short && queue)) && (
@@ -3119,8 +3193,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         {chatBar.bar("composer")}
         {/* picking messages to forward (#3838): the bar in the composer's place, which stays with its draft */}
         {picker && pickParts.Bar && <pickParts.Bar pick={picker} chat={forwardFrom} onEnd={endPick} />}
-        {/* kept while a call is on (its draft, attachments and quotes stay), the bar in its place */}
-        <div ref={composerBox} className="shrink-0" hidden={takeover || Boolean(picker)}>
+        {/* viewing an archived historical branch (#18238): read-only prompt bar, preserving any unsent composer draft */}
+        {!picker && reCtl?.readOnlyComposer}
+        {/* kept while a call or history view is on (its draft, attachments and quotes stay), the bar in its place */}
+        <div ref={composerBox} className="shrink-0" hidden={takeover || Boolean(picker) || composerLockedByHistory}>
         {(commandQueueHeld || docked.some((request) => request.tool_name === "command_input")) && !stoppedLine && canCompose && (
           <Suspense fallback={null}>
             <CommandWaitingNotice interactions={docked} mid={mid} sid={sid} queueHeld={commandQueueHeld} dock={dockAbove}
@@ -3165,7 +3241,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           onSendNow={session && (session.capabilities?.queue_send_now ?? (assistant || ((session.agent === "claude" || session.agent === "agy") && session.source_kind !== "runtime"))) ? sendQueueNow : undefined}
           disabled={composerDisabled}
           onEditLastMessage={onEditLastMessage}
-          editingLast={editProp}
           loadingDraft={editingLast}
           // Persona's conversations too, the main one included (#1467): the node stops their turn like an agent's
           onStop={canStopForeground ? interrupt : undefined}

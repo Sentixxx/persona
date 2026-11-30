@@ -69,21 +69,22 @@ beforeEach(() => {
   root = createRoot(host);
 });
 
-describe("editing the last Claude prompt (#2945, #4503)", () => {
+describe("editing the last Claude prompt (#2945, #4503, #18238)", () => {
   const prompt = '> Quoted text\n\nRevise this paragraph';
   const error = "API Error: Opus 5.5's safeguards flagged this message. Details: [frontier_llm]";
-  const box = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
-  const bar = () => host.querySelector('[data-testid="composer-editing"]');
+  const composerBox = () => host.querySelector<HTMLTextAreaElement>("[data-chat-dock] textarea")!;
+  const inlineBox = () => host.querySelector<HTMLTextAreaElement>("[data-in-place-edit-input]");
   const rewinds = () => fetcher.mock.calls.filter(([url]) => String(url).endsWith("/sessions/hub/c1/rewind"));
   const messages = () => fetcher.mock.calls.filter(([url]) => String(url).endsWith("/sessions/hub/c1/messages"));
-  const press = (key: string) => act(() => void box().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
-  const pressEsc = () => press("Escape");
-  const typeInto = (text: string) =>
+  const pressComposer = (key: string) => act(() => void composerBox().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  const pressInline = (key: string) => act(() => void inlineBox()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  const pressEsc = () => pressComposer("Escape");
+  const typeInto = (el: HTMLTextAreaElement, text: string) =>
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
-      box().dispatchEvent(new Event("input", { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, text);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
     });
-  const sendButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!;
+  const inlineSendButton = () => [...host.querySelectorAll<HTMLButtonElement>("[data-in-place-edit] button")].find((b) => b.textContent === "发送" || b.textContent === "确认并发送")!;
   const items = (): Item[] => [
     { id: "u1#0", seq: 1, role: "user", kind: "text", text: "Earlier input", ts: "2020-01-01T00:00:00Z" },
     { id: "a1#0", seq: 2, role: "assistant", kind: "text", text: "Earlier reply" },
@@ -95,31 +96,36 @@ describe("editing the last Claude prompt (#2945, #4503)", () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant={assistant} />));
     await flush();
   };
+  const settleAsync = async () => {
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await vi.dynamicImportSettled();
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    }
+  };
   const editButton = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("rewind.edit_last"));
   // past EDIT_SEND_SETTLE_MS: the wait for Claude's box after a rewind (#4605)
   const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 2000)); });
   const rewound = (input_cleared = true) => new Response(JSON.stringify({ prompt, restore: "conversation", input_cleared, code_restored: false }));
 
-  it("restores the last message's inline references and leading quote into the composer", async () => {
+  it("preserves inline references and leading quote when editing the last message in place", async () => {
     const skill = skillContext({ id: "review", name: "Review", source: "Project", description: "Look for edge cases." });
     const file: ContextRef = { id: "notes", kind: "file", title: "notes.md", url: "", text: "docs/notes.md", attrs: { path: "docs/notes.md" } };
     const body = withContexts([skill], `> Quoted words\n\n${inlineBody(["Use ", skill, " on ", file, "."])}`);
     transcript.items = items().map((item) => item.id === "u2#0" ? { ...item, text: `${body}\n\n${contextXML(file)}` } : item);
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
-    await flush();
+    await settleAsync();
     expect(editButton()).toBeDefined();
-    await act(async () => { editButton()!.click(); await vi.dynamicImportSettled(); });
-    const field = () => host.querySelector("[data-composer-input]");
-    await vi.waitFor(async () => {
-      await act(async () => { await vi.dynamicImportSettled(); });
-      expect([...field()!.querySelectorAll("[data-inline-mention]")].map((token) => token.textContent)).toEqual(["Review", "notes.md"]);
-    });
-    expect(field()?.textContent).toBe("Use Review on notes.md.");
-    expect(getQuotes("hub/c1").list).toMatchObject([{ text: "Quoted words" }]);
+    act(() => editButton()!.click());
+    await settleAsync();
+    expect(inlineBox()?.value).toBe("Use Review on @docs/notes.md.");
+    expect(host.querySelector("[data-in-place-edit]")?.textContent).toContain("Quoted words");
+    expect(composerBox().value).toBe("");
     expect(rewinds()).toHaveLength(0);
   });
 
-  it.each(["Esc Esc", "↑"])("%s puts the last prompt in the box to edit; the rewind runs only when the edit is sent", async (how) => {
+  it.each(["Esc Esc", "↑"])("%s opens the last prompt in the inline bubble editor; the rewind runs only when sent", async (how) => {
     let finish!: () => void;
     fetcher.mockImplementation(async (url) => {
       if (String(url).endsWith("/rewind")) {
@@ -129,106 +135,106 @@ describe("editing the last Claude prompt (#2945, #4503)", () => {
       return new Response("{}");
     });
     await mountError();
-    if (how === "↑") press("ArrowUp");
+    if (how === "↑") pressComposer("ArrowUp");
     else { pressEsc(); pressEsc(); }
-    await flush();
-    expect(box().value).toBe("Revise this paragraph");
-    expect(host.textContent).toContain("Quoted text");
-    expect(bar()).not.toBeNull();
+    await settleAsync();
+    expect(inlineBox()?.value).toBe("Revise this paragraph");
+    expect(host.querySelector("[data-in-place-edit]")?.textContent).toContain("Quoted text");
+    expect(composerBox().value).toBe("");
     expect(rewinds()).toHaveLength(0);
-    typeInto("Revised paragraph");
-    act(() => sendButton().click());
-    await flush();
+    typeInto(inlineBox()!, "Revised paragraph");
+    act(() => inlineSendButton().click());
+    await settleAsync();
     expect(rewinds()).toHaveLength(1);
-    expect(JSON.parse(rewinds()[0][1].body)).toEqual({ prompt, occurrence: 1, prompts_after: 0, restore: "conversation" });
-    // the box keeps the edit, read-only, while the computer rewinds; nothing is sent yet
-    expect(box().readOnly).toBe(true);
-    expect(box().value).toBe("Revised paragraph");
+    expect(JSON.parse(rewinds()[0][1].body)).toEqual({
+      prompt,
+      occurrence: 1,
+      prompts_after: 0,
+      restore: "conversation",
+      target_item_id: "u2#0",
+      reason: "edit",
+    });
+    // shows optimistic updating state while rewinding; nothing sent yet
+    expect(host.querySelector('[data-in-place-edit="submitting"]')).not.toBeNull();
     expect(messages()).toHaveLength(0);
     await act(async () => finish());
-    await flush();
-    // still read-only while Claude's box settles (#4605), then the message
+    await settleAsync();
+    // still settling Claude's terminal box (#4605), then the message
     expect(messages()).toHaveLength(0);
-    expect(box().readOnly).toBe(true);
     await settle();
-    await flush();
+    await settleAsync();
     expect(messages()).toHaveLength(1);
     expect(JSON.parse(messages()[0][1].body).clear_draft).toBe(prompt);
     expect(JSON.parse(messages()[0][1].body).text).toBe("> Quoted text\n\nRevised paragraph");
-    expect(box().value).toBe("");
-    expect(bar()).toBeNull();
+    expect(inlineBox()).toBeNull();
     expect(interrupts()).toHaveLength(0);
   });
 
-  it("starts the same edit from the error card's button", async () => {
+  it("starts the same in-place edit from the error card's button", async () => {
     await mountError();
     expect(editButton()).toBeDefined();
-    await act(async () => editButton()!.click());
-    await flush();
+    act(() => editButton()!.click());
+    await settleAsync();
     expect(rewinds()).toHaveLength(0);
-    expect(box().value).toBe("Revise this paragraph");
-    expect(bar()).not.toBeNull();
+    expect(inlineBox()?.value).toBe("Revise this paragraph");
   });
 
-  it("Esc cancels the edit with nothing asked of the computer", async () => {
+  it("Esc cancels the inline edit with nothing asked of the computer", async () => {
     await mountError();
-    press("ArrowUp");
-    await flush();
-    pressEsc();
-    await flush();
-    expect(box().value).toBe("");
-    expect(bar()).toBeNull();
+    pressComposer("ArrowUp");
+    await settleAsync();
+    pressInline("Escape");
+    await settleAsync();
+    expect(inlineBox()).toBeNull();
+    expect(composerBox().value).toBe("");
     expect(getQuotes("hub/c1").list).toEqual([]);
     expect(rewinds()).toHaveLength(0);
     expect(messages()).toHaveLength(0);
     expect(interrupts()).toHaveLength(0);
   });
 
-  it.each(["rewind_mismatch", "input_draft"])("sends nothing and keeps the edit when the node refuses the rewind: %s", async (code) => {
+  it.each(["rewind_mismatch", "input_draft"])("sends nothing and keeps the inline edit when the node refuses the rewind: %s", async (code) => {
     fetcher.mockImplementation(async (url) => String(url).endsWith("/rewind")
       ? new Response(JSON.stringify({ error: "Cannot rewind", code }), { status: 409 })
       : new Response("{}"));
     await mountError();
-    press("ArrowUp");
-    await flush();
-    typeInto("Revised paragraph");
-    act(() => sendButton().click());
-    await flush();
+    pressComposer("ArrowUp");
+    await settleAsync();
+    typeInto(inlineBox()!, "Revised paragraph");
+    act(() => inlineSendButton().click());
+    await settleAsync();
     expect(rewinds()).toHaveLength(1);
     expect(messages()).toHaveLength(0);
-    expect(box().value).toBe("Revised paragraph");
-    expect(box().readOnly).toBe(false);
-    expect(bar()).not.toBeNull();
+    expect(inlineBox()?.value).toBe("Revised paragraph");
+    expect(host.querySelector("[data-in-place-edit-error]")).not.toBeNull();
   });
 
   it("after a rewind that left the old prompt in Claude's input, sends with that exact prompt to clear (#4605)", async () => {
     fetcher.mockImplementation(async (url) => (String(url).endsWith("/rewind") ? rewound(false) : new Response("{}")));
     await mountError();
-    press("ArrowUp");
-    await flush();
-    act(() => sendButton().click());
-    await flush();
+    pressComposer("ArrowUp");
+    await settleAsync();
+    typeInto(inlineBox()!, "Revised paragraph");
+    act(() => inlineSendButton().click());
+    await settleAsync();
     expect(rewinds()).toHaveLength(1);
     await settle();
-    await flush();
+    await settleAsync();
     expect(messages()).toHaveLength(1);
     expect(JSON.parse(messages()[0][1].body).clear_draft).toBe(prompt);
   });
 
-  it("a newer message ends the edit: the words stay and go as a new message, with no rewind", async () => {
+  it("a newer message prompts for re-confirmation while preserving the edited draft", async () => {
     await mountError();
-    press("ArrowUp");
-    await flush();
-    typeInto("Revised paragraph");
+    pressComposer("ArrowUp");
+    await settleAsync();
+    typeInto(inlineBox()!, "Revised paragraph");
     transcript.items = [...items(), { id: "u3#0", seq: 5, role: "user", kind: "text", text: "Sent from the phone", ts: "2020-01-01T00:02:00Z" }];
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
-    await flush();
-    expect(bar()).toBeNull();
-    expect(box().value).toBe("Revised paragraph");
-    act(() => sendButton().click());
-    await flush();
+    await settleAsync();
+    expect(inlineBox()?.value).toBe("Revised paragraph");
+    expect(host.querySelector("[data-branch-changed]")).not.toBeNull();
     expect(rewinds()).toHaveLength(0);
-    expect(messages()).toHaveLength(1);
   });
 
   // A model of the node and Claude seen live (#4605): the rewind answers at once, and Claude puts the old prompt back into
@@ -268,35 +274,35 @@ describe("editing the last Claude prompt (#2945, #4503)", () => {
   it("sends the edit once Claude's box has settled, clearing exactly the old prompt it put back: never old + new (#4605)", async () => {
     const delivered = nodeModel({ draft: "" });
     await mountError();
-    press("ArrowUp");
-    await flush();
-    typeInto("Revised paragraph");
-    act(() => sendButton().click());
-    await flush();
+    pressComposer("ArrowUp");
+    await settleAsync();
+    typeInto(inlineBox()!, "Revised paragraph");
+    act(() => inlineSendButton().click());
+    await settleAsync();
     expect(rewinds()).toHaveLength(1);
     await settle();
-    await flush();
+    await settleAsync();
     expect(delivered).toEqual(["> Quoted text\n\nRevised paragraph"]);
     expect(JSON.parse(messages()[0][1].body).clear_draft).toBe(prompt);
-    expect(box().value).toBe("");
+    expect(inlineBox()).toBeNull();
   });
 
-  it("keeps the edit in the box, unsent, when Claude's box holds something else after the rewind (#4605)", async () => {
+  it("keeps the edit as a failed bubble with Retry send without re-running rewind when Claude's box holds something else (#4605, #18238)", async () => {
     const delivered = nodeModel({ draft: "", refill: "typed at the computer" });
     await mountError();
-    press("ArrowUp");
-    await flush();
-    typeInto("Revised paragraph");
-    act(() => sendButton().click());
-    await flush();
+    pressComposer("ArrowUp");
+    await settleAsync();
+    typeInto(inlineBox()!, "Revised paragraph");
+    act(() => inlineSendButton().click());
+    await settleAsync();
     await settle();
-    await flush();
+    await settleAsync();
+    expect(rewinds()).toHaveLength(1);
     expect(messages()).toHaveLength(1);
     expect(delivered).toEqual([]);
-    expect(box().value).toBe("Revised paragraph");
-    expect(box().readOnly).toBe(false);
-    expect(bar()).toBeNull();
-    expect(getQuotes("hub/c1").list.map((q) => q.text)).toEqual(["Quoted text"]);
+    expect(inlineBox()).toBeNull();
+    expect(host.textContent).toContain("Revised paragraph");
+    expect(host.textContent).toContain("重试发送");
   });
 
   it.each(["codex", "working", "offline", "needs_you", "assistant"] as const)("offers no edit in an unsupported state: %s", async (kind) => {
@@ -305,9 +311,9 @@ describe("editing the last Claude prompt (#2945, #4503)", () => {
     await mountError(kind === "assistant");
     expect(editButton()).toBeUndefined();
     pressEsc(); pressEsc();
-    press("ArrowUp");
-    await flush();
-    expect(bar()).toBeNull();
+    pressComposer("ArrowUp");
+    await settleAsync();
+    expect(inlineBox()).toBeNull();
     expect(rewinds()).toHaveLength(0);
   });
 });

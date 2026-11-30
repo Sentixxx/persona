@@ -85,7 +85,7 @@ describe("rewindActions", () => {
   const run = async () => {};
   it("has the two choices, the second a danger that asks again", () => {
     const [rewind] = rewindActions("u1#0", "继续", { block: "", run });
-    expect(rewind.label).toBe("回退至此处");
+    expect(rewind.label).toBe("回退到这里");
     expect(rewind.disabled).toBe(false);
     const [conv, code] = rewind.children as { label: string; danger?: boolean; confirm?: string; inline?: boolean }[];
     expect([conv.label, code.label]).toEqual(["仅回退对话", "回退代码和对话"]);

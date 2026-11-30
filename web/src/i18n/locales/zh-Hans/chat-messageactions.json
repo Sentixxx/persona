@@ -8,6 +8,7 @@
   "quote": "引用",
   "me": "我",
   "edit": "编辑并重发",
+  "edit_in_place": "编辑",
   "fork": "开启新会话",
   "copy_message": "复制消息",
   "copy_reply": "复制回复",

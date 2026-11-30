@@ -4,7 +4,7 @@ import { untilStill } from "../../lib/chat-search";
 import { ApiError, fullItem } from "../../lib/api";
 import { rangeInMessage } from "../../lib/comment-marks";
 import type { TextAnchor } from "../../lib/comments";
-import type { Item } from "../../lib/types";
+import type { BranchRef, Item } from "../../lib/types";
 import { insideFold } from "../../lib/turns";
 import { toast } from "../../ui/atoms";
 import { revealItem } from "./search-reveal";
@@ -34,6 +34,8 @@ export interface MessageView {
   lineFor: (id: string) => string | undefined;
   beginSeek: () => HTMLElement | null;
   land: (row: HTMLElement, scroller: HTMLElement) => void;
+  /** Opens a read-only archived branch when an item was moved off the active branch (#18238). */
+  openBranch?: (ref: BranchRef) => Promise<boolean>;
 }
 
 async function seekItem(view: MessageView, itemId: string, current: () => boolean, quiet = false, proof?: LandingProof) {
@@ -142,9 +144,18 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
   if (holds()) return void open(!saved);
   if (!transcript().hasMore) {
     try {
-      // A folded reply is not on screen. Open the fold that holds the original.
+      // A folded reply is not on screen. Open the fold (or archived historical branch) that holds the original.
       const whole = verified ?? await fullItem(mid, sid, item);
       if (!current()) return;
+      if (whole.branch_ref && view.openBranch) {
+        const opened = await view.openBranch(whole.branch_ref);
+        if (!current()) return;
+        if (opened) {
+          toast(t("chat-rewind-edit.archived_jump_notice", { current: whole.branch_ref.version_index, total: whole.branch_ref.total }), "info");
+          open();
+          return;
+        }
+      }
       const fold = transcript().items.find((f) => insideFold(whole, f));
       if (!fold) {
         if (fromLink) toast(t("chat-land-message.message_further_up"));

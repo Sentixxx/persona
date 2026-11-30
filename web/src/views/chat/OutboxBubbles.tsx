@@ -7,6 +7,7 @@ import { checkOutbox, discardOutbox, entryReason, heldOnComputer, outboxMessage,
 import { navigate } from "../../lib/router";
 import { toast } from "../../ui/atoms";
 import { UserBubble } from "./SegmentView";
+import { useChatActions } from "./chat-actions";
 import { matchesQueuedEntry } from "./queue-entries";
 import { t } from "../../i18n";
 
@@ -32,6 +33,7 @@ export function deleteFailed(mid: string, sid: string, id: string) {
 }
 
 export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasCurrentTerminal, online = true }: { mid: string; sid: string; entries: OutboxEntry[]; queued?: string[]; canRetry?: boolean; hasCurrentTerminal?: boolean; online?: boolean }) {
+  const retrySendLabel = useChatActions()?.retrySendLabel;
   const [checking, setChecking] = useState<string>();
   const checkLock = useRef(false);
   const check = async (e: OutboxEntry) => {
@@ -90,7 +92,7 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
                 )}
                 {!e.inDoubt && canRetry && (
                   <button type="button" onClick={() => void retryOutbox(mid, sid, e.id)} className="whitespace-nowrap font-medium text-accent-ink hover:underline">
-                    {t("chat-outboxbubbles.retry")}
+                    {e.afterRewind && retrySendLabel ? retrySendLabel : t("chat-outboxbubbles.retry")}
                   </button>
                 )}
                 <button type="button" onClick={() => deleteFailed(mid, sid, e.id)} className="whitespace-nowrap text-ink-3 hover:text-ink-2">

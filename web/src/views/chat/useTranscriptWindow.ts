@@ -81,7 +81,7 @@ export function useTranscriptWindow(mid: string, sid: string, live: Transcript, 
   const transcript: Transcript = view ? {
     ...live, items: view.items, streaming: "", streamEnded: false, streamEndedThrough: undefined,
     hasMore: view.before !== undefined, loadingEarlier: view.loading === "before", earlierPage: view.earlierPage,
-    loadEarlier, expandFold: noFold,
+    loadEarlier, expandFold: noFold, tailBranches: undefined,
   } : live;
   return { transcript, key: view?.key, open, close, loadLater, hasLater: view?.after !== undefined, loadingLater: view?.loading === "after" };
 }

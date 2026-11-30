@@ -8,6 +8,7 @@
   "quote": "Quote",
   "me": "me",
   "edit": "Edit as new",
+  "edit_in_place": "Edit",
   "fork": "Start a new session",
   "copy_message": "Copy message",
   "copy_reply": "Copy reply",

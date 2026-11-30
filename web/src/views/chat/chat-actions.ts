@@ -1,9 +1,10 @@
 // What the chat's message parts need from the chat around them: where quotes, edits and edited images go (the
 // composer's draft key), whether it takes them now, and the conversation's images for the viewer to page through.
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import type { ForwardPick } from "../../lib/forward";
 import type { MessagePick } from "../../lib/message-pick";
 import type { RewindRestore } from "../../lib/rewind";
+import type { UserMessage } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 
 export interface ChatActions {
@@ -27,11 +28,22 @@ export interface ChatActions {
   fork?: (itemId: string) => void;
   /** A Persona conversation, for everyday words (docs/protocol/i18n.md "Glossary"): "Start a new chat", not "session". */
   assistant?: boolean;
-  /** "Rewind to here" (#2436) on a message of yours: set for a session in a terminal that takes messages. `block` is why it is
-   *  off for now ("" = on: Claude only, working…), live: it changes each time the session starts or stops working, and only
-   *  an open menu reads it, so that does not render every message's actions again. `run` goes back to before the message
-   *  (its UserMessage.id) and puts it in the composer, rejecting with the reason in the message. */
-  rewind?: { block: LiveValue<string>; code?: boolean; run: RewindRun };
+  /** "Rewind to here" (#2436, #18238) on a message of yours: set for any rewind-capable Agent or Assistant chat.
+   *  `block` holds a block reason code (or localized string) and is read only while a menu opens or on click, so state
+   *  changes never re-render every message's actions. */
+  rewind?: { block: LiveValue<string>; code?: boolean; editInPlace?: boolean; assistant?: boolean; run: RewindRun };
+  /** In-place bubble editor controller (#18238): set on rewind-capable chats on the active branch. */
+  inPlaceEdit?: {
+    targetId?: string;
+    node?: ReactNode;
+    start: (msg: UserMessage, editText?: string) => void;
+  };
+  /** Viewing a read-only archived branch version: hides Edit and Rewind while keeping Copy / Quote / Context. */
+  viewingHistory?: boolean;
+  /** Rendered branch switcher pills keyed by user message item id (#18238). */
+  branchSwitchers?: Readonly<Record<string, ReactNode>>;
+  /** Lazy localized "Retry send" label for failed post-rewind outbox bubbles (#18238). */
+  retrySendLabel?: string;
 }
 
 export type RewindRun = (messageId: string, text: string, restore: RewindRestore) => Promise<void>;
