@@ -12,12 +12,14 @@ package node
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -157,6 +159,7 @@ type runtimeConn struct {
 	watchTokens    map[string]uint64
 	nextWatchToken uint64
 	assistantPIDs  map[string]int
+	attestedPIDs   map[string]attestedWorker
 	// onWatchFailed is nil in production and used by concurrency tests to observe completion after locks are released.
 	onWatchFailed func()
 	// drivenTold: sessions this connection was told the hub started through another runtime (runtime.driven).
@@ -321,6 +324,36 @@ func (h *runtimeConn) inboxPolicy() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.inboxPolicyLocked()
+}
+
+type attestedWorker struct {
+	pid    int
+	procID osproc.ProcIdentity
+}
+
+// runtimeSupportsInbox reports whether h is the node's verified built-in Antigravity companion advertising full
+// Inbox origin attestation and isolation policy support. External runtimes, daemons, remote agents, and older
+// companions without caps.inbox_policy are refused.
+func (n *Node) runtimeSupportsInbox(h *runtimeConn) bool {
+	if n == nil || !n.isBuiltinAgyRuntime(h) || !h.inboxPolicy() {
+		return false
+	}
+	if n.runtimeHost != nil {
+		h.mu.Lock()
+		inst := h.hello.Instance
+		peer := h.pid
+		h.mu.Unlock()
+		cur := n.runtimeHost.builtinAgyInstance()
+		if cur == "" || cur != inst {
+			return false
+		}
+		if spawned := n.runtimeHost.builtinAgyPID(); spawned > 0 && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
+			if peer <= 0 || (peer != spawned && !strictDescendant(peer, spawned, parentPID)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // assistantEnvironment permits local, dedicated-worker runtimes to opt into the generic Assistant environment

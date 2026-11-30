@@ -327,10 +327,19 @@ func permissionModeSupported(agent string, listed proto.PermissionModeSet, mode 
 }
 
 // Inbox TRAE uses the app-server's permission modes. Its terminal launcher has no mode setting.
+// Inbox Antigravity (agy) forbids plan (rejects Persona MCP calls) and auto (cannot guarantee command gating and must
+// never degrade to bypassPermissions).
 func permissionModeSupportedForPurpose(purpose, agent string, listed proto.PermissionModeSet, mode string) bool {
 	if purpose == purposeAgent && mode != "" {
 		if mode == proto.ModePlan {
 			return false // Plan rejects the Persona MCP calls needed for Inbox investigation and suggestions.
+		}
+		if agent == "agy" {
+			if mode == "auto" {
+				return false
+			}
+			return slices.Contains([]string{proto.ModeDefault, "acceptEdits", proto.ModeBypass}, mode) &&
+				permissionModeSupported(agent, listed, mode)
 		}
 		if agent == "traex" {
 			return slices.Contains(proto.PermissionModes, mode)

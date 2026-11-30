@@ -735,12 +735,18 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if origin == originInbox && guest == nil {
 		// Only the manager's dedicated field may carry the AI twin's own saved mode. The generic caller mode and an older
 		// manager's missing field stay in default. A live process keeps its mode; a new or stopped process uses the setting.
+		alreadyInbox := st.Origin == originInbox
 		keepCurrent := false
-		if resume {
+		if resume && alreadyInbox {
 			n.mu.Lock()
 			p := n.procs[id]
 			keepCurrent = p != nil && p.alive()
 			n.mu.Unlock()
+			if !keepCurrent {
+				if row, _, ok := n.runtimes.rowOf(id); ok && row.Status != proto.StatusOffline {
+					keepCurrent = true
+				}
+			}
 		}
 		current := ""
 		if keepCurrent {
@@ -800,13 +806,30 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", fileRuntimeUnsupported(ctx)
 		}
 		if origin == originInbox {
-			// External runtimes do not yet attest the origin on their first callback. Refuse rather than leave an
-			// unguarded startup window; built-in Claude and Codex carry it in their process and session state.
-			return "", refusal(
-				proto.CodeLauncherIncompatible,
-				i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
-				map[string]any{"retryable": false, "reason": "inbox_launcher_unsupported"},
-			)
+			targetRuntime := onRuntime
+			if targetRuntime == nil && id != "" {
+				var label string
+				var known bool
+				targetRuntime, label, known = n.runtimes.belongs(id)
+				if targetRuntime == nil && known && st.Origin == originInbox {
+					return "", errRuntimeAway(cmp.Or(label, rl))
+				}
+			}
+			if !n.runtimeSupportsInbox(targetRuntime) {
+				// External runtimes and older companions do not attest origin before tool/MCP loading. Refuse rather
+				// than leave an unguarded startup window; verified built-in Antigravity, Claude, and Codex enforce I1-I11.
+				return "", refusal(
+					proto.CodeLauncherIncompatible,
+					i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
+					map[string]any{"retryable": false, "reason": "inbox_launcher_unsupported"},
+				)
+			}
+			if resume && !originKnown {
+				return "", errAssistantOriginUnknown
+			}
+			if mode == "auto" || mode == proto.ModePlan {
+				mode = proto.ModeDefault
+			}
 		}
 		if startTier != "" {
 			return "", serviceTierRefusal(ctx, "assistant_service_tier_unsupported")
@@ -831,7 +854,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 		ctx = withRuntimeOrchestrator(ctx, execution.Orchestrator)
 		superviseRoundFrom(ctx).set(roundKept, roundWhyUnsupported) // a runtime keeps its own context (assistant_round.go)
-		return n.assistantSendRuntime(ctx, onRuntime, id, cwd, rl, text, images, mode, execution.Public, execution.Strict, callerModeExplicit, selected, previousStopAt, execution.Model, eff, policy)
+		return n.assistantSendRuntime(ctx, onRuntime, id, cwd, rl, text, images, mode, execution.Public, execution.Strict, callerModeExplicit, origin, originKnown, selected, previousStopAt, execution.Model, eff, policy)
 	}
 	if !execution.Orchestrator.Empty() {
 		return "", errors.New("orchestrator settings require an Antigravity runtime")

@@ -653,3 +653,87 @@ func TestValidateModelOfflineUnlistedAndModelCheckDefenseInDepth(t *testing.T) {
 		t.Fatalf("offline inbox.agent save hub.json my-claude = %d %s, want 200", w.Code, w.Body.String())
 	}
 }
+
+func TestInboxAgentAgyPermissionModeGuard(t *testing.T) {
+	s, f, st := modelService(t)
+	ctx := context.Background()
+	f.inbox = newFakeInbox()
+	f.mu.Lock()
+	f.zshrc = map[string][]proto.Launcher{
+		"server": {
+			{Name: "claude", Source: "zshrc", Agent: "claude"},
+			{Name: "agy", Source: "agy", Agent: "agy", DisplayName: "Antigravity", Assistant: true, BuiltinCompanion: true, InboxPolicy: true},
+		},
+	}
+	f.mu.Unlock()
+	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "agy-gw", Agent: "agy", BaseURL: "https://gw.example.invalid", Model: "m1"}})
+	s.invalidateLauncherListCache("server")
+	s.zshrcLaunchers(ctx, true)
+
+	// Select verified built-in agy for inbox.agent.
+	if w := modelRequest(s, http.MethodPatch, purposeAgent, `{"revision":0,"provider":"launcher.agy"}`); w.Code != http.StatusOK {
+		t.Fatalf("save agy on inbox.agent: %d %s", w.Code, w.Body.String())
+	}
+
+	// Plan and auto MUST be rejected (400) for inbox.agent + agy.
+	for _, forbidden := range []string{proto.ModePlan, "auto"} {
+		body := fmt.Sprintf(`{"revision":1,"permission_mode":%q}`, forbidden)
+		if w := modelRequest(s, http.MethodPatch, purposeAgent, body); w.Code != http.StatusBadRequest {
+			t.Fatalf("save agy inbox.agent permission_mode=%q = %d %s, want 400", forbidden, w.Code, w.Body.String())
+		}
+	}
+
+	// Default, acceptEdits, and bypassPermissions MUST be accepted.
+	rev := 1
+	for _, allowed := range []string{proto.ModeDefault, "acceptEdits", proto.ModeBypass} {
+		body := fmt.Sprintf(`{"revision":%d,"permission_mode":%q}`, rev, allowed)
+		if w := modelRequest(s, http.MethodPatch, purposeAgent, body); w.Code != http.StatusOK {
+			t.Fatalf("save agy inbox.agent permission_mode=%q = %d %s, want 200", allowed, w.Code, w.Body.String())
+		}
+		rev++
+		if got := purposeOf(t, s, purposeAgent).Effective.PermissionMode; got != allowed {
+			t.Fatalf("effective permission_mode = %q, want %q", got, allowed)
+		}
+	}
+
+	// Managed agy-gw must also reject auto and plan.
+	if w := modelRequest(s, http.MethodPatch, purposeAgent, fmt.Sprintf(`{"revision":%d,"provider":"launcher.agy-gw"}`, rev)); w.Code != http.StatusOK {
+		t.Fatalf("save managed agy-gw on inbox.agent: %d %s", w.Code, w.Body.String())
+	}
+	rev++
+	for _, forbidden := range []string{proto.ModePlan, "auto"} {
+		body := fmt.Sprintf(`{"revision":%d,"permission_mode":%q}`, rev, forbidden)
+		if w := modelRequest(s, http.MethodPatch, purposeAgent, body); w.Code != http.StatusBadRequest {
+			t.Fatalf("save managed agy-gw inbox.agent permission_mode=%q = %d %s, want 400", forbidden, w.Code, w.Body.String())
+		}
+	}
+
+	// Even if a pre-existing stored inbox.agent record contains PermissionMode="auto", inboxPermissionMode and
+	// startInboxAgent normalize it to "default" for agy and managed agy-gw.
+	if err := st.PutSetting(ctx, modelRecordKey(purposeAgent), modelRecord{
+		Revision: int64(rev),
+		Binding:  ModelBinding{Provider: "launcher.agy", PermissionMode: "auto"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, used := range []string{"agy", "agy-gw"} {
+		gotMode, err := s.inboxPermissionMode(ctx, "server", used)
+		if err != nil || gotMode != proto.ModeDefault {
+			t.Fatalf("inboxPermissionMode(%q) with stored auto = (%q, %v), want (default, nil)", used, gotMode, err)
+		}
+	}
+	it := &InboxItem{ID: "event-agy-auto", Title: "Fixture", Agent: &InboxAgent{State: AgentRunning, ProcessingTurn: "agy-auto"}}
+	s.inbox.mu.Lock()
+	s.inbox.items = map[string]*InboxItem{it.ID: it}
+	s.inbox.mu.Unlock()
+	before := len(f.sends)
+	if _, _, err := s.startInboxAgent(ctx, InboxAgentConfig{Enabled: true}, it, "AGY auto clamp fixture"); err != nil {
+		t.Fatalf("startInboxAgent failed: %v", err)
+	}
+	f.mu.Lock()
+	params := f.sends[before]
+	f.mu.Unlock()
+	if params["launcher"] != "agy" || params["inbox_permission_mode"] != proto.ModeDefault || params["permission_mode"] != proto.ModeDefault {
+		t.Fatalf("startInboxAgent sent unexpected params: %+v", params)
+	}
+}

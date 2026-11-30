@@ -34,7 +34,8 @@ export function createSessionStateStore(agyDir, identity) {
           || typeof saved.cwd !== 'string' || !saved.cwd
           || typeof saved.awaiting_first_message !== 'boolean'
           || typeof saved.assistant !== 'boolean' || typeof saved.deferred !== 'boolean'
-          || ['model', 'explicit_model', 'title', 'supervision_policy'].some((key) => saved[key] !== undefined && typeof saved[key] !== 'string')
+          || ['model', 'explicit_model', 'title', 'supervision_policy', 'origin'].some((key) => saved[key] !== undefined && typeof saved[key] !== 'string')
+          || saved.inbox_policy != null && (typeof saved.inbox_policy !== 'object' || Array.isArray(saved.inbox_policy))
           || saved.mode_info != null && (typeof saved.mode_info !== 'object' || Array.isArray(saved.mode_info))) return
         return saved
       } catch { /* An absent or damaged marker never promotes a native internal session. */ }

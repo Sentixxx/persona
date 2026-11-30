@@ -1578,3 +1578,77 @@ test('compactionSettled notifies the node with session_id and optional error', a
     { session_id: 's1', error: 'boom' },
   ])
 })
+
+test('hello advertises inbox_policy only with assistant and attestOrigin calls session.attest_origin', async (t) => {
+  const n = await startFakeNode(t, { features: ['inbox_policy'] })
+  const rt = createRuntime(minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => {} }), {
+    runtime: 'agy', assistant: true, inboxPolicy: true, socketPath: n.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => rt.stop())
+  await assert.rejects(rt.attestOrigin({ session_id: 's1', origin: 'inbox', origin_token: 'tok-1', worker_pid: 42 }), /not connected/)
+  await rt.start()
+  await n.ready
+  assert.equal(n.hello.caps.assistant, true)
+  assert.equal(n.hello.caps.inbox_policy, true)
+  await until('runtime received hello features', () => rt.nodeHas('inbox_policy'))
+
+  const res = await rt.attestOrigin({ session_id: 's1', origin: 'inbox', origin_token: 'tok-1', worker_pid: 42 })
+  assert.deepEqual(res, { ok: true })
+  assert.deepEqual(n.attestations, [{ session_id: 's1', origin: 'inbox', origin_token: 'tok-1', worker_pid: 42 }])
+
+  // Non-true ok reply MUST reject fail-closed (JS-MINOR-5).
+  for (const badReply of [{ ok: false }, {}, null]) {
+    n.attestOrigin = () => badReply
+    await assert.rejects(
+      rt.attestOrigin({ session_id: 's1', origin: 'inbox', origin_token: 'tok-bad-reply', worker_pid: 42 }),
+      (err) => err.code === 'origin_attestation_rejected',
+    )
+  }
+  n.attestOrigin = () => ({ ok: true })
+
+  for (const bad of [
+    null,
+    { session_id: '', origin: 'inbox', origin_token: 'tok-1', worker_pid: 42 },
+    { session_id: 's1', origin: '', origin_token: 'tok-1', worker_pid: 42 },
+    { session_id: 's1', origin: 'inbox', origin_token: '', worker_pid: 42 },
+    { session_id: 's1', origin: 'inbox', origin_token: 'tok-1', worker_pid: 0 },
+  ]) {
+    await assert.rejects(rt.attestOrigin(bad), TypeError)
+  }
+
+  // session.start with origin: 'inbox' arriving during runtime.hello waits for handshake completion (JS-MINOR-5).
+  let startSawReady = null
+  const holdNode = await startFakeNode(t, { features: ['inbox_policy'] })
+  const handshake = Promise.withResolvers()
+  const holdRt = createRuntime(minimal({
+    start: async () => {
+      startSawReady = holdRt.nodeHas('inbox_policy')
+      return { session: { session_id: 's-inbox-race', status: 'idle' } }
+    },
+    send: async () => {},
+  }), {
+    runtime: 'agy-race', assistant: true, inboxPolicy: true, socketPath: holdNode.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => holdRt.stop())
+  await holdRt.start()
+  await holdNode.ready
+  holdNode.holdHello = handshake.promise
+  holdNode.peer.close()
+  await until('second hello pending', () => holdNode.hellos === 2)
+  const connecting = [...holdNode.peers].find((p) => !p.closed)
+  const startCall = connecting.call('session.start', { session_id: 's-inbox-race', origin: 'inbox', origin_token: 'tok-race' })
+  await connecting.call('session.unwatch', { session_id: 's-inbox-race' })
+  assert.equal(startSawReady, null, 'inbox session.start must wait until runtime.hello completes')
+  handshake.resolve()
+  await startCall
+  assert.equal(startSawReady, true, 'driver.start must observe negotiated nodeFeatures after hello')
+
+  const noAsstNode = await startFakeNode(t)
+  const noAsst = createRuntime(minimal({ start: async () => ({}), send: async () => {} }), {
+    runtime: 'toy', assistant: false, inboxPolicy: true, socketPath: noAsstNode.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => noAsst.stop())
+  await noAsst.start()
+  await noAsstNode.ready
+  assert.equal(noAsstNode.hello.caps.inbox_policy, undefined)
+})

@@ -908,3 +908,205 @@ func TestSecretStorageMCPRefusesAnUnverifiedCallerBeforeTheHub(t *testing.T) {
 		t.Fatal("unverified source reached the manager")
 	}
 }
+
+// A descendant of an attested runtime assistant worker (including Antigravity Inbox) is force-bound by OS process
+// lineage to that worker's session ID, completely ignoring any forged PERSONA_SESSION_ID in the MCP request.
+func TestMCPAssistantOfForcesAttestedInboxWorkerSessionID(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no local peer process lookup")
+	}
+	n, hub := runtimeNode(t)
+	ask := mcpRelay(t, n, hub)
+
+	// 1. Direct lineage unit check: attested worker PID overrides forged req.SessionID.
+	const inboxID = "agy-inbox-attested"
+	const ordinaryID = "agy-ordinary-owner"
+	cwd := identity.AssistantDir(n.home)
+	n.state.put(inboxID, sessionState{Launcher: agyAgent, Cwd: cwd, Origin: originInbox, OriginKnown: true, RuntimeAssistant: true})
+	n.state.put(ordinaryID, sessionState{Launcher: agyAgent, Cwd: cwd, Origin: "user", OriginKnown: true, RuntimeAssistant: true})
+
+	h := n.runtimes.add(nil)
+	h.ready, h.builtinAgy, h.hello.Runtime, h.hello.Caps.Assistant, h.hello.Caps.InboxPolicy, h.pid = true, true, agyRuntimeID, true, true, 100
+	n.runtimes.claim(h, ordinaryID)
+	parents := map[int]int{300: 200, 200: 100, 100: 1}
+	parent := func(pid int) (int, error) {
+		if p, ok := parents[pid]; ok {
+			return p, nil
+		}
+		return 0, os.ErrNotExist
+	}
+	h.mu.Lock()
+	h.attestedPIDs = map[string]attestedWorker{inboxID: {pid: 200}}
+	h.assistantPIDs = map[string]int{inboxID: 200}
+	h.mu.Unlock()
+	n.runtimes.claim(h, inboxID)
+
+	gotID, gotRT, ok := n.mcpAssistantOf(300, nil, parent, ordinaryID)
+	if !ok || gotRT != h || gotID != inboxID {
+		t.Fatalf("mcpAssistantOf with forged ordinary session_id = (%q, %v, %v), want (%q, h, true)", gotID, gotRT, ok, inboxID)
+	}
+
+	// 2. End-to-end socket + hub relay check with real descendant processes (runtime -> worker -> assistant).
+	dir, err := os.MkdirTemp("", "mcpatt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "s"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_ = ln.SetDeadline(time.Now().Add(10 * time.Second))
+
+	cmd := assistantPeerCommand(ln.Addr().String(), "runtime")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Wait() })
+
+	peers := map[string]net.Conn{}
+	pids := map[string]int{}
+	for range 4 {
+		conn, err := ln.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		line, err := bufio.NewReader(conn).ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := peerPID(conn)
+		if err != nil || pid <= 1 {
+			t.Fatalf("peerPID for %q: %d %v", line, pid, err)
+		}
+		role := strings.TrimSpace(line)
+		peers[role], pids[role] = conn, pid
+	}
+
+	liveHost := n.runtimes.add(nil)
+	liveHost.ready, liveHost.builtinAgy, liveHost.hello.Runtime, liveHost.hello.Caps.Assistant, liveHost.hello.Caps.InboxPolicy, liveHost.pid =
+		true, true, agyRuntimeID, true, true, pids["runtime"]
+	n.runtimes.claim(liveHost, ordinaryID)
+	if err := n.runtimes.bindAttestedAssistantWorker(liveHost, inboxID, pids["worker"], false); err != nil {
+		t.Fatalf("bindAttestedAssistantWorker failed: %v", err)
+	}
+
+	// Child of the attested inbox worker forges PERSONA_SESSION_ID=agy-ordinary-owner.
+	// Verify mcpAssistantOf resolves the real peer connection to inboxID and relays origin="inbox" to the hub.
+	gotLiveID, gotLiveRT, liveOK := n.mcpAssistantOf(pids["assistant"], nil, parentPID, ordinaryID)
+	if !liveOK || gotLiveRT != liveHost || gotLiveID != inboxID {
+		t.Fatalf("real-process mcpAssistantOf = (%q, %v, %v), want (%q, liveHost, true)", gotLiveID, gotLiveRT, liveOK, inboxID)
+	}
+	// When the test runner runs inside an attested inbox worker lineage (simulated with self pid):
+	// - Forging another assistant session_id with assistant=true is refused locally before reaching the hub (#19099).
+	// - Empty or own session_id with assistant=true relays as inboxID with origin="inbox".
+	selfHost := n.runtimes.add(nil)
+	selfHost.ready, selfHost.builtinAgy, selfHost.hello.Runtime, selfHost.hello.Caps.Assistant, selfHost.hello.Caps.InboxPolicy, selfHost.pid =
+		true, true, agyRuntimeID, true, true, os.Getppid()
+	if err := n.runtimes.bindAttestedAssistantWorker(selfHost, inboxID, os.Getpid(), false); err != nil {
+		t.Fatalf("bindAttestedAssistantWorker(self) failed: %v", err)
+	}
+	{
+		dirImp, err := os.MkdirTemp("/tmp", "mcpimp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dirImp) })
+		lnImp, err := net.Listen("unix", filepath.Join(dirImp, "s"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lnImp.Close()
+		go func() {
+			if c, err := lnImp.Accept(); err == nil {
+				n.serveSock(t.Context(), c)
+			}
+		}()
+		cImp, err := net.Dial("unix", lnImp.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cImp.Close()
+		if err := json.NewEncoder(cImp).Encode(mcpCall(true, ordinaryID)); err != nil {
+			t.Fatal(err)
+		}
+		var impRes proto.ToolResult
+		if err := json.NewDecoder(cImp).Decode(&impRes); err != nil {
+			t.Fatal(err)
+		}
+		if !impRes.IsError || !strings.Contains(impRes.Content[0].Text, "another assistant conversation") {
+			t.Fatalf("forged assistant=true MCP call = %+v, want local impersonation refusal", impRes)
+		}
+	}
+	for _, reqSid := range []string{"", inboxID} {
+		relayed := ask(mcpCall(true, reqSid))
+		if relayed["assistant"] != true || relayed["session_id"] != inboxID || relayed["origin"] != originInbox {
+			t.Fatalf("MCP call (session_id=%q) relayed as %v, want session_id=%q origin=%q", reqSid, relayed, inboxID, originInbox)
+		}
+	}
+
+	// GO-CRITICAL-1: Even when an originInbox worker sets assistant:false (with empty or forged session_id / pane),
+	// mcp.call, mcp.tools, and cli.call (callerTools) MUST lock session_id to inboxID, stamp origin="inbox" on calls,
+	// and NEVER escalate assistant to true or spoof another pane.
+	n.mu.Lock()
+	n.agents = map[string]host.Agent{ordinaryID: {PaneID: "w9:p9"}}
+	n.mu.Unlock()
+	for _, tc := range []struct {
+		name       string
+		req        map[string]any
+		wantOrigin bool
+	}{
+		{"mcp.call assistant=false empty session", mcpCall(false, ""), true},
+		{"mcp.call assistant=false forged session", mcpCall(false, ordinaryID), true},
+		{"mcp.call assistant=false forged pane", map[string]any{"kind": "mcp.call", "name": "kb_search", "args": map[string]any{}, "assistant": false, "pane": "w9:p9"}, true},
+		{"mcp.tools assistant=false empty session", mcpTools(false, ""), false},
+		{"mcp.tools assistant=false forged session", mcpTools(false, ordinaryID), false},
+		{"cli.call secret_store assistant=false forged pane", map[string]any{"kind": "cli.call", "name": "secret_store", "args": map[string]any{}, "assistant": false, "pane": "w9:p9", "session_id": ordinaryID}, true},
+	} {
+		got := ask(tc.req)
+		if got["session_id"] != inboxID {
+			t.Fatalf("%s relayed as %v, want session_id=%q", tc.name, got, inboxID)
+		}
+		if tc.wantOrigin && got["origin"] != originInbox {
+			t.Fatalf("%s relayed as %v, want origin=%q", tc.name, got, originInbox)
+		}
+		if tc.name != "cli.call secret_store assistant=false forged pane" && got["assistant"] == true {
+			t.Fatalf("%s escalated assistant=true: %v", tc.name, got)
+		}
+	}
+	// An originInbox worker forging another pane on an agent callerTool (todo_decisions) must be refused locally
+	// (never spoofing the forged pane's Agent session).
+	dir2, err := os.MkdirTemp("/tmp", "cli-inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir2) })
+	ln2, err := net.Listen("unix", filepath.Join(dir2, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+	go func() {
+		if c, err := ln2.Accept(); err == nil {
+			defer c.Close()
+			var res proto.ToolResult
+			res = n.cliCall(t.Context(), c, sockRequest{Name: "todo_decisions", Pane: "w9:p9", SessionID: ordinaryID})
+			_ = json.NewEncoder(c).Encode(res)
+		}
+	}()
+	c2, err := net.Dial("unix", ln2.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	var forgedPaneRes proto.ToolResult
+	if err := json.NewDecoder(c2).Decode(&forgedPaneRes); err != nil {
+		t.Fatal(err)
+	}
+	if !forgedPaneRes.IsError {
+		t.Fatalf("originInbox worker spoofed forged pane on todo_decisions: %+v", forgedPaneRes)
+	}
+}

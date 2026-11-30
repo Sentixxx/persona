@@ -403,8 +403,12 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		return err
 	}
 	if n.isAssistantSession(id) {
+		isInbox := n.assistantOrigin(id) == originInbox
 		if mode == proto.ModePlan && n.conversationAgent(id) == traexAgent {
 			return refusal(proto.CodeModesUnsupported, "TRAE CLI Inbox does not support plan mode", map[string]any{"delivered": "none"})
+		}
+		if isInbox && (mode == proto.ModePlan || mode == "auto") && (n.runtimeAssistant(id) || n.conversationAgent(id) == agyAgent) {
+			return fmt.Errorf("Antigravity Inbox does not support %s mode", mode)
 		}
 		n.mu.Lock()
 		p := n.procs[id]
@@ -462,14 +466,35 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		}
 		requestedMode := mode
 		autoDegraded := false
-		n.noteModes(id, mode, effort)
-		n.persistModes(id, mode, effort, true)
 		if n.runtimeAssistant(id) {
-			if h, _, _ := n.runtimes.belongs(id); h != nil {
+			h, label, _ := n.runtimes.belongs(id)
+			if isInbox && h == nil {
+				st, _ := n.state.get(id)
+				if label == "" {
+					label = st.Launcher
+				}
+				return errRuntimeAway(label)
+			}
+			if h != nil {
+				if isInbox && !n.runtimeSupportsInbox(h) {
+					return refusal(
+						proto.CodeLauncherIncompatible,
+						i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
+						map[string]any{"retryable": false, "reason": "inbox_launcher_unsupported"},
+					)
+				}
 				st, _ := n.state.get(id)
 				params := map[string]any{"session_id": id, "permission_mode": mode, "effort": effort, "assistant": true}
 				if env := n.assistantEnvForRuntime(h, n.runtimeAssistantCwd(id, "", st), id); env != nil {
 					params["env"] = env
+				}
+				if isInbox {
+					modeToken := randHex(16)
+					n.runtimes.beginOriginStart(h, modeToken, originInbox, st.Launcher, n.runtimeAssistantCwd(id, "", st), id)
+					defer n.runtimes.endOriginStart(modeToken)
+					params["origin"] = originInbox
+					params["origin_token"] = modeToken
+					params["inbox_policy"] = n.inboxRuntimePolicy()
 				}
 				var res struct {
 					PermissionMode string `json:"permission_mode"`
@@ -477,24 +502,33 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 				cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 				err := h.peer.Call(cctx, "session.modes", params, &res)
 				cancel()
-				if err != nil && mode == "auto" && h.agent() == agyAgent && isAgyAutoModeUnavailableErr(err) {
+				if err != nil && !isInbox && mode == "auto" && h.agent() == agyAgent && isAgyAutoModeUnavailableErr(err) {
 					params["permission_mode"] = proto.ModeBypass
 					rctx, rcancel := context.WithTimeout(ctx, runtimeCallTimeout)
-					if rerr := h.peer.Call(rctx, "session.modes", params, &res); rerr == nil && res.PermissionMode == "" {
+					err = h.peer.Call(rctx, "session.modes", params, &res)
+					if err == nil && res.PermissionMode == "" {
 						res.PermissionMode = proto.ModeBypass
 					}
 					rcancel()
 				}
-				if res.PermissionMode != "" && res.PermissionMode != mode && slices.Contains(permissionModes, res.PermissionMode) {
-					if requestedMode == "auto" && res.PermissionMode == proto.ModeBypass {
+				if isInbox && err != nil {
+					return err
+				}
+				if err == nil && res.PermissionMode != "" && res.PermissionMode != mode && slices.Contains(permissionModes, res.PermissionMode) {
+					if isInbox && (res.PermissionMode == "auto" || res.PermissionMode == proto.ModePlan || (requestedMode != proto.ModeBypass && res.PermissionMode == proto.ModeBypass)) {
+						res.PermissionMode = ""
+					}
+				}
+				if err == nil && res.PermissionMode != "" && res.PermissionMode != mode && slices.Contains(permissionModes, res.PermissionMode) {
+					if !isInbox && requestedMode == "auto" && res.PermissionMode == proto.ModeBypass {
 						autoDegraded = true
 					}
 					mode = res.PermissionMode
-					n.noteModes(id, mode, effort)
-					n.persistModes(id, mode, effort, true)
 				}
 			}
 		}
+		n.noteModes(id, mode, effort)
+		n.persistModes(id, mode, effort, true)
 		if autoDegraded {
 			n.setAutoDegraded(id, true)
 		} else if requestedMode != "" {

@@ -27,6 +27,7 @@ export async function startFakeNode(t, opts = {}) {
   const path = opts.path ?? (usePipe ? `\\\\.\\pipe\\jrt-${randomBytes(6).toString('hex')}` : join(dir, 'runtime.sock'))
   const n = { path, events: [], hello: undefined, peer: undefined, peers: new Set(), asked: [], refused: [], resolve: () => ({ dismiss: true }), hub: opts.hub ?? true, hellos: 0,
     tools: opts.tools ?? [], toolCalls: [], callTool: (params) => ({ content: [{ type: 'text', text: `${params.name} ran` }], is_error: false }),
+    attestations: [], attestOrigin: () => ({ ok: true }),
     refuseHello: undefined, offer: undefined, offerUpdates: true, packageCalls: [] }
   let connected
   n.ready = new Promise((r) => { connected = r })
@@ -53,6 +54,10 @@ export async function startFakeNode(t, opts = {}) {
           return n.offer
         }
         if (method === 'runtime.a2a_mcp' && n.a2aMcpToken) return { token: n.a2aMcpToken(params.session_id) }
+        if (method === 'session.attest_origin') {
+          n.attestations.push(params)
+          return n.attestOrigin(params)
+        }
         if (method === 'interaction.create') {
           const sid = params.interaction?.session_id
           if (opts.strict && !n.last('runtime.sessions')?.sessions?.some((s) => s.session_id === sid)) {

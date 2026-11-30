@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -338,6 +339,13 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		_, err := call("session.unwatch", map[string]any{"session_id": p.SessionID})
 		return okResult(err), err, true
 	case "session.send", proto.MethodSessionSendUnseen:
+		if n.assistantOrigin(p.SessionID) == originInbox {
+			return nil, refusal(
+				proto.CodeLauncherIncompatible,
+				i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
+				map[string]any{"retryable": false, "reason": "inbox_direct_runtime_send_forbidden"},
+			), true
+		}
 		n.runtimeItemsFlights.invalidate(p.SessionID)
 		if !caps.Send {
 			return nil, errRuntimeUnsupported(label, "从手机发消息"), true
@@ -477,6 +485,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		_, err := call("session.close", closeParams)
 		finishAgy(err, true)
 		if err == nil {
+			n.runtimes.clearAttestedWorker(h, p.SessionID)
 			if gp := n.existingGates(); gp != nil {
 				gp.releaseSession(p.SessionID)
 			}
@@ -567,9 +576,30 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if err := validModes(p.PermissionMode, p.Effort); err != nil {
 			return nil, err, true
 		}
+		isInbox := n.assistantOrigin(p.SessionID) == originInbox
+		if isInbox && (p.PermissionMode == "auto" || p.PermissionMode == proto.ModePlan) {
+			return nil, fmt.Errorf("Antigravity Inbox does not support %s mode", p.PermissionMode), true
+		}
 		modeParams := map[string]any{"session_id": p.SessionID, "permission_mode": p.PermissionMode, "effort": p.Effort, "model": p.Model}
 		if orch := p.Orchestrator.Normalized(); orch != nil {
 			modeParams["orchestrator"] = orch
+		}
+		if isInbox {
+			if !n.runtimeSupportsInbox(h) {
+				return nil, refusal(
+					proto.CodeLauncherIncompatible,
+					i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
+					map[string]any{"retryable": false, "reason": "inbox_launcher_unsupported"},
+				), true
+			}
+			st, _ := n.state.get(p.SessionID)
+			modeToken := randHex(16)
+			n.runtimes.beginOriginStart(h, modeToken, originInbox, st.Launcher, n.runtimeAssistantCwd(p.SessionID, "", st), p.SessionID)
+			defer n.runtimes.endOriginStart(modeToken)
+			modeParams["assistant"] = true
+			modeParams["origin"] = originInbox
+			modeParams["origin_token"] = modeToken
+			modeParams["inbox_policy"] = n.inboxRuntimePolicy()
 		}
 		out, err := call("session.modes", modeParams)
 		var res struct {
@@ -578,7 +608,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if err == nil && len(out) > 0 {
 			_ = json.Unmarshal(out, &res)
 		}
-		if err != nil && h.agent() == agyAgent && p.PermissionMode == "auto" && isAgyAutoModeUnavailableErr(err) {
+		if err != nil && !isInbox && h.agent() == agyAgent && p.PermissionMode == "auto" && isAgyAutoModeUnavailableErr(err) {
 			fallbackParams := maps.Clone(modeParams)
 			fallbackParams["permission_mode"] = proto.ModeBypass
 			out, err = call("session.modes", fallbackParams)
@@ -589,9 +619,11 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if err == nil && h.agent() == agyAgent && p.PermissionMode != "" {
 			effectiveMode := p.PermissionMode
 			if res.PermissionMode != "" && slices.Contains(permissionModes, res.PermissionMode) {
-				effectiveMode = res.PermissionMode
+				if !isInbox || (res.PermissionMode != "auto" && res.PermissionMode != proto.ModePlan && (p.PermissionMode == proto.ModeBypass || res.PermissionMode != proto.ModeBypass)) {
+					effectiveMode = res.PermissionMode
+				}
 			}
-			degraded := p.PermissionMode == "auto" && effectiveMode == proto.ModeBypass
+			degraded := !isInbox && p.PermissionMode == "auto" && effectiveMode == proto.ModeBypass
 			n.setAutoDegraded(p.SessionID, degraded)
 			if n.state != nil {
 				n.state.update(p.SessionID, func(st *sessionState) bool {

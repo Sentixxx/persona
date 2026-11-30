@@ -33,6 +33,9 @@ func (n *Node) rewindAssistant(ctx context.Context, id string, o rewindOpts) (ma
 	if n.guestOf(id) != nil || st.Guest != nil || st.GuestKind != "" || n.roomState(st) {
 		return nil, rewindError(rewindUnsupported, "Guest conversations cannot be rewound.")
 	}
+	if n.assistantOrigin(id) == originInbox || st.Origin == originInbox {
+		return nil, rewindError(rewindUnsupported, "Inbox conversations cannot be rewound.")
+	}
 	if st.SegmentRetired {
 		return nil, rewindError(proto.CodeRewindRetiredSegment, "Messages from before switching engines or computers cannot be rewound.")
 	}

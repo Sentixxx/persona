@@ -417,6 +417,29 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 		(execCwd != "" && execCwd != rawCwd && n.runtimeSessionBlocked(ix.SessionID, execCwd)) {
 		return proto.Resolution{Dismiss: true}, nil // a blocked Agent folder (agentdirs.go): handed back to the computer
 	}
+	if isAsstSession && n.assistantOrigin(assistantSid) == originInbox {
+		if ix.Kind == proto.IxQuestion {
+			return proto.Resolution{Dismiss: true}, nil
+		}
+		if ix.Kind == proto.IxPermission {
+			inboxBaseCwd := execCwd
+			badRawCwd := false
+			if rawCwd != "" {
+				var resolvedCwds []string
+				resolvedCwds, badRawCwd = n.resolveInboxBaseDir(rawCwd, sessionCwd)
+				if !badRawCwd && len(resolvedCwds) > 0 {
+					inboxBaseCwd = resolvedCwds[0]
+				}
+			}
+			if badRawCwd || (rawCwd != "" && n.inboxSecretPathDeniedWithMode(rawCwd, sessionCwd, false)) || n.inboxRuntimePermissionSecretDenied(ix.ToolName, ix.ToolInput, inboxBaseCwd) {
+				return proto.Resolution{
+					Allow:   proto.Bool(false),
+					Reason:  "inbox_secret_deny",
+					Message: "Inbox conversations cannot access credential or secret files.",
+				}, nil
+			}
+		}
+	}
 	rt := h.id()
 	// An id the runtime chose is the same when it asks again: the runtime SDK asks the next node with the same card
 	// after a hub link drop or a node restart (its interactionId helper derives it from the tool call).
@@ -577,9 +600,10 @@ func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interac
 	if hasRow {
 		rowMode = s.PermissionMode
 	}
+	isInbox := n.assistantOrigin(session) == originInbox
 	nonGuest := n.guestOf(session) == nil
 	nodeBypass := mode == proto.ModeBypass && (rowMode == "" || rowMode == proto.ModeBypass)
-	rowFallbackBypass := (mode == "" || mode == "auto") && rowMode == proto.ModeBypass
+	rowFallbackBypass := !isInbox && (mode == "" || mode == "auto") && rowMode == proto.ModeBypass
 	if nonGuest && (nodeBypass || rowFallbackBypass) {
 		return proto.Resolution{Allow: proto.Bool(true)}, true, nil
 	}

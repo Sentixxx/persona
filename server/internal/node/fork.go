@@ -167,6 +167,9 @@ func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (str
 }
 
 func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.Session, at string) (string, error) {
+	if n.assistantOrigin(source.SessionID) == originInbox {
+		return "", refusal("fork_unsupported", "Inbox sessions cannot be forked", nil)
+	}
 	ctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
 	var out struct {

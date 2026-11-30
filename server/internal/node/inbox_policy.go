@@ -1,8 +1,13 @@
 package node
 
 import (
+	"encoding/json"
+	"errors"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -132,21 +137,39 @@ func (n *Node) inboxReadRules() []string {
 	return rules
 }
 
-// inboxSecretDenyRules keeps the bare Inbox Read allow away from credentials. The data names and closed directories
-// are the same lists used by the path guard and agent sandbox; the home and agent paths are the path guard's lists too.
-// Both written and resolved paths are needed because Claude checks the requested path and its symlink target. These
-// are Read rules only: Bash and every outbound or mutation tool retain their ordinary permission flow.
-func (n *Node) inboxSecretDenyRules() []string {
-	var rules []string
-	add := func(path string, directory bool) {
-		if path == "" {
-			return
-		}
-		for _, p := range inboxOriginalAndResolved(path) {
-			rule := inboxReadDenyRule(p, directory)
-			if rule != "" && !slices.Contains(rules, rule) {
-				rules = append(rules, rule)
-			}
+// inboxSecretEntry is one secret file/glob or secret directory denied for origin:inbox.
+type inboxSecretEntry struct {
+	path      string
+	directory bool
+}
+
+// agySecretNames are the credential/configuration files inside an Antigravity CLI data directory that must never be
+// read or modified by an Inbox conversation.
+var agySecretNames = []string{
+	"antigravity-oauth-token",
+	"settings.json",
+	"mcp_config.json",
+	"hooks.json",
+	"conversation_summaries.db",
+	"conversation_summaries.db-wal",
+	"conversation_summaries.db-shm",
+	"conversation_summaries.db-journal",
+	"conversation_summaries.db*",
+}
+
+// inboxRuntimePolicy is the node-computed isolation policy delivered to the verified built-in Antigravity companion
+// when starting or resuming an origin:inbox conversation.
+type inboxRuntimePolicy struct {
+	DenyReadPaths     []string `json:"deny_read_paths,omitempty"`
+	ForbidElicitation bool     `json:"forbid_elicitation"`
+	ForceCommandAsk   bool     `json:"force_command_ask"`
+}
+
+func (n *Node) inboxSecretDenyEntries(includeAgy bool) []inboxSecretEntry {
+	var entries []inboxSecretEntry
+	add := func(p string, directory bool) {
+		if p != "" {
+			entries = append(entries, inboxSecretEntry{path: p, directory: directory})
 		}
 	}
 	if n.dir != "" {
@@ -184,7 +207,538 @@ func (n *Node) inboxSecretDenyRules() []string {
 			add(filepath.Join(dir, name), false)
 		}
 	}
+	if includeAgy {
+		var agyRoots []string
+		addRoot := func(dir string) {
+			if dir = proto.ExpandHome(strings.TrimSpace(dir), n.home); dir != "" && filepath.IsAbs(dir) {
+				dir = filepath.Clean(dir)
+				if !slices.Contains(agyRoots, dir) {
+					agyRoots = append(agyRoots, dir)
+				}
+			}
+		}
+		addRoot(n.agyDataRoot())
+		if n.home != "" {
+			addRoot(filepath.Join(n.home, ".gemini", "antigravity-cli"))
+		}
+		for _, dir := range agyRoots {
+			for _, name := range agySecretNames {
+				add(filepath.Join(dir, name), false)
+			}
+			for _, sub := range []string{"persona-inbox-policy", "persona-supervision", "conversations"} {
+				add(filepath.Join(dir, sub), true)
+			}
+			if parent := filepath.Dir(dir); parent != "" && parent != dir {
+				add(filepath.Join(parent, "config"), true)
+			}
+		}
+		if n.home != "" {
+			add(filepath.Join(n.home, ".gemini", "config"), true)
+		}
+	}
+	return entries
+}
+
+// inboxSecretDenyRules keeps the bare Inbox Read allow away from credentials. The data names and closed directories
+// are the same lists used by the path guard and agent sandbox; the home and agent paths are the path guard's lists too.
+// Both written and resolved paths are needed because Claude checks the requested path and its symlink target. These
+// are Read rules only: Bash and every outbound or mutation tool retain their ordinary permission flow.
+func (n *Node) inboxSecretDenyRules() []string {
+	var rules []string
+	for _, entry := range n.inboxSecretDenyEntries(false) {
+		for _, p := range inboxOriginalAndResolved(entry.path) {
+			rule := inboxReadDenyRule(p, entry.directory)
+			if rule != "" && !slices.Contains(rules, rule) {
+				rules = append(rules, rule)
+			}
+		}
+	}
 	return rules
+}
+
+// inboxAgySecretDenyPaths extends inboxSecretDenyRules with Antigravity credential/settings paths and returns
+// slash-normalized original and EvalSymlinks-resolved patterns (with /** for directories) for both companion-side
+// --settings permissions.deny and node-side runtimeAsk hard-deny enforcement.
+func (n *Node) inboxAgySecretDenyPaths() []string {
+	var patterns []string
+	for _, entry := range n.inboxSecretDenyEntries(true) {
+		for _, p := range inboxOriginalAndResolved(entry.path) {
+			pat := filepath.ToSlash(filepath.Clean(p))
+			if pat == "" {
+				continue
+			}
+			if entry.directory {
+				pat += "/**"
+			}
+			if !slices.Contains(patterns, pat) {
+				patterns = append(patterns, pat)
+			}
+		}
+	}
+	return patterns
+}
+
+func (n *Node) inboxRuntimePolicy() inboxRuntimePolicy {
+	return inboxRuntimePolicy{
+		DenyReadPaths:     n.inboxAgySecretDenyPaths(),
+		ForbidElicitation: true,
+		ForceCommandAsk:   true,
+	}
+}
+
+// inboxSecretPathDenied reports whether rawPath (or its resolved symlink target) refers to a credential or secret path
+// that origin:inbox conversations must never read or modify.
+func (n *Node) inboxSecretPathDenied(rawPath string) bool {
+	return n.inboxSecretPathDeniedIn(rawPath, "")
+}
+
+// inboxSecretPathDeniedIn is inboxSecretPathDenied resolving relative paths against baseCwd when provided.
+func (n *Node) inboxSecretPathDeniedIn(rawPath, baseCwd string) bool {
+	return n.inboxSecretPathDeniedWithMode(rawPath, baseCwd, false)
+}
+
+func inboxDecodeFileURI(raw string) (decoded string, isFileURI, bad bool) {
+	if !strings.HasPrefix(strings.ToLower(raw), "file:") {
+		return raw, false, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", true, true
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return "", true, true
+	}
+	p := u.Path
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		p = p[1:]
+	}
+	if strings.TrimSpace(p) == "" {
+		return "", true, true
+	}
+	return filepath.FromSlash(p), true, false
+}
+
+// inboxJoinUncleaned concatenates baseCwd and rel WITHOUT calling filepath.Clean so symlink + ".." traversals
+// (e.g. /tmp/link/../secret.key where /tmp/link -> ~/.persona/assistant) are evaluated against the filesystem before
+// lexical ".." collapse.
+func inboxJoinUncleaned(baseCwd, rel string) string {
+	if baseCwd == "" {
+		return absPath(rel)
+	}
+	return strings.TrimRight(baseCwd, `/\`) + string(os.PathSeparator) + rel
+}
+
+func (n *Node) inboxSecretPathDeniedWithMode(rawPath, baseCwd string, recursive bool) bool {
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		return false
+	}
+	if truncatedCommandNoteRe.MatchString(p) {
+		return true // fail closed on clipped paths
+	}
+	if decoded, isURI, bad := inboxDecodeFileURI(p); isURI {
+		if bad {
+			return true
+		}
+		p = decoded
+	}
+	p = proto.ExpandHome(p, n.home)
+	uncleaned := p
+	if !filepath.IsAbs(uncleaned) {
+		if baseCwd != "" {
+			uncleaned = inboxJoinUncleaned(baseCwd, uncleaned)
+		} else {
+			uncleaned = absPath(uncleaned)
+		}
+	}
+	clean := filepath.Clean(uncleaned)
+	candidates := inboxOriginalAndResolved(clean)
+	// Resolve symlinks on the UNCLEANED path first so symlink + ".." cannot escape lexical cleaning.
+	for _, probe := range []string{uncleaned, clean} {
+		if real, err := n.realPath(probe); err != nil {
+			if errors.Is(err, errOffLimits) || errors.Is(err, errTooManyLinks) {
+				return true
+			}
+			if real != "" && !slices.Contains(candidates, real) {
+				candidates = append(candidates, real)
+			}
+		} else if real != "" && !slices.Contains(candidates, real) {
+			candidates = append(candidates, real)
+		}
+	}
+	patterns := n.inboxAgySecretDenyPaths()
+	for _, cand := range candidates {
+		if errors.Is(n.offLimits(cand), errOffLimits) {
+			return true
+		}
+		if recursive && inboxSensitiveVirtualRoot(cand) {
+			return true
+		}
+		for _, pat := range patterns {
+			if inboxDenyPatternMatches(cand, pat) {
+				return true
+			}
+			if recursive && inboxPathIsAncestorOfPattern(cand, pat) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func inboxSensitiveVirtualRoot(candidate string) bool {
+	cand := fold(filepath.Clean(candidate))
+	return cand == "/" || cand == "/proc" || strings.HasPrefix(cand, "/proc/") || cand == "/sys" || strings.HasPrefix(cand, "/sys/")
+}
+
+func inboxPathIsAncestorOfPattern(candidate, pattern string) bool {
+	cand := fold(filepath.Clean(candidate))
+	pat := strings.ToLower(strings.TrimSpace(filepath.ToSlash(pattern)))
+	if cand == "" || pat == "" {
+		return false
+	}
+	target := strings.TrimSuffix(pat, "/**")
+	if target == "" {
+		return false
+	}
+	if cand == "/" {
+		return strings.HasPrefix(target, "/")
+	}
+	return target == cand || strings.HasPrefix(target, cand+"/")
+}
+
+func inboxDenyPatternMatches(candidate, pattern string) bool {
+	cand := fold(filepath.Clean(candidate))
+	pat := strings.ToLower(strings.TrimSpace(filepath.ToSlash(pattern)))
+	if cand == "" || pat == "" {
+		return false
+	}
+	if strings.HasSuffix(pat, "/**") {
+		dir := strings.TrimSuffix(pat, "/**")
+		return cand == dir || strings.HasPrefix(cand, dir+"/")
+	}
+	if strings.Contains(pat, "*") {
+		if path.Dir(cand) != path.Dir(pat) {
+			return false
+		}
+		matched, err := path.Match(path.Base(pat), path.Base(cand))
+		return err == nil && matched
+	}
+	return cand == pat
+}
+
+func isInboxRecursiveSearchTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "grep", "glob", "grep_search", "find_by_name", "list_dir", "search_files", "find_files", "ripgrep", "fd":
+		return true
+	}
+	return false
+}
+
+func isInboxFileOrSearchTool(toolName string) bool {
+	if isInboxRecursiveSearchTool(toolName) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "read", "write", "edit", "multiedit", "notebookedit",
+		"view_file", "read_file", "write_to_file", "write_file",
+		"replace_file_content", "multi_replace_file_content", "edit_file",
+		"delete_file", "move_file", "remove_file", "rename_file", "copy_file",
+		"notebook_edit", "view_file_outline", "view_code_item":
+		return true
+	}
+	return false
+}
+
+func inboxPatternCheck(pat string) (prefix string, denied bool) {
+	s := strings.TrimSpace(pat)
+	if s == "" {
+		return "", false
+	}
+	if truncatedCommandNoteRe.MatchString(s) {
+		return "", true
+	}
+	norm := strings.ReplaceAll(s, `\`, "/")
+	// Reject any ".." path segment anywhere in a glob pattern (e.g. "../secret.key", "*/../../secret.key", "{../a,b}").
+	for _, piece := range strings.FieldsFunc(norm, func(r rune) bool { return r == '/' || r == '{' || r == '}' || r == ',' }) {
+		if piece == ".." {
+			return "", true
+		}
+	}
+	// Reject character classes [...] containing "/" or before a "/" that could match "." (e.g. "[.][.]/secret.key").
+	for i := 0; i < len(norm); i++ {
+		if norm[i] != '[' {
+			continue
+		}
+		end := strings.IndexByte(norm[i+1:], ']')
+		if end < 0 {
+			if strings.ContainsAny(norm[i:], "./") {
+				return "", true
+			}
+			break
+		}
+		body := norm[i+1 : i+1+end]
+		after := norm[i+2+end:]
+		if strings.Contains(body, "/") {
+			return "", true
+		}
+		if strings.Contains(after, "/") && (strings.Contains(body, ".") || strings.HasPrefix(body, "^") || strings.HasPrefix(body, "!")) {
+			return "", true
+		}
+		i = i + 1 + end
+	}
+	// Reject brace expansions {...} containing path separators, "~", or ".." (e.g. "{/Users/.../secret.key,*.md}"),
+	// while preserving safe extension braces such as "**/*.{ts,tsx}".
+	braceDepth := 0
+	for i := 0; i < len(norm); i++ {
+		switch norm[i] {
+		case '{':
+			braceDepth++
+		case '}':
+			if braceDepth > 0 {
+				braceDepth--
+			}
+		default:
+			if braceDepth > 0 {
+				if norm[i] == '/' || norm[i] == '~' || (norm[i] == '.' && i+1 < len(norm) && norm[i+1] == '.') {
+					return "", true
+				}
+			}
+		}
+	}
+	if braceDepth > 0 && (strings.ContainsAny(norm, "/~") || strings.Contains(norm, "..")) {
+		return "", true
+	}
+	if !strings.ContainsAny(norm, "/") && !strings.HasPrefix(norm, "~") && !strings.HasPrefix(strings.ToLower(s), "file:") {
+		return "", false
+	}
+	if idx := strings.IndexAny(s, "*?[{"); idx >= 0 {
+		head := s[:idx]
+		if slash := strings.LastIndexAny(head, `/\`); slash >= 0 {
+			head = head[:slash+1]
+		} else if strings.TrimSpace(head) == "~" {
+			return "~", false
+		} else {
+			return "", false
+		}
+		return strings.TrimSpace(head), false
+	}
+	return s, false
+}
+
+func (n *Node) resolveInboxBaseDir(raw, fallbackBase string) ([]string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return nil, false
+	}
+	if truncatedCommandNoteRe.MatchString(p) {
+		return nil, true
+	}
+	if decoded, isURI, bad := inboxDecodeFileURI(p); isURI {
+		if bad {
+			return nil, true
+		}
+		p = decoded
+	}
+	p = proto.ExpandHome(p, n.home)
+	uncleaned := p
+	if !filepath.IsAbs(uncleaned) {
+		if strings.TrimSpace(fallbackBase) != "" {
+			uncleaned = inboxJoinUncleaned(fallbackBase, uncleaned)
+		} else {
+			uncleaned = absPath(uncleaned)
+		}
+	}
+	clean := filepath.Clean(uncleaned)
+	out := []string{uncleaned}
+	if clean != uncleaned {
+		out = append(out, clean)
+	}
+	for _, probe := range []string{uncleaned, clean} {
+		if real, err := n.realPath(probe); err != nil {
+			if errors.Is(err, errOffLimits) || errors.Is(err, errTooManyLinks) {
+				return nil, true
+			}
+			if real != "" && !slices.Contains(out, real) {
+				out = append(out, real)
+			}
+		} else if real != "" && !slices.Contains(out, real) {
+			out = append(out, real)
+		}
+	}
+	return out, false
+}
+
+func (n *Node) inboxRuntimePermissionSecretDenied(toolName string, toolInput json.RawMessage, baseCwd string) bool {
+	isBash := strings.EqualFold(strings.TrimSpace(toolName), "bash") || strings.EqualFold(strings.TrimSpace(toolName), "run_command")
+	if isBash {
+		return false
+	}
+	fileOrSearch := isInboxFileOrSearchTool(toolName)
+	recursive := isInboxRecursiveSearchTool(toolName)
+	baseDirs, badBase := n.resolveInboxBaseDir(baseCwd, "")
+	if badBase {
+		return true
+	}
+	var v any
+	if strings.TrimSpace(string(toolInput)) == "" {
+		if recursive {
+			return len(baseDirs) == 0 || n.inboxSecretPathDeniedWithMode(baseCwd, baseCwd, true)
+		}
+		return false
+	}
+	if err := json.Unmarshal(toolInput, &v); err != nil {
+		return true // fail closed on malformed tool input in inbox mode
+	}
+	var paths, cwds, patterns []string
+	if overflow := collectInboxToolPaths(v, 0, &paths, &cwds, &patterns); overflow {
+		return true // fail closed on deeply nested payloads
+	}
+	if !fileOrSearch && len(paths) == 0 && len(cwds) == 0 && len(patterns) == 0 {
+		return false
+	}
+	fallbackBase := baseCwd
+	if len(baseDirs) > 0 {
+		fallbackBase = baseDirs[0]
+	}
+	searchCwds := []string{}
+	addBase := func(dst *[]string, cand string) {
+		if cand != "" && !slices.Contains(*dst, cand) {
+			*dst = append(*dst, cand)
+		}
+	}
+	for _, c := range cwds {
+		if strings.TrimSpace(c) == "" {
+			continue
+		}
+		if n.inboxSecretPathDeniedWithMode(c, fallbackBase, recursive) {
+			return true
+		}
+		resolved, bad := n.resolveInboxBaseDir(c, fallbackBase)
+		if bad {
+			return true
+		}
+		for _, r := range resolved {
+			addBase(&searchCwds, r)
+		}
+	}
+	for _, b := range baseDirs {
+		addBase(&searchCwds, b)
+	}
+	if len(searchCwds) == 0 {
+		searchCwds = []string{""}
+	}
+	if recursive && len(paths) == 0 {
+		if len(baseDirs) == 0 && len(cwds) == 0 {
+			return true // fail closed when recursive search omits both path and cwd
+		}
+		for _, c := range searchCwds {
+			if c != "" && n.inboxSecretPathDeniedWithMode(c, fallbackBase, true) {
+				return true
+			}
+		}
+	}
+	patternBases := slices.Clone(searchCwds)
+	for _, p := range paths {
+		for _, c := range searchCwds {
+			if n.inboxSecretPathDeniedWithMode(p, c, recursive) {
+				return true
+			}
+			resolved, bad := n.resolveInboxBaseDir(p, c)
+			if bad {
+				return true
+			}
+			for _, r := range resolved {
+				addBase(&patternBases, r)
+			}
+		}
+	}
+	for _, pat := range patterns {
+		prefix, denied := inboxPatternCheck(pat)
+		if denied {
+			return true
+		}
+		if prefix != "" {
+			for _, b := range patternBases {
+				if n.inboxSecretPathDeniedWithMode(prefix, b, true) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func appendInboxStringOrSlice(val any, out *[]string) bool {
+	switch x := val.(type) {
+	case string:
+		if strings.TrimSpace(x) != "" {
+			*out = append(*out, x)
+		}
+		return true
+	case []any:
+		allStrings := true
+		for _, item := range x {
+			if s, ok := item.(string); ok {
+				if strings.TrimSpace(s) != "" {
+					*out = append(*out, s)
+				}
+			} else {
+				allStrings = false
+			}
+		}
+		return allStrings
+	}
+	return false
+}
+
+func collectInboxToolPaths(v any, depth int, paths, cwds, patterns *[]string) bool {
+	if depth > 8 {
+		return true
+	}
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			switch strings.ReplaceAll(strings.ToLower(k), "_", "") {
+			case "filepath", "filepaths", "notebookpath", "path", "paths", "absolutepath", "targetfile",
+				"directorypath", "directories", "searchpath", "searchpaths", "searchdirectory",
+				"source", "destination", "target", "targets",
+				"filename", "file", "files", "dir", "directory", "uri", "fileuri",
+				"root", "rootdir", "rootpath":
+				if !appendInboxStringOrSlice(val, paths) {
+					if collectInboxToolPaths(val, depth+1, paths, cwds, patterns) {
+						return true
+					}
+				}
+			case "cwd", "workdir", "workingdirectory":
+				if !appendInboxStringOrSlice(val, cwds) {
+					if collectInboxToolPaths(val, depth+1, paths, cwds, patterns) {
+						return true
+					}
+				}
+			case "pattern", "glob", "include":
+				if !appendInboxStringOrSlice(val, patterns) {
+					if collectInboxToolPaths(val, depth+1, paths, cwds, patterns) {
+						return true
+					}
+				}
+			default:
+				if collectInboxToolPaths(val, depth+1, paths, cwds, patterns) {
+					return true
+				}
+			}
+		}
+	case []any:
+		for _, item := range x {
+			if collectInboxToolPaths(item, depth+1, paths, cwds, patterns) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // inboxOriginalAndResolved includes a missing path's physical form too: EvalSymlinks resolves its deepest existing

@@ -49,6 +49,7 @@ type agyBridge struct {
 	cancel     context.CancelFunc
 	done       chan struct{}
 	instance   string
+	pid        int
 	draining   string // instance currently draining before a binary/companion upgrade
 	bin        string
 	wakeCh     chan struct{}
@@ -154,6 +155,12 @@ func (rh *RuntimeHost) builtinAgyInstance() string {
 	rh.agy.mu.Lock()
 	defer rh.agy.mu.Unlock()
 	return rh.agy.instance
+}
+
+func (rh *RuntimeHost) builtinAgyPID() int {
+	rh.agy.mu.Lock()
+	defer rh.agy.mu.Unlock()
+	return rh.agy.pid
 }
 
 func (rh *RuntimeHost) builtinAgyExecutable() string {
@@ -388,9 +395,10 @@ func (rh *RuntimeHost) agyBridgeLoop(ctx context.Context, done chan struct{}, wa
 }
 
 func (rh *RuntimeHost) runAgyBridge(ctx context.Context, agyBin string, wake <-chan struct{}) (bool, error) {
-	instance := fmt.Sprintf("builtin-agy-%d-%d", os.Getpid(), agyInstanceSeq.Add(1))
+	instance := fmt.Sprintf("builtin-agy-%d-%d-%s", os.Getpid(), agyInstanceSeq.Add(1), randHex(8))
 	rh.agy.mu.Lock()
 	rh.agy.instance = instance
+	rh.agy.pid = 0
 	rh.agy.bin = agyBin
 	rh.agy.mu.Unlock()
 	defer func() {
@@ -398,6 +406,7 @@ func (rh *RuntimeHost) runAgyBridge(ctx context.Context, agyBin string, wake <-c
 		rh.agy.mu.Lock()
 		if rh.agy.instance == instance {
 			rh.agy.instance = ""
+			rh.agy.pid = 0
 			rh.agy.bin = ""
 		}
 		rh.agy.mu.Unlock()
@@ -422,6 +431,11 @@ func (rh *RuntimeHost) runAgyBridge(ctx context.Context, agyBin string, wake <-c
 	if err := cmd.Start(); err != nil {
 		return false, fmt.Errorf("start: %w", err)
 	}
+	rh.agy.mu.Lock()
+	if rh.agy.instance == instance {
+		rh.agy.pid = cmd.Process.Pid
+	}
+	rh.agy.mu.Unlock()
 	rh.logger.Printf("agy runtime: running (pid %d, agy %s)", cmd.Process.Pid, agyBin)
 	logged := make(chan struct{})
 	go func() {
