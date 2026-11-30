@@ -59,22 +59,23 @@ type quickMeta struct {
 	// session's first when no nearer one is).
 	lastPromptAt time.Time
 	// doing / doingAt: what the agent's latest tool call does, when no text came after it (transcript.Activity).
-	doing       string
-	doingAt     time.Time
-	tool        string // the name of that call (transcript.Meta.LastTool)
-	wake        bool   // the latest turn was a background task waking the agent
-	readAt      time.Time
-	mode        string
-	modeAt      time.Time
-	effort      string
-	effortAt    time.Time
-	modelAt     time.Time
-	version     string
-	versionAt   time.Time // when the line that said version was written: a resumed process has written none yet
-	ultracode   *bool
-	ultracodeAt time.Time
-	speed       transcript.SpeedObservation
-	sandbox     string // Codex: the turn's sandbox, which with mode (its approval policy) gives the app's mode back
+	doing        string
+	doingAt      time.Time
+	tool         string // the name of that call (transcript.Meta.LastTool)
+	wake         bool   // the latest turn was a background task waking the agent
+	readAt       time.Time
+	mode         string
+	modeAt       time.Time
+	modeFromHead bool
+	effort       string
+	effortAt     time.Time
+	modelAt      time.Time
+	version      string
+	versionAt    time.Time // when the line that said version was written: a resumed process has written none yet
+	ultracode    *bool
+	ultracodeAt  time.Time
+	speed        transcript.SpeedObservation
+	sandbox      string // Codex: the turn's sandbox, which with mode (its approval policy) gives the app's mode back
 	// contextTokens / contextWindow: the latest reply's input tokens and, for Codex, the window its rollout records
 	// (transcript.Meta; Session.ContextTokens / ContextWindow, #2430). Carried over from the last read when the tail
 	// holds no reply (one huge line can fill it).
@@ -458,6 +459,7 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 		// The tail names no mode: the latest one before it, the session's first when none nearer is known.
 		if m.mode, m.modeAt, m.sandbox = before.mode, before.modeAt, before.sandbox; m.mode == "" && m.sandbox == "" {
 			m.mode, m.modeAt, m.sandbox = head.PermissionMode, head.ModeAt, head.CodexSandbox
+			m.modeFromHead = m.mode != ""
 		}
 	}
 	m.speed = tm.Speed
@@ -533,6 +535,7 @@ func transcriptHead(f *os.File) (head transcript.Meta, start string) {
 	for {
 		for _, line := range bytes.Split(buf[:nr], []byte("\n")) {
 			if bytes.Contains(line, []byte(`"cwd"`)) || bytes.Contains(line, []byte(`"type":"user"`)) ||
+				bytes.Contains(line, []byte(`"type":"permission-mode"`)) ||
 				bytes.Contains(line, []byte(`"type":"UserMessage"`)) { // Codex rollouts: session_meta, then the first prompt
 				transcript.ParseLine(0, line, &head)
 				if start == "" {
@@ -564,6 +567,16 @@ func quickLine(line []byte, tm *transcript.Meta, tail *transcript.Tail) {
 		ts := lineTime(line)
 		if ts.After(tm.LastActivity) {
 			tm.LastActivity = ts
+		}
+		if mode, modeTS, ok := transcript.TopLevelPermissionMode(line); ok {
+			tm.PermissionMode = mode
+			if !modeTS.IsZero() {
+				tm.ModeAt = modeTS
+			} else if !ts.IsZero() {
+				tm.ModeAt = ts
+			} else {
+				tm.ModeAt = tm.Updated
+			}
 		}
 		if !bytes.Contains(line, []byte(`"tool_result"`)) {
 			tm.LastTool = nil // a long prompt: a new turn
@@ -724,4 +737,65 @@ func promptTitle(first string) string {
 		r = append(r[:40], '…')
 	}
 	return string(r)
+}
+
+const (
+	permissionModeScanReach int64 = 64 << 20
+	permissionModeScanChunk int64 = 512 << 10
+	permissionModeMaxLine         = 16 << 20
+)
+
+// lastTranscriptPermissionMode scans backwards from EOF (bounded by permissionModeScanReach)
+// for the newest non-sidechain user or permission-mode record carrying a top-level permissionMode.
+// Used when long turns (e.g. ultracode workflows / request blobs) push the last prompt past lookBackReach.
+func lastTranscriptPermissionMode(path string, size int64) (string, time.Time) {
+	if path == "" || size <= 0 {
+		return "", time.Time{}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", time.Time{}
+	}
+	defer f.Close()
+	floor := max(size-permissionModeScanReach, 0)
+	buf := make([]byte, permissionModeScanChunk)
+	var carry []byte
+	for end := size; end > floor; {
+		start := max(end-permissionModeScanChunk, floor)
+		chunk := buf[:end-start]
+		n, err := f.ReadAt(chunk, start)
+		if err != nil && n < len(chunk) {
+			break
+		}
+		chunk = chunk[:n]
+		lines := bytes.Split(chunk, []byte("\n"))
+		if len(carry) > 0 && len(lines) > 0 {
+			last := len(lines) - 1
+			if len(lines[last])+len(carry) <= permissionModeMaxLine {
+				joined := make([]byte, len(lines[last])+len(carry))
+				copy(joined, lines[last])
+				copy(joined[len(lines[last]):], carry)
+				lines[last] = joined
+			} else {
+				lines[last] = nil
+			}
+			carry = nil
+		}
+		firstComplete := 0
+		if start > 0 {
+			firstComplete = 1
+		}
+		for i := len(lines) - 1; i >= firstComplete; i-- {
+			if mode, ts, ok := transcript.TopLevelPermissionMode(lines[i]); ok {
+				return mode, ts
+			}
+		}
+		if start > 0 && len(lines) > 0 && len(lines[0]) <= permissionModeMaxLine {
+			carry = append(carry[:0], lines[0]...)
+		} else {
+			carry = nil
+		}
+		end = start
+	}
+	return "", time.Time{}
 }

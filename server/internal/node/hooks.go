@@ -316,7 +316,13 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			break
 		}
 		if a2aScoped {
-			sid, assistant = n.a2aCaller(c, req, sid)
+			// Pass the caller's explicit session claim (not the pane guess from mcpCaller)
+			// so a live Claude process's sessions/<pid>.json wins over a stale pane binding.
+			claimed := session
+			if claimed == "" && !assistant && req.CodexThreadID != "" {
+				claimed = sid
+			}
+			sid, assistant = n.a2aCaller(c, req, claimed)
 			if sid == "" {
 				msg := "A2A requires a verified local session"
 				if isOnePasswordReadTool(req.Name) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -123,6 +124,124 @@ type skippedFrame struct {
 	hasData       bool
 	isToolResult  bool
 	pendingImages int64
+}
+
+// TopLevelPermissionMode extracts the top-level permissionMode and timestamp of a non-sidechain
+// Claude transcript user or permission-mode record without full JSON decoding. Nested strings
+// (such as message text or tool_result output) are skipped so payload text cannot spoof a mode.
+func TopLevelPermissionMode(line []byte) (string, time.Time, bool) {
+	if !bytes.Contains(line, []byte(`"permissionMode"`)) {
+		return "", time.Time{}, false
+	}
+	i := skipJSONSpace(line, 0)
+	if i >= len(line) || line[i] != '{' {
+		return "", time.Time{}, false
+	}
+	i++
+	var typ, mode string
+	var tsRaw []byte
+	sidechain := false
+	for {
+		i = skipJSONSpace(line, i)
+		if i >= len(line) {
+			return "", time.Time{}, false
+		}
+		if line[i] == '}' {
+			break
+		}
+		if line[i] == ',' {
+			i++
+			continue
+		}
+		if line[i] != '"' {
+			return "", time.Time{}, false
+		}
+		keyEnd := fastJSONStringEnd(line, i)
+		if keyEnd < 0 {
+			return "", time.Time{}, false
+		}
+		key := line[i+1 : keyEnd]
+		i = skipJSONSpace(line, keyEnd+1)
+		if i >= len(line) || line[i] != ':' {
+			return "", time.Time{}, false
+		}
+		i = skipJSONSpace(line, i+1)
+		if i >= len(line) {
+			return "", time.Time{}, false
+		}
+		switch line[i] {
+		case '"':
+			valEnd := fastJSONStringEnd(line, i)
+			if valEnd < 0 {
+				return "", time.Time{}, false
+			}
+			val := line[i+1 : valEnd]
+			switch {
+			case bytes.Equal(key, []byte("type")):
+				typ = decodeJSONSimpleString(line[i:valEnd+1], val)
+			case bytes.Equal(key, []byte("permissionMode")):
+				mode = decodeJSONSimpleString(line[i:valEnd+1], val)
+			case bytes.Equal(key, []byte("timestamp")):
+				tsRaw = val
+			}
+			i = valEnd + 1
+		case '{', '[':
+			next := skipJSONComposite(line, i)
+			if next < 0 {
+				return "", time.Time{}, false
+			}
+			i = next
+		default:
+			start := i
+			for i < len(line) && line[i] != ',' && line[i] != '}' && line[i] != ' ' && line[i] != '\t' && line[i] != '\n' && line[i] != '\r' {
+				i++
+			}
+			if bytes.Equal(key, []byte("isSidechain")) && bytes.Equal(line[start:i], []byte("true")) {
+				sidechain = true
+			}
+		}
+	}
+	if sidechain || mode == "" || (typ != "user" && typ != "permission-mode") {
+		return "", time.Time{}, false
+	}
+	var ts time.Time
+	if len(tsRaw) > 0 {
+		ts, _ = time.Parse(time.RFC3339Nano, string(tsRaw))
+	}
+	return mode, ts, true
+}
+
+func decodeJSONSimpleString(raw, inner []byte) string {
+	if bytes.IndexByte(inner, '\\') < 0 {
+		return string(inner)
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return ""
+}
+
+func skipJSONComposite(line []byte, start int) int {
+	depth := 0
+	for i := start; i < len(line); i++ {
+		switch line[i] {
+		case '"':
+			end := fastJSONStringEnd(line, i)
+			if end < 0 {
+				return -1
+			}
+			i = end
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
 }
 
 // fastJSONStringEnd finds the closing quote of the JSON string starting at line[start] == '"',

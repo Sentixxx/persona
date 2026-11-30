@@ -103,10 +103,16 @@ To start a new cross-machine or cross-harness subagent, provide the target
 as Claude launching Codex) and `cwd`, with an optional `launcher` and optional
 `permission_mode`. New launches default to `plan`. Requesting any mode above
 `plan` (`default`, `acceptEdits`, `auto`, `bypassPermissions`) requires live
-source-node permission attestation bound to the calling request (cached session
-snapshots are never trusted, and unmapped modes fail closed): `prompting`
-attestation allows at most `default`, while `bypass` attestation allows any
-supported mode. Launching subagents is enabled by default on the manager's
+permission evidence captured by the calling session's node at call time (cached
+session snapshots are never trusted, and unmapped modes fail closed): a session
+running with interactive approval prompts allows at most `default`, while a
+full-access (`bypassPermissions`) session allows any supported mode. On Claude
+Code, the node reads the caller's live terminal footer (tmux, herdr, Orca, or
+Tern), fresh transcript records (including large user prompts and long turns),
+process arguments (`--permission-mode` / `--dangerously-skip-permissions`), and
+effective settings (`--settings` and `permissions.defaultMode`), looking up the
+caller's `CLAUDE_CONFIG_DIR` directly from its process environment so alias and
+wrapper launchers work immediately. Launching subagents is enabled by default on the manager's
 confirmed personal computers, using the manager's Agent model (or the Agent
 preset named below) and existing depth (1) and concurrency
 (`agents.dispatch.max_active`, default 3) limits. Set

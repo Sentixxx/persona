@@ -311,7 +311,11 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 	if slices.Contains(callerTools, req.Name) {
 		session, assistant := n.cliAgentCaller(req), false
 		if assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || strings.HasPrefix(req.Name, "resource_") {
-			session, assistant = n.a2aCaller(c, req, session)
+			claimed := req.SessionID
+			if claimed == "" && req.CodexThreadID != "" {
+				claimed = session
+			}
+			session, assistant = n.a2aCaller(c, req, claimed)
 			if session == "" {
 				msg := "A2A requires a verified local session"
 				if isOnePasswordReadTool(req.Name) {
@@ -332,6 +336,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": session,
 				"assistant": assistant, "guest": n.guestOf(session) != nil}
 			n.putMCPCallerCwd(c, params, session)
+			n.putSourcePermission(c, params, session, req.Name, req.Args)
 			if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
 				return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 			}
@@ -441,6 +446,17 @@ func (n *Node) a2aAgentCallerOf(pid int, parent func(int) (int, error), req sock
 			return id
 		}
 		return ""
+	}
+	// Prefer a verified live Claude process in the caller's lineage over a pane
+	// binding: a pane can be stale after /clear or host a nested Claude process,
+	// and sourcePermission attributes permissions to the nearest live Claude PID.
+	for _, ancestor := range line {
+		if c, ok := n.liveClaudeForPID(ancestor); ok {
+			if (claimed == "" || claimed == c.SessionID) && !n.isAssistantSession(c.SessionID) {
+				return c.SessionID
+			}
+			return ""
+		}
 	}
 	for _, ancestor := range line {
 		if id := n.verifiedPaneAncestor(ancestor, req.Pane, claimed); id != "" {

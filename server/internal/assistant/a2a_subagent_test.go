@@ -499,13 +499,29 @@ func TestA2ASendNodeRequestLiveSourcePermission(t *testing.T) {
 
 	argsEdit := map[string]any{"machine_id": "box", "cwd": "/code/app", "permission_mode": "acceptEdits", "message_id": "m-nr-1", "text": "Edit."}
 	rawEdit, _ := json.Marshal(argsEdit)
-	// Missing proof fails closed.
+	// Missing proof fails closed with plain-language guidance (no internal attestation jargon).
 	if res := call(argsEdit, proto.SourcePermission{}); !res.IsError {
 		t.Fatalf("missing attestation allowed acceptEdits: %s", resultText(res))
+	} else {
+		msg := resultText(res)
+		if strings.Contains(msg, "source-node") || strings.Contains(msg, "attestation") {
+			t.Fatalf("unattested refusal leaked internal jargon: %s", msg)
+		}
+		if !strings.Contains(msg, "plan") || !strings.Contains(msg, "bypassPermissions") {
+			t.Fatalf("unattested refusal missing plain-language next steps: %s", msg)
+		}
 	}
-	// Prompting proof rejects acceptEdits...
+	// Prompting proof rejects acceptEdits with plain-language current-permission explanation...
 	if res := call(argsEdit, testSourcePermission(parent.Ref.Session, "a2a_send", rawEdit, "prompting")); !res.IsError {
 		t.Fatalf("prompting attestation allowed acceptEdits: %s", resultText(res))
+	} else {
+		msg := resultText(res)
+		if strings.Contains(msg, "source-node") || strings.Contains(msg, "attestation") || strings.Contains(msg, "permission class") {
+			t.Fatalf("prompting refusal leaked internal jargon: %s", msg)
+		}
+		if !strings.Contains(msg, "approval prompts") || !strings.Contains(msg, "bypassPermissions") {
+			t.Fatalf("prompting refusal missing current-permission and next-step guidance: %s", msg)
+		}
 	}
 	// ...and accepts default.
 	argsDef := map[string]any{"machine_id": "box", "cwd": "/code/app", "permission_mode": "default", "message_id": "m-nr-2", "text": "Check."}
@@ -513,9 +529,14 @@ func TestA2ASendNodeRequestLiveSourcePermission(t *testing.T) {
 	if res := call(argsDef, testSourcePermission(parent.Ref.Session, "a2a_send", rawDef, "prompting")); res.IsError {
 		t.Fatalf("prompting attestation rejected default: %s", resultText(res))
 	}
-	// Bypass proof accepts acceptEdits.
+	// Bypass proof accepts acceptEdits and bypassPermissions (including launcher=agy).
 	if res := call(argsEdit, testSourcePermission(parent.Ref.Session, "a2a_send", rawEdit, "bypass")); res.IsError {
 		t.Fatalf("bypass attestation rejected acceptEdits: %s", resultText(res))
+	}
+	argsAgyBypass := map[string]any{"machine_id": "box", "cwd": "/code/app", "launcher": "agy", "permission_mode": "bypassPermissions", "wake": false, "message_id": "m-nr-agy-bypass", "text": "Check."}
+	rawAgyBypass, _ := json.Marshal(argsAgyBypass)
+	if res := call(argsAgyBypass, testSourcePermission(parent.Ref.Session, "a2a_send", rawAgyBypass, "bypass")); res.IsError {
+		t.Fatalf("bypass attestation rejected agy bypassPermissions launch: %s", resultText(res))
 	}
 	// Mismatched digest fails closed.
 	wrongDigest := testSourcePermission(parent.Ref.Session, "a2a_send", json.RawMessage(`{}`), "bypass")

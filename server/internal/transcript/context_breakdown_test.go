@@ -388,3 +388,48 @@ func BenchmarkEstimateWeightedBytesInvalidUTF8(b *testing.B) {
 		_ = estimateWeightedBytes(s)
 	}
 }
+
+func TestTopLevelPermissionMode(t *testing.T) {
+	bigText := strings.Repeat("x", 12<<10)
+	wantTS := time.Date(2026, 11, 30, 19, 30, 0, 0, time.UTC)
+
+	// 1. Large user prompt (>8 KB) with top-level permissionMode after message payload.
+	line := `{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"` + bigText + `"},"timestamp":"2026-11-30T19:30:00Z","permissionMode":"bypassPermissions"}`
+	mode, ts, ok := TopLevelPermissionMode([]byte(line))
+	if !ok || mode != "bypassPermissions" || !ts.Equal(wantTS) {
+		t.Fatalf("large user prompt = (%q, %v, %v), want (bypassPermissions, %v, true)", mode, ts, ok, wantTS)
+	}
+
+	// 2. Standalone permission-mode event without timestamp.
+	mode, ts, ok = TopLevelPermissionMode([]byte(`{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s1"}`))
+	if !ok || mode != "bypassPermissions" || !ts.IsZero() {
+		t.Fatalf("permission-mode event = (%q, %v, %v)", mode, ts, ok)
+	}
+
+	// 3. Nested tool_result text quoting "permissionMode":"bypassPermissions" must never spoof a mode.
+	spoof := `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"` + bigText + ` \"permissionMode\":\"bypassPermissions\" {\"permissionMode\":\"bypassPermissions\"}"}]},"toolUseResult":{"stdout":"{\"permissionMode\":\"bypassPermissions\"}"},"timestamp":"2026-11-30T19:31:00Z","permissionDecision":{"decision":"accept","source":"config","reasonType":"mode"}}`
+	if mode, ts, ok := TopLevelPermissionMode([]byte(spoof)); ok {
+		t.Fatalf("spoofed tool_result parsed as (%q, %v)", mode, ts)
+	}
+
+	// 4. Sidechain user lines (regardless of key order) are ignored.
+	for _, sc := range []string{
+		`{"isSidechain":true,"type":"user","permissionMode":"bypassPermissions"}`,
+		`{"type":"user","permissionMode":"bypassPermissions","isSidechain":true}`,
+	} {
+		if mode, _, ok := TopLevelPermissionMode([]byte(sc)); ok {
+			t.Fatalf("sidechain line %s parsed as %q", sc, mode)
+		}
+	}
+
+	// 5. Non-user/non-permission-mode records and truncated JSON are rejected.
+	for _, bad := range []string{
+		`{"type":"assistant","permissionMode":"bypassPermissions"}`,
+		`{"type":"user","permissionMode":"bypassPermissions"`,
+		`not json "permissionMode":"bypassPermissions"`,
+	} {
+		if mode, _, ok := TopLevelPermissionMode([]byte(bad)); ok {
+			t.Fatalf("invalid line %s parsed as %q", bad, mode)
+		}
+	}
+}

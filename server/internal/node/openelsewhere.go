@@ -125,6 +125,51 @@ func (n *Node) liveClaudes() []claudeProc {
 	return out
 }
 
+// liveClaudeForPID locates and verifies a single live Claude process's sessions/<pid>.json,
+// checking pid's own CLAUDE_CONFIG_DIR first (so alias/wrapper launchers with custom config
+// directories or non-claude binary names work immediately without waiting for the 30s scan),
+// then known config directories and the default directory.
+func (n *Node) liveClaudeForPID(pid int) (claudeProc, bool) {
+	if pid <= 0 {
+		return claudeProc{}, false
+	}
+	name := filepath.Join("sessions", strconv.Itoa(pid)+".json")
+	var dirs []string
+	if n.sessionScope != nil {
+		dirs = []string{n.sessionScope.claude}
+	} else {
+		if dir := n.procConfigDirOf(pid); dir != "" {
+			dirs = append(dirs, dir)
+		}
+		dirs = append(dirs, n.existingClaudeDirs()...)
+		if def := n.defaultClaudeDir(); def != "" {
+			dirs = append(dirs, def)
+		}
+	}
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		f := n.claudeSessionFileIn(dir, name)
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		st, err := os.Stat(f)
+		if err != nil || st.Size() > claudeFileMaxBytes {
+			continue
+		}
+		c, ok := n.cfiles.parse(f, st)
+		if !ok || c.Spare || c.SessionID == "" {
+			continue
+		}
+		c.pid, c.dir = pid, filepath.Dir(f)
+		if !sameProcess(pid, claudeFileStart(c.ProcStart)) {
+			continue
+		}
+		return c, true
+	}
+	return claudeProc{}, false
+}
+
 // Where a claude outside Persona's panes has a session open: the open_elsewhere refusal's `where`, which the hub says
 // in the app's language (apierr openElsewhereKeys, rpc-errors.open_elsewhere_*), and its words here.
 const (

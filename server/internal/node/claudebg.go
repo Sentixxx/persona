@@ -516,14 +516,130 @@ func peerSessionClassAt(ctx context.Context, n *Node, c claudeProc, id string) s
 	return permissionClass(mode)
 }
 
-// peerSessionModeAt reads the current permission mode. A readable external tmux footer is the freshest mode:
-// shift+tab changes it before Claude writes the transcript. A visible composer without a recognized mode is prompting:
-// bypass and plan keep their indicators when a draft or dialog hides default's hint. Without live evidence, read the newest
-// transcript copy in claude c's own config directory, bypassing the ordinary metadata cache.
+// liveClaudePane returns a readable terminal pane hosting claude process c (external tmux or a
+// Persona-managed herdr/Orca/Tern pane whose host can capture its screen), or "" when none is readable.
+// For Persona-managed panes, only an interactive CLI Claude that owns the pane (not a nested child
+// process inheriting HERDR_PANE / ORCA_PANE from a more privileged parent) may read that pane's TUI.
+func (n *Node) liveClaudePane(c claudeProc, id string) string {
+	if pane := outsidePane(c); pane != "" {
+		return pane
+	}
+	if n == nil || n.hosts == nil || c.Entrypoint != "cli" {
+		return ""
+	}
+	canRead := func(pane string) bool {
+		if pane == "" {
+			return false
+		}
+		h, _ := n.hosts.Pane(pane)
+		return h != nil && drivesScreen(h)
+	}
+	paneOwnedBy := func(pane string) bool {
+		if a, ok := n.agent(id); ok && a.Agent == "claude" && a.PaneID == pane {
+			return true
+		}
+		if owner := n.paneCaller(pane); owner == id {
+			return true
+		} else if owner != "" {
+			n.mu.Lock()
+			pid := n.panePIDs[pane].pid
+			n.mu.Unlock()
+			return c.pid > 0 && pid == c.pid
+		}
+		return true
+	}
+	if c.pid > 0 {
+		if panes := n.panesOfPID(c.pid); len(panes) > 0 {
+			for _, pane := range panes {
+				if canRead(pane) && paneOwnedBy(pane) {
+					return pane
+				}
+			}
+		}
+	}
+	if a, ok := n.agent(id); ok && a.Agent == "claude" && canRead(a.PaneID) {
+		return a.PaneID
+	}
+	return ""
+}
+
+// claudeSettingsDefaultMode reads permissions.defaultMode from Claude Code's effective settings
+// hierarchy (managed settings, --settings in argv, project local/shared settings, and configDir's
+// settings.json), returning only a known permission mode or "" and respecting disableBypassPermissionsMode.
+func claudeSettingsDefaultMode(args []string, cwd, configDir, home string) string {
+	var files []string
+	files = append(files, claudeManagedSettingsFiles()...)
+	for _, dirs := range [][]string{claudeManagedSettingsDirs, claudeLinuxManagedSettingsDirs} {
+		for _, d := range dirs {
+			if ents, err := os.ReadDir(d); err == nil {
+				for _, e := range ents {
+					if strings.HasSuffix(e.Name(), ".json") {
+						files = append(files, filepath.Join(d, e.Name()))
+					}
+				}
+			}
+		}
+	}
+	if s := settingsArg(args); s != "" {
+		files = append(files, s)
+	}
+	if cwd != "" {
+		files = append(files, filepath.Join(cwd, ".claude", "settings.local.json"), filepath.Join(cwd, ".claude", "settings.json"))
+	}
+	if configDir != "" {
+		files = append(files, filepath.Join(configDir, "settings.json"))
+	}
+	mode := ""
+	bypassDisabled := false
+	for _, f := range files {
+		s, err := readLauncherSettings(f, cwd, home)
+		if err != nil {
+			continue
+		}
+		perms, _ := s["permissions"].(map[string]any)
+		if perms == nil {
+			continue
+		}
+		if disable, _ := perms["disableBypassPermissionsMode"].(string); strings.TrimSpace(disable) == "disable" {
+			bypassDisabled = true
+		}
+		if mode == "" {
+			if m, _ := perms["defaultMode"].(string); m != "" {
+				m = strings.TrimSpace(m)
+				if slices.Contains(permissionModes, m) {
+					mode = m
+				}
+			}
+		}
+	}
+	if mode == proto.ModeBypass && bypassDisabled {
+		return ""
+	}
+	return mode
+}
+
+// peerSessionModeAt reads the current permission mode. A readable live terminal footer
+// (external tmux or Persona-managed herdr/Orca/Tern pane) is the freshest mode: shift+tab
+// changes it before Claude writes the transcript. A visible composer without a recognized mode
+// is prompting: bypass and plan keep their indicators when a draft or dialog hides default's
+// hint. Without live evidence, read the newest transcript copy in claude c's own config directory,
+// bypassing the ordinary metadata cache (scanning past lookBackReach when a long turn pushed the
+// last prompt out of the 8 MB window). When neither live screen nor the current process's
+// transcript names a mode, inspect the live process's argv (--permission-mode /
+// --dangerously-skip-permissions) and effective settings permissions.defaultMode.
 func peerSessionModeAt(ctx context.Context, n *Node, c claudeProc, id string) string {
 	mode := ""
-	if pane := outsidePane(c); pane != "" {
-		if text, err := n.readPane(ctx, pane, "visible", 60); err == nil {
+	if pane := n.liveClaudePane(c, id); pane != "" {
+		readCtx := ctx
+		var cancel context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			readCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		}
+		text, err := n.readPane(readCtx, pane, "visible", 60)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
 			mode = tuiMode(text)
 			if mode == "" && tuiPromptingScreen(text) {
 				return "default"
@@ -531,7 +647,8 @@ func peerSessionModeAt(ctx context.Context, n *Node, c claudeProc, id string) st
 		}
 	}
 	if mode == "" {
-		matches, _ := filepath.Glob(filepath.Join(filepath.Dir(c.dir), "projects", "*", id+".jsonl"))
+		configDir := filepath.Dir(c.dir)
+		matches, _ := filepath.Glob(filepath.Join(literalGlobPath(configDir), "projects", "*", id+".jsonl"))
 		var path string
 		var newest os.FileInfo
 		for _, m := range matches {
@@ -542,12 +659,19 @@ func peerSessionModeAt(ctx context.Context, n *Node, c claudeProc, id string) st
 		var m quickMeta
 		if newest != nil {
 			m = n.metaNow(path, newest)
+			if m.mode == "" || m.modeFromHead {
+				if scanned, scannedAt := lastTranscriptPermissionMode(path, newest.Size()); scanned != "" {
+					m.mode, m.modeAt = scanned, scannedAt
+				}
+			}
 		}
 		mode = m.mode
-		if c.pid > 0 && c.StartedAt > 0 && (mode == "" || (!m.modeAt.IsZero() && m.modeAt.UnixMilli() < c.StartedAt)) {
+		if c.pid > 0 && (mode == "" || (c.StartedAt > 0 && !m.modeAt.IsZero() && m.modeAt.UnixMilli() < c.StartedAt)) {
 			if args, err := processArgv(c.pid); err == nil {
 				if argMode := argsPermissionMode(args); argMode != "" {
 					mode = argMode
+				} else if cfgMode := claudeSettingsDefaultMode(args, c.Cwd, configDir, n.home); cfgMode != "" {
+					mode = cfgMode
 				}
 			}
 		}

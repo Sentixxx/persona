@@ -80,20 +80,37 @@ func argsCanBypass(args []string) bool {
 	return false
 }
 
-// argsPermissionMode returns the explicit --permission-mode passed before "--" in a claude process's arguments, or "".
+// argsPermissionMode returns the starting permission mode passed before "--" in a claude process's arguments, or "".
+// Explicit --permission-mode takes precedence over --dangerously-skip-permissions; --allow-dangerously-skip-permissions
+// only enables bypass in the shift+tab cycle and does not imply starting in bypassPermissions.
 func argsPermissionMode(args []string) string {
 	mode := ""
+	skip := false
 	for i, a := range args {
 		switch {
 		case a == "--":
-			return mode
+			if mode != "" {
+				return mode
+			}
+			if skip {
+				return proto.ModeBypass
+			}
+			return ""
+		case a == "--dangerously-skip-permissions":
+			skip = true
 		case strings.HasPrefix(a, "--permission-mode="):
 			mode = strings.TrimPrefix(a, "--permission-mode=")
 		case a == "--permission-mode" && i+1 < len(args):
 			mode = args[i+1]
 		}
 	}
-	return mode
+	if mode != "" {
+		return mode
+	}
+	if skip {
+		return proto.ModeBypass
+	}
+	return ""
 }
 
 // sessionModes is a mode / effort the app set, with when, until the transcript catches up.

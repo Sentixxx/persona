@@ -446,7 +446,7 @@ func (s *Service) a2aLaunchPermissionMode(ctx context.Context, caller a2aRef, re
 	}
 	proof := devicewire.SourcePermissionFrom(ctx)
 	if !proof.Valid() || proof.Session != caller.Session {
-		return "", fmt.Errorf("%w: permission_mode %q requires live source-node permission attestation; omit permission_mode or use \"plan\"", errA2AInvalid, requested)
+		return "", fmt.Errorf("%w: cannot start a subagent with permission_mode %q because this session is currently in read-only (plan) mode or its current permission level could not be verified; a subagent cannot have higher permissions than its caller. Omit permission_mode or use \"plan\", or switch this session to full access (bypassPermissions) and retry to start a full-access subagent", errA2AInvalid, requested)
 	}
 	maxRank := -1
 	switch proof.Class {
@@ -456,7 +456,10 @@ func (s *Service) a2aLaunchPermissionMode(ctx context.Context, caller a2aRef, re
 		maxRank = 4 // "bypassPermissions"
 	}
 	if reqRank > maxRank {
-		return "", fmt.Errorf("%w: requested permission_mode %q exceeds live source permission class %q", errA2AInvalid, requested, proof.Class)
+		if proof.Class == "prompting" {
+			return "", fmt.Errorf("%w: cannot start a subagent with permission_mode %q because this session currently runs with approval prompts (not full access); a subagent cannot have higher permissions than its caller. Use permission_mode \"default\" or \"plan\" (or omit permission_mode), or switch this session to full access (bypassPermissions) first to start a full-access subagent", errA2AInvalid, requested)
+		}
+		return "", fmt.Errorf("%w: cannot start a subagent with permission_mode %q because this session's current permission level does not permit it; a subagent cannot have higher permissions than its caller. Omit permission_mode or use \"plan\", or switch this session to full access (bypassPermissions) first", errA2AInvalid, requested)
 	}
 	return requested, nil
 }

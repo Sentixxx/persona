@@ -52,6 +52,7 @@ type claudeDirs struct {
 	scan             func() map[int]procEnv
 	scanChecked      func() (map[int]procEnv, bool)
 	scanCheckedFresh func() (map[int]procEnv, bool) // a test seam for the forced expiration scan
+	procEnv          func(int) (string, error)      // optional test seam for per-PID environment lookup
 
 	// runs: session a live claude runs -> that claude, when the scan read its command line (offlauncher.go).
 	runs map[string]claudeRun
@@ -409,10 +410,44 @@ func (n *Node) globProjects(pattern ...string) []string {
 	return out
 }
 
+// procConfigDirOf returns CLAUDE_CONFIG_DIR from pid's own environment when readable,
+// falling back to the cached byPID map. Isolated test nodes without cdirs or with a stubbed
+// process scan skip real host environment reads unless cdirs.procEnv is explicitly configured.
+func (n *Node) procConfigDirOf(pid int) string {
+	if pid <= 0 || n.sessionScope != nil || n.cdirs == nil {
+		return ""
+	}
+	d := n.cdirs
+	d.mu.Lock()
+	cached := d.byPID[pid]
+	customEnv := d.procEnv
+	stubbedScan := d.scan != nil
+	d.mu.Unlock()
+	readEnv := readProcEnviron
+	if customEnv != nil {
+		readEnv = customEnv
+	} else if stubbedScan {
+		return cached
+	}
+	if env, err := readEnv(pid); err == nil {
+		if pe := parseProcEnv(env); pe.ConfigDir != "" {
+			return pe.ConfigDir
+		}
+	}
+	return cached
+}
+
 // claudeSessionFile is sessions/<pid>.json of that claude: in the directory its environment names when known, else
 // the newest one among the config directories (a stale file of a reused pid may sit in another).
 func (n *Node) claudeSessionFile(pid int) string {
 	name := filepath.Join("sessions", strconv.Itoa(pid)+".json")
+	if dir := n.procConfigDirOf(pid); dir != "" {
+		if p := n.claudeSessionFileIn(dir, name); p != "" {
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+	}
 	if d := n.cdirs; d != nil {
 		n.refreshClaudeDirs()
 		d.mu.Lock()
