@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { flipPin } from "../../lib/agent-actions";
 import {
@@ -13,7 +13,6 @@ import {
   type SearchPlan,
 } from "../../lib/agent-chatlist-filter";
 import { awaitsReply, justFinished, sessionSource, sourceName, type AgentMutes } from "../../lib/agent-groups";
-import { openOverlay } from "../../lib/back-close";
 import { activityOf, backgroundWaiting, sessionPreview, sessionTitle, stateOf, tabLabel } from "../../lib/format";
 import { rowCards } from "../../lib/supervisor-held";
 import { ownRow } from "../../lib/folded-rows";
@@ -24,21 +23,19 @@ import { href, type Route } from "../../lib/router";
 import { draftLine, rowLine } from "../../lib/row-line";
 import { useLeftDraft } from "../../lib/drafts";
 import { rememberSessionRow, useStore } from "../../lib/store";
-import { composing } from "../../lib/send-history";
 import type { Session } from "../../lib/types";
 import { ultracodeMarkShown } from "../../lib/ultracode";
 import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import { BackgroundStallHint } from "../../ui/BackgroundStallHint";
-import { cx, useMenu } from "../../ui/atoms";
+import { cx } from "../../ui/atoms";
 import { contextMenuProps } from "../../ui/context-menu";
 import { Icon } from "../../ui/icons";
-import { NARROW_QUERY, useMedia } from "../../ui/overlay";
 import { UltraMark } from "../chat/Ultracode";
 import { CURRENT_ROW, type GoFn, type RegFn, type RowMenuFn, useRowMenuSource } from "../SidebarParts";
 import { sidebarRowHover } from "../SidebarRowHover";
 import { lazyOverlay } from "../LazyOverlay";
+import { useDeferredMenu } from "../../ui/useDeferredMenu";
 import { FACET_PAGES, resetOf } from "./agent-filter-shared";
-
 const AgentFilterMenu = lazyOverlay(() => import("./AgentFilterMenu").then((m) => m.AgentFilterMenu));
 export const preloadAgentFilterMenu = AgentFilterMenu.preload;
 
@@ -65,67 +62,8 @@ export function AgentFilterButton({
   chatList: boolean;
   onToggleChatList: () => void;
 }) {
-  const filterMenu = useMenu();
-  const narrow = useMedia(NARROW_QUERY);
+  const filterMenu = useDeferredMenu(AgentFilterMenu.ready);
   const count = activeFilterCount(filters);
-
-  const dismissCleanup = useRef<(() => void) | null>(null);
-  const backClose = useRef<(() => void) | undefined>(undefined);
-  const close = () => {
-    dismissCleanup.current?.();
-    dismissCleanup.current = null;
-    filterMenu.close();
-  };
-  const armDismissal = (anchor: HTMLElement) => {
-    dismissCleanup.current?.();
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const handBack = () => {
-      const active = document.activeElement as HTMLElement | null;
-      if (active && active !== document.body && !active.closest('[role="menu"]')) return;
-      for (const el of [opener, anchor]) {
-        if (!el?.isConnected) continue;
-        el.focus({ preventScroll: true });
-        if (document.activeElement === el) return;
-      }
-    };
-    const onDown = (e: PointerEvent) => {
-      const target = e.target;
-      if (target instanceof Element && target.closest('[role="menu"]')) return;
-      if (target instanceof Node && anchor.contains(target)) return;
-      close();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (composing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === "Tab") {
-        handBack();
-        close();
-        return;
-      }
-      if (e.key !== "Escape" || composing(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      handBack();
-      close();
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
-    backClose.current = narrow ? openOverlay(close) : undefined;
-    dismissCleanup.current = () => {
-      document.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-      backClose.current?.();
-      backClose.current = undefined;
-    };
-  };
-  useEffect(() => {
-    if (!filterMenu.anchor) return;
-    if (narrow && !AgentFilterMenu.ready() && !backClose.current) backClose.current = openOverlay(close);
-    else if (!narrow) {
-      backClose.current?.();
-      backClose.current = undefined;
-    }
-  }, [narrow, filterMenu.anchor]);
-  useEffect(() => () => dismissCleanup.current?.(), []);
 
   const filterLabel = count > 0 ? `${t("lib-agent-filter.filter")} (${count})` : t("lib-agent-filter.filter");
   // the title row's other icon buttons' size and colors (⋯, fold all), and their 44 px box on a touch screen (they sit
@@ -135,13 +73,7 @@ export function AgentFilterButton({
     <>
       <button
         type="button"
-        onClick={(e) => {
-          if (filterMenu.anchor) close();
-          else {
-            armDismissal(e.currentTarget);
-            filterMenu.open(e);
-          }
-        }}
+        onClick={filterMenu.open}
         aria-haspopup="menu"
         aria-expanded={Boolean(filterMenu.anchor)}
         aria-label={filterLabel}
@@ -165,11 +97,8 @@ export function AgentFilterButton({
           count={count}
           chatList={chatList}
           onToggleChatList={onToggleChatList}
-          beforeBackClose={() => {
-            backClose.current?.();
-            backClose.current = undefined;
-          }}
-          onClose={close}
+          beforeBackClose={filterMenu.beforeBackClose}
+          onClose={filterMenu.close}
         />
       )}
     </>

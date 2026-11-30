@@ -86,6 +86,8 @@ beforeEach(async () => {
   // the list stays open through the pushes below
   await act(async () => head().click());
   await flush();
+  // The first menu is a lazy chunk: wait for its real arrival instead of depending on a fixed number of microtasks.
+  await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).not.toBeNull());
 });
 
 afterEach(() => {
