@@ -12,7 +12,7 @@ import (
 )
 
 func TestSupervisionBatchImmediateSignals(t *testing.T) {
-	immediate := []string{sigNeedsYou, sigAsk, sigEscalated, sigDecide, sigDecisionReply, sigParkDecided, sigOwnerCannot, sigRecheck, sigUndecidable, sigFailed, sigParkedDue}
+	immediate := []string{sigNeedsYou, sigAsk, sigEscalated, sigDecide, sigDecisionReply, sigParkDecided, sigOwnerCannot, sigRecheck, sigUndecidable, sigFailed, sigStarted, sigParkedDue}
 	immediate = append(immediate, sigBlockersUnblocked, sigMergeTrainTurn, sigWriteConflict)
 	for _, kind := range immediate {
 		if !supervisionBatchImmediate(superviseSignal{Kind: kind}) {
@@ -20,10 +20,25 @@ func TestSupervisionBatchImmediateSignals(t *testing.T) {
 		}
 	}
 	// The legacy urgent set is deliberately not the new allowlist: these retain their old urgency only when batching is off.
-	for _, kind := range []string{sigReview, sigIdle, sigUnjudged, sigStalled, sigNoProgress, sigAllStopped, sigInterrupted, sigStarted, sigPRConflict, sigDraftPR, sigReport, sigOrphaned} {
+	for _, kind := range []string{sigReview, sigIdle, sigUnjudged, sigStalled, sigNoProgress, sigAllStopped, sigInterrupted, sigPRConflict, sigDraftPR, sigReport, sigOrphaned} {
 		if supervisionBatchImmediate(superviseSignal{Kind: kind, Report: upReportDone}) {
 			t.Errorf("%s unexpectedly bypasses routine batching", kind)
 		}
+	}
+}
+
+func TestStartedSignalBypassesRoutineCooldownAfterFailedStart(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 22, 46, 0, time.UTC)
+	s := &Service{}
+	s.supervise.init()
+	// Simulate an immediate sigFailed delivered 34s earlier, setting told[recipient].
+	s.toldRecipient("main", now.Add(-34*time.Second))
+	groups := map[string][]superviseSignal{
+		"main": {{Todo: "todo_retry", Kind: sigStarted, Key: "started-1", At: now}},
+	}
+	order := s.gateDigestBatches([]string{"main"}, groups, now, 0, 10*time.Minute)
+	if !slices.Equal(order, []string{"main"}) || len(groups["main"]) != 1 || len(s.supervise.pending) != 0 {
+		t.Fatalf("sigStarted was held by 10m routine cooldown: order=%v groups=%v pending=%v", order, groups, s.supervise.pending)
 	}
 }
 

@@ -226,8 +226,69 @@ printf '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_toke
 
 	// Bad model / API error surfaced from turn.failed.
 	fakeModelRunCLIHome(t, "codex", "codex", `printf '{"type":"turn.failed","error":{"message":"The model bad-x is not supported"}}\n'; exit 1`)
-	if _, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Model: "bad-x", Prompt: "ping"}); err == nil || !strings.Contains(err.Error(), "not supported") {
-		t.Fatalf("codex bad model: %v", err)
+	if _, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Model: "bad-x", Prompt: "ping"}); err == nil || !strings.Contains(err.Error(), "not supported") || runCode(err) != "" {
+		t.Fatalf("codex bad model: %v (code=%q)", err, runCode(err))
+	}
+
+	// Quota / usage limit errors return CodeModelRunQuota; rate limit / 429 errors return CodeModelRunRateLimit.
+	for _, tc := range []struct {
+		name, script, wantCode, wantSubstr string
+	}{
+		{
+			name:       "usage limit message",
+			script:     `printf '{"type":"turn.failed","error":{"message":"You'\''ve hit your usage limit. Try again at 5:00 PM.","codex_error_info":"usage_limit_exceeded"}}\n'; exit 1`,
+			wantCode:   proto.CodeModelRunQuota,
+			wantSubstr: "You've hit your usage limit",
+		},
+		{
+			name:       "usage_limit_reached code",
+			script:     `printf '{"type":"turn.failed","error":{"code":"usage_limit_reached","message":"Weekly limit reached"}}\n'; exit 1`,
+			wantCode:   proto.CodeModelRunQuota,
+			wantSubstr: "Weekly limit reached",
+		},
+		{
+			name:       "429 quota message",
+			script:     `printf '{"type":"error","message":"HTTP 429 insufficient_quota: exceeded your current quota"}\n'; exit 1`,
+			wantCode:   proto.CodeModelRunQuota,
+			wantSubstr: "insufficient_quota",
+		},
+		{
+			name:       "429 rate limit",
+			script:     `printf '{"type":"turn.failed","error":{"code":"rate_limit_exceeded","message":"429 Too Many Requests: rate limit reached"}}\n'; exit 1`,
+			wantCode:   proto.CodeModelRunRateLimit,
+			wantSubstr: "429 Too Many Requests",
+		},
+		{
+			name:       "4290ms is not 429",
+			script:     `printf '{"type":"turn.failed","error":{"message":"upstream closed after 4290ms"}}\n'; exit 1`,
+			wantCode:   "",
+			wantSubstr: "4290ms",
+		},
+		{
+			name: "streamed item content mentioning quota and 429 does not classify transient turn.failed",
+			script: `printf '{"type":"thread.started","thread_id":"t-1"}\n'
+printf '{"type":"item.completed","item":{"id":"i-0","type":"reasoning","text":"Checking mail about quota, rate limit, too many requests, and 429."}}\n'
+printf '{"type":"item.completed","item":{"id":"i-1","type":"agent_message","text":"The user asked about their quota and 429 rate_limit."}}\n'
+printf '{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}\n'
+exit 1`,
+			wantCode:   "",
+			wantSubstr: "stream disconnected before completion",
+		},
+		{
+			name: "streamed item content mentioning quota does not leak into non-JSON crash error",
+			script: `printf '{"type":"thread.started","thread_id":"t-2"}\n'
+printf '{"type":"item.completed","item":{"id":"i-1","type":"agent_message","text":"Translating quota and 429 rate limit notice."}}\n'
+echo "Error: connection reset by peer" >&2
+exit 1`,
+			wantCode:   "",
+			wantSubstr: "connection reset by peer",
+		},
+	} {
+		fakeModelRunCLIHome(t, "codex", "codex", tc.script)
+		_, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Prompt: "ping"})
+		if err == nil || runCode(err) != tc.wantCode || !strings.Contains(err.Error(), tc.wantSubstr) {
+			t.Fatalf("codex %s: err=%v code=%q, want code=%q substr=%q", tc.name, err, runCode(err), tc.wantCode, tc.wantSubstr)
+		}
 	}
 
 	// Fail closed when an older codex binary lacks required isolation flags (never retry without flags).
@@ -240,6 +301,127 @@ printf '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_toke
 	fakeModelRunCLIHome(t, "codex", "codex", "sleep 5\n")
 	if _, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Prompt: "ping", TimeoutMS: 300}); runCode(err) != proto.CodeModelRunTimeout {
 		t.Fatalf("codex timeout: %v", err)
+	}
+}
+
+func TestModelRunCodexQuotaAndRateLimitOnBash(t *testing.T) {
+	sh, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	home := t.TempDir()
+	binDir := filepath.Join(home, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(binDir, "codex")
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", sh)
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	withShellLaunchers(t)
+	launcherCache.Lock()
+	launcherCache.list = []proto.Launcher{{Name: "codex", Source: "zshrc", Agent: "codex"}}
+	launcherCache.Unlock()
+	probeCache.Lock()
+	oldAt, oldGot := probeCache.at, probeCache.got
+	probeCache.at = map[string]time.Time{"codex": time.Now()}
+	probeCache.got = map[string]proto.LauncherDetail{"codex": {Agent: "codex"}}
+	probeCache.Unlock()
+	t.Cleanup(func() {
+		probeCache.Lock()
+		probeCache.at, probeCache.got = oldAt, oldGot
+		probeCache.Unlock()
+	})
+
+	for _, tc := range []struct {
+		name, script, wantCode, wantSubstr string
+	}{
+		{
+			name:       "usage limit message",
+			script:     `printf '{"type":"turn.failed","error":{"message":"You'\''ve hit your usage limit. Try again at 5:00 PM.","codex_error_info":"usage_limit_exceeded"}}\n'; exit 1`,
+			wantCode:   proto.CodeModelRunQuota,
+			wantSubstr: "You've hit your usage limit",
+		},
+		{
+			name:       "usage_limit_reached object info",
+			script:     `printf '{"type":"turn.failed","error":{"message":"Limit hit","codex_error_info":{"usage_limit_reached":{"resets_at":1767286800}}}}\n'; exit 1`,
+			wantCode:   proto.CodeModelRunQuota,
+			wantSubstr: "Limit hit",
+		},
+		{
+			name:       "429 quota",
+			script:     `printf '{"type":"error","message":"HTTP 429 insufficient_quota: exceeded your current quota"}\n'; exit 1`,
+			wantCode:   proto.CodeModelRunQuota,
+			wantSubstr: "insufficient_quota",
+		},
+		{
+			name:       "429 rate limit",
+			script:     `printf '{"type":"turn.failed","error":{"code":"rate_limit_exceeded","message":"429 Too Many Requests: rate limit reached"}}\n'; exit 1`,
+			wantCode:   proto.CodeModelRunRateLimit,
+			wantSubstr: "429 Too Many Requests",
+		},
+		{
+			name:       "400 client error mentioning quota or rate limit is not paused",
+			script:     `printf '{"type":"turn.failed","error":{"message":"API Error: 400 invalid request: quota or rate limit field unknown"}}\n'; exit 1`,
+			wantCode:   "",
+			wantSubstr: "400 invalid request",
+		},
+		{
+			name:       "4290ms is not 429",
+			script:     `printf '{"type":"turn.failed","error":{"message":"upstream closed after 4290ms"}}\n'; exit 1`,
+			wantCode:   "",
+			wantSubstr: "4290ms",
+		},
+		{
+			name: "streamed item content mentioning quota and 429 does not classify transient turn.failed",
+			script: `printf '{"type":"thread.started","thread_id":"t-1"}\n'
+printf '{"type":"item.completed","item":{"id":"i-0","type":"reasoning","text":"Checking mail about quota, rate limit, too many requests, and 429."}}\n'
+printf '{"type":"item.completed","item":{"id":"i-1","type":"agent_message","text":"The user asked about their quota and 429 rate_limit."}}\n'
+printf '{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}\n'
+exit 1`,
+			wantCode:   "",
+			wantSubstr: "stream disconnected before completion",
+		},
+		{
+			name: "streamed item content mentioning quota does not leak into non-JSON crash error",
+			script: `printf '{"type":"thread.started","thread_id":"t-2"}\n'
+printf '{"type":"item.completed","item":{"id":"i-1","type":"agent_message","text":"Translating quota and 429 rate limit notice."}}\n'
+echo "Error: connection reset by peer" >&2
+exit 1`,
+			wantCode:   "",
+			wantSubstr: "connection reset by peer",
+		},
+		{
+			name: "only plain stderr is considered when stdout contains no structured failure",
+			script: `printf '%s\n' '429 Too Many Requests' '{"type":"item.completed","item":{"type":"agent_message","text":"usage_limit_reached'
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"insufficient_quota"}}' >&2
+echo 'Error: connection reset by peer' >&2
+exit 1`,
+			wantCode:   "",
+			wantSubstr: "connection reset by peer",
+		},
+		{
+			name:       "plain stderr rate limit",
+			script:     `echo 'Error: HTTP 429 Too Many Requests' >&2; exit 1`,
+			wantCode:   proto.CodeModelRunRateLimit,
+			wantSubstr: "429 Too Many Requests",
+		},
+	} {
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Prompt: "ping"})
+		if err == nil || runCode(err) != tc.wantCode || !strings.Contains(err.Error(), tc.wantSubstr) {
+			t.Fatalf("codex %s: err=%v code=%q, want code=%q substr=%q", tc.name, err, runCode(err), tc.wantCode, tc.wantSubstr)
+		}
+	}
+	// Silent non-zero exit after streamed item.completed content must neither set a limit code nor leak item text.
+	silentExit := "#!/bin/sh\nprintf '{\"type\":\"thread.started\",\"thread_id\":\"t-3\"}\\n'\nprintf '{\"type\":\"item.completed\",\"item\":{\"id\":\"i-1\",\"type\":\"agent_message\",\"text\":\"Quota and 429 rate limit summary.\"}}\\n'\nexit 1\n"
+	if err := os.WriteFile(exe, []byte(silentExit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runModel(t, proto.ModelRunParams{Launcher: "codex", Prompt: "ping"}); err == nil || runCode(err) != "" || strings.Contains(err.Error(), "Quota") || strings.Contains(err.Error(), "429") {
+		t.Fatalf("codex silent exit after item content: err=%v code=%q", err, runCode(err))
 	}
 }
 

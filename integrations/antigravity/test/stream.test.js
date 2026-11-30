@@ -1476,6 +1476,60 @@ test('runtime pages and pushes lazy tool media, keeping Read metadata and turn p
   await assert.rejects(node.peer.call('session.image', { ...params, item_id: recent.items[0].id.replace(/#0$/, '#media0') }), { code: 'not_found' })
 })
 
+test('live synthetic steps record real wall-clock timestamps instead of turn.startedIso', { timeout: 20_000 }, async (t) => {
+  const startMs = Date.parse('2026-11-30T04:07:59.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: startMs })
+  t.after(() => t.mock.timers.reset())
+  const { node, update, chunk, promptCount, runtime } = await fixture(t)
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Run multi-minute check.' })
+  await promptCount(1)
+
+  t.mock.timers.tick(12_000)
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'First thought' } })
+  const firstThought = await until('initial thinking step pushed', () =>
+    node.all('session.items').flatMap((b) => b.items).find((it) => it.kind === 'thinking'))
+  assert.equal(firstThought.ts, '2026-11-30T04:08:11.000Z')
+
+  t.mock.timers.tick(5_000)
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: ' continued.' } })
+  const updatedThought = await until('updated thinking step pushed in place', () =>
+    node.all('session.items').flatMap((b) => b.items).findLast((it) => it.kind === 'thinking' && it.text === 'First thought continued.'))
+  assert.equal(updatedThought.id, firstThought.id, 'in-place thought updates must preserve step identity')
+  assert.equal(updatedThought.ts, '2026-11-30T04:08:11.000Z')
+
+  t.mock.timers.tick(10_000)
+  await chunk('Checking repository.')
+
+  t.mock.timers.tick(18_000)
+  update({ sessionUpdate: 'tool_call', toolCallId: 'tool-live-ts', name: 'read_file', input: { Path: '/work/file.txt' } })
+  await until('tool_use pushed', () =>
+    node.all('session.items').flatMap((b) => b.items).some((it) => it.kind === 'tool_use'))
+
+  t.mock.timers.tick(40_000)
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'tool-live-ts', status: 'completed', rawOutput: 'contents ok' })
+  await until('tool_result pushed', () =>
+    node.all('session.items').flatMap((b) => b.items).some((it) => it.kind === 'tool_result'))
+
+  const livePage = await node.peer.call('session.items', { session_id: SESSION })
+  assert.deepEqual(
+    livePage.items.map((it) => [it.role, it.kind, it.ts]),
+    [
+      ['user', 'text', '2026-11-30T04:07:59.000Z'],
+      ['assistant', 'thinking', '2026-11-30T04:08:11.000Z'],
+      ['assistant', 'text', '2026-11-30T04:08:44.000Z'],
+      ['assistant', 'tool_use', '2026-11-30T04:08:44.000Z'],
+      ['user', 'tool_result', '2026-11-30T04:09:24.000Z'],
+    ],
+  )
+  const workItems = livePage.items.slice(1)
+  const spanMs = Date.parse(workItems.at(-1).ts) - Date.parse(workItems[0].ts)
+  assert.equal(spanMs, 73_000, 'live work steps must span real elapsed time instead of collapsing to 0ms')
+
+  update({ end: true })
+  await until('turn settles cleanly', () => runtime.idle())
+})
+
 test('runtime session.image reads only referenced local images and bounds file and inline data', { timeout: 15_000 }, async (t) => {
   const { node, directory } = await fixture(t)
   const brain = join(directory, 'config/brain', RAW)

@@ -147,6 +147,8 @@ func TestAPIPurposeRunsOnALauncher(t *testing.T) {
 		{fmt.Errorf("server: %w", apierr.ErrOffline), i18n.T(lang, "assistant-models.err_run_offline", args)},
 		{&rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "x"}, i18n.T(lang, "assistant-models.err_run_logged_out", args)},
 		{&rpc.Error{Code: proto.CodeModelRunTimeout, Message: "x"}, i18n.T(lang, "assistant-models.err_run_timeout", args)},
+		{&rpc.Error{Code: proto.CodeModelRunQuota, Message: "model.run: You've hit your usage limit · resets 5pm"}, i18n.T(lang, "assistant-models.err_run_quota_reason", i18n.Args{"name": "server", "launcher": "claude", "reason": "You've hit your usage limit · resets 5pm"})},
+		{&rpc.Error{Code: proto.CodeModelRunRateLimit, Message: "model.run: 429 Too Many Requests"}, "429 Too Many Requests"},
 		{&rpc.Error{Code: proto.CodeNodeOutdated, Message: "Update the node"}, "Update the node"},
 	} {
 		devs.err = tc.err

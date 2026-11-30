@@ -136,6 +136,46 @@ func TestTraexStartTimeoutUsesVisiblePane(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "wait for traex session") || !strings.Contains(err.Error(), message) {
 		t.Fatalf("timeout did not report the visible pane: %v", err)
 	}
+	if got := f.trace("tab.close", "pane.close"); len(got) != 1 {
+		t.Fatalf("timed-out start without session or keptTab did not reclaim its new tab: %v", got)
+	}
+}
+
+func TestTraexStartTimeoutPreservesPaneWithKeptTabOrConfirmedSession(t *testing.T) {
+	t.Run("kept tab is preserved", func(t *testing.T) {
+		n, f, home := traexIdentityNode(t, threadNew, false)
+		n.mu.Lock()
+		n.keptStarts = map[string]keptStart{"w1:p2": {until: time.Now().Add(time.Minute)}}
+		n.mu.Unlock()
+		ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
+		defer cancel()
+		_, err := n.start(ctx, home, traexAgent, "Inspect the export", "", "w1", "", "", "", "", "")
+		if err == nil || !strings.Contains(err.Error(), "wait for traex session") {
+			t.Fatalf("expected timeout error, got %v", err)
+		}
+		if got := f.trace("tab.close", "pane.close"); len(got) != 0 {
+			t.Fatalf("kept tab was closed on timeout: %v", got)
+		}
+	})
+
+	t.Run("late confirmed session is preserved", func(t *testing.T) {
+		n, f, home := traexIdentityNode(t, threadNew, false)
+		f.handle("pane.read", func(p map[string]any) any {
+			// Simulate the writer appearing right as timeout diagnostics run.
+			writeTraexOwner(t, n.home, threadNew, os.Getpid())
+			cacheTraexOwnerPane(t, os.Getpid())
+			return map[string]any{"read": map[string]any{"text": "ready"}}
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
+		defer cancel()
+		_, err := n.start(ctx, home, traexAgent, "Inspect the export", "", "w1", "", "", "", "", "")
+		if err == nil || !strings.Contains(err.Error(), "wait for traex session") {
+			t.Fatalf("expected timeout error, got %v", err)
+		}
+		if got := f.trace("tab.close", "pane.close"); len(got) != 0 {
+			t.Fatalf("pane with late confirmed session was closed on timeout: %v", got)
+		}
+	})
 }
 
 func TestTraexAsyncStartWaitsForActualThread(t *testing.T) {

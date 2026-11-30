@@ -39,8 +39,11 @@ func (s *Service) countedClient(purpose, operation, provider string, c ai.Config
 	}
 	return s.aiClient(c).WithResult(func(reply ai.Reply, err error) {
 		u := reply.Usage
+		var cliQuota *modelQuotaError
+		var cliRateLimit *modelRateLimitError
+		cliRan := errors.As(err, &cliQuota) || errors.As(err, &cliRateLimit)
 		paused, _ := modelPaused(err)
-		if u == (ai.Usage{}) && (paused || ai.IsNotConfigured(err) || errors.Is(err, context.Canceled)) {
+		if u == (ai.Usage{}) && ((paused && !cliRan) || ai.IsNotConfigured(err) || errors.Is(err, context.Canceled)) {
 			return
 		}
 		result := "ok"

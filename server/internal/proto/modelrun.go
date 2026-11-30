@@ -18,6 +18,8 @@ const MethodModelRun = "model.run"
 const (
 	CodeModelRunTimeout   = "model_run_timeout"    // no answer within timeout_ms
 	CodeModelRunLoggedOut = "model_run_logged_out" // the CLI is not logged in there
+	CodeModelRunQuota     = "model_run_quota"      // the CLI's account quota or usage limit is reached
+	CodeModelRunRateLimit = "model_run_rate_limit" // the CLI was throttled (HTTP 429 or rate limit)
 )
 
 // ModelRunParams are model.run's params. System and Prompt are the request's text: the node neither keeps nor logs them.

@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -80,12 +81,23 @@ func (s *Service) modelRun(ctx context.Context, c ai.Config, r ai.Request) (ai.R
 
 // modelQuotaError: the launcher's CLI said its account has no quota left. Its text is in the user's language, as
 // modelRunErr's other failures are; words are the CLI's own (they say when the quota resets), "" when it gave none
-// beyond the limit itself.
+// beyond the limit itself. Unwrapping paused lets ai.IsPaused short-circuit background retries (such as done-judge).
 type modelQuotaError struct {
 	text, words string
+	paused      *ai.PausedError
 }
 
 func (e *modelQuotaError) Error() string { return e.text }
+func (e *modelQuotaError) Unwrap() error { return e.paused }
+
+// modelRateLimitError: the launcher's CLI was throttled (HTTP 429 / rate limit) without exhausting account quota.
+type modelRateLimitError struct {
+	text   string
+	paused *ai.PausedError
+}
+
+func (e *modelRateLimitError) Error() string { return e.text }
+func (e *modelRateLimitError) Unwrap() error { return e.paused }
 
 // modelRunAnswerErr is the failure of a run whose whole answer was the CLI's error line (proto.CLIErrorKind): the
 // quota used up, the account signed out, or the service's own error, which goes as the CLI wrote it.
@@ -107,7 +119,11 @@ func (s *Service) modelRunQuotaErr(ctx context.Context, c ai.Config, words strin
 	if words != "" {
 		key = "assistant-models.err_run_quota_reason"
 	}
-	return &modelQuotaError{text: i18n.T(s.lang(ctx), key, args), words: words}
+	return &modelQuotaError{
+		text:   i18n.T(s.lang(ctx), key, args),
+		words:  words,
+		paused: &ai.PausedError{Pause: ai.Pause{Reason: ai.ReasonQuota}},
+	}
 }
 
 // runMachineName is c's computer as the user named it, its id when the name cannot be read.
@@ -177,13 +193,71 @@ func (s *Service) modelRunErr(ctx context.Context, c ai.Config, err error) error
 		return errors.New(i18n.T(s.lang(ctx), "assistant-models.err_run_offline", args))
 	case errors.As(err, &re) && re.Code == proto.CodeModelRunLoggedOut:
 		return errors.New(i18n.T(s.lang(ctx), "assistant-models.err_run_logged_out", args))
+	case errors.As(err, &re) && re.Code == proto.CodeModelRunQuota:
+		return s.modelRunQuotaErr(ctx, c, strings.TrimPrefix(re.Message, "model.run: "))
+	case errors.As(err, &re) && re.Code == proto.CodeModelRunRateLimit:
+		return &modelRateLimitError{
+			text:   textfmt.Clip(textfmt.OneLine(cmp.Or(re.Message, err.Error())), 400),
+			paused: &ai.PausedError{Pause: ai.Pause{Reason: ai.ReasonBusy}},
+		}
 	case errors.As(err, &re) && re.Code == proto.CodeModelRunTimeout, errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("%s: %w", i18n.T(s.lang(ctx), "assistant-models.err_run_timeout", args), context.DeadlineExceeded)
 	}
-	// Claude Code and Codex fail a run that hit a usage limit, with the CLI's line as the node's error: the same
-	// failure as a quota line given as the answer.
-	if _, words, ok := strings.Cut(err.Error(), "model.run: "); ok && assistantwire.UsageLimitText(words) {
-		return s.modelRunQuotaErr(ctx, c, words)
+	// Claude Code and Codex fail a run that hit a usage limit or rate limit, with the CLI's line as the node's error
+	// (including from an un-updated node before CodeModelRunQuota / CodeModelRunRateLimit).
+	if _, words, ok := strings.Cut(err.Error(), "model.run: "); ok {
+		if assistantwire.UsageLimitText(words) || modelRunQuotaWords(words) {
+			return s.modelRunQuotaErr(ctx, c, words)
+		}
+		if modelRunRateLimitWords(words) {
+			return &modelRateLimitError{
+				text:   textfmt.Clip(textfmt.OneLine(err.Error()), 400),
+				paused: &ai.PausedError{Pause: ai.Pause{Reason: ai.ReasonBusy}},
+			}
+		}
 	}
 	return err
+}
+
+var (
+	modelRunStatus429 = lazyre.New(`\b429\b`)
+	modelRunClient4xx = lazyre.New(`\b4(?:0[0-9]|1[0-9]|2[0-8]|[3-9][0-9])\b`)
+)
+
+func modelRunQuotaWords(words string) bool {
+	low := strings.ToLower(strings.TrimSpace(words))
+	for _, needle := range []string{
+		"usage_limit",
+		"usage limit",
+		"insufficient_quota",
+		"account_quota_exhausted",
+		"quota_exhausted",
+		"exceeded your current quota",
+		"credit_balance_exhausted",
+		"spend_limit_exceeded",
+		"budget_exhausted",
+		"billing_hard_limit",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	if modelRunClient4xx.MatchString(low) && !modelRunStatus429.MatchString(low) {
+		return false
+	}
+	return strings.Contains(low, "quota") && !strings.Contains(low, "disk quota")
+}
+
+func modelRunRateLimitWords(words string) bool {
+	low := strings.ToLower(strings.TrimSpace(words))
+	if modelRunClient4xx.MatchString(low) && !modelRunStatus429.MatchString(low) {
+		return false
+	}
+	if rateLimited.MatchString(words) {
+		return true
+	}
+	return strings.Contains(low, "rate_limit") ||
+		strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "too many requests") ||
+		strings.Contains(low, "slow_down")
 }
