@@ -82,7 +82,8 @@ func TestOwnDatabases(t *testing.T) {
 	other := "persona_test_sweep_" + tag
 	oldManager := old + "_manager"     // the assistant's second database of a run that was killed
 	oldTemplate := old + "_tpl_" + tag // a template of a run that was killed
-	for _, n := range []string{old, oldManager, oldTemplate, other} {
+	oldScratch := old + "_t_" + tag    // a test's own database of a run that was killed (Scratch)
+	for _, n := range []string{old, oldManager, oldTemplate, oldScratch, other} {
 		_, _ = admin.Exec(ctx, `DROP DATABASE IF EXISTS "`+n+`"`)
 		if _, err := admin.Exec(ctx, `CREATE DATABASE "`+n+`"`); err != nil {
 			t.Fatal(err)
@@ -117,6 +118,11 @@ func TestOwnDatabases(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropAfter(databaseOf(copied))
+	// A test's own database under the run's name, left as a killed test leaves it (its cleanup never ran): done drops it.
+	scratch, err := Clone(ctx, runURL, "", Scratch(runURL))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if c, err = pgx.Connect(ctx, copied); err != nil {
 		t.Fatal(err)
 	}
@@ -129,12 +135,40 @@ func TestOwnDatabases(t *testing.T) {
 	}
 	_ = c.Close(ctx)
 	done()
-	if exists("/"+old) || exists("/"+oldManager) || exists("/"+oldTemplate) || !exists("/"+other) {
-		t.Fatalf("sweep: old %v, old manager %v, old template %v, other %v", exists("/"+old), exists("/"+oldManager),
-			exists("/"+oldTemplate), exists("/"+other))
+	if exists("/"+old) || exists("/"+oldManager) || exists("/"+oldTemplate) || exists("/"+oldScratch) || !exists("/"+other) {
+		t.Fatalf("sweep: old %v, old manager %v, old template %v, old test database %v, other %v", exists("/"+old),
+			exists("/"+oldManager), exists("/"+oldTemplate), exists("/"+oldScratch), exists("/"+other))
 	}
-	if exists(ownManager) || exists(tpl) {
-		t.Fatalf("the run's second database %v, its template %v", exists(ownManager), exists(tpl))
+	if exists(ownManager) || exists(tpl) || exists(scratch) {
+		t.Fatalf("the run's second database %v, its template %v, a test's own %v", exists(ownManager), exists(tpl),
+			exists(scratch))
+	}
+}
+
+// A test's own database is named under its run's (#18958): the run's leftovers name it, so a killed run's is swept, and
+// it fits Postgres's 63-byte names; another run's name is not its run's.
+func TestScratchIsTheRunsLeftover(t *testing.T) {
+	run := "postgres://u@127.0.0.1:5432/persona_test_1796043477_47c238f7?sslmode=disable"
+	a, b := Scratch(run), Scratch(run)
+	for _, n := range []string{a, b} {
+		m := ownLeftover.FindStringSubmatch(n)
+		if m == nil || m[1] != "1796043477" || !strings.HasPrefix(n, "persona_test_1796043477_47c238f7_t_") || len(n) > 63 {
+			t.Fatalf("Scratch(run) = %q: leftover %v", n, m)
+		}
+		if ownName.MatchString(n) || ownedBy("postgres://u@h/"+n) {
+			t.Fatalf("%q reads as a run's own database", n)
+		}
+		if !IsScratch("postgres://u@h/" + n + "?sslmode=disable") {
+			t.Fatalf("%q is not a test's own database", n)
+		}
+	}
+	if a == b {
+		t.Fatalf("two names alike: %q", a)
+	}
+	for _, u := range []string{run, "postgres://u@h/persona_owndb_t_0123abcd", "postgres://u@h/persona_test_t_0123abcd"} {
+		if IsScratch(u) {
+			t.Fatalf("%s reads as a test's own database", u)
+		}
 	}
 }
 

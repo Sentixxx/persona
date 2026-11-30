@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -231,6 +232,33 @@ func TestClearGitUnsetsTheRepositoryVariables(t *testing.T) {
 	for _, k := range gitLocators {
 		if v, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s=%q after ClearGit", k, v)
+		}
+	}
+}
+
+// A home a killed test binary left (its deferred RemoveAll never ran) goes once it is stale (#18958); a fresh one, which
+// may belong to a run still going, stays, and so does anything not named like a home.
+func TestStaleHomesAreSwept(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	mk := func(name string, age time.Duration) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Join(p, ".persona"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stale, fresh, other := mk(homePrefix+"stale", 7*time.Hour), mk(homePrefix+"fresh", 5*time.Hour), mk("other-stale", 7*time.Hour)
+	sweepStaleHomes(dir, now)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("the stale home is still there: %v", err)
+	}
+	for _, p := range []string{fresh, other} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s went: %v", p, err)
 		}
 	}
 }

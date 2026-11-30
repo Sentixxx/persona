@@ -2,8 +2,6 @@ package db
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,9 +89,7 @@ func migratedDatabase(t *testing.T, sets Sets) string {
 		templates.dbs[sets] = tpl
 	}
 	templates.Unlock()
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	name := "persona_split_t_" + hex.EncodeToString(b)
+	name := dbtest.Scratch(base) // under the run's name: swept with it when the run is killed (#18958)
 	url, err := dbtest.Clone(ctx, base, tpl, name)
 	if err != nil {
 		t.Fatal(err)

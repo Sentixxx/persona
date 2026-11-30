@@ -2,8 +2,6 @@ package assistant
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -44,9 +42,7 @@ func newDatabase(t *testing.T) string {
 	if base == "" {
 		t.Skip(dbtest.Env + " not set")
 	}
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	name := "persona_owndb_t_" + hex.EncodeToString(b)
+	name := dbtest.Scratch(base) // under the run's name: swept with it when the run is killed (#18958)
 	url, err := db.WithDatabase(base, name)
 	if err != nil {
 		t.Fatal(err)
@@ -97,9 +93,7 @@ func newMigratedDatabase(t testing.TB, sets db.Sets) string {
 		migratedTemplates.dbs[sets] = tpl
 	}
 	migratedTemplates.Unlock()
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	name := "persona_owndb_t_" + hex.EncodeToString(b)
+	name := dbtest.Scratch(base) // under the run's name: swept with it when the run is killed (#18958)
 	url, err := dbtest.Clone(ctx, base, tpl, name)
 	if err != nil {
 		t.Fatal(err)

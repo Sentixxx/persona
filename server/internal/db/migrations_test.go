@@ -2,8 +2,6 @@ package db
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -296,9 +294,7 @@ func freshDatabase(t *testing.T) string {
 	if base == "" {
 		t.Skip(dbtest.Env + " not set")
 	}
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	name := "persona_split_t_" + hex.EncodeToString(b)
+	name := dbtest.Scratch(base) // under the run's name: swept with it when the run is killed (#18958)
 	url, err := WithDatabase(base, name)
 	if err != nil {
 		t.Fatal(err)

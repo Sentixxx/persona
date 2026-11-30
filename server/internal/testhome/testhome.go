@@ -20,6 +20,7 @@
 package testhome
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -55,7 +56,8 @@ func runIn(run func() int, stderr io.Writer) int {
 	if _, err := os.Stat("/tmp"); err == nil && runtime.GOOS != "windows" {
 		dir = "/tmp"
 	}
-	home, err := os.MkdirTemp(dir, "persona-test-home-")
+	sweepStaleHomes(cmp.Or(dir, os.TempDir()), time.Now())
+	home, err := os.MkdirTemp(dir, homePrefix)
 	if err != nil {
 		fmt.Fprintf(stderr, "testhome: %v\n", err)
 		return 1
@@ -85,6 +87,25 @@ func runIn(run func() int, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+// homePrefix starts the name of each throw-away home (os.MkdirTemp adds a random part).
+const homePrefix = "persona-test-home-"
+
+// staleHome is how long ago a home must have last changed before a later run removes it: a test binary that was
+// killed (a -timeout panic, a crash) never runs its deferred RemoveAll, and nothing else would remove its home
+// (#18958). No test binary runs this long.
+const staleHome = 6 * time.Hour
+
+// sweepStaleHomes removes the throw-away homes in dir that killed test binaries left behind, once they are stale; one
+// it may not remove (another user's) stays.
+func sweepStaleHomes(dir string, now time.Time) {
+	homes, _ := filepath.Glob(filepath.Join(dir, homePrefix+"*"))
+	for _, h := range homes {
+		if fi, err := os.Lstat(h); err == nil && fi.IsDir() && now.Sub(fi.ModTime()) > staleHome {
+			_ = os.RemoveAll(h)
+		}
+	}
 }
 
 // gitLocators are the variables that point git at a repository (`git rev-parse --local-env-vars`, less the `-c`
