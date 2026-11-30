@@ -351,8 +351,77 @@ var (
 		"fractions": true, "random": true, "html": true, "io": true, "struct": true, "calendar": true}
 )
 
-// pythonWithoutStrings is Python code with its string literals emptied and its comments removed; f-strings keep
-// their text (their braces hold code). false when a literal does not end.
+// pythonFStringWithoutText empties the literal portions of an f-string while retaining the expressions whose code
+// the safety checks must still read. src includes its quotes. Unsupported expressions return src unchanged, which
+// preserves the previous fail-closed classification. This is lexical analysis only; nothing is evaluated.
+func pythonFStringWithoutText(src string) string {
+	if len(src) < 2 {
+		return src
+	}
+	quote := src[:1]
+	if strings.HasPrefix(src, strings.Repeat(quote, 3)) {
+		quote = strings.Repeat(quote, 3)
+	}
+	body := src[len(quote) : len(src)-len(quote)]
+	var b strings.Builder
+	b.WriteString(`""`)
+	for i := 0; i < len(body); {
+		switch body[i] {
+		case '{':
+			if i+1 < len(body) && body[i+1] == '{' {
+				i += 2 // an escaped literal brace
+				continue
+			}
+			end := strings.IndexByte(body[i+1:], '}')
+			if end < 0 {
+				return src
+			}
+			end += i + 1
+			expression := body[i+1 : end]
+			if !pythonSimpleFStringExpression(expression) {
+				return src
+			}
+			b.WriteByte(' ')
+			b.WriteString(expression)
+			b.WriteByte(' ')
+			i = end + 1
+		case '}':
+			if i+1 < len(body) && body[i+1] == '}' {
+				i += 2 // an escaped literal brace
+				continue
+			}
+			return src
+		default:
+			i++
+		}
+	}
+	return b.String()
+}
+
+// pythonSimpleFStringExpression is a deliberately closed lexical subset: quotes, backslashes, comments, conversions
+// and nested replacement fields are absent. Every retained byte is code Python would evaluate; no literal string or
+// ambiguous syntax is hidden from the existing process, import and dynamic-lookup checks.
+func pythonSimpleFStringExpression(expression string) bool {
+	if strings.TrimSpace(expression) == "" {
+		return false
+	}
+	for i := 0; i < len(expression); i++ {
+		c := expression[i]
+		if c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\n', '\r', '.', '(', ')', '[', ']', ',', ':', '+', '-', '*', '/', '%', '<', '>', '=', '|', '&', '^', '~', '@':
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// pythonWithoutStrings is Python code with its string literals emptied and its comments removed. Simple f-string
+// expressions stay visible to the safety checks, while their literal text is emptied too. An f-string outside that
+// closed subset stays whole, preserving the previous fail-closed reading. false when a literal does not end.
 func pythonWithoutStrings(code string) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(code); {
@@ -393,7 +462,7 @@ func pythonWithoutStrings(code string) (string, bool) {
 				end++
 			}
 			if strings.ContainsAny(prefix, "fF") {
-				b.WriteString(code[i : end+len(quote)])
+				b.WriteString(pythonFStringWithoutText(code[i : end+len(quote)]))
 			} else {
 				b.WriteString(`""`)
 			}
