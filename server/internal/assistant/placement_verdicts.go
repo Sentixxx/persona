@@ -25,19 +25,18 @@ const (
 	placementAuditRetain               = 1000
 )
 
-type placementMachineVerdictLevel string
-
+// The levels of a machine verdict (placementMachineVerdict.Level), strongest first.
 const (
-	placementMachineVerdictBlocked   placementMachineVerdictLevel = "blocked"
-	placementMachineVerdictThrottled placementMachineVerdictLevel = "throttled"
-	placementMachineVerdictNormal    placementMachineVerdictLevel = "normal"
+	placementMachineVerdictBlocked   = "blocked"
+	placementMachineVerdictThrottled = "throttled"
+	placementMachineVerdictNormal    = "normal"
 )
 
 type placementMachineVerdict struct {
-	Machine   string                       `json:"machine"`
-	Level     placementMachineVerdictLevel `json:"level"`
-	Reason    string                       `json:"reason,omitempty"`
-	ExpiresAt time.Time                    `json:"expires_at"`
+	Machine   string    `json:"machine"`
+	Level     string    `json:"level"` // placementMachineVerdictBlocked, …Throttled or …Normal
+	Reason    string    `json:"reason,omitempty"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 type placementAuditEntry struct {
@@ -88,7 +87,7 @@ func (s *Service) persistedPlacementAudit(ctx context.Context, since time.Time, 
 
 type placementWarningsContextKey struct{}
 
-func placementVerdictRank(level placementMachineVerdictLevel) int {
+func placementVerdictRank(level string) int {
 	switch level {
 	case placementMachineVerdictBlocked:
 		return 3
@@ -182,7 +181,7 @@ func (s *Service) recordPlacementVerdictAudit(ctx context.Context, t *PlanTask, 
 	p.ReasonKey = "scheduler_" + action
 	p.Reason = verdict.Reason
 	p.SchedulerAction = action
-	p.SchedulerLevel = string(verdict.Level)
+	p.SchedulerLevel = verdict.Level
 	p.SchedulerReason = verdict.Reason
 	p.SchedulerForceReason = forceReason
 	p.SchedulerAt = p.At
