@@ -184,6 +184,62 @@ func insertBeforeDashDash(args, extra []string) []string {
 	return append(out, args[end:]...)
 }
 
+// codexArgvHasModelOrProfile reports whether argv specifies a model, profile, or local-provider flag before "--".
+func codexArgvHasModelOrProfile(argv []string) bool {
+	for i := 0; i < len(argv); i++ {
+		a := argv[i]
+		if a == "--" {
+			return false
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			continue
+		}
+		flag, val, attached := a, "", false
+		if strings.HasPrefix(a, "--") {
+			flag, val, attached = strings.Cut(a, "=")
+		} else if len(a) > 2 {
+			flag, val, attached = a[:2], a[2:], true
+		}
+		if !attached && codexValueFlags[flag] && i+1 < len(argv) {
+			i++
+			val = argv[i]
+		}
+		key, _, _ := strings.Cut(val, "=")
+		switch {
+		case flag == "-m", flag == "--model", flag == "-p", flag == "--profile", flag == "--oss":
+			return true
+		case (flag == "-c" || flag == "--config") && strings.TrimSpace(key) == "model":
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Node) codexConfigHomeForArgv(argv []string) (codexHome string, plainCodex bool) {
+	words := argv
+	var codexEnv, homeEnv string
+	for len(words) > 0 && shellcmd.AssignRe.MatchString(words[0]) {
+		key, val, _ := strings.Cut(words[0], "=")
+		switch key {
+		case "CODEX_HOME":
+			codexEnv = val
+		case "HOME":
+			homeEnv = val
+		}
+		words = words[1:]
+	}
+	if len(words) == 0 || filepath.Base(words[0]) != "codex" {
+		return "", false
+	}
+	if codexEnv != "" {
+		return proto.ExpandHome(codexEnv, firstNonEmpty(homeEnv, n.home)), true
+	}
+	if homeEnv != "" {
+		return filepath.Join(homeEnv, ".codex"), true
+	}
+	return n.codexHome(), true
+}
+
 // codexExecutionArgs is a Codex launcher's words argv running model execution e: its model in place of any the words
 // name, and its effort, which as the purpose's explicit choice takes precedence over the launcher's defaults.
 func codexExecutionArgs(argv []string, e modelExecution) []string {
@@ -214,6 +270,13 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		execution.Source.Role = "task_agent"
 	}
 	execution.Source.Session = "" // a fresh Codex thread has no Persona session ID yet
+	if execution.Model == "" && !codexOnRemote(argv) && !codexArgvHasModelOrProfile(argv) {
+		if codexHome, ok := n.codexConfigHomeForArgv(argv); ok {
+			if err := validateCodexConfigModel(codexHome); err != nil {
+				return nil, err
+			}
+		}
+	}
 	waiting := strings.TrimSpace(prompt) == ""
 	if waiting {
 		prompt = ""

@@ -180,6 +180,7 @@ func launcherModelsOf(h *runtimeConn, name string) (proto.LauncherModels, bool) 
 type runtimeStartParams struct {
 	Cwd, Prompt, Launcher         string
 	Model, PermissionMode, Effort string
+	Orchestrator                  *proto.OrchestratorConfig
 	ClientMsgID                   string
 	Images                        []proto.Image
 	WorkspaceID                   string // a space of the runtime's to start in (one of its sessions' space_id)

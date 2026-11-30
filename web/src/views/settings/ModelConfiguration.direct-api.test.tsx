@@ -49,7 +49,8 @@ const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { 
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
 const button = (label: string, scope: ParentNode = document) => [...scope.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === label)!;
 const select = (label: string) => [...dialog().querySelectorAll<HTMLSelectElement>("select")].find((node) => node.closest("label")?.querySelector("span")?.textContent === label)!;
-const modelInput = () => dialog().querySelector<HTMLInputElement>("input")!;
+const modelInput = () => dialog().querySelector<HTMLInputElement>("input");
+const otherModelButton = () => dialog().querySelector<HTMLButtonElement>('[data-testid="api-model-other"]');
 const options = (node: HTMLSelectElement) => [...node.options].map((option) => option.value);
 const probes = () => calls.filter((call) => call.path.endsWith("/launchers/test"));
 const writes = () => calls.filter((call) => ["PUT", "PATCH", "DELETE"].includes(call.method)
@@ -64,7 +65,11 @@ async function choose(node: HTMLSelectElement, value: string) {
 }
 function typeModel(value: string) {
   act(() => {
-    const input = modelInput();
+    const toggle = otherModelButton();
+    if (toggle) toggle.click();
+  });
+  act(() => {
+    const input = modelInput()!;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
@@ -141,10 +146,11 @@ describe.each(["kb", "inbox.triage", "agent.delegate"])("%s Direct API editor", 
     await render();
     expect(calls.filter((call) => call.path.endsWith("/launchers/discover")).map((call) => call.body)).toEqual([{ name: "messages" }]);
     expect(options(select(t("settings-modelconfiguration.api_models")))).toEqual(["", "saved-manual-model", "messages-default", "messages-new"]);
-    expect(modelInput().value).toBe("saved-manual-model");
+    expect(modelInput()?.value).toBe("saved-manual-model");
     expect(select(t("settings-modelconfiguration.effort")).value).toBe("provider-special");
     await choose(select(t("settings-modelconfiguration.api_models")), "messages-new");
-    expect(modelInput().value).toBe("messages-new");
+    expect(modelInput()).toBeNull();
+    expect(otherModelButton()).not.toBeNull();
     expect(options(select(t("settings-modelconfiguration.effort")))).toEqual(["", "provider-special", "low", "high"]);
     await choose(select(t("settings-modelconfiguration.effort")), "high");
     typeModel("private/manual-model");
@@ -230,7 +236,7 @@ describe.each(["kb", "inbox.triage", "agent.delegate"])("%s Direct API editor", 
     expect(current).toEqual(saved);
     await act(async () => button(t("common.cancel"), dialog()).click());
     await open();
-    expect(modelInput().value).toBe("saved-manual-model");
+    expect(modelInput()?.value).toBe("saved-manual-model");
     expect(select(t("settings-modelconfiguration.effort")).value).toBe("provider-special");
     expect(dialog().textContent).not.toContain(t("settings-modelconfiguration.api_test_ok", { ms: 42 }));
   });

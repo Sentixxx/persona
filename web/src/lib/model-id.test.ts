@@ -2,7 +2,7 @@
 // and the apps' ModelIDTests, so the three say the same thing about every ID.
 import { describe, expect, it } from "vitest";
 import { cleanModelId, MAX_MODEL_ID_LEN, modelIdProblem, validModelId } from "./model-id";
-import { modelIdProblemText, modelIdRule, typedModelProblem } from "./model-id-input";
+import { modelIdProblemText, modelIdRule, suggestModelId, typedModelProblem } from "./model-id-input";
 
 const VALID = [
   "opus", "glm-5", "vendor/model-x", "opus[1m]", "claude-opus-4-6[1m]", "qwen3:32b", "claude-x@20250101",
@@ -57,5 +57,15 @@ describe("模型 ID 的规则（和 hub 的 proto.ValidModelID 一样）", () =>
     expect(typedModelProblem("  ")).toBe("");
     expect(typedModelProblem(" vendor/model-x ")).toBe("");
     expect(typedModelProblem("a b")).toBe("模型 ID 不能包含空格");
+  });
+
+  it("suggests a valid slug for display names and trimmed IDs", () => {
+    expect(suggestModelId("GPT-6.2 Sol")).toBe("gpt-6.2-sol");
+    expect(suggestModelId("  gpt-6.2-sol\n")).toBe("gpt-6.2-sol");
+    expect(suggestModelId("Codex Mini", [{ id: "codex-mini-latest", name: "Codex Mini" }])).toBe("codex-mini-latest");
+    expect(suggestModelId("gpt 6.2 sol", [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" }])).toBe("gpt-6.2-sol");
+    expect(suggestModelId("gpt-6.2-sol")).toBeNull();
+    expect(suggestModelId("a;b")).toBeNull();
+    expect(suggestModelId("   ")).toBeNull();
   });
 });

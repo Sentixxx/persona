@@ -46,8 +46,14 @@ func (s *Service) modelRun(ctx context.Context, c ai.Config, r ai.Request) (ai.R
 		defer cancel()
 	}
 	p := proto.ModelRunParams{Launcher: c.RunLauncher, Model: c.Model, System: r.System, Prompt: runPrompt(r.Messages)}
-	effortOK := slices.Contains(proto.EffortLevels, c.ReasoningEffort) ||
-		(slices.Contains(proto.CodexEffortLevels, c.ReasoningEffort) && s.runLauncherAgent(ctx, c.ViaMachine, c.RunLauncher) == "codex")
+	if c.OrchestratorPlanner != "" || c.OrchestratorExecutor != "" {
+		p.Orchestrator = (&proto.OrchestratorConfig{
+			Planner:  c.OrchestratorPlanner,
+			Executor: c.OrchestratorExecutor,
+		}).Normalized()
+	}
+	effortOK := !proto.IsOrchestratorModelID(c.Model) && (slices.Contains(proto.EffortLevels, c.ReasoningEffort) ||
+		(slices.Contains(proto.CodexEffortLevels, c.ReasoningEffort) && s.runLauncherAgent(ctx, c.ViaMachine, c.RunLauncher) == "codex"))
 	if effortOK { // "off" / "none" (and Codex-only levels on non-Codex launchers) defer to the launcher's own default
 		p.Effort = c.ReasoningEffort
 	}

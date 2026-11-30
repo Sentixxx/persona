@@ -146,5 +146,14 @@
   "confirm_clear_all_rollbacks_only": "保存済みの切り替え履歴（ロールバック）を完全に削除します。現在のモデル設定は変更されません。",
   "cleared_all": "すべてのモデルプロファイルを消去しました。現在のモデル設定は変更されていません。",
   "conflict_clear": "プロファイルがほかの場所で変更されました。最新の一覧を再読み込みしました。確認してからもう一度消去してください。",
-  "unsupported_clear": "このハブはすべてのモデルプロファイルの一括消去にまだ対応していません。ハブを更新してからお試しください。"
+  "unsupported_clear": "このハブはすべてのモデルプロファイルの一括消去にまだ対応していません。ハブを更新してからお試しください。",
+  "purpose_follow_resolved": "デフォルトに従う（{detail}）",
+  "save_and_apply": "保存して適用",
+  "save_only": "テンプレートのみ保存",
+  "saved_and_applied": "「{name}」を保存して適用しました",
+  "apply_failed_after_save": "保存しましたが適用に失敗しました：{error}",
+  "apply_pinned_notice": "個別固定中（切り替え対象外）：{names}",
+  "err_orchestrator_model": "「{where}」の Planner / Executor 設定は Orchestrator モデルでのみ指定できます。",
+  "err_orchestrator_role": "「{where}」の Orchestrator ロールモデル「{model}」が無効か自己参照しています。",
+  "search_profile_words": "モデルティア プリセット"
 }

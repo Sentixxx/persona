@@ -66,6 +66,10 @@ func workAgentKind(launcher, agentType string) string {
 // its Trust prompt, which nobody at the pane answers, and the start is abandoned (#9462). The flag trusts the directory
 // the start chose for this run only; it writes nothing to ~/.pi/agent/trust.json, so a pi the user runs keeps asking.
 func workAgentCommand(launcher, program, model, effort, mode string) string {
+	return workAgentCommandWithSettings(launcher, program, model, effort, mode, "")
+}
+
+func workAgentCommandWithSettings(launcher, program, model, effort, mode, settingsJSON string) string {
 	cmd := launcher
 	if launcher == "" || launcher == program || workAgentKind(launcher, "") == launcher {
 		cmd = program
@@ -73,8 +77,11 @@ func workAgentCommand(launcher, program, model, effort, mode string) string {
 	if model != "" {
 		cmd += " --model " + shellQuote(model)
 	}
-	if program == agyAgent && effort != "" {
+	if program == agyAgent && effort != "" && !proto.IsOrchestratorModelID(model) {
 		cmd += " --effort " + shellQuote(effort)
+	}
+	if program == agyAgent && settingsJSON != "" {
+		cmd += " --settings " + shellQuote(settingsJSON)
 	}
 	if program == agyAgent {
 		cmd += agyModeFlags(mode)
@@ -88,11 +95,12 @@ func workAgentCommand(launcher, program, model, effort, mode string) string {
 // A suffixed model is a concrete native variant. Select the sibling variant
 // for an explicit effort so the two CLI options agree, including on restore.
 func agyEffortModel(model, effort string) string {
-	if effort != "" {
-		for _, level := range proto.EffortLevels {
-			if base, ok := strings.CutSuffix(model, "-"+level); ok {
-				return base + "-" + effort
-			}
+	if effort == "" || proto.IsOrchestratorModelID(model) {
+		return model
+	}
+	for _, level := range proto.EffortLevels {
+		if base, ok := strings.CutSuffix(model, "-"+level); ok {
+			return base + "-" + effort
 		}
 	}
 	return model
@@ -181,16 +189,37 @@ func (n *Node) startWorkAgent(ctx context.Context, launch host.Launcher, cwd, la
 // startWorkAgentWithResume is startWorkAgent with an optional native Antigravity conversation UUID to resume
 // (`agy --conversation <uuid>`), used when switching back to a parked Antigravity stretch (engine_switch.go).
 func (n *Node) startWorkAgentWithResume(ctx context.Context, launch host.Launcher, cwd, launcher, kind, model, effort, mode, prompt, ws, tabName, resumeConv string) (*proto.Session, error) {
+	return n.startWorkAgentWithConfig(ctx, launch, cwd, launcher, kind, model, effort, mode, prompt, ws, tabName, resumeConv, nil)
+}
+
+func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launcher, cwd, launcher, kind, model, effort, mode, prompt, ws, tabName, resumeConv string, orch *proto.OrchestratorConfig) (*proto.Session, error) {
 	herdrName, program, ok := workAgent(kind)
 	if !ok {
 		return nil, fmt.Errorf("unsupported agent type %q", kind)
 	}
+	if err := orch.Validate(); err != nil {
+		return nil, refusal("invalid_orchestrator_model", err.Error(), nil)
+	}
+	settingsJSON := ""
 	autoDegraded := false
 	if kind == agyAgent {
 		var err error
 		model, err = n.agyPaneStartModel(ctx, launcher, model, effort)
 		if err != nil {
 			return nil, err
+		}
+		if orchNorm := orch.Normalized(); orchNorm != nil {
+			if model != "" && !proto.IsOrchestratorModelID(model) {
+				return nil, refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
+			}
+			var catalogModels []proto.AgentModel
+			if c, err := n.launcherModels(ctx, launcher, agyAgent, false); err == nil {
+				catalogModels = c.Models
+			} else if c, ok := n.agyRuntimeModels(); ok {
+				catalogModels = c.Models
+			}
+			_, _, provider, _ := n.agyManagedChannel(ctx, launcher)
+			settingsJSON = agyLaunchSettingsJSON(provider, orchNorm, catalogModels)
 		}
 		mode = agyStartMode(mode)
 		if mode == "auto" && n.agyAutoModeUnavailable(launcher) {
@@ -199,6 +228,9 @@ func (n *Node) startWorkAgentWithResume(ctx context.Context, launch host.Launche
 		}
 		n.ensureAgyHooksForLaunch() // agyhooks.go (#13950): ensure hooks exist before agy starts
 	} else {
+		if !orch.Empty() {
+			return nil, fmt.Errorf("orchestrator settings are only supported for Antigravity starts")
+		}
 		effort, mode = "", ""
 	}
 	created, err := n.newTab(ctx, launch, cwd, ws, tabName, "")
@@ -232,7 +264,7 @@ func (n *Node) startWorkAgentWithResume(ctx context.Context, launch host.Launche
 	if kind == agyAgent {
 		command = n.launcherCommand(launcher)
 	}
-	rawCmd := workAgentCommand(command, program, model, effort, mode)
+	rawCmd := workAgentCommandWithSettings(command, program, model, effort, mode, settingsJSON)
 	if kind == agyAgent && uuidRe.MatchString(resumeConv) {
 		rawCmd = workAgentResume(agyAgent, rawCmd, resumeConv)
 	}

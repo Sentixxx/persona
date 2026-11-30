@@ -3,6 +3,7 @@ import { ApiError, credentialOwner, errorText, getToken, subscribeCredentialOwne
 import { lazyPage } from "../../lib/lazy-page";
 import { onDefaultManager, onManagerChoice, shownManager } from "../../lib/manager-choice";
 import { providerName, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
+import { parseJumpTarget, pinnedChildOverrides, resolvedModelDisplay, resolvedProviderDisplay } from "../../lib/model-config-execution";
 import {
   captureProfileInput,
   clearModelProfiles,
@@ -30,6 +31,7 @@ import { t } from "../../i18n";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
 import { suggestProfileId, validateNewProfile } from "./model-profile-create";
 import { Group, Pill, Row, settingsInputClass } from "./SettingsParts";
+import { formatOrchestratorSummary, isOrchestratorModelId } from "../../lib/orchestrator-models";
 
 // Load the interactive profile editor only when the user chooses Edit, keeping Settings' initial chunk light.
 const ModelProfileEditor = lazyPage(() => import("./ModelProfileEditor").then((m) => m.ModelProfileEditor));
@@ -77,11 +79,16 @@ function describeChange(
     const binding = profile?.purposes && Object.prototype.hasOwnProperty.call(profile.purposes, parsed.id)
       ? profile.purposes[parsed.id]
       : undefined;
+    const orchText = formatOrchestratorSummary(binding?.orchestrator, [], {
+      planner: t("settings-modelconfiguration.orchestrator_planner_short"),
+      executor: t("settings-modelconfiguration.orchestrator_executor_short"),
+    });
     const target = binding
       ? [
           binding.provider ? (providerName(binding.provider, providers) ?? binding.provider) : t("settings-modelprofiles.purpose_follow_default"),
           binding.model,
-          binding.effort && effortTitle(binding.effort),
+          orchText,
+          !isOrchestratorModelId(binding.model) && binding.effort && effortTitle(binding.effort),
           binding.permission_mode && modeTitle(binding.permission_mode),
         ].filter(Boolean).join(" · ")
       : undefined;
@@ -109,11 +116,15 @@ export function ModelProfiles({
   providers,
   purposes,
   onChanged,
+  onJump,
+  onActiveProfileChange,
 }: {
   manager?: string;
   providers?: ModelProvider[];
   purposes?: ModelPurpose[];
   onChanged: () => void;
+  onJump?: (target: string) => void;
+  onActiveProfileChange?: (profile: ModelProfile | undefined) => void;
 }) {
   const context = useSyncExternalStore(subscribeProfileContext, profileContext, profileContext);
   const owner = credentialOwner();
@@ -127,6 +138,8 @@ export function ModelProfiles({
       providers={providers}
       purposes={purposes}
       onChanged={onChanged}
+      onJump={onJump}
+      onActiveProfileChange={onActiveProfileChange}
     />
   );
 }
@@ -138,6 +151,8 @@ function ModelProfilesForOwner({
   providers,
   purposes,
   onChanged,
+  onJump,
+  onActiveProfileChange,
 }: {
   manager: string;
   owner: string;
@@ -145,6 +160,8 @@ function ModelProfilesForOwner({
   providers?: ModelProvider[];
   purposes?: ModelPurpose[];
   onChanged: () => void;
+  onJump?: (target: string) => void;
+  onActiveProfileChange?: (profile: ModelProfile | undefined) => void;
 }) {
   const [data, setData] = useState<Profiles | null>(null);
   const [readError, setReadError] = useState("");
@@ -163,7 +180,7 @@ function ModelProfilesForOwner({
   const [editRevision, setEditRevision] = useState(0);
   const [editSyncKey, setEditSyncKey] = useState(0);
   const [busyAction, setBusyAction] = useState<
-    "apply" | "rollback" | "save" | "capture" | "capture-apply" | "create" | "deactivate" | "delete" | "clear" | null
+    "apply" | "rollback" | "save" | "save-apply" | "capture" | "capture-apply" | "create" | "deactivate" | "delete" | "clear" | null
   >(null);
   const busy = useSyncExternalStore(subscribeWrites, () => pendingWrites.has(manager), () => false);
   const token = useRef(getToken()).current;
@@ -173,6 +190,8 @@ function ModelProfilesForOwner({
   const interaction = useRef(0);
   const changed = useRef(onChanged);
   changed.current = onChanged;
+  const activeProfileChanged = useRef(onActiveProfileChange);
+  activeProfileChanged.current = onActiveProfileChange;
   const current = () => mounted.current && profileContext() === context && credentialOwner() === owner;
   const invalidateRead = () => { readNumber.current++; readAbort.current?.abort(); readAbort.current = null; };
   useLayoutEffect(() => {
@@ -268,6 +287,57 @@ function ModelProfilesForOwner({
         const isConflict = e instanceof ApiError && e.status === 409;
         setConflict(isConflict);
         setActionError(isConflict ? t("settings-modelprofiles.conflict") : errorText(e));
+      }
+    } finally {
+      pendingWrites.delete(manager);
+      if (current()) setBusyAction(null);
+      writesChanged();
+    }
+  };
+
+  const saveAndApply = async (id: string, input: ModelProfileSaveInput) => {
+    if (!current() || pendingWrites.has(manager)) return;
+    pendingWrites.add(manager);
+    setBusyAction("save-apply");
+    writesChanged();
+    invalidateRead();
+    const edit = ++interaction.current;
+    setReadError(""); setActionError(""); setConflict(false);
+    const reqContext = { token, tokenOwner: owner, isAuthContextCurrent: current };
+    try {
+      let saved: Profiles;
+      try {
+        saved = await saveModelProfile(id, input, manager, reqContext);
+      } catch (e) {
+        if (current() && edit === interaction.current) {
+          const isConflict = e instanceof ApiError && e.status === 409;
+          setConflict(isConflict);
+          setActionError(isConflict ? t("settings-modelprofiles.conflict") : errorText(e));
+        }
+        return;
+      }
+      if (!current()) return;
+      setData(saved);
+      if (edit === interaction.current) setEditRevision(saved.revision ?? 0);
+      try {
+        const applied = await switchModelProfile(id, manager, reqContext);
+        if (current()) {
+          setData(applied);
+          if (edit === interaction.current) {
+            setEditRevision(applied.revision ?? 0);
+            setEditing(false);
+            setSelected(null);
+          }
+          const appliedName = applied.profiles.find((p) => p.id === id)?.name || input.name;
+          toast(t("settings-modelprofiles.saved_and_applied", { name: appliedName }), "ok");
+          changed.current();
+        }
+      } catch (e) {
+        if (current() && edit === interaction.current) {
+          setEditSyncKey((n) => n + 1);
+          setActionError(t("settings-modelprofiles.apply_failed_after_save", { error: errorText(e) }));
+          changed.current();
+        }
       }
     } finally {
       pendingWrites.delete(manager);
@@ -626,7 +696,11 @@ function ModelProfilesForOwner({
   const createValidation = validateNewProfile(createName, createId, createDescription, existingIds);
   const profile = profiles.find((p) => p.id === selected);
   const activeProfile = data?.active ? profiles.find((p) => p.id === data.active) : undefined;
+  useEffect(() => {
+    activeProfileChanged.current?.(activeProfile);
+  }, [activeProfile]);
   const drift = profile ? profileApplyDrift(profile, activeProfile) : null;
+  const pinnedOverrides = pinnedChildOverrides(purposes ?? []);
   const dialogOpen = Boolean(profile || creating || confirmingClearAll);
   const tiers = Object.entries(profile?.tiers ?? {}).sort(([a], [b]) => a.localeCompare(b));
   const purposeEntries = Object.entries(profile?.purposes ?? {}).sort(([a], [b]) => {
@@ -928,10 +1002,12 @@ function ModelProfilesForOwner({
             providers={providers}
             busy={busy}
             saving={busyAction === "save"}
+            savingAndApplying={busyAction === "save-apply"}
             capturing={busyAction === "capture"}
             error={error}
             conflict={conflict}
             onSave={(input) => save(profile.id, input)}
+            onSaveAndApply={(input) => saveAndApply(profile.id, input)}
             onCapture={() => capture(profile.id, profile, { keepEditing: true })}
             onDelete={() => { clearErrors(); setEditing(false); setConfirmingDelete(true); }}
             onReload={reloadForEdit}
@@ -987,6 +1063,12 @@ function ModelProfilesForOwner({
                 {t("settings-modelprofiles.confirm_capture_active_hint", { active: activeProfile.name })}
               </p>
             )
+          )}
+
+          {pinnedOverrides.length > 0 && (
+            <p data-testid="profile-apply-pinned-notice" className="rounded-control bg-inset px-3 py-2 text-submeta text-ink-2">
+              {t("settings-modelprofiles.apply_pinned_notice", { names: pinnedOverrides.map((p) => p.name).join(" · ") })}
+            </p>
           )}
         </div>
       ) : profile ? (
@@ -1058,15 +1140,24 @@ function ModelProfilesForOwner({
               {tiers.map(([name, x]) => {
                 // the launcher by its display name, its startup ID after it in small mono (#5029); an rc alias by its ID
                 const multiCandidates = x.candidates && x.candidates.length > 1 ? x.candidates : null;
-                const renderCandidate = (c: { launcher: string; model?: string; effort?: string; permission_mode?: string; speed?: string }) => {
+                const tr = profile.tiers_resolved?.[name];
+                const renderCandidate = (c: { launcher: string; model?: string; effort?: string; orchestrator?: { planner?: string; executor?: string }; permission_mode?: string; speed?: string }, isPrimary = false) => {
                   const l = namedLauncher(c.launcher, names);
                   const id = providerIdNote(l);
                   const speed = c.speed === "fast" || c.speed === "ultrafast" ? c.speed : "";
+                  const resolvedModel = !c.model && isPrimary ? resolvedModelDisplay(tr) : "";
+                  const modelText = c.model || (resolvedModel ? t("settings-modelprofiles.purpose_follow_resolved", { detail: resolvedModel }) : "");
+                  const isOrch = isOrchestratorModelId(c.model || (isPrimary ? tr?.model : ""));
+                  const orchText = formatOrchestratorSummary(c.orchestrator ?? (isPrimary ? tr?.orchestrator : undefined), [], {
+                    planner: t("settings-modelconfiguration.orchestrator_planner_short"),
+                    executor: t("settings-modelconfiguration.orchestrator_executor_short"),
+                  });
+                  const effortText = isOrch ? "" : (c.effort || (isPrimary && tr?.effort ? effortTitle(tr.effort) : ""));
                   return (
                     <>
                       {providerTitle(l)}
                       {id && <> <span className="font-mono text-submeta">{id}</span></>}
-                      {[c.model, c.effort, c.permission_mode && modeTitle(c.permission_mode), speed].filter(Boolean).map((v) => ` · ${v}`).join("")}
+                      {[modelText, orchText, effortText, c.permission_mode && modeTitle(c.permission_mode), speed].filter(Boolean).map((v) => ` · ${v}`).join("")}
                     </>
                   );
                 };
@@ -1086,7 +1177,7 @@ function ModelProfilesForOwner({
                           {multiCandidates.map((cand, ci) => (
                             <li key={ci} className="min-w-0 [overflow-wrap:anywhere]">
                               <span className="mr-1.5 font-mono text-submeta text-ink-2">{ci + 1}.</span>
-                              {renderCandidate(cand)}
+                              {renderCandidate(cand, ci === 0)}
                             </li>
                           ))}
                         </ol>
@@ -1096,7 +1187,7 @@ function ModelProfilesForOwner({
                         <div className="flex min-w-0 items-baseline gap-2">
                           <span className="shrink-0 font-mono text-ink">{name}</span>
                           <span className="min-w-0 [overflow-wrap:anywhere] text-ink-3">
-                            {renderCandidate(x)}
+                            {renderCandidate(x, true)}
                           </span>
                         </div>
                         {x.aliases && x.aliases.length > 0 && (
@@ -1106,6 +1197,8 @@ function ModelProfilesForOwner({
                         )}
                       </>
                     )}
+                    {tr?.origin_label && <p className="mt-0.5 text-submeta text-ink-3">{tr.origin_label}</p>}
+                    {tr?.warning && <p className="mt-0.5 text-submeta text-red">{tr.warning}</p>}
                     {x.description && <p className="mt-0.5 text-ink-2">{x.description}</p>}
                   </li>
                 );
@@ -1119,16 +1212,54 @@ function ModelProfilesForOwner({
           {purposeEntries.length ? (
             <ul data-testid="model-profile-purposes" className="mb-4 flex flex-col gap-1.5">
               {purposeEntries.map(([id, b]) => {
+                const pr = profile.purposes_resolved?.[id];
+                const resolvedDetail = pr
+                  ? [
+                      !b.provider ? resolvedProviderDisplay(pr, providers) : "",
+                      !b.model ? resolvedModelDisplay(pr) : "",
+                      !isOrchestratorModelId(pr.model) && !b.effort && pr.effort ? effortTitle(pr.effort) : "",
+                    ].filter(Boolean).join(" · ")
+                  : "";
+                const providerLabel = b.provider
+                  ? (providerName(b.provider, providers) ?? b.provider)
+                  : resolvedDetail
+                    ? t("settings-modelprofiles.purpose_follow_resolved", { detail: resolvedDetail })
+                    : t("settings-modelprofiles.purpose_follow_default");
+                const isOrch = isOrchestratorModelId(b.model || pr?.model);
+                const orchText = formatOrchestratorSummary(b.orchestrator ?? pr?.orchestrator, [], {
+                  planner: t("settings-modelconfiguration.orchestrator_planner_short"),
+                  executor: t("settings-modelconfiguration.orchestrator_executor_short"),
+                });
                 const summary = [
-                  b.provider ? (providerName(b.provider, providers) ?? b.provider) : t("settings-modelprofiles.purpose_follow_default"),
-                  b.model,
-                  b.effort && effortTitle(b.effort),
+                  providerLabel,
+                  b.model || (b.provider && pr ? resolvedModelDisplay(pr) : ""),
+                  orchText,
+                  !isOrch && ((b.effort && effortTitle(b.effort)) || (b.provider && pr?.effort ? effortTitle(pr.effort) : "")),
                   b.permission_mode && modeTitle(b.permission_mode),
                 ].filter(Boolean).join(" · ");
+                const target = pr?.warning_target || pr?.jump_target;
+                const parsedTarget = parseJumpTarget(target);
                 return (
-                  <li key={id} className="flex items-baseline justify-between gap-2 rounded-control bg-field px-3 py-2 text-label">
-                    <span className="shrink-0 font-medium text-ink">{purposeLabel(id, purposes)}</span>
-                    <span className="min-w-0 truncate text-right text-ink-3">{summary}</span>
+                  <li key={id} className="rounded-control bg-field px-3 py-2 text-label">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="shrink-0 font-medium text-ink">{purposeLabel(id, purposes)}</span>
+                      <span className="min-w-0 truncate text-right text-ink-3">{summary}</span>
+                    </div>
+                    {pr?.origin_label && <p className="mt-0.5 text-submeta text-ink-3">{pr.origin_label}</p>}
+                    {pr?.warning && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-submeta text-red">
+                        <span>{pr.warning}</span>
+                        {onJump && parsedTarget && (
+                          <button
+                            type="button"
+                            onClick={() => { closeDialog(); onJump(target!); }}
+                            className="shrink-0 whitespace-nowrap font-medium text-accent-ink hover:underline"
+                          >
+                            {t(parsedTarget.kind === "purpose" ? "settings-modelconfiguration.jump_purpose" : parsedTarget.kind === "providers" ? "settings-modelconfiguration.jump_providers" : "settings-modelconfiguration.jump_agent", parsedTarget.kind === "agent" ? { agent: parsedTarget.tab } : undefined)}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </li>
                 );
               })}

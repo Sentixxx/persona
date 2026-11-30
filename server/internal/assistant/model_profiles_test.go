@@ -1384,3 +1384,46 @@ func TestModelProfileLegacyModelOnlyBindingMigration(t *testing.T) {
 		}
 	})
 }
+
+func TestModelProfileOrchestratorBuiltInClaudeAndMultiAgy(t *testing.T) {
+	s, _, _ := modelService(t)
+	putLaunchers(t, s,
+		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Kind: "launcher", Name: "agy-work", Agent: "agy", BaseURL: "https://agy.example.invalid"}},
+		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Kind: "api", Name: "api-provider", API: "messages", Model: "api-default", BaseURL: "https://api.example.invalid"}},
+	)
+
+	// Unmanaged built-in claude purpose rejects orchestrator with 400.
+	badPurpose := request(s, http.MethodPut, "/api/v1/model-profiles/bad-purpose",
+		`{"revision":0,"name":"Bad Purpose","purposes":{"agent.new":{"provider":"launcher.claude","model":"gemini-pro-orchestrator-neon","orchestrator":{"planner":"gemini-4-neon-xhigh"}}}}`)
+	if badPurpose.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on launcher.claude purpose orchestrator, got %d %s", badPurpose.Code, badPurpose.Body.String())
+	}
+
+	// API provider rejects orchestrator with 400 (never 500).
+	badAPI := request(s, http.MethodPut, "/api/v1/model-profiles/bad-api",
+		`{"revision":0,"name":"Bad API","purposes":{"kb":{"provider":"launcher.api-provider","model":"gemini-pro-orchestrator-neon","orchestrator":{"planner":"gemini-4-neon-xhigh"}}}}`)
+	if badAPI.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on API provider purpose orchestrator, got %d %s", badAPI.Code, badAPI.Body.String())
+	}
+
+	// Recursive orchestrator role rejects with 400 (never 500).
+	badRecursive := request(s, http.MethodPut, "/api/v1/model-profiles/bad-rec",
+		`{"revision":0,"name":"Bad Rec","purposes":{"agent.new":{"provider":"launcher.agy-work","model":"gemini-pro-orchestrator-neon","orchestrator":{"planner":"gemini-pro-orchestrator-neon"}}}}`)
+	if badRecursive.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on recursive orchestrator planner, got %d %s", badRecursive.Code, badRecursive.Body.String())
+	}
+
+	// Unmanaged built-in claude tier rejects orchestrator with 400.
+	badTier := request(s, http.MethodPut, "/api/v1/model-profiles/bad-tier",
+		`{"revision":0,"name":"Bad Tier","tiers":{"dev":{"launcher":"claude","model":"gemini-pro-orchestrator-neon","description":"Dev","orchestrator":{"planner":"gemini-4-neon-xhigh"}}}}`)
+	if badTier.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on claude tier orchestrator, got %d %s", badTier.Code, badTier.Body.String())
+	}
+
+	// Custom-named managed agy wrapper passes for both purpose and tier.
+	okProfile := request(s, http.MethodPut, "/api/v1/model-profiles/good-orch",
+		`{"revision":0,"name":"Good Orch","purposes":{"agent.new":{"provider":"launcher.agy-work","model":"gemini-pro-orchestrator-neon","orchestrator":{"planner":"gemini-4-neon-xhigh"}}},"tiers":{"orch":{"launcher":"agy-work","model":"gemini-pro-orchestrator-neon","description":"Orch","orchestrator":{"executor":"gemini-4-hydrogen-medium"}}}}`)
+	if okProfile.Code != http.StatusOK {
+		t.Fatalf("expected 200 on custom agy-work profile, got %d %s", okProfile.Code, okProfile.Body.String())
+	}
+}

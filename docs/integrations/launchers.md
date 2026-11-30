@@ -856,6 +856,15 @@ run, one work Agent from each supported launcher and one background helper. Chec
 logging prompts or credentials. Confirm that direct official-vendor requests and an empty allowlist have no source
 headers, and that vendor-bound gateway egress has none. This repository change neither deploys the configuration nor
 changes gateway accounting/enforcement.
+
+## Antigravity Orchestrator configuration (#18756)
+
+Antigravity (`agy`) Orchestrator models (`gemini-pro-orchestrator*` or catalog rows carrying `orchestrator: {default_planner?, default_executor?}`) select separate thinking (Planner) and execution (Executor) sub-models instead of a top-level reasoning effort:
+
+- **Catalog grouping (`effort_models`)**: the node parses model variants into family rows with `efforts` and optional `effort_models: {<effort>: "<variant id>"}`, while Orchestrator rows expose `orchestrator: {default_planner?, default_executor?}` and no top-level `efforts`. Client pickers use `effort_models` to map Planner and Executor model+effort picks back into concrete role variant IDs, and exclude Orchestrator models from role pickers to prevent recursion.
+- **`settings.json` and `local_default`**: `local_default.orchestrator` reads `orchestrator.planner` and `orchestrator.executor` from the local `agy` settings file. Writes via `PUT /api/v1/machines/{mid}/agy-settings` exclude Orchestrator models from `orchestrator.planner` / `orchestrator.executor` options, resolve display names to variant IDs when unique, reject recursive or invalid slugs, and delete the `orchestrator` object when both roles are cleared.
+- **Launch injection and mid-session contract**: CLI terminal starts and headless `agy` turns merge valid `{planner?, executor?}` role overrides into `--settings` JSON alongside launcher settings, while clearing top-level `--effort`. ACP runtime starts carry `orchestrator` on session start, and mid-session `session.modes` or resumed starts (`resume_session_id`) refuse `orchestrator` changes (`orchestrator_override_unsupported` / `invalid_orchestrator_model`).
+
 # One-session Claude Code model aliases
 
 `POST /api/v1/sessions` and the `agent_start` tool accept a `model_aliases` object for a new Claude Code terminal session. In `task_plan`, put it on the individual task. For example:

@@ -121,7 +121,7 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"] = false
 	case "input_draft", "dialog_open", "prompt_changed":
 		body["retryable"], body["delivered"] = false, "none"
-	case proto.CodeCodexNotLoggedIn: // refused before anything was typed; only a sign-in on that computer clears it
+	case proto.CodeCodexNotLoggedIn, proto.CodeCodexInvalidConfigModel: // refused before anything was typed; fixing Codex auth or config.toml clears it
 		body["retryable"], body["delivered"] = false, "none"
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
@@ -364,18 +364,19 @@ var rpcFailureKeys = map[string]string{
 	"held_full":       "rpc-errors.held_full",
 	"held_start_full": "rpc-errors.held_start_full",
 	// the first message to a Codex opened with no first message (node/codex_waiting.go, #4961)
-	"codex_not_ready":          "rpc-errors.codex_not_ready",
-	"codex_first_text":         "rpc-errors.codex_first_text",
-	"codex_first_unconfirmed":  "rpc-errors.codex_first_unconfirmed",
-	"codex_waiting":            "rpc-errors.codex_waiting",
-	"codex_compact_busy":       "rpc-errors.codex_compact_busy", // a /compact while its app-server runs a turn (node/codex_remote_compact.go, #10188)
-	"codex_writer_busy":        "rpc-errors.codex_writer_busy",
-	"codex_no_box":             "rpc-errors.codex_no_box",
-	"codex_no_box_here":        "rpc-errors.codex_no_box_here", // the same in a pane the user picked (#5504)
-	"prompt_changed":           "rpc-errors.prompt_changed",
-	"attach_busy":              "rpc-errors.attach_busy",
-	proto.CodeTerminalNotReady: "rpc-errors.terminal_not_ready",
-	proto.CodeCodexNotLoggedIn: "rpc-errors.codex_not_logged_in", // a start that met Codex's sign-in screen (node/codex_start.go)
+	"codex_not_ready":                 "rpc-errors.codex_not_ready",
+	"codex_first_text":                "rpc-errors.codex_first_text",
+	"codex_first_unconfirmed":         "rpc-errors.codex_first_unconfirmed",
+	"codex_waiting":                   "rpc-errors.codex_waiting",
+	"codex_compact_busy":              "rpc-errors.codex_compact_busy", // a /compact while its app-server runs a turn (node/codex_remote_compact.go, #10188)
+	"codex_writer_busy":               "rpc-errors.codex_writer_busy",
+	"codex_no_box":                    "rpc-errors.codex_no_box",
+	"codex_no_box_here":               "rpc-errors.codex_no_box_here", // the same in a pane the user picked (#5504)
+	"prompt_changed":                  "rpc-errors.prompt_changed",
+	"attach_busy":                     "rpc-errors.attach_busy",
+	proto.CodeTerminalNotReady:        "rpc-errors.terminal_not_ready",
+	proto.CodeCodexNotLoggedIn:        "rpc-errors.codex_not_logged_in",        // a start that met Codex's sign-in screen (node/codex_start.go)
+	proto.CodeCodexInvalidConfigModel: "rpc-errors.codex_invalid_config_model", // invalid model in ~/.codex/config.toml (node/codex_models_cache.go)
 	// a start that named the Antigravity companion while it is not connected (node/starthost.go, #13447)
 	proto.CodeAgyCompanionOffline: "rpc-errors.agy_companion_offline",
 	// a start's new tab stopped on its shell (node/shellsettle.go, #2570)
@@ -665,6 +666,17 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 	for k, v := range reasonArgs(body) { // what a refusal's words name: the engine's words, the engine, a program (#17057)
 		args[k] = v
 	}
+	if code == proto.CodeCodexInvalidConfigModel {
+		if model, _ := body["model"].(string); model != "" {
+			args["model"] = model
+			if sug, _ := body["suggestion"].(string); sug != "" {
+				args["suggestion"] = sug
+				key = "apierr-apierr.codex_invalid_config_model_suggest"
+			} else {
+				key = "apierr-apierr.codex_invalid_config_model"
+			}
+		}
+	}
 	if code == "assistant_model_unresolved" {
 		model, _ := body["model"].(string)
 		launcher, _ := body["launcher"].(string)
@@ -813,9 +825,10 @@ var codeActions = map[string]string{
 }
 
 // wordedWithoutAction are refusals the hub also words itself, naming the machine, but with nothing for a client to
-// offer: the fix is on that computer (Codex's sign-in, node/codex_start.go).
+// offer: the fix is on that computer (Codex's sign-in, node/codex_start.go; invalid config.toml model, node/codex_models_cache.go).
 var wordedWithoutAction = map[string]bool{
-	proto.CodeCodexNotLoggedIn: true,
+	proto.CodeCodexNotLoggedIn:        true,
+	proto.CodeCodexInvalidConfigModel: true,
 }
 
 // hubWords is whether the hub writes code's words itself (codeActions, wordedWithoutAction) instead of passing on
@@ -910,6 +923,17 @@ func Summary(l i18n.Lang, code string, data map[string]any) string {
 func Sentence(l i18n.Lang, code string, data map[string]any) string {
 	switch code {
 	case "readonly_unsupported", proto.CodeDirectoryUntypable, "omp_options", proto.CodeAgyCompanionOffline: // refusal needs no request parameters
+		return i18n.T(l, rpcFailureKeys[code])
+	}
+	if code == proto.CodeCodexInvalidConfigModel {
+		model, _ := data["model"].(string)
+		suggestion, _ := data["suggestion"].(string)
+		if model != "" {
+			if suggestion != "" {
+				return i18n.T(l, "apierr-apierr.codex_invalid_config_model_suggest", i18n.Args{"model": model, "suggestion": suggestion})
+			}
+			return i18n.T(l, "apierr-apierr.codex_invalid_config_model", i18n.Args{"model": model})
+		}
 		return i18n.T(l, rpcFailureKeys[code])
 	}
 	// a start's new tab (node/shellsettle.go, #2570), or the Codex in it on its sign-in screen (node/codex_start.go)

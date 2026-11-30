@@ -656,7 +656,12 @@ export async function brotliCopies(dir: string, files: string[]): Promise<{ file
 // against main at b77bee8111 (ja 488,068 B to 488,428 B; en 485,685 B to 486,045 B, zh-Hans 486,728 B to 487,088 B). The
 // label itself and its words load with the trays. That main already measured over the budget there; the budget moves by
 // these 360 B only.
-export const FIRST_SCREEN_BUDGET = 488_227;
+// #18753–#18756: Model pickers, scheme profiles, local CLI default hints, and Antigravity Orchestrator role pickers live
+// in lazy Settings/NewAgent views (`OrchestratorPickers.tsx`, `orchestrator-models.ts`, `model-id-input.ts`) with zero
+// eager UI or startup i18n strings; origin/main left 15 B under 488,227 B, and the new lazy chunk preload entry in App's
+// `__vite__mapDeps` plus brotli chunk-hash shifts measure en 485,943 B, ja 488,295 B, zh-Hans 486,930 B. Raise the budget
+// by 68 B to the measured ja size plus 10 B of room.
+export const FIRST_SCREEN_BUDGET = 488_305;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;

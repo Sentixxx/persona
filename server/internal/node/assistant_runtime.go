@@ -123,6 +123,21 @@ func (n *Node) assistantEnvForRuntimeLease(h *runtimeConn, cwd, session string) 
 	return env, release, bind
 }
 
+type runtimeOrchestratorKey struct{}
+
+func withRuntimeOrchestrator(ctx context.Context, orch *proto.OrchestratorConfig) context.Context {
+	n := orch.Normalized()
+	if n == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, runtimeOrchestratorKey{}, n)
+}
+
+func runtimeOrchestratorFrom(ctx context.Context) *proto.OrchestratorConfig {
+	orch, _ := ctx.Value(runtimeOrchestratorKey{}).(*proto.OrchestratorConfig)
+	return orch
+}
+
 // assistantSendRuntime is assistantSend on a runtime (h, nil when it is not connected): a new conversation is started
 // there (session.start with assistant), then the message goes with the snapshot as its context unless public is true,
 // the conversation's permission mode and its memory directory; a new conversation's first message also carries the
@@ -190,6 +205,21 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			return "", err
 		}
 	}
+	orch := runtimeOrchestratorFrom(ctx)
+	if err := orch.Validate(); err != nil {
+		return "", refusal("invalid_orchestrator_model", err.Error(), nil)
+	}
+	if !orch.Empty() {
+		if !isAgy {
+			return "", errors.New("orchestrator settings require an Antigravity runtime")
+		}
+		if pickedModel != "" && !proto.IsOrchestratorModelID(pickedModel) {
+			return "", refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
+		}
+	}
+	if isAgy && proto.IsOrchestratorModelID(pickedModel) {
+		pickedEffort = ""
+	}
 	n.assistantRuntimeSkillsForSend(cwd)
 	memDir := n.memoryForUse(cwd)
 	environment, releaseEnv, bindEnv := n.assistantEnvForRuntimeLease(h, cwd, id)
@@ -206,6 +236,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if pickedEffort != "" {
 		turn["effort"] = pickedEffort
 	}
+	if orch != nil {
+		turn["orchestrator"] = orch
+	}
 	startedNew := id == ""
 	if startedNew {
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
@@ -220,6 +253,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		}
 		if pickedEffort != "" {
 			startParams["effort"] = pickedEffort
+		}
+		if orch != nil {
+			startParams["orchestrator"] = orch
 		}
 		if mode != "" {
 			startParams["permission_mode"] = mode

@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Codex's options the app may change ("Settings › Codex Settings"), in ~/.codex/config.toml. Only these top-level keys are read
@@ -33,6 +35,23 @@ func (n *Node) codexConfigPath() string {
 	return p
 }
 
+func (n *Node) codexModelOptions() []string {
+	home := n.codexHome()
+	models := readCodexHomeModels(home)
+	if len(models) == 0 {
+		return nil
+	}
+	opts := make([]string, 0, len(models))
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		if m.ID != "" && proto.ValidModelID(m.ID) && !seen[m.ID] {
+			seen[m.ID] = true
+			opts = append(opts, m.ID)
+		}
+	}
+	return opts
+}
+
 func (n *Node) getCodexSettings() ([]ClaudeSetting, error) {
 	b, err := os.ReadFile(n.codexConfigPath())
 	if err != nil && !os.IsNotExist(err) {
@@ -41,10 +60,32 @@ func (n *Node) getCodexSettings() ([]ClaudeSetting, error) {
 	vals := tomlTopLevel(string(b))
 	out := make([]ClaudeSetting, len(codexSettings))
 	for i, s := range codexSettings {
+		if s.Key == "model" {
+			if opts := n.codexModelOptions(); len(opts) > 0 {
+				s.Type = "enum"
+				s.Options = opts
+				s.Default = nil
+			}
+		}
 		if v, ok := vals[s.Key]; ok {
 			// Both spellings occur in native configurations.
 			if s.Key == "service_tier" && v == "priority" {
 				v = "fast"
+			}
+			if s.Key == "model" {
+				if raw, isStr := v.(string); isStr && raw != "" {
+					if !proto.ValidModelID(raw) {
+						// Reading must not rewrite config.toml or present an invalid model slug as applied.
+						s.Value = nil
+						s.IgnoredValue = raw
+						s.Detail, _ = codexInvalidModelDetail(n.codexHome(), raw)
+						out[i] = s
+						continue
+					}
+					if s.Type == "enum" && !slices.Contains(s.Options, raw) {
+						s.Options = append([]string{raw}, s.Options...)
+					}
+				}
 			}
 			s.Value = v
 		}
@@ -63,7 +104,20 @@ func (n *Node) setCodexSetting(key string, value any) error {
 	if def == nil {
 		return fmt.Errorf("setting %q is not editable from the app", key)
 	}
-	if err := checkSettingValue(*def, value); err != nil {
+	if key == "model" {
+		if value != nil {
+			s, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("%s must be a string", def.Key)
+			}
+			if s != "" && !proto.ValidModelID(s) {
+				if sug := suggestCodexModelSlug(n.codexHome(), s); sug != "" {
+					return fmt.Errorf("invalid model ID %q (use %q): must %s", s, sug, proto.ModelIDRule)
+				}
+				return fmt.Errorf("invalid model ID %q: must %s", s, proto.ModelIDRule)
+			}
+		}
+	} else if err := checkSettingValue(*def, value); err != nil {
 		return err
 	}
 	path := n.codexConfigPath()

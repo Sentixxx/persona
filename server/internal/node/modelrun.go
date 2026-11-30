@@ -83,6 +83,17 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 		return nil, timedOut
 	}
 	agent := n.launcherAgent(ctx, p.Launcher)
+	if err := p.Orchestrator.Validate(); err != nil {
+		return nil, err
+	}
+	if !p.Orchestrator.Empty() {
+		if agent != agyAgent {
+			return nil, fmt.Errorf("model.run: orchestrator settings require an Antigravity launcher")
+		}
+		if p.Model != "" && !proto.IsOrchestratorModelID(p.Model) {
+			return nil, fmt.Errorf("model.run: orchestrator settings require an Orchestrator model")
+		}
+	}
 	_, managed := n.managedLauncher(p.Launcher)
 	rt := n.runtimeOf(p.Launcher)
 	builtinAgyBacked := false
@@ -618,7 +629,7 @@ func agyModelRunAgentMarkdown(system string) string {
 // (agyLauncherProvider): "gemini" sets modelProvider, "" leaves agy on its own Google sign-in. The provider is never
 // read from the user's settings.json, so one launcher's channel cannot leak into another's run; only customModelsConfig
 // is kept from it. Permissions, hooks, statusLine, title, and trustedWorkspaces are never inherited.
-func (n *Node) agyModelRunSettings(provider string) ([]byte, error) {
+func (n *Node) agyModelRunSettings(provider string, orch *proto.OrchestratorConfig, catalog []proto.AgentModel) ([]byte, error) {
 	cfg := map[string]any{
 		// agentMode "": forces default non-auto mode so auto/accept-edits cannot auto-approve any action.
 		"agentMode": "",
@@ -651,6 +662,9 @@ func (n *Node) agyModelRunSettings(provider string) ([]byte, error) {
 	}
 	if provider != "" {
 		cfg["modelProvider"] = provider
+	}
+	if om := agyOrchestratorSettingsMap(orch, catalog); len(om) > 0 {
+		cfg["orchestrator"] = om
 	}
 	if existing, err := readSettingsFile(n.agyConfigPath()); err == nil {
 		if cm, ok := existing["customModelsConfig"]; ok && cm != nil {
@@ -765,7 +779,15 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 	}
 	// A managed launcher with a Gemini key runs `personad launch`, whose own provider --settings this file replaces.
 	_, _, provider, _ := n.agyManagedChannel(ctx, p.Launcher)
-	settingsJSON, err := n.agyModelRunSettings(provider)
+	var agyCatalog []proto.AgentModel
+	if !p.Orchestrator.Empty() {
+		if c, err := n.launcherModels(ctx, p.Launcher, agyAgent, false); err == nil {
+			agyCatalog = c.Models
+		} else if c, ok := n.agyRuntimeModels(); ok {
+			agyCatalog = c.Models
+		}
+	}
+	settingsJSON, err := n.agyModelRunSettings(provider, p.Orchestrator, agyCatalog)
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
 	}
@@ -816,7 +838,7 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 		// --model: selects the explicit Antigravity model ID for this turn.
 		b.WriteString(" --model " + shellQuote(p.Model))
 	}
-	if p.Effort != "" {
+	if p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) {
 		// --effort: passes the requested reasoning effort (low|medium|high|xhigh|max).
 		b.WriteString(" --effort " + p.Effort)
 	}

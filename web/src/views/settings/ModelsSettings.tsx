@@ -40,9 +40,10 @@ export interface ModelsSettingsProps {
   purpose: string | null;
   onPurpose: (id: string | null) => void;
   onProviders: () => void;
+  onJump?: (target: string) => void;
 }
 
-export function ModelsSettings({ requested, onPage, manager, providers, purpose, onPurpose, onProviders }: ModelsSettingsProps) {
+export function ModelsSettings({ requested, onPage, manager, providers, purpose, onPurpose, onProviders, onJump }: ModelsSettingsProps) {
   // Until the hub says it has pools the tab is as it was before them, opening on the providers: nothing changes for
   // a hub that never says so.
   const announced = useStore((s) => hubHas(s.features, POOLS_FEATURE));
@@ -89,7 +90,7 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
         return (
           <section id="settings-model-config" className="scroll-mt-4">
             {/* no section: the row is on the page in view, which stays where it is (#4282) */}
-            <ModelConfiguration open={purpose} onOpen={onPurpose} onProviders={onProviders} />
+            <ModelConfiguration open={purpose} onOpen={onPurpose} onProviders={onProviders} onJump={onJump} />
           </section>
         );
     }

@@ -363,15 +363,16 @@ describe("model-profile-editor", () => {
     expect("capture" in input).toBe(false);
   });
 
-  it("builds minimal capture: true payloads preserving name and description without tiers", () => {
+  it("builds minimal capture: true payloads with pin_resolved preserving name and description without tiers", () => {
     expect(captureProfileInput({ name: "Performance", description: "Fast models" }, 7)).toEqual({
       revision: 7,
       name: "Performance",
       description: "Fast models",
       capture: true,
+      pin_resolved: true,
     });
     const noDesc = captureProfileInput({ name: "Economy", description: "" }, 2);
-    expect(noDesc).toEqual({ revision: 2, name: "Economy", capture: true });
+    expect(noDesc).toEqual({ revision: 2, name: "Economy", capture: true, pin_resolved: true });
     expect("description" in noDesc).toBe(false);
     expect("tiers" in noDesc).toBe(false);
     expect("purposes" in noDesc).toBe(false);

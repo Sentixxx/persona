@@ -5,13 +5,14 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../i18n";
 import { cleanModelId } from "../lib/model-id";
-import { modelIdRule, typedModelProblem } from "../lib/model-id-input";
+import { modelIdRule, suggestModelId, typedModelProblem, type ModelIdSuggestionCandidate } from "../lib/model-id-input";
 import { composing } from "../lib/send-history";
 import { Button, cx } from "./atoms";
 
-export function ModelIdField({ initial = "", onUse, onValid, useButton = true, onCancel, note, disabled, className }: {
+export function ModelIdField({ initial = "", suggestions, onUse, onValid, useButton = true, onCancel, note, disabled, className }: {
   /** What the field starts with (the typed pick, when there is one). */
   initial?: string;
+  suggestions?: ReadonlyArray<ModelIdSuggestionCandidate>;
   /** Enter (or "Use") on an ID the hub would take. */
   onUse: (id: string) => void;
   /** Each change: the ID when the hub would take it, "" while it is empty or can't be used. */
@@ -29,6 +30,7 @@ export function ModelIdField({ initial = "", onUse, onValid, useButton = true, o
   const hint = useId();
   const id = cleanModelId(text);
   const problem = typedModelProblem(text);
+  const suggested = problem ? suggestModelId(text, suggestions) : null;
   const ok = Boolean(id) && !problem && !disabled;
   const valid = useRef(onValid);
   valid.current = onValid;
@@ -79,9 +81,20 @@ export function ModelIdField({ initial = "", onUse, onValid, useButton = true, o
         {useButton && <Button tone="primary" disabled={!ok} onClick={use}>{t("ui-modelidfield.use")}</Button>}
       </div>
       {/* the rule, then what using it does here, each on its own line */}
-      <p id={hint} role={problem ? "alert" : undefined} data-model-id-problem={problem ? "" : undefined} className={cx("px-0.5 text-[11.5px] leading-snug break-words whitespace-pre-line", problem ? "text-red" : "text-ink-3")}>
+      <p id={hint} role={problem ? "alert" : undefined} data-model-id-problem={problem ? "" : undefined} className={cx("px-0.5 text-submeta leading-snug break-words whitespace-pre-line", problem ? "text-red" : "text-ink-3")}>
         {problem || [modelIdRule(), note].filter(Boolean).join("\n")}
       </p>
+      {suggested && (
+        <button
+          type="button"
+          data-model-id-suggestion
+          disabled={disabled}
+          onClick={() => setText(suggested)}
+          className="self-start px-0.5 text-submeta font-mono font-medium text-accent-ink hover:underline disabled:opacity-50"
+        >
+          {t("ui-modelpicker.use_custom", { id: suggested })}
+        </button>
+      )}
     </div>
   );
 }

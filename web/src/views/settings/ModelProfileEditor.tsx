@@ -6,8 +6,10 @@ import { api } from "../../lib/api";
 import { launcherBindingState, useCanonicalLauncherBinding } from "../../lib/launcher-model-binding";
 import { takesEffort } from "../../lib/launcher-models";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
-import { providerAgent, type ModelBinding, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
-import { chooseProvider, effortOffered, modelConfiguration, permissionModesForLauncher, permissionModesForProvider, supportsField } from "../../lib/model-config-execution";
+import { providerAgent, type ModelBinding, type ModelProvider, type ModelPurpose, type ResolvedBinding } from "../../lib/model-config";
+import { chooseProvider, effortOffered, modelConfiguration, permissionModesForLauncher, permissionModesForProvider, resolvedEffortFallback, resolvedModelDisplay, resolvedProviderDisplay, supportsField } from "../../lib/model-config-execution";
+import { OrchestratorPickers } from "./OrchestratorPickers";
+import { formatOrchestratorSummary, isOrchestratorModelId, resolveOrchestratorRoleDefaults } from "../../lib/orchestrator-models";
 import {
   draftToProfileInput,
   isProfileDraftDirty,
@@ -94,10 +96,12 @@ export function ModelProfileEditor({
   providers: propProviders,
   busy,
   saving,
+  savingAndApplying,
   capturing,
   error,
   conflict,
   onSave,
+  onSaveAndApply,
   onCapture,
   onDelete,
   onReload,
@@ -111,10 +115,12 @@ export function ModelProfileEditor({
   providers?: ModelProvider[];
   busy: boolean;
   saving?: boolean;
+  savingAndApplying?: boolean;
   capturing?: boolean;
   error: string;
   conflict: boolean;
   onSave: (input: ModelProfileSaveInput) => Promise<void>;
+  onSaveAndApply?: (input: ModelProfileSaveInput) => Promise<void>;
   onCapture?: () => Promise<void>;
   onDelete?: () => void;
   onReload: () => Promise<void>;
@@ -333,6 +339,11 @@ export function ModelProfileEditor({
     void onSave(draftToProfileInput(draft, revision));
   };
 
+  const handleSaveAndApply = () => {
+    if (!canSave || !onSaveAndApply) return;
+    void onSaveAndApply(draftToProfileInput(draft, revision));
+  };
+
   const chatEffortKnown = providers.some((p) => p.chat_effort === true);
   const launcherPurposes = purposes.filter((p) => p.kind === "launcher" && Array.isArray(p.fields));
   // Hide permission_mode on empty tiers when the hub's launcher purposes omit permission_mode (cross-version hubs).
@@ -409,6 +420,7 @@ export function ModelProfileEditor({
                 title={categoryTitle(id, purposes)}
                 purpose={catalogPurpose}
                 parent={purposes.find((p) => p.id === catalogPurpose.parent)?.effective}
+                resolved={profile.purposes_resolved?.[id]}
                 providers={providers}
                 chatEffortKnown={chatEffortKnown}
                 manager={manager}
@@ -509,6 +521,7 @@ export function ModelProfileEditor({
               <TierEditorCard
                 key={tier.key}
                 tier={tier}
+                resolved={profile.tiers_resolved?.[tier.originalName ?? tier.name]}
                 providers={providers}
                 launcherProviders={launcherProviders}
                 providerNames={providerNames}
@@ -560,18 +573,41 @@ export function ModelProfileEditor({
               </Button>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button tone="quiet" disabled={busy} onClick={onCancel}>
               {t("common.cancel")}
             </Button>
-            <Button
-              tone="primary"
-              busy={saving ?? busy}
-              disabled={!canSave || (!dirty && !conflict)}
-              onClick={handleSave}
-            >
-              {t("settings-modelprofiles.save")}
-            </Button>
+            {profile.active && onSaveAndApply ? (
+              <>
+                <Button
+                  tone="secondary"
+                  testId="profile-save-only-button"
+                  busy={saving}
+                  disabled={!canSave || (!dirty && !conflict)}
+                  onClick={handleSave}
+                >
+                  {t("settings-modelprofiles.save_only")}
+                </Button>
+                <Button
+                  tone="primary"
+                  testId="profile-save-and-apply-button"
+                  busy={savingAndApplying}
+                  disabled={!canSave || (!dirty && !conflict)}
+                  onClick={handleSaveAndApply}
+                >
+                  {t("settings-modelprofiles.save_and_apply")}
+                </Button>
+              </>
+            ) : (
+              <Button
+                tone="primary"
+                busy={saving ?? busy}
+                disabled={!canSave || (!dirty && !conflict)}
+                onClick={handleSave}
+              >
+                {t("settings-modelprofiles.save")}
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -584,6 +620,7 @@ function PurposeBindingCard({
   title,
   purpose,
   parent,
+  resolved,
   providers,
   chatEffortKnown,
   manager,
@@ -595,6 +632,7 @@ function PurposeBindingCard({
   title: string;
   purpose: ModelPurpose;
   parent?: ModelBinding;
+  resolved?: ResolvedBinding;
   providers: ModelProvider[];
   chatEffortKnown: boolean;
   manager: string;
@@ -617,10 +655,16 @@ function PurposeBindingCard({
   const effortAllowed = effortOffered(purpose, chosen, effectiveProvider, false, chatEffortKnown);
   const chosenAgent = launcherList.list?.agent || providerAgent(chosen, runsOn);
   const permissionModes = !isDirectApi ? permissionModesForProvider(purpose, chosen, chosenAgent) : [];
+  const sameResolvedProvider = !entry.provider || entry.provider === resolved?.provider;
   const followed: ModelBinding = {
-    model: (runsOn === inherited.provider ? inherited.model : undefined) || chosen?.model,
-    effort: runsOn === inherited.provider ? inherited.effort : chosen?.effort,
+    model: (runsOn === inherited.provider ? inherited.model : undefined) || chosen?.model || (sameResolvedProvider ? resolved?.model : undefined),
+    effort: (runsOn === inherited.provider ? inherited.effort : undefined) || chosen?.effort || (sameResolvedProvider ? resolved?.effort : undefined),
   };
+  const resolvedDefaultEffort = resolvedEffortFallback(
+    followed.effort,
+    sameResolvedProvider ? resolved : undefined,
+    launcherList.list?.local_default,
+  );
   const allowOff = purpose.kind === "api" || id === "inbox.triage";
   const binding = launcherBindingState(launcherList.list, entry, followed, {
     allowed: allowOff ? ["off", ...EFFORT_LEVELS] : EFFORT_LEVELS,
@@ -628,14 +672,49 @@ function PurposeBindingCard({
   });
   useCanonicalLauncherBinding(binding.legacy, onChange);
 
+  const activeModel = (binding.model || followed.model || "").trim();
+  const isOrch = !isDirectApi && isOrchestratorModelId(activeModel);
+  const orchDefaults = isOrch
+    ? resolveOrchestratorRoleDefaults({
+        models: launcherList.list?.models ?? [],
+        selectedModel: activeModel,
+        inherited: sameResolvedProvider ? resolved?.orchestrator : undefined,
+        localDefault: launcherList.list?.local_default,
+      })
+    : undefined;
+  const orchSummary = isOrch
+    ? formatOrchestratorSummary(
+        entry.orchestrator ?? (sameResolvedProvider ? resolved?.orchestrator : undefined),
+        launcherList.list?.models ?? [],
+        {
+          planner: t("settings-modelconfiguration.orchestrator_planner_short"),
+          executor: t("settings-modelconfiguration.orchestrator_executor_short"),
+        },
+      )
+    : "";
+
+  const resolvedDetail = !entry.provider && resolved
+    ? [resolvedProviderDisplay(resolved, providers), resolvedModelDisplay(resolved), !isOrchestratorModelId(resolved.model) && resolved.effort && effortTitle(resolved.effort)].filter(Boolean).join(" · ")
+    : "";
+  const inheritsParent = Boolean(parent && (!entry.provider || entry.provider === parent.provider));
+  const modelDefaultLabel = t(
+    inheritsParent
+      ? "settings-modelconfiguration.follow_inherited_default"
+      : entry.provider
+        ? "settings-modelconfiguration.follow_launcher_default"
+        : "settings-modelprofiles.purpose_follow_default",
+  );
   const summary = !entry.included
     ? t("settings-modelprofiles.purpose_unchanged")
     : [
         entry.provider
           ? (providers.find((v) => v.id === entry.provider)?.name ?? entry.provider)
-          : t("settings-modelprofiles.purpose_follow_default"),
-        binding.model,
-        binding.value && effortTitle(binding.value),
+          : resolvedDetail
+            ? t("settings-modelprofiles.purpose_follow_resolved", { detail: resolvedDetail })
+            : t("settings-modelprofiles.purpose_follow_default"),
+        binding.model || (entry.provider && sameResolvedProvider ? resolvedModelDisplay(resolved) : ""),
+        orchSummary,
+        !isOrch && ((binding.value && effortTitle(binding.value)) || (!entry.effort && resolvedDefaultEffort ? effortTitle(resolvedDefaultEffort) : "")),
         entry.permission_mode && modeTitle(entry.permission_mode),
       ]
         .filter(Boolean)
@@ -682,7 +761,7 @@ function PurposeBindingCard({
                   { provider: entry.provider, model: entry.model, effort: entry.effort, permission_mode: entry.permission_mode, runtime: "" },
                   nextProvider,
                 );
-                onChange({ provider: updated.provider, model: updated.model, effort: updated.effort, permission_mode: updated.permission_mode ?? "" });
+                onChange({ provider: updated.provider, model: updated.model, effort: updated.effort, orchestrator: undefined, permission_mode: updated.permission_mode ?? "" });
               }}
             />
           </label>
@@ -694,9 +773,9 @@ function PurposeBindingCard({
               error={apiModels.error}
               onReload={apiModels.reload}
               value={entry.model}
-              placeholder={chosen?.model || purpose.effective?.model || t("settings-modelconfiguration.follow_default")}
+              placeholder={(sameResolvedProvider ? resolvedModelDisplay(resolved) : "") || chosen?.model || purpose.effective?.model || t("settings-modelconfiguration.follow_default")}
               disabled={busy}
-              onChange={(model) => onChange({ model })}
+              onChange={(model) => onChange({ model, orchestrator: undefined })}
             />
           ) : (
             <div className="block">
@@ -709,29 +788,47 @@ function PurposeBindingCard({
                 onReload={reloadLauncher}
                 model={binding.model}
                 followed={followed}
-                defaultLabel={t("settings-modelconfiguration.follow_default")}
+                defaultLabel={modelDefaultLabel}
                 disabled={busy}
                 ariaLabel={`${title} ${t("settings-modelconfiguration.specific_model")}`}
-                placeholder={chosen?.model || purpose.effective?.model || t("settings-modelconfiguration.follow_default")}
+                placeholder={(sameResolvedProvider ? resolvedModelDisplay(resolved) : "") || chosen?.model || purpose.effective?.model || modelDefaultLabel}
                 hint={
                   !hasPicker
                     ? t("settings-modelconfiguration.field_hint")
-                    : entry.provider
-                      ? t("settings-modelconfiguration.picker_hint_provider")
-                      : t("settings-modelconfiguration.picker_hint_inherit")
+                    : inheritsParent
+                      ? t("settings-modelconfiguration.picker_hint_inherit")
+                      : t("settings-modelconfiguration.picker_hint_provider")
                 }
-                onChange={(model) => onChange(binding.pickModel(model))}
+                onChange={(model) => {
+                  const patch = binding.pickModel(model);
+                  const nextIsOrch = isOrchestratorModelId((patch.model ?? followed.model ?? "").trim());
+                  onChange({
+                    ...patch,
+                    ...(nextIsOrch ? { effort: "" } : { orchestrator: undefined }),
+                  });
+                }}
               />
             </div>
           )}
 
-          {effortAllowed && (
+          {isOrch && (
+            <OrchestratorPickers
+              models={launcherList.list?.models ?? []}
+              value={entry.orchestrator}
+              defaults={orchDefaults}
+              disabled={busy}
+              onChange={(orchestrator) => onChange({ orchestrator })}
+            />
+          )}
+
+          {effortAllowed && !isOrch && (
             <ProfileEffortSelect
               chosen={chosen}
               launcherBinding={binding}
               discoveredModels={apiModels.models}
               model={entry.model}
               followed={followed}
+              defaultEffort={resolvedDefaultEffort}
               value={entry.effort}
               disabled={busy || launcherList.status === "loading"}
               allowOff={allowOff}
@@ -1002,6 +1099,7 @@ function matchCandidateStatus(
 
 function TierEditorCard({
   tier,
+  resolved,
   providers,
   launcherProviders,
   providerNames,
@@ -1013,6 +1111,7 @@ function TierEditorCard({
   onRemove,
 }: {
   tier: TierDraftEntry;
+  resolved?: ResolvedBinding;
   providers: ModelProvider[];
   launcherProviders: ModelProvider[];
   providerNames: Named[];
@@ -1129,6 +1228,7 @@ function TierEditorCard({
               key={candidate.key}
               tierLabel={tier.name || tier.key}
               candidate={candidate}
+              resolved={index === 0 ? resolved : undefined}
               index={index}
               total={tier.candidates.length}
               providers={providers}
@@ -1173,6 +1273,7 @@ const PROFILE_EXECUTION_SCOPE = "model-profile-editor";
 function TierCandidateCard({
   tierLabel,
   candidate,
+  resolved,
   index,
   total,
   providers,
@@ -1191,6 +1292,7 @@ function TierCandidateCard({
 }: {
   tierLabel: string;
   candidate: CandidateDraftEntry;
+  resolved?: ResolvedBinding;
   index: number;
   total: number;
   providers: ModelProvider[];
@@ -1220,11 +1322,31 @@ function TierCandidateCard({
 
   const chosenAgent = launcherList.list?.agent || providerAgent(chosenProvider, providerId);
   const permissionModes = permissionModesForLauncher(chosenProvider, chosenAgent);
-  const followed = { model: chosenProvider?.model, effort: chosenProvider?.effort };
+  const sameTierProvider = resolved?.provider === providerId;
+  const followed = {
+    model: chosenProvider?.model || (sameTierProvider ? resolved?.model : undefined),
+    effort: chosenProvider?.effort || (sameTierProvider ? resolved?.effort : undefined),
+  };
+  const tierDefaultEffort = resolvedEffortFallback(
+    followed.effort,
+    sameTierProvider ? resolved : undefined,
+    launcherList.list?.local_default,
+  );
   const binding = launcherBindingState(launcherList.list, candidate, followed, {
     allowUnknown: takesEffort(chosenAgent, chosenProvider) || chosenAgent === "codex",
   });
   useCanonicalLauncherBinding(binding.legacy, onChange);
+
+  const activeCandModel = (binding.model || followed.model || "").trim();
+  const isCandOrch = isOrchestratorModelId(activeCandModel);
+  const candOrchDefaults = isCandOrch
+    ? resolveOrchestratorRoleDefaults({
+        models: launcherList.list?.models ?? [],
+        selectedModel: activeCandModel,
+        inherited: sameTierProvider ? resolved?.orchestrator : undefined,
+        localDefault: launcherList.list?.local_default,
+      })
+    : undefined;
 
   const headroom = status?.headroom;
   const stats = status?.stats;
@@ -1310,7 +1432,7 @@ function TierCandidateCard({
           onChange={(e) => {
             const nextLauncher = e.target.value;
             if (nextLauncher === candidate.launcher) return;
-            onChange({ launcher: nextLauncher, model: "", effort: "", permission_mode: "", speed: "", originalModel: undefined, runtime: "", channel: "" });
+            onChange({ launcher: nextLauncher, model: "", effort: "", orchestrator: undefined, permission_mode: "", speed: "", originalModel: undefined, runtime: "", channel: "" });
           }}
         >
           <option value="">{t("settings-modelprofiles.tier_launcher_placeholder")}</option>
@@ -1354,23 +1476,44 @@ function TierCandidateCard({
           onReload={reloadLauncher}
           model={binding.model}
           followed={followed}
+          defaultLabel={t("settings-modelconfiguration.follow_launcher_default")}
           disabled={busy}
           ariaLabel={`${tierLabel} #${index + 1} ${t("settings-modelconfiguration.specific_model")}`}
-          placeholder={chosenProvider?.model || t("settings-modelconfiguration.provider_default")}
-          onChange={(model) => onChange(binding.pickModel(model))}
+          placeholder={(sameTierProvider ? resolvedModelDisplay(resolved) : "") || chosenProvider?.model || t("settings-modelconfiguration.follow_launcher_default")}
+          onChange={(model) => {
+            const patch = binding.pickModel(model);
+            const nextIsOrch = isOrchestratorModelId((patch.model ?? followed.model ?? "").trim());
+            onChange({
+              ...patch,
+              ...(nextIsOrch ? { effort: "" } : { orchestrator: undefined }),
+            });
+          }}
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <ProfileEffortSelect
-          chosen={chosenProvider}
-          launcherBinding={binding}
-          model={candidate.model}
-          followed={followed}
-          value={candidate.effort}
-          disabled={busy || launcherList.status === "loading"}
-          onChange={(effort) => onChange(binding.pickEffort(effort))}
+      {isCandOrch && (
+        <OrchestratorPickers
+          models={launcherList.list?.models ?? []}
+          value={candidate.orchestrator}
+          defaults={candOrchDefaults}
+          disabled={busy}
+          onChange={(orchestrator) => onChange({ orchestrator })}
         />
+      )}
+
+      <div className={cx("grid grid-cols-1 gap-3", !isCandOrch && "sm:grid-cols-2")}>
+        {!isCandOrch && (
+          <ProfileEffortSelect
+            chosen={chosenProvider}
+            launcherBinding={binding}
+            model={candidate.model}
+            followed={followed}
+            defaultEffort={tierDefaultEffort}
+            value={candidate.effort}
+            disabled={busy || launcherList.status === "loading"}
+            onChange={(effort) => onChange(binding.pickEffort(effort))}
+          />
+        )}
 
         <label className="block">
           <span className="mb-1 block text-label font-medium text-ink-2">

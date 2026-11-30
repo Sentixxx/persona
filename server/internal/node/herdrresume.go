@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // When herdr's server restarts it restores its panes and, once a client attaches, resumes the agents in them with its
@@ -247,6 +248,9 @@ func (n *Node) agentResumeArgv(spec agentLaunch, id string) (argv []string, ok b
 			launcher = n.launcherCommandQ(launcher, dquote)
 			resumeID = spec.AgyConversation
 			model = agyEffortModel(model, spec.Effort)
+			if proto.IsOrchestratorModelID(model) {
+				spec.Effort = ""
+			}
 		}
 		cmd = withHerdrAgent(resumeHerdrAgent(kind), workAgentResume(kind, workAgentCommand(launcher, program, model, spec.Effort, spec.Mode), resumeID))
 	} else {

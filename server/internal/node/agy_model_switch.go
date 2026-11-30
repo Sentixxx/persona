@@ -60,6 +60,9 @@ func recordAgyModelCatalog(models []proto.AgentModel) bool {
 	for _, m := range models {
 		entry := agyCatalogEntry{efforts: m.Efforts, defaultEffort: m.DefaultEffort}
 		put(m.ID, entry)
+		if proto.IsOrchestratorModelID(m.ID) {
+			continue
+		}
 		if base := trimAgyEffortSuffix(m.ID); base != "" {
 			if _, exists := agyModelCatalogCache.byID[strings.ToLower(base)]; !exists && len(m.Efforts) > 0 {
 				put(base, agyCatalogEntry{efforts: m.Efforts})
@@ -450,12 +453,19 @@ func (n *Node) runAgySwitchCommand(ctx context.Context, pane, cmd, before string
 
 func (n *Node) agyPaneModesCall(ctx context.Context, id string, a host.Agent, params json.RawMessage) error {
 	var p struct {
-		Model          string `json:"model"`
-		PermissionMode string `json:"permission_mode"`
-		Effort         string `json:"effort"`
+		Model          string                    `json:"model"`
+		PermissionMode string                    `json:"permission_mode"`
+		Effort         string                    `json:"effort"`
+		Orchestrator   *proto.OrchestratorConfig `json:"orchestrator"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return err
+	}
+	if err := p.Orchestrator.Validate(); err != nil {
+		return refusal("invalid_orchestrator_model", err.Error(), nil)
+	}
+	if !p.Orchestrator.Empty() {
+		return refusal("orchestrator_override_unsupported", "Live Antigravity terminal sessions do not support per-session Orchestrator Planner/Executor changes; configure defaults in Antigravity Settings (~/.gemini/antigravity-cli/settings.json) or start a new terminal session", nil)
 	}
 	return n.setAgyPaneModes(ctx, id, a, p.Model, p.PermissionMode, p.Effort)
 }
@@ -570,6 +580,9 @@ func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, mod
 // reconcileAgyEffort computes the effective effort after switching to model: a suffixed variant
 // selects its own tier; an unsuffixed model keeps the previous effort only if supported.
 func (n *Node) reconcileAgyEffort(id, launcher, model string) string {
+	if proto.IsOrchestratorModelID(model) {
+		return ""
+	}
 	if e := agyModelEffort(model); e != "" {
 		return e
 	}

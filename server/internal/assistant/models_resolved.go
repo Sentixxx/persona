@@ -1,0 +1,852 @@
+package assistant
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// ResolvedBinding describes what a purpose, profile category, or tier actually resolves to after walking
+// explicit overrides -> parent category -> provider -> local CLI config file -> CLI/catalog native default.
+// All fields are additive so older clients ignore them cleanly.
+type ResolvedBinding struct {
+	Provider       string                    `json:"provider,omitempty"`
+	ProviderName   string                    `json:"provider_name,omitempty"`
+	Model          string                    `json:"model,omitempty"`
+	ModelName      string                    `json:"model_name,omitempty"`
+	Effort         string                    `json:"effort,omitempty"`
+	OriginKind     string                    `json:"origin_kind,omitempty"` // "explicit" | "purpose" | "provider" | "local_cli" | "native_default" | "hub_config"
+	OriginLabel    string                    `json:"origin_label,omitempty"`
+	OriginFile     string                    `json:"origin_file,omitempty"`
+	JumpTarget     string                    `json:"jump_target,omitempty"` // "purpose:<id>" | "agent:<codex|claude|agy|omp>" | "providers"
+	Warning        string                    `json:"warning,omitempty"`
+	WarningTarget  string                    `json:"warning_target,omitempty"` // "agent:<codex|claude|agy|omp>"
+	IgnoredModel   string                    `json:"ignored_model,omitempty"`
+	SuggestedModel string                    `json:"suggested_model,omitempty"`
+	ModelEfforts   []string                  `json:"model_efforts,omitempty"`
+	Orchestrator   *proto.OrchestratorConfig `json:"orchestrator,omitempty"`
+}
+
+const (
+	localDefaultTTL          = 30 * time.Second
+	localDefaultProbeTimeout = 1500 * time.Millisecond
+)
+
+type localDefaultMemoKey struct{}
+
+type localDefaultMemo struct {
+	mu   sync.Mutex
+	vals map[string]*proto.LocalCLIDefault
+}
+
+// withLocalDefaultProbe enables short, per-request deduped local CLI config probing on read-only model-config GET routes.
+func withLocalDefaultProbe(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(localDefaultMemoKey{}).(*localDefaultMemo); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, localDefaultMemoKey{}, &localDefaultMemo{vals: map[string]*proto.LocalCLIDefault{}})
+}
+
+func cloneLocalDefault(d *proto.LocalCLIDefault) *proto.LocalCLIDefault {
+	if d == nil {
+		return nil
+	}
+	copied := *d
+	if d.Orchestrator != nil {
+		orch := *d.Orchestrator
+		copied.Orchestrator = &orch
+	}
+	return &copied
+}
+
+func (s *Service) cacheLauncherLocalDefault(ctx context.Context, machine, launcher, agent string, d *proto.LocalCLIDefault) {
+	if machine == "" || d == nil {
+		return
+	}
+	now := time.Now()
+	c := &s.models
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.localDefaults == nil {
+		c.localDefaults, c.localDefaultsAt = map[string]*proto.LocalCLIDefault{}, map[string]time.Time{}
+	}
+	if len(c.localDefaults) > 128 {
+		c.localDefaults, c.localDefaultsAt = map[string]*proto.LocalCLIDefault{}, map[string]time.Time{}
+	}
+	if launcher != "" {
+		k := machine + "\x00" + launcher
+		c.localDefaults[k], c.localDefaultsAt[k] = cloneLocalDefault(d), now
+	}
+	if agent != "" {
+		k := machine + "\x00agent:" + agent
+		c.localDefaults[k], c.localDefaultsAt[k] = cloneLocalDefault(d), now
+	}
+}
+
+func (s *Service) cachedLocalDefault(machine, launcher, agent string) (*proto.LocalCLIDefault, bool) {
+	if machine == "" {
+		return nil, false
+	}
+	c := &s.models
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.localDefaults == nil || c.localDefaultsAt == nil {
+		return nil, false
+	}
+	var keys []string
+	if launcher != "" {
+		keys = append(keys, machine+"\x00"+launcher)
+	}
+	if agent != "" {
+		keys = append(keys, machine+"\x00agent:"+agent)
+	}
+	for _, k := range keys {
+		if at, ok := c.localDefaultsAt[k]; ok && time.Since(at) < localDefaultTTL {
+			return cloneLocalDefault(c.localDefaults[k]), true
+		}
+	}
+	return nil, false
+}
+
+func inferAgentFromLauncherName(name string) string {
+	switch name {
+	case "claude":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "agy":
+		return "agy"
+	case "omp":
+		return "omp"
+	default:
+		return ""
+	}
+}
+
+func agentDisplayName(agent string) string {
+	switch agent {
+	case "codex":
+		return "Codex"
+	case "claude":
+		return "Claude Code"
+	case "agy":
+		return "Antigravity"
+	case "omp":
+		return "omp"
+	default:
+		return agent
+	}
+}
+
+func hyphenateModelKey(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), "-")
+}
+
+func suggestSlugFromOptions(raw string, options []string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(options) == 0 {
+		return ""
+	}
+	for _, opt := range options {
+		if strings.EqualFold(trimmed, opt) {
+			return opt
+		}
+	}
+	key := hyphenateModelKey(trimmed)
+	if key == "" {
+		return ""
+	}
+	for _, opt := range options {
+		if strings.EqualFold(key, opt) || hyphenateModelKey(opt) == key {
+			return opt
+		}
+	}
+	return ""
+}
+
+func (s *Service) launcherLocalDefault(ctx context.Context, machine, launcherName, agent string, stored []storedLauncher) *proto.LocalCLIDefault {
+	if launcherName == "" || launcherName == claudeDesktopLauncher || launcherName == "codex-app" {
+		return nil
+	}
+	for _, l := range stored {
+		if l.Name == launcherName {
+			return nil // Persona-managed launchers have their own config, not ~/.codex/config.toml or ~/.claude/settings.json
+		}
+	}
+	agent = cmp.Or(agent, inferAgentFromLauncherName(launcherName))
+	if agent == "" {
+		return nil
+	}
+	if hit, ok := s.cachedLocalDefault(machine, launcherName, agent); ok {
+		return hit
+	}
+	memo, probeEnabled := ctx.Value(localDefaultMemoKey{}).(*localDefaultMemo)
+	if !probeEnabled || machine == "" {
+		return nil
+	}
+	memoKey := machine + "\x00" + agent
+	memo.mu.Lock()
+	if cached, hit := memo.vals[memoKey]; hit {
+		memo.mu.Unlock()
+		return cloneLocalDefault(cached)
+	}
+	memo.mu.Unlock()
+
+	if d, ok := s.device(ctx, machine); !ok || !d.Online {
+		memo.mu.Lock()
+		memo.vals[memoKey] = nil
+		memo.mu.Unlock()
+		return nil
+	}
+	probed := s.probeLocalCLISettings(ctx, machine, agent, launcherName)
+	memo.mu.Lock()
+	memo.vals[memoKey] = cloneLocalDefault(probed)
+	memo.mu.Unlock()
+	if probed != nil {
+		s.cacheLauncherLocalDefault(ctx, machine, launcherName, agent, probed)
+	}
+	return probed
+}
+
+func (s *Service) probeLocalCLISettings(ctx context.Context, machine, agent, launcherName string) *proto.LocalCLIDefault {
+	var method, originFile, target, modelKey, effortKey string
+	var params any = map[string]any{}
+	switch agent {
+	case "codex":
+		method, originFile, target = "codex.settings", "~/.codex/config.toml", "codex"
+		modelKey, effortKey = "model", "model_reasoning_effort"
+	case "claude":
+		method, originFile, target = assistantwire.DeviceClaudeSettings, "~/.claude/settings.json", "claude"
+		modelKey, effortKey = "model", "effortLevel"
+		params = map[string]any{"locale": string(s.requestCtxLang(ctx))}
+	case "agy":
+		method, originFile, target = "agy.settings", "~/.gemini/antigravity-cli/settings.json", "agy"
+		modelKey, effortKey = "model", ""
+	case "omp":
+		method, originFile, target = "omp.settings", "~/.omp/agent/config.yml", "omp"
+		modelKey, effortKey = "modelRoles.default", "defaultThinkingLevel"
+	default:
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, localDefaultProbeTimeout)
+	defer cancel()
+	var res struct {
+		Settings []struct {
+			Key          string   `json:"key"`
+			Value        any      `json:"value"`
+			Default      any      `json:"default"`
+			Options      []string `json:"options"`
+			Detail       string   `json:"detail"`
+			IgnoredValue string   `json:"ignored_value"`
+		} `json:"settings"`
+	}
+	if err := s.call(pctx, machine, method, params, &res); err != nil {
+		return nil
+	}
+	out := &proto.LocalCLIDefault{
+		OriginFile:     originFile,
+		SettingsTarget: target,
+	}
+	var effortDefault, orchPlanner, orchExecutor string
+	for _, item := range res.Settings {
+		switch item.Key {
+		case modelKey:
+			if v, ok := item.Value.(string); ok {
+				out.Model = strings.TrimSpace(v)
+			}
+			if item.IgnoredValue != "" {
+				out.IgnoredModel = item.IgnoredValue
+				out.Warning = item.Detail
+				out.SuggestedModel = suggestSlugFromOptions(item.IgnoredValue, item.Options)
+			}
+		case effortKey:
+			if v, ok := item.Value.(string); ok {
+				v = strings.TrimSpace(v)
+				if v != "" && v != "auto" {
+					out.Effort = v
+				}
+			}
+			if d, ok := item.Default.(string); ok {
+				d = strings.TrimSpace(d)
+				if d != "" && d != "auto" {
+					effortDefault = d
+				}
+			}
+			if item.IgnoredValue != "" && out.Warning == "" {
+				out.Warning = item.Detail
+			}
+		case "orchestrator.planner":
+			if v, ok := item.Value.(string); ok {
+				orchPlanner = strings.TrimSpace(v)
+			}
+		case "orchestrator.executor":
+			if v, ok := item.Value.(string); ok {
+				orchExecutor = strings.TrimSpace(v)
+			}
+		}
+	}
+	if rows := s.cachedLauncherModelRows(ctx, machine, cmp.Or(launcherName, agent)); len(rows) > 0 {
+		resolveAgyRow := func(raw string, allowOrch bool) string {
+			raw = strings.TrimSpace(raw)
+			if raw == "" {
+				return ""
+			}
+			for i := range rows {
+				if rows[i].ID == raw && (allowOrch || rows[i].Orchestrator == nil) {
+					return rows[i].ID
+				}
+			}
+			for i := range rows {
+				if strings.EqualFold(rows[i].Name, raw) && (allowOrch || rows[i].Orchestrator == nil) {
+					return rows[i].ID
+				}
+			}
+			return raw
+		}
+		if agent == "agy" && out.Model != "" {
+			out.Model = resolveAgyRow(out.Model, true)
+		}
+		var row *proto.AgentModel
+		if out.Model != "" {
+			for i := range rows {
+				if rows[i].ID == out.Model {
+					row = &rows[i]
+					break
+				}
+			}
+		}
+		if row == nil {
+			for i := range rows {
+				if rows[i].Default {
+					row = &rows[i]
+					break
+				}
+			}
+		}
+		if row != nil {
+			if out.Model == "" {
+				if row.ID == "default" && row.Resolved != "" {
+					out.Model = row.Resolved
+				} else if row.ID != "default" {
+					out.Model = cmp.Or(row.Resolved, row.ID)
+				}
+			}
+			if row.ID != "default" && row.Name != "" && row.Name != out.Model {
+				out.ModelName = row.Name
+			}
+			if out.Effort == "" {
+				out.Effort = row.DefaultEffort
+			} else if len(row.Efforts) > 0 && !slices.Contains(row.Efforts, out.Effort) {
+				out.Effort = cmp.Or(row.DefaultEffort, effortDefault)
+			}
+		}
+		if agent == "agy" {
+			orchPlanner = resolveAgyRow(orchPlanner, false)
+			orchExecutor = resolveAgyRow(orchExecutor, false)
+		}
+	}
+	if agent == "agy" {
+		orch := proto.OrchestratorConfig{}
+		if proto.ValidModelID(orchPlanner) && !proto.IsOrchestratorModelID(orchPlanner) {
+			orch.Planner = orchPlanner
+		}
+		if proto.ValidModelID(orchExecutor) && !proto.IsOrchestratorModelID(orchExecutor) {
+			orch.Executor = orchExecutor
+		}
+		out.Orchestrator = orch.Normalized()
+		if proto.IsOrchestratorModelID(out.Model) {
+			out.Effort = ""
+		}
+	}
+	if out.Effort == "" && !(agent == "agy" && proto.IsOrchestratorModelID(out.Model)) {
+		out.Effort = effortDefault
+	}
+	return out
+}
+
+func (s *Service) pickOnlineMachineForProvider(ctx context.Context, eff *ModelProvider, fallbackMachine string) string {
+	if fallbackMachine != "" {
+		return fallbackMachine
+	}
+	devices := s.devices(ctx)
+	var online []string
+	for _, d := range devices {
+		if d.Online {
+			online = append(online, d.ID)
+		}
+	}
+	if len(online) == 0 {
+		return ""
+	}
+	preferred := s.settings(ctx).MachineID
+	if eff != nil && len(eff.Machines) > 0 {
+		if preferred != "" && slices.Contains(eff.Machines, preferred) && slices.Contains(online, preferred) {
+			return preferred
+		}
+		for _, m := range eff.Machines {
+			if slices.Contains(online, m) {
+				return m
+			}
+		}
+		return ""
+	}
+	if preferred != "" && slices.Contains(online, preferred) {
+		return preferred
+	}
+	return online[0]
+}
+
+func (s *Service) resolveBindingFacts(
+	ctx context.Context,
+	l i18n.Lang,
+	id, name, kind, parent, machineID string,
+	override, effective ModelBinding,
+	inheritedFrom string,
+	supportsEffort bool,
+	providers []ModelProvider,
+	stored []storedLauncher,
+) *ResolvedBinding {
+	var effProvider *ModelProvider
+	for i := range providers {
+		if providers[i].ID == effective.Provider {
+			effProvider = &providers[i]
+			break
+		}
+	}
+	providerName := effective.Provider
+	if effProvider != nil {
+		providerName = cmp.Or(effProvider.Name, effProvider.ID)
+	}
+	var launcherName, agent string
+	var isManaged bool
+	if cut, ok := strings.CutPrefix(effective.Provider, "launcher."); ok {
+		launcherName = cut
+		for _, st := range stored {
+			if st.Name == launcherName {
+				isManaged = true
+				agent = st.AgentType()
+				break
+			}
+		}
+		if effProvider != nil {
+			if effProvider.Source == "persona" {
+				isManaged = true
+			}
+			agent = cmp.Or(effProvider.Agent, agent)
+		}
+		agent = cmp.Or(agent, inferAgentFromLauncherName(launcherName))
+	}
+	isLegacy := strings.HasPrefix(effective.Provider, "legacy.")
+	machine := s.pickOnlineMachineForProvider(ctx, effProvider, machineID)
+	var rows []proto.AgentModel
+	if launcherName != "" && machine != "" {
+		rows = s.cachedLauncherModelRows(ctx, machine, launcherName)
+	}
+	var local *proto.LocalCLIDefault
+	if launcherName != "" && !isManaged && !isLegacy && kind != "plugin" {
+		local = s.launcherLocalDefault(ctx, machine, launcherName, agent, stored)
+	}
+
+	model := effective.Model
+	fromProvider := false
+	if model == "" && effProvider != nil && effProvider.Model != "" {
+		model = effProvider.Model
+		fromProvider = true
+	}
+	if model == "" && local != nil && local.Model != "" {
+		model = local.Model
+	}
+	if model == "" && len(rows) > 0 {
+		for _, row := range rows {
+			if row.Default {
+				if row.ID == "default" {
+					model = row.Resolved
+				} else {
+					model = cmp.Or(row.Resolved, row.ID)
+				}
+				break
+			}
+		}
+	}
+
+	lookupID := model
+	if effProvider != nil && len(effProvider.ModelAliases) > 0 && lookupID != "" {
+		if resolved, ok := effProvider.ModelAliases[lookupID]; ok && resolved != "" {
+			lookupID = resolved
+		}
+	}
+
+	var matched *proto.AgentModel
+	var modelName string
+	var modelEfforts []string
+	var rowDefaultEffort string
+	var noEffort bool
+	if lookupID != "" && len(rows) > 0 {
+		for i := range rows {
+			if rows[i].ID == lookupID {
+				matched = &rows[i]
+				break
+			}
+		}
+		if matched == nil {
+			for i := range rows {
+				if rows[i].Resolved == lookupID {
+					matched = &rows[i]
+					break
+				}
+			}
+		}
+		if matched != nil {
+			if matched.ID != "default" && matched.Name != "" && matched.Name != model {
+				modelName = matched.Name
+			}
+			if len(matched.Efforts) > 0 {
+				modelEfforts = slices.Clone(matched.Efforts)
+			}
+			rowDefaultEffort = matched.DefaultEffort
+		}
+	}
+	if lookupID != "" && effProvider != nil {
+		for _, pm := range effProvider.Models {
+			if pm.ID != lookupID {
+				continue
+			}
+			if modelName == "" && pm.Name != "" && pm.Name != model {
+				modelName = pm.Name
+			}
+			if pm.NoEffort {
+				noEffort = true
+				modelEfforts = nil
+			} else if len(modelEfforts) == 0 {
+				if len(pm.AllEfforts) > 0 {
+					modelEfforts = slices.Clone(pm.AllEfforts)
+				} else if len(pm.Efforts) > 0 {
+					modelEfforts = slices.Clone(pm.Efforts)
+				}
+			}
+			if rowDefaultEffort == "" && !noEffort {
+				rowDefaultEffort = pm.DefaultEffort
+			}
+			break
+		}
+	}
+	var catalogDefaultEffort string
+	if lookupID != "" && !noEffort {
+		if cat, ok := catalogModel(lookupID); ok {
+			if modelName == "" && cat.InheritedFrom == "" && cat.Name != "" && cat.Name != model {
+				modelName = cat.Name
+			}
+			if len(modelEfforts) == 0 && len(cat.Efforts) > 0 {
+				modelEfforts = slices.Clone(cat.Efforts)
+			}
+			catalogDefaultEffort = cat.DefaultEffort
+		}
+	}
+	if modelName == "" && local != nil && local.Model == model && local.ModelName != "" && local.ModelName != model {
+		modelName = local.ModelName
+	}
+
+	effort := effective.Effort
+	if kind == "api" && !supportsEffort {
+		effort = ""
+	} else if effort == "" && !noEffort {
+		switch {
+		case effProvider != nil && effProvider.Effort != "":
+			effort = effProvider.Effort
+		case local != nil && local.Effort != "":
+			effort = local.Effort
+		case rowDefaultEffort != "":
+			effort = rowDefaultEffort
+		case catalogDefaultEffort != "":
+			effort = catalogDefaultEffort
+		}
+	}
+	if modelEfforts == nil && effProvider != nil && effProvider.Kind == "launcher" && agent == "codex" && model == "" {
+		modelEfforts = slices.Clone(proto.CodexEffortLevels)
+	}
+
+	var orchestrator *proto.OrchestratorConfig
+	if proto.IsOrchestratorModelID(model) {
+		effort = ""
+		modelEfforts = nil
+		o := effective.Orchestrator.Value()
+		if !isManaged && local != nil && local.Orchestrator != nil {
+			if o.Planner == "" {
+				o.Planner = local.Orchestrator.Planner
+			}
+			if o.Executor == "" {
+				o.Executor = local.Orchestrator.Executor
+			}
+		}
+		if matched != nil && matched.Orchestrator != nil {
+			if o.Planner == "" {
+				o.Planner = matched.Orchestrator.DefaultPlanner
+			}
+			if o.Executor == "" {
+				o.Executor = matched.Orchestrator.DefaultExecutor
+			}
+		}
+		orchestrator = o.Normalized()
+	}
+
+	out := &ResolvedBinding{
+		Provider:     effective.Provider,
+		ProviderName: providerName,
+		Model:        model,
+		ModelName:    modelName,
+		Effort:       effort,
+		ModelEfforts: modelEfforts,
+		Orchestrator: orchestrator,
+	}
+
+	parentID := parent
+	if parentID == "" && (id == "agent.delegate" || id == purposeTranslate) {
+		parentID = "inbox.triage"
+	}
+	switch {
+	case override.Model != "":
+		out.OriginKind = "explicit"
+		out.OriginLabel = mc(l, "origin_explicit", i18n.Args{"purpose": cmp.Or(name, id)})
+	case inheritedFrom != "" && override.Provider == "":
+		out.OriginKind = "purpose"
+		out.OriginLabel = inheritedFrom
+		if parentID != "" {
+			out.JumpTarget = "purpose:" + parentID
+		}
+	case local != nil && !fromProvider:
+		out.OriginKind = "local_cli"
+		out.OriginFile = local.OriginFile
+		out.OriginLabel = mc(l, "origin_local_cli", i18n.Args{"agent": agentDisplayName(agent), "file": local.OriginFile})
+		if local.SettingsTarget != "" {
+			out.JumpTarget = "agent:" + local.SettingsTarget
+		}
+	case isManaged || (effProvider != nil && effProvider.Source == "persona"):
+		out.OriginKind = "provider"
+		out.OriginLabel = mc(l, "origin_provider", i18n.Args{"provider": providerName})
+		out.JumpTarget = "providers"
+	case isLegacy:
+		out.OriginKind = "hub_config"
+		out.OriginLabel = mc(l, "source_hub_config")
+	default:
+		out.OriginKind = "native_default"
+		out.OriginLabel = mc(l, "origin_native_default", i18n.Args{"provider": providerName})
+	}
+
+	if local != nil && local.Warning != "" {
+		needsModel := override.Model == "" && local.IgnoredModel != ""
+		needsEffort := override.Effort == "" && local.IgnoredModel == ""
+		if needsModel || needsEffort {
+			if local.SettingsTarget == "codex" && local.IgnoredModel != "" {
+				if local.SuggestedModel != "" {
+					out.Warning = mc(l, "codex_invalid_model_warning_suggest", i18n.Args{"model": local.IgnoredModel, "suggestion": local.SuggestedModel})
+				} else {
+					out.Warning = mc(l, "codex_invalid_model_warning", i18n.Args{"model": local.IgnoredModel})
+				}
+			} else {
+				out.Warning = local.Warning
+			}
+			out.OriginFile = cmp.Or(out.OriginFile, local.OriginFile)
+			out.IgnoredModel = local.IgnoredModel
+			out.SuggestedModel = local.SuggestedModel
+			if local.SettingsTarget != "" {
+				out.WarningTarget = "agent:" + local.SettingsTarget
+				if out.JumpTarget == "" {
+					out.JumpTarget = out.WarningTarget
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (s *Service) resolvePurposeBinding(ctx context.Context, l i18n.Lang, p ModelPurpose, base ModelBinding, from string, providers []ModelProvider) *ResolvedBinding {
+	return s.resolveBindingFacts(
+		ctx, l,
+		p.ID, p.Name, p.Kind, p.Parent, p.MachineID,
+		p.Override, p.Effective, p.InheritedFrom,
+		slices.Contains(p.Fields, "effort"), providers, s.storedLaunchers(ctx),
+	)
+}
+
+func (s *Service) resolveProfilePurposeBinding(
+	ctx context.Context,
+	l i18n.Lang,
+	id string,
+	override ModelBinding,
+	profilePurposes map[string]ModelBinding,
+	recordCache map[string]modelRecord,
+	providers []ModelProvider,
+	stored []storedLauncher,
+) (ResolvedBinding, bool) {
+	p, err := s.modelPurposeDef(ctx, id)
+	if err != nil {
+		return ResolvedBinding{}, false
+	}
+	resolveDep := func(srv *Service, depCtx context.Context, depID string) (ModelBinding, error) {
+		depPurpose, err := srv.modelPurposeDef(depCtx, depID)
+		if err != nil {
+			return ModelBinding{}, err
+		}
+		if recID := modelRecordID(depPurpose); recID != depID {
+			depID = recID
+			depPurpose, err = srv.modelPurposeDef(depCtx, depID)
+			if err != nil {
+				return ModelBinding{}, err
+			}
+		}
+		depBase, _, err := srv.modelBaseline(depCtx, depPurpose)
+		if err != nil {
+			return depBase, err
+		}
+		if profBinding, inProfile := profilePurposes[depID]; inProfile {
+			return effectiveModel(depPurpose, depBase, profBinding), nil
+		}
+		rec, ok := recordCache[depID]
+		if !ok {
+			rec, err = srv.modelRecord(depCtx, depID)
+			if err != nil {
+				return depBase, err
+			}
+			recordCache[depID] = rec
+		}
+		return effectiveModel(depPurpose, depBase, rec.Binding), nil
+	}
+	base, from, err := s.modelBaselineWith(ctx, p, resolveDep)
+	if err != nil {
+		return ResolvedBinding{}, false
+	}
+	effective := effectiveModel(p, base, override)
+	inherited := inheritedLabel(l, p, base, from, providers)
+	supportsEffort := p.Kind == "launcher"
+	if p.Kind == "api" {
+		for _, v := range providers {
+			if v.ID == effective.Provider && (v.API == "responses" || v.API == "messages" || v.API == "chat" || v.API == "") {
+				supportsEffort = true
+				break
+			}
+		}
+	}
+	p.Override, p.Effective, p.InheritedFrom = override, effective, inherited
+	res := s.resolveBindingFacts(
+		ctx, l,
+		p.ID, p.Name, p.Kind, p.Parent, p.MachineID,
+		override, effective, inherited,
+		supportsEffort, providers, stored,
+	)
+	if res == nil {
+		return ResolvedBinding{}, false
+	}
+	return *res, true
+}
+
+func (s *Service) resolveProfileTierBinding(
+	ctx context.Context,
+	l i18n.Lang,
+	name string,
+	tier ModelTier,
+	providers []ModelProvider,
+	stored []storedLauncher,
+) ResolvedBinding {
+	cand := tier.first()
+	binding := ModelBinding{
+		Provider:     launcherProvider(cand.Launcher),
+		Model:        cand.Model,
+		Effort:       cand.Effort,
+		Orchestrator: cand.Orchestrator,
+	}
+	res := s.resolveBindingFacts(
+		ctx, l,
+		"", name, "launcher", "", "",
+		binding, binding, "",
+		true, providers, stored,
+	)
+	if res == nil {
+		return ResolvedBinding{}
+	}
+	return *res
+}
+
+func (s *Service) resolveConcreteModelAndEffort(ctx context.Context, effective ModelBinding, supportsEffort bool, stored []storedLauncher) (model, effort string) {
+	model, effort = effective.Model, effective.Effort
+	if model != "" && !proto.ValidModelID(model) {
+		model = ""
+	}
+	name, ok := strings.CutPrefix(effective.Provider, "launcher.")
+	if !ok {
+		return model, effort
+	}
+	var isManaged bool
+	var agent, providerModel, providerEffort string
+	for _, st := range stored {
+		if st.Name == name {
+			isManaged = true
+			agent = st.AgentType()
+			providerModel = st.Model
+			providerEffort = st.Effort
+			break
+		}
+	}
+	if model == "" && providerModel != "" && proto.ValidModelID(providerModel) {
+		model = providerModel
+	}
+	if !isManaged {
+		agent = cmp.Or(agent, inferAgentFromLauncherName(name))
+	}
+	machine := s.settings(ctx).MachineID
+	if machine == "" {
+		for _, d := range s.devices(ctx) {
+			if d.Online {
+				machine = d.ID
+				break
+			}
+		}
+	}
+	var local *proto.LocalCLIDefault
+	if !isManaged && machine != "" && agent != "" {
+		local, _ = s.cachedLocalDefault(machine, name, agent)
+	}
+	if model == "" && local != nil && proto.ValidModelID(local.Model) {
+		model = local.Model
+	}
+	var rows []proto.AgentModel
+	if machine != "" {
+		rows = s.cachedLauncherModelRows(ctx, machine, name)
+	}
+	if model == "" && len(rows) > 0 {
+		for _, row := range rows {
+			if row.Default {
+				cand := cmp.Or(row.Resolved, row.ID)
+				if row.ID == "default" {
+					cand = row.Resolved
+				}
+				if cand != "" && proto.ValidModelID(cand) {
+					model = cand
+				}
+				break
+			}
+		}
+	}
+	if supportsEffort && effort == "" {
+		switch {
+		case providerEffort != "":
+			effort = providerEffort
+		case local != nil && local.Effort != "":
+			effort = local.Effort
+		case model != "" && len(rows) > 0:
+			for _, row := range rows {
+				if row.ID == model || row.Resolved == model {
+					effort = row.DefaultEffort
+					break
+				}
+			}
+		}
+	}
+	return model, effort
+}

@@ -13,7 +13,10 @@ import { EFFORT_LEVELS, type ProviderModel } from "../../lib/providers";
 import { Loading } from "../../ui/atoms";
 import { LauncherEffortSelect } from "../../ui/LauncherEffortSelect";
 import type { ModelList } from "../../ui/ModelPicker";
+import { ApiModelSelect, ModelIdValidation } from "./ApiModelSelect";
 import { DirectEffortSelect, directEffortState } from "./DirectAPIEditor";
+
+export { ApiModelSelect, ModelIdValidation };
 
 // Shared lazy ModelPicker chunk (loaded only when picking a model, outside Settings' preload dependencies).
 export const ModelPicker = lazyPage(() => import("../../ui/ModelPicker").then((m) => m.ModelPicker));
@@ -225,16 +228,19 @@ export function LauncherModelSelect({
           </Suspense>
         </div>
       ) : (
-        <input
-          aria-label={ariaLabel}
-          className={`${pickerInputClass} font-mono`}
-          value={model}
-          disabled={disabled}
-          placeholder={placeholder ?? defaultLabel ?? t("settings-modelconfiguration.follow_default")}
-          spellCheck={false}
-          autoComplete="off"
-          onChange={(e) => onChange(e.target.value)}
-        />
+        <>
+          <input
+            aria-label={ariaLabel}
+            className={`${pickerInputClass} font-mono`}
+            value={model}
+            disabled={disabled}
+            placeholder={placeholder ?? defaultLabel ?? t("settings-modelconfiguration.follow_default")}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(e) => onChange(e.target.value)}
+          />
+          <ModelIdValidation value={model} disabled={disabled} onFix={onChange} />
+        </>
       )}
       {hint && <span className="mt-1 block text-submeta text-ink-3">{hint}</span>}
       {models.status === "error" && (
@@ -256,82 +262,6 @@ export function LauncherModelSelect({
   );
 }
 
-/** Direct API model picker matching DirectAPIEditor's discovered-model select + manual Model ID input. */
-export function ApiModelSelect({
-  models,
-  listing,
-  error,
-  onReload,
-  value,
-  placeholder,
-  emptyLabel,
-  disabled,
-  selectLabel,
-  inputLabel,
-  onChange,
-}: {
-  models: ProviderModel[];
-  listing: boolean;
-  error: string;
-  onReload: () => void;
-  value: string;
-  placeholder?: string;
-  emptyLabel?: string;
-  disabled?: boolean;
-  selectLabel?: string;
-  inputLabel?: string;
-  onChange: (model: string) => void;
-}) {
-  return (
-    <div className="flex flex-col gap-2">
-      <label className="block">
-        <span className="mb-1 block text-label font-medium text-ink-2">
-          {selectLabel ?? t("settings-modelconfiguration.api_models")}
-        </span>
-        <select className={pickerInputClass} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-          <option value="">{emptyLabel ?? t("settings-modelconfiguration.follow_default")}</option>
-          {value && !models.some((item) => item.id === value) && (
-            <option value={value}>{t("settings-modelconfiguration.model_current", { id: value })}</option>
-          )}
-          {models.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name && item.name !== item.id ? `${item.name} (${item.id})` : item.id}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block">
-        <span className="mb-1 block text-label font-medium text-ink-2">
-          {inputLabel ?? t("settings-modelconfiguration.api_model_id")}
-        </span>
-        <input
-          className={`${pickerInputClass} font-mono`}
-          value={value}
-          disabled={disabled}
-          placeholder={placeholder ?? t("settings-modelconfiguration.follow_default")}
-          spellCheck={false}
-          autoComplete="off"
-          onChange={(e) => onChange(e.target.value)}
-        />
-      </label>
-      {listing && <p role="status" className="text-submeta text-ink-3">{t("settings-modelconfiguration.api_models_loading")}</p>}
-      {error && (
-        <div role="alert" className="flex items-start gap-2 text-submeta text-ink-3">
-          <span className="min-w-0 break-words">{t("settings-modelconfiguration.list_error", { error })}</span>
-          <button
-            type="button"
-            disabled={disabled || listing}
-            onClick={onReload}
-            className="shrink-0 whitespace-nowrap font-medium text-accent-ink hover:underline"
-          >
-            {t("settings-modelconfiguration.retry")}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** API providers use the same capability projection as the direct connection editor. */
 export function ProfileEffortSelect({
   chosen,
@@ -339,6 +269,7 @@ export function ProfileEffortSelect({
   discoveredModels = [],
   model,
   followed,
+  defaultEffort,
   value,
   disabled,
   allowOff = false,
@@ -349,6 +280,7 @@ export function ProfileEffortSelect({
   discoveredModels?: ProviderModel[];
   model: string;
   followed?: ModelBinding;
+  defaultEffort?: string;
   value: string;
   disabled?: boolean;
   allowOff?: boolean;
@@ -367,11 +299,20 @@ export function ProfileEffortSelect({
       <DirectEffortSelect
         state={filteredState}
         value={value}
+        inherited={defaultEffort ?? followed?.effort}
         disabled={!!disabled}
         onChange={onChange}
       />
     );
   }
 
-  return <LauncherEffortSelect {...launcherBinding} className={pickerInputClass} disabled={disabled} onChange={onChange} />;
+  return (
+    <LauncherEffortSelect
+      {...launcherBinding}
+      defaultEffort={launcherBinding.defaultEffort || defaultEffort}
+      className={pickerInputClass}
+      disabled={disabled}
+      onChange={onChange}
+    />
+  );
 }

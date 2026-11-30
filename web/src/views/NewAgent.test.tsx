@@ -11,10 +11,12 @@ vi.mock("../lib/current-assistant", async () => {
   const store = (await import("../lib/store")) as unknown as { useStore: <T>(select: (s: { machines: unknown[] }) => T) => T };
   return { useScopedMachines: () => store.useStore((s) => s.machines) };
 });
-vi.mock("../lib/store", () => ({ useStore: (selector: (value: { machines: Machine[] }) => unknown) => selector(state), hubHas: () => false }));
+vi.mock("../lib/store", () => ({ getState: () => state, useStore: (selector: (value: { machines: Machine[] }) => unknown) => selector(state), hubHas: () => false }));
 vi.mock("react-dom", async (original) => ({ ...(await original<typeof import("react-dom")>()), createPortal: (children: React.ReactNode) => children }));
 
 import { NewAgent } from "./NewAgent";
+import { t } from "../i18n";
+import { resetModelListsForTests } from "../lib/session-models";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -132,5 +134,85 @@ describe("NewAgent draft persistence under storage pressure", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("NewAgent Orchestrator role validation (#18756)", () => {
+  it("disables Start and blocks POST /api/v1/sessions when an Orchestrator role is invalid", async () => {
+    resetModelListsForTests();
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes("/api/v1/sessions")) {
+        posts.push(url);
+        return new Response(JSON.stringify({ session: { session_id: "s-1" } }));
+      }
+      if (url.includes("/model-config/purposes/")) return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      if (url.includes("/launchers/agy-work/models")) {
+        return new Response(JSON.stringify({
+          agent: "agy",
+          models: [
+            {
+              id: "gemini-pro-orchestrator-neon",
+              name: "Orchestrator (Neon)",
+              orchestrator: { default_planner: "gemini-4-neon-high", default_executor: "claude-4" },
+            },
+            { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+            { id: "claude-4", name: "Claude 4" },
+          ],
+        }));
+      }
+      if (url.includes("/launchers")) {
+        return new Response(JSON.stringify({
+          launchers: [{ name: "agy-work", agent: "agy", agent_type: "agy" }],
+          tiers: [
+            {
+              name: "orch",
+              launcher: "agy-work",
+              model: "gemini-pro-orchestrator-neon",
+              orchestrator: { planner: "gemini-pro-orchestrator-neon" },
+              description: "Orchestrator preset",
+            },
+          ],
+        }));
+      }
+      if (url.includes("/dirs?")) return new Response(JSON.stringify({ path: "/code/app", entries: [] }));
+      return new Response("{}");
+    }));
+
+    localStorage.setItem("new.cwd.first", "/code/app");
+    act(() => root.render(<NewAgent open onClose={() => {}} key="orch" />));
+    for (let i = 0; i < 12; i++) await flush();
+
+    const textarea = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "hello");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const pill = document.body.querySelector<HTMLButtonElement>('[data-testid="new-agent-model"] [data-model-pill]')!;
+    expect(pill).not.toBeNull();
+    act(() => pill.click());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    for (let i = 0; i < 10; i++) await flush();
+
+    const tierRow = [...document.body.querySelectorAll<HTMLElement>("[data-panel-row]")].find((el) => el.textContent?.includes("orch"))!;
+    expect(tierRow).toBeDefined();
+    act(() => tierRow.click());
+    for (let i = 0; i < 10; i++) await flush();
+
+    const startBtn = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("newagent.start"))!;
+    expect(startBtn.disabled).toBe(true);
+    act(() => startBtn.click());
+    await flush();
+    expect(posts).toHaveLength(0);
+
+    const plannerSelect = document.body.querySelector<HTMLSelectElement>('[data-testid="orchestrator-planner-model"]')!;
+    expect(plannerSelect).not.toBeNull();
+    act(() => {
+      plannerSelect.value = "gemini-4-neon";
+      plannerSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(startBtn.disabled).toBe(false);
   });
 });

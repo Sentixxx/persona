@@ -6,7 +6,7 @@ import type { ModelBinding } from "../lib/model-config";
 import { exactModelMatch, foldLauncherModels, type LauncherModelOption } from "../lib/launcher-model-binding";
 import { customModel, defaultDetail, defaultModel, LAUNCHER_DEFAULT_MODEL_ID, listedModel, modelDetail, modelName, modelRows, type AgentModel, type LauncherModels } from "../lib/launcher-models";
 import { cleanModelId } from "../lib/model-id";
-import { typedModelProblem } from "../lib/model-id-input";
+import { suggestModelId, typedModelProblem } from "../lib/model-id-input";
 import { Collapse, cx, IconButton, Spinner } from "./atoms";
 import { Icon } from "./icons";
 import { ModelIdField } from "./ModelIdField";
@@ -67,6 +67,7 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
   const typed = takesTyped && !exact ? customModel(all, query) : "";
   // what is typed in the search, when it is no model's and the hub wouldn't take it as one: why
   const typedProblem = takesTyped && !rows.length && !listedModel(all, queryId) ? typedModelProblem(query) : "";
+  const suggestedQuery = typedProblem ? suggestModelId(query, all) : null;
   const [entering, setEntering] = useState(false);
   useEffect(() => {
     if (!open) setEntering(false);
@@ -156,9 +157,19 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
             {remembered.map(typedRow)}
             {typed && <ModelRow name={t("ui-modelpicker.use_custom", { id: typed })} note={t("ui-modelpicker.use_custom_note")} selected={typed === unlisted} onPick={() => onPick(typed)} />}
             {typedProblem && (
-              <div data-testid="model-picker-problem" className="flex min-h-8 items-center gap-2 px-2 py-1 text-[12px] text-red">
+              <div data-testid="model-picker-problem" className="flex min-h-8 flex-wrap items-center gap-2 px-2 py-1 text-label text-red">
                 <Icon name="warning" size={13} className="shrink-0" />
-                <span className="min-w-0 break-words">{typedProblem}</span>
+                <span className="min-w-0 flex-1 break-words">{typedProblem}</span>
+                {suggestedQuery && (
+                  <button
+                    type="button"
+                    data-testid="model-picker-suggestion"
+                    onClick={() => onPick(suggestedQuery)}
+                    className="shrink-0 font-mono font-medium text-accent-ink hover:underline"
+                  >
+                    {t("ui-modelpicker.use_custom", { id: suggestedQuery })}
+                  </button>
+                )}
               </div>
             )}
             {loading && (
@@ -175,7 +186,7 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
           {typing && !query.trim() && models.status !== "loading" && (
             <div className="border-t border-line p-1">
               {entering ? (
-                <ModelIdField className="p-0.5" initial={unlisted} note={t("ui-modelpicker.typed_note")} onUse={(id) => { setEntering(false); onPick(id); }} onCancel={() => setEntering(false)} />
+                <ModelIdField className="p-0.5" initial={unlisted} suggestions={all} note={t("ui-modelpicker.typed_note")} onUse={(id) => { setEntering(false); onPick(id); }} onCancel={() => setEntering(false)} />
               ) : (
                 <button
                   type="button"

@@ -855,3 +855,11 @@ capability gets 501 `assistant_service_tier_manager_outdated` before relaying; a
 returns 409 `node_outdated`. An older hub ignores the unknown field, so the web neither offers nor sends it there. The
 start choice is one-shot, not execution-fingerprint or recovery state; later changes still use `session.speed`.
 New terminal Agent starts have a separate `speed` contract for Codex Fast / Ultrafast and Claude Code fast mode, including catalog validation, start-only semantics and the `session_start_speed` compatibility gate; see [Launchers](launchers.md) "Speed". The New Agent form itself still has no speed control.
+
+## `config.toml` model validation and local defaults (#18753)
+
+When reading `$CODEX_HOME/config.toml`, a manually edited `model` value that fails `proto.ValidModelID` (for example a display name containing spaces) is never passed to `codex -m` and does not overwrite `$CODEX_HOME/config.toml` on read (`server/internal/node/codexconfig.go`):
+
+- **Catalog matching and fallback**: the node reconciles `$CODEX_HOME/config.toml` against `$CODEX_HOME/models_cache.json`. When `model` fails `proto.ValidModelID`, it resolves `suggested_model` by matching normalized display names (or slugified fallbacks) against discovered slugs, sets `ignored_model`, emits an actionable `warning` (with `warning_target: "agent:codex"`) on `local_default`, and falls back to the catalog's default model rather than passing an invalid model string to the CLI.
+- **Validated settings writes**: `GET /api/v1/machines/{mid}/codex-settings` populates `model` options from the local Codex home catalog (`models_cache.json`), and `PUT /api/v1/machines/{mid}/codex-settings` rejects display names or invalid slugs (suggesting the matching slug when found) before writing `config.toml`.
+- **Startup fail-fast guard**: terminal and headless Codex starts reject explicit or fallback `model` values that fail `proto.ValidModelID` before launching a process.

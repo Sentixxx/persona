@@ -661,6 +661,7 @@ func (s *Service) askLauncherModels(ctx context.Context, machine, name string, r
 		}
 	}
 	s.cacheLauncherModelRows(ctx, machine, name, res.Models)
+	s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
 	return res, nil
 }
 

@@ -4,11 +4,14 @@ import { MANAGER_HEADER } from "./manager-choice";
 import { api, enc } from "./api";
 import type { ProviderAPI, ProviderModel } from "./providers";
 import type { ModelCandidates } from "./model-candidates";
+import type { OrchestratorConfig } from "./launcher-models";
 
 export interface ModelBinding {
   provider?: string;
   model?: string;
   effort?: string;
+  /** Planner & Executor role overrides when Model is an Antigravity Orchestrator model. */
+  orchestrator?: OrchestratorConfig;
   /** Launcher-backed purposes only: default, acceptEdits, plan, auto or bypassPermissions. */
   permission_mode?: string;
   /** Main chat only (#2455): how it runs Claude, "cli" or "agentsdk"; absent is the CLI. */
@@ -41,6 +44,24 @@ export interface ModelProvider {
   has_key?: boolean;
 }
 
+export interface ResolvedBinding {
+  provider?: string;
+  provider_name?: string;
+  model?: string;
+  model_name?: string;
+  effort?: string;
+  orchestrator?: OrchestratorConfig;
+  origin_kind?: string;
+  origin_label?: string;
+  origin_file?: string;
+  jump_target?: string;
+  warning?: string;
+  warning_target?: string;
+  ignored_model?: string;
+  suggested_model?: string;
+  model_efforts?: string[];
+}
+
 export interface ModelPurpose {
   id: string;
   name: string;
@@ -59,6 +80,7 @@ export interface ModelPurpose {
   machine_id?: string;
   override: ModelBinding;
   effective: ModelBinding;
+  effective_resolved?: ResolvedBinding;
   revision: number;
   inherited_from?: string;
   status?: string;
@@ -101,6 +123,8 @@ export interface ModelDraft {
   provider: string;
   model: string;
   effort: string;
+  /** Antigravity Orchestrator role overrides when editing/running an Orchestrator model. */
+  orchestrator?: OrchestratorConfig;
   /** Launcher-backed purposes only; "" inherits from parent or launcher default. */
   permission_mode?: string;
   /** "" when the purpose has no runtime choice. */

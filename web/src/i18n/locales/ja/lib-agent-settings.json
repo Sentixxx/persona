@@ -105,5 +105,11 @@
   "setting_agentMode_detail": "auto は安全な操作を自動承認し、必要な場合に確認します。すべての許可はツール権限で設定します。",
   "setting_service_tier": "速度",
   "setting_service_tier_detail": "Fast は使用量や料金が増えます。対応モデルの新規 Codex 会話に適用します。",
-  "speed_standard": "標準"
+  "speed_standard": "標準",
+  "setting_model_ignored": "config.toml に保存されたモデル「{value}」は無効な形式のため Codex で送信できません。有効なモデルを選ぶかデフォルトに戻して解除してください。",
+  "setting_model_ignored_suggest": "config.toml に保存されたモデル「{value}」は無効な形式のため Codex で送信できません。スラッグ「{suggestion}」を使うか、デフォルトに戻してください。",
+  "setting_orchestrator.planner": "Orchestrator プランナーモデル",
+  "setting_orchestrator.planner_detail": "Antigravity で Orchestrator モデルを使う際の既定の計画（思考）モデルです。未設定なら組み込みの既定が使われます。",
+  "setting_orchestrator.executor": "Orchestrator 実行モデル",
+  "setting_orchestrator.executor_detail": "Antigravity で Orchestrator モデルを使う際の既定の実行モデルです。未設定なら組み込みの既定が使われます。"
 }

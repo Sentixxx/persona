@@ -946,3 +946,47 @@ func TestAssistantCodexTurnError(t *testing.T) {
 		t.Fatalf("completed turn: %q", s.TurnError)
 	}
 }
+
+func TestAssistantCodexStartRejectsInvalidConfigModel(t *testing.T) {
+	t.Run("empty model fails fast when init CodexHome config has display name", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		codexHome := t.TempDir()
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = \"GPT-6.2 Sol\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p, c, f := newFakeCodex(t, n, cwd)
+		p.launcher = "codex"
+		f.results["initialize"] = map[string]any{"codexHome": codexHome}
+		f.results["thread/start"] = map[string]any{"thread": map[string]any{"id": testThread}}
+
+		err := c.start(t.Context(), "", cwd, false)
+		if err == nil || refusalCode(err) != "codex_invalid_config_model" || !strings.Contains(err.Error(), "gpt-6.2-sol") {
+			t.Fatalf("got err=%v (code=%q), want codex_invalid_config_model suggesting gpt-6.2-sol", err, refusalCode(err))
+		}
+		if len(f.sent("thread/start")) != 0 || len(f.sent("thread/resume")) != 0 {
+			t.Fatalf("expected fail-fast before thread/start or thread/resume")
+		}
+	})
+
+	t.Run("explicit model bypasses invalid config.toml model", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		codexHome := t.TempDir()
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = \"GPT-6.2 Sol\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		p, c, f := newFakeCodex(t, n, cwd)
+		p.launcher = "codex"
+		p.model.Model = "gpt-6.2-sol"
+		f.results["initialize"] = map[string]any{"codexHome": codexHome}
+		f.results["thread/start"] = map[string]any{"thread": map[string]any{"id": testThread}}
+
+		if err := c.start(t.Context(), "", cwd, false); err != nil {
+			t.Fatalf("explicit model failed: %v", err)
+		}
+		if len(f.sent("thread/start")) != 1 {
+			t.Fatalf("expected thread/start call, got %d", len(f.sent("thread/start")))
+		}
+	})
+}

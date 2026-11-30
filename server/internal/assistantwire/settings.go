@@ -171,9 +171,10 @@ type StartParams struct {
 	PermissionMode      string        `json:"permission_mode,omitempty"`
 	Effort              string        `json:"effort,omitempty"`
 	// ServiceTier: the native speed for a new Codex conversation, acknowledged before its first turn. Independent of Effort.
-	ServiceTier string `json:"service_tier,omitempty"`
-	Purpose     string `json:"purpose,omitempty"`    // the model configuration's purpose; "" is the main chat's
-	MachineID   string `json:"machine_id,omitempty"` // "" is the assistant's machine
+	ServiceTier  string                    `json:"service_tier,omitempty"`
+	Orchestrator *proto.OrchestratorConfig `json:"orchestrator,omitempty"`
+	Purpose      string                    `json:"purpose,omitempty"`    // the model configuration's purpose; "" is the main chat's
+	MachineID    string                    `json:"machine_id,omitempty"` // "" is the assistant's machine
 	// Space: "health" starts it in the health space (its own directory, instructions and memory, docs/assistant/health.md);
 	// "" is the assistant's own.
 	Space string `json:"space,omitempty"`

@@ -1,6 +1,8 @@
 package node
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 
 var agySettings = []ClaudeSetting{
 	{Key: "model", Title: "默认模型", Detail: "没有指定模型时使用 Antigravity 自己的默认模型", Type: "string", Default: ""},
+	{Key: "orchestrator.planner", Title: "Orchestrator Planner", Detail: "Model used for planning when an Orchestrator model is selected", Type: "string", Default: ""},
+	{Key: "orchestrator.executor", Title: "Orchestrator Executor", Detail: "Model used for execution when an Orchestrator model is selected", Type: "string", Default: ""},
 	{Key: "agentMode", Title: "执行模式", Detail: "改文件、跑命令时的默认模式；auto 自动放行安全操作，需要时仍会询问", Type: "enum", Options: []string{"default", "accept-edits", "auto", "plan"}, Default: "default"},
 	{Key: "toolPermission", Title: "工具权限", Detail: "调用工具或跑命令前要不要问你；选 always-proceed 会自动放行所有权限检查（全部放行）", Type: "enum", Options: []string{"ask", "always-proceed"}, Default: "ask"},
 	{Key: "showFeedbackSurvey", Title: "显示反馈问卷", Detail: "在终端里偶尔弹出反馈调查", Type: "bool", Default: true},
@@ -40,18 +44,27 @@ func (n *Node) getAgySettings() ([]ClaudeSetting, error) {
 	if err != nil {
 		return nil, err
 	}
+	catalog, hasCatalog := n.agyRuntimeModels()
 	out := make([]ClaudeSetting, len(agySettings))
 	for i, s := range agySettings {
-		s.Value = raw[s.Key]
-		if s.Key == "model" {
-			if catalog, ok := n.agyRuntimeModels(); ok && len(catalog.Models) > 0 {
-				s.Type = "enum"
-				for _, model := range catalog.Models {
-					s.Options = append(s.Options, model.Name)
+		if obj, leaf, nested := strings.Cut(s.Key, "."); nested {
+			if m, ok := raw[obj].(map[string]any); ok {
+				s.Value = m[leaf]
+			}
+		} else {
+			s.Value = raw[s.Key]
+		}
+		isOrchRole := s.Key == "orchestrator.planner" || s.Key == "orchestrator.executor"
+		if (s.Key == "model" || isOrchRole) && hasCatalog && len(catalog.Models) > 0 {
+			s.Type = "enum"
+			for _, model := range catalog.Models {
+				if isOrchRole && agyCatalogIsOrchestrator(model.ID, catalog.Models) {
+					continue
 				}
-				if value, ok := s.Value.(string); ok && !slices.Contains(s.Options, value) {
-					s.Options = append(s.Options, value)
-				}
+				s.Options = append(s.Options, cmp.Or(model.Name, model.ID))
+			}
+			if value, ok := s.Value.(string); ok && strings.TrimSpace(value) != "" && !slices.Contains(s.Options, value) {
+				s.Options = append(s.Options, value)
 			}
 		}
 		out[i] = s
@@ -72,10 +85,52 @@ func (n *Node) setAgySetting(key string, value any) error {
 	if def == nil {
 		return fmt.Errorf("setting %q is not editable from the app", key)
 	}
+	isOrchRole := key == "orchestrator.planner" || key == "orchestrator.executor"
+	clearing := value == nil
+	if isOrchRole {
+		if s, ok := value.(string); ok {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				value = ""
+				clearing = true
+			} else {
+				catalog, _ := n.agyRuntimeModels()
+				if agyCatalogIsOrchestrator(s, catalog.Models) {
+					return fmt.Errorf("%s cannot be an Orchestrator model (%q)", key, s)
+				}
+				value = agyResolveRoleName(s, catalog.Models)
+			}
+		}
+	}
 	if err := checkSettingValue(*def, value); err != nil {
 		return err
 	}
-	return writeSetting(n.agyConfigPath(), key, value)
+	if err := writeSetting(n.agyConfigPath(), key, value); err != nil {
+		return err
+	}
+	if isOrchRole && clearing {
+		return cleanupEmptySettingObject(n.agyConfigPath(), "orchestrator")
+	}
+	return nil
+}
+
+func cleanupEmptySettingObject(path, obj string) error {
+	agentConfigMu.Lock()
+	defer agentConfigMu.Unlock()
+	raw, err := readSettingsFile(path)
+	if err != nil {
+		return err
+	}
+	m, ok := raw[obj].(map[string]any)
+	if !ok || len(m) != 0 {
+		return nil
+	}
+	delete(raw, obj)
+	b, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeConfigFile(path, append(b, '\n'), 0o644)
 }
 
 var ompSettings = []ClaudeSetting{

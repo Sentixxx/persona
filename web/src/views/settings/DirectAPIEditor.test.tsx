@@ -79,9 +79,10 @@ const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
 const input = () => host.querySelector<HTMLInputElement>("input[placeholder]")!;
+const otherModelButton = () => host.querySelector<HTMLButtonElement>('[data-testid="api-model-other"]');
 const selects = () => [...host.querySelectorAll<HTMLSelectElement>("select")];
 const effortSelect = () => selects()[1];
-const testButton = () => host.querySelector<HTMLButtonElement>("button[aria-busy], button:not([aria-busy])")!;
+const testButton = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("settings-modelconfiguration.api_test"))!;
 const headerValue = (init: RequestInit | undefined, name: string) => new Headers(init?.headers).get(name);
 
 async function render() {
@@ -96,6 +97,10 @@ function deferred<T>() {
 }
 
 async function typeModel(value: string) {
+  const toggle = otherModelButton();
+  if (toggle) {
+    await act(async () => { toggle.click(); });
+  }
   await act(async () => {
     const element = input();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
@@ -568,12 +573,24 @@ describe("DirectAPIEditor", () => {
 
   it("invalidates a verified result when the draft changes", async () => {
     await render();
+    expect(otherModelButton()).not.toBeNull();
     await testProbe();
     await flush();
     expect(host.textContent).toContain(t("settings-modelconfiguration.api_test_ok", { ms: 12 }));
 
     await typeModel("changed-model");
     expect(host.textContent).not.toContain(t("settings-modelconfiguration.api_test_ok", { ms: 12 }));
+  });
+
+  it("shows validation error and slug suggestion for invalid manual model ID", async () => {
+    draft = { ...draft, model: "" };
+    await render();
+    await typeModel("GPT-6.2 Sol");
+    expect(host.querySelector('[data-testid="model-id-validation"]')).not.toBeNull();
+    const fix = host.querySelector<HTMLButtonElement>('[data-testid="model-id-suggestion"]')!;
+    expect(fix.textContent).toContain("gpt-6.2-sol");
+    await act(async () => { fix.click(); });
+    expect(patch).toEqual({ model: "gpt-6.2-sol" });
   });
 
   it("ignores A to B to A stale probe completion without clearing the newer probe", async () => {

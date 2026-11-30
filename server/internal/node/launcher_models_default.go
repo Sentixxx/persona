@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -213,4 +214,175 @@ func claudeCatalogEffortArg(args []string) string {
 		}
 	}
 	return effort
+}
+
+// localCLIDefault returns read-only local CLI config metadata (and any warning) for unmanaged launchers.
+func (n *Node) localCLIDefault(agent, name string, models []proto.AgentModel) *proto.LocalCLIDefault {
+	if n.home == "" {
+		return nil
+	}
+	if _, managed := n.managedLauncher(name); managed {
+		return nil
+	}
+	defaultModelRow := func(targetID string) *proto.AgentModel {
+		if targetID != "" {
+			for i := range models {
+				if models[i].ID == targetID {
+					return &models[i]
+				}
+			}
+			for i := range models {
+				if models[i].Resolved == targetID {
+					return &models[i]
+				}
+			}
+		}
+		for i := range models {
+			if models[i].Default {
+				return &models[i]
+			}
+		}
+		return nil
+	}
+	switch agent {
+	case "codex":
+		return codexLocalDefault(n.codexHome(), models)
+	case "claude":
+		raw, err := n.readClaudeSettings()
+		if err != nil {
+			raw = map[string]any{}
+		}
+		cfgModel, _ := settingValue(raw, "model").(string)
+		cfgModel = strings.TrimSpace(cfgModel)
+		defRow := defaultModelRow(cfgModel)
+		modelID := cfgModel
+		modelName := ""
+		if defRow != nil {
+			if modelID == "" {
+				if defRow.ID == "default" && defRow.Resolved != "" {
+					modelID = defRow.Resolved
+				} else if defRow.ID != "default" {
+					modelID = cmp.Or(defRow.Resolved, defRow.ID)
+				}
+			}
+			if defRow.ID != "default" && defRow.Name != "" && defRow.Name != modelID {
+				modelName = defRow.Name
+			}
+		}
+		out := &proto.LocalCLIDefault{
+			Model:          modelID,
+			ModelName:      modelName,
+			OriginFile:     "~/.claude/settings.json",
+			SettingsTarget: "claude",
+		}
+		rawEffort, _ := settingValue(raw, "effortLevel").(string)
+		rawEffort = strings.TrimSpace(rawEffort)
+		switch {
+		case rawEffort == "max":
+			out.Warning = i18n.T(i18n.Lang("en"), "claude-settings.effort_max_ignored")
+			if defRow != nil {
+				out.Effort = defRow.DefaultEffort
+			}
+		case rawEffort != "" && rawEffort != effortAuto:
+			out.Effort = rawEffort
+		case defRow != nil:
+			out.Effort = defRow.DefaultEffort
+		}
+		return out
+	case agyAgent:
+		raw, err := readSettingsFile(n.agyConfigPath())
+		if err != nil {
+			raw = map[string]any{}
+		}
+		cfgModel, _ := settingValue(raw, "model").(string)
+		cfgModel = strings.TrimSpace(cfgModel)
+		var defRow *proto.AgentModel
+		if cfgModel != "" {
+			for i := range models {
+				if models[i].ID == cfgModel || models[i].Name == cfgModel {
+					defRow = &models[i]
+					break
+				}
+			}
+		}
+		if defRow == nil {
+			defRow = defaultModelRow("")
+		}
+		modelID := cfgModel
+		modelName := ""
+		effort := ""
+		if defRow != nil {
+			modelID = cmp.Or(defRow.ID, cfgModel)
+			if defRow.Name != "" && defRow.Name != modelID {
+				modelName = defRow.Name
+			}
+			effort = defRow.DefaultEffort
+		}
+		var orch *proto.OrchestratorConfig
+		if proto.IsOrchestratorModelID(modelID) {
+			effort = ""
+			orch = parseAgyOrchestratorSettings(raw, models)
+		}
+		return &proto.LocalCLIDefault{
+			Model:          modelID,
+			ModelName:      modelName,
+			Effort:         effort,
+			Orchestrator:   orch,
+			OriginFile:     "~/.gemini/antigravity-cli/settings.json",
+			SettingsTarget: agyAgent,
+		}
+	case ompAgent:
+		b, err := os.ReadFile(n.ompConfigPath())
+		var vals map[string]any
+		if err == nil {
+			vals = yamlSimpleParse(string(b))
+		}
+		modelID, _ := vals["modelRoles.default"].(string)
+		modelID = strings.TrimSpace(modelID)
+		effort, _ := vals["defaultThinkingLevel"].(string)
+		effort = strings.TrimSpace(effort)
+		defRow := defaultModelRow(modelID)
+		if modelID == "" && defRow != nil {
+			modelID = defRow.ID
+		}
+		modelName := ""
+		if defRow != nil && defRow.Name != "" && defRow.Name != modelID {
+			modelName = defRow.Name
+		}
+		if (effort == "" || effort == effortAuto) && defRow != nil {
+			effort = defRow.DefaultEffort
+		}
+		return &proto.LocalCLIDefault{
+			Model:          modelID,
+			ModelName:      modelName,
+			Effort:         effort,
+			OriginFile:     "~/.omp/agent/config.yml",
+			SettingsTarget: ompAgent,
+		}
+	default:
+		return nil
+	}
+}
+
+func parseAgyOrchestratorSettings(raw map[string]any, models []proto.AgentModel) *proto.OrchestratorConfig {
+	m, ok := raw["orchestrator"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	resolve := func(rawVal any) string {
+		s, _ := rawVal.(string)
+		s = strings.TrimSpace(s)
+		if s == "" || agyCatalogIsOrchestrator(s, models) {
+			return ""
+		}
+		id := agyResolveRoleID(s, models)
+		if agyCatalogIsOrchestrator(id, models) {
+			return ""
+		}
+		return id
+	}
+	return (&proto.OrchestratorConfig{
+		Planner:  resolve(m["planner"]),
+		Executor: resolve(m["executor"]),
+	}).Normalized()
 }

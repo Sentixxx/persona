@@ -17,13 +17,17 @@ import (
 )
 
 func (s *Service) modelBaseline(ctx context.Context, p ModelPurpose) (ModelBinding, string, error) {
+	return s.modelBaselineWith(ctx, p, (*Service).resolveModel)
+}
+
+func (s *Service) modelBaselineWith(ctx context.Context, p ModelPurpose, resolveDep func(*Service, context.Context, string) (ModelBinding, error)) (ModelBinding, string, error) {
 	l := s.requestCtxLang(ctx)
 	if p.Parent != "" {
 		if isTaskPurpose(p.ID) && p.Parent == "assistant" {
 			b, err := s.taskModelBaseline(ctx, p.MachineID)
 			return b, p.Parent, err
 		}
-		b, err := s.resolveModel(ctx, p.Parent)
+		b, err := resolveDep(s, ctx, p.Parent)
 		if err == nil && p.launch() == "headless" && s.desktopAppProvider(ctx, b.Provider) {
 			// The Inbox AI twin and Lark /agent run headless, which Agents' desktop app cannot (models_desktop.go).
 			return ModelBinding{Provider: launcherProvider("claude"), ConfigDir: b.ConfigDir}, mc(l, "source_desktop_fallback"), nil
@@ -31,31 +35,18 @@ func (s *Service) modelBaseline(ctx context.Context, p ModelPurpose) (ModelBindi
 		return b, p.Parent, err
 	}
 	if p.ID == "agent.delegate" { // "Sorting"'s connection, with a stronger model on it (delegateModel)
-		b, err := s.resolveModel(ctx, "inbox.triage")
+		b, err := resolveDep(s, ctx, "inbox.triage")
 		if err == nil {
 			b = s.delegateBaseline(ctx, b)
 		}
 		return b, "inbox.triage", err // inheritedLabel names the connection and the model
 	}
 	if p.ID == "translate" {
-		b, err := s.resolveModel(ctx, "inbox.triage")
+		b, err := resolveDep(s, ctx, "inbox.triage")
 		if err != nil {
 			return b, "inbox.triage", err
 		}
-		c, err := s.apiConfig(ctx, b)
-		if err == nil && messagesAPI(c.API) && strings.HasPrefix(c.Model, "claude-") {
-			b.Model = translationHaikuModel
-			if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
-				for _, launcher := range s.storedLaunchers(ctx) {
-					if launcher.Name == name && launcher.HaikuModel != "" {
-						b.Model = launcher.HaikuModel
-						break
-					}
-				}
-			}
-			b.Effort = "off"
-		}
-		return b, "inbox.triage", nil
+		return s.translateBaseline(ctx, b), "inbox.triage", nil
 	}
 	if p.Kind == "api" {
 		provider := "legacy.ai"
@@ -90,6 +81,24 @@ const translationHaikuModel = "claude-haiku-5-5"
 // delegateModel is what "Answering agents' questions" runs on unless the user picks another (2026-11-05, the user's call): it decides for the
 // user whether an agent's question is theirs, a cheap triage model is not up to that.
 const delegateModel = "claude-opus-5-5"
+
+// translateBaseline applies translationHaikuModel / haiku override and off effort when b points to a Messages Claude model.
+func (s *Service) translateBaseline(ctx context.Context, b ModelBinding) ModelBinding {
+	c, err := s.apiConfig(ctx, b)
+	if err == nil && messagesAPI(c.API) && strings.HasPrefix(c.Model, "claude-") {
+		b.Model = translationHaikuModel
+		if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
+			for _, launcher := range s.storedLaunchers(ctx) {
+				if launcher.Name == name && launcher.HaikuModel != "" {
+					b.Model = launcher.HaikuModel
+					break
+				}
+			}
+		}
+		b.Effort = "off"
+	}
+	return b
+}
 
 // delegateBaseline is "Sorting"'s binding b with delegateModel on it when its connection serves Claude models (its
 // model is one); b as it is otherwise: a connection to another vendor's models, or one that cannot be called, keeps
@@ -226,9 +235,24 @@ func mergeModel(base, over ModelBinding) ModelBinding {
 	}
 	if over.Model != "" {
 		base.Model = over.Model
+		if !proto.IsOrchestratorModelID(over.Model) {
+			base.Orchestrator = proto.OrchestratorConfig{}
+		}
 	}
 	if over.Effort != "" {
 		base.Effort = over.Effort
+	} else if proto.IsOrchestratorModelID(base.Model) {
+		base.Effort = ""
+	}
+	if !over.Orchestrator.Empty() {
+		if over.Orchestrator.Planner != "" {
+			base.Orchestrator.Planner = over.Orchestrator.Planner
+		}
+		if over.Orchestrator.Executor != "" {
+			base.Orchestrator.Executor = over.Orchestrator.Executor
+		}
+	} else if base.Model != "" && !proto.IsOrchestratorModelID(base.Model) {
+		base.Orchestrator = proto.OrchestratorConfig{}
 	}
 	if over.PermissionMode != "" {
 		base.PermissionMode = over.PermissionMode
@@ -236,6 +260,7 @@ func mergeModel(base, over ModelBinding) ModelBinding {
 	if over.ConfigDir != "" {
 		base.ConfigDir = over.ConfigDir
 	}
+	base.Orchestrator = base.Orchestrator.Value()
 	return base
 }
 
@@ -405,8 +430,14 @@ func (s *Service) apiConfig(ctx context.Context, b ModelBinding) (ai.Config, err
 	if b.Model != "" {
 		c.Model = b.Model
 	}
-	if b.Effort != "" {
+	if proto.IsOrchestratorModelID(c.Model) {
+		c.ReasoningEffort = ""
+	} else if b.Effort != "" {
 		c.ReasoningEffort = b.Effort
+	}
+	if c.RunLauncher != "" && !(&b.Orchestrator).Empty() {
+		o := b.Orchestrator.Value()
+		c.OrchestratorPlanner, c.OrchestratorExecutor = o.Planner, o.Executor
 	}
 	if c.API != "" && c.API != "messages" && c.API != "responses" && c.API != "chat" {
 		return c, i18n.Err("assistant-models.err_api_protocol")

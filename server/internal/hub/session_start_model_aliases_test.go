@@ -74,3 +74,58 @@ func TestSessionStartRejectsInvalidModelAliasesBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionStartOrchestratorHTTPContract(t *testing.T) {
+	t.Run("rejects resume and invalid recursive orchestrator before node dispatch", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{
+				name: "resume with orchestrator",
+				body: `{"machine_id":"box","cwd":"/code","launcher":"agy","resume_session_id":"s1","orchestrator":{"planner":"gemini-4-neon-xhigh"}}`,
+			},
+			{
+				name: "recursive orchestrator role",
+				body: `{"machine_id":"box","cwd":"/code","launcher":"agy","model":"gemini-pro-orchestrator-neon","prompt":"x","orchestrator":{"planner":"gemini-pro-orchestrator-neon"}}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newTestHub(t)
+				connectAssistant(t, h)
+				calls := 0
+				modelsNode(t, h, MachineConfig{ID: "box"}, func(string, map[string]any) (any, error) {
+					calls++
+					return map[string]any{}, nil
+				})
+				w := modelsRequest(h, "POST", "/api/v1/sessions", tc.body)
+				if w.Code != http.StatusBadRequest || calls != 0 {
+					t.Fatalf("start = %d %s, node calls = %d; want 400 before dispatch", w.Code, w.Body, calls)
+				}
+			})
+		}
+	})
+
+	t.Run("normalizes whitespace-only orchestrator to omitted before dispatch", func(t *testing.T) {
+		h := newTestHub(t)
+		connectAssistant(t, h)
+		var got map[string]any
+		calls := 0
+		modelsNode(t, h, MachineConfig{ID: "box"}, func(method string, params map[string]any) (any, error) {
+			if method == "session.start" {
+				calls++
+				got = params
+				return map[string]any{"session": proto.Session{SessionID: "orch-normalized"}}, nil
+			}
+			return map[string]any{}, nil
+		})
+		const body = `{"machine_id":"box","cwd":"/code","launcher":"agy","resume_session_id":"s1","orchestrator":{"planner":"  ","executor":"\t"}}`
+		w := modelsRequest(h, "POST", "/api/v1/sessions", body)
+		if w.Code != http.StatusOK || calls != 1 {
+			t.Fatalf("start = %d %s, calls = %d", w.Code, w.Body, calls)
+		}
+		if _, exists := got["orchestrator"]; exists {
+			t.Fatalf("whitespace-only orchestrator must be omitted, got params = %v", got)
+		}
+	})
+}

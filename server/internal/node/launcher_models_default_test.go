@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -231,6 +232,31 @@ func TestClaudeModelDiscoveryProjectsOwnSettingsDefault(t *testing.T) {
 	plain, err := n.listAgentModels(context.Background(), "claude", "claude")
 	if err != nil || !plain[0].Default || plain[1].Default {
 		t.Fatalf("plain Claude: %+v (%v)", plain, err)
+	}
+}
+
+func TestLocalCLIDefaultClaudeMaxWarningAndManagedExclusion(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"),
+		[]byte(`{"model":"claude-fable-5-2[1m]","effortLevel":"max"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{home: home}
+	n.setManaged([]proto.ManagedLauncher{{Name: "managed-claude", Model: "claude-opus-5-5"}})
+
+	got := n.localCLIDefault("claude", "claude", configuredDefaultCatalog())
+	if got == nil || got.Model != "claude-fable-5-2[1m]" || got.ModelName != "Fable" || got.Effort != "" ||
+		got.OriginFile != "~/.claude/settings.json" || got.SettingsTarget != "claude" || got.Warning == "" {
+		t.Fatalf("unexpected claude local default: %+v", got)
+	}
+	if strings.Contains(got.OriginFile, home) {
+		t.Fatalf("OriginFile must never leak absolute host path: %q", got.OriginFile)
+	}
+	if managed := n.localCLIDefault("claude", "managed-claude", configuredDefaultCatalog()); managed != nil {
+		t.Fatalf("managed launcher must not inherit unmanaged local CLI default, got %+v", managed)
 	}
 }
 

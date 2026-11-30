@@ -181,6 +181,10 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 	if execution.ModelAliases != nil && (resume != "" || kind != "claude" || codex) {
 		return nil, refusal("model_aliases_unsupported", "model_aliases require a new Claude Code terminal session", nil)
 	}
+	execution.Orchestrator = execution.Orchestrator.Normalized()
+	if !execution.Orchestrator.Empty() && (resume != "" || workAgentKind(launcher, kind) != agyAgent) {
+		return nil, refusal("orchestrator_override_unsupported", "orchestrator settings require a new Antigravity session", nil)
+	}
 	var launch host.Launcher
 	if codex && kind == "codex" && resume == "" && mode == "" && stockOrcaCodexArgv(launcher, argv) && n.startKind(ctx) == proto.EngineOrca {
 		launch, err = n.launcherFor(n.startKind(ctx))
@@ -313,7 +317,7 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 			// Every engine alike: pi comes back through its runtime (pi.go), agy through its companion (agystopped.go).
 			return nil, refusal("work_agent_resume", i18n.T(i18n.From(ctx), "rpc-errors.work_agent_resume"), nil)
 		}
-		return n.startWorkAgent(ctx, launch, cwd, launcher, work, execution.Model, effort, mode, prompt, ws, tabName)
+		return n.startWorkAgentWithConfig(ctx, launch, cwd, launcher, work, execution.Model, effort, mode, prompt, ws, tabName, "", execution.Orchestrator)
 	}
 	if kind != "claude" { // start_agent.go
 		if mode != "" || (effort != "" && (kind != traexAgent || resume != "")) {

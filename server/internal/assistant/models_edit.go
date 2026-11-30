@@ -26,6 +26,8 @@ type modelPatch struct {
 	Runtime json.RawMessage `json:"runtime"`
 	// ConfigDir: the main chat's profile for new conversations (#4633), private (stored as none) or legacy.
 	ConfigDir json.RawMessage `json:"config_dir"`
+	// Orchestrator: Planner & Executor role overrides when Model is an Antigravity Orchestrator model.
+	Orchestrator json.RawMessage `json:"orchestrator"`
 	// Candidates: an extension's purpose only (#10398): {mode, custom}, or null for the extension's own lists.
 	Candidates json.RawMessage `json:"candidates"`
 }
@@ -40,6 +42,7 @@ func patchModel(b ModelBinding, in modelPatch) (ModelBinding, error) {
 		}
 		if provider != b.Provider {
 			b.Model, b.Effort, b.PermissionMode = "", "", ""
+			b.Orchestrator = proto.OrchestratorConfig{}
 		}
 	}
 	for _, f := range []struct {
@@ -61,6 +64,33 @@ func patchModel(b ModelBinding, in modelPatch) (ModelBinding, error) {
 			return b, i18n.Err("assistant-models.err_field_invalid")
 		}
 		*f.dst = v
+	}
+	if in.Model != nil {
+		if proto.IsOrchestratorModelID(b.Model) && in.Effort == nil {
+			b.Effort = ""
+		} else if b.Model != "" && !proto.IsOrchestratorModelID(b.Model) && in.Orchestrator == nil {
+			b.Orchestrator = proto.OrchestratorConfig{}
+		}
+	}
+	if in.Orchestrator != nil {
+		if string(in.Orchestrator) == "null" {
+			b.Orchestrator = proto.OrchestratorConfig{}
+		} else {
+			var o proto.OrchestratorConfig
+			if err := json.Unmarshal(in.Orchestrator, &o); err != nil {
+				return b, i18n.Err("assistant-models.err_field_type")
+			}
+			b.Orchestrator = o.Value()
+		}
+	}
+	if err := b.Orchestrator.Validate(); err != nil {
+		return b, err
+	}
+	if !(&b.Orchestrator).Empty() && b.Model != "" && !proto.IsOrchestratorModelID(b.Model) {
+		return b, errors.New("orchestrator planner and executor settings require an Orchestrator model")
+	}
+	if b.Effort != "" && proto.IsOrchestratorModelID(b.Model) {
+		return b, i18n.Err("assistant-models.err_effort_unsupported")
 	}
 	if err := checkExternalPurpose(b); err != nil {
 		return b, err
@@ -350,7 +380,7 @@ func (s *Service) launcherPermissionModeDetails(ctx context.Context, machine, na
 				}
 			}
 		}
-		if agent == "" && listed == 0 && slices.Contains([]string{"codex", "traex", "agy", "omp", "pi", "cursor"}, name) {
+		if agent == "" && listed == 0 && slices.Contains([]string{"claude", "codex", "traex", "agy", "omp", "pi", "cursor"}, name) {
 			agent = name
 		}
 	}
@@ -400,6 +430,9 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 		}
 	}
 	if b.Effort != "" {
+		if proto.IsOrchestratorModelID(b.Model) {
+			return i18n.Err("assistant-models.err_effort_unsupported")
+		}
 		agent := ""
 		if p.Kind == "api" && provider != nil && provider.Kind == "launcher" {
 			if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
@@ -408,6 +441,35 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 		}
 		if !slices.Contains(effortLevelsForPurpose(p.Kind, provider, agent), b.Effort) {
 			return i18n.Err("assistant-models.err_effort_unsupported")
+		}
+	}
+	if err := b.Orchestrator.Validate(); err != nil {
+		return err
+	}
+	if !(&b.Orchestrator).Empty() {
+		if provider != nil && provider.Kind != "launcher" {
+			return errors.New("orchestrator planner and executor settings require an Antigravity launcher")
+		}
+		name, ok := strings.CutPrefix(b.Provider, "launcher.")
+		if !ok || name == "" {
+			return errors.New("orchestrator planner and executor settings require an Antigravity launcher")
+		}
+		if b.Model != "" && !proto.IsOrchestratorModelID(b.Model) {
+			return errors.New("orchestrator planner and executor settings require an Orchestrator model")
+		}
+		agent := ""
+		if provider != nil {
+			agent = provider.Agent
+		}
+		if agent == "" {
+			if p.Kind == "api" {
+				agent = s.runLauncherAgent(ctx, cmp.Or(p.MachineID, s.settings(ctx).MachineID), name)
+			} else {
+				agent, _ = s.launcherPermissionModeDetails(ctx, p.MachineID, name, provider)
+			}
+		}
+		if agent != "" && agent != "agy" {
+			return errors.New("orchestrator planner and executor settings require an Antigravity launcher")
 		}
 	}
 	if b.PermissionMode != "" {
@@ -485,6 +547,9 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 				}
 				if result.Agent != "" && !permissionModeSupportedForPurpose(p.ID, result.Agent, 0, b.PermissionMode) {
 					return i18n.Err("assistant-models.err_permission_mode_unsupported")
+				}
+				if result.Agent != "" && result.Agent != "agy" && !(&b.Orchestrator).Empty() {
+					return errors.New("orchestrator planner and executor settings require an Antigravity launcher")
 				}
 			}
 		}

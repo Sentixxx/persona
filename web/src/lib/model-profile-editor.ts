@@ -5,7 +5,9 @@ import { t } from "../i18n";
 import { EFFORT_LEVELS } from "./providers";
 import { PERMISSION_MODES } from "./session-actions";
 import { validModelId } from "./model-id";
+import type { OrchestratorConfig } from "./launcher-models";
 import type { ModelBinding } from "./model-config";
+import { isOrchestratorModelId, normalizeOrchestratorConfig } from "./orchestrator-models";
 import {
   LAUNCHER_MODEL_FIELDS,
   MAX_MODEL_TIERS,
@@ -29,6 +31,7 @@ export interface PurposeDraftEntry {
   provider: string;
   model: string;
   effort: string;
+  orchestrator?: OrchestratorConfig;
   permission_mode: string;
 }
 
@@ -43,6 +46,7 @@ export interface CandidateDraftEntry {
   launcher: string;
   model: string;
   effort: string;
+  orchestrator?: OrchestratorConfig;
   permission_mode: string;
   speed: string;
   /** The four dimensions' runtime and channel (PUT /model-profiles/{id} keeps them beside the launcher alias). */
@@ -92,7 +96,8 @@ export function profileToDraft(profile: ModelProfile, catalogPurposeIds?: readon
       included: has,
       provider: b?.provider ?? "",
       model: b?.model ?? "",
-      effort: b?.effort ?? "",
+      effort: isOrchestratorModelId(b?.model) ? "" : (b?.effort ?? ""),
+      orchestrator: normalizeOrchestratorConfig(b?.orchestrator),
       permission_mode: b?.permission_mode ?? "",
     };
   }
@@ -122,6 +127,7 @@ export function profileToDraft(profile: ModelProfile, catalogPurposeIds?: readon
                 ...(tier.channel ? { channel: tier.channel } : {}),
                 model: tier.model,
                 effort: tier.effort,
+                orchestrator: tier.orchestrator,
                 permission_mode: tier.permission_mode,
                 speed: tier.speed,
               },
@@ -137,7 +143,8 @@ export function profileToDraft(profile: ModelProfile, catalogPurposeIds?: readon
           originalModel: c.model ?? "",
           launcher: c.launcher ?? "",
           model: c.model ?? "",
-          effort: c.effort ?? "",
+          effort: isOrchestratorModelId(c.model) ? "" : (c.effort ?? ""),
+          orchestrator: normalizeOrchestratorConfig(c.orchestrator),
           permission_mode: c.permission_mode ?? "",
           speed: c.speed ?? "",
           ...(c.runtime ? { runtime: c.runtime } : {}),
@@ -188,6 +195,22 @@ export function profileDraftProblems(draft: ProfileDraft, launcherKinds?: Readon
     const permissionMode = p.permission_mode.trim();
     if (permissionMode && (!validProfileValue(permissionMode) || !VALID_PERMISSION_MODES.has(permissionMode))) {
       problems.push(t("settings-modelprofiles.err_value", { where: id, field: "permission_mode" }));
+    }
+    const pModel = p.model.trim();
+    const pOrch = normalizeOrchestratorConfig(p.orchestrator);
+    if (p.effort.trim() && isOrchestratorModelId(pModel)) {
+      problems.push(t("settings-modelprofiles.err_effort", { where: id, effort: p.effort.trim() }));
+    }
+    if (pOrch) {
+      if (pModel && !isOrchestratorModelId(pModel)) {
+        problems.push(t("settings-modelprofiles.err_orchestrator_model", { where: id }));
+      }
+      for (const roleVal of [pOrch.planner, pOrch.executor]) {
+        if (!roleVal) continue;
+        if (!validProfileValue(roleVal) || roleVal.includes(" ") || !validModelId(roleVal) || isOrchestratorModelId(roleVal)) {
+          problems.push(t("settings-modelprofiles.err_orchestrator_role", { where: id, model: roleVal }));
+        }
+      }
     }
   }
   for (const [launcherName, fields] of Object.entries(draft.launchers)) {
@@ -259,6 +282,21 @@ export function profileDraftProblems(draft: ProfileDraft, launcherKinds?: Readon
       if (!VALID_SPEEDS.has(speed)) {
         problems.push(t("settings-modelprofiles.err_tier_candidate_speed", { tier: tierLabel, index: index + 1, speed }));
       }
+      if (effort && isOrchestratorModelId(model)) {
+        problems.push(t("settings-modelprofiles.err_effort", { where, effort }));
+      }
+      const candOrch = normalizeOrchestratorConfig(cand.orchestrator);
+      if (candOrch) {
+        if (model && !isOrchestratorModelId(model)) {
+          problems.push(t("settings-modelprofiles.err_orchestrator_model", { where }));
+        }
+        for (const roleVal of [candOrch.planner, candOrch.executor]) {
+          if (!roleVal) continue;
+          if (!validProfileValue(roleVal) || roleVal.includes(" ") || !validModelId(roleVal) || isOrchestratorModelId(roleVal)) {
+            problems.push(t("settings-modelprofiles.err_orchestrator_role", { where, model: roleVal }));
+          }
+        }
+      }
     });
     const tierDesc = tier.description.trim();
     if (runeLength(tierDesc) > MAX_TIER_DESCRIPTION || /[\r\n\0]/.test(tierDesc)) {
@@ -276,11 +314,13 @@ export function draftToProfileInput(draft: ProfileDraft, revision: number): Mode
     const binding: ModelBinding = {};
     const provider = entry.provider.trim();
     const model = entry.model.trim();
-    const effort = entry.effort.trim();
+    const effort = isOrchestratorModelId(model) ? "" : entry.effort.trim();
+    const orchestrator = !model || isOrchestratorModelId(model) ? normalizeOrchestratorConfig(entry.orchestrator) : undefined;
     const permissionMode = entry.permission_mode.trim();
     if (provider) binding.provider = provider;
     if (model) binding.model = model;
     if (effort) binding.effort = effort;
+    if (orchestrator) binding.orchestrator = orchestrator;
     if (permissionMode) binding.permission_mode = permissionMode;
     purposes[id] = binding;
   }
@@ -309,11 +349,13 @@ export function draftToProfileInput(draft: ProfileDraft, revision: number): Mode
       if (runtime) item.runtime = runtime;
       if (channel) item.channel = channel;
       const model = cand.model.trim();
-      const effort = cand.effort.trim();
+      const effort = isOrchestratorModelId(model) ? "" : cand.effort.trim();
+      const orchestrator = !model || isOrchestratorModelId(model) ? normalizeOrchestratorConfig(cand.orchestrator) : undefined;
       const permissionMode = cand.permission_mode.trim();
       const speed = cand.speed.trim();
       if (model) item.model = model;
       if (effort) item.effort = effort;
+      if (orchestrator) item.orchestrator = orchestrator;
       if (permissionMode) item.permission_mode = permissionMode;
       // Omit default/standard speed so older hubs using strict JSON decoding accept saves without newer optional fields.
       if (speed && speed !== "standard") item.speed = speed;
@@ -325,6 +367,7 @@ export function draftToProfileInput(draft: ProfileDraft, revision: number): Mode
     if (primary.channel) out.channel = primary.channel;
     if (primary.model) out.model = primary.model;
     if (primary.effort) out.effort = primary.effort;
+    if (primary.orchestrator) out.orchestrator = primary.orchestrator;
     if (primary.permission_mode) out.permission_mode = primary.permission_mode;
     if (primary.speed) out.speed = primary.speed;
     const description = entry.description.trim();

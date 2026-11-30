@@ -457,3 +457,182 @@ describe("API-kind purpose CLI backend badges (#12027)", () => {
     expect(effortValues()).not.toContain("ultra");
   });
 });
+
+describe("Server-resolved defaults, origins, warnings, and jump links (#18754)", () => {
+  it("renders resolved model/effort/origin, local config warning, resolved effort inherit label, and jump buttons", async () => {
+    await initI18n("en");
+    reset();
+    writes = [];
+    conflict = false;
+    listFails = false;
+    use = LARK;
+    readonly = { ...child(), id: TWIN.id, name: "Inbox Agent", fields: [] };
+    current = {
+      ...child({ provider: "launcher.codex" }),
+      override: { provider: "launcher.codex" },
+      effective: { provider: "launcher.codex" },
+      effective_resolved: {
+        provider: "launcher.codex",
+        provider_name: "Codex",
+        model: "gpt-6.2-sol",
+        model_name: "GPT-6.2 Sol",
+        effort: "high",
+        origin_kind: "local_cli",
+        origin_label: "Codex local config (~/.codex/config.toml)",
+        origin_file: "~/.codex/config.toml",
+        jump_target: "agent:codex",
+        warning: `Saved model "GPT-6.2 Sol" in config.toml is invalid`,
+        warning_target: "agent:codex",
+        ignored_model: "GPT-6.2 Sol",
+        suggested_model: "gpt-6.2-sol",
+        model_efforts: ["low", "medium", "high"],
+      },
+    };
+    const jumped: string[] = [];
+    vi.stubGlobal("fetch", hub);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(<ModelConfiguration open={LARK.id} onOpen={() => {}} onProviders={() => {}} onJump={(target) => jumped.push(target)} />);
+      });
+      await flush();
+
+      const resolvedModel = dialog().querySelector('[data-testid="effective-resolved-model"]')?.textContent ?? "";
+      expect(resolvedModel).toContain("GPT-6.2 Sol (gpt-6.2-sol)");
+      expect(dialog().querySelector('[data-testid="effective-resolved-effort"]')?.textContent).toBe("High");
+      expect(dialog().querySelector('[data-testid="effective-resolved-origin"]')?.textContent).toContain("~/.codex/config.toml");
+      expect(dialog().querySelector('[data-testid="purpose-local-warning"]')?.textContent).toContain(`Saved model "GPT-6.2 Sol"`);
+      const effortOptions = [...dialog().querySelectorAll("select")].map((s) => s.options[0]?.textContent ?? "");
+      expect(effortOptions.some((text) => text.includes("High"))).toBe(true);
+
+      await act(async () => dialog().querySelector<HTMLButtonElement>('[data-testid="purpose-origin-jump"]')!.click());
+      expect(jumped).toEqual(["agent:codex"]);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows 5-slot effective overview, collapsed advanced section, and resets pinned child overrides while keeping runtime", async () => {
+    await initI18n("en");
+    current = {
+      ...child({ model: "custom-model" }),
+      runtimes: ["cli", "agentsdk"],
+      override: { model: "custom-model", runtime: "agentsdk" },
+      effective: { provider: "launcher.default", model: "custom-model", runtime: "agentsdk" },
+    };
+    const allPurposes = () => [
+      main,
+      agents,
+      current,
+      readonly,
+      { ...agents, id: "kb", name: "Background", kind: "api", effective: { provider: "launcher.messages", model: "api-default" } },
+      { ...agents, id: "extension.example", name: "Example extension", kind: "api", effective: { provider: "launcher.responses" } },
+    ];
+    const patches: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        patches.push(body);
+        current = {
+          ...child({}),
+          override: { runtime: "agentsdk" },
+          effective: { provider: "launcher.default", model: "default-model", effort: "medium", runtime: "agentsdk" },
+          revision: current.revision + 1,
+        };
+        return json({ purpose: current, providers });
+      }
+      if (path.endsWith("/model-config")) return json({ purposes: allPurposes(), providers });
+      if (path.endsWith("/purposes/assistant.supervise")) return json({ error: "not found" }, 404);
+      return json({ error: "unexpected" }, 404);
+    }));
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(<ModelConfiguration open={null} onOpen={() => {}} onProviders={() => {}} />);
+      });
+      await flush();
+
+      const overview = host.querySelector('[data-testid="model-effective-overview"]');
+      expect(overview).not.toBeNull();
+      expect(overview?.querySelector('[data-testid="overview-slot-main_chat"]')).not.toBeNull();
+      expect(overview?.querySelector('[data-testid="overview-slot-scheduled"]')).not.toBeNull();
+      expect(overview?.querySelector('[data-testid="overview-slot-new_agent"]')).not.toBeNull();
+      expect(overview?.querySelector('[data-testid="overview-slot-background"]')).not.toBeNull();
+      expect(overview?.querySelector('[data-testid="overview-slot-presets"]')).not.toBeNull();
+
+      const advanced = host.querySelector<HTMLDetailsElement>('[data-testid="model-config-advanced"]');
+      expect(advanced).not.toBeNull();
+      expect(advanced?.open).toBe(false);
+      expect(advanced?.textContent).toContain(t("settings-modelconfiguration.manage_providers"));
+
+      const childRow = host.querySelector(`[data-model-purpose="${current.id}"]`)!;
+      expect(childRow.querySelector('[data-testid="purpose-pinned-badge"]')?.textContent).toBe(t("settings-modelconfiguration.pinned_badge"));
+
+      await act(async () => childRow.querySelector<HTMLButtonElement>(`[data-testid="purpose-reset-pinned-${current.id}"]`)!.click());
+      await flush();
+
+      expect(patches).toHaveLength(1);
+      expect(patches[0]).toMatchObject({ provider: null, model: null, effort: null });
+      expect(patches[0].runtime).toBe("agentsdk");
+      expect(host.querySelector(`[data-model-purpose="${current.id}"] [data-testid="purpose-pinned-badge"]`)).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("blocks Save when an Orchestrator role is invalid even with loaded agy catalog (#18756)", async () => {
+    await initI18n("en");
+    use = LARK;
+    readonly = { ...child(), id: TWIN.id, name: "Inbox Agent", fields: [] };
+    current = child({
+      provider: "launcher.agy",
+      model: "gemini-pro-orchestrator-neon",
+      orchestrator: { planner: "gemini-pro-orchestrator-neon" },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if (path.endsWith("/purposes/agent.new")) {
+        return json({ purpose: agents, providers });
+      }
+      if (path.endsWith("/models")) {
+        return json({
+          agent: "agy",
+          models: [
+            {
+              id: "gemini-pro-orchestrator-neon",
+              name: "Orchestrator (Neon)",
+              orchestrator: { default_planner: "gemini-4-neon-high", default_executor: "claude-4" },
+            },
+            { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+            { id: "claude-4", name: "Claude 4" },
+          ],
+        });
+      }
+      return hub(input, init);
+    }));
+    await render();
+    await open();
+    await flush();
+
+    const plannerSelect = dialog().querySelector<HTMLSelectElement>('[data-testid="orchestrator-planner-model"]')!;
+    expect(plannerSelect).not.toBeNull();
+    expect(button(t("common.save"), dialog()).disabled).toBe(true);
+
+    await act(async () => {
+      plannerSelect.value = "gemini-4-neon";
+      plannerSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    expect(button(t("common.save"), dialog()).disabled).toBe(false);
+  });
+});

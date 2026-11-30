@@ -695,6 +695,41 @@ func TestCallWordsCodexNotLoggedIn(t *testing.T) {
 	}
 }
 
+func TestCodexInvalidConfigModelIsWorded(t *testing.T) {
+	const rawDetail = `Codex config.toml sets invalid model "GPT-6.2 Sol"`
+	for _, lang := range []i18n.Lang{"", i18n.En, i18n.ZhHans, i18n.Ja} {
+		dataWithSug := map[string]any{"model": "GPT-6.2 Sol", "suggestion": "gpt-6.2-sol"}
+		rawJSON, _ := json.Marshal(dataWithSug)
+		refusal := &rpc.Error{Code: proto.CodeCodexInvalidConfigModel, Message: rawDetail, Data: rawJSON}
+		rec := httptest.NewRecorder()
+		body := call(t, langWriter{rec, lang}, rec, refusal)
+		want := Sentence(lang, proto.CodeCodexInvalidConfigModel, dataWithSug)
+		if rec.Code != http.StatusConflict || body["code"] != proto.CodeCodexInvalidConfigModel || body["error"] != want ||
+			!strings.Contains(want, "gpt-6.2-sol") || body["detail"] != rawDetail ||
+			body["delivered"] != "none" || body["retryable"] != false {
+			t.Fatalf("%q with suggestion: status=%d body=%v", lang, rec.Code, body)
+		}
+		if _, has := body["action"]; has {
+			t.Fatalf("%q: unexpected action %v", lang, body["action"])
+		}
+
+		noSug := Sentence(lang, proto.CodeCodexInvalidConfigModel, map[string]any{"model": "Bad Model"})
+		if !strings.Contains(noSug, "Bad Model") || strings.Contains(noSug, "{") {
+			t.Fatalf("%q without suggestion: %q", lang, noSug)
+		}
+		fallback := Sentence(lang, proto.CodeCodexInvalidConfigModel, nil)
+		if fallback == "" || strings.Contains(fallback, "{") {
+			t.Fatalf("%q without data: %q", lang, fallback)
+		}
+		if lang != "" {
+			localized := LocalizedBody(http.StatusConflict, proto.CodeCodexInvalidConfigModel, errors.New(rawDetail), lang)
+			if localized["error"] != fallback {
+				t.Fatalf("%q LocalizedBody: got %v, want %q", lang, localized, fallback)
+			}
+		}
+	}
+}
+
 // shell_waiting is a session's start_error, a planned task's start failure and a refused message's 409 on every app
 // (#10365): only the web lists the question's answers, and only from a computer that offers them (not an older one,
 // nor a start that took a hand-off's values), so its words never say an answer is picked "here" or "in the chat".

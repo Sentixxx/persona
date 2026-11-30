@@ -143,13 +143,14 @@ func (s *Service) modelPurpose(ctx context.Context, id string, providers []Model
 			}
 		}
 	}
+	p.EffectiveResolved = s.resolvePurposeBinding(ctx, l, p, base, from, providers)
 	return p, nil
 }
 
 func (s *Service) modelConfigRoutes() {
 	s.handle("GET /api/v1/model-config", func(w http.ResponseWriter, r *http.Request) {
 		// Every purpose resolves against the same provider list and records: each key is read once (read-only).
-		ctx := withSettingsMemo(r.Context())
+		ctx := withSettingsMemo(withLocalDefaultProbe(r.Context()))
 		providers := s.modelProviders(ctx)
 		purposes := []ModelPurpose{}
 		for _, id := range modelConfigIDs {
@@ -187,7 +188,9 @@ func (s *Service) modelConfigRoutes() {
 		}
 		apierr.WriteJSON(w, map[string]any{"purpose": p, "providers": providers})
 	}
-	s.handle("GET /api/v1/model-config/purposes/{id}", detail)
+	s.handle("GET /api/v1/model-config/purposes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		detail(w, r.WithContext(withLocalDefaultProbe(r.Context())))
+	})
 	s.handle("GET /api/v1/model-config/providers/{id}/models", s.providerModels)
 	// Both verbs keep sparse updates and the same revision-checked write path.
 	update := func(w http.ResponseWriter, r *http.Request) {

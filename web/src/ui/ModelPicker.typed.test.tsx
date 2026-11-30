@@ -87,6 +87,12 @@ describe("New agent: a typed model ID (#1644)", () => {
     const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索模型"]')!;
     type(search, "a;b");
     expect(host.querySelector('[data-testid="model-picker-problem"]')!.textContent).toContain("「;」");
+    expect(host.querySelector('[data-testid="model-picker-suggestion"]')).toBeNull();
+    type(search, "GPT-6.2 Sol");
+    const sug = host.querySelector<HTMLButtonElement>('[data-testid="model-picker-suggestion"]')!;
+    expect(sug.textContent).toContain("gpt-6.2-sol");
+    act(() => sug.click());
+    expect(picked).toHaveBeenCalledWith("gpt-6.2-sol");
     type(search, "acme/coder-9");
     expect(button("使用「acme/coder-9」")).toBeTruthy();
   });

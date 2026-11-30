@@ -67,6 +67,29 @@ describe("agent settings", () => {
     }
   });
 
+  it("explains ignored Codex model display name and suggests valid slug", async () => {
+    try {
+      await initI18n("en");
+      const ignored: AgentSetting = {
+        key: "model",
+        title: "Model",
+        detail: "Node fallback",
+        type: "enum",
+        options: ["gpt-6.2-sol", "gpt-5.4"],
+        default: null,
+        value: null,
+        ignored_value: "GPT-6.2 Sol",
+      };
+      expect(settingDetail(ignored)).toContain("GPT-6.2 Sol");
+      expect(settingDetail(ignored)).toContain("gpt-6.2-sol");
+      const withoutSuggest: AgentSetting = { ...ignored, options: undefined, ignored_value: "bad;model" };
+      expect(settingDetail(withoutSuggest)).toContain("bad;model");
+      expect(settingDetail(withoutSuggest)).toContain("invalid");
+    } finally {
+      await initI18n("zh-Hans");
+    }
+  });
+
   it("send an empty text field as back to the default", () => {
     expect(textValue("  中文 ")).toBe("中文");
     expect(textValue("   ")).toBeNull();

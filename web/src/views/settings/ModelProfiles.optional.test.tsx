@@ -162,7 +162,7 @@ describe("optional model profiles UI/UE", () => {
     expect(puts).toEqual([
       {
         url: "/api/v1/model-profiles/daily-driver",
-        body: { revision: 0, name: "Daily Driver", description: "Balanced everyday models", capture: true },
+        body: { revision: 0, name: "Daily Driver", description: "Balanced everyday models", capture: true, pin_resolved: true },
       },
     ]);
     expect(document.querySelector('[role="dialog"]')).toBeNull();

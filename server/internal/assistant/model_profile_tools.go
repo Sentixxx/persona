@@ -214,6 +214,7 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 	effort, _ := params["effort"].(string)
 	speed, _ := params["speed"].(string)
 	mode, _ := params["permission_mode"].(string)
+	_, hasOrch := params["orchestrator"]
 	slot := tierStartOf(ctx)
 	facts := tierFacts{Launcher: launcher, Model: model}
 	if slot != nil {
@@ -246,12 +247,18 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 		if mode == "" && t.PermissionMode != "" {
 			mode = t.PermissionMode
 		}
+		if !hasOrch && !(&t.Orchestrator).Empty() && (model == "" || proto.IsOrchestratorModelID(model)) {
+			params["orchestrator"] = t.Orchestrator.Ptr()
+		}
 		if asked, _ := params["host"].(string); asked == "" && t.Host != nil {
 			params["host"] = *t.Host
 		}
 		if slot != nil {
 			slot.pick = &pick // the tier gave the start its launcher: its pick is the dispatch's
 		}
+	}
+	if model != "" && !proto.IsOrchestratorModelID(model) && !hasOrch {
+		delete(params, "orchestrator")
 	}
 	params["launcher"], params["model"], params["effort"], params["speed"] = launcher, model, effort, speed
 	if mode != "" {

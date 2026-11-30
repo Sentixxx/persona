@@ -1,5 +1,28 @@
 import{execFile}from"node:child_process";import{promisify,stripVTControlCharacters}from"node:util";const run=promisify(execFile);const EFFORTS=["low","medium","high","xhigh","max"];
-const EFFORT_SUFFIX=new RegExp(`-(${EFFORTS.join("|")})$`);function mapModels(entries,configured=""){const seen=new Set;return entries.flatMap(entry=>{const id=entry?.modelId||entry?.id;return typeof id!="string"||!id||seen.has(id)?[]:(seen.add(id),[{id,name:entry.name||id}])}).map(model=>{const [base,effort]=model.id.split(EFFORT_SUFFIX),efforts=EFFORTS.filter(level=>seen.has(`${base}-${level}`));return{...model,default:model.id===configured||model.name===configured,efforts,...effort?{default_effort:effort}:{}}})}
+const EFFORT_SUFFIX=new RegExp(`-(${EFFORTS.join("|")})$`);
+const ORCHESTRATOR_MODEL_RE=/^gemini-(?:pro-)?orchestrator(?:-([a-z0-9-]+))?$/i;
+
+function isOrchestratorModel(id){return typeof id==="string"&&ORCHESTRATOR_MODEL_RE.test(id.trim())}
+
+function pickOrchestratorDefaultVariant(prefix,seen){
+  if(!prefix)return"";
+  if(seen.has(`${prefix}-high`))return`${prefix}-high`;
+  for(const level of["max","xhigh","high","medium","low"]){
+    if(seen.has(`${prefix}-${level}`))return`${prefix}-${level}`;
+  }
+  return seen.has(prefix)?prefix:"";
+}
+
+function inferOrchestratorSpec(id,seen){
+  const match=ORCHESTRATOR_MODEL_RE.exec(String(id||"").trim());
+  if(!match)return void 0;
+  const variant=(match[1]||"carbon").toLowerCase(),defaultPlanner=pickOrchestratorDefaultVariant(`gemini-4-${variant}`,seen),defaultExecutor=pickOrchestratorDefaultVariant("gemini-4-hydrogen",seen),spec={};
+  if(defaultPlanner)spec.default_planner=defaultPlanner;
+  if(defaultExecutor)spec.default_executor=defaultExecutor;
+  return spec;
+}
+
+function mapModels(entries,configured=""){const seen=new Set;return entries.flatMap(entry=>{const id=entry?.modelId||entry?.id;return typeof id!="string"||!id||seen.has(id)?[]:(seen.add(id),[{id,name:entry.name||id}])}).map(model=>{if(isOrchestratorModel(model.id)){const orchestrator=inferOrchestratorSpec(model.id,seen);return{...model,default:model.id===configured||model.name===configured,efforts:[],...orchestrator?{orchestrator}:{}}}const [base,effort]=model.id.split(EFFORT_SUFFIX),efforts=EFFORTS.filter(level=>seen.has(`${base}-${level}`));return{...model,default:model.id===configured||model.name===configured,efforts,...effort?{default_effort:effort}:{}}})}
 
 const SIGNIN_TIMEOUT = "agy_signin_timeout";
 
@@ -61,4 +84,4 @@ async function discoverModels(bin, { env = process.env, timeout = 25e3, signal, 
   return mapModels(kept);
 }
 
-export { EFFORT_SUFFIX, SIGNIN_TIMEOUT, discoverModels, mapModels };
+export { EFFORT_SUFFIX, SIGNIN_TIMEOUT, discoverModels, isOrchestratorModel, mapModels };

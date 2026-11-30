@@ -8,6 +8,7 @@ vi.hoisted(() => {
 });
 vi.mock("../../lib/store", () => ({ onHubEvent: () => () => {} }));
 import { initI18n, t } from "../../i18n";
+import type { ModelPurpose } from "../../lib/model-config";
 import { modeTitle } from "../../lib/session-actions";
 import { ModelProfiles } from "./ModelProfiles";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -278,7 +279,7 @@ it("edits name, purposes, launchers, and tiers interactively via shared pickers 
   await flush();
 
   // 6) Save profile -> sends PUT with revision 3 and never exposes/sends secrets.
-  await act(async () => btn(t("settings-modelprofiles.save"), dialog()).click());
+  await act(async () => btn(t("settings-modelprofiles.save_only"), dialog()).click());
   await flush();
 
   expect(puts).toHaveLength(1);
@@ -362,12 +363,12 @@ it("keeps edits on 409 conflict and allows reloading latest revision", async () 
 
   const nameInput = () => dialog().querySelector<HTMLInputElement>(`input[aria-label="${t("settings-modelprofiles.name")}"]`)!;
   setVal(nameInput(), "My Draft");
-  await act(async () => btn(t("settings-modelprofiles.save"), dialog()).click());
+  await act(async () => btn(t("settings-modelprofiles.save_only"), dialog()).click());
   await flush();
 
   expect(dialog().textContent).toContain(t("settings-modelprofiles.conflict"));
   expect(nameInput().value).toBe("My Draft");
-  expect(btn(t("settings-modelprofiles.save"), dialog()).disabled).toBe(true);
+  expect(btn(t("settings-modelprofiles.save_only"), dialog()).disabled).toBe(true);
 
   revision = 2;
   failConflict = false;
@@ -376,7 +377,7 @@ it("keeps edits on 409 conflict and allows reloading latest revision", async () 
   expect(nameInput().value).toBe("Economy v2");
 
   setVal(nameInput(), "Economy Final");
-  await act(async () => btn(t("settings-modelprofiles.save"), dialog()).click());
+  await act(async () => btn(t("settings-modelprofiles.save_only"), dialog()).click());
   await flush();
   expect(puts.map((b) => b.revision)).toEqual([1, 2]);
   expect(dialog().querySelector('[data-testid="model-profile-editor"]')).toBeNull();
@@ -498,7 +499,7 @@ it("updates a profile from current configuration via capture: true and handles 4
   expect(puts).toHaveLength(1);
   expect(puts[0]).toEqual({
    path: "/api/v1/model-profiles/performance",
-   body: { revision: 4, name: "Performance", description: "Fast models", capture: true },
+   body: { revision: 4, name: "Performance", description: "Fast models", capture: true, pin_resolved: true },
   });
   const footer = dialog().querySelector<HTMLElement>("[data-dialog-footer]")!;
   expect(footer.querySelector('[data-testid="profile-action-error"]')?.textContent).toContain(t("settings-modelprofiles.conflict_capture"));
@@ -509,7 +510,7 @@ it("updates a profile from current configuration via capture: true and handles 4
   await act(async () => dialog().querySelector<HTMLButtonElement>('[data-testid="profile-capture-button"]')!.click());
   await flush();
   expect(puts).toHaveLength(2);
-  expect(puts[1].body).toEqual({ revision: 5, name: "Performance", description: "Fast models", capture: true });
+  expect(puts[1].body).toEqual({ revision: 5, name: "Performance", description: "Fast models", capture: true, pin_resolved: true });
   expect(dialog().querySelector('[data-testid="model-profile-changes"]')).toBeNull();
   expect(dialog().querySelector('[data-testid="model-profile-purposes"]')?.textContent).toContain("live-model");
   expect(dialog().querySelector('[data-testid="model-profile-launchers"]')?.textContent).toContain("live-small");
@@ -617,7 +618,7 @@ it("previews drifted fields before applying and captures current into active pro
    {
     method: "PUT",
     path: "/api/v1/model-profiles/performance",
-    body: { revision: 2, name: "Performance", description: "Max quality", capture: true },
+    body: { revision: 2, name: "Performance", description: "Max quality", capture: true, pin_resolved: true },
    },
    {
     method: "POST",
@@ -733,7 +734,7 @@ it("renders save errors adjacent to the Save button and omits newer optional fie
   const nameInput = dialog().querySelector<HTMLInputElement>(`input[aria-label="${t("settings-modelprofiles.name")}"]`)!;
   setVal(nameInput, "Economy v2");
   await flush();
-  await act(async () => btn(t("settings-modelprofiles.save"), dialog()).click());
+  await act(async () => btn(t("settings-modelprofiles.save_only"), dialog()).click());
   await flush();
 
   // Payload omits default "standard" speed and empty permission_mode.
@@ -744,7 +745,7 @@ it("renders save errors adjacent to the Save button and omits newer optional fie
   // Save error sits directly inside the sticky save bar next to the Save button, and draft is kept.
   const saveBar = dialog().querySelector<HTMLElement>('[data-testid="profile-editor-save-bar"]')!;
   const saveErr = saveBar.querySelector<HTMLElement>('[data-testid="profile-save-error"]')!;
-  const saveBtn = btn(t("settings-modelprofiles.save"), saveBar);
+  const saveBtn = btn(t("settings-modelprofiles.save_only"), saveBar);
   expect(saveBar.className).toContain("sticky");
   expect(saveErr.getAttribute("role")).toBe("alert");
   expect(saveErr.textContent).toContain("unknown field");
@@ -805,9 +806,9 @@ it("supports capturing current configuration directly from inside the editor and
 
   await act(async () => dialog().querySelector<HTMLButtonElement>('[data-testid="profile-editor-capture-button"]')!.click());
   await flush();
-  expect(puts).toEqual([{ revision: 2, name: "Economy", description: "Everyday", capture: true }]);
+  expect(puts).toEqual([{ revision: 2, name: "Economy", description: "Everyday", capture: true, pin_resolved: true }]);
   expect(dialog().querySelector('[data-testid="profile-purpose-assistant"]')?.textContent).toContain("captured-model");
-  expect(btn(t("settings-modelprofiles.save"), dialog()).disabled).toBe(true);
+  expect(btn(t("settings-modelprofiles.save_only"), dialog()).disabled).toBe(true);
  } finally {
   await act(async () => root.unmount()); host.remove();
  }
@@ -909,7 +910,7 @@ it("offers Update from current configuration when re-applying an active profile 
   await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="profile-confirm-capture"]')!.click());
   await flush();
   expect(calls).toEqual([
-   { method: "PUT", path: "/api/v1/model-profiles/performance", body: { revision: 3, name: "Performance", capture: true } },
+   { method: "PUT", path: "/api/v1/model-profiles/performance", body: { revision: 3, name: "Performance", capture: true, pin_resolved: true } },
   ]);
   // Exits confirm back to detail view with 0 drift.
   expect(dialog.querySelector('[data-testid="model-profile-apply-confirm"]')).toBeNull();
@@ -1066,7 +1067,7 @@ it("edits ordered candidates with add, reorder, remove and shows headroom/stats 
   await flush();
 
   // Save -> flat fields reflect new candidate #1 (example-b) and full candidates array is emitted.
-  await act(async () => btn(t("settings-modelprofiles.save"), dialog()).click());
+  await act(async () => btn(t("settings-modelprofiles.save_only"), dialog()).click());
   await flush();
   expect(puts).toHaveLength(1);
   expect((puts[0].tiers as Record<string, unknown>).dev).toEqual({
@@ -1077,6 +1078,193 @@ it("edits ordered candidates with add, reorder, remove and shows headroom/stats 
     { launcher: "example-a", model: "model-a" },
    ],
   });
+ } finally {
+  await act(async () => root.unmount()); host.remove();
+ }
+});
+
+it("displays resolved defaults, origins, and warnings for purposes and tiers and forwards origin jump", async () => {
+ await initI18n("en");
+ vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+  revision: 1,
+  profiles: [{
+   id: "performance",
+   name: "Performance",
+   changes: [],
+   purposes: { assistant: { provider: "launcher.codex" } },
+   purposes_resolved: {
+    assistant: {
+     provider: "launcher.codex",
+     provider_name: "Codex",
+     model: "gpt-6.2-sol",
+     model_name: "GPT-6.2 Sol",
+     effort: "high",
+     origin_label: "Codex local config (~/.codex/config.toml)",
+     jump_target: "agent:codex",
+     warning: "Ignored invalid local model \"GPT-6.2 Sol\"",
+     warning_target: "agent:codex",
+    },
+   },
+   tiers: { core: { launcher: "codex" } },
+   tiers_resolved: {
+    core: {
+     provider: "launcher.codex",
+     provider_name: "Codex",
+     model: "gpt-6.2-sol",
+     model_name: "GPT-6.2 Sol",
+     effort: "high",
+     origin_label: "Codex local config (~/.codex/config.toml)",
+    },
+   },
+  }],
+ }), { status: 200 })));
+ const onJump = vi.fn();
+ const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+ const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
+ try {
+  await act(async () => { root.render(<ModelProfiles onChanged={() => {}} onJump={onJump} />); }); await flush();
+  act(() => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Performance"))!.click()); await flush();
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const tiersText = dialog.querySelector('[data-testid="model-profile-tiers"]')?.textContent ?? "";
+  expect(tiersText).toContain("GPT-6.2 Sol (gpt-6.2-sol)");
+  expect(tiersText).toContain("High");
+  expect(tiersText).toContain("~/.codex/config.toml");
+  const purposesEl = dialog.querySelector('[data-testid="model-profile-purposes"]')!;
+  expect(purposesEl.textContent).toContain("GPT-6.2 Sol (gpt-6.2-sol)");
+  expect(purposesEl.textContent).toContain("Ignored invalid local model");
+  const jumpBtn = [...purposesEl.querySelectorAll("button")].find((b) => b.textContent?.includes("codex"))!;
+  await act(async () => jumpBtn.click());
+  expect(onJump).toHaveBeenCalledWith("agent:codex");
+ } finally {
+  await act(async () => root.unmount()); host.remove();
+ }
+});
+
+it("supports Save & Apply on active scheme and keeps saved template on apply failure", async () => {
+ await initI18n("en");
+ let revision = 1;
+ let failApply = true;
+ const calls: string[] = [];
+ let profileData: Record<string, unknown> = {
+  id: "economy",
+  name: "Economy",
+  description: "Everyday",
+  active: true,
+  changes: [],
+  purposes: { assistant: { provider: "launcher.claude", model: "sonnet-4" } },
+  tiers: {},
+ };
+ vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const path = String(input).split("?")[0];
+  if (path.endsWith("/model-profiles") && (!init?.method || init.method === "GET")) {
+   return Response.json({ revision, active: "economy", profiles: [profileData] });
+  }
+  if (path.endsWith("/model-profiles/economy") && init?.method === "PUT") {
+   const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+   calls.push(`PUT:${String(body.name)}`);
+   revision++;
+   profileData = { ...profileData, name: String(body.name) };
+   return Response.json({ revision, active: "economy", profiles: [profileData] });
+  }
+  if (path.endsWith("/model-profiles/economy/apply") && init?.method === "POST") {
+   calls.push("POST:/apply");
+   if (failApply) return Response.json({ error: "apply failed" }, { status: 500 });
+   revision++;
+   return Response.json({ revision, active: "economy", profiles: [profileData] });
+  }
+  if (path.endsWith("/launchers")) return Response.json({ launchers: [] });
+  if (path.endsWith("/models")) return Response.json({ agent: "claude", models: [] });
+  return Response.json({ purposes: [], providers: [] });
+ }));
+ const onChanged = vi.fn();
+ const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+ const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+ const setVal = (el: HTMLInputElement, value: string) => {
+  act(() => {
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+   el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+ };
+ const btn = (text: string, scope: ParentNode = document) => [...scope.querySelectorAll("button")].find((b) => b.textContent?.trim() === text)!;
+ try {
+  await act(async () => { root.render(<ModelProfiles providers={[]} purposes={[]} onChanged={onChanged} />); });
+  await flush();
+  act(() => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Economy"))!.click());
+  await flush();
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => btn(t("settings-modelprofiles.edit"), dialog()).click());
+  await vi.waitFor(() => {
+   expect(dialog().querySelector('[data-testid="model-profile-editor"]')).not.toBeNull();
+  });
+  await flush();
+
+  const nameInput = () => dialog().querySelector<HTMLInputElement>(`input[aria-label="${t("settings-modelprofiles.name")}"]`)!;
+  setVal(nameInput(), "Economy Updated");
+  await flush();
+  await act(async () => dialog().querySelector<HTMLButtonElement>('[data-testid="profile-save-and-apply-button"]')!.click());
+  await flush();
+
+  expect(calls).toEqual(["PUT:Economy Updated", "POST:/apply"]);
+  expect(dialog().querySelector('[data-testid="profile-save-error"]')?.textContent).toContain("apply failed");
+  expect(dialog().querySelector('[data-testid="model-profile-editor"]')).not.toBeNull();
+  expect(nameInput().value).toBe("Economy Updated");
+
+  failApply = false;
+  setVal(nameInput(), "Economy Applied");
+  await flush();
+  await act(async () => dialog().querySelector<HTMLButtonElement>('[data-testid="profile-save-and-apply-button"]')!.click());
+  await flush();
+
+  expect(calls).toEqual(["PUT:Economy Updated", "POST:/apply", "PUT:Economy Applied", "POST:/apply"]);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(onChanged).toHaveBeenCalled();
+ } finally {
+  await act(async () => root.unmount()); host.remove();
+ }
+});
+
+it("warns about separately pinned child overrides inside the apply confirmation dialog", async () => {
+ await initI18n("en");
+ vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  const path = String(input).split("?")[0];
+  if (path.endsWith("/model-profiles")) {
+   return Response.json({
+    revision: 1,
+    active: "economy",
+    profiles: [
+     { id: "economy", name: "Economy", active: true, changes: [], purposes: { assistant: { provider: "launcher.claude" } }, tiers: {} },
+     { id: "perf", name: "Performance", active: false, changes: ["purpose:assistant"], purposes: { assistant: { provider: "launcher.codex" } }, tiers: {} },
+    ],
+   });
+  }
+  return Response.json({ error: "not found" }, { status: 404 });
+ }));
+ const pinnedChild: ModelPurpose = {
+  id: "assistant.main",
+  category_id: "assistant",
+  parent: "assistant",
+  name: "Main chat",
+  group: "Persona",
+  kind: "launcher",
+  revision: 1,
+  fields: ["provider", "model", "effort"],
+  override: { model: "sonnet-4" },
+  effective: { provider: "launcher.claude", model: "sonnet-4" },
+ };
+ const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+ const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
+ const btn = (text: string, scope: ParentNode = document) => [...scope.querySelectorAll("button")].find((b) => b.textContent?.trim() === text)!;
+ try {
+  await act(async () => { root.render(<ModelProfiles providers={[]} purposes={[pinnedChild]} onChanged={() => {}} />); });
+  await flush();
+  act(() => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Performance"))!.click());
+  await flush();
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => btn(t("settings-modelprofiles.apply"), dialog()).click());
+  await flush();
+  const notice = dialog().querySelector('[data-testid="profile-apply-pinned-notice"]');
+  expect(notice).not.toBeNull();
+  expect(notice?.textContent).toContain("Main chat");
  } finally {
   await act(async () => root.unmount()); host.remove();
  }

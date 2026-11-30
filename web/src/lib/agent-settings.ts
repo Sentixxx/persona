@@ -1,6 +1,7 @@
 // Settings › Claude Code / Codex settings (the node's whitelist of ~/.claude/settings.json and ~/.codex/config.toml keys,
 // iOS ClaudeSettingsView) and Settings › Connectors › Mail's add form (iOS MailAccountForm, docs/extensions/mail.md): the pure part.
 import { hasKey, t } from "../i18n";
+import { suggestModelId } from "./model-id-input";
 import { effortTitle } from "./session-actions";
 import type { Machine } from "./types";
 
@@ -67,9 +68,21 @@ export function settingTitle(s: Pick<AgentSetting, "key" | "title">): string {
   return catalogText(`lib-agent-settings.setting_${s.key}`, s.title);
 }
 
+/** Suggested slug when a Codex/agent `model` setting in config holds an invalid ignored value (e.g. display name). */
+export function ignoredModelSuggestion(s: Pick<AgentSetting, "key" | "ignored_value" | "options">): string | null {
+  if (s.key !== "model" || !s.ignored_value) return null;
+  return suggestModelId(s.ignored_value, (s.options ?? []).map((id) => ({ id })));
+}
+
 /** What a row does, in a sentence. */
-export function settingDetail(s: Pick<AgentSetting, "key" | "detail" | "ignored_value">): string {
+export function settingDetail(s: Pick<AgentSetting, "key" | "detail" | "ignored_value" | "options">): string {
   if (s.key === "effortLevel" && s.ignored_value === "max") return t("lib-agent-settings.setting_effortLevel_ignored_max");
+  if (s.key === "model" && s.ignored_value) {
+    const suggestion = ignoredModelSuggestion(s);
+    return suggestion
+      ? t("lib-agent-settings.setting_model_ignored_suggest", { value: s.ignored_value, suggestion })
+      : t("lib-agent-settings.setting_model_ignored", { value: s.ignored_value });
+  }
   return catalogText(`lib-agent-settings.setting_${s.key}_detail`, s.detail);
 }
 

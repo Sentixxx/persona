@@ -29,9 +29,11 @@ import { agentId, providerAgent } from "../lib/agent-kind";
 import { modelPurpose, modelSummary, type ModelBinding } from "../lib/model-config";
 import { formatFollowDetail, resolveFollowBinding, resolvedStartModel } from "../lib/new-agent-follow";
 import {
-  defaultModel, effortChoices, effortRule, fitEffort, followedBinding, inlineTextStart, launcherAgent, listedModel, listedModes, machineLaunchers, nativeOmpStart, pickerLauncher, startCatalogHost, startPicks, tierLeftOut, type PickerTier,
+  defaultModel, effortChoices, effortRule, fitEffort, followedBinding, inlineTextStart, launcherAgent, listedModel, listedModes, machineLaunchers, nativeOmpStart, pickerLauncher, startCatalogHost, startPicks, tierLeftOut, type OrchestratorConfig, type PickerTier,
   type UnavailableLauncher,
 } from "../lib/launcher-models";
+import { OrchestratorPickers } from "./settings/OrchestratorPickers";
+import { isOrchestratorModelId, normalizeOrchestratorConfig, resolveOrchestratorRoleDefaults, validateRoleModelInput } from "../lib/orchestrator-models";
 import { choiceCarries, type ModelChoice } from "../lib/new-agent-panel";
 import { readModels } from "../lib/session-models";
 import { startSpeedOptions, startSpeedTier } from "../lib/session-speed";
@@ -156,6 +158,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   // this start's model (an id from the list; "": the default) and effort ("": the launcher's), never saved
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  const [orchestrator, setOrchestrator] = useState<OrchestratorConfig | undefined>(undefined);
   const [executionRoute, setExecutionRoute] = useState<{ runtime?: string; channel?: string }>({});
   useEffect(() => setExecutionRoute({}), [mid]);
   const explicitRoute = !launcher && Boolean(executionRoute.runtime || executionRoute.channel);
@@ -352,6 +355,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     }
     submitted.current = false;
     setEffort("");
+    setOrchestrator(undefined);
     setProviderMode("");
     presetModeRestore.current = null;
     setTier(null);
@@ -509,6 +513,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     const picked = !runs ? "" : own ? card.model : chosen ? machineModel(loadRecentSetups(), machine, chosen) : "";
     setLauncher(chosen);
     setModel(picked);
+    setOrchestrator(undefined);
   };
 
   useEffect(() => {
@@ -529,6 +534,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     // nothing of the computer before goes to this one unless restoreLauncher puts it back (a read that fails leaves none)
     setLauncher("");
     setModel("");
+    setOrchestrator(undefined);
     setTiers([]);
     setTier(null);
     presetModeRestore.current = null;
@@ -648,12 +654,18 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     setExecutionRoute({ runtime: c.runtime, channel: c.channel });
     setLauncher(c.launcher);
     setModel(c.model);
-    setEffort(c.effort);
+    if (preset) {
+      setOrchestrator(normalizeOrchestratorConfig(preset.orchestrator));
+    } else if (c.launcher !== launcher || (c.model && !isOrchestratorModelId(c.model))) {
+      setOrchestrator(undefined);
+    }
+    setEffort(isOrchestratorModelId(c.model) ? "" : c.effort);
   };
   // a preset: the launcher, model, effort and optional permission mode it fills in (the model is checked once the list is in)
   const pickTier = (x: PickerTier) => {
     const base = presetModeRestore.current ?? { mode, providerMode };
     pickModel({ launcher: x.launcher, model: x.model ?? "", effort: x.effort ?? "" }, x);
+    setOrchestrator(normalizeOrchestratorConfig(x.orchestrator));
     const targetLauncher = launchers.find((l) => l.name === x.launcher);
     const targetAgent = launcherAgent(x.launcher, launchers, undefined);
     const { agyModes: targetAgyModes, claudeModes: targetClaudeModes, providerModes: targetProviderModes } = launcherPermissionKinds(targetAgent, targetLauncher);
@@ -676,7 +688,10 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       presetModeRestore.current = null;
     }
   };
-  const followDefault = () => pickModel({ launcher: "", model: "", effort: "" });
+  const followDefault = () => {
+    pickModel({ launcher: "", model: "", effort: "" });
+    setOrchestrator(undefined);
+  };
 
   // Where it opens, when the machine enables more than one engine (#2576).
   useEffect(() => { setHost(""); }, [open, mid]);
@@ -874,11 +889,27 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const picks = startPicks({ ...startModelOptions, model, effort });
   // A preset's explicit setup is not sent until its launcher's catalog confirms it. A failed or absent catalog
   // stays fail-closed instead of silently dropping the model or effort and starting on Model settings.
-  const presetNeedsModels = Boolean(tier && (tier.model || tier.effort) && listLauncher === tier.launcher
+  const presetNeedsModels = Boolean(tier && (tier.model || tier.effort || tier.orchestrator) && listLauncher === tier.launcher
     && (models.loading || (models.list === undefined && !models.error)));
-  const presetCatalogFailed = Boolean(tier && (tier.model || tier.effort) && listLauncher === tier.launcher
+  const presetCatalogFailed = Boolean(tier && (tier.model || tier.effort || tier.orchestrator) && listLauncher === tier.launcher
     && !models.loading && (models.list === null || Boolean(models.error)));
   const startModel = resolvedStartModel({ model: picks.model, followed, launcher: listEntry, list: models.list });
+  const startEffectiveModel = (startModel || model || followed.model || (models.list ? defaultModel(models.list.models)?.id : "") || "").trim();
+  const startIsOrchestrator = agent === "agy" && isOrchestratorModelId(startEffectiveModel);
+  const startOrchDefaults = startIsOrchestrator
+    ? resolveOrchestratorRoleDefaults({
+        models: models.list?.models ?? [],
+        selectedModel: startEffectiveModel,
+        inherited: !model && listLauncher === defaultRuns ? configured?.orchestrator : undefined,
+        localDefault: models.list?.local_default,
+      })
+    : undefined;
+  const startOrchestrator = startIsOrchestrator ? normalizeOrchestratorConfig(orchestrator) : undefined;
+  const startOrchProblem = startIsOrchestrator
+    ? [orchestrator?.planner, orchestrator?.executor].some(
+        (val) => Boolean(val && validateRoleModelInput(val, models.list?.models ?? []).problem !== undefined),
+      )
+    : false;
   const speedModel = !loadingModels && !desktopStart && agent === "codex" && features.includes("session_start_service_tier") && models.list?.supports_start_service_tier
     ? (startModel ? listedModel(models.list.models, startModel) : defaultModel(models.list.models))
     : undefined;
@@ -945,7 +976,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   };
 
   const start = () => {
-    if (!open || submitted.current || loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || !workspaceCurrent || !online.some((m) => m.id === mid) || !(cwd.trim() || desktopScratch) || (needsFirst && !prompt.trim() && !projectDocument)) return;
+    if (!open || submitted.current || loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || startOrchProblem || !workspaceCurrent || !online.some((m) => m.id === mid) || !(cwd.trim() || desktopScratch) || (needsFirst && !prompt.trim() && !projectDocument)) return;
     if (documentBlocked || (projectDocument && (projectDocument.owner !== credentialOwner()
       || projectDocument.manager !== (getState().machines.find((m) => m.id === mid)?.manager || defaultManager())))) return;
     // Read ownership at admission too: credential/store changes can precede React's next render.
@@ -989,9 +1020,14 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       ? inlineTextStart(launchers.find((l) => l.name === listLauncher), opensIn ?? hostDefault, snapshot.text, snapshot.attachments.length)
       : undefined;
     // what every start of this sheet goes with (each run of a comparison too)
-    const launcherDefaultEffort = agent === "agy" && !!launcher && !picks.effort;
+    const launcherDefaultEffort = agent === "agy" && !startIsOrchestrator && !!launcher && !picks.effort;
     const serviceTier = startSpeedTier(speedModel, speed);
-    const target = { ...(explicitRoute ? executionRoute : {}), launcher: explicitRoute ? "" : projectDocument || desktopStart || serviceTier ? listLauncher : launcher, ...picks, ...(explicitRoute ? { model: model || undefined, effort: effort || undefined } : {}), serviceTier,
+    const target = {
+      ...(explicitRoute ? executionRoute : {}),
+      launcher: explicitRoute ? "" : projectDocument || desktopStart || serviceTier ? listLauncher : launcher,
+      ...picks,
+      ...(startIsOrchestrator ? { effort: undefined, orchestrator: startOrchestrator } : explicitRoute ? { model: model || undefined, effort: effort || undefined } : {}),
+      serviceTier,
       nameHint: projectDocument ? `${projectDocument.snapshot.project}/${projectDocument.snapshot.document} r${projectDocument.snapshot.revision}` : undefined,
       launcherDefaultEffort: launcherDefaultEffort || undefined, permissionMode: permissionMode || undefined,
       host: projectDocument ? documentHost : opensIn, ultracode: ultra,
@@ -1133,7 +1169,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
             <Button tone="quiet" onClick={dismiss}>
               {t("common.cancel")}
             </Button>
-            <Button tone="primary" busy={wtBusy} disabled={loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || execBlocked || !workspaceCurrent || !targetOnline || !(cwd.trim() || desktopScratch) || Boolean(documentBlocked) || (needsFirst && !prompt.trim() && !projectDocument)} onClick={start}>
+            <Button tone="primary" busy={wtBusy} disabled={loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || startOrchProblem || execBlocked || !workspaceCurrent || !targetOnline || !(cwd.trim() || desktopScratch) || Boolean(documentBlocked) || (needsFirst && !prompt.trim() && !projectDocument)} onClick={start}>
               {runCount > 1 ? t("newagent.start_runs", { count: runCount }) : t("newagent.start")}
             </Button>
           </>
@@ -1546,6 +1582,17 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 </span>
               </div>
             </div>
+            {runs && launchersOf === mid && startIsOrchestrator && (
+              <div className="mt-2" data-testid="new-agent-orchestrator">
+                <OrchestratorPickers
+                  compact
+                  models={models.list?.models ?? []}
+                  value={orchestrator}
+                  defaults={startOrchDefaults}
+                  onChange={setOrchestrator}
+                />
+              </div>
+            )}
             <ModelNotes>
               {orcaChat && (
                 <Note data-testid="new-agent-orca-chat" icon="info">
@@ -1605,7 +1652,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 runtime={explicitRoute ? executionRoute.runtime : undefined}
                 channel={explicitRoute ? executionRoute.channel : undefined}
                 model={model}
-                effort={effort}
+                effort={startIsOrchestrator ? "" : effort}
                 onBlocked={setExecBlocked}
                 onPick={(p) => pickModel({ ...p, model: p.model ?? "", effort: p.effort ?? "" })}
               />

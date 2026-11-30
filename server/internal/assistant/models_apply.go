@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -41,6 +42,9 @@ func (s *Service) applyModelBinding(ctx context.Context, id string, params map[s
 	}
 	if model, _ := params["model"].(string); strings.TrimSpace(model) != "" {
 		b.Model = strings.TrimSpace(model) // this call's pick: finishModel refuses one that is no model id
+		if !proto.IsOrchestratorModelID(b.Model) {
+			b.Orchestrator = proto.OrchestratorConfig{}
+		}
 	} else {
 		delete(params, "model")
 		if launcherDefaultModel {
@@ -54,6 +58,17 @@ func (s *Service) applyModelBinding(ctx context.Context, id string, params map[s
 			params["explicit_model"] = b.Model
 		}
 	}
+	if rawOrch, hasOrch := params["orchestrator"]; hasOrch {
+		orch, err := parseOrchestratorParam(rawOrch)
+		if err != nil {
+			return err
+		}
+		if orch != nil {
+			b.Orchestrator = orch.Value()
+		} else {
+			b.Orchestrator = proto.OrchestratorConfig{}
+		}
+	}
 	if effort, _ := params["effort"].(string); effort != "" {
 		b.Effort = effort
 	} else if native, _ := params["launcher_default_effort"].(bool); id == "agent.new" && native && launcher != "" {
@@ -63,6 +78,37 @@ func (s *Service) applyModelBinding(ctx context.Context, id string, params map[s
 		b.PermissionMode = strings.TrimSpace(mode)
 	}
 	return s.finishModel(ctx, id, params, b)
+}
+
+func parseOrchestratorParam(raw any) (*proto.OrchestratorConfig, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	switch v := raw.(type) {
+	case *proto.OrchestratorConfig:
+		if err := v.Validate(); err != nil {
+			return nil, err
+		}
+		return v.Normalized(), nil
+	case proto.OrchestratorConfig:
+		if err := v.Validate(); err != nil {
+			return nil, err
+		}
+		return v.Normalized(), nil
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		var cfg proto.OrchestratorConfig
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			return nil, err
+		}
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
+		return cfg.Normalized(), nil
+	}
 }
 
 // withNewConversationProfile puts the profile the main chat's settings start new conversations in (#4633) into a new
@@ -107,6 +153,15 @@ func (s *Service) applyPickedModel(ctx context.Context, params map[string]any) e
 	if e, _ := params["effort"].(string); e != "" {
 		b.Effort = e
 	}
+	if rawOrch, hasOrch := params["orchestrator"]; hasOrch {
+		orch, err := parseOrchestratorParam(rawOrch)
+		if err != nil {
+			return err
+		}
+		if orch != nil {
+			b.Orchestrator = orch.Value()
+		}
+	}
 	return s.finishModel(ctx, "assistant", params, b)
 }
 
@@ -145,8 +200,22 @@ func (s *Service) finishModel(ctx context.Context, id string, params map[string]
 	if b.Model != "" {
 		params["model"] = b.Model
 	}
-	if b.Effort != "" {
+	if proto.IsOrchestratorModelID(b.Model) {
+		b.Effort = ""
+		delete(params, "effort")
+	} else if b.Effort != "" {
 		params["effort"] = b.Effort
+	}
+	if err := b.Orchestrator.Validate(); err != nil {
+		return err
+	}
+	if !(&b.Orchestrator).Empty() {
+		if b.Model != "" && !proto.IsOrchestratorModelID(b.Model) {
+			return errors.New("orchestrator planner and executor settings require an Orchestrator model")
+		}
+		params["orchestrator"] = b.Orchestrator.Ptr()
+	} else {
+		delete(params, "orchestrator")
 	}
 	if b.PermissionMode != "" {
 		params["permission_mode"] = b.PermissionMode
@@ -163,7 +232,7 @@ func (s *Service) finishModel(ctx context.Context, id string, params map[string]
 	// proc_fingerprint is model_fingerprint as a process key (docs/assistant/execution-spec.md, "Switch levels"):
 	// without the model and effort, which a node switches in the running process, and without the launcher's model
 	// list. A node from before reads only model_fingerprint and restarts on them as it always did.
-	b.Model, b.Effort = "", ""
+	b.Model, b.Effort, b.Orchestrator = "", "", proto.OrchestratorConfig{}
 	raw, _ = json.Marshal(b)
 	sum = sha256.Sum256(append([]byte(s.processBindingFingerprint(ctx, b)), raw...))
 	params["proc_fingerprint"] = hex.EncodeToString(sum[:])

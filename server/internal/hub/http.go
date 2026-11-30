@@ -1000,9 +1000,10 @@ type sessionStartRequest struct {
 	DesktopProjectID string             `json:"desktop_project_id"`
 	// Host: the machine's enabled engine host to open in (herdr, orca, paseo…; #2576); empty: its default host.
 	// Checked by the node (an older node ignores it and starts in its engine).
-	Host           string `json:"host,omitempty"`
-	PermissionMode string `json:"permission_mode,omitempty"`
-	Effort         string `json:"effort,omitempty"`
+	Host           string                    `json:"host,omitempty"`
+	PermissionMode string                    `json:"permission_mode,omitempty"`
+	Effort         string                    `json:"effort,omitempty"`
+	Orchestrator   *proto.OrchestratorConfig `json:"orchestrator,omitempty"`
 	// LauncherDefaultEffort keeps an explicit launcher's effort at its native default.
 	LauncherDefaultEffort bool   `json:"launcher_default_effort,omitempty"`
 	Speed                 string `json:"speed,omitempty"`
@@ -1061,6 +1062,15 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	if len(p.ModelAliases) != 0 && p.ResumeSessionID != "" {
 		writeErr(w, http.StatusBadRequest, errors.New("model_aliases require a new Claude Code session"))
+		return
+	}
+	if err := p.Orchestrator.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	p.Orchestrator = p.Orchestrator.Normalized()
+	if p.Orchestrator != nil && p.ResumeSessionID != "" {
+		writeErr(w, http.StatusBadRequest, errors.New("orchestrator settings require a new Antigravity session"))
 		return
 	}
 	orig := p

@@ -211,3 +211,54 @@ describe("Settings > Grok (#8353)", () => {
     expect(put("ui.yolo")).toMatchObject({ path: "/machines/m-1/grok-settings", json: { key: "ui.yolo", value: true } });
   });
 });
+
+describe("Settings > Codex, ignored model and validation", () => {
+  it("shows ignored config.toml model warning with one-click slug fix and default option", async () => {
+    const codexModel: AgentSetting = {
+      key: "model",
+      title: "Model",
+      detail: "",
+      type: "enum",
+      options: ["gpt-6.2-sol", "gpt-5.4"],
+      default: null,
+      value: null,
+      ignored_value: "GPT-6.2 Sol",
+    };
+    await act(async () => root.render(<AgentSettings agent="codex" />));
+    const get = calls.find((c) => c.method === "GET" && c.path.endsWith("/codex-settings"))!;
+    await answer(get, { settings: [codexModel] });
+    expect(host.textContent).toContain("GPT-6.2 Sol");
+    expect(host.textContent).toContain("gpt-6.2-sol");
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${t("lib-agent-settings.setting_model")}"]`)!;
+    expect([...select.options].map((o) => o.value)).toEqual(["", "gpt-6.2-sol", "gpt-5.4"]);
+    const action = host.querySelector<HTMLButtonElement>('[data-testid="agent-setting-ignored-action"]')!;
+    expect(action.textContent).toContain("gpt-6.2-sol");
+    await act(async () => action.click());
+    expect(put("model")).toMatchObject({ path: "/machines/m-1/codex-settings", json: { key: "model", value: "gpt-6.2-sol" } });
+  });
+
+  it("blocks invalid model ID submission in text fallback and offers slug suggestion", async () => {
+    const codexTextModel: AgentSetting = {
+      key: "model",
+      title: "Model",
+      detail: "",
+      type: "string",
+      default: "",
+      value: null,
+    };
+    await act(async () => root.render(<AgentSettings agent="codex" />));
+    const get = calls.find((c) => c.method === "GET" && c.path.endsWith("/codex-settings"))!;
+    await answer(get, { settings: [codexTextModel] });
+    const input = host.querySelector<HTMLInputElement>(`input[aria-label="${t("lib-agent-settings.setting_model")}"]`)!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "GPT-6.2 Sol");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => { input.dispatchEvent(new FocusEvent("blur", { bubbles: true })); });
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    expect(host.querySelector('[data-testid="agent-setting-model-problem"]')).not.toBeNull();
+    const sug = host.querySelector<HTMLButtonElement>('[data-testid="agent-setting-model-suggestion"]')!;
+    await act(async () => sug.click());
+    expect(put("model")).toMatchObject({ path: "/machines/m-1/codex-settings", json: { key: "model", value: "gpt-6.2-sol" } });
+  });
+});

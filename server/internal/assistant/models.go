@@ -78,21 +78,22 @@ type ModelPurpose struct {
 	Name       string     `json:"name"`
 	// Description is what the use is for, in a sentence in the request's language (#5086): wording only, it names no
 	// model and changes no binding. Built-in uses have one; a scheduled task's own, an extension's and a plugin's do not.
-	Description   string       `json:"description,omitempty"`
-	Group         string       `json:"group"`
-	Kind          string       `json:"kind"`
-	Launch        string       `json:"launch,omitempty"` // derived from the purpose, never stored or edited
-	Parent        string       `json:"parent,omitempty"`
-	MachineID     string       `json:"machine_id,omitempty"`
-	Override      ModelBinding `json:"override"`
-	Effective     ModelBinding `json:"effective"`
-	Revision      int64        `json:"revision"`
-	InheritedFrom string       `json:"inherited_from,omitempty"`
-	Status        string       `json:"status,omitempty"`
-	Limit         *ai.Pause    `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
-	Fields        []string     `json:"fields"`
-	ProviderIDs   []string     `json:"provider_ids"`
-	ConfigDirs    []string     `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
+	Description       string           `json:"description,omitempty"`
+	Group             string           `json:"group"`
+	Kind              string           `json:"kind"`
+	Launch            string           `json:"launch,omitempty"` // derived from the purpose, never stored or edited
+	Parent            string           `json:"parent,omitempty"`
+	MachineID         string           `json:"machine_id,omitempty"`
+	Override          ModelBinding     `json:"override"`
+	Effective         ModelBinding     `json:"effective"`
+	EffectiveResolved *ResolvedBinding `json:"effective_resolved,omitempty"`
+	Revision          int64            `json:"revision"`
+	InheritedFrom     string           `json:"inherited_from,omitempty"`
+	Status            string           `json:"status,omitempty"`
+	Limit             *ai.Pause        `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
+	Fields            []string         `json:"fields"`
+	ProviderIDs       []string         `json:"provider_ids"`
+	ConfigDirs        []string         `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
 	// Candidates (an extension's purpose only, #10398): its candidate models as the extension sends them, and as the
 	// user keeps, switches off or replaces them (model_candidates.go).
 	Candidates *ModelCandidates `json:"candidates,omitempty"`
@@ -287,14 +288,16 @@ type modelsState struct {
 	secret *secretkey.Box // secret.key; a key made for this run only in tests
 	quotas quotaCache     // the launchers' quota, kept a minute (models_quota.go)
 
-	cacheMu  sync.Mutex
-	cacheAt  map[string]time.Time
-	have     map[string]map[string]bool   // machine \x00 launcher → its models (ids and what aliases resolve to)
-	declared map[string][]string          // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
-	aliases  map[string]map[string]string // machine \x00 launcher → alias id → its resolved id
-	defaults map[string]string            // machine \x00 launcher → its default model's resolved or own id
-	rowsAt   map[string]time.Time         // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
-	rows     map[string][]proto.AgentModel
+	cacheMu         sync.Mutex
+	cacheAt         map[string]time.Time
+	have            map[string]map[string]bool   // machine \x00 launcher → its models (ids and what aliases resolve to)
+	declared        map[string][]string          // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
+	aliases         map[string]map[string]string // machine \x00 launcher → alias id → its resolved id
+	defaults        map[string]string            // machine \x00 launcher → its default model's resolved or own id
+	rowsAt          map[string]time.Time         // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
+	rows            map[string][]proto.AgentModel
+	localDefaultsAt map[string]time.Time // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
+	localDefaults   map[string]*proto.LocalCLIDefault
 
 	customMu    sync.Mutex // one change of the remembered typed ids at a time (models_custom.go)
 	requestedMu sync.Mutex // one change of the extensions' requested candidate lists at a time (model_candidates.go)

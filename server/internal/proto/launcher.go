@@ -160,6 +160,19 @@ type LauncherModel struct {
 	Model string `json:"model"`
 }
 
+// LocalCLIDefault summarizes the local CLI configuration default (for unmanaged launchers) without exposing absolute $HOME paths.
+type LocalCLIDefault struct {
+	Model          string              `json:"model,omitempty"`
+	ModelName      string              `json:"model_name,omitempty"`
+	Effort         string              `json:"effort,omitempty"`
+	OriginFile     string              `json:"origin_file,omitempty"`     // display-safe tilde path e.g. "~/.codex/config.toml"
+	SettingsTarget string              `json:"settings_target,omitempty"` // "codex" | "claude" | "agy" | "omp"
+	Warning        string              `json:"warning,omitempty"`
+	IgnoredModel   string              `json:"ignored_model,omitempty"`
+	SuggestedModel string              `json:"suggested_model,omitempty"`
+	Orchestrator   *OrchestratorConfig `json:"orchestrator,omitempty"`
+}
+
 // LauncherModels is what a launcher's agent offers in its /model menu, for "New agent"'s model picker
 // (node/launcher_models.go). No models: its agent has no list to ask for (a compatible CLI, a runtime's).
 type LauncherModels struct {
@@ -171,6 +184,8 @@ type LauncherModels struct {
 	SupportsStartModel bool `json:"supports_start_model,omitempty"`
 	// SupportsStartServiceTier means this launcher and host accept a native Codex tier on session.start.
 	SupportsStartServiceTier bool `json:"supports_start_service_tier,omitempty"`
+	// LocalDefault describes the active local CLI config default and any ignored/invalid config warning.
+	LocalDefault *LocalCLIDefault `json:"local_default,omitempty"`
 }
 
 // ModelPrice is the catalog's reference price in USD per one million tokens. It is display metadata, not a gateway quote.
@@ -215,6 +230,8 @@ type AgentModel struct {
 	// are in Aliases too. A pick is this row's id and an effort; the hub sends the suffixed id (the effort is not passed
 	// on its own), and a running session that names one of them runs this row at that effort.
 	EffortModels map[string]string `json:"effort_models,omitempty"`
+	// Orchestrator advertises default planner and executor model IDs when this entry is an Antigravity Orchestrator.
+	Orchestrator *OrchestratorSpec `json:"orchestrator,omitempty"`
 }
 
 type LauncherEnv struct {

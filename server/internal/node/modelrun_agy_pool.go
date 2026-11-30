@@ -474,7 +474,7 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 		proc = agyProcKey{launcherKey: "shell:" + n.launcherForScript(p.Launcher)}
 	}
 
-	launch.settingsJSON, err = n.agyModelRunSettings(provider)
+	launch.settingsJSON, err = n.agyModelRunSettings(provider, nil, nil)
 	if err != nil {
 		return agyWarmKey{}, agyWarmLaunch{}, p, false, err
 	}
@@ -496,6 +496,9 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 // modelRunAgyWarm attempts to answer an Antigravity model.run request via the warm `agy acp` worker of its process
 // key. handled == false means the caller should transparently fall back to modelRunAgyCold.
 func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, builtinAgyBacked bool, timedOut error) (ans proto.ModelRunAnswer, handled bool, err error) {
+	if !p.Orchestrator.Empty() {
+		return proto.ModelRunAnswer{}, false, nil
+	}
 	key, launch, p, ok, keyErr := n.agyWarmKeyFor(ctx, p, builtinAgyBacked)
 	if keyErr != nil {
 		return proto.ModelRunAnswer{}, true, keyErr

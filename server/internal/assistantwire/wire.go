@@ -283,7 +283,8 @@ type ModelBinding struct {
 	// ConfigDir is the main chat's only: the Claude profile its new conversations start in (#4633). None is Persona's
 	// own profile (the default); "legacy" is this computer's existing Claude Code setup. Kept across a provider change;
 	// an existing conversation keeps the profile it was started in.
-	ConfigDir string `json:"config_dir,omitempty"`
+	ConfigDir    string                   `json:"config_dir,omitempty"`
+	Orchestrator proto.OrchestratorConfig `json:"orchestrator,omitzero"`
 }
 
 // NotifyRequest is notify.request's params.

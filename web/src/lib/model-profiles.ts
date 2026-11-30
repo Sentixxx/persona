@@ -1,6 +1,7 @@
 import { MANAGER_HEADER } from "./manager-choice";
 import { api, ApiError, enc } from "./api";
-import type { ModelBinding } from "./model-config";
+import type { OrchestratorConfig } from "./launcher-models";
+import type { ModelBinding, ResolvedBinding } from "./model-config";
 
 /** The six model categories a profile can bind (server/internal/assistant/models.go modelCategoryIDs). */
 export const PROFILE_CATEGORY_IDS = ["assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate"] as const;
@@ -49,6 +50,7 @@ export interface ModelProfileTierCandidate {
   channel?: string;
   model?: string;
   effort?: string;
+  orchestrator?: OrchestratorConfig;
   permission_mode?: string;
   speed?: string;
 }
@@ -59,6 +61,7 @@ export interface ModelProfileTier {
   channel?: string;
   model?: string;
   effort?: string;
+  orchestrator?: OrchestratorConfig;
   permission_mode?: string;
   speed?: string;
   description?: string;
@@ -106,6 +109,9 @@ export interface ModelProfile {
   launchers?: Record<string, ModelProfileLauncherModels>;
   /** The Agent presets (#2225): what agent_start / task_plan's tier and "New agent"'s presets run on, and when to use each. */
   tiers?: Record<string, ModelProfileTier>;
+  /** Concrete resolved defaults for purpose/tier display without rewriting empty bindings. */
+  purposes_resolved?: Record<string, ResolvedBinding>;
+  tiers_resolved?: Record<string, ResolvedBinding>;
   /** Dry-run summary for an inactive profile (absent on older hubs and on the active profile). */
   trial?: ModelProfileTrial;
   active?: boolean;
@@ -136,9 +142,10 @@ export interface ModelProfileSaveInput {
   launchers?: Record<string, ModelProfileLauncherModels>;
   tiers?: Record<string, ModelProfileTier>;
   capture?: boolean;
+  pin_resolved?: boolean;
 }
 
-/** Builds a PUT /api/v1/model-profiles/{id} body that captures the live model configuration while preserving name, description, and existing tiers. */
+/** Builds a PUT /api/v1/model-profiles/{id} body that captures the live model configuration while pinning resolved defaults and preserving name, description, and existing tiers. */
 export function captureProfileInput(
   profile: Pick<ModelProfile, "name" | "description">,
   revision: number,
@@ -147,6 +154,7 @@ export function captureProfileInput(
     revision,
     name: profile.name,
     capture: true,
+    pin_resolved: true,
   };
   if (profile.description) input.description = profile.description;
   return input;

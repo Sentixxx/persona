@@ -7,6 +7,7 @@ import { supportsField } from "../../lib/model-config-execution";
 import { EFFORT_LEVELS, type ProviderModel, type TestResult } from "../../lib/providers";
 import { effortTitle } from "../../lib/session-actions";
 import { Button } from "../../ui/atoms";
+import { ApiModelSelect } from "./ApiModelSelect";
 
 const inputClass = "h-9 w-full rounded-control bg-field px-3 text-meta text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
 type ProbeResult = TestResult & { effort?: string };
@@ -205,27 +206,19 @@ export function DirectAPIEditor({ manager, purpose, provider, draft, disabled, e
   };
 
   return <>
-    {supportsField(purpose, "model") && <div className="flex flex-col gap-2">
-      <label className="block">
-        <span className="mb-1 block text-label font-medium text-ink-2">{t("settings-modelconfiguration.api_models")}</span>
-        <select className={inputClass} value={draft.model} disabled={disabled} onChange={(event) => change({ model: event.target.value })}>
-          <option value="">{t("settings-modelconfiguration.follow_default")}</option>
-          {draft.model && !models.some((item) => item.id === draft.model) && <option value={draft.model}>{t("settings-modelconfiguration.model_current", { id: draft.model })}</option>}
-          {models.map((item) => <option key={item.id} value={item.id}>{item.name && item.name !== item.id ? `${item.name} (${item.id})` : item.id}</option>)}
-        </select>
-      </label>
-      <label className="block">
-        <span className="mb-1 block text-label font-medium text-ink-2">{t("settings-modelconfiguration.api_model_id")}</span>
-        <input className={`${inputClass} font-mono`} value={draft.model} disabled={disabled} placeholder={model || t("settings-modelconfiguration.follow_default")}
-          spellCheck={false} autoComplete="off" onChange={(event) => change({ model: event.target.value })} />
-      </label>
-      <p className="text-submeta text-ink-3">{t("settings-modelconfiguration.api_model_hint")}</p>
-      {listing && <p role="status" className="text-submeta text-ink-3">{t("settings-modelconfiguration.api_models_loading")}</p>}
-      {listError && <div role="alert" className="flex items-start gap-2 text-submeta text-ink-3">
-        <span className="min-w-0 break-words">{t("settings-modelconfiguration.list_error", { error: listError })}</span>
-        <button type="button" disabled={disabled || listing} onClick={() => setReload((value) => value + 1)} className="shrink-0 whitespace-nowrap font-medium text-accent-ink hover:underline">{t("settings-modelconfiguration.retry")}</button>
-      </div>}
-    </div>}
+    {supportsField(purpose, "model") && (
+      <ApiModelSelect
+        models={models}
+        listing={listing}
+        error={listError}
+        onReload={() => setReload((value) => value + 1)}
+        value={draft.model}
+        placeholder={model || t("settings-modelconfiguration.follow_default")}
+        disabled={disabled}
+        hint={t("settings-modelconfiguration.api_model_hint")}
+        onChange={(nextModel) => change({ model: nextModel })}
+      />
+    )}
     {effortAllowed && <DirectEffortSelect state={capabilities} value={draft.effort} inherited={inheritedEffort} disabled={disabled} onChange={(value) => change({ effort: value })} />}
     <div className="flex flex-col items-start gap-2">
       <div className="flex flex-wrap items-center gap-2">

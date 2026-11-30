@@ -29,7 +29,9 @@ type Config struct {
 	ViaMachine string `json:"-"`
 	// RunLauncher is a launcher on ViaMachine whose CLI answers each request headless there instead of an HTTP API: no
 	// address or key here (assistant/models_run.go, docs/assistant/model-config.md "Running API purposes on a launcher").
-	RunLauncher string `json:"-"`
+	RunLauncher          string `json:"-"`
+	OrchestratorPlanner  string `json:"-"`
+	OrchestratorExecutor string `json:"-"`
 }
 
 // Over is c with its empty fields taken from base: a task that uses another model names only what differs.

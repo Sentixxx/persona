@@ -84,7 +84,11 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 	}
 	if h != nil && !n.usesAgyPane(ctx, name, agentType) {
 		res, _ := launcherModelsOf(h, runtimeName)
-		return n.liveRuntimeModels(ctx, h, runtimeName, name, refresh, res)
+		res, err := n.liveRuntimeModels(ctx, h, runtimeName, name, refresh, res)
+		if err != nil {
+			return res, err
+		}
+		return n.withLocalModelsOverlay(ctx, name, res), nil
 	}
 	agent := n.launcherModelsAgent(ctx, name, agentType)
 	if agent == ompAgent {
@@ -168,19 +172,46 @@ func (n *Node) launcherModels(ctx context.Context, name, agentType string, refre
 	if ok && !refresh {
 		switch age := time.Since(at); {
 		case age < launcherModelsTTL:
-			return cached, nil
+			return n.withLocalModelsOverlay(ctx, name, cached), nil
 		case age < launcherModelsStale:
 			// The kept list now, a fresh one for the next ask; an ask already running is joined, not repeated. A failed
 			// one leaves the kept list as it was.
 			launcherModelsCache.flight.DoChan(key, ask)
-			return cached, nil
+			return n.withLocalModelsOverlay(ctx, name, cached), nil
 		}
 	}
 	v, err, _ := launcherModelsCache.flight.Do(key, ask)
 	if err != nil {
 		return proto.LauncherModels{}, err
 	}
-	return v.(proto.LauncherModels), nil
+	return n.withLocalModelsOverlay(ctx, name, v.(proto.LauncherModels)), nil
+}
+
+func (n *Node) withLocalModelsOverlay(ctx context.Context, name string, res proto.LauncherModels) proto.LauncherModels {
+	_, managed := n.managedLauncher(name)
+	codexHome := n.codexHome()
+	if res.Agent == "codex" {
+		if cfgHome, cfgModel, cfgEffort, _ := n.launcherCodexModelConfig(ctx, name); cfgHome != "" || cfgModel != "" || cfgEffort != "" {
+			if cfgHome != "" {
+				codexHome = cfgHome
+			}
+			if cfgModel != "" {
+				res.Models = configuredCodexModelDefault(cfgModel, cfgEffort, res.Models)
+			} else if !managed {
+				res.Models = applyCodexConfigDefaults(codexHome, res.Models)
+			}
+		} else if !managed {
+			res.Models = applyCodexConfigDefaults(codexHome, res.Models)
+		}
+	}
+	if res.Agent == "codex" {
+		if !managed && codexHome != "" {
+			res.LocalDefault = codexLocalDefault(codexHome, res.Models)
+		}
+	} else {
+		res.LocalDefault = n.localCLIDefault(res.Agent, name, res.Models)
+	}
+	return res
 }
 
 // knownLauncher: asking a launcher for its models runs it under the login shell, so only what this machine offers as a
@@ -532,6 +563,10 @@ func agyModelListWithWindows(r io.Reader) ([]proto.AgentModel, map[string]int, e
 	}
 	for i := range models {
 		model := &models[i]
+		if proto.IsOrchestratorModelID(model.ID) {
+			model.Orchestrator = inferAgyOrchestratorSpec(model.ID, seen)
+			continue
+		}
 		base := model.ID
 		for _, level := range proto.EffortLevels {
 			if prefix, ok := strings.CutSuffix(base, "-"+level); ok {
@@ -546,6 +581,47 @@ func agyModelListWithWindows(r io.Reader) ([]proto.AgentModel, map[string]int, e
 		}
 	}
 	return models, windows, scanner.Err()
+}
+
+func inferAgyOrchestratorSpec(id string, seen map[string]bool) *proto.OrchestratorSpec {
+	trimmed := strings.TrimSpace(id)
+	if !proto.IsOrchestratorModelID(trimmed) {
+		return nil
+	}
+	seenLower := make(map[string]string, len(seen))
+	for k := range seen {
+		seenLower[strings.ToLower(k)] = k
+	}
+	variant := "carbon"
+	if rest, ok := strings.CutPrefix(strings.ToLower(trimmed), "gemini-pro-orchestrator-"); ok && rest != "" {
+		variant = rest
+	} else if rest, ok := strings.CutPrefix(strings.ToLower(trimmed), "gemini-orchestrator-"); ok && rest != "" {
+		variant = rest
+	}
+	planner := pickAgyOrchestratorVariant("gemini-4-"+variant, seenLower)
+	executor := pickAgyOrchestratorVariant("gemini-4-hydrogen", seenLower)
+	if planner == "" && executor == "" {
+		return nil
+	}
+	return &proto.OrchestratorSpec{
+		DefaultPlanner:  planner,
+		DefaultExecutor: executor,
+	}
+}
+
+func pickAgyOrchestratorVariant(prefix string, seenLower map[string]string) string {
+	if prefix == "" {
+		return ""
+	}
+	if exact, ok := seenLower[strings.ToLower(prefix+"-high")]; ok {
+		return exact
+	}
+	for _, level := range []string{"max", "xhigh", "high", "medium", "low"} {
+		if exact, ok := seenLower[strings.ToLower(prefix+"-"+level)]; ok {
+			return exact
+		}
+	}
+	return seenLower[strings.ToLower(prefix)]
 }
 
 // claudeModelList asks a headless claude (stream-json both ways) for the models of its /model menu.

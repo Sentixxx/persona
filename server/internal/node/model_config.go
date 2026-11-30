@@ -29,6 +29,7 @@ type modelExecution struct {
 	TaskAttachments     string `json:"-"`
 	Model               string
 	Effort              string
+	Orchestrator        *proto.OrchestratorConfig `json:"-"`
 	// Exec is the spec this turn runs and its wire values (proto.ExecTurn, the send's "exec"), from a hub that sends
 	// one; Model and Effort are then its wire values (withExec). Not part of the fingerprint: Model and Effort are.
 	Exec *proto.ExecTurn `json:"-"`
@@ -200,6 +201,17 @@ func supervisionNamesArgs(lang i18n.Lang, names []string) i18n.Args {
 func (m modelExecution) check(launcher string) error {
 	if err := m.checkModel(); err != nil {
 		return err
+	}
+	if err := m.Orchestrator.Validate(); err != nil {
+		return err
+	}
+	if !m.Orchestrator.Empty() {
+		if launcher != agyAgent {
+			return errors.New("orchestrator settings require an Antigravity launcher")
+		}
+		if m.Model != "" && !proto.IsOrchestratorModelID(m.Model) {
+			return errors.New("orchestrator settings require an Orchestrator model")
+		}
 	}
 	return validModesFor(launcher, "", m.Effort)
 }

@@ -160,5 +160,11 @@
   "err_permission_mode_launcher_only": "Permission mode can only be set on launcher-backed model uses",
   "err_permission_mode_unsupported": "This launcher does not support the selected permission mode",
   "name_assistant_main": "Main chat",
-  "desc_assistant_main": "Talks with you and hands out tasks. These settings apply only to the main conversation; new conversations keep their defaults."
+  "desc_assistant_main": "Talks with you and hands out tasks. These settings apply only to the main conversation; new conversations keep their defaults.",
+  "origin_explicit": "Configured for {purpose}",
+  "origin_local_cli": "{agent} local config ({file})",
+  "origin_provider": "{provider} provider defaults",
+  "origin_native_default": "{provider} default",
+  "codex_invalid_model_warning": "Saved model “{model}” in config.toml is invalid and cannot be sent by Codex. Choose a valid model or clear it.",
+  "codex_invalid_model_warning_suggest": "Saved model “{model}” in config.toml is invalid and cannot be sent by Codex. Use “{suggestion}” instead, or clear it."
 }

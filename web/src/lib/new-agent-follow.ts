@@ -6,6 +6,7 @@ import type { ModelBinding } from "./model-config";
 import { modelTitle } from "./new-agent-panel";
 import { launcherTitle, type Named } from "./provider-names";
 import { effortTitle, modeTitle } from "./session-actions";
+import { isOrchestratorModelId, normalizeOrchestratorConfig } from "./orchestrator-models";
 import type { Launcher } from "./types";
 
 /** Normalizes a launcher ID from `/machines/{mid}/launchers`'s `default` into a `launcher.<name>` provider ID. */
@@ -27,10 +28,13 @@ export function resolveFollowBinding(
   configEffective: ModelBinding | null | undefined,
 ): ModelBinding | null {
   if (hubDefault && hubDefault.provider) {
+    const isOrch = isOrchestratorModelId(hubDefault.model);
+    const orch = isOrch ? normalizeOrchestratorConfig(hubDefault.orchestrator ?? configEffective?.orchestrator) : undefined;
     return {
       provider: launcherProviderId(hubDefault.provider),
       ...(hubDefault.model ? { model: hubDefault.model } : {}),
-      ...(hubDefault.effort ? { effort: hubDefault.effort } : {}),
+      ...(!isOrch && hubDefault.effort ? { effort: hubDefault.effort } : {}),
+      ...(orch ? { orchestrator: orch } : {}),
       ...(hubDefault.permission_mode ? { permission_mode: hubDefault.permission_mode } : {}),
     };
   }
@@ -49,10 +53,14 @@ export function formatFollowDetail(
 ): string {
   if (!configured) return "";
   const provider = runs || (configured.provider?.startsWith("launcher.") ? configured.provider.slice("launcher.".length) : "");
+  const isOrch = isOrchestratorModelId(configured.model);
+  const orch = isOrch ? normalizeOrchestratorConfig(configured.orchestrator) : undefined;
   return [
     provider && launcherTitle(provider, names),
     configured.model && modelTitle(list, configured.model),
-    configured.effort && effortTitle(configured.effort),
+    orch?.planner && modelTitle(list, orch.planner),
+    orch?.executor && modelTitle(list, orch.executor),
+    !isOrch && configured.effort && effortTitle(configured.effort),
     configured.permission_mode && modeTitle(configured.permission_mode),
   ]
     .filter(Boolean)

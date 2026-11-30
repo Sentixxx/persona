@@ -104,6 +104,15 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		params["defer_mcp"] = true
 	}
 	if h.agent() == agyAgent {
+		if err := p.Orchestrator.Validate(); err != nil {
+			return nil, nil, refusal("invalid_orchestrator_model", err.Error(), nil)
+		}
+		if orch := p.Orchestrator.Normalized(); orch != nil {
+			if p.Model != "" && !proto.IsOrchestratorModelID(p.Model) {
+				return nil, nil, refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
+			}
+			params["orchestrator"] = orch
+		}
 		ch, err := n.agyChannelFor(ctx, p.Launcher)
 		if err != nil {
 			return nil, nil, err
@@ -111,6 +120,8 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		if ch != nil {
 			params["channel"] = ch
 		}
+	} else if !p.Orchestrator.Empty() {
+		return nil, nil, errRuntimeUnsupported(h.label(), "Orchestrator")
 	}
 	var res struct {
 		Session json.RawMessage     `json:"session"`

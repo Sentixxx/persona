@@ -7,6 +7,7 @@ import {
   AGENT_TEXT,
   applySummary,
   effective,
+  ignoredModelSuggestion,
   isUnset,
   optionText,
   pickMachine,
@@ -23,8 +24,10 @@ import {
 import { api, enc, errorText } from "../../lib/api";
 import { t } from "../../i18n";
 import { machineWithHub } from "../../lib/mesh";
+import { suggestModelId, typedModelProblem } from "../../lib/model-id-input";
 import { composing } from "../../lib/send-history";
 import { Button, copyText, cx, EASE, IconButton, Loading, Menu, Spinner, toast, useMenu } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import { ClaudeDirs } from "./ClaudeDirs";
 import { LiveReplies } from "./LiveReplies";
 import { Group, Switch } from "./SettingsParts";
@@ -204,6 +207,7 @@ function SettingRow({ s, i, busy, others, onChange, onPushAll }: { s: AgentSetti
   const unset = isUnset(s);
   const title = settingTitle(s);
   const detail = settingDetail(s);
+  const suggestion = ignoredModelSuggestion(s);
   return (
     <div className="flex items-center gap-3 px-4 py-2.5" style={{ animation: `fade-up 320ms ${EASE} ${Math.min(i, 8) * 30}ms both` }}>
       {/* The settings-file key only on hover and in ⋯ (#3599): the row says what the option does. */}
@@ -212,15 +216,36 @@ function SettingRow({ s, i, busy, others, onChange, onPushAll }: { s: AgentSetti
           <span className="truncate text-[13px] text-ink">{title}</span>
           {unset && <span className="shrink-0 text-[11px] text-ink-3">{t("settings-agentsettings.default")}</span>}
         </div>
-        {detail && <div className="mt-0.5 text-[11.5px] leading-snug text-ink-3">{detail}</div>}
+        {detail && (
+          <div className={cx("mt-0.5 text-submeta leading-snug", s.ignored_value ? "flex flex-wrap items-center gap-1.5 text-red" : "text-ink-3")}>
+            {s.ignored_value && <Icon name="warning" size={12} className="shrink-0" />}
+            <span className="min-w-0 break-words">{detail}</span>
+            {s.key === "model" && s.ignored_value && (
+              <button
+                type="button"
+                data-testid="agent-setting-ignored-action"
+                disabled={busy}
+                onClick={() => onChange(suggestion ?? null)}
+                className="shrink-0 font-mono font-medium text-accent-ink hover:underline disabled:opacity-50"
+              >
+                {suggestion ? t("ui-modelpicker.use_custom", { id: suggestion }) : t("settings-agentsettings.reset")}
+              </button>
+            )}
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {busy && <Spinner />}
         {s.type === "bool" ? (
           <Switch on={v === true} onChange={(on) => onChange(on)} disabled={busy} label={title} />
         ) : s.type === "enum" ? (
-          <select value={typeof v === "string" ? v : ""} disabled={busy} onChange={(e) => onChange(e.target.value)} className={cx(controlClass, "max-w-[180px]")} aria-label={title}>
-            {typeof v !== "string" && <option value="">{t("settings-agentsettings.unset_option")}</option>}
+          <select value={typeof v === "string" ? v : ""} disabled={busy} onChange={(e) => onChange(e.target.value || null)} className={cx(controlClass, "max-w-[200px]")} aria-label={title}>
+            {(typeof v !== "string" || s.key === "model" || s.key === "orchestrator.planner" || s.key === "orchestrator.executor" || s.default === null || s.default === "") && (
+              <option value="">{t("settings-agentsettings.unset_option")}</option>
+            )}
+            {typeof v === "string" && v !== "" && !(s.options ?? []).includes(v) && (
+              <option value={v}>{optionText(s.key, v)}</option>
+            )}
             {(s.options ?? []).map((o) => (
               <option key={o} value={o}>
                 {o === s.default ? t("settings-agentsettings.option_default", { option: optionText(s.key, o) }) : optionText(s.key, o)}
@@ -238,7 +263,7 @@ function SettingRow({ s, i, busy, others, onChange, onPushAll }: { s: AgentSetti
             align="right"
             width={220}
             items={[
-              { key: "reset", label: t("settings-agentsettings.reset"), hint: s.default !== undefined && s.default !== "" ? valueText(s.default ?? null, s.key) : undefined, icon: "retry", disabled: (unset && !s.ignored_value) || busy, onSelect: () => onChange(null) },
+              { key: "reset", label: t("settings-agentsettings.reset"), hint: s.default !== undefined && s.default !== "" && s.default !== null ? valueText(s.default, s.key) : undefined, icon: "retry", disabled: (unset && !s.ignored_value) || busy, onSelect: () => onChange(null) },
               { key: "all", label: t("settings-agentsettings.push_all"), hint: others > 0 ? t("settings-agentsettings.others_hint", { count: others }) : t("settings-agentsettings.no_others"), icon: "machine", disabled: others < 1 || busy, onSelect: onPushAll },
               { key: "key", label: t("settings-agentsettings.copy_key"), hint: s.key, icon: "copy", divider: true, onSelect: () => void copyText(s.key) },
             ]}
@@ -254,25 +279,55 @@ function TextSetting({ s, label, disabled, onSave }: { s: AgentSetting; label: s
   const saved = typeof s.value === "string" ? s.value : "";
   const [text, setText] = useState(saved);
   useEffect(() => setText(saved), [saved]);
+  const problem = s.key === "model" ? typedModelProblem(text) : "";
+  const suggested = problem ? suggestModelId(text) : null;
   const commit = () => {
+    if (problem) return;
     if (text.trim() !== saved) onSave(textValue(text));
   };
+  const fix = (slug: string) => {
+    setText(slug);
+    onSave(slug);
+  };
   return (
-    <input
-      value={text}
-      disabled={disabled}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (composing(e.nativeEvent)) return;
-        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-        else if (e.key === "Escape") setText(saved);
-      }}
-      placeholder={typeof s.default === "string" && s.default ? s.default : t("settings-agentsettings.unset")}
-      spellCheck={false}
-      autoComplete="off"
-      aria-label={label}
-      className={cx(controlClass, "w-[180px] placeholder:text-ink-3")}
-    />
+    <div className="flex flex-col items-end">
+      <input
+        value={text}
+        disabled={disabled}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (composing(e.nativeEvent)) return;
+          if (e.key === "Enter") {
+            if (!problem) (e.target as HTMLInputElement).blur();
+          } else if (e.key === "Escape") {
+            setText(saved);
+          }
+        }}
+        aria-invalid={problem ? true : undefined}
+        placeholder={typeof s.default === "string" && s.default ? s.default : t("settings-agentsettings.unset")}
+        spellCheck={false}
+        autoComplete="off"
+        aria-label={label}
+        className={cx(controlClass, "w-[180px] placeholder:text-ink-3", problem && "shadow-[0_0_0_1px_var(--red)]")}
+      />
+      {problem && (
+        <div role="alert" data-testid="agent-setting-model-problem" className="mt-1 flex max-w-[240px] flex-wrap items-center justify-end gap-1.5 text-submeta text-red">
+          <span className="break-words text-right">{problem}</span>
+          {suggested && (
+            <button
+              type="button"
+              data-testid="agent-setting-model-suggestion"
+              disabled={disabled}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => fix(suggested)}
+              className="shrink-0 font-mono font-medium text-accent-ink hover:underline disabled:opacity-50"
+            >
+              {t("ui-modelpicker.use_custom", { id: suggested })}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
