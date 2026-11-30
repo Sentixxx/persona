@@ -263,8 +263,12 @@ func (lw *laneWriter) run() {
 			lw.held = append(lw.held, finished...)
 			err = nil
 		default:
+			doneErr := err
+			if doneErr != nil {
+				doneErr = droppedWith(doneErr)
+			}
 			for _, l := range finished {
-				l.done <- err
+				l.done <- doneErr
 			}
 			if err == nil && lw.resend < 0 {
 				lw.releaseHeldLocked()
@@ -301,7 +305,7 @@ func (lw *laneWriter) stop(err error) {
 		q := &lw.lanes[i]
 		for _, l := range q.lines {
 			if l.started {
-				l.done <- lw.err
+				l.done <- droppedWith(lw.err)
 			} else {
 				l.done <- NotSent(lw.err) // none of it went out
 			}
@@ -309,7 +313,7 @@ func (lw *laneWriter) stop(err error) {
 		*q = laneQueue{}
 	}
 	for _, l := range lw.held {
-		l.done <- lw.err
+		l.done <- droppedWith(lw.err)
 	}
 	lw.held = nil
 }

@@ -216,6 +216,47 @@ func TestCallDroppedWhileOutIsErrDropped(t *testing.T) {
 	}
 }
 
+type writeErrStub struct{ err error }
+
+func (f writeErrStub) Write([]byte) (int, error) { return 0, f.err }
+
+// A transport write failure during Call (whether on lines or on a framed laneWriter whose transport cannot resume)
+// marks the error as ErrDropped (and ErrClosed) while preserving the underlying cause, so higher layers never drop
+// the error to an uncoded 502 internal. Started and held-for-resume lines stopped by peer close also carry ErrDropped.
+func TestCallWriteFailureAndLaneStopMarkErrDropped(t *testing.T) {
+	p := New("h", writeErrStub{err: io.ErrClosedPipe})
+	err := p.Call(context.Background(), "session.modes", map[string]any{"permission_mode": "bypassPermissions"}, nil)
+	if !errors.Is(err, ErrDropped) || !errors.Is(err, ErrClosed) || !errors.Is(err, io.ErrClosedPipe) || errors.Is(err, ErrNotSent) {
+		t.Fatalf("lines write failure = %v, want ErrDropped + ErrClosed + io.ErrClosedPipe (not ErrNotSent)", err)
+	}
+
+	// Framed non-resumable write failure.
+	fp := New("h", writeErrStub{err: io.EOF})
+	fp.EnableLanes([]string{"ping"}, nil)
+	lw := newLaneWriter(writeErrStub{err: io.EOF}, fp.closed, fp.Close, nil)
+	lw.start()
+	fp.out.Store(lw)
+	ferr := fp.Call(context.Background(), "session.modes", map[string]any{"permission_mode": "bypassPermissions"}, nil)
+	if !errors.Is(ferr, ErrDropped) || !errors.Is(ferr, ErrClosed) || !errors.Is(ferr, io.EOF) || errors.Is(ferr, ErrNotSent) {
+		t.Fatalf("framed write failure = %v, want ErrDropped + ErrClosed + io.EOF (not ErrNotSent)", ferr)
+	}
+
+	// Held-for-resume line stopped when the peer closes before resume finishes must carry ErrDropped, not bare ErrClosed.
+	closed := make(chan struct{})
+	hlw := newLaneWriter(io.Discard, closed, func(error) {}, nil)
+	heldLine := &outLine{b: []byte(`{"id":"1"}`), lane: LaneInteractive, started: true, done: make(chan error, 1)}
+	queuedLine := &outLine{b: []byte(`{"id":"2"}`), lane: LaneInteractive, started: false, done: make(chan error, 1)}
+	hlw.held = []*outLine{heldLine}
+	hlw.lanes[LaneInteractive].lines = []*outLine{queuedLine}
+	hlw.stop(ErrClosed)
+	if herr := <-heldLine.done; !errors.Is(herr, ErrDropped) || !errors.Is(herr, ErrClosed) || errors.Is(herr, ErrNotSent) {
+		t.Fatalf("held line stop = %v, want ErrDropped (not ErrNotSent)", herr)
+	}
+	if qerr := <-queuedLine.done; !errors.Is(qerr, ErrNotSent) || !errors.Is(qerr, ErrClosed) || errors.Is(qerr, ErrDropped) {
+		t.Fatalf("queued line stop = %v, want NotSent(ErrClosed) (not ErrDropped)", qerr)
+	}
+}
+
 func TestServeReturnsOnEOF(t *testing.T) {
 	r, w := io.Pipe()
 	p := New("h", io.Discard)

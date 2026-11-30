@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"slices"
@@ -21,8 +22,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/coder/websocket"
+
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -862,20 +867,60 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	return out, nil
 }
 
+// isTransportError reports whether err is a raw stream/socket/WebSocket I/O failure whose Go type would be lost
+// across the manager–hub bus if left uncoded.
+func isTransportError(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.ErrShortWrite) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true
+	}
+	var ce websocket.CloseError
+	return errors.As(err, &ce)
+}
+
 // wireError codes an error for the bus: what the hub turns back into its own. What may have reached the node (its
-// connection dropped with the call out, the time ran out) is coded apart from what never left (offline).
+// connection dropped with the call out, the time ran out) is coded apart from what never left (offline or reconnecting).
 func wireError(err error) error {
 	var re *rpc.Error
 	switch {
 	case errors.As(err, &re):
 		return re
-	case errors.Is(err, rpc.ErrDropped), errors.Is(err, context.Canceled): // the request had gone out (cut short: the
-		// manager stopping, its bus connection going)
+	case errors.Is(err, apierr.ErrReconnecting), errors.Is(err, rpc.ErrSuspended):
+		return &rpc.Error{
+			Code:    devicewire.CodeNodeReconnecting,
+			Message: err.Error(),
+			Data:    json.RawMessage(`{"delivered":"none","retryable":true}`),
+		}
+	case errors.Is(err, rpc.ErrDropped): // the request had gone out (or writing started before the link failed)
+		return &rpc.Error{Code: devicewire.CodeNodeClosed, Message: err.Error()}
+	case errors.Is(err, rpc.ErrNotSent):
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return &rpc.Error{Code: devicewire.CodeDeadline, Message: err.Error()}
+		case errors.Is(err, context.Canceled):
+			return &rpc.Error{Code: devicewire.CodeNodeClosed, Message: err.Error()}
+		case errors.Is(err, errOffline), errors.Is(err, rpc.ErrClosed), isTransportError(err):
+			return &rpc.Error{Code: devicewire.CodeMachineOffline, Message: err.Error()}
+		}
+	case errors.Is(err, context.Canceled): // cut short (manager stopping, bus connection going)
 		return &rpc.Error{Code: devicewire.CodeNodeClosed, Message: err.Error()}
 	case errors.Is(err, errOffline), errors.Is(err, rpc.ErrClosed): // closed before it went out
 		return &rpc.Error{Code: devicewire.CodeMachineOffline, Message: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &rpc.Error{Code: devicewire.CodeDeadline, Message: err.Error()}
+	case isTransportError(err):
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return &rpc.Error{Code: devicewire.CodeDeadline, Message: err.Error()}
+		}
+		// Any raw transport write/stream failure not marked ErrNotSent may have partially reached the node.
+		return &rpc.Error{Code: devicewire.CodeNodeClosed, Message: err.Error()}
 	}
 	return err
 }

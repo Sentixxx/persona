@@ -108,6 +108,23 @@ type droppedError struct{}
 func (droppedError) Error() string        { return ErrClosed.Error() }
 func (droppedError) Is(target error) bool { return target == ErrClosed }
 
+// droppedWith marks a transport write/close failure after writing began as ErrDropped (which also matches ErrClosed)
+// while preserving the underlying cause for diagnostics and callers that inspect it.
+func droppedWith(err error) error {
+	if err == nil || errors.Is(err, ErrDropped) {
+		return err
+	}
+	if err == ErrClosed {
+		return ErrDropped
+	}
+	return droppedCauseError{err: err}
+}
+
+type droppedCauseError struct{ err error }
+
+func (e droppedCauseError) Error() string   { return e.err.Error() }
+func (e droppedCauseError) Unwrap() []error { return []error{e.err, ErrDropped} }
+
 // ErrNotSent marks an error returned before the request was written: the caller stopped waiting, or the connection
 // closed, while the call still waited to write. The other side never saw the request. NotSent wraps the cause, which
 // errors.Is still finds (context.Canceled, ErrClosed) and whose words it keeps, so a caller that cannot tell this
@@ -758,6 +775,9 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
 			return notWrittenError{err} // waited for the writer (a long write ahead) and gave up: never on the wire
+		}
+		if !errors.Is(err, ErrNotSent) && !errors.Is(err, ErrMessageTooLarge) {
+			return droppedWith(err)
 		}
 		return err
 	}

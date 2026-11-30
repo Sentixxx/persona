@@ -350,7 +350,7 @@ func heldNotWritten(err error) bool {
 		return true
 	}
 	var re *rpc.Error
-	return errors.As(err, &re) && re.Code == devicewire.CodeMachineOffline
+	return errors.As(err, &re) && (re.Code == devicewire.CodeMachineOffline || re.Code == devicewire.CodeNodeReconnecting)
 }
 
 // heldMayHold: a call that failed with err is held. Not when its caller went away (cancelled): nobody waits for the

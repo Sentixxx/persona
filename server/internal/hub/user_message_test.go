@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -35,6 +37,20 @@ func TestSessionModesErrorsCarryMachineUserMessage(t *testing.T) {
 			wantStatus: http.StatusServiceUnavailable,
 			wantCode:   "node_unreachable",
 			wantKey:    "apierr-apierr.computer_offline",
+		},
+		{
+			name:       "connection reconnecting 503",
+			rpcErr:     deviceError("box", &rpc.Error{Code: devicewire.CodeNodeReconnecting, Message: apierr.ErrReconnecting.Error()}),
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "node_reconnecting",
+			wantKey:    "apierr-apierr.computer_reconnecting",
+		},
+		{
+			name:       "connection dropped mid-call 502",
+			rpcErr:     deviceError("box", &rpc.Error{Code: devicewire.CodeNodeClosed, Message: rpc.ErrClosed.Error()}),
+			wantStatus: http.StatusBadGateway,
+			wantCode:   "node_unreachable",
+			wantKey:    "apierr-apierr.computer_unreachable",
 		},
 		{
 			name:       "stopped agent 409",

@@ -228,9 +228,9 @@ export function codedFailure(e: unknown): CodedFailure {
   return { code, error: e.message, detail: str("detail"), action, machine: str("machine_name"), launcher: str("launcher"), requestId: str("request_id") ?? e.requestId };
 }
 
-/** The assistant restarting answers 503 assistant_offline for a few seconds: tried again quietly (4.6, principle 4). */
+/** The assistant restarting or a computer's link reconnecting answers 503 for a few seconds: tried again quietly (4.6, principle 4). */
 export function passesBySelf(e: unknown): boolean {
-  return e instanceof ApiError && e.code === "assistant_offline";
+  return e instanceof ApiError && (e.code === "assistant_offline" || e.code === "node_reconnecting");
 }
 
 // ── turn errors (turn_error_code) ───────────────────────

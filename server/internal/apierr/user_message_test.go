@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -37,6 +40,8 @@ func TestCallUserMessageCovers5xxAndModeRefusals(t *testing.T) {
 		hereKey    string
 	}{
 		{"offline", ErrOffline, http.StatusServiceUnavailable, "apierr-apierr.computer_offline", "apierr-apierr.computer_offline_here"},
+		{"reconnecting", ErrReconnecting, http.StatusServiceUnavailable, "apierr-apierr.computer_reconnecting", "apierr-apierr.computer_reconnecting_here"},
+		{"suspended", rpc.ErrSuspended, http.StatusServiceUnavailable, "apierr-apierr.computer_reconnecting", "apierr-apierr.computer_reconnecting_here"},
 		{"unreachable", fmt.Errorf("rpc: %w", rpc.ErrClosed), http.StatusBadGateway, "apierr-apierr.computer_unreachable", "apierr-apierr.computer_unreachable_here"},
 		{"timeout", fmt.Errorf("rpc: %w", context.DeadlineExceeded), http.StatusBadGateway, "apierr-apierr.computer_timeout", "apierr-apierr.computer_timeout_here"},
 		{"internal", errors.New("unexpected crash"), http.StatusBadGateway, "apierr-apierr.computer_failed", "apierr-apierr.computer_failed_here"},
@@ -140,5 +145,86 @@ func TestWithMachinePreservesLangAndNoteError(t *testing.T) {
 	want := i18n.T(i18n.En, "apierr-apierr.computer_offline", i18n.Args{"machine": "Laptop"})
 	if noter.notedBody["user_message"] != want || noter.notedBody["machine_name"] != "Laptop" {
 		t.Fatalf("notedBody = %v, want user_message=%q", noter.notedBody, want)
+	}
+
+	// Unrelated 409 refusals that do not emit user_message must not get machine_name added.
+	refusalRec := httptest.NewRecorder()
+	refusalBody := call(t, WithMachine(langWriter{refusalRec, i18n.En}, "Laptop"), refusalRec, &rpc.Error{Code: "rewind_busy", Message: "busy", Data: json.RawMessage(`{"delivered":"none","retryable":false}`)})
+	if refusalRec.Code != http.StatusConflict {
+		t.Fatalf("rewind_busy status = %d, want 409", refusalRec.Code)
+	}
+	if _, hasMachine := refusalBody["machine_name"]; hasMachine {
+		t.Fatalf("rewind_busy unexpectedly added machine_name: %v", refusalBody)
+	}
+	if _, hasUM := refusalBody["user_message"]; hasUM {
+		t.Fatalf("rewind_busy unexpectedly added user_message: %v", refusalBody)
+	}
+}
+
+func TestTransportAndReconnectingErrorsNeverBecomeInternal(t *testing.T) {
+	reconnectingCases := []struct {
+		name string
+		err  error
+	}{
+		{"ErrReconnecting", ErrReconnecting},
+		{"rpc.ErrSuspended", rpc.ErrSuspended},
+		{"uncoded suspended rpc.Error", &rpc.Error{Message: rpc.ErrSuspended.Error()}},
+		{"uncoded reconnecting rpc.Error", &rpc.Error{Message: ErrReconnecting.Error()}},
+		{"coded node_reconnecting", &rpc.Error{Code: "node_reconnecting", Message: "reconnecting", Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}},
+	}
+	for _, tc := range reconnectingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			body := call(t, WithMachine(langWriter{rec, i18n.ZhHans}, "Studio"), rec, tc.err)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", rec.Code)
+			}
+			if body["code"] != "node_reconnecting" || body["delivered"] != "none" || body["retryable"] != true {
+				t.Fatalf("body = %v, want code=node_reconnecting delivered=none retryable=true", body)
+			}
+			wantErr := i18n.T(i18n.ZhHans, "rpc-errors.reconnecting")
+			if body["error"] != wantErr {
+				t.Fatalf("error = %q, want %q", body["error"], wantErr)
+			}
+			wantUM := i18n.T(i18n.ZhHans, "apierr-apierr.computer_reconnecting", i18n.Args{"machine": "Studio"})
+			if body["user_message"] != wantUM {
+				t.Fatalf("user_message = %q, want %q", body["user_message"], wantUM)
+			}
+			enRaw := LocalizeErrorJSON(i18n.En, rec.Body.Bytes())
+			var enBody map[string]any
+			if err := json.Unmarshal(enRaw, &enBody); err != nil {
+				t.Fatal(err)
+			}
+			if enBody["error"] != i18n.T(i18n.En, "rpc-errors.reconnecting") ||
+				enBody["user_message"] != i18n.T(i18n.En, "apierr-apierr.computer_reconnecting", i18n.Args{"machine": "Studio"}) {
+				t.Fatalf("re-localized enBody = %v", enBody)
+			}
+		})
+	}
+
+	unreachableCases := []struct {
+		name string
+		err  error
+	}{
+		{"net.ErrClosed", net.ErrClosed},
+		{"io.ErrClosedPipe", io.ErrClosedPipe},
+		{"syscall.EPIPE", syscall.EPIPE},
+		{"syscall.ECONNRESET", syscall.ECONNRESET},
+		{"uncoded ErrClosed rpc.Error", &rpc.Error{Message: rpc.ErrClosed.Error()}},
+		{"uncoded EOF rpc.Error", &rpc.Error{Message: io.EOF.Error()}},
+		{"uncoded net.ErrClosed rpc.Error", &rpc.Error{Message: net.ErrClosed.Error()}},
+	}
+	for _, tc := range unreachableCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			body := call(t, WithMachine(langWriter{rec, i18n.En}, "Studio"), rec, tc.err)
+			if rec.Code != http.StatusBadGateway || body["code"] != "node_unreachable" {
+				t.Fatalf("status=%d body=%v, want 502 node_unreachable", rec.Code, body)
+			}
+			wantUM := i18n.T(i18n.En, "apierr-apierr.computer_unreachable", i18n.Args{"machine": "Studio"})
+			if body["user_message"] != wantUM {
+				t.Fatalf("user_message = %q, want %q", body["user_message"], wantUM)
+			}
+		})
 	}
 }

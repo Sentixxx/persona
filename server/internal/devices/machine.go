@@ -608,6 +608,7 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 		default:
 		}
 	}
+	reconnecting := m.expectedReload()
 	if p == nil && ctx.Err() == nil && (m.waitWarm(ctx) || m.waitFirst(ctx)) {
 		m.mu.Lock()
 		p, info, ready = m.peer, m.info, m.sessionsReady
@@ -830,9 +831,15 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 		}
 	}
 	if ctx.Err() != nil {
+		if reconnecting && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return reconnectingNotSent(ctx.Err())
+		}
 		return rpc.NotSent(ctx.Err()) // waited for the connection or the resident handover: nothing went out
 	}
 	if p == nil {
+		if m.expectedReload() {
+			return fmt.Errorf("%s: %w", m.name(), apierr.ErrReconnecting)
+		}
 		return fmt.Errorf("%s: %w", m.name(), errOffline)
 	}
 	if err := secretEnvRefusal(ctx, info, method, params); err != nil { // against the node it has, never one on its way
@@ -889,7 +896,11 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	if dial, ok := params.(devicewire.PortDial); method == devicewire.MethodPortDial && ok && dial.ID != "" {
 		return m.callPortDial(ctx, p, dial, out)
 	}
-	return p.Call(ctx, method, params, out)
+	err := p.Call(ctx, method, params, out)
+	if err != nil && errors.Is(err, rpc.ErrNotSent) && !errors.Is(err, context.Canceled) && (p.Lost() || m.expectedReload()) {
+		return reconnectingNotSent(err)
+	}
+	return err
 }
 
 // taskExecutionParams selects the protocol before the first send to the connected node.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -464,12 +465,21 @@ func TestDeviceErrorsKeepWhatMayHaveBeenDone(t *testing.T) {
 		{"its node's connection dropped", &rpc.Error{Code: devicewire.CodeNodeClosed, Message: "dropped"}, sendUnknown, false},
 		{"the manager's time ran out", &rpc.Error{Code: devicewire.CodeDeadline, Message: "deadline"}, sendUnknown, false},
 		{"the machine offline", &rpc.Error{Code: devicewire.CodeMachineOffline, Message: "offline"}, "", true},
+		{"the connection reconnecting", &rpc.Error{Code: devicewire.CodeNodeReconnecting, Message: "reconnecting"}, "", true},
 		{"the node's refusal", &rpc.Error{Code: "input_draft", Message: "draft"}, "", false},
 	} {
 		err := deviceError("box", c.err)
 		if got := sendOutcome(err); got != c.outcome || errors.Is(err, errOffline) != c.offline {
 			t.Errorf("%s: %v reads as outcome %q offline %v", c.name, err, got, errors.Is(err, errOffline))
 		}
+	}
+	reconnectingErr := deviceError("box", &rpc.Error{Code: devicewire.CodeNodeReconnecting, Message: "reconnecting"})
+	if !errors.Is(reconnectingErr, apierr.ErrReconnecting) {
+		t.Fatalf("CodeNodeReconnecting did not unwrap to apierr.ErrReconnecting: %v", reconnectingErr)
+	}
+	if code, b := callErrBytes("", reconnectingErr); code != http.StatusServiceUnavailable ||
+		!strings.Contains(string(b), `"code":"node_reconnecting"`) || !strings.Contains(string(b), `"delivered":"none"`) || !strings.Contains(string(b), `"retryable":true`) {
+		t.Errorf("CodeNodeReconnecting HTTP response = %d %s, want 503 node_reconnecting delivered=none retryable=true", code, b)
 	}
 	if !errors.Is(deviceError("box", fmt.Errorf("assistant: %w", errBusOffline)), errManagerOffline) {
 		t.Error("no bus is the manager offline")

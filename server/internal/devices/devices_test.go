@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/db"
@@ -202,9 +206,22 @@ func TestCallCodesErrorsForTheHub(t *testing.T) {
 		t.Fatalf("offline, from the manager itself: %v", err)
 	}
 	// What may have reached the node (its connection dropped with the call out, the time ran out) is coded apart
-	// from what never left.
-	for err, code := range map[error]string{rpc.ErrDropped: devicewire.CodeNodeClosed, context.DeadlineExceeded: devicewire.CodeDeadline,
-		context.Canceled: devicewire.CodeNodeClosed, rpc.ErrClosed: devicewire.CodeMachineOffline} {
+	// from what never left (offline or reconnecting).
+	for err, code := range map[error]string{
+		rpc.ErrDropped:           devicewire.CodeNodeClosed,
+		context.DeadlineExceeded: devicewire.CodeDeadline,
+		context.Canceled:         devicewire.CodeNodeClosed,
+		rpc.ErrClosed:            devicewire.CodeMachineOffline,
+		rpc.ErrSuspended:         devicewire.CodeNodeReconnecting,
+		apierr.ErrReconnecting:   devicewire.CodeNodeReconnecting,
+		reconnectingNotSent(context.DeadlineExceeded): devicewire.CodeNodeReconnecting,
+		io.EOF:        devicewire.CodeNodeClosed,
+		net.ErrClosed: devicewire.CodeNodeClosed,
+		syscall.EPIPE: devicewire.CodeNodeClosed,
+		websocket.CloseError{Code: websocket.StatusAbnormalClosure, Reason: "dropped"}: devicewire.CodeNodeClosed,
+		rpc.NotSent(io.EOF):        devicewire.CodeMachineOffline,
+		rpc.NotSent(net.ErrClosed): devicewire.CodeMachineOffline,
+	} {
 		if !errors.As(wireError(fmt.Errorf("box: %w", err)), &re) || re.Code != code {
 			t.Fatalf("%v coded %v, want %s", err, wireError(err), code)
 		}

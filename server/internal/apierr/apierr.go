@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"syscall"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,6 +21,16 @@ import (
 
 // ErrOffline: the machine a call was for has no connection to the hub.
 var ErrOffline = errors.New("machine is offline")
+
+// ErrReconnecting: the connection to the machine's node just dropped and is reconnecting; nothing was sent.
+// It matches ErrOffline (errors.Is) so callers that only separate unsent offline failures from in-flight drops keep
+// treating it as nothing sent, while API responses distinguish a transient reconnect from an offline computer.
+var ErrReconnecting error = reconnectingError{}
+
+type reconnectingError struct{}
+
+func (reconnectingError) Error() string        { return "machine connection is reconnecting" }
+func (reconnectingError) Is(target error) bool { return target == ErrOffline }
 
 // WriteJSON writes v as the response.
 func WriteJSON(w http.ResponseWriter, v any) {
@@ -191,13 +202,15 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"] = false
 	case "input_draft", "dialog_open", "prompt_changed":
 		body["retryable"], body["delivered"] = false, "none"
+	case "node_reconnecting":
+		body["retryable"], body["delivered"] = true, "none"
 	case proto.CodeCodexNotLoggedIn, proto.CodeCodexInvalidConfigModel: // refused before anything was typed; fixing Codex auth or config.toml clears it
 		body["retryable"], body["delivered"] = false, "none"
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		body["delivered"] = "none"
 	}
-	if errors.Is(err, ErrOffline) {
+	if errors.Is(err, ErrOffline) || errors.Is(err, rpc.ErrSuspended) {
 		body["retryable"], body["delivered"] = true, "none"
 	}
 	return body
@@ -234,41 +247,58 @@ func NodeCode(err error) string {
 	var ne net.Error
 	var re *rpc.Error
 	switch {
+	case errors.Is(err, ErrReconnecting), errors.Is(err, rpc.ErrSuspended):
+		return "node_reconnecting"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		return "timeout"
-	case errors.Is(err, ErrOffline), errors.Is(err, rpc.ErrClosed), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.As(err, &ne):
+	case errors.Is(err, ErrOffline), errors.Is(err, rpc.ErrClosed),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.Is(err, io.ErrClosedPipe), errors.Is(err, io.ErrShortWrite),
+		errors.Is(err, net.ErrClosed), errors.Is(err, syscall.EPIPE),
+		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED),
+		errors.As(err, &ne):
 		return "node_unreachable"
 	case errors.As(err, &re):
-		// RPC loses the Go error type; recognize only the exact standard deadline message.
-		if re.Message == context.DeadlineExceeded.Error() {
+		// RPC loses the Go error type; recognize canonical transport messages from older hops.
+		switch re.Message {
+		case context.DeadlineExceeded.Error():
 			return "timeout"
+		case ErrReconnecting.Error(), rpc.ErrSuspended.Error():
+			return "node_reconnecting"
+		case ErrOffline.Error(), rpc.ErrClosed.Error(), io.EOF.Error(), io.ErrUnexpectedEOF.Error(), net.ErrClosed.Error():
+			return "node_unreachable"
 		}
 	}
 	return "internal"
 }
 
-// Call writes the error of a call that went to a machine's node (or further): offline is 503, a session or file the
-// node says is not there (not_found) 404, any other refusal the node coded 409 with its details, anything else 502.
+// Call writes the error of a call that went to a machine's node (or further): offline or reconnecting is 503, a
+// session or file the node says is not there (not_found) 404, any other refusal the node coded 409 with its details,
+// anything else 502.
 func Call(w http.ResponseWriter, err error) {
 	status := http.StatusBadGateway
-	if errors.Is(err, ErrOffline) {
+	if errors.Is(err, ErrOffline) || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended) {
 		status = http.StatusServiceUnavailable
 	}
 	var re *rpc.Error
-	if errors.As(err, &re) && re.Code != "" {
-		switch re.Code {
-		case "conversation_deleted":
-			status = http.StatusGone
-		case proto.CodeNotFound: // no such session or file there: the client asked for something that is not (#9551)
-			status = http.StatusNotFound
-		case "conversation_protected":
-			status = http.StatusBadRequest
-		case "internal", "node_unreachable", "timeout", "delivery_unknown":
-			status = http.StatusBadGateway
-		case proto.CodeTerminalNotReady: // the node's new tab would not take the start command; nothing ran
+	if errors.As(err, &re) {
+		if re.Code != "" {
+			switch re.Code {
+			case "conversation_deleted":
+				status = http.StatusGone
+			case proto.CodeNotFound: // no such session or file there: the client asked for something that is not (#9551)
+				status = http.StatusNotFound
+			case "conversation_protected":
+				status = http.StatusBadRequest
+			case "internal", "node_unreachable", "timeout", "delivery_unknown":
+				status = http.StatusBadGateway
+			case "node_reconnecting", proto.CodeTerminalNotReady: // the connection is reconnecting or the new tab would not take the start command; nothing ran
+				status = http.StatusServiceUnavailable
+			default:
+				status = http.StatusConflict
+			}
+		} else if re.Message == ErrReconnecting.Error() || re.Message == rpc.ErrSuspended.Error() {
 			status = http.StatusServiceUnavailable
-		default:
-			status = http.StatusConflict
 		}
 	}
 	CallStatus(w, status, err)
@@ -353,17 +383,24 @@ func attachCallUserMessage(w http.ResponseWriter, status int, code string, err e
 	if machine == "" {
 		machine, _ = body["machine_name"].(string)
 	}
+	if cur, _ := body["user_message"].(string); cur != "" {
+		if machine != "" {
+			if existing, _ := body["machine_name"].(string); existing == "" {
+				body["machine_name"] = machine
+			}
+		}
+		return
+	}
+	msg := callUserMessage(i18n.OfWriter(w), status, code, err, body, machine)
+	if msg == "" {
+		return
+	}
 	if machine != "" {
-		if cur, _ := body["machine_name"].(string); cur == "" {
+		if existing, _ := body["machine_name"].(string); existing == "" {
 			body["machine_name"] = machine
 		}
 	}
-	if cur, _ := body["user_message"].(string); cur != "" {
-		return
-	}
-	if msg := callUserMessage(i18n.OfWriter(w), status, code, err, body, machine); msg != "" {
-		body["user_message"] = msg
-	}
+	body["user_message"] = msg
 }
 
 func callUserMessage(l i18n.Lang, status int, code string, err error, body map[string]any, machine string) string {
@@ -380,6 +417,8 @@ func callUserMessage(l i18n.Lang, status int, code string, err error, body map[s
 	switch {
 	case body["partial"] == true:
 		base = "apierr-apierr.computer_partial_failed"
+	case code == "node_reconnecting" || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended):
+		base = "apierr-apierr.computer_reconnecting"
 	case errors.Is(err, ErrOffline) || (code == "node_unreachable" && body["delivered"] == "none"):
 		base = "apierr-apierr.computer_offline"
 	case code == "node_unreachable":
@@ -450,6 +489,8 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			key = "rpc-errors.dialog_open"
 		case "engine_missing":
 			key, args = engineMissingWords(m)
+		case "node_reconnecting":
+			key = "rpc-errors.reconnecting"
 		case "delivery_unknown":
 			key = "rpc-errors.in_doubt"
 			if reason, _ := m["reason"].(string); reason == "guide_retry_refused" {
@@ -512,6 +553,7 @@ var rpcFailureKeys = map[string]string{
 	proto.CodeNotLoaded:            "rpc-errors.not_loaded", // a read that would start an agent its engine let go (Paseo, #8132)
 	"skill_unavailable":            "rpc-errors.skill_unavailable",
 	"timeout":                      "rpc-errors.timeout",
+	"node_reconnecting":            "rpc-errors.reconnecting",
 	"node_unreachable":             "rpc-errors.unreachable",
 	"internal":                     "rpc-errors.failed",
 	"input_draft":                  "rpc-errors.input_draft",
@@ -941,7 +983,9 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 		detail, _ := body["detail"].(string)
 		args["detail"] = detail
 	}
-	if errors.Is(err, ErrOffline) {
+	if code == "node_reconnecting" || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended) {
+		key = "rpc-errors.reconnecting"
+	} else if errors.Is(err, ErrOffline) {
 		key = "rpc-errors.offline"
 	}
 	var syntax *json.SyntaxError
@@ -971,11 +1015,13 @@ func RPCText(l i18n.Lang, text string) string {
 	}
 	var key string
 	switch text {
+	case ErrReconnecting.Error(), rpc.ErrSuspended.Error():
+		key = "rpc-errors.reconnecting"
 	case ErrOffline.Error():
 		key = "rpc-errors.offline"
 	case context.DeadlineExceeded.Error():
 		key = "rpc-errors.timeout"
-	case rpc.ErrClosed.Error(), io.EOF.Error(), io.ErrUnexpectedEOF.Error():
+	case rpc.ErrClosed.Error(), io.EOF.Error(), io.ErrUnexpectedEOF.Error(), net.ErrClosed.Error():
 		key = "rpc-errors.unreachable"
 	}
 	if key != "" {

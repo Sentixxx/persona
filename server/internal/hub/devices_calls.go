@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -158,6 +159,8 @@ func deviceError(id string, err error) error {
 	switch re.Code {
 	case devicewire.CodeMachineOffline, devicewire.CodeNoDevice:
 		return &nodeError{msg: re.Message, kind: errOffline}
+	case devicewire.CodeNodeReconnecting:
+		return &nodeError{msg: re.Message, kind: apierr.ErrReconnecting}
 	case devicewire.CodeNodeClosed:
 		return &nodeError{msg: re.Message, kind: rpc.ErrDropped}
 	case devicewire.CodeDeadline:

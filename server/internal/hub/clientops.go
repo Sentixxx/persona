@@ -191,7 +191,7 @@ func clientOpRetry(kind string, body []byte) bool {
 	switch kind {
 	case "choose", "message", meetingJustMeOp, meetingFollowupOp, todoAnswerOp, todoRouteOp, todoCreateOp:
 		return offline
-	case "assistant_start":
+	case "assistant_start", "modes":
 		return offline || gotNothing
 	case "clarify", "inbox_handoff":
 		return offline || inDoubt || gotNothing

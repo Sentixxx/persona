@@ -118,6 +118,18 @@ describe("readable hub errors", () => {
     const noReq = new ApiError(503, "offline", { code: "node_unreachable", delivered: "none", user_message: "Studio is offline." });
     expect(errorText(noReq)).toBe("Studio is offline. (HTTP 503)");
 
+    // Transient reconnect (503 node_reconnecting): prefers user_message, and falls back to localized hub error without it.
+    const reconnectingUM = "The connection to Studio just dropped and is reconnecting, so this request wasn’t sent. Wait a few seconds and try again.";
+    const reconnecting = new ApiError(503, "The connection to this computer just dropped and is reconnecting.", {
+      code: "node_reconnecting", delivered: "none", retryable: true, machine_name: "Studio", user_message: reconnectingUM,
+    }, true, "req-rc1");
+    expect(errorText(reconnecting)).toBe(`${reconnectingUM} (HTTP 503, req-rc1)`);
+    expect(isTransient(reconnecting)).toBe(false);
+    const reconnectingNoUM = new ApiError(503, "和这台电脑的连接刚断开，正在重连，这次请求还没有发出。请稍等几秒再试。", {
+      code: "node_reconnecting", error: "和这台电脑的连接刚断开，正在重连，这次请求还没有发出。请稍等几秒再试。", delivered: "none", retryable: true,
+    });
+    expect(errorText(reconnectingNoUM)).toBe("和这台电脑的连接刚断开，正在重连，这次请求还没有发出。请稍等几秒再试。");
+
     // Computer-named 409 mode refusal uses user_message directly without appending HTTP status.
     const mode409 = new ApiError(409, "not running", { code: "modes_not_running", user_message: "This Agent on Studio has exited. Resume it first, then switch its permission mode." }, true, "req-2");
     expect(errorText(mode409)).toBe("This Agent on Studio has exited. Resume it first, then switch its permission mode.");

@@ -74,6 +74,7 @@ describe("codedFailure", () => {
 
   it("knows the restart that passes by itself", () => {
     expect(passesBySelf(new ApiError(503, "x", { code: "assistant_offline" }))).toBe(true);
+    expect(passesBySelf(new ApiError(503, "x", { code: "node_reconnecting", delivered: "none", retryable: true }))).toBe(true);
     expect(passesBySelf(new ApiError(409, "x", { code: "no_machine" }))).toBe(false);
   });
 });

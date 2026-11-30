@@ -8,11 +8,23 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/devicewire"
-
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+type reconnectingErr struct{ err error }
+
+func (e reconnectingErr) Error() string   { return e.err.Error() }
+func (e reconnectingErr) Unwrap() []error { return []error{e.err, apierr.ErrReconnecting} }
+
+// reconnectingNotSent marks an error that failed before leaving the manager while the node connection was
+// reconnecting, resuming, or handing over. Callers still observe rpc.ErrNotSent and the original cause
+// (such as context.DeadlineExceeded), while wireError and apierr classify it as node_reconnecting (503, delivered "none").
+func reconnectingNotSent(err error) error {
+	return rpc.NotSent(reconnectingErr{err: err})
+}
 
 func restartingError(err error) bool {
 	var coded *rpc.Error
@@ -113,7 +125,8 @@ func (m *Machine) callWithSnapshot(ctx context.Context, method string, params an
 		if devicewire.TaskExecutionWaitEnabled(ctx) && taskExecutionCall(method, params) && restartingError(err) {
 			return err // the scheduler's longer compatibility bound owns this pre-delivery wait
 		}
-		notSent := errors.Is(err, errOffline) || errors.Is(err, rpc.ErrSuspended) || errors.Is(err, rpc.ErrClosed) && !errors.Is(err, rpc.ErrDropped)
+		notSent := !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) &&
+			(errors.Is(err, errOffline) || errors.Is(err, rpc.ErrSuspended) || errors.Is(err, rpc.ErrClosed) && !errors.Is(err, rpc.ErrDropped))
 		if !restartingError(err) && !(notSent && m.expectedReload()) {
 			return err
 		}
@@ -122,12 +135,15 @@ func (m *Machine) callWithSnapshot(ctx context.Context, method string, params an
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return rpc.NotSent(context.DeadlineExceeded)
+			return reconnectingNotSent(context.DeadlineExceeded)
 		}
 		timer := time.NewTimer(reloadRetryDelay(wait, remaining))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return reconnectingNotSent(ctx.Err())
+			}
 			return rpc.NotSent(ctx.Err())
 		case <-timer.C:
 		}

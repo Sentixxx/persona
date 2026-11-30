@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/netshape"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -346,4 +349,124 @@ func TestNodeKeepsPastTheManagersNotice(t *testing.T) {
 	if keep < resumeWindow {
 		t.Fatalf("the node keeps %v, less than the manager tries (%v)", keep, resumeWindow)
 	}
+}
+
+// Reproduces a session.modes call landing while a resumable transport is lost and reconnecting:
+//   - when the deadline runs out while the peer is still Lost() before anything was written, the manager returns
+//     CodeNodeReconnecting (delivered "none", retryable true) instead of a misleading deadline or uncoded internal error;
+//   - when the transport resumes in time, a queued session.modes call succeeds transparently;
+//   - when an in-flight call is cut off because the node restarted and refused resume, the manager returns CodeNodeClosed.
+func TestCallDuringLostTransportReportsReconnectingOrRecovers(t *testing.T) {
+	t.Run("timeout while lost reports node_reconnecting and recovers once resumed", func(t *testing.T) {
+		d := newTestDevices(t)
+		logs := &benchLog{}
+		quiet := d.logf
+		d.logf = func(format string, args ...any) {
+			logs.add(fmt.Sprintf(format, args...))
+			quiet(format, args...)
+		}
+		n := &residentNode{release: make(chan struct{}), slowSeen: make(chan struct{})}
+		var blockDial atomic.Bool
+		gate := make(chan struct{})
+		m := newMachine(d, MachineConfig{ID: "box", Name: "Linux Box", Kind: "ssh"})
+		m.dialNode = func(ctx context.Context) (net.Conn, error) {
+			if blockDial.Load() {
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return n.dial(ctx)
+		}
+		d.addEntry(m)
+		runMachine(t, m)
+		eventually(t, 10*time.Second, "box connected, resumable", func() bool { return logs.count("lanes=on resume=on") > 0 })
+
+		blockDial.Store(true)
+		n.cut()
+		eventually(t, 5*time.Second, "peer is lost and trying to resume", func() bool {
+			m.mu.Lock()
+			p := m.peer
+			m.mu.Unlock()
+			return p != nil && p.Lost()
+		})
+
+		// A short-deadline session.modes arriving while Lost() cannot be written before its deadline:
+		// it must be classified as CodeNodeReconnecting (not CodeDeadline and not uncoded internal).
+		shortCtx, cancelShort := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		_, err := d.Call(shortCtx, devicewire.NodeCall{
+			MachineID: "box",
+			Method:    "session.modes",
+			Params:    json.RawMessage(`{"session_id":"s1","permission_mode":"bypassPermissions"}`),
+		})
+		cancelShort()
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != devicewire.CodeNodeReconnecting {
+			t.Fatalf("d.Call while lost = %v, want *rpc.Error{Code:%q}", err, devicewire.CodeNodeReconnecting)
+		}
+		if !strings.Contains(string(re.Data), `"delivered":"none"`) || !strings.Contains(string(re.Data), `"retryable":true`) {
+			t.Fatalf("node_reconnecting data = %s, want delivered=none and retryable=true", re.Data)
+		}
+
+		// Calling through CallNode also preserves ErrNotSent, context.DeadlineExceeded, and apierr.ErrReconnecting.
+		shortCtx2, cancelShort2 := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		_, nodeErr := d.CallNode(shortCtx2, "box", "session.modes", json.RawMessage(`{"session_id":"s1","permission_mode":"bypassPermissions"}`))
+		cancelShort2()
+		if !errors.Is(nodeErr, rpc.ErrNotSent) || !errors.Is(nodeErr, apierr.ErrReconnecting) || !errors.Is(nodeErr, context.DeadlineExceeded) {
+			t.Fatalf("CallNode while lost = %v, want ErrNotSent + ErrReconnecting + DeadlineExceeded", nodeErr)
+		}
+
+		// A call with enough budget waits transparently through the resume and succeeds once the new transport installs.
+		recoverDone := make(chan error, 1)
+		go func() {
+			rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer rcancel()
+			_, cerr := d.Call(rctx, devicewire.NodeCall{
+				MachineID: "box",
+				Method:    "session.modes",
+				Params:    json.RawMessage(`{"session_id":"s1","permission_mode":"bypassPermissions"}`),
+			})
+			recoverDone <- cerr
+		}()
+		blockDial.Store(false)
+		close(gate)
+		select {
+		case cerr := <-recoverDone:
+			if cerr != nil {
+				t.Fatalf("session.modes across resumed transport failed: %v", cerr)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("session.modes did not complete after transport resumed")
+		}
+	})
+
+	t.Run("in-flight call when resume is refused codes node_closed", func(t *testing.T) {
+		m, n, _ := resumingMachine(t)
+		callErrCh := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, err := m.d.Call(ctx, devicewire.NodeCall{MachineID: "box", Method: "slow", Params: json.RawMessage(`{}`)})
+			callErrCh <- err
+		}()
+		select {
+		case <-n.slowSeen:
+		case <-time.After(5 * time.Second):
+			t.Fatal("slow call did not reach the node")
+		}
+		n.mu.Lock()
+		n.restarted = true
+		n.mu.Unlock()
+		n.cut()
+		var re *rpc.Error
+		select {
+		case err := <-callErrCh:
+			if !errors.As(err, &re) || re.Code != devicewire.CodeNodeClosed {
+				t.Fatalf("in-flight drop on refused resume = %v, want CodeNodeClosed", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("in-flight call did not finish after refused resume")
+		}
+	})
 }

@@ -200,6 +200,7 @@ func TestClientOpRetryNodeGotNothing(t *testing.T) {
 		offline      = `{"code":"assistant_offline","error":"the assistant is offline"}`
 		inDoubt      = `{"code":"assistant_in_doubt","delivered":"unknown","retryable":false}`
 		gotNothing   = `{"code":"node_unreachable","delivered":"none","retryable":true,"error":"machine is offline"}`
+		reconnecting = `{"code":"node_reconnecting","delivered":"none","retryable":true,"error":"reconnecting"}`
 		askNothing   = `{"code":"bad_request","delivered":"none","retryable":true,"error":"machine is offline"}` // a question's ErrOffline (400)
 		itemDone     = `{"code":"inbox_item_done","delivered":"none","retryable":false}`
 		busy         = `{"code":"conversation_busy","delivered":"none","retryable":false}`
@@ -212,12 +213,13 @@ func TestClientOpRetryNodeGotNothing(t *testing.T) {
 		started      = `{"session":{"machine_id":"m1","session_id":"s1"}}`
 		notJSON      = `node unreachable`
 	)
-	bodies := []string{offline, inDoubt, gotNothing, askNothing, itemDone, busy, sourceFailed, mayHave, typed, noDelivered,
+	bodies := []string{offline, inDoubt, gotNothing, reconnecting, askNothing, itemDone, busy, sourceFailed, mayHave, typed, noDelivered,
 		noRetryable, retryText, started, notJSON, ``}
 	released := map[string][]string{
-		"assistant_start":   {offline, gotNothing, askNothing, sourceFailed},
-		"clarify":           {offline, inDoubt, gotNothing, askNothing, sourceFailed},
-		"inbox_handoff":     {offline, inDoubt, gotNothing, askNothing, sourceFailed},
+		"assistant_start":   {offline, gotNothing, reconnecting, askNothing, sourceFailed},
+		"modes":             {offline, gotNothing, reconnecting, askNothing, sourceFailed},
+		"clarify":           {offline, inDoubt, gotNothing, reconnecting, askNothing, sourceFailed},
+		"inbox_handoff":     {offline, inDoubt, gotNothing, reconnecting, askNothing, sourceFailed},
 		"inbox_reply":       {offline, inDoubt}, // a source's refusal is replayed as it is (protocol.md "Lark API")
 		"choose":            {offline},
 		meetingJustMeOp:     {offline},

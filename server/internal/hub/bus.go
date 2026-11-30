@@ -760,7 +760,7 @@ func (c *busConn) Call(ctx context.Context, method string, params, out any) erro
 	switch {
 	case errors.Is(err, rpc.ErrDropped):
 		return fmt.Errorf("%s: %w", c.ident.ID, errBusDropped)
-	case errors.Is(err, rpc.ErrClosed):
+	case errors.Is(err, rpc.ErrClosed), errors.Is(err, rpc.ErrSuspended):
 		return fmt.Errorf("%s: %w", c.ident.ID, errBusOffline)
 	}
 	return err
