@@ -50,8 +50,20 @@ func seedFollowup(t *testing.T, s *Service, closedAt time.Time) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	bindDeliveryPR(t, rs, fupTodo, fupPR)
 	if err := st.UpsertPRFollowups(context.Background(), fupTodo, fupSup, "conv_origin",
 		[]string{fupPR}, closedAt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// bindDeliveryPR saves pr as a delivery link of the to-do id. A follow-up exists only for a current delivery PR: a
+// sweep or a briefing read of a to-do the Service has loaded drops one whose PR is not (#18896, pr_followup.go
+// prFollowupDeliveryFilter), as acceptance only ever creates them for such PRs.
+func bindDeliveryPR(t *testing.T, st *repositorystore.Store, id, pr string) {
+	t.Helper()
+	if _, _, err := st.ImportTodoRepositoryLinkDetails(context.Background(), id,
+		[]repository.LinkInput{{URL: pr, Role: repository.LinkRoleDelivery}}, "explicit"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -530,22 +542,6 @@ func TestPRFollowupBriefingSurfacesUnwatchedHonestly(t *testing.T) {
 	st := repositorystore.New(todoTestDB(t))
 	now := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
 
-	seedTodo := func(id, title string, doneAt time.Time) {
-		t.Helper()
-		if err := st.CreateTodo(ctx, db.TodoRow{
-			ID: id, Title: title, CreatedAt: doneAt, UpdatedAt: doneAt, DoneAt: &doneAt, DoneBy: db.DoneByReview,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	seedTodo("todo_gh_unwatched", "GitHub disconnected task", now.Add(-10*time.Minute))
-	seedTodo("todo_unsupported", "Unsupported host task", now.Add(-5*time.Minute))
-	seedTodo("todo_disconnected_later", "Disconnected after poll", now.Add(-2*time.Hour))
-	seedTodo("todo_active_fresh", "Active recent task", now.Add(-30*time.Minute))
-	seedTodo("todo_active_stale", "Active silent task", now.Add(-30*time.Hour))
-	// Build Service after seeding Postgres so briefing resolves titles from freshly loaded database state.
-	s, _ := newQuietServiceOn(t, st)
-
 	const (
 		prGHUnwatched = "https://github.com/o/r/pull/201"
 		prUnsupported = "https://git.example.test/team/app/merge_requests/202"
@@ -553,6 +549,30 @@ func TestPRFollowupBriefingSurfacesUnwatchedHonestly(t *testing.T) {
 		prFresh       = "https://github.com/o/r/pull/204"
 		prStale       = "https://github.com/o/r/pull/205"
 	)
+
+	// Each to-do's PR is its delivery PR, as acceptance requires of a follow-up: a saved delivery link, or, for the
+	// host no provider reads (so no repository link parses), the stage ledger's PR.
+	seedTodo := func(id, title, pr string, doneAt time.Time) {
+		t.Helper()
+		if err := st.CreateTodo(ctx, db.TodoRow{
+			ID: id, Title: title, CreatedAt: doneAt, UpdatedAt: doneAt, DoneAt: &doneAt, DoneBy: db.DoneByReview,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if pr != prUnsupported {
+			bindDeliveryPR(t, st, id, pr)
+		}
+	}
+	seedTodo("todo_gh_unwatched", "GitHub disconnected task", prGHUnwatched, now.Add(-10*time.Minute))
+	seedTodo("todo_unsupported", "Unsupported host task", prUnsupported, now.Add(-5*time.Minute))
+	if err := st.PutSetting(ctx, reportStagesKey, map[string]todoStage{"todo_unsupported": {Stage: "review", PR: prUnsupported}}); err != nil {
+		t.Fatal(err)
+	}
+	seedTodo("todo_disconnected_later", "Disconnected after poll", prDisconn, now.Add(-2*time.Hour))
+	seedTodo("todo_active_fresh", "Active recent task", prFresh, now.Add(-30*time.Minute))
+	seedTodo("todo_active_stale", "Active silent task", prStale, now.Add(-30*time.Hour))
+	// Build Service after seeding Postgres so briefing resolves titles from freshly loaded database state.
+	s, _ := newQuietServiceOn(t, st)
 
 	unwatchedAt := now.Add(-10 * time.Minute)
 	unsupportedAt := now.Add(-5 * time.Minute)
@@ -708,6 +728,11 @@ func TestPRFollowupProviderHostUnsupportedAndRecovery(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The MR is the to-do's delivery PR, as acceptance requires of a follow-up: its URL parses as no repository link,
+	// so the stage ledger's PR carries it.
+	if err := st.PutSetting(ctx, reportStagesKey, map[string]todoStage{fupTodo: {Stage: "review", PR: acmeMR}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.UpsertPRFollowups(ctx, fupTodo, fupSup, "conv_origin", []string{acmeMR}, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -820,6 +845,7 @@ func TestPRFollowupGitLabAuthErrorRecordsHostNotConnectedAndRecovers(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
+	bindDeliveryPR(t, st, fupTodo, glMR)
 	if err := st.UpsertPRFollowups(ctx, fupTodo, fupSup, "conv_origin", []string{glMR}, t0); err != nil {
 		t.Fatal(err)
 	}
