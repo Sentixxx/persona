@@ -190,6 +190,15 @@ func (l *Layer) Mirror(ctx context.Context, to assistantwire.LarkMirror, lang i1
 	}
 	cards := answerCards(lang, s.linkNamer(ctx), turn.Answer, false, nil, foot)
 	if len(cards) > 0 {
+		if cards[0].card.Header == nil {
+			if label := strings.TrimSpace(oneLine(to.Label)); label != "" {
+				color := botcard.Blue
+				if strings.HasPrefix(strings.TrimSpace(turn.Answer), "API Error:") {
+					color = botcard.Orange
+				}
+				cards[0].card.Header = botcard.NewCard(clip(label, 50), color, "").Header
+			}
+		}
 		cards[len(cards)-1].card.AppendToLinks(s.openButton(ctx, to.MachineID, to.SessionID))
 	}
 	// Two turns that asked and answered alike still need independent keys.
@@ -395,10 +404,42 @@ func leadAndRest(md string, n int) (lead, rest string) {
 	return md, ""
 }
 
+// sanitizeAgentDoneBody strips leading single-line heading, blockquote, and GitHub alert markers from
+// single-line LastText snippets so Feishu CardKit does not render a 200-char summary as an oversized heading.
+func sanitizeAgentDoneBody(text string) string {
+	if strings.Contains(text, "\n") {
+		return text
+	}
+	s := strings.TrimSpace(text)
+	for {
+		prev := s
+		// Strip ATX heading markers (# through ###### followed by whitespace).
+		trimmed := strings.TrimLeft(s, "#")
+		if len(trimmed) < len(s) && len(s)-len(trimmed) <= 6 && (trimmed == "" || trimmed[0] == ' ' || trimmed[0] == '\t') {
+			s = strings.TrimSpace(trimmed)
+		}
+		if strings.HasPrefix(s, ">") {
+			s = strings.TrimSpace(strings.TrimPrefix(s, ">"))
+		}
+		upper := strings.ToUpper(s)
+		for _, marker := range []string{"[!NOTE]", "[!TIP]", "[!IMPORTANT]", "[!WARNING]", "[!CAUTION]"} {
+			if strings.HasPrefix(upper, marker) {
+				s = strings.TrimSpace(s[len(marker):])
+				break
+			}
+		}
+		if s == prev {
+			break
+		}
+	}
+	return s
+}
+
 // agentDoneCard is a background agent's finished card and its plain-text fallback: the push's head and text, the
 // place it ran, the session's other name (secondary, "" for none), and open (the conversation's
 // button, nil without a web address) as its one button.
 func agentDoneCard(l i18n.Lang, head, text, place, secondary string, awaitsReply bool, open botcard.Button) (*botcard.Card, string) {
+	clean := sanitizeAgentDoneBody(text)
 	title, color, tag := agentDoneState(head, awaitsReply)
 	note := func(clipped bool) string {
 		n := i18n.T(l, "assistant-feishu_cards.agent_done_note", i18n.Args{"place": place})
@@ -421,8 +462,8 @@ func agentDoneCard(l i18n.Lang, head, text, place, secondary string, awaitsReply
 		clipped bool
 	)
 	for { // a chart-laden answer can render wide: halve the body until the card fits Feishu's limit
-		body = clip(text, limit)
-		clipped = len([]rune(text)) > limit
+		body = clip(clean, limit)
+		clipped = len([]rune(clean)) > limit
 		lead, rest := leadAndRest(body, agentDoneLead)
 		card = botcard.NewCard(title, color, title).Subtitle(dotJoin(i18n.T(l, "assistant-feishu_cards.agent_done_note", i18n.Args{"place": place}), secondary)).
 			Tag(i18n.T(l, tag), color).Markdown(botcard.CardMarkdown(lead)).

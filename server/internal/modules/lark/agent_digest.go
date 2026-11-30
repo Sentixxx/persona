@@ -225,7 +225,7 @@ func agentDigestCard(l i18n.Lang, s core, ctx context.Context, entries []agentDi
 			line += " · " + botcard.EscapeMarkdown(e.place)
 		}
 		card.Markdown(line)
-		text := clip(oneLine(e.text), 240)
+		text := clip(sanitizeAgentDoneBody(oneLine(e.text)), 240)
 		if text != "" {
 			card.Markdown(botcard.CardMarkdown(text))
 		}
