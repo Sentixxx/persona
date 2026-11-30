@@ -293,6 +293,10 @@ Where the proposal and today's code leave a choice open, these cases make it; ch
   among runs in the same state the first in the list's order (the newest link first), except that every asking run is
   an ask, the oldest first. So a run that works keeps its to-do in Working while another of its runs waits
   (`working_and_waiting_runs`). A run the hub does not list reads as offline and places nothing.
+- **Superseded interruptions.** A newer linked run in a known non-error state supersedes an interruption when its
+  link or state time is strictly later. A parallel worker that finishes at or before the error leaves the
+  interruption visible. For an expired usage limit, the comparison uses the later of the run's state time and the
+  end of its reset grace period (`finished_with_a_limited_run`).
 - **A computer that does not answer** the hub's session list leaves its runs offline, and the to-do gets no Inactive
   mark (nor a `next_change_at` toward one): a run there may be working on it, as the direction tree judges no task
   stuck then.

@@ -49,7 +49,14 @@ func routeLinkedInteractions(list []Facts) {
 	tied:
 		for _, f := range list {
 			for _, s := range f.Sessions {
-				if s.MachineID == key.machine && s.SessionID == key.session && s.Todo != nil && slices.Contains(listing[key], s.Todo.ID) {
+				if s.MachineID != key.machine || s.SessionID != key.session {
+					continue
+				}
+				if s.Archived || s.IsDeleted() {
+					home = pinnedParkHome(list, id)
+					break tied
+				}
+				if s.Todo != nil && slices.Contains(listing[key], s.Todo.ID) {
 					home = s.Todo.ID
 					break tied
 				}
@@ -66,6 +73,22 @@ func routeLinkedInteractions(list []Facts) {
 		sv.Parked = &parked
 		list[i].Supervision = &sv
 	}
+}
+
+// A retired worker can show the card only on a to-do whose park pins it. Pick one such home in list order.
+func pinnedParkHome(list []Facts, id string) string {
+	for i := range list {
+		f := &list[i]
+		if parkEvidenceInteractionID(f) != id {
+			continue
+		}
+		for _, a := range f.Agents {
+			if linkedParkCard(f, a) != nil {
+				return f.ID
+			}
+		}
+	}
+	return ""
 }
 
 // Views is the view of every to-do of list at now, in the list's order: each related to the rest of the list (its

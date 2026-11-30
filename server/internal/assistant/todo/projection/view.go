@@ -303,7 +303,7 @@ func (r *reading) runAsks() (placement, bool) {
 		return p, true
 	}
 	if !r.supervised() {
-		if rn, ok := firstRun(r.runs, runInterrupted); ok {
+		if rn, ok := activeInterruptedRun(r.runs); ok {
 			p := r.at(assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonInterrupted)
 			p.Line, p.Since = line(assistantwire.TodoLineKeyInterrupted, "run", rn.title()), utc(rn.since())
 			r.withOwnAsk(&p)
@@ -625,7 +625,7 @@ func (r *reading) working() (placement, bool) {
 	// just like a supervised failed start: keep it in Working / persona_working unless the task is already settled,
 	// parked, or awaiting optional owner verification (user_check).
 	if r.supervised() && !r.settled() && reviewState(r.f) != reviewParked && reviewState(r.f) != reviewUserCheck && r.runtimeWait() == nil {
-		if rn, ok := firstRun(r.runs, runInterrupted); ok {
+		if rn, ok := activeInterruptedRun(r.runs); ok {
 			p := r.at(assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonPersonaWorking)
 			p.Line, p.Since = line(assistantwire.TodoLineKeyInterrupted, "run", rn.title()), utc(rn.since())
 			return p, true
