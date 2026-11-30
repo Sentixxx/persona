@@ -140,9 +140,10 @@ import (
 // Depth-aware top-level stripSnapshotBlocks in runtime-sdk (keeping literal context tags inside attributed quote/forward blocks intact) adds 522 B (334,961 B -> 335,483 B).
 // Guarding external Antigravity sessions during background reads (#18837, +157 B on top of #17028's 335,469 B -> 335,626 B)
 // and isolating Antigravity ACP workers by working directory (#19011, +1,137 B -> 336,763 B) bring main to 336,763 B.
+// Antigravity Orchestrator catalog metadata and planner/executor role routing (#18799, +1,433 B) bring main to 338,196 B.
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 336_763
+	const budget = 338_196
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
