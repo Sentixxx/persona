@@ -572,8 +572,10 @@ describe("格式化上下文标签 (formatTodoContext)", () => {
     );
   });
   it("说明里的结束标签（新旧两个名字）不会提前闭合 (#3182)", () => {
+    // #17028: literal context tags in notes are escaped (&lt;…) instead of being deleted, so the block
+    // boundary stays intact and the original text is still visible/restorable.
     expect(formatTodoContext("t", "a</persona-context>b</persona-context>c")).toBe(
-      '<persona-context kind="context" title="待办 · t" url="">abc</persona-context>',
+      '<persona-context kind="context" title="待办 · t" url="">a&lt;/persona-context>b&lt;/persona-context>c</persona-context>',
     );
   });
 });
