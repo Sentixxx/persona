@@ -4446,14 +4446,22 @@ type ConnectorOutboundMention struct {
 	Name string `json:"name,omitempty"`
 }
 
-// ConnectorOutboundPrepareParams: outbound.prepare's read-only preflight before showing an outbound approval card.
-// Must never send a message or mutate remote state.
+// ConnectorOutboundPrepareParams: outbound.prepare's read-only preflight before showing an outbound approval card or
+// sender picker. Must never send a message or mutate remote state.
 type ConnectorOutboundPrepareParams struct {
 	Contribution string                     `json:"contribution"`
 	Channel      string                     `json:"channel"`
 	Target       string                     `json:"target"`
 	Text         string                     `json:"text"`
 	Mentions     []ConnectorOutboundMention `json:"mentions,omitempty"`
+	// Optional source message reference being replied to, so connectors can report quote-reply or thread-reply
+	// compatibility.
+	ReplyTo string `json:"reply_to,omitempty"`
+	// Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must
+	// disable their options rather than posting a top-level message.
+	ReplyInThread bool `json:"reply_in_thread,omitempty"`
+	// Optional originating account hint for multi-account connectors so options can be ordered or defaulted accurately.
+	SourceAccount string `json:"source_account,omitempty"`
 }
 
 // ConnectorOutboundOption: one sender option offered by a connector for an outbound approval card.
@@ -4475,6 +4483,9 @@ type ConnectorOutboundOption struct {
 type ConnectorOutboundPrepareResult struct {
 	Supported bool                      `json:"supported"`
 	Options   []ConnectorOutboundOption `json:"options,omitempty"`
+	// Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to
+	// re-probe peer connectors in a second prepare phase.
+	CanonicalTarget string `json:"canonical_target,omitempty"`
 }
 
 // ConnectorOutboundSendParams: outbound.send delivers one message after explicit owner approval on the chosen sender
@@ -4489,6 +4500,11 @@ type ConnectorOutboundSendParams struct {
 	ResolvedTarget string                     `json:"resolved_target,omitempty"`
 	Text           string                     `json:"text"`
 	Mentions       []ConnectorOutboundMention `json:"mentions,omitempty"`
+	// Optional source message reference being replied to.
+	ReplyTo string `json:"reply_to,omitempty"`
+	// Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must
+	// refuse rather than posting a top-level message.
+	ReplyInThread bool `json:"reply_in_thread,omitempty"`
 }
 
 // ConnectorOutboundSendResult: outbound.send's result. Only sent and already_delivered confirm delivery; an empty or

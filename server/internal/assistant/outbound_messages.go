@@ -695,14 +695,18 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 				// sendID (machine, session, idempotency_key) so retrying under a different
 				// sender or across standing-grant / prepare-fallback transitions can never
 				// double-send or bypass SendStateUnknown.
-				already, sendErr = s.auditedOutboundMessage(applyCtx, chosen.Connector, in.Target, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
+				dispatchTarget := chosen.DispatchTarget
+				if dispatchTarget == "" {
+					dispatchTarget = in.Target
+				}
+				already, sendErr = s.auditedOutboundMessage(applyCtx, chosen.Connector, dispatchTarget, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
 					var out assistantwire.InboxOutboundSendResult
 					if callErr := s.appCall(applyCtx, AppInbox, assistantwire.InboxOutboundSend, assistantwire.InboxOutboundSendParams{
 						Connector:      chosen.Connector,
 						OptionKey:      chosen.OptionKey,
 						RequestKey:     sendID,
 						Channel:        in.Channel,
-						Target:         in.Target,
+						Target:         dispatchTarget,
 						ResolvedTarget: chosen.ResolvedTarget,
 						Text:           sendText,
 						Mentions:       survivingMentions,

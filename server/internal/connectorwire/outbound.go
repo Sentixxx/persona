@@ -34,20 +34,26 @@ const (
 )
 
 // OutboundPrepare asks a connector for read-only sender options before an
-// outbound approval card is shown. Implementations must never send a message or
-// mutate remote state.
+// outbound approval card or sender picker is shown. Implementations must never
+// send a message or mutate remote state.
 type OutboundPrepare struct {
-	Channel  string            `json:"channel"`
-	Target   string            `json:"target"`
-	Text     string            `json:"text"`
-	Mentions []OutboundMention `json:"mentions,omitempty"`
+	Channel       string            `json:"channel"`
+	Target        string            `json:"target"`
+	Text          string            `json:"text"`
+	Mentions      []OutboundMention `json:"mentions,omitempty"`
+	ReplyTo       string            `json:"reply_to,omitempty"`
+	ReplyInThread bool              `json:"reply_in_thread,omitempty"`
+	SourceAccount string            `json:"source_account,omitempty"`
 }
 
 // OutboundPrepareResult is PrepareOutbound's answer. Supported false tells the
-// hub this connector does not handle the requested channel.
+// hub this connector does not handle the requested channel. CanonicalTarget is
+// an optional shared conversation target resolved from a connector-private
+// target alias so the hub can re-probe peer connectors in a second phase.
 type OutboundPrepareResult struct {
-	Supported bool             `json:"supported"`
-	Options   []OutboundOption `json:"options,omitempty"`
+	Supported       bool             `json:"supported"`
+	Options         []OutboundOption `json:"options,omitempty"`
+	CanonicalTarget string           `json:"canonical_target,omitempty"`
 }
 
 // OutboundSend delivers one owner-approved outbound message through the chosen
@@ -60,6 +66,8 @@ type OutboundSend struct {
 	ResolvedTarget string            `json:"resolved_target,omitempty"`
 	Text           string            `json:"text"`
 	Mentions       []OutboundMention `json:"mentions,omitempty"`
+	ReplyTo        string            `json:"reply_to,omitempty"`
+	ReplyInThread  bool              `json:"reply_in_thread,omitempty"`
 }
 
 // OutboundSendResult is SendOutbound's honest outcome. Only OutboundOutcomeSent

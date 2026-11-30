@@ -365,6 +365,14 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 		if a.DefaultIdentity.Valid() {
 			prepCtx = connectorwire.WithPreferredOutboundIdentity(prepCtx, a.DefaultIdentity)
 		}
+		type phase1Entry struct {
+			conn      connector.Connector
+			sender    connector.OutboundSender
+			canonical string
+			options   []assistantwire.InboxOutboundOption
+			supported bool
+		}
+		var entries []phase1Entry
 		for _, c := range in.conns {
 			s, ok := connector.OutboundSenderOf(c)
 			if !ok {
@@ -372,12 +380,14 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 			}
 			pr, perr := s.PrepareOutbound(prepCtx, connectorwire.OutboundPrepare{
 				Channel: channel, Target: a.Target, Text: a.Text, Mentions: a.Mentions,
+				ReplyTo: a.ReplyTo, ReplyInThread: a.ReplyInThread, SourceAccount: a.SourceAccount,
 			})
 			if perr != nil || !pr.Supported {
 				continue
 			}
+			var opts []assistantwire.InboxOutboundOption
 			for _, opt := range pr.Options {
-				res.Options = append(res.Options, assistantwire.InboxOutboundOption{
+				opts = append(opts, assistantwire.InboxOutboundOption{
 					Key:               proto.SenderKey(c.ID() + ":" + opt.OptionKey),
 					Connector:         c.ID(),
 					OptionKey:         opt.OptionKey,
@@ -385,6 +395,7 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 					Detail:            opt.Detail,
 					Identity:          opt.Identity,
 					ChatScope:         opt.ChatScope,
+					DispatchTarget:    a.Target,
 					ResolvedTarget:    opt.ResolvedTarget,
 					ResolvedName:      opt.ResolvedName,
 					Disabled:          opt.Disabled,
@@ -392,6 +403,64 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 					Hint:              opt.Hint,
 				})
 			}
+			entries = append(entries, phase1Entry{
+				conn: c, sender: s, canonical: strings.TrimSpace(pr.CanonicalTarget), options: opts, supported: true,
+			})
+		}
+		canonical := ""
+		conflict := false
+		for _, e := range entries {
+			if e.canonical == "" {
+				continue
+			}
+			if canonical == "" {
+				canonical = e.canonical
+			} else if canonical != e.canonical {
+				conflict = true
+				break
+			}
+		}
+		if !conflict && canonical != "" && canonical != a.Target {
+			for i := range entries {
+				hasResolved := false
+				for _, opt := range entries[i].options {
+					if !opt.Disabled || opt.ResolvedTarget != "" {
+						hasResolved = true
+						break
+					}
+				}
+				if entries[i].canonical != "" || hasResolved {
+					continue
+				}
+				pr2, perr2 := entries[i].sender.PrepareOutbound(prepCtx, connectorwire.OutboundPrepare{
+					Channel: channel, Target: canonical, Text: a.Text, Mentions: a.Mentions,
+				})
+				if perr2 != nil || !pr2.Supported {
+					continue
+				}
+				var opts2 []assistantwire.InboxOutboundOption
+				for _, opt := range pr2.Options {
+					opts2 = append(opts2, assistantwire.InboxOutboundOption{
+						Key:               proto.SenderKey(entries[i].conn.ID() + ":" + opt.OptionKey),
+						Connector:         entries[i].conn.ID(),
+						OptionKey:         opt.OptionKey,
+						Label:             opt.Label,
+						Detail:            opt.Detail,
+						Identity:          opt.Identity,
+						ChatScope:         opt.ChatScope,
+						DispatchTarget:    canonical,
+						ResolvedTarget:    opt.ResolvedTarget,
+						ResolvedName:      opt.ResolvedName,
+						Disabled:          opt.Disabled,
+						UnavailableReason: opt.UnavailableReason,
+						Hint:              opt.Hint,
+					})
+				}
+				entries[i].options = opts2
+			}
+		}
+		for _, e := range entries {
+			res.Options = append(res.Options, e.options...)
 		}
 		out = res
 	case assistantwire.InboxOutboundSend:

@@ -23,19 +23,19 @@ var _ connector.OutboundSender = (*Conn)(nil)
 const outboundReasonMost = 240
 
 // PrepareOutbound asks the program for its read-only sender options before an
-// outbound approval card is shown.
+// outbound approval card or sender picker is shown.
 func (c *Conn) PrepareOutbound(ctx context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
 	if !c.Manifest().Has(connector.CapOutboundSend) {
 		return connector.OutboundPrepareResult{Supported: false}, nil
+	}
+	if err := serve.SanitizeOutboundPrepareParams(&req); err != nil {
+		return connector.OutboundPrepareResult{}, err
 	}
 	var out serve.OutboundPrepareResult
 	if err := c.call(ctx, serve.MOutboundPrepare, req, &out); err != nil {
 		return connector.OutboundPrepareResult{}, outboundPrepareError(c.cfg.Name, err)
 	}
-	if !out.Supported {
-		return connector.OutboundPrepareResult{Supported: false}, nil
-	}
-	return out, nil
+	return serve.SanitizeOutboundPrepareResult(out), nil
 }
 
 // SendOutbound asks the program to deliver one owner-approved message via the
@@ -46,6 +46,12 @@ func (c *Conn) SendOutbound(ctx context.Context, req connector.OutboundSend) (co
 		return connector.OutboundSendResult{
 			Outcome: connector.OutboundOutcomeUnavailable,
 			Reason:  c.cfg.Name + " does not support outbound sending",
+		}, nil
+	}
+	if err := serve.SanitizeOutboundSendParams(&req); err != nil {
+		return connector.OutboundSendResult{
+			Outcome: connector.OutboundOutcomeRefused,
+			Reason:  err.Error(),
 		}, nil
 	}
 	var out serve.OutboundSendResult

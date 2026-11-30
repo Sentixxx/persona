@@ -1029,3 +1029,110 @@ func TestNonSenderResolutionPathsRejectSelectedSenderWithoutSideEffects(t *testi
 		}
 	})
 }
+
+func TestMessageSendForwardsPhase2DispatchTarget(t *testing.T) {
+	h, st, _, _ := outboundTestHub(t)
+
+	var (
+		gotSendTarget string
+		gotSendRes    string
+	)
+	resolver := &stubSenderConnector{
+		id: "larkcli", name: "Lark via lark-cli",
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			return connector.OutboundPrepareResult{
+				Supported:       true,
+				CanonicalTarget: "oc_example_canonical_group",
+				Options: []connector.OutboundOption{{
+					OptionKey:      "bot",
+					Label:          "Bot (lark-cli)",
+					Identity:       connector.OutboundIdentityBot,
+					ChatScope:      connector.OutboundChatScopeGroup,
+					ResolvedTarget: req.Target,
+					ResolvedName:   "Original Group",
+				}},
+			}, nil
+		},
+	}
+	phase2Peer := &stubSenderConnector{
+		id: "peerplug", name: "Phase 2 Peer",
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			if req.Target != "oc_example_canonical_group" {
+				return connector.OutboundPrepareResult{
+					Supported: true,
+					Options: []connector.OutboundOption{{
+						OptionKey:         "user",
+						Label:             "Me (Peer)",
+						Identity:          connector.OutboundIdentityUser,
+						Disabled:          true,
+						UnavailableReason: "needs canonical target",
+					}},
+				}, nil
+			}
+			return connector.OutboundPrepareResult{
+				Supported: true,
+				Options: []connector.OutboundOption{{
+					OptionKey:      "user",
+					Label:          "Me (Peer)",
+					Identity:       connector.OutboundIdentityUser,
+					ChatScope:      connector.OutboundChatScopeGroup,
+					ResolvedTarget: "feed_canonical_77",
+					ResolvedName:   "Canonical Group",
+				}},
+			}, nil
+		},
+		sendFn: func(_ context.Context, req connector.OutboundSend) (connector.OutboundSendResult, error) {
+			gotSendTarget = req.Target
+			gotSendRes = req.ResolvedTarget
+			return connector.OutboundSendResult{
+				Outcome:      connector.OutboundOutcomeSent,
+				MessageRef:   "om_phase2_sent_1",
+				RecallAction: "outbound_send",
+				Target:       map[string]string{"conversation": req.ResolvedTarget},
+			}, nil
+		},
+	}
+	h.in.conns = []connector.Connector{resolver, phase2Peer}
+
+	done := make(chan struct {
+		out string
+		err error
+	}, 1)
+	go func() {
+		out, err := h.runTool(context.Background(), "server", "s1", "message_send",
+			json.RawMessage(`{"channel":"larkcli","target":"oc_example_alias_group","text":"Dispatch via phase 2","idempotency_key":"phase2-dispatch-1"}`))
+		done <- struct {
+			out string
+			err error
+		}{out, err}
+	}()
+
+	card, ok := awaitCard(h.Service)
+	if !ok {
+		t.Fatal("missing approval card")
+	}
+	yes := true
+	if err := h.resolve(card.ID, proto.Resolution{Allow: &yes, SelectedSender: "peerplug:user"}); err != nil {
+		t.Fatalf("resolve phase-2 peer: %v", err)
+	}
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("message_send failed: %v (out=%q)", res.err, res.out)
+	}
+	if gotSendTarget != "oc_example_canonical_group" || gotSendRes != "feed_canonical_77" {
+		t.Fatalf("phase-2 dispatch sent Target=%q ResolvedTarget=%q, want oc_example_canonical_group / feed_canonical_77",
+			gotSendTarget, gotSendRes)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.audit) != 1 {
+		t.Fatalf("sent_as_user rows = %d, want 1", len(st.audit))
+	}
+	var ledgerTarget map[string]string
+	if err := json.Unmarshal(st.audit[0].Target, &ledgerTarget); err != nil {
+		t.Fatal(err)
+	}
+	if ledgerTarget["chat"] != "oc_example_canonical_group" {
+		t.Fatalf("ledger target.chat = %q, want oc_example_canonical_group", ledgerTarget["chat"])
+	}
+}

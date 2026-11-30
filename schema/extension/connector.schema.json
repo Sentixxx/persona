@@ -652,14 +652,17 @@
       "required": ["ref"]
     },
     "ConnectorOutboundPrepareParams": {
-      "description": "outbound.prepare's read-only preflight before showing an outbound approval card. Must never send a message or mutate remote state.",
+      "description": "outbound.prepare's read-only preflight before showing an outbound approval card or sender picker. Must never send a message or mutate remote state.",
       "type": "object",
       "properties": {
         "contribution": {"type": "string"},
         "channel": {"type": "string", "minLength": 1, "maxLength": 64},
         "target": {"type": "string", "minLength": 1, "maxLength": 256},
         "text": {"type": "string", "maxLength": 16384},
-        "mentions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ConnectorOutboundMention"}}
+        "mentions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ConnectorOutboundMention"}},
+        "reply_to": {"type": "string", "maxLength": 256, "description": "Optional source message reference being replied to, so connectors can report quote-reply or thread-reply compatibility."},
+        "reply_in_thread": {"type": "boolean", "description": "Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must disable their options rather than posting a top-level message."},
+        "source_account": {"type": "string", "maxLength": 128, "description": "Optional originating account hint for multi-account connectors so options can be ordered or defaulted accurately."}
       },
       "required": ["contribution", "channel", "target", "text"]
     },
@@ -685,7 +688,8 @@
       "type": "object",
       "properties": {
         "supported": {"type": "boolean"},
-        "options": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/ConnectorOutboundOption"}}
+        "options": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/ConnectorOutboundOption"}},
+        "canonical_target": {"type": "string", "maxLength": 256, "description": "Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to re-probe peer connectors in a second prepare phase."}
       },
       "required": ["supported"]
     },
@@ -700,7 +704,9 @@
         "target": {"type": "string", "minLength": 1, "maxLength": 256},
         "resolved_target": {"type": "string", "maxLength": 256},
         "text": {"type": "string", "minLength": 1, "maxLength": 16384},
-        "mentions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ConnectorOutboundMention"}}
+        "mentions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ConnectorOutboundMention"}},
+        "reply_to": {"type": "string", "maxLength": 256, "description": "Optional source message reference being replied to."},
+        "reply_in_thread": {"type": "boolean", "description": "Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must refuse rather than posting a top-level message."}
       },
       "required": ["contribution", "request_key", "option_key", "channel", "target", "text"]
     },

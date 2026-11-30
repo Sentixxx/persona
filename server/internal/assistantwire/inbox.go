@@ -186,18 +186,23 @@ type InboxChatTitleResult struct {
 }
 
 // InboxOutboundPrepareParams asks the extension manager to prepare outbound
-// sender options across enabled CapOutboundSend connectors before showing a
-// manual message_send approval card.
+// sender options across enabled CapOutboundSend connectors before showing an
+// outbound approval card or sender picker.
 type InboxOutboundPrepareParams struct {
 	Channel         string                          `json:"channel"`
 	Target          string                          `json:"target"`
 	Text            string                          `json:"text"`
 	Mentions        []connectorwire.OutboundMention `json:"mentions,omitempty"`
 	DefaultIdentity connectorwire.OutboundIdentity  `json:"default_identity,omitempty"`
+	ReplyTo         string                          `json:"reply_to,omitempty"`
+	ReplyInThread   bool                            `json:"reply_in_thread,omitempty"`
+	SourceAccount   string                          `json:"source_account,omitempty"`
 }
 
 // InboxOutboundOption is one connector-qualified, sanitized sender option
-// returned by InboxOutboundPrepare.
+// returned by InboxOutboundPrepare. DispatchTarget is server-internal metadata
+// binding the option to the exact target that prepared it (either the original
+// target or a phase-2 canonical_target) and must never be trusted from clients.
 type InboxOutboundOption struct {
 	Key               proto.SenderKey                 `json:"key"`
 	Connector         string                          `json:"connector"`
@@ -206,6 +211,7 @@ type InboxOutboundOption struct {
 	Detail            string                          `json:"detail,omitempty"`
 	Identity          connectorwire.OutboundIdentity  `json:"identity"`
 	ChatScope         connectorwire.OutboundChatScope `json:"chat_scope,omitempty"`
+	DispatchTarget    string                          `json:"dispatch_target,omitempty"`
 	ResolvedTarget    string                          `json:"resolved_target,omitempty"`
 	ResolvedName      string                          `json:"resolved_name,omitempty"`
 	Disabled          bool                            `json:"disabled,omitempty"`
@@ -230,6 +236,8 @@ type InboxOutboundSendParams struct {
 	ResolvedTarget string                          `json:"resolved_target,omitempty"`
 	Text           string                          `json:"text"`
 	Mentions       []connectorwire.OutboundMention `json:"mentions,omitempty"`
+	ReplyTo        string                          `json:"reply_to,omitempty"`
+	ReplyInThread  bool                            `json:"reply_in_thread,omitempty"`
 }
 
 // InboxOutboundSendResult carries the single-channel delivery outcome and

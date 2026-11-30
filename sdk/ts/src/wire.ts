@@ -4785,8 +4785,8 @@ export interface ConnectorOutboundMention {
 }
 
 /**
- * outbound.prepare's read-only preflight before showing an outbound approval card. Must never send a message or
- * mutate remote state.
+ * outbound.prepare's read-only preflight before showing an outbound approval card or sender picker. Must never send a
+ * message or mutate remote state.
  */
 export interface ConnectorOutboundPrepareParams {
   contribution: string;
@@ -4794,6 +4794,20 @@ export interface ConnectorOutboundPrepareParams {
   target: string;
   text: string;
   mentions?: ConnectorOutboundMention[];
+  /**
+   * Optional source message reference being replied to, so connectors can report quote-reply or thread-reply
+   * compatibility.
+   */
+  reply_to?: string;
+  /**
+   * Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must
+   * disable their options rather than posting a top-level message.
+   */
+  reply_in_thread?: boolean;
+  /**
+   * Optional originating account hint for multi-account connectors so options can be ordered or defaulted accurately.
+   */
+  source_account?: string;
 }
 
 /**
@@ -4819,6 +4833,11 @@ export interface ConnectorOutboundOption {
 export interface ConnectorOutboundPrepareResult {
   supported: boolean;
   options?: ConnectorOutboundOption[];
+  /**
+   * Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to
+   * re-probe peer connectors in a second prepare phase.
+   */
+  canonical_target?: string;
 }
 
 /**
@@ -4835,6 +4854,13 @@ export interface ConnectorOutboundSendParams {
   resolved_target?: string;
   text: string;
   mentions?: ConnectorOutboundMention[];
+  /** Optional source message reference being replied to. */
+  reply_to?: string;
+  /**
+   * Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must
+   * refuse rather than posting a top-level message.
+   */
+  reply_in_thread?: boolean;
 }
 
 /**
