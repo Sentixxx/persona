@@ -184,20 +184,28 @@ func (s core) divertAnswer(ctx context.Context, kind assistantwire.NoticeKind, c
 // Mirror lays out and sends a turn that ended without being asked for in Feishu.
 func (l *Layer) Mirror(ctx context.Context, to assistantwire.LarkMirror, lang i18n.Lang, turn assistantwire.LarkMirrorTurn) {
 	s := l.chat()
-	foot := to.Label
+	label := strings.TrimSpace(oneLine(to.Label))
+	// The "asked elsewhere" note is part of the turn context and always stays in the footer. The source label is
+	// different: when the answer has no heading we synthesize the card header from it below, so it must not also be
+	// rendered as the trailing grey note (the same string would appear twice on the card). When the answer already
+	// carries an H1 header the label remains the source attribution in the footer, as before.
+	foot := ""
 	if turn.Asked != "" && to.Main {
-		foot = i18n.T(lang, "assistant-feishu_cards.asked_elsewhere", i18n.Args{"asked": turn.Question}) + "\n" + foot
+		foot = i18n.T(lang, "assistant-feishu_cards.asked_elsewhere", i18n.Args{"asked": turn.Question})
 	}
 	cards := answerCards(lang, s.linkNamer(ctx), turn.Answer, false, nil, foot)
 	if len(cards) > 0 {
-		if cards[0].card.Header == nil {
-			if label := strings.TrimSpace(oneLine(to.Label)); label != "" {
-				color := botcard.Blue
-				if strings.HasPrefix(strings.TrimSpace(turn.Answer), "API Error:") {
-					color = botcard.Orange
-				}
-				cards[0].card.Header = botcard.NewCard(clip(label, 50), color, "").Header
+		labelAsHeader := false
+		if cards[0].card.Header == nil && label != "" {
+			color := botcard.Blue
+			if strings.HasPrefix(strings.TrimSpace(turn.Answer), "API Error:") {
+				color = botcard.Orange
 			}
+			cards[0].card.Header = botcard.NewCard(clip(label, 50), color, "").Header
+			labelAsHeader = true
+		}
+		if label != "" && !labelAsHeader {
+			cards[len(cards)-1].card.Note(label)
 		}
 		cards[len(cards)-1].card.AppendToLinks(s.openButton(ctx, to.MachineID, to.SessionID))
 	}

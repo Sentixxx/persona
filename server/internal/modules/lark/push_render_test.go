@@ -69,32 +69,36 @@ func TestAgentDigestCardSanitizesSingleLineHeading(t *testing.T) {
 
 func TestMirrorAddsFallbackHeaderWhenMissing(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		label        string
-		answer       string
-		wantTitle    string
-		wantTemplate string
+		name          string
+		label         string
+		answer        string
+		wantTitle     string
+		wantTemplate  string
+		wantLabelNote bool
 	}{
 		{
-			name:         "h2 briefing gets blue label header",
-			label:        "Daily Check",
-			answer:       "## Status\nAll systems healthy.",
-			wantTitle:    "Daily Check",
-			wantTemplate: botcard.Blue,
+			name:          "h2 briefing gets blue label header and no duplicate label note",
+			label:         "Daily Check",
+			answer:        "## Status\nAll systems healthy.",
+			wantTitle:     "Daily Check",
+			wantTemplate:  botcard.Blue,
+			wantLabelNote: false,
 		},
 		{
-			name:         "api error gets orange header",
-			label:        "Health Watch",
-			answer:       "API Error: Connection dropped (ECONNRESET)",
-			wantTitle:    "Health Watch",
-			wantTemplate: botcard.Orange,
+			name:          "api error gets orange header and no duplicate label note",
+			label:         "Health Watch",
+			answer:        "API Error: Connection dropped (ECONNRESET)",
+			wantTitle:     "Health Watch",
+			wantTemplate:  botcard.Orange,
+			wantLabelNote: false,
 		},
 		{
-			name:         "existing h1 header preserved",
-			label:        "Daily Check",
-			answer:       "# Explicit Title\nBody.",
-			wantTitle:    "Explicit Title",
-			wantTemplate: botcard.Blue,
+			name:          "existing h1 header preserved and label stays as footer note",
+			label:         "Daily Check",
+			answer:        "# Explicit Title\nBody.",
+			wantTitle:     "Explicit Title",
+			wantTemplate:  botcard.Blue,
+			wantLabelNote: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,6 +126,28 @@ func TestMirrorAddsFallbackHeaderWhenMissing(t *testing.T) {
 			}
 			if got.Header.Title.Content != tc.wantTitle || got.Header.Template != tc.wantTemplate {
 				t.Fatalf("header = (%q, %q), want (%q, %q)", got.Header.Title.Content, got.Header.Template, tc.wantTitle, tc.wantTemplate)
+			}
+			var notes []string
+			for _, el := range got.Body.Elements {
+				m, ok := el.(map[string]any)
+				if !ok || m["tag"] != "div" {
+					continue
+				}
+				txt, _ := m["text"].(map[string]any)
+				if txt != nil && txt["text_size"] == "notation" {
+					if content, ok := txt["content"].(string); ok {
+						notes = append(notes, content)
+					}
+				}
+			}
+			hasLabelNote := false
+			for _, n := range notes {
+				if n == tc.label {
+					hasLabelNote = true
+				}
+			}
+			if hasLabelNote != tc.wantLabelNote {
+				t.Fatalf("label %q as grey note present=%v, want %v; notes=%v\ncard=%s", tc.label, hasLabelNote, tc.wantLabelNote, notes, raw)
 			}
 		})
 	}
