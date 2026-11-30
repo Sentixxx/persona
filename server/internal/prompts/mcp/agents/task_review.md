@@ -21,7 +21,7 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
     },
     "findings_review": {
       "type": "object",
-      "description": "verdict=findings: omit to read; supply the displayed version to confirm and record dispositions without moving task state.",
+      "description": "verdict=findings: omit to read; pass displayed version to confirm dispositions without moving task state.",
       "required": ["version"],
       "properties": {
         "version": {"type":"integer","minimum":1},
@@ -32,12 +32,12 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
             "required":["id"],
             "properties": {
               "id":{"type":"string"},
-              "follow_up_todo_id":{"type":"string","description":"Single supervised to-do for the exact next action in done_when (legacy)."},
-              "follow_up_todo_ids":{"type":"array","items":{"type":"string"},"description":"Supervised to-dos splitting the next action; bind via part_of, done_when, or explicit next-action reference in title/notes. Exclusive with follow_up_todo_id."},
+              "follow_up_todo_id":{"type":"string","description":"Single supervised to-do with next action in done_when (legacy)."},
+              "follow_up_todo_ids":{"type":"array","items":{"type":"string"},"description":"To-dos splitting next action; bind via part_of, done_when, or explicit title/notes ref. Exclusive with follow_up_todo_id."},
               "needs_user_todo_id":{"type":"string","description":"Child to-do whose needs_user card reason is the exact next action."},
               "wait_target":{"type":"string","description":"May match one park evidence target."},
-              "done_evidence":{"type":"string","description":"Resolution evidence; the exact next action must be in done_when or a completed bound follow-up. Becomes the supervisor check."},
-              "owner_drop_decision_id":{"type":"string","description":"Owner's manual 'Drop investigation finding <id>?' decision with reason."}
+              "done_evidence":{"type":"string","description":"Resolution proof (next action in done_when or completed bound follow-up); becomes supervisor check."},
+              "owner_drop_decision_id":{"type":"string","description":"Owner's manual 'Drop investigation finding <id>?' decision + reason."}
             }
           }
         }
@@ -46,7 +46,7 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
     "rework_kind": {
       "type": "string",
       "enum": ["external_input", "substantive_new", "repeated_error", "low_roi_edge"],
-      "description": "rework, optional: external_input (external review/conflict/owner input; skips 2-round stalled cap), substantive_new (prior gap fixed, new defect found; resets stalled cap), repeated_error/low_roi_edge (default when omitted; cap 2 stalled, 10 total)"
+      "description": "rework: external_input (review/conflict/owner; skips 2-stalled cap), substantive_new (prior fixed, new defect; resets stalled cap), repeated_error/low_roi_edge (default; cap 2 stalled, 10 total)"
     },
     "checks": {
       "type": "array",
@@ -54,12 +54,12 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
         "type": "object",
         "required": ["criterion", "met"],
         "properties": {
-          "criterion": {"type": "string", "description": "one done_when criterion (or what the task was for, when it had none)"},
+          "criterion": {"type": "string", "description": "one done_when criterion (or task goal if none)"},
           "met": {"type": "boolean"},
-          "evidence": {"type": "string", "description": "proof it is met (link, command output), or what is missing"}
+          "evidence": {"type": "string", "description": "proof met (link, output) or gap"}
         }
       },
-      "description": "each criterion with evidence/gap; updates state, evidence, time, and supervisor. Omitted entries keep progress"
+      "description": "criteria with evidence/gap; updates state/evidence/time/supervisor. Omitted keep progress"
     },
     "note": {
       "type": "string",
@@ -77,11 +77,11 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "parked (required): someone_else (person acts/answers), external_event (outside event), or date. Owner decisions use needs_user; legacy owner_priority parks stay readable"
+      "description": "parked (req): someone_else (person acts/replies), external_event, or date. Owner decisions use needs_user (legacy owner_priority stays readable)"
     },
     "until": {
       "type": "string",
-      "description": "parked, optional: duration (\"3d\", \"36h\", \"90m\") or RFC 3339 time, 1m–30d ahead; default 24h. waiting_on=date requires explicit RFC 3339"
+      "description": "parked: duration (\"3d\",\"36h\",\"90m\") or RFC 3339, 1m–30d; default 24h. date requires RFC 3339"
     },
     "link": {
       "type": "string",
@@ -94,7 +94,7 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
     "why_owner": {
       "type": "string",
       "enum": ["irreversible", "visible_to_others", "priority", "acceptance", "only_owner_knows"],
-      "description": "needs_user (required): irreversible (delete/prod write/spend), visible_to_others (external message/comment/review), priority (whether/order), acceptance (visual check), only_owner_knows (private fact); decide anything else yourself"
+      "description": "needs_user (req): irreversible (delete/prod/spend), visible_to_others (external msg/comment/review), priority (whether/order), acceptance (visual), only_owner_knows (private fact); else decide yourself"
     },
     "options": {
       "type": "array",
@@ -120,17 +120,17 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
     },
     "can_wait": {
       "type": "boolean",
-      "description": "needs_user, optional: defer to next daily briefing (low cost, nobody blocked today, no deadline <12h); no push/card, listed in Needs you. Ignored for irreversible/visible_to_others, deadline <12h, reversible=false, or no briefing with facts due within 24h and >=12h before deadline; default false"
+      "description": "needs_user: defer to next briefing (low cost, none blocked today, no deadline <12h); no push/card, in Needs you. Ignored if irreversible/visible_to_others, deadline <12h, reversible=false, or no facts briefing within 24h & >=12h before deadline; default false"
     },
     "deadline": {
       "type": "string",
-      "description": "needs_user, optional: how long the decision waits, duration (\"4h\") or RFC 3339 time, 1m–30d ahead; needs reversible. Default 24h reversible; none for why_owner irreversible/visible_to_others"
+      "description": "needs_user: wait duration (\"4h\") or RFC 3339, 1m–30d; needs reversible. Default 24h reversible; none for irreversible/visible_to_others"
     },
     "also_done": {
       "type": "array",
       "maxItems": 6,
       "items": {"type": "string"},
-      "description": "accepted, optional: what was done beyond the task's brief (one line each); the task's page lists it after the criteria"
+      "description": "accepted: extra work beyond brief (one line each), listed after criteria"
     },
     "withdraw_needs_user": {
       "type": "boolean",
@@ -151,7 +151,7 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
     },
     "reversible": {
       "type": "boolean",
-      "description": "with deadline: whether taking recommend can be undone; false for delete/external send/spend/prod change (never auto-taken; required false for irreversible/visible_to_others)"
+      "description": "with deadline: whether recommend is undoable; false for delete/external/spend/prod (never auto-taken; required false for irreversible/visible_to_others)"
     },
     "evidence": {
       "type": "object",
@@ -162,19 +162,19 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
           "enum": ["person_reply", "merge_review", "external_event", "date"],
           "description": "External wait kind"
         },
-        "target": {"type": "string", "maxLength": 200, "description": "The person or external object"},
-        "wake": {"type": "string", "maxLength": 600, "description": "Observable change that ends the wait"},
-        "next_actor": {"type": "string", "enum": ["external", "owner"], "description": "external: third party, system or time, without a prior owner step. owner: use needs_user"},
-        "url": {"type": "string", "maxLength": 2000, "description": "Required for merge_review (ready PR/MR) and external_event unless deploy_contains is given"},
-        "interaction_id": {"type": "string", "maxLength": 200, "description": "external_event only. This worker's exact pending owner request ID from agents_list. Shows the existing request"},
+        "target": {"type": "string", "maxLength": 200, "description": "Person or external object"},
+        "wake": {"type": "string", "maxLength": 600, "description": "Observable change ending wait"},
+        "next_actor": {"type": "string", "enum": ["external", "owner"], "description": "external: third party/system/time, no prior owner step; owner: use needs_user"},
+        "url": {"type": "string", "maxLength": 2000, "description": "Required for merge_review (ready PR/MR); external_event unless deploy_contains"},
+        "interaction_id": {"type": "string", "maxLength": 200, "description": "external_event only: this worker's pending owner request ID from agents_list"},
         "pr_event": {
           "type": "string",
           "enum": ["merged", "terminal", "terminal_or_review"],
-          "description": "GitHub PR waits only. merged waits for this exact PR to merge, independent of other deliveries. external_event can also use terminal for merge or close, or terminal_or_review to include new submitted reviews"
+          "description": "GitHub PR only: merged (this PR merges), external_event also terminal (merge/close) or terminal_or_review (+new reviews)"
         },
         "deploy_contains": {
           "type": "object",
-          "description": "external_event only, in place of url. The hub wakes you when its serving build is proven to contain this commit.",
+          "description": "external_event only, replacing url; wakes when serving build contains commit",
           "required": ["environment", "repository", "commit"],
           "properties": {
             "environment": {"type": "string", "enum": ["local_hub"]},
@@ -187,15 +187,15 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
           "required": ["channel", "url", "sender", "sent_at", "request", "status"],
           "properties": {
             "channel": {"type": "string", "maxLength": 100},
-            "url": {"type": "string", "maxLength": 2000, "description": "sent-message/receipt link, not a channel homepage"},
+            "url": {"type": "string", "maxLength": 2000, "description": "sent-message/receipt URL, not channel homepage"},
             "sender": {"type": "string", "maxLength": 200},
-            "sent_at": {"type": "string", "format": "date-time", "description": "actual sent time; not in the future"},
+            "sent_at": {"type": "string", "format": "date-time", "description": "actual sent time, not future"},
             "request": {"type": "string", "maxLength": 600},
             "status": {"type": "string", "enum": ["sent"]}
           },
-          "description": "Sent request, required for person_reply and merge_review"
+          "description": "Sent request; required for person_reply/merge_review"
         },
-        "ready": {"type": "boolean", "enum": [true], "description": "merge_review only. The PR/MR is ready for the reviewer"},
+        "ready": {"type": "boolean", "enum": [true], "description": "merge_review only: PR/MR ready for review"},
         "reply": {
           "type": "object",
           "required": ["source", "brand", "app_id", "account_open_id", "person_open_id", "chat_id", "thread_id", "request_message_id"],
@@ -209,10 +209,10 @@ A non-main reviewer of another supervisor's task may only accept/cancel; send ga
             "thread_id": {"type": "string", "description": "provider topic ID, not root-message ID"},
             "request_message_id": {"type": "string"}
           },
-          "description": "person_reply: exact IDs from a configured lark-cli reader, never names. contact.url must be the sent request's matching topic AppLink. A verified reply asks the current supervisor to review, not direct Agent delivery"
+          "description": "person_reply: exact IDs from configured lark-cli reader (never names); contact.url must match topic AppLink. Verified reply requests supervisor review, not direct Agent delivery"
         }
       },
-      "description": "Required for parked. Inspect the source. recorded_by is output only. Missing legacy evidence is unverified"
+      "description": "Required for parked; inspect source. recorded_by is output-only; missing legacy evidence is unverified"
     }
   }
 }

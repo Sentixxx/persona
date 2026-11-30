@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -752,6 +753,34 @@ func TestTodoAfterReadyRepoStoreUnavailableFailsClosedAndRetriesAfterRecovery(t 
 		waitFor(t, "wake after store recovery", func() bool { return len(sendsToConversation(f, "conv1")) == 1 })
 		if msg := sendsToConversation(f, "conv1")[0]; !strings.Contains(msg, dep.ID) || !strings.Contains(msg, pr1) {
 			t.Fatalf("unexpected recovery wake:\n%s", msg)
+		}
+	})
+
+	t.Run("store_unavailable keeps stage PR write while deferring runtime delivery refresh", func(t *testing.T) {
+		repoStore := &todoReadyRepoStore{
+			memStore: &memStore{},
+			repos:    map[string]repository.TaskSet{},
+			err:      repository.Problem("store_unavailable"),
+		}
+		s, _ := newTodoReadyService(t, repoStore)
+		ctx := context.Background()
+
+		task, err := s.createPlainTodo(ctx, "Runtime task during repo outage", "", db.TodoEdit{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repoStore.PutSetting(ctx, reportStagesKey, map[string]todoStage{task.ID: {Phase: assistantwire.TaskPhaseWorking}}); err != nil {
+			t.Fatal(err)
+		}
+
+		pr := "https://github.com/example/app/pull/603"
+		s.setTaskStage(ctx, task.ID, "review", pr)
+		got := todoNow(s, task.ID)
+		if got.Stage != "review" || got.PRURL != pr {
+			t.Fatalf("stage/PR lost during store_unavailable: stage=%q pr=%q", got.Stage, got.PRURL)
+		}
+		if got.Delivery != nil {
+			t.Fatalf("runtime delivery refreshed while PR roles were unavailable: %+v", got.Delivery)
 		}
 	})
 

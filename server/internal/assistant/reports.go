@@ -621,13 +621,9 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 	}
 	var completionMode assistantwire.CompletionMode
 	var excluded map[string]bool
+	var roleErr error
 	if pr != "" {
-		var err error
-		excluded, err = s.stagePRExclusions(ctx, id)
-		if err != nil {
-			s.logf("task %s: read PR roles for stage: %v", id, err)
-			return false
-		}
+		excluded, roleErr = s.stagePRExclusions(ctx, id)
 		brief, _ := s.committedBriefOfTodo(id)
 		completionMode = brief.CompletionModeNow
 	}
@@ -692,7 +688,11 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 	if cur.bindPR(pr) {
 		changed = true
 		if cur.hasTaskRuntime() {
-			cur.refreshRuntimeDelivery(time.Now(), completionMode, excluded)
+			if roleErr != nil {
+				s.logf("task %s: deferred runtime delivery refresh while PR roles are unavailable: %v", id, roleErr)
+			} else {
+				cur.refreshRuntimeDelivery(time.Now(), completionMode, excluded)
+			}
 		}
 	}
 	if changed {
