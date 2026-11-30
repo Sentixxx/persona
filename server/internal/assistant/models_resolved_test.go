@@ -107,7 +107,7 @@ func TestModelsResolvedChainWarningsAndDeduplicatedProbe(t *testing.T) {
 		lrec := httptest.NewRecorder()
 		lreq := httptest.NewRequest(http.MethodGet, "/api/v1/model-config", nil)
 		lreq.Header.Set("Accept-Language", tc.lang)
-		s.ServeHTTP(lrec, lreq)
+		s.ServeHTTP(lrec, withRequestLang(lreq))
 		if lrec.Code != http.StatusOK {
 			t.Fatalf("%s GET /model-config = %d %s", tc.lang, lrec.Code, lrec.Body.String())
 		}
