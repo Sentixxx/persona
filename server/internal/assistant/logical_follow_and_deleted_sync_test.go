@@ -79,14 +79,19 @@ func TestHistorySweepSkipsSoftDeletedPhysicalSessionsSilently(t *testing.T) {
 		mu.Unlock()
 	}
 
-	s, _, database, _ := historyFixture(t, capture)
+	s, _, database, rt := historyFixture(t, capture)
 	ctx := t.Context()
 
+	deletedSess := proto.Session{
+		SessionID: "deleted-chat",
+		Cwd:       "/home/u/.persona/assistant",
+		Assistant: true,
+		Agent:     "claude",
+		Rev:       10,
+	}
 	physical := newFleetDevs()
 	physical.add("server", "Server")
-	physical.setSessions("server", []proto.Session{
-		{SessionID: "deleted-chat", Assistant: true, Agent: "claude", Rev: 10},
-	})
+	physical.setSessions("server", []proto.Session{deletedSess})
 	s.devs = &logicalDevices{Devices: physical, s: s}
 	s.logicalChanged()
 
@@ -96,7 +101,22 @@ func TestHistorySweepSkipsSoftDeletedPhysicalSessionsSilently(t *testing.T) {
 		t.Fatalf("PutSetting: %v", err)
 	}
 
+	m, ok := s.fleetMachine("server")
+	if !ok || !m.isAssistant(deletedSess) {
+		t.Fatalf("precondition failed: deleted-chat must qualify as assistant session (ok=%v)", ok)
+	}
+	if err := s.conversationAvailable(ctx, "server", "deleted-chat"); !isConversationDeletedErr(err) {
+		t.Fatalf("precondition failed: expected conversation_deleted error, got %v", err)
+	}
+
 	s.historySweep(ctx, database)
+
+	rt.mu.Lock()
+	reads := rt.reads
+	rt.mu.Unlock()
+	if reads != 0 {
+		t.Fatalf("unexpected node history reads (%d) for deleted session", reads)
+	}
 
 	mu.Lock()
 	defer mu.Unlock()
