@@ -210,5 +210,6 @@
   "by_assistant": "アシスタントが代わりに回答：{how}",
   "by_default": "既定で選択：{how}",
   "by_terminal": "ターミナルで決定：{how}",
-  "by_other": "本人以外が回答：{how}"
+  "by_other": "本人以外が回答：{how}",
+  "screen_raw": "生の画面"
 }

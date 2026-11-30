@@ -210,5 +210,6 @@
   "by_assistant": "由助手代答：{how}",
   "by_default": "按默认：{how}",
   "by_terminal": "在终端处理：{how}",
-  "by_other": "由他人代答：{how}"
+  "by_other": "由他人代答：{how}",
+  "screen_raw": "原始终端画面"
 }
