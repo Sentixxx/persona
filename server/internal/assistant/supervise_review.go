@@ -433,6 +433,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", err
 		}
 	}
+	if verdict == reviewAccepted && t.DoneAt == nil {
+		deferredScopeAdvisory += s.reviewNextStepAdvisory(ctx, t, a.Note, a.Reason, a.DeferredScope, a.FollowUpTodoID)
+	}
 	if ledger {
 		var followUpInvalid bool
 		var ownerResultChanged bool

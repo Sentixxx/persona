@@ -143,5 +143,8 @@
   "decision_not_delivered": "オーナーの決定：{decision}。記録済みですが、Agent に届いておらず（{error}）、自動では再送していません。Agent が受け取れるようになったら伝えてください",
   "not_met": "**未達成**：{list}",
   "not_met_sep": "、",
-  "not_met_more": " ほか{n}件"
+  "not_met_more": " ほか{n}件",
+  "direction_unassigned": "この方向で、エージェントも期限も設定されていない未完了の項目です。次に進められる作業を確認してください。",
+  "direction_unassigned_more": "ほかに未完了の項目が {count} 件あります。",
+  "aged_decisions_brief": "日次ブリーフィング · 1日以上回答待ちの取り消せない判断。現状を確認し、取り消せない操作をせずに進められる作業を検討してください。"
 }

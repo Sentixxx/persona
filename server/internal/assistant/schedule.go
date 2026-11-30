@@ -60,8 +60,10 @@ type Task struct {
 	// runGrantBasis belongs only to the model/task snapshot consumed by this run, never the stored task.
 	runGrantBasis string
 	// PageID is the dashboard page this routine refreshes (#13020, docs/assistant/dashboards.md). Immutable once set.
-	PageID     string `json:"page_id,omitempty"`
-	pageHeader string
+	PageID         string `json:"page_id,omitempty"`
+	pageHeader     string
+	directionTodos string
+	agedDecisions  string
 
 	WorkoutID        string `json:"workout_id,omitempty"`
 	ID               string `json:"id"`
@@ -2348,7 +2350,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
 			// conversation's launcher like a message from the phone does. On the task's category launcher (Agents
 			// then) it moved the main conversation onto another one (plain claude, not logged in there) for good (#1518).
-			params, err := s.taskSourceParams(ctx, t, taskPrompt(t, due, now, loc, manual, kb, false), sourceCwd, s.lang(ctx))
+			params, err := s.taskSourceParams(ctx, t, s.directionTaskPrompt(ctx, t, due, now, loc, manual, kb), sourceCwd, s.lang(ctx))
 			if err == nil {
 				if err := s.validateTaskSelections(ctx, t.MachineID, t.SessionID, params, t.PromptSelections); err != nil {
 					return s.failTaskRun(ctx, t, run, err, false)
@@ -2724,6 +2726,7 @@ func (s *Service) startScheduledRun(run ScheduleRun, t Task, m *Device) {
 	s.sched.mu.Unlock()
 	if t.Facts || t.Report {
 		s.briefSent(run)
+		s.writeAgedDecisionBrief(run, t)
 		s.writeRoutineContributionNotice(run, t)
 	}
 	if !t.pushesOnlyAsked() {
@@ -3305,7 +3308,7 @@ func taskPrompt(t Task, due, now time.Time, loc *time.Location, manual, kb, cont
 	r := prompts.TaskRun{Label: t.label(), TodoID: t.TodoID, Once: t.Repeat == repeatOnce, Interval: t.Repeat == repeatInterval, Due: due.In(loc),
 		Prompt: body, KBHint: kb && t.calendar() && t.PageID == "", KnowledgeDir: t.kbDir, Continued: continued,
 		PushAsked: t.pushesOnlyAsked() && t.PageID == "", InboxWorthy: t.inboxWorthy(), InboxEvery: t.inboxEvery(),
-		Facts: t.factsText, State: taskStatePrompt(t), PageHeader: t.pageHeader}
+		Facts: t.factsText, DirectionTodos: t.directionTodos, State: taskStatePrompt(t), PageHeader: t.pageHeader}
 	if r.Interval {
 		r.Every = everyText(t.EveryMinutes)
 	}

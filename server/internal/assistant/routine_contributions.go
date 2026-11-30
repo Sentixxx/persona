@@ -25,6 +25,10 @@ func (s *Service) prepareRoutineFacts(ctx context.Context, task *Task, at time.T
 	}
 	base := s.runFacts(ctx, *task, at)
 	task.factsText = prompts.RenderRoutineContributions(base, lang, task.routineContributions)
+	if task.Facts && task.Repeat == repeatDaily && s.briefingOn() {
+		task.agedDecisions = s.agedDecisionBrief(ctx, at)
+		task.factsText = strings.TrimSpace(task.factsText + "\n\n" + task.agedDecisions)
+	}
 }
 
 const routineContributionNoticePrefix = "feed_routine_contributions_"

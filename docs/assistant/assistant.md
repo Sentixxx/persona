@@ -1356,6 +1356,8 @@ Now one `Task` table (`assistant/schedule.go`, settings `assistant.tasks`), four
 - `interval`: every N minutes (5 minutes–7 days), `at` is next run, advanced on original cadence; missed during downtime runs once on return, then counts from now.
 - `cron`: a standard 5-field cron expression (`minute hour day-of-month month day-of-week`, or `@hourly` / `@daily` / `@midnight` / `@weekly` / `@monthly` / `@yearly` / `@annually`) in `cron`, read in the user's time zone (`assistant/schedule_cron.go`, #4399). Runs like `daily`: the times missed during downtime count once, as the latest of them, which runs when it is under 30 minutes late and is skipped with a record otherwise.
 
+A recurring check-in sent back to a direction's lead conversation includes up to 20 open to-dos in that direction with no active Agent, no assigned person or external session, and no due date or time. It skips work set aside for later and shows how many additional items matched. The list is context to help the lead plan its next work.
+
 **Cron expressions** are parsed by `github.com/robfig/cron/v3`; the hub adds the rest:
 
 - Matched on the wall clock of the user's time zone, so a clock change never runs one time twice: the hour a fall-back repeats runs once (its first pass), and a time the clock skips (spring forward) runs shifted by the gap (02:30 → 03:30), at most once even when that is also a time it runs anyway.

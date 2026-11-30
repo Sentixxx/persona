@@ -12,6 +12,8 @@ Linked to-do: {{.TodoID}}. Advance this to-do within its approved scope. Report 
 
 {{.PageHeader}}{{end}}
 
-{{.Prompt}}{{if and .KBHint (not .Continued)}}
+{{.Prompt}}{{if .DirectionTodos}}
+
+{{.DirectionTodos}}{{end}}{{if and .KBHint (not .Continued)}}
 
 {{template "assistant/routine_kb_hint" .}}{{end}}

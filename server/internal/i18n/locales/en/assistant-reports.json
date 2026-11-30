@@ -143,5 +143,8 @@
   "decision_not_delivered": "The owner decided: {decision}. It is recorded, but it did not reach the agent ({error}) and was not resent: pass it on once the agent can take it",
   "not_met": "**Not met**: {list}",
   "not_met_sep": "; ",
-  "not_met_more": " and {n} more"
+  "not_met_more": " and {n} more",
+  "direction_unassigned": "Open to-dos in this direction with no Agent or due date. Review them for possible next work.",
+  "direction_unassigned_more": "And {count} more open to-dos.",
+  "aged_decisions_brief": "Daily briefing · Irreversible decisions waiting at least a day. Review the current facts and consider what can proceed without the irreversible action."
 }

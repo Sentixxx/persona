@@ -143,5 +143,8 @@
   "decision_not_delivered": "用户已决定：{decision}。已记下，但没发到 Agent（{error}），也没有自动重发：等 Agent 能接收时由你转给它",
   "not_met": "**未达成**：{list}",
   "not_met_sep": "；",
-  "not_met_more": " 等 {n} 条"
+  "not_met_more": " 等 {n} 条",
+  "direction_unassigned": "本方向尚未完成、没有 Agent 或截止日期的待办。请检查哪些可以安排为下一步。",
+  "direction_unassigned_more": "另有 {count} 条开放待办。",
+  "aged_decisions_brief": "每日简报 · 已等待至少一天的不可逆决定。请复核现状，并考虑哪些工作可以绕开不可逆操作先推进。"
 }
