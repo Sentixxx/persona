@@ -11,7 +11,6 @@ class RewindEditWireTest {
         )
         assertEquals(true, session.capabilities?.rewind)
         assertNull(session.capabilities?.editInPlace)
-        assertNull(session.capabilities?.rewindImpact)
 
         val response = JsonCodec.decodeFromString<ItemsResponse>(
             """{"items":[{"id":"u1#0","seq":1,"role":"user","kind":"text","text":"Hi"}],"history":"h1"}""",
@@ -32,12 +31,11 @@ class RewindEditWireTest {
 
     @Test fun fullRewindEditProjectionAndBranchPayloadDecodeAndRoundTrip() {
         val caps = JsonCodec.decodeFromString<SessionCapabilities>(
-            """{"read":true,"send":true,"rewind":true,"rewind_code":false,"edit_in_place":true,"rewind_impact":false}""",
+            """{"read":true,"send":true,"rewind":true,"rewind_code":false,"edit_in_place":true}""",
         )
         assertEquals(true, caps.rewind)
         assertEquals(false, caps.rewindCode)
         assertEquals(true, caps.editInPlace)
-        assertEquals(false, caps.rewindImpact)
 
         val itemsJson = """
             {

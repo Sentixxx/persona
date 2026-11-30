@@ -33,7 +33,6 @@ enum class EditBlockReason(val wire: String) {
 enum class RewindConfirmNotice(val wire: String) {
     AgentConversation("agent_conversation"),
     AssistantBaseline("assistant_baseline"),
-    AssistantImpactPreview("assistant_impact_preview"),
 }
 
 /** Contract-neutral input matching `spec/fixtures/rewind-edit/eligibility.json`. */
@@ -203,11 +202,7 @@ internal fun evaluateEligibility(input: RewindEligibilityInput): RewindEligibili
     } else {
         caps?.rewindCode ?: (caps?.rewind != true)
     }
-    val notice = when {
-        !input.assistant -> RewindConfirmNotice.AgentConversation
-        caps?.rewindImpact == true -> RewindConfirmNotice.AssistantImpactPreview
-        else -> RewindConfirmNotice.AssistantBaseline
-    }
+    val notice = if (input.assistant) RewindConfirmNotice.AssistantBaseline else RewindConfirmNotice.AgentConversation
     val editInPlace = caps?.editInPlace == true
     if (input.itemImageOnly) {
         return RewindEligibility(
