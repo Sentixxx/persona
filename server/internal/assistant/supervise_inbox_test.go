@@ -94,6 +94,33 @@ func TestInboxSignalOnLink(t *testing.T) {
 	}
 }
 
+func TestInboxSignalAfterJudgeMatchStales(t *testing.T) {
+	s, _ := newQuietService(t)
+	s.superviseTimes.gather = time.Hour
+	turnInboxSignalsOn(t, s)
+	turnInboxTodoForwardOn(t, s)
+	todo := supervisedTodo(t, s, "Follow up on the release")
+	it := linkedItem(s, "lark:f1:12", todo.ID, "12", "Release in progress", 1)
+	s.inbox.mu.Lock()
+	it.Agent.TaskMatchOf = it.Last
+	s.inbox.mu.Unlock()
+
+	s.superviseInbox(t.Context(), []*InboxItem{it}, nil)
+	if _, ok := pendingInbox(s, todo.ID); ok {
+		t.Fatal("a hint for the current version raised a supervisor signal")
+	}
+
+	s.inbox.mu.Lock()
+	receive(&s.inbox, it, "13", "Release needs approval", 1)
+	s.inbox.mu.Unlock()
+	// Re-judging did not produce a new match. The old marker must not silence this version.
+	s.superviseInbox(t.Context(), []*InboxItem{it}, nil)
+	g, ok := pendingInbox(s, todo.ID)
+	if !ok || g.Key != it.ID+"@13" || g.Inbox == nil || g.Inbox.Preview != "Release needs approval" {
+		t.Fatalf("expected the new version in the supervisor's signal, got %+v", g)
+	}
+}
+
 // Several messages about one task before the supervisor's message goes out are one entry: the newest item, with how
 // many came from all of them.
 func TestInboxSignalsCollapse(t *testing.T) {

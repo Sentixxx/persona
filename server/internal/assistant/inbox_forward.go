@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -40,6 +41,8 @@ const (
 	todoForwardMatchPR    = "pull_request"
 	todoForwardMatchIssue = "issue"
 	todoForwardMatchLink  = "link"
+	todoForwardMatchChat  = "chat"
+	todoForwardMatchJudge = "judge"
 	inboxForwardFailure   = "todo_forward_failed"
 
 	inboxTodoForwardLedgerCap = 2000
@@ -267,6 +270,7 @@ type inboxForwardTodoIndex struct {
 	open           map[string]Todo
 	registered     map[string][]string
 	waiting        map[string][]string
+	chats          map[string]map[string]time.Time
 	prByURL        map[string][]string
 	issueByURL     map[string][]string
 	prByRepoNum    map[string][]string
@@ -278,6 +282,7 @@ func newInboxForwardTodoIndex() *inboxForwardTodoIndex {
 		open:           map[string]Todo{},
 		registered:     map[string][]string{},
 		waiting:        map[string][]string{},
+		chats:          map[string]map[string]time.Time{},
 		prByURL:        map[string][]string{},
 		issueByURL:     map[string][]string{},
 		prByRepoNum:    map[string][]string{},
@@ -390,6 +395,69 @@ func inboxForwardWait(t Todo) (string, time.Time) {
 	return "", time.Time{}
 }
 
+func (idx *inboxForwardTodoIndex) addChatWriters(rows []db.SentAsUser, allowed func(string, time.Time) bool) {
+	tasksByAgent := map[SessionRef][]string{}
+	for _, t := range idx.open {
+		for _, a := range t.Agents {
+			if a.ReleasedAt == nil && a.DismissedAt == nil {
+				ref := SessionRef{MachineID: a.MachineID, SessionID: a.SessionID}
+				tasksByAgent[ref] = append(tasksByAgent[ref], t.ID)
+			}
+		}
+	}
+	for _, row := range rows {
+		if row.RecalledAt != nil {
+			continue
+		}
+		feed, chat := wroteFeed(row)
+		ref, writer := outboundChatSession(row)
+		tasks := tasksByAgent[ref]
+		if !chat || !writer || len(tasks) == 0 || !allowed(feed, row.At) {
+			continue
+		}
+		if idx.chats[feed] == nil {
+			idx.chats[feed] = map[string]time.Time{}
+		}
+		for _, id := range tasks {
+			t := idx.open[id]
+			if t.Thread != nil && t.Thread.ChatID == feed {
+				continue // the verified topic follow-up owns messages in this bound chat
+			}
+			if row.At.After(idx.chats[feed][id]) {
+				idx.chats[feed][id] = row.At
+			}
+		}
+	}
+}
+
+func (idx *inboxForwardTodoIndex) matchChat(it *InboxItem) (todoForwardMatch, bool) {
+	if it.Group == nil || it.Group.Connector != migratedConnectorID {
+		return todoForwardMatch{}, false
+	}
+	feed, _ := larkChatFeed(it.Group.Thread)
+	var m todoForwardMatch
+	for id, written := range idx.chats[feed] {
+		if !it.UpdatedAt.After(written) {
+			continue
+		}
+		if m.todo.ID != "" {
+			return todoForwardMatch{}, true // more than one task spoke here
+		}
+		m = todoForwardMatch{todo: idx.open[id], matchKind: todoForwardMatchChat}
+	}
+	return m, m.todo.ID != ""
+}
+
+func (idx *inboxForwardTodoIndex) matchJudge(it *InboxItem) (todoForwardMatch, bool) {
+	a := it.Agent
+	if a != nil && a.TaskMatchOf != "" && a.TaskMatchOf == it.Last && a.TaskMatchHigh {
+		if t, ok := idx.open[a.TodoID]; ok {
+			return todoForwardMatch{todo: t, matchKind: todoForwardMatchJudge}, true
+		}
+	}
+	return todoForwardMatch{}, false
+}
+
 type todoForwardMatch struct {
 	todo         Todo
 	canonicalURL string
@@ -416,9 +484,12 @@ func (idx *inboxForwardTodoIndex) match(it *InboxItem) (todoForwardMatch, bool) 
 	} else if ambiguous || !inboxTaskLinkEligible(it) {
 		return todoForwardMatch{}, false
 	}
+	if m, decided := idx.matchChat(it); decided {
+		return m, m.todo.ID != ""
+	}
 	prs, issues, fallbackRepoNums := extractInboxGitHubURLs(it)
 	if len(prs) == 0 && len(issues) == 0 && len(fallbackRepoNums) == 0 {
-		return todoForwardMatch{}, false
+		return idx.matchJudge(it)
 	}
 
 	// 1. Exact canonical PR URL match (highest precedence).
@@ -463,7 +534,7 @@ func (idx *inboxForwardTodoIndex) match(it *InboxItem) (todoForwardMatch, bool) 
 	if m, matched, _ := idx.matchRepoNumCandidates(candidates, idx.issueByRepoNum, todoForwardMatchIssue); matched {
 		return m, true
 	}
-	return todoForwardMatch{}, false
+	return idx.matchJudge(it)
 }
 
 type repoNumCandidate struct {
@@ -885,6 +956,18 @@ func (s *Service) forwardInboxToTodos(ctx context.Context) {
 	for _, t := range openTodos {
 		idx.add(t, reposByTodo[t.ID])
 	}
+	if st, ok := s.store().(chatSentStore); ok {
+		cfg := s.settings(ctx)
+		if chatReplyRelayOn(cfg) {
+			now := time.Now()
+			rows, err := st.SentAsUsersForArchive(ctx, connector.Lark, now.Add(-chatReplyWindow), now)
+			if err == nil {
+				idx.addChatWriters(rows, func(feed string, at time.Time) bool {
+					return !chatReplyChatMuted(cfg, feed) && !s.chatReplyTakenOver(ctx, feed, at, now)
+				})
+			}
+		}
+	}
 
 	hello := s.hello(ctx)
 	owner := strings.TrimSpace(hello.Owner)
@@ -1076,8 +1159,9 @@ func (s *Service) forwardOneInboxItemToTodo(ctx context.Context, it *InboxItem, 
 			if it.Agent == nil {
 				it.Agent = &InboxAgent{State: AgentSkipped}
 			}
-			if it.Agent.TodoID == "" {
+			if it.Agent.TodoID == "" || res.commitLedger && it.Agent.TaskMatchOf != "" && m.matchKind != todoForwardMatchJudge {
 				it.Agent.TodoID = curTodo.ID
+				it.Agent.TaskMatchOf, it.Agent.TaskMatchHigh = "", false
 			}
 			if res.status == TodoForwardFailed {
 				it.Tier = TierAction

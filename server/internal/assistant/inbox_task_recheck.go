@@ -125,6 +125,7 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 		it.Agent = &InboxAgent{State: AgentSkipped}
 	}
 	it.Agent.TodoID = chosen
+	it.Agent.TaskMatchOf, it.Agent.TaskMatchHigh = "", false
 	b.settle(w)
 	b.mu.Unlock()
 	if failed := s.saveWrites(ctx, []*inboxWrite{w}, "its task link recheck"); failed[id] {

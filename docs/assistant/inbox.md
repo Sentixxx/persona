@@ -96,6 +96,11 @@ or a change from another connector can reach the matched Agent while the task is
 the park. If the Agent has stopped or delivery fails, the matched task's supervisor gets the event. If neither
 delivery can be arranged, the item stays in Needs you. Existing Lark topic links keep their verified topic routing.
 
+After exact links, forwarding can also use a recent outbound message from a task's Agent in the same Lark chat.
+This follows the chat reply relay setting, mutes, and owner takeover. The Inbox's existing task judge comes last.
+With forwarding enabled, a high-confidence match requires evidence from the task and a quote from the Inbox item.
+A lower-confidence match remains visible as a related task. The judgement belongs to that version of the event.
+
 1. Ask Persona in the main conversation to inspect a specific source and check whether the destination you expect
    is already linked. For an older rule that matched a link in message text, add an explicit source link if you want
    that source to use scoped routing.

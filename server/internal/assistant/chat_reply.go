@@ -512,15 +512,12 @@ func chatWriters(rows []db.SentAsUser, machine, feed string) []chatWriter {
 		if r.RecalledAt != nil || !wroteInto(r, feed) {
 			continue
 		}
-		var o struct {
-			Machine string `json:"machine_id"`
-			Session string `json:"session_id"`
-		}
-		if json.Unmarshal(r.Origin, &o) != nil || o.Session == "" || o.Machine != machine {
+		o, ok := outboundChatSession(r)
+		if !ok || o.MachineID != machine {
 			continue
 		}
-		if i := slices.IndexFunc(out, func(w chatWriter) bool { return w.session == o.Session }); i < 0 {
-			out = append(out, chatWriter{session: o.Session, at: r.At, ref: r.MessageRef, rowID: r.ID})
+		if i := slices.IndexFunc(out, func(w chatWriter) bool { return w.session == o.SessionID }); i < 0 {
+			out = append(out, chatWriter{session: o.SessionID, at: r.At, ref: r.MessageRef, rowID: r.ID})
 		} else if r.At.After(out[i].at) {
 			out[i].at = r.At
 			out[i].ref = r.MessageRef
@@ -533,6 +530,14 @@ func chatWriters(rows []db.SentAsUser, machine, feed string) []chatWriter {
 		}
 	}
 	return out
+}
+
+func outboundChatSession(r db.SentAsUser) (SessionRef, bool) {
+	var origin SessionRef
+	if json.Unmarshal(r.Origin, &origin) != nil || origin.SessionID == "" || origin.MachineID == "" {
+		return SessionRef{}, false
+	}
+	return origin, true
 }
 
 // chatMessageRoutes are the gated routes that put a message into the chat their path names (extmgr's createsMessage).

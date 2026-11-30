@@ -364,6 +364,7 @@ func (it *InboxItem) listed() InboxItem {
 	}
 	if it.Agent != nil { // the copy is encoded after the lock is released
 		a := *it.Agent
+		a.TaskMatchOf, a.TaskMatchHigh = "", false
 		if g := currentSuggestion(it); g != nil && suggestionAttempt(it, g.Version) != nil {
 			// Old clients send the unversioned draft through /reply. Once a version has a confirmed attempt,
 			// only its versioned retry can preserve the frozen payload and original send identity.

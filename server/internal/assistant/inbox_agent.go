@@ -101,9 +101,11 @@ type InboxAgent struct {
 	InterruptedByDisable bool `json:"interrupted_by_disable,omitempty"`
 	// TodoID: the user's task the item is about (model 2's task_id, docs/assistant/unified-entry.md): the draft tells its
 	// progress, and the task's conversation gets a card for it.
-	TodoID    string     `json:"todo_id,omitempty"`
-	StartedAt *time.Time `json:"started_at,omitempty"`
-	DraftedAt *time.Time `json:"drafted_at,omitempty"`
+	TodoID        string     `json:"todo_id,omitempty"`
+	TaskMatchOf   string     `json:"task_match_of,omitempty"`
+	TaskMatchHigh bool       `json:"task_match_high,omitempty"`
+	StartedAt     *time.Time `json:"started_at,omitempty"`
+	DraftedAt     *time.Time `json:"drafted_at,omitempty"`
 	// Attempts is how many starts were made; RetryAfter keeps a queued agent whose last start's result was unknown
 	// out of the next rounds until the backoff passed.
 	Attempts   int        `json:"attempts,omitempty"`
@@ -260,7 +262,7 @@ func (s *Service) handPass(ctx context.Context) {
 		for _, w := range taskWrites {
 			b.mu.Lock()
 			a, todo := w.it.Agent, ""
-			fresh := a != nil && a.SessionID == "" && a.TodoID == ""
+			fresh := a != nil && (a.SessionID == "" && a.TodoID == "" || a.TaskMatchOf != "" && a.TaskMatchOf != w.it.Last)
 			if a != nil {
 				todo = a.TodoID
 			}
@@ -278,6 +280,9 @@ func (s *Service) handPass(ctx context.Context) {
 	}
 	// A failed row gives the event back its old state: the next pass escalates it again.
 	s.saveWrites(ctx, escalated, "its escalation")
+	if len(linked) > 0 {
+		s.forwardInboxToTodos(ctx) // newly judged input uses the same destination and receipt as an exact link
+	}
 	items := make([]*InboxItem, 0, len(taskWrites))
 	for _, w := range taskWrites {
 		items = append(items, w.it)

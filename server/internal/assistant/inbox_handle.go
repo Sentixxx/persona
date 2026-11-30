@@ -583,19 +583,26 @@ func (s *Service) inboxAgentStarted(ctx context.Context, self, machine, session,
 // handling it; a model that fails leaves the event unlinked. w is the item's write not saved yet (nil: none): the link
 // joins that write while the item still holds it (a concurrent move keeps the write from being undone over it).
 func (s *Service) linkTaskFor(ctx context.Context, it *InboxItem, tasks []prompts.InboxTask, w *inboxWrite) bool {
-	id, err := s.judgeInboxTask(ctx, it, tasks)
+	b := &s.inbox
+	b.mu.Lock()
+	version := it.Last
+	b.mu.Unlock()
+	routing := s.inboxTodoForwardOn(ctx)
+	id, high, err := s.judgeInboxAssociation(ctx, it, tasks, routing)
 	if err != nil {
 		if paused, _ := modelPaused(err); ctx.Err() == nil && !paused {
 			s.logf("inbox: link %s to a task: %v", it.ID, err)
 		}
 		return false
 	}
-	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if it.Agent != nil && id != "" && !it.externallyRouted() && inboxTaskLinkEligible(it) {
+	if it.Agent != nil && it.Last == version && id != "" && !it.externallyRouted() && inboxTaskLinkEligible(it) {
 		held := w != nil && b.holds(w)
 		it.Agent.TodoID = id
+		if routing {
+			it.Agent.TaskMatchOf, it.Agent.TaskMatchHigh = version, high
+		}
 		if held {
 			b.settle(w)
 		}
@@ -608,52 +615,64 @@ func (s *Service) linkTaskFor(ctx context.Context, it *InboxItem, tasks []prompt
 // repository or thread allows are offered (none: no model call), and an answer counts only when it is a task it was
 // shown and quotes that task's title or notes as its evidence. "" for none. Callers apply and save the result.
 func (s *Service) judgeInboxTask(ctx context.Context, it *InboxItem, tasks []prompts.InboxTask) (string, error) {
+	id, _, err := s.judgeInboxAssociation(ctx, it, tasks, false)
+	return id, err
+}
+
+func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, tasks []prompts.InboxTask, routing bool) (string, bool, error) {
 	b := &s.inbox
 	b.mu.Lock()
 	if !inboxTaskLinkEligible(it) {
 		b.mu.Unlock()
-		return "", nil
+		return "", false, nil
 	}
 	sc := inboxScopeOf(it)
 	pr := inboxItemPR(it)
 	b.mu.Unlock()
 	if tasks = s.scopeInboxTasks(sc, tasks); len(tasks) == 0 {
-		return "", nil
+		return "", false, nil
 	}
 	allowed, visibilityErr := s.inboxVisibilityModelAllowed(ctx, it)
 	if visibilityErr != nil {
-		return "", visibilityErr
+		return "", false, visibilityErr
 	}
 	if !allowed {
-		return "", nil
+		return "", false, nil
 	}
 	hello := s.hello(ctx)
 	language := answerLanguage(hello.Locale)
 	b.mu.Lock()
 	input := prompts.RenderInboxJudgeInput(prompts.InboxJudgeInput{Language: language, Summary: it.Summary, Item: b.promptItemIn(it, language), Tasks: tasks})
+	eventText := foldSpace(strings.Join([]string{it.Title, it.Preview, it.Context}, "\n"))
 	b.mu.Unlock()
-	system := prompts.RenderInboxJudge(prompts.InboxJudge{Language: language, Owner: inboxPromptOwner(hello), Rules: s.inboxConfig(ctx).AgentRules})
+	system := prompts.RenderInboxJudge(prompts.InboxJudge{Language: language, Owner: inboxPromptOwner(hello),
+		Rules: s.inboxConfig(ctx).AgentRules, Routing: routing})
 	var out struct {
-		TaskID   string `json:"task_id"`
-		Evidence string `json:"evidence"`
+		TaskID        string `json:"task_id"`
+		Evidence      string `json:"evidence"`
+		Confidence    string `json:"confidence"`
+		EventEvidence string `json:"event_evidence"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	err := s.inboxModelJSON(cctx, purposeJudge, system, input, 0, &out)
 	cancel()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, t := range tasks { // only a task it was shown, with a line copied from it
 		if t.ID == strings.TrimSpace(out.TaskID) {
 			if !judgeEvidence(t, out.Evidence) {
 				s.logf("inbox: %s: the judge named task %s without evidence from it (%q): not linked", it.ID, t.ID, clip(oneLine(out.Evidence), 80))
-				return "", nil
+				return "", false, nil
 			}
 			if pr != "" && !s.inboxTaskDeliversPR(ctx, t.ID, pr) {
-				return "", nil
+				return "", false, nil
 			}
-			return t.ID, nil
+			eventQuote := foldSpace(out.EventEvidence)
+			high := routing && out.Confidence == "high" && len([]rune(eventQuote)) >= judgeEvidenceMin &&
+				strings.Contains(eventText, eventQuote)
+			return t.ID, high, nil
 		}
 	}
-	return "", nil
+	return "", false, nil
 }

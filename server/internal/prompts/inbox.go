@@ -142,6 +142,7 @@ func RenderInboxDraftInput(in InboxDraftInput) string { return render("inbox/dra
 // InboxJudge is the system prompt that links an item to one of the user's tasks (inbox/judge): since phase 1 every
 // Needs you item goes to the manager, so only its task_id is used.
 type InboxJudge struct {
+	Routing  bool
 	Language string // Native language name; empty preserves the legacy Chinese output.
 	Owner    string
 	Rules    string // manager.json inbox.agent.rules, trimmed
