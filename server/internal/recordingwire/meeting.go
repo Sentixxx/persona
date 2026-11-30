@@ -6,19 +6,27 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// MeetingHandoffID identifies one hand-off of a meeting to an Agent (#8852).
+type MeetingHandoffID string
+
+// String returns the ID as it is on the wire.
+func (v MeetingHandoffID) String() string { return string(v) }
 
 // MeetingHandoff is one hand-off of a meeting to an Agent (#8852): when, to which session (and the title the app
 // showed for it), whether the transcript went too, and its state: HandoffSent, or HandoffFailed with Problem.
 type MeetingHandoff struct {
-	ID         string    `json:"id"`
-	At         time.Time `json:"at"`
-	MachineID  string    `json:"machine_id"`
-	SessionID  string    `json:"session_id"`
-	Title      string    `json:"title,omitempty"`
-	Transcript bool      `json:"transcript,omitempty"`
-	State      string    `json:"state"`
-	Problem    string    `json:"problem,omitempty"`
+	ID         MeetingHandoffID  `json:"id"`
+	At         time.Time         `json:"at"`
+	MachineID  wireids.MachineID `json:"machine_id"`
+	SessionID  wireids.SessionID `json:"session_id"`
+	Title      string            `json:"title,omitempty"`
+	Transcript bool              `json:"transcript,omitempty"`
+	State      string            `json:"state"`
+	Problem    string            `json:"problem,omitempty"`
 }
 
 // MeetingRoom is a room meeting's room conversation.
@@ -86,14 +94,20 @@ type MeetingRoomLean struct {
 	Never    bool      `json:"never,omitempty"`
 }
 
+// MeetingFollowupOpID is the client-supplied idempotency operation ID for creating a meeting follow-up conversation.
+type MeetingFollowupOpID string
+
+// String returns the ID as it is on the wire.
+func (v MeetingFollowupOpID) String() string { return string(v) }
+
 // MeetingFollowup is the meeting's follow-up conversation.
 type MeetingFollowup struct {
-	MachineID string `json:"machine_id,omitempty"`
-	SessionID string `json:"session_id,omitempty"`
+	MachineID wireids.MachineID `json:"machine_id,omitempty"`
+	SessionID wireids.SessionID `json:"session_id,omitempty"`
 	// Pending: its creation was asked of the node by the call OpID and is not settled yet. OpID stays once it is made:
 	// that call repeated is answered as made, with nothing sent again.
-	Pending bool   `json:"pending,omitempty"`
-	OpID    string `json:"op_id,omitempty"`
+	Pending bool                `json:"pending,omitempty"`
+	OpID    MeetingFollowupOpID `json:"op_id,omitempty"`
 }
 
 // RoomView is a room as the apps read it (GET …/live, detail.meta, the upload's 200): the ids once it has started,
@@ -236,7 +250,7 @@ func (m Meeting) FollowupView() *ConvView {
 	if f == nil || f.Pending || f.SessionID == "" {
 		return nil
 	}
-	return &ConvView{MachineID: f.MachineID, SessionID: f.SessionID}
+	return &ConvView{MachineID: f.MachineID.String(), SessionID: f.SessionID.String()}
 }
 
 // TranscriptionView is m's transcription as the apps read it; nil while no mode was decided. gaps are the spans the

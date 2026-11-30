@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +11,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Just me and the follow-up (#3862, docs/assistant/meeting-minutes.md "Just me", "After the meeting: the follow-up").
@@ -287,7 +288,7 @@ func TestMeetingFollowupPending(t *testing.T) {
 	want := meetingSessionID(meetingRec, partFollowup)
 	pending := func() {
 		if _, err := recW(r.engine()).MeetingUpdate(meetingRec, func(m *kb.Meeting, _ kb.Recording) error {
-			m.Followup = &recordingwire.MeetingFollowup{MachineID: "server", SessionID: want, Pending: true, OpID: callOne}
+			m.Followup = &recordingwire.MeetingFollowup{MachineID: "server", SessionID: wireids.SessionID(want), Pending: true, OpID: callOne}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
