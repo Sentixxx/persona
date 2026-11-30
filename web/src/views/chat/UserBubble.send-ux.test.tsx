@@ -32,6 +32,7 @@ vi.mock("../../lib/store", async (importOriginal) => {
 import { beginMessageSend, configureMessageFeedback, receiveMessageSend, resetMessageFeedback } from "../../lib/message-send";
 import { UserBubble } from "./SegmentView";
 import { OutboxBubbles } from "./OutboxBubbles";
+import { UndeliveredBubble } from "./UndeliveredBubbles";
 
 configureMessageFeedback({
   getSession: () => fake.row,
@@ -160,5 +161,29 @@ describe("UserBubble and OutboxBubbles send UX", () => {
     expect(host.querySelector("[data-hit-target]")?.className).toContain("opacity-60");
     expect(host.querySelector('[data-send-gutter="waiting"]')).not.toBeNull();
     expect(host.querySelector('[data-send-gutter="sending"]')).toBeNull();
+  });
+
+  it("renders UndeliveredBubble dimmed with outer inDoubt and failed gutter marks", () => {
+    act(() => {
+      root.render(
+        <ChatActionsContext.Provider value={chatActions}>
+          <UndeliveredBubble
+            mid="m"
+            sid="s"
+            m={{ id: "u-wait", text: "Held on server", at: "2026-11-30T10:00:00Z", state: "waiting", error: "computer offline" }}
+          />
+          <UndeliveredBubble
+            mid="m"
+            sid="s"
+            m={{ id: "u-fail", text: "Failed on server", at: "2026-11-30T10:01:00Z", state: "failed", error: "rejected" }}
+          />
+        </ChatActionsContext.Provider>,
+      );
+    });
+
+    expect(host.querySelector('[data-undelivered="u-wait"] [data-hit-target]')?.className).toContain("opacity-60");
+    expect(host.querySelector('[data-undelivered="u-wait"] [data-send-gutter="inDoubt"]')).not.toBeNull();
+    expect(host.querySelector('[data-undelivered="u-fail"] [data-hit-target]')?.className).toContain("opacity-60");
+    expect(host.querySelector('[data-undelivered="u-fail"] [data-send-gutter="failed"]')).not.toBeNull();
   });
 });

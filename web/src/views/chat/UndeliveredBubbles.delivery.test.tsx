@@ -14,8 +14,8 @@ const actions = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/undelivered-actions", () => ({ retryUndelivered: actions.retry, deleteUndelivered: actions.remove }));
 vi.mock("./SegmentView", () => ({
-  UserBubble: ({ msg, onDelete }: { msg: { text: string }; onDelete?: () => void }) => (
-    <div data-bubble={msg.text} data-deletable={onDelete ? "" : undefined} />
+  UserBubble: ({ msg, dimmed, gutterState, onDelete }: { msg: { text: string }; dimmed?: boolean; gutterState?: string; onDelete?: () => void }) => (
+    <div data-bubble={msg.text} data-dimmed={dimmed ? "" : undefined} data-gutter={gutterState} data-deletable={onDelete ? "" : undefined} />
   ),
 }));
 vi.mock("../../ui/atoms", () => ({ toast: vi.fn() }));
@@ -59,6 +59,8 @@ describe("logical delivery queue in the chat", () => {
     expect(line).toContain(t("chat-undeliveredbubbles.time_left", { seconds: 90 }));
     expect(buttons()).toEqual([]);
     expect(host.querySelector("[data-deletable]")).toBeNull();
+    expect(host.querySelector("[data-dimmed]")).not.toBeNull();
+    expect(host.querySelector('[data-gutter="inDoubt"]')).not.toBeNull();
     act(() => vi.advanceTimersByTime(30_000));
     expect(host.querySelector('[role="status"]')!.textContent).toContain(t("chat-undeliveredbubbles.time_left", { seconds: 60 }));
     act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={behind} />));
@@ -72,6 +74,8 @@ describe("logical delivery queue in the chat", () => {
     actions.remove.mockResolvedValue();
     act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={expired} />));
     expect(host.querySelector('[role="alert"]')!.textContent).toContain("expired line");
+    expect(host.querySelector("[data-dimmed]")).not.toBeNull();
+    expect(host.querySelector('[data-gutter="failed"]')).not.toBeNull();
     expect(buttons()).toEqual([t("chat-undeliveredbubbles.resend"), t("chat-undeliveredbubbles.ignore")]);
     const resend = button(t("chat-undeliveredbubbles.resend"));
     act(() => { resend.click(); resend.click(); resend.click(); });

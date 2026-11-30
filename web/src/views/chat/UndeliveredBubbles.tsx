@@ -76,6 +76,7 @@ export function UndeliveredBubble({ mid, sid, m }: { mid: string; sid: string; m
   return (
     <div data-undelivered={m.id} data-undelivered-state={m.state} data-undelivered-reason={m.reason} data-undelivered-held={m.computer ? "" : undefined} className="flex flex-col gap-1.5">
       <UserBubble msg={keptBubble(m)} mid={mid} sid={sid} sendState="failed"
+        dimmed gutterState={failed ? "failed" : "inDoubt"}
         onDelete={canDelete ? () => void run(() => deleteUndelivered(mid, sid, m)) : undefined} />
       <div role={failed ? "alert" : "status"} className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pl-[12%] text-submeta">
         <span className={`min-w-0 break-words ${failed ? "text-red" : "text-orange"}`}>
