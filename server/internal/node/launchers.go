@@ -2,10 +2,12 @@ package node
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"log"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -19,9 +21,26 @@ import (
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
+// How long a launcher list read from the login shell is answered (#19132). Reading it starts a login shell, which
+// sources the user's rc files (~0.1-0.5 s of CPU), and the list changes only when the user edits their shell setup, so
+// it is kept launcherListTTL. The startup files the shell reads itself (launcherRCFiles) are looked at every
+// launcherRCCheck at most, and an edit to one of them reads the list again at once; an edit anywhere else (a file they
+// source, a program newly on PATH) shows within launcherListTTL, or at once when the app asks for a fresh list
+// (launchers.list refresh) or the node's extra PATH changes (invalidateLauncherCache). After a failed read the last
+// list is answered launcherRetry before the next try.
+const (
+	launcherListTTL = 10 * time.Minute
+	launcherRCCheck = time.Minute
+	launcherRetry   = time.Minute
+)
+
 var launcherCache struct {
 	sync.Mutex
 	at          time.Time
+	failed      bool      // at is when a read failed and the last list was kept (lastLaunchers): fresh launcherRetry
+	rc          string    // launcherRCStamp when the list read at rcAt was read
+	rcAt        time.Time // the read rc belongs to: compared only while at is still that read's
+	rcChecked   time.Time // when rc was last compared with the files
 	list        []proto.Launcher
 	generation  uint64             // incremented whenever a discovery publishes a new list
 	invalidated uint64             // incremented when local PATH/config changes invalidate cached discovery
@@ -42,6 +61,7 @@ var launcherCache struct {
 func invalidateLauncherCache() {
 	launcherCache.Lock()
 	launcherCache.at = time.Time{}
+	launcherCache.failed = false
 	launcherCache.invalidated++
 	launcherCache.Unlock()
 	lastPathScan.Lock()
@@ -123,7 +143,7 @@ func (n *Node) launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher
 	launcherCache.Lock()
 	observed := launcherCache.generation
 	cached := launcherCache.list
-	fresh := time.Since(launcherCache.at) < time.Minute
+	fresh := launcherListFreshLocked(time.Now())
 	launcherCache.Unlock()
 	if !forced && fresh && cached != nil {
 		return cached, nil
@@ -145,7 +165,7 @@ func (n *Node) launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher
 			invalidated: inv,
 			published:   true,
 		}
-		fresh := time.Since(launcherCache.at) < time.Minute
+		fresh := launcherListFreshLocked(time.Now())
 		launcherCache.Unlock()
 		if current.list != nil && fresh && (current.generation != observed || !forced) {
 			return current, nil
@@ -156,6 +176,7 @@ func (n *Node) launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher
 		// Only a scan that has started outlives its caller. It can still populate the cache for a later ask.
 		scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
+		rc := launcherRCStamp() // before the read: an edit during it reads again
 		out, err := scanLaunchersFunc(scanCtx)
 		if err != nil {
 			return nil, err
@@ -165,6 +186,8 @@ func (n *Node) launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher
 		launcherCache.Lock()
 		if launcherCache.invalidated == inv {
 			launcherCache.at, launcherCache.list, launcherCache.codex, launcherCache.settings = time.Now(), list, codex, settings
+			launcherCache.failed, launcherCache.rc = false, rc
+			launcherCache.rcAt, launcherCache.rcChecked = launcherCache.at, launcherCache.at
 			launcherCache.codexAliases = aliases
 			launcherCache.scripts = scripts
 			launcherCache.generation++
@@ -250,7 +273,7 @@ func launcherShellOutput(ctx context.Context, script string, env ...string) ([]b
 	return cmd.Output()
 }
 
-// lastLaunchers answers a failed read of the login shell (launchers): the last list, kept for another minute so the
+// lastLaunchers answers a failed read of the login shell (launchers): the last list, kept for launcherRetry so the
 // next try is not on every ask while a slow shell stays slow; the error only when there has been no list yet.
 func lastLaunchers(failed error) ([]proto.Launcher, error) {
 	launcherCache.Lock()
@@ -259,8 +282,54 @@ func lastLaunchers(failed error) ([]proto.Launcher, error) {
 		return nil, failed
 	}
 	log.Printf("node: %v; keeping the last %d launchers", failed, len(launcherCache.list))
-	launcherCache.at = time.Now()
+	launcherCache.at, launcherCache.failed = time.Now(), true
 	return launcherCache.list, nil
+}
+
+// launcherListFreshLocked: the cached list may be answered at now without reading the login shell (launcherListTTL,
+// launcherRetry after a failed read), and none of the shell's startup files changed since it was read (compared every
+// launcherRCCheck at most; a changed one expires the list). Called with launcherCache held.
+func launcherListFreshLocked(now time.Time) bool {
+	ttl := launcherListTTL
+	if launcherCache.failed {
+		ttl = launcherRetry
+	}
+	if now.Sub(launcherCache.at) >= ttl {
+		return false
+	}
+	if !launcherCache.rcAt.Equal(launcherCache.at) || now.Sub(launcherCache.rcChecked) < launcherRCCheck {
+		return true
+	}
+	launcherCache.rcChecked = now
+	if launcherRCStamp() != launcherCache.rc {
+		launcherCache.at = time.Time{}
+		return false
+	}
+	return true
+}
+
+// launcherRCFiles are the startup files the login shell reads itself (loginShellProgram: zsh -ic / -lic, or bash):
+// zsh's in $ZDOTDIR (else home), bash's and the profile in home. A file they source is not followed.
+func launcherRCFiles() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	zdot := cmp.Or(os.Getenv("ZDOTDIR"), home)
+	return []string{
+		filepath.Join(zdot, ".zshenv"), filepath.Join(zdot, ".zprofile"), filepath.Join(zdot, ".zshrc"),
+		filepath.Join(zdot, ".zlogin"), filepath.Join(home, ".bash_profile"), filepath.Join(home, ".bash_login"),
+		filepath.Join(home, ".profile"), filepath.Join(home, ".bashrc"),
+	}
+}
+
+// launcherRCStamp says each startup file's size and time, through links ("-" for one that is not there); never "".
+func launcherRCStamp() string {
+	stamp := "rc:"
+	for _, f := range launcherRCFiles() {
+		stamp += fileStamp(f)
+	}
+	return stamp
 }
 
 // mergeLaunchers is launcherScript's output as the launcher list: the helper's, then the aliases it does not name,
@@ -391,7 +460,7 @@ func codexAliasNames(out string) map[string]bool {
 func (n *Node) cachedLaunchers() []proto.Launcher {
 	launcherCache.Lock()
 	defer launcherCache.Unlock()
-	if (launcherCache.list == nil || time.Since(launcherCache.at) >= time.Minute) && !launcherCache.fetching {
+	if (launcherCache.list == nil || !launcherListFreshLocked(time.Now())) && !launcherCache.fetching {
 		launcherCache.fetching = true
 		go func() {
 			_, _ = n.launchers(context.Background())

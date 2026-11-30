@@ -9,7 +9,7 @@ Code: `server/internal/assistant/models_launchers.go` (owned by the manager; hub
 | Source | Defined in | Actions |
 | --- | --- | --- |
 | **Persona-managed** | Added in the app: name, Base URL, API Key, authentication method, model, small model, sub-Agent model, custom model option, extra arguments | Edit, delete |
-| **rc file (~/.zshrc / ~/.bashrc) and PATH** | Functions and aliases in each computer's login shell config (zsh reads `~/.zshrc`, bash reads `~/.bashrc`), grouped by file, and wrapper scripts on its PATH (`source: "path"`), shown from the last snapshot and refreshed in the background when opening this page (node caches for 1 minute) | View each computer's function definition or script text (Key / Token redacted), hide / restore in Persona |
+| **rc file (~/.zshrc / ~/.bashrc) and PATH** | Functions and aliases in each computer's login shell config (zsh reads `~/.zshrc`, bash reads `~/.bashrc`), grouped by file, and wrapper scripts on its PATH (`source: "path"`), shown from the last snapshot and refreshed in the background when opening this page (node caches for 10 minutes; see "Detecting launchers in ~/.zshrc") | View each computer's function definition or script text (Key / Token redacted), hide / restore in Persona |
 | **Built-in** | Each computer's plain `claude` command (“Claude Code default” in Model Configuration, `source: "builtin"`), listed per computer with its version | View, hide / restore in Persona (#4384) |
 | **External adapter** | An explicitly registered local program supplies a sanitized inventory (`source: "external"`); connection configuration and credentials stay on that computer | Choose a model explicitly in the main chat; edit the connection in its source tool, not in Persona |
 
@@ -218,7 +218,17 @@ The terminal's shell can also stop before the start types anything, on a questio
 
 ## Detecting launchers in ~/.zshrc (`launcherScript` in `node/launchers.go`)
 
-node gathers two things in one login-shell invocation (`zsh -ic`, loading `~/.zshrc` first), cached for 1 minute.
+node gathers two things in one login-shell invocation (`zsh -ic`, loading `~/.zshrc` first), cached for 10 minutes (#19132): starting a login shell
+costs 0.1–0.5 s of CPU, and it ran every minute. When the list changes:
+
+- **An edit to a startup file the shell reads itself** (`~/.zshrc`, `~/.zprofile`, `~/.zshenv`, `~/.zlogin` in `$ZDOTDIR` or home, `~/.bashrc`,
+  `~/.bash_profile`, `~/.bash_login`, `~/.profile`; size and time, through links): the node looks at them at most once a minute and reads the shell again
+  at the next ask after it sees one changed, so such an edit shows within about a minute, as before.
+- **Any other change** (a file those source, a function file, a program newly on PATH, a wrapper script): within 10 minutes, or at once when an app
+  asks for a fresh list (`GET /api/v1/machines/{mid}/launchers?refresh=1`, the picker's Retry: `launchers.list` with `refresh`), and whenever the
+  node's extra PATH changes.
+- **A failed read** (the shell hung or exited early) keeps the last list and tries again after a minute.
+
 The script frames what it prints with begin/end markers, and node reads only between them: what rc files print while the shell starts (Ubuntu's `/etc/bash.bashrc` sudo hint) or an exit trap prints afterwards is never a launcher (#6310).
 
 - **Output of `_claude_launchers`**: Existing `~/.zshrc` helper functions (one fixed-width line per name, gateway, model) still work and come first.

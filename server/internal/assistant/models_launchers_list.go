@@ -294,8 +294,8 @@ type machineLauncherListing struct {
 
 type launcherRefreshKey struct{}
 
-// withLauncherRefresh asks the node to replace its ordinary one-minute shell-launcher snapshot. It is used only for
-// bounded recovery of a specific Assistant launcher, not ordinary picker loads.
+// withLauncherRefresh asks the node to replace its shell-launcher snapshot (kept 10 minutes, node/launchers.go). It is
+// used only for bounded recovery of a specific Assistant launcher, not ordinary picker loads.
 func withLauncherRefresh(ctx context.Context) context.Context {
 	return context.WithValue(ctx, launcherRefreshKey{}, true)
 }

@@ -177,7 +177,7 @@ func TestLaunchersQueuedRefreshUsesDiscoveryCompletedWhileWaiting(t *testing.T) 
 		t.Fatal(err)
 	}
 	launcherCache.Lock()
-	launcherCache.at = time.Now().Add(-2 * time.Minute)
+	launcherCache.at = time.Now().Add(-launcherListTTL - time.Minute)
 	launcherCache.Unlock()
 	started, release := filepath.Join(home, "discovery-started"), filepath.Join(home, "discovery-release")
 	gated := "alias custom-b='claude'\nprint -r -- started > \"$HOME/discovery-started\"\n" +

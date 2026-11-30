@@ -75,7 +75,7 @@ func TestConcurrentLaunchersShareFailedShellScan(t *testing.T) {
 	stale := []proto.Launcher{{Name: "stale"}}
 	launcherCache.Lock()
 	oldAt, oldList, oldCodex, oldSettings, oldScripts := launcherCache.at, launcherCache.list, launcherCache.codex, launcherCache.settings, launcherCache.scripts
-	launcherCache.at, launcherCache.list = time.Now().Add(-2*time.Minute), stale
+	launcherCache.at, launcherCache.list = time.Now().Add(-launcherListTTL-time.Minute), stale
 	launcherCache.Unlock()
 	t.Cleanup(func() {
 		launcherCache.Lock()
@@ -166,7 +166,7 @@ exit 1
 	}
 	writeFile(t, rc, recordStart+"alias retry_test='claude --model model-a'\n")
 	launcherCache.Lock()
-	launcherCache.at = time.Now().Add(-2 * time.Minute)
+	launcherCache.at = time.Now().Add(-launcherListTTL - time.Minute)
 	launcherCache.Unlock()
 	for range 2 {
 		list, err := n.launchers(t.Context())
