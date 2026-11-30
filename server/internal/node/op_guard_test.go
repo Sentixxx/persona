@@ -251,18 +251,15 @@ sleep 30
 	t.Cleanup(func() { ph.stop("onepassword") })
 	_ = run
 
-	deadline := time.Now().Add(5 * time.Second)
 	var dumped string
-	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(envDump); err == nil && strings.Contains(string(b), "PATH=") {
-			dumped = string(b)
-			break
+	waitFor(t, "extension probe environment", func() bool {
+		b, err := os.ReadFile(envDump)
+		if err != nil || !strings.Contains(string(b), "PATH=") {
+			return false
 		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if dumped == "" {
-		t.Fatal("extension probe process did not write its environment in time")
-	}
+		dumped = string(b)
+		return true
+	})
 	if !strings.Contains(dumped, "BIO=unset") {
 		t.Errorf("extension process inherited OP_BIOMETRIC_UNLOCK_ENABLED:\n%s", dumped)
 	}
