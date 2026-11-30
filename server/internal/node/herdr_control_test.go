@@ -27,11 +27,18 @@ func startHerdr(f *fakeHerdr, pane, status string) {
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 }
 
-// agentEnvParam is the env an Agent's new tab starts with (startShellEnv: the Agent mark and the startup switches), as
-// herdr's tab.create / workspace.create take it.
-var agentEnvParam = map[string]any{
-	"PERSONA_AGENT": "1", "DISABLE_AUTO_UPDATE": "true", "DISABLE_UPDATE_PROMPT": "true",
-	"ZSH_DISABLE_COMPFIX": "true", "POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD": "true",
+// agentEnvParam is the env an Agent's new tab starts with (startShellEnvFor: the Agent mark, the startup switches, and
+// the 1Password CLI guard when active), as herdr's tab.create / workspace.create take it.
+func agentEnvParam(dir string) map[string]any {
+	env := map[string]any{
+		"PERSONA_AGENT": "1", "DISABLE_AUTO_UPDATE": "true", "DISABLE_UPDATE_PROMPT": "true",
+		"ZSH_DISABLE_COMPFIX": "true", "POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD": "true",
+	}
+	if opGuardActive(dir) {
+		env[opBiometricUnlockEnv] = "false"
+		env[opConfigDirEnv] = opGuardConfigDir(dir)
+	}
+	return env
 }
 
 // startCmd is the command a Claude start types into its herdr pane (and herdr's resume of it evals): the node's
@@ -149,7 +156,7 @@ func TestHerdrStartInTheProjectsWorkspace(t *testing.T) {
 	assertTrace(t, f.trace(), []string{
 		call("workspace.list", nil),
 		call("session.snapshot", nil),
-		call("tab.create", map[string]any{"workspace_id": "w1", "cwd": cwd, "label": "agent-2", "focus": false, "env": agentEnvParam}),
+		call("tab.create", map[string]any{"workspace_id": "w1", "cwd": cwd, "label": "agent-2", "focus": false, "env": agentEnvParam(personaDir(home))}),
 		markTab("w1:p2", startID),
 		call("pane.process_info", map[string]any{"pane_id": "w1:p2"}),
 		call("pane.send_input", map[string]any{"pane_id": "w1:p2", "keys": []string{"Enter"},
@@ -200,7 +207,7 @@ func TestHerdrStartCreatesTheWorkspaceAndResumes(t *testing.T) {
 	}
 	assertTrace(t, f.trace(), []string{
 		call("workspace.list", nil),
-		call("workspace.create", map[string]any{"cwd": cwd, "label": "fresh", "focus": false, "env": agentEnvParam}),
+		call("workspace.create", map[string]any{"cwd": cwd, "label": "fresh", "focus": false, "env": agentEnvParam(personaDir(home))}),
 		call("tab.rename", map[string]any{"tab_id": "w7:t1", "label": "fix the build"}),
 		markTab("w7:p1", startID),
 		call("pane.process_info", map[string]any{"pane_id": "w7:p1"}),
@@ -628,7 +635,7 @@ func TestHerdrStartIntoAGivenWorkspaceReturnsOnABlockedClaude(t *testing.T) {
 	}
 	assertTrace(t, f.trace(), []string{
 		call("session.snapshot", nil),
-		call("tab.create", map[string]any{"workspace_id": "w2", "cwd": home, "label": "a very long tab name that goes p", "focus": false, "env": agentEnvParam}),
+		call("tab.create", map[string]any{"workspace_id": "w2", "cwd": home, "label": "a very long tab name that goes p", "focus": false, "env": agentEnvParam(personaDir(home))}),
 		markTab("w2:p5", startID),
 		call("pane.process_info", map[string]any{"pane_id": "w2:p5"}),
 		call("pane.send_input", map[string]any{"pane_id": "w2:p5", "keys": []string{"Enter"},
@@ -677,7 +684,7 @@ func TestHerdrStartNamesTheTabOnceItExists(t *testing.T) {
 	waitCalls(t, f, "session.snapshot", 2)
 	assertTrace(t, f.trace(), []string{
 		call("session.snapshot", nil),
-		call("tab.create", map[string]any{"workspace_id": "w2", "cwd": home, "label": "agent-1", "focus": false, "env": agentEnvParam}),
+		call("tab.create", map[string]any{"workspace_id": "w2", "cwd": home, "label": "agent-1", "focus": false, "env": agentEnvParam(personaDir(home))}),
 		markTab("w2:p6", startID),
 		call("tab.rename", map[string]any{"tab_id": "w2:t6", "label": "named early"}),
 		call("pane.process_info", map[string]any{"pane_id": "w2:p6"}),
@@ -701,7 +708,7 @@ func TestHerdrStartFailsWhenTheTabCannotBeMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitCalls(t, f, "tab.create", 1)
-	assertTrace(t, f.trace(), []string{call("session.snapshot", nil), call("tab.create", map[string]any{"workspace_id": "w9", "cwd": home, "label": "agent-1", "focus": false, "env": agentEnvParam})})
+	assertTrace(t, f.trace(), []string{call("session.snapshot", nil), call("tab.create", map[string]any{"workspace_id": "w9", "cwd": home, "label": "agent-1", "focus": false, "env": agentEnvParam(personaDir(home))})})
 	var s proto.Session
 	deadline := time.Now().Add(10 * time.Second)
 	for s.StartError == "" {
@@ -717,7 +724,7 @@ func TestHerdrStartFailsWhenTheTabCannotBeMade(t *testing.T) {
 		t.Errorf("listed %+v", s)
 	}
 	trace := slices.DeleteFunc(f.trace(), func(c string) bool { return c == call("session.snapshot", nil) })
-	assertTrace(t, trace, []string{call("tab.create", map[string]any{"workspace_id": "w9", "cwd": home, "label": "agent-1", "focus": false, "env": agentEnvParam})})
+	assertTrace(t, trace, []string{call("tab.create", map[string]any{"workspace_id": "w9", "cwd": home, "label": "agent-1", "focus": false, "env": agentEnvParam(personaDir(home))})})
 }
 
 // withStartWaits shortens how long n's starts wait for the shell to run claude, then for claude's input box. Set on n
@@ -1037,7 +1044,7 @@ func TestHerdrSendResumesAnOfflineSession(t *testing.T) {
 	assertTrace(t, f.trace(), []string{
 		call("session.snapshot", nil), // is it running?
 		call("workspace.list", nil),
-		call("workspace.create", map[string]any{"cwd": cwd, "label": "proj", "focus": false, "env": agentEnvParam}),
+		call("workspace.create", map[string]any{"cwd": cwd, "label": "proj", "focus": false, "env": agentEnvParam(personaDir(home))}),
 		call("tab.rename", map[string]any{"tab_id": "w7:t1", "label": "agent-1"}),
 		markTab("w7:p1", sidA),
 		call("pane.process_info", map[string]any{"pane_id": "w7:p1"}),

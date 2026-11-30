@@ -185,6 +185,9 @@ func testManagedClaudeWithNode(t *testing.T, setup string, ordinaryLaunch bool) 
 		wantPath = shellBin + ":" + loginShellPATH(t, serviceBin)
 		rc = `: > "$HOME/rc-ran"` + "\nexport PATH=" + shellQuote(shellBin) + `:"$PATH"` + "\n"
 	}
+	if opGuardActive(n.dir) {
+		wantPath = prependPathList(wantPath, opGuardBinDir(n.dir))
+	}
 	t.Setenv("FIXTURE_EXPECTED_PATH", wantPath)
 	writeFile(t, filepath.Join(home, ".zshrc"), rc)
 	writeExecutable(t, cli, `#!/usr/bin/env node
