@@ -20,13 +20,16 @@ func TestExtensionKBRPCBusWire(t *testing.T) {
 		method, assistantMethod, params, reply string
 	}{
 		{"kb.list", "kb.list", `{"limit":3,"kind":"projects"}`, `{"items":[],"tags":[],"total":0,"future_field":true}`},
-		{"kb.recent", "kb.recent", `{"since":"2026-01-02T00:00:00Z"}`, `{"items":[],"total":0,"future_field":true}`},
+		{"kb.recent", "kb.recent", `{"since":"2026-01-02T00:00:00Z","by_modified":true}`, `{"items":[],"total":0,"future_field":true}`},
 		{"kb.get", "kb.get", `{"kind":"projects","id":"example","recent_chars":0}`, `{"detail":null,"future_field":true}`},
 		{"kb.search", "kb.search", `{"query":"example","messages":false}`, `{"hits":[],"future_field":true}`},
 		{"kb.update", "kb.extension_update", `{"kind":"projects","id":"example","summary":"Updated"}`, `{"id":"example","future_field":true}`},
 		{"kb.put_recording", "kb.extension_put_recording",
 			`{"id":"55555555-5555-4555-8555-555555555555","started_at":"2026-01-02T00:00:00Z","minutes":{"markdown":"Example"}}`,
 			`{"id":"55555555-5555-4555-8555-555555555555","revision":1,"created":true,"future_field":true}`},
+		{"kb.put_doc", "kb.extension_put_doc",
+			`{"id":"whoop-weekly-2026-w48","title":"Weekly","body":"Recovery 80%","category":"health"}`,
+			`{"id":"whoop-weekly-2026-w48","revision":1,"created":true,"sensitive":true,"future_field":true}`},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			wantParams := tc.params
@@ -34,8 +37,11 @@ func TestExtensionKBRPCBusWire(t *testing.T) {
 				wantParams = `{"extension":"example","params":` + tc.params + `}`
 			}
 			var calls int
-			h.opts.Assistant = func(_ context.Context, method string, raw json.RawMessage) (json.RawMessage, error) {
+			h.opts.Assistant = func(ctx context.Context, method string, raw json.RawMessage) (json.RawMessage, error) {
 				calls++
+				if tc.method == tc.assistantMethod && assistantwire.EntriesReader(ctx) != "example" {
+					t.Fatalf("%s missing EntriesReader(ctx): got %q", tc.method, assistantwire.EntriesReader(ctx))
+				}
 				if method != tc.assistantMethod || string(raw) != wantParams {
 					t.Fatalf("assistant call = %s %s, want %s %s", method, raw, tc.assistantMethod, wantParams)
 				}
@@ -110,7 +116,7 @@ func TestExtensionKBRPCBusAssistantOffline(t *testing.T) {
 	h := newTestManager(t)
 	spec := kbExtensionSpec(t, h, "curator", extension.Permissions{Hub: []string{extension.ScopeKBRead, extension.ScopeKBWrite, extension.ScopeSentRead}})
 	h.opts.Assistant = nil
-	for _, method := range []string{"kb.list", "kb.day", "kb.update", "kb.put_recording"} {
+	for _, method := range []string{"kb.list", "kb.day", "kb.update", "kb.put_recording", "kb.put_doc"} {
 		out, err := spec.Handle(t.Context(), method, json.RawMessage(`{}`))
 		var re *rpc.Error
 		if out != nil || !errors.As(err, &re) || re.Code != assistantwire.CodeAssistantOffline || re.Message != errAssistantOffline.Error() {

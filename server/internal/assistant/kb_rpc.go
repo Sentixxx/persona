@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -112,9 +113,20 @@ func (s *Service) kbRPCRequest(ctx context.Context, method string, raw json.RawM
 		return handleKBRPC(ctx, assistantwire.KBExtensionPutRecordingMethod, assistantwire.MethodKBPutRecording, raw, s.kbPutRecording)
 	case assistantwire.MethodKBPutRecording: // without the envelope it is nobody's: the apps and the hub have no such write
 		return nil, true, kbInvalidParams(method, "only an extension writes its own recordings")
+	case assistantwire.MethodKBExtensionPutDoc:
+		return handleKBRPC(ctx, assistantwire.KBExtensionPutDocMethod, assistantwire.MethodKBPutDoc, raw, s.kbPutDoc)
+	case assistantwire.MethodKBPutDoc:
+		return nil, true, kbInvalidParams(method, "only an extension writes its own documents over RPC")
 	default:
 		return nil, false, nil
 	}
+}
+
+func entryTime(en kb.Entry, byModified bool) time.Time {
+	if byModified && !en.ModifiedAt.IsZero() {
+		return en.ModifiedAt
+	}
+	return en.Updated
 }
 
 func (s *Service) kbListRPC(ctx context.Context, list assistantwire.KBListParams) (*assistantwire.KBListResult, error) {
@@ -140,6 +152,15 @@ func (s *Service) kbListRPC(ctx context.Context, list assistantwire.KBListParams
 	items := all
 	if list.Tag != "" {
 		items = e.List(list.Kind, list.Tag)
+	}
+	if list.Kind == kb.KindDoc {
+		grant := s.kbRPCReaderGrant(ctx)
+		all = slices.DeleteFunc(slices.Clone(all), func(en kb.Entry) bool {
+			return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
+		})
+		items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool {
+			return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
+		})
 	}
 	if list.Since != "" {
 		items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool { return en.Updated.Before(since) })
@@ -192,15 +213,31 @@ func (s *Service) kbRecentRPC(ctx context.Context, recent assistantwire.KBRecent
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
+	var grant extensionGrant
+	grantLoaded := false
 	items := []kb.Entry{}
 	for _, k := range slices.Compact(slices.Sorted(slices.Values(recent.Kinds))) {
 		for _, en := range e.List(k, "") {
-			if !en.Updated.Before(since) && (until.IsZero() || en.Updated.Before(until)) {
+			if k == kb.KindDoc && kbDocSensitive(en.Sensitive, en.Category) {
+				if !grantLoaded {
+					grant, grantLoaded = s.kbRPCReaderGrant(ctx), true
+				}
+				if kbDocHiddenForGrant(grant, en.Sensitive, en.Category) {
+					continue
+				}
+			}
+			ts := entryTime(en, recent.ByModified)
+			if !ts.Before(since) && (until.IsZero() || ts.Before(until)) {
 				items = append(items, en)
 			}
 		}
 	}
-	slices.SortStableFunc(items, func(a, b kb.Entry) int { return b.Updated.Compare(a.Updated) })
+	slices.SortStableFunc(items, func(a, b kb.Entry) int {
+		if c := entryTime(b, recent.ByModified).Compare(entryTime(a, recent.ByModified)); c != 0 {
+			return c
+		}
+		return b.Updated.Compare(a.Updated)
+	})
 	total := len(items)
 	start := min(recent.Offset, total)
 	end := start + min(total-start, recent.Limit)
@@ -226,6 +263,13 @@ func (s *Service) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams) (
 	e, err := s.kbGet(ctx)
 	if err != nil {
 		return nil, kbRPCError(err)
+	}
+	if get.Kind == kb.KindDoc {
+		if it, ok := e.Store.Item(kb.KindDoc, get.ID); ok && kbDocSensitive(it.Sensitive, it.Category) {
+			if kbDocHiddenForGrant(s.kbRPCReaderGrant(ctx), it.Sensitive, it.Category) {
+				return nil, kbRPCError(kb.ErrNotFound)
+			}
+		}
 	}
 	detail, err := e.Get(get.Kind, get.ID, *get.RecentChars)
 	return &assistantwire.KBGetResult{Detail: detail}, kbRPCError(err)
@@ -266,7 +310,11 @@ func (s *Service) kbSearchRPC(ctx context.Context, search assistantwire.KBSearch
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	hits := e.Search(search.Query, search.Messages == nil || *search.Messages, search.Limit)
+	grant := s.kbRPCReaderGrant(ctx)
+	skipPath := kbDocSkipPath(e, func(sensitive bool, category string) bool {
+		return kbDocHiddenForGrant(grant, sensitive, category)
+	})
+	hits := e.SearchFiltered(search.Query, search.Messages == nil || *search.Messages, search.Limit, skipPath)
 	if hits == nil {
 		hits = []kb.Hit{}
 	}
@@ -283,6 +331,17 @@ func (s *Service) kbExtensionUpdateRPC(ctx context.Context, env assistantwire.KB
 	var update assistantwire.KBUpdateParams
 	if err := kbDecodeParams(assistantwire.MethodKBUpdate, env.Params, &update); err != nil {
 		return nil, err
+	}
+	if update.Kind == kb.KindDoc && strings.TrimSpace(update.ID) != "" {
+		e, err := s.kbGet(ctx)
+		if err != nil {
+			return nil, kbRPCError(err)
+		}
+		if it, ok := e.Store.Item(kb.KindDoc, update.ID); ok && kbDocSensitive(it.Sensitive, it.Category) {
+			if kbDocHiddenForGrant(s.extensionGrantOf(ctx, env.Extension), it.Sensitive, it.Category) {
+				return nil, kbRPCError(kb.ErrNotFound)
+			}
+		}
 	}
 	return s.kbUpdateRPC(ctx, update, env.StorageKey())
 }
@@ -346,6 +405,37 @@ func (s *Service) kbPutRecording(ctx context.Context, env assistantwire.KBExtens
 	case errors.Is(err, kb.ErrRecordingDeleted):
 		return nil, &rpc.Error{Code: assistantwire.CodeKBDeleted, Message: method + ": " + err.Error()}
 	case errors.Is(err, kb.ErrBadRecording):
+		return nil, kbInvalidParams(method, err.Error())
+	}
+	return nil, kbRPCError(err)
+}
+
+// kbPutDoc is an extension's kb.put_doc, in the manager's envelope that names the extension.
+func (s *Service) kbPutDoc(ctx context.Context, env assistantwire.KBExtensionUpdate) (*kbwire.DocWriteResult, error) {
+	const method = assistantwire.MethodKBPutDoc
+	if strings.TrimSpace(env.Extension) == "" {
+		return nil, kbInvalidParams(method, "extension is required")
+	}
+	var w kbwire.DocWrite
+	if err := kbDecodeParams(method, env.Params, &w); err != nil {
+		return nil, err
+	}
+	if s.kbReadOnly(ctx) {
+		return nil, kbError(kb.ErrReadOnly)
+	}
+	e, err := s.kbGet(ctx)
+	if err != nil {
+		return nil, kbRPCError(err)
+	}
+	res, err := e.PutExtensionDoc(w, env.StorageKey(), time.Now())
+	switch {
+	case err == nil:
+		return &res, nil
+	case errors.Is(err, kb.ErrNotDocWriter):
+		return nil, &rpc.Error{Code: assistantwire.CodeKBNotWriter, Message: method + ": " + err.Error()}
+	case errors.Is(err, kb.ErrDocConflict):
+		return nil, &rpc.Error{Code: assistantwire.CodeKBConflict, Message: method + ": " + err.Error()}
+	case errors.Is(err, kb.ErrBadDoc):
 		return nil, kbInvalidParams(method, err.Error())
 	}
 	return nil, kbRPCError(err)

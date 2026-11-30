@@ -18,7 +18,7 @@ func (ps *extensions) extensionKBCall(ctx context.Context, id, method string, pa
 	switch method {
 	case assistantwire.MethodKBList, assistantwire.MethodKBGet, assistantwire.MethodKBDay, assistantwire.MethodKBSearch, assistantwire.MethodKBOwner, assistantwire.MethodKBRecent:
 		scope = extension.ScopeKBRead
-	case assistantwire.MethodKBUpdate, assistantwire.MethodKBPutRecording:
+	case assistantwire.MethodKBUpdate, assistantwire.MethodKBPutRecording, assistantwire.MethodKBPutDoc:
 		scope = extension.ScopeKBWrite
 	default:
 		return nil, &rpc.Error{Code: extension.CodeUnknownMethod, Message: "unknown method " + method}
@@ -31,30 +31,34 @@ func (ps *extensions) extensionKBCall(ctx context.Context, id, method string, pa
 		return nil, &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()}
 	}
 	call := assistantCaller(ps.h.kbAsk)
+	readCtx := assistantwire.WithEntriesReader(ctx, id)
 	var out json.RawMessage
 	var err error
 	switch method {
 	case assistantwire.MethodKBList:
-		out, err = callExtensionKBRead(ctx, call, assistantwire.KBListMethod, params)
+		out, err = callExtensionKBRead(readCtx, call, assistantwire.KBListMethod, params)
 	case assistantwire.MethodKBRecent:
-		out, err = callExtensionKBRead(ctx, call, assistantwire.KBRecentMethod, params)
+		out, err = callExtensionKBRead(readCtx, call, assistantwire.KBRecentMethod, params)
 	case assistantwire.MethodKBGet:
-		out, err = callExtensionKBRead(ctx, call, assistantwire.KBGetMethod, params)
+		out, err = callExtensionKBRead(readCtx, call, assistantwire.KBGetMethod, params)
 	case assistantwire.MethodKBSearch:
-		out, err = callExtensionKBRead(ctx, call, assistantwire.KBSearchMethod, params)
+		out, err = callExtensionKBRead(readCtx, call, assistantwire.KBSearchMethod, params)
 	case assistantwire.MethodKBDay:
-		return extensionKBDay(ctx, call, params, ps.reg.HubScopeAllowed(id, extension.ScopeSentRead))
+		return extensionKBDay(readCtx, call, params, ps.reg.HubScopeAllowed(id, extension.ScopeSentRead))
 	case assistantwire.MethodKBOwner:
-		err = call(ctx, method, params, &out)
-	case assistantwire.MethodKBUpdate, assistantwire.MethodKBPutRecording: // the write is the extension's: say whose (#6100)
+		err = call(readCtx, method, params, &out)
+	case assistantwire.MethodKBUpdate, assistantwire.MethodKBPutRecording, assistantwire.MethodKBPutDoc: // the write is the extension's: say whose (#6100)
 		storageID, identityErr := ps.assistantStorageID(ctx, ps.reg.SnapshotExact(id))
 		if identityErr != nil {
 			return nil, identityErr
 		}
 		envelope := assistantwire.KBExtensionUpdate{Extension: id, StorageID: storageID, Params: params}
-		if method == assistantwire.MethodKBPutRecording {
+		switch method {
+		case assistantwire.MethodKBPutRecording:
 			out, err = callAssistantRaw(ctx, call, assistantwire.KBExtensionPutRecordingMethod, envelope)
-		} else {
+		case assistantwire.MethodKBPutDoc:
+			out, err = callAssistantRaw(ctx, call, assistantwire.KBExtensionPutDocMethod, envelope)
+		default:
 			out, err = callAssistantRaw(ctx, call, assistantwire.KBExtensionUpdateMethod, envelope)
 		}
 	}

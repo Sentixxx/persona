@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -63,6 +64,15 @@ func (s *Service) kbRoutes() {
 		if tag := r.URL.Query().Get("tag"); tag != "" {
 			list = e.List(kind, tag)
 		}
+		if kind == kb.KindDoc && r.Header.Get(RoleHeader) == roleExtension {
+			grant := s.extensionGrantOf(r.Context(), r.Header.Get(ExtensionHeader))
+			all = slices.DeleteFunc(slices.Clone(all), func(en kb.Entry) bool {
+				return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
+			})
+			list = slices.DeleteFunc(slices.Clone(list), func(en kb.Entry) bool {
+				return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
+			})
+		}
 		if list == nil {
 			list = []kb.Entry{}
 		}
@@ -89,6 +99,14 @@ func (s *Service) kbRoutes() {
 		e := engine(w, r)
 		if e == nil {
 			return
+		}
+		if r.PathValue("kind") == kb.KindDoc && r.Header.Get(RoleHeader) == roleExtension {
+			if it, ok := e.Store.Item(kb.KindDoc, r.PathValue("id")); ok && kbDocSensitive(it.Sensitive, it.Category) {
+				if kbDocHiddenForGrant(s.extensionGrantOf(r.Context(), r.Header.Get(ExtensionHeader)), it.Sensitive, it.Category) {
+					apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
+					return
+				}
+			}
 		}
 		d, err := e.Get(r.PathValue("kind"), r.PathValue("id"), 20000)
 		if errors.Is(err, kb.ErrNotFound) {
@@ -184,6 +202,14 @@ func (s *Service) kbRoutes() {
 		if e == nil {
 			return
 		}
+		if r.PathValue("kind") == kb.KindDoc && r.Header.Get(RoleHeader) == roleExtension {
+			if it, ok := e.Store.Item(kb.KindDoc, r.PathValue("id")); ok && kbDocSensitive(it.Sensitive, it.Category) {
+				if kbDocHiddenForGrant(s.extensionGrantOf(r.Context(), r.Header.Get(ExtensionHeader)), it.Sensitive, it.Category) {
+					apierr.Write(w, http.StatusNotFound, kb.ErrNotFound)
+					return
+				}
+			}
+		}
 		var u kb.UserUpdate
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 		decoder.DisallowUnknownFields()
@@ -229,6 +255,58 @@ func (s *Service) kbRoutes() {
 			}
 		}
 		apierr.WriteJSON(w, out)
+	})
+	// Controlled, idempotent periodic summary document write (kb.put_doc HTTP entry).
+	s.handle("PUT /api/v1/kb/docs/{id}/content", func(w http.ResponseWriter, r *http.Request) {
+		e := engine(w, r)
+		if e == nil {
+			return
+		}
+		isFull := fullRole(r)
+		extID := ""
+		if !isFull {
+			if r.Header.Get(RoleHeader) != roleExtension {
+				apierr.Write(w, http.StatusForbidden, errors.New("forbidden"))
+				return
+			}
+			extID = strings.TrimSpace(r.Header.Get(ExtensionHeader))
+			if extID == "" {
+				apierr.Write(w, http.StatusForbidden, errors.New("extension identity required"))
+				return
+			}
+		}
+		var body kbwire.DocWrite
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&body); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		pathID := r.PathValue("id")
+		if body.ID != "" && string(body.ID) != pathID {
+			apierr.Write(w, http.StatusBadRequest, errors.New("body id does not match path id"))
+			return
+		}
+		body.ID = kbwire.DocID(pathID)
+		var res kbwire.DocWriteResult
+		var err error
+		if isFull {
+			res, err = e.PutUserDoc(body, time.Now())
+		} else {
+			res, err = e.PutExtensionDoc(body, extID, time.Now())
+		}
+		switch {
+		case err == nil:
+			apierr.WriteJSON(w, res)
+		case errors.Is(err, kb.ErrNotDocWriter):
+			apierr.Write(w, http.StatusForbidden, err)
+		case errors.Is(err, kb.ErrDocConflict):
+			apierr.Write(w, http.StatusConflict, err)
+		case errors.Is(err, kb.ErrBadDoc):
+			apierr.Write(w, http.StatusBadRequest, err)
+		default:
+			apierr.Write(w, http.StatusInternalServerError, err)
+		}
 	})
 	// A project's soft delete and its Undo (#4412, docs/assistant/knowledge.md "Deleting a project").
 	s.handle("DELETE /api/v1/kb/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -282,12 +360,25 @@ func (s *Service) kbRoutes() {
 			return
 		}
 		// results=1: entries ranked, a few lines each (the app since 2026-10-31); otherwise the lines as found.
+		isExt := r.Header.Get(RoleHeader) == roleExtension
+		var extGrant extensionGrant
+		if isExt {
+			extGrant = s.extensionGrantOf(r.Context(), r.Header.Get(ExtensionHeader))
+		}
 		if r.URL.Query().Get("results") == "1" {
 			var res []kb.Result
-			if kind == "" {
+			if kind == "" && !isExt {
 				res = e.Find(q, 80)
-			} else { // ranked over every kind (Find's order does not depend on its limit), then only this one's
-				res = slices.DeleteFunc(e.Find(q, math.MaxInt), func(x kb.Result) bool { return x.Entry.Kind != kind })
+			} else { // ranked over every kind (Find's order does not depend on its limit), then filtered
+				res = e.Find(q, math.MaxInt)
+				if kind != "" {
+					res = slices.DeleteFunc(res, func(x kb.Result) bool { return x.Entry.Kind != kind })
+				}
+				if isExt {
+					res = slices.DeleteFunc(res, func(x kb.Result) bool {
+						return x.Entry.Kind == kb.KindDoc && kbDocHiddenForGrant(extGrant, x.Entry.Sensitive, x.Entry.Category)
+					})
+				}
 				res = res[:min(len(res), 80)]
 			}
 			if res == nil {
@@ -297,11 +388,17 @@ func (s *Service) kbRoutes() {
 			return
 		}
 		messages := r.URL.Query().Get("messages") != "0"
+		var skipPath func(rel string) bool
+		if isExt {
+			skipPath = kbDocSkipPath(e, func(sensitive bool, category string) bool {
+				return kbDocHiddenForGrant(extGrant, sensitive, category)
+			})
+		}
 		var hits []kb.Hit
 		if kind == "" {
-			hits = e.Search(q, messages, 60)
+			hits = e.SearchFiltered(q, messages, 60, skipPath)
 		} else {
-			hits = e.SearchKind(q, kind, messages, 60)
+			hits = e.SearchKindFiltered(q, kind, messages, 60, skipPath)
 		}
 		if hits == nil {
 			hits = []kb.Hit{}

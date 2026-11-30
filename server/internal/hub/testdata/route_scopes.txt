@@ -972,6 +972,7 @@ inbox.write          PUT /api/v1/inbox/folders
 inbox.write          PUT /api/v1/inbox/{id}/folder
 inbox.write          PUT /api/v1/inbox/{id}/parent
 -                    PUT /api/v1/iphone/consent
+kb.write             PUT /api/v1/kb/docs/{id}/content
 -                    PUT /api/v1/kb/projects/{id}/lessons/{lesson}
 -                    PUT /api/v1/kb/selection
 kb.write             PUT /api/v1/kb/{kind}/{id}

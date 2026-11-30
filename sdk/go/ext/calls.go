@@ -212,6 +212,11 @@ func (h *Hub) KBPutRecording(ctx context.Context, p wire.KBPutRecordingParams) (
 	return callHub[wire.KBPutRecordingResult](ctx, h, "kb.put_recording", p)
 }
 
+// KBPutDoc creates or idempotently updates the extension's own controlled document (kb.write).
+func (h *Hub) KBPutDoc(ctx context.Context, p wire.KBPutDocParams) (wire.KBPutDocResult, error) {
+	return callHub[wire.KBPutDocResult](ctx, h, "kb.put_doc", p)
+}
+
 // KBOwner is the user's name, aliases and identities.
 func (h *Hub) KBOwner(ctx context.Context) (wire.KBOwner, error) {
 	return callHub[wire.KBOwner](ctx, h, "kb.owner", wire.KBOwnerParams{})

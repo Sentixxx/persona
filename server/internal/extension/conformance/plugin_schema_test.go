@@ -127,6 +127,8 @@ var goTypes = map[string]any{
 	"KBOwnerParams":        struct{}{},
 	"KBPutRecordingParams": recordingwire.RecordingWrite{},
 	"KBPutRecordingResult": recordingwire.RecordingWriteResult{},
+	"KBPutDocParams":       kbwire.DocWrite{},
+	"KBPutDocResult":       kbwire.DocWriteResult{},
 	"KBOwner":              assistantwire.KBOwner{},
 	// The selected import provider's reads (extmgr/extension_kb_provider.go): the manager decodes kb.sent_markers'
 	// params into assistantwire.KBImportQuery, takes kb.import_checkpoint's only as an empty object, and the assistant
@@ -274,7 +276,7 @@ var channelCalls = []string{channel.MReceive, channel.MStatus, channel.MSend, ch
 
 var kbCalls = []string{assistantwire.MethodKBList, assistantwire.MethodKBGet, assistantwire.MethodKBDay,
 	assistantwire.MethodKBSearch, assistantwire.MethodKBUpdate, assistantwire.MethodKBOwner, assistantwire.MethodKBRecent,
-	assistantwire.MethodKBPutRecording,
+	assistantwire.MethodKBPutRecording, assistantwire.MethodKBPutDoc,
 	// The selected import provider's reads; extmgr answers them itself (extmgr/extension_kb_provider.go).
 	"kb.import_checkpoint", "kb.sent_markers",
 	"event." + assistantwire.EventKBChanged, "event." + assistantwire.EventKBForgotten}

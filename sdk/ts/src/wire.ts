@@ -6220,6 +6220,19 @@ export interface KBEntry {
   relevance: number;
   tags?: string[];
   updated: string;
+  /**
+   * When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are
+   * rewritten; for controlled docs: last write time). Absent when unset or from an older hub.
+   */
+  modified_at?: string;
+  /** Entity revision counter when present (recordings and documents). */
+  revision?: number;
+  /** Recording minutes version counter; absent on non-recordings or recordings without minutes. */
+  minutes_version?: number;
+  /** Controlled document category (for example health or finance); absent on other kinds or uncategorized items. */
+  category?: string;
+  /** True when a controlled document is gated as sensitive information. */
+  sensitive?: boolean;
   /** A project's short / long · status, a chat's dm / group… */
   extra?: string;
   /** A chat's source (lark, mail, wechat, github…); a document's, meeting's or event's connector (#8872). */
@@ -6245,7 +6258,9 @@ export interface KBEntry {
 
 /**
  * kb.recent (kb.read): what came in from every source in [since, until), newest first, across kinds: one feed for a
- * curation pass. Read a chat's text with kb.day, anything else with kb.get.
+ * curation pass. Read a chat's text with kb.day, anything else with kb.get. With by_modified true, filtering and
+ * descending ordering use modified_at (falling back to updated) so redone historical minutes or updated periodic
+ * documents are discovered incrementally.
  */
 export interface KBRecentParams {
   /** An RFC 3339 time. */
@@ -6257,6 +6272,8 @@ export interface KBRecentParams {
   /** 0 is 50. */
   limit?: number;
   offset?: number;
+  /** When true, filter and sort by modified_at (falling back to updated) instead of updated. */
+  by_modified?: boolean;
 }
 
 export interface KBRecentResult {
@@ -6853,6 +6870,58 @@ export interface KBPutRecordingResult {
   /** The write was the same as the last one; nothing was written. */
   unchanged?: boolean;
   minutes_version?: number;
+}
+
+/**
+ * A controlled document's stable ASCII slug (1-120 bytes, [a-zA-Z0-9._-], starting and ending with alphanumeric,
+ * without '..').
+ */
+export type KBDocID = string & { readonly __brand: "KBDocID" };
+/** A KBDocID from its raw string. */
+export function kBDocID(raw: string): KBDocID {
+  return raw as KBDocID;
+}
+
+/**
+ * kb.put_doc (kb.write): create or idempotently update the extension's own controlled document under docs/<id>.json
+ * (for periodic health/finance summaries and structured notes). Only the owning writer may update it
+ * (permission_denied otherwise). Sensitive categories (health, finance, relationships, emotion, legal_id)
+ * automatically mark sensitive=true and follow sensitive-information gating on read.
+ */
+export interface KBPutDocParams {
+  /** Stable traversal-safe slug identifying the document. */
+  id: KBDocID;
+  title: string;
+  /** Short summary exposed on list/detail views. */
+  summary?: string;
+  /** Document body (Markdown or plain text, at most 512 KiB). */
+  body: string;
+  /** Optional lowercase slug (for example health or finance). Known sensitive categories force sensitive=true. */
+  category?: string;
+  tags?: string[];
+  /** Marks the document sensitive; forced true for sensitive categories. */
+  sensitive?: boolean;
+  /** Optional RFC 3339 period/event timestamp; defaults to now on create and is preserved on update when omitted. */
+  at?: string;
+  /** Slugs of existing projects to link. */
+  projects?: string[];
+  /** Optional optimistic concurrency guard (0 requires creation; mismatch returns conflict). */
+  expected_revision?: number;
+}
+
+export interface KBPutDocResult {
+  id: KBDocID;
+  /** 1 when created, incremented on each content/metadata change. */
+  revision: number;
+  created?: boolean;
+  /** The normalized payload matched the last write; nothing was written. */
+  unchanged?: boolean;
+  /** Effective sensitive state stored on the document. */
+  sensitive?: boolean;
+  /** Normalized category stored on the document. */
+  category?: string;
+  /** Last modification timestamp. */
+  modified_at?: string;
 }
 
 /**
@@ -9430,6 +9499,7 @@ export const CALLS: Record<string, Call> = {
   "kb.import_checkpoint": { from: "program", params: "KBImportCheckpointParams", result: "KBImportCheckpointResult" },
   "kb.sent_markers": { from: "program", params: "KBSentMarkersParams", result: "KBSentMarkersResult" },
   "kb.put_recording": { from: "program", params: "KBPutRecordingParams", result: "KBPutRecordingResult" },
+  "kb.put_doc": { from: "program", params: "KBPutDocParams", result: "KBPutDocResult" },
   "event.kb.changed": { from: "hub", params: "KBChangedEvent", event: true },
   "event.kb.forgotten": { from: "hub", params: "KBForgottenEvent", event: true },
   "event.todo.changed": { from: "hub", params: "TodoChangedEvent", event: true },

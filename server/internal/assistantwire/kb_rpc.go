@@ -98,11 +98,12 @@ type KBListResult struct {
 }
 
 type KBRecentParams struct {
-	Since  string   `json:"since"`            // RFC 3339, required
-	Until  string   `json:"until,omitempty"`  // RFC 3339: before it; none is now
-	Kinds  []string `json:"kinds,omitempty"`  // default chats, docs, meetings, events, recordings
-	Limit  int      `json:"limit,omitempty"`  // default 50, at most 200
-	Offset int      `json:"offset,omitempty"` // default 0
+	Since      string   `json:"since"`                 // RFC 3339, required
+	Until      string   `json:"until,omitempty"`       // RFC 3339: before it; none is now
+	Kinds      []string `json:"kinds,omitempty"`       // default chats, docs, meetings, events, recordings
+	Limit      int      `json:"limit,omitempty"`       // default 50, at most 200
+	Offset     int      `json:"offset,omitempty"`      // default 0
+	ByModified bool     `json:"by_modified,omitempty"` // filter and sort by ModifiedAt (falling back to Updated)
 }
 
 type KBRecentResult struct {

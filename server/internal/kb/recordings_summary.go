@@ -198,6 +198,9 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 	// It summarized r's revision, and r's final transcript when it was in: a newer upload meanwhile, or the final pass
 	// ending meanwhile, has it summarized again.
 	cur.SummarizedRev, cur.SummarizedFinal = r.Revision, hubFinalIn(r)
+	if cur.Complete && now.After(cur.Updated) {
+		cur.Updated = now
+	}
 	for _, p := range out.Projects {
 		pr := e.FindProject(p.Name)
 		if pr == nil || !pr.Live() {

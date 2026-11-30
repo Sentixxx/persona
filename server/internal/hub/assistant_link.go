@@ -141,6 +141,7 @@ var storedTerminalTexts = []string{
 	"PATCH /api/v1/todos/{id}",
 	"POST /api/v1/todos/{id}/decisions",
 	"PUT /api/v1/kb/{kind}/{id}",
+	"PUT /api/v1/kb/docs/{id}/content",
 }
 
 // startConversationOnce relays a new conversation's start (its first message) with an operation receipt (#1349): an app

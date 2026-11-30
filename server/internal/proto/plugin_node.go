@@ -173,7 +173,7 @@ type PluginNodeHubCall struct {
 // the hub's token or an agent.
 func PluginNodeHubMethod(method string) bool {
 	switch method {
-	case "kb.list", "kb.get", "kb.day", "kb.search", "kb.recent", "kb.owner", "kb.update", "kb.put_recording":
+	case "kb.list", "kb.get", "kb.day", "kb.search", "kb.recent", "kb.owner", "kb.update", "kb.put_recording", "kb.put_doc":
 		return true
 	}
 	return false

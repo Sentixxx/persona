@@ -65,7 +65,7 @@ func docExpired(it *Item, now time.Time, days int) bool {
 	if at.IsZero() {
 		at = it.Seen
 	}
-	if at.IsZero() || it.Pinned != "" || it.Locked || len(it.LockedFields) > 0 || len(it.Projects) > 0 {
+	if at.IsZero() || it.Pinned != "" || it.Locked || len(it.LockedFields) > 0 || len(it.Projects) > 0 || it.Writer != nil {
 		return false
 	}
 	return at.Before(now.AddDate(0, 0, -days))

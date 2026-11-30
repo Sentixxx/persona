@@ -30,6 +30,15 @@ func TestNodeProgramHubCallScopes(t *testing.T) {
 		recordingWrites = append(recordingWrites, env)
 		return map[string]any{"id": "55555555-5555-4555-8555-555555555555", "revision": 1, "created": true}, nil
 	})
+	var docWrites []assistantwire.KBExtensionUpdate
+	fake.a.on(assistantwire.MethodKBExtensionPutDoc, func(raw json.RawMessage) (any, error) {
+		var env assistantwire.KBExtensionUpdate
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil, err
+		}
+		docWrites = append(docWrites, env)
+		return map[string]any{"id": "whoop-weekly-2026-w48", "revision": 1, "created": true, "sensitive": true}, nil
+	})
 	box, _ := extensionNodeMachine(t, h, "box", "linux", "amd64", false)
 	_, _ = extensionNodeMachine(t, h, "other", "linux", "amd64", false)
 
@@ -84,6 +93,13 @@ func TestNodeProgramHubCallScopes(t *testing.T) {
 	if len(recordingWrites) != 1 || recordingWrites[0].Extension != "example-helper" || !strings.Contains(string(recordingWrites[0].Params), "# Sync") {
 		t.Fatalf("the recording write as the assistant got it: %+v", recordingWrites)
 	}
+	doc := `{"id":"whoop-weekly-2026-w48","title":"Weekly","body":"Recovery 80%","category":"health"}`
+	if out, err := call("box", assistantwire.MethodKBPutDoc, rev, doc); err != nil || !strings.Contains(string(out), `"created":true`) {
+		t.Fatalf("kb.put_doc from the computer: %s %v", out, err)
+	}
+	if len(docWrites) != 1 || docWrites[0].Extension != "example-helper" || !strings.Contains(string(docWrites[0].Params), "Recovery 80%") {
+		t.Fatalf("the doc write as the assistant got it: %+v", docWrites)
+	}
 
 	// Not granted kb.read: refused, as for its program on the hub, before the assistant is asked.
 	for _, method := range []string{assistantwire.MethodKBGet, assistantwire.MethodKBList, assistantwire.MethodKBSearch, assistantwire.MethodKBDay, "kb.owner", assistantwire.MethodKBRecent} {
@@ -97,7 +113,7 @@ func TestNodeProgramHubCallScopes(t *testing.T) {
 
 	// Off the allowlist: unknown, whatever the extension was granted.
 	for _, method := range []string{"nodes.call", "storage.get", "assistant.messages", "model.complete", "cli.call",
-		assistantwire.MethodKBExtensionUpdate, assistantwire.MethodKBExtensionPutRecording, "kb.forget", "machines.status"} {
+		assistantwire.MethodKBExtensionUpdate, assistantwire.MethodKBExtensionPutRecording, assistantwire.MethodKBExtensionPutDoc, "kb.forget", "machines.status"} {
 		if _, err := call("box", method, rev, `{}`); code(err) != extension.CodeUnknownMethod {
 			t.Fatalf("%s: %v, want unknown_method", method, err)
 		}

@@ -314,6 +314,14 @@ func (e *Engine) Get(kind, id string, recentChars int) (*Detail, error) {
 		return nil, ErrNotFound
 	}
 	d.Meta = raw
+	if kind == KindDoc {
+		var docMeta struct {
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal(raw, &docMeta) == nil && docMeta.Summary != "" {
+			d.Summary = docMeta.Summary
+		}
+	}
 	if kind == KindRecording {
 		d.Meta = metaWithNameSource(metaWithMeeting(raw, meeting))
 	}

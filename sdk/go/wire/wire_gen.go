@@ -5698,6 +5698,17 @@ type KBEntry struct {
 	Relevance int       `json:"relevance"`
 	Tags      []string  `json:"tags,omitempty"`
 	Updated   time.Time `json:"updated"`
+	// When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are
+	// rewritten; for controlled docs: last write time). Absent when unset or from an older hub.
+	ModifiedAt time.Time `json:"modified_at,omitzero"`
+	// Entity revision counter when present (recordings and documents).
+	Revision int64 `json:"revision,omitempty"`
+	// Recording minutes version counter; absent on non-recordings or recordings without minutes.
+	MinutesVersion int `json:"minutes_version,omitempty"`
+	// Controlled document category (for example health or finance); absent on other kinds or uncategorized items.
+	Category string `json:"category,omitempty"`
+	// True when a controlled document is gated as sensitive information.
+	Sensitive bool `json:"sensitive,omitempty"`
 	// A project's short / long · status, a chat's dm / group…
 	Extra string `json:"extra,omitempty"`
 	// A chat's source (lark, mail, wechat, github…); a document's, meeting's or event's connector (#8872).
@@ -5718,7 +5729,9 @@ type KBEntry struct {
 }
 
 // KBRecentParams: kb.recent (kb.read): what came in from every source in [since, until), newest first, across kinds:
-// one feed for a curation pass. Read a chat's text with kb.day, anything else with kb.get.
+// one feed for a curation pass. Read a chat's text with kb.day, anything else with kb.get. With by_modified true,
+// filtering and descending ordering use modified_at (falling back to updated) so redone historical minutes or updated
+// periodic documents are discovered incrementally.
 type KBRecentParams struct {
 	// An RFC 3339 time.
 	Since string `json:"since"`
@@ -5729,6 +5742,8 @@ type KBRecentParams struct {
 	// 0 is 50.
 	Limit  int `json:"limit,omitempty"`
 	Offset int `json:"offset,omitempty"`
+	// When true, filter and sort by modified_at (falling back to updated) instead of updated.
+	ByModified bool `json:"by_modified,omitempty"`
 }
 
 type KBRecentResult struct {
@@ -6247,6 +6262,53 @@ type KBPutRecordingResult struct {
 	// The write was the same as the last one; nothing was written.
 	Unchanged      bool `json:"unchanged,omitempty"`
 	MinutesVersion int  `json:"minutes_version,omitempty"`
+}
+
+// KBDocID: A controlled document's stable ASCII slug (1-120 bytes, [a-zA-Z0-9._-], starting and ending with
+// alphanumeric, without '..').
+type KBDocID string
+
+// String returns the ID as it is on the wire.
+func (v KBDocID) String() string { return string(v) }
+
+// KBPutDocParams: kb.put_doc (kb.write): create or idempotently update the extension's own controlled document under
+// docs/<id>.json (for periodic health/finance summaries and structured notes). Only the owning writer may update it
+// (permission_denied otherwise). Sensitive categories (health, finance, relationships, emotion, legal_id)
+// automatically mark sensitive=true and follow sensitive-information gating on read.
+type KBPutDocParams struct {
+	// Stable traversal-safe slug identifying the document.
+	ID    KBDocID `json:"id"`
+	Title string  `json:"title"`
+	// Short summary exposed on list/detail views.
+	Summary string `json:"summary,omitempty"`
+	// Document body (Markdown or plain text, at most 512 KiB).
+	Body string `json:"body"`
+	// Optional lowercase slug (for example health or finance). Known sensitive categories force sensitive=true.
+	Category string   `json:"category,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	// Marks the document sensitive; forced true for sensitive categories.
+	Sensitive bool `json:"sensitive,omitempty"`
+	// Optional RFC 3339 period/event timestamp; defaults to now on create and is preserved on update when omitted.
+	At time.Time `json:"at,omitzero"`
+	// Slugs of existing projects to link.
+	Projects []string `json:"projects,omitempty"`
+	// Optional optimistic concurrency guard (0 requires creation; mismatch returns conflict).
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+}
+
+type KBPutDocResult struct {
+	ID KBDocID `json:"id"`
+	// 1 when created, incremented on each content/metadata change.
+	Revision int64 `json:"revision"`
+	Created  bool  `json:"created,omitempty"`
+	// The normalized payload matched the last write; nothing was written.
+	Unchanged bool `json:"unchanged,omitempty"`
+	// Effective sensitive state stored on the document.
+	Sensitive bool `json:"sensitive,omitempty"`
+	// Normalized category stored on the document.
+	Category string `json:"category,omitempty"`
+	// Last modification timestamp.
+	ModifiedAt time.Time `json:"modified_at,omitzero"`
 }
 
 // KBOwnerParams: kb.owner takes nothing.
@@ -9786,6 +9848,8 @@ var newDef = map[string]func() any{
 	"KBMinutesAction":                func() any { return new(KBMinutesAction) },
 	"KBRecordingMeeting":             func() any { return new(KBRecordingMeeting) },
 	"KBPutRecordingResult":           func() any { return new(KBPutRecordingResult) },
+	"KBPutDocParams":                 func() any { return new(KBPutDocParams) },
+	"KBPutDocResult":                 func() any { return new(KBPutDocResult) },
 	"KBOwnerParams":                  func() any { return new(KBOwnerParams) },
 	"KBOwner":                        func() any { return new(KBOwner) },
 	"KBChangedEvent":                 func() any { return new(KBChangedEvent) },
@@ -10027,6 +10091,7 @@ var Calls = map[string]Call{
 	"kb.import_checkpoint":            {Name: "kb.import_checkpoint", From: "program", Params: "KBImportCheckpointParams", Result: "KBImportCheckpointResult"},
 	"kb.sent_markers":                 {Name: "kb.sent_markers", From: "program", Params: "KBSentMarkersParams", Result: "KBSentMarkersResult"},
 	"kb.put_recording":                {Name: "kb.put_recording", From: "program", Params: "KBPutRecordingParams", Result: "KBPutRecordingResult"},
+	"kb.put_doc":                      {Name: "kb.put_doc", From: "program", Params: "KBPutDocParams", Result: "KBPutDocResult"},
 	"event.kb.changed":                {Name: "event.kb.changed", From: "hub", Params: "KBChangedEvent", Result: "", Event: true},
 	"event.kb.forgotten":              {Name: "event.kb.forgotten", From: "hub", Params: "KBForgottenEvent", Result: "", Event: true},
 	"event.todo.changed":              {Name: "event.todo.changed", From: "hub", Params: "TodoChangedEvent", Result: "", Event: true},

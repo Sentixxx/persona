@@ -46,12 +46,16 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 			a.Limit = 40
 		}
 		messages, limit := a.Messages == nil || *a.Messages, min(a.Limit, 200)
+		var skipPath func(rel string) bool
+		if isOutwardReader(ctx) {
+			skipPath = kbDocSkipPath(e, kbDocSensitive)
+		}
 		var hits []kb.Hit
 		switch {
 		case a.Kind == "":
-			hits = e.SearchRanked(a.Query, messages, limit, profileSkip(ctx)...)
+			hits = e.SearchRankedFiltered(a.Query, messages, limit, skipPath, profileSkip(ctx)...)
 		case kbRPCKind(a.Kind):
-			hits = e.SearchKind(a.Query, a.Kind, messages, limit, profileSkip(ctx)...)
+			hits = e.SearchKindFiltered(a.Query, a.Kind, messages, limit, skipPath, profileSkip(ctx)...)
 		default:
 			return "", fmt.Errorf("kind %q: one of projects, chats, people, docs, meetings, events, recordings, topics", a.Kind)
 		}
@@ -78,6 +82,15 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 			a.Limit = 30
 		}
 		items := e.List(a.Kind, a.Tag)
+		if a.Kind == kb.KindDoc && isOutwardReader(ctx) {
+			filtered := items[:0]
+			for _, it := range items {
+				if !kbDocSensitive(it.Sensitive, it.Category) {
+					filtered = append(filtered, it)
+				}
+			}
+			items = filtered
+		}
 		if a.Kind == kb.KindRecording {
 			items = s.recordingLines(ctx, e, items, a.Limit)
 		}
@@ -111,6 +124,11 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 		if a.Kind == kb.KindProject { // a project by its name too
 			if p := e.FindProject(id); p != nil {
 				id = p.Slug
+			}
+		}
+		if a.Kind == kb.KindDoc && isOutwardReader(ctx) {
+			if it, ok := e.Store.Item(kb.KindDoc, id); ok && kbDocSensitive(it.Sensitive, it.Category) {
+				return "", fmt.Errorf("%s/%s: %w", a.Kind, a.ID, kb.ErrNotFound)
 			}
 		}
 		d, err := e.Get(a.Kind, id, 12000)

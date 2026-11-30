@@ -222,6 +222,11 @@ type Item struct {
 	Revision     int64              `json:"revision,omitempty"`
 	BodyHash     string             `json:"body_hash,omitempty"`
 	Content      string             `json:"content,omitempty"`
+	Summary      string             `json:"summary,omitempty"`
+	Category     string             `json:"category,omitempty"`
+	Sensitive    bool               `json:"sensitive,omitempty"`
+	ModifiedAt   time.Time          `json:"modified_at,omitzero"`
+	Writer       *kbwire.DocWriter  `json:"writer,omitempty"`
 	Sources      []kbwire.SourceRef `json:"sources,omitempty"`
 	Tagging
 }
@@ -251,7 +256,9 @@ type Store struct {
 	dedupeMu sync.Mutex // projects/.dedupe.json's read-modify-write (dedupe.go)
 	// topicMu: a topic's points.json read-modify-write (the distill and merge steps, forgetting a source) and the
 	// sources' distill marks (topic_distill.go). Acquire before metaMu.
-	topicMu  sync.Mutex
+	topicMu sync.Mutex
+	// docMu serializes controlled document read-compare-write (doc_write.go). Acquire before metaMu.
+	docMu    sync.Mutex
 	ingestMu sync.Mutex // live identity filtering through attachment preparation and commit
 	// superseded: gateway lines the aligner found shorter than a sync message it let through (align_loose.go), by
 	// sync chat id and message id, dropped once that message is written (Engine.settleSuperseded). Under ingestMu.

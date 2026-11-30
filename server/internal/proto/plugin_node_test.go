@@ -43,4 +43,7 @@ func TestPluginNodeHubCallParamsJSON(t *testing.T) {
 	if strings.Contains(string(emptyOmitted), `"params"`) {
 		t.Fatalf("expected zero-length params to be omitted, got %s", emptyOmitted)
 	}
+	if !PluginNodeHubMethod("kb.put_doc") || PluginNodeHubMethod("kb.extension_put_doc") {
+		t.Fatalf("PluginNodeHubMethod allowlist mismatch for kb.put_doc")
+	}
 }
