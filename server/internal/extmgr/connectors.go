@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extmgr/githubport"
 	"github.com/nwverse/persona/server/internal/githubwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/mailwire"
 	"github.com/nwverse/persona/server/internal/netproxy"
@@ -90,13 +91,51 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	if name == mailwire.ToolMove {
 		ctx = context.WithValue(ctx, mailMoveKey{}, &mailMoveCall{})
 	}
+	class := connectorApprovalDecisionClass(name, args)
+	privacyReview := false
+	if class == proto.DecisionOutward {
+		if content := connectorPrivacyText(args); content != "" {
+			ctx = connector.WithOutboundPrivacy(ctx, func(ctx context.Context) bool {
+				check, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				res, err := buswire.Call(check, assistantCaller(h.callAssistant), assistantwire.OutboundPrivacyMethod,
+					assistantwire.OutboundPrivacyParams{Text: content})
+				privacyReview = err != nil || !res.Clear
+				return privacyReview
+			})
+		}
+	}
 	return h.connectors.Call(ctx, name, args, func(ctx context.Context, summary string, input json.RawMessage) bool {
-		class := connectorApprovalDecisionClass(name, input)
-		r, id := h.approveCardWithClass(ctx, by, name, summary, input, class)
+		if privacyReview {
+			summary = i18n.T(h.userLang(), "assistant-outbound.privacy_review") + "\n\n" + summary
+		}
+		r, id := h.approveCardWithClass(ctx, by, name, summary, input, class, privacyReview)
 		trace.card, trace.answeredBy = id, r.AnsweredBy
+		if privacyReview && r.Remembered {
+			connector.TellAskOutcome(ctx, proto.OutcomeUnanswered)
+			return false
+		}
 		connector.TellAskOutcome(ctx, r.Outcome()) // a card nobody answered is no decline
 		return r.Allow != nil && *r.Allow
 	})
+}
+
+func connectorPrivacyText(args json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil {
+		return ""
+	}
+	var parts []string
+	for _, key := range []string{"subject", "title", "body", "text", "html", "message", "content", "comment"} {
+		if raw := fields[key]; len(raw) > 0 {
+			var value string
+			if json.Unmarshal(raw, &value) != nil {
+				value = string(raw) // also screen structured connector message payloads
+			}
+			parts = append(parts, value)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // connectorApprovalDecisionClass stamps genuine external connector writes with their owner decision class

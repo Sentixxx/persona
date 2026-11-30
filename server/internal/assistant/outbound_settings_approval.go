@@ -26,6 +26,7 @@ var errOutboundOwnerAnswer = i18n.Err("assistant-standing_authorizations.full_ac
 
 type outboundSettingsProposal struct {
 	Identity string                `json:"identity,omitempty"`
+	Privacy  string                `json:"privacy,omitempty"`
 	Before   string                `json:"before,omitempty"`
 	Revision int64                 `json:"revision"`
 	Scope    *MessageAuthorization `json:"scope,omitempty"`
@@ -64,6 +65,9 @@ func (s *Service) outboundMessageRoutes() {
 			return
 		}
 		result := map[string]string{"identity": identity}
+		if privacy, err := s.outboundPrivacyMode(r.Context()); err == nil {
+			result["privacy"] = privacy
+		}
 		s.fleet.mu.Lock()
 		var latest proto.Interaction
 		for _, p := range s.fleet.interactions {
@@ -85,6 +89,7 @@ func (s *Service) outboundMessageRoutes() {
 		// Before is captured by the manager; it is never supplied by the client.
 		var in struct {
 			Identity string                `json:"identity"`
+			Privacy  string                `json:"privacy"`
 			Revision int64                 `json:"revision"`
 			Scope    *MessageAuthorization `json:"scope"`
 		}
@@ -92,7 +97,7 @@ func (s *Service) outboundMessageRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		ix, err := s.createOutboundSettingsCard(r.Context(), outboundSettingsProposal{Identity: in.Identity, Revision: in.Revision, Scope: in.Scope})
+		ix, err := s.createOutboundSettingsCard(r.Context(), outboundSettingsProposal{Identity: in.Identity, Privacy: in.Privacy, Revision: in.Revision, Scope: in.Scope})
 		if err != nil {
 			status := http.StatusBadRequest
 			if errors.Is(err, errStandingConflict) {
@@ -122,7 +127,17 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 	defer s.standingMu.Unlock()
 	now, lang := time.Now().UTC(), s.lang(ctx)
 	var summary string
-	if proposal.Scope == nil {
+	if proposal.Privacy != "" {
+		if proposal.Scope != nil || proposal.Identity != "" || !validOutboundPrivacyMode(proposal.Privacy) {
+			return ix, errors.New("invalid outbound privacy setting proposal")
+		}
+		before, err := s.outboundPrivacyMode(ctx)
+		if err != nil || before == proposal.Privacy {
+			return ix, err
+		}
+		proposal.Before = before
+		summary = outboundPrivacyChange(lang, before, proposal.Privacy)
+	} else if proposal.Scope == nil {
 		if !validMessageIdentity(proposal.Identity) {
 			return ix, errors.New("identity must be bot or user")
 		}
@@ -203,7 +218,12 @@ func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r 
 		if err := json.Unmarshal(ix.ToolInput, &proposal); err != nil {
 			return err
 		}
-		if proposal.Scope == nil {
+		if proposal.Privacy != "" {
+			if !validOutboundPrivacyMode(proposal.Privacy) || !validOutboundPrivacyMode(proposal.Before) {
+				return errOutboundOwnerAnswer
+			}
+			change = &db.ApprovedSetting{Key: outboundPrivacyKey, Before: proposal.Before, Default: privacyCombined, Value: proposal.Privacy}
+		} else if proposal.Scope == nil {
 			if !validMessageIdentity(proposal.Identity) || !validMessageIdentity(proposal.Before) {
 				return errOutboundOwnerAnswer
 			}

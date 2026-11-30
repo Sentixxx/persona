@@ -303,6 +303,18 @@ In the health space the decision always depends on the chat's space (the trusted
 The health CLAUDE.md directs the model to use `notify_user` for notices. Both notification tools use the existing Health title and generic message in English, Simplified Chinese or Japanese.
 Explicit reminders created with `phone_reminders_create` keep the user-requested text and require confirmation on the phone. Memory and chats within the same space need no confirmation.
 
+The main conversation and direction leads can follow up with an Agent already on an active task they own in their
+current, unrestricted space. These follow-ups use the task's existing authority and do not run the content model.
+
+For `message_send`, automatic Lark Inbox replies and external connector tools such as `mail_send` and `github_comment`,
+existing send authorization is subject to content screening. An operation already awaiting a one-time owner approval
+uses that approval. The default **Rules and model** checks for concrete signals such as personal identifier formats,
+medical-record terms, and transfer amounts. A match goes to the information model used by Inbox sorting. An uncertain,
+invalid, unavailable or timed-out model answer requires owner approval. A clear answer uses the existing authorization.
+**Rules only** asks about every match. **Model only** classifies all text. The manager logs the mode and outcome without
+the message body. The Web's outward-message settings and `persona_settings` key `assistant.outbound_privacy` request
+changes through an owner approval.
+
 Known limit: a gate proxy address does not know who calls it. A process in a health conversation could in principle learn the address of another conversation (another process of the same user has an environment that can be read), the same kind of gap as the Bash one under "How directories and memory are isolated": closing it needs the sandbox or OS-level isolation (see "Later").
 
 ## Entering Health (#4329)

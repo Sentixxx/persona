@@ -103,6 +103,8 @@ func (tm *testModels) launcher(name, base, key string) {
 func (tm *testModels) answer(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
 	var out any
 	switch method {
+	case assistantwire.MethodOutboundPrivacy:
+		out = assistantwire.OutboundPrivacyResult{Clear: true}
 	case assistantwire.MethodModelsUsable:
 		out = map[string]any{"usable": tm.usable.Load()}
 	case assistantwire.MethodModelsLauncherHTTP:

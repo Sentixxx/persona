@@ -180,3 +180,29 @@ func TestOutboundSettingsConcurrentIdentityChangeReturnsConflict(t *testing.T) {
 		t.Fatalf("conflict receipt: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestOutboundPrivacySettingsRequireOwnerAndPersist(t *testing.T) {
+	s, _ := newTaskServiceOn(t, taskRecoveryDatabase(t))
+	read := func(mode string) {
+		t.Helper()
+		if w := serve(s, "GET", outboundSettingsPath, ""); w.Code != http.StatusOK ||
+			!strings.Contains(w.Body.String(), `"privacy":"`+mode+`"`) {
+			t.Fatalf("expected privacy mode %s: %d %s", mode, w.Code, w.Body)
+		}
+	}
+	read(privacyCombined)
+	stale := postOutboundSettingsCard(t, s, `{"privacy":"model_only"}`)
+	card := postOutboundSettingsCard(t, s, `{"privacy":"rules_only"}`)
+	if w := answerOutboundSettingsCard(s, card.ID, false, `{"allow":true}`); w.Code != http.StatusForbidden {
+		t.Fatalf("non-owner changed privacy: %d %s", w.Code, w.Body)
+	}
+	read(privacyCombined)
+	if w := answerOutboundSettingsCard(s, card.ID, true, `{"allow":true}`); w.Code != http.StatusOK {
+		t.Fatalf("owner approval failed: %d %s", w.Code, w.Body)
+	}
+	read(privacyRules)
+	if w := answerOutboundSettingsCard(s, stale.ID, true, `{"allow":true}`); w.Code != http.StatusConflict {
+		t.Fatalf("stale proposal changed privacy: %d %s", w.Code, w.Body)
+	}
+	read(privacyRules)
+}

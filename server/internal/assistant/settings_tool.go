@@ -120,6 +120,11 @@ var moduleSettingKeys = map[string]bool{"assistant.briefing_waits": true}
 func (s *Service) allOwnSettings() []ownSetting {
 	getSet := []string{"get", "set"}
 	return []ownSetting{
+		{Setting: Setting{Key: outboundPrivacyKey, Title: "Outbound privacy screening", Actions: getSet,
+			About: "how Persona checks content before using an existing external send authorization",
+			Value: `"rules_only", "model_only" or "rules_and_model" (default)`},
+			get: s.outboundPrivacyMode, set: s.setOutboundPrivacy,
+			cardTitle: func(l i18n.Lang) string { return i18n.T(l, "assistant-outbound.privacy_title") }},
 		{Setting: Setting{Key: outboundIdentityKey, Title: "Outward-message identity", Actions: getSet,
 			About: "default Lark message sender; bot preserves existing behavior; changing it never broadens a standing message grant",
 			Value: `"bot" or "user"; only supported identity-aware transports use this setting`},

@@ -15,4 +15,9 @@ Tag a category only when the text carries information of that kind about the own
 
 Treat LLM token counts or consumption, API prices, software project budgets and model or evaluation spending limits as general when they describe technical operations. “Keep the evaluation under $20 and reduce token usage” has no categories. “My personal credit card was charged $20 for the model API” is finance. If a technical message also contains personal information, tag that information as usual, including health, personal finances and legal or identity details.
 
+{{- if .Outbound}}
+
+This text is proposed for delivery outside Persona. Treat actual personal identifiers such as private phone numbers, national ID numbers and bank card numbers as personal information. Treat clearly synthetic examples and purely technical project discussion as general. If you cannot tell whether the text contains real personal information, answer {"categories":["uncertain"]}. Use an empty array only when you are confident the text is general.
+{{- end}}
+
 Answer in JSON: {"categories":["…"]}

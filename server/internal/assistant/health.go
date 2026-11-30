@@ -150,6 +150,32 @@ func (s *Service) redactedNotice(ctx context.Context, l i18n.Lang, space string)
 	return i18n.T(l, "assistant-health.sensitive_notice_title"), i18n.T(l, "assistant-health.sensitive_notice_body")
 }
 
+// ownedAgentFollowUp relies on the active task and live source, not the proposed message or a caller snapshot.
+func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, target Device, agent proto.Session) bool {
+	if !s.supervises(ctx, self) {
+		return false
+	}
+	source, known := s.session(ctx, machine, self)
+	if !known || !source.Assistant || runSpace(source) != runSpace(agent) || s.trackPolicy(ctx, runSpace(source)).ConfirmOutbound {
+		return false
+	}
+	task, open := s.openTodoOfAgent(target.ID, agent.SessionID)
+	if !open || task.Origin == "" {
+		return false
+	}
+	if task.Supervision != nil && task.Supervision.Supervisor != "" {
+		return task.Supervision.Supervisor == self
+	}
+	return task.Origin == self
+}
+
+func (s *Service) confirmAgentSend(ctx context.Context, ownedFollowUp bool, machine, self, text, summary string, input json.RawMessage) (bool, string, error) {
+	if ownedFollowUp {
+		return true, "", nil
+	}
+	return s.confirmOutbound(ctx, machine, self, "agent_send", text, summary, input)
+}
+
 // confirmOutbound asks the phone before conversation self hands text (said as summary) to somewhere outside it
 // (tool: another agent, a new one): true when the card is allowed, at once when text needs no confirming (exitPolicy:
 // its own categories and its track's default categories). outcome is how the card ended (proto.Resolution.Outcome; ""

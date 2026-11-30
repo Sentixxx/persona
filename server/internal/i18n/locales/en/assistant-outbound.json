@@ -1,4 +1,10 @@
 {
+  "privacy_title": "Outbound privacy screening",
+  "privacy_change": "Change outbound privacy screening from {before} to {after}.",
+  "rules_only": "Rules only",
+  "model_only": "Model only",
+  "rules_and_model": "Rules and model",
+  "privacy_review": "This message may contain personal information. Review it before sending.",
   "settings_changed": "Outward-message settings changed. This approval was not applied. Refresh settings and request approval again.",
   "identity_change": "Change the default outward-message sender to {identity}. Existing message grants remain bound to their approved identity. A bot failure never falls back to your account.",
   "all_chats": "All chats in this channel",

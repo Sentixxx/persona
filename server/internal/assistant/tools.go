@@ -584,7 +584,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err != nil {
 			return "", err
 		}
-		if ok, outcome, err := s.confirmOutbound(ctx, machine, self, name, words, summary, approvalInput); err != nil {
+		ownedFollowUp := a.Task == nil && resume == "" && s.ownedAgentFollowUp(ctx, machine, self, am, c)
+		if ok, outcome, err := s.confirmAgentSend(ctx, ownedFollowUp, machine, self, words, summary, approvalInput); err != nil {
 			if resumeTodo != "" {
 				s.rollbackResumeTodo(context.WithoutCancel(ctx), resumeTodo, am.ID, c.SessionID)
 			}
@@ -605,6 +606,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if err := s.externalSessionRefusal(ctx, self, am, c); err != nil {
 			return "", err
+		}
+		if ownedFollowUp && !s.ownedAgentFollowUp(ctx, machine, self, am, c) {
+			return "", errors.New("the Agent's supervision or privacy space changed; nothing was sent")
 		}
 		if source.InboxItem != "" {
 			if err := s.checkExistingTaskInbox(self, source, inboxTodo); err != nil {

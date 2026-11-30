@@ -207,6 +207,13 @@ func ConfirmEach(ctx context.Context) context.Context {
 	return context.WithValue(ctx, confirmEachKey{}, true)
 }
 
+type outboundPrivacyKey struct{}
+
+// WithOutboundPrivacy lets the host require a fresh card on otherwise authorized writes.
+func WithOutboundPrivacy(ctx context.Context, needsOwner func(context.Context) bool) context.Context {
+	return context.WithValue(ctx, outboundPrivacyKey{}, needsOwner)
+}
+
 func confirmsEach(ctx context.Context) bool { v, _ := ctx.Value(confirmEachKey{}).(bool); return v }
 
 // cardMost is the most of Describe's words the card shows (a program's could be any length): more than a Telegram
@@ -229,7 +236,11 @@ func card(summary string) string {
 // how it was let through comes with it.
 func gate(ctx context.Context, rules []Rule, autoConfirm []AutoConfirmPolicy, c Connector, a Actions, name string, args json.RawMessage, ask Ask) (*proto.ToolResult, LetThrough, *AutoConfirmApproval) {
 	d, rule := decide(rules, c.Manifest(), c.ID(), name, args)
+	privacy, _ := ctx.Value(outboundPrivacyKey{}).(func(context.Context) bool)
 	if d == Allow && confirmsEach(ctx) {
+		d = Confirm
+	}
+	if d == Allow && privacy != nil && privacy(ctx) {
 		d = Confirm
 	}
 	var through LetThrough
@@ -270,7 +281,7 @@ func gate(ctx context.Context, rules []Rule, autoConfirm []AutoConfirmPolicy, c 
 								return &res, through, nil
 							}
 							summary = card(summary)
-							if validateAutoConfirmGrant(grant, autoConfirmNow(), match.maxTTL) {
+							if validateAutoConfirmGrant(grant, autoConfirmNow(), match.maxTTL) && (privacy == nil || !privacy(ctx)) {
 								through = LetThrough{
 									Kind:    ThroughAutoConfirm,
 									Summary: summary,

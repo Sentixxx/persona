@@ -168,9 +168,10 @@ type fakeHub struct {
 	triage      string
 	triageAsked []modelCall
 	// infoTag answers the information tagging (info_tag.go): {"categories":[]} when empty; infoTagFails fails it.
-	infoTag      string
-	infoTagFails bool
-	infoTagAsked []modelCall
+	infoTag                   string
+	infoTagFails              bool
+	outboundPrivacyModelDelay time.Duration
+	infoTagAsked              []modelCall
 	// captureSort answers sorting a quick capture (capture_sort.go): it fails when empty.
 	captureSort      string
 	captureSortAsked []modelCall
@@ -1833,6 +1834,9 @@ func (f *fakeHub) fakeModel(t testing.TB) {
 		case strings.HasPrefix(in.System, "You tag a piece of text"): // information tagging (info_tag.go)
 			f.infoTagAsked = append(f.infoTagAsked, modelCall{in.System, user})
 			reply, fail = cmp.Or(f.infoTag, `{"categories":[]}`), f.infoTagFails
+			if strings.Contains(in.System, "proposed for delivery outside Persona") {
+				delay = f.outboundPrivacyModelDelay
+			}
 		case strings.HasPrefix(in.System, "You sort a note the owner jotted down"): // quick capture (capture_sort.go)
 			f.captureSortAsked = append(f.captureSortAsked, modelCall{in.System, user})
 			reply, fail = f.captureSort, f.captureSort == ""

@@ -368,7 +368,7 @@ func (h *Manager) approveOutcome(ctx context.Context, by asker, tool, summary st
 
 // approveOutcomeWithClass is approveOutcome stamped with a trusted owner decision class.
 func (h *Manager) approveOutcomeWithClass(ctx context.Context, by asker, tool, summary string, input json.RawMessage, class proto.DecisionClass) (bool, string) {
-	r, _ := h.approveCardWithClass(ctx, by, tool, summary, input, class)
+	r, _ := h.approveCardWithClass(ctx, by, tool, summary, input, class, false)
 	return r.Allow != nil && *r.Allow, r.Outcome()
 }
 
@@ -396,14 +396,14 @@ func refusalWord(outcome string) string {
 // approveCard is approveOutcome for a caller that keeps a record of the answer: it gives the answer itself and the id of the
 // card that asked.
 func (h *Manager) approveCard(ctx context.Context, by asker, tool, summary string, input json.RawMessage) (proto.Resolution, string) {
-	return h.approveCardWithClass(ctx, by, tool, summary, input, "")
+	return h.approveCardWithClass(ctx, by, tool, summary, input, "", false)
 }
 
 // approveCardWithClass is approveCard stamped with a trusted owner decision class.
-func (h *Manager) approveCardWithClass(ctx context.Context, by asker, tool, summary string, input json.RawMessage, class proto.DecisionClass) (proto.Resolution, string) {
+func (h *Manager) approveCardWithClass(ctx context.Context, by asker, tool, summary string, input json.RawMessage, class proto.DecisionClass, private bool) (proto.Resolution, string) {
 	ix := proto.Interaction{
 		ID: "ix_" + randomHex(6), MachineID: by.machine, SessionID: by.session, Kind: proto.IxPermission, ToolName: tool, Summary: summary,
-		ToolInput: input, SessionTitle: "Persona", Cwd: h.askerCwd(by), DecisionClass: class, OutwardWrite: class == proto.DecisionOutward,
+		ToolInput: input, SessionTitle: "Persona", Cwd: h.askerCwd(by), DecisionClass: class, OutwardWrite: class == proto.DecisionOutward, Private: private,
 		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(15 * time.Minute).UTC(),
 	}
 	r, _ := h.waitInteraction(ctx, ix)

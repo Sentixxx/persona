@@ -246,16 +246,15 @@ func connectorMessage(target, text string) connector.InboxReply {
 // Called only after the suggestion has been persisted. Its normal version and
 // send-once guards still decide whether this exact draft can be consumed.
 func (s *Service) autoSendSuggestion(ctx context.Context, id string, version int) (bool, error) {
-	s.standingMu.Lock()
-	defer s.standingMu.Unlock()
 	b := &s.inbox
 	b.mu.Lock()
 	it := b.items[id]
-	var target, machine, session string
+	var target, machine, session, text string
 	if it != nil && it.open() && it.Source == "larkcli" && it.Connector != nil && it.Connector.CanReply {
 		g := currentSuggestion(it)
 		if g != nil && g.Version == version && g.Kind == SuggestReply && g.Conversation == nil && !g.Handback && len(g.Changes) == 0 {
 			target = messageTarget(it.Connector.Thread)
+			text = g.Text
 			if it.Agent != nil {
 				machine, session = it.Agent.MachineID, it.Agent.SessionID
 			}
@@ -265,6 +264,7 @@ func (s *Service) autoSendSuggestion(ctx context.Context, id string, version int
 	if target == "" {
 		return false, nil
 	}
+	// Re-read the grant before transport if screening waited for the model.
 	identity, err := s.outboundIdentity(ctx)
 	if err != nil {
 		return false, err
@@ -273,6 +273,11 @@ func (s *Service) autoSendSuggestion(ctx context.Context, id string, version int
 	if err != nil || grant == nil {
 		return false, err
 	}
+	if s.outboundPrivacyNeedsOwner(ctx, text) {
+		return false, nil // leave the existing draft and its owner approval in the Inbox
+	}
+	s.standingMu.Lock()
+	defer s.standingMu.Unlock()
 	ctx = context.WithValue(ctx, outboundApprovalKey{}, outboundApproval{ID: grant.ID, Kind: "standing_authorization",
 		Scenario: "inbox_reply", Identity: identity, Machine: machine, Session: session})
 	_, err = s.actOnSuggestion(ctx, id, suggestionReq{Version: version, Action: suggestConfirm}, true)
@@ -377,9 +382,15 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		s.standingMu.Unlock()
 		return "", err
 	}
-	if grant != nil {
-		a.ID, a.Kind = grant.ID, "standing_authorization"
+	s.standingMu.Unlock()
+	needsPrivacyReview := grant != nil && s.outboundPrivacyNeedsOwner(ctx, prepared.wireText)
+	if grant != nil && !needsPrivacyReview {
+		s.standingMu.Lock()
 		defer s.standingMu.Unlock()
+		if s.selfPolicy(ctx, session).ConfirmOutbound || s.justMeNow(machine, session) {
+			return "", errors.New("this conversation cannot send outward messages")
+		}
+		a.ID, a.Kind = grant.ID, "standing_authorization"
 		ctx = context.WithValue(ctx, outboundApprovalKey{}, a)
 		already, err := s.connectorReply(ctx, in.Channel, connectorMessage(in.Target, prepared.wireText), sendID)
 		if err != nil {
@@ -390,12 +401,14 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		}
 		return `{"sent":true}`, nil
 	}
-	s.standingMu.Unlock()
 
 	chatTitle := s.lookupOutboundChatTitle(ctx, in.Channel, in.Target)
 	lang := s.lang(ctx)
 	targetDisplay := formatOutboundTarget(lang, in.Target, chatTitle)
 	summary := formatOutboundSendSummary(lang, in.Channel, targetDisplay, identity, prepared)
+	if needsPrivacyReview {
+		summary = i18n.T(lang, "assistant-outbound.privacy_review") + "\n\n" + summary
+	}
 	now := time.Now().UTC()
 	a.ID, a.Kind = "ix_"+randomHex(6), "card"
 
@@ -418,6 +431,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		ToolName:      "message_send",
 		SessionTitle:  "Persona",
 		OutwardWrite:  true,
+		Private:       needsPrivacyReview,
 		DecisionClass: proto.DecisionOutward,
 		Summary:       summary,
 		EditableText:  prepared.editableText,
@@ -434,7 +448,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 				recordFailure(err)
 				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 			}
-			if !res.UserAllowed() {
+			if !res.UserAllowed() || needsPrivacyReview && res.Remembered {
 				err := errors.New("the owner did not approve: nothing was sent.")
 				recordFailure(err)
 				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)

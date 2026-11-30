@@ -1,4 +1,10 @@
 {
+  "privacy": "Privacy screening",
+  "privacy_hint": "Checks content before Persona uses an existing external send authorization. Messages that need review ask for your approval.",
+  "rules_and_model": "Rules and model",
+  "rules_only": "Rules only",
+  "model_only": "Model only",
+  "save_privacy": "Request privacy change",
   "title": "Outward messages",
   "description": "Choose the sender for Lark via lark-cli. Automatic sending is off until you approve a scope on a permission card. Other channels and direct CLI writes keep their existing confirmations.",
   "footer": "Each automatic attempt records the message, chat, sender and authorization in Sent. A bot must be in the group; failures never switch to your account. Changing the default sender does not broaden existing grants. Revoke grants below at any time.",
