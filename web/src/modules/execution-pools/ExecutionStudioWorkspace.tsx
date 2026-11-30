@@ -148,11 +148,6 @@ export function ExecutionStudioWorkspace({ path, onToggleSidebar }: ModulePagePr
           execCatalog={execCatalog}
           machines={machines}
           onReload={() => loadAll(true)}
-          onCreatePoolForLocal={(cliTool) => {
-            const label = CLI_TOOLS.find((t) => t.id === cliTool)?.label || cliTool;
-            setCreatePreset({ name: `${label} 本机登录`, source: "local", cliTool, nonce: Date.now() });
-            openTab("pools");
-          }}
           onCreatePoolForProvider={(channelName) => {
             const ch = channelCatalog?.channels?.find((c) => c.name === channelName);
             setCreatePreset({
@@ -174,6 +169,11 @@ export function ExecutionStudioWorkspace({ path, onToggleSidebar }: ModulePagePr
           topology={topology}
           onReload={() => loadAll(true)}
           onOpenPool={(id) => openTab("pools", id)}
+          onCreatePoolForLocal={(cliTool) => {
+            const label = CLI_TOOLS.find((t) => t.id === cliTool)?.label || cliTool;
+            setCreatePreset({ name: `${label} 本机登录`, source: "local", cliTool, nonce: Date.now() });
+            openTab("pools");
+          }}
         />
       ) : (
         <PoolsStudioView

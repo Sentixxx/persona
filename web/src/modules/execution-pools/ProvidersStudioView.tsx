@@ -19,7 +19,6 @@ import { Button, cx, Dialog, Pill, SECRET_INPUT, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ProviderMark } from "../../ui/model-panel/ProviderMark";
 import {
-  CLI_TOOLS,
   DEFAULT_MODEL_CHIPS,
   defaultProtocolsForModel,
   discoverGatewayModels,
@@ -141,7 +140,6 @@ interface Props {
   execCatalog: ExecutionCatalog | null;
   machines: readonly Machine[];
   onReload: () => Promise<void>;
-  onCreatePoolForLocal: (cliTool: string) => void;
   onCreatePoolForProvider: (channelName: string) => void;
 }
 
@@ -150,7 +148,6 @@ export function ProvidersStudioView({
   execCatalog,
   machines,
   onReload,
-  onCreatePoolForLocal,
   onCreatePoolForProvider,
 }: Props) {
   const channels = channelCatalog?.channels ?? [];
@@ -158,6 +155,7 @@ export function ProvidersStudioView({
   const [editing, setEditing] = useState<ChannelEditorDraft | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
 
   // Gateway discovery & connection probe state (inside editor dialog)
   const [discoverBusy, setDiscoverBusy] = useState(false);
@@ -450,71 +448,14 @@ export function ProvidersStudioView({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 lg:px-8">
-      <div className="mx-auto max-w-4xl space-y-8">
-        {/* Section 1: Local Machine Native Sign-ins */}
+      <div className="mx-auto max-w-4xl space-y-5">
+        {/* Managed API Gateways / Providers */}
         <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[14px] font-semibold text-ink">本机登录态（零配置使用本地机器）</h2>
-              <p className="mt-0.5 text-[12px] text-ink-3">
-                已登录的本地 CLI 运行时由在线机器自动上报，无需填写 API Key 即可直接在能力池中调用。
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {CLI_TOOLS.map((tool) => {
-              const readyOn = allMachines.filter(
-                (m) => m.online && (m.channels.includes(`native:${tool.id}`) || m.runtimes.includes(tool.id)),
-              );
-              return (
-                <div
-                  key={tool.id}
-                  className="flex items-start justify-between gap-3 rounded-card border border-hairline bg-surface/65 p-3.5"
-                >
-                  <div className="flex min-w-0 items-start gap-2.5">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-field">
-                      <ProviderMark engine={tool.id} size={16} />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[13px] font-medium text-ink">{tool.label}</span>
-                        <span className="font-mono text-[11px] text-ink-3">native:{tool.id}</span>
-                      </div>
-                      <p className="mt-0.5 text-[11.5px] text-ink-3">{tool.hint}</p>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {readyOn.length > 0 ? (
-                          readyOn.map((m) => (
-                            <span
-                              key={m.id}
-                              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300"
-                            >
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                              {m.name}
-                            </span>
-                          ))
-                        ) : (
-                          <span className="text-[11px] text-ink-3">暂无在线机器上报此 CLI</span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <Button size="sm" tone="quiet" onClick={() => onCreatePoolForLocal(tool.id)}>
-                    建能力池
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Section 2: Managed API Gateways / Providers */}
-        <section className="space-y-3 border-t border-hairline pt-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-[14px] font-semibold text-ink">API 提供商与反代网关</h2>
               <p className="mt-0.5 text-[12px] text-ink-3">
-                配置统一网关 Base URL、API Key、协议端点，并支持自动从网关 `/v1/models` 拉取可用模型列表。
+                配置跨机器共享的网关 Base URL、API Key、协议端点，支持自动从网关 `/v1/models` 拉取可用模型；各机器自带的本机登录态请在「设备拓扑」中按机器查看。
               </p>
             </div>
             <Button size="sm" tone="primary" icon="plus" onClick={() => openEditor(emptyChannelDraft())}>
@@ -628,28 +569,39 @@ export function ProvidersStudioView({
             </div>
           )}
 
-          {/* Rollback history */}
+          {/* Subtle collapsible rollback history */}
           {rollbacks.length > 0 && (
-            <div className="rounded-card border border-hairline bg-surface/50 p-4">
+            <div className="border-t border-hairline/70 pt-3">
               <div className="flex items-center justify-between">
-                <span className="text-[12.5px] font-medium text-ink-2">网关变更历史（最近 {Math.min(rollbacks.length, 6)} 条）</span>
-                <Button size="sm" tone="quiet" icon="undo" disabled={busy} onClick={() => void handleRollback()}>
-                  撤销上次更改
-                </Button>
+                <button
+                  type="button"
+                  onClick={() => setShowHistory((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-[12px] text-ink-3 hover:text-ink"
+                >
+                  <Icon name={showHistory ? "up" : "chevron"} size={12} className={showHistory ? "" : "rotate-90"} />
+                  <span>变更历史 ({rollbacks.length})</span>
+                </button>
+                {showHistory && (
+                  <Button size="sm" tone="quiet" icon="undo" disabled={busy} onClick={() => void handleRollback()}>
+                    撤销上次更改
+                  </Button>
+                )}
               </div>
-              <div className="mt-2 space-y-1">
-                {rollbacks.slice(0, 6).map((rev) => (
-                  <div key={rev.revision} className="flex items-center justify-between rounded-control bg-field/60 px-3 py-1.5 text-[12px]">
-                    <span className="truncate text-ink-2">
-                      <span className="font-mono text-ink-3">r{rev.revision}</span> · {rev.action}{" "}
-                      {rev.channel || rev.channels.join(", ")} · <span className="text-ink-3">{ago(rev.at)}</span>
-                    </span>
-                    <Button size="sm" tone="quiet" disabled={busy} onClick={() => void handleRollback(rev.revision)}>
-                      回滚
-                    </Button>
-                  </div>
-                ))}
-              </div>
+              {showHistory && (
+                <div className="mt-2 space-y-1">
+                  {rollbacks.slice(0, 6).map((rev) => (
+                    <div key={rev.revision} className="flex items-center justify-between rounded-control bg-field/50 px-3 py-1.5 text-[12px]">
+                      <span className="truncate text-ink-2">
+                        <span className="font-mono text-ink-3">r{rev.revision}</span> · {rev.action}{" "}
+                        {rev.channel || rev.channels.join(", ")} · <span className="text-ink-3">{ago(rev.at)}</span>
+                      </span>
+                      <Button size="sm" tone="quiet" disabled={busy} onClick={() => void handleRollback(rev.revision)}>
+                        回滚
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>

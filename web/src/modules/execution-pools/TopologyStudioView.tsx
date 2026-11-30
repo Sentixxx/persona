@@ -14,7 +14,7 @@ import type { Machine } from "../../lib/types";
 import { Button, cx, Dialog, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ProviderMark } from "../../ui/model-panel/ProviderMark";
-import { isNativeChannel, nativeRuntimeOf, unusedSlug } from "./helpers";
+import { CLI_TOOLS, isNativeChannel, nativeRuntimeOf, unusedSlug } from "./helpers";
 
 const inputCls =
   "h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
@@ -46,6 +46,7 @@ interface Props {
   topology: ExecutionTopologyView | null;
   onReload: () => Promise<void>;
   onOpenPool: (poolId: string) => void;
+  onCreatePoolForLocal: (cliTool: string, machineId: string) => void;
 }
 
 export function TopologyStudioView({
@@ -55,6 +56,7 @@ export function TopologyStudioView({
   topology,
   onReload,
   onOpenPool,
+  onCreatePoolForLocal,
 }: Props) {
   const zones = useMemo(() => topology?.zones ?? [], [topology]);
   const nodePools = useMemo(() => pools.filter((p) => (p.kind || "node") === "node"), [pools]);
@@ -185,57 +187,77 @@ export function TopologyStudioView({
     }
   };
 
-  const renderMachineRow = (m: MachineNodeInfo) => (
-    <div
-      key={m.id}
-      className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-hairline/80 bg-field/40 px-3 py-2"
-    >
-      <div className="flex min-w-0 items-center gap-2.5">
-        <span className={cx("h-2 w-2 shrink-0 rounded-full", m.online ? "bg-emerald-500" : "bg-ink-3/40")} />
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="truncate text-[13px] font-medium text-ink">{m.name}</span>
-            <span className="font-mono text-[11px] text-ink-3">{m.id}</span>
-            {m.os && (
-              <span className="text-[11px] text-ink-3">
-                {m.os}
-                {m.arch ? `/${m.arch}` : ""}
-              </span>
-            )}
-            {m.herdrVersion && <Pill>herdr {m.herdrVersion}</Pill>}
+  const renderMachineRow = (m: MachineNodeInfo) => {
+    const nativeList = Array.from(new Set([...m.nativeLogins, ...m.runtimes]));
+    return (
+      <div
+        key={m.id}
+        className="flex flex-col gap-2.5 rounded-control border border-hairline/80 bg-field/40 px-3.5 py-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className={cx("h-2 w-2 shrink-0 rounded-full", m.online ? "bg-emerald-500" : "bg-ink-3/40")} />
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="truncate text-[13px] font-medium text-ink">{m.name}</span>
+              <span className="font-mono text-[11px] text-ink-3">{m.id}</span>
+              {m.os && (
+                <span className="text-[11px] text-ink-3">
+                  {m.os}
+                  {m.arch ? `/${m.arch}` : ""}
+                </span>
+              )}
+              {m.herdrVersion && <Pill>herdr {m.herdrVersion}</Pill>}
+            </div>
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {m.runtimes.map((rt) => (
-              <span
-                key={rt}
-                className="inline-flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-[11px] text-ink-2 ring-1 ring-inset ring-[var(--hairline)]"
-              >
-                <ProviderMark engine={rt} size={11} />
-                {rt}
-              </span>
-            ))}
+
+          <Button size="sm" tone="quiet" onClick={() => navigate({ name: "machine", mid: m.id })}>
+            机器详情 →
+          </Button>
+        </div>
+
+        {/* Machine-owned native CLI logins */}
+        <div className="flex flex-wrap items-center gap-1.5 pl-4">
+          <span className="text-[11.5px] text-ink-3">本机登录态：</span>
+          {nativeList.length > 0 ? (
+            nativeList.map((rt) => {
+              const label = CLI_TOOLS.find((t) => t.id === rt)?.label || rt;
+              const isNativeLoggedIn = m.nativeLogins.includes(rt);
+              return (
+                <button
+                  key={rt}
+                  type="button"
+                  title={`基于 ${m.name} 的 ${label} 本机登录态新建能力池`}
+                  onClick={() => onCreatePoolForLocal(rt, m.id)}
+                  className="inline-flex items-center gap-1.5 rounded-control border border-hairline bg-surface px-2 py-0.5 text-[11.5px] text-ink transition-colors hover:border-ink"
+                >
+                  <ProviderMark engine={rt} size={11} />
+                  <span>{label}</span>
+                  {isNativeLoggedIn && <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />}
+                  <span className="text-[10.5px] text-ink-3">+ 建池</span>
+                </button>
+              );
+            })
+          ) : (
+            <span className="text-[11.5px] text-ink-3">
+              {m.online ? "暂未检测到本机 CLI 登录态" : "机器离线"}
+            </span>
+          )}
+        </div>
+
+        {/* Reachable gateways on this machine */}
+        {m.gateways.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pl-4">
+            <span className="text-[11.5px] text-ink-3">可用网关：</span>
             {m.gateways.map((gw) => (
-              <span
-                key={gw}
-                className="rounded bg-field px-1.5 py-0.5 font-mono text-[10.5px] text-ink-3"
-              >
+              <span key={gw} className="rounded bg-surface/80 px-1.5 py-0.5 font-mono text-[10.5px] text-ink-2 ring-1 ring-inset ring-[var(--hairline)]">
                 {gw}
               </span>
             ))}
-            {m.runtimes.length === 0 && m.gateways.length === 0 && (
-              <span className="text-[11px] text-ink-3">
-                {m.online ? "已在线，尚未上报 CLI 运行时" : "离线"}
-              </span>
-            )}
           </div>
-        </div>
+        )}
       </div>
-
-      <Button size="sm" tone="quiet" onClick={() => navigate({ name: "machine", mid: m.id })}>
-        机器详情 →
-      </Button>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 lg:px-8">
