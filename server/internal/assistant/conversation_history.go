@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -916,7 +917,7 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 			// A concurrent switch can hold the logical row briefly. Observation keeps
 			// its NOWAIT fence; contention is not a durable-history failure and needs
 			// neither an error log nor a one-minute backoff before the normal sweep.
-			if errors.Is(err, db.ErrConversationSwitchBusy) {
+			if errors.Is(err, db.ErrConversationSwitchBusy) || isConversationDeletedErr(err) {
 				continue
 			}
 			if err != nil && !errors.Is(err, db.ErrConversationHistoryChanged) && ctx.Err() == nil {
@@ -934,6 +935,14 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 			}
 		}
 	}
+}
+
+func isConversationDeletedErr(err error) bool {
+	if errors.Is(err, db.ErrConversationDeleted) {
+		return true
+	}
+	var re *rpc.Error
+	return errors.As(err, &re) && re.Code == "conversation_deleted"
 }
 
 func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, machine string, c proto.Session) error {
