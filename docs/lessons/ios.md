@@ -3428,3 +3428,21 @@ Native space navigation follows track data; an optional extension navigation con
 Tab highlighting needs its own monotonically increasing selection identity, captured synchronously on tap. Equality of
 values does not establish ownership when a user chooses B, A, then B again. Use the same model-owned preparation path
 for HTTP and displayed stream tabs so obsolete completions cannot restore a newer highlight or present their effects.
+
+## `JSONSerialization` overflows a 512 KB worker stack on deep MetricKit call stacks (#18817, 2026-11-30)
+
+`DevMetrics.scrubbed(_:)` previously parsed MetricKit diagnostic JSON with `JSONSerialization.jsonObject(with:)`, walked
+it recursively in Swift, and re-serialized it with `JSONSerialization.data(withJSONObject:options: [.sortedKeys,
+.prettyPrinted, .withoutEscapingSlashes])` on MetricKit's 512 KB background delivery queue. Each frame in a MetricKit
+`callStackTree` adds two JSON containers (the frame object and its `subFrames` array):
+
+- With `.sortedKeys`, Foundation's `_writeJSONObject` / `_writeJSONArray` sorts keys at every level through
+  `CFSortIndexes` → `CFStringCompareWithOptionsAndLocale` → `ucol_strcoll`, using ~4.3 KB of stack per call-stack frame
+  and hitting the stack guard (`SIGBUS`) around **118 call-stack frames** — routine for SwiftUI stacks.
+- Even without `.sortedKeys`, recursive `JSONSerialization.data` still overflows a 512 KB stack around 250–600 frames,
+  and `JSONSerialization.jsonObject` throws at Foundation's 512-container limit (~253 frames), silently discarding valid
+  deep crash stacks to `{}`.
+- Never round-trip arbitrary nested system trees (like `MXDiagnosticPayload`) through recursive `JSONSerialization` on a
+  512 KB worker thread. Scrub them with an iterative heap-backed JSON scanner (`DevMetrics.scrubbed(_:)`), skip payloads
+  already on disk before scrubbing, and run `jsonRepresentation()` on a larger-stack worker thread (`DevModeTests` tests
+  a 600-frame `callStackTree` on a 512 KB `pthread`).
