@@ -58,6 +58,35 @@ Replace atomically using revisions from todo_repositories_get/repositories_list.
             "additionalProperties": false,
             "required": [
               "kind"
+            ],
+            "oneOf": [
+              {
+                "properties": {
+                  "kind": {
+                    "const": "default"
+                  }
+                },
+                "not": {
+                  "required": [
+                    "value"
+                  ]
+                }
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "branch",
+                      "tag",
+                      "commit",
+                      "ref"
+                    ]
+                  }
+                },
+                "required": [
+                  "value"
+                ]
+              }
             ]
           },
           "links": {
@@ -87,7 +116,39 @@ Replace atomically using revisions from todo_repositories_get/repositories_list.
                   "maxLength": 1024
                 }
               },
-              "additionalProperties": false
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "required": [
+                    "url"
+                  ],
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "kind"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "number"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                {
+                  "required": [
+                    "kind",
+                    "number"
+                  ],
+                  "not": {
+                    "required": [
+                      "url"
+                    ]
+                  }
+                }
+              ]
             },
             "maxItems": 50
           }

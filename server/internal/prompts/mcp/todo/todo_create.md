@@ -119,6 +119,35 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                 "additionalProperties": false,
                 "required": [
                   "kind"
+                ],
+                "oneOf": [
+                  {
+                    "properties": {
+                      "kind": {
+                        "const": "default"
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "value"
+                      ]
+                    }
+                  },
+                  {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "branch",
+                          "tag",
+                          "commit",
+                          "ref"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "value"
+                    ]
+                  }
                 ]
               },
               "links": {
@@ -148,7 +177,39 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                       "maxLength": 1024
                     }
                   },
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "oneOf": [
+                    {
+                      "required": [
+                        "url"
+                      ],
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "kind"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "number"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "required": [
+                        "kind",
+                        "number"
+                      ],
+                      "not": {
+                        "required": [
+                          "url"
+                        ]
+                      }
+                    }
+                  ]
                 },
                 "maxItems": 50
               }
