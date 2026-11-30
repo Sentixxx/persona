@@ -170,6 +170,23 @@ func (r *run) driveFile(ctx context.Context, w *driveWalk, f apiFile, mod int64)
 	})
 }
 
+// apiWikiSpace is one entry of GET /open-apis/wiki/v2/spaces.
+type apiWikiSpace struct {
+	SpaceID    string `json:"space_id"`
+	Name       string `json:"name"`
+	SpaceType  string `json:"space_type"`
+	Visibility string `json:"visibility"`
+}
+
+// skipWikiSpace reports whether sp is a tenant-wide public team wiki space whose full tree walk should be skipped by
+// default. Personal spaces ("person", "my_library"), private team spaces, and responses omitting space_type or
+// visibility are still walked; individual pages in skipped spaces remain synced on demand when explicitly linked in
+// messages (readLinkedDocs) or returned by document search.
+func skipWikiSpace(sp apiWikiSpace) bool {
+	return strings.EqualFold(strings.TrimSpace(sp.SpaceType), "team") &&
+		strings.EqualFold(strings.TrimSpace(sp.Visibility), "public")
+}
+
 // apiNode is one node of GET /open-apis/wiki/v2/spaces/{space_id}/nodes.
 type apiNode struct {
 	NodeToken   string `json:"node_token"`
@@ -191,18 +208,21 @@ type wikiWalk struct {
 	over   bool
 }
 
-// readWiki walks every wiki space the owner can read, one resource per space ("wiki:<space_id>"), and reads every
-// node's document edited since the space's cursor (less an hour). A node's document is the same content as the
-// document it wraps: it is keyed by its obj_token and known by its node token too (an alias).
+// readWiki walks every personal or private wiki space the owner can read (skipping full-tree walks of tenant-wide
+// public team spaces where space_type is "team" and visibility is "public"), one resource per space ("wiki:<space_id>"),
+// and reads every node's document edited since the space's cursor (less an hour). A node's document is the same content
+// as the document it wraps: it is keyed by its obj_token and known by its node token too (an alias).
 func (r *run) readWiki(ctx context.Context) error {
 	var spaces []string
 	tok := ""
 	for range wikiSpacesPages {
+		if r.overBudget() {
+			r.partial = true
+			return nil
+		}
 		var data struct {
 			page
-			Items []struct {
-				SpaceID string `json:"space_id"`
-			} `json:"items"`
+			Items []apiWikiSpace `json:"items"`
 		}
 		q := map[string]string{"page_size": "50"}
 		if tok != "" {
@@ -212,9 +232,10 @@ func (r *run) readWiki(ctx context.Context) error {
 			return r.settle(ctx, larksyncwire.ResWiki, err)
 		}
 		for _, sp := range data.Items {
-			if sp.SpaceID != "" {
-				spaces = append(spaces, sp.SpaceID)
+			if sp.SpaceID == "" || skipWikiSpace(sp) {
+				continue
 			}
+			spaces = append(spaces, sp.SpaceID)
 		}
 		if !data.HasMore || data.PageToken == "" {
 			break

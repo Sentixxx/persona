@@ -193,10 +193,12 @@ missing a scope marks only that binding, and the others and the chat bot carry o
 
 Each enabled binding runs once a day, at `schedule_hour` local time (default 3) plus a minute of its own, or at once with
 **Sync now** (`POST /api/v1/bots/feishu/sync/bindings/{key}/run`). The first run reads the last 30 days of chats; later runs read what
-changed since the cursors, with a few minutes of overlap. Drive and every wiki space are read in full, however old: until
-a walk with no time floor has completed once (`drive:full`, `wiki:<space_id>:full` in `lark_sync_cursors`), each run
-walks the whole tree, and only a complete walk moves the cursor and sets the mark, so a binding whose first run read only
-30 days (hubs before #18432) catches up on its next runs. Documents the dedup index already holds at their revision cost
+changed since the cursors, with a few minutes of overlap. Drive and every personal or private wiki space are read in full, however old (tenant-wide public team wiki spaces, where
+`space_type` is `team` and `visibility` is `public`, are skipped during full-tree walks so company-wide wikis do not
+flood the knowledge base or exhaust the run budget; individual public wiki pages explicitly linked in messages still sync
+on demand via `get_node`): until a walk with no time floor has completed once (`drive:full`, `wiki:<space_id>:full` in
+`lark_sync_cursors`), each run walks the whole tree, and only a complete walk moves the cursor and sets the mark, so a
+binding whose first run read only 30 days (hubs before #18432) catches up on its next runs. Documents the dedup index already holds at their revision cost
 only the index's answer, and the per-walk cap (2000) counts documents read, not documents listed.
 
 Drive lists only the owner's own space, so **document search** (`POST /open-apis/search/v2/doc_wiki/search`, an empty
