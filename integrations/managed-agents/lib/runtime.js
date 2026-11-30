@@ -53,6 +53,7 @@ export function createManagedAgentsRuntime(o = {}) {
   let stopped = false
   let loopsRunning = false
   let rtStarted = false
+  let startupReconcile = false
   let rt
 
   const warnOnce = (key, msg) => {
@@ -62,6 +63,11 @@ export function createManagedAgentsRuntime(o = {}) {
   }
   const keyOf = (pid, maId) => `${pid}.${maId}`
   const history = (s) => `ma:${s.key}`
+  function sessionsChanged(delay) {
+    // The initial list can contain warm rows whose timestamp is too old for the SDK's recent window until their
+    // bounded event reads recover the last event's created_at. Do not publish that partial startup projection.
+    if (!startupReconcile) rt.sessionsChanged(delay)
+  }
 
   const sdkOptions = {
     runtime: o.runtimeOptions?.runtime ?? config.runtime,
@@ -247,7 +253,7 @@ export function createManagedAgentsRuntime(o = {}) {
     if (fresh.length > 0 || !wasLoaded) {
       rt?.append(s.key, { items: added.map(light), fromSeq: from, toSeq: s.events.length, history: history(s) })
       if (wasLoaded && fresh.some((e) => e.type.startsWith('session.status') || e.type === 'agent.message' || e.type === 'user.message')) s.active = Date.now()
-      rt?.sessionsChanged(fresh.length > 0 ? 0 : 300)
+      sessionsChanged(fresh.length > 0 ? 0 : 300)
     }
     if (logStatus(s.events) !== 'working' && s.deltas.size > 0) {
       s.deltas.clear()
@@ -364,7 +370,7 @@ export function createManagedAgentsRuntime(o = {}) {
       }
       pr.rows = rows
     }
-    rt.sessionsChanged(0)
+    sessionsChanged(0)
   }
 
   /** Sessions of one profile whose log is followed now: watched, running, waiting on someone, or busy in the last minutes. */
@@ -513,7 +519,10 @@ export function createManagedAgentsRuntime(o = {}) {
     async listSessions() {
       const rows = []
       for (const pr of profiles.values()) for (const meta of pr.rows.values()) rows.push(rowOf(pr, meta))
-      return rt.recent(rows, { pinned: (r) => r.status === 'working' || r.status === 'blocked' })
+      return rt.recent(rows, {
+        updatedAt: (r) => Date.parse(r.updated_at) || 0,
+        pinned: (r) => r.status === 'working' || r.status === 'blocked',
+      })
     },
     async items(params) {
       const s = sessionByKey(params.session_id)
@@ -632,8 +641,13 @@ export function createManagedAgentsRuntime(o = {}) {
       await loadState()
       if (o.config) applyConfig(o.config)
       else await reloadConfig()
-      await refreshList().catch((err) => say(err.message))
-      await poll().catch((err) => say(err.message))
+      startupReconcile = true
+      try {
+        await refreshList().catch((err) => say(err.message))
+        await poll().catch((err) => say(err.message))
+      } finally {
+        startupReconcile = false
+      }
       if (stopped) return undefined
       loopsRunning = true
       if (!o.config) every(CONFIG_EVERY_MS * pollScale, reloadConfig)

@@ -340,7 +340,9 @@ test('a wrong key is reported without the key, and nothing is listed', async (t)
 test('start reconciles warm-container idle sessions with bounded concurrency before first push and falls back to created_at', async (t) => {
   const ma = await startFakeMA()
   t.after(() => ma.close())
-  const createdAt = '2026-11-23T09:15:00.000Z'
+  // Keep the recovered event timestamp inside the SDK's rolling recent window; the session metadata stays older,
+  // so the test still proves the event's created_at wins without depending on the wall-clock date it runs.
+  const createdAt = new Date(Date.now() - 60_000).toISOString()
   const createdIds = []
   for (let i = 0; i < 8; i++) {
     const s = ma.create({ title: `Warm ${i}` })
