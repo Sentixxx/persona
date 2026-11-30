@@ -96,6 +96,9 @@ go server/internal/assistant/fleetcount core
 go server/internal/assistant/fleetcount/fleetcountadapt core
 go server/internal/assistant/fleetcount/fleetcounttest core
 go server/internal/assistant/fleetview core
+go server/internal/assistant/inboxoffer core
+go server/internal/assistant/inboxoffer/inboxofferadapt core
+go server/internal/assistant/inboxoffer/inboxoffertest core
 go server/internal/assistant/kblark core
 go server/internal/assistant/kernel core
 go server/internal/assistant/kernel/seam core

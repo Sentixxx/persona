@@ -113,7 +113,7 @@ var listedDropsOpenPRs = map[string]string{
 }
 
 // listed() lists every key of a filled item but listedDrops, adds none, and computes the keys it owns (status, now,
-// version, mutes, conversation, the connector's avatar_url). Two items: one open (in a section) and one done.
+// version, mutes, conversation, the connector's avatar_url, the offers). Two items: one open (in a section) and one done.
 func TestListedKeys(t *testing.T) {
 	open := filledInboxItem(t)
 	open.DoneAt, open.MergedInto = nil, "" // open(): in a section, so listed() writes status
@@ -170,7 +170,7 @@ func TestListedKeys(t *testing.T) {
 			t.Errorf("listedDrops names %s, which InboxItem no longer has: drop the entry", p)
 		}
 	}
-	for _, key := range []string{"status", "now", "version", "mutes", "conversation", "connector.avatar_url"} {
+	for _, key := range []string{"status", "now", "version", "mutes", "conversation", "connector.avatar_url", "can_reply", "can_draft", "suggestion.actions"} {
 		if !slices.Contains(jsonPaths(t, open.listed()), key) {
 			t.Errorf("listed() does not write %s for the open item", key)
 		}

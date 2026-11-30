@@ -1259,6 +1259,27 @@ serves: everyone reading the Inbox on the Assistant side; it adds no setting and
 
 ## Item actions (`Persona/Views/Inbox/InboxActions.swift`)
 
+- **What an item offers is the manager's** (#19151): every listed item carries `can_reply` and `can_draft`, its suggestion
+  `actions`, and the item's page `handoff` (presets and targets). The rules are `server/internal/assistant/inboxoffer` (a
+  domain core) with its adapter `inboxofferadapt`, called from `assistant/inbox_offers.go`; the wire shapes are
+  `schema/wire/inbox-offers.schema.json` and the shared cases `spec/fixtures/inbox-offers`. Fields are in
+  `docs/protocol/protocol.md` ("Item offers"). Decisions where the clients disagreed:
+  - Draft reply follows the iPhone's rule, the stricter one: answerable (a connector's thread only when its connector takes
+    replies), open and without a suggested reply waiting; the web offered it on done items and beside a waiting reply.
+    The manager adds the visibility quarantine and a reply-policy classification made for what the item holds now. A
+    mail's reply while the hub's mail module is off stays the clients' module rule (`module.mail`), as for every mail
+    surface: the manager does not see the hub's module switches.
+  - A hand-off suggestion's words can be edited (the web did, the iPhone did not): confirming sends the words to the
+    target conversation, and the confirm route takes edited `text` for it. Every card also offers `instruct`.
+  - Presets: one wording per language. English is both clients' asks with sentence-case titles (the hub's titles are in
+    sentence case, `docs/design/DESIGN_SYSTEM.md`). Simplified Chinese takes the iPhone's asks: shorter and as a person
+    would type them, where the web's 请…。 read as formal; Japanese takes the web's asks in the polite form, the neutral
+    register for Japanese product copy, where the iPhone's plain form read as casual. Titles are the iPhone's.
+  - Targets: the iPhone's rule (live, taking messages, on a computer that is online), not the web's (which did not check
+    that the Agent takes messages), bounded to the three that changed last plus a count; the web showed eight. They ride
+    on the item's page, which a hand-off starts from, rather than the list, which is not read again when an Agent
+    changes.
+
 - **AI Draft Reply**: `POST /api/v1/inbox/{id}/draft {instruction}`. The manager uses the Draft reply model in the user's voice (Lark short and conversational; mail matches the incoming language and formality). With nothing the hub can call directly for it (only launchers such as Claude Code default, no Direct API provider or keyed Messages launcher) it answers `503 model_unavailable`, localized and naming Settings › Model providers and Model configuration; the web shows where to set one up instead of a bare HTTP error. Other failures stay `502`.
   The draft knows "About me" as the user last edited it in the app (else `assistant.notes` of the manager's config; #5769).
 - **Extension context** (#5771): extensions with an `inbox_context` contribution add a short block (1 KB each) to both the triage and the

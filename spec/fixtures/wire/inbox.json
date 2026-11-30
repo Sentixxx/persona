@@ -63,7 +63,13 @@
             "kind": "reply",
             "text": "已收到示例。",
             "handback": false,
-            "at": "2026-01-02T03:04:05Z"
+            "at": "2026-01-02T03:04:05Z",
+            "actions": [
+              "confirm",
+              "edit",
+              "reject",
+              "instruct"
+            ]
           },
           "chain": [
             {
@@ -87,7 +93,9 @@
               "detail": "需要你",
               "via": "assistant"
             }
-          ]
+          ],
+          "can_reply": true,
+          "can_draft": false
         },
         {
           "id": "mail:account_example:thread_example:11",
@@ -139,7 +147,9 @@
               },
               "via": "mail"
             }
-          ]
+          ],
+          "can_reply": true,
+          "can_draft": false
         }
       ]
     },
@@ -388,7 +398,13 @@
             "conversation": {
               "machine_id": "m1",
               "session_id": "s2"
-            }
+            },
+            "actions": [
+              "confirm",
+              "edit",
+              "reject",
+              "instruct"
+            ]
           },
           "suggestion_attempts": [
             {
@@ -466,7 +482,9 @@
               "session_id": "s2",
               "at": "2026-01-02T03:04:05Z"
             }
-          ]
+          ],
+          "can_reply": true,
+          "can_draft": true
         }
       ]
     },

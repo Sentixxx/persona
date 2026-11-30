@@ -1,0 +1,8 @@
+{
+  "summarize_title": "要約して返信案",
+  "summarize_ask": "要約して、やるべきことと返信案を教えてください",
+  "background_title": "背景を調べる",
+  "background_ask": "背景を調べてから教えてください",
+  "handle_title": "代わりに対応",
+  "handle_ask": "代わりに対応してください。返信前に確認してください"
+}

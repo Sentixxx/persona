@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "inbox-offers.schema.json",
+  "title": "Inbox offers",
+  "description": "What an Inbox item offers the user now, decided once by the item's manager (#19151, docs/protocol/protocol.md \"Inbox API\", docs/assistant/inbox.md \"Item actions\"): whether it can be answered and drafted, the buttons of its suggestion card, and, on the item's own page, the hand-off presets in the request's language and the Agents it can be handed to. Every field is an addition: a manager from before it sends none of them, and a client then keeps its own rule.",
+  "x-out": {
+    "go": "server/internal/assistantwire/inbox_offers_gen.go"
+  },
+  "x-guard": ["ts", "swift", "kotlin"],
+  "$defs": {
+    "InboxOffered": {
+      "description": "Whether the item offers an action now. Absent means a manager from before #19151, never false.",
+      "type": "boolean",
+      "x-tristate": "InboxOffered"
+    },
+    "InboxItemOffers": {
+      "description": "An Inbox item's reply affordances, written beside its other fields in every item the manager lists or answers with.",
+      "type": "object",
+      "properties": {
+        "can_reply": {
+          "type": "boolean",
+          "x-tristate": "InboxOffered",
+          "description": "A reply typed here can go out: the item has a way back to its source (a chat, document or post through the extension that took Lark over, a mail, a connector thread whose connector takes replies). Done items keep it: replying to one still sends. The hub's module flags still apply (a mail's reply needs the mail module)."
+        },
+        "can_draft": {
+          "type": "boolean",
+          "x-tristate": "InboxOffered",
+          "description": "Draft reply is offered: can_reply, the item is open, no suggested reply waits for confirmation, the visibility boundary does not keep the AI off it, and the reply policy's classification of what it holds now does not route it away from an owner draft. POST /api/v1/inbox/{id}/draft still checks the live policy."
+        }
+      }
+    },
+    "InboxSuggestionAction": {
+      "description": "A button of a suggestion card, as POST /api/v1/inbox/{id}/suggestion takes it: confirm (with text when edited), edit (opens the text before confirming), reject, instruct (a word back to the conversation).",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["confirm", "edit", "reject", "instruct"]
+    },
+    "InboxSuggestionOffers": {
+      "description": "What a listed suggestion offers, written beside its other fields.",
+      "type": "object",
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/InboxSuggestionAction" },
+          "description": "The card's buttons in the order a client draws them, the main one first. Absent from managers before #19151."
+        }
+      }
+    },
+    "InboxHandoffPresetID": {
+      "description": "A one-tap hand-off ask.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["summarize", "background", "handle"]
+    },
+    "InboxHandoffPreset": {
+      "description": "One one-tap ask: the chip's title and the words sent as the hand-off's text, both in the request's language.",
+      "type": "object",
+      "required": ["id", "title", "ask"],
+      "properties": {
+        "id": { "$ref": "#/$defs/InboxHandoffPresetID" },
+        "title": { "type": "string", "description": "The chip, in sentence case." },
+        "ask": { "type": "string", "description": "What POST /api/v1/inbox/{id}/handoff sends as text after the block naming the item." }
+      }
+    },
+    "InboxHandoffAgent": {
+      "description": "An Agent the item can be handed to now: not an assistant conversation, not archived, live, taking messages, on a computer that is online.",
+      "type": "object",
+      "required": ["machine_id", "session_id", "title", "machine", "active_at"],
+      "properties": {
+        "machine_id": { "type": "string", "x-id": "MachineID" },
+        "session_id": { "type": "string", "x-id": "SessionID" },
+        "title": { "type": "string", "description": "The Agent's title, else its directory's last element; empty when it has neither." },
+        "machine": { "type": "string", "description": "The computer's name, else its id." },
+        "active_at": { "type": "string", "format": "date-time", "description": "When the Agent last changed (the session's updated_at): the order, newest first." }
+      }
+    },
+    "InboxHandoffOffers": {
+      "description": "Where and how the item can be handed off, on GET /api/v1/inbox/{id} for the user's own devices.",
+      "type": "object",
+      "required": ["presets", "targets", "more"],
+      "properties": {
+        "presets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/InboxHandoffPreset" },
+          "description": "The one-tap asks in the order a client draws them; the first is the default ask."
+        },
+        "targets": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/InboxHandoffAgent" },
+          "description": "The three Agents that can take it and changed last, newest first."
+        },
+        "more": { "type": "integer", "minimum": 0, "description": "How many more Agents can take it beyond targets." }
+      }
+    }
+  }
+}

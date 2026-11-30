@@ -141,6 +141,9 @@ type InboxItem struct {
 	Related    []InboxRelated `json:"related,omitempty"`
 	// Handoffs are the latest conversations the event was handed to (inbox_handoff.go), oldest first.
 	Handoffs []InboxHandoff `json:"handoffs,omitempty"`
+	// InboxItemOffers are can_reply and can_draft, what the item offers now (inbox_offers.go, #19151): listed only,
+	// written by listed() from the item alone, so its kept list bytes stay right.
+	assistantwire.InboxItemOffers
 
 	// Bookkeeping: persisted, not listed (GET /api/v1/inbox/{id} returns Context).
 	Last      string `json:"last,omitempty"`       // newest message position / mail uid in the item
@@ -351,12 +354,14 @@ func (it *InboxItem) listed() InboxItem {
 		g.ReplyPolicy = nil
 		g.OnDemand, g.ReplyPublicationPending, g.ReplyPublicationFailed = false, false, false
 		g.ReplyInstruction = ""
+		g.InboxSuggestionOffers = suggestionOffers(&g)
 		c.Suggestion = &g
 		if c.Handling == nil && g.Conversation == nil && it.Agent != nil { // an old draft: its conversation is done with this round
 			c.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingDone, MachineID: it.Agent.MachineID, SessionID: it.Agent.SessionID}
 		}
 	}
 	c.Mutes = mutesOf(it)
+	c.InboxItemOffers = itemOffers(it)
 	c.Version = inboxVersion(it)
 	c.Conversation = conversationOf(it)
 	if it.Source == "lark" && it.Lark != nil {

@@ -1,0 +1,8 @@
+{
+  "summarize_title": "总结并建议回复",
+  "summarize_ask": "总结一下，告诉我要做什么，给出建议的回复",
+  "background_title": "查背景",
+  "background_ask": "查清楚背景再告诉我",
+  "handle_title": "帮我处理",
+  "handle_ask": "直接帮我处理，回复前先问我"
+}

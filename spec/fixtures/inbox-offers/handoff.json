@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "presets_en",
+      "input": {"lang": "en", "computers": []},
+      "expected": {
+        "handoff": {
+          "presets": [
+            {"id": "summarize", "title": "Summarize & suggest reply", "ask": "Summarize it, tell me what to do, and suggest a reply"},
+            {"id": "background", "title": "Look into it", "ask": "Look into the background, then tell me"},
+            {"id": "handle", "title": "Handle it", "ask": "Handle it for me, but ask before replying"}
+          ],
+          "targets": [],
+          "more": 0
+        }
+      }
+    },
+    {
+      "name": "presets_zh_hans",
+      "input": {"lang": "zh-Hans", "computers": []},
+      "expected": {
+        "handoff": {
+          "presets": [
+            {"id": "summarize", "title": "总结并建议回复", "ask": "总结一下，告诉我要做什么，给出建议的回复"},
+            {"id": "background", "title": "查背景", "ask": "查清楚背景再告诉我"},
+            {"id": "handle", "title": "帮我处理", "ask": "直接帮我处理，回复前先问我"}
+          ],
+          "targets": [],
+          "more": 0
+        }
+      }
+    },
+    {
+      "name": "presets_ja",
+      "input": {"lang": "ja", "computers": []},
+      "expected": {
+        "handoff": {
+          "presets": [
+            {"id": "summarize", "title": "要約して返信案", "ask": "要約して、やるべきことと返信案を教えてください"},
+            {"id": "background", "title": "背景を調べる", "ask": "背景を調べてから教えてください"},
+            {"id": "handle", "title": "代わりに対応", "ask": "代わりに対応してください。返信前に確認してください"}
+          ],
+          "targets": [],
+          "more": 0
+        }
+      }
+    },
+    {
+      "name": "newest_three_agents_that_take_it",
+      "input": {
+        "lang": "en",
+        "computers": [
+          {
+            "name": "Studio",
+            "online": true,
+            "sessions": [
+              {"machine_id": "machine_a", "session_id": "agent_1", "title": "Fix login", "cwd": "/work/app", "state": "working", "status": "working", "updated_at": "2026-01-02T03:04:05Z"},
+              {"machine_id": "machine_a", "session_id": "agent_2", "title": "Docs", "cwd": "/work/docs", "state": "idle", "status": "idle", "updated_at": "2026-01-02T03:05:05Z"},
+              {"machine_id": "machine_a", "session_id": "agent_3", "title": "", "cwd": "/work/site/", "state": "needs_you", "status": "blocked", "updated_at": "2026-01-02T03:06:05Z"},
+              {"machine_id": "machine_a", "session_id": "agent_4", "title": "Tests", "cwd": "/work/app", "state": "unread", "status": "done", "updated_at": "2026-01-02T03:03:05Z"},
+              {"machine_id": "machine_a", "session_id": "agent_5", "title": "Old work", "cwd": "/work/old", "state": "idle", "status": "idle", "updated_at": "2026-01-01T00:00:00Z"},
+              {"machine_id": "machine_a", "session_id": "conversation", "title": "Main chat", "cwd": "/work/assistant", "assistant": true, "state": "idle", "status": "idle", "updated_at": "2026-01-02T03:10:05Z"},
+              {"machine_id": "machine_a", "session_id": "archived", "title": "Archived", "cwd": "/work/app", "archived": true, "state": "idle", "status": "idle", "updated_at": "2026-01-02T03:09:05Z"},
+              {"machine_id": "machine_a", "session_id": "not_running", "title": "Not running", "cwd": "/work/app", "state": "offline", "status": "offline", "updated_at": "2026-01-02T03:08:05Z"},
+              {"machine_id": "machine_a", "session_id": "read_only", "title": "Read only", "cwd": "/work/app", "state": "idle", "status": "idle", "capabilities": {"read": true, "send": false, "interrupt": false, "approve": false, "terminal": false, "attach": false}, "updated_at": "2026-01-02T03:07:05Z"},
+              {"machine_id": "machine_a", "session_id": "runtime_row", "title": "Runtime row", "cwd": "/work/app", "source_kind": "example_runtime", "state": "idle", "status": "idle", "updated_at": "2026-01-02T03:07:30Z"}
+            ]
+          },
+          {
+            "name": "Laptop",
+            "online": false,
+            "sessions": [
+              {"machine_id": "machine_b", "session_id": "away", "title": "On a computer that is offline", "cwd": "/work/app", "state": "working", "status": "working", "updated_at": "2026-01-02T03:20:05Z"}
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "handoff": {
+          "presets": [
+            {"id": "summarize", "title": "Summarize & suggest reply", "ask": "Summarize it, tell me what to do, and suggest a reply"},
+            {"id": "background", "title": "Look into it", "ask": "Look into the background, then tell me"},
+            {"id": "handle", "title": "Handle it", "ask": "Handle it for me, but ask before replying"}
+          ],
+          "targets": [
+            {"machine_id": "machine_a", "session_id": "agent_3", "title": "site", "machine": "Studio", "active_at": "2026-01-02T03:06:05Z"},
+            {"machine_id": "machine_a", "session_id": "agent_2", "title": "Docs", "machine": "Studio", "active_at": "2026-01-02T03:05:05Z"},
+            {"machine_id": "machine_a", "session_id": "agent_1", "title": "Fix login", "machine": "Studio", "active_at": "2026-01-02T03:04:05Z"}
+          ],
+          "more": 2
+        }
+      }
+    },
+    {
+      "name": "same_instant_keeps_machine_then_session_order",
+      "input": {
+        "lang": "en",
+        "computers": [
+          {
+            "name": "",
+            "online": true,
+            "sessions": [
+              {"machine_id": "machine_c", "session_id": "session_2", "title": "", "cwd": "", "state": "idle", "status": "idle", "capabilities": {"read": true, "send": true, "interrupt": true, "approve": true, "terminal": false, "attach": false}, "updated_at": "2026-01-02T03:04:05Z"},
+              {"machine_id": "machine_c", "session_id": "session_1", "title": "First", "cwd": "/work/one", "state": "working", "status": "working", "updated_at": "2026-01-02T03:04:05Z"}
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "handoff": {
+          "presets": [
+            {"id": "summarize", "title": "Summarize & suggest reply", "ask": "Summarize it, tell me what to do, and suggest a reply"},
+            {"id": "background", "title": "Look into it", "ask": "Look into the background, then tell me"},
+            {"id": "handle", "title": "Handle it", "ask": "Handle it for me, but ask before replying"}
+          ],
+          "targets": [
+            {"machine_id": "machine_c", "session_id": "session_1", "title": "First", "machine": "machine_c", "active_at": "2026-01-02T03:04:05Z"},
+            {"machine_id": "machine_c", "session_id": "session_2", "title": "", "machine": "machine_c", "active_at": "2026-01-02T03:04:05Z"}
+          ],
+          "more": 0
+        }
+      }
+    }
+  ]
+}

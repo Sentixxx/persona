@@ -90,16 +90,24 @@ func (s *Service) inboxRoutes() {
 			apierr.Write(w, http.StatusNotFound, errNoInboxItem)
 			return
 		}
-		// Its knowledge base chat (inbox_kb_chat.go), for the user's own apps.
+		// Its knowledge base chat (inbox_kb_chat.go) and how it can be handed off (inbox_offers.go), for the user's own
+		// apps: an extension reading the item learns nothing of the user's Agents.
 		var chat *inboxKBChat
+		var handoff *assistantwire.InboxHandoffOffers
 		if fullRole(r) {
 			chat = s.itemKBChat(r.Context(), &c)
+			lang := i18n.OfWriter(w) // the relayed request's (its Accept-Language, else the user's)
+			if lang == "" {
+				lang = i18n.FromRequest(r)
+			}
+			handoff = s.inboxHandoffOffers(lang)
 		}
 		apierr.WriteJSON(w, struct {
 			InboxItem
-			ReplyTarget *inboxMailTarget `json:"reply_target,omitempty"`
-			KBChat      *inboxKBChat     `json:"kb_chat,omitempty"`
-		}{c, mailTarget(c), chat})
+			ReplyTarget *inboxMailTarget                  `json:"reply_target,omitempty"`
+			KBChat      *inboxKBChat                      `json:"kb_chat,omitempty"`
+			Handoff     *assistantwire.InboxHandoffOffers `json:"handoff,omitempty"`
+		}{c, mailTarget(c), chat, handoff})
 	})
 	s.handle("POST /api/v1/inbox/{id}/done", func(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxUp(w, r) {
