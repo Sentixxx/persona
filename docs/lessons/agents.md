@@ -1958,3 +1958,18 @@ and credential replacements. Exclude the requesting turn and other waiting start
 request delays itself and concurrent cold wakes form a cycle. Stop must abort a pre-spawn wait; startup must remain
 single flight before a child exists. Native model discovery is another process start and needs the same courtesy
 window. Timeout must still admit the user's message, so upstream liveness locking remains necessary.
+
+## A non-Assistant ACP worker belongs to one resolved working directory (#18977)
+
+A resident `agy acp` retains workspace rule context as it loads sessions. A channel-only pool therefore mixes
+`AGENTS.md` instructions and grows the first prompt when Agents work in different directories. Key non-Assistant
+workers by channel plus resolved cwd, not by session id: same-directory sessions still share, while a process per
+session would multiply resident memory without improving directory isolation. Normalize the cwd sent to ACP as well
+as the cwd in the key so `..` aliases cannot create two logical workspaces.
+
+`PERSONA_AGY_SHARED_IDLE_MS` defaults to five minutes (zero disables idle expiry), and `PERSONA_AGY_SHARED_MAX`
+defaults to four resident non-Assistant workers (clamped to 1–64). At capacity, retire the least recently used idle
+worker; active turns, permissions, exports and native background work pin their worker, so a new start waits instead
+of interrupting work or exceeding the cap. Count pre-spawn reservations and processes still exiting as resident, and
+abort queued starts on runtime shutdown. A failed start must release its reservation. Assistant workers retain their
+separate per-conversation lifecycle and limits.

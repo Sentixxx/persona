@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
@@ -174,6 +174,8 @@ async function poolFixture(t, options = {}) {
     agyBin: bin,
     socketPath: node.path,
     sharedAcpIdleMs: options.sharedAcpIdleMs ?? 300_000,
+    sharedAcpMax: options.sharedAcpMax,
+    coldStartGateMs: options.coldStartGateMs,
     assistantAcpIdleMs: options.assistantAcpIdleMs ?? 300_000,
     exportPollMs: options.exportPollMs ?? 20,
     env: options.env ?? { ...process.env },
@@ -693,4 +695,100 @@ test('runtime managed pool never uses personal OAuth when session creation requi
   } }), /Authentication required/)
   assert.deepEqual(events().filter(event => event.kind === 'auth').map(event => event.methodId), ['gemini-api-key'])
   assert.equal(events().filter(event => event.kind === 'rpc' && event.method === 'session/new').length, 1)
+})
+
+test('non-Assistant workers isolate resolved cwd and reuse the same directory worker', async t => {
+  const { home, node, events } = await poolFixture(t, { sharedAcpIdleMs: 0, coldStartGateMs: 0 })
+  const projectA = join(home, 'project-a')
+  const projectB = join(home, 'project-b')
+  mkdirSync(join(projectA, 'nested'), { recursive: true })
+  mkdirSync(projectB)
+
+  const a1 = (await node.peer.call('session.start', { cwd: projectA })).session.session_id
+  const b = (await node.peer.call('session.start', { cwd: projectB })).session.session_id
+  const a2 = (await node.peer.call('session.start', { cwd: join(projectA, 'nested', '..') })).session.session_id
+  await Promise.all([
+    node.peer.call('session.send', { session_id: a1, text: 'first-a' }),
+    node.peer.call('session.send', { session_id: b, text: 'only-b' }),
+    node.peer.call('session.send', { session_id: a2, text: 'second-a' }),
+  ])
+  await until('all three directory-isolation prompts completed', () => events().filter(event => event.kind === 'prompt_done').length === 3)
+
+  const done = session => events().find(event => event.kind === 'prompt_done' && event.sessionId === toAgyId(session))
+  const pidA = done(a1).pid
+  assert.equal(done(a2).pid, pidA, 'equivalent cwd spellings must share a worker')
+  assert.notEqual(done(b).pid, pidA, 'different directories must not share an ACP process')
+
+  const newCalls = events().filter(event => event.kind === 'rpc' && event.method === 'session/new')
+  assert.equal(newCalls.length, 3)
+  for (const call of newCalls) assert.equal(call.params.cwd, resolve(call.params.cwd), 'ACP cwd must be canonicalized')
+  for (const pid of new Set(newCalls.map(call => call.pid))) {
+    const cwds = new Set(newCalls.filter(call => call.pid === pid).map(call => call.params.cwd))
+    assert.equal(cwds.size, 1, `ACP pid ${pid} accumulated multiple workspace directories`)
+  }
+})
+
+test('idle retirement reaps every non-Assistant directory worker', async t => {
+  const { home, node, events } = await poolFixture(t, { sharedAcpIdleMs: 60, coldStartGateMs: 0 })
+  const projectA = join(home, 'idle-a')
+  const projectB = join(home, 'idle-b')
+  mkdirSync(projectA)
+  mkdirSync(projectB)
+  await node.peer.call('session.start', { cwd: projectA })
+  await node.peer.call('session.start', { cwd: projectB })
+
+  const workerFor = cwd => events().find(event => event.kind === 'rpc' && event.method === 'session/new' && event.params.cwd === cwd)?.pid
+  const pidA = await until('first idle worker started', () => workerFor(projectA))
+  const pidB = await until('second idle worker started', () => workerFor(projectB))
+  assert.notEqual(pidA, pidB)
+  await until('both directory workers retired after idle TTL', () => {
+    const exited = new Set(events().filter(event => event.kind === 'exit').map(event => event.pid))
+    return exited.has(pidA) && exited.has(pidB)
+  })
+})
+
+test('resident worker cap evicts the least recently used idle directory worker', { timeout: 5_000 }, async t => {
+  const { home, node, events } = await poolFixture(t, { sharedAcpIdleMs: 0, sharedAcpMax: 2, coldStartGateMs: 0 })
+  const directories = ['lru-oldest', 'lru-newest', 'lru-incoming'].map(name => join(home, name))
+  for (const cwd of directories) {
+    mkdirSync(cwd)
+    await node.peer.call('session.start', { cwd })
+  }
+  const workerFor = cwd => events().find(event => event.kind === 'rpc' && event.method === 'session/new' && event.params.cwd === cwd)?.pid
+  const [oldest, newest, incoming] = directories.map(workerFor)
+  assert.equal(new Set([oldest, newest, incoming]).size, 3)
+
+  const all = events()
+  assert.ok(all.some(event => event.kind === 'exit' && event.pid === oldest), 'LRU worker was not evicted')
+  assert.equal(all.some(event => event.kind === 'exit' && event.pid === newest), false, 'newer idle worker was evicted')
+  const exited = new Set(all.filter(event => event.kind === 'exit').map(event => event.pid))
+  const live = new Set(all.filter(event => event.kind === 'spawn' && event.argv.includes('acp')).map(event => event.pid).filter(pid => !exited.has(pid)))
+  assert.equal(live.size, 2, 'resident worker cap was exceeded')
+})
+
+test('worker cap never evicts an active turn and admits a queued start only after capacity is released', async t => {
+  const { home, node, events } = await poolFixture(t, { sharedAcpIdleMs: 0, sharedAcpMax: 1, coldStartGateMs: 0 })
+  const activeCwd = join(home, 'active-project')
+  const waitingCwd = join(home, 'waiting-project')
+  mkdirSync(activeCwd)
+  mkdirSync(waitingCwd)
+  const gate = join(home, 'release-active-turn')
+  await node.peer.call('session.start', { cwd: activeCwd, prompt: `hold:${gate}` })
+  const activePid = await until('active directory worker is holding its turn', () => events().find(event => event.kind === 'holding')?.pid)
+
+  const pendingStart = node.peer.call('session.start', { cwd: waitingCwd })
+  const startedBeforeRelease = await Promise.race([pendingStart.then(() => true), delay(150).then(() => false)])
+  assert.equal(startedBeforeRelease, false, 'a second worker started while the only slot was active')
+  process.kill(activePid, 0)
+
+  writeFileSync(gate, 'go')
+  // Existing export/background-idle protection can keep a just-completed turn busy for a few seconds.
+  const waitingNew = await until('queued worker started after the active turn completed', () => events().find(event =>
+    event.kind === 'rpc' && event.method === 'session/new' && event.params.cwd === waitingCwd), 10_000)
+  await pendingStart
+  const all = events()
+  const activeExit = all.findIndex(event => event.kind === 'exit' && event.pid === activePid)
+  const waitingSpawn = all.findIndex(event => event.kind === 'spawn' && event.pid === waitingNew.pid)
+  assert.ok(activeExit >= 0, `active worker was not retired after its turn completed: ${JSON.stringify(all)}`)
+  assert.ok(activeExit < waitingSpawn, `replacement overlapped the active worker above the configured cap: ${JSON.stringify(all)}`)
 })
