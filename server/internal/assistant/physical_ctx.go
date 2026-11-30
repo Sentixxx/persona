@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -67,6 +68,7 @@ var physicalMethods = map[physicalBasis]map[string]bool{
 		DeviceSessionItems: true, "session.item": true, "session.image": true, DeviceAssistantHandoff: true,
 		proto.MethodSessionInputPreviews: true, proto.MethodSessionItemsWindow: true, "assistant.segment.input": true,
 		"session.watch": true, "session.unwatch": true,
+		assistantwire.DeviceSessionBranches: true, assistantwire.DeviceSessionBranchSubtree: true,
 	},
 }
 

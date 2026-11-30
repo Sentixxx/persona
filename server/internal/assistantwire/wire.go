@@ -123,6 +123,10 @@ type Placement struct {
 	TaskExecutionLegacyFallback *bool `json:"task_execution_legacy_fallback,omitempty"`
 	// NodeUpdateHandoffGraceSeconds bounds natural-idle update waits before new headless turns are refused (default 60).
 	NodeUpdateHandoffGraceSeconds *int `json:"node_update_handoff_grace_seconds,omitempty"`
+	// AssistantRewindOff disables Assistant conversation rewind and in-place editing when set to true via
+	// manager.json ("assistant_rewind_enabled": false). Default is enabled (false); never disables read-only viewing
+	// of already saved historical branches (#18238).
+	AssistantRewindOff bool `json:"assistant_rewind_off,omitempty"`
 }
 
 // DeviceCall is device.call's params. Device is a machine id, or DeviceAll for DeviceDevicesList and fleet-wide DeviceInteractionsList.

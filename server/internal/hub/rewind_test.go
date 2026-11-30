@@ -159,3 +159,91 @@ func TestRewindRefusalsAndOldNodes(t *testing.T) {
 		t.Fatalf("old node: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// Track A / #18238: optional target_item_id, expected_history, reason, and Track B reserved fields pass through cleanly.
+func TestRewindTargetItemIDAndOptionalFields(t *testing.T) {
+	rn := newRewindNode(t)
+	rn.answer = map[string]any{
+		"prompt":          "edited msg",
+		"restore":         "conversation",
+		"code_restored":   false,
+		"input_cleared":   true,
+		"branch_id":       "br_abc123",
+		"branch_group_id": "bg_def456",
+		"history":         "h2",
+	}
+	w := rn.post(roleFull, "s1", `{"target_item_id":"u2#0","expected_history":"h1","reason":"edit","restore":"conversation","withdraw_ids":["w1"],"optional_action_ids":["a1"]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("target_item_id rewind failed: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"branch_id":"br_abc123"`) || !strings.Contains(w.Body.String(), `"branch_group_id":"bg_def456"`) {
+		t.Fatalf("expected branch ids in reply, got %s", w.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(rn.params[0]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["target_item_id"] != "u2#0" || got["expected_history"] != "h1" || got["reason"] != "edit" || got["restore"] != "conversation" {
+		t.Fatalf("unexpected forwarded params: %v", got)
+	}
+	// Invalid reason rejected before the node.
+	if w := rn.post(roleFull, "s1", `{"target_item_id":"u2#0","reason":"bogus","restore":"conversation"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid reason, got %d", w.Code)
+	}
+	// New boundary refusal codes map to 409 with their wire code.
+	for _, code := range []string{"rewind_before_compact", "rewind_retired_segment"} {
+		rn.mu.Lock()
+		rn.err = &rpc.Error{Code: code, Message: "blocked " + code}
+		rn.mu.Unlock()
+		w := rn.post(roleFull, "s1", `{"target_item_id":"u1#0","restore":"conversation"}`)
+		var body struct{ Code, Error string }
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if w.Code != http.StatusConflict || body.Code != code {
+			t.Fatalf("%s: expected 409 with code, got %d %s", code, w.Code, w.Body.String())
+		}
+	}
+}
+
+// Track A / #18238: GET /api/v1/sessions/{mid}/{sid}/items preserves tail_branches from session.items.
+func TestSessionItemsPreservesTailBranches(t *testing.T) {
+	rn := newRewindNode(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	h2nR, h2nW := io.Pipe()
+	n2hR, n2hW := io.Pipe()
+	hubSide, nodeSide := rpc.New("h2", h2nW), rpc.New("n2", n2hW)
+	nodeSide.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == "session.items" {
+			return map[string]any{
+				"items":   []any{},
+				"history": "h2",
+				"tail_branches": []map[string]any{{
+					"branch_id":      "br_tail1",
+					"group_id":       "bg_tail1",
+					"anchor_item_id": "",
+					"kind":           "rewind",
+					"preview":        "first prompt",
+					"item_count":     2,
+					"source":         "hub",
+				}},
+			}, nil
+		}
+		return map[string]any{}, nil
+	}
+	go func() { _ = hubSide.Serve(ctx, n2hR) }()
+	go func() { _ = nodeSide.Serve(ctx, h2nR) }()
+	t.Cleanup(func() { cancel(); _ = h2nW.Close(); _ = n2hW.Close() })
+	rn.hub.byID["m1"].peer = hubSide
+
+	r := httptest.NewRequest("GET", "/api/v1/sessions/m1/s1/items", nil)
+	r.SetPathValue("mid", "m1")
+	r.SetPathValue("sid", "s1")
+	r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull, ID: "dev"}))
+	w := httptest.NewRecorder()
+	rn.hub.withMachine(rn.hub.sessionItems)(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("sessionItems failed: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"tail_branches"`) || !strings.Contains(w.Body.String(), `"br_tail1"`) {
+		t.Fatalf("expected tail_branches preserved in sessionItems response, got %s", w.Body.String())
+	}
+}

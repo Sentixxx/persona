@@ -950,6 +950,13 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				finish := s.beginPlacementBind(ctx, machine, p.Params)
 				defer func() { raw, _ := reply.(json.RawMessage); finish(raw) }()
 			}
+			if p.Method == assistantwire.DeviceSessionRewind && pre.Value(branchRewindInnerKey{}) == nil {
+				out, err := s.handleSessionRewind(pre, machine, p)
+				return out, entryDeadline(pre, err)
+			}
+			if logicalSendMethod(p.Method) {
+				s.noteSendEditGroup(machine, p.Params)
+			}
 			var highlightReq highlightRequestParams
 			var highlightOn bool
 			if p.Method == DeviceSessionItems {
@@ -964,19 +971,43 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				}
 			}
 			if out, handled, err := s.logicalCall(context.WithValue(pre, logicalTransportKey{}, p), machine, p.Method, p.Params); handled {
+				if err != nil && p.Method == assistantwire.DeviceSessionItem {
+					if archived, ok := s.fallbackArchivedBranchItem(pre, machine, p.Params, err); ok {
+						return archived, nil
+					}
+				}
 				if err == nil && highlightOn {
 					out = s.overlayTimelineHighlights(pre, machine, highlightReq.SessionID, out)
+				}
+				if err == nil && p.Method == DeviceSessionItems {
+					out = s.overlayConversationBranches(pre, machine, p.Params, out)
 				}
 				return out, entryDeadline(pre, err)
 			}
 			if out, handled, err := s.historyCall(pre, machine, p.Method, p.Params); handled {
+				if err != nil && p.Method == assistantwire.DeviceSessionItem {
+					if archived, ok := s.fallbackArchivedBranchItem(pre, machine, p.Params, err); ok {
+						return archived, nil
+					}
+				}
 				if err == nil && highlightOn {
 					out = s.overlayTimelineHighlights(pre, machine, highlightReq.SessionID, out)
+				}
+				if err == nil && p.Method == DeviceSessionItems {
+					out = s.overlayConversationBranches(pre, machine, p.Params, out)
 				}
 				return out, entryDeadline(pre, err)
 			}
 		}
 		if out, ok, err := d.Request(ctx, method, params); ok { // devices.* (devices.go)
+			if err != nil && (method == devicewire.MethodCall || method == devicewire.MethodReadCall) {
+				var p devicewire.NodeCall
+				if json.Unmarshal(params, &p) == nil && p.Method == assistantwire.DeviceSessionItem {
+					if archived, found := s.fallbackArchivedBranchItem(ctx, d.Canonical(p.MachineID), p.Params, err); found {
+						return archived, nil
+					}
+				}
+			}
 			if err == nil && method == devicewire.MethodCall {
 				var p devicewire.NodeCall
 				_ = json.Unmarshal(params, &p)
@@ -989,10 +1020,11 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			if err == nil && (method == devicewire.MethodCall || method == devicewire.MethodReadCall) {
 				var p devicewire.NodeCall
 				if json.Unmarshal(params, &p) == nil && p.Method == DeviceSessionItems {
-					if hp, ok := parseHighlightRequest(p.Params); ok {
-						if raw, ok := out.(json.RawMessage); ok {
-							out = s.overlayTimelineHighlights(ctx, d.Canonical(p.MachineID), hp.SessionID, raw)
+					if raw, ok := out.(json.RawMessage); ok {
+						if hp, ok := parseHighlightRequest(p.Params); ok {
+							raw = s.overlayTimelineHighlights(ctx, d.Canonical(p.MachineID), hp.SessionID, raw)
 						}
+						out = s.overlayConversationBranches(ctx, d.Canonical(p.MachineID), p.Params, raw)
 					}
 				}
 			}

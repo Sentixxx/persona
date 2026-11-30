@@ -220,7 +220,10 @@ func (d *DB) ConversationItems(ctx context.Context, machine, session, history st
 }
 
 func dropConversationHistoryTx(ctx context.Context, tx pgx.Tx, machine, session string) error {
-	_, err := tx.Exec(ctx, `DELETE FROM conversation_histories WHERE machine_id=$1 AND session_id=$2`, machine, session)
+	if _, err := tx.Exec(ctx, `DELETE FROM conversation_histories WHERE machine_id=$1 AND session_id=$2`, machine, session); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM conversation_branches WHERE machine_id=$1 AND session_id=$2`, machine, session)
 	return err
 }
 

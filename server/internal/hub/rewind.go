@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // POST /api/v1/sessions/{mid}/{sid}/rewind (#2436): go back in a Claude session to before one of its messages — the node
@@ -39,21 +42,36 @@ func (h *Hub) rewindSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 		return
 	}
 	var body struct {
-		Prompt       string `json:"prompt"`
-		Occurrence   int    `json:"occurrence"`
-		PromptsAfter *int   `json:"prompts_after"`
-		Restore      string `json:"restore"`
+		Prompt            string             `json:"prompt"`
+		Occurrence        int                `json:"occurrence"`
+		PromptsAfter      *int               `json:"prompts_after"`
+		Restore           string             `json:"restore"`
+		TargetItemID      proto.ItemID       `json:"target_item_id"`
+		ExpectedHistory   string             `json:"expected_history"`
+		Reason            proto.RewindReason `json:"reason"`
+		WithdrawIDs       []proto.WithdrawID `json:"withdraw_ids"`
+		OptionalActionIDs []proto.ActionID   `json:"optional_action_ids"`
 	}
-	if err := decodeJSONBody(w, r, &body, rewindMaxPrompt+4<<10); err != nil {
+	if err := decodeJSONBody(w, r, &body, rewindMaxPrompt+8<<10); err != nil {
 		writeBodyErr(w, err, errors.New("bad request body"))
 		return
 	}
+	hasTargetID := strings.TrimSpace(string(body.TargetItemID)) != ""
 	switch {
-	case strings.TrimSpace(body.Prompt) == "" || len(body.Prompt) > rewindMaxPrompt:
-		writeErr(w, http.StatusBadRequest, errors.New("prompt is required"))
+	case !hasTargetID && (strings.TrimSpace(body.Prompt) == "" || len(body.Prompt) > rewindMaxPrompt):
+		writeErr(w, http.StatusBadRequest, errors.New("prompt or target_item_id is required"))
 		return
-	case body.Occurrence < 1 || body.Occurrence > rewindMaxCount:
+	case len(body.Prompt) > rewindMaxPrompt:
+		writeErr(w, http.StatusBadRequest, errors.New("prompt is too long"))
+		return
+	case hasTargetID && len(body.TargetItemID) > 512:
+		writeErr(w, http.StatusBadRequest, errors.New("target_item_id is too long"))
+		return
+	case !hasTargetID && (body.Occurrence < 1 || body.Occurrence > rewindMaxCount):
 		writeErr(w, http.StatusBadRequest, errors.New("occurrence is required"))
+		return
+	case body.Occurrence < 0 || body.Occurrence > rewindMaxCount:
+		writeErr(w, http.StatusBadRequest, errors.New("occurrence is out of range"))
 		return
 	case body.PromptsAfter != nil && (*body.PromptsAfter < 0 || *body.PromptsAfter > rewindMaxCount):
 		writeErr(w, http.StatusBadRequest, errors.New("prompts_after is out of range"))
@@ -61,12 +79,42 @@ func (h *Hub) rewindSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 	case body.Restore != "conversation" && body.Restore != "code_and_conversation":
 		writeErr(w, http.StatusBadRequest, errors.New("restore is conversation or code_and_conversation"))
 		return
+	case !body.Reason.Valid():
+		writeErr(w, http.StatusBadRequest, errors.New("reason must be rewind or edit"))
+		return
+	case len(body.ExpectedHistory) > 512:
+		writeErr(w, http.StatusBadRequest, errors.New("expected_history is too long"))
+		return
+	case len(body.WithdrawIDs) > 256 || len(body.OptionalActionIDs) > 256:
+		writeErr(w, http.StatusBadRequest, errors.New("too many side-effect action ids"))
+		return
 	}
-	params := map[string]any{"session_id": sid, "prompt": body.Prompt, "occurrence": body.Occurrence, "restore": body.Restore}
+	params := map[string]any{"session_id": sid, "restore": body.Restore}
+	if body.Prompt != "" {
+		params["prompt"] = body.Prompt
+	}
+	if body.Occurrence > 0 {
+		params["occurrence"] = body.Occurrence
+	}
 	if body.PromptsAfter != nil {
 		params["prompts_after"] = *body.PromptsAfter
 	}
-	out, ok := h.callNode(w, r, m, "session.rewind", params, rewindTimeout, "hub-rewind.outdated", nil)
+	if hasTargetID {
+		params["target_item_id"] = strings.TrimSpace(string(body.TargetItemID))
+	}
+	if body.ExpectedHistory != "" {
+		params["expected_history"] = body.ExpectedHistory
+	}
+	if body.Reason != "" {
+		params["reason"] = string(body.Reason)
+	}
+	if len(body.WithdrawIDs) > 0 {
+		params["withdraw_ids"] = body.WithdrawIDs
+	}
+	if len(body.OptionalActionIDs) > 0 {
+		params["optional_action_ids"] = body.OptionalActionIDs
+	}
+	out, ok := h.callNode(w, r, m, assistantwire.DeviceSessionRewind, params, rewindTimeout, "hub-rewind.outdated", nil)
 	if !ok {
 		return
 	}

@@ -51,6 +51,7 @@ type relayQuote struct {
 	Request       BriefRequest `json:"request"`
 	At            time.Time    `json:"at"`
 	SourceChecked bool         `json:"source_checked,omitempty"` // the original owner input passed the meeting privacy check
+	Superseded    bool         `json:"superseded,omitempty"`     // original user message was truncated by rewind/edit (#18238)
 }
 
 type quoteBook struct {
@@ -114,7 +115,7 @@ func (s *Service) verifiedQuote(ctx context.Context, from, id string) *relayRequ
 		return nil
 	}
 	q, ok := b.m[quoteRef(from, id)]
-	if !ok {
+	if !ok || q.Superseded {
 		return nil
 	}
 	req := &relayRequest{BriefRequest: q.Request}
@@ -157,6 +158,60 @@ func (s *Service) keepQuote(ctx context.Context, from string, req relayRequest) 
 	defer cancel()
 	if err := st.PutSetting(sctx, relayQuotesKey, b.m); err != nil {
 		s.logf("save relay quotes: %v", err)
+	}
+}
+
+// supersedeQuotes marks cached quotes pointing at messages truncated by a rewind or in-place edit
+// so subsequent relays cannot pass replaced text downstream, without mutating existing task briefs
+// or to-do decisions (#18238).
+func (s *Service) supersedeQuotes(ctx context.Context, conversation string, truncatedIDs []string) {
+	if conversation == "" || len(truncatedIDs) == 0 {
+		return
+	}
+	cut := make(map[string]bool, len(truncatedIDs))
+	for _, id := range truncatedIDs {
+		if id != "" {
+			cut[id] = true
+			if _, raw, prefixed := proto.ParseSegmentItemID(id); prefixed && raw != "" {
+				cut[raw] = true
+			}
+		}
+	}
+	if len(cut) == 0 {
+		return
+	}
+	b := &s.quotes
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.loadLocked(ctx, s) {
+		return
+	}
+	changed := false
+	for k, q := range b.m {
+		if q.Superseded {
+			continue
+		}
+		if q.Request.Conversation != conversation {
+			continue
+		}
+		if !cut[q.Request.MessageID] {
+			continue
+		}
+		q.Superseded = true
+		b.m[k] = q
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	st := s.store()
+	if st == nil {
+		return
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := st.PutSetting(sctx, relayQuotesKey, b.m); err != nil {
+		s.logf("save superseded relay quotes: %v", err)
 	}
 }
 

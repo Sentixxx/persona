@@ -242,6 +242,18 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		if current.Switch != nil && (method == "session.modes" || method == "session.switch" || method == "session.resume" || method == DeviceAssistantWarm) {
 			return logicalRefusal(ctx, "busy")
 		}
+		if method == assistantwire.DeviceSessionRewind {
+			if current.Switch != nil && current.Switch.Phase != "active" {
+				return &rpc.Error{Code: "rewind_busy", Message: "Wait for the conversation switch to finish before rewinding."}
+			}
+			if queue, queued := s.store().(logicalSwitchStore); queued {
+				if pending, err := queue.ConversationInputPending(ctx, machine, id); err != nil {
+					return err
+				} else if pending {
+					return &rpc.Error{Code: "rewind_busy", Message: "Wait for queued messages before rewinding."}
+				}
+			}
+		}
 		if method == assistantwire.DeviceAssistantAnswerAgain {
 			if current.Switch != nil {
 				return logicalRefusal(ctx, "busy")
@@ -344,6 +356,25 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 					return logicalRefusal(ctx, "private_segment")
 				}
 				physical[key] = source
+			}
+		}
+		if method == assistantwire.DeviceSessionRewind {
+			if ref, _ := physical["target_item_id"].(string); ref != "" {
+				source, err := activeLogicalItemID(active, ref)
+				if err != nil {
+					return &rpc.Error{Code: proto.CodeRewindRetiredSegment, Message: "Messages from before switching engines or computers cannot be rewound."}
+				}
+				physical["target_item_id"] = source
+			}
+			if exp, _ := physical["expected_history"].(string); exp != "" {
+				if current.History != "" && exp != current.History {
+					return &rpc.Error{Code: "rewind_mismatch", Message: "The conversation changed before rewinding. Reload and try again."}
+				}
+				if active.SourceHistory != "" {
+					physical["expected_history"] = active.SourceHistory
+				} else {
+					delete(physical, "expected_history")
+				}
 			}
 		}
 		if method == "session.watch" {

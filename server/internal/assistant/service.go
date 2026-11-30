@@ -116,6 +116,7 @@ type Service struct {
 	a2aWake            chan struct{}
 	a2aLogicalWrites   chan struct{}
 	history            conversationHistoryBook
+	branches           branchBook
 	// agentDirs keeps each computer's hidden Agent folders (hidden_agent_dirs.go); nil: none.
 	agentDirs AgentDirs
 	// projectReview relays owner input and task events to the configured review session (project_review.go); nil: off.
@@ -537,6 +538,7 @@ func New(o Options) *Service {
 	s.conversationTagRoutes()
 	s.conversationDeleteRoutes()
 	s.logicalSwitchRoutes()
+	s.conversationBranchRoutes()
 	s.conversationSwitchRoutes()
 	s.machineHandoffRoutes()
 	s.modelPickRoutes()

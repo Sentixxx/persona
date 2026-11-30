@@ -97,5 +97,6 @@ func (s *Service) pagedFeed(ctx context.Context, conversation string, since time
 	}
 	s.settleCards(ctx, items)
 	s.fileCards(ctx, items)
+	items = s.filterArchivedFeed(ctx, conversation, items)
 	return items, next, nil
 }

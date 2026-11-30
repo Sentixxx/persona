@@ -730,13 +730,14 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 		return
 	}
 	var res struct {
-		Items          []proto.Item `json:"items"`
-		HasMore        bool         `json:"has_more"`
-		MoreAfter      bool         `json:"more_after,omitempty"`
-		More           bool         `json:"more,omitempty"` // a fold's lines go on after these
-		StrictRead     bool         `json:"strict_read,omitempty"`
-		Partial        bool         `json:"partial,omitempty"`
-		CommittedToSeq *int         `json:"committed_to_seq,omitempty"`
+		Items          []proto.Item          `json:"items"`
+		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
+		HasMore        bool                  `json:"has_more"`
+		MoreAfter      bool                  `json:"more_after,omitempty"`
+		More           bool                  `json:"more,omitempty"` // a fold's lines go on after these
+		StrictRead     bool                  `json:"strict_read,omitempty"`
+		Partial        bool                  `json:"partial,omitempty"`
+		CommittedToSeq *int                  `json:"committed_to_seq,omitempty"`
 		itemSpan
 	}
 	if err := m.call(ctx, "session.items", params, &res); err != nil {

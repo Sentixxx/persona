@@ -155,6 +155,9 @@ func (s *Service) logicalFullItem(ctx context.Context, c *db.LogicalConversation
 	if !ok || projected.ID != p.ItemID {
 		return nil, logicalRefusal(ctx, "private_segment")
 	}
+	if seg.State == "retired" {
+		projected.RetiredSegment = true
+	}
 	if method == "session.image" {
 		var image proto.Image
 		if err := s.physicalHistoryCall(ctx, seg.MachineID, method, params, &image); err != nil {
@@ -334,6 +337,9 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			}
 			if p.Through != nil && (projected.Seq < intValue(p.From) || projected.Seq > *p.Through) {
 				continue
+			}
+			if seg.State == "retired" {
+				projected.RetiredSegment = true
 			}
 			page.Items = append(page.Items, projected)
 		}
