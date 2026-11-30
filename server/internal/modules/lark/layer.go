@@ -235,6 +235,7 @@ type Host interface {
 type Layer struct {
 	h     Host
 	turns *turns
+	done  agentDigest
 }
 
 // New is the layer of one manager's host.

@@ -211,5 +211,8 @@
   "by_default": "Taken by default: {how}",
   "by_terminal": "Decided in the terminal: {how}",
   "by_other": "Answered for the user: {how}",
-  "screen_raw": "Raw screen"
+  "screen_raw": "Raw screen",
+  "agent_digest_title": "Background Agent results",
+  "agent_digest_note": "{count} results",
+  "agent_digest_more": "{more} more results; see the app for the full text"
 }

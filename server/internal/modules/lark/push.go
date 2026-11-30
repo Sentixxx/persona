@@ -334,6 +334,12 @@ func (l *Layer) AgentDone(to assistantwire.SessionRef, view func(context.Context
 	if !ok {
 		return
 	}
+	// A normal completion joins the window's digest: the first one keeps its own card and the reply
+	// that continues that agent; later ones update that card instead of posting another.
+	if _, color, _ := agentDoneState(v.Head, v.AwaitsReply); color == botcard.Green {
+		l.digestAgentDone(ctx, s, to, v)
+		return
+	}
 	card, fallback := agentDoneCard(s.botLang(ctx), v.Head, v.Text, v.Place, v.Secondary, v.AwaitsReply, s.openButton(ctx, to.MachineID, to.SessionID))
 	mid, err := s.botPost(ctx, "", card, fallback)
 	if err != nil {
