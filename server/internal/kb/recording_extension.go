@@ -64,7 +64,12 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 	if exists && (r.Writer == nil || r.Writer.By != by) {
 		return RecordingWriteResult{ID: recordingwire.ID(id)}, ErrNotRecordingWriter
 	}
-	if exists && r.Writer.Sum == sum {
+	chars := recordingwire.RecordChars(segs)
+	hasTranscript := len(segs) > 0 && chars > 0
+	// A previously trimmed recording back within retention (or with forever text retention) must
+	// still restore its transcript when the extension replays the same write.
+	restoringTrimmed := exists && r.Trimmed() && hasTranscript && !pastRetention(w.StartedAt, now, e.RecordingDays())
+	if exists && r.Writer.Sum == sum && !restoringTrimmed {
 		return RecordingWriteResult{ID: recordingwire.ID(id), Revision: r.Revision, Unchanged: true, MinutesVersion: r.MinutesVersion}, nil
 	}
 	if !exists {
@@ -79,7 +84,10 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 		r.Duration = segs[n-1].End
 	}
 	r.Title, r.Language, r.Kind, r.Complete = oneLine(w.Title), strings.TrimSpace(w.Language), RecordingMeeting, true
-	r.Segments, r.Chars = len(segs), recordingwire.RecordChars(segs)
+	r.Segments, r.Chars = len(segs), chars
+	if hasTranscript {
+		r.TrimmedAt = nil
+	}
 	// The recording module neither matches it to a calendar item nor writes its summary: the extension said what it
 	// was, and spends no model call of the user's.
 	r.MatchedRev, r.SummarizedRev = r.Revision, r.Revision

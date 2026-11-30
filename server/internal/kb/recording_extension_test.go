@@ -1,6 +1,8 @@
 package kb
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
@@ -203,5 +205,349 @@ func TestPutExtensionRecordingDropsSpeakerFields(t *testing.T) {
 	sg := d.Segments[0]
 	if sg.N != 0 || sg.Source != "" || sg.Echo || sg.Speaker != "" || sg.SpeakerUnsure {
 		t.Fatalf("hub-owned segment fields were not dropped: %+v", sg)
+	}
+}
+
+// Restoring a previously trimmed extension recording with a valid transcript clears trimmed_at so
+// subsequent PruneRecordings runs under recording_text_days=0 (forever) keep transcript.md and
+// segments.json, refresh the search index, and leave meta.json without trimmed_at.
+func TestPutExtensionRecordingRestoresTrimmedTranscriptForever(t *testing.T) {
+	e := goldenEngine(t, nil)
+	days := 14
+	e.RecordingDaysFunc = func() int { return days }
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, goldenZone)
+	start := now.AddDate(0, 0, -100)
+	id := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+	initial := extMinutesWrite(id, start, "# Old summary\n\n- oldminutesword")
+	initial.Transcript = []RecordingSegment{{Start: 0, End: 5, Text: "initialword spoken earlier"}}
+	if _, err := e.PutExtensionRecording(initial, "minutes-ext", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.UpdateSearchIndex(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.PruneRecordings(now); n != 0 {
+		t.Fatalf("prune trimmed recording: got %d deleted, want 0", n)
+	}
+	r, ok := e.Store.Recording(id)
+	if !ok || !r.Trimmed() {
+		t.Fatalf("expected trimmed recording before restore: ok=%v r=%+v", ok, r)
+	}
+	for _, name := range []string{"transcript.md", "segments.json"} {
+		if _, err := os.Stat(e.Store.path(KindRecording, id, name)); !os.IsNotExist(err) {
+			t.Fatalf("trimmed recording still has %s: %v", name, err)
+		}
+	}
+
+	// Switch to forever retention (recording_text_days=0) and restore transcript + regenerated minutes.
+	days = 0
+	restored := extMinutesWrite(id, start, "# Regenerated summary\n\n- freshminutesword")
+	restored.Transcript = []RecordingSegment{
+		{Start: 0, End: 4, Text: "restoredword first sentence"},
+		{Start: 4, End: 9, Text: "second restored sentence"},
+	}
+	res, err := e.PutExtensionRecording(restored, "minutes-ext", now.Add(5*time.Minute))
+	if err != nil || res.Unchanged || res.Revision != 2 || res.MinutesVersion != 2 {
+		t.Fatalf("restore write: %+v %v", res, err)
+	}
+	if _, err := e.UpdateSearchIndex(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run PruneRecordings after restore (both soon after and a year later): restored files must survive.
+	for _, sweep := range []time.Time{now.Add(10 * time.Minute), now.AddDate(1, 0, 0)} {
+		if n := e.PruneRecordings(sweep); n != 0 {
+			t.Fatalf("prune at %v deleted %d", sweep, n)
+		}
+	}
+
+	r, ok = e.Store.Recording(id)
+	if !ok || r.Trimmed() || r.Segments != 2 || r.Chars == 0 || r.MinutesState != MinutesReady {
+		t.Fatalf("recording after restore and prune: ok=%v r=%+v", ok, r)
+	}
+	rawMeta, err := os.ReadFile(e.Store.path(KindRecording, id, "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metaFields map[string]any
+	if err := json.Unmarshal(rawMeta, &metaFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasTrimmedAt := metaFields["trimmed_at"]; hasTrimmedAt {
+		t.Fatalf("meta.json still contains trimmed_at: %s", rawMeta)
+	}
+	for _, name := range []string{"transcript.md", "segments.json", "minutes.md", "minutes.json"} {
+		raw, err := os.ReadFile(e.Store.path(KindRecording, id, name))
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("expected non-empty %s after prune: len=%d err=%v", name, len(raw), err)
+		}
+	}
+	d, err := e.Get(KindRecording, id, 12000)
+	if err != nil || len(d.Segments) != 2 || !strings.Contains(d.Recent, "restoredword") {
+		t.Fatalf("detail after restore and prune: segs=%d recent=%q err=%v", len(d.Segments), d.Recent, err)
+	}
+	if hits := e.Find("restoredword", 10); len(hits) != 1 || hits[0].Entry.ID != id {
+		t.Fatalf("restored transcript not searchable: %+v", hits)
+	}
+	if hits := e.Find("freshminutesword", 10); len(hits) != 1 || hits[0].Entry.ID != id {
+		t.Fatalf("updated minutes not searchable: %+v", hits)
+	}
+	if hits := e.Find("oldminutesword", 10); len(hits) != 0 {
+		t.Fatalf("stale minutes still searchable after SearchIndexPurge: %+v", hits)
+	}
+}
+
+// Replaying the exact same write on a trimmed recording stays Unchanged while past retention
+// (avoiding rewrite/retrim churn), and restores the transcript once retention allows keeping it.
+func TestPutExtensionRecordingRestoresTrimmedSameWriteWhenKept(t *testing.T) {
+	e := goldenEngine(t, nil)
+	days := 14
+	e.RecordingDaysFunc = func() int { return days }
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, goldenZone)
+	start := now.AddDate(0, 0, -100)
+	id := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+
+	w := extMinutesWrite(id, start, "# Same minutes")
+	w.Transcript = []RecordingSegment{{Start: 0, End: 5, Text: "replayword transcript"}}
+	if _, err := e.PutExtensionRecording(w, "minutes-ext", now); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.PruneRecordings(now); n != 0 {
+		t.Fatalf("prune: %d", n)
+	}
+	if r, ok := e.Store.Recording(id); !ok || !r.Trimmed() {
+		t.Fatalf("expected trimmed: ok=%v r=%+v", ok, r)
+	}
+
+	// Still past retention: replaying the exact same write stays Unchanged and keeps it trimmed.
+	again, err := e.PutExtensionRecording(w, "minutes-ext", now.Add(time.Minute))
+	if err != nil || !again.Unchanged || again.Revision != 1 {
+		t.Fatalf("same write past retention: %+v %v", again, err)
+	}
+	if r, ok := e.Store.Recording(id); !ok || !r.Trimmed() {
+		t.Fatalf("still trimmed past retention: ok=%v r=%+v", ok, r)
+	}
+
+	// Forever retention: replaying the exact same write restores transcript.md and clears trimmed_at.
+	days = 0
+	restored, err := e.PutExtensionRecording(w, "minutes-ext", now.Add(2*time.Minute))
+	if err != nil || restored.Unchanged || restored.Revision != 2 {
+		t.Fatalf("same write under forever retention: %+v %v", restored, err)
+	}
+	if n := e.PruneRecordings(now.Add(5 * time.Minute)); n != 0 {
+		t.Fatalf("prune after replay restore: %d", n)
+	}
+	if r, ok := e.Store.Recording(id); !ok || r.Trimmed() {
+		t.Fatalf("expected untrimmed after replay restore: ok=%v r=%+v", ok, r)
+	}
+	if raw, err := os.ReadFile(e.Store.path(KindRecording, id, "transcript.md")); err != nil || !strings.Contains(string(raw), "replayword") {
+		t.Fatalf("transcript.md after replay restore: %q %v", raw, err)
+	}
+
+	// Once restored, another identical write is Unchanged again.
+	idempotent, err := e.PutExtensionRecording(w, "minutes-ext", now.Add(6*time.Minute))
+	if err != nil || !idempotent.Unchanged || idempotent.Revision != 2 {
+		t.Fatalf("idempotent after restore: %+v %v", idempotent, err)
+	}
+}
+
+// Restoring a previously trimmed recording that now falls within a lengthened finite retention
+// window keeps transcript.md and segments.json across PruneRecordings.
+func TestPutExtensionRecordingRestoresTrimmedWithinWindow(t *testing.T) {
+	e := goldenEngine(t, nil)
+	days := 14
+	e.RecordingDaysFunc = func() int { return days }
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, goldenZone)
+	start := now.AddDate(0, 0, -20)
+	id := "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+
+	w := extMinutesWrite(id, start, "# Window meeting")
+	w.Transcript = []RecordingSegment{{Start: 0, End: 4, Text: "beforetrim line"}}
+	if _, err := e.PutExtensionRecording(w, "minutes-ext", now); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.PruneRecordings(now); n != 0 {
+		t.Fatalf("initial prune: %d", n)
+	}
+	if r, ok := e.Store.Recording(id); !ok || !r.Trimmed() {
+		t.Fatalf("expected trimmed: ok=%v r=%+v", ok, r)
+	}
+
+	// Lengthen finite retention window so start (-20d) is back inside the 30d window.
+	days = 30
+	w2 := extMinutesWrite(id, start, "# Window meeting v2")
+	w2.Transcript = []RecordingSegment{{Start: 0, End: 5, Text: "windowrestored line"}}
+	if _, err := e.PutExtensionRecording(w2, "minutes-ext", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.PruneRecordings(now.Add(10 * time.Minute)); n != 0 {
+		t.Fatalf("prune within window: %d", n)
+	}
+	r, ok := e.Store.Recording(id)
+	if !ok || r.Trimmed() || r.Segments != 1 || r.Chars == 0 {
+		t.Fatalf("expected untrimmed within window: ok=%v r=%+v", ok, r)
+	}
+	for _, name := range []string{"transcript.md", "segments.json"} {
+		if _, err := os.Stat(e.Store.path(KindRecording, id, name)); err != nil {
+			t.Fatalf("expected %s to survive within window: %v", name, err)
+		}
+	}
+}
+
+// Writing a new transcript to an extension recording that is still past a finite retention window
+// clears the old trimmed_at on write, and the next PruneRecordings trims it cleanly again.
+func TestPutExtensionRecordingRestoresTrimmedPastRetentionStillTrims(t *testing.T) {
+	e := goldenEngine(t, nil)
+	e.RecordingDaysFunc = func() int { return 14 }
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, goldenZone)
+	start := now.AddDate(0, 0, -100)
+	id := "12121212-1212-4121-8121-121212121212"
+
+	w := extMinutesWrite(id, start, "# Old meeting v1")
+	w.Transcript = []RecordingSegment{{Start: 0, End: 4, Text: "first pass"}}
+	if _, err := e.PutExtensionRecording(w, "minutes-ext", now); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.PruneRecordings(now); n != 0 {
+		t.Fatalf("first prune: %d", n)
+	}
+	firstTrim := now.UTC().Truncate(time.Second)
+	if r, ok := e.Store.Recording(id); !ok || !r.Trimmed() || !r.TrimmedAt.Equal(firstTrim) {
+		t.Fatalf("after first prune: ok=%v r=%+v", ok, r)
+	}
+
+	later := now.Add(2 * time.Hour)
+	w2 := extMinutesWrite(id, start, "# Old meeting v2")
+	w2.Transcript = []RecordingSegment{{Start: 0, End: 6, Text: "second pass transcript"}}
+	if _, err := e.PutExtensionRecording(w2, "minutes-ext", later); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := e.Store.Recording(id); !ok || r.Trimmed() {
+		t.Fatalf("expected trimmed_at cleared right after transcript write: ok=%v r=%+v", ok, r)
+	}
+
+	pruneAt := later.Add(time.Minute)
+	if n := e.PruneRecordings(pruneAt); n != 0 {
+		t.Fatalf("second prune deleted %d, want 0 (trimmed)", n)
+	}
+	r, ok := e.Store.Recording(id)
+	if !ok || !r.Trimmed() || !r.TrimmedAt.Equal(pruneAt.UTC().Truncate(time.Second)) {
+		t.Fatalf("expected re-trimmed at %v: ok=%v r=%+v", pruneAt, ok, r)
+	}
+	for _, name := range []string{"transcript.md", "segments.json"} {
+		if _, err := os.Stat(e.Store.path(KindRecording, id, name)); !os.IsNotExist(err) {
+			t.Fatalf("past-retention recording still has %s after prune: %v", name, err)
+		}
+	}
+	if m, err := e.Store.ReadMinutes(id); err != nil || m.Markdown != "# Old meeting v2" {
+		t.Fatalf("minutes after re-trim: %+v %v", m, err)
+	}
+}
+
+// Updating only minutes (no transcript, or only whitespace segments) on a previously trimmed
+// recording must preserve trimmed_at and must not recreate transcript.md or segments.json.
+func TestPutExtensionRecordingMinutesOnlyKeepsTrimmedAt(t *testing.T) {
+	e := goldenEngine(t, nil)
+	days := 14
+	e.RecordingDaysFunc = func() int { return days }
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, goldenZone)
+	start := now.AddDate(0, 0, -100)
+	id := "34343434-3434-4343-8343-343434343434"
+
+	w := extMinutesWrite(id, start, "# Minutes v1")
+	w.Transcript = []RecordingSegment{{Start: 0, End: 4, Text: "original transcript"}}
+	if _, err := e.PutExtensionRecording(w, "minutes-ext", now); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.PruneRecordings(now); n != 0 {
+		t.Fatalf("prune: %d", n)
+	}
+	origTrimmedAt := now.UTC().Truncate(time.Second)
+	if r, ok := e.Store.Recording(id); !ok || !r.Trimmed() || !r.TrimmedAt.Equal(origTrimmedAt) {
+		t.Fatalf("after prune: ok=%v r=%+v", ok, r)
+	}
+
+	// Switch to forever retention and update minutes without restoring a transcript.
+	days = 0
+	for i, tc := range []struct {
+		name       string
+		markdown   string
+		transcript []RecordingSegment
+	}{
+		{name: "no transcript", markdown: "# Minutes v2\n\n- minutesonlyv2"},
+		{name: "whitespace transcript", markdown: "# Minutes v3\n\n- minutesonlyv3", transcript: []RecordingSegment{{Start: 0, End: 2, Text: "   \t\n  "}}},
+	} {
+		upd := extMinutesWrite(id, start, tc.markdown)
+		upd.Transcript = tc.transcript
+		res, err := e.PutExtensionRecording(upd, "minutes-ext", now.Add(time.Duration(i+1)*time.Minute))
+		if err != nil || res.Unchanged {
+			t.Fatalf("%s: write %+v %v", tc.name, res, err)
+		}
+		r, ok := e.Store.Recording(id)
+		if !ok || !r.Trimmed() || !r.TrimmedAt.Equal(origTrimmedAt) || r.MinutesState != MinutesReady {
+			t.Fatalf("%s: trimmed_at must stay %v: ok=%v r=%+v", tc.name, origTrimmedAt, ok, r)
+		}
+		for _, name := range []string{"transcript.md", "segments.json"} {
+			if _, err := os.Stat(e.Store.path(KindRecording, id, name)); !os.IsNotExist(err) {
+				t.Fatalf("%s: %s was recreated on a trimmed recording: %v", tc.name, name, err)
+			}
+		}
+		d, err := e.Get(KindRecording, id, 12000)
+		if err != nil || len(d.Segments) != 0 || d.Recent != "" {
+			t.Fatalf("%s: detail should have no transcript: segs=%d recent=%q err=%v", tc.name, len(d.Segments), d.Recent, err)
+		}
+		if n := e.PruneRecordings(now.Add(time.Duration(i+10) * time.Minute)); n != 0 {
+			t.Fatalf("%s: prune deleted %d", tc.name, n)
+		}
+		if r, ok := e.Store.Recording(id); !ok || !r.Trimmed() || !r.TrimmedAt.Equal(origTrimmedAt) {
+			t.Fatalf("%s: after prune trimmed_at changed: ok=%v r=%+v", tc.name, ok, r)
+		}
+	}
+	if hits := e.Find("minutesonlyv3", 10); len(hits) != 1 || hits[0].Entry.ID != id {
+		t.Fatalf("latest minutes not searchable: %+v", hits)
+	}
+}
+
+// Restoring only a transcript (without minutes) on a previously trimmed recording under forever
+// retention clears trimmed_at and plans minutes as pending again.
+func TestPutExtensionRecordingTranscriptOnlyRestorePlansMinutesPending(t *testing.T) {
+	e := goldenEngine(t, nil)
+	days := 14
+	e.RecordingDaysFunc = func() int { return days }
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, goldenZone)
+	start := now.AddDate(0, 0, -100)
+	id := "56565656-5656-4565-8565-565656565656"
+
+	w := extMinutesWrite(id, start, "# Initial minutes")
+	w.Transcript = []RecordingSegment{{Start: 0, End: 4, Text: "initial words"}}
+	if _, err := e.PutExtensionRecording(w, "minutes-ext", now); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.PruneRecordings(now); n != 0 {
+		t.Fatalf("prune: %d", n)
+	}
+
+	days = 0
+	restoreOnly := RecordingWrite{
+		ID:         recordingwire.ID(id),
+		Title:      "Weekly sync",
+		StartedAt:  start,
+		EndedAt:    start.Add(45 * time.Minute),
+		Language:   "en",
+		Transcript: []RecordingSegment{{Start: 0, End: 6, Text: "transcriptonlyword restored"}},
+	}
+	if _, err := e.PutExtensionRecording(restoreOnly, "minutes-ext", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.PruneRecordings(now.Add(10 * time.Minute)); n != 0 {
+		t.Fatalf("prune after transcript-only restore: %d", n)
+	}
+	r, ok := e.Store.Recording(id)
+	if !ok || r.Trimmed() || r.MinutesState != MinutesPending || r.Segments != 1 || r.Chars == 0 {
+		t.Fatalf("after transcript-only restore: ok=%v r=%+v", ok, r)
+	}
+	if raw, err := os.ReadFile(e.Store.path(KindRecording, id, "transcript.md")); err != nil || !strings.Contains(string(raw), "transcriptonlyword") {
+		t.Fatalf("transcript.md missing after prune: %q %v", raw, err)
 	}
 }

@@ -97,13 +97,25 @@ func (s *Store) commitRecording(r *Recording, segs []RecordingSegment) (err erro
 	if err != nil {
 		return err
 	}
-	segments, err := json.MarshalIndent(nonNilSegments(segs), "", "  ")
-	if err != nil {
-		return err
+	type commitFile struct {
+		name string
+		raw  []byte
 	}
-	// transcript.md is the transcript of record: in hub mode the hub's sentences too (hub_segments.json is not
-	// journalled: recMu, which the caller holds, keeps it as it is meanwhile).
-	transcript := []byte(s.renderTranscript(r, s.recordLocked(r, segs)))
+	var files []commitFile
+	if !r.Trimmed() {
+		segments, err := json.MarshalIndent(nonNilSegments(segs), "", "  ")
+		if err != nil {
+			return err
+		}
+		// transcript.md is the transcript of record: in hub mode the hub's sentences too (hub_segments.json is not
+		// journalled: recMu, which the caller holds, keeps it as it is meanwhile).
+		transcript := []byte(s.renderTranscript(r, s.recordLocked(r, segs)))
+		files = append(files,
+			commitFile{"segments.json", append(segments, '\n')},
+			commitFile{"transcript.md", transcript},
+		)
+	}
+	files = append(files, commitFile{"meta.json", append(meta, '\n')})
 	undo, err := json.Marshal(recordingUndo{Version: 1, ID: r.ID, Files: before})
 	if err != nil {
 		return err
@@ -127,12 +139,7 @@ func (s *Store) commitRecording(r *Recording, segs []RecordingSegment) (err erro
 			err = errors.Join(err, s.recoverRecordingLocked(r.ID))
 		}
 	}()
-	for _, file := range []struct {
-		name string
-		raw  []byte
-	}{
-		{"segments.json", append(segments, '\n')}, {"transcript.md", transcript}, {"meta.json", append(meta, '\n')},
-	} {
+	for _, file := range files {
 		if err = write(s.path(KindRecording, r.ID, file.name), file.raw); err != nil {
 			return err
 		}
