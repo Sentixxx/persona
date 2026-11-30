@@ -602,7 +602,10 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		var recovery *assistantTurnRecovery
 		if n.procs[id] == p {
 			delete(n.procs, id)
-			recovery = n.recoveries[id] // a current process that exits without a result must not leave a working placeholder
+			// A retry that recycles its tripped proxy is already taking over this turn.
+			if !p.stopped.Load() || !p.cacheWarmTripped() {
+				recovery = n.recoveries[id] // an unexpected exit must not leave a working placeholder
+			}
 		}
 		n.mu.Unlock()
 		if wasSpare {

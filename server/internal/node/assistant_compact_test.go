@@ -6,12 +6,54 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestColdAssistantCompactionUsesCurrentManagedWindow(t *testing.T) {
+	f := cliTestBash(t)
+	f.fakeLaunch(t)
+	const launcher = "compact-gateway"
+	f.n.setManaged([]proto.ManagedLauncher{{Name: launcher, Model: "example-model"}})
+	for _, tc := range []struct {
+		name  string
+		reply map[string]any
+		want  int
+	}{
+		{"current window", map[string]any{"launcher": launcher, "main_compact_window": 400_000, "origin_known": true}, 400_000},
+		{"older hub omits window", map[string]any{"launcher": launcher, "origin_known": true}, 200_000},
+		{"hub decision unavailable", nil, 200_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.fh.mu.Lock()
+			f.fh.model = tc.reply
+			f.fh.mu.Unlock()
+			id, cwd := newUUID(), t.TempDir()
+			path := filepath.Join(cwd, id+".jsonl")
+			writeFile(t, path, `{"type":"user","message":{"role":"user","content":"previous turn"}}`+"\n")
+			f.n.setPath(id, path)
+			f.n.state.put(id, sessionState{Launcher: launcher, Cwd: cwd, ConfigDir: "default", IsMain: true, MainCompactWindow: 200_000, OriginKnown: true})
+
+			if err := f.n.assistantCompact(t.Context(), id, false); err != nil {
+				t.Fatal(err)
+			}
+			p := f.proc(id)
+			if p == nil {
+				t.Fatal("cold compaction did not start Claude")
+			}
+			if got := envValue(p.cmd.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW"); got != strconv.Itoa(tc.want) {
+				t.Fatalf("cold compaction window = %q, want %d", got, tc.want)
+			}
+			if p.declaredWindow != tc.want {
+				t.Fatalf("declared window = %d, want %d", p.declaredWindow, tc.want)
+			}
+		})
+	}
+}
 
 func TestAssistantManualCompactionRejectsCanceledExternalRequest(t *testing.T) {
 	n := assistantNode(t)

@@ -73,8 +73,8 @@ func keptProbeKey(home, launcher string, args []string) string {
 	return key
 }
 
-// keptProbe is launcherProbe(ctx, launcher, args...), kept as described above. The Probe is shared: read it, never
-// change it. ctx bounds only the wait: the shell is not stopped with it.
+// keptProbe caches the launcher probe, or just the login shell environment when launcher is empty. The Probe is
+// shared: read it, never change it. ctx bounds only the wait: the shell is not stopped with it.
 func (n *Node) keptProbe(ctx context.Context, launcher string, args ...string) (Probe, error) {
 	key := keptProbeKey(n.home, launcher, args)
 	stamp, settled := shellStamp(n.home, launcher)
@@ -106,7 +106,13 @@ func (n *Node) keptProbe(ctx context.Context, launcher string, args ...string) (
 // edit while it runs is seen by the next caller). A renewal is no use of the probe, and one that failed is returned but
 // leaves what is kept.
 func (n *Node) takeProbe(ctx context.Context, key, stamp, launcher string, args []string, renewal bool) profileProbe {
-	p, err := n.launcherProbe(ctx, launcher, args...)
+	var p Probe
+	var err error
+	if launcher == "" {
+		p, err = shellEnvProbe(ctx)
+	} else {
+		p, err = n.launcherProbe(ctx, launcher, args...)
+	}
 	now := time.Now()
 	k := profileProbe{at: now, stamp: stamp, probe: p, err: err, used: now, home: n.home, launcher: launcher, args: args}
 	if err != nil && renewal {
@@ -203,7 +209,8 @@ func shellStamp(home, launcher string) (stamp string, settled bool) {
 	zdot := cmp.Or(os.Getenv("ZDOTDIR"), home)
 	files := []string{
 		filepath.Join(zdot, ".zshenv"), filepath.Join(zdot, ".zshrc"),
-		filepath.Join(home, ".bashrc"), filepath.Join(home, ".bash_profile"), filepath.Join(home, ".profile"),
+		filepath.Join(zdot, ".zprofile"), filepath.Join(zdot, ".zlogin"),
+		filepath.Join(home, ".bashrc"), filepath.Join(home, ".bash_profile"), filepath.Join(home, ".bash_login"), filepath.Join(home, ".profile"),
 		"/etc/zshenv", "/etc/zshrc", "/etc/zsh/zshenv", "/etc/zsh/zshrc", "/etc/bash.bashrc",
 	}
 	if p, err := exec.LookPath(launcher); err == nil {

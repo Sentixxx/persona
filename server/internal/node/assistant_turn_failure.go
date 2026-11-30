@@ -43,22 +43,20 @@ func (n *Node) recordAssistantExitError(id string, p *assistantProc, waitErr err
 	}
 	p.mu.Lock()
 	wasBusy := p.busy
-	hadTurnErr := p.turnError != ""
+	turnErr, turnKind := p.turnError, p.turnErrorKind
 	unreadErr := p.unreadErr
 	stopReason := p.stopReason
 	interrupted := p.turnInterrupted
 	tail := append([]string(nil), p.stderrTail...)
 	p.mu.Unlock()
 
-	if !wasBusy || hadTurnErr {
-		return
-	}
-	if unreadErr == nil && (p.stopped.Load() || stopReason != "" || interrupted) {
-		return
-	}
-
 	var text, kind string
 	switch {
+	case !wasBusy && turnErr != "" && p.cacheWarmTripped():
+		// The result may have no corresponding transcript entry after the wedged proxy's CLI is recycled.
+		text, kind = turnErr, turnKind
+	case !wasBusy || turnErr != "" || unreadErr == nil && (p.stopped.Load() || stopReason != "" || interrupted):
+		return
 	case unreadErr != nil:
 		text = "Assistant process stopped: unreadable output (" + redactCheck(unreadErr.Error()) + ")"
 		kind = proto.TurnErrorUser
@@ -73,6 +71,11 @@ func (n *Node) recordAssistantExitError(id string, p *assistantProc, waitErr err
 	default:
 		text = "Assistant process exited unexpectedly before replying"
 	}
+	n.rememberAssistantExitError(id, text, kind, nil)
+}
+
+// retiring is the still-registered process whose result is being preserved before it stops.
+func (n *Node) rememberAssistantExitError(id, text, kind string, retiring *assistantProc) {
 	text = clipText(strings.TrimSpace(text), 400)
 	if text == "" {
 		return
@@ -89,7 +92,7 @@ func (n *Node) recordAssistantExitError(id string, p *assistantProc, waitErr err
 
 	n.mu.Lock()
 	// A newer process or recovery started while stderr drained: don't attach this stale exit error to it.
-	if n.procs[id] != nil || n.recoveries[id] != nil {
+	if current := n.procs[id]; (current != nil && current != retiring) || n.recoveries[id] != nil {
 		n.mu.Unlock()
 		return
 	}

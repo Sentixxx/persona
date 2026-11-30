@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -624,42 +626,46 @@ func TestNewWithProxyRoutesForwardAndKeepaliveThroughProxy(t *testing.T) {
 	}
 }
 
-func TestClassifyUpstreamErrorAndSanitizedErrorHandler(t *testing.T) {
-	proxyURL, _ := url.Parse("http://proxy.example:8080")
-	withProxy := http.ProxyURL(proxyURL)
-	noProxy := func(*http.Request) (*url.URL, error) { return nil, nil }
-	badProxy := func(*http.Request) (*url.URL, error) { return nil, errors.New("bad proxy") }
+func TestClassifyUpstreamError(t *testing.T) {
 	httpReq, _ := http.NewRequest(http.MethodPost, "http://upstream.example/v1/messages", nil)
 	httpsReq, _ := http.NewRequest(http.MethodPost, "https://upstream.example/v1/messages", nil)
 
 	for _, tc := range []struct {
-		name    string
-		err     error
-		req     *http.Request
-		proxyFn func(*http.Request) (*url.URL, error)
-		want    string
+		name                 string
+		err                  error
+		req                  *http.Request
+		viaProxy, proxyError bool
+		want                 string
 	}{
-		{"canceled", context.Canceled, httpsReq, noProxy, "canceled"},
-		{"deadline", context.DeadlineExceeded, httpsReq, noProxy, "timeout"},
-		{"dns", &net.DNSError{Err: "no such host", Name: "secret-host.example"}, httpsReq, noProxy, "dns"},
-		{"dns_timeout", &net.DNSError{Err: "i/o timeout", IsTimeout: true}, httpsReq, noProxy, "timeout"},
-		{"tls_record", tls.RecordHeaderError{Msg: "bad record"}, httpsReq, noProxy, "tls"},
-		{"tls_x509", x509.UnknownAuthorityError{}, httpsReq, noProxy, "tls"},
-		{"proxy_func_err", errors.New("proxy failed"), httpsReq, badProxy, "proxy_connect"},
-		{"proxyconnect", errors.New("proxyconnect tcp: dial tcp 127.0.0.1:8080: connect: connection refused"), httpsReq, withProxy, "proxy_connect"},
-		{"socks_connect", errors.New("socks connect tcp 127.0.0.1:1080->upstream.example:443: EOF"), httpsReq, withProxy, "proxy_connect"},
-		{"http_proxy_dial", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, httpReq, withProxy, "proxy_connect"},
-		{"https_connect_503", &url.Error{Op: "Post", URL: "https://upstream.example/v1/messages", Err: errors.New("Service Unavailable")}, httpsReq, withProxy, "proxy_connect"},
-		{"direct_dial", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, httpsReq, noProxy, "connect"},
-		{"generic", errors.New("unexpected EOF"), httpsReq, noProxy, "upstream_error"},
+		{"canceled", context.Canceled, httpsReq, false, false, "canceled"},
+		{"deadline", context.DeadlineExceeded, httpsReq, false, false, "timeout"},
+		{"dns", &net.DNSError{Err: "no such host", Name: "secret-host.example"}, httpsReq, false, false, "dns"},
+		{"dns_timeout", &net.DNSError{Err: "i/o timeout", IsTimeout: true}, httpsReq, false, false, "timeout"},
+		{"tls_record", tls.RecordHeaderError{Msg: "bad record"}, httpsReq, false, false, "tls"},
+		{"tls_x509", x509.UnknownAuthorityError{}, httpsReq, false, false, "tls"},
+		{"proxy_func_err", errors.New("proxy failed"), httpsReq, false, true, "proxy_connect"},
+		{"proxyconnect", errors.New("proxyconnect tcp: dial tcp 127.0.0.1:8080: connect: connection refused"), httpsReq, true, false, "proxy_connect"},
+		{"socks_connect", errors.New("socks connect tcp 127.0.0.1:1080->upstream.example:443: EOF"), httpsReq, true, false, "proxy_connect"},
+		{"http_proxy_dial", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, httpReq, true, false, "proxy_connect"},
+		{"https_connect_503", &url.Error{Op: "Post", URL: "https://upstream.example/v1/messages", Err: errors.New("Service Unavailable")}, httpsReq, true, false, "proxy_connect"},
+		{"direct_dial", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, httpsReq, false, false, "connect"},
+		{"eof", fmt.Errorf("read secret path: %w", io.EOF), httpsReq, true, false, "eof"},
+		{"unexpected_eof", fmt.Errorf("read secret path: %w", io.ErrUnexpectedEOF), httpsReq, false, false, "unexpected_eof"},
+		{"reset", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, httpsReq, false, false, "conn_reset"},
+		{"reset_message", errors.New("READ: Connection Reset By Peer"), httpsReq, true, false, "conn_reset"},
+		{"pipe", &net.OpError{Op: "write", Net: "tcp", Err: syscall.EPIPE}, httpsReq, false, false, "broken_pipe"},
+		{"pipe_message", errors.New("WRITE: Broken Pipe"), httpsReq, true, false, "broken_pipe"},
+		{"generic", errors.New("unexpected EOF"), httpsReq, false, false, "upstream_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classifyUpstreamError(tc.err, tc.req, tc.proxyFn); got != tc.want {
+			if got := classifyUpstreamError(tc.err, tc.req, tc.viaProxy, tc.proxyError); got != tc.want {
 				t.Fatalf("classifyUpstreamError = %q, want %q", got, tc.want)
 			}
 		})
 	}
+}
 
+func TestSanitizedErrorHandler(t *testing.T) {
 	// End-to-end proxy connection failure: logs sanitized category and leaks no secrets, headers, body, or credentials.
 	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -696,7 +702,7 @@ func TestClassifyUpstreamErrorAndSanitizedErrorHandler(t *testing.T) {
 	logMu.Lock()
 	gotLog := logs.String()
 	logMu.Unlock()
-	if !strings.Contains(gotLog, "cache_proxy session=session-err error=proxy_connect") {
+	if !regexp.MustCompile(`^cache_proxy session=session-err error=proxy_connect via_proxy=true elapsed_ms=[0-9]+\n$`).MatchString(gotLog) {
 		t.Fatalf("unexpected log: %q", gotLog)
 	}
 	for _, secret := range []string{"secret-api-key-example", "secret-bearer-example", "private prompt", "proxyuser", "secretproxypass", "upstream.example", deadAddr} {
@@ -733,7 +739,116 @@ func TestClassifyUpstreamErrorAndSanitizedErrorHandler(t *testing.T) {
 	logMu.Lock()
 	gotTLSLog := tlsLogs.String()
 	logMu.Unlock()
-	if !strings.Contains(gotTLSLog, "cache_proxy session=session-tls error=tls") {
+	if !regexp.MustCompile(`^cache_proxy session=session-tls error=tls via_proxy=false elapsed_ms=[0-9]+\n$`).MatchString(gotTLSLog) {
 		t.Fatalf("unexpected tls log: %q", gotTLSLog)
+	}
+}
+
+func TestForwardErrorLogsActualRouteAndNoRequestData(t *testing.T) {
+	upstream, _ := url.Parse("http://upstream.example/private-provider-path")
+	proxy, _ := url.Parse("http://proxyuser:secretproxypass@proxy.example:8080")
+	for _, viaProxy := range []bool{false, true} {
+		t.Run(fmt.Sprint(viaProxy), func(t *testing.T) {
+			var logs bytes.Buffer
+			p := &Proxy{upstream: upstream, prefix: "/private-prefix", session: "session-route", logf: func(f string, a ...any) {
+				fmt.Fprintf(&logs, f+"\n", a...)
+			}}
+			var selections int
+			transport := &http.Transport{
+				Proxy: func(r *http.Request) (*url.URL, error) {
+					selections++
+					if r.URL.Host == upstream.Host && viaProxy {
+						return proxy, nil
+					}
+					return nil, nil
+				},
+				DialContext: func(context.Context, string, string) (net.Conn, error) {
+					return nil, fmt.Errorf("private dial details: %w", io.ErrUnexpectedEOF)
+				},
+			}
+			r := httptest.NewRequest(http.MethodPost, p.prefix+"/v1/messages?private-query=value", strings.NewReader(warmBody))
+			r.Header.Set("Authorization", "Bearer private-bearer")
+			w := httptest.NewRecorder()
+			p.forwardProxy(transport).ServeHTTP(w, r)
+			if w.Code != http.StatusBadGateway || w.Body.String() != "upstream request failed\n" {
+				t.Fatalf("failure response = %d %q", w.Code, w.Body.String())
+			}
+			pattern := fmt.Sprintf(`^cache_proxy session=session-route error=unexpected_eof via_proxy=%t elapsed_ms=[0-9]+\n$`, viaProxy)
+			if !regexp.MustCompile(pattern).MatchString(logs.String()) || selections != 1 {
+				t.Fatalf("log = %q, proxy selections = %d", logs.String(), selections)
+			}
+		})
+	}
+}
+
+type forwardTransportFunc func(*http.Request) (*http.Response, error)
+
+func (f forwardTransportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestMessagesForwardCircuitBreaker(t *testing.T) {
+	u, _ := url.Parse("https://upstream.example/provider")
+	p := &Proxy{upstream: u, prefix: "/cache"}
+	var trips atomic.Int32
+	p.SetTripHandler(func() {
+		if !p.Tripped() {
+			t.Error("callback ran before the proxy marked itself tripped")
+		}
+		trips.Add(1)
+	})
+	upstream := forwardTransportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		switch r.URL.Query().Get("outcome") {
+		case "canceled":
+			return nil, context.Canceled
+		case "status":
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		default:
+			return nil, io.EOF
+		}
+	})
+	rp := p.forwardProxy(&http.Transport{})
+	rp.Transport = roundTripper{p, upstream}
+	p.client = &http.Client{Transport: upstream}
+	request := func(method, path string, body io.Reader, want int) {
+		w := httptest.NewRecorder()
+		rp.ServeHTTP(w, httptest.NewRequest(method, p.prefix+path, body))
+		if w.Code != want {
+			t.Errorf("%s %s returned %d, want %d", method, path, w.Code, want)
+		}
+	}
+	request(http.MethodPost, "/v1/messages?outcome=error", strings.NewReader(warmBody), http.StatusBadGateway)
+	request(http.MethodGet, "/v1/models", nil, http.StatusBadGateway)
+	request(http.MethodPost, "/v1/messages?outcome=canceled", strings.NewReader(warmBody), http.StatusBadGateway)
+	at := time.Now()
+	p.last = &captured{body: []byte(warmBody), header: make(http.Header), target: u.String() + "/v1/messages", at: at}
+	p.Tick(t.Context(), at.Add(55*time.Minute), policy(), true)
+	if p.Tripped() {
+		t.Fatal("one message failure, a cancellation, another endpoint and a refresh tripped the proxy")
+	}
+	request(http.MethodPost, "/v1/messages?outcome=status", nil, http.StatusServiceUnavailable)
+	request(http.MethodPost, "/v1/messages", strings.NewReader(warmBody), http.StatusBadGateway)
+	if p.Tripped() || trips.Load() != 0 {
+		t.Fatal("a message response with a non-2xx status did not reset the streak")
+	}
+	request(http.MethodGet, "/v1/models?outcome=status", nil, http.StatusServiceUnavailable)
+	request(http.MethodPost, "/v1/messages?outcome=canceled", strings.NewReader(warmBody), http.StatusBadGateway)
+	request(http.MethodPost, "/v1/messages", strings.NewReader(warmBody), http.StatusBadGateway)
+	if !p.Tripped() || trips.Load() != 1 {
+		t.Fatal("an unrelated response or cancellation reset the message failure streak")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { request(http.MethodPost, "/v1/messages", strings.NewReader(warmBody), http.StatusBadGateway) })
+	}
+	wg.Wait()
+	if !p.Tripped() || trips.Load() != 1 {
+		t.Fatalf("tripped = %t, callbacks = %d after repeated message failures", p.Tripped(), trips.Load())
+	}
+	p.Input()
+	request(http.MethodPost, "/v1/messages?outcome=status", strings.NewReader(warmBody), http.StatusServiceUnavailable)
+	if !p.Tripped() || !p.blocked || trips.Load() != 1 {
+		t.Fatal("a tripped proxy was rearmed or stopped forwarding for its existing CLI")
 	}
 }

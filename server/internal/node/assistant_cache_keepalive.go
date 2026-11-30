@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"golang.org/x/net/http/httpproxy"
 
 	"github.com/nwverse/persona/server/internal/cachewarm"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -26,6 +28,7 @@ const promptCaching1hEnv = "ENABLE_PROMPT_CACHING_1H"
 
 // cacheProxyLoopbackNoProxy exempts the local cache-warm reverse proxy from HTTP(S)/ALL_PROXY.
 const cacheProxyLoopbackNoProxy = "127.0.0.1,localhost"
+const cacheWarmCooldown = 30 * time.Minute
 
 var proxyEnvKeys = []string{
 	"HTTP_PROXY", "http_proxy",
@@ -42,9 +45,14 @@ type assistantCacheEntry struct {
 	checking  bool
 }
 type assistantCachePool struct {
-	mu      sync.Mutex
-	entries map[string]*assistantCacheEntry
+	mu                sync.Mutex
+	entries           map[string]*assistantCacheEntry
+	cacheWarmBreaker  map[cacheWarmRoute]map[string]time.Time // route, then launcher settings stamp
+	cacheWarmDisabled bool
+	breakerNow        func() time.Time
 }
+
+type cacheWarmRoute struct{ launcher, upstream string }
 
 func (n *Node) cacheWarmPool() *assistantCachePool {
 	if k := n.keeper; k != nil {
@@ -65,6 +73,9 @@ func (n *Node) cacheWarmPool() *assistantCachePool {
 func (b *assistantCachePool) put(id string, p *cachewarm.Proxy, launcher string, e modelExecution, stamp string) {
 	b.mu.Lock()
 	old := b.entries[id]
+	if b.cacheWarmDisabled {
+		p.Forget()
+	}
 	b.entries[id] = &assistantCacheEntry{proxy: p, launcher: launcher, execution: e, stamp: stamp}
 	b.mu.Unlock()
 	if old != nil {
@@ -78,7 +89,75 @@ func (b *assistantCachePool) close() {
 		e.proxy.Close()
 		delete(b.entries, id)
 	}
+	clear(b.cacheWarmBreaker)
 }
+
+func (b *assistantCachePool) setCacheWarmEnabled(enabled bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.cacheWarmDisabled == !enabled {
+		return
+	}
+	b.cacheWarmDisabled = !enabled
+	if !enabled {
+		clear(b.cacheWarmBreaker)
+		for _, entry := range b.entries {
+			entry.proxy.Forget()
+		}
+	}
+}
+
+func (b *assistantCachePool) now() time.Time {
+	if b.breakerNow != nil {
+		return b.breakerNow()
+	}
+	return time.Now()
+}
+
+func (b *assistantCachePool) pruneBreakers(now time.Time) {
+	for route, stamps := range b.cacheWarmBreaker {
+		maps.DeleteFunc(stamps, func(_ string, until time.Time) bool { return !now.Before(until) })
+		if len(stamps) == 0 {
+			delete(b.cacheWarmBreaker, route)
+		}
+	}
+}
+
+func (b *assistantCachePool) cacheWarmBypassed(route cacheWarmRoute, stamp string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneBreakers(b.now())
+	_, bypass := b.cacheWarmBreaker[route][stamp]
+	return bypass
+}
+
+func (b *assistantCachePool) tripCacheWarm(route cacheWarmRoute, stamp string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.cacheWarmDisabled {
+		return false
+	}
+	now := b.now()
+	stamps := b.cacheWarmBreaker[route]
+	if now.Before(stamps[stamp]) {
+		return false
+	}
+	if b.cacheWarmBreaker == nil {
+		b.cacheWarmBreaker = make(map[cacheWarmRoute]map[string]time.Time)
+	}
+	if stamps == nil {
+		stamps = make(map[string]time.Time)
+		b.cacheWarmBreaker[route] = stamps
+	}
+	stamps[stamp] = now.Add(cacheWarmCooldown)
+	return true
+}
+
+func (n *Node) cacheWarmLauncherStamp(launcher string) string {
+	shell, _ := shellStamp(n.home, launcher)
+	return n.executionFingerprint(launcher, modelExecution{}) + shell
+}
+
 func (n *Node) forgetCacheWarm(id string) {
 	if id == "" {
 		return
@@ -97,11 +176,43 @@ func (n *Node) inputCacheWarm(id string) {
 	}
 	b := n.cacheWarmPool()
 	b.mu.Lock()
-	e := b.entries[id]
-	b.mu.Unlock()
-	if e != nil {
+	defer b.mu.Unlock()
+	if e := b.entries[id]; e != nil && !b.cacheWarmDisabled {
 		e.proxy.Input()
 	}
+}
+
+func (p *assistantProc) cacheWarmTripped() bool {
+	return p != nil && p.cacheProxy != nil && p.cacheProxy.Tripped()
+}
+
+// recycleTrippedCacheWarm runs under assistantLife. The result reader starts it separately so an in-flight send
+// can finish waiting for controls or compaction without waiting on the reader.
+func (n *Node) recycleTrippedCacheWarm(p *assistantProc, retry bool) bool {
+	n.mu.Lock()
+	if n.procs[p.id] != p {
+		n.mu.Unlock()
+		return true
+	}
+	p.mu.Lock()
+	// A recovery's busy flag holds its own failed turn. Compaction, tasks and accepted inputs still belong to the CLI.
+	working := p.busy && !retry || p.compacting || p.manual || len(p.tasks) > 0 || slices.ContainsFunc(p.written, p.holdsLocked)
+	busy, turnErr, turnKind := p.busy, p.turnError, p.turnErrorKind
+	p.mu.Unlock()
+	if p.alive() && working {
+		n.mu.Unlock()
+		return false
+	}
+	n.mu.Unlock()
+	if !retry && !busy && turnErr != "" {
+		// Preserve a result without a transcript entry before an immediate send can register the replacement.
+		n.rememberAssistantExitError(p.id, turnErr, turnKind, p)
+	}
+	return stopAndWait([]*assistantProc{p}) == 0
+}
+
+func cacheWarmBusy(ctx context.Context) error {
+	return refusal("busy", i18n.T(i18n.From(ctx), "assistant-conversation_segments.busy"), nil)
 }
 
 func (n *Node) startCacheWarm(id, launcher string, c assistantCompaction, e modelExecution, excluded bool) *cachewarm.Proxy {
@@ -110,7 +221,12 @@ func (n *Node) startCacheWarm(id, launcher string, c assistantCompaction, e mode
 }
 
 func (n *Node) startCacheWarmWith(id, launcher, cwd, settings, configPath string, c assistantCompaction, e modelExecution, excluded bool) (*cachewarm.Proxy, string, string) {
-	if excluded || e.Strict || e.CacheKeepalive == nil || !e.CacheKeepalive.Enabled || !e.CacheKeepalive.Valid() || proto.IsExternalLauncher(launcher) || !c.endpointKnown {
+	if e.CacheKeepalive == nil || !e.CacheKeepalive.Valid() {
+		return nil, "", ""
+	}
+	b := n.cacheWarmPool()
+	b.setCacheWarmEnabled(e.CacheKeepalive.Enabled)
+	if !e.CacheKeepalive.Enabled || excluded || e.Strict || proto.IsExternalLauncher(launcher) || !c.endpointKnown {
 		return nil, "", ""
 	}
 	// A disconnected managed runtime can fall back to an unknown shell probe in
@@ -118,19 +234,26 @@ func (n *Node) startCacheWarmWith(id, launcher, cwd, settings, configPath string
 	if managed, ok := n.managedCatalog(launcher); ok && managed.AgentType() != "claude" {
 		return nil, "", ""
 	}
+	route := cacheWarmRoute{launcher, cmp.Or(c.endpoint, "https://"+proto.AnthropicAPIHost)}
+	stamp := n.cacheWarmLauncherStamp(launcher)
+	if b.cacheWarmBypassed(route, stamp) {
+		n.logf("cache_proxy launcher=%s circuit=bypassed (starting without cache warming)", launcher)
+		return nil, "", ""
+	}
 	agent, err := n.assistantAgent(context.Background(), launcher)
 	if err != nil || agent != "claude" {
 		return nil, "", ""
 	}
-	upstream := c.endpoint
-	if upstream == "" {
-		upstream = "https://api.anthropic.com"
-	}
 	proxyEnv := n.claudeEffectiveProxyEnv(launcher, cwd, settings, configPath, c)
-	p, err := cachewarm.NewWithProxy(id, upstream, cacheWarmProxyFunc(proxyEnv), n.logger.Printf)
+	p, err := cachewarm.NewWithProxy(id, route.upstream, cacheWarmProxyFunc(proxyEnv), n.logf)
 	if err != nil {
 		return nil, "", ""
 	}
+	p.SetTripHandler(func() {
+		if b.tripCacheWarm(route, stamp) {
+			n.logf("cache_proxy launcher=%s circuit=tripped cooldown=%s", launcher, cacheWarmCooldown)
+		}
+	})
 	upper, lower := addNoProxy(cacheProxyLoopbackNoProxy, func(k string) string { return proxyEnv[k] })
 	return p, upper, lower
 }
@@ -150,13 +273,21 @@ func (n *Node) claudeEffectiveProxyEnv(launcher, cwd, settings, configPath strin
 				profileDir = n.defaultClaudeDir()
 			}
 		}
+		// All managed launchers share the kept shell probe. The snapshot includes unsets from startup files.
+		shell := envListToMap(os.Environ())
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		probe, err := n.keptProbe(ctx, "")
+		cancel()
+		if err == nil {
+			shell = probe.Shell
+		}
 		own := managedEnv(l)
 		clear := envClearFor(l)
 		if mergesNoProxy(l) {
 			userNP := n.userNoProxy(l, profileDir)
-			own = withInheritedNoProxy(own, func(k string) string { return cmp.Or(userNP[k], os.Getenv(k)) })
+			own = withInheritedNoProxy(own, func(k string) string { return cmp.Or(userNP[k], shell[k]) })
 		}
-		procList := append(withoutEnv(os.Environ(), clear), own...)
+		procList := append(withoutEnv(envList(resolveProxyEnvFromLayers(nil, shell)), clear), own...)
 		procList = withoutDeadProxies(procList, own, c.endpoint, nil)
 		base := envListToMap(procList)
 
@@ -422,6 +553,7 @@ func applyCacheProxyNoProxy(argv, env, clear []string, noProxyMerge map[string]s
 func (n *Node) sweepCacheWarm(ctx context.Context, now time.Time) {
 	b := n.cacheWarmPool()
 	b.mu.Lock()
+	b.pruneBreakers(b.now())
 	for id, e := range b.entries {
 		if e.checking {
 			continue

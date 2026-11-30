@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -699,6 +701,7 @@ func TestAssistantCacheProxyEndToEndLoopbackBypassAndUpstreamProxy(t *testing.T)
 func TestCacheWarmEffectiveProxyRouting(t *testing.T) {
 	clearProxyEnv := func(t *testing.T) {
 		t.Helper()
+		fakeClaudeHomeBash(t, "exit 0\n")
 		for _, k := range proxyEnvKeys {
 			t.Setenv(k, "")
 			_ = os.Unsetenv(k)
@@ -773,6 +776,9 @@ func TestCacheWarmEffectiveProxyRouting(t *testing.T) {
 		alive, dead := proxyPorts(t)
 		t.Setenv("HTTP_PROXY", dead)
 		t.Setenv("HTTPS_PROXY", dead)
+		for _, file := range []string{".bashrc", ".zshrc"} {
+			writeFile(t, filepath.Join(os.Getenv("HOME"), file), "export http_proxy="+shellQuote(dead)+"\n")
+		}
 		home := t.TempDir()
 		profile := filepath.Join(home, ".claude")
 		writeFile(t, filepath.Join(profile, "settings.json"), `{"env":{"https_proxy":"`+dead+`"}}`)
@@ -787,6 +793,24 @@ func TestCacheWarmEffectiveProxyRouting(t *testing.T) {
 		}
 		if u := resolveURL(t, got, "https://gateway.example/v1/messages"); u != "" {
 			t.Fatalf("proxy after dead-proxy strip = %q, want direct", u)
+		}
+	})
+
+	t.Run("managed launcher routes with the shell proxy and bypass", func(t *testing.T) {
+		clearProxyEnv(t)
+		alive, _ := proxyPorts(t)
+		home := os.Getenv("HOME")
+		for _, file := range []string{".bashrc", ".zshrc"} {
+			writeFile(t, filepath.Join(home, file), "export HTTPS_PROXY="+shellQuote(alive)+" no_proxy=direct.example\n")
+		}
+		n := &Node{home: home}
+		n.setManaged([]proto.ManagedLauncher{{Name: "managed", Kind: "api"}})
+		got := n.claudeEffectiveProxyEnv("managed", "", "", "", assistantCompaction{endpoint: "https://direct.example"})
+		if u := resolveURL(t, got, "https://direct.example/v1/messages"); u != "" {
+			t.Fatalf("shell no_proxy was ignored: %s", u)
+		}
+		if u := resolveURL(t, got, "https://other.example/v1/messages"); u != alive {
+			t.Fatalf("shell HTTPS_PROXY = %q, want %q", u, alive)
 		}
 	})
 
@@ -813,4 +837,248 @@ func TestCacheWarmEffectiveProxyRouting(t *testing.T) {
 			t.Fatalf("unset HTTPS_PROXY = %q, want direct", u)
 		}
 	})
+}
+
+func TestCacheWarmBreakerCooldownAndPolicyReset(t *testing.T) {
+	logs := &syncBuffer{}
+	n := assistantNode(t)
+	n.logger = log.New(logs, "", 0)
+	const launcher = "gateway"
+	const upstream = "https://upstream.example/private-provider-path"
+	l := proto.ManagedLauncher{Name: launcher, Kind: "api", BaseURL: upstream}
+	n.setManaged([]proto.ManagedLauncher{l})
+	route := cacheWarmRoute{launcher, upstream}
+	stamp := n.cacheWarmLauncherStamp(launcher)
+	b := n.cacheWarmPool()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	b.breakerNow = func() time.Time { return now }
+	var opened atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if b.tripCacheWarm(route, stamp) {
+				opened.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if opened.Load() != 1 || !b.cacheWarmBypassed(route, stamp) {
+		t.Fatalf("concurrent trips opened %d cooldowns", opened.Load())
+	}
+	for _, other := range []cacheWarmRoute{{"other", upstream}, {launcher, "https://other.example"}} {
+		if b.cacheWarmBypassed(other, stamp) {
+			t.Fatal("cooldown affected another launcher or upstream")
+		}
+	}
+	c := assistantCompaction{endpointKnown: true, endpoint: upstream}
+	e := modelExecution{CacheKeepalive: &assistantwire.CacheKeepalive{Enabled: true, IntervalMinutes: 55, MaxRequests: 24}}
+	if p, upper, lower := n.startCacheWarmWith(newUUID(), launcher, "", "", "", c, e, false); p != nil || upper != "" || lower != "" {
+		t.Fatal("active cooldown did not bypass proxy setup")
+	}
+	if got := logs.String(); !strings.Contains(got, "launcher=gateway circuit=bypassed") || strings.Contains(got, "upstream.example") || strings.Contains(got, "private-provider-path") {
+		t.Fatalf("unexpected bypass log %q", got)
+	}
+	now = now.Add(cacheWarmCooldown - time.Nanosecond)
+	if b.tripCacheWarm(route, stamp) || !b.cacheWarmBypassed(route, stamp) {
+		t.Fatal("active cooldown was extended or expired early")
+	}
+	now = now.Add(time.Nanosecond)
+	if b.cacheWarmBypassed(route, stamp) || !b.tripCacheWarm(route, stamp) {
+		t.Fatal("cooldown did not expire and allow a new trip")
+	}
+	l.NoProxy = "upstream.example"
+	n.setManaged([]proto.ManagedLauncher{l})
+	newStamp := n.cacheWarmLauncherStamp(launcher)
+	if b.cacheWarmBypassed(route, newStamp) || !b.tripCacheWarm(route, newStamp) {
+		t.Fatal("updated launcher settings inherited a stale cooldown")
+	}
+	if !b.tripCacheWarm(route, "older launcher revision") || !b.cacheWarmBypassed(route, newStamp) {
+		t.Fatal("a late trip from another launcher revision displaced the current cooldown")
+	}
+	if _, err := nodeCall(t, n, "assistant.cache_clear", map[string]any{"session_id": newUUID()}); err != nil {
+		t.Fatal(err)
+	}
+	if !b.cacheWarmBypassed(route, newStamp) {
+		t.Fatal("clearing a single conversation's snapshot reset a shared cooldown")
+	}
+	for _, enabled := range []bool{false, true} {
+		if _, err := nodeCall(t, n, "assistant.cache_clear", map[string]any{"session_id": newUUID(), "cache_keepalive_enabled": enabled}); err != nil {
+			t.Fatal(err)
+		}
+		if b.cacheWarmBypassed(route, newStamp) || b.tripCacheWarm(route, newStamp) != enabled {
+			t.Fatalf("stale cooldown after changing cache keepalive to %t", enabled)
+		}
+	}
+	// An older manager still sends enabled:false with its decision.
+	e.CacheKeepalive.Enabled = false
+	if p := n.startCacheWarm(newUUID(), launcher, c, e, false); p != nil || b.cacheWarmBypassed(route, newStamp) || b.tripCacheWarm(route, newStamp) {
+		t.Fatal("disabled cache keepalive mounted a proxy or retained a cooldown")
+	}
+}
+
+func TestCacheWarmRecyclingRetainsFailureBeforeReplacement(t *testing.T) {
+	n := assistantNode(t)
+	p := &assistantProc{id: newUUID(), agent: "claude", stdin: &stdinBuf{}, turnError: "502 upstream request failed"}
+	n.procs[p.id] = p
+	defer n.assistantLife.lock(p.id)()
+	if !n.recycleTrippedCacheWarm(p, false) || !p.stopped.Load() {
+		t.Fatal("idle CLI was not stopped")
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if got := n.exitErrors[p.id].text; got != p.turnError {
+		t.Fatalf("failure available to the next send = %q, want %q", got, p.turnError)
+	}
+}
+
+func TestAssistantCacheWarmTripRecyclesClaude(t *testing.T) {
+	for _, stage := range []string{"result", "next send", "idle release"} {
+		t.Run(stage, func(t *testing.T) {
+			f := cliTestBash(t)
+			f.fakeLaunch(t)
+			const launcher = "cache-gateway"
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/private-provider-path/v1/messages" {
+					panic(http.ErrAbortHandler)
+				}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(up.Close)
+			upstream := up.URL + "/private-provider-path"
+			f.n.setManaged([]proto.ManagedLauncher{{Name: launcher, Kind: "api", BaseURL: upstream}})
+			e := cliExec()
+			e.IsMain = true
+			e.CacheKeepalive = &assistantwire.CacheKeepalive{Enabled: true, IntervalMinutes: 55, MaxRequests: 24}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cwd := t.TempDir()
+			id, err := f.n.assistantSend(ctx, "", cwd, launcher, "initial turn", nil, "", "", e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.idle(t, id)
+			first := f.proc(id)
+			if first.cacheProxy == nil {
+				t.Fatal("eligible conversation did not mount a cache proxy")
+			}
+			path := filepath.Join(cwd, id+".jsonl")
+			writeFile(t, path, `{"type":"user","message":{"role":"user","content":"initial turn"}}`+"\n")
+			f.n.setPath(id, path)
+
+			// Leave the real CLI alive while its forwarder fails twice.
+			for i := range 2 {
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, first.cacheProxy.BaseURL()+"/v1/messages", strings.NewReader(cacheFixtureBody))
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusBadGateway || first.cacheProxy.Tripped() != (i == 1) {
+					t.Fatalf("failure %d: status %d, tripped %t", i+1, resp.StatusCode, first.cacheProxy.Tripped())
+				}
+			}
+			switch stage {
+			case "result":
+				f.n.readAssistant(first, strings.NewReader("{\"type\":\"result\",\"is_error\":true,\"result\":\"502 upstream request failed\"}\n"))
+				select {
+				case <-first.exited:
+				case <-ctx.Done():
+					t.Fatal("the tripped CLI never exited")
+				}
+				f.n.mu.Lock()
+				failure := f.n.exitErrors[id].text
+				f.n.mu.Unlock()
+				if failure != "502 upstream request failed" {
+					t.Fatalf("turn failure at recycle = %q", failure)
+				}
+			case "next send":
+				first.mu.Lock()
+				first.busy = true
+				first.mu.Unlock()
+				if _, err := f.n.assistantSend(ctx, id, cwd, launcher, "wait for the turn", nil, "", "", e); refusalCode(err) != "busy" {
+					t.Fatalf("send into a busy, tripped process returned %v", err)
+				}
+				if !first.alive() || strings.Contains(f.file("stdin.jsonl"), "wait for the turn") {
+					t.Fatal("the active turn was interrupted or the new message reached the tripped CLI")
+				}
+				first.mu.Lock()
+				first.busy = false
+				first.mu.Unlock()
+			case "idle release":
+				f.n.compactIdle(first)
+				if first.alive() || strings.Contains(f.file("stdin.jsonl"), `"/compact"`) {
+					t.Fatal("idle release tried compacting with the tripped proxy")
+				}
+			}
+			if _, err := f.n.assistantSend(ctx, id, cwd, launcher, "continue directly", nil, "", "", e); err != nil {
+				t.Fatal(err)
+			}
+			p := f.proc(id)
+			if p == nil || p == first || first.alive() || p.cacheProxy != nil {
+				t.Fatal("next message did not replace the tripped CLI with a direct one")
+			}
+			settings, err := readLauncherSettings(filepath.Join(f.n.dir, "launcher-settings", "assistant-compact-"+id+".json"), cwd, f.n.home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, _ := settings["env"].(map[string]any)
+			if env["ANTHROPIC_BASE_URL"] != upstream || env[promptCaching1hEnv] != nil {
+				t.Fatal("replacement CLI settings did not use the original upstream with the ordinary cache TTL")
+			}
+			if logs := f.log.String(); !strings.Contains(logs, "circuit=tripped") || !strings.Contains(logs, "circuit=bypassed") || strings.Contains(logs, "private-provider-path") {
+				t.Fatalf("unexpected trip or bypass logs: %q", logs)
+			}
+		})
+	}
+}
+
+func TestManagedCacheWarmUsesKeptLoginShellEnv(t *testing.T) {
+	fakeClaudeHomeBash(t, "exit 0\n")
+	home := os.Getenv("HOME")
+	for _, key := range proxyEnvKeys {
+		t.Setenv(key, "")
+	}
+	t.Setenv("HTTPS_PROXY", "http://daemon-proxy.example:8080")
+	t.Setenv("NO_PROXY", "daemon-bypass.example")
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	n.setManaged([]proto.ManagedLauncher{
+		{Name: "follow", Kind: "api", NoProxy: "provider-bypass.example"},
+		{Name: "own", Kind: "api", Proxy: "http://provider-proxy.example:8080", NoProxy: "provider-bypass.example"},
+		{Name: "shell", Kind: "api"},
+	})
+	writeRC := func(lower string) {
+		t.Helper()
+		script := fmt.Sprintf("printf 'shell startup'\nunset HTTPS_PROXY\nexport NO_PROXY=upper-bypass.example no_proxy=%s\nprintf '.\\n' >> \"$HOME/proxy-shell-runs\"\n", shellQuote(lower))
+		for _, name := range []string{".bashrc", ".zshrc"} {
+			path := filepath.Join(home, name)
+			writeFile(t, path, script)
+			settled := time.Now().Add(-time.Minute)
+			if err := os.Chtimes(path, settled, settled); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeRC("lower-bypass.example")
+	c := assistantCompaction{endpoint: "https://gateway.example", endpointKnown: true}
+	for _, tc := range []struct{ launcher, proxy, upper, lower string }{
+		{"follow", "", "provider-bypass.example,upper-bypass.example", "provider-bypass.example,lower-bypass.example"},
+		{"own", "http://provider-proxy.example:8080", "provider-bypass.example", "provider-bypass.example"},
+		{"shell", "", "upper-bypass.example", "lower-bypass.example"},
+	} {
+		got := n.claudeEffectiveProxyEnv(tc.launcher, "", "", "", c)
+		if got["HTTPS_PROXY"] != tc.proxy || got["NO_PROXY"] != tc.upper || got["no_proxy"] != tc.lower {
+			t.Fatalf("%s inherited wrong proxy or bypass settings: %v", tc.launcher, got)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(home, "proxy-shell-runs")); err != nil || string(got) != ".\n" {
+		t.Fatalf("managed launchers did not share one shell probe: %q, %v", got, err)
+	}
+	writeRC("updated-bypass.example")
+	if got := n.claudeEffectiveProxyEnv("shell", "", "", "", c)["no_proxy"]; got != "updated-bypass.example" {
+		t.Fatalf("shell bypass after startup-file edit = %q", got)
+	}
 }

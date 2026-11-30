@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -25,6 +26,7 @@ import (
 
 const bodyMost = 32 << 20
 const RequestKindHeader = "X-Persona-Request-Kind"
+const forwardFailureLimit = 2
 
 type captured struct {
 	body       []byte
@@ -57,6 +59,9 @@ type Proxy struct {
 	cancel     context.CancelFunc
 	checking   bool
 	released   bool
+	failures   int
+	tripped    bool
+	onTrip     func()
 }
 
 func New(session, upstream string, logf func(string, ...any)) (*Proxy, error) {
@@ -87,27 +92,7 @@ func NewWithProxy(session, upstream string, proxy func(*http.Request) (*url.URL,
 		transport.Proxy = proxy
 	}
 	p.client = &http.Client{Transport: transport, Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	rp := &httputil.ReverseProxy{FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
-		Rewrite: func(r *httputil.ProxyRequest) {
-			r.Out.URL.Path = strings.TrimPrefix(r.Out.URL.Path, p.prefix)
-			r.Out.URL.RawPath = strings.TrimPrefix(r.Out.URL.RawPath, p.prefix)
-			r.SetURL(u)
-			r.Out.Host = u.Host
-			// The response tap reads message_start from the stream. Claude Code asks for gzip, br and zstd, which
-			// the transport would hand back undecoded; a compressed stream never armed a refresh. Loopback to the
-			// CLI needs no compression, so ask the provider for identity (the transport adds no encoding of its own).
-			if r.Out.Method == http.MethodPost && strings.HasSuffix(r.Out.URL.Path, "/messages") {
-				r.Out.Header.Del("Accept-Encoding")
-			}
-		},
-		Transport: roundTripper{p, transport},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if p.logf != nil {
-				p.logf("cache_proxy session=%s error=%s", p.session, classifyUpstreamError(err, r, transport.Proxy))
-			}
-			http.Error(w, "upstream request failed", http.StatusBadGateway)
-		},
-	}
+	rp := p.forwardProxy(transport)
 	p.server = &http.Server{ReadHeaderTimeout: 30 * time.Second, ErrorLog: log.New(io.Discard, "", 0), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, p.prefix+"/") {
 			http.NotFound(w, r)
@@ -119,9 +104,68 @@ func NewWithProxy(session, upstream string, proxy func(*http.Request) (*url.URL,
 	return p, nil
 }
 
+type forwardAttemptKey struct{}
+
+type forwardAttempt struct {
+	started        time.Time
+	viaProxy       bool
+	proxyError     bool
+	transportError bool
+}
+
+func (p *Proxy) forwardProxy(transport *http.Transport) *httputil.ReverseProxy {
+	if route := transport.Proxy; route != nil {
+		transport.Proxy = func(r *http.Request) (*url.URL, error) {
+			u, err := route(r)
+			// The transport selects the route synchronously for each RoundTrip.
+			if attempt, ok := r.Context().Value(forwardAttemptKey{}).(*forwardAttempt); ok {
+				attempt.viaProxy, attempt.proxyError = u != nil, err != nil
+			}
+			return u, err
+		}
+	}
+	return &httputil.ReverseProxy{FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Path = strings.TrimPrefix(r.Out.URL.Path, p.prefix)
+			r.Out.URL.RawPath = strings.TrimPrefix(r.Out.URL.RawPath, p.prefix)
+			r.SetURL(p.upstream)
+			r.Out.Host = p.upstream.Host
+			// The response tap reads message_start from the stream. Claude Code asks for gzip, br and zstd, which
+			// the transport would hand back undecoded; a compressed stream never armed a refresh. Loopback to the
+			// CLI needs no compression, so ask the provider for identity (the transport adds no encoding of its own).
+			if r.Out.Method == http.MethodPost && strings.HasSuffix(r.Out.URL.Path, "/messages") {
+				r.Out.Header.Del("Accept-Encoding")
+			}
+			r.Out = r.Out.WithContext(context.WithValue(r.Out.Context(), forwardAttemptKey{}, &forwardAttempt{}))
+		},
+		Transport:    roundTripper{p, transport},
+		ErrorHandler: p.forwardError,
+	}
+}
+
+func (p *Proxy) forwardError(w http.ResponseWriter, r *http.Request, err error) {
+	attempt, _ := r.Context().Value(forwardAttemptKey{}).(*forwardAttempt)
+	var viaProxy, proxyError bool
+	var elapsed int64
+	if attempt != nil {
+		viaProxy, proxyError = attempt.viaProxy, attempt.proxyError
+		if !attempt.started.IsZero() {
+			elapsed = time.Since(attempt.started).Milliseconds()
+		}
+	}
+	kind := classifyUpstreamError(err, r, viaProxy, proxyError)
+	if p.logf != nil {
+		p.logf("cache_proxy session=%s error=%s via_proxy=%t elapsed_ms=%d", p.session, kind, viaProxy, elapsed)
+	}
+	if attempt != nil && attempt.transportError && kind != "canceled" && strings.HasSuffix(r.URL.Path, "/messages") {
+		p.recordForwardFailure()
+	}
+	http.Error(w, "upstream request failed", http.StatusBadGateway)
+}
+
 // classifyUpstreamError maps a transport failure to a fixed, sanitized category
 // so logs never include upstream error text, URLs, headers, bodies or secrets.
-func classifyUpstreamError(err error, r *http.Request, proxyFn func(*http.Request) (*url.URL, error)) string {
+func classifyUpstreamError(err error, r *http.Request, viaProxy, proxyError bool) string {
 	if err == nil {
 		return "upstream_error"
 	}
@@ -153,15 +197,20 @@ func classifyUpstreamError(err error, r *http.Request, proxyFn func(*http.Reques
 		errors.As(err, &x509Unknown) || errors.As(err, &x509Host) || errors.As(err, &x509Invalid) || errors.As(err, &x509Roots) {
 		return "tls"
 	}
-	viaProxy := false
-	if proxyFn != nil && r != nil {
-		pu, perr := proxyFn(r)
-		if perr != nil {
-			return "proxy_connect"
-		}
-		viaProxy = pu != nil
+	if proxyError {
+		return "proxy_connect"
 	}
 	low := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected_eof"
+	case errors.Is(err, io.EOF):
+		return "eof"
+	case errors.Is(err, syscall.ECONNRESET) || strings.Contains(low, "connection reset by peer"):
+		return "conn_reset"
+	case errors.Is(err, syscall.EPIPE) || strings.Contains(low, "broken pipe"):
+		return "broken_pipe"
+	}
 	if strings.Contains(low, "proxyconnect") || strings.Contains(low, "socks connect") || strings.Contains(low, "proxy authentication required") {
 		return "proxy_connect"
 	}
@@ -209,6 +258,40 @@ type errInvalidUpstream struct{}
 func (errInvalidUpstream) Error() string { return "unsupported upstream" }
 func (p *Proxy) BaseURL() string         { return "http://" + p.listener.Addr().String() + p.prefix }
 
+// SetTripHandler registers a callback before the caller exposes BaseURL to the CLI.
+func (p *Proxy) SetTripHandler(f func()) {
+	p.mu.Lock()
+	p.onTrip = f
+	p.mu.Unlock()
+}
+
+// Tripped reports whether forwarding on this proxy has failed repeatedly.
+func (p *Proxy) Tripped() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.tripped
+}
+
+func (p *Proxy) recordForwardFailure() {
+	p.mu.Lock()
+	if p.tripped {
+		p.mu.Unlock()
+		return
+	}
+	p.failures++
+	if p.failures < forwardFailureLimit {
+		p.mu.Unlock()
+		return
+	}
+	p.tripped, p.blocked = true, true
+	p.forgetLocked()
+	onTrip := p.onTrip
+	p.mu.Unlock()
+	if onTrip != nil {
+		onTrip()
+	}
+}
+
 // Forget cancels refreshes and discards all retained secrets; forwarding remains
 // available until the CLI exits, so toggling off or archiving cannot break it.
 func (p *Proxy) Forget() { p.mu.Lock(); defer p.mu.Unlock(); p.forgetLocked(); p.blocked = true }
@@ -246,7 +329,7 @@ func (p *Proxy) Input() {
 	defer p.mu.Unlock()
 	p.forgetLocked()
 	p.attempts = 0
-	p.blocked = false
+	p.blocked = p.tripped
 }
 
 // Confirm accepts only a root message_start observed on the CLI's stream-json.
@@ -394,8 +477,9 @@ type roundTripper struct {
 
 func (rt roundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	p := rt.p
-	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/messages") || r.Body == nil {
-		return rt.transport.RoundTrip(r)
+	messages := strings.HasSuffix(r.URL.Path, "/messages")
+	if r.Method != http.MethodPost || !messages || r.Body == nil {
+		return rt.forward(r, messages)
 	}
 	// A normal request immediately cancels an in-flight refresh, never waiting for it.
 	p.mu.Lock()
@@ -408,7 +492,7 @@ func (rt roundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	capture := &boundedBuffer{}
 	r.Body = &teeBody{Reader: io.TeeReader(r.Body, capture), Closer: r.Body}
 	at := time.Now()
-	resp, err := rt.transport.RoundTrip(r)
+	resp, err := rt.forward(r, true)
 	if err != nil {
 		p.mu.Lock()
 		p.active--
@@ -441,6 +525,23 @@ func (rt roundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 		}),
 	}
 	return resp, nil
+}
+
+func (rt roundTripper) forward(r *http.Request, messages bool) (*http.Response, error) {
+	attempt, _ := r.Context().Value(forwardAttemptKey{}).(*forwardAttempt)
+	if attempt != nil {
+		attempt.started = time.Now()
+	}
+	resp, err := rt.transport.RoundTrip(r)
+	if attempt != nil {
+		attempt.transportError = err != nil
+	}
+	if messages && err == nil {
+		rt.p.mu.Lock()
+		rt.p.failures = 0
+		rt.p.mu.Unlock()
+	}
+	return resp, err
 }
 
 type boundedBuffer struct {

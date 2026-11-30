@@ -42,7 +42,7 @@ import (
 // default the model's own window. Every conversation follows what the launcher declares (#3066:
 // CLAUDE_CODE_AUTO_COMPACT_WINDOW, CLAUDE_CODE_MAX_CONTEXT_TOKENS, a managed launcher's CompactWindow / MaxContext /
 // model window), else the model; only the main conversation and the leader conversations on a managed launcher are held
-// to the manager's assistant.main_compact_window when that is smaller (#7314, #15318, assistant_compaction_policy.go).
+// to the manager's assistant.main_compact_window when the launcher declares no smaller one (#7314, #15318).
 // Codex alike with model_auto_compact_token_limit. Claude Code's own idle compaction only runs in interactive sessions,
 // so a process about to be let go with more than 75% of its window in context (the declared one, else the one Claude
 // Code reports; assistantIdleCompact until either is known) is sent /compact first, while its cache is still warm: the
@@ -542,6 +542,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if !valid {
 			return "", errAssistantRecoveryCancelled
 		}
+		restart = restart || p.cacheWarmTripped()
 		if restart {
 			if p == nil {
 				return "", errAssistantRecoveryTasks
@@ -1021,6 +1022,12 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if p != nil && p.alive() && p.agent != agent {
 		return "", errors.New("换到另一种 Agent 需要新建对话")
 	}
+	if p.cacheWarmTripped() {
+		if !n.recycleTrippedCacheWarm(p, restartForRecovery) {
+			return "", cacheWarmBusy(ctx)
+		}
+		p = nil
+	}
 	// A round of the background supervisor resumes at the end of its first turn, in a new process (assistant_round.go):
 	// the idle one stops once it settled, and the round gets the whole snapshot, the earlier ones being out of its
 	// context. One that began to work meanwhile (a turn Claude Code started on its own) takes the round as before.
@@ -1247,6 +1254,17 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	n.persistModes(id, mode, effort, callerModeExplicit && origin != originInbox && guest == nil) // after saving state, including defaults filled on resume
 	if err := n.idleCompactBeforeInput(ctx, p); err != nil {
 		return "", err
+	}
+	// Idle compaction can trip the proxy while this send is waiting for its result. Only /compact reached the old CLI.
+	if p.cacheWarmTripped() {
+		if !n.recycleTrippedCacheWarm(p, restartForRecovery) {
+			return "", cacheWarmBusy(ctx)
+		}
+		p, err = n.spawnAssistantWith(id, cwd, launcher, n.transcriptPath(id) != "", false, round, execution)
+		if err != nil {
+			return "", err
+		}
+		fresh = true
 	}
 	n.noteAssistantRecoveryProcess(ctx, p)
 	if !hasInput && p.cx != nil {
@@ -1826,6 +1844,13 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			if !recovering {
 				n.notifySessionsSoon() // not here on the reader: a long build held up the control answers a send waits on
 				go n.checkTurnUsage(p, ev.IsError && promptTooLong(ev.Result))
+				if p.cacheWarmTripped() {
+					go func() {
+						n := p.ownerOr(n)
+						defer n.assistantLife.lock(p.id)()
+						n.recycleTrippedCacheWarm(p, false)
+					}()
+				}
 			}
 		}
 	}

@@ -106,6 +106,54 @@ func idleCompactAwait(t *testing.T, done <-chan error) {
 }
 
 const emptyCompactionResult = `{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["Error during compaction: summarization produced empty response"]}`
+const gatewayCompactionResult = `{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["Error during compaction: 502 Bad Gateway"]}`
+
+func TestIdleCompactionRetryEligibility(t *testing.T) {
+	finished := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	started := finished.Add(-time.Second)
+	idle := idleCompactionState{Attempted: true, AttemptStartedAt: started}
+	run := proto.Compaction{State: proto.CompactionFailed, StartedAt: started, FinishedAt: &finished}
+	now := finished.Add(idleCompactionRetryDelay)
+	for _, failure := range []string{
+		"Summarization produced empty response", "HTTP 502", "HTTP 503", "HTTP 504", "HTTP 529",
+		"UPSTREAM request failed", "Request TIMEOUT", "DEADLINE EXCEEDED", "Service OVERLOADED",
+		"CONNECTION RESET by peer", "unexpected EOF", "Bad Gateway",
+	} {
+		t.Run(failure, func(t *testing.T) {
+			run.Error = failure
+			if !idle.canRetry(&run, now) {
+				t.Fatal("transient failure was not eligible at the retry deadline")
+			}
+		})
+	}
+	for _, failure := range []string{"", "not enough messages to compact", "authentication failed (401)", "context canceled"} {
+		run.Error = failure
+		if idle.canRetry(&run, now) {
+			t.Errorf("permanent failure %q was eligible for retry", failure)
+		}
+	}
+	run.Error = "502 Bad Gateway"
+	if idle.canRetry(&run, now.Add(-time.Nanosecond)) {
+		t.Error("retried before the delay elapsed")
+	}
+	for _, otherRun := range []*proto.Compaction{
+		nil,
+		{State: proto.CompactionRunning, StartedAt: started, FinishedAt: &finished, Error: run.Error},
+		{State: proto.CompactionFailed, StartedAt: started.Add(-time.Second), FinishedAt: &finished, Error: run.Error},
+		{State: proto.CompactionFailed, StartedAt: started, Error: run.Error},
+	} {
+		if idle.canRetry(otherRun, now) {
+			t.Errorf("retried without the matching completed failure: %+v", otherRun)
+		}
+	}
+	idle.recordAttempt(now)
+	run.StartedAt = now
+	retryFinished := now.Add(time.Second)
+	run.FinishedAt = &retryFinished
+	if idle.canRetry(&run, retryFinished.Add(idleCompactionRetryDelay)) {
+		t.Error("a failed retry was eligible for a third attempt")
+	}
+}
 
 func TestMainIdleReleaseCompactionReportsEmptySummary(t *testing.T) {
 	n, p, sink := idleCompactFixture(t)
@@ -130,13 +178,13 @@ func TestMainIdleReleaseCompactionReportsEmptySummary(t *testing.T) {
 	}
 }
 
-func TestEmptyIdleCompactionRetriesOnceOnALaterDelivery(t *testing.T) {
+func TestFailedIdleCompactionRetriesOnceOnALaterDelivery(t *testing.T) {
 	n, p, sink := idleCompactFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	source := &proto.MessageSource{Kind: proto.SourceSupervision}
 	deliver := func() error { return idleCompactCall(ctx, n, p, idleCompactPolicy, source) }
-	failAttempt := func() {
+	failAttempt := func(result string) {
 		t.Helper()
 		done := make(chan error, 1)
 		go func() { done <- deliver() }()
@@ -145,7 +193,7 @@ func TestEmptyIdleCompactionRetriesOnceOnALaterDelivery(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("eligible delivery did not start /compact")
 		}
-		idleCompactStream(n, p, emptyCompactionResult)
+		idleCompactStream(n, p, result)
 		idleCompactAwait(t, done)
 		idleCompactStream(n, p, `{"type":"result","subtype":"success"}`)
 	}
@@ -173,7 +221,7 @@ func TestEmptyIdleCompactionRetriesOnceOnALaterDelivery(t *testing.T) {
 			return true
 		})
 	}
-	failAttempt()
+	failAttempt(gatewayCompactionResult)
 	if err := deliver(); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +230,7 @@ func TestEmptyIdleCompactionRetriesOnceOnALaterDelivery(t *testing.T) {
 		t.Fatalf("retried before the delay: %d", got)
 	}
 	ageAndRestore()
-	failAttempt()
+	failAttempt(emptyCompactionResult)
 	ageAndRestore()
 	if err := deliver(); err != nil {
 		t.Fatal(err)

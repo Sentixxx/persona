@@ -44,10 +44,20 @@ func (a *idleCompactionState) recordAttempt(at time.Time) {
 }
 
 func (a idleCompactionState) canRetry(run *proto.Compaction, now time.Time) bool {
-	return !a.Retried && !a.AttemptStartedAt.IsZero() && run != nil && run.State == proto.CompactionFailed &&
-		run.StartedAt.Equal(a.AttemptStartedAt) && run.FinishedAt != nil &&
-		now.Sub(*run.FinishedAt) >= idleCompactionRetryDelay &&
-		strings.Contains(strings.ToLower(run.Error), "summarization produced empty response")
+	if a.Retried || a.AttemptStartedAt.IsZero() || run == nil || run.State != proto.CompactionFailed ||
+		!run.StartedAt.Equal(a.AttemptStartedAt) || run.FinishedAt == nil || now.Sub(*run.FinishedAt) < idleCompactionRetryDelay {
+		return false
+	}
+	failure := strings.ToLower(run.Error)
+	for _, transient := range []string{
+		"summarization produced empty response", "502", "503", "504", "529", "upstream", "timeout", "deadline exceeded",
+		"overloaded", "connection reset", "eof", "bad gateway",
+	} {
+		if strings.Contains(failure, transient) {
+			return true
+		}
+	}
+	return false
 }
 
 // Record user activity on receipt, before typing/lifecycle locks that may be held

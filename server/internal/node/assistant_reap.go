@@ -269,6 +269,10 @@ func (n *Node) compactIdle(p *assistantProc) {
 	if !same || !idle || state.SegmentRetired {
 		return
 	}
+	if p.cacheWarmTripped() {
+		n.recycleTrippedCacheWarm(p, false)
+		return
+	}
 	n.forgetCacheWarm(p.id)
 	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": n.assistantCompactCommand(p.id)}})
 	if n.reload.Preparing() {

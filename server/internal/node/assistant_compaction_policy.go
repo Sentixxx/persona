@@ -17,8 +17,8 @@ import (
 
 // assistantCompaction is what a conversation's launcher declares about compaction (#3066). Persona sets no target of
 // its own but one: the main conversation and each leader conversation on a managed launcher are held to the window the
-// manager sends with them (assistant.main_compact_window, #7314, #15318) when the launcher declares a larger one. What
-// is not declared is left to the agent, Claude Code by the model's own window, Codex by its model's default.
+// manager sends with them (assistant.main_compact_window, #7314, #15318) unless the launcher declares a smaller one.
+// With no launcher or manager limit, the agent uses its model's default window.
 type assistantCompaction struct {
 	cacheProxyBase         string
 	cacheProxyNoProxyUpper string
@@ -295,14 +295,13 @@ func claudeEnvLayers(p Probe, own, configDir, cwd, home string) ([]map[string]st
 }
 
 // capWindow holds a conversation on a managed launcher (pin: Persona writes its values) to the window the manager sent
-// with it (execution.MainCompactWindow: the main conversation's, #7314, and a leader conversation's, #15318) when the
-// launcher declares a larger one: its compaction window, or its context window when it declares only that. The context
-// window stays as declared; Claude Code compacts by the smaller of the two, Codex by codexLimit, and the idle threshold
-// is 75% of it (idle). Nothing declared invents nothing, and 0 (any other conversation, a guest, an older manager, the
-// setting at 0) changes nothing. Which conversations get a window is the manager's call: a node before #15318 applied
-// one only with is_main, so with a newer manager a leader conversation there keeps its launcher's window.
+// with it (execution.MainCompactWindow: the main conversation's, #7314, and a leader conversation's, #15318). The
+// launcher's smaller declaration still wins: its compaction window, or its context window when it declares only that.
+// The context window stays as declared, and the idle threshold is 75% of the effective window. A manager window of 0
+// leaves the launcher's policy in effect.
 func (c *assistantCompaction) capWindow(execution modelExecution) {
-	if limit := execution.MainCompactWindow; c.pin && limit > 0 && c.declared() > limit {
+	declared := c.declared()
+	if limit := execution.MainCompactWindow; c.pin && limit > 0 && (declared == 0 || declared > limit) {
 		c.window = limit
 	}
 }
@@ -360,8 +359,7 @@ func (p *assistantProc) followWindow(reported int) bool {
 	return true
 }
 
-// env is what a start writes into the agent's environment and merged settings: only a managed launcher's declared
-// values (pin), none when it declares none.
+// env is the managed launcher's effective compaction and context windows, written into the process and settings.
 func (c assistantCompaction) env() []string {
 	if !c.pin {
 		return nil

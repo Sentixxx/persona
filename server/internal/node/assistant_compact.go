@@ -49,6 +49,12 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 	n.mu.Lock()
 	p := n.procs[id]
 	n.mu.Unlock()
+	if p.cacheWarmTripped() {
+		if !n.recycleTrippedCacheWarm(p, false) {
+			return cacheWarmBusy(ctx)
+		}
+		p = nil
+	}
 	if p != nil && p.alive() {
 		p.mu.Lock()
 		busy, compacting := p.busy, p.compacting
@@ -120,6 +126,9 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 			if held := n.takeAssistant(id); held != nil {
 				stopAndWait([]*assistantProc{held})
 			}
+		} else if agentKind == "claude" && st.Guest == nil && current.MainCompactWindow > 0 {
+			// An older or unavailable hub leaves the saved window in effect.
+			execution.MainCompactWindow = n.mainWindowOn(launcher, current.MainCompactWindow)
 		}
 		if current.SupervisionResolved {
 			execution.SupervisionInstructions = current.SupervisionInstructions

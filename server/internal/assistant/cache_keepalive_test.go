@@ -82,6 +82,40 @@ func TestCacheKeepaliveSettingsDefaultsValidationAndPartialPUT(t *testing.T) {
 	}
 }
 
+func TestCacheKeepaliveToggleNotifiesRunningNodes(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.ownModels = true
+	s := newTestService(t, f)
+	setSettings(t, s, func(v *Settings) {
+		v.Main, v.MainMachineID = "main", "server"
+	})
+	for _, body := range []string{`{"cache_keepalive":false}`, `{"cache_keepalive":true}`} {
+		w := request(s, http.MethodPut, "/api/v1/assistant", body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("save %s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var got []bool
+	for _, c := range f.calls {
+		if c.Method != "assistant.cache_clear" {
+			continue
+		}
+		var p struct {
+			ID      string `json:"session_id"`
+			Enabled *bool  `json:"cache_keepalive_enabled"`
+		}
+		if err := json.Unmarshal(c.Params, &p); err != nil || p.ID != "main" || p.Enabled == nil {
+			t.Fatalf("cache clear missing session or enabled decision: %s", c.Params)
+		}
+		got = append(got, *p.Enabled)
+	}
+	if len(got) != 2 || got[0] || !got[1] {
+		t.Fatalf("enable decisions sent to the node = %v, want [false true]", got)
+	}
+}
+
 func TestCacheKeepaliveEligibilityDoesNotReadTheNode(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)

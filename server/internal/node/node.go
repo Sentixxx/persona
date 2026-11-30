@@ -3351,6 +3351,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		return n.closeTaskSpace(ctx, p.TaskID, p.WorkspaceID)
 	case "assistant.cache_clear":
+		var policy struct {
+			Enabled *bool `json:"cache_keepalive_enabled"`
+		}
+		if err := json.Unmarshal(params, &policy); err == nil && policy.Enabled != nil {
+			n.cacheWarmPool().setCacheWarmEnabled(*policy.Enabled)
+		}
 		n.forgetCacheWarm(p.SessionID)
 		return ok(nil)
 	case "session.close":
