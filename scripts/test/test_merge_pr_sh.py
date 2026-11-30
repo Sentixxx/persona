@@ -5,7 +5,7 @@ refs/heads/main and refs/pull/7/head, and puts a fake gh first on PATH. The fake
 answers `repo view` and `api`, and logs every call. Like GitHub with squash messages set to PR_TITLE / PR_BODY, it
 records `<title> (#7)` and the body as they are at merge time (`at_merge`: an edit saved after the last view) unless
 the merge passes --subject / --body-file. The real gh never runs. The clone carries this checkout's copies of the scripts
-merge-pr.sh runs: privacy_check.py and scripts/ci/changed_ratchets.py with the two ratchets it loads (#7977) and the
+merge-pr.sh runs: privacy_check.py and scripts/ci/changed_ratchets.py with the ratchets it loads (#7977) and the
 ratchet_base.py they import. Its main has no ratchet baselines unless a test commits them, so only that test's PRs are
 checked against them.
 """
@@ -33,7 +33,7 @@ import pr_watch_merge  # noqa: E402
 sys.path.insert(0, str(SCRIPTS / "test"))
 from fake_gh import FAKE_GH, rows  # noqa: E402
 
-RATCHET_SCRIPTS = ("changed_ratchets.py", "sleep_ratchet.py", "web_font_ratchet.py", "wire_types_ratchet.py", "merge_wire_types.py", "ratchet_base.py")  # scripts/ci
+RATCHET_SCRIPTS = ("changed_ratchets.py", "sleep_ratchet.py", "web_font_ratchet.py", "everyday_copy_ratchet.py", "wire_types_ratchet.py", "merge_wire_types.py", "ratchet_base.py")  # scripts/ci
 GO_TEST = "server/internal/demo/demo_test.go"
 
 class MergePrTests(unittest.TestCase):

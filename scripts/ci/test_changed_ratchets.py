@@ -13,6 +13,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changed_ratchets  # noqa: E402
+import everyday_copy_ratchet  # noqa: E402
 import sleep_ratchet  # noqa: E402
 import web_font_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
@@ -230,6 +231,18 @@ class CheckTests(RepositoryCase):
         self.write("web/src/views/Demo.test.tsx", tsx(4))
         self.commit("one more size, and a test with sizes")
         self.assertEqual(self.check(), (web_font_ratchet.violations({WEB: 3}, {WEB: 2}), []))
+
+    def test_everyday_copy_uses_its_own_counter_and_allowlist(self):
+        self.on_main(lambda: self.write(everyday_copy_ratchet.BASELINE_REL, everyday_copy_ratchet.render({})))
+        self.git("merge", "-q", "--no-edit", "main")
+        self.write(WEB, "export const Demo = () => <p>herdr</p>;\n")
+        self.write("web/src/views/chat/BotmuxMessages.tsx", "export const Raw = () => <p>botmux</p>;\n")
+        self.commit("new jargon, and an allowlisted diagnostic view")
+        self.assertEqual(self.check(), (everyday_copy_ratchet.violations({WEB: 1}, {}), []))
+        self.write(everyday_copy_ratchet.BASELINE_REL, everyday_copy_ratchet.render({WEB: 1}))
+        self.commit("attempt to admit the new jargon")
+        base = self.git("rev-parse", "main")
+        self.assertEqual(self.check(), (everyday_copy_ratchet.raised_against({WEB: 1}, {}, base[:12]), []))
 
     def test_font_sizes_that_move_to_a_new_file_with_the_baseline_pass(self):
         self.write(WEB, tsx(0))

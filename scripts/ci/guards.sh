@@ -15,6 +15,8 @@ ci_run 'Fixed sleeps' 60 python3 scripts/ci/sleep_ratchet.py
 ci_run 'Web font sizes' 60 python3 scripts/ci/web_font_ratchet.py
 # Disables of web/src's feature-module boundary (web/eslint.modules.config.mjs) may stay or fall, never rise (#13434).
 ci_run 'Web module boundary disables' 60 python3 scripts/ci/web_module_boundary_ratchet.py
+# Engineering jargon and UI anti-patterns in everyday web copy may stay or fall, never rise (#18027).
+ci_run 'Everyday web copy' 60 python3 scripts/ci/everyday_copy_ratchet.py
 # Enum-like text columns without a CHECK and JSON columns with neither a shape CHECK nor an "opaque: <reason>" note
 # may only go, never come: a new one fails (docs/operations/testing.md "Count ratchets", #15397). No Go needed.
 ci_run 'Migration enum and JSON checks' 60 python3 scripts/ci/migration_enum_check.py
