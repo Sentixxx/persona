@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/outboxcli"
 	"github.com/nwverse/persona/server/internal/recordingcli"
+	"github.com/nwverse/persona/server/internal/selfprofile"
 
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/extension/sourcevalidate"
@@ -125,6 +126,7 @@ func main() {
 		stop()
 		os.Exit(sandbox.Run(os.Args[2:], os.Stderr))
 	}
+	selfprofile.Start(os.Args[1]) // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
 	var err error
 	if handled, nerr := nodecmd.Run(ctx, stop, os.Args[1:], nodecmd.Build{Version: version, Program: nodeproto.ProgramPersonad, Edition: update.ThisEdition}); handled {
 		finish(nerr)

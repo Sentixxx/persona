@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/hubcli"
+	"github.com/nwverse/persona/server/internal/selfprofile"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -71,6 +72,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	selfprofile.Start("hub") // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
 	var err error
 	switch {
 	case len(args) > 0 && (args[0] == "version" || args[0] == "--version" || args[0] == "-v"):

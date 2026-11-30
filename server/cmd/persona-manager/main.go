@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/nodecmd"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/selfprofile"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -113,6 +114,11 @@ func main() {
 	if args[0] == sandbox.RunCommand { // it passes signals on itself
 		stop()
 		os.Exit(sandbox.Run(args[1:], os.Stderr))
+	}
+	if args[0] == "node" { // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
+		selfprofile.Start("node")
+	} else {
+		selfprofile.Start("manager")
 	}
 	// This computer's node, when the manager starts it as itself (`<self> node --stdio`), and the commands it runs. The
 	// manager starts persona-node or personad of its build beside it instead, and itself only when neither is there or
