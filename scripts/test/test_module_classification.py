@@ -98,6 +98,17 @@ class Fixture(unittest.TestCase):
         found = check(text=text, files=FILES + ["web/src/modules/voice/chat/x.tsx"])
         self.assertEqual([], found)
 
+    def test_an_unclassified_new_apple_module_fails(self):
+        fixture = "module health\n" + FIXTURE + (
+            "apple apple/Modules core\n"
+            "apple apple/Modules/Health health\n"
+        )
+        files = FILES + ["apple/Modules/Health/Health.swift"]
+        self.assertEqual([], check(fixture, files))
+        found = check(fixture, files + ["apple/Modules/NewThing/NewThing.swift"])
+        self.assertEqual(1, len(found), found)
+        self.assertTrue(found[0].startswith("unclassified apple unit apple/Modules/NewThing"), found)
+
     def test_a_stale_line_fails(self):
         for line in ["go server/internal/gone core", "apple apple/Persona/Gone core", "web web/src/gone core",
                      "gradle :feature:gone core", "go server/internal/gone/... voice"]:
