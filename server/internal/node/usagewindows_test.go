@@ -567,6 +567,44 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 	if len(snap.Accounts) != 1 || snap.Accounts[0].Name != "bob@example.com" || snap.Accounts[0].Plan != "Google AI Ultra" || snap.Accounts[0].AccountKey != parsed.accountKey {
 		t.Fatalf("expected legacy agy sample to be enriched with local identity, got %+v", snap)
 	}
+
+	n.runtimeUsageWindows(conn, json.RawMessage(payload), now.Add(time.Minute))
+	n.runtimeUsageWindows(conn, json.RawMessage(legacy), now.Add(time.Minute))
+	if snap = n.usageSnapshot(); len(snap.Accounts) != 2 {
+		t.Fatalf("legacy agy sample overwrote a runtime account: %+v", snap)
+	}
+}
+
+func TestRuntimeUsageWindowsKeepsMultipleAccounts(t *testing.T) {
+	now := time.Now().UTC()
+	n := &Node{}
+	conn := &runtimeConn{hello: runtimeHello{Runtime: "agy"}}
+	window := proto.UsageWindow{WindowMinutes: 300, UsedPercent: 25}
+	push := func(provider, key string, offset time.Duration, windows []proto.UsageWindow) {
+		t.Helper()
+		payload, err := json.Marshal(proto.UsageNodeAccount{
+			UsageAccount: proto.UsageAccount{Provider: provider, Name: "Example account", SampledAt: now.Add(offset), Windows: windows},
+			AccountKey:   key,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.runtimeUsageWindows(conn, payload, now)
+	}
+	push("antigravity", "", -2*time.Minute, []proto.UsageWindow{window})
+	push("agy", "account-a", -time.Minute, []proto.UsageWindow{window})
+	push("agy", "account-b", 0, []proto.UsageWindow{window})
+	push("agy", "account-a", -2*time.Minute, []proto.UsageWindow{}) // a stale report cannot clear a newer reading
+	got := n.usageSnapshot().Accounts
+	if len(got) != 2 || got[0].SourceKey != "runtime:agy:account-a" || got[1].SourceKey != "runtime:agy:account-b" {
+		t.Fatalf("expected both keyed accounts without the legacy reading, got %+v", got)
+	}
+	push("claude", "", 0, []proto.UsageWindow{window})
+	push("agy", "account-a", 0, []proto.UsageWindow{})
+	got = n.usageSnapshot().Accounts
+	if len(got) != 2 || got[0].Provider != "claude" || got[0].SourceKey != "runtime:agy" || got[1].SourceKey != "runtime:agy:account-b" {
+		t.Fatalf("keyed empty report cleared another account or provider: %+v", got)
+	}
 }
 
 func useFakeCodexUsageApp(t *testing.T) {

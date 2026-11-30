@@ -1,0 +1,389 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+func TestParseAgyUsageQuota(t *testing.T) {
+	now := time.Date(2026, 11, 20, 23, 0, 0, 0, time.UTC)
+	fiveHourReset := now.Add(5 * time.Hour)
+	weeklyReset := now.Add(7 * 24 * time.Hour)
+	got := parseAgyQuotaWindows([]byte(`{"response":{
+		"buckets":[
+			{"bucketId":"a-weekly","window":"604800s","remainingFraction":0.25,"resetTime":"2026-11-27T23:00:00Z"},
+			{"bucketId":"a-5h","remainingFraction":1.2},
+			{"bucketId":"b_weekly","remainingFraction":-0.2,"modelId":"Other"},
+			{"window":"5h","remainingFraction":0.4,"modelId":"Expired","resetTime":"2026-11-20T23:00:00Z"},
+			{"window":"5h","remainingFraction":0.4,"modelId":"Disabled","disabled":true},
+			{"window":"5h","remainingAmount":12,"modelId":"Amount"},
+			{"window":"monthly","remainingFraction":0.1},
+			{"window":"5h","remainingFraction":0.5,"modelId":"Example Flash"}
+		],
+		"groups":[{"displayName":"Example Models","buckets":[
+			{"window":"18000s","remainingFraction":0.75,"resetTime":"2026-11-21T04:00:00Z"},
+			{"window":"5h","remainingFraction":0.25,"modelId":"Example Flash"},
+			{"window":" Weekly ","remainingFraction":1,"resetTime":"1970-01-01T00:00:00Z"}
+		]}]
+	}}`), now)
+	want := []proto.UsageWindow{
+		{Label: "5h", WindowMinutes: 300, UsedPercent: 0},
+		{Label: "5h", WindowMinutes: 300, UsedPercent: 50, Model: "Example Flash"},
+		{Label: "5h", WindowMinutes: 300, UsedPercent: 25, ResetsAt: &fiveHourReset, Model: "Example Models"},
+		{Label: "7d", WindowMinutes: 10080, UsedPercent: 75, ResetsAt: &weeklyReset},
+		{Label: "7d", WindowMinutes: 10080, UsedPercent: 100, Model: "Other"},
+		{Label: "7d", WindowMinutes: 10080, UsedPercent: 0, Model: "Example Models"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("quota windows = %+v, want %+v", got, want)
+	}
+	for _, payload := range []string{
+		`{}`, `{"response":{}}`, `{"response":{"buckets":null}}`, `{"response":{"groups":{}}}`,
+		`{"response":{"groups":[{"buckets":null}],"buckets":[{"window":"5h","remainingFraction":0.5}]}}`,
+	} {
+		if got := parseAgyQuotaWindows([]byte(payload), now); len(got) != 0 {
+			t.Errorf("payload %s produced windows %+v", payload, got)
+		}
+	}
+	for window, minutes := range map[string]int{"daily": 1440, "30m": 30, "1w": 10080, "7d": 10080, "1.5h": 90, "90s": 0, "5 h": 0, "99999999999999999999h": 0} {
+		if got := agyQuotaMinutes(window, ""); got != minutes {
+			t.Errorf("%q = %d minutes, want %d", window, got, minutes)
+		}
+	}
+}
+
+func cacheAgyUsageLaunchers(t *testing.T, launchers []proto.Launcher, scripts map[string]string, at time.Time) {
+	t.Helper()
+	launcherCache.Lock()
+	oldList, oldAt, oldScripts := launcherCache.list, launcherCache.at, launcherCache.scripts
+	launcherCache.list, launcherCache.at, launcherCache.scripts = launchers, at, scripts
+	launcherCache.Unlock()
+	t.Cleanup(func() {
+		launcherCache.Lock()
+		launcherCache.list, launcherCache.at, launcherCache.scripts = oldList, oldAt, oldScripts
+		launcherCache.Unlock()
+	})
+}
+
+func stubAgyUsagePolling(t *testing.T) {
+	t.Helper()
+	oldProbe, oldNow, oldCodex := agyUsageProbeFunc, agyUsageNow, codexUsageCLI
+	codexUsageCLI = func() (string, error) { return "", errors.New("Codex disabled for this test") }
+	t.Cleanup(func() { agyUsageProbeFunc, agyUsageNow, codexUsageCLI = oldProbe, oldNow, oldCodex })
+}
+
+func TestAgyUsagePollsMultipleWrappersAndBacksOff(t *testing.T) {
+	cacheAgyUsageLaunchers(t, []proto.Launcher{
+		{Name: "agy", Agent: "agy", Source: "path"},
+		{Name: "agy-a", Agent: "agy", Source: "path"},
+		{Name: "agy-b", Agent: "agy", Source: "zshrc"},
+		{Name: "agy-idle", Agent: "agy", Source: "path"},
+		{Name: "other", Agent: "claude", Source: "path"},
+		{Name: "agy-managed", Agent: "agy", Source: "managed"},
+	}, map[string]string{"agy-a": "/example/bin/agy-a", "agy-b": "/example/bin/shadowed"}, time.Now())
+	stubAgyUsagePolling(t)
+	now := time.Now().UTC()
+	agyUsageNow = func() time.Time { return now }
+	var mu sync.Mutex
+	calls := map[string]int{}
+	agyUsageProbeFunc = func(ctx context.Context, launcher agyUsageLauncher) proto.UsageNodeAccount {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("wrapper probe has no deadline")
+		}
+		mu.Lock()
+		calls[launcher.name]++
+		mu.Unlock()
+		if launcher.name == "agy-idle" {
+			return proto.UsageNodeAccount{}
+		}
+		if (launcher.name == "agy-a" && launcher.path != "/example/bin/agy-a") || (launcher.name == "agy-b" && launcher.path != "") {
+			t.Errorf("wrong script for launcher %+v", launcher)
+		}
+		return proto.UsageNodeAccount{
+			UsageAccount: proto.UsageAccount{
+				Provider: "agy", Name: launcher.name, SampledAt: now,
+				Windows: []proto.UsageWindow{{Label: "5h", WindowMinutes: 300}, {Label: "7d", WindowMinutes: 10080}},
+			},
+			AccountKey: codexUsageKey("agy:" + launcher.name + "@example.com"),
+		}
+	}
+	n := &Node{home: t.TempDir(), dir: t.TempDir()}
+	n.refreshUsageWindows(t.Context())
+	snap := n.usageSnapshot()
+	if len(snap.Accounts) != 2 || snap.Accounts[0].AccountKey == snap.Accounts[1].AccountKey {
+		t.Fatalf("expected distinct wrapper accounts, got %+v", snap.Accounts)
+	}
+	for _, a := range snap.Accounts {
+		if a.SourceKey != agyUsagePrefix+codexUsageKey(a.Name)[:16] || len(a.Windows) != 2 {
+			t.Errorf("wrong wrapper sample %+v", a)
+		}
+	}
+	now = now.Add(agyUsageMinInterval - time.Second)
+	n.refreshUsageWindows(t.Context())
+	if want := map[string]int{"agy-a": 1, "agy-b": 1, "agy-idle": 1}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("calls before minimum interval = %v, want %v", calls, want)
+	}
+	now = now.Add(time.Second)
+	n.refreshUsageWindows(t.Context())
+	if want := map[string]int{"agy-a": 2, "agy-b": 2, "agy-idle": 1}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("calls at minimum interval = %v, want %v", calls, want)
+	}
+	now = now.Add(agyUsageErrorBackoff - agyUsageMinInterval)
+	n.refreshUsageWindows(t.Context())
+	if want := map[string]int{"agy-a": 3, "agy-b": 3, "agy-idle": 2}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("calls after idle backoff = %v, want %v", calls, want)
+	}
+}
+
+func TestAgyUsageWithOnlyPlainLauncherDoesZeroWork(t *testing.T) {
+	cacheAgyUsageLaunchers(t, []proto.Launcher{{Name: "agy", Agent: "agy", Source: "path"}}, nil, time.Time{})
+	stubAgyUsagePolling(t)
+	oldScan := scanLaunchersFunc
+	scanLaunchersFunc = func(context.Context) ([]byte, error) {
+		t.Error("plain agy triggered a launcher scan")
+		return nil, errors.New("unexpected launcher scan")
+	}
+	t.Cleanup(func() { scanLaunchersFunc = oldScan })
+	agyUsageProbeFunc = func(context.Context, agyUsageLauncher) proto.UsageNodeAccount {
+		t.Error("plain agy was probed")
+		return proto.UsageNodeAccount{}
+	}
+	n := &Node{}
+	found := map[string]proto.UsageNodeAccount{}
+	if updates := n.collectAgyWrapperUsage(t.Context(), nil, found); len(updates) != 0 || len(found) != 0 {
+		t.Fatalf("plain agy produced probe state %v or accounts %v", updates, found)
+	}
+	launcherCache.Lock()
+	scanning := launcherCache.fetching
+	launcherCache.Unlock()
+	if scanning {
+		t.Error("plain agy started a background scan")
+	}
+}
+
+func TestAgyUsageDisableCancelsProbesAndClearsState(t *testing.T) {
+	launchers := make([]proto.Launcher, agyUsageParallel+2)
+	for i := range launchers {
+		launchers[i] = proto.Launcher{Name: fmt.Sprintf("agy-%d", i), Agent: "agy", Source: "zshrc"}
+	}
+	cacheAgyUsageLaunchers(t, launchers, nil, time.Now())
+	stubAgyUsagePolling(t)
+	started := make(chan string, len(launchers))
+	canceled := make(chan string, len(launchers))
+	agyUsageProbeFunc = func(ctx context.Context, launcher agyUsageLauncher) proto.UsageNodeAccount {
+		started <- launcher.name
+		<-ctx.Done()
+		canceled <- launcher.name
+		return proto.UsageNodeAccount{}
+	}
+	n := &Node{home: t.TempDir(), dir: t.TempDir()}
+	n.usageWin.agyProbes = map[string]agyUsageProbe{"agy-old": {next: time.Now().Add(time.Hour)}}
+	n.usageWin.accounts = map[string]proto.UsageNodeAccount{"agy-old": {AccountKey: "old"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n.refreshUsageWindows(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	for range agyUsageParallel {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("wrapper probes did not start")
+		}
+	}
+	n.setUsageWindows(false)
+	n.setUsageWindows(true)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("disabling usage did not stop the poll")
+	}
+	if len(canceled) != agyUsageParallel || len(started) != 0 {
+		t.Errorf("canceled %d running probes and started %d queued probes", len(canceled), len(started))
+	}
+	if n.usageWin.agyProbes != nil || n.usageWin.accounts != nil || !n.usageWin.at.IsZero() {
+		t.Error("disabling usage left probe or account state behind")
+	}
+}
+
+func TestAgyUsageSnapshotKeepsFreshestAccountSample(t *testing.T) {
+	n := &Node{}
+	now := time.Now().UTC()
+	n.usageWin.accounts = map[string]proto.UsageNodeAccount{}
+	put := func(source, key string, offset time.Duration) {
+		n.usageWin.accounts[source] = proto.UsageNodeAccount{
+			UsageAccount: proto.UsageAccount{Provider: "agy", SampledAt: now.Add(offset)}, SourceKey: source, AccountKey: key,
+		}
+	}
+	put("agy-launcher:a", "same-account", -time.Second)
+	put("agy-launcher:b", "same-account", time.Second)
+	put("runtime:agy:same-account", "same-account", 0)
+	put("agy-launcher:c", "other-account", 0)
+	put("runtime:agy:other-account", "other-account", 0)
+	put("agy-launcher:unknown", "", 0)
+	put("runtime:agy-local", "", 0)
+	want := []string{"agy-launcher:b", "agy-launcher:unknown", "runtime:agy-local", "runtime:agy:other-account"}
+	var got []string
+	for _, account := range n.usageSnapshot().Accounts {
+		got = append(got, account.SourceKey)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("snapshot sources = %v, want %v", got, want)
+	}
+	if len(n.usageWin.accounts) != 7 {
+		t.Error("snapshot modified the stored samples")
+	}
+}
+
+func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake ACP launcher uses a POSIX shell")
+	}
+	for _, mode := range []string{"success from PATH script", "success from login shell", "cancel during ACP", "cancel during HTTP"} {
+		t.Run(mode, func(t *testing.T) {
+			fixture := t.TempDir()
+			logFile := filepath.Join(fixture, "log-path")
+			pidFile := filepath.Join(fixture, "pid")
+			t.Setenv("PERSONA_TEST_AGY_LOG_PATH", logFile)
+			t.Setenv("PERSONA_TEST_AGY_PID", pidFile)
+			if mode == "cancel during ACP" {
+				t.Setenv("PERSONA_TEST_AGY_BLOCK_ACP", "1")
+			} else {
+				t.Setenv("PERSONA_TEST_AGY_BLOCK_ACP", "")
+			}
+
+			quotaRequested := make(chan struct{}, 1)
+			statusRequested := make(chan struct{}, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
+					r.Header.Get("Connect-Protocol-Version") != "1" {
+					t.Errorf("unexpected native request %s %s: %v", r.Method, r.URL.Path, err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case agyNativeService + "RetrieveUserQuotaSummary":
+					if string(body) != `{"request":{"forceRefresh":false}}` {
+						t.Errorf("quota request body = %s", body)
+					}
+					quotaRequested <- struct{}{}
+					if mode == "cancel during HTTP" {
+						<-r.Context().Done()
+						return
+					}
+					_, _ = io.WriteString(w, `{"response":{"groups":[{"displayName":"Example Models","buckets":[{"window":"5h","remainingFraction":0.75},{"window":"weekly","remainingFraction":0.5}]}]}}`)
+				case agyNativeService + "GetUserStatus":
+					if string(body) != `{"metadata":{}}` || len(quotaRequested) != 1 {
+						t.Errorf("unexpected status request body or order: %s", body)
+					}
+					statusRequested <- struct{}{}
+					_, _ = io.WriteString(w, `{"userStatus":{"email":"  ACCOUNT-A@Example.COM  ","userTier":{"name":"Pro"}}}`)
+				default:
+					t.Errorf("unexpected native endpoint %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("PERSONA_TEST_AGY_PORT", strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port))
+
+			launcher := writeExecutable(t, filepath.Join(fixture, "agy-a"), `#!/bin/sh
+[ "$#" -eq 3 ] && [ "$1" = acp ] && [ "$2" = --log-file ] || exit 2
+[ -f "$3" ] && [ -f ./native.log ] || exit 3
+printf '%s\n' 'Starting ACP' '{"jsonrpc":"2.0","method":"fixture/ready"}'
+IFS= read -r request || exit 4
+case "$request" in
+  *'"id":1'*'"method":"initialize"'*'"protocolVersion":1'*) ;;
+  *) exit 5 ;;
+esac
+printf '%s\n' "$$" > "$PERSONA_TEST_AGY_PID"
+printf '%s\n' "$3" > "$PERSONA_TEST_AGY_LOG_PATH"
+if [ -z "$PERSONA_TEST_AGY_BLOCK_ACP" ]; then
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+  IFS= read -r request || exit 6
+  case "$request" in
+    *'"id":2'*'"method":"session/list"'*'"params":{}'*) ;;
+    *) exit 7 ;;
+  esac
+  printf 'random port at %s for HTTP\n' "$PERSONA_TEST_AGY_PORT" >> "$3"
+  printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}'
+fi
+while IFS= read -r request; do :; done
+`)
+			target := agyUsageLauncher{name: "agy-a", path: launcher}
+			if mode == "success from login shell" {
+				t.Setenv("HOME", fixture)
+				t.Setenv("SHELL", "/bin/bash")
+				writeFile(t, filepath.Join(fixture, ".bashrc"), "alias agy-a="+shellQuote(shellQuote(launcher))+"\n")
+				target.path = ""
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result := make(chan proto.UsageNodeAccount, 1)
+			go func() { result <- probeAgyWrapperUsage(ctx, target) }()
+			switch mode {
+			case "cancel during ACP":
+				waitFor(t, "fake ACP initialize", func() bool {
+					data, _ := os.ReadFile(logFile)
+					return len(data) > 0
+				})
+				cancel()
+			case "cancel during HTTP":
+				select {
+				case <-quotaRequested:
+				case <-ctx.Done():
+					t.Fatal("fake ACP worker never reached the native quota request")
+				}
+				cancel()
+			}
+			var account proto.UsageNodeAccount
+			select {
+			case account = <-result:
+			case <-time.After(5 * time.Second):
+				t.Fatal("probe did not return")
+			}
+			if strings.HasPrefix(mode, "success") {
+				if account.Provider != "agy" || account.Name != "ACCOUNT-A@Example.COM" || account.Plan != "Pro" ||
+					account.AccountKey != codexUsageKey("agy:account-a@example.com") || len(statusRequested) != 1 ||
+					len(account.Windows) != 2 || account.Windows[0].UsedPercent != 25 || account.Windows[1].UsedPercent != 50 {
+					t.Fatalf("unexpected account %+v", account)
+				}
+			} else if len(account.Windows) != 0 || len(statusRequested) != 0 {
+				t.Errorf("canceled probe returned an account or requested status: %+v", account)
+			}
+			path, err := os.ReadFile(logFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Dir(strings.TrimSpace(string(path)))); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("probe left the native log directory behind: %v", err)
+			}
+			pidData, err := os.ReadFile(pidFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
+			if err != nil || osproc.Alive(pid) {
+				t.Errorf("probe left the ACP process running: %q (%v)", pidData, err)
+			}
+		})
+	}
+}

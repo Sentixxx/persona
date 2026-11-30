@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -32,6 +33,8 @@ import (
 //     `get_usage` (falling back to `-p /usage` when unsupported or when `get_usage` returns no windows) without
 //     touching credentials or making a model request. An opt-in status line drop (<node dir>/usage/claude*.json)
 //     keeps working and wins when fresh.
+//   - Antigravity: the runtime reports usage, and a bounded poll reads the same native quota service from each
+//     discovered wrapper launcher. The signed-in account key distinguishes multiple accounts on one computer.
 //
 // The node polls every usageWindowsEvery, keeps the last sample of every source (a source that goes quiet keeps its
 // number for three days), and answers usage.windows from that. hub.json machines[].usage_windows false turns it off.
@@ -49,8 +52,9 @@ type usageWindowsState struct {
 	off          bool // the hub said usage_windows false
 	cancel       context.CancelFunc
 	at           time.Time
-	accounts     map[string]proto.UsageNodeAccount // by source ("codex:<source digest>", "claude:<file>", "claude-cli:<dir digest>", "claude-stream:<launcher+dir digest>")
+	accounts     map[string]proto.UsageNodeAccount // by reporting source
 	claudeProbes map[string]claudeUsageProbe       // by realPath(configDir): last probe time and next reset
+	agyProbes    map[string]agyUsageProbe          // by launcher name
 }
 
 // setUsageWindows is the hub's word (node.configure usage_windows): whether the node reads the windows at all. Off
@@ -65,6 +69,7 @@ func (n *Node) setUsageWindows(on bool) {
 			st.cancel()
 		}
 		st.at, st.accounts, st.claudeProbes = time.Time{}, nil, nil
+		st.agyProbes = nil
 	}
 }
 
@@ -84,20 +89,18 @@ func (n *Node) runUsageWindows(ctx context.Context) {
 }
 
 // refreshUsageWindows keeps CLI / app-server calls outside the lock, so an RPC can still read local files or return the
-// last sample while Codex or Claude checks the account. Disabling polling also cancels and discards an in-flight round.
+// last sample while the CLIs check accounts. Disabling polling also cancels and discards an in-flight round.
 func (n *Node) refreshUsageWindows(ctx context.Context) {
 	st := &n.usageWin
 	st.mu.Lock()
-	if st.off || ctx.Err() != nil {
+	if st.off || st.cancel != nil || ctx.Err() != nil {
 		st.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	st.cancel = cancel
-	prevProbes := make(map[string]claudeUsageProbe, len(st.claudeProbes))
-	for k, v := range st.claudeProbes {
-		prevProbes[k] = v
-	}
+	prevClaudeProbes := maps.Clone(st.claudeProbes)
+	prevAgyProbes := maps.Clone(st.agyProbes)
 	st.mu.Unlock()
 	defer cancel()
 
@@ -105,7 +108,8 @@ func (n *Node) refreshUsageWindows(ctx context.Context) {
 	claudeDirs := n.usageWindowClaudeDirs()
 	found := n.collectUsageWindows(time.Now(), homes)
 	collectCodexAppUsage(ctx, homes, found)
-	probeUpdates := n.collectClaudeCLIUsage(ctx, claudeDirs, prevProbes, found)
+	probeUpdates := n.collectClaudeCLIUsage(ctx, claudeDirs, prevClaudeProbes, found)
+	agyUpdates := n.collectAgyWrapperUsage(ctx, prevAgyProbes, found)
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -119,6 +123,12 @@ func (n *Node) refreshUsageWindows(ctx context.Context) {
 			for k, v := range probeUpdates {
 				st.claudeProbes[k] = v
 			}
+		}
+		if len(agyUpdates) > 0 {
+			if st.agyProbes == nil {
+				st.agyProbes = map[string]agyUsageProbe{}
+			}
+			maps.Copy(st.agyProbes, agyUpdates)
 		}
 		st.accounts = mergeUsage(st.accounts, found, st.at)
 	}
@@ -141,6 +151,7 @@ func (n *Node) usageSnapshot() proto.UsageSnapshot {
 		view[k] = a
 	}
 	dedupeClaudeUsage(view, claudeUsageNow().UTC())
+	dedupeAgyUsage(view)
 	keys := make([]string, 0, len(view))
 	for k := range view {
 		keys = append(keys, k)
@@ -171,8 +182,8 @@ func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 	return out
 }
 
-// runtimeUsageWindows stores one local runtime's subscription snapshot beside the file and app-server sources. The
-// runtime id, rather than a process instance, is the source key so a companion restart replaces its previous report.
+// runtimeUsageWindows stores a local runtime's subscription snapshot by runtime id and, when known, account key.
+// This keeps accounts distinct and lets a companion restart update the same account's reading.
 func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now time.Time) {
 	if h.isDaemon() {
 		return
@@ -216,11 +227,16 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 	a.ReadingSource = "" // A runtime event is independent of this node's rollout reader.
 	a.Windows = liveWindows(windows, now)
 	a.SampledAt = a.SampledAt.UTC()
+	reportedAccountKey := accountKey
 	enrichLegacyAgyUsage(&a, &accountKey, now)
 
 	h.mu.Lock()
-	source := "runtime:" + h.hello.Runtime
+	base := "runtime:" + h.hello.Runtime
 	h.mu.Unlock()
+	source := base
+	if accountKey != "" {
+		source += ":" + accountKey
+	}
 	st := &n.usageWin
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -232,6 +248,15 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 	}
 	if previous, ok := st.accounts[source]; ok && a.SampledAt.Before(previous.SampledAt) {
 		return
+	}
+	if accountKey != "" {
+		if reportedAccountKey == "" && !replaceSingleAgyRuntimeUsage(st.accounts, base, a.SampledAt) {
+			return
+		}
+		if legacy, ok := st.accounts[base]; ok && (strings.EqualFold(legacy.Provider, a.Provider) ||
+			isAgyUsageProvider(legacy.Provider) && isAgyUsageProvider(a.Provider)) {
+			delete(st.accounts, base)
+		}
 	}
 	if len(a.Windows) == 0 {
 		delete(st.accounts, source)

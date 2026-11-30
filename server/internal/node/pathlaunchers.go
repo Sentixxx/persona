@@ -14,19 +14,20 @@ import (
 	"sync"
 	"time"
 
+	"mvdan.cc/sh/v3/syntax"
+
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
-// Wrapper scripts on PATH (#5954): a claude entry point many people write as an executable file, not a ~/.zshrc
-// function or alias (`~/.local/bin/claude-work`: a few exports for the gateway and key, then `exec claude … "$@"`).
+// Wrapper scripts on PATH (#5954, #18891) let a user launch Claude Code or Antigravity from an executable file.
 // The launcher list takes them as launchers of source "path". Their text is only ever read, never run: the probe's
 // stubs are shell functions, which a script (another process) does not see, so running one would start the real
-// claude. What the probe would have found comes from the text instead (scriptProbe); the probe itself reports a
+// agent. What the probe would have found comes from the text instead (scriptProbe); the probe itself reports a
 // launcher the shell finds as a file rather than run it (probeScript), whether or not the list has it.
 
-// scriptHeadLines: how much of a file is read for the claude command, its first screen.
+// scriptHeadLines: how much of a file is read for the agent command, its first screen.
 const scriptHeadLines = 40
 
 // scriptMaxSize: anything bigger is no wrapper (a binary, a whole program) and is not opened.
@@ -40,7 +41,7 @@ const scriptHeadSize = 16 << 10
 var pathScanTimeout = 3 * time.Second
 
 // notScriptLaunchers are names that stand for an agent itself, never a wrapper's.
-var notScriptLaunchers = []string{"claude", "codex", traexAgent, "omp", "agy", "dsh"}
+var notScriptLaunchers = []string{"claude", "codex", traexAgent, "omp", agyAgent, "dsh"}
 
 type pathScan struct {
 	list     []proto.Launcher
@@ -54,10 +55,8 @@ var lastPathScan struct {
 	got     *pathScan
 }
 
-// pathLaunchers are the claude wrapper scripts on pathVar (the login shell's PATH), the first of each name only, as
-// the shell finds commands. A name in taken (a function or alias, which the shell runs before any file) is passed
-// over. settings: their own --settings, by name (launcher_settings.go); files: where each is. Within pathScanTimeout:
-// past it, or while one that ran out still runs, the last scan's.
+// pathLaunchers lists the first executable wrapper of each name on pathVar, skipping names shadowed by a function
+// or alias. It returns Claude's --settings and each script's path keyed by name. On timeout it returns the last scan.
 func pathLaunchers(pathVar string, taken map[string]bool) (list []proto.Launcher, settings, files map[string]string) {
 	lastPathScan.Lock()
 	if lastPathScan.running {
@@ -146,16 +145,17 @@ func scanPath(pathVar string, taken map[string]bool) *pathScan {
 			if !ok {
 				continue
 			}
-			s.list = append(s.list, proto.Launcher{
-				Name:      name,
-				BaseURL:   w.shown("ANTHROPIC_BASE_URL"),
-				Model:     w.model(),
-				ConfigDir: literalConfigDir(w.env["CLAUDE_CONFIG_DIR"], userHome()),
-				Source:    "path",
-			})
-			if w.settings != "" {
-				s.settings[name] = w.settings
+			l := proto.Launcher{Name: name, Model: w.model(), Source: "path"}
+			if w.agent == agyAgent {
+				l.Agent = agyAgent
+			} else {
+				l.BaseURL = w.shown("ANTHROPIC_BASE_URL")
+				l.ConfigDir = literalConfigDir(w.env["CLAUDE_CONFIG_DIR"], userHome())
+				if w.settings != "" {
+					s.settings[name] = w.settings
+				}
 			}
+			s.list = append(s.list, l)
 			s.files[name] = path
 		}
 	}
@@ -192,12 +192,13 @@ func scriptHead(path string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// wrapper is what a wrapper script's text says about the claude it starts.
+// wrapper is what a wrapper script's text says about the agent it starts.
 type wrapper struct {
-	env      map[string]string // what claude gets from the script: exported, set in front of it
-	args     []string          // claude's arguments, "$@" where the script's own go
-	settings string            // its own --settings (the last one, as Claude Code takes it)
-	// branch: the claude command is inside an if, a case or a loop: what the text shows may not be what runs.
+	agent    string            // empty for a forwarded Claude helper
+	env      map[string]string // exported variables and assignments in front of the command
+	args     []string          // the agent's arguments, "$@" where the script's own go
+	settings string            // Claude's own --settings (the last one, as Claude Code takes it)
+	// branch: the command may be skipped at runtime.
 	branch bool
 }
 
@@ -210,7 +211,7 @@ func (w wrapper) shown(k string) string {
 	return ""
 }
 
-// model is the model it starts: --model wins over ANTHROPIC_MODEL, as in Claude Code.
+// model returns the fixed --model value and also checks ANTHROPIC_MODEL for Claude.
 func (w wrapper) model() string {
 	for i, a := range w.args {
 		if a == "--model" && i+1 < len(w.args) && !strings.ContainsAny(w.args[i+1], "$`") {
@@ -219,6 +220,9 @@ func (w wrapper) model() string {
 		if m, ok := strings.CutPrefix(a, "--model="); ok && !strings.ContainsAny(m, "$`") {
 			return m
 		}
+	}
+	if w.agent == agyAgent {
+		return ""
 	}
 	return w.shown("ANTHROPIC_MODEL")
 }
@@ -230,6 +234,50 @@ func forwardsArgs(args []string) bool {
 }
 
 func isScriptArgs(a string) bool { return a == "$@" || a == "${@}" || a == "$*" || a == "${*}" }
+
+// fixedAgyArgs accepts interactive options and optionally the script's forwarded arguments.
+func fixedAgyArgs(args []string, script bool) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--dangerously-skip-permissions" || script && isScriptArgs(arg) {
+			continue
+		}
+		flag, value, inline := strings.Cut(arg, "=")
+		switch flag {
+		case "--mode", "--model", "--effort", "--settings":
+		default:
+			return false
+		}
+		if !inline {
+			i++
+			if i == len(args) {
+				return false
+			}
+			value = args[i]
+		}
+		if value == "" || strings.HasPrefix(value, "-") || isScriptArgs(value) {
+			return false
+		}
+	}
+	return true
+}
+
+// finalAgyCall verifies that the candidate is a standalone final command and forwards each argument intact.
+// The line scanner alone cannot distinguish a quoted literal from an expansion or see a pipeline across lines.
+func finalAgyCall(text string, line int, segment string) bool {
+	tree, err := syntax.NewParser().Parse(strings.NewReader(text), "")
+	if err != nil || len(tree.Stmts) == 0 {
+		return false
+	}
+	stmt := tree.Stmts[len(tree.Stmts)-1]
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	if !ok || int(stmt.Pos().Line()) != line || stmt.Background || stmt.Coprocess || stmt.Negated || len(stmt.Redirs) != 0 {
+		return false
+	}
+	raw := text[stmt.Pos().Offset():call.End().Offset()]
+	return raw == segment &&
+		slices.ContainsFunc(call.Args, func(arg *syntax.Word) bool { return launcherQuotedParam(arg) == "@" })
+}
 
 // fixedClaudeArgs: claude's own arguments in a wrapper are flags and their values only. -p / --print, or a word that
 // is no flag's value (a prompt, a subcommand like `mcp add`), is a script that uses claude for something, no wrapper.
@@ -279,16 +327,16 @@ var (
 )
 
 // wrapperScript reads a script's first screen line by line as the shell would run it top to bottom: assignments and
-// exports (a value naming a variable the script set before gets its value), unset, then the first command that is
-// claude (by name or path, through exec / env / command), which must pass the script's arguments on and give claude
-// nothing but flags of its own, not as part of a pipeline. A line it cannot follow (a function, a group) is skipped,
-// and so is a here-document's text; a claude inside an if or a loop counts, marked as a branch.
+// exports, unset, then a command running Claude or Antigravity through exec, env or command. Both must pass the
+// script's arguments on and supply only options of their own. Claude can be inside a branch. Antigravity must be
+// the standalone final command.
 func wrapperScript(text string) (wrapper, bool) {
 	vars := map[string]string{}
 	exported := map[string]bool{}
 	depth := 0 // how many branches and loops the line is in
 	heredoc := ""
-	for _, line := range logicalLines(text) {
+	lines := logicalLines(text)
+	for li, line := range lines {
 		if heredoc != "" {
 			if strings.TrimLeft(strings.TrimSpace(line), "\t") == heredoc {
 				heredoc = ""
@@ -360,35 +408,33 @@ func wrapperScript(text string) (wrapper, bool) {
 					vars[k] = expand(v)
 				}
 			case cmd[0] == "exit" && !guarded:
-				return wrapper{}, false // the script ends before any claude
+				return wrapper{}, false // the script ends before it reaches an agent
 			default:
-				words := slices.Clone(cmd)
-				for i, w := range words { // /usr/bin/env claude: env in the command's place only
-					if shellcmd.AssignRe.MatchString(w) || w == "exec" || w == "command" || w == "noglob" || w == "nocorrect" || i > 0 && strings.HasPrefix(w, "-") {
-						continue
-					}
-					if filepath.Base(w) == "env" {
-						words[i] = "env"
-						continue
-					}
-					break
-				}
+				words := normalizeWrapperEnv(cmd)
 				front := map[string]string{}
 				i, reset := shellcmd.CommandEnvironment(words, front)
 				if i < 0 {
 					continue
 				}
-				if filepath.Base(words[i]) != "claude" {
+				agent := filepath.Base(words[i])
+				if agent != "claude" && agent != agyAgent {
 					if slices.Contains(words[:i], "exec") {
 						return wrapper{}, false // the script becomes something else here
 					}
 					continue
 				}
 				args := words[i+1:]
-				if !forwardsArgs(args) || !fixedClaudeArgs(args) || si > 0 && seps[si-1] == "|" || si < len(seps) && seps[si] == "|" {
-					return wrapper{}, false // a script that runs claude for its own ends, no wrapper
+				if agent == agyAgent {
+					if si != len(segs)-1 || !fixedAgyArgs(args, true) || !finalAgyCall(strings.Join(lines, "\n"), li+1, seg.Text) {
+						if slices.Contains(words[:i], "exec") {
+							return wrapper{}, false
+						}
+						continue
+					}
+				} else if !forwardsArgs(args) || !fixedClaudeArgs(args) || si > 0 && seps[si-1] == "|" || si < len(seps) && seps[si] == "|" {
+					return wrapper{}, false
 				}
-				w := wrapper{env: map[string]string{}, branch: guarded}
+				w := wrapper{agent: agent, env: map[string]string{}, branch: guarded}
 				if !reset {
 					for k := range exported {
 						if v, ok := vars[k]; ok {
@@ -402,12 +448,29 @@ func wrapperScript(text string) (wrapper, bool) {
 				for _, a := range args {
 					w.args = append(w.args, expand(a))
 				}
-				w.settings = settingsArg(w.args)
+				if agent == "claude" {
+					w.settings = settingsArg(w.args)
+				}
 				return w, true
 			}
 		}
 	}
 	return wrapper{}, false
+}
+
+// normalizeWrapperEnv recognizes an env executable by path in a command prefix.
+func normalizeWrapperEnv(cmd []string) []string {
+	words := slices.Clone(cmd)
+	for i, w := range words {
+		if shellcmd.AssignRe.MatchString(w) || w == "exec" || w == "command" || w == "noglob" || w == "nocorrect" || i > 0 && strings.HasPrefix(w, "-") {
+			continue
+		}
+		if filepath.Base(w) != "env" {
+			break
+		}
+		words[i] = "env"
+	}
+	return words
 }
 
 // separators are what joins each segment of line to the next: "|", "||", "&&", ";", "&" or "" (a new line); a
@@ -469,10 +532,10 @@ func (n *Node) scriptLauncher(ctx context.Context, name string) string {
 	return launcherCache.scripts[name]
 }
 
-// scriptProbe is the probe of a wrapper script, read from its text (see the top): claude, its arguments with args in
+// scriptProbe is the probe of a wrapper script, read from its text: the agent, its arguments with args in
 // place of the script's own, and the environment the script gives it. A value the text does not say (another
 // variable, a command's output) is left out rather than passed on as written: it would go to a gateway as a key. A
-// claude inside a branch is not seen: which one runs, the text cannot say.
+// command inside a branch is not seen: which one runs, the text cannot say.
 func scriptProbe(path string, args []string) (Probe, error) {
 	head, err := scriptHead(path)
 	if err != nil {
@@ -482,7 +545,7 @@ func scriptProbe(path string, args []string) (Probe, error) {
 	if !ok || w.branch {
 		return Probe{}, errProbeUnseen
 	}
-	p := Probe{Agent: "claude", Env: map[string]string{}}
+	p := Probe{Agent: w.agent, Env: map[string]string{}}
 	for _, a := range w.args {
 		if isScriptArgs(a) {
 			p.Args = append(p.Args, args...)
