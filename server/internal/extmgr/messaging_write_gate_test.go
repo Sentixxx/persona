@@ -15,6 +15,7 @@ func TestMessagingOutwardWrite(t *testing.T) {
 		want         bool
 	}{
 		{"POST", "/api/v1/messaging/lark/conversations/c/messages", true},
+		{"POST", "/api/v1/messaging/lark/conversations/c/outbound", true},
 		{"POST", "/api/v1/messaging/lark/conversations/c/attachments", true},
 		{"POST", "/api/v1/messaging/lark/messages/m/reactions", true},
 		{"POST", "/api/v1/messaging/lark/messages/m/actions/forward", true},
@@ -28,6 +29,7 @@ func TestMessagingOutwardWrite(t *testing.T) {
 		{"POST", "/api/v1/x/../lark/messages/m/replies", true},
 		{"POST", "/api/v1/./messaging/lark/conversations/c/messages", true},
 		{"GET", "/api/v1/messaging/lark/conversations/c/messages", false},
+		{"GET", "/api/v1/messaging/lark/conversations/c/senders", false},
 		{"HEAD", "/api/v1/lark/media/k", false},
 		{"OPTIONS", "/api/v1/lark/messages/m/replies", false},
 		{"POST", "/api/v1/messaging", false},
@@ -60,7 +62,7 @@ func TestRefuseMessagingWrite(t *testing.T) {
 		{"the user's phone", principal{ID: "phone", Role: roleFull}, false},
 	} {
 		for _, method := range []string{"POST", "GET"} {
-			for _, path := range []string{"/api/v1/messaging/lark/conversations/c/messages", "/api/v1/lark/messages/m/replies"} {
+			for _, path := range []string{"/api/v1/messaging/lark/conversations/c/messages", "/api/v1/messaging/lark/conversations/c/outbound", "/api/v1/lark/messages/m/replies"} {
 				r := httptest.NewRequest(method, path, strings.NewReader("{}"))
 				r = r.WithContext(withPrincipal(r.Context(), c.p))
 				w := httptest.NewRecorder()

@@ -56,9 +56,25 @@ func (st *outboundMemoryStore) ClaimSend(_ context.Context, id, _, _ string) (st
 	return before, nil
 }
 
+func (st *outboundMemoryStore) SendState(_ context.Context, id string) (string, error) {
+	st.auditMu.Lock()
+	defer st.auditMu.Unlock()
+	if st.claims == nil {
+		return "", nil
+	}
+	return st.claims[id], nil
+}
+
 func (st *outboundMemoryStore) SettleSend(_ context.Context, id, state string) error {
 	st.auditMu.Lock()
 	defer st.auditMu.Unlock()
+	if st.claims == nil {
+		st.claims = map[string]string{}
+	}
+	if state == "" {
+		delete(st.claims, id)
+		return nil
+	}
 	st.claims[id] = state
 	return nil
 }

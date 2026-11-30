@@ -147,7 +147,7 @@ func (s *Service) messageGrant(ctx context.Context, channel, target, scenario, i
 }
 
 type outboundApproval struct {
-	ID, Kind, Scenario, Identity, Machine, Session, Thread, EditedFrom, SelectedSender string
+	ID, Kind, Surface, Scenario, Identity, Machine, Session, Thread, EditedFrom, SelectedSender string
 }
 type outboundApprovalKey struct{}
 
@@ -166,11 +166,28 @@ type outboundAuditSettlementStore interface {
 	SetSentAsUserSettlement(context.Context, int64, string, string, string, map[string]string) error
 }
 
+type outboundSendStateStore interface {
+	SendState(context.Context, string) (string, error)
+}
+
+func (s *Service) userDirectSendState(ctx context.Context, sendID string) (string, error) {
+	if sendID == "" {
+		return "", nil
+	}
+	st, ok := s.store().(outboundSendStateStore)
+	if !ok {
+		return "", nil
+	}
+	return st.SendState(ctx, "inbox:"+sendID)
+}
+
 type outboundSendSettlement struct {
-	already      bool
-	messageRef   string
-	recallAction string
-	target       map[string]string
+	already          bool
+	messageRef       string
+	recallAction     string
+	target           map[string]string
+	auditOutcome     string
+	releaseSendClaim bool
 }
 
 func outboundAuditText(s string) string {
@@ -197,22 +214,44 @@ func (s *Service) auditedOutboundMessage(ctx context.Context, source, target, te
 		return false, errOutboundAuditUnrecorded
 	}
 	attempt := "outbound-audit:" + sendID
+	if a.Kind == "user_direct" {
+		// Share the exact sent_messages claim namespace with extmgr.sendInboxOnce
+		// so direct /reply retries switching between selected_sender=="" and
+		// selected_sender!="" cannot double-send after an uncertain outcome.
+		attempt = "inbox:" + sendID
+	}
 	state, err := st.ClaimSend(ctx, attempt, a.Machine, a.Session)
 	if err != nil {
 		return false, fmt.Errorf("%w: claim attempt: %w", errOutboundAuditUnrecorded, err)
 	}
 	if state != "" {
+		if a.Kind == "user_direct" {
+			if state == db.SendStateDelivered {
+				return true, nil
+			}
+			return false, unknownSuggestionReply()
+		}
 		return false, errOutboundAlreadyAttempted
 	}
 	marshal := func(v any) json.RawMessage { raw, _ := json.Marshal(v); return raw }
-	through := map[string]string{"kind": a.Kind, "authorization_id": a.ID, "scenario": a.Scenario, "outcome": "pending"}
-	if a.Kind == "card" {
-		through["interaction_id"] = a.ID
-		if a.SelectedSender != "" {
-			through["selected_sender"] = a.SelectedSender
+	var through map[string]string
+	if a.Kind == "user_direct" {
+		through = map[string]string{
+			"kind":            "user_direct",
+			"surface":         a.Surface,
+			"selected_sender": a.SelectedSender,
+			"outcome":         "pending",
 		}
-		if editedFrom := outboundAuditText(a.EditedFrom); editedFrom != "" {
-			through["edited_from"] = editedFrom
+	} else {
+		through = map[string]string{"kind": a.Kind, "authorization_id": a.ID, "scenario": a.Scenario, "outcome": "pending"}
+		if a.Kind == "card" {
+			through["interaction_id"] = a.ID
+			if a.SelectedSender != "" {
+				through["selected_sender"] = a.SelectedSender
+			}
+			if editedFrom := outboundAuditText(a.EditedFrom); editedFrom != "" {
+				through["edited_from"] = editedFrom
+			}
 		}
 	}
 	targetMeta := map[string]string{"chat": target, "identity": a.Identity}
@@ -229,7 +268,9 @@ func (s *Service) auditedOutboundMessage(ctx context.Context, source, target, te
 		Origin:     marshal(map[string]string{"machine_id": a.Machine, "session_id": a.Session}),
 		LetThrough: marshal(through)})
 	if err != nil {
-		_ = st.SettleSend(ctx, attempt, "") // no transport call happened
+		relCtx, relCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		_ = st.SettleSend(relCtx, attempt, "") // no transport call happened
+		relCancel()
 		return false, fmt.Errorf("%w: %w", errOutboundAuditUnrecorded, err)
 	}
 	settled, err := send()
@@ -239,6 +280,9 @@ func (s *Service) auditedOutboundMessage(ctx context.Context, source, target, te
 	var targetMerge map[string]string
 	if err != nil {
 		outcome = "failed_or_unknown"
+		if settled.auditOutcome != "" {
+			outcome = settled.auditOutcome
+		}
 	} else {
 		if settled.already {
 			outcome = "already_delivered"
@@ -258,13 +302,26 @@ func (s *Service) auditedOutboundMessage(ctx context.Context, source, target, te
 		saveErr = st.SetSentAsUserOutcome(saveCtx, id, outcome)
 	}
 	if saveErr != nil {
+		_ = st.SettleSend(saveCtx, attempt, db.SendStateUnknown)
+		if a.Kind == "user_direct" {
+			s.logf("outbound audit %d settlement failed: %v", id, saveErr)
+			return false, unknownSuggestionReply()
+		}
 		return false, fmt.Errorf("delivery may have occurred; audit %d is pending; inspect before retrying: %w", id, saveErr)
 	}
 	state = db.SendStateDelivered
 	if err != nil {
-		state = db.SendStateUnknown // even a known failure needs a deliberate, manual retry
+		if a.Kind == "user_direct" && settled.releaseSendClaim {
+			state = ""
+		} else {
+			state = db.SendStateUnknown // even a known failure needs a deliberate, manual retry
+		}
 	}
 	if settleErr := st.SettleSend(saveCtx, attempt, state); settleErr != nil {
+		if a.Kind == "user_direct" {
+			s.logf("outbound send %s settle failed (audit %d): %v", attempt, id, settleErr)
+			return false, unknownSuggestionReply()
+		}
 		return false, fmt.Errorf("delivery may have occurred; inspect audit %d before retrying: %w", id, settleErr)
 	}
 	return settled.already, err

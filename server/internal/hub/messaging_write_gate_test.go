@@ -20,6 +20,7 @@ func TestMessagingOutwardWriteRoutes(t *testing.T) {
 		want         bool
 	}{
 		{"POST", "/api/v1/messaging/lark/conversations/c/messages", true},
+		{"POST", "/api/v1/messaging/lark/conversations/c/outbound", true},
 		{"POST", "/api/v1/messaging/lark/conversations/c/attachments", true},
 		{"POST", "/api/v1/messaging/lark/messages/m/reactions", true},
 		{"POST", "/api/v1/messaging/lark/documents/comments", true},
@@ -32,6 +33,7 @@ func TestMessagingOutwardWriteRoutes(t *testing.T) {
 		{"POST", "/api/v1//lark/messages/m/replies", true},
 		{"POST", "/api/v1/x/../messaging/lark/conversations/c/messages", true},
 		{"GET", "/api/v1/messaging/lark/conversations/c/messages", false},
+		{"GET", "/api/v1/messaging/lark/conversations/c/senders", false},
 		{"GET", "/api/v1/lark/status", false},
 		{"HEAD", "/api/v1/lark/media/k", false},
 		{"OPTIONS", "/api/v1/messaging/lark/conversations/c/messages", false},
@@ -100,6 +102,7 @@ func TestMessagingWriteGate(t *testing.T) {
 	}
 	writes := []struct{ method, path string }{
 		{"POST", "/api/v1/messaging/lark/conversations/c1/messages"},
+		{"POST", "/api/v1/messaging/lark/conversations/c1/outbound"},
 		{"POST", "/api/v1/messaging/lark/conversations/c1/attachments"},
 		{"POST", "/api/v1/messaging/lark/messages/m1/reactions"},
 		{"POST", "/api/v1/messaging/lark/documents/comments/t1/replies"},
@@ -127,7 +130,7 @@ func TestMessagingWriteGate(t *testing.T) {
 	}
 
 	// Reads are not this gate's: the hub's token and the phone read the chats as before.
-	for _, path := range []string{"/api/v1/messaging", "/api/v1/messaging/lark/conversations", "/api/v1/messaging/lark/conversations/c1/messages", "/api/v1/lark/status", "/api/v1/lark/media/k"} {
+	for _, path := range []string{"/api/v1/messaging", "/api/v1/messaging/lark/conversations", "/api/v1/messaging/lark/conversations/c1/messages", "/api/v1/messaging/lark/conversations/c1/senders", "/api/v1/lark/status", "/api/v1/lark/media/k"} {
 		passed("the hub's token reads "+path, do("GET", path, "synthetic-master"))
 		passed("the phone reads "+path, do("GET", path, "synthetic-phone"))
 	}

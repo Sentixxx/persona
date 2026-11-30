@@ -432,14 +432,27 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 				if entries[i].canonical != "" || hasResolved {
 					continue
 				}
+				phase2ReplyTo := a.ReplyTo
+				if phase2ReplyTo != "" {
+					phase2ReplyTo = "cross-channel-reply"
+				}
 				pr2, perr2 := entries[i].sender.PrepareOutbound(prepCtx, connectorwire.OutboundPrepare{
 					Channel: channel, Target: canonical, Text: a.Text, Mentions: a.Mentions,
+					ReplyTo: phase2ReplyTo, ReplyInThread: a.ReplyInThread, SourceAccount: a.SourceAccount,
 				})
 				if perr2 != nil || !pr2.Supported {
 					continue
 				}
 				var opts2 []assistantwire.InboxOutboundOption
 				for _, opt := range pr2.Options {
+					disabled := opt.Disabled
+					unavail := opt.UnavailableReason
+					hint := opt.Hint
+					if a.ReplyInThread && !disabled {
+						disabled = true
+						unavail = "cannot reply inside the original thread across channels"
+						hint = ""
+					}
 					opts2 = append(opts2, assistantwire.InboxOutboundOption{
 						Key:               proto.SenderKey(entries[i].conn.ID() + ":" + opt.OptionKey),
 						Connector:         entries[i].conn.ID(),
@@ -451,9 +464,9 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 						DispatchTarget:    canonical,
 						ResolvedTarget:    opt.ResolvedTarget,
 						ResolvedName:      opt.ResolvedName,
-						Disabled:          opt.Disabled,
-						UnavailableReason: opt.UnavailableReason,
-						Hint:              opt.Hint,
+						Disabled:          disabled,
+						UnavailableReason: unavail,
+						Hint:              hint,
 					})
 				}
 				entries[i].options = opts2
@@ -487,6 +500,8 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 			ResolvedTarget: a.ResolvedTarget,
 			Text:           a.Text,
 			Mentions:       a.Mentions,
+			ReplyTo:        a.ReplyTo,
+			ReplyInThread:  a.ReplyInThread,
 		})
 		if serr != nil {
 			out = assistantwire.InboxOutboundSendResult{

@@ -11,10 +11,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var errNoInboxItem = i18n.ErrEnglish("inbox-errors.no_item")
@@ -37,6 +39,7 @@ func (s *Service) inboxRoutes() {
 	s.inboxMergeRoutes()
 	s.inboxTodoRoutes()
 	s.inboxSuggestionRoutes()
+	s.inboxSendersRoutes()
 	s.inboxRetryRoutes()
 	s.inboxHandoffRoutes()
 	s.inboxHistoryRoutes()
@@ -156,13 +159,14 @@ func (s *Service) inboxRoutes() {
 			return
 		}
 		var in struct {
-			Text            string      `json:"text"`
-			Changes         []DocChange `json:"changes"` // documents: status moves to make with the reply
-			ClientID        string      `json:"client_id"`
-			ExpectedUID     *uint32     `json:"expected_uid"`
-			ExpectedVersion *string     `json:"expected_version"`
-			ExpectedSender  string      `json:"expected_sender_identity"`
-			Card            string      `json:"card"` // the message card it is sent from (sendFromCard)
+			Text            string          `json:"text"`
+			Changes         []DocChange     `json:"changes"` // documents: status moves to make with the reply
+			ClientID        string          `json:"client_id"`
+			ExpectedUID     *uint32         `json:"expected_uid"`
+			ExpectedVersion *string         `json:"expected_version"`
+			ExpectedSender  string          `json:"expected_sender_identity"`
+			SelectedSender  proto.SenderKey `json:"selected_sender,omitempty"`
+			Card            string          `json:"card"` // the message card it is sent from (sendFromCard)
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Text) == "" && len(in.Changes) == 0 {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.text_required"))
@@ -170,8 +174,23 @@ func (s *Service) inboxRoutes() {
 		}
 		if !fullRole(r) {
 			// Posted as the user, a "/agent …" comes back as their request and starts an agent (docs/extensions/lark-agent.md).
-			if len(in.Changes) > 0 || assistantwire.AsksAgent(in.Text) {
+			if len(in.Changes) > 0 || assistantwire.AsksAgent(in.Text) || in.SelectedSender != "" {
 				apierr.Write(w, http.StatusForbidden, i18n.ErrEnglish("inbox-errors.reply_text_only"))
+				return
+			}
+		}
+		if in.SelectedSender != "" {
+			if !ownFullDevice(r) {
+				apierr.Write(w, http.StatusForbidden, i18n.ErrEnglish("inbox-errors.reply_text_only"))
+				return
+			}
+			if len(in.Changes) > 0 || !validSelectedSenderKey(in.SelectedSender) || !utf8.ValidString(in.Text) || len(strings.TrimSpace(in.Text)) > maxOutboundMessageBytes {
+				apierr.WriteBody(w, http.StatusBadRequest, map[string]any{
+					"code":      "invalid_sender_selection",
+					"error":     i18n.T(i18n.OfWriter(w), "assistant-outbound.invalid_sender_selection"),
+					"retryable": false,
+					"delivered": "none",
+				})
 				return
 			}
 		}
@@ -182,6 +201,13 @@ func (s *Service) inboxRoutes() {
 				return
 			}
 			ctx = context.WithValue(ctx, inboxExpectedSenderKey{}, in.ExpectedSender)
+		}
+		if in.SelectedSender != "" {
+			surface := inboxSurfaceReply
+			if in.Card != "" {
+				surface = inboxSurfaceTaskDraft
+			}
+			ctx = withInboxSelectedSender(ctx, in.SelectedSender, surface)
 		}
 		send := func() (InboxItem, error) {
 			return s.replyInboxCheckedRole(ctx, r.PathValue("id"), strings.TrimSpace(in.Text), in.ClientID, in.Card != "", fullRole(r), in.ExpectedUID, in.ExpectedVersion, in.Changes...)
@@ -194,6 +220,8 @@ func (s *Service) inboxRoutes() {
 			it, err = send()
 		}
 		switch {
+		case errors.Is(err, errInboxInvalidSender):
+			apierr.WriteBody(w, http.StatusBadRequest, map[string]any{"code": "invalid_sender_selection", "error": i18n.T(i18n.OfWriter(w), "assistant-outbound.invalid_sender_selection"), "retryable": false, "delivered": "none"})
 		case errors.Is(err, errInboxSenderChanged):
 			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "outbound_sender_changed", "error": i18n.T(i18n.OfWriter(w), "assistant-outbound.scope_changed"), "retryable": false, "delivered": "none"})
 		case errors.Is(err, errMailReplyTargetChanged):

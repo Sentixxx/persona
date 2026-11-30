@@ -24,11 +24,23 @@ import (
 // The inbox's routes while the manager is away: 503 assistant_offline.
 func TestInboxRoutesWithoutTheManager(t *testing.T) {
 	h := newTestHub(t)
+	store := newPairStore()
+	h.store = store
+	if err := store.CreateDeviceToken(t.Context(), db.DeviceToken{ID: "dev_phone", Name: "Phone", Role: roleFull}, hashToken("synthetic-phone")); err != nil {
+		t.Fatal(err)
+	}
 	mux := h.routes()
 	for _, path := range []string{"/api/v1/inbox", "/api/v1/inbox/x", "/api/v1/inbox/mutes"} {
 		if code, out := call(t, mux, "GET", path, h.cfg.Token, ""); code != http.StatusServiceUnavailable || out["code"] != "assistant_offline" {
 			t.Fatalf("%s without the manager: %d %v", path, code, out)
 		}
+	}
+	// GET /api/v1/inbox/{id}/senders requires a registered full user device: master token gets 403, phone gets 503 offline.
+	if code, out := call(t, mux, "GET", "/api/v1/inbox/x/senders", h.cfg.Token, ""); code != http.StatusForbidden || out["code"] != codeMessagingWriteNeedsDevice {
+		t.Fatalf("/api/v1/inbox/x/senders with master token: %d %v", code, out)
+	}
+	if code, out := call(t, mux, "GET", "/api/v1/inbox/x/senders", "synthetic-phone", ""); code != http.StatusServiceUnavailable || out["code"] != "assistant_offline" {
+		t.Fatalf("/api/v1/inbox/x/senders with phone without manager: %d %v", code, out)
 	}
 	for _, path := range []string{"/api/v1/inbox/refresh", "/api/v1/inbox/x/reply", "/api/v1/inbox/x/retry", "/api/v1/inbox/x/suggestion", "/api/v1/inbox/x/handoff", "/api/v1/inbox/done", "/api/v1/translate", "/api/v1/translate/message"} {
 		if code, out := call(t, mux, "POST", path, h.cfg.Token, `{"text":"好的"}`); code != http.StatusServiceUnavailable || out["code"] != "assistant_offline" {
@@ -145,13 +157,72 @@ func TestInboxReplyFromTheWatchIsTextOnly(t *testing.T) {
 		api.ServeHTTP(w, r)
 		return w.Code
 	}
-	for _, body := range []string{`{"text":"/agent 看看构建"}`, `{"text":"好","changes":[{"ref":"r1","field":"状态","value":"完成"}]}`} {
+	for _, body := range []string{`{"text":"/agent 看看构建"}`, `{"text":"好","changes":[{"ref":"r1","field":"状态","value":"完成"}]}`, `{"text":"好的","selected_sender":"larkcli:bot"}`, `{"text":"好的","selected_sender":"   "}`} {
 		if code := reply(body); code != http.StatusForbidden || relayed.Load() != 0 {
 			t.Fatalf("%s from the watch: %d, %d relayed", body, code, relayed.Load())
 		}
 	}
 	if code := reply(`{"text":"好的"}`); code != http.StatusOK || relayed.Load() != 1 {
 		t.Fatalf("a text reply from the watch: %d, %d relayed", code, relayed.Load())
+	}
+}
+
+// GET /api/v1/inbox/{id}/senders and any non-empty selected_sender on inbox
+// /reply or /suggestion are held strictly to the user's own registered full
+// devices: hub master token, unredeemed pairing code (jp_...), and answer-only
+// devices are refused 403 before reaching the manager.
+func TestInboxSelectedSenderRequiresRegisteredUserDevice(t *testing.T) {
+	h := newTestHub(t)
+	store := newPairStore()
+	h.store = store
+	h.cfg.Token = "synthetic-master"
+	ctx := t.Context()
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: "dev_phone", Name: "Phone", Role: roleFull}, hashToken("synthetic-phone")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: "dev_watch", Name: "Watch", Role: roleAnswer}, hashToken("synthetic-watch")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreatePairToken(ctx, hashToken("jp_synthetic-pair"), time.Now().Add(time.Hour), ""); err != nil {
+		t.Fatal(err)
+	}
+	fm, _ := connectInboxManager(t, h)
+	var relayed atomic.Int32
+	fm.mu.Lock()
+	fm.http = func(context.Context, assistantwire.HTTPRequest) (any, error) {
+		relayed.Add(1)
+		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"id":"x","options":[]}`)}, nil
+	}
+	fm.mu.Unlock()
+	mux := h.routes()
+
+	blocked := []struct {
+		name, method, path, body string
+	}{
+		{"senders", "GET", "/api/v1/inbox/x/senders", ""},
+		{"reply with selected_sender", "POST", "/api/v1/inbox/x/reply", `{"text":"ok","selected_sender":"larkcli:user"}`},
+		{"reply with whitespace selected_sender", "POST", "/api/v1/inbox/x/reply", `{"text":"ok","selected_sender":"   "}`},
+		{"suggestion with selected_sender", "POST", "/api/v1/inbox/x/suggestion", `{"version":1,"action":"confirm","selected_sender":"larkcli:user"}`},
+		{"suggestion with whitespace selected_sender", "POST", "/api/v1/inbox/x/suggestion", `{"version":1,"action":"confirm","selected_sender":"   "}`},
+	}
+	for _, tc := range blocked {
+		for _, tok := range []struct{ label, val string }{
+			{"master", "synthetic-master"},
+			{"pair", "jp_synthetic-pair"},
+			{"watch", "synthetic-watch"},
+		} {
+			before := relayed.Load()
+			code, out := call(t, mux, tc.method, tc.path, tok.val, tc.body)
+			if code != http.StatusForbidden || relayed.Load() != before {
+				t.Fatalf("%s (%s): got %d %v relayed=%d, want 403 and no relay", tc.name, tok.label, code, out, relayed.Load()-before)
+			}
+		}
+		// Registered full device passes cleanly.
+		before := relayed.Load()
+		code, out := call(t, mux, tc.method, tc.path, "synthetic-phone", tc.body)
+		if code != http.StatusOK || relayed.Load() != before+1 {
+			t.Fatalf("%s (phone): got %d %v relayed=%d, want 200 and 1 relay", tc.name, code, out, relayed.Load()-before)
+		}
 	}
 }
 

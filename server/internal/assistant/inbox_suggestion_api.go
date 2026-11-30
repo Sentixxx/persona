@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ---- POST /api/v1/inbox/{id}/suggestion ----
@@ -33,8 +34,9 @@ type suggestionReq struct {
 	// selection; a non-nil empty slice explicitly deselects every stored move.
 	Changes *[]DocChange `json:"changes,omitempty"`
 	// Due is a to-do suggestion's due time as the user left it (a day or a moment, "" none); absent keeps the suggestion's.
-	Due      *string `json:"due"`
-	ClientID string  `json:"client_id"`
+	Due            *string         `json:"due"`
+	ClientID       string          `json:"client_id"`
+	SelectedSender proto.SenderKey `json:"selected_sender,omitempty"`
 }
 
 var (
@@ -63,6 +65,10 @@ func (s *Service) inboxSuggestionRoutes() {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.suggestion_action"))
 			return
 		}
+		if in.SelectedSender != "" && !ownFullDevice(r) {
+			apierr.Write(w, http.StatusForbidden, errAnswerOnly)
+			return
+		}
 		it, err := s.actOnSuggestion(r.Context(), r.PathValue("id"), in, fullRole(r))
 		l := i18n.OfWriter(w)
 		switch {
@@ -72,6 +78,18 @@ func (s *Service) inboxSuggestionRoutes() {
 			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "suggestion_stale", "error": i18n.T(l, "assistant-inbox.suggestion_stale"), "item": it})
 		case errors.Is(err, errInboxItemDone):
 			apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "inbox_item_done", "error": i18n.T(l, "assistant-inbox.item_done"), "retryable": false, "delivered": "none"})
+		case errors.Is(err, errInboxInvalidSender):
+			body := map[string]any{"code": "invalid_sender_selection", "error": i18n.T(l, "assistant-outbound.invalid_sender_selection"), "retryable": false, "delivered": "none"}
+			if it.ID != "" {
+				body["item"] = it
+			}
+			apierr.WriteBody(w, http.StatusBadRequest, body)
+		case errors.Is(err, errInboxSenderChanged):
+			body := map[string]any{"code": "outbound_sender_changed", "error": i18n.T(l, "assistant-outbound.scope_changed"), "retryable": false, "delivered": "none"}
+			if it.ID != "" {
+				body["item"] = it
+			}
+			apierr.WriteBody(w, http.StatusConflict, body)
 		case errors.Is(err, errAnswerOnly):
 			apierr.Write(w, http.StatusForbidden, err)
 		case errors.Is(err, errMailReplyTargetChanged):
@@ -94,6 +112,14 @@ func (s *Service) inboxSuggestionRoutes() {
 // instruction at version 0 is also accepted when no suggestion is current. full is false for an answer-only device
 // (the watch): it may only confirm a reply or a conclusion, as text.
 func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionReq, full bool) (InboxItem, error) {
+	if in.SelectedSender != "" {
+		if !full {
+			return InboxItem{}, errAnswerOnly
+		}
+		if in.Action != suggestConfirm || !validSelectedSenderKey(in.SelectedSender) {
+			return InboxItem{}, errInboxInvalidSender
+		}
+	}
 	inboxCfg := s.inboxConfig(ctx)
 	var preVeto *InboxReplyPolicySnapshot
 	var vetoErr error
@@ -115,6 +141,18 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 					out := it.listed()
 					b.mu.Unlock()
 					return out, errInboxNotPersisted
+				}
+			}
+			if in.SelectedSender != "" && g != nil && g.Version == in.Version {
+				if g.Kind != SuggestReply || g.Handback || len(g.Changes) > 0 || (in.Changes != nil && len(*in.Changes) > 0) {
+					out := it.listed()
+					b.mu.Unlock()
+					return out, errInboxInvalidSender
+				}
+				if _, eligible := extractInboxOutboundSpec(it); !eligible {
+					out := it.listed()
+					b.mu.Unlock()
+					return out, errInboxInvalidSender
 				}
 			}
 			policyReply = g != nil && g.Kind == SuggestReply && !g.Handback && g.Version == in.Version
@@ -304,6 +342,11 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 	}
 	if g != nil && g.Kind == SuggestReply && in.Action == suggestConfirm && !g.Handback {
 		return s.confirmSuggestionReplyLocked(ctx, it, g, in, inboxCfg.ReplyPolicy, policy, preVeto, vetoErr)
+	}
+	if in.SelectedSender != "" {
+		out := it.listed()
+		b.mu.Unlock()
+		return out, errInboxInvalidSender
 	}
 	ownerPromise := it.Connector != nil && it.Connector.OwnerPromise != nil
 	if ownerPromise && g != nil && g.Kind == SuggestTodo && in.Action == suggestReject {

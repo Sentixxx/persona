@@ -35,6 +35,17 @@ func (d *DB) ClaimSend(ctx context.Context, id, machine, session string) (string
 	return state, err
 }
 
+// SendState returns the persisted state of a send receipt without creating one,
+// or "" when no receipt exists for id.
+func (d *DB) SendState(ctx context.Context, id string) (string, error) {
+	var state string
+	err := d.pool.QueryRow(ctx, `SELECT state FROM sent_messages WHERE client_msg_id = $1`, id).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return state, err
+}
+
 // SettleSend records how a send ended; "" forgets it (nothing was typed: a retry may send it).
 func (d *DB) SettleSend(ctx context.Context, id, state string) error {
 	if state == "" {

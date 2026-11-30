@@ -523,19 +523,19 @@ func sanitizeOutboundOptionKey(raw string) string {
 }
 
 func sanitizeOutboundReplyTo(raw string) string {
-	return sanitizeOutboundNoSpaceToken(raw, maxOutboundReplyToBytes)
+	return sanitizeOutboundPathSafeToken(raw, maxOutboundReplyToBytes)
 }
 
 func sanitizeOutboundSourceAccount(raw string) string {
-	return sanitizeOutboundNoSpaceToken(raw, maxOutboundSourceAccountBytes)
+	return sanitizeOutboundPathSafeToken(raw, maxOutboundSourceAccountBytes)
 }
 
-// sanitizeOutboundCanonicalTarget strictly validates conversation targets and
-// plugin-supplied canonical_target values, rejecting control/whitespace/BiDi
-// characters, path separators, dot-dot traversal, and URL query/fragment/
-// percent delimiters.
-func sanitizeOutboundCanonicalTarget(raw string) string {
-	val := sanitizeOutboundNoSpaceToken(raw, maxOutboundTargetBytes)
+// sanitizeOutboundPathSafeToken strictly validates identifier tokens that may
+// enter URL paths, query strings, or connector dispatch targets, rejecting
+// control/whitespace/BiDi/Cf characters, path separators, dot/dot-dot traversal,
+// and URL query/fragment/percent delimiters.
+func sanitizeOutboundPathSafeToken(raw string, maxBytes int) string {
+	val := sanitizeOutboundNoSpaceToken(raw, maxBytes)
 	if val == "" || val == "." || strings.Contains(val, "..") {
 		return ""
 	}
@@ -546,6 +546,14 @@ func sanitizeOutboundCanonicalTarget(raw string) string {
 		}
 	}
 	return val
+}
+
+// sanitizeOutboundCanonicalTarget strictly validates conversation targets and
+// plugin-supplied canonical_target values, rejecting control/whitespace/BiDi
+// characters, path separators, dot-dot traversal, and URL query/fragment/
+// percent delimiters.
+func sanitizeOutboundCanonicalTarget(raw string) string {
+	return sanitizeOutboundPathSafeToken(raw, maxOutboundTargetBytes)
 }
 
 // sanitizeOutboundRecallAction enforces a strict non-gate action token

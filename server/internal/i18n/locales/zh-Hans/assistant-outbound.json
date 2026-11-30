@@ -39,5 +39,8 @@
   "larkcli_cross_channel_thread_unsupported": "lark-cli 无法跨渠道回复到该消息所在的原话题。",
   "larkcli_cross_channel_reply_as_new": "将作为会话内的新消息发送，不会引用原消息。",
   "larkcli_chat_excluded": "该会话受私密会话可见性规则限制，无法通过 lark-cli 发送。",
-  "larkcli_reply_target_mismatch": "要回复的原消息不属于当前选中的会话。"
+  "larkcli_reply_target_mismatch": "要回复的原消息不属于当前选中的会话。",
+  "invalid_sender_selection": "所选发送方式无效或当前不可用，未发送消息。",
+  "outbound_send_refused": "所选发送方式拒绝发送这条消息，未发送。",
+  "outbound_send_unavailable": "所选发送方式当前不可用，未发送。"
 }

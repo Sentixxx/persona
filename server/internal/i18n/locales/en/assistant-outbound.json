@@ -39,5 +39,8 @@
   "larkcli_cross_channel_thread_unsupported": "lark-cli cannot reply inside the original thread for this message.",
   "larkcli_cross_channel_reply_as_new": "Will post as a new message in this chat without quoting the original message.",
   "larkcli_chat_excluded": "This chat is excluded by private-chat visibility settings.",
-  "larkcli_reply_target_mismatch": "The replied-to message does not belong to the selected chat."
+  "larkcli_reply_target_mismatch": "The replied-to message does not belong to the selected chat.",
+  "invalid_sender_selection": "The selected sender is invalid or unavailable. Nothing was sent.",
+  "outbound_send_refused": "The selected sender refused to send this message. Nothing was sent.",
+  "outbound_send_unavailable": "The selected sender is unavailable right now. Nothing was sent."
 }

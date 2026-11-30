@@ -26,6 +26,7 @@ var InboxRoutes = []string{
 	"GET /api/v1/inbox/done",
 	"GET /api/v1/inbox/done/days",
 	"GET /api/v1/inbox/{id}",
+	"GET /api/v1/inbox/{id}/senders",
 	"POST /api/v1/inbox/{id}/done",
 	"POST /api/v1/inbox/{id}/draft",
 	"POST /api/v1/inbox/{id}/reply",
@@ -223,6 +224,15 @@ type InboxOutboundOption struct {
 // options aggregated across enabled CapOutboundSend connectors.
 type InboxOutboundPrepareResult struct {
 	Options []InboxOutboundOption `json:"options,omitempty"`
+}
+
+// InboxSendersResponse is the strongly-typed response for
+// GET /api/v1/inbox/{id}/senders: the sanitized outbound sender choices for an
+// IM inbox item (empty for non-IM or non-replyable items) and the server-chosen
+// default sender key, if any.
+type InboxSendersResponse struct {
+	Options       []proto.SenderOption `json:"options"`
+	DefaultSender proto.SenderKey      `json:"default_sender,omitempty"`
 }
 
 // InboxOutboundSendParams dispatches an owner-approved outbound message to a

@@ -149,6 +149,8 @@ func (h *Manager) messagingRoutes(api *http.ServeMux) {
 		}
 		writeJSON(w, wire.MessagingSources{Sources: sources})
 	})
+	api.HandleFunc("GET /api/v1/messaging/{source}/conversations/{id}/senders", h.serveMessagingSenders)
+	api.HandleFunc("POST /api/v1/messaging/{source}/conversations/{id}/outbound", h.serveMessagingOutbound)
 	api.HandleFunc("/api/v1/messaging/{source}/{rest...}", h.serveMessaging)
 }
 
