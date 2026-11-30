@@ -500,10 +500,18 @@ func TestSideSupervisorRetriesItsFailedStart(t *testing.T) {
 	f.inbox = newFakeInbox()
 	f.known["side1"], f.known["side2"] = true, true
 	f.mu.Unlock()
+	// The manager's own device layer answers for these sessions and reads "assistant conversation" from the working
+	// directory, as it does for real ones: without it side1 is a listed session that is not an assistant conversation,
+	// and its digests wait for a handover (sideDigestWaits).
+	server, ok := s.fleetMachine("server")
+	if !ok {
+		t.Fatal("the hub machine is not in the device layer")
+	}
+	cwd := server.assistantCwd()
 	conversations := []proto.Session{
-		{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		{SessionID: "side1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		{SessionID: "side2", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "conv1", MachineID: "server", Assistant: true, Cwd: cwd, Status: proto.StatusIdle},
+		{SessionID: "side1", MachineID: "server", Assistant: true, Cwd: cwd, Status: proto.StatusIdle},
+		{SessionID: "side2", MachineID: "server", Assistant: true, Cwd: cwd, Status: proto.StatusIdle},
 	}
 	f.setSessions("server", conversations...)
 	d.setSessions("server", conversations)

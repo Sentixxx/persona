@@ -1277,3 +1277,20 @@ response body. The line is written for every purpose, so Agent naming's failed c
 which its failure logs promise never to show (#7337), and its two tests went red on every run (#18514). A log line
 shared by every purpose has to keep the strictest of their rules: an HTTP failure is logged as its status and the
 gateway's error code (`ai.LogReason`), and a code that is not a short identifier is left out too.
+
+## A status read for a handover is not a routing fact (#18782)
+
+`sideConversationStatus` says a side conversation is "gone" when the machine's session list is complete and does
+not have it. That inference is enough to hand its tasks over to main, and #18661 reused the same status to hold
+supervision digests until the handover (`sideDigestWaits`). Holding on the inference took the queue away from two
+paths that exist for exactly that conversation: the 30-minute escalation of a supervisor missing from the list
+(#14937) read the held target as a reassignment and never fired, and with no main conversation set the digest waited
+for a handover that cannot run. Eight tests on main said so, but the change had only run its own. A digest waits only
+on what is known about the conversation (Inbox origin, archived, deleted, no longer an assistant conversation, an
+unreadable origin book); absence from a list keeps the routing it had. When a predicate gains a second caller, list
+which of its answers are facts and which are inferences, and run the whole package: `go test ./internal/assistant/`
+catches what a focused set cannot.
+
+One of the eight was the fixture gap of "A node's own session rows never carry the assistant mark" above: its side
+conversations had no `Cwd`, so the manager's own device layer read them as listed but not assistant conversations,
+which the hold rightly waits on. Give such sessions `fleetMachine.assistantCwd`.
