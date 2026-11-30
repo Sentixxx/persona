@@ -43,6 +43,7 @@ module glasses
 module code-viewer
 module alarms
 module briefing
+module session-tree
 
 # Module roots: each directory below them is the module of that name.
 go server/internal/modules/*/... *
