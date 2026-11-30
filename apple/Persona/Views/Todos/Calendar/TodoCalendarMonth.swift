@@ -29,8 +29,9 @@ struct TodoCalendarMonth: View {
     /// Changed by Today: back to this month.
     var refocus = 0
     var open: (CalendarEntry) -> Void
-    /// A day tapped: its day level, or in the list style the day picked.
-    var pickDay: (Date) -> Void
+    /// A day tapped: its day level, zooming out of the place tapped (a fraction of the months' frame), or in the list
+    /// style the day picked.
+    var pickDay: (Date, UnitPoint) -> Void
     /// The month in sight changed (the level above's Back names its year).
     var shown: (Date) -> Void
     var tick: ((CalendarEntry) -> Void)? = nil
@@ -52,7 +53,13 @@ struct TodoCalendarMonth: View {
     private static let space = "todo.calendar.month"
     private static let content = "todo.calendar.monthContent"
 
-    private var cell: CGFloat { style == .stacked ? Theme.CalendarGrid.monthCell : Theme.CalendarGrid.monthCellCompact }
+    /// A week's height, taller with the text (#18857).
+    @ScaledMetric(relativeTo: .caption) private var stackedCell = Theme.CalendarGrid.monthCell
+    @ScaledMetric(relativeTo: .caption) private var compactCell = Theme.CalendarGrid.monthCellCompact
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The style drawn: Stacked's lines give way to dots once the text is too large for them in a day (#18857).
+    private var drawn: TodoCalendarMonthStyle { style == .stacked && typeSize >= .xxLarge ? .compact : style }
+    private var cell: CGFloat { drawn == .stacked ? stackedCell : compactCell }
 
     private func monthStart(_ date: Date) -> Date { calendar.dateInterval(of: .month, for: date)?.start ?? date }
 
@@ -114,6 +121,7 @@ struct TodoCalendarMonth: View {
             }
         }
         .coordinateSpace(.named(Self.space))
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { drops.size = $0 }
         // another month asked for from outside (an iPad's previous / next, a day picked in another month): to it,
         // the list centred on it again when it lies past the months listed
         .onChange(of: monthStart(anchor)) { _, month in
@@ -200,7 +208,7 @@ struct TodoCalendarMonth: View {
             // today in its red disc; in the list style the picked day in its own (today's then red figures)
             CalendarDayFigure(day: day, picked: listed || (style != .list && calendar.isDateInToday(day)), size: Theme.Size.wellS)
                 .frame(maxWidth: .infinity, alignment: wide ? .leading : .center)
-            if style == .stacked {
+            if drawn == .stacked {
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                     if let ghost {
                         CalendarMonthLine(entry: ghost, showsTime: wide)
@@ -225,8 +233,11 @@ struct TodoCalendarMonth: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(ghost != nil ? Theme.accent.opacity(Theme.CalendarGrid.tint) : .clear)
         .contentShape(.rect)
-        .onTapGesture { pickDay(day) }
-        .modifier(MonthDayAccess(wide: wide && style == .stacked, label: day.formatted(date: .complete, time: .omitted),
+        .onTapGesture(coordinateSpace: .named(Self.space)) { p in
+            let size = drops.size
+            pickDay(day, size.width > 0 && size.height > 0 ? UnitPoint(x: p.x / size.width, y: p.y / size.height) : .center)
+        }
+        .modifier(MonthDayAccess(wide: wide && drawn == .stacked, label: day.formatted(date: .complete, time: .omitted),
                                  count: mine.filter { !$0.done }.count))
         .accessibilityAddTraits(listed ? .isSelected : [])
         .accessibilityIdentifier("todo.calendar.monthDay")

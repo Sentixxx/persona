@@ -7,9 +7,11 @@ import SwiftUI
 ///
 /// The screen's leading edge is the system's: a touch that starts within `Theme.CalendarGrid.backEdge` of it never moves
 /// a page, so the swipe from there stays Back on a pushed page (the owner's rule, `TodoCalendarTests.testLeftEdgeSwipeGoesBack`).
-/// Neither does an up-and-down drag, the axis's scroll, nor anything while `enabled` is off (a to-do carried across).
+/// Neither does an up-and-down drag, the axis's scroll, nor anything while `enabled` is off (a to-do carried across, a
+/// new one placed, the axis pinched).
 struct CalendarPager<Page: View>: View {
-    /// Off while a to-do is carried: a sideways move carries it, it doesn't turn the page.
+    /// Off while a to-do is carried or a new one placed (a sideways move carries it, it doesn't turn the page) and while
+    /// the axis is pinched.
     var enabled = true
     /// Once a page has settled, without animation: 1 the one after, -1 the one before.
     var turn: (Int) -> Void
@@ -34,6 +36,12 @@ struct CalendarPager<Page: View>: View {
             .simultaneousGesture(swipe(width: width), including: enabled ? .all : .subviews)
         }
         .clipped()
+        // turned off mid-swipe (two fingers that began as one, a pinch): the swipe ends nowhere, so back to rest
+        .onChange(of: enabled) { _, on in
+            guard !on, paging else { return }
+            paging = false
+            withAnimation(Theme.Motion.layout) { offset = 0 } completion: { neighbors = false }
+        }
         .accessibilityScrollAction { edge in
             switch edge {
             case .leading: turn(-1)
