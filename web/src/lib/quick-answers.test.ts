@@ -22,6 +22,18 @@ describe("quickAnswers (#4090, as iOS's 需要你 cards)", () => {
     expect(quickAnswers(ix({ fields: [{ key: "password", label: "授权码", secret: true }] }))).toBeNull();
   });
 
+  it("leaves a permission with sender_options to its chat so the owner inspects the sender picker", () => {
+    const withSenders = ix({
+      tool_name: "message_send",
+      sender_options: [
+        { key: "larkcli:bot", label: "Bot", connector: "larkcli", identity: "bot" },
+      ],
+      default_sender: "larkcli:bot",
+    });
+    expect(quickAnswers(withSenders)).toBeNull();
+    expect(quickAnswers(ix({ tool_name: "Bash", tool_input: { command: "git status" }, sender_options: [] }))).not.toBeNull();
+  });
+
   it("answers one single-choice question of up to four options, by its wording", () => {
     const q = quickAnswers(ix({ kind: "question", questions: [{ question: "用哪个？", options: opts(2) }] }))!;
     expect(q.map((c) => c.label)).toEqual(["选项 1", "选项 2"]);

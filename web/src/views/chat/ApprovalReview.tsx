@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { confirmationEnabled, useApprovalConfirmation } from "../../lib/approval-confirmation";
 import { approvalImpact, type ApprovalImpact } from "../../lib/approval-impact";
@@ -6,20 +6,28 @@ import { cardTapKey } from "../../lib/card-tap-key";
 import type { Interaction } from "../../lib/types";
 import { Icon } from "../../ui/icons";
 
-// Keep the selected answer local until confirmed. A refreshed card may reuse the same ID with new input or choices.
-export function useApprovalReview(ix: Interaction) {
+// Keep the selected answer local until confirmed. A refreshed card may reuse the same ID with new input or choices,
+// and switching sender on an outbound approval card must invalidate any open confirmation immediately.
+export function useApprovalReview(ix: Interaction, selectedSender?: string) {
   const enabled = useApprovalConfirmation();
   const impact = enabled ? approvalImpact(ix) : null;
   const [pending, setPending] = useState<{ key: string; choice: string } | null>(null);
-  const identity = () => JSON.stringify([ix.id, ix.created_at, cardTapKey(ix), ix.cwd, ix.always_keys, ix.summary, ix.editable_text, ix.outward_write,
-    ix.approval_batch_id, ix.owner_approval_phrases, ix.dialog?.rev, ix.dialog?.detail, ix.dialog?.command, ix.dialog?.options]);
-  const choice = impact && pending && pending.key === identity() ? pending.choice : null;
+  const currentKey = JSON.stringify([
+    ix.id, ix.created_at, cardTapKey(ix), ix.cwd, ix.always_keys, ix.summary, ix.editable_text, ix.outward_write,
+    ix.default_sender, ix.sender_options, selectedSender ?? "",
+    ix.approval_batch_id, ix.owner_approval_phrases, ix.dialog?.rev, ix.dialog?.detail, ix.dialog?.command, ix.dialog?.options,
+  ]);
+  const choice = impact && pending && pending.key === currentKey ? pending.choice : null;
+  useEffect(() => {
+    if (pending && pending.key !== currentKey) setPending(null);
+  }, [pending, currentKey]);
   const request = (answer: string) => {
     if (!confirmationEnabled() || !approvalImpact(ix)) return false;
-    setPending({ key: identity(), choice: answer });
+    setPending({ key: currentKey, choice: answer });
     return true;
   };
-  return { impact, choice, request, cancel: () => setPending(null) };
+  const cancel = useCallback(() => setPending(null), []);
+  return { impact, choice, request, cancel };
 }
 
 export function ApprovalImpactLine({ impact }: { impact: ApprovalImpact | null }) {

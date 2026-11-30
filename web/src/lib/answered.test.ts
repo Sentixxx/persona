@@ -70,6 +70,29 @@ describe("answerLines", () => {
     expect(answerLines(ix, { answers: { "用哪个框架？": "Swift Testing (Recommended)", "发哪些平台？": "手机, 电脑 (Recommended)" } }).map((l) => l.answer)).toEqual(["Swift Testing", "手机, 电脑"]);
     expect(answerLines(ix, { answers: { "用哪个框架？": "XCTest" } })[0].answer).toBe("XCTest");
   });
+
+  it("shows the selected sender label on allowed sender-option permissions only", () => {
+    const outbound: Interaction = {
+      ...base,
+      kind: "permission",
+      tool_name: "message_send",
+      default_sender: "larkcli:bot",
+      sender_options: [
+        { key: "larkcli:bot", label: "Bot", connector: "larkcli", identity: "bot" },
+        { key: "ext_personal:user", label: "Personal (Example User)", connector: "ext_personal", identity: "user" },
+      ],
+    };
+    expect(answerLines(outbound, { allow: true, selected_sender: "ext_personal:user" })[0].answer).toBe("允许 · Personal (Example User)");
+    expect(answerLines(outbound, { allow: true, edited_text: "Updated", selected_sender: "ext_personal:user" })[0].answer).toBe("允许（已编辑） · Personal (Example User)");
+    expect(answerLines(outbound, { allow: true })[0].answer).toBe("允许 · Bot");
+    expect(answerLines(outbound, { allow: true, selected_sender: "unknown:key" })[0].answer).toBe("允许");
+    expect(answerLines({
+      ...outbound,
+      sender_options: [{ key: "larkcli:bot", label: "   ", connector: "larkcli", identity: "bot" }],
+    }, { allow: true, selected_sender: "larkcli:bot" })[0].answer).toBe("允许");
+    expect(answerLines(outbound, { allow: false, message: "改下语气" })[0].answer).toBe("拒绝：改下语气");
+    expect(answerLines(outbound, { dismiss: true })[0].answer).toBe("交回电脑处理");
+  });
 });
 
 describe("endedText", () => {

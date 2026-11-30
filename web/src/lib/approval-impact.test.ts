@@ -75,6 +75,10 @@ describe("the effect of a tool approval", () => {
     expect(approvalImpact(card("mail_send"))).toBe("send");
     expect(approvalImpact({ ...card("Bash"), outward_write: true })).toBe("external");
     expect(approvalImpact({ ...card("Bash"), editable_text: "Hello" })).toBe("send");
+    expect(approvalImpact({
+      ...card("custom_outbound"),
+      sender_options: [{ key: "larkcli:bot", label: "Bot", connector: "larkcli", identity: "bot" }],
+    })).toBe("send");
     expect(approvalImpact(card("Write", { file_path: "/project/draft.txt", content: "git push" }))).toBeNull();
     expect(approvalImpact(card("mcp__custom__Read"))).toBe("unknown");
   });

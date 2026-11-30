@@ -17,6 +17,7 @@ import { useChatCardTapGuard } from "./card-tap-guard";
 import { CommandInputCard } from "./CommandInputCard";
 import { RowConfirm } from "../settings/SettingsParts";
 import { Card, CODE_BOX, permissionFrom, resolve, useCardKeys } from "./Interactions";
+import { usePermissionSender } from "./permission-sender";
 import { usePermissionText } from "./permission-text";
 
 const ApprovalQuestion = lazyPage(() => import("./ApprovalQuestion").then((m) => m.ApprovalQuestion));
@@ -36,10 +37,11 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   const [replyBusy, setReplyBusy] = useState(false);
   const [questionOpen, setQuestionOpen] = useState(false);
   const sending = useRef(false);
-  const review = useApprovalReview(ix);
-  const confirming = review.choice !== null;
   const replyAttempt = useRef<{ target: string; id: string } | null>(null);
   const anyBusy = busy !== null || replyBusy;
+  const sender = usePermissionSender(ix, { busy: anyBusy });
+  const review = useApprovalReview(ix, sender.reviewToken);
+  const confirming = review.choice !== null;
   const go = async (body: Record<string, unknown>, kind: "allow" | "always" | "deny" | "deny-inline" | "dismiss") => {
     if (sending.current) return;
     sending.current = true;
@@ -57,13 +59,22 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
     denying: busy === "deny-inline",
     onDeny: (body) => void go(body, "deny-inline"),
   });
+  const canAllow = editable.canAllow && sender.canAllow;
   const { cancel: cancelReview } = review;
   useEffect(() => {
-    if (confirming && !editable.canAllow) cancelReview();
-  }, [confirming, editable.canAllow, cancelReview]);
+    if (confirming && !canAllow) cancelReview();
+  }, [confirming, canAllow, cancelReview]);
+  const allowResolution = () => {
+    if (!canAllow) return null;
+    const body = editable.allow();
+    const senderBody = sender.payload();
+    if (!body || !senderBody) return null;
+    return { ...body, ...senderBody };
+  };
   const replyPhrase = ix.owner_proposal ? ix.owner_approval_phrases?.[0] : undefined;
+  const canReply = Boolean(replyPhrase) && canAllow && (!sender.hasOptions || sender.selectedKey === ix.default_sender);
   const reply = async () => {
-    if (!replyPhrase || !editable.canAllow || sending.current) return;
+    if (!replyPhrase || !canReply || sending.current) return;
     sending.current = true;
     setReplyBusy(true);
     try {
@@ -78,30 +89,31 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
     }
   };
   const approve = (asReply = false) => {
-    if (anyBusy || sending.current || !editable.canAllow) return;
+    if (anyBusy || sending.current || (asReply ? !canReply : !canAllow)) return;
     if (review.request(asReply ? "reply" : "allow")) return;
     if (asReply) {
       void reply();
       return;
     }
-    const body = editable.allow();
+    const body = allowResolution();
     if (!body) return;
     void go(body, "allow");
   };
   const allowAlways = () => {
-    if (anyBusy || sending.current || !editable.canAllow || editable.changed) return;
+    if (anyBusy || sending.current || !canAllow || editable.changed || sender.hasOptions) return;
     if (review.request("allow")) return;
     void go({ allow: true, always: true }, "always");
   };
   const confirm = () => {
-    if (!confirming || anyBusy || sending.current || !editable.canAllow) return;
+    if (!confirming || anyBusy || sending.current || !canAllow) return;
     const choice = review.choice;
     review.cancel();
     if (choice === "reply") {
+      if (!canReply) return;
       void reply();
       return;
     }
-    const body = editable.allow();
+    const body = allowResolution();
     if (!body) return;
     void go(body, "allow");
   };
@@ -109,7 +121,7 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
   // editor is open, text/deny editing is active, or allowing is disabled. Deny is never a card-level key away.
   const keys = useCardKeys({
     enter: () => {
-      if (confirming || anyBusy || sending.current || questionOpen || editable.composing || !editable.canAllow) return false;
+      if (confirming || anyBusy || sending.current || questionOpen || editable.composing || !canAllow) return false;
       approve();
     },
   });
@@ -140,32 +152,33 @@ function ToolPermissionCard({ ix, sourceLabel, sourceHref, onOpenSource }: { ix:
               {t("chat-interactions.deny")}
             </Button>
           </span>
-          <RowConfirm open={confirming && editable.canAllow} onCancel={review.cancel} onConfirm={confirm}
+          <RowConfirm open={confirming && canAllow} onCancel={review.cancel} onConfirm={confirm}
             confirm={t("approval-impact.confirm")} busy={anyBusy} trigger={<span className="flex flex-wrap gap-1.5">
-            {/* Only where an Always is kept (offersAlways): never on the manager's own cards. */}
-            {!review.impact && offersAlways(ix) && !editable.changed && (
-              <Button tone="secondary" busy={busy === "always"} disabled={anyBusy || !editable.canAllow} onClick={allowAlways}>
+            {/* Only where an Always is kept (offersAlways): never on the manager's own cards or sender-option cards. */}
+            {!review.impact && !sender.hasOptions && offersAlways(ix) && !editable.changed && (
+              <Button tone="secondary" busy={busy === "always"} disabled={anyBusy || !canAllow} onClick={allowAlways}>
                 {t("chat-interactions.always_allow")}
               </Button>
             )}
             {replyPhrase && (
-              <Button tone="secondary" busy={replyBusy} disabled={anyBusy || !editable.canAllow} onClick={() => approve(true)}>
+              <Button tone="secondary" busy={replyBusy} disabled={anyBusy || !canReply} onClick={() => approve(true)}>
                 {t("chat-interactions.owner_reply", { phrase: replyPhrase })}
               </Button>
             )}
-            <Button tone={editable.hasDenyNote ? "secondary" : "primary"} busy={busy === "allow"} disabled={anyBusy || !editable.canAllow} onClick={() => approve()}>
+            <Button tone={editable.hasDenyNote ? "secondary" : "primary"} busy={busy === "allow"} disabled={anyBusy || !canAllow} onClick={() => approve()}>
               {t("chat-interactions.allow")}
-              {keys.focused && !questionOpen && !editable.composing && editable.canAllow && <Kbd>Enter</Kbd>}
+              {keys.focused && !questionOpen && !editable.composing && canAllow && <Kbd>Enter</Kbd>}
             </Button>
           </span>} />
         </>
       }
     >
       <PermissionBody ix={ix} sourceLabel={sourceLabel} sourceHref={sourceHref} onOpenSource={onOpenSource} />
+      {sender.picker}
       {editable.editor}
       {questionOpen && <Suspense fallback={null}><ApprovalQuestion ix={ix} busy={anyBusy} onClose={() => setQuestionOpen(false)} /></Suspense>}
       <ApprovalImpactLine impact={review.impact} />
-      {!review.impact && alwaysScope(ix) && <p className="mt-2 text-label leading-relaxed text-ink-3">{alwaysScope(ix)}</p>}
+      {!review.impact && !sender.hasOptions && alwaysScope(ix) && <p className="mt-2 text-label leading-relaxed text-ink-3">{alwaysScope(ix)}</p>}
     </Card>
   );
 }

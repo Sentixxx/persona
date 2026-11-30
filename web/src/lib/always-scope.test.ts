@@ -51,6 +51,17 @@ describe("always permission scope", () => {
     expect(offersAlways({ agent: "pi", tool_name: "Bash" })).toBe(false);
     expect(offersAlways({ agent: "pi", tool_name: "Bash", always_honored: true })).toBe(true);
     expect(offersAlways({ agent: "codex", tool_name: "Bash", always_label: "npm test", always_honored: false })).toBe(false);
+    expect(offersAlways({
+      tool_name: "message_send",
+      always_honored: true,
+      sender_options: [{ key: "larkcli:bot", label: "Bot", connector: "larkcli", identity: "bot" }],
+    })).toBe(false);
+    expect(alwaysScope({
+      tool_name: "message_send",
+      always_honored: true,
+      always_label: "Send in chat",
+      sender_options: [{ key: "larkcli:bot", label: "Bot", connector: "larkcli", identity: "bot" }],
+    })).toBe("");
   });
   it("explains manager-remembered AlwaysKeys scopes on non-Claude runtimes like Antigravity", () => {
     expect(alwaysScope({

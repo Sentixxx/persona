@@ -70,6 +70,7 @@ describe("哪张卡、发什么", () => {
     expect(planClick(note("allow", "q1"), interactions, now)).toBeUndefined();
     expect(planClick(note("allow", "gone"), interactions, now)).toBeUndefined();
     expect(planClick(note("allow"), [{ ...perm, fields: [{ key: "pw", label: "密码" }] }], now)).toBeUndefined();
+    expect(planClick(note("allow"), [{ ...perm, sender_options: [{ key: "larkcli:bot", label: "Bot", connector: "larkcli", identity: "bot" }] }], now)).toBeUndefined();
     expect(planClick(note("allow", "p1", { until: now - 1 }), interactions, now)).toBeUndefined();
     expect(planClick(note("always"), interactions, now)).toBeUndefined();
     expect(planClick({ type: "other", action: "allow", ix: "p1", at: now }, interactions, now)).toBeUndefined();
