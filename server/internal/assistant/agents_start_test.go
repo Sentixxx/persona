@@ -166,10 +166,11 @@ func TestAgentStartParamsKeepsPinWhenLauncherDefaultChanges(t *testing.T) {
 	check(map[string]any{"launcher": "cx", "model": pin}, pin, pin)
 	binding.Model = pin
 	setModel(t, s, "agent.new", binding)
-	check(nil, pin, nil)
+	// The model agent.new names is explicit for the start (models_apply.go), so a gateway node keeps it.
+	check(nil, pin, pin)
 	launcher.Model = "gpt-6.2-astra"
 	putLaunchers(t, s, launcher)
-	check(nil, pin, nil)
+	check(nil, pin, pin)
 
 	binding.Model = ""
 	setModel(t, s, "agent.new", binding)

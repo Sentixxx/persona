@@ -29,15 +29,28 @@ const (
 
 var overrideModelEnvVars = append(slices.Clone(tierModelVars), workflowSubagentModelEnv)
 
+// legacyDispatchFallback is the non-Claude model older nodes wrote into a dispatch's settings when none was named.
+// It is only recognized in such a file as an inherited route, never chosen: a gateway need not serve it.
+const legacyDispatchFallback = "deepseek-chat"
+
 var nativeClaudeModel = lazyre.New(`(?i)(?:^|[/:.@_-])claude(?:[-_]|$)`)
 
+// nonClaudeDispatchModel is the first of models a gateway can run as a non-Claude model, else the first model ID
+// among them (a Claude ID the gateway may serve), else "": a dispatch never invents a model the gateway lacks.
 func nonClaudeDispatchModel(models ...string) string {
+	fallback := ""
 	for _, model := range models {
-		if proto.ValidModelID(model) && !isTierAlias(model) && !nativeClaudeModel.MatchString(proto.TrimModelWindow(model)) {
+		if !proto.ValidModelID(model) || isTierAlias(model) {
+			continue
+		}
+		if !nativeClaudeModel.MatchString(proto.TrimModelWindow(model)) {
 			return model
 		}
+		if fallback == "" {
+			fallback = model
+		}
 	}
-	return "deepseek-chat"
+	return fallback
 }
 
 // claudeAliasRequest is the model a Claude start with per-start alias settings asks for. A native Claude ID that only
@@ -54,21 +67,28 @@ func claudeAliasRequest(execution modelExecution, managed proto.ManagedLauncher,
 }
 
 // servesClaudeIDs reports whether managed launcher l runs Claude model IDs: its own default model is one.
+// A tier alias (opus, sonnet…) counts as the model its tier runs, as the launcher resolves it.
 func servesClaudeIDs(l proto.ManagedLauncher) bool {
-	return nativeClaudeModel.MatchString(proto.TrimModelWindow(l.Model))
+	model := claudeLauncherDefaultModel(l.Model, managedEnv(l))
+	if isTierAlias(model) {
+		model = providerAliasModel(l, model)
+	}
+	return nativeClaudeModel.MatchString(proto.TrimModelWindow(model))
 }
 
-func dispatchClaudeEnv(env map[string]any, aliases proto.ModelAliases, model string, defaults map[string]string) string {
+func dispatchClaudeEnv(env map[string]any, aliases proto.ModelAliases, model, launcherDefault string, defaults map[string]string) string {
 	get := func(key string) string {
 		value, _ := env[key].(string)
 		return value
 	}
-	configured := nonClaudeDispatchModel(get("ANTHROPIC_MODEL"), model)
+	configured := nonClaudeDispatchModel(get("ANTHROPIC_MODEL"), model, launcherDefault)
 	for _, key := range tierModelVars {
 		if _, inherits := defaults[key]; defaults != nil && !inherits && key != "ANTHROPIC_MODEL" {
 			continue
 		}
-		env[key] = nonClaudeDispatchModel(get(key), configured)
+		if value := nonClaudeDispatchModel(get(key), configured); value != "" {
+			env[key] = value
+		}
 	}
 	for key, value := range aliases.Env() {
 		env[key] = value
@@ -121,7 +141,7 @@ func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, sett
 			}
 		}
 	}
-	configured := dispatchClaudeEnv(env, aliases, model, defaults)
+	configured := dispatchClaudeEnv(env, aliases, model, launcherDefault, defaults)
 	selected := resolveTier(planTier(requested), get)
 	if selected == "" || isTierAlias(selected) || strings.EqualFold(proto.TrimModelWindow(selected), "claude") {
 		selected = withMarker(requested, configured)
@@ -142,8 +162,15 @@ func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, sett
 		slices.Sort(inherited)
 		env[claudeInheritedModelRoutesEnv] = strings.Join(inherited, ",")
 	}
-	env["ANTHROPIC_MODEL"] = selected
-	merged["model"], merged["env"] = selected, env
+	if selected != "" {
+		env["ANTHROPIC_MODEL"] = selected
+		merged["model"] = selected
+	} else {
+		// Nothing to name: the launcher runs its own default rather than a model made up here.
+		delete(env, "ANTHROPIC_MODEL")
+		delete(merged, "model")
+	}
+	merged["env"] = env
 	raw, err := json.Marshal(merged)
 	if err != nil {
 		return "", "", errors.New("cannot encode Claude settings for model_aliases")
@@ -163,7 +190,7 @@ func claudeSettingsRouteHistory(env map[string]any, model, launcherDefault strin
 	}
 	envModel, _ := env["ANTHROPIC_MODEL"].(string)
 	// A prior --model can replace both saved main models while inherited routes still use the dispatch fallback.
-	return nil, []string{model, envModel, nonClaudeDispatchModel(envModel, model), launcherDefault, nonClaudeDispatchModel(launcherDefault)}
+	return nil, []string{model, envModel, nonClaudeDispatchModel(envModel, model), launcherDefault, nonClaudeDispatchModel(launcherDefault), legacyDispatchFallback}
 }
 
 // A current launcher declaration pins its explicit routes. A settings file with provenance can also pin routes
@@ -220,7 +247,7 @@ func claudeOverrideEnv(model string, get func(string) string, inherits func(stri
 			continue
 		}
 		subagent := key == "CLAUDE_CODE_SUBAGENT_MODEL" || key == workflowSubagentModelEnv
-		if get(key) == "" && key != "CLAUDE_CODE_SUBAGENT_MODEL" {
+		if get(key) == "" && !subagent {
 			continue
 		}
 		if !nativeTier && !isTierAlias(model) {

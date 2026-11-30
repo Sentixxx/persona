@@ -147,7 +147,7 @@ func TestDispatchClaudeEnvNeverInheritsNativeAliases(t *testing.T) {
 		"CLAUDE_CODE_SUBAGENT_MODEL":           "claude-haiku-4-5",
 		"CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "0",
 	}
-	if model := dispatchClaudeEnv(env, proto.ModelAliases{"opus_model": "claude-opus-5-5"}, "vendor/main", nil); model != "vendor/main" {
+	if model := dispatchClaudeEnv(env, proto.ModelAliases{"opus_model": "claude-opus-5-5"}, "vendor/main", "", nil); model != "vendor/main" {
 		t.Fatal("dispatch inherited a native default")
 	}
 	for _, key := range []string{"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"} {
@@ -879,7 +879,7 @@ printf '%s\n' "$settings"
 }
 
 // A managed gateway launcher that serves Claude IDs (its own Model is one): the tier's explicit Claude model is the
-// one the start runs, while a start that names none falls back to the non-Claude dispatch model. The hub marks a
+// one the start runs, and a start that names none runs the launcher's own default, never an invented dispatch model. The hub marks a
 // tier's model explicit (assistant applyStartTier) so control.go hands it through as requested.
 func TestClaudeGatewayKeepsExplicitClaudeModel(t *testing.T) {
 	home := t.TempDir()
@@ -892,7 +892,7 @@ func TestClaudeGatewayKeepsExplicitClaudeModel(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, requested, want string }{
 		{"explicit tier model", "claude-opus-5-5", "claude-opus-5-5"},
-		{"no model", "", "deepseek-chat"},
+		{"no model", "", "claude-opus-5-5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path, selected, err := n.claudeModelAliasSettings(t.Context(), launcher.Name, home, shared, nil, tc.requested)
@@ -946,5 +946,60 @@ func TestClaudeGatewayTierStartKeepsPresetModel(t *testing.T) {
 				t.Fatal("a Claude gateway start fell back to the non-Claude dispatch model")
 			}
 		})
+	}
+}
+
+// An Agent dispatched without a tier or a model on a gateway launcher whose default is a tier alias (AG: opus, its
+// Opus tier a Claude ID) starts on that Claude model: the alias is resolved before deciding the gateway serves Claude
+// IDs, and no made-up non-Claude model (deepseek-chat) is ever passed as --model.
+func TestUnnamedModelGatewayDispatchRunsClaudeModel(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		execution modelExecution
+	}{
+		{"agent.new default without explicit_model", modelExecution{Model: "claude-opus-5-5"}},
+		{"no model at all", modelExecution{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+			launcher := proto.ManagedLauncher{Name: "ag", BaseURL: "https://gateway.example.com", Model: "opus", OpusModel: "claude-opus-5-5"}
+			n.setManaged([]proto.ManagedLauncher{launcher})
+			managed, managedHere := n.managedLauncher(launcher.Name)
+			if !servesClaudeIDs(managed) {
+				t.Fatal("a launcher whose tier alias resolves to a Claude ID should serve Claude IDs")
+			}
+			shared, err := n.mergeManagedSettings(launcher.Name, launcher, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			requested := claudeAliasRequest(tc.execution, managed, managedHere)
+			path, selected, err := n.claudeModelAliasSettings(t.Context(), launcher.Name, home, shared, nil, requested)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := readSettings(t, path)["env"].(map[string]any)
+			if selected != "claude-opus-5-5" || env["ANTHROPIC_MODEL"] != "claude-opus-5-5" {
+				t.Fatalf("selected %q, ANTHROPIC_MODEL %v, want claude-opus-5-5", selected, env["ANTHROPIC_MODEL"])
+			}
+			for key, value := range env {
+				if value == "deepseek-chat" {
+					t.Fatalf("%s = deepseek-chat: dispatch invented a model", key)
+				}
+			}
+		})
+	}
+}
+
+// With no model anywhere (no settings, no launcher default), dispatch names none rather than inventing one.
+func TestNonClaudeDispatchModelInventsNone(t *testing.T) {
+	if got := nonClaudeDispatchModel("", "opus"); got != "" {
+		t.Fatalf("got %q, want no model", got)
+	}
+	if got := nonClaudeDispatchModel("claude-opus-5-5", "provider/model"); got != "provider/model" {
+		t.Fatalf("got %q, want the non-Claude model", got)
+	}
+	if got := nonClaudeDispatchModel("opus", "claude-sonnet-5-5"); got != "claude-sonnet-5-5" {
+		t.Fatalf("got %q, want the Claude ID kept", got)
 	}
 }

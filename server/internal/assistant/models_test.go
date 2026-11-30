@@ -1290,3 +1290,25 @@ func TestTriageDefaultEffortIsOffAndHonoursMessagesAPI(t *testing.T) {
 		t.Fatalf("explicit Messages effort was not preserved: %+v, %v", b, err)
 	}
 }
+
+// The model agent.new resolves to is explicit for the start: a managed gateway node keeps that Claude ID instead of
+// dropping it as a mere default (node launcher_settings.go). A caller's own explicit_model stays.
+func TestAgentNewModelIsExplicit(t *testing.T) {
+	s, _, _ := modelService(t)
+	ctx := context.Background()
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.ag", Model: "claude-opus-5-5"})
+	params := map[string]any{}
+	if err := s.applyModel(ctx, "agent.new", params); err != nil {
+		t.Fatal(err)
+	}
+	if params["model"] != "claude-opus-5-5" || params["explicit_model"] != "claude-opus-5-5" {
+		t.Fatalf("model %v, explicit_model %v, want claude-opus-5-5", params["model"], params["explicit_model"])
+	}
+	params = map[string]any{"model": "claude-sonnet-5-5", "explicit_model": "claude-sonnet-5-5"}
+	if err := s.applyModel(ctx, "agent.new", params); err != nil {
+		t.Fatal(err)
+	}
+	if params["explicit_model"] != "claude-sonnet-5-5" {
+		t.Fatalf("caller's explicit_model replaced: %v", params["explicit_model"])
+	}
+}
