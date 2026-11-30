@@ -67,7 +67,7 @@ describe("opening it from a ring", () => {
     const water = healthIntakePath("water");
     expect(water).toBe("/extension/-health-intake/pages?state=%7B%22kind%22%3A%22water%22%7D");
     const [path, query] = water.split("?");
-    expect(parse(path, query)).toEqual({ name: "extension", extension: "-health-intake", ui: "pages" });
+    expect(parse(path, query)).toEqual({ name: "extension", extension: "-health-intake", ui: "pages", state: '{"kind":"water"}' });
     expect(new URLSearchParams(query).get("state")).toBe('{"kind":"water"}');
     expect(new URLSearchParams(healthIntakePath("protein").split("?")[1]).get("state")).toBe('{"kind":"protein"}');
   });
