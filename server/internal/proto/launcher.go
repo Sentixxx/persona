@@ -249,8 +249,17 @@ type ManagedLauncher struct {
 	// Code tier, and the gateway's own needs. All optional; an older launcher reads as before.
 	//
 	// Models: the gateway's models with their context window and thinking levels (the first is not the default; Model
-	// is). A model whose window is over 200K runs as "<id>[1m]" (CLI and SDK), its compact window capped to it.
+	// is). A model whose window is over 200K runs as "<id>[1m]" (CLI and SDK), its compact window capped to it, unless
+	// DisableOneMillionSuffix turns the name marker off for a relay whose catalog names bare IDs.
 	Models []ProviderModel `json:"models,omitempty"`
+	// DisableOneMillionSuffix opts out of Persona's automatic "[1m]" model-name marker (node sdkModel/tierModel).
+	// False (the zero value, and every record saved before this field) keeps the historical behavior: the session model
+	// gets the marker when its declared window is over 200K, and an explicit tier/small/subagent model when its window is
+	// 1M or more. Set it for a gateway whose model catalog lists bare IDs with the window as a numeric field and does not
+	// route the marked spelling: the stored IDs pass through unchanged, while the context window is still sent
+	// numerically (CLAUDE_CODE_MAX_CONTEXT_TOKENS / CLAUDE_CODE_AUTO_COMPACT_WINDOW from MaxContext, CompactWindow and
+	// Models[].ContextWindow). An ID that already ends in "[1m]" is always kept as written.
+	DisableOneMillionSuffix bool `json:"disable_one_million_suffix,omitempty"`
 	// The model of each Claude Code tier (ANTHROPIC_DEFAULT_*_MODEL); "" is Model.
 	OpusModel   string `json:"opus_model,omitempty"`
 	SonnetModel string `json:"sonnet_model,omitempty"`

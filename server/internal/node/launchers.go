@@ -456,7 +456,7 @@ func buildManagedInferLaunchers(byID map[string]proto.ManagedLauncher) []proto.L
 		out = append(out, proto.Launcher{
 			Name:      l.Name,
 			BaseURL:   managedBaseURL(l),
-			Model:     sdkModel(l.Model, pm),
+			Model:     sdkModel(l, l.Model, pm),
 			ConfigDir: literalConfigDir(providerEnv(l, "", "", false)["CLAUDE_CONFIG_DIR"], home),
 		})
 	}

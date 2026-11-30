@@ -91,6 +91,18 @@ set to a model of its own is marked only when that model's window is 1M or more 
 hold a smaller one to its size. An ID already ending in `[1m]` is left alone, and one with no known window is passed as
 it is. The reply limit and thinking levels a gateway reports are in "What a gateway reports about a model" below.
 
+**Gateways whose catalog uses bare IDs.** The marker is a Claude Code convention, not a universal gateway contract: a
+relay may list `vendor/model` with `context_window: 1000000` and have no `vendor/model[1m]` entry, so Persona's
+automatic append makes every model variable name an ID the relay does not serve (the health check then ends on
+Claude Code's `[claude-code:unrecognized_model]` signal). Such a provider sets `disable_one_million_suffix: true`
+on the managed launcher: `sdkModel` and `tierModel` pass the stored IDs through unchanged for the session, every
+tier, the small model and the sub-Agent model, while `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` are still set from `max_context`, `compact_window` and the models'
+`context_window`, so the 1M window is expressed numerically rather than by the name suffix. An ID that already
+ends in `[1m]` is preserved. The default (false) is unchanged for gateways that rely on the marker, including
+providers whose profiles explicitly pick `…[1m]` model IDs; the capability is per launcher, so one relay can use
+bare IDs while another gateway on the same machine keeps the marker.
+
 A tier alias in one of these variables is not resolved again: Claude Code 2.1.291 sends `ANTHROPIC_DEFAULT_OPUS_MODEL`'s
 value as the model's name, so a provider whose default model or Opus field was `opus` asked its gateway for "opus" and got
 404 ("There's an issue with the selected model (opus)"). Behind a Base URL that is not Anthropic's own API, `providerEnv`

@@ -63,7 +63,9 @@ type launcherInput struct {
 	TimeoutMS     *int                   `json:"timeout_ms"`
 	CompactWindow *int                   `json:"compact_window"`
 	MaxContext    *int                   `json:"max_context"`
-	Effort        *string                `json:"effort"`
+	// DisableOneMillionSuffix opts out of the node's automatic "[1m]" marker for a relay whose catalog uses bare IDs.
+	DisableOneMillionSuffix *bool   `json:"disable_one_million_suffix"`
+	Effort                  *string `json:"effort"`
 	// ViaMachine (kind api): the computer that sends its requests (models_via.go); nil keeps it, "" this manager.
 	ViaMachine *string `json:"via_machine"`
 
@@ -282,6 +284,9 @@ func (in launcherInput) applyProvider(s *storedLauncher) {
 	num(&s.TimeoutMS, in.TimeoutMS)
 	num(&s.CompactWindow, in.CompactWindow)
 	num(&s.MaxContext, in.MaxContext)
+	if in.DisableOneMillionSuffix != nil {
+		s.DisableOneMillionSuffix = *in.DisableOneMillionSuffix
+	}
 	if in.SubagentForce != nil {
 		s.SubagentForce = *in.SubagentForce
 	}
