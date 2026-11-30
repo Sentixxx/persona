@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import "./session-tree.css";
+import { registeredModules, type ModulePageProps } from "../../core/module-host";
+import { navigate } from "../../lib/router";
+import type { StatusMarkState } from "../../lib/types";
+import { Button, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import {
-  createDemoAssistantBridge,
-  createHubAssistantBridge,
-  DEFAULT_ASSEMBLED_PLUGINS,
+  createHubSessionTreeAdapter,
   findNodeInTrees,
   flattenTree,
   isTerminalState,
   nodeKey,
   preflightSpawnGate,
-  type AssembledPlugin,
-  type AssistantMessage,
-  type AssistantPluginBridge,
+  type AssistantSessionAdapter,
   type SessionTreeCancelResult,
   type SessionTreeNode,
   type SessionTreeNodeKind,
@@ -20,82 +20,23 @@ import {
   type WorkspaceMode,
 } from "./contracts";
 
-export interface SessionTreeWorkspaceProps {
-  /** Initial bridge mode: "demo" for standalone preview, "hub" when mounted inside Persona Core Web. */
-  defaultMode?: "hub" | "demo";
-  /** Optional custom Assistant plugin bridge injected by an external assistant plugin. */
-  customBridge?: AssistantPluginBridge;
-  /** Optional sidebar toggle handed down by Persona Core's shell (ModulePageProps). */
-  onToggleSidebar?: () => void;
-}
+const field = "w-full rounded-control bg-field px-3 py-2 text-sm text-ink outline-none focus:ring-2 focus:ring-accent";
 
-const STATE_LABEL: Record<SessionTreeState, string> = {
-  active: "Active",
-  waiting: "Waiting",
-  in_review: "In Review",
-  needs_you: "Needs You",
-  completed: "Completed",
-  failed: "Failed",
-  canceled: "Canceled",
-};
-
-function initialMessagesFor(node: SessionTreeNode): AssistantMessage[] {
-  const msgs: AssistantMessage[] = [
-    {
-      id: `init_${node.session_id}`,
-      role: "assistant",
-      text:
-        node.depth === 0
-          ? `I am the Root Assistant for "${node.title || node.session_id}". Describe an objective and I will organize child Issue / Worker sessions under this tree while enforcing depth, concurrency, and isolated worktree guardrails.`
-          : `You are talking to the Assistant bound to "${node.title || node.session_id}" (depth ${node.depth}/${node.policy.max_depth}, ${node.kind}). Ask for status, request a read-only review, or delegate a bounded child session.`,
-      timestamp: node.updated_at || new Date().toISOString(),
-      foldedTool: {
-        summary: `${node.workspace.mode} · ${node.workspace.branch ? `branch ${node.workspace.branch}` : node.workspace.path || "workspace"} · auto_commit=false`,
-        details: [
-          `Entity: session:${node.machine_id}/${node.session_id}`,
-          `Profile Artifact: ${node.profile_artifact || "default"}`,
-          `Policy Artifact: ${node.policy.policy_artifact || "inherited"}`,
-          `Budgets: depth ${node.depth}/${node.policy.max_depth}, children <= ${node.policy.max_active_children}, tree <= ${node.policy.max_tree_active}`,
-        ],
-        status: node.state === "in_review" ? "review" : node.state === "needs_you" ? "blocked" : "done",
-      },
-    },
-  ];
-  if (node.artifact_summary) {
-    msgs.push({
-      id: `art_${node.session_id}`,
-      role: "system",
-      text: node.artifact_summary,
-      timestamp: node.updated_at || new Date().toISOString(),
-      suggestedAction:
-        node.state === "in_review"
-          ? { label: "Approve & Mark Completed", kind: "mark_completed" }
-          : node.policy.allow_write
-            ? { label: "Spawn Isolated Worktree Worker", kind: "spawn_worker" }
-            : undefined,
-    });
+function toStatusMark(state: SessionTreeState): StatusMarkState {
+  switch (state) {
+    case "active":
+    case "waiting":
+      return "working";
+    case "in_review":
+    case "needs_you":
+      return "needs_you";
+    case "completed":
+      return "done";
+    case "failed":
+      return "error";
+    case "canceled":
+      return "offline";
   }
-  return msgs;
-}
-
-function FoldedSummary({ tool }: { tool: NonNullable<AssistantMessage["foldedTool"]> }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="st-folded">
-      <button type="button" onClick={() => setOpen((v) => !v)} className="st-folded-btn">
-        <span style={{ fontWeight: 700, textTransform: "uppercase" }}>{tool.status}</span>
-        <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tool.summary}</span>
-        <span>{open ? "Hide" : "Details"}</span>
-      </button>
-      {open && (
-        <ul style={{ margin: "6px 0 0", padding: "6px 0 0 14px", borderTop: "1px solid var(--st-border)", fontFamily: "ui-monospace, monospace" }}>
-          {tool.details.map((d, idx) => (
-            <li key={idx}>{d}</li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
 }
 
 interface TreeRowProps {
@@ -125,8 +66,11 @@ function TreeRow({ view, selectedKey, onSelect, collapsed, onToggleCollapse }: T
             onSelect(key);
           }
         }}
-        style={{ paddingLeft: `${6 + n.depth * 16}px` }}
-        className={`st-tree-row${selected ? " st-selected" : ""}`}
+        style={{ paddingLeft: `${8 + n.depth * 18}px` }}
+        className={cx(
+          "flex cursor-pointer items-center gap-2 rounded-control py-2 pr-2.5 text-sm transition-colors",
+          selected ? "bg-field text-ink font-medium" : "text-ink-2 hover:bg-field",
+        )}
       >
         <button
           type="button"
@@ -135,43 +79,30 @@ function TreeRow({ view, selectedKey, onSelect, collapsed, onToggleCollapse }: T
             e.stopPropagation();
             if (hasKids) onToggleCollapse(key);
           }}
-          style={{
-            width: 16,
-            height: 16,
-            border: "none",
-            background: "transparent",
-            color: "var(--st-muted)",
-            cursor: hasKids ? "pointer" : "default",
-            visibility: hasKids ? "visible" : "hidden",
-            flexShrink: 0,
-            padding: 0,
-          }}
+          className={cx("flex size-4 shrink-0 items-center justify-center text-ink-3", !hasKids && "invisible")}
         >
-          {isCollapsed ? "▸" : "▾"}
+          <Icon name={isCollapsed ? "chevronRight" : "chevron"} size={12} />
         </button>
-        <span className={`st-dot st-dot-${n.state}`} title={STATE_LABEL[n.state]} />
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span className={`st-pill st-pill-${n.kind}`}>{n.kind}</span>
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12, fontWeight: 500 }}>
-              {n.title || n.session_id}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium uppercase text-ink-3 border border-line">
+              {n.kind}
             </span>
+            <span className="truncate text-[13px] text-ink">{n.title || n.session_id}</span>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4, fontSize: 10, color: "var(--st-muted)" }}>
-            <span className="st-mono-chip">d{n.depth}</span>
-            {n.workspace.mode === "isolated_worktree" ? (
-              <span className="st-pill st-pill-wt">wt:{n.workspace.branch || "isolated"}</span>
-            ) : (
-              <span className="st-mono-chip">shared_ro</span>
-            )}
-            {n.workspace.dirty && <span className="st-pill st-pill-dirty">uncommitted</span>}
-            {(view.rollup.in_review ?? 0) > 0 && hasKids && <span className="st-pill st-pill-in_review">{view.rollup.in_review} review</span>}
-            {(view.rollup.needs_you ?? 0) > 0 && hasKids && <span className="st-pill st-pill-needs_you">{view.rollup.needs_you} needs you</span>}
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
+            <span className="font-mono">d{n.depth}</span>
+            <span className="font-mono">
+              {n.workspace.mode === "isolated_worktree" ? `wt:${n.workspace.branch || "isolated"}` : "shared_ro"}
+            </span>
+            {n.workspace.dirty && <span className="text-orange">uncommitted</span>}
+            {hasKids && <span>· {view.rollup.total} nodes</span>}
           </div>
         </div>
+        <StatePill state={toStatusMark(n.state)} waiting={n.state === "waiting"} dot={n.state === "active" || n.state === "needs_you"} />
       </div>
       {hasKids && !isCollapsed && (
-        <div>
+        <div className="mt-0.5 space-y-0.5">
           {view.children!.map((child) => (
             <TreeRow
               key={nodeKey(child.node)}
@@ -188,25 +119,23 @@ function TreeRow({ view, selectedKey, onSelect, collapsed, onToggleCollapse }: T
   );
 }
 
-export function SessionTreeWorkspace({ defaultMode = "hub", customBridge, onToggleSidebar }: SessionTreeWorkspaceProps) {
-  const [bridgeMode, setBridgeMode] = useState<"hub" | "demo">(customBridge?.mode ?? defaultMode);
-  const demoBridge = useMemo(() => createDemoAssistantBridge(), []);
-  const hubBridge = useMemo(() => createHubAssistantBridge(), []);
-  const bridge: AssistantPluginBridge = customBridge ?? (bridgeMode === "hub" ? hubBridge : demoBridge);
-
+export function SessionTreeWorkspace({
+  path,
+  onToggleSidebar,
+  adapter: customAdapter,
+}: ModulePageProps & { adapter?: AssistantSessionAdapter }) {
+  const adapter = useMemo(() => customAdapter ?? createHubSessionTreeAdapter(), [customAdapter]);
   const [trees, setTrees] = useState<SessionTreeView[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [selectedKey, setSelectedKey] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string>(() => (path.length >= 2 ? `${path[0]}/${path[1]}` : ""));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [plugins, setPlugins] = useState<AssembledPlugin[]>(() => [...DEFAULT_ASSEMBLED_PLUGINS]);
-  const [showPluginDrawer, setShowPluginDrawer] = useState(false);
 
-  const [threads, setThreads] = useState<Record<string, AssistantMessage[]>>({});
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-
-  const [showSpawn, setShowSpawn] = useState(false);
+  // Native Persona Dialogs
+  const [spawnOpen, setSpawnOpen] = useState(false);
+  const [rootOpen, setRootOpen] = useState(false);
+  const [rootTitle, setRootTitle] = useState("");
+  const [rootPath, setRootPath] = useState("/workspace/persona-core");
   const [spawnTitle, setSpawnTitle] = useState("");
   const [spawnKind, setSpawnKind] = useState<SessionTreeNodeKind>("session");
   const [spawnAllowWrite, setSpawnAllowWrite] = useState(true);
@@ -216,45 +145,39 @@ export function SessionTreeWorkspace({ defaultMode = "hub", customBridge, onTogg
   const [spawnAutoCommit, setSpawnAutoCommit] = useState(false);
   const [spawnMaxDepth, setSpawnMaxDepth] = useState(3);
   const [spawnMaxChildren, setSpawnMaxChildren] = useState(2);
-  const [spawnPrompt, setSpawnPrompt] = useState("");
-  const [actionBanner, setActionBanner] = useState<{ tone: "ok" | "err" | "warn"; text: string } | null>(null);
+  const [promptDraft, setPromptDraft] = useState("");
+  const [sending, setSending] = useState(false);
   const [lastCancel, setLastCancel] = useState<SessionTreeCancelResult | null>(null);
 
-  const pluginOn = useCallback((id: string) => plugins.some((p) => p.id === id && p.enabled), [plugins]);
-  const enabledPluginCount = plugins.filter((p) => p.enabled).length;
+  const loadedModules = registeredModules();
 
   const refresh = useCallback(
     async (preferKey?: string) => {
       setLoading(true);
-      setLoadError(null);
+      setError(null);
       try {
-        const list = await bridge.listTrees();
+        const list = await adapter.listTrees();
         setTrees(list);
-        const candidate = preferKey || selectedKey;
-        if (candidate && findNodeInTrees(list, candidate)) {
-          setSelectedKey(candidate);
+        const target = preferKey || selectedKey;
+        if (target && findNodeInTrees(list, target)) {
+          setSelectedKey(target);
         } else if (list.length > 0) {
           setSelectedKey(nodeKey(list[0].node));
         } else {
           setSelectedKey("");
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (bridgeMode === "hub" && !customBridge) {
-          setLoadError(`Live Hub unreachable (${msg}). Switch to Interactive Demo or start persona-hub.`);
-        } else {
-          setLoadError(msg);
-        }
+        setError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoading(false);
       }
     },
-    [bridge, bridgeMode, customBridge, selectedKey],
+    [adapter, selectedKey],
   );
 
   useEffect(() => {
     void refresh();
-  }, [bridgeMode]);
+  }, []);
 
   const selection = useMemo(() => (selectedKey ? findNodeInTrees(trees, selectedKey) : null), [trees, selectedKey]);
   const selectedNode = selection?.view.node ?? null;
@@ -272,19 +195,6 @@ export function SessionTreeWorkspace({ defaultMode = "hub", customBridge, onTogg
     setSpawnAutoCommit(false);
   }, [selectedNode?.machine_id, selectedNode?.session_id]);
 
-  const activeMessages = useMemo(() => {
-    if (!selectedNode) return [];
-    const key = nodeKey(selectedNode);
-    return threads[key] ?? initialMessagesFor(selectedNode);
-  }, [selectedNode, threads]);
-
-  const appendMessages = (key: string, node: SessionTreeNode, incoming: AssistantMessage[]) => {
-    setThreads((prev) => ({
-      ...prev,
-      [key]: [...(prev[key] ?? initialMessagesFor(node)), ...incoming],
-    }));
-  };
-
   const gatePreflight = useMemo(() => {
     if (!selectedNode || !selectedRootTree) return null;
     return preflightSpawnGate(selectedRootTree, selectedNode, {
@@ -297,75 +207,42 @@ export function SessionTreeWorkspace({ defaultMode = "hub", customBridge, onTogg
     });
   }, [selectedNode, selectedRootTree, spawnAllowWrite, spawnAllowOutbound, spawnMode, spawnAutoCommit, spawnMaxDepth, spawnMaxChildren]);
 
-  const handleSend = async (overrideText?: string) => {
-    if (!selectedNode) return;
-    const text = (overrideText ?? draft).trim();
-    if (!text || sending) return;
-    setSending(true);
-    setActionBanner(null);
-    const key = nodeKey(selectedNode);
-    appendMessages(key, selectedNode, [{ id: `u_${Date.now()}`, role: "user", text, timestamp: new Date().toISOString() }]);
-    if (!overrideText) setDraft("");
-    try {
-      const reply = await bridge.sendAssistantMessage(selectedNode, text);
-      appendMessages(key, selectedNode, [reply]);
-    } catch (err) {
-      setActionBanner({ tone: "err", text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setSending(false);
+  const openInPersonaAssistant = (node: SessionTreeNode) => {
+    if (node.depth === 0 && node.kind === "project") {
+      navigate({ name: "persona" });
+      return;
     }
+    navigate({ name: "session", mid: node.machine_id, sid: node.session_id });
   };
 
-  const handleQuickSpawn = async (preset: "worker" | "reviewer" | "issue") => {
-    if (!selectedNode) return;
-    setActionBanner(null);
-    const ts = Date.now().toString(36).slice(-4);
-    const isWrite = preset === "worker" || (preset === "issue" && selectedNode.policy.allow_write);
+  const handleCreateRoot = async () => {
+    const sid = `proj-${Date.now().toString(36).slice(-4)}`;
     try {
-      const created = await bridge.spawnChild({
-        parent_machine_id: selectedNode.machine_id,
-        parent_session_id: selectedNode.session_id,
-        kind: preset === "issue" ? "issue" : "session",
-        title:
-          preset === "worker"
-            ? `Worker · Code Task (${ts})`
-            : preset === "reviewer"
-              ? `Reviewer · Read-Only Audit (${ts})`
-              : `Issue · Scoped Deliverable (${ts})`,
-        create_worktree: isWrite,
-        workspace: {
-          mode: isWrite ? "isolated_worktree" : "shared_ro",
-          branch: isWrite ? `${preset}/${ts}` : undefined,
-          path: isWrite ? undefined : selectedNode.workspace.path,
-          auto_commit: false,
-        },
-        policy: {
-          max_depth: selectedNode.policy.max_depth,
-          max_active_children: Math.min(selectedNode.policy.max_active_children, 2),
-          allow_write: isWrite,
-          allow_outbound: false,
-        },
+      const created = await adapter.registerRoot({
+        machine_id: "macbook",
+        session_id: sid,
+        kind: "project",
+        title: rootTitle.trim() || `Project ${sid}`,
+        workspace: { mode: "shared_ro", path: rootPath.trim() || "/workspace/persona-core", auto_commit: false },
+        policy: { max_depth: 3, max_active_children: 4, max_tree_active: 12, allow_write: true, allow_outbound: false },
       });
-      setActionBanner({
-        tone: "ok",
-        text: `Spawned ${created.kind} "${created.title}" at depth ${created.depth} (${created.workspace.mode}${created.workspace.branch ? ` · ${created.workspace.branch}` : ""}).`,
-      });
+      setRootOpen(false);
+      setRootTitle("");
+      toast(`Created root session ${created.title || created.session_id}`);
       await refresh(nodeKey(created));
     } catch (err) {
-      setActionBanner({ tone: "err", text: err instanceof Error ? err.message : String(err) });
+      toast(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleCustomSpawn = async () => {
+  const handleSpawn = async () => {
     if (!selectedNode) return;
-    setActionBanner(null);
     try {
-      const created = await bridge.spawnChild({
+      const created = await adapter.spawnChild({
         parent_machine_id: selectedNode.machine_id,
         parent_session_id: selectedNode.session_id,
         kind: spawnKind,
-        title: spawnTitle.trim() || `${spawnAllowWrite ? "Worker" : "Reviewer"} · d${selectedNode.depth + 1}`,
-        prompt: spawnPrompt.trim() || undefined,
+        title: spawnTitle.trim() || `${spawnAllowWrite ? "Worker" : "Reviewer"} (d${selectedNode.depth + 1})`,
         create_worktree: spawnAllowWrite,
         workspace: {
           mode: spawnMode,
@@ -379,79 +256,65 @@ export function SessionTreeWorkspace({ defaultMode = "hub", customBridge, onTogg
           allow_outbound: spawnAllowOutbound,
         },
       });
-      setShowSpawn(false);
+      setSpawnOpen(false);
       setSpawnTitle("");
       setSpawnBranch("");
-      setSpawnPrompt("");
-      setActionBanner({ tone: "ok", text: `Spawned "${created.title}" (depth ${created.depth}, ${created.workspace.mode}, auto_commit=false).` });
+      toast(`Spawned ${created.title || created.session_id} (${created.workspace.mode})`);
       await refresh(nodeKey(created));
     } catch (err) {
-      setActionBanner({ tone: "err", text: err instanceof Error ? err.message : String(err) });
+      toast(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleStateChange = async (state: SessionTreeState, dirty?: boolean, summary?: string) => {
+  const handleState = async (state: SessionTreeState, dirty?: boolean, summary?: string) => {
     if (!selectedNode) return;
-    setActionBanner(null);
     try {
-      await bridge.updateState({
+      await adapter.updateState({
         machine_id: selectedNode.machine_id,
         session_id: selectedNode.session_id,
         state,
         dirty,
         artifact_summary: summary,
       });
-      setActionBanner({ tone: "ok", text: `Updated "${selectedNode.title || selectedNode.session_id}" to ${state}.` });
+      toast(`Marked ${selectedNode.session_id} as ${state}`);
       await refresh(nodeKey(selectedNode));
     } catch (err) {
-      setActionBanner({ tone: "err", text: err instanceof Error ? err.message : String(err) });
+      toast(err instanceof Error ? err.message : String(err));
     }
   };
 
   const handleCancelSubtree = async () => {
     if (!selectedNode) return;
-    setActionBanner(null);
     try {
-      const res = await bridge.cancelSubtree({
+      const res = await adapter.cancelSubtree({
         machine_id: selectedNode.machine_id,
         session_id: selectedNode.session_id,
-        reason: "Canceled from Assistant Workspace",
+        reason: "Canceled from Session Tree",
       });
       setLastCancel(res);
-      setActionBanner({
-        tone: "warn",
-        text: `Canceled ${res.canceled.length} session(s); preserved ${res.preserved_worktrees?.length ?? 0} isolated worktree(s) with uncommitted changes intact.`,
-      });
+      toast(`Canceled ${res.canceled.length} session(s); preserved ${res.preserved_worktrees?.length ?? 0} worktree(s).`);
       await refresh(nodeKey(selectedNode));
     } catch (err) {
-      setActionBanner({ tone: "err", text: err instanceof Error ? err.message : String(err) });
+      toast(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleNewRoot = async () => {
-    const id = `proj-${Date.now().toString(36).slice(-4)}`;
+  const handleSendToAssistant = async () => {
+    if (!selectedNode || !promptDraft.trim() || sending) return;
+    setSending(true);
     try {
-      const created = await bridge.registerRoot({
-        machine_id: "devbox",
-        session_id: id,
-        kind: "project",
-        title: `Project · ${id}`,
-        workspace: { mode: "shared_ro", path: "/workspace/persona-core", auto_commit: false },
-        policy: { max_depth: 3, max_active_children: 4, max_tree_active: 12, allow_write: true, allow_outbound: false },
-      });
-      setActionBanner({ tone: "ok", text: `Created root project session "${created.title}".` });
-      await refresh(nodeKey(created));
+      await adapter.sendPrompt(selectedNode, promptDraft.trim());
+      setPromptDraft("");
+      toast(`Sent instruction to ${selectedNode.title || selectedNode.session_id}`);
     } catch (err) {
-      setActionBanner({ tone: "err", text: err instanceof Error ? err.message : String(err) });
+      toast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
     }
   };
 
-  const togglePlugin = (id: string) => {
-    setPlugins((prev) => prev.map((p) => (p.id === id && !p.builtIn ? { ...p, enabled: !p.enabled } : p)));
-  };
-
-  const treeActiveCount = selectedRootTree ? flattenTree(selectedRootTree).filter((n) => !isTerminalState(n.state)).length : 0;
-  const directActiveCount =
+  const treeActive = selectedRootTree ? flattenTree(selectedRootTree).filter((n) => !isTerminalState(n.state)).length : 0;
+  const directActive =
     selectedRootTree && selectedNode
       ? flattenTree(selectedRootTree).filter(
           (n) => !isTerminalState(n.state) && n.parent_machine_id === selectedNode.machine_id && n.parent_session_id === selectedNode.session_id,
@@ -459,276 +322,269 @@ export function SessionTreeWorkspace({ defaultMode = "hub", customBridge, onTogg
       : 0;
 
   return (
-    <div className="st-root">
-      <header className="st-header">
-        {onToggleSidebar && (
-          <button type="button" onClick={onToggleSidebar} className="st-btn">
-            Menu
-          </button>
-        )}
-        <div className="st-brand">
-          <div className="st-logo">P</div>
-          <div>
-            <div className="st-title-row">
-              <h1 className="st-title">Persona Core · Assistant Workspace</h1>
-              <span className="st-pill st-pill-issue">Plugin-Assembled</span>
-            </div>
-            <div className="st-primitives">
-              <span>5 Primitives:</span>
-              {["Session", "Model", "Workspace", "Connection", "Artifact"].map((prim) => (
-                <span key={prim} className="st-mono-chip">
-                  {prim}
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="st-header-actions">
-          <button
-            type="button"
-            onClick={() => setShowPluginDrawer((v) => !v)}
-            className={`st-btn${showPluginDrawer ? " st-btn-active" : ""}`}
-          >
-            <span className="st-dot st-dot-active" style={{ marginTop: 0 }} />
-            <span>
-              Plugins ({enabledPluginCount}/{plugins.length})
-            </span>
-          </button>
-
-          {!customBridge && (
-            <div className="st-segmented">
-              <button type="button" onClick={() => setBridgeMode("demo")} className={bridgeMode === "demo" ? "st-seg-on" : ""}>
-                Interactive Demo
-              </button>
-              <button type="button" onClick={() => setBridgeMode("hub")} className={bridgeMode === "hub" ? "st-seg-on" : ""}>
-                Live Hub API
-              </button>
-            </div>
-          )}
-        </div>
+    <div className="flex h-full flex-col bg-page">
+      {/* Native Persona page header */}
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 sm:px-4">
+        {onToggleSidebar && <IconButton icon="sidebar" label="Sidebar" onClick={onToggleSidebar} className="lg:hidden" />}
+        <Icon name="workflow" size={18} className="shrink-0 text-accent" />
+        <h1 className="min-w-0 flex-1 truncate text-base font-semibold text-ink">Session Tree</h1>
+        <span className="hidden text-xs text-ink-3 md:inline">
+          {loadedModules.length} plugin(s) mounted on Persona Core
+        </span>
+        <Button tone="secondary" size="sm" icon="chat" onClick={() => navigate({ name: "persona" })}>
+          Assistant
+        </Button>
+        <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
+          New Root
+        </Button>
       </header>
 
-      {showPluginDrawer && (
-        <section className="st-plugin-drawer">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, fontWeight: 600 }}>
-            <span>Assembled Plugins on Persona Core Host (toggle optional plugins live — Core stays untouched)</span>
-            <button type="button" onClick={() => setShowPluginDrawer(false)} className="st-btn">
-              Close
-            </button>
-          </div>
-          <div className="st-plugin-grid">
-            {plugins.map((p) => (
-              <div key={p.id} className={`st-plugin-card${p.enabled ? "" : " st-plugin-off"}`}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <span style={{ fontWeight: 600, fontSize: 12 }}>{p.name}</span>
-                  <button
-                    type="button"
-                    disabled={p.builtIn}
-                    onClick={() => togglePlugin(p.id)}
-                    className={`st-pill ${p.enabled ? "st-pill-active" : "st-pill-canceled"}`}
-                    style={{ cursor: p.builtIn ? "default" : "pointer" }}
-                  >
-                    {p.builtIn ? "Host" : p.enabled ? "ON" : "OFF"}
-                  </button>
-                </div>
-                <p style={{ margin: "6px 0", fontSize: 11, color: "var(--st-muted)" }}>{p.description}</p>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                  <span className="st-pill st-pill-issue">{p.primitive}</span>
-                  {p.slots.map((slot) => (
-                    <span key={slot} className="st-mono-chip">
-                      {slot}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {(actionBanner || loadError) && (
-        <div
-          className={`st-banner ${
-            loadError || actionBanner?.tone === "err"
-              ? "st-banner-err"
-              : actionBanner?.tone === "warn"
-                ? "st-banner-warn"
-                : "st-banner-ok"
-          }`}
-        >
-          <span>{loadError || actionBanner?.text}</span>
-          <div style={{ display: "flex", gap: 8 }}>
-            {loadError && bridgeMode === "hub" && !customBridge && (
-              <button type="button" onClick={() => setBridgeMode("demo")} className="st-btn st-btn-primary">
-                Switch to Demo
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setActionBanner(null);
-                setLoadError(null);
-              }}
-              className="st-btn"
-            >
-              Dismiss
-            </button>
-          </div>
+      {loading ? (
+        <div className="p-6">
+          <Loading label="Loading session trees..." />
         </div>
-      )}
-
-      <div className="st-body">
-        <aside className="st-rail">
-          <div className="st-rail-head">
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600 }}>Session Tree</div>
-              <div style={{ fontSize: 10, color: "var(--st-muted)" }}>Homogeneous Sessions → Issue → Project</div>
+      ) : error ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <Icon name="workflow" size={28} className="text-ink-3" />
+          <h2 className="text-base font-semibold text-ink">Could not load Session Tree</h2>
+          <p className="max-w-sm text-sm text-ink-3">{error}</p>
+          <Button tone="secondary" onClick={() => void refresh()}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)]">
+          {/* Left pane: arbitrary-depth tree list */}
+          <section className="flex min-h-0 flex-col border-b border-line bg-surface lg:border-r lg:border-b-0">
+            <div className="flex items-center justify-between border-b border-line px-4 py-2.5 text-xs text-ink-3">
+              <span>Hierarchy (Session → Issue → Project)</span>
+              <span className="font-mono">{trees.length} tree(s)</span>
             </div>
-            <button type="button" onClick={() => void handleNewRoot()} className="st-btn">
-              + Root
-            </button>
-          </div>
-
-          <div className="st-rail-scroll">
-            {loading ? (
-              <div style={{ padding: 12, fontSize: 12, color: "var(--st-muted)" }}>Loading session trees...</div>
-            ) : !pluginOn("session-tree") ? (
-              <div className="st-card" style={{ borderStyle: "dashed", color: "var(--st-muted)" }}>
-                The <code>session-tree</code> plugin is turned OFF. Re-enable it in the Plugins bar above to mount the hierarchical navigator.
-              </div>
-            ) : trees.length === 0 ? (
-              <div className="st-card" style={{ borderStyle: "dashed", color: "var(--st-muted)" }}>
-                No session trees yet. Click <strong>+ Root</strong> to start a Project / Assistant root session.
-              </div>
-            ) : (
-              trees.map((tree) => (
-                <div key={nodeKey(tree.node)} className="st-tree-box">
-                  <TreeRow
-                    view={tree}
-                    selectedKey={selectedKey}
-                    onSelect={setSelectedKey}
-                    collapsed={collapsed}
-                    onToggleCollapse={(k) => setCollapsed((prev) => ({ ...prev, [k]: !prev[k] }))}
-                  />
+            <div className="flex-1 overflow-y-auto p-2">
+              {trees.length === 0 ? (
+                <div className="p-4 text-center text-sm text-ink-3">
+                  No session trees yet. Create a root Session to start orchestrating.
                 </div>
-              ))
-            )}
-          </div>
-
-          {selectedRootTree && (
-            <div style={{ padding: "8px 12px", borderTop: "1px solid var(--st-border)", background: "var(--st-surface-alt)", fontSize: 11, color: "var(--st-muted)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span>Tree Rollup</span>
-                <span style={{ fontFamily: "ui-monospace, monospace" }}>
-                  {selectedRootTree.rollup.total} nodes · max d{selectedRootTree.rollup.max_depth ?? 0}
-                </span>
-              </div>
-              <div style={{ marginTop: 4, display: "flex", flexWrap: "wrap", gap: 8, fontSize: 10 }}>
-                <span>Active: {selectedRootTree.rollup.active ?? 0}</span>
-                <span>Review: {selectedRootTree.rollup.in_review ?? 0}</span>
-                <span>
-                  Worktrees: {selectedRootTree.rollup.isolated_worktrees ?? 0} ({selectedRootTree.rollup.dirty_worktrees ?? 0} dirty)
-                </span>
-              </div>
-            </div>
-          )}
-        </aside>
-
-        <main className="st-stage">
-          {!selectedNode ? (
-            <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--st-muted)" }}>
-              Select a Session node to open its Assistant thread.
-            </div>
-          ) : (
-            <>
-              <div className="st-stage-head">
-                <div className="st-breadcrumb">
-                  {breadcrumb.map((b, idx) => (
-                    <span key={nodeKey(b)} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      {idx > 0 && <span>/</span>}
-                      <button
-                        type="button"
-                        onClick={() => setSelectedKey(nodeKey(b))}
-                        style={idx === breadcrumb.length - 1 ? { fontWeight: 600, color: "var(--st-ink)" } : undefined}
-                      >
-                        {b.title || b.session_id}
-                      </button>
-                    </span>
-                  ))}
-                </div>
-                <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className={`st-pill st-pill-${selectedNode.state}`}>{STATE_LABEL[selectedNode.state]}</span>
-                    <span style={{ fontFamily: "ui-monospace, monospace", fontSize: 11, color: "var(--st-muted)" }}>
-                      {selectedNode.machine_id}/{selectedNode.session_id}
-                    </span>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--st-muted)" }}>
-                    <span className="st-dot st-dot-waiting" style={{ marginTop: 0 }} />
-                    <span>Assistant Slot:</span>
-                    <strong style={{ color: "var(--st-ink)" }}>{bridge.label}</strong>
-                  </div>
-                </div>
-              </div>
-
-              {selectedNode.state === "in_review" && (
-                <div className="st-review-bar">
-                  <div>
-                    <div style={{ fontWeight: 600 }}>Ready for Parent / Human Review (uncommitted worktree)</div>
-                    <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 11, marginTop: 2 }}>
-                      {selectedNode.workspace.branch} · {selectedNode.workspace.path} · auto_commit=false
+              ) : (
+                <div className="space-y-2">
+                  {trees.map((tree) => (
+                    <div key={nodeKey(tree.node)} className="rounded-card border border-line bg-page p-1.5">
+                      <TreeRow
+                        view={tree}
+                        selectedKey={selectedKey}
+                        onSelect={setSelectedKey}
+                        collapsed={collapsed}
+                        onToggleCollapse={(k) => setCollapsed((prev) => ({ ...prev, [k]: !prev[k] }))}
+                      />
                     </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() => void handleStateChange("completed", false, "Approved by reviewer; ready for explicit commit.")}
-                      className="st-btn st-btn-emerald"
-                    >
-                      Approve & Complete
-                    </button>
-                    <button type="button" onClick={() => void handleQuickSpawn("reviewer")} className="st-btn">
-                      + Read-Only Reviewer
-                    </button>
-                  </div>
+                  ))}
                 </div>
               )}
+            </div>
+          </section>
 
-              <div className="st-messages">
-                {activeMessages.map((msg) => (
-                  <div key={msg.id} className={`st-msg-row st-msg-${msg.role}`}>
-                    <div className="st-msg-bubble">
-                      <div style={{ whiteSpace: "pre-wrap" }}>{msg.text}</div>
-                      {msg.foldedTool && <FoldedSummary tool={msg.foldedTool} />}
-                      {msg.suggestedAction && (
-                        <div style={{ marginTop: 10 }}>
+          {/* Right pane: native detail + Assistant handoff + 5-primitive summary */}
+          <section className="flex min-h-0 flex-col overflow-y-auto p-4 sm:p-6">
+            {!selectedNode ? (
+              <div className="flex flex-1 items-center justify-center text-sm text-ink-3">Select a Session node to inspect.</div>
+            ) : (
+              <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+                {/* Breadcrumb & Primary Actions */}
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1 text-xs text-ink-3">
+                      {breadcrumb.map((b, idx) => (
+                        <span key={nodeKey(b)} className="flex items-center gap-1">
+                          {idx > 0 && <span>/</span>}
                           <button
                             type="button"
-                            onClick={() => {
-                              if (msg.suggestedAction?.kind === "spawn_worker") void handleQuickSpawn("worker");
-                              else if (msg.suggestedAction?.kind === "spawn_reviewer") void handleQuickSpawn("reviewer");
-                              else if (msg.suggestedAction?.kind === "mark_completed") void handleStateChange("completed", false);
-                            }}
-                            className="st-btn st-btn-active"
+                            onClick={() => setSelectedKey(nodeKey(b))}
+                            className={cx("hover:text-ink", idx === breadcrumb.length - 1 && "font-medium text-ink")}
                           >
-                            {msg.suggestedAction.label}
+                            {b.title || b.session_id}
                           </button>
-                        </div>
-                      )}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-semibold text-ink">{selectedNode.title || selectedNode.session_id}</h2>
+                      <StatePill state={toStatusMark(selectedNode.state)} waiting={selectedNode.state === "waiting"} />
+                    </div>
+                    <div className="mt-1 font-mono text-xs text-ink-3">
+                      session:{selectedNode.machine_id}/{selectedNode.session_id} · depth {selectedNode.depth}/{selectedNode.policy.max_depth}
                     </div>
                   </div>
-                ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button tone="primary" size="sm" icon="chat" onClick={() => openInPersonaAssistant(selectedNode)}>
+                      Open in Assistant
+                    </Button>
+                    <Button
+                      tone="secondary"
+                      size="sm"
+                      icon="plus"
+                      disabled={isTerminalState(selectedNode.state)}
+                      onClick={() => setSpawnOpen(true)}
+                    >
+                      Spawn Child
+                    </Button>
+                    {!isTerminalState(selectedNode.state) && (
+                      <Button tone="danger" size="sm" onClick={() => void handleCancelSubtree()}>
+                        Cancel Subtree
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Uncommitted Worktree Review Banner */}
+                {selectedNode.state === "in_review" && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface p-4">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-ink">Ready for Review (uncommitted worktree)</div>
+                      <div className="mt-0.5 truncate font-mono text-xs text-ink-3">
+                        {selectedNode.workspace.branch} · {selectedNode.workspace.path} · auto_commit=false
+                      </div>
+                    </div>
+                    <Button
+                      tone="primary"
+                      size="sm"
+                      icon="check"
+                      onClick={() => void handleState("completed", false, "Approved in Persona Session Tree.")}
+                    >
+                      Approve & Complete
+                    </Button>
+                  </div>
+                )}
+
+                {/* Assistant Quick Instruction Box (bridges directly into Persona Assistant / Session) */}
+                <div className="rounded-card border border-line bg-surface p-4">
+                  <div className="mb-2 flex items-center justify-between text-xs text-ink-3">
+                    <span className="font-medium text-ink">Send Instruction via {adapter.label}</span>
+                    <span>Assistant adapter slot</span>
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSendToAssistant();
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      value={promptDraft}
+                      onChange={(e) => setPromptDraft(e.target.value)}
+                      placeholder={`Message ${selectedNode.title || selectedNode.session_id}...`}
+                      className={field}
+                    />
+                    <Button type="submit" tone="primary" busy={sending} disabled={!promptDraft.trim()}>
+                      Send
+                    </Button>
+                  </form>
+                </div>
+
+                {/* 5-Primitive Details Grid (Workspace + Policy Gate) */}
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="rounded-card border border-line bg-surface p-4">
+                    <div className="flex items-center justify-between text-sm font-medium text-ink">
+                      <span>Workspace</span>
+                      <span className="font-mono text-xs text-ink-3">{selectedNode.workspace.mode}</span>
+                    </div>
+                    <dl className="mt-3 space-y-1.5 text-xs">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-ink-3">Host</dt>
+                        <dd className="font-mono text-ink">{selectedNode.machine_id}</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-ink-3">Path</dt>
+                        <dd className="truncate font-mono text-ink" title={selectedNode.workspace.path}>
+                          {selectedNode.workspace.path || "-"}
+                        </dd>
+                      </div>
+                      {selectedNode.workspace.branch && (
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-ink-3">Branch</dt>
+                          <dd className="font-mono text-ink">{selectedNode.workspace.branch}</dd>
+                        </div>
+                      )}
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-ink-3">Auto-commit</dt>
+                        <dd className="font-mono text-green">disabled</dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-ink-3">Working tree</dt>
+                        <dd className={selectedNode.workspace.dirty ? "text-orange" : "text-ink-2"}>
+                          {selectedNode.workspace.dirty ? "Uncommitted changes" : "Clean"}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  <div className="rounded-card border border-line bg-surface p-4">
+                    <div className="flex items-center justify-between text-sm font-medium text-ink">
+                      <span>Policy Gate</span>
+                      <span className="text-xs text-ink-3">Monotonic ↓</span>
+                    </div>
+                    <dl className="mt-3 space-y-1.5 text-xs">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-ink-3">Depth</dt>
+                        <dd className="font-mono text-ink">
+                          {selectedNode.depth} / {selectedNode.policy.max_depth}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-ink-3">Active children</dt>
+                        <dd className="font-mono text-ink">
+                          {directActive} / {selectedNode.policy.max_active_children}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-ink-3">Active in tree</dt>
+                        <dd className="font-mono text-ink">
+                          {treeActive} / {selectedNode.policy.max_tree_active}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-ink-3">Capabilities</dt>
+                        <dd className="font-mono text-ink">
+                          write={String(selectedNode.policy.allow_write)} · outbound={String(Boolean(selectedNode.policy.allow_outbound))}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                </div>
+
+                {/* Artifacts & Mounted Plugins */}
+                <div className="rounded-card border border-line bg-surface p-4">
+                  <div className="text-sm font-medium text-ink">Artifacts & Mounted Core Plugins</div>
+                  <div className="mt-2 space-y-1 text-xs text-ink-2">
+                    <div>
+                      <span className="text-ink-3">Profile artifact: </span>
+                      <span className="font-mono">{selectedNode.profile_artifact || "default"}</span>
+                    </div>
+                    <div>
+                      <span className="text-ink-3">Policy artifact: </span>
+                      <span className="font-mono">{selectedNode.policy.policy_artifact || "inherited"}</span>
+                    </div>
+                    {selectedNode.artifact_summary && (
+                      <p className="mt-2 rounded-control bg-field p-2.5 text-ink">{selectedNode.artifact_summary}</p>
+                    )}
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-1.5 border-t border-line pt-3">
+                    {loadedModules.map((m) => (
+                      <span key={m.id} className="rounded-full bg-field px-2.5 py-0.5 font-mono text-[11px] text-ink-2">
+                        module:{m.id}
+                      </span>
+                    ))}
+                  </div>
+                </div>
 
                 {lastCancel && (
-                  <div className="st-card" style={{ borderColor: "rgba(217, 119, 6, 0.35)", background: "var(--st-amber-soft)" }}>
-                    <div style={{ fontWeight: 600, fontSize: 12 }}>Subtree Cancel Report · Preserved Isolated Worktrees</div>
-                    <div style={{ marginTop: 4, fontSize: 11 }}>Canceled: {lastCancel.canceled.join(", ") || "(none)"}</div>
+                  <div className="rounded-card border border-line bg-surface p-4 text-xs">
+                    <div className="font-medium text-ink">Preserved Worktrees from Last Subtree Cancel</div>
+                    <div className="mt-1 text-ink-3">Canceled: {lastCancel.canceled.join(", ") || "none"}</div>
                     {(lastCancel.preserved_worktrees?.length ?? 0) > 0 && (
-                      <ul style={{ margin: "6px 0 0", paddingLeft: 16, fontFamily: "ui-monospace, monospace", fontSize: 11 }}>
+                      <ul className="mt-2 space-y-1 font-mono text-ink-2">
                         {lastCancel.preserved_worktrees!.map((wt, i) => (
                           <li key={i}>
-                            {wt.branch || "(detached)"} → {wt.path} {wt.dirty ? "[uncommitted preserved]" : ""}
+                            {wt.branch || "(detached)"} → {wt.path}
                           </li>
                         ))}
                       </ul>
@@ -736,311 +592,103 @@ export function SessionTreeWorkspace({ defaultMode = "hub", customBridge, onTogg
                   </div>
                 )}
               </div>
+            )}
+          </section>
+        </div>
+      )}
 
-              <div className="st-composer">
-                <div className="st-chips">
-                  <button
-                    type="button"
-                    disabled={isTerminalState(selectedNode.state)}
-                    onClick={() => void handleQuickSpawn("worker")}
-                    className="st-chip"
-                  >
-                    + Code Worker (Worktree)
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isTerminalState(selectedNode.state)}
-                    onClick={() => void handleQuickSpawn("reviewer")}
-                    className="st-chip"
-                  >
-                    + Read-Only Reviewer
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isTerminalState(selectedNode.state)}
-                    onClick={() => void handleQuickSpawn("issue")}
-                    className="st-chip"
-                  >
-                    + Child Issue
-                  </button>
-                  <button type="button" onClick={() => setShowSpawn((v) => !v)} className="st-chip">
-                    {showSpawn ? "Hide Spawn Gate Form" : "Custom Spawn & Gate Test"}
-                  </button>
-                  {!isTerminalState(selectedNode.state) && (
-                    <button
-                      type="button"
-                      onClick={() => void handleCancelSubtree()}
-                      className="st-btn st-btn-danger"
-                      style={{ marginLeft: "auto", padding: "3px 10px", fontSize: 11 }}
-                    >
-                      Cancel Subtree
-                    </button>
-                  )}
-                </div>
+      {/* Native Persona Dialog: Register Root */}
+      <Dialog
+        open={rootOpen}
+        onClose={() => setRootOpen(false)}
+        title="New Root Session"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button tone="secondary" onClick={() => setRootOpen(false)}>
+              Cancel
+            </Button>
+            <Button tone="primary" onClick={() => void handleCreateRoot()}>
+              Create
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <label className="block text-xs text-ink-3">
+            Title
+            <input value={rootTitle} onChange={(e) => setRootTitle(e.target.value)} placeholder="Persona Core Bootstrap" className={cx(field, "mt-1")} />
+          </label>
+          <label className="block text-xs text-ink-3">
+            Workspace path
+            <input value={rootPath} onChange={(e) => setRootPath(e.target.value)} className={cx(field, "mt-1 font-mono")} />
+          </label>
+        </div>
+      </Dialog>
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleSend();
-                  }}
-                  style={{ display: "flex", alignItems: "flex-end", gap: 8 }}
-                >
-                  <textarea
-                    rows={2}
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        void handleSend();
-                      }
-                    }}
-                    placeholder={`Ask Assistant in "${selectedNode.title || selectedNode.session_id}" (try: "implement Postgres tests with a worker" or "review diff")...`}
-                    className="st-textarea"
-                  />
-                  <button type="submit" disabled={sending || !draft.trim()} className="st-btn st-btn-primary" style={{ padding: "10px 16px" }}>
-                    {sending ? "Sending..." : "Send"}
-                  </button>
-                </form>
-              </div>
-            </>
-          )}
-        </main>
-
-        <aside className="st-inspector">
-          {!selectedNode ? (
-            <div style={{ color: "var(--st-muted)", fontSize: 12 }}>No active Session selected.</div>
-          ) : (
-            <>
-              {showSpawn && (
-                <div className="st-card st-card-accent">
-                  <div className="st-card-head">
-                    <span>Spawn Child Session (Kernel Gate Preflight)</span>
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <input
-                      value={spawnTitle}
-                      onChange={(e) => setSpawnTitle(e.target.value)}
-                      placeholder="Title (e.g. Worker · Add MCP Tool)"
-                      className="st-input"
-                    />
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                      <select value={spawnKind} onChange={(e) => setSpawnKind(e.target.value as SessionTreeNodeKind)} className="st-input">
-                        <option value="session">kind: session</option>
-                        <option value="issue">kind: issue</option>
-                        <option value="project">kind: project</option>
-                      </select>
-                      <select value={spawnMode} onChange={(e) => setSpawnMode(e.target.value as WorkspaceMode)} className="st-input">
-                        <option value="isolated_worktree">isolated_worktree</option>
-                        <option value="shared_ro">shared_ro</option>
-                      </select>
-                    </div>
-                    <input
-                      value={spawnBranch}
-                      onChange={(e) => setSpawnBranch(e.target.value)}
-                      placeholder="Branch (optional, e.g. worker/mcp-spawn)"
-                      className="st-input"
-                      style={{ fontFamily: "ui-monospace, monospace" }}
-                    />
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 11 }}>
-                      <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                        <input
-                          type="checkbox"
-                          checked={spawnAllowWrite}
-                          onChange={(e) => {
-                            setSpawnAllowWrite(e.target.checked);
-                            setSpawnMode(e.target.checked ? "isolated_worktree" : "shared_ro");
-                          }}
-                        />
-                        <span>allow_write</span>
-                      </label>
-                      <label style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                        <input type="checkbox" checked={spawnAllowOutbound} onChange={(e) => setSpawnAllowOutbound(e.target.checked)} />
-                        <span>allow_outbound</span>
-                      </label>
-                      <label style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--st-rose)" }}>
-                        <input type="checkbox" checked={spawnAutoCommit} onChange={(e) => setSpawnAutoCommit(e.target.checked)} />
-                        <span>auto_commit (test block)</span>
-                      </label>
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 11, color: "var(--st-muted)" }}>
-                      <label>
-                        max_depth
-                        <input
-                          type="number"
-                          min={0}
-                          max={16}
-                          value={spawnMaxDepth}
-                          onChange={(e) => setSpawnMaxDepth(Number(e.target.value))}
-                          className="st-input"
-                          style={{ marginTop: 2, fontFamily: "ui-monospace, monospace" }}
-                        />
-                      </label>
-                      <label>
-                        max_children
-                        <input
-                          type="number"
-                          min={0}
-                          max={32}
-                          value={spawnMaxChildren}
-                          onChange={(e) => setSpawnMaxChildren(Number(e.target.value))}
-                          className="st-input"
-                          style={{ marginTop: 2, fontFamily: "ui-monospace, monospace" }}
-                        />
-                      </label>
-                    </div>
-                    {gatePreflight && <div className="st-gate-err">{gatePreflight}</div>}
-                    <button type="button" onClick={() => void handleCustomSpawn()} className="st-btn st-btn-indigo" style={{ justifyContent: "center" }}>
-                      Spawn Under {selectedNode.session_id}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {pluginOn("workspace-worktree") && (
-                <div className="st-card">
-                  <div className="st-card-head">
-                    <span>Workspace</span>
-                    <span className="st-pill st-pill-wt">{selectedNode.workspace.mode}</span>
-                  </div>
-                  <dl style={{ margin: 0 }}>
-                    <div className="st-kv">
-                      <dt>Host</dt>
-                      <dd>
-                        {selectedNode.machine_id} ({selectedNode.workspace.engine_kind || "node"})
-                      </dd>
-                    </div>
-                    <div className="st-kv">
-                      <dt>Path</dt>
-                      <dd title={selectedNode.workspace.path}>{selectedNode.workspace.path || "-"}</dd>
-                    </div>
-                    {selectedNode.workspace.branch && (
-                      <div className="st-kv">
-                        <dt>Branch</dt>
-                        <dd style={{ color: "var(--st-indigo)" }}>{selectedNode.workspace.branch}</dd>
-                      </div>
-                    )}
-                    <div className="st-kv">
-                      <dt>Auto-Commit</dt>
-                      <dd style={{ color: "var(--st-emerald)", fontWeight: 600 }}>LOCKED OFF</dd>
-                    </div>
-                    <div className="st-kv">
-                      <dt>Working Tree</dt>
-                      <dd style={{ color: selectedNode.workspace.dirty ? "var(--st-amber)" : "var(--st-muted)" }}>
-                        {selectedNode.workspace.dirty ? "Uncommitted (review)" : "Clean"}
-                      </dd>
-                    </div>
-                  </dl>
-                  {selectedNode.workspace.mode === "isolated_worktree" && selectedNode.state === "active" && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleStateChange(
-                          "in_review",
-                          true,
-                          `Worktree ${selectedNode.workspace.branch || selectedNode.session_id} has uncommitted edits ready for review.`,
-                        )
-                      }
-                      className="st-btn"
-                      style={{ width: "100%", justifyContent: "center", marginTop: 10, borderColor: "rgba(217, 119, 6, 0.35)", color: "var(--st-amber)" }}
-                    >
-                      Simulate Worker Ready → In Review
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {pluginOn("policy-gate") && (
-                <div className="st-card">
-                  <div className="st-card-head">
-                    <span>Policy Gate</span>
-                    <span style={{ fontSize: 10, color: "var(--st-muted)" }}>Monotonic ↓</span>
-                  </div>
-                  <div className="st-stat-grid">
-                    <div className="st-stat">
-                      <div style={{ fontSize: 10, color: "var(--st-muted)" }}>Depth</div>
-                      <div style={{ fontWeight: 600 }}>
-                        {selectedNode.depth}/{selectedNode.policy.max_depth}
-                      </div>
-                    </div>
-                    <div className="st-stat">
-                      <div style={{ fontSize: 10, color: "var(--st-muted)" }}>Children</div>
-                      <div style={{ fontWeight: 600 }}>
-                        {directActiveCount}/{selectedNode.policy.max_active_children}
-                      </div>
-                    </div>
-                    <div className="st-stat">
-                      <div style={{ fontSize: 10, color: "var(--st-muted)" }}>Tree</div>
-                      <div style={{ fontWeight: 600 }}>
-                        {treeActiveCount}/{selectedNode.policy.max_tree_active}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ marginTop: 8, display: "flex", gap: 6 }}>
-                    <span className={`st-pill ${selectedNode.policy.allow_write ? "st-pill-active" : "st-pill-canceled"}`}>
-                      write:{selectedNode.policy.allow_write ? "yes" : "no"}
-                    </span>
-                    <span className={`st-pill ${selectedNode.policy.allow_outbound ? "st-pill-in_review" : "st-pill-canceled"}`}>
-                      outbound:{selectedNode.policy.allow_outbound ? "yes" : "gated"}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {pluginOn("profile-artifacts") && (
-                <div className="st-card">
-                  <div className="st-card-head">
-                    <span>Artifacts & Profile</span>
-                  </div>
-                  <dl style={{ margin: 0 }}>
-                    <div className="st-kv">
-                      <dt>Profile</dt>
-                      <dd>{selectedNode.profile_artifact || "default"}</dd>
-                    </div>
-                    <div className="st-kv">
-                      <dt>Policy Spec</dt>
-                      <dd>{selectedNode.policy.policy_artifact || "inherited"}</dd>
-                    </div>
-                  </dl>
-                  {selectedNode.artifact_summary && (
-                    <div style={{ marginTop: 8, padding: 8, borderRadius: 8, background: "var(--st-surface-alt)", fontSize: 11, color: "var(--st-muted)" }}>
-                      {selectedNode.artifact_summary}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {(pluginOn("model-pools") || pluginOn("lark") || pluginOn("github")) && (
-                <div className="st-card">
-                  <div className="st-card-head">
-                    <span>Model & Connection Plugins</span>
-                  </div>
-                  <dl style={{ margin: 0 }}>
-                    {pluginOn("model-pools") && (
-                      <div className="st-kv">
-                        <dt>Model Pool</dt>
-                        <dd>{selectedNode.depth === 0 ? "tier:coordinator" : selectedNode.policy.allow_write ? "tier:coder" : "tier:reviewer"}</dd>
-                      </div>
-                    )}
-                    {pluginOn("lark") && (
-                      <div className="st-kv">
-                        <dt>Lark Trigger</dt>
-                        <dd style={{ color: "var(--st-emerald)" }}>Connected (plugin)</dd>
-                      </div>
-                    )}
-                    {pluginOn("github") && (
-                      <div className="st-kv">
-                        <dt>GitHub PR/CI</dt>
-                        <dd style={{ color: "var(--st-emerald)" }}>Connected (plugin)</dd>
-                      </div>
-                    )}
-                  </dl>
-                </div>
-              )}
-            </>
-          )}
-        </aside>
-      </div>
+      {/* Native Persona Dialog: Spawn Child with Live Gate Preflight */}
+      <Dialog
+        open={spawnOpen}
+        onClose={() => setSpawnOpen(false)}
+        title={selectedNode ? `Spawn Child under ${selectedNode.session_id}` : "Spawn Child"}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button tone="secondary" onClick={() => setSpawnOpen(false)}>
+              Cancel
+            </Button>
+            <Button tone="primary" onClick={() => void handleSpawn()}>
+              Spawn
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <input value={spawnTitle} onChange={(e) => setSpawnTitle(e.target.value)} placeholder="Title (e.g. Worker · Postgres tests)" className={field} />
+          <div className="grid grid-cols-2 gap-2">
+            <select value={spawnKind} onChange={(e) => setSpawnKind(e.target.value as SessionTreeNodeKind)} className={field}>
+              <option value="session">kind: session</option>
+              <option value="issue">kind: issue</option>
+              <option value="project">kind: project</option>
+            </select>
+            <select value={spawnMode} onChange={(e) => setSpawnMode(e.target.value as WorkspaceMode)} className={field}>
+              <option value="isolated_worktree">isolated_worktree</option>
+              <option value="shared_ro">shared_ro</option>
+            </select>
+          </div>
+          <input value={spawnBranch} onChange={(e) => setSpawnBranch(e.target.value)} placeholder="Branch (optional)" className={cx(field, "font-mono")} />
+          <div className="flex flex-wrap gap-4 text-xs text-ink-2">
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={spawnAllowWrite}
+                onChange={(e) => {
+                  setSpawnAllowWrite(e.target.checked);
+                  setSpawnMode(e.target.checked ? "isolated_worktree" : "shared_ro");
+                }}
+              />
+              allow_write
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="checkbox" checked={spawnAllowOutbound} onChange={(e) => setSpawnAllowOutbound(e.target.checked)} />
+              allow_outbound
+            </label>
+            <label className="flex items-center gap-1.5 text-red">
+              <input type="checkbox" checked={spawnAutoCommit} onChange={(e) => setSpawnAutoCommit(e.target.checked)} />
+              auto_commit (forbidden)
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs text-ink-3">
+            <label>
+              max_depth
+              <input type="number" min={0} max={16} value={spawnMaxDepth} onChange={(e) => setSpawnMaxDepth(Number(e.target.value))} className={cx(field, "mt-1 font-mono")} />
+            </label>
+            <label>
+              max_active_children
+              <input type="number" min={0} max={32} value={spawnMaxChildren} onChange={(e) => setSpawnMaxChildren(Number(e.target.value))} className={cx(field, "mt-1 font-mono")} />
+            </label>
+          </div>
+          {gatePreflight && <div className="rounded-control bg-danger-wash p-2.5 text-xs text-red">{gatePreflight}</div>}
+        </div>
+      </Dialog>
     </div>
   );
 }

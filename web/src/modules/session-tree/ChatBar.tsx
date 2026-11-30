@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
-import "./session-tree.css";
 import type { ChatBarPlace, ChatPageProps } from "../../core/module-host";
 import { navigate } from "../../lib/router";
-import { createHubAssistantBridge, type SessionTreeView } from "./contracts";
+import { Button } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
+import { createHubSessionTreeAdapter, type SessionTreeView } from "./contracts";
 
-const hubBridge = createHubAssistantBridge();
+const adapter = createHubSessionTreeAdapter();
 
 /**
- * Plugs into Persona Core's native Assistant / Agent chat page (`chat.bar` dock slot) with zero Core edits.
- * Shows the session's position in its Session Tree (depth, worktree mode, child rollups) and links straight
- * into the full plugin-assembled Session Tree workspace.
+ * Native Persona `chat.bar` plugin slot: floats quietly above the Composer inside Persona's real
+ * Assistant / Agent chat view whenever the open session belongs to a Session Tree.
  */
 export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place: ChatBarPlace; take: (taken: boolean) => void }) {
   const [view, setView] = useState<SessionTreeView | null>(null);
@@ -17,7 +17,7 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
   useEffect(() => {
     if (place !== "dock" || !mid || !sid) return;
     let active = true;
-    hubBridge
+    adapter
       .getTree(mid, sid)
       .then((res) => {
         if (active) setView(res);
@@ -33,28 +33,27 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
   if (place !== "dock" || !view) return null;
   const n = view.node;
   return (
-    <div className="st-chatbar">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, overflow: "hidden" }}>
-        <span className="st-pill st-pill-issue">
+    <div className="mx-3 mb-1.5 flex items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-1.5 text-xs">
+      <div className="flex min-w-0 items-center gap-2 truncate text-ink-2">
+        <Icon name="workflow" size={14} className="shrink-0 text-accent" />
+        <span className="font-mono text-[11px] text-ink">
           {n.kind} · d{n.depth}/{n.policy.max_depth}
         </span>
-        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {n.workspace.mode === "isolated_worktree"
-            ? `worktree ${n.workspace.branch || n.workspace.path || ""}${n.workspace.dirty ? " (uncommitted)" : ""}`
-            : "shared_ro"}
+        <span className="truncate font-mono text-[11px] text-ink-3">
+          {n.workspace.mode === "isolated_worktree" ? `wt:${n.workspace.branch || "isolated"}` : "shared_ro"}
+          {n.workspace.dirty ? " · uncommitted" : ""}
         </span>
-        <span style={{ color: "var(--st-muted)", whiteSpace: "nowrap" }}>
+        <span className="hidden text-ink-3 sm:inline">
           · {view.rollup.total} node(s), {view.rollup.in_review ?? 0} in review
         </span>
       </div>
-      <button
-        type="button"
+      <Button
+        tone="secondary"
+        size="sm"
         onClick={() => navigate({ name: "module", module: "session-tree", base: "session-tree", path: [n.machine_id, n.session_id] })}
-        className="st-btn st-btn-primary"
-        style={{ padding: "3px 10px", fontSize: 11 }}
       >
-        Open Tree
-      </button>
+        Tree
+      </Button>
     </div>
   );
 }
