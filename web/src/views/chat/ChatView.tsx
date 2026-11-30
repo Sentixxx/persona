@@ -593,7 +593,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // what the chat slots are told (core/ChatSlots.tsx): this page's own id (the same chat may be open twice, a page and a
   // side panel), and who answers here
   const pageId = useId();
-  const answerer = assistant ? persona.name : session ? agentLabel(session) : "Claude";
+  const answerer = assistant ? persona.name : session ? agentLabel(session) : "Agent";
   const itemsNow = useRef(live.items);
   itemsNow.current = live.items;
   const readItems = useCallback(() => itemsNow.current, []);

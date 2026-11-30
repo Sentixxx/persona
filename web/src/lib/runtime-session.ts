@@ -31,6 +31,17 @@ async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manag
   }
   const row = page.sessions[0];
   if (row && (row.machine_id !== mid || row.session_id !== sid || typeof row.waiting === "boolean")) throw new UnsupportedSessionLookup(t("runtime-session.invalid_lookup"));
+  if (!row && getState().features.includes("agent_session_archives")) {
+    try {
+      const info = await api<Session>(`${sessionPath(mid, sid)}/info`, { signal, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) });
+      if (info?.archived) {
+        if (!info.agent && !info.agent_label && !info.source_kind && !info.launcher) info.agent = "Agent";
+        return { row: info, revision: page.revision };
+      }
+    } catch (error) {
+      if (!(error instanceof ApiError && [404, 405, 501].includes(error.status))) throw error;
+    }
+  }
   return { row, revision: page.revision };
 }
 
@@ -230,7 +241,7 @@ export function useRuntimeSession(mid: string, sid: string, enabled = true) {
     document.addEventListener("visibilitychange", visible);
     return () => { live = false; loader.stop(); offHello(); offList(); offRow(); document.removeEventListener("visibilitychange", visible); };
   }, [mid, sid, lookup, online, enabled]);
-  const unavailable = detail.missing ? { ...session, machine_id: mid, session_id: sid, title: session?.title ?? sid, cwd: session?.cwd ?? "", status: "idle", state: "unknown", read_only_reason: detail.error } as Session : session;
+  const unavailable = detail.missing ? { ...session, machine_id: mid, session_id: sid, title: session?.title ?? sid, cwd: session?.cwd ?? "", status: "idle", state: "unknown", agent: session?.agent ?? "Agent", read_only_reason: detail.error } as Session : session;
   // `known`: this browser had a row for it, so a chat the hub no longer has still has something of it to show
   return { session: unavailable, detail, retry, known: Boolean(session) };
 }

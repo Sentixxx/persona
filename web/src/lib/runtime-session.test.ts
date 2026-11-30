@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "./api";
+import { AGENT_ARCHIVES_FEATURE, archivedNow, noteArchived, noteArchivedList } from "./agent-archives";
 import { exactSession, MISSING_RETRIES, SessionDetailLoader, UnsupportedSessionLookup, useRuntimeSession, type DetailState } from "./runtime-session";
 import { getState, reset, upsertSession } from "./store";
 import type { Session } from "./types";
@@ -31,6 +32,44 @@ describe("exact full-session query", () => {
     expect(full).toEqual(row());
     const params = new URL(vi.mocked(api).mock.calls[0][0], "http://demo").searchParams;
     expect(Object.fromEntries(params)).toEqual({ summary: "0", limit: "50", machine_id: "demo", session_id: "row/with/slashes" });
+  });
+  it("reads the exact archived row when the active lookup finds nothing", async () => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE] });
+    const archived = { ...row("Archived Codex"), archived: true, agent: "codex", read_only_reason: "Archived", capabilities: { read: true } };
+    vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce(archived);
+    try {
+      expect(await exactSession("demo", "row/with/slashes")).toEqual(archived);
+      expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+        "/sessions?summary=0&limit=50&machine_id=demo&session_id=row%2Fwith%2Fslashes",
+        "/sessions/demo/row%2Fwith%2Fslashes/info",
+      ]);
+    } finally { vi.mocked(api).mockReset(); reset(); }
+  });
+  it("uses the neutral Agent identity for an archived row without identity metadata", async () => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE] });
+    vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce({ ...row("Archived unknown"), archived: true, agent: undefined, agent_label: undefined, source_kind: undefined, launcher: undefined });
+    try { expect((await exactSession("demo", "row/with/slashes"))?.agent).toBe("Agent"); }
+    finally { vi.mocked(api).mockReset(); reset(); }
+  });
+  it("loads archived metadata as a present read-only session instead of a missing chat", async () => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE] });
+    const archived = { ...row("Archived Codex"), archived: true, agent: "codex", read_only_reason: "Archived", capabilities: { read: true } };
+    vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce(archived);
+    const model = loader(true, null);
+    try {
+      await model.load();
+      expect(commit).toHaveBeenCalledWith(archived);
+      expect(states.at(-1)).toMatchObject({ loading: false, error: "", missing: false, ready: true, snapshot: { row: archived } });
+      noteArchived(archived, true);
+      upsertSession(archived);
+      expect(archivedNow("demo", "row/with/slashes")).toBe(true);
+    } finally { vi.mocked(api).mockReset(); noteArchivedList([]); reset(); }
+  });
+  it("keeps the ordinary missing result when this hub cannot read archives", async () => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE] });
+    vi.mocked(api).mockResolvedValueOnce(page([])).mockRejectedValueOnce(new ApiError(501, "Unsupported", { code: "agent_archives_unsupported" }));
+    try { expect(await exactSession("demo", "row/with/slashes")).toBeUndefined(); }
+    finally { vi.mocked(api).mockReset(); reset(); }
   });
   it("returns missing without substituting an unrelated row", async () => {
     vi.mocked(api).mockResolvedValueOnce(page([]));

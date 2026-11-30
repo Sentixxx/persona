@@ -490,6 +490,20 @@ it("an Agent's session has its own model pill", async () => {
   expect(host.querySelector("[data-model-pill]")).not.toBeNull();
 });
 
+it("a missing Agent session mounts neither model nor permission selectors", async () => {
+  getState().features = [SESSIONS_LOOKUP_FEATURE];
+  getState().conn = "online";
+  fetcher.mockImplementation((url: string) => Promise.resolve(new Response(JSON.stringify(
+    String(url).includes("/sessions?") ? { sessions: [], remove: [], has_more: false, revision: "r", total: 0 } :
+      String(url).includes("/items") ? { items: [], to_seq: 0 } : String(url).endsWith("/managers") ? currentRoster() ?? {} : {},
+  ), { status: 200, headers: { "Content-Type": "application/json" } })));
+  await act(async () => root.render(<ChatView mid="mac" sid="missing" inPage />));
+  await vi.waitFor(() => expect(host.querySelector("textarea")?.placeholder).toBe(t("chat-chatview.session_gone_placeholder")));
+  expect(host.querySelector("[data-model-pill]")).toBeNull();
+  expect(host.querySelector('[data-testid="permission-picker"]')).toBeNull();
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/models"))).toEqual([]);
+});
+
 it("the top bar is one line (#5421): a Persona conversation's has no subtitle", async () => {
   await open(<ChatView mid="mac" sid="s1" assistant />, row({ updated_at: new Date(Date.now() - 10_000).toISOString() }));
   const header = host.querySelector("header")!;

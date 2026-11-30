@@ -1,6 +1,6 @@
 import { decisionDismissed, reviewState } from "./supervision";
 import { decisionLaterKey, type NeedsYouItem } from "./assistant-entries";
-import { heldDelivery, openAsk, taskReviewDecisionAsk } from "./todos";
+import { heldDelivery, isClosedForHistory, openAsk, taskReviewDecisionAsk } from "./todos";
 import { hubNeedsYou } from "./todo-triage";
 import type { Interaction } from "./types";
 
@@ -58,6 +58,9 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
     if (item.kind === "message") { out.push(item); continue; }
     // a to-do the hub sent a view of is the owner's exactly when the hub counts it in needs_you (assistant-entries
     // already left out a step its parent carries): the tray, the To-dos badge and the hub say one number
+    // A closed task is never an open request, even if its cached hub view or cards still say Needs you. A failed start
+    // remains actionable until it is cancelled.
+    if (item.kind === "task" && isClosedForHistory(item.todo)) continue;
     const hub = item.kind === "task" ? hubNeedsYou(item.todo, () => false) : undefined;
     if (item.kind === "task" && hub !== undefined) {
       // assistantEntries already selects the explicit review asks that belong in this tray.

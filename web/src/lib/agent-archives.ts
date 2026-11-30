@@ -156,7 +156,7 @@ export function noteArchived(s: Session, archived: boolean) {
  *  an archived session, which gets no new lines (#13677). Back in the lists, it is not archived any more. */
 export function archivedNow(mid: string, sid: string): boolean {
   if (!known.has(keyOf(mid, sid))) return false;
-  return !getState().sessions[mid]?.some((x) => x.session_id === sid);
+  return !getState().sessions[mid]?.some((x) => x.session_id === sid && !x.archived);
 }
 
 /** The archived session mid/sid as this page last saw it; undefined when it is not known to be archived. */
@@ -169,9 +169,8 @@ export function useArchived(mid: string, sid: string): Session | undefined {
     () => knownRev,
     () => knownRev,
   );
-  // back in the lists (new activity restored it, or another device did): not archived any more
-  const listed = useStore((st) => Boolean(st.sessions[mid]?.some((x) => x.session_id === sid)));
-  return listed ? undefined : known.get(keyOf(mid, sid));
+  const row = useStore((st) => st.sessions[mid]?.find((x) => x.session_id === sid));
+  return row && !row.archived ? undefined : known.get(keyOf(mid, sid)) ?? row;
 }
 
 // ── the actions, with their toasts (tests pass their own deps) ──
