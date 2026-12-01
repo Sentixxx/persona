@@ -92,3 +92,39 @@ func TestUsageNamesEveryFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonaHubVersionArgs(t *testing.T) {
+	home := t.TempDir()
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-v"}, {"hub", "version"}} {
+		out, errOut, code := runHub(t, home, args...)
+		if code != 0 || !strings.HasPrefix(out, "dev") || errOut != "" {
+			t.Errorf("%q: exit %d, stdout=%q, stderr=%q", args, code, out, errOut)
+		}
+	}
+	for _, args := range [][]string{
+		{"version", "-h"},
+		{"version", "--help"},
+		{"version", "-help"},
+		{"version", "help"},
+		{"hub", "version", "-h"},
+	} {
+		out, errOut, code := runHub(t, home, args...)
+		if code != 0 || out != "usage: persona-hub version [-v]\n" || errOut != "" {
+			t.Errorf("%q: exit %d, stdout=%q, stderr=%q", args, code, out, errOut)
+		}
+	}
+	for _, bad := range [][]string{
+		{"version", "--bogus"},
+		{"version", "extra"},
+		{"version", "-v", "extra"},
+		{"hub", "version", "--bogus"},
+		{"--version", "extra"},
+		{"--version", "-v"},
+		{"-v", "extra"},
+	} {
+		out, errOut, code := runHub(t, home, bad...)
+		if code != 2 || strings.TrimSpace(errOut) != "usage: persona-hub version [-v]" || out != "" {
+			t.Errorf("%q: exit %d, stdout=%q, stderr=%q; want exit 2 with usage on stderr", bad, code, out, errOut)
+		}
+	}
+}

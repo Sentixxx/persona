@@ -34,6 +34,10 @@ var usage = `usage:
 ` + nodecmd.SysmonUsage + `
   personad version [-v]     the version; -v adds the channel and build number`
 
+func isHelpArg(a string) bool {
+	return nodecmd.IsHelpArg(a) || a == "-help" || a == "help"
+}
+
 func main() {
 	modelhttp.SetVersion(version)
 	if len(os.Args) < 2 {
@@ -49,12 +53,23 @@ func main() {
 	selfprofile.Start(os.Args[1]) // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
 	switch os.Args[1] {
 	case "version", "--version", "-v":
-		fmt.Println(version)
-		if len(os.Args) > 2 && os.Args[2] == "-v" {
+		versionUsage := nodecmd.Named("usage: personad version [-v]")
+		if os.Args[1] == "version" && len(os.Args) == 3 && isHelpArg(os.Args[2]) {
+			fmt.Println(versionUsage)
+			return
+		}
+		if len(os.Args) == 2 {
+			fmt.Println(version)
+			return
+		}
+		if os.Args[1] == "version" && len(os.Args) == 3 && os.Args[2] == "-v" {
+			fmt.Println(version)
 			b := update.Make(version, channel, build, "")
 			fmt.Printf("channel %s, build %d\n", b.Channel, b.Number)
+			return
 		}
-		return
+		fmt.Fprintln(os.Stderr, versionUsage)
+		os.Exit(2)
 	}
 	handled, err := nodecmd.Run(ctx, stop, os.Args[1:], nodecmd.Build{Version: version, Program: nodeproto.ProgramPersonaNode, Edition: update.ThisEdition})
 	if !handled {

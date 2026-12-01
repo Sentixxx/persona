@@ -59,6 +59,10 @@ const usage = `usage:
                            control-plane CLI (run with -h on any subcommand for details)
   persona-hub version [-v]  the version; -v adds the channel and build number`
 
+func isHelpArg(a string) bool {
+	return clitext.IsHelpArg(a) || a == "-help" || a == "help"
+}
+
 func main() {
 	hubcli.Word, hubcli.Help = "", usage
 	args := os.Args[1:]
@@ -74,11 +78,22 @@ func main() {
 	var err error
 	switch {
 	case len(args) > 0 && (args[0] == "version" || args[0] == "--version" || args[0] == "-v"):
-		fmt.Println(version)
-		if len(args) > 1 && args[1] == "-v" {
+		versionUsage := "usage: persona-hub version [-v]"
+		if args[0] == "version" && len(args) == 2 && isHelpArg(args[1]) {
+			fmt.Println(versionUsage)
+			break
+		}
+		if len(args) == 1 {
+			fmt.Println(version)
+			break
+		}
+		if args[0] == "version" && len(args) == 2 && args[1] == "-v" {
+			fmt.Println(version)
 			b := buildInfo()
 			fmt.Printf("channel %s, build %d\n", b.Channel, b.Number)
+			break
 		}
+		err = clitext.UsageError(versionUsage)
 	case len(args) > 0 && args[0] == "update-watch": // the old binary watching an update come up (hub/selfupdate.go)
 		err = hubcli.UpdateWatch(ctx, args[1:])
 	default:

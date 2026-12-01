@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/hubcli"
 )
 
@@ -60,6 +61,80 @@ func TestStrayArgsRefused(t *testing.T) {
 	for _, e := range entries {
 		if e.Name() != ".cache" && e.Name() != ".config" {
 			t.Errorf("a refused command wrote %s in HOME", e.Name())
+		}
+	}
+}
+
+func TestVersionAndModuleProgramArgs(t *testing.T) {
+	home := t.TempDir()
+	runSplit := func(args ...string) (stdout, stderr string, code int) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStrayArgsRefused$")
+		cmd.Env = append(os.Environ(), "PERSONAD_TEST_MAIN_ARGS="+strings.Join(args, "\x1f"), "HOME="+home,
+			"PERSONA_HOME="+filepath.Join(home, ".persona"))
+		var outBuf, errBuf strings.Builder
+		cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+		err := cmd.Run()
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return outBuf.String(), errBuf.String(), code
+	}
+
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-v"}} {
+		out, errOut, code := runSplit(args...)
+		if code != 0 || !strings.HasPrefix(out, "dev") || errOut != "" {
+			t.Errorf("%q: exit %d, stdout=%q, stderr=%q", args, code, out, errOut)
+		}
+	}
+	if out, errOut, code := runSplit("version", "-v"); code != 0 || !strings.Contains(out, "channel ") || errOut != "" {
+		t.Errorf("version -v: exit %d, stdout=%q, stderr=%q", code, out, errOut)
+	}
+	for _, helpArg := range []string{"-h", "--help", "-help", "help"} {
+		out, errOut, code := runSplit("version", helpArg)
+		if code != 0 || out != "usage: personad version [-v]\n" || errOut != "" {
+			t.Errorf("version %s: exit %d, stdout=%q, stderr=%q", helpArg, code, out, errOut)
+		}
+	}
+	for _, bad := range [][]string{
+		{"version", "--bogus"},
+		{"version", "extra"},
+		{"version", "-v", "extra"},
+		{"--version", "extra"},
+		{"--version", "-v"},
+		{"-v", "extra"},
+	} {
+		out, errOut, code := runSplit(bad...)
+		if code != 2 || strings.TrimSpace(errOut) != "usage: personad version [-v]" || out != "" {
+			t.Errorf("%q: exit %d, stdout=%q, stderr=%q; want exit 2 with usage on stderr", bad, code, out, errOut)
+		}
+	}
+
+	for _, name := range []string{"volc", "voice"} {
+		if _, ok := builtinext.LookupProgram(name); !ok {
+			continue
+		}
+		for _, helpArg := range []string{"-h", "--help", "-help", "help"} {
+			out, errOut, code := runSplit(name, helpArg)
+			want := "usage: personad " + name + "\n"
+			if code != 0 || out != want || errOut != "" {
+				t.Errorf("%s %s: exit %d, stdout=%q, stderr=%q; want exit 0 with %q", name, helpArg, code, out, errOut, want)
+			}
+		}
+		for _, bad := range [][]string{
+			{name, "--bogus"},
+			{name, "extra"},
+			{name, "-h", "extra"},
+		} {
+			out, errOut, code := runSplit(bad...)
+			want := "personad " + name + " takes no arguments"
+			if code != 2 || strings.TrimSpace(errOut) != want || out != "" {
+				t.Errorf("%q: exit %d, stdout=%q, stderr=%q; want exit 2 with %q", bad, code, out, errOut, want)
+			}
 		}
 	}
 }
