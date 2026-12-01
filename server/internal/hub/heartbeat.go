@@ -82,7 +82,7 @@ func (c *client) writeWS(ctx context.Context, conn wsWriter, keepAlive func(hear
 					continue
 				}
 			} else if c.role == roleReadOnly {
-				if c.hub != nil && !c.hub.readOnlySessionsAllowed() {
+				if c.hub != nil && !c.hub.readOnlyPrincipalAllowed(c.kind) {
 					if c.conn != nil {
 						_ = c.conn.Close(wsCloseReadOnlyExpired, "read-only sessions disabled")
 					}
@@ -109,7 +109,7 @@ func (c *client) writeWS(ctx context.Context, conn wsWriter, keepAlive func(hear
 			c.recordSocketTraffic("websocket_frame", "written", int64(len(b)), 0)
 			c.warnOversizedFrame(b)
 		case <-ping.C:
-			if c.role == roleReadOnly && c.hub != nil && !c.hub.readOnlySessionsAllowed() {
+			if c.role == roleReadOnly && c.hub != nil && !c.hub.readOnlyPrincipalAllowed(c.kind) {
 				if c.conn != nil {
 					_ = c.conn.Close(wsCloseReadOnlyExpired, "read-only sessions disabled")
 				}

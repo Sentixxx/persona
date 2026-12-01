@@ -1,6 +1,10 @@
 {
   "signed_out": "当前浏览器的登录已失效，可能已在「设置 › 高级 › 设备」中被移除。请重新连接。",
   "link_token_invalid": "链接中的 token 无效，请粘贴新的 token。",
+  "view_link_expired": "临时查看链接已失效，请重新打开最新卡片或登录。",
+  "readonly_view": "临时只读查看",
+  "readonly_view_until": "临时只读查看 · 有效期至 {time}",
+  "readonly_sign_in": "登录",
   "title_new_chat": "新对话",
   "title_history": "Persona 对话",
   "title_profile": "Persona 资料",

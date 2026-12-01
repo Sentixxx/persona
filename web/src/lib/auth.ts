@@ -1,6 +1,8 @@
 import { storedCredentials } from "./compatibility";
-import { api, ApiError, setPairedToken } from "./api";
+import { api, ApiError, clearTemporaryViewToken, isViewLinkToken, setPairedToken, setTemporaryViewToken, setToken } from "./api";
 import { formatDate, t } from "../i18n";
+
+export { isViewLinkToken };
 
 function browserName() {
   const ua = navigator.userAgent;
@@ -88,6 +90,51 @@ export async function pair(input: string): Promise<void> {
   }
   if (tokenId === undefined) setPairedToken(use);
   else setPairedToken(use, tokenId);
+}
+
+/** Validate a short-lived read-only view link token (`jv_...`) and keep it only for the current tab session without
+ *  exchanging for a permanent device credential or writing to localStorage. */
+export async function enterTemporaryView(input: string): Promise<void> {
+  const t = pairToken(input);
+  if (!isViewLinkToken(t)) throw new ApiError(401, "invalid token", { code: "invalid_token" });
+  await api("/machines", { token: t });
+  setTemporaryViewToken(t);
+}
+
+/** Resolve a token extracted from the page URL (`#token=…` / `?token=…`).
+ *  Keeps an already-valid persistent credential intact; when a stale persistent credential is rejected
+ *  and a `jv_` view link is opened, clears the rejected persistent credential so it cannot shadow
+ *  the temporary view token in `getToken()`. */
+export async function openLinkedToken(token: string): Promise<void> {
+  const viewLink = isViewLinkToken(token);
+  const persistent = storedCredentials().token;
+  let persistentRejected = false;
+  if (persistent) {
+    try {
+      await api("/machines", { token: persistent });
+      return;
+    } catch (err) {
+      persistentRejected = err instanceof ApiError && (err.status === 401 || err.status === 403);
+    }
+  }
+  if (!viewLink) {
+    await pair(token);
+    return;
+  }
+  if (persistentRejected) setToken("");
+  await enterTemporaryView(token);
+  if (storedCredentials().token) {
+    // Persistent check failed with a non-401/403 error while the hub accepted the view link:
+    // re-check the persistent token before clearing it so a transient glitch never discards a
+    // valid sign-in, while a persistently unusable credential cannot shadow the validated view token.
+    try {
+      await api("/machines", { token: persistent });
+      clearTemporaryViewToken();
+    } catch {
+      setToken("");
+      setTemporaryViewToken(pairToken(token));
+    }
+  }
 }
 
 // takeToken finds a token in a link (`?token=…`, or `#token=…`, which never reaches the server) and returns it with

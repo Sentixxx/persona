@@ -440,6 +440,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const decisionDeferred = useFeed((s) => decisionTodo ? Boolean(s.later[decisionLaterKey(decisionTodo)]) : false);
   // The main conversation is always Persona (#1313): not its first message, the node's title for it.
   const assistantInfo = useStore((s) => s.assistant);
+  const readOnlySession = useStore((s) => s.readOnlySession);
   const mainConversation = assistantInfo?.main;
   const isMain = Boolean(assistant && (mainCache || sid === mainConversation));
   // Full Agent pages and non-main Persona conversations may offer a way back; side panels, Team panels and the main chat do not.
@@ -3352,7 +3353,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             />
           </Suspense>
         )}
-        {stoppedLine && !codexStoppedTakeover ? (
+        {readOnlySession ? (
+          <div role="status" data-readonly-session-composer className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-card bg-inset px-3 py-2 text-xs text-ink-2">
+            <span className="min-w-0 flex-1 break-words">{t("chat-chatview.readonly_session_notice")}</span>
+          </div>
+        ) : stoppedLine && !codexStoppedTakeover ? (
           <Suspense fallback={null}><StoppedAgentLine mid={mid} sid={sid} onTerminal={openTerminal} reason={session?.read_only_reason} /></Suspense>
         ) : !codexFooterTakeover && !assistant && !offlineLine && !refusedNoRow && session && !canCompose && (embedded || session.is_subagent || Boolean(embeddedSub)) ? (
           <div role="status" data-subagent-readonly-line className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-card bg-inset px-3 py-2 text-xs text-ink-2">

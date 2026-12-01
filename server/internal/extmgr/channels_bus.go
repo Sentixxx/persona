@@ -231,9 +231,11 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		if err != nil {
 			return nil, err
 		}
-		id, err := h.botPostJSONKeyedOpt(ctx, api, chatID, a.ReplyTo, a.Card, a.Fallback, callerKey(a.UUID, feishuMaxUUID-4), a.InThread, a.NoDetour)
+		destChat := firstNonEmpty(parent, chatID)
+		card := h.decorateFeishuDMCard(ctx, set, destChat, a.Card)
+		id, err := h.botPostJSONKeyedOpt(ctx, api, chatID, a.ReplyTo, card, a.Fallback, callerKey(a.UUID, feishuMaxUUID-4), a.InThread, a.NoDetour)
 		if err == nil {
-			h.rememberMessageChat(id, firstNonEmpty(parent, chatID)) // what it sent is in a chat the bot may use
+			h.rememberMessageChat(id, destChat) // what it sent is in a chat the bot may use
 		}
 		return map[string]any{"message_id": id}, err
 	case assistantwire.FeishuText:
@@ -303,7 +305,8 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 	case assistantwire.FeishuGuestEnd:
 		return map[string]any{}, h.endGuest(ctx, a.Guest, a.Outcome)
 	case assistantwire.FeishuUpdateCard:
-		return map[string]any{}, api.UpdateCard(ctx, a.MessageID, a.Card)
+		card := h.decorateFeishuDMCard(ctx, set, h.messageChat(a.MessageID), a.Card)
+		return map[string]any{}, api.UpdateCard(ctx, a.MessageID, card)
 	case assistantwire.FeishuCardCreate:
 		if a.Card == "" {
 			return nil, errors.New("feishu.card_create needs a card")

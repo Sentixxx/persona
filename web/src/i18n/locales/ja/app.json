@@ -1,6 +1,10 @@
 {
   "signed_out": "このブラウザのログインが無効になりました。「設定 › 詳細 › デバイス」で削除された可能性があります。もう一度接続してください。",
   "link_token_invalid": "このリンクのトークンが正しくありません。新しいものを貼り付けてください。",
+  "view_link_expired": "一時閲覧リンクの有効期限が切れました。最新のカードを開くかサインインしてください。",
+  "readonly_view": "一時的な読み取り専用表示",
+  "readonly_view_until": "一時的な読み取り専用表示 · {time} まで有効",
+  "readonly_sign_in": "サインイン",
   "title_new_chat": "新しいチャット",
   "title_history": "Personaのチャット",
   "title_profile": "Personaのプロフィール",

@@ -216,6 +216,8 @@ type botHub struct {
 	guestAsks []botGuestAsk
 	// answerFiles keeps prepared long replies across retries and hub restarts.
 	answerFiles botAnswerFiles
+	// viewLink caches a recently minted read-only view link token for owner DM cards (bots_view_links.go).
+	viewLink botViewLinkCache
 	// line is closed once the last message taken has been handed to the assistant (botMessage): they go in the
 	// order they came.
 	line chan struct{}

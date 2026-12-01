@@ -54,19 +54,20 @@ var readOnlyAllowedRoutes = map[string]bool{
 	"GET /api/v1/ws":         true,
 
 	// B. Core views — assistant
-	"GET /api/v1/assistant":                  true,
-	"GET /api/v1/assistant/capabilities":     true,
-	"GET /api/v1/assistant/availability":     true,
-	"GET /api/v1/assistant/attention":        true,
-	"GET /api/v1/assistant/context-filter":   true,
-	"GET /api/v1/assistant/directions/tree":  true,
-	"GET /api/v1/assistant/directions/{id}":  true,
-	"GET /api/v1/assistant/leaders":          true,
-	"GET /api/v1/assistant/north-star":       true,
-	"GET /api/v1/assistant/routing":          true,
-	"GET /api/v1/assistant/routing/sessions": true,
-	"GET /api/v1/assistant/tracks":           true,
-	"GET /api/v1/assistant/track-kinds":      true,
+	"GET /api/v1/assistant":                         true,
+	"GET /api/v1/assistant/attention":               true,
+	"GET /api/v1/assistant/availability":            true,
+	"GET /api/v1/assistant/capabilities":            true,
+	"GET /api/v1/assistant/context-filter":          true,
+	"GET /api/v1/assistant/conversations/{id}/feed": true,
+	"GET /api/v1/assistant/directions/tree":         true,
+	"GET /api/v1/assistant/directions/{id}":         true,
+	"GET /api/v1/assistant/leaders":                 true,
+	"GET /api/v1/assistant/north-star":              true,
+	"GET /api/v1/assistant/routing":                 true,
+	"GET /api/v1/assistant/routing/sessions":        true,
+	"GET /api/v1/assistant/track-kinds":             true,
+	"GET /api/v1/assistant/tracks":                  true,
 
 	// B. Core views — todos
 	"GET /api/v1/todos":                true,
@@ -174,6 +175,14 @@ func writeReadOnlyError(w http.ResponseWriter, status int, code, message, scope 
 
 func (h *Hub) readOnlySessionsAllowed() bool {
 	return h.cfg != nil && h.cfg.Security.AllowReadOnlySessions
+}
+
+// readOnlyPrincipalAllowed reports whether a roleReadOnly credential of the given kind may currently
+// access read-only routes and WebSockets. Admin-issued read-only verification sessions require
+// security.allow_readonly_sessions; ephemeral DM view links (tokenKindViewLink) are always permitted
+// until their expiry.
+func (h *Hub) readOnlyPrincipalAllowed(kind string) bool {
+	return kind == tokenKindViewLink || h.readOnlySessionsAllowed()
 }
 
 func isReadOnlySessionsRoute(path string) bool {
@@ -493,7 +502,7 @@ func (h *Hub) disconnectReadOnlyClients() {
 	t := &h.devtok
 	t.mu.Lock()
 	for hash, entry := range t.cache {
-		if entry.p != nil && entry.p.Role == roleReadOnly {
+		if entry.p != nil && entry.p.Role == roleReadOnly && entry.p.Kind != tokenKindViewLink {
 			delete(t.cache, hash)
 		}
 	}
@@ -505,7 +514,7 @@ func (h *Hub) disconnectReadOnlyClients() {
 	var ids []string
 	seenID := map[string]struct{}{}
 	collect := func(c *client) {
-		if c.role != roleReadOnly {
+		if c.role != roleReadOnly || c.kind == tokenKindViewLink {
 			return
 		}
 		if _, dup := seen[c]; !dup {

@@ -110,5 +110,6 @@
   "side_sessions_count": "分支会话（{count}）",
   "side_sessions_needs_you": "有分支会话需要你处理",
   "open_agent_page": "打开 Agent 会话",
-  "ask_on_side": "在分支会话里提问…"
+  "ask_on_side": "在分支会话里提问…",
+  "readonly_session_notice": "当前为临时只读查看，登录后可发送消息。"
 }

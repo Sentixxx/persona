@@ -21,7 +21,7 @@ import { SESSIONS_SIDE_FOLD_FEATURE, setSideFold } from "./side-fold";
 import { applySessionDelta, SESSIONS_DELTA_FEATURE, sessionRefreshed, sessionSnapshot } from "./sessions-delta";
 import { dueMarks, heldRows, liveMarks, newMark, nextDue, seenCopy, settleMarks, unansweredMarks, unseen, type SeenMark, type SeenMarks } from "./seen-outbox";
 import { probeEdge } from "./edge-auth";
-import { api, ApiError, CLIENT_FEATURES, CLIENT_PONG_TIMEOUT, CLIENT_PLATFORM, CLIENT_VERSION, errorText, getToken, credentialOwner, invalidateInFlightGets, sessionPath } from "./api";
+import { api, ApiError, CLIENT_FEATURES, CLIENT_PONG_TIMEOUT, CLIENT_PLATFORM, CLIENT_VERSION, errorText, getToken, isTemporaryViewSession, notifyUnauthorized, credentialOwner, invalidateInFlightGets, sessionPath } from "./api";
 import { clientInstance, helloDeviceId } from "./device-id";
 import { currentLanguage, t } from "../i18n";
 import type { AgentMutes } from "./agent-groups";
@@ -76,6 +76,10 @@ export interface State {
   features: string[];
   /** Whether the hub's push grading switch is enabled (`hello.push_grading` / `push_grading` event). */
   pushGrading: boolean;
+  /** Whether the active credential is a temporary read-only session (`hello.read_only` or `jv_` link). */
+  readOnlySession: boolean;
+  /** RFC3339 expiry timestamp announced by the hub for a read-only session (`hello.expires_at`). */
+  readOnlyExpiresAt: string;
   /** This hub's name and its interconnected group (docs/archive/operations/plan-hub-mesh.md 2.6); empty on older hubs. */
   hubName: string;
   mesh: MeshHub[];
@@ -171,6 +175,8 @@ let state: State = {
   version: "",
   features: [],
   pushGrading: false,
+  readOnlySession: isTemporaryViewSession(),
+  readOnlyExpiresAt: "",
   hubName: "",
   mesh: [],
   machines: [],
@@ -955,6 +961,14 @@ export function connect() {
     setCompatibilityFeatures([]);
     socketChanged(false);
     if (stopped) return;
+    // 4001 is wsCloseReadOnlyExpired: a temporary read-only view link or read-only session ended.
+    // Exit immediately instead of spinning reconnect loops against an expired credential.
+    if (ev.code === 4001) {
+      stopped = true;
+      cancelLinkProbe();
+      notifyUnauthorized();
+      return;
+    }
     // an attempt that never got a hello carries no status: ask the hub once whether a sign-in layer in front of it has
     // expired (lib/edge-auth.ts); a socket that was live just dropped, and its reconnect attempt is the one to ask about
     const restart = restartNotice || ev.code === 1001;
@@ -1148,6 +1162,8 @@ function onMessage(msg: Record<string, unknown>) {
         version: String(msg.server_version ?? ""),
         features: Array.isArray(msg.features) ? (msg.features as string[]) : [],
         pushGrading: msg.push_grading === true,
+        readOnlySession: msg.read_only === true || isTemporaryViewSession(),
+        readOnlyExpiresAt: typeof msg.expires_at === "string" ? msg.expires_at : "",
         hubName: typeof msg.hub_name === "string" ? msg.hub_name : "",
         mesh: Array.isArray(mesh) ? mesh : [],
       });
@@ -1185,14 +1201,14 @@ function onMessage(msg: Record<string, unknown>) {
       // subscriptions are per connection: chats resubscribe from what they have either way
       sessionListeners.forEach((ls) => ls.forEach((l) => l.reconnected?.()));
       // a seen sent over the socket that went may be lost with it
-      resendSeen();
+      if (!state.readOnlySession) resendSeen();
       // resumed: the hub replays every broadcast missed since the cursor, nothing needs refetching
       if (!isResumed(msg)) {
         invalidateInFlightGets();
         void followDirections(); // the direction tree again: a `directions` may have been missed while away
         void refresh();
         void refreshAgentSessions();
-        void refreshAgentPrefs();
+        if (!state.readOnlySession) void refreshAgentPrefs();
       }
       // Overview and attention signals need counts even when the paged sidebar is closed. Read at once when a
       // reconnect may have missed changes, without waiting for another hint (docs/lessons/web.md, #6362).
@@ -2497,6 +2513,8 @@ export function reset() {
     loaded: false,
     features: [],
     pushGrading: false,
+    readOnlySession: isTemporaryViewSession(),
+    readOnlyExpiresAt: "",
     conn: "connecting",
     link: { ...NO_LINK, networkUp: networkUp() },
   });

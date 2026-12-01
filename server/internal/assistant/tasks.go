@@ -1419,7 +1419,8 @@ func (s *Service) taskRoutes() {
 		// view_blocks, and main pending plans) that page 1 already delivered. Honored only with cursor so
 		// first-page reads and legacy clients without snapshot=0 stay unchanged.
 		skipSnapshot := query.Has("cursor") && query.Get("snapshot") == "0"
-		ext := r.Header.Get(RoleHeader) == roleExtension
+		role := r.Header.Get(RoleHeader)
+		ext := role == roleExtension || role == "readonly"
 		if ext && s.feedHiddenFromExtension(r.Context(), r.PathValue("id")) { // feed_scope.go
 			apierr.Write(w, http.StatusNotFound, errNoSuchConversation)
 			return

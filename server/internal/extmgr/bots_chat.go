@@ -443,7 +443,7 @@ func (h *Manager) botCardAction(ctx context.Context, a *botcard.CardAction, raw 
 	case len(out) == 0 || string(out) == "null":
 		return nil
 	}
-	return out
+	return h.decorateFeishuDMCardResponse(ctx, set, chat, out)
 }
 
 // cardChat is the chat of the message a card press names when the callback does not say: what the hub remembers of the

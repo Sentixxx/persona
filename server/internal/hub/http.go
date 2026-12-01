@@ -350,7 +350,7 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 				return
 			}
 		} else if p.Role == roleReadOnly {
-			if !h.readOnlySessionsAllowed() {
+			if !h.readOnlyPrincipalAllowed(p.Kind) {
 				h.disconnectReadOnlyClients()
 				h.securityError(w, r, http.StatusForbidden, "readonly_sessions_disabled", 0)
 				return
@@ -1668,13 +1668,13 @@ type client struct {
 	runtimeCLI bool
 	// desktop: a desktop app (the Mac app, register_desktop); never the phone (desktops.go).
 	desktop bool
-	// device and role: whose credential opened the connection (devicetokens.go); device is empty for the pairing token.
-	device, role string
-	scopes       []string
-	expiresAt    time.Time
-	uiConnection string // hub-owned identity for targeted extension page transport
-	uiRequests   chan struct{}
-	uiManagers   map[string]bool
+	// device, role and kind: whose credential opened the connection (devicetokens.go); device is empty for the pairing token.
+	device, role, kind string
+	scopes             []string
+	expiresAt          time.Time
+	uiConnection       string // hub-owned identity for targeted extension page transport
+	uiRequests         chan struct{}
+	uiManagers         map[string]bool
 	// pushDevice: the app's id for pushes (register_phone's / register_desktop's device_id, PushRegistrar.deviceID in
 	// the app): while it is connected its app is open, and a phone draws its Live Activity itself (liveactivity.go), a
 	// desktop posts its own notifications (desktopOpen). Empty for an older app.
@@ -1944,7 +1944,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(64 << 20)
 	ctx, cancel := context.WithCancel(r.Context())
 	who := principalOf(r.Context())
-	if who.Role == roleReadOnly && (!h.readOnlySessionsAllowed() || who.ExpiresAt.IsZero() || !time.Now().Before(who.ExpiresAt)) {
+	if who.Role == roleReadOnly && (!h.readOnlyPrincipalAllowed(who.Kind) || who.ExpiresAt.IsZero() || !time.Now().Before(who.ExpiresAt)) {
 		cancel()
 		_ = conn.Close(wsCloseReadOnlyExpired, "read-only session expired")
 		return
@@ -1961,7 +1961,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	c := &client{cancel: cancel, done: ctx.Done(), hub: h, conn: conn, out: make(chan []byte, 512), subs: map[[2]string]bool{}, since: time.Now(),
-		device: who.ID, role: who.Role, scopes: slices.Clone(who.Scopes), expiresAt: who.ExpiresAt,
+		device: who.ID, role: who.Role, kind: who.Kind, scopes: slices.Clone(who.Scopes), expiresAt: who.ExpiresAt,
 		delta:    who.Role != roleScoped && who.Role != roleReadOnly && wantsFeature(r, featureSessionsDelta),
 		listMode: who.Role != roleScoped && wantsFeature(r, featureSessionsList), have: map[string]map[string][]byte{},
 		urlFeatures: urlFeatures(r), acceptLang: i18n.FromRequest(r), meta: clientMeta{updates: make(chan heartbeatConfig, 512), done: ctx.Done()}}
@@ -1973,7 +1973,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		h.sessionListIndex() // before registration: never seed the index under h.mu
 	}
 	h.mu.Lock()
-	if h.wsStopping || h.isDeviceRevoked(c.device) || (c.role == roleReadOnly && !h.readOnlySessionsAllowed()) {
+	if h.wsStopping || h.isDeviceRevoked(c.device) || (c.role == roleReadOnly && !h.readOnlyPrincipalAllowed(c.kind)) {
 		h.mu.Unlock()
 		cancel()
 		if c.role == roleReadOnly {
@@ -2027,7 +2027,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	stream, after, resuming := resumeOf(r)
 	h.mu.Lock()
 	// Check under the registration lock so revocation either rejects this client or sees it to close it.
-	if h.wsStopping || h.isDeviceRevoked(c.device) || (c.role == roleReadOnly && !h.readOnlySessionsAllowed()) {
+	if h.wsStopping || h.isDeviceRevoked(c.device) || (c.role == roleReadOnly && !h.readOnlyPrincipalAllowed(c.kind)) {
 		h.mu.Unlock()
 		if c.role == roleReadOnly {
 			_ = conn.Close(wsCloseReadOnlyExpired, "read-only session unavailable")
@@ -2143,7 +2143,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		return
 	}
 	if c.role == roleReadOnly {
-		if !h.readOnlySessionsAllowed() {
+		if !h.readOnlyPrincipalAllowed(c.kind) {
 			if c.conn != nil {
 				go c.conn.Close(wsCloseReadOnlyExpired, "read-only sessions disabled")
 			}

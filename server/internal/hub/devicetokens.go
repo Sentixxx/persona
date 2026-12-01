@@ -185,6 +185,10 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 		p, ok, _, _, _ := h.authorizeExtension(ctx, tok, nil)
 		return p, ok, nil
 	}
+	if strings.HasPrefix(tok, viewLinkPrefix) { // short-lived read-only view link (view_links.go)
+		p, ok := h.lookupViewLink(tok)
+		return p, ok, nil
+	}
 	if h.store == nil {
 		return principal{}, false, nil
 	}
