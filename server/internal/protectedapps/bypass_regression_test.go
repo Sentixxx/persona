@@ -201,3 +201,21 @@ func TestTokenCheckValidatesRowSuffixAndRayHandlesNonFiniteAndExtremeRect(t *tes
 		}
 	}
 }
+
+func TestStepsTargetsDesktopAndZoomInheritance(t *testing.T) {
+	m := behindEdge()
+	runChecks(t, m, []checkCase{
+		{"top-level scope desktop with app blocks click over System Settings", "run_steps", `{"app": "Microsoft Edge", "scope": "desktop", "steps": [{"click": {"x": 1300, "y": 700}}]}`, "covered"},
+		{"top-level target desktop without app allows safe screen click", "run_steps", `{"target": {"kind": "desktop"}, "steps": [{"click": {"x": 300, "y": 300}}]}`, ""},
+		{"top-level from_zoom with Notes window blocks zoom click", "run_steps", `{"pid": 656, "window_id": 159, "from_zoom": true, "steps": [{"click": {"x": 600, "y": 50}}]}`, "covered"},
+		{"top-level from_zoom propagates to placed step without explicit from_zoom", "run_steps", `{"from_zoom": true, "steps": [{"click": {"pid": 656, "window_id": 159, "x": 600, "y": 50}}]}`, "covered"},
+		{"prior-step from_zoom propagates to unplaced follow-up step", "run_steps", `{"steps": [{"move_cursor": {"pid": 656, "window_id": 159, "from_zoom": true}}, {"click": {"x": 600, "y": 50}}]}`, "covered"},
+	})
+
+	m.active = "System Settings"
+	runChecks(t, m, []checkCase{
+		{"top-level scope desktop with app blocks hotkey when System Settings is front", "run_steps", `{"app": "Microsoft Edge", "scope": "desktop", "steps": [{"hotkey": {"keys": ["cmd", "v"]}}]}`, "front"},
+		{"step-level scope desktop after element_token blocks hotkey when System Settings is front", "run_steps", `{"steps": [{"click": {"element_token": "s0000024a:5"}}, {"hotkey": {"scope": "desktop", "keys": ["cmd", "v"]}}]}`, "front"},
+		{"unplaced key step after desktop step runs frontCheck instead of keeping prior app", "run_steps", `{"steps": [{"click": {"app": "Microsoft Edge", "x": 100, "y": 100}}, {"click": {"scope": "desktop", "x": 300, "y": 300}}, {"press_key": {"key": "space"}}]}`, "front"},
+	})
+}

@@ -639,15 +639,16 @@ func above(a, b Window) bool {
 // target is where one action acts, as its arguments say; in steps, a step that names no window has the call's or
 // the step before's.
 type target struct {
-	tool   string
-	app    string // an app by name or bundle id
-	title  string // a window by its title
-	named  bool   // an app tool names its app (launch_app's name or bundle_id)
-	pids   []int
-	wids   []int
-	token  string
-	points []point // x, y; a drag's from and to
-	zoom   bool    // the points are in a zoom image's pixels
+	tool    string
+	app     string // an app by name or bundle id
+	title   string // a window by its title
+	named   bool   // an app tool names its app (launch_app's name or bundle_id)
+	pids    []int
+	wids    []int
+	token   string
+	points  []point // x, y; a drag's from and to
+	zoom    bool    // the points are in a zoom image's pixels
+	hasZoom bool
 	// desktop: the points are the screen's pixels, and keys go to the frontmost app.
 	desktop bool
 }
@@ -703,7 +704,9 @@ func targetOf(tool string, raw json.RawMessage) target {
 			t.points = append(t.points, point{x, y})
 		}
 	}
-	_ = json.Unmarshal(a["from_zoom"], &t.zoom)
+	if rawZoom, has := a["from_zoom"]; has && json.Unmarshal(rawZoom, &t.zoom) == nil {
+		t.hasZoom = true
+	}
 	return t
 }
 
@@ -722,7 +725,8 @@ func stepsTargets(call json.RawMessage) []target {
 	_ = json.Unmarshal(call, &top)
 	var steps []map[string]json.RawMessage
 	_ = json.Unmarshal(top["steps"], &steps)
-	last := targetOf("", call)
+	topTarget := targetOf("", call)
+	last := topTarget
 	var out []target
 	for _, s := range steps {
 		actions := stepActions(s)
@@ -731,12 +735,18 @@ func stepsTargets(call json.RawMessage) []target {
 		updateLast := false
 		for _, a := range actions {
 			t := targetOf(a.tool, a.raw)
-			if t.placed() {
+			if t.placed() || t.desktop {
+				if !t.hasZoom && topTarget.zoom {
+					t.zoom = true
+				}
 				if len(actions) == 1 && carriesTarget(a.tool) {
 					nextLast, updateLast = t, true
 				}
 			} else {
-				t.app, t.title, t.pids, t.wids, t.token = prev.app, prev.title, prev.pids, prev.wids, prev.token
+				t.app, t.title, t.pids, t.wids, t.token, t.desktop = prev.app, prev.title, prev.pids, prev.wids, prev.token, prev.desktop
+				if !t.hasZoom {
+					t.zoom = prev.zoom || topTarget.zoom
+				}
 			}
 			out = append(out, t)
 		}
