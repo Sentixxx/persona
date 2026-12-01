@@ -715,6 +715,13 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       }
       if (replacing.current) {
         if (e.history) pendingHistory = e.history;
+        // A replay counted back from the end can stand in for the replacement's page, so it must name that
+        // history. Older nodes tag no span (hub itemSpan): their pre-page backlog (from_seq 0, possibly empty)
+        // may still describe the superseded file, and accepting it would flash the kept view back to old items
+        // and merge them into the replacement as pending pushes. Split at the frame budget, only the first
+        // chunk carries has_more while every chunk keeps backlog, so that flag drops the continuations too.
+        // The replacement's own page or a replay carrying its token settles the history.
+        if ((e.has_more !== undefined || e.backlog) && !e.history) return;
         recordPending(e);
         if (e.has_more !== undefined && !e.fallback) replacementReplay = e;
         if (ready && replacementReplay) {
