@@ -126,3 +126,57 @@ test('network errors preserve err.cause.code and only report timed out on Timeou
   const plain = new Error('socket hang up')
   await assert.rejects(makeErr(plain).listSessions(), (e) => e.code === 'network' && e.message.includes('socket hang up') && !e.message.includes('timed out'))
 })
+
+test('parseConfig validates region, beta, model_header_prefix, and auth-clobbering model_headers', () => {
+  const bad = (p) => parseConfig({ profiles: [{ id: 'x', mode: 'cloud', api_key: 'env:K', ...p }] }).problems[0]
+  assert.match(bad({ region: 'evil.example:443/path' }) ?? '', /region/)
+  assert.match(bad({ region: '-bad' }) ?? '', /region/)
+  assert.match(bad({ beta: 'v1\r\nInjected: 1' }) ?? '', /beta/)
+  assert.match(bad({ beta: 123 }) ?? '', /beta/)
+  assert.match(bad({ model_header_prefix: 'Bad Prefix: ' }) ?? '', /model_header_prefix/)
+  assert.match(bad({ api: 'claude', model_headers: { 'X-Api-Key': 'env:BYOK' } }) ?? '', /model_headers/)
+  assert.match(bad({ model_header_prefix: '', model_headers: { authorization: 'env:BYOK' } }) ?? '', /model_headers/)
+  // Default Ark prefix X-User-Model-Header-Authorization does not collide with Authorization.
+  assert.equal(bad({ model_headers: { Authorization: 'env:BYOK' } }), undefined)
+})
+
+test('parseRef and createSecrets reject malformed keychain refs, directory/oversized key files, and non-object extension JSON', async () => {
+  for (const badRef of ['keychain:work/', 'keychain:/ma', 'keychain:-w', 'keychain:-s/ma', 'keychain:work/-a']) {
+    assert.throws(() => parseRef(badRef), (e) => e.code === 'bad_reference', badRef)
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'ma-bad-secrets-'))
+  const big = join(dir, 'big.key')
+  await writeFile(big, 'x'.repeat(20_000))
+  const s = createSecrets({ env: { PERSONA_EXTENSION_SECRETS: '[]' } })
+  await assert.rejects(s.resolve(`file:${dir}`), (e) => e.name === 'SecretError' || e.code === 'secret_unavailable')
+  await assert.rejects(s.resolve(`file:${big}`), /16 KB/)
+  await assert.rejects(s.resolve('extension:api_key'), /PERSONA_EXTENSION_SECRETS/)
+})
+
+test('stream flushes trailing SSE frames without final blank line and maps 401/404 error codes', async () => {
+  const { profiles } = parseConfig({ profiles: [{ id: 'lab', mode: 'self', base_url: 'http://127.0.0.1:9999', api_key: 'env:K' }] })
+  const secrets = createSecrets({ env: { K: 'secret-val' } })
+  const encoder = new TextEncoder()
+  const payload = 'data: {"type":"agent.message","text":"你好"}\n'
+  const rawBytes = encoder.encode(payload)
+  const cut = rawBytes.indexOf(0xe4) + 1 // split inside 3-byte UTF-8 character without trailing \n\n
+  const seen = []
+  const streamClient = createClient(profiles[0], secrets, {
+    fetch: async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(rawBytes.subarray(0, cut))
+        controller.enqueue(rawBytes.subarray(cut))
+        controller.close()
+      },
+    }), { status: 200 }),
+  })
+  await streamClient.stream('s1', (ev) => seen.push(ev))
+  assert.deepEqual(seen, [{ type: 'agent.message', text: '你好' }])
+
+  for (const [status, wantCode] of [[401, 'unauthorized'], [404, 'not_found']]) {
+    const errClient = createClient(profiles[0], secrets, {
+      fetch: async () => new Response('denied', { status }),
+    })
+    await assert.rejects(errClient.stream('s1', () => {}), (e) => e.status === status && e.code === wantCode)
+  }
+})

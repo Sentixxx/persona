@@ -38,8 +38,10 @@ const FLAVORS = {
 }
 
 const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,23}$/
+const REGION = /^[a-z0-9][a-z0-9-]{0,31}$/
 const MA_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/
 const HEADER = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/
+const PREFIXED_HEADER = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/
 const SECRET_HEADER = /^(authorization|x-api-key|api-key|proxy-authorization|cookie)$/i
 
 export class ConfigError extends Error {}
@@ -97,6 +99,12 @@ function parseProfile(p) {
   const flavorName = p.api ?? 'ark'
   const flavor = FLAVORS[flavorName]
   if (!flavor) throw new ConfigError('api: "ark" or "claude"')
+  if (p.region !== undefined && (typeof p.region !== 'string' || !REGION.test(p.region))) {
+    throw new ConfigError('region: lowercase letters, digits and -, at most 32')
+  }
+  if (p.beta !== undefined && (typeof p.beta !== 'string' || !p.beta.trim() || /[\r\n\0]/.test(p.beta))) {
+    throw new ConfigError('beta: not a valid header value')
+  }
   // An inline key is refused outright: "api_key" must be a reference. The text is not echoed back.
   if (p.api_key === undefined) throw new ConfigError('api_key: a reference to your key is required (env:, file:, keychain: or extension:)')
   parseRef(p.api_key, 'api_key')
@@ -124,9 +132,17 @@ function parseProfile(p) {
     if (SECRET_HEADER.test(k)) throw new ConfigError(`headers.${k}: credentials go in api_key or model_headers, never in headers`)
     headers[k] = v
   }
+  const modelHeaderPrefix = p.model_header_prefix === undefined ? flavor.modelHeaderPrefix : p.model_header_prefix
+  if (typeof modelHeaderPrefix !== 'string' || (modelHeaderPrefix !== '' && !HEADER.test(modelHeaderPrefix))) {
+    throw new ConfigError('model_header_prefix: not a valid header prefix')
+  }
+  const authHeader = auth === 'bearer' ? 'authorization' : 'x-api-key'
   const modelHeaders = {}
   for (const [k, ref] of Object.entries(p.model_headers ?? {})) {
-    if (!HEADER.test(k)) throw new ConfigError(`model_headers.${k}: not a header name`)
+    if (!HEADER.test(k) || !PREFIXED_HEADER.test(modelHeaderPrefix + k)) throw new ConfigError(`model_headers.${k}: not a header name`)
+    if ((modelHeaderPrefix + k).toLowerCase() === authHeader) {
+      throw new ConfigError(`model_headers.${k}: collides with the profile's ${authHeader} header`)
+    }
     parseRef(ref, `model_headers.${k}`)
     modelHeaders[k] = ref
   }
@@ -152,7 +168,7 @@ function parseProfile(p) {
     apiKey: p.api_key,
     headers,
     modelHeaders,
-    modelHeaderPrefix: typeof p.model_header_prefix === 'string' ? p.model_header_prefix : flavor.modelHeaderPrefix,
+    modelHeaderPrefix,
     project: typeof p.project === 'string' ? p.project : undefined,
     listPath: normalizePrefix(list.path ?? '/sessions'),
     listEnabled: list.enabled !== false,
