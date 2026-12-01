@@ -39,6 +39,11 @@ All of these are extension points of the extension host, which is part of Core (
 | Something for the assistant: a tool, a skill, instructions | A connector's `agent_tools`, `assistant` (skills, a gated command and its `tool`), `mcp_servers`, `skills`, `prompts` | Gone at the assistant's next start |
 | To hear what happens on the hub | `events` | Not delivered |
 
+Beyond these extension points, granted Hub HTTP scopes already let an extension call selected Core routes: for example
+`decisions.raise`, `notify`, `todos.read`, `todos.write`, `leaders.read`, and `leaders.write` (the full scope list is
+in `docs/extensions/extensions.md` "Hub API: scopes"). An extension can therefore raise a decision, notify the owner,
+read and write to-dos, or read leaders and create or report direction progress without any Core code change.
+
 What it cannot add is under "What you cannot do yet" below.
 
 ## The sample: Quick notes
@@ -237,9 +242,16 @@ Each of these needs a Core change today; none is worked around by the sample (#1
 2. **A typed assistant tool** like a module's `modapi.Host.AddMCPTool`. An extension reaches the assistant through a
    connector's `agent_tools`, a gated command or an `mcp_servers` command.
 3. **Native client code**: a native screen, a chat card kind, a composer action, a settings category. An extension
-   draws declarative Views in the slots of "UI slots".
+   draws declarative Views in the slots of "UI slots". The shipped `contributes.web_shells` point (#15396, #15535;
+   `docs/extensions/extensions.md` "Web shells") does not change this: a declarative extension packages an opt-in
+   static Web/Desktop frontend shell served by the hub, and native mobile clients ignore it, so it is not native
+   client code.
 4. **Have Core show your own stored data while you are off** (above).
-5. **`personad extension test` for a program that always serves HTTP**: the command starts the program without a
-   socket and the Go SDK then stops. Serve HTTP only when `ext.Env().Socket` is set, as the sample does.
+5. **`personad extension test` for a program that always serves HTTP**: the command starts the program without
+   injecting `PERSONA_EXTENSION_SOCKET` (`server/internal/extmgr/extension_build.go` sets only the id, dir, and data
+   variables). A Go extension that declares `Program.HTTP` then hits the empty-socket branch of `sdk/go/ext/ext.go`:
+   the SDK prints `no PERSONA_EXTENSION_SOCKET: runtime.http is not set in the manifest` to stderr and exits with
+   code 2 (`os.Exit(2)`) before the protocol checks run. Serve HTTP only when `ext.Env().Socket != ""`, attaching
+   `Program.HTTP` in that branch, as `sdk/examples/quicknotes/main.go` does.
 6. **The bounded `storage.*` store from Go**: only the TypeScript SDK has its client; a Go extension keeps a file in
    its data directory.
