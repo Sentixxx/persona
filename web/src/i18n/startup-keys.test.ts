@@ -24,9 +24,9 @@ import nodeActionMessages from "./locales/en/lib-node-actions.json";
 import dictationMessages from "./locales/en/chat-dictation.json";
 import launcherHealthMessages from "./locales/en/lib-launcher-health.json";
 import rewindEditMessages from "./locales/en/chat-rewind-edit.json";
-import darkToneLabelsEn from "./locales/en/ui-look.json";
-import darkToneLabelsJa from "./locales/ja/ui-look.json";
-import darkToneLabelsZh from "./locales/zh-Hans/ui-look.json";
+import toneLabelsEn from "./locales/en/ui-look.json";
+import toneLabelsJa from "./locales/ja/ui-look.json";
+import toneLabelsZh from "./locales/zh-Hans/ui-look.json";
 
 describe("startupMatcher", () => {
   const inStartup = startupMatcher(["common", "settings.avatar", "todos.stage_"]);
@@ -45,11 +45,11 @@ describe("startupMatcher", () => {
     expect(startupMatcher([])("common.ok")).toBe(false);
   });
 
-  it("ships all Dark tone labels with Appearance in every locale", () => {
+  it("ships all Tone labels with Appearance in every locale", () => {
     const configured = startupMatcher(startup);
-    for (const key of ["dark_tone", "dark_tone_default", "dark_tone_graphite", "dark_tone_dimmed", "dark_tone_warm"] as const) {
+    for (const key of ["tone", "tone_hint", "tone_light", "tone_dark", "tone_light_label", "tone_dark_label", "tone_in_use", "tone_option", "tone_default", "tone_graphite", "tone_dimmed", "tone_warm", "tone_midnight"] as const) {
       expect(configured(`ui-look.${key}`), key).toBe(false);
-      for (const messages of [darkToneLabelsEn, darkToneLabelsJa, darkToneLabelsZh]) {
+      for (const messages of [toneLabelsEn, toneLabelsJa, toneLabelsZh]) {
         expect(messages[key], key).toMatch(/\S/);
       }
     }

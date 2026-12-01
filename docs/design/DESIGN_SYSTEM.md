@@ -214,10 +214,19 @@ Readability floors (`apple/Shared/Design/PersonaPalette.swift:27`): white on acc
 
 Every role color is a light/dark pair (`Color(light:dark:)`, `apple/Shared/StatusPalette.swift:40-46`). The watch takes the dark value only. The user choice (System, Light, Dark) is applied to windows, not with `preferredColorScheme` (`apple/Persona/DesignSystem/ColorSchemeChoice.swift`). Web uses a class on the root element set before first paint (`web/index.html:31`). See section 6.1.
 
-Web Settings › Appearance offers Dark tone while dark mode is active. Deep Black is the default. Graphite, Dimmed and
-Warm use the same role tokens with their own neutral palettes and 4.5:1 text contrast floor. The selector uses the same
-segmented row as Window style, with labeled palette swatches. The tone is a browser preference independent of the
-Light, Dark or System choice and of the terminal's own appearance.
+Web Settings › Appearance orders its look controls as appearance (System, Light, Dark), Tone, Theme color, Extension
+theme and Window style. Tone holds two pickers, Light and Dark, always shown in the same place in every appearance so the
+panel never shifts; the one the page uses now is marked In use (under System, the system decides). Each scheme offers
+Default, Graphite, Slate, Warm and Midnight (`web/src/ui/tone.ts`), saved apart in this browser (`persona.lightTheme`,
+`persona.darkTheme`; Slate and Warm keep the earlier dark ids `dimmed` and `warm`) and applied before first paint by
+`web/index.html`. A tone replaces only the neutral palette (canvas, page, surface, fills, lines and ink), keeps every text
+role at 4.5:1 on each of its fills and keeps the canvas below the page below the surface. Theme colors and extension
+themes are adjusted to each tone's backgrounds. Terminals with their own appearance keep the default palettes.
+
+The web adds Indigo, Rose and Green to the app's five theme colors; Lark blue stays a choice of its own. Frosted Glass is
+the active tone made translucent with `color-mix`, never a fixed tint: a tinted tone sets `--glass-floor`, the least
+opacity its canvas keeps however far translucency goes, so a colorful backdrop cannot muddy it. Cards, fields and
+bubbles stay on opaque surfaces.
 
 ### 2.2 Typography
 

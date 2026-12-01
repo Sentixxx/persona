@@ -18,9 +18,9 @@ vi.mock("../../lib/api", async (orig) => {
 import { t } from "../../i18n";
 import { applyFonts, fontPreference } from "../../ui/font-preference";
 import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
-import { applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
+import { ACCENT_PRESETS, applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
-import { AgentIconStyleRows, DarkToneRow, FontRows, SurfaceStyleRow, ThemeColorPicker } from "./LookSettings";
+import { AgentIconStyleRows, FontRows, SurfaceStyleRow, ThemeColorPicker, ToneRow } from "./LookSettings";
 import { setAgentEngineBadgeShown, setAgentIconBackdrop } from "../../lib/agent-avatar-style";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,33 +39,59 @@ const pack = (rev: string, accent?: string): PersonaInfo => ({
 });
 const list = (...p: PersonaInfo[]) => ({ personas: p });
 
-it("selects a dark tone through the labeled Appearance controls and can return to Deep Black", () => {
+it("shows the light and the dark tone in the same place whatever the scheme, and marks the one in use", async () => {
+  localStorage.clear();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const layout = () => [...host.querySelectorAll('[role="radiogroup"]')].map((g) => [g.getAttribute("aria-label"), g.querySelectorAll('[role="radio"]').length]);
+  try {
+    act(() => root.render(<ToneRow />));
+    const before = layout();
+    expect(before).toEqual([[t("ui-look.tone_light_label"), 5], [t("ui-look.tone_dark_label"), 5]]);
+    const inUse = () => [...host.querySelectorAll("[data-tone-scheme]")].filter((s) => s.textContent?.includes(t("ui-look.tone_in_use"))).map((s) => s.getAttribute("data-tone-scheme"));
+    expect(inUse()).toEqual(["light"]);
+    await act(async () => document.documentElement.classList.add("dark"));
+    expect(layout()).toEqual(before);
+    expect(inUse()).toEqual(["dark"]);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    document.documentElement.classList.remove("dark");
+  }
+});
+
+it("picks each scheme's tone on its own and can return to Default", () => {
   localStorage.clear();
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   try {
-    act(() => root.render(<DarkToneRow />));
-    const group = host.querySelector('[role="radiogroup"]')!;
-    const radios = group.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-    expect(group.getAttribute("aria-label")).toBe(t("ui-look.dark_tone"));
-    expect([...radios].map((radio) => radio.textContent)).toEqual(
-      ["default", "graphite", "dimmed", "warm"].map((tone) => t(`ui-look.dark_tone_${tone}`)),
+    act(() => root.render(<ToneRow />));
+    const [light, dark] = [...host.querySelectorAll('[role="radiogroup"]')].map((g) => g.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    expect([...light].map((radio) => radio.textContent)).toEqual(
+      ["default", "graphite", "dimmed", "warm", "midnight"].map((tone) => t(`ui-look.tone_${tone}`)),
     );
-    expect(radios[0].getAttribute("aria-checked")).toBe("true");
-    act(() => radios[1].click());
-    expect(radios[1].getAttribute("aria-checked")).toBe("true");
+    expect(light[0].getAttribute("aria-label")).toBe(t("ui-look.tone_option", { scheme: t("ui-look.tone_light_label"), name: t("ui-look.tone_default") }));
+    expect([light[0], dark[0]].map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+    act(() => light[3].click());
+    act(() => dark[1].click());
+    expect([light[3], dark[1]].map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+    expect(localStorage.getItem("persona.lightTheme")).toBe("warm");
     expect(localStorage.getItem("persona.darkTheme")).toBe("graphite");
+    expect(document.documentElement.dataset.lightTheme).toBe("warm");
     expect(document.documentElement.dataset.darkTheme).toBe("graphite");
-    act(() => radios[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
-    expect(radios[0].getAttribute("aria-checked")).toBe("true");
-    expect(document.activeElement).toBe(radios[0]);
-    expect(document.documentElement.dataset.darkTheme).toBeUndefined();
+    act(() => light[0].click());
+    expect(light[0].getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("persona.lightTheme")).toBeNull();
+    expect(document.documentElement.dataset.lightTheme).toBeUndefined();
+    expect(document.documentElement.dataset.darkTheme).toBe("graphite");
   } finally {
     act(() => root.unmount());
     host.remove();
     localStorage.clear();
     delete document.documentElement.dataset.darkTheme;
+    delete document.documentElement.dataset.lightTheme;
   }
 });
 
@@ -126,21 +152,21 @@ describe("主题色's options", () => {
 
   it("has no 跟随形象 while the persona brings no colors", async () => {
     const radios = await draw();
-    expect(radios).toHaveLength(6);
+    expect(radios).toHaveLength(1 + ACCENT_PRESETS.length);
     expect(radios.some((r) => r.getAttribute("aria-label")?.startsWith("跟随形象"))).toBe(false);
   });
 
   it("offers 跟随形象 when the persona brings an accent", async () => {
     setPersonaAccent({ light: "#94600a", dark: "#b47a0c" });
     const radios = await draw();
-    expect(radios).toHaveLength(7);
+    expect(radios).toHaveLength(2 + ACCENT_PRESETS.length);
     expect(radios[1]!.getAttribute("aria-label")).toMatch(/^跟随形象/);
   });
 
   it("keeps 跟随形象 in sight once chosen, saying this persona has none", async () => {
     setAccentChoice("persona");
     const radios = await draw();
-    expect(radios).toHaveLength(7);
+    expect(radios).toHaveLength(2 + ACCENT_PRESETS.length);
     expect(radios[1]!.getAttribute("aria-checked")).toBe("true");
     expect(radios[1]!.getAttribute("aria-label")).toBe("跟随形象，该形象未设置");
   });
@@ -164,7 +190,7 @@ describe("主题色's options", () => {
     await refreshPersonas();
     expect(savedPersonaAccent()).toEqual({ light: "#2255a0", dark: "#6ba0e8" });
     const radios = await draw();
-    expect(radios).toHaveLength(7);
+    expect(radios).toHaveLength(2 + ACCENT_PRESETS.length);
     const matchAvatar = radios[1] as HTMLButtonElement;
     expect(matchAvatar.getAttribute("aria-label")).toBe("跟随形象，Mikan");
     await act(async () => matchAvatar.click());

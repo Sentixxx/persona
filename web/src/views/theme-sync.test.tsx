@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../../index.html?raw";
-import { DARK_TONES, darkToneCanvas, setDarkTone, useDarkTone } from "../ui/dark-tone";
+import { setTone, TONES, toneToken, useTone, type Scheme } from "../ui/tone";
 
 const { mediaListeners } = vi.hoisted(() => {
   const mediaListeners = new Set<() => void>();
@@ -28,12 +28,15 @@ import { setTheme, useTheme } from "./theme";
 let host: HTMLDivElement;
 let root: Root;
 const darkMeta = () => document.querySelector<HTMLMetaElement>('meta[data-scheme="dark"]')!;
+const lightMeta = () => document.querySelector<HTMLMetaElement>('meta[data-scheme="light"]')!;
+const canvas = (scheme: Scheme, tone: (typeof TONES)[number]) => toneToken(scheme, tone, "canvas");
 
 beforeEach(() => {
   localStorage.clear();
   document.documentElement.classList.remove("dark");
   delete document.documentElement.dataset.darkTheme;
-  document.head.insertAdjacentHTML("beforeend", '<meta name="theme-color" content="#0b0b0c" data-scheme="dark">');
+  delete document.documentElement.dataset.lightTheme;
+  document.head.insertAdjacentHTML("beforeend", '<meta name="theme-color" content="#f1f1f4" data-scheme="light"><meta name="theme-color" content="#0b0b0c" data-scheme="dark">');
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -43,6 +46,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   darkMeta().remove();
+  lightMeta().remove();
   localStorage.clear();
 });
 
@@ -54,7 +58,7 @@ const elsewhere = (key: string | null, value?: string) =>
   });
 
 function Picked() {
-  return <span data-theme={useTheme()} data-dark-theme={useDarkTone()} />;
+  return <span data-theme={useTheme()} data-light-theme={useTone("light")} data-dark-theme={useTone("dark")} />;
 }
 
 describe("a theme picked in another tab", () => {
@@ -110,7 +114,7 @@ describe("a theme picked in another tab", () => {
   });
 });
 
-describe("dark tone preference", () => {
+describe("tone preference", () => {
   it("persists independently of the scheme and desktop theme source", () => {
     const setThemeSource = vi.fn();
     vi.stubGlobal("personaDesktop", { setThemeSource });
@@ -118,14 +122,14 @@ describe("dark tone preference", () => {
       act(() => root.render(<Picked />));
       act(() => setTheme("light"));
       setThemeSource.mockClear();
-      act(() => setDarkTone("warm"));
+      act(() => setTone("dark", "warm"));
       expect(localStorage.getItem("persona.darkTheme")).toBe("warm");
       expect(localStorage.getItem("persona.theme")).toBe("light");
       expect(document.documentElement.classList.contains("dark")).toBe(false);
       expect(setThemeSource).not.toHaveBeenCalled();
       act(() => setTheme("dark"));
       expect(document.documentElement.dataset.darkTheme).toBe("warm");
-      expect(darkMeta().content).toBe(darkToneCanvas("warm"));
+      expect(darkMeta().content).toBe(canvas("dark", "warm"));
       expect(darkMeta().media).toBe("all");
       expect(setThemeSource).toHaveBeenCalledExactlyOnceWith("dark");
     } finally {
@@ -140,41 +144,92 @@ describe("dark tone preference", () => {
     elsewhere("persona.darkTheme", "graphite");
     expect(picked.dataset.darkTheme).toBe("graphite");
     expect(document.documentElement.dataset.darkTheme).toBe("graphite");
-    expect(darkMeta().content).toBe(darkToneCanvas("graphite"));
+    expect(darkMeta().content).toBe(canvas("dark", "graphite"));
     elsewhere("persona.darkTheme", "unknown");
     expect(picked.dataset.darkTheme).toBe("default");
     expect(document.documentElement.dataset.darkTheme).toBeUndefined();
-    expect(darkMeta().content).toBe(darkToneCanvas("default"));
+    expect(darkMeta().content).toBe(canvas("dark", "default"));
     elsewhere("persona.darkTheme", "dimmed");
     localStorage.clear();
     elsewhere(null);
     expect(picked.dataset.darkTheme).toBe("default");
     expect(document.documentElement.dataset.darkTheme).toBeUndefined();
   });
+
+  it("keeps the light and the dark tone apart, both applied whatever the scheme", () => {
+    act(() => root.render(<Picked />));
+    const picked = host.querySelector("span")!;
+    act(() => setTone("light", "warm"));
+    act(() => setTone("dark", "midnight"));
+    expect(localStorage.getItem("persona.lightTheme")).toBe("warm");
+    expect(localStorage.getItem("persona.darkTheme")).toBe("midnight");
+    expect([picked.dataset.lightTheme, picked.dataset.darkTheme]).toEqual(["warm", "midnight"]);
+    expect([document.documentElement.dataset.lightTheme, document.documentElement.dataset.darkTheme]).toEqual(["warm", "midnight"]);
+    expect([lightMeta().content, darkMeta().content]).toEqual([canvas("light", "warm"), canvas("dark", "midnight")]);
+    act(() => setTone("light", "default"));
+    expect(localStorage.getItem("persona.lightTheme")).toBeNull();
+    expect(document.documentElement.dataset.lightTheme).toBeUndefined();
+    expect(document.documentElement.dataset.darkTheme).toBe("midnight");
+    elsewhere("persona.lightTheme", "dimmed");
+    expect(picked.dataset.lightTheme).toBe("dimmed");
+    expect(lightMeta().content).toBe(canvas("light", "dimmed"));
+  });
+
+  it("still shows a tone the browser's storage refuses to keep", () => {
+    act(() => root.render(<Picked />));
+    const picked = host.querySelector("span")!;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+    try {
+      expect(() => act(() => setTone("light", "graphite"))).not.toThrow();
+      expect(picked.dataset.lightTheme).toBe("graphite");
+      expect(document.documentElement.dataset.lightTheme).toBe("graphite");
+    } finally {
+      setItem.mockRestore();
+    }
+    // another tab's choice takes over again
+    elsewhere("persona.lightTheme", "midnight");
+    expect(picked.dataset.lightTheme).toBe("midnight");
+  });
 });
 
-describe("dark tone before first paint", () => {
-  const bootstrap = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(([, script]) => script.includes('"persona.darkTheme"'))![1];
+describe("tones before first paint", () => {
+  const bootstrap = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(([, script]) => script.includes('"persona.theme"'))![1];
+  const run = (doc: Document, dark: boolean) => new Function("document", "localStorage", "matchMedia", bootstrap)(doc, localStorage, () => ({ matches: dark }));
 
-  it.each(DARK_TONES)("applies %s and its browser chrome color before a system-dark app renders", (tone) => {
+  for (const scheme of ["light", "dark"] as const) {
+    const key = scheme === "light" ? "persona.lightTheme" : "persona.darkTheme";
+    const attr = scheme === "light" ? "lightTheme" : "darkTheme";
+    it.each(TONES)(`applies the ${scheme} tone %s and its browser chrome color before the app renders`, (tone) => {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      localStorage.setItem(key, tone);
+      run(doc, scheme === "dark");
+      expect(doc.documentElement.classList.contains("dark")).toBe(scheme === "dark");
+      expect(doc.documentElement.dataset[attr]).toBe(tone === "default" ? undefined : tone);
+      const meta = doc.querySelector<HTMLMetaElement>(`meta[data-scheme="${scheme}"]`)!;
+      expect(meta.content).toBe(canvas(scheme, tone));
+      expect(meta.getAttribute("media")).toBe(`(prefers-color-scheme: ${scheme})`);
+      if (tone !== "default") expect(doc.documentElement.style.getPropertyValue(`--startup-${scheme}-canvas`)).toBe(meta.content);
+    });
+  }
+
+  it("applies both tones whichever scheme the page starts in", () => {
     const doc = new DOMParser().parseFromString(html, "text/html");
-    localStorage.setItem("persona.darkTheme", tone);
-    new Function("document", "localStorage", "matchMedia", bootstrap)(doc, localStorage, () => ({ matches: true }));
-    expect(doc.documentElement.classList.contains("dark")).toBe(true);
-    expect(doc.documentElement.dataset.darkTheme).toBe(tone === "default" ? undefined : tone);
-    const meta = doc.querySelector<HTMLMetaElement>('meta[data-scheme="dark"]')!;
-    expect(meta.content).toBe(darkToneCanvas(tone));
-    expect(meta.getAttribute("media")).toBe("(prefers-color-scheme: dark)");
-    if (tone !== "default") expect(doc.documentElement.style.getPropertyValue("--startup-dark-canvas")).toBe(meta.content);
+    localStorage.setItem("persona.lightTheme", "warm");
+    localStorage.setItem("persona.darkTheme", "graphite");
+    run(doc, false);
+    expect([doc.documentElement.dataset.lightTheme, doc.documentElement.dataset.darkTheme]).toEqual(["warm", "graphite"]);
   });
 
   it("ignores invalid stored tones, including keys inherited by the palette map", () => {
     const doc = new DOMParser().parseFromString(html, "text/html");
     localStorage.setItem("persona.theme", "dark");
     localStorage.setItem("persona.darkTheme", "constructor");
+    localStorage.setItem("persona.lightTheme", "toString");
     new Function("document", "localStorage", bootstrap)(doc, localStorage);
     expect(doc.documentElement.classList.contains("dark")).toBe(true);
     expect(doc.documentElement.dataset.darkTheme).toBeUndefined();
-    expect(doc.querySelector<HTMLMetaElement>('meta[data-scheme="dark"]')!.content).toBe(darkToneCanvas("default"));
+    expect(doc.documentElement.dataset.lightTheme).toBeUndefined();
+    expect(doc.querySelector<HTMLMetaElement>('meta[data-scheme="dark"]')!.content).toBe(canvas("dark", "default"));
+    expect(doc.querySelector<HTMLMetaElement>('meta[data-scheme="light"]')!.content).toBe(canvas("light", "default"));
   });
 });

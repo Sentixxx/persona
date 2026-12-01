@@ -25,7 +25,7 @@ import { Group, Row, Pill, RowConfirm, SettingsHint, Switch } from "./settings/S
 import { SettingsChapter, SettingsTocLayout } from "./settings/SettingsToc";
 import { LanguageRow } from "./settings/LanguageRow";
 import { AccountLanguageRow } from "./settings/AccountLanguageRow";
-import { AgentIconStyleRows, DarkToneRow, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker } from "./settings/LookSettings";
+import { AgentIconStyleRows, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker, ToneRow } from "./settings/LookSettings";
 import { setNeedsYouAutoOpen, useNeedsYouAutoOpen } from "../lib/needs-you-auto-open";
 import { setReplyMotionEnabled, useReplyMotionSetting } from "../ui/stream/motion";
 import { setConfirmationEnabled, useApprovalConfirmation } from "../lib/approval-confirmation";
@@ -906,10 +906,10 @@ function Appearance() {
               </button>
             ))}
           </div>
-          <DarkToneRow />
-          <SurfaceStyleRow />
+          <ToneRow />
           <ThemeColorPicker />
           <ExtensionThemePicker />
+          <SurfaceStyleRow />
           <WebShellPicker />
         </Group>
       </SettingsChapter>

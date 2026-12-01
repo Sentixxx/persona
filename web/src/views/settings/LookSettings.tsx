@@ -5,13 +5,13 @@ import { useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { Button, cx } from "../../ui/atoms";
 import { pageToken } from "../../ui/extension-theme";
-import { DARK_TONES, darkToneCanvas, setDarkTone, useDarkTone } from "../../ui/dark-tone";
+import { setTone, TONES, toneToken, useTone, type Scheme, type Tone } from "../../ui/tone";
 import { useActiveExtensionTheme } from "../../ui/ExtensionThemePicker";
 import { Icon } from "../../ui/icons";
 import {
   ACCENT_PRESETS, accentTokens, PRESET_COLORS, setAccentChoice, setGlassTranslucency, setSurfaceStyle, setTextSize,
   SURFACE_STYLES, TEXT_SIZES, useAccentChoice, useGlassTranslucency, usePersonaAccent, useSurfaceStyle, useTextSize,
-  type AccentChoice, type SurfaceStyle, type TextSize,
+  type AccentChoice, type Pair, type SurfaceStyle, type TextSize,
 } from "../../ui/look";
 import { RECENT_COUNTS, setRecentCount, useRecentCount } from "../../lib/sidebar-recent";
 import { USAGE_ALERT_MAX, USAGE_ALERT_MIN, useSidebarUsageMode, useUsageAlertAt, type SidebarUsageMode } from "../../lib/sidebar-usage";
@@ -41,30 +41,31 @@ function subscribeScheme(l: () => void) {
 }
 const darkNow = () => document.documentElement.classList.contains("dark");
 
+/** The accent a theme color gives a scheme in one of its tones: the same contrast floor as accentTokens; "Default"'s is styles.css's own. */
+function accentIn(c: AccentChoice, personaAccent: Pair | null, scheme: Scheme, tone: Tone): string {
+  const pair = c === "default" ? null : c === "persona" ? personaAccent : PRESET_COLORS[c].accent;
+  return pair ? accentTokens(pair, undefined, { [scheme]: tone })[scheme]["--accent"] : pageToken("accent", scheme, tone);
+}
+
 /**
  * "Theme color": "Default" (the page's own blue), "Match avatar" when the persona brings colors (or it is the choice already, so it stays in
- * sight), then the five fixed colors, each a disc of its accent with where it comes from under its name.
+ * sight), then the fixed colors, each a disc of its accent with where it comes from under its name.
  */
 export function ThemeColorPicker() {
   const choice = useAccentChoice();
-  const darkTone = useDarkTone();
+  const tones = { light: useTone("light"), dark: useTone("dark") };
   const personaAccent = usePersonaAccent();
   const persona = usePersona();
   const extension = useActiveExtensionTheme();
   const scheme = useSyncExternalStore(subscribeScheme, darkNow) ? "dark" : "light";
   const options: AccentChoice[] = ["default", ...(personaAccent || choice === "persona" ? (["persona"] as const) : []), ...ACCENT_PRESETS];
-  // The disc is the color the page gets: the same contrast floor as accentTokens; "Default"'s is styles.css's own.
-  const disc = (c: AccentChoice): string => {
-    if (c === "default") return pageToken("accent", scheme, darkTone);
-    const pair = c === "persona" ? personaAccent : PRESET_COLORS[c].accent;
-    return pair ? accentTokens(pair, undefined, darkTone)[scheme]["--accent"] : pageToken("accent", scheme, darkTone);
-  };
+  const disc = (c: AccentChoice) => accentIn(c, personaAccent, scheme, tones[scheme]);
   const sub = (c: AccentChoice) => (c === "persona" ? (personaAccent ? persona.name : t("ui-look.persona_none")) : t(`ui-look.${c}_sub`));
   return (
     <div className="px-4 py-3" data-settings-row="theme-color">
       <div className="text-[13px] text-ink">{t("ui-look.accent")}</div>
       <div className="mt-0.5 text-[11.5px] text-ink-3">{t("ui-look.accent_hint")}</div>
-      <div role="radiogroup" aria-label={t("ui-look.accent")} className="mt-3 grid grid-cols-4 gap-x-1 gap-y-3 sm:grid-cols-7">
+      <div role="radiogroup" aria-label={t("ui-look.accent")} className="mt-3 grid grid-cols-4 gap-x-1 gap-y-3 sm:grid-cols-5">
         {options.map((c) => {
           const selected = c === choice;
           const color = disc(c);
@@ -275,17 +276,108 @@ export function PhoneNavRow() {
   );
 }
 
-export function DarkToneRow() {
-  const tone = useDarkTone();
-  const label = t("ui-look.dark_tone");
+/**
+ * "Tone" (#19395): the light and the dark palette, each picked on its own, both always shown in the same place so the
+ * row never moves when the scheme changes; the one the page uses now says so (with System, the system decides which).
+ * Each choice is a small window in that tone: its shell, its main card and a line of its text.
+ */
+export function ToneRow() {
+  const now: Scheme = useSyncExternalStore(subscribeScheme, darkNow) ? "dark" : "light";
   return (
-    <div className="hidden dark:block">
-      <Row label={label} stackOnNarrow anchor="dark-tone">
-        <Segmented label={label} value={tone} options={DARK_TONES.map((v) => ({
-          v, label: t(`ui-look.dark_tone_${v}`), swatch: darkToneCanvas(v),
-        }))} onChange={setDarkTone} compact wrap />
-      </Row>
+    <div className="px-4 py-3" data-settings-row="tone">
+      <div className="text-meta text-ink">{t("ui-look.tone")}</div>
+      <div className="mt-0.5 text-submeta text-ink-3">{t("ui-look.tone_hint")}</div>
+      {(["light", "dark"] as const).map((scheme) => <TonePicker key={scheme} scheme={scheme} inUse={scheme === now} />)}
     </div>
+  );
+}
+
+function TonePicker({ scheme, inUse }: { scheme: Scheme; inUse: boolean }) {
+  const value = useTone(scheme);
+  const choice = useAccentChoice();
+  const personaAccent = usePersonaAccent();
+  const label = t(`ui-look.tone_${scheme}_label`);
+  return (
+    <div className="mt-3" data-tone-scheme={scheme}>
+      <div className="flex items-center gap-1.5 text-label text-ink-2">
+        <Icon name={scheme === "light" ? "sun" : "moon"} size={13} />
+        <span>{t(`ui-look.tone_${scheme}`)}</span>
+        {inUse && <span className="rounded-full bg-hover px-1.5 text-submeta leading-[18px] text-ink-2">{t("ui-look.tone_in_use")}</span>}
+      </div>
+      <div role="radiogroup" aria-label={label} className="mt-2 grid grid-cols-3 gap-x-2.5 gap-y-3 sm:grid-cols-5">
+        {TONES.map((v) => {
+          const selected = v === value;
+          return (
+            <button
+              key={v}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              aria-label={t("ui-look.tone_option", { scheme: label, name: t(`ui-look.tone_${v}`) })}
+              onClick={() => !selected && setTone(scheme, v)}
+              className="group flex min-w-0 flex-col gap-1.5 rounded-[12px] text-left"
+            >
+              <TonePreview scheme={scheme} tone={v} accent={accentIn(choice, personaAccent, scheme, v)} selected={selected} />
+              <span className={cx("max-w-full truncate px-0.5 text-label", selected ? "font-medium text-ink" : "text-ink-2 group-hover:text-ink")}>{t(`ui-look.tone_${v}`)}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A tone drawn as a small Persona window (4:3), in that tone's own colors and the theme color it would get: the sidebar
+ * with its open row, the main card with a reply, a code block, my bubble and the composer. Its colors are data (the
+ * choice itself), like the theme color's discs, so they are inline.
+ */
+function TonePreview({ scheme, tone, accent, selected }: { scheme: Scheme; tone: Tone; accent: string; selected: boolean }) {
+  const c = (role: string) => toneToken(scheme, tone, role);
+  const bar = (background: string, width: string, opacity = 1) => <span className="block rounded-full" style={{ height: 3, background, width, opacity }} />;
+  return (
+    <span
+      aria-hidden
+      className={cx(
+        "relative flex w-full overflow-hidden transition-transform duration-150",
+        !selected && "group-hover:-translate-y-px",
+      )}
+      style={{
+        aspectRatio: "4 / 3",
+        gap: "5%",
+        padding: "5%",
+        borderRadius: 10,
+        background: c("canvas"),
+        boxShadow: selected ? `0 0 0 2px var(--page), 0 0 0 3.5px ${accent}` : `0 0 0 1px ${c("line-strong")}`,
+      }}
+    >
+      {/* sidebar: the open row, then quieter ones */}
+      <span className="flex flex-col" style={{ width: "27%", gap: "9%", paddingTop: "6%" }}>
+        <span className="flex items-center" style={{ gap: "10%", borderRadius: 3, padding: "9% 8%", background: c("hover-2") }}>
+          <span className="shrink-0 rounded-full" style={{ width: 4, height: 4, background: accent }} />
+          {bar(c("ink"), "70%")}
+        </span>
+        {["80%", "60%", "72%"].map((w) => <span key={w} style={{ paddingInline: "8%" }}>{bar(c("ink-3"), w, 0.7)}</span>)}
+      </span>
+      {/* main card */}
+      <span className="flex min-w-0 flex-1 flex-col" style={{ gap: "6%", borderRadius: 6, padding: "7%", background: c("page"), boxShadow: `0 0 0 1px ${c("line")}` }}>
+        {bar(c("ink"), "86%")}
+        {bar(c("ink-2"), "64%")}
+        <span className="flex flex-col" style={{ gap: 3, borderRadius: 3, padding: "5% 6%", background: c("inset"), boxShadow: `0 0 0 1px ${c("line")}` }}>
+          {bar(accent, "38%", 0.9)}
+          {bar(c("ink-3"), "58%")}
+        </span>
+        <span className="ml-auto shrink-0" style={{ height: "11%", width: "52%", borderRadius: 4, background: `color-mix(in srgb, ${accent} ${scheme === "light" ? 16 : 28}%, ${c("surface")})` }} />
+        <span className="mt-auto flex shrink-0 items-center justify-end" style={{ height: "15%", borderRadius: 5, paddingInline: "4%", background: c("surface"), boxShadow: `0 0 0 1px ${c("line-strong")}` }}>
+          <span className="aspect-square rounded-full" style={{ height: "55%", background: accent }} />
+        </span>
+      </span>
+      {selected && (
+        <span className="absolute flex items-center justify-center rounded-full text-white shadow-hairline" style={{ bottom: "6%", left: "6%", width: 18, height: 18, background: accent }}>
+          <Icon name="check" size={11} stroke={3} />
+        </span>
+      )}
+    </span>
   );
 }
 

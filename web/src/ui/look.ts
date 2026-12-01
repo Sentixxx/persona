@@ -5,13 +5,16 @@
 import { useSyncExternalStore } from "react";
 import { SCHEME_ATTR } from "../lib/terminal-appearance";
 import { meetContrast, MIN_ROLE_CONTRAST, MIN_TEXT_CONTRAST } from "./extension-theme";
-import { DARK_TONES, type DarkTone } from "./dark-tone";
+import { TONES, type Tone } from "./tone";
 
 type Scheme = "light" | "dark";
 export interface Pair { light: string; dark: string }
 
-/** The fixed colors, in the app's order; each is the accent of the style it came from (ColorSpec.blue, .coral …). */
-export const ACCENT_PRESETS = ["blue", "coral", "lavender", "teal", "lark"] as const;
+/**
+ * The fixed colors: the app's five (ColorSpec.blue, .coral …, each the accent of the style it came from) with the web's
+ * own indigo, rose and green between them, so the row runs through the hues; Lark blue stays a choice of its own.
+ */
+export const ACCENT_PRESETS = ["blue", "indigo", "lavender", "rose", "coral", "green", "teal", "lark"] as const;
 export type AccentPreset = (typeof ACCENT_PRESETS)[number];
 /** "Default" is the page's own blue (the web has one style, so the app's "Follow interface style" is this); "Match avatar" the persona's accent. */
 export type AccentChoice = "default" | "persona" | AccentPreset;
@@ -23,7 +26,10 @@ export type AccentChoice = "default" | "persona" | AccentPreset;
 export const PRESET_COLORS: Record<AccentPreset, { accent: Pair; bubble?: Pair }> = {
   blue: { accent: { light: "#007aff", dark: "#0a84ff" }, bubble: { light: "#dceaff", dark: "#1d3557" } },
   coral: { accent: { light: "#d4683f", dark: "#cd6e45" } },
+  indigo: { accent: { light: "#4f52d6", dark: "#6e72e8" } },
   lavender: { accent: { light: "#7a5af8", dark: "#8979eb" } },
+  rose: { accent: { light: "#d23f7c", dark: "#d4558b" } },
+  green: { accent: { light: "#1d8549", dark: "#2f9a5c" } },
   teal: { accent: { light: "#27747f", dark: "#2a9798" } },
   lark: { accent: { light: "#3370ff", dark: "#4c88ff" }, bubble: { light: "#d1e3ff", dark: "#133063" } },
 };
@@ -34,13 +40,14 @@ const BUBBLE = { light: 14, dark: 24 };
 /**
  * The page tokens an accent sets: the accent itself (moved until it reads as a control on every background, as the
  * app's PersonaPalette.meeting does), the darker or lighter one for words, the tint of selected things, and my bubble.
+ * `tone`: the palette of each scheme it is checked against (src/ui/tone.ts); the light and the dark tone are chosen apart.
  */
-export function accentTokens(accent: Pair, bubble?: Pair, tone?: DarkTone): Record<Scheme, Record<string, string>> {
+export function accentTokens(accent: Pair, bubble?: Pair, tone?: Partial<Record<Scheme, Tone>>): Record<Scheme, Record<string, string>> {
   const one = (scheme: Scheme) => {
-    const a = meetContrast(accent[scheme], scheme, MIN_ROLE_CONTRAST, tone);
+    const a = meetContrast(accent[scheme], scheme, MIN_ROLE_CONTRAST, tone?.[scheme]);
     return {
       "--accent": a,
-      "--accent-ink": meetContrast(a, scheme, MIN_TEXT_CONTRAST, tone),
+      "--accent-ink": meetContrast(a, scheme, MIN_TEXT_CONTRAST, tone?.[scheme]),
       "--accent-tint": `color-mix(in srgb, ${a} ${TINT[scheme]}%, var(--surface))`,
       "--user-bubble": bubble?.[scheme] ?? `color-mix(in srgb, ${a} ${BUBBLE[scheme]}%, var(--surface))`,
     };
@@ -73,11 +80,11 @@ export function accentCSS(choice: AccentChoice, persona: Pair | null, extension 
   const block = (sel: string, tokens: Record<string, string>) => `${sel} { ${Object.entries(tokens).map(([k, v]) => `${k}: ${v};`).join(" ")} }`;
   const scoped = (scheme: Scheme) => `[data-accent] [${SCHEME_ATTR}="${scheme}"]`;
   const rules = [block(":root[data-accent]", t.light), block(":root.dark[data-accent]", t.dark), block(scoped("light"), t.light), block(scoped("dark"), t.dark)];
-  for (const tone of DARK_TONES) {
+  for (const tone of TONES) {
     if (tone === "default") continue;
-    const { dark } = accentTokens(pair, bubble, tone);
-    if (extension) delete dark["--user-bubble"];
-    rules.push(block(`:root.dark[data-accent][data-dark-theme="${tone}"]`, dark));
+    const { light, dark } = accentTokens(pair, bubble, { light: tone, dark: tone });
+    if (extension) for (const tokens of [light, dark]) delete tokens["--user-bubble"];
+    rules.push(block(`:root[data-accent][data-light-theme="${tone}"]:not(.dark)`, light), block(`:root.dark[data-accent][data-dark-theme="${tone}"]`, dark));
   }
   return rules.join("\n");
 }

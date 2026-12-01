@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Icon } from "./icons";
-import { DARK_TONES, type DarkTone } from "./dark-tone";
+import { TONES, type Scheme, type Tone } from "./tone";
 
 // A dropdown's arrow (#2314): every single-line <select> draws the icon set's chevron from styles.css instead of the
 // browser's own arrow, which ignores the field's padding (Chrome pins it to the right edge, Safari drops the padding).
@@ -11,15 +11,15 @@ import { DARK_TONES, type DarkTone } from "./dark-tone";
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const RULE = "select:not([multiple], [size], .appearance-none)";
 
-function block(scheme: "light" | DarkTone): string {
-  if (scheme === "light") return /:root\s*\{([^}]+)\}/.exec(css)?.[1] ?? "";
-  if (scheme === "default") return /\.dark\s*\{([^}]+)\}/.exec(css)?.[1] ?? "";
-  return new RegExp(`:root\\.dark\\[data-dark-theme="${scheme}"\\]\\s*\\{([^}]+)\\}`).exec(css)?.[1] ?? "";
+function block(scheme: Scheme, tone: Tone): string {
+  if (tone === "default") return ((scheme === "light" ? /:root\s*\{([^}]+)\}/ : /\.dark\s*\{([^}]+)\}/).exec(css)?.[1]) ?? "";
+  const selector = scheme === "light" ? `:root\\[data-light-theme="${tone}"\\]:not\\(\\.dark\\)` : `:root\\.dark\\[data-dark-theme="${tone}"\\]`;
+  return new RegExp(`${selector}\\s*\\{([^}]+)\\}`).exec(css)?.[1] ?? "";
 }
 
 /** The chevron token's SVG, decoded, and the block's --ink-3. */
-function chevron(scheme: "light" | DarkTone): { svg: string; ink3: string } {
-  const b = block(scheme);
+function chevron(scheme: Scheme, tone: Tone): { svg: string; ink3: string } {
+  const b = block(scheme, tone);
   const url = /--select-chevron:\s*url\("data:image\/svg\+xml,([^"]+)"\);/.exec(b)?.[1] ?? "";
   return { svg: decodeURIComponent(url), ink3: /--ink-3:\s*(#[0-9a-f]{6});/i.exec(b)?.[1] ?? "" };
 }
@@ -33,9 +33,9 @@ function attrs(svg: string, tag: string): Record<string, string> {
 describe("select chevron", () => {
   const icon = renderToStaticMarkup(<Icon name="chevron" />);
 
-  for (const scheme of ["light", ...DARK_TONES] as const) {
-    it(`${scheme}: is the icon set's chevron, stroked in that scheme's --ink-3`, () => {
-      const { svg, ink3 } = chevron(scheme);
+  for (const [scheme, tone] of (["light", "dark"] as const).flatMap((sc) => TONES.map((tn) => [sc, tn] as const))) {
+    it(`${scheme} ${tone}: is the icon set's chevron, stroked in that tone's --ink-3`, () => {
+      const { svg, ink3 } = chevron(scheme, tone);
       expect(svg, "--select-chevron").toMatch(/^<svg /);
       expect(ink3).toMatch(/^#[0-9a-f]{6}$/i);
       expect(attrs(svg, "svg").stroke?.toLowerCase()).toBe(ink3.toLowerCase());

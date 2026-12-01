@@ -22,7 +22,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>Persona</title>
     <!-- The shell background before the CSS bundle is in (the script below sets .dark first). -->
-    <style>html{background:#f1f1f4}html.dark{background:var(--canvas,var(--startup-dark-canvas,#0b0b0c))}html[data-surface-style="liquid-glass"]{background:transparent}</style>
+    <style>html{background:var(--canvas,var(--startup-light-canvas,#f1f1f4))}html.dark{background:var(--canvas,var(--startup-dark-canvas,#0b0b0c))}html[data-surface-style="liquid-glass"]{background:transparent}</style>
     <script src="compatibility-bootstrap.js"></script>
     <script>
       // Pick the theme before the first paint so a dark page never flashes white.
@@ -30,14 +30,18 @@
         var t = localStorage.getItem("persona.theme") || "system";
         var dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.classList.toggle("dark", dark);
-        // The dark tone is independent of the scheme, including when the scheme follows the system.
-        var tone = localStorage.getItem("persona.darkTheme");
-        var canvases = { graphite: "#171719", dimmed: "#1c2128", warm: "#1d1c1a" };
-        if (Object.prototype.hasOwnProperty.call(canvases, tone)) {
-          document.documentElement.dataset.darkTheme = tone;
-          document.documentElement.style.setProperty("--startup-dark-canvas", canvases[tone]);
-          document.querySelector('meta[name="theme-color"][data-scheme="dark"]').content = canvases[tone];
-        }
+        // Each scheme's tone (src/ui/tone.ts: persona.lightTheme / persona.darkTheme), both applied whatever the scheme.
+        var canvases = {
+          light: { graphite: "#e8e8eb", dimmed: "#ebeff4", warm: "#f0ede4", midnight: "#eceef8" },
+          dark: { graphite: "#171719", dimmed: "#1c2128", warm: "#1d1c1a", midnight: "#0c0f1a" }
+        };
+        ["light", "dark"].forEach(function (s) {
+          var tone = localStorage.getItem("persona." + s + "Theme"), c = canvases[s];
+          if (!Object.prototype.hasOwnProperty.call(c, tone)) return;
+          document.documentElement.dataset[s + "Theme"] = tone;
+          document.documentElement.style.setProperty("--startup-" + s + "-canvas", c[tone]);
+          document.querySelector('meta[name="theme-color"][data-scheme="' + s + '"]').content = c[tone];
+        });
         // A theme picked in Settings also colours the browser's / installed app's bar (views/theme.ts does the same later).
         if (t !== "system") {
           document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {

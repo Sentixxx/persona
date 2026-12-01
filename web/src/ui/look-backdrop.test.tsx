@@ -163,6 +163,10 @@ function parseCssRules(cssText: string): CssRuleRecord[] {
       const inner = block.slice(headerEnd + 1, closeBrace);
       if (prelude.startsWith("@layer")) {
         walk(inner, true, media);
+      } else if (prelude.startsWith("@supports")) {
+        // The minifier wraps color-mix() (frosted glass's tone mix) in @supports for its older targets, keeping a plain
+        // fallback before it; the browsers that run Frosted Glass all pass the check.
+        walk(inner, inLayer, media);
       } else if (prelude.startsWith("@media")) {
         const cond = prelude.slice("@media".length).trim().replace(/\s+/g, " ");
         walk(inner, inLayer, [...media, cond]);
@@ -678,12 +682,12 @@ describe("compiled CSS backdrop-filter suppression & macOS Frosted Glass rules (
     shell.dataset.macBay = "rail";
     const reduced = ["(prefers-reduced-transparency: reduce)"];
 
-    expect(resolvePropCascade(document.documentElement, "background", cssRules, reduced)).toBe("#f1f1f4");
+    expect(resolvePropCascade(document.documentElement, "background", cssRules, reduced)).toBe("var(--tone-canvas,#f1f1f4)");
     expect(resolvePropCascade(document.body, "background", cssRules, reduced)).toBe("var(--page)");
     expect(resolvePropCascade(main, "filter", cssRules, reduced)).toBe("none");
 
     document.documentElement.classList.add("dark");
-    expect(resolvePropCascade(document.documentElement, "background", cssRules, reduced)).toBe("#0b0b0c");
+    expect(resolvePropCascade(document.documentElement, "background", cssRules, reduced)).toBe("var(--tone-canvas,#0b0b0c)");
     expect(resolvePropCascade(document.body, "background", cssRules, reduced)).toBe("var(--page)");
     expect(resolvePropCascade(main, "filter", cssRules, reduced)).toBe("none");
 
@@ -693,7 +697,7 @@ describe("compiled CSS backdrop-filter suppression & macOS Frosted Glass rules (
     act(() => applyLook());
     expect(document.documentElement.dataset.desktopGlass).toBeUndefined();
 
-    expect(resolvePropCascade(document.documentElement, "background", cssRules, reduced)).toBe("#f1f1f4");
+    expect(resolvePropCascade(document.documentElement, "background", cssRules, reduced)).toBe("var(--tone-canvas,#f1f1f4)");
     expect(resolvePropCascade(document.body, "background", cssRules, reduced)).toBe("var(--page)");
     expect(resolvePropCascade(main, "filter", cssRules, reduced)).toBe("none");
     for (const container of [shell, main, aside]) {
@@ -703,7 +707,7 @@ describe("compiled CSS backdrop-filter suppression & macOS Frosted Glass rules (
     }
 
     document.documentElement.classList.add("dark");
-    expect(resolvePropCascade(document.documentElement, "background", cssRules, reduced)).toBe("#0b0b0c");
+    expect(resolvePropCascade(document.documentElement, "background", cssRules, reduced)).toBe("var(--tone-canvas,#0b0b0c)");
     expect(resolvePropCascade(document.body, "background", cssRules, reduced)).toBe("var(--page)");
     expect(resolvePropCascade(main, "filter", cssRules, reduced)).toBe("none");
     for (const container of [shell, main, aside]) {
