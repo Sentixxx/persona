@@ -2772,7 +2772,9 @@ health space does. The iOS / iPadOS app follows the web (`docs/web/web.md`, "Dom
   space, a plain privacy line, its conversations (swipe to archive), About this space (the user's part of `SPACE.md` as
   formatted text, a leading heading repeating the name dropped, folded past a height) with Where things stand (the state
   block), and the kinds of personal information it holds. Edit and Archive are in the page's menu; built-in spaces have no
-  Archive. Archive confirms first and sends the revision it was read at.
+  Archive. Archive confirms first and sends the revision it was read at. The space's own first message whose start failed
+  is drawn over its composer with Resend, Delete and the reason, and holds Send until resent or deleted; another page's
+  failure never does (#19500, as Health's: `docs/assistant/health.md`, "iOS and Mac entry points").
 - **SPACE.md editor**: the parts the user wrote are fields; the `persona:managed` blocks show read-only under "Kept up to
   date by Persona" and go back byte for byte (`SpaceMarkdown`, which works on UTF-8 bytes, since Swift's `String ==`
   calls an NFC copy equal and a CRLF line end does not end in `\n`). A save sends the `base_digest` it read; a stale one

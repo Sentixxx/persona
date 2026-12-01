@@ -1483,3 +1483,13 @@ A reconnect handler can run before the deployment worker resumes. Never send an 
 confirmation before reading the persisted hot-update intent: a replacement that omits its capability
 must not fall through to legacy confirmation. Let the active worker own confirmation; after a hub
 restart, resume the saved transaction and check its instance and complete Runner counts first.
+
+## A page opened by a launch argument comes back over Persona's page (2026-12-01, #19500)
+
+`-openShellPage <page>` and `-openAssistantPage <page>` are read by a debug `.task` on the Persona page's root, which
+runs again each time that root appears: a page sent back to the root (a first message from Health or a space starts
+there) is pushed back over it a moment later, over whatever the test waits for on the root. A test that has to see the
+root after leaving the page opens the page from the sidebar, as a person does (`FirstMessageFailedTests`); a launch
+argument is fine for a page the test never leaves. In the phone's sidebar drawer, New Chat and Settings float over the
+list's last rows and the list cannot scroll them clear: pick a row higher up, and scroll by one of the list's rows, since
+those foot buttons carry the sidebar's `assistant-sidebar` identifier too.
