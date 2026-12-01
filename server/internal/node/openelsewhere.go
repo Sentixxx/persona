@@ -80,15 +80,20 @@ func literalGlobPathForOS(path, goos string) string {
 	return globEscapes.Replace(path)
 }
 
-// Made once: the session list escapes every config directory on each rebuild, and a Replacer builds its table anew
-// each time it is made (#2826's allocation bound).
+// Made once: a Replacer builds its table anew each time it is made (#2826's allocation bound).
 var (
 	windowsGlobEscapes = strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]")
 	globEscapes        = strings.NewReplacer(`\`, `\\`, "[", `\[`, "*", `\*`, "?", `\?`)
 )
 
+// runningPIDsFrom is how many sessions/<pid>.json make liveClaudes read the running pids first: about where a read of
+// /proc (0.9 ms with 450 processes) costs what checking that many files one by one does.
+var runningPIDsFrom = 200 // a variable so tests can take the list for a few files
+
 // liveClaudes reads the sessions/<pid>.json of every claude still running, in every config directory, once per pid.
-// The list calls it on every rebuild (once a second): a file is read again only once it changed (claudefiles.go).
+// The list calls it on every rebuild (once a second): a directory is listed again only once it changed, and a file is
+// read again only once it changed (claudefiles.go). Most files there are left by claudes that exited; on Linux those
+// whose pid no process has are passed over by name (runningPIDs), so a pass costs what the running claudes cost.
 func (n *Node) liveClaudes() []claudeProc {
 	n.liveClaudeScans.Add(1)
 	var out []claudeProc
@@ -97,14 +102,30 @@ func (n *Node) liveClaudes() []claudeProc {
 	for _, dir := range n.existingClaudeDirs() {
 		dirs = append(dirs, filepath.Join(dir, "sessions"))
 	}
+	names := make([][]string, len(dirs))
+	files := 0
+	for i, sessions := range dirs {
+		names[i] = n.cfiles.jsonNames(sessions)
+		files += len(names[i])
+	}
+	// Read after the directories: a file listed above was written by a process already started then, so this has its pid
+	// for as long as it runs. nil where processes are not listed this way, and for a few files, which cost less checked
+	// one by one than a read of /proc: every file is checked as before.
+	var running map[int]bool
+	if files >= runningPIDsFrom {
+		running = runningPIDs()
+	}
 	listed := map[string]bool{}
-	for _, sessions := range dirs {
-		files, _ := filepath.Glob(filepath.Join(literalGlobPath(sessions), "*.json"))
-		for _, f := range files {
-			p, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(f), ".json"))
+	for i, sessions := range dirs {
+		for _, name := range names[i] {
+			p, err := strconv.Atoi(strings.TrimSuffix(name, ".json"))
 			if err != nil || p <= 0 || seen[p] {
 				continue
 			}
+			if running != nil && !running[p] {
+				continue // no process has that pid: a claude that exited left it (sameProcess would say so)
+			}
+			f := filepath.Join(sessions, name)
 			st, err := os.Stat(f)
 			if err != nil || st.Size() > claudeFileMaxBytes {
 				continue

@@ -5,6 +5,8 @@ package node
 import (
 	"errors"
 	"io/fs"
+	"os"
+	"strconv"
 	"syscall"
 
 	"github.com/nwverse/persona/server/internal/procinfo"
@@ -33,4 +35,29 @@ func procGone(pid int, start string) bool {
 		return true
 	}
 	return start != "" && "linux:"+f[19] != start
+}
+
+// runningPIDs is the pids /proc lists now (processes, not their threads); nil when it cannot be read. A pid missing
+// from it has no /proc entry, which procGone and sameProcess read as gone: liveClaudes passes over the files of such
+// pids by name, without a stat or a /proc read for each (claudefiles.go). A variable so tests can say who runs.
+var runningPIDs = func() map[int]bool {
+	f, err := os.Open("/proc")
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(-1)
+	if err != nil {
+		return nil
+	}
+	out := make(map[int]bool, len(names))
+	for _, name := range names {
+		if name == "" || name[0] < '1' || name[0] > '9' {
+			continue
+		}
+		if pid, err := strconv.Atoi(name); err == nil {
+			out[pid] = true
+		}
+	}
+	return out
 }

@@ -20,3 +20,6 @@ func procGone(pid int, start string) bool {
 	}
 	return start != "" && cur != start
 }
+
+// runningPIDs: see procstart_linux.go; nil here, so every sessions/<pid>.json is checked on its own.
+var runningPIDs = func() map[int]bool { return nil }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -831,6 +832,68 @@ func TestClaudeCLIUsageRunsThroughLoginShellWrapper(t *testing.T) {
 	}
 }
 
+// The probe's claude ends on the end of its input, as Claude Code does, so it removes its own sessions/<pid>.json:
+// killed at once it left a file per probe in every config directory. And what it writes there is not activity: timed
+// from its start, its own file made each directory look active at the next round, probed every five minutes for good
+// (#19447). A claude of the user's still is.
+func TestClaudeUsageProbeLeavesNoRegistrationAndIsNotItsOwnActivity(t *testing.T) {
+	useFakeClaudeUsageCLI(t)
+	prevCodex := codexUsageCLI
+	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
+	t.Cleanup(func() { codexUsageCLI = prevCodex })
+
+	home := t.TempDir()
+	defaultDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(defaultDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("PERSONA_TEST_CLAUDE_DEFAULT_DIR", defaultDir)
+	t.Setenv("PERSONA_TEST_CLAUDE_USAGE_REGISTER", "1")
+
+	var ahead time.Duration // the clock runs, so the probe's writes fall between its start and its end
+	prevNow := claudeUsageNow
+	claudeUsageNow = func() time.Time { return time.Now().Add(ahead) }
+	t.Cleanup(func() { claudeUsageNow = prevNow })
+	writeClaudeUsageFixture(t, defaultDir, "control", fmt.Sprintf(`{"subscription_type":"max","rate_limits_available":true,
+		"rate_limits":{"five_hour":{"utilization":12,"resets_at":%q}}}`, time.Now().Add(4*time.Hour).Format(time.RFC3339)))
+
+	n := &Node{home: home, dir: t.TempDir(), cdirs: newClaudeDirs()}
+	n.cdirs.scan = func() map[int]procEnv { return nil }
+	n.refreshUsageWindows(t.Context())
+	if got := readProbeCount(t, defaultDir); got != 1 {
+		t.Fatalf("first round ran %d probes, want 1", got)
+	}
+	if snap := n.usageSnapshot(); len(snap.Accounts) != 1 {
+		t.Fatalf("first round read %+v", snap.Accounts)
+	}
+	if left, _ := filepath.Glob(filepath.Join(defaultDir, "sessions", "*.json")); len(left) != 0 {
+		t.Fatalf("the probe's claude left %v", left)
+	}
+
+	ahead += 10 * time.Minute
+	n.refreshUsageWindows(t.Context())
+	if got := readProbeCount(t, defaultDir); got != 1 {
+		t.Fatalf("the probe's own files counted as activity: %d probes, want 1", got)
+	}
+
+	hist := filepath.Join(defaultDir, "history.jsonl") // the user's claude, after the last probe
+	if err := os.WriteFile(hist, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// File times come from a coarse clock that may lag time.Now by a tick: a second later is surely after the probe.
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(hist, later, later); err != nil {
+		t.Fatal(err)
+	}
+	ahead += 10 * time.Minute
+	n.refreshUsageWindows(t.Context())
+	if got := readProbeCount(t, defaultDir); got != 2 {
+		t.Fatalf("activity after the probe ran %d probes in all, want 2", got)
+	}
+}
+
 func useFakeClaudeUsageCLI(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -906,6 +969,16 @@ func runFakeClaudeUsageCLI() {
 		return
 	}
 
+	// As Claude Code does: sessions/<pid>.json while it runs, removed when it ends on its own (end of input), left
+	// behind when it is killed.
+	register := os.Getenv("PERSONA_TEST_CLAUDE_USAGE_REGISTER") == "1"
+	if register {
+		reg := filepath.Join(dir, "sessions", strconv.Itoa(os.Getpid())+".json")
+		_ = os.MkdirAll(filepath.Dir(reg), 0o700)
+		_ = os.WriteFile(reg, []byte(`{"pid":`+strconv.Itoa(os.Getpid())+`}`), 0o600)
+		defer os.Remove(reg)
+	}
+
 	scanner := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	for scanner.Scan() {
@@ -961,6 +1034,9 @@ func runFakeClaudeUsageCLI() {
 						"response":   json.RawMessage(body),
 					},
 				})
+				if register {
+					continue // wait for more input, as Claude Code does
+				}
 				return
 			}
 		}

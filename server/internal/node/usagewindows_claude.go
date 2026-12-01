@@ -48,6 +48,7 @@ import (
 const (
 	claudeUsagePollParallel = 4
 	claudeUsagePollTimeout  = 45 * time.Second // each CLI invocation, covering slow login shells and launcher wrappers
+	claudeUsageExitGrace    = 5 * time.Second  // for the control probe's claude to exit on end of input (about 0.5 s)
 	claudeUsageMinInterval  = 5 * time.Minute  // minimum interval between probes for one config dir
 	claudeUsageIdleBackoff  = 30 * time.Minute // retry interval when an idle dir had no subscription windows
 	claudeUsageStatusFresh  = 15 * time.Minute // status-line drop newer than this wins over a CLI probe
@@ -151,16 +152,19 @@ func (n *Node) collectClaudeCLIUsage(ctx context.Context, dirs []string, prevPro
 				configDir = t.dir
 			}
 			env := claudeUsageEnv(configDir)
-			startedAt := claudeUsageNow().UTC()
 			acct, ok, modelTurn := readClaudeCLIUsage(ctx, configDir, env, !t.noPrintFallback)
 			if ctx.Err() != nil {
 				return nil // canceled by disable/shutdown; do not record a probe timestamp
 			}
+			// When it finished: the probe's own claude writes in the directory (its sessions/<pid>.json, removed again as
+			// it exits), and taken as activity since a start time that made every directory look active at the next
+			// round, so each was probed every claudeUsageMinInterval for good (#19447).
+			finishedAt := claudeUsageNow().UTC()
 			res := probeResult{
 				real: t.real,
 				ran:  true,
 				probe: claudeUsageProbe{
-					at:              startedAt,
+					at:              finishedAt,
 					hasWindows:      ok && len(acct.Windows) > 0,
 					nextReset:       earliestWindowReset(acct.Windows),
 					noPrintFallback: t.noPrintFallback || modelTurn,
@@ -398,6 +402,17 @@ func readClaudeControlUsage(ctx context.Context, configDir string, env []string)
 		return proto.UsageAccount{}, false, err
 	}
 	defer func() {
+		// The end of its input ends Claude Code, which then removes its sessions/<pid>.json and key file. Killed at once,
+		// it left both behind, a pair per probe in each config directory every few minutes (#19447): the group is killed
+		// only when it has not closed its output within claudeUsageExitGrace, or at once when ctx ends.
+		_ = in.Close()
+		closed := make(chan struct{})
+		go func() { _, _ = io.Copy(io.Discard, out); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(claudeUsageExitGrace):
+		case <-ctx.Done():
+		}
 		_ = cmd.Cancel()
 		_ = cmd.Wait()
 	}()

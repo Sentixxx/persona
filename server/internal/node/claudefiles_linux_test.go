@@ -58,3 +58,46 @@ func BenchmarkLiveClaudes(b *testing.B) {
 		n.liveClaudes()
 	}
 }
+
+// BenchmarkLiveClaudesWithLeftovers is BenchmarkLiveClaudes's 67 running claudes beside the 5,400 files of claudes that
+// exited without removing theirs, as six config directories on the hub machine of #19447 held: 45 ms a pass when each
+// was listed, stat-ed and checked in /proc every time.
+func BenchmarkLiveClaudesWithLeftovers(b *testing.B) {
+	dir := b.TempDir()
+	sessions := filepath.Join(dir, "sessions")
+	ents, _ := os.ReadDir("/proc")
+	written := 0
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || written == 67 {
+			continue
+		}
+		mark := procinfo.StartMark(pid)
+		if mark == "" {
+			continue
+		}
+		writeRegistration(b, sessions, pid, strings.TrimPrefix(mark, "linux:"))
+		written++
+	}
+	if written < 67 {
+		b.Skipf("only %d live processes", written)
+	}
+	for pid, left := 4_100_000, 0; left < 5400; pid++ {
+		if procinfo.StartMark(pid) != "" {
+			continue
+		}
+		writeRegistration(b, sessions, pid, "3126038297")
+		left++
+	}
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(sessions, old, old)
+	n := &Node{sessionScope: &nodeSessionScope{claude: dir}}
+	if got := len(n.liveClaudes()); got != 67 {
+		b.Fatalf("%d live claudes, want 67", got)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		n.liveClaudes()
+	}
+}

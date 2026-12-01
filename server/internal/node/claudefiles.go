@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,10 +24,24 @@ const (
 	claudeFileMaxBytes = 64 << 10
 )
 
-// claudeFiles is the parsed sessions/<pid>.json by path. The zero value is ready to use.
+// claudeFiles is the parsed sessions/<pid>.json by path, and each sessions directory's *.json names. The zero value is
+// ready to use.
+//
+// A sessions directory keeps the file of every claude that did not exit cleanly (a crash, a kill): thousands on a
+// machine running Agents for months, and the node's own usage probe left one every five minutes in each config
+// directory before it let its claude exit (usagewindows_claude.go). Listing, stat-ing and checking the process of each
+// on every pass cost 45 ms a pass at 5,400 such files (#19447). So the names are listed again only when the directory
+// changed, and on Linux a file whose pid no process has is skipped before it is stat-ed (liveClaudes).
 type claudeFiles struct {
 	mu    sync.Mutex
 	files map[string]claudeFile
+	lists map[string]claudeList
+}
+
+// claudeList is one sessions directory's *.json names, sorted, as listed when the directory had modification time mod.
+type claudeList struct {
+	mod   time.Time
+	names []string
 }
 
 type claudeFile struct {
@@ -74,21 +90,66 @@ func (c *claudeFiles) parse(path string, st os.FileInfo) (claudeProc, bool) {
 	return p, ok
 }
 
-// keep drops the kept files in dirs that were not listed this pass (their claude removed them on exit), so the map
-// holds only files that exist. Files in other directories (another caller's scope) are left alone.
+// jsonNames is the *.json names in dir, sorted (what filepath.Glob(dir/*.json) lists, as names). They are read again
+// only when the directory's modification time changed since they were listed (a file created, removed or renamed
+// there), or when it was within claudeFileRacy of the listing: a file added in the same tick of the file system's clock
+// would leave the time as it was. nil when dir cannot be read.
+func (c *claudeFiles) jsonNames(dir string) []string {
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		c.mu.Lock()
+		delete(c.lists, dir)
+		c.mu.Unlock()
+		return nil
+	}
+	c.mu.Lock()
+	l, hit := c.lists[dir]
+	c.mu.Unlock()
+	if hit && l.mod.Equal(st.ModTime()) {
+		return l.names
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil
+	}
+	all, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(all))
+	for _, name := range all {
+		if strings.HasSuffix(name, ".json") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	c.mu.Lock()
+	if c.lists == nil {
+		c.lists = map[string]claudeList{}
+	}
+	if time.Since(st.ModTime()) > claudeFileRacy {
+		c.lists[dir] = claudeList{mod: st.ModTime(), names: names}
+	} else {
+		delete(c.lists, dir)
+	}
+	c.mu.Unlock()
+	return names
+}
+
+// keep drops the kept files in dirs that were not listed this pass (their claude removed them on exit, or no process
+// has their pid), so the map holds only files that exist and may be live. Files in other directories (another
+// caller's scope) are left alone.
 func (c *claudeFiles) keep(dirs []string, listed map[string]bool) {
+	clean := make(map[string]bool, len(dirs))
+	for _, d := range dirs {
+		clean[filepath.Clean(d)] = true
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for path := range c.files {
-		if listed[path] {
-			continue
-		}
-		dir := filepath.Dir(path)
-		for _, d := range dirs {
-			if filepath.Clean(d) == dir {
-				delete(c.files, path)
-				break
-			}
+		if !listed[path] && clean[filepath.Dir(path)] {
+			delete(c.files, path)
 		}
 	}
 }
