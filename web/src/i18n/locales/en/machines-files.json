@@ -107,5 +107,14 @@
   "upload_exists_prompt": "\"{name}\" already exists in this directory. Overwrite it?",
   "upload_overwrite": "Overwrite",
   "upload_sensitive_prompt": "Uploading sensitive file \"{name}\" ({reason}). Confirm before uploading.",
-  "upload_confirm_start": "Start upload"
+  "upload_confirm_start": "Start upload",
+  "media_large_image_title": "Large image ({size})",
+  "media_large_image_body": "Images over {limit} are not loaded automatically to save bandwidth. Load it here or download it directly.",
+  "media_load_image": "Load image",
+  "media_image_failed_title": "Could not display this image",
+  "media_image_failed_body": "This browser could not render the image ({mime}, {size}). Try again or download it to view locally.",
+  "media_large_pdf_title": "Large PDF ({size})",
+  "media_large_pdf_body": "PDFs over {limit} are not opened automatically. Load the preview here or download it directly.",
+  "media_load_pdf": "Load PDF",
+  "media_open_in_new_tab": "Open in new tab"
 }

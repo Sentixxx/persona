@@ -106,5 +106,14 @@
   "upload_exists_prompt": "当前目录已存在「{name}」，是否覆盖？",
   "upload_overwrite": "覆盖上传",
   "upload_sensitive_prompt": "即将上传敏感文件「{name}」（{reason}），请确认后再上传。",
-  "upload_confirm_start": "确认上传"
+  "upload_confirm_start": "确认上传",
+  "media_large_image_title": "大图片（{size}）",
+  "media_large_image_body": "超过 {limit} 的图片不会自动加载，以免消耗过多流量。可点击下方加载，或直接下载查看。",
+  "media_load_image": "加载图片",
+  "media_image_failed_title": "无法显示此图片",
+  "media_image_failed_body": "当前浏览器无法显示该图片（{mime}，{size}），可重试或下载到本地查看。",
+  "media_large_pdf_title": "大 PDF 文件（{size}）",
+  "media_large_pdf_body": "超过 {limit} 的 PDF 不会自动打开。可点击下方加载预览，或直接下载查看。",
+  "media_load_pdf": "加载 PDF",
+  "media_open_in_new_tab": "在新标签页打开"
 }

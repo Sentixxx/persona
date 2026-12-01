@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -175,15 +174,19 @@ func (h *Hub) machineFileDownload(w http.ResponseWriter, r *http.Request, m *Mac
 	req.Path = info.Path
 	req.Revision = info.Revision
 
-	contentType := info.Mime
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
+	contentType, mediaType := downloadMIME(info.Mime)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("ETag", fmt.Sprintf("%q", info.Revision))
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name}))
+	disposition := "attachment"
+	if q.Get("inline") == "1" && inlineMime(mediaType) {
+		disposition = "inline"
+	}
+	w.Header().Set("Content-Disposition", contentDisposition(disposition, info.Name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "sandbox")
+	// Chrome refuses to render an inline PDF inside a sandboxed response; keep sandbox for all other responses.
+	if disposition != "inline" || contentType != "application/pdf" {
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	}
 
 	reader := &machineFileStreamReader{
 		fetch:   fetch,

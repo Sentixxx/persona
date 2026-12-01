@@ -28,6 +28,8 @@ import {
   restoreLineEnding,
   type LineEnding,
 } from "./fileDiff";
+import { classifyMachineFilePreview, isLikelyMediaFileName } from "./fileMedia";
+import { MachineFileMediaPreview } from "./MachineFileMediaPreview";
 
 export interface MachineFileRoot {
   id: string;
@@ -164,8 +166,8 @@ const DEFAULT_EDIT_MAX_BYTES = 1024 * 1024; // 1 MiB
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
 
 /** Streaming single-file download URL on the authenticated Hub HTTP route. */
-export function machineFileDownloadURL(mid: string, path: string): string {
-  return `${BASE}/api/v1/machines/${enc(mid)}/files/download?path=${enc(path)}&token=${enc(getToken())}`;
+export function machineFileDownloadURL(mid: string, path: string, opts: { inline?: boolean } = {}): string {
+  return `${BASE}/api/v1/machines/${enc(mid)}/files/download?path=${enc(path)}${opts.inline ? "&inline=1" : ""}&token=${enc(getToken())}`;
 }
 
 /** Streaming upload URL on the authenticated Hub HTTP route. */
@@ -243,8 +245,9 @@ function isNavigableDir(entry: MachineFileEntry): boolean {
 }
 
 function shouldDefaultToTail(entry: MachineFileEntry): boolean {
+  if (entry.binary || isLikelyMediaFileName(entry.name)) return false;
   const lower = entry.name.toLowerCase();
-  if (entry.size >= LARGE_LOG_THRESHOLD && !entry.binary) return true;
+  if (entry.size >= LARGE_LOG_THRESHOLD) return true;
   return (lower.endsWith(".log") || lower.endsWith(".out") || lower.endsWith(".jsonl")) && entry.size > 32 * 1024;
 }
 
@@ -918,6 +921,11 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
     if (renameTarget.sensitive) return { sensitive: true, reason: renameTarget.sensitive_reason ?? "" };
     return classifySensitivePathClient(renameDest);
   }, [renameTarget, renameDest]);
+  const resolveMachineDownloadURL = useCallback(
+    (targetPath: string, opts: { inline?: boolean } = {}) =>
+      machine?.id ? machineFileDownloadURL(machine.id, targetPath, opts) : "",
+    [machine?.id],
+  );
 
   if (!machine) {
     return (
@@ -935,6 +943,10 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
   const activeSensitive = Boolean(activeFile?.sensitive ?? selectedEntry?.sensitive);
   const activeSensitiveReason = activeFile?.sensitive_reason ?? selectedEntry?.sensitive_reason;
   const activeBinary = Boolean(activeFile?.binary);
+  const previewKind = activeFile ? classifyMachineFilePreview(activeFile) : null;
+  const activeMediaKind = mode === "preview" && activeBinary && previewKind && previewKind !== "binary" && previewKind !== "text"
+    ? previewKind
+    : null;
   const downloadPath = activeFile?.path ?? selectedEntry?.path ?? "";
   const downloadName = activeFile?.name ?? selectedEntry?.name ?? "";
   const canEdit = Boolean(
@@ -1607,34 +1619,36 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="flex items-center rounded-control bg-inset p-0.5 shadow-hairline" role="tablist">
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={mode === "preview"}
-                        onClick={() => switchMode("preview")}
-                        className={cx(
-                          "rounded-chip px-2 py-1 text-xs transition-colors",
-                          mode === "preview" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
-                        )}
-                      >
-                        {t("machines-files.mode_preview")}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={mode === "tail"}
-                        onClick={() => switchMode("tail")}
-                        className={cx(
-                          "rounded-chip px-2 py-1 text-xs transition-colors",
-                          mode === "tail" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
-                        )}
-                      >
-                        {t("machines-files.mode_tail")}
-                      </button>
-                    </div>
+                    {!activeMediaKind && (
+                      <div className="flex items-center rounded-control bg-inset p-0.5 shadow-hairline" role="tablist">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mode === "preview"}
+                          onClick={() => switchMode("preview")}
+                          className={cx(
+                            "rounded-chip px-2 py-1 text-xs transition-colors",
+                            mode === "preview" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
+                          )}
+                        >
+                          {t("machines-files.mode_preview")}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mode === "tail"}
+                          onClick={() => switchMode("tail")}
+                          className={cx(
+                            "rounded-chip px-2 py-1 text-xs transition-colors",
+                            mode === "tail" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
+                          )}
+                        >
+                          {t("machines-files.mode_tail")}
+                        </button>
+                      </div>
+                    )}
 
-                    {mode === "preview" && !editing && preview && (
+                    {mode === "preview" && !editing && preview && !activeMediaKind && (
                       <Button
                         tone="secondary"
                         icon="pencil"
@@ -1767,6 +1781,18 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                   <div className="flex h-56 items-center justify-center">
                     <Loading />
                   </div>
+                ) : activeMediaKind && activeFile && downloadPath ? (
+                  <MachineFileMediaPreview
+                    key={`${machine.id}:${downloadPath}:${activeFile.revision}:${activeMediaKind}`}
+                    mid={machine.id}
+                    path={downloadPath}
+                    name={downloadName}
+                    size={activeFile.size ?? selectedEntry.size}
+                    mime={activeFile.mime || ""}
+                    kind={activeMediaKind}
+                    formatSize={formatSize}
+                    resolveDownloadURL={resolveMachineDownloadURL}
+                  />
                 ) : activeBinary ? (
                   <div className="flex flex-col items-center justify-center gap-3 p-8 text-center" data-testid="binary-refusal">
                     <Icon name="warning" size={22} className="text-orange" />

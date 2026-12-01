@@ -106,5 +106,14 @@
   "upload_exists_prompt": "「{name}」は既に存在します。上書きしますか？",
   "upload_overwrite": "上書き",
   "upload_sensitive_prompt": "機密ファイル「{name}」（{reason}）をアップロードします。確認してから開始してください。",
-  "upload_confirm_start": "アップロード開始"
+  "upload_confirm_start": "アップロード開始",
+  "media_large_image_title": "大きな画像（{size}）",
+  "media_large_image_body": "{limit} を超える画像は自動読み込みされません。ここで読み込むか、ダウンロードしてご確認ください。",
+  "media_load_image": "画像を読み込む",
+  "media_image_failed_title": "この画像を表示できませんでした",
+  "media_image_failed_body": "このブラウザでは画像を表示できませんでした（{mime}、{size}）。再試行するか、ダウンロードしてご確認ください。",
+  "media_large_pdf_title": "大きな PDF（{size}）",
+  "media_large_pdf_body": "{limit} を超える PDF は自動で開きません。ここでプレビューを読み込むか、ダウンロードしてご確認ください。",
+  "media_load_pdf": "PDF を読み込む",
+  "media_open_in_new_tab": "新しいタブで開く"
 }
