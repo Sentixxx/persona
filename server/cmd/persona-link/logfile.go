@@ -99,7 +99,7 @@ func logs(e *env, args []string) error {
 	path := e.logPath()
 	if _, err := os.Stat(path); err != nil {
 		if e.goos == "linux" && fileExists(e.unitPath()) {
-			args := []string{"--user", "-u", unitName, "-n", strconv.Itoa(n), "--no-pager"}
+			args := []string{"--user", "-u", e.linkUnitName(), "-n", strconv.Itoa(n), "--no-pager"}
 			if follow {
 				args = append(args, "-f")
 			}

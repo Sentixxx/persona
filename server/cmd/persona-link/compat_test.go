@@ -242,3 +242,15 @@ func TestCompatServiceAliasIsNotIndependentInstallation(t *testing.T) {
 		t.Fatalf("alias treated as independent: %v", err)
 	}
 }
+
+func TestCompatLogsUsesExistingLinuxUnit(t *testing.T) {
+	f := newFakeEnv(t)
+	compatSeed(t, filepath.Join(filepath.Dir(f.unitPath()), legacyLinkUnit), "old connector")
+	if err := logs(f.env, []string{"-n", "25", "-f"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "journalctl --user -u " + legacyLinkUnit + " -n 25 --no-pager -f"
+	if len(f.calls) != 1 || f.calls[0] != want {
+		t.Fatalf("got calls %q, want [%q]", f.calls, want)
+	}
+}
