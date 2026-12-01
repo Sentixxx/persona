@@ -1,22 +1,20 @@
 // @vitest-environment jsdom
-// The pages put away in Settings › General › Sidebar pages wait under More (docs/web/web.md "The sidebar's pages"): at the end of Pages, folded,
-// opening by itself while one of them is open; the rail and the settings list follow the same choices.
+// The pages put away in Settings › General › Sidebar pages wait under More (docs/web/web.md "The sidebar's pages"): a
+// fold at the end of the page list, folded until opened and kept open while one of its pages is open. The pages used
+// now and then (Scheduled tasks, Knowledge, Machines, Settings) wait there too until the user puts them in the list (the
+// owner, 2026-12-01). The rail and the settings list follow the same choices; the rail and a phone's grid keep a More menu.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// the feature modules (the health page is one: docs/web/web.md "Modules")
-import { MODULES } from "../modules";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 import { setSidebarCollapsed } from "../lib/layout";
-import { getSidebarPrefs, resetSidebarPrefs, setPageShown } from "../lib/sidebar-pages";
+import { getSidebarPrefs, resetSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
 import { reset } from "../lib/store";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
 import { NavGrid, Sidebar, SidebarRail } from "./Sidebar";
-// the health module, when this run has it (the core-only lane, #13932, runs with no module)
-const HEALTH = MODULES.some((m) => m.id === "health");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,6 +25,22 @@ const flush = async () => {
 };
 const pageLinks = () => [...host.querySelectorAll<HTMLAnchorElement>("a")].map((a) => a.textContent?.trim() ?? "");
 const moreButton = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("更多"));
+/** The names of the pages drawn under the page list's More. */
+const moreRows = () => [...host.querySelectorAll<HTMLAnchorElement>('[data-page-list] [data-page-group="more"] a')].map((a) => a.textContent?.trim() ?? "");
+const menuRows = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].map((r) => r.textContent ?? "");
+const closeMenu = async () => {
+  act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await flush();
+};
+/** The head's assistant menu, opened (its chunk loads on the first click): its rows' text. */
+const headMenuRows = async () => {
+  act(() => host.querySelector<HTMLElement>("[data-assistant-switcher]")!.click());
+  await act(() => vi.dynamicImportSettled());
+  await flush();
+  const rows = menuRows();
+  await closeMenu();
+  return rows;
+};
 
 beforeEach(() => {
   localStorage.clear();
@@ -48,36 +62,52 @@ afterEach(() => {
 
 describe("更多 in the sidebar", () => {
   it("is not there while every page is in the list", async () => {
+    for (const k of ["routines", "kb", "machines"]) setPageShown(k, true);
+    setPageGroup("settings", ""); // Settings is never hidden or shown by choice: put on top by its group
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(moreButton()).toBeUndefined();
   });
 
-  it.skipIf(!HEALTH)("holds the pages put away, folded, and opens to them", async () => {
+  it("holds the daily pages put away in a fold at the list's end, folded until opened, and opens to them", async () => {
+    setPageShown("inbox", false);
+    setPageShown("todos", false);
     setPageShown("kb", false);
-    setPageShown("health", false);
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const more = moreButton()!;
     expect(more.textContent?.trim()).toBe("更多");
-    expect(more.getAttribute("aria-label")).toContain("2");
-    expect(more.getAttribute("title")).toContain("2");
     expect(more.getAttribute("aria-expanded")).toBe("false");
-    // the folded More holds its pages without drawing them (a folded group mounts no rows); opened, they are there
-    const kb = () => [...host.querySelectorAll("a")].find((a) => a.textContent?.includes("知识库"));
-    expect(kb()).toBeUndefined();
+    // the page list's last group
+    const group = more.closest<HTMLElement>("[data-page-group]")!;
+    expect(group.getAttribute("data-page-group")).toBe("more");
+    expect(group.parentElement!.matches("[data-page-list]")).toBe(true);
+    expect(group.nextElementSibling).toBeNull();
+    // the folded More draws none of its pages; opened, it lists them as rows, and stays open next time
+    expect(pageLinks()).not.toContain("收件箱");
+    expect(pageLinks()).not.toContain("待办");
     act(() => more.click());
     expect(more.getAttribute("aria-expanded")).toBe("true");
-    expect(kb()!.closest("[inert]")).toBeNull();
-    // Settings stays in the list
-    expect(pageLinks()).toContain("设置");
+    expect(moreRows()).toEqual(["定时任务", "机器", "设置", "收件箱", "待办", "知识库"]);
+    expect(localStorage.getItem("fold:pages:more")).toBe("0");
+    // the head's assistant menu lists no pages, only its own Settings row
+    const head = await headMenuRows();
+    expect(head).toContain("设置");
+    expect(head).not.toContain("定时任务");
   });
 
-  it("opens by itself while one of its pages is open", async () => {
-    setPageShown("kb", false);
-    act(() => root.render(<Sidebar route={{ name: "kb" }} onSearch={() => {}} onNewAgent={() => {}} />));
+  it("is open while one of its pages is open, that page's row current, without keeping the fold open", async () => {
+    setPageShown("inbox", false);
+    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    expect(moreButton()!.getAttribute("aria-expanded")).toBe("true");
+    const more = moreButton()!;
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(more.querySelector("span.font-medium")?.textContent).toBe("更多");
+    const inbox = host.querySelector<HTMLAnchorElement>('[data-page-group="more"] a[href="/inbox"]')!;
+    expect(inbox.textContent?.trim()).toBe("收件箱");
+    expect(inbox.getAttribute("aria-current")).toBe("page");
+    // opened to show the page, not by the user: the next load starts folded again
+    expect(localStorage.getItem("fold:pages:more")).toBeNull();
   });
 
   it("keeps More available for pages put away in an older arrangement", async () => {
@@ -88,25 +118,24 @@ describe("更多 in the sidebar", () => {
     await flush();
     expect(moreButton()).toBeTruthy();
     expect(getSidebarPrefs()).not.toHaveProperty("more");
-    expect(pageLinks()).toContain("设置");
     expect(pageLinks()).not.toContain("收件箱");
     act(() => moreButton()!.click());
     await flush();
-    expect(document.body.textContent).toContain("收件箱");
-    expect(document.body.textContent).toContain("知识库");
+    expect(moreRows()).toEqual(expect.arrayContaining(["收件箱", "知识库", "设置"]));
   });
 
   it("is a ⋯ on the rail that lists them", async () => {
-    setPageShown("kb", false);
+    setPageShown("inbox", false);
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     const labels = [...host.querySelectorAll("nav a")].map((a) => a.getAttribute("aria-label"));
-    expect(labels).not.toContain("知识库");
-    const more = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
-    expect(more.getAttribute("aria-label")).toContain("1");
+    expect(labels).not.toContain("收件箱");
+    const more = host.querySelector<HTMLButtonElement>('nav button[aria-haspopup="menu"]')!;
+    // Inbox, put away, and the pages used now and then
+    expect(more.getAttribute("aria-label")).toBe("更多（5 个页面）");
     act(() => more.click());
     await flush();
-    expect(document.body.textContent).toContain("知识库");
+    expect(menuRows()).toContain("收件箱");
   });
 
   it("is a ⋯ in the phone drawer's grid whose pick closes the drawer", async () => {

@@ -1,6 +1,6 @@
-// Once the hub answers with a roster, the sidebar's head names the current assistant. With exactly one installed
-// assistant it is a static title; with several it opens the roster, followed by appearance, the other hubs, Settings and
-// Disconnect. Adding another assistant stays in Settings › Assistants. The remembered identity keeps the static title
+// Once the hub answers with a roster, the sidebar's head names the current assistant. It opens a menu: the roster (with
+// several assistants), the pages used now and then (Scheduled tasks, Knowledge, Machines, Settings), appearance, the
+// other hubs and Disconnect. Adding another assistant stays in Settings › Assistants. The remembered identity keeps the static title
 // while the roster loads or a temporary read fails. A hub without a roster keeps the earlier product row (AppMark,
 // Persona and the hub's connection status) and its original menu.
 // The current pick is kept per hub (lib/manager-choice.ts), including while its roster loads after a reload.
@@ -24,10 +24,10 @@ import { useDeferredMenu } from "../ui/useDeferredMenu";
 import { useDisconnect } from "./DisconnectBrowser";
 import { hubMenuItems, useHubs } from "./hub-menu";
 import { lazyDialog, lazyOverlay } from "./LazyOverlay";
-import { here, hostOf, hubTitle } from "../lib/hubs";
 import type { ShownCode } from "./ManagerInstall";
 // Theme's system and cross-tab listeners are startup side effects; only the appearance rows move into the lazy chunk.
 import "./theme";
+import type { NavPage } from "./SidebarParts";
 
 // New assistant and the install code open only on a click: their chunk (shared with Settings › Assistants) loads on the
 // first open, not with the first screen (src/startup-preload.ts FIRST_SCREEN_BUDGET).
@@ -54,8 +54,10 @@ export function switchAssistant(m: Manager, route: Route) {
   toast(t("sidebar.switched_to", { name: m.name }), "ok");
 }
 
-type SwitcherProps = { phase: ConnPhase; online: number; total: number; route: Route };
+/** `pages`: pages the menu holds as rows (none now: every page is in the sidebar's list), `activeKey` the open one's key. */
+type SwitcherProps = { phase: ConnPhase; online: number; total: number; route: Route; pages?: NavPage[]; activeKey?: string; /** The folded sidebar's rail: the face alone opens the same menu. */ compact?: boolean };
 const NO_BADGES: Record<string, number> = {};
+const NO_PAGES: NavPage[] = [];
 
 // The status dot's colours, matching AssistantAvatar's (its disc is replaced by the look's face for the default
 // assistant, but the corner marks read the same).
@@ -163,14 +165,12 @@ function useAssistantList(open: boolean) {
   return { dialogs, asking, now, showCode, newAssistant: () => setCreating(true) };
 }
 
-const SwitcherRow = memo(function SwitcherRow({ phase, online, total, route, badges }: SwitcherProps & { badges: Record<string, number> }) {
+const SwitcherRow = memo(function SwitcherRow({ phase, online, total, route, badges, pages = NO_PAGES, activeKey, compact }: SwitcherProps & { badges: Record<string, number> }) {
   const menu = useDeferredMenu(SwitcherMenu.ready);
-  const hubMenu = useDeferredMenu(SwitcherMenu.ready);
   const roster = useRoster();
   const current = useShownManager();
   const hubs = useHubs();
   const otherHubs = hubMenuItems(hubs);
-  const currentHub = hubs.find((hub) => hub.url === here());
   const disconnect = useDisconnect();
   const list = useAssistantList(Boolean(menu.anchor));
   const { now, asking } = list;
@@ -178,7 +178,6 @@ const SwitcherRow = memo(function SwitcherRow({ phase, online, total, route, bad
   const currentRecord = managerOf(roster, current);
   const known = currentRecord?.installing ? null : currentRecord;
   const me = useAssistantIdentity();
-  const several = multiManager(roster);
   const hasAssistant = me !== null;
   const linked = phase === "online";
   const othersWaiting = Object.entries(badges).some(([id, n]) => id !== current && n > 0);
@@ -191,21 +190,33 @@ const SwitcherRow = memo(function SwitcherRow({ phase, online, total, route, bad
   // changes this face too), not the first-letter disc every other assistant keeps (#6401). While the roster loads, keep
   // the remembered default flag so the head does not flash a green first-letter circle before the roster arrives.
   const isDefaultAssistant = !!me && (roster ? me.id === roster.default : Boolean(me.isDefault));
-  const headClass = "flex w-full items-center gap-2.5 rounded-control p-1.5 text-left";
+  const quiet = linked && !!assistantLine && tone === "green";
+  // a page the menu holds is open (Settings, Machines…): the head is lit as the open row is, and its line names the page,
+  // so the sidebar still says where you are; what is not as usual (offline, connecting) still takes the line first
+  const openPage = pages.find((p) => p.k === activeKey);
+  const headClass = "flex max-w-full items-center gap-2.5 rounded-control p-1.5 text-left";
+  const face = me ? (
+    isDefaultAssistant ? (
+      <DefaultAssistantFace tone={linked ? tone : undefined} waiting={othersWaiting} />
+    ) : (
+      <AssistantAvatar id={me.id} name={me.name} isDefault={false} size={32} status={linked ? tone : undefined} waiting={othersWaiting} />
+    )
+  ) : (
+    <AppMark size={32} radius={8} className="shadow-hairline" />
+  );
   const headBody = (
     <>
-      {me ? (
-        isDefaultAssistant ? (
-          <DefaultAssistantFace tone={linked ? tone : undefined} waiting={othersWaiting} />
-        ) : (
-          <AssistantAvatar id={me.id} name={me.name} isDefault={false} size={32} status={linked ? tone : undefined} waiting={othersWaiting} />
-        )
-      ) : (
-        <AppMark size={32} radius={8} className="shadow-hairline" />
-      )}
-      <span className="min-w-0 flex-1">
+      {face}
+      <span className="min-w-0">
         <span className="block truncate text-[13px] leading-tight font-medium text-ink">{name}</span>
-        <span id={statusId} className="flex items-center gap-1.5 truncate text-[11px] leading-tight text-ink-3">
+        {quiet && openPage && (
+          <span aria-hidden data-head-page={openPage.k} className="flex items-center gap-1 truncate text-submeta leading-tight text-ink-2">
+            <Icon name={openPage.icon} size={11} stroke={2} className="shrink-0" />
+            <span className="truncate">{openPage.label}</span>
+          </span>
+        )}
+        {/* only what is not as usual (offline, connecting, an assistant away): online says nothing, its green mark says it */}
+        <span id={statusId} className={cx("flex items-center gap-1.5 truncate text-[11px] leading-tight text-ink-3", quiet && "sr-only")}>
           {/* the hub out of reach matters more than the assistant's own state: its line and dot take the place */}
           {assistantLine && linked ? (
             <span className="truncate">{assistantLine}</span>
@@ -219,32 +230,6 @@ const SwitcherRow = memo(function SwitcherRow({ phase, online, total, route, bad
       </span>
     </>
   );
-  if (me && !several) {
-    return (
-      <div data-assistant-title={me.id}>
-        <div role="heading" aria-level={2} aria-label={name} aria-describedby={statusId} className={headClass}>
-          {headBody}
-        </div>
-        {otherHubs.length > 0 && (
-          <div className="flex justify-end pr-1">
-            <button
-              type="button"
-              onClick={hubMenu.open}
-              aria-haspopup="menu"
-              aria-expanded={Boolean(hubMenu.anchor)}
-              aria-label={t("hubs.group_title")}
-              className="touch-hit inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-submeta font-medium text-ink-3 hover:bg-hover hover:text-ink"
-            >
-              <Icon name="hub" size={12} />
-              <span className="max-w-32 truncate">{currentHub ? hubTitle(currentHub) : hostOf(here())}</span>
-              <Icon name="chevron" size={10} stroke={2} />
-            </button>
-            {hubMenu.anchor && <SwitcherMenu mode="hub" anchor={hubMenu.anchor} onClose={hubMenu.close} beforeBackClose={hubMenu.beforeBackClose} otherHubs={otherHubs} />}
-          </div>
-        )}
-      </div>
-    );
-  }
   return (
     <>
       <button
@@ -255,11 +240,13 @@ const SwitcherRow = memo(function SwitcherRow({ phase, online, total, route, bad
         aria-label={me ? t(othersWaiting ? "sidebar.switcher_label_waiting" : "sidebar.switcher_label", { name }) : undefined}
         aria-describedby={me ? statusId : undefined}
         data-assistant-switcher={me?.id ?? ""}
-        className={cx(headClass, "transition-[background-color,transform] duration-100 hover:bg-hover active:scale-[0.98]", menu.anchor && "bg-hover")}
+        aria-current={openPage ? "page" : undefined}
+        title={compact ? [name, openPage?.label, quiet ? "" : assistantLine || connStatus(phase, online, total)].filter(Boolean).join(" · ") : undefined}
+        className={cx(compact ? "flex rounded-control p-0.5" : headClass, "transition-[background-color,transform] duration-100 hover:bg-hover active:scale-[0.98]", openPage ? "bg-hover-2" : menu.anchor && "bg-hover")}
       >
-        {headBody}
+        {compact ? face : headBody}
         {/* the menu is gone while the hub revokes this browser's token or makes an install code: the row says it is busy */}
-        {disconnect.busy || asking ? <Spinner size={12} /> : <Icon name="chevron" size={12} stroke={2} className={cx("shrink-0 text-ink-3 transition-transform duration-200", menu.anchor && "rotate-180")} />}
+        {compact ? null : disconnect.busy || asking ? <Spinner size={12} /> : <Icon name="chevron" size={12} stroke={2} className={cx("shrink-0 text-ink-3 transition-transform duration-200", menu.anchor && "rotate-180")} />}
       </button>
       {menu.anchor && (
         <SwitcherMenu
@@ -276,6 +263,8 @@ const SwitcherRow = memo(function SwitcherRow({ phase, online, total, route, bad
           onShowCode={list.showCode}
           onNewAssistant={list.newAssistant}
           otherHubs={otherHubs}
+          pages={pages}
+          activeKey={activeKey}
           onDisconnect={disconnect.start}
         />
       )}

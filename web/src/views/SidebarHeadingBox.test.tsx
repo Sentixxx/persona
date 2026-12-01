@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-// The sidebar's top-level headings stand evenly apart (#10637): Pages, Persona chats and Agents (the complete list's
-// title row and the paged one's), or Pending in Agents' place, each sit in one box, `sidebar-heading`, whatever they
-// carry beside their title. Each row was as tall as its tallest control (Pages' count 16.5 px, Persona chats' New chat
-// 20, Agents' fold all 24), so the gaps between the titles differed. A group's heading inside a list keeps its own row.
+// The sidebar's top-level headings stand evenly apart (#10637): Persona chats and Agents (the complete list's title row
+// and the paged one's), or Pending in Agents' place, each sit in one box, `sidebar-heading`, whatever they carry beside
+// their title. Each row was as tall as its tallest control (Persona chats' New chat 20, Agents' fold all 24), so the gaps
+// between the titles differed. A group's heading inside a list keeps its own row. The built-in pages are a grid of icons
+// above them, with no heading of their own.
 // jsdom lays nothing out: this checks the box every heading's row takes and the token behind it;
 // web/e2e/sidebar-heading-spacing.mjs measures the gaps in Chrome. iOS did the same in #10561 (SidebarHeadingBox).
 import { readFileSync } from "node:fs";
@@ -108,9 +109,9 @@ afterEach(() => {
 
 describe("the sidebar's top-level headings (#10637)", () => {
   const cases = [
-    { list: "the complete Agents list", features: [], titles: ["页面", "Persona 对话", "Agents"] },
-    { list: "the paged Agents list", features: ["sessions_list", "sessions_lookup", "sessions_todo", "sessions_agents_only"], titles: ["页面", "Persona 对话", "Agents"] },
-    { list: "Pending in Agents' place", features: ["sessions_dimensions"], titles: ["页面", "Persona 对话", "待处理"] },
+    { list: "the complete Agents list", features: [], titles: ["Persona 对话", "Agents"] },
+    { list: "the paged Agents list", features: ["sessions_list", "sessions_lookup", "sessions_todo", "sessions_agents_only"], titles: ["Persona 对话", "Agents"] },
+    { list: "Pending in Agents' place", features: ["sessions_dimensions"], titles: ["Persona 对话", "待处理"] },
   ];
   for (const { list, features, titles } of cases) {
     it(`share one heading box, folded and unfolded, with ${list}`, async () => {
@@ -179,10 +180,14 @@ describe("the headings' icon buttons on a touch screen (#11511)", () => {
     expect(classes(pending)).toContain("touch-hit");
   });
 
-  it("hide the search box's ⌘K on a screen without hover (a landscape phone is wide enough for it)", async () => {
+  it("keep search's ⌘K in the head's search icon's tooltip, never drawn where a screen without hover would show it", async () => {
     await render([]);
-    const hint = host.querySelector("aside button kbd")?.parentElement;
-    expect(classes(hint)).toEqual(expect.arrayContaining(["hidden", "sm:inline-flex", "[@media(hover:none)]:hidden"]));
+    // search is an icon beside the assistant's head: named for screen readers, the shortcut only in its hover tooltip
+    const search = host.querySelector<HTMLButtonElement>(`aside button[aria-label="${t("sidebar.search_sessions")}"]`)!;
+    expect(search.querySelector("svg")).not.toBeNull();
+    expect(classes(search)).toContain("touch-hit");
+    expect(search.title).toBe(`${t("sidebar.search_sessions")} ⌘K`);
+    expect(host.querySelector("aside kbd")).toBeNull();
   });
 });
 

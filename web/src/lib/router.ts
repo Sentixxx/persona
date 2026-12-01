@@ -70,7 +70,7 @@ export type Route =
   | { name: "compare"; id: string }
   // view=calendar: the to-dos' calendar (#2029), its mode and the day it shows ("YYYY-MM-DD"); view=board: the read-only
   // progress board (#12713). Either view keeps the open to-do beside it.
-  | { name: "todos"; id?: string; direction?: string; manager?: string; view?: "list" | "calendar" | "board"; mode?: "day" | "week" | "month"; date?: string }
+  | { name: "todos"; id?: string; direction?: string; manager?: string; view?: "list" | "calendar" | "board"; mode?: "day" | "week" | "month" | "year"; date?: string }
   | { name: "extension"; extension: string; ui: string; state?: string }
   // the source subscription pages (#2041), their first state in ?state=
   | { name: "subscriptions" }
@@ -184,7 +184,7 @@ export function parse(path: string, search = ""): Route {
       return {
         ...r,
         view: "calendar",
-        ...(mode === "day" || mode === "week" || mode === "month" ? { mode } : {}),
+        ...(mode === "day" || mode === "week" || mode === "month" || mode === "year" ? { mode } : {}),
         ...(date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? { date } : {}),
       };
     }

@@ -265,9 +265,10 @@ export function SelectListbox({
     >
       {more.up && <div aria-hidden data-menu-more="up" className="pointer-events-none sticky top-0 z-20 -mb-6 h-6 bg-linear-to-b from-surface to-transparent" />}
       <div className="relative">
+        {/* the highlight and the rows: the popup's 14 px corner less its 4 px padding, as the menus' */}
         <span
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 rounded-chip bg-hover"
+          className="pointer-events-none absolute inset-x-0 rounded-[10px] bg-hover"
           style={{
             top: highlight?.top ?? 0,
             height: highlight?.height ?? 0,
@@ -318,7 +319,7 @@ export function SelectListbox({
                     if (!opt.disabled) onChoose(opt.index);
                   }}
                   className={cx(
-                    "relative z-10 flex min-h-8 w-full items-center gap-2 rounded-chip py-1 text-left text-meta text-ink pointer-coarse:min-h-11 disabled:cursor-not-allowed disabled:opacity-40",
+                    "relative z-10 flex min-h-8 w-full items-center gap-2 rounded-[10px] py-1 text-left text-meta text-ink pointer-coarse:min-h-11 disabled:cursor-not-allowed disabled:opacity-40",
                     opt.group ? "pr-2 pl-4" : "px-2",
                     isSelected && "font-medium",
                   )}

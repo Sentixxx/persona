@@ -35,8 +35,6 @@ vi.mock("../assistant/Tasks", () => ({
   QuickResultCard: () => null,
   RouteChip: () => null,
   AssistantActionBar: () => null,
-  TaskDock: () => null,
-  TaskQuestions: () => null,
 }));
 
 const store = await import("../../lib/store");

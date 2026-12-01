@@ -143,9 +143,16 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
   const justFinished = { state: "idle", status: "idle", work: { phase: "done", just_finished: true } } as const;
   const usageLimit = { ...unread, turn_error: "You've reached your usage limit.", turn_error_kind: "usage_limit" } as const;
   const rowOf = (sid: string) => host.querySelector<HTMLAnchorElement>(`a[href="/persona/${sid}"]`)!;
-  /** The 14 px slot at the row's start: the chat icon at rest, else the conversation's mark. */
+  /** The 14 px slot at the row's start: the grey idle dot at rest (a Persona chat's row leads with its state, as an
+   *  Agent's does, no chat icon repeated on every row), else the conversation's mark. */
   const slotOf = (sid: string) => rowOf(sid).firstElementChild as HTMLElement;
-  const markOf = (sid: string) => slotOf(sid).querySelector<HTMLElement>("[data-state]");
+  /** The quiet dot a chat at rest leads with. */
+  const restOf = (sid: string) => slotOf(sid).querySelector<HTMLElement>('[data-state="idle"][data-shape="dot"]');
+  /** The conversation's mark in the slot; null while it rests on the grey dot. */
+  const markOf = (sid: string) => {
+    const mark = slotOf(sid).querySelector<HTMLElement>("[data-state]");
+    return mark && mark !== restOf(sid) ? mark : null;
+  };
   const titleOf = (sid: string) => rowOf(sid).querySelector<HTMLElement>("span.text-meta")!;
   const emphasized = (el: HTMLElement) => el.classList.contains("font-medium") && el.classList.contains("text-ink");
   const current = (sid: string) => [listed, ...others].find((c) => c.session_id === sid)!;
@@ -177,7 +184,7 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
   it.each([
     { name: "pinned", sid: "review", other: "trip" },
     { name: "recent", sid: "trip", other: "notes" },
-  ])("marks a $name chat in its chat icon's place, with the unread title weight, and moves nothing", async ({ sid, other }) => {
+  ])("marks a $name chat in its resting dot's place, with the unread title weight, and moves nothing", async ({ sid, other }) => {
     await show();
     const link = rowOf(sid);
     const slot = slotOf(sid);
@@ -186,6 +193,7 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
     const slotClass = slot.className;
     const icon = slot.innerHTML;
     expect(markOf(sid)).toBeNull();
+    expect(restOf(sid)).not.toBeNull();
     expect(emphasized(title)).toBe(false);
 
     await update(sid, unread);
@@ -201,12 +209,14 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
     expect(titleOf(sid)).toBe(title);
     expect(link.className).toBe(className);
     expect(link.textContent).toBe(textContent);
-    // a read chat beside it keeps its chat icon and plain title
+    // a read chat beside it keeps its resting dot and plain title
     expect(markOf(other)).toBeNull();
+    expect(restOf(other)).not.toBeNull();
     expect(emphasized(titleOf(other))).toBe(false);
 
     await update(sid, { state: "idle", status: "idle" });
     expect(markOf(sid)).toBeNull();
+    expect(restOf(sid)).not.toBeNull();
     expect(slot.innerHTML).toBe(icon);
     expect(emphasized(titleOf(sid))).toBe(false);
   });
@@ -225,17 +235,19 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
     others = [{ ...chat("trip", "Weekend trip"), ...usageLimit }, chat("notes", "Reading notes")];
     await show();
     expect(markOf("trip")).toBeNull();
+    expect(restOf("trip")).not.toBeNull();
     expect(slotOf("trip").innerHTML).toBe(slotOf("notes").innerHTML);
     expect(emphasized(titleOf("trip"))).toBe(false);
   });
 
-  it("keeps the chat icon and pending count of a chat that needs you, and the arc of one at work", async () => {
+  it("keeps the resting dot and pending count of a chat that needs you, and the arc of one at work", async () => {
     others = [
       { ...chat("trip", "Weekend trip"), state: "needs_you", status: "blocked", pending_interactions: 1 },
       { ...chat("notes", "Reading notes"), state: "working", status: "working" },
     ];
     await show();
     expect(markOf("trip")).toBeNull();
+    expect(restOf("trip")).not.toBeNull();
     expect(rowOf("trip").querySelector(".text-attention")?.textContent).toBe("1");
     expect(markOf("notes")!.getAttribute("data-state")).toBe("working");
     expect(markOf("notes")!.getAttribute("data-shape")).toBe("arc");

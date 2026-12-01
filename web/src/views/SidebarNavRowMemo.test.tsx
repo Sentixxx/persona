@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// A sessions push re-renders the sidebar, but the page rows (NavRow) and the personal agents' rows (AgentRow) take nothing
-// from the sessions: they render again only when their own props change (a badge), and they keep their ref, so the
-// glide's ResizeObserver is not told to let go of each row and watch it again on every push.
+// A sessions push re-renders the sidebar, but the page list's rows (SidebarPageList), the page rows (NavRow: History here) and
+// the personal agents' rows (AgentRow) take nothing from the sessions: they render again only when their own props change
+// (a badge), and the rows keep their ref, so the glide's ResizeObserver is not told to let go of each row and watch it
+// again on every push.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,9 +46,10 @@ const agents: AgentSession[] = ["a1", "a2", "a3"].map((id, i) => ({ id: `example
 const answers: Record<string, unknown> = { "/api/v1/sessions": { sessions }, "/api/v1/machines": { machines }, "/api/v1/agents/sessions": { sessions: agents }, "/api/v1/agents": { sources: [{ source: "example", enabled: true }] } };
 
 // built once here: the counting href() would count these calls too
-const pagePaths = ["home", "inbox", "settings"].map((name) => href({ name } as Parameters<typeof href>[0]));
+const gridPaths = ["home", "inbox"].map((name) => href({ name } as Parameters<typeof href>[0]));
+const rowPaths = [href({ name: "terminal" })];
 const agentPaths = agents.map((a) => href({ name: "agents", id: a.id }));
-const homePath = pagePaths[0];
+const homePath = gridPaths[0];
 const sum = (m: Map<string, number>, keys: string[]) => keys.reduce((n, k) => n + (m.get(k) ?? 0), 0);
 
 let host: HTMLDivElement;
@@ -75,14 +77,16 @@ afterEach(() => {
 });
 
 describe("a sessions push", () => {
-  it("re-renders no page row and no personal agent row, and re-observes none of them", async () => {
+  /** The sidebar after ten pushes that change only an Agent's title: how often each link was built and re-observed. */
+  async function tenPushes() {
     await act(() => refresh());
     await act(async () => { await refreshAgentSessions(); });
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(host.textContent).toContain("Agent 3");
-    const rows = [...pagePaths, ...agentPaths];
-    // the rows are there, each watched once
+    const rows = [...rowPaths, ...agentPaths];
+    // the tiles and rows are there, each row watched
+    for (const p of gridPaths) expect(host.querySelector(`[data-page-list] a[href="${p}"]`), p).not.toBeNull();
     for (const p of rows) expect(observed.get(p), p).toBeGreaterThan(0);
     renders.clear();
     observed.clear();
@@ -92,8 +96,16 @@ describe("a sessions push", () => {
       await flush();
     }
     expect(host.textContent).toContain("Task 1 (9)");
-    const counts = { navRenders: sum(renders, pagePaths), agentRenders: sum(renders, agentPaths), observes: sum(observed, rows) };
-    expect(counts).toEqual({ navRenders: 0, agentRenders: 0, observes: 0 });
+    return { gridRenders: sum(renders, gridPaths), navRenders: sum(renders, rowPaths), agentRenders: sum(renders, agentPaths), observes: sum(observed, rows) };
+  }
+
+  it("re-renders no page row and no personal agent row, and re-observes none of them", async () => {
+    const { navRenders, agentRenders, observes } = await tenPushes();
+    expect({ navRenders, agentRenders, observes }).toEqual({ navRenders: 0, agentRenders: 0, observes: 0 });
+  });
+
+  it("re-renders no row of the page list", async () => {
+    expect((await tenPushes()).gridRenders).toBe(0);
   });
 
   it("still re-renders Home when its badge changes", async () => {

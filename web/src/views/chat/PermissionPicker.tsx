@@ -70,6 +70,9 @@ export const PermissionPicker = memo(function PermissionPicker({ session, assist
   const label = own ? own.title : mode ? modeTitle(mode) : t("chat-sessiondialogs.permission_mode");
   // a restart into Full access waits for the turn to end: the chip says so on hover, the mode shown is the one it runs in
   const tip = session.bypass_pending ? bypassNote(session, assistant) : own && mode !== BYPASS_MODE ? own.detail : modeTip(mode);
+  // the assistant's box says only what is not as usual: at the default mode the chip is its symbol, the words its name
+  // and tooltip; any other mode (or one waiting to apply) shows its words, as before
+  const quiet = Boolean(assistant) && !session.bypass_pending && (mode ?? "default") === "default";
   return (
     <>
       <button
@@ -94,12 +97,13 @@ export const PermissionPicker = memo(function PermissionPicker({ session, assist
           "hover:border-line-strong hover:bg-hover aria-expanded:border-line-strong aria-expanded:bg-hover focus-visible:rounded-full!",
           // a very narrow box keeps the symbol (the words stay its accessible name and tooltip), as cindy's icon-only chip
           "@max-[300px]/composer:px-2",
+          quiet && "px-2",
           danger ? "text-red" : mode === "auto" ? "text-mode-acts" : "text-ink",
         )}
       >
         <Icon name={own && mode === "default" ? LISTED_DEFAULT_ICON : pickerIcon(mode)} size={14} stroke={2} className="shrink-0" />
-        <span className="min-w-0 truncate @max-[300px]/composer:hidden">{label}</span>
-        <Icon name="chevron" size={14} stroke={2} className="shrink-0 @max-[300px]/composer:hidden" />
+        {!quiet && <span className="min-w-0 truncate @max-[300px]/composer:hidden">{label}</span>}
+        {!quiet && <Icon name="chevron" size={14} stroke={2} className="shrink-0 @max-[300px]/composer:hidden" />}
       </button>
       {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} side="top" width={300} items={pickerItems(session, (m) => void set({ permission_mode: m }), assistant, all)} />}
     </>

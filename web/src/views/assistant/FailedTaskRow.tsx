@@ -13,7 +13,7 @@ import type { Todo } from "../../lib/todos";
 import { toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { whyNotStarted } from "./Handoff";
-import { removeTaskNow, retryTaskNow, ROW_ACTIONS, useRetrying, waitsLabel } from "./Tasks";
+import { removeTaskNow, retryTaskNow, ROW_ACTIONS, useRetrying, waitsLabel } from "./TaskRows";
 
 // the question a failed start's tab stopped on, answered on its row (#10365): only for such a failure
 const ShellQuestion = lazy(() => import("../ShellQuestionCard"));

@@ -118,8 +118,8 @@ describe("a finished exchange", () => {
     expect([first.durationMs, second.durationMs]).toEqual([6062, 29000 - 6062]);
     expect([first.startedAt, second.startedAt]).toEqual([T0, T0 + 6062]);
     expect([first.live, second.live]).toEqual([false, false]);
-    expect(groupTitle(first)).toBe("已工作 6s");
-    expect(groupTitle(outer)).toBe("已工作 29s");
+    expect(groupTitle(first)).toBe("已工作 6 秒");
+    expect(groupTitle(outer)).toBe("已工作 29 秒");
   });
 
   it("without your message the first run counts from its own step", () => {
@@ -261,8 +261,8 @@ describe("the timeline inside a summary", () => {
     expect(outer.children.map(shape)).toEqual([["th1", "t1"], "n1", ["t2", "th2", "t3"]]);
     expect(inner(b).map((g) => [g.durationMs, g.live])).toEqual([[3000, false], [7000, false]]);
     // the inner groups read like any finished group: the one that only read says so; the outer line only how long
-    expect(inner(b).map(groupTitle)).toEqual(["已工作 3s · 读取 1 个文件", "已工作 7s"]);
-    expect(groupTitle(outer)).toBe("已工作 10s");
+    expect(inner(b).map(groupTitle)).toEqual(["已工作 3 秒 · 读取 1 个文件", "已工作 7 秒"]);
+    expect(groupTitle(outer)).toBe("已工作 10 秒");
   });
 
   it("live: the last run is the live one with its own clock from the narration before it; earlier runs are done", () => {
@@ -514,7 +514,7 @@ describe("titles and plans", () => {
     const b = blocks([user("u1", 0), ...tool("r1", "Read", 1000, undefined, { file_path: "/a.ts" }), ...tool("r2", "Read", 2000, undefined, { file_path: "/b.ts" }), ...tool("r3", "Read", 2500, undefined, { file_path: "/a.ts" }), ...tool("g", "Grep", 3000, undefined, { pattern: "x" }), say("a", "看完了。", 65_000)]);
     const [g] = groups(b);
     expect(explorationSummary(g)).toBe("读取 2 个文件 · 搜索 1 次");
-    expect(groupTitle(g)).toBe("已工作 1m 5s · 读取 2 个文件 · 搜索 1 次");
+    expect(groupTitle(g)).toBe("已工作 1 分 5 秒 · 读取 2 个文件 · 搜索 1 次");
   });
 
   it("one that updated its plan does not, the update drawn as a row or as the card (#5156)", () => {
@@ -522,35 +522,35 @@ describe("titles and plans", () => {
     const read = (id: string, at: number) => tool(id, "Read", at, undefined, { file_path: `/${id}.ts` });
     const g = groups(blocks([user("u1", 0), ...read("r1", 1000), ...tool("p", "TodoWrite", 1500, undefined, todos), ...read("r2", 2000), say("a", "好。", 6000)]))[0];
     expect(explorationSummary(g)).toBe("");
-    expect(groupTitle(g)).toBe("已工作 6s");
+    expect(groupTitle(g)).toBe("已工作 6 秒");
     const one = groups(blocks([user("u1", 0), ...read("r1", 1000), ...tool("p", "TodoWrite", 1500, undefined, { todos: todos.todos.slice(0, 1) }), say("a", "好。", 6000)]))[0];
-    expect(groupTitle(one)).toBe("已工作 6s");
+    expect(groupTitle(one)).toBe("已工作 6 秒");
   });
 
   it("one that ran a command does not", () => {
     const g = groups(blocks([user("u1", 0), ...tool("r1", "Read", 1000, undefined, { file_path: "/a.ts" }), ...tool("b", "Bash", 2000), say("a", "好。", 6000)]))[0];
-    expect(groupTitle(g)).toBe("已工作 6s");
+    expect(groupTitle(g)).toBe("已工作 6 秒");
   });
 
-  it("formats durations like cindy's formatSessionDuration: short units under an hour, the language's from one", () => {
-    expect(workDuration(0)).toBe("1s");
-    expect(workDuration(Number.NaN)).toBe("1s");
-    expect(workDuration(6062)).toBe("6s");
-    expect(workDuration(59_499)).toBe("59s");
-    expect(workDuration(65_000)).toBe("1m 5s");
-    expect(workDuration(120_000)).toBe("2m");
-    expect(workDuration(3_599_000)).toBe("59m 59s");
+  it("formats durations like cindy's formatSessionDuration, in the language's own units: seconds, then minutes, then hours and days", () => {
+    expect(workDuration(0)).toBe("1 秒");
+    expect(workDuration(Number.NaN)).toBe("1 秒");
+    expect(workDuration(6062)).toBe("6 秒");
+    expect(workDuration(59_499)).toBe("59 秒");
+    expect(workDuration(65_000)).toBe("1 分 5 秒");
+    expect(workDuration(120_000)).toBe("2 分钟");
+    expect(workDuration(3_599_000)).toBe("59 分 59 秒");
     expect(workDuration(3_600_000)).toBe("1 小时 0 分");
     expect(workDuration(3_900_000)).toBe("1 小时 5 分");
     expect(workDuration(93_900_000)).toBe("1 天 2 小时 5 分");
     expect(workDuration(86_400_000)).toBe("1 天 0 小时 0 分");
   });
 
-  it("reads as cindy's running status bar with its options: from 0s, the seconds always kept under an hour (#5312)", () => {
-    expect(workDuration(0, TICKING_DURATION)).toBe("0s");
-    expect(workDuration(59_000, TICKING_DURATION)).toBe("59s");
-    expect(workDuration(60_000, TICKING_DURATION)).toBe("1m 0s");
-    expect(workDuration(65_000, TICKING_DURATION)).toBe("1m 5s");
+  it("reads as cindy's running status bar with its options: from zero seconds, the seconds always kept under an hour (#5312)", () => {
+    expect(workDuration(0, TICKING_DURATION)).toBe("0 秒");
+    expect(workDuration(59_000, TICKING_DURATION)).toBe("59 秒");
+    expect(workDuration(60_000, TICKING_DURATION)).toBe("1 分 0 秒");
+    expect(workDuration(65_000, TICKING_DURATION)).toBe("1 分 5 秒");
     expect(workDuration(3_600_000, TICKING_DURATION)).toBe("1 小时 0 分");
   });
 
@@ -695,10 +695,10 @@ describe("a tool call's own elapsed time (#8163)", () => {
     expect(toolDurationMs(stepOf(1000, 5000))).toBe(4000);
     expect(toolDurationLabel(stepOf(1000, 5000))).toBeNull();
     expect(toolDurationLabel(stepOf(0, 29_999))).toBeNull();
-    expect(toolDurationLabel(stepOf(0, 30_000))).toBe("30s");
-    expect(toolDurationLabel(stepOf(0, 252_000))).toBe("4m 12s");
+    expect(toolDurationLabel(stepOf(0, 30_000))).toBe("30 秒");
+    expect(toolDurationLabel(stepOf(0, 252_000))).toBe("4 分 12 秒");
     // the same formatter as the group total, including its rounding to whole seconds
-    expect(toolDurationLabel(stepOf(0, 65_400))).toBe("1m 5s");
+    expect(toolDurationLabel(stepOf(0, 65_400))).toBe("1 分 5 秒");
   });
 
   it("omits a sub-second span and a call without a reliable end", () => {

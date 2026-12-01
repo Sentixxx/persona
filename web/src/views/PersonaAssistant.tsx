@@ -184,7 +184,6 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
         starting={starting.has(id)}
         onToggleSidebar={onToggleSidebar}
         topCenter={topCenter}
-        headerActions={id === main ? <StartSessionButton compact /> : undefined}
         mainCache={id === main && scope ? { scope, manager } : undefined}
         refreshError={id === main ? assistantError ?? undefined : undefined}
         onRefresh={id === main ? () => void refreshAssistant().catch(() => {}) : undefined}

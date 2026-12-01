@@ -9,6 +9,7 @@
 
 import { t } from "../i18n";
 import type { DocChange, InboxItem } from "./inbox";
+import type { InboxSuggestionOffers } from "./inbox-offers-wire";
 import type { Route } from "./router";
 
 export { actedText, actOnSuggestion, statusOf, type SuggestionResult } from "./inbox-suggestion";
@@ -84,7 +85,8 @@ export function activeMentions(text: string, mentions?: InboxMention[]): InboxMe
   return mentions.filter((m) => m.id && m.name && mentionPresentInText(text, m.name));
 }
 
-export interface InboxSuggestion {
+/** `actions` (InboxSuggestionOffers): the card's buttons as its manager offers them (#19151); absent from an older hub. */
+export interface InboxSuggestion extends InboxSuggestionOffers {
   version: number;
   kind: SuggestionKind | string;
   text: string;
@@ -207,8 +209,14 @@ export function firstLine(text: string): string {
   return text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
 }
 
-/** What the card's buttons are: its confirm label, and whether "Edit" is offered (a conclusion is only read). */
+/** What the card's buttons are: its confirm label (by kind), and whether "Edit" is offered: as the manager's `actions`
+ *  say (#19151), else this client's own rule for an older hub (a conclusion is only read). */
 export function suggestionButtons(s: InboxSuggestion): { confirm: string; edit: boolean } {
+  const own = ownSuggestionButtons(s);
+  return Array.isArray(s.actions) ? { ...own, edit: s.actions.includes("edit") } : own;
+}
+
+function ownSuggestionButtons(s: InboxSuggestion): { confirm: string; edit: boolean } {
   if (s.handback) return { confirm: t("lib-inbox-events.confirm"), edit: true };
   switch (s.kind) {
     case "reply":

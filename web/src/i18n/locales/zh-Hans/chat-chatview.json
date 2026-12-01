@@ -25,6 +25,7 @@
   "waiting_for_hub": "等待 hub 恢复连接",
   "view_only": "此会话仅可查看",
   "ask_placeholder": "今天想让 {name} 帮你做些什么？",
+  "reply_placeholder": "回复 {name}…",
   "resume_placeholder": "发送消息将在电脑上恢复此会话…",
   "agent_placeholder": "今天我们来做些什么？",
   "queue_placeholder": "补充说明（将在当前回复完成后发送）",

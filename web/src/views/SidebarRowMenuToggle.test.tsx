@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 // A sidebar row's ⋯ toggles the row's menu: a second press closes it. A browser sends a pointerdown before the click,
 // and the menu closes on a pointerdown outside its panel and its anchor, so the ⋯ has to lie inside the anchor.
-// jsdom's click() sends no pointerdown: `press` sends both, in order.
+// jsdom's click() sends no pointerdown: `press` sends both, in order. The main chat is an icon at the sidebar's head with
+// no ⋯ of its own: its menu opens on a right click or the menu key.
+// an Agent's menu opens once its layout is in: load it before the first test, so a busy run does not time out on it
+import "../test/agent-menu";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -69,6 +72,15 @@ const press = async (el: Element) => {
   act(() => (el as HTMLElement).click());
   await flush();
 };
+// By machine lists a workspace where nothing goes on under Idle spaces, folded for each visit: open it (once) to reach its
+// rows. The fold is kept in memory for the visit, so a test after the first finds it open already.
+const openIdleSpaces = async () => {
+  const fold = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")]
+    .find((b) => b.textContent?.includes(t("sidebar.idle_spaces", { count: 1 })));
+  expect(fold).toBeDefined();
+  if (fold!.getAttribute("aria-expanded") === "false") await press(fold!);
+  expect(fold!.getAttribute("aria-expanded")).toBe("true");
+};
 
 beforeEach(() => {
   localStorage.clear();
@@ -105,15 +117,16 @@ it("lists just the counted Agents when In a tab is selected and shells are enabl
   expect(chip).not.toBeNull();
   await press(chip!);
   expect(chip!.getAttribute("aria-checked")).toBe("true");
+  // the herdr tab's workspace has nothing going on: its two panes are counted under Idle spaces, a press away
+  await openIdleSpaces();
   expect(link("Lead pane")).toBeDefined();
   expect(link("Split pane")).toBeDefined();
   expect(link("Build docs")).toBeUndefined();
   expect(link("Shell pane")).toBeUndefined();
 });
 
-const personaRow = () => host.querySelector(`a[aria-description="${t("sidebar.persona_main")}"]`) ?? undefined;
+const personaRow = () => host.querySelector<HTMLElement>(`a[aria-description="${t("sidebar.persona_main")}"]`) ?? undefined;
 const rows: [string, () => Element | undefined][] = [
-  ["the Persona main row", personaRow],
   ["a pinned conversation", () => link("Release notes")],
   ["an agent", () => link("Build docs")],
   ["a herdr tab with several panes", () => link("Lead pane")],
@@ -123,6 +136,7 @@ const rows: [string, () => Element | undefined][] = [
 describe("a sidebar row's ⋯", () => {
   it.each(rows)("on %s opens the row's menu and closes it on a second press", async (_name, row) => {
     await renderSidebar();
+    if (!row()) await openIdleSpaces();
     const button = more(row());
     expect(button).not.toBeNull();
 
@@ -137,9 +151,29 @@ describe("a sidebar row's ⋯", () => {
     await vi.waitFor(() => expect(menus()).toHaveLength(1));
   });
 
-  it("moves the menu to another row's ⋯, and a press elsewhere still closes it", async () => {
+  it("opens the main chat's menu on a right click and the menu key, with no ⋯ of its own", async () => {
     await renderSidebar();
-    await press(more(personaRow())!);
+    const main = personaRow()!;
+    expect(main.getAttribute("aria-label")).toBe(t("sidebar.main_chat"));
+    expect(more(main)).toBeNull();
+    act(() => void main.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    await flush();
+    await vi.waitFor(() => expect(menus()).toHaveLength(1));
+    expect(menus()[0].textContent).toContain(t("conversation-menu.end"));
+    act(() => void document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 })));
+    await flush();
+    await vi.waitFor(() => expect(menus()).toHaveLength(0));
+
+    act(() => void main.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true })));
+    await flush();
+    await vi.waitFor(() => expect(menus()).toHaveLength(1));
+    expect(menus()[0].textContent).toContain(t("conversation-menu.end"));
+  });
+
+  it("moves the main chat's menu to another row's ⋯, and a press elsewhere still closes it", async () => {
+    await renderSidebar();
+    act(() => void personaRow()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
+    await flush();
     await vi.waitFor(() => expect(menus()).toHaveLength(1));
     expect(menus()[0].textContent).toContain(t("conversation-menu.end"));
 
@@ -244,9 +278,9 @@ describe("a paged Agents row's ⋯", () => {
     await flush();
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    // the paged list, under the complete list's grouping bar
+    // the paged list, under the complete list's grouping menu button
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
-    expect(host.querySelector(`[role="radiogroup"][aria-label="${t("sidebar.grouping_header")}"]`)).not.toBeNull();
+    expect(host.querySelector(`button[aria-haspopup="menu"][aria-label^="${t("sidebar.grouping_header")}: "]`)).not.toBeNull();
     const button = more(link("Build docs"));
     expect(button).not.toBeNull();
 

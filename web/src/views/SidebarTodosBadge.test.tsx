@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The sidebar's To-dos badge (#11085): its number is the to-dos that need the owner (lib/todo-triage ownerBadge), and
-// what it counts is said with it, in the row's tooltip and in what a screen reader hears for the row, the rail's icon,
+// what it counts is said with it, in the row's tooltip and in what a screen reader hears for the page list's row, the rail's icon,
 // the phone's grid and a folded Pages title, in en, zh-Hans and ja. A goal whose pieces Agents are doing shows no
 // badge at all, nor a task whose Agent the To-dos page knows from the list's task rows (#11838). The data is made up.
 import { act } from "react";
@@ -76,15 +76,14 @@ describe("the sidebar's To-dos badge (#11085)", () => {
     seed(todos);
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    // the row: the digit drawn, the sentence spoken, the sentence as its tooltip
+    // the page list's row: the digit drawn at its end (hidden from a screen reader), the sentence spoken after its name,
+    // the sentence as its tooltip
     const row = todosLink();
     expect(row.title).toBe(said);
-    const spoken = row.querySelector(".sr-only")!;
-    expect(spoken.textContent).toBe(said);
-    expect(spoken.previousElementSibling?.getAttribute("aria-hidden")).toBe("true");
-    expect(spoken.previousElementSibling?.textContent).toBe("1");
-    expect(spoken.parentElement?.className).toContain("bg-field");
-    expect(spoken.parentElement?.className).toContain("text-attention");
+    expect(row.querySelector(".sr-only")?.textContent).toBe(said);
+    const digit = [...row.querySelectorAll("span[aria-hidden]")].find((el) => el.childElementCount === 0 && el.textContent === "1")!;
+    expect(digit.parentElement!.className).toContain("bg-field");
+    expect(digit.parentElement!.className).toContain("text-attention");
     expect(row.textContent).toBe(`${page}1${said}`);
 
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
@@ -115,6 +114,8 @@ describe("the sidebar's To-dos badge (#11085)", () => {
     await flush();
     const row = todosLink();
     expect(row.textContent).toBe("待办");
-    expect(row.title).toBe("");
+    // the row is the page's name alone: no count to explain in a tooltip or to a screen reader
+    expect(row.hasAttribute("title")).toBe(false);
+    expect(row.querySelector(".sr-only")).toBeNull();
   });
 });

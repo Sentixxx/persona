@@ -6,6 +6,7 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
+import { t } from "../i18n";
 import { DEFAULT_DIMENSION_FILTERS } from "../lib/agent-chatlist-filter";
 import { filterAgentList, resetAgentListFilters, setAgentListFilters } from "../lib/agent-list-filters";
 import { seedAgentsDisplay } from "../lib/agents-display";
@@ -117,12 +118,14 @@ describe("BoundedAgentsBlock folding", () => {
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
 
+    // the grouping is one menu button on the title row, named for the grouping shown; it goes while the block is folded
+    const groupingButton = () => agentsBlock().querySelector(`button[aria-haspopup="menu"][aria-label="${t("sidebar.grouping_header")}: 按机器"]`);
     const btn = agentsFoldButton()!;
     expect(btn).not.toBeNull();
     expect(btn.getAttribute("aria-expanded")).toBe("true");
     expect(btn.textContent?.trim()).toBe("Agents");
     expect(pagedList()).not.toBeNull();
-    expect(agentsBlock().querySelector('[role="radiogroup"][aria-label="Agent 分组"]')).not.toBeNull();
+    expect(groupingButton()).not.toBeNull();
     expect(agentsBlock().textContent).toContain("Demo computer");
     expect(agentsBlock().querySelector('[aria-label="新建 Agent"]')).not.toBeNull();
 
@@ -132,7 +135,7 @@ describe("BoundedAgentsBlock folding", () => {
     expect(agentsFoldButton()!.getAttribute("aria-expanded")).toBe("false");
     expect(localStorage.getItem("fold:agents")).toBe("1");
     expect(pagedList()).toBeNull();
-    expect(agentsBlock().querySelector('[role="radiogroup"][aria-label="Agent 分组"]')).toBeNull();
+    expect(groupingButton()).toBeNull();
     expect(agentsBlock().querySelector('[aria-label="新建 Agent"]')).not.toBeNull();
 
     // Unfold
@@ -141,7 +144,7 @@ describe("BoundedAgentsBlock folding", () => {
     expect(agentsFoldButton()!.getAttribute("aria-expanded")).toBe("true");
     expect(localStorage.getItem("fold:agents")).toBe("0");
     expect(pagedList()).not.toBeNull();
-    expect(agentsBlock().querySelector('[role="radiogroup"][aria-label="Agent 分组"]')).not.toBeNull();
+    expect(groupingButton()).not.toBeNull();
   });
 
   it("remembers folded state across remount and skips paged session fetches while folded", async () => {

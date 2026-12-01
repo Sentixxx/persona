@@ -207,7 +207,7 @@ export function PickBar({ pick, chat, onEnd }: PickBarProps) {
     );
   }
   return (
-    <div role="toolbar" aria-label={t("chat-forwardto.selection")} data-pick-bar className="flex shrink-0 items-center gap-2 rounded-[14px] bg-surface p-2 shadow-card">
+    <div role="toolbar" aria-label={t("chat-forwardto.selection")} data-pick-bar className="flex shrink-0 items-center gap-2 rounded-[16px] bg-surface p-2 shadow-card">
       <Button tone="quiet" onClick={onEnd} testId="pick-cancel">
         {t("common.cancel")}
       </Button>

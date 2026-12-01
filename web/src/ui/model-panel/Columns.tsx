@@ -140,7 +140,7 @@ export function SpeedSwitch({ options, speed, disabled, onSpeed }: {
             aria-disabled={disabled || undefined}
             onClick={() => !disabled && !selected && onSpeed(id)}
             className={cx(
-              "flex min-h-7 max-w-full shrink-0 items-center gap-1 rounded-[7px] px-2.5 text-label whitespace-nowrap transition-colors duration-150 focus-visible:-outline-offset-2! aria-disabled:cursor-not-allowed aria-disabled:opacity-50 [@media(pointer:coarse)]:min-h-11",
+              "flex min-h-7 max-w-full shrink-0 items-center gap-1 rounded-[6px] px-2.5 text-label whitespace-nowrap transition-colors duration-150 focus-visible:-outline-offset-2! aria-disabled:cursor-not-allowed aria-disabled:opacity-50 [@media(pointer:coarse)]:min-h-11",
               selected ? "bg-surface text-ink" : "text-ink-2 hover:text-ink",
             )}
           >

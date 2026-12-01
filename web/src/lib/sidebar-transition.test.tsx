@@ -2,6 +2,10 @@
 import { act, StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// the rail's module graph (its assistant menu) reads matchMedia when it loads: before the tests' own stub
+vi.hoisted(() => {
+  window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+});
 import { PANEL_GAP, SIDEBAR_DEFAULT, setSidebarCollapsed, takeFocusHandoff, toggleSidebarColumn, useLayout } from "./layout";
 import { SIDEBAR_COLLAPSE_MS, SIDEBAR_EXPAND_MS, SIDEBAR_RAIL_WIDTH, useSidebarTransition, type MacContourDriver, type SidebarMode } from "./sidebar-transition";
 import { CollapseButton } from "../views/SidebarRail";

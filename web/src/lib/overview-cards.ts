@@ -28,12 +28,15 @@ export type CardEntry = { extension: string; id: string; hidden?: boolean; span?
 export type SectionEntry = { section: string; hidden?: boolean };
 export type OverviewEntry = CardEntry | SectionEntry;
 
-/** Overview's own sections under the greeting (views/Home.tsx), by the ids the arrangement names them by, in their
- *  default order: Needs you, Stuck (waiting on a computer), Tasks in progress, Working, Unread, Computers. */
-export const SECTIONS = ["needs_you", "waiting_on_computer", "in_progress", "working", "unread", "computers"] as const;
+/** Overview's own sections (views/Home.tsx, the morning glance's right column), by the ids the arrangement names them
+ *  by, in their default order: Computers, Tokens, Knowledge, Persona's own running. The ids of the sections before the
+ *  morning glance (needs_you, waiting_on_computer, in_progress, working, unread) may still be in a saved arrangement:
+ *  they are passed over here and kept there, as a newer web's are. */
+export const SECTIONS = ["computers", "tokens", "knowledge", "persona"] as const;
 export type SectionId = (typeof SECTIONS)[number];
-/** The sections that are only moved, never hidden: their rows need the user (docs/design/DESIGN_SYSTEM.md 3.4). */
-export const ALWAYS_SHOWN: readonly string[] = ["needs_you", "waiting_on_computer"];
+/** The sections that are only moved, never hidden: none since what needs the user is the main chat's
+ *  (docs/design/DESIGN_SYSTEM.md 3.4). */
+export const ALWAYS_SHOWN: readonly string[] = [];
 
 /** A card as Overview draws it: the hub's card, whether it is hidden, its width. */
 export type ArrangedCard<T> = { card: T; key: string; hidden: boolean; span: CardSpan };

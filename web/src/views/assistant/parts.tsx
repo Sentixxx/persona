@@ -22,7 +22,7 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 /** A row of mutually exclusive choices ("Once" / "Every day" / "Interval"). `compact`: tighter segments for a crowded bar; `dot` on an option: something there wants a look. */
 export function Segmented<T extends string>({ value, options, onChange, label, compact, wrap }: { value: T; options: { v: T; label: string; dot?: boolean; swatch?: string }[]; onChange: (v: T) => void; label: string; compact?: boolean; wrap?: boolean }) {
   return (
-    <SegmentedTrack role="radiogroup" label={label} className={cx("flex gap-0.5 rounded-control p-0.5", wrap && "flex-wrap")} thumbClassName="rounded-[7px]">
+    <SegmentedTrack role="radiogroup" label={label} className={cx("flex gap-0.5 rounded-control p-0.5", wrap && "flex-wrap")} thumbClassName="rounded-[6px]">
       {options.map((o, i) => (
         <button
           key={o.v}
@@ -42,7 +42,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, c
             e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
           }}
           className={cx(
-            "relative z-[1] whitespace-nowrap rounded-[7px] text-[12.5px] transition-colors duration-150",
+            "relative z-[1] whitespace-nowrap rounded-[6px] text-[12.5px] transition-colors duration-150",
             o.swatch ? "inline-flex min-h-11 min-w-11 flex-auto items-center justify-center gap-1.5" : "h-7 flex-1",
             compact ? "px-2.5" : "px-3",
             value === o.v ? "font-medium text-ink" : "text-ink-3 hover:text-ink-2",

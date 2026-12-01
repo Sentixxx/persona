@@ -68,7 +68,7 @@ export function CommentsPopover({ draftKey, comments, chipRef, popRef, onEdit, o
           <div
             key={q.id ?? idx}
             data-comment-item={n}
-            className="flex min-w-0 items-start gap-1.5 rounded-[8px] p-1 transition-colors hover:bg-hover"
+            className="flex min-w-0 items-start gap-1.5 rounded-[5px] p-1 transition-colors hover:bg-hover"
           >
             <button
               type="button"

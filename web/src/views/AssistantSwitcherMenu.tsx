@@ -6,6 +6,8 @@ import { AssistantAvatar } from "../ui/AssistantAvatar";
 import { Menu, type MenuItem } from "../ui/atoms";
 import { type IconName } from "../ui/icons";
 import { ASSISTANT_MENU_WIDTH } from "../ui/menu-model";
+import { pageIconStyle, type NavPage } from "./SidebarParts";
+import { NavPageIcon } from "./extensions/NavPageIcon";
 import { setTheme, useTheme, type Theme } from "./theme";
 
 interface BaseProps {
@@ -28,6 +30,10 @@ interface SidebarProps extends ListProps {
   mode: "sidebar";
   hasAssistant: boolean;
   otherHubs: MenuItem[];
+  /** Pages drawn as rows under the assistants (none from the sidebar now: every page is in its list); Settings has its own row unless one of them is Settings. */
+  pages?: readonly NavPage[];
+  /** The sidebar's open row, so the page open now is checked. */
+  activeKey?: string;
   onDisconnect: () => void;
 }
 
@@ -71,21 +77,40 @@ function assistantItems({ roster, current, badges, now, onSwitch, onShowCode, on
 }
 
 function SidebarMenu(props: SidebarProps) {
-  const { anchor, onClose, beforeBackClose, hasAssistant, otherHubs, onDisconnect } = props;
+  const { anchor, onClose, beforeBackClose, hasAssistant, otherHubs, pages = [], activeKey, onDisconnect } = props;
   const theme = useTheme();
   const themes: { k: Theme; label: string; icon: IconName }[] = [
     { k: "system", label: t("sidebar.theme_system"), icon: "monitor" },
     { k: "light", label: t("sidebar.theme_light"), icon: "sun" },
     { k: "dark", label: t("sidebar.theme_dark"), icon: "moon" },
   ];
+  // the pages used now and then, right under the assistants; Settings is one of them
+  const pageRows: MenuItem[] = pages.map((p, i) => ({
+    key: `page:${p.k}`,
+    label: p.label,
+    // its icon in its color (#10822); the open one keeps the open row's ink
+    lead: (
+      <span className={p.k === activeKey ? "text-ink" : "text-ink-3"} style={pageIconStyle(p.color, p.k === activeKey)}>
+        <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} manager={p.manager} size={14} templateSize={15} />
+      </span>
+    ),
+    hint: p.hint,
+    badge: typeof p.badge === "number" ? p.badge : undefined,
+    badgeLabel: p.badgeLabel,
+    checked: p.k === activeKey,
+    divider: i === 0 && hasAssistant,
+    onSelect: () => navigate(p.to),
+  }));
+  const settingsRow = pages.some((p) => p.k === "settings");
   const items: MenuItem[] = [
     ...(hasAssistant ? assistantItems(props) : []),
+    ...pageRows,
     // Keep the appearance rows in this menu: a narrow-screen submenu would cover Settings and Disconnect.
     ...(hasAssistant ? [{ key: "appearance", label: t("sidebar.appearance"), heading: true, divider: true, onSelect: () => {} }] : []),
     ...themes.map((x) => ({ key: x.k, label: x.label, icon: x.icon, checked: theme === x.k, onSelect: () => setTheme(x.k) })),
     ...otherHubs,
-    { key: "settings", label: t("sidebar.nav_settings"), icon: "gear", divider: otherHubs.length > 0, onSelect: () => navigate({ name: "settings" }) },
-    { key: "logout", label: t("sidebar.disconnect"), icon: "logout", danger: true, onSelect: onDisconnect },
+    ...(settingsRow ? [] : [{ key: "settings", label: t("sidebar.nav_settings"), icon: "gear" as const, divider: otherHubs.length > 0, onSelect: () => navigate({ name: "settings" }) }]),
+    { key: "logout", label: t("sidebar.disconnect"), icon: "logout", danger: true, divider: settingsRow, onSelect: onDisconnect },
   ];
   return <Menu anchor={anchor} onClose={onClose} beforeBackClose={beforeBackClose} width={hasAssistant ? ASSISTANT_MENU_WIDTH.roster : ASSISTANT_MENU_WIDTH.product} header={hasAssistant ? t("sidebar.assistants") : t("sidebar.appearance")} items={items} />;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
@@ -18,9 +18,12 @@ export interface ExternalSourceConnectionsProps {
   compactEmpty?: boolean;
   /** Under todos_v2 personal todos, hide completely while empty and render on demand only when historical bindings exist. */
   hideWhenEmpty?: boolean;
+  /** While empty, no section: what to draw instead, given its Add action (the classic to-do page's "+" chip); nothing
+   *  until the list has answered. */
+  emptyAs?: (add: () => void) => ReactNode;
 }
 
-export function ExternalSourceConnections({ manager, kind, id, title, compactEmpty = false, hideWhenEmpty = false }: ExternalSourceConnectionsProps) {
+export function ExternalSourceConnections({ manager, kind, id, title, compactEmpty = false, hideWhenEmpty = false, emptyAs }: ExternalSourceConnectionsProps) {
   const [edit, setEdit] = useState<ExternalBinding | "new">();
   const [disconnect, setDisconnect] = useState<ExternalBinding>();
   const { busy, error, write } = useExternalWrite();
@@ -30,10 +33,13 @@ export function ExternalSourceConnections({ manager, kind, id, title, compactEmp
   const rows = list.data?.bindings ?? [];
   if (hideWhenEmpty && rows.length === 0 && !edit && !disconnect) return null;
   const compactEmptyView = compactEmpty && !list.error && (!list.data || rows.length === 0);
+  const emptyView = emptyAs && !list.error && rows.length === 0;
 
   return (
     <>
-      {compactEmptyView ? (
+      {emptyView ? (
+        list.data && emptyAs(() => setEdit("new"))
+      ) : compactEmptyView ? (
         list.data ? (
           <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="external-sources-compact-entry">
             <Button

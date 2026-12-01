@@ -73,7 +73,7 @@ describe("the running bar's speed (#5312)", () => {
     await run(5, 5);
     expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
     expect(q("[data-running-tokens]")).toBeNull();
-    expect(speed()?.textContent).toBe("5s·50 tok/s");
+    expect(speed()?.textContent).toBe("5 秒·50 tok/s");
     // the count holds past what one step takes at the slowest speed: no speed, only the tokens
     await tick(4000);
     expect(q("[data-running-rate]")).toBeNull();

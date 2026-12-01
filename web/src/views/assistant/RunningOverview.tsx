@@ -18,7 +18,7 @@ import type { Session } from "../../lib/types";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
-import { ProgressTaskRow } from "./Tasks";
+import { ProgressTaskRow } from "./TaskRows";
 import { TaskSourceLabel } from "./TaskSourceLabel";
 
 /** Compact segmented control for switching the In progress tray between Overview and Details. */

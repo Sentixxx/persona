@@ -37,6 +37,14 @@ const at = (m: number) => new Date(T0 + m * 60_000).toISOString();
 const user = (seq: number, m: number, text: string): Item => ({ id: `au${seq}#0`, seq, role: "user", kind: "text", text, ts: at(m) });
 const said = (seq: number, m: number, text: string): Item => ({ id: `aa${seq}#0`, seq, role: "assistant", kind: "text", text, ts: at(m) });
 const resumed = '<persona-context kind="engine-switch" title="Handoff" from="codex" to="claude" resumed="1">\nWhat happened meanwhile.\n</persona-context>\n\n';
+// the live stretch has three inputs of its own: the rail shows only from three (ChatNavRail's NAV_RAIL_MIN_INPUTS)
+const live = [3, 5, 7];
+const liveStretch = (): Item[] => [
+  user(3, 21, `${resumed}Review the tests.`), said(4, 22, "They look right."),
+  user(5, 23, "Run them again."), said(6, 24, "All green."),
+  user(7, 25, "Ship it."), said(8, 26, "Shipped."),
+];
+const liveIds = ["au3#0", "aa4#0", "au5#0", "aa6#0", "au7#0", "aa8#0"];
 
 let host: HTMLDivElement;
 let root: Root;
@@ -63,7 +71,7 @@ beforeEach(() => {
     const url = String(input);
     const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     // the whole live session's inputs, as the hub indexes them: its early stretch's too
-    if (url.includes("/sessions/m/a/items?user_inputs=1")) return json({ total: 2, inputs: [{ id: "au1#0", seq: 1 }, { id: "au3#0", seq: 3 }], history: "" });
+    if (url.includes("/sessions/m/a/items?user_inputs=1")) return json({ total: 4, inputs: [{ id: "au1#0", seq: 1 }, ...live.map((seq) => ({ id: `au${seq}#0`, seq }))], history: "" });
     return json({ items: [] });
   }));
   host = document.createElement("div");
@@ -85,26 +93,26 @@ describe("the rail and the search in A → B → A", () => {
     // A's newest page reaches back into its early stretch; A has older pages still
     Object.assign(transcript, {
       loading: false,
-      items: [user(1, 1, "Build a login page."), said(2, 2, "The login page is in."), user(3, 21, `${resumed}Review the tests.`), said(4, 22, "They look right.")],
+      items: [user(1, 1, "Build a login page."), said(2, 2, "The login page is in."), ...liveStretch()],
     });
     act(() => root.render(<ChatView mid="m" sid="a" onToggleSidebar={() => {}} />));
     await openSearch();
     await until(() => (seen.rail?.ticks.length ?? 0) > 0 && seen.rail?.total !== undefined && seen.search !== null);
-    expect(seen.rail!.ticks.map((tick) => tick.id)).toEqual(["seg:au3#0"]);
-    expect(seen.rail!.total).toBe(1);
-    expect(seen.search!.items.map((i) => i.id)).toEqual(["au3#0", "aa4#0"]);
+    expect(seen.rail!.ticks.map((tick) => tick.id)).toEqual(live.map((seq) => `seg:au${seq}#0`));
+    expect(seen.rail!.total).toBe(3);
+    expect(seen.search!.items.map((i) => i.id)).toEqual(liveIds);
     expect(seen.search!.hasMore).toBe(false);
   });
 
   it("page back through the live stretch while its start is not loaded", async () => {
     Object.assign(transcript, { items: [], loading: true, hasMore: true });
     act(() => root.render(<ChatView mid="m" sid="a" onToggleSidebar={() => {}} />));
-    Object.assign(transcript, { loading: false, items: [user(3, 21, `${resumed}Review the tests.`), said(4, 22, "They look right.")] });
+    Object.assign(transcript, { loading: false, items: liveStretch() });
     act(() => root.render(<ChatView mid="m" sid="a" onToggleSidebar={() => {}} />));
     await openSearch();
     await until(() => seen.rail?.total !== undefined && seen.search !== null);
-    expect(seen.rail!.ticks.map((tick) => tick.id)).toEqual(["seg:au3#0"]);
-    expect(seen.search!.items.map((i) => i.id)).toEqual(["au3#0", "aa4#0"]);
+    expect(seen.rail!.ticks.map((tick) => tick.id)).toEqual(live.map((seq) => `seg:au${seq}#0`));
+    expect(seen.search!.items.map((i) => i.id)).toEqual(liveIds);
     expect(seen.search!.hasMore).toBe(true);
   });
 });

@@ -943,7 +943,7 @@ export function MapCanvas({
   const stageToolbar = !still && (
     <div
       data-map-toolbar=""
-      className="absolute right-3 bottom-3 z-[3] flex items-center gap-0.5 rounded-full border border-line bg-surface/90 p-1 shadow-card backdrop-blur"
+      className="absolute right-3 bottom-3 z-[3] flex items-center gap-0.5 rounded-[12px] border border-line bg-surface/90 p-1 shadow-card backdrop-blur"
     >
       <IconButton icon="minus" label={t("extensions-viewbody.map_zoom_out")} size={32} onClick={() => zoomAtPoint(1 / STEP)} />
       <IconButton icon="plus" label={t("extensions-viewbody.map_zoom_in")} size={32} onClick={() => zoomAtPoint(STEP)} />

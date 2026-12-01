@@ -40,7 +40,8 @@ vi.mock("../../ui/icons", async (orig) => {
 import { setRoute } from "../../lib/feed";
 import { endInteraction, refresh, reset, upsertSession } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { RouteChip, TaskDock, TaskQuestions } from "./Tasks";
+import { RouteChip } from "./Tasks";
+import { TaskDock, TaskQuestions } from "./TaskRows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

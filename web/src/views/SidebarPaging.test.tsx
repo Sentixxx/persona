@@ -7,6 +7,7 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
+import { t } from "../i18n";
 import { connect, putLaunch, reset, savePins } from "../lib/store";
 import { cycleGrouping } from "../lib/sidebar-api";
 import { SESSIONS_AGENTS_ONLY_FEATURE, runtimeAgents, runtimeSessions } from "../lib/runtime-list";
@@ -41,8 +42,9 @@ const flush = async () => {
   await act(async () => { await vi.dynamicImportSettled(); });
   for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); });
 };
-const grouping = () => host.querySelector('[role="radiogroup"][aria-label="Agent 分组"]');
-const chosen = () => grouping()?.querySelector('[aria-checked="true"]')?.textContent;
+// the grouping is one menu button on the Agents title row ("按机器 ⌄"), named for the grouping it shows
+const grouping = () => host.querySelector<HTMLButtonElement>(`button[aria-haspopup="menu"][aria-label^="${t("sidebar.grouping_header")}: "]`);
+const chosen = () => grouping()?.textContent;
 const pagedList = () => host.querySelector("[data-paged-sessions]");
 const completeReads = (fetch: ReturnType<typeof vi.fn>) => fetch.mock.calls.filter(([url]) => (url as string).endsWith("/api/v1/sessions") || (url as string).includes("summary=0"));
 
@@ -127,7 +129,7 @@ for (const paged of [false, true]) {
     });
     it.each(["machine", "space", "repo", "state", "todo"])("honors saved %s grouping under the same bar", async (saved) => {
       const { fetch } = await render(paged, emptyPins, saved);
-      expect(chosen()).toBe({ todo: "待办", machine: "机器", repo: "仓库", space: "项目", state: "状态" }[saved]);
+      expect(chosen()).toBe({ todo: "按待办", machine: "按机器", repo: "按仓库", space: "按项目", state: "按状态" }[saved]);
       expect(localStorage.getItem("persona.agentGrouping")).toBe(saved);
       // The hub pages its machine, space and to-do groups. Status needs each AgentView.
       const complete = !paged || saved === "repo" || saved === "state";
@@ -137,7 +139,7 @@ for (const paged of [false, true]) {
     });
     it("opens on By to-do, paged where the hub pages, with the same bar either way", async () => {
       const { fetch } = await render(paged);
-      expect(chosen()).toBe("待办");
+      expect(chosen()).toBe("按待办");
       expect(Boolean(pagedList())).toBe(paged);
       expect(completeReads(fetch).length > 0).toBe(!paged);
     });
@@ -147,16 +149,16 @@ for (const paged of [false, true]) {
 it("reacts to pins saved while the paged list is mounted, then releases the fallback, the bar unchanged", async () => {
   await render(true);
   expect(pagedList()).not.toBeNull();
-  expect(chosen()).toBe("待办");
+  expect(chosen()).toBe("按待办");
   await act(async () => savePins({ sessions: ["computer/Beyond first page"], spaces: [] }));
   await flush();
   expect(pagedList()).toBeNull();
-  expect(chosen()).toBe("待办");
+  expect(chosen()).toBe("按待办");
   expect(host.textContent).toContain(tail.title);
   await act(async () => savePins(emptyPins));
   await flush();
   expect(pagedList()).not.toBeNull();
-  expect(chosen()).toBe("待办");
+  expect(chosen()).toBe("按待办");
 });
 
 it("honors the grouping shortcut while the paged list is mounted", async () => {
@@ -164,7 +166,7 @@ it("honors the grouping shortcut while the paged list is mounted", async () => {
   act(() => { cycleGrouping(); });
   await flush();
   expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");
-  expect(chosen()).toBe("机器");
+  expect(chosen()).toBe("按机器");
   expect(pagedList()).not.toBeNull();
 });
 
@@ -231,7 +233,7 @@ it("shows useful complete-list Agents before the delayed last page without settl
   const todos = new Promise<void>((resolve) => { answerTodos = resolve; });
   const tailPage = new Promise<void>((resolve) => { answerTail = resolve; });
   await render(true, emptyPins, undefined, false, { todos, tail: tailPage });
-  expect(chosen()).toBe("待办");
+  expect(chosen()).toBe("按待办");
   // Early session data must not put every Agent under No to-do before the grouping input arrives.
   expect(rows(first)).toHaveLength(0);
   expect(block().textContent).toContain("加载中…");
@@ -254,7 +256,7 @@ it("shows useful complete-list Agents before the delayed last page without settl
   expect(noTodo.textContent).toContain(tail.title!);
   expect(noTodo.textContent).toContain("2 个 Agent");
   expect(block().textContent).not.toContain("加载中…");
-  expect(chosen()).toBe("待办");
+  expect(chosen()).toBe("按待办");
 });
 
 it("keeps an in-flight sending launch in Starting only without duplicating it in paged groups, then moves it once ready", async () => {

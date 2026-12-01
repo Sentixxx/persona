@@ -11,7 +11,6 @@ import type { UIPlace } from "../../lib/extension-ui";
 import { ALWAYS_SHOWN, cardKey, getOverviewPrefs, overviewRevision, saveOverview, sectionKey, useOverviewKept, useOverviewPrefs, useSectionsLocal, type ArrangedItem, type CardSpan, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
 import { changeEntry, dropEntry, entriesOf, moveEntry, written } from "../../lib/overview-edit";
 import { useStartPageSynced } from "../../lib/start-page";
-import { stateName } from "../../lib/state-labels";
 import { Button, cx, IconButton, Switch, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 
@@ -23,12 +22,10 @@ type Items = readonly ArrangedItem<UIPlace>[];
 
 /** Each section's name, as its heading on Overview has it (views/Home.tsx). */
 const TITLE: Record<SectionId, () => string> = {
-  needs_you: () => stateName("needs_you"),
-  waiting_on_computer: () => t("home.waiting_on_computer"),
-  in_progress: () => t("home.tasks"),
-  working: () => stateName("working"),
-  unread: () => stateName("unread"),
-  computers: () => t("home.computers"),
+  computers: () => t("overview-morning.computers"),
+  tokens: () => t("overview-morning.tokens"),
+  knowledge: () => t("overview-morning.knowledge"),
+  persona: () => t("overview-morning.persona"),
 };
 
 /** The heading over Overview being arranged (`onDone`), one card's controls (`card`) or a section's bar (`section`). */

@@ -59,7 +59,10 @@ export function useTodoCalendarNavigation({
     const id = calendarReturnId.current;
     calendarReturnId.current = undefined;
     if (id) {
-      const entry = [...pane.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-entry"]')].find((el) => el.dataset.todoId === id);
+      // its line, or the line it is folded into on the axis (#18857)
+      const entry = [...pane.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-entry"], [data-testid="todo-calendar-fold"]')].find(
+        (el) => el.dataset.todoId === id || el.dataset.todoIds?.split(" ").includes(id),
+      );
       entry?.focus();
     }
   }, [calendarOn, selectedTodo]);

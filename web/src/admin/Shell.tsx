@@ -201,7 +201,7 @@ function ThemeSwitch({ compact }: { compact?: boolean }) {
           title={o.label}
           onClick={() => setTheme(o.t)}
           className={cx(
-            "flex h-7 items-center justify-center rounded-[7px] transition-[background-color,color] duration-150",
+            "flex h-7 items-center justify-center rounded-[6px] transition-[background-color,color] duration-150",
             compact ? "w-7" : "flex-1",
             theme === o.t ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
           )}

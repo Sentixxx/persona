@@ -617,7 +617,7 @@ export function OutboundSenderPicker({
             role="dialog"
             aria-labelledby={labelId}
             data-outbound-sender-popover=""
-            className="fixed z-50 overflow-y-auto rounded-card border border-line bg-surface p-2 shadow-raised"
+            className="fixed z-50 overflow-y-auto rounded-[16px] border border-line bg-surface p-2 shadow-raised"
             style={place
               ? { left: place.left, top: place.top, width: place.width, maxHeight: place.maxHeight } satisfies CSSProperties
               : { left: 0, top: 0, width: CHIP_POPOVER_WIDTH, maxHeight: CHIP_POPOVER_MAX_HEIGHT, visibility: "hidden" } satisfies CSSProperties}

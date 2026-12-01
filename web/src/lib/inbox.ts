@@ -28,6 +28,7 @@ import { actedText, actOnSuggestion, statusOf } from "./inbox-suggestion"; // no
 import type { MailAccount } from "./agent-settings";
 import type { ExternalRef } from "../features/external-sources/api";
 import type { InboxStoredSources } from "./inbox-sources-wire";
+import type { InboxHandoffOffers, InboxItemOffers } from "./inbox-offers-wire";
 
 // Not the Inbox's: re-exported from their own modules until their importers import them from there (#11538).
 export { withToken } from "./media-url";
@@ -102,7 +103,9 @@ export interface InboxTodoForward {
   forwarded_at?: string;
 }
 
-export interface InboxItem {
+/** `can_reply` / `can_draft` (InboxItemOffers): what its manager offers now (#19151); absent from an older hub, whose
+ *  items keep the clients' own rules (lib/inbox-handoff.ts). */
+export interface InboxItem extends InboxItemOffers {
   id: string;
   /** The manager whose inbox it is, in the hub's merged list (docs/protocol/protocol.md "Per-manager routing"); none: the default.
    *  Two managers may list the same id (one account in both): an item is its id and its manager (itemKey). */
@@ -151,6 +154,9 @@ export interface InboxItem {
   mail_body_truncated?: boolean;
   /** Only in GET /inbox/{id}: the knowledge base chat it came from, when there is one (#15356). */
   kb_chat?: { id: string; path?: string } | null;
+  /** Only in GET /inbox/{id}, for the user's own devices: the one-tap hand-off asks in this page's language and the
+   *  Agents it can go to now (#19151); absent from an older hub. */
+  handoff?: InboxHandoffOffers;
   agent?: InboxAgent;
   /** Deterministic PR/Issue auto-forward status and linked to-do metadata (#12492). */
   todo_forward?: InboxTodoForward;

@@ -180,17 +180,20 @@ describe("the Persona conversation rows", () => {
     expect(reads("hub/recent")).toBe(0);
   });
 
-  it("open the menu on the conversation as it is now, from the ⋯ and on a right click", async () => {
+  it("open the menu on the conversation as it is now, from the keyboard and on a right click", async () => {
     await renderSidebar();
-    const more = () => mainRow().parentElement!.querySelector<HTMLButtonElement>(`button[aria-label="${t("conversation-menu.actions")}"]`)!;
+    // the main chat is the home icon beside the assistant's head, with no ⋯ of its own: its menu opens from the menu key
+    // or Shift+F10 on it (and a right click), as every row's does
+    expect(mainRow().parentElement!.querySelector(`button[aria-label="${t("conversation-menu.actions")}"]`)).toBeNull();
+    const shiftF10 = () => void mainRow().dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
     const close = async () => {
       act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
       await flush();
       expect(menu()).toBeNull();
     };
 
-    // the main row's ⋯: the main conversation's menu (no pin, rename or archive), with End while it is live
-    act(() => more().click());
+    // Shift+F10 on the main chat: the main conversation's menu (no pin, rename or archive), with End while it is live
+    act(shiftF10);
     await flush();
     await vi.waitFor(() => expect(menu()).not.toBeNull());
     expect(menu()?.textContent).toContain(t("conversation-menu.copy_id"));
@@ -203,7 +206,8 @@ describe("the Persona conversation rows", () => {
     push("hub", "main", { status: "offline", state: "offline" });
     push("hub", "pinned", { status: "offline", state: "offline" });
     await flush();
-    act(() => more().click());
+    // this time a right click on it
+    act(() => void mainRow().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
     await flush();
     await vi.waitFor(() => expect(menu()).not.toBeNull());
     expect(menu()?.textContent).toContain(t("conversation-menu.copy_id"));

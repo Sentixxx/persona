@@ -299,7 +299,7 @@ export function FullTerminal({
         )}
         {v && v.ready && (canReconnect(status) || status === "unsupported" || status === "forbidden") && (
           <div className="absolute inset-x-0 bottom-4 z-10 flex justify-center px-3" style={{ animation: "fade-up 180ms ease-out both" }}>
-            <div role="status" className="flex max-w-full items-center gap-2 rounded-control bg-surface py-1.5 pr-1.5 pl-2.5 text-[12px] text-ink-2 shadow-raised">
+            <div role="status" className="flex max-w-full items-center gap-2 rounded-card bg-surface py-1.5 pr-1.5 pl-2.5 text-[12px] text-ink-2 shadow-raised">
               <Icon name="info" size={13} className="shrink-0 text-ink-3" />
               <span className="min-w-0 flex-1 truncate">{v.note || STATUS_LABEL[status]}</span>
               {canReconnect(status) ? (

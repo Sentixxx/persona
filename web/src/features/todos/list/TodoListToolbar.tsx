@@ -4,28 +4,37 @@ import { cx, IconButton, Menu, useMenu } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import type { MenuItem } from "../../../ui/menu-model";
 import { SearchField } from "../../../ui/SearchField";
-import { Segmented } from "../../../views/assistant/parts";
 import { setPref } from "../preferences";
 
 import type { useTodoReorganize } from "../dialogs/useTodoReorganize";
 import { filterLabel, kindFilterLabel, sortLabel } from "./list-labels";
 import type { TodoGrouping } from "./list-types";
 import { GROUPING_KEY } from "./list-types";
+import { BulkModeButton } from "./TodoBulkParts";
+import type { TodoBulk } from "./useTodoBulk";
 import type { useTodoList } from "./useTodoList";
 
 export function TodoListToolbar({
-  model, todosV2, todosLoaded, reorganize,
+  model, todosV2, todosLoaded, reorganize, bulk,
 }: {
   model: ReturnType<typeof useTodoList>;
   todosV2: boolean;
   todosLoaded: boolean;
   reorganize: Pick<ReturnType<typeof useTodoReorganize>, "reorganizeMode" | "toggleReorganizeMode">;
+  /** Selecting several to-dos (2026-12-01): its Select sits after the grouping. */
+  bulk?: TodoBulk;
 }) {
   const {
     requestMode, search, setSearch, listFilter, listSort, filterCounts, chooseFilter, chooseSort,
     effectiveKindFilter, setKindFilter, grouping, chosenGrouping, setGrouping, byDirection, directionPending, byRequest,
   } = model;
   const { reorganizeMode, toggleReorganizeMode } = reorganize;
+  const showDirection = byDirection || directionPending;
+  const showRequest = byRequest || (chosenGrouping === "request" && !todosLoaded);
+  const chooseGrouping = (next: TodoGrouping) => {
+    setPref(GROUPING_KEY, next);
+    setGrouping(next);
+  };
 
   return todosV2 ? (
     <div className="flex flex-col gap-1.5 px-2.5 py-2" data-testid="todos-v2-toolbar">
@@ -104,14 +113,17 @@ export function TodoListToolbar({
         <div className={cx("flex shrink-0 items-center", !requestMode && "ml-auto")}>
           <TodoGroupingMenu
             grouping={grouping}
-            showDirection={byDirection || directionPending}
-            showRequest={byRequest || (chosenGrouping === "request" && !todosLoaded)}
-            onChange={(next) => {
-              setPref(GROUPING_KEY, next);
-              setGrouping(next);
-            }}
+            options={[
+              { v: "status", label: t("todos.grouping_v2_status") },
+              ...(showDirection ? [{ v: "direction" as const, label: t("todos.grouping_v2_direction") }] : []),
+              { v: "folder", label: t("todos.grouping_v2_folder") },
+              ...(showRequest ? [{ v: "request" as const, label: t("todos.grouping_v2_request") }] : []),
+            ]}
+            icon
+            onChange={chooseGrouping}
           />
         </div>
+        {bulk && !requestMode && <BulkModeButton bulk={bulk} />}
       </div>
     </div>
   ) : (
@@ -125,45 +137,39 @@ export function TodoListToolbar({
           <TodoListControls filter={listFilter} sort={listSort} counts={filterCounts} todosV2={todosV2} onFilter={chooseFilter} onSort={chooseSort} />
         </>
       )}
-      <Segmented
-        label={t("todos.grouping_label")}
-        value={grouping}
-        options={[
-          { v: "status", label: t("todos.grouping_status") },
-          { v: "folder", label: t("todos.grouping_folder") },
-          ...(byDirection || directionPending ? [{ v: "direction" as const, label: t("todos.grouping_direction") }] : []),
-          ...(byRequest || chosenGrouping === "request" && !todosLoaded ? [{ v: "request" as const, label: t("todos.grouping_request") }] : []),
-        ]}
-        onChange={(next) => {
-          setPref(GROUPING_KEY, next);
-          setGrouping(next);
-        }}
-        compact
-      />
+      {/* one button naming the grouping, its menu the same choices (D-5) */}
+      <div className={cx("flex shrink-0 items-center", requestMode && "ml-auto")}>
+        <TodoGroupingMenu
+          grouping={grouping}
+          options={[
+            { v: "status", label: t("todos.grouping_status") },
+            { v: "folder", label: t("todos.grouping_folder") },
+            ...(showDirection ? [{ v: "direction" as const, label: t("todos.grouping_direction") }] : []),
+            ...(showRequest ? [{ v: "request" as const, label: t("todos.grouping_request") }] : []),
+          ]}
+          onChange={chooseGrouping}
+        />
+      </div>
+      {bulk && !requestMode && <BulkModeButton bulk={bulk} />}
     </div>
   );
 }
 
-/** Labeled grouping picker pill for the todos_v2 toolbar (#14830, #16939). */
+/** The grouping as one labeled button whose menu picks another (#14830, #16939; the default list's since D-5): `options`
+ *  in the menu's order, `icon` a mark of the grouping before its name (todos_v2). */
 function TodoGroupingMenu({
   grouping,
-  showDirection,
-  showRequest,
+  options,
+  icon = false,
   onChange,
 }: {
   grouping: TodoGrouping;
-  showDirection: boolean;
-  showRequest: boolean;
+  options: readonly { v: TodoGrouping; label: string }[];
+  icon?: boolean;
   onChange: (g: TodoGrouping) => void;
 }) {
   const menu = useMenu();
-  const options: { v: TodoGrouping; label: string }[] = [
-    { v: "status", label: t("todos.grouping_v2_status") },
-    ...(showDirection ? [{ v: "direction" as const, label: t("todos.grouping_v2_direction") }] : []),
-    { v: "folder", label: t("todos.grouping_v2_folder") },
-    ...(showRequest ? [{ v: "request" as const, label: t("todos.grouping_v2_request") }] : []),
-  ];
-  const activeLabel = options.find((o) => o.v === grouping)?.label ?? t("todos.grouping_v2_status");
+  const activeLabel = options.find((o) => o.v === grouping)?.label ?? options[0]?.label;
   const items: MenuItem[] = [
     { key: "grouping-heading", label: t("todos.grouping_label"), heading: true, onSelect: () => {} },
     ...options.map((o): MenuItem => ({
@@ -191,12 +197,14 @@ function TodoGroupingMenu({
               : "text-ink-2 hover:bg-hover hover:text-ink",
           )}
         >
-          <Icon
-            name={grouping === "direction" ? "target" : grouping === "folder" ? "folder" : "list"}
-            size={12}
-            stroke={2}
-            className="shrink-0 text-ink-3"
-          />
+          {icon && (
+            <Icon
+              name={grouping === "direction" ? "target" : grouping === "folder" ? "folder" : "list"}
+              size={12}
+              stroke={2}
+              className="shrink-0 text-ink-3"
+            />
+          )}
           <span data-testid="todos-grouping-label">{activeLabel}</span>
           <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-60" />
         </button>

@@ -29,6 +29,8 @@ export interface HubDevelopmentProgress {
 }
 
 export interface HubUpdateStatus {
+  /** The hub process (#19084): when it started and how many errors it logged in the last `errors_hours` hours. Absent from an older hub. */
+  process?: { started_at: string; errors: number; errors_hours: number };
   can_cancel?: boolean;
   cancelling?: boolean;
   supports_preview?: boolean;

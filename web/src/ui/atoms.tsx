@@ -839,9 +839,11 @@ function MenuPanel({
       {more.up && <div aria-hidden data-menu-more="up" className="pointer-events-none sticky top-0 z-20 -mb-6 h-6 bg-linear-to-b from-surface to-transparent" />}
       {header && <div className={cx("px-2 pt-1.5 pb-1 text-[10.5px] font-medium tracking-[0.06em] text-ink-3", !headerAsWritten && "uppercase")}>{header}</div>}
       <div className="relative">
+        {/* the highlight and the rows: the menu's 14 px corner less its 4 px padding (10 px), so a lit end row's
+            corners run parallel to the menu's */}
         <span
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 rounded-[6px] bg-hover"
+          className="pointer-events-none absolute inset-x-0 rounded-[10px] bg-hover"
           style={{ top: box?.top ?? 0, height: box?.height ?? 0, opacity: box ? 1 : 0, transition: `top 200ms ${EASE}, height 200ms ${EASE}, opacity 120ms ease` }}
         />
         {loading && (
@@ -929,7 +931,7 @@ function MenuRow({ item: it, asking, working, refCb, onHover, onChoose }: { item
       onMouseEnter={onHover}
       onClick={onChoose}
       className={cx(
-        "relative z-10 flex w-full items-center gap-2 rounded-[6px] px-2 pointer-coarse:min-h-11 text-left text-[12.5px] disabled:opacity-40",
+        "relative z-10 flex w-full items-center gap-2 rounded-[10px] px-2 pointer-coarse:min-h-11 text-left text-[12.5px] disabled:opacity-40",
         it.wrap || detail ? "min-h-8 py-1.5" : "h-8",
         it.danger ? "text-red" : "text-ink",
         asking && "bg-red-tint font-medium",

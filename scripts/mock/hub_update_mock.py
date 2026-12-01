@@ -29,7 +29,9 @@ def hub_update_state():
                   "notes": "会话列表改成增量推送，更省电；灵动岛偶尔不更新的问题修好了。", "newer": True, "bad": False}
         HUB_UPDATE.update({"version": "v0.3.0-12-gabc1234-202611021500", "build": 202611021500, "channel": "release",
                            "can_update": True, "latest": latest, "state": "available", "busy": [], "auto": False,
-                           "auto_notice": False, "last_check": ago(minutes=20), "confirmed": True})
+                           "auto_notice": False, "last_check": ago(minutes=20), "confirmed": True,
+                           # the hub process (#19084): when it started and its errors of the last 24 hours
+                           "process": {"started_at": ago(minutes=2 * 24 * 60 + 190), "errors": 3, "errors_hours": 24}})
         if HUB_UPDATE_MODE == "beta":
             HUB_UPDATE.update(source="beta", version="0.6.2", latest={"version": "0.7.0-beta.1", "build": 202611171300,
                                                                      "newer": True, "bad": False})

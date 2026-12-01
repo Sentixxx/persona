@@ -20,6 +20,7 @@ vi.mock("../lib/drafts", async (load) => {
     },
   };
 });
+import { t } from "../i18n";
 import { getState, refresh, reset, upsertSession } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
@@ -66,6 +67,14 @@ async function renderTree() {
   await act(() => refresh());
   act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
+  // every pane is idle, so By machine lists the workspace under Idle spaces, folded for each visit: open it (the visit
+  // keeps it open for the next test)
+  const idle = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => b.textContent?.includes(t("sidebar.idle_spaces", { count: 1 })));
+  expect(idle).toBeDefined();
+  if (idle!.getAttribute("aria-expanded") === "false") {
+    act(() => idle!.click());
+    await flush();
+  }
   expect(leadRow()).toBeTruthy();
 }
 

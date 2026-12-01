@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import { clock } from "../../../lib/format";
@@ -29,15 +29,19 @@ import { DetailAuditDisclosure } from "./TodoDetailAudit";
  * Only the first five show at first, with Show all under them; the header's fold-all button folds the list away and
  * opens it whole (#6447, `shownDecisions`). Nothing is stored: each to-do opens with the first five, and one just
  * recorded or revised shows the whole list so it is in view.
+ * With `emptyAs` (the classic page, D-6), a to-do with none draws no section: `emptyAs` gets Add decision's action (its
+ * "+" chip) once the hub has answered, and the section is drawn as above from the first one on.
  */
 export function DecisionsSection({
   todo,
   lookup,
   defaultCollapsed = false,
+  emptyAs,
 }: {
   todo: Todo;
   lookup: ReturnType<typeof makeSessionLookup>;
   defaultCollapsed?: boolean;
+  emptyAs?: (add: () => void) => ReactNode;
 }) {
   const [all, setAll] = useState<TodoDecision[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -233,6 +237,15 @@ export function DecisionsSection({
       />
     </>
   );
+
+  if (emptyAs && !defaultCollapsed && !failed && (all === null || all.length === 0)) {
+    return (
+      <>
+        {all !== null && emptyAs(() => setForm({}))}
+        {overlays}
+      </>
+    );
+  }
 
   if (defaultCollapsed) {
     return (

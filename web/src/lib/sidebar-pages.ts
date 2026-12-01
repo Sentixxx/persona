@@ -184,6 +184,15 @@ export function setPageShown(k: string, on: boolean) {
   save({ ...p, shown: on ? [...p.shown.filter((x) => x !== k), k] : p.shown.filter((x) => x !== k), hidden: on ? p.hidden.filter((x) => x !== k) : [...p.hidden.filter((x) => x !== k), k] });
 }
 
+/** A page the user has just turned on in Settings (Messages, Starred, the workflow board, a feature module's page)
+ *  goes in the list on top, where they see it, unless they already put it somewhere (under More or in a group):
+ *  their own placement wins (the owner, 2026-12-01). */
+export function showTurnedOnPage(k: string) {
+  const p = getSidebarPrefs();
+  if (p.shown.includes(k) || p.hidden.includes(k) || p.assign?.[k] !== undefined) return;
+  setPageShown(k, true);
+}
+
 /** The whole order, as the settings list now has it. */
 export function setPageOrder(keys: readonly string[]) {
   save({ ...getSidebarPrefs(), order: [...keys] });
@@ -244,6 +253,15 @@ export function removePageGroup(id: string) {
   const p = getSidebarPrefs();
   const assign = Object.fromEntries(Object.entries(p.assign ?? {}).filter(([, g]) => g !== id));
   save({ ...p, groups: (p.groups ?? []).filter((g) => g.id !== id), assign, removed: id.startsWith("u:") ? p.removed : [...(p.removed ?? []).filter((g) => g !== id), id] });
+}
+
+/** Takes page `k` out of the group it was moved to, back where the default puts it. */
+export function clearPageGroup(k: string) {
+  const p = getSidebarPrefs();
+  if (p.assign?.[k] === undefined) return;
+  const assign = { ...p.assign };
+  delete assign[k];
+  save({ ...p, assign });
 }
 
 /** Moves page `k` into group `id` ("" Pages). */

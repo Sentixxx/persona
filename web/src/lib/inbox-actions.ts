@@ -7,8 +7,8 @@ import { itemHeaders, otherManager } from "./manager-choice";
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 
-/** When a to-do made from a row is due: an hour from now, today (all day), a moment, or never. */
-export type DueChoice = { kind: "hour" } | { kind: "today" } | { kind: "at"; at: Date } | { kind: "none" };
+/** When a to-do made from a row is due: an hour from now, today or tomorrow (all day), a moment, or never. */
+export type DueChoice = { kind: "hour" } | { kind: "today" } | { kind: "tomorrow" } | { kind: "at"; at: Date } | { kind: "none" };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -24,6 +24,8 @@ export function dueBody(c: DueChoice, now = new Date()): { due_at?: string; due_
       return { due_at: new Date(now.getTime() + 3600_000).toISOString() };
     case "today":
       return { due_date: localDay(now) };
+    case "tomorrow":
+      return { due_date: localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)) };
     case "at":
       return { due_at: c.at.toISOString() };
     default:

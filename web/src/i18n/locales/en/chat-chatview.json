@@ -25,6 +25,7 @@
   "waiting_for_hub": "Waiting for the hub to come back",
   "view_only": "This session is view-only",
   "ask_placeholder": "What can {name} do for you today?",
+  "reply_placeholder": "Reply to {name}…",
   "resume_placeholder": "Sending a message resumes this session on the computer…",
   "agent_placeholder": "What shall we work on today?",
   "queue_placeholder": "Add more (queued until it finishes)",

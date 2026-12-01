@@ -696,7 +696,7 @@ function PickButton({ onClick, label, title, children }: { onClick: () => void; 
       type="button"
       title={title}
       onClick={onClick}
-      className="flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-[12px] font-medium whitespace-nowrap transition-colors hover:bg-tooltip-border"
+      className="flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[12px] font-medium whitespace-nowrap transition-colors hover:bg-tooltip-border"
     >
       {children}
       {label}

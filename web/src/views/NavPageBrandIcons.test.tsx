@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Monochrome alpha-mask template nav icons across all nav_page surfaces (#18267):
-// desktop expanded Sidebar (PageGroup + MorePages), collapsed SidebarRail + More menu,
+// desktop expanded Sidebar (the page list's rows, its More fold included), collapsed SidebarRail + More menu,
 // mobile NavGrid + More menu, ExtensionNavPage top bar, Settings › Sidebar pages, and ⌘K Palette.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -248,6 +248,8 @@ describe("nav_page monochrome template nav icons (#18267)", () => {
   });
 
   it("renders monochrome mask-image glyph in desktop Sidebar inheriting Monochrome and Colored icon_color, with zero <img> tags", async () => {
+    // the extensions' pages wait under the page list's More: opened, so their rows are drawn
+    localStorage.setItem("fold:pages:more", "0");
     // 1. Monochrome mode (default)
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     const brandRow = linkByLabel("Brand Home");
@@ -357,7 +359,7 @@ describe("nav_page monochrome template nav icons (#18267)", () => {
     expect(iconFetches).not.toContain(LEGACY_COLOR_ICON);
   });
 
-  it("renders monochrome template icons inside desktop Sidebar expanded MorePages when hidden extension page is active", async () => {
+  it("renders monochrome template icons under the desktop Sidebar's More when the put-away extension page is active", async () => {
     state.places = [
       ...defaultPlaces(),
       {
@@ -376,11 +378,16 @@ describe("nav_page monochrome template nav icons (#18267)", () => {
         <Sidebar route={{ name: "extension", extension: "example-hidden", ui: "more" }} onSearch={() => {}} onNewAgent={() => {}} />,
       ),
     );
-    const hiddenGlyph = await waitForEl(
-      () => linkByLabel("Hidden Template")?.querySelector<HTMLElement>("[data-nav-template-icon]") ?? null,
-    );
+    await flush();
+    // a page put away waits under the page list's More (folded unless opened), which opens while the page is open
+    const more = () => host.querySelector<HTMLElement>('[data-page-list] [data-page-group="more"]');
+    expect(more()!.querySelector(":scope > button[aria-expanded]")!.getAttribute("aria-expanded")).toBe("true");
+    const hiddenRow = () => [...(more()?.querySelectorAll<HTMLAnchorElement>("a") ?? [])].find((el) => el.textContent?.includes("Hidden Template")) ?? null;
+    const hiddenGlyph = await waitForEl(() => hiddenRow()?.querySelector<HTMLElement>("[data-nav-template-icon]") ?? null);
     expectTemplateGlyph(hiddenGlyph, 15);
-    expect(linkByLabel("Hidden Template").querySelector("img")).toBeNull();
+    expect(hiddenRow()!.querySelector("img")).toBeNull();
+    // the open page's row is the current one
+    expect(hiddenRow()!.getAttribute("aria-current")).toBe("page");
   });
 
   it("renders monochrome template icons in collapsed SidebarRail, mobile NavGrid, and their More overflow menu", async () => {
@@ -399,6 +406,10 @@ describe("nav_page monochrome template nav icons (#18267)", () => {
       },
     ];
     setPageShown("p:example-hidden/more", false);
+    // two placed in the list, so the rail draws them as icons; the others wait behind the rail's More (the list's More
+    // is folded)
+    setPageShown("p:example-brand/home", true);
+    setPageShown("p:example-plain/notes", true);
 
     // 1. Collapsed SidebarRail + More menu
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
@@ -414,8 +425,8 @@ describe("nav_page monochrome template nav icons (#18267)", () => {
     // Plain extension keeps Colored style too
     expect(linkByLabel("Plain Notes").style.color).toBe("var(--hue-green)");
 
-    // Open More overflow menu from the rail
-    const railMoreBtn = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    // Open More overflow menu from the rail (the head's assistant menu is a menu button too, above the pages)
+    const railMoreBtn = host.querySelector<HTMLButtonElement>('nav button[aria-haspopup="menu"]')!;
     act(() => railMoreBtn.click());
     const menuGlyph = await waitForEl(() => {
       const menu = document.body.querySelector<HTMLElement>('[role="menu"]');
@@ -494,6 +505,8 @@ describe("nav_page monochrome template nav icons (#18267)", () => {
   });
 
   it("reuses the shared LRU cache across Sidebar, SidebarRail, and ExtensionNavPage with a single network fetch", async () => {
+    // the list's More opened, so the extension's page is a row of the sidebar and an icon on the rail
+    localStorage.setItem("fold:pages:more", "0");
     await act(async () => {
       root.render(
         <>

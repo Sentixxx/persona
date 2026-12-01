@@ -315,18 +315,24 @@ describe("the workflow mark", () => {
     expect(marks(renderToStaticMarkup(<SessionRow {...props} s={offline} />))).toBe(0);
   });
 
-  it("stays the same element while a workflow line comes and goes under the title: it does not fade in again", () => {
+  it("stays the same element through a workflow's start and end and while a line comes and goes under the title: it does not fade in again", () => {
     const props = { k: "s:mac/s1", reg: () => () => {}, hover: () => {}, active: false, to: { name: "session", mid: "mac", sid: "s1" } as const, go: () => () => {} };
     const on = { ...base, status: "working", state: "working" as const, ultracode: true };
     const flow = { ...on, workflows: [{ task_id: "w1", run_id: "r1", name: "audit", status: "running", running: true, phases: ["Audit"], phase: "Audit", phase_index: 1, agents_started: 2, agents_done: 0, agents_running: 2, started_at: new Date().toISOString(), agents: [] }] } as unknown as Session;
     render(<SessionRow {...props} s={on} />);
     const mark = host.querySelector("[data-ultracode-mark]");
     expect(mark).not.toBeNull();
+    // an Agent's row is one line: its workflow is in the hover card, not a line under the title
     render(<SessionRow {...props} s={flow} />);
-    expect(host.querySelector("[data-workflow-line]")).not.toBeNull();
+    expect(host.querySelector("[data-workflow-line]")).toBeNull();
+    expect(host.querySelector("[data-ultracode-mark]")).toBe(mark);
+    // what went wrong still takes a line under it (#17431): the mark stays put as it comes and goes
+    const at = new Date().toISOString();
+    render(<SessionRow {...props} s={{ ...on, undelivered: [{ id: "head", text: "a", at, state: "waiting", reason: "awaiting_receipt", deadline: at }] } as Session} />);
+    expect(host.querySelector("[data-undelivered-line]")).not.toBeNull();
     expect(host.querySelector("[data-ultracode-mark]")).toBe(mark);
     render(<SessionRow {...props} s={{ ...on, rev: 9 } as Session} />);
-    expect(host.querySelector("[data-workflow-line]")).toBeNull();
+    expect(host.querySelector("[data-undelivered-line]")).toBeNull();
     expect(host.querySelector("[data-ultracode-mark]")).toBe(mark);
   });
 });

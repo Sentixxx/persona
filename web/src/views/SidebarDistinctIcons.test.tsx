@@ -5,7 +5,8 @@
 // drew `clock`, the main chat and Overview both `home`. The glyphs are compared as drawn (the svg's markup), so two
 // icon names with the same paths count as one glyph. The entries this issue changed, Overview and History, also draw no
 // glyph an extension's page can name: an extension may name any icon of the vocabulary for its nav_page. Every
-// History row, the sidebar's (in either place) and the phone's Agents page's, draws HISTORY_ICON.
+// History row, the sidebar's (in either place) and the phone's Agents page's, draws HISTORY_ICON. The pages used now and
+// then (Scheduled tasks, Knowledge, Machines, Settings) are rows of the head's assistant menu, so their glyphs are read there.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,6 +110,19 @@ function drawnGlyphs(names: Iterable<IconName>): Map<string, IconName> {
   return out;
 }
 
+/** The head's assistant menu, opened (its chunk loads on the first click): each row's text (its label, then any hint
+ *  such as Machines' "1/1") to the glyph it draws. */
+async function headMenuGlyphs(): Promise<Map<string, string | undefined>> {
+  act(() => host.querySelector<HTMLElement>("[data-assistant-switcher]")!.click());
+  await act(() => vi.dynamicImportSettled());
+  await flush();
+  const rows = [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')];
+  const out = new Map(rows.map((row) => [row.textContent ?? "", glyph(row)]));
+  act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await flush();
+  return out;
+}
+
 /** The entries that draw the same glyph, as groups of their names: none when every one has its own. */
 function clashes(entries: Record<string, string | undefined>) {
   const by = new Map<string, string[]>();
@@ -119,6 +133,7 @@ function clashes(entries: Record<string, string | undefined>) {
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("messages.home", "1"); // Messages shows in the sidebar once this browser turned it on
+  localStorage.setItem("fold:pages:more", "0"); // More open, so the pages waiting under it are drawn, in the list and on the rail
   reset();
   pages = [];
   FakeSocket.all = [];
@@ -149,7 +164,9 @@ describe("the sidebar's built-in entries (#16282)", () => {
       [t("sidebar.all_chats")]: glyph(linkTo(href({ name: "history" }))),
       [t("sidebar.new_chat")]: glyph(linkTo(href({ name: "persona-new" }))),
     };
-    for (const p of pages) entries[`${p.label} (${p.k})`] = glyph(linkTo(href(p.to), undefined));
+    const inMenu = await headMenuGlyphs();
+    const menuGlyph = (label: string) => [...inMenu].find(([text]) => text.startsWith(label))?.[1];
+    for (const p of pages) entries[`${p.label} (${p.k})`] = glyph(linkTo(href(p.to), undefined)) ?? menuGlyph(p.label);
     // every entry is drawn with an icon, so a missing row cannot pass as distinct
     expect(Object.entries(entries).filter(([, g]) => !g).map(([name]) => name)).toEqual([]);
     expect(clashes(entries)).toEqual([]);
@@ -182,10 +199,15 @@ describe("the sidebar's built-in entries (#16282)", () => {
 
   it("draw pairwise distinct icons on the folded rail", async () => {
     await render([], <SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />);
-    const entries = Object.fromEntries([...host.querySelectorAll<HTMLAnchorElement>("nav a")]
+    // the main chat, New chat and the list's pages as icons (More's too, open), the head's menu holding the others
+    const entries: Record<string, string | undefined> = Object.fromEntries([...host.querySelectorAll<HTMLAnchorElement>("a")]
       .filter((a) => a.querySelector("svg"))
       .map((a) => [a.getAttribute("aria-label") ?? a.getAttribute("href"), glyph(a)]));
-    expect(Object.keys(entries)).toEqual(expect.arrayContaining(pages.map((p) => expect.stringContaining(p.label))));
+    for (const [text, g] of await headMenuGlyphs()) {
+      const page = pages.find((p) => text.startsWith(p.label));
+      if (page) entries[page.label] = g;
+    }
+    expect(Object.keys(entries)).toEqual(expect.arrayContaining([t("sidebar.main_chat"), t("sidebar.new_chat"), ...pages.map((p) => expect.stringContaining(p.label))]));
     expect(clashes(entries)).toEqual([]);
   });
 });

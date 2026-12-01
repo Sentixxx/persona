@@ -54,7 +54,7 @@ def features():
     base = ["error_codes", "client_hello", "heartbeat", "app_ping", "client_msg_id", "send_refusals",
             "screen_dialog", "resumable_interactions", "secret_prompts", "request_id", "file_upload", "upload_attachment",
             "tls", "endpoints", "connectors", "lark_attachments", "file_stream", "file_thumb", "git_blob", "task_push", "task_inbox",
-            "machine_rename"] + ([] if os.environ.get("MOCK_MANAGERS") == "0" else ["sessions_manager"]) + (["git_write"] if os.environ.get("MOCK_GIT_WRITE") and os.environ.get("MOCK_GIT_WRITE_FEATURE") != "0" else []) + (["git_review"] if os.environ.get("MOCK_REVIEW") else []) + (["session_review"] if os.environ.get("MOCK_AGENT_REVIEW") else []) + (["terminal_stream"] if TERMINAL_STREAM else []) + (
+            "machine_rename"] + ([] if os.environ.get("MOCK_TOKENS") == "none" else ["usage_day"]) + ["kb_stats", "sessions_space_order"] + ([] if os.environ.get("MOCK_MANAGERS") == "0" else ["sessions_manager"]) + (["git_write"] if os.environ.get("MOCK_GIT_WRITE") and os.environ.get("MOCK_GIT_WRITE_FEATURE") != "0" else []) + (["git_review"] if os.environ.get("MOCK_REVIEW") else []) + (["session_review"] if os.environ.get("MOCK_AGENT_REVIEW") else []) + (["terminal_stream"] if TERMINAL_STREAM else []) + (
                 ["terminal_control", "terminal_scroll", "terminal_click", "terminal_mouse"] if TERMINAL_CONTROL else []) + (
                 ["terminal_panes", "pane_new_space"] if os.environ.get("MOCK_TERMINAL_PANES") else []) + (["herdr_client"] + ([] if os.environ.get("MOCK_TERMINAL_FULL_NOFOCUS") else ["herdr_focus"]) if TERMINAL_FULL else []) + (
                 ["assistant_compact", "assistant_main_new", "assistant_main_clear"] if os.environ.get("MOCK_MAIN_ACTIONS") == "1" else []) + (
@@ -3309,6 +3309,27 @@ if os.environ.get("MOCK_TODO_BADGE") == "1":
                     agents=[_badge_agent(2, "设置页深色配色", "在核对深色模式下的对比度。")]),
         _badge_todo("tb_errand", "给家里的 NAS 换硬盘", 90),
     ]
+
+# MOCK_TODO_FOLLOW=1 (Overview's To follow up, 2026-12-01 feedback): the default to-dos plus open ones overdue for weeks
+# (counted apart, not listed), this week's overdue ones (at most three listed, the latest first), two of one title in
+# different projects (the owner's own data: both listed, told apart by their project) and one due in two days.
+if os.environ.get("MOCK_TODO_FOLLOW") == "1":
+    def _follow_todo(tid, title, due_in, made_days, **kw):
+        t = {"id": tid, "title": title, "notes": "", "done_at": None, "created_at": ago(days=made_days), "updated_at": ago(days=made_days),
+             "origin": "", "spaces": [], "agents": [], "priority": "", "due_date": (NOW + timedelta(days=due_in)).date().isoformat()}
+        t.update(kw)
+        return t
+
+    TODOS_INIT.extend([  # i18n-ignore: mock data
+        _follow_todo("tf_old1", "交上个月的报销单", -16, 30),
+        _follow_todo("tf_old2", "回复审稿意见", -14, 25),
+        _follow_todo("tf_old3", "续费域名", -10, 20),
+        _follow_todo("tf_mail1", "Outlook 邮件", -1, 3, project="thesis"),
+        _follow_todo("tf_mail2", "Outlook 邮件", -2, 4, project="lab-admin"),
+        _follow_todo("tf_week", "整理组会纪要", -5, 8),
+        _follow_todo("tf_week2", "交实验记录", -6, 9),
+        _follow_todo("tf_soon", "准备周四的分享", 2, 2),
+    ])
 
 # MOCK_TODO_STEPS=1 (#11858, docs/web/web.md "A to-do's steps"): only these to-dos, each with the `view` a hub with the
 # To-dos view sends, as far as the row's steps go (`view.steps`). A goal whose three steps are all closed with nothing
@@ -13038,10 +13059,51 @@ def inbox_done_days(query):
 
 def inbox_for(query):
     """The list as the hub gives it: connectors' items only with ?sources=all."""
-    if MOCK_INBOX_SHOWCASE:
+    if MOCK_INBOX_SHOWCASE:  # the shared showcase as written (spec/fixtures), nothing added
         return copy.deepcopy(INBOX)
     all_sources = (query.get("sources") or [""])[0] == "all"
-    return [dict({k: v for k, v in x.items() if k != "context"}, version=inbox_version(x)) for x in INBOX if all_sources or "connector" not in x]
+    return [inbox_offers(dict({k: v for k, v in x.items() if k != "context"}, version=inbox_version(x))) for x in INBOX if all_sources or "connector" not in x]
+
+
+# What an item offers (#19151, docs/protocol/protocol.md "Item offers"; assistant/inboxoffer): can_reply / can_draft on every
+# listed item, and on its page (GET /api/v1/inbox/{id}) `handoff`: the one-tap asks in the request's language and the three
+# Agents that changed last and can take it (live, on a computer that is online), with how many more. A rough copy of the
+# manager's rules. MOCK_INBOX_OFFERS=old: a manager from before them, which sends none of these.
+INBOX_OFFERS_OLD = os.environ.get("MOCK_INBOX_OFFERS") == "old"
+HANDOFF_PRESET_WORDS = {  # server/internal/i18n/locales/*/assistant-inbox_handoff.json
+    "zh-Hans": [("summarize", "总结并建议回复", "总结一下，告诉我要做什么，给出建议的回复"), ("background", "查背景", "查清楚背景再告诉我"),
+                ("handle", "帮我处理", "直接帮我处理，回复前先问我")],
+    "en": [("summarize", "Summarize & suggest reply", "Summarize it, tell me what to do, and suggest a reply"),
+           ("background", "Look into it", "Look into the background, then tell me"), ("handle", "Handle it", "Handle it for me, but ask before replying")],
+    "ja": [("summarize", "要約して返信案", "要約して、やるべきことと返信案を教えてください"), ("background", "背景を調べる", "背景を調べてから教えてください"),
+           ("handle", "代わりに対応", "代わりに対応してください。返信前に確認してください")],
+}
+
+
+def inbox_offers(x):
+    """can_reply: a way back to its source; can_draft: that, open, and no suggested reply waiting."""
+    if INBOX_OFFERS_OLD or not isinstance(x, dict): return x
+    c, s = x.get("connector") or {}, x.get("suggestion") or {}
+    reply = bool(x.get("lark") or x.get("mail") or x.get("doc") or x.get("moment") or c.get("can_reply"))
+    waiting = s.get("kind") == "reply" and not s.get("handback")
+    return dict(x, can_reply=reply, can_draft=reply and not x.get("done_at") and not waiting)
+
+
+def inbox_handoff_offers(lang):
+    agents = [r for r in all_sessions() if not r.get("assistant") and not r.get("archived") and machine_online(r["machine_id"])
+              and r.get("status") != "offline" and r.get("state") != "offline"]
+    agents.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+    names = {m["id"]: m.get("name") or m["id"] for m in MACHINES}
+    targets = [{"machine_id": r["machine_id"], "session_id": r["session_id"], "title": r.get("title") or os.path.basename((r.get("cwd") or "").rstrip("/")),
+                "machine": names.get(r["machine_id"], r["machine_id"]), "active_at": r.get("updated_at") or ago()} for r in agents[:3]]
+    return {"presets": [{"id": i, "title": title, "ask": ask} for i, title, ask in HANDOFF_PRESET_WORDS[lang]],
+            "targets": targets, "more": max(0, len(agents) - 3)}
+
+
+def inbox_page(x, lang):
+    """GET /api/v1/inbox/{id}: the item with its offers and, from a manager that sends them, its hand-off."""
+    out = inbox_offers(x)
+    return out if INBOX_OFFERS_OLD else dict(out, handoff=inbox_handoff_offers(lang))
 
 
 # New items waiting for triage (GET /api/v1/inbox `triage`, #1773; the hub's inbox_admit.go). Unset: no `triage` at all,
@@ -19610,7 +19672,8 @@ def paged_sessions(query):
             return {"error": "no such manager: %r" % named, "code": "no_manager"}, 404
         rows = [s for s in rows if s.get("manager") == named]
     if os.environ.get("MOCK_SESSIONS_LIST") != "1" or not (set(query) - {"manager", "include_hidden"}):
-        return {"sessions": rows}, 200
+        # the spaces' order (#19150) is asked for on its own too, by a client that lists the whole list
+        return ({"sessions": rows, "space_order": mock_space_order(all_sessions())} if query.get("with_space_order", [""])[0] == "1" else {"sessions": rows}), 200
     # The exact lookup (one session_id with its machine_id) answers a directory-hidden row too, as the hub's
     # (sessionlist Options.ID); every other read leaves hidden rows out unless include_hidden=1.
     exact = len(query.get("session_id", [])) == 1 and bool(query.get("machine_id", [""])[0])
@@ -19749,7 +19812,29 @@ def paged_sessions(query):
     result["added"] = [LIST_TUPLE(s) for s in selected if LIST_TUPLE(s) in created]
     if more:
         result["next_cursor"] = revision + ":" + str(offset + limit)
+    if query.get("with_space_order", [""])[0] == "1":  # the spaces' order (#19150), over every row, not the page
+        result["space_order"] = mock_space_order(all_sessions())
     return result, 200
+
+
+def mock_space_order(sessions):
+    """The Agents list's space order by the iPhone's rule (docs/protocol/agent-states.md "Space order"): a space by its most
+    urgent live Agent (needs you, unread, working, the rest; waiting in the background is the rest), then the newest."""
+    def level(s):
+        st = s.get("state")
+        return 0 if st == "needs_you" else 1 if st == "unread" else 2 if st == "working" and not s.get("background_waiting") else 3
+    spaces = {}
+    for s in sessions:
+        if s.get("state") == "offline" or s.get("assistant"):
+            continue
+        key = (s.get("machine_id", ""), s.get("space_id") or s.get("workspace_id") or "")
+        when = (s.get("state_since") if s.get("state") == "working" else None) or s.get("updated_at") or ""
+        got = spaces.setdefault(key, [9, ""])
+        got[0], got[1] = min(got[0], level(s)), max(got[1], when)
+    ordered = sorted(spaces.items(), key=lambda kv: kv[0][1])
+    ordered = sorted(ordered, key=lambda kv: kv[1][1], reverse=True)
+    ordered = sorted(ordered, key=lambda kv: kv[1][0])
+    return [{"machine_id": m, "id": i} for (m, i), _ in ordered]
 
 
 def find_items(sid):
@@ -27673,6 +27758,19 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/v1/usage/projects/detail":
             detail = usage_project_detail(q.get("key", [""])[0])
             return self.send_json({"usage": detail} if detail else {"error": "no such project"}, 200 if detail else 404)
+        if p == "/api/v1/usage/day":  # one day by computer and model (#19084): yesterday unless ?date=, out of the days above
+            days = usage_history_days(30)["days"]
+            want = q.get("date", [""])[0] or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+            day = next((d for d in days if d["date"] == want), {"date": want})
+            counts = {k: int(day.get(k, 0)) for k in ("in", "cache_write", "cache_read", "out", "req")}
+            split = lambda share: {k: int(v * share) for k, v in counts.items()}
+            return self.send_json({"usage": {"date": want, "zone": "Asia/Shanghai", "stored": True, "total": counts,
+                                             "machines": [{"key": "studio", "name": "Mac Studio", "tokens": split(.62)}, {"key": "server", "name": "服务器", "tokens": split(.38)}],
+                                             "models": [{"key": "claude-opus-5-5", "tokens": split(.71)}, {"key": "gpt-5.5", "tokens": split(.24)}, {"key": "claude-haiku-5-5", "tokens": split(.05)}]}})
+        if p == "/api/v1/kb/stats":  # the knowledge base's size (#19084)
+            return self.send_json({"entries": {"projects": 12, "topics": 4, "chats": 230, "people": 85, "docs": 40, "meetings": 18, "events": 9, "recordings": 6, "total": 404},
+                                   "disk": {"bytes": 734003200, "index_bytes": 155189248, "measured_at": datetime.now(timezone.utc).isoformat()},
+                                   "search_index": {"ready": True, "updated_at": (datetime.now(timezone.utc) - timedelta(minutes=42)).isoformat()}})
         if p == "/api/v1/usage/days":  # the token calendar's days (#9480, #9506); MOCK_TOKENS=empty has no usage
             return self.send_json({"usage": usage_history_days(int(q.get("days", ["140"])[0]))})
         if p == "/api/v1/usage/hours":
@@ -28208,7 +28306,7 @@ class H(BaseHTTPRequestHandler):
                 x = next((x for x in INBOX if x["id"] == iid), None)
                 if x is not None: return self.send_json(x)
             for x in INBOX + INBOX_HISTORY:  # an item done long ago: the history's (#2200)
-                if x["id"] == iid: return self.send_json(dict(x, context=x.get("context") or x["preview"]))
+                if x["id"] == iid: return self.send_json(inbox_page(dict(x, context=x.get("context") or x["preview"]), cron_lang(self.headers.get("Accept-Language"))))
         if p.startswith("/api/v1/mail/messages/") and p.count("/") == 6:  # …/{aid}/{uid}
             uid = int(p.rsplit("/", 1)[1]) if p.rsplit("/", 1)[1].isdigit() else -1
             if uid in MAIL_MESSAGES: return self.send_json({"message": MAIL_MESSAGES[uid]})

@@ -338,9 +338,12 @@ export function SearchableSelect<T = string>({
 
   rowRefs.current.length = rows.length;
 
+  // in the popover the field and the rows sit 8 px inside its 14 px corner, so theirs is 6 px (concentric); the sheet's
+  // padding is wider than its corner, so there they keep the controls' radius
+  const innerRadius = sheet ? "rounded-control" : "rounded-chip";
   const pickerBody = (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <label className={cx("flex h-8 shrink-0 items-center gap-2 rounded-control bg-inset px-2.5 shadow-hairline", SEARCH_FOCUS)}>
+      <label className={cx("flex h-8 shrink-0 items-center gap-2 bg-inset px-2.5 shadow-hairline", innerRadius, SEARCH_FOCUS)}>
         <Icon name="search" size={13} stroke={2} className="shrink-0 text-ink-3" />
         <input
           ref={searchInputRef}
@@ -396,7 +399,8 @@ export function SearchableSelect<T = string>({
               onMouseEnter={() => setActiveIndex(i)}
               onClick={() => selectRow(row)}
               className={cx(
-                "flex min-h-9 w-full shrink-0 items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-meta whitespace-nowrap transition-colors pointer-coarse:min-h-11",
+                "flex min-h-9 w-full shrink-0 items-center gap-2 px-2.5 py-1.5 text-left text-meta whitespace-nowrap transition-colors pointer-coarse:min-h-11",
+                innerRadius,
                 selected
                   ? active
                     ? "bg-accent-tint font-medium text-accent-ink shadow-[inset_0_0_0_1px_var(--accent)]"

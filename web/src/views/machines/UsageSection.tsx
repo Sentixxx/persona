@@ -136,7 +136,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
           aria-checked={range === k}
           onClick={() => (setRange(k), setHover(null))}
           className={cx(
-            "flex h-7 items-center whitespace-nowrap rounded-[7px] px-2.5 text-[12px] transition-[background-color,color] duration-150",
+            "flex h-7 items-center whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition-[background-color,color] duration-150",
             range === k ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
           )}
         >

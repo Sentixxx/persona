@@ -217,7 +217,7 @@ describe("what the exchange cost, after the time", () => {
     wait(10);
     expect(card()?.dataset.usageCard).toBe("hover");
     expect(card()?.getAttribute("role")).toBe("dialog");
-    expect(cardLines()).toEqual(["本轮明细", "本轮 token 价值：$0.35", "Tokens：共 1.21M · 输入 2 · 输出 3.4K", "缓存拆分：读取 1.2M · 写入 9K · 命中率 99.3%", "耗时 1m 5s", "模型：Opus 5.5"]);
+    expect(cardLines()).toEqual(["本轮明细", "本轮 token 价值：$0.35", "Tokens：共 1.21M · 输入 2 · 输出 3.4K", "缓存拆分：读取 1.2M · 写入 9K · 命中率 99.3%", "耗时 1 分 5 秒", "模型：Opus 5.5"]);
     // the pointer crosses to the card and stays: open; it leaves the card: gone 220 ms later
     pointer("pointerout", usageText()!);
     pointer("pointerover", card()!);

@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import type { ModelBinding } from "../lib/model-config";
 import { exactModelMatch, foldLauncherModels, type LauncherModelOption } from "../lib/launcher-model-binding";
-import { customModel, defaultDetail, defaultModel, LAUNCHER_DEFAULT_MODEL_ID, listedModel, modelDetail, modelName, modelRows, type AgentModel, type LauncherModels } from "../lib/launcher-models";
+import { customModel, defaultDetail, defaultModel, LAUNCHER_DEFAULT_MODEL_ID, listedModel, matches, modelDetail, modelName, modelRows, type AgentModel, type LauncherModels } from "../lib/launcher-models";
 import { cleanModelId } from "../lib/model-id";
 import { suggestModelId, typedModelProblem } from "../lib/model-id-input";
 import { Collapse, cx, IconButton, Spinner } from "./atoms";
@@ -57,10 +57,13 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
   // a model saved as a spelling the hub folded into another row (`opus` under the concrete model's id) is that row's
   const picked = model ? listedModel(options, model) : undefined;
   const unlisted = !picked && model ? model : ""; // "Models"' id from before, or one typed in
-  const { showDefault, rows } = modelRows(options, query, followed);
+  const { showDefault: matchedDefault, rows } = modelRows(options, query, followed);
+  const followLabel = defaultLabel || t("ui-modelpicker.default");
+  const showDefault = matchedDefault || (Boolean(defaultLabel && query.trim()) && matches([defaultLabel], query));
   const count = options.length + Number(options.length > 0 && !options.some((m) => m.id === LAUNCHER_DEFAULT_MODEL_ID));
   const own = rows.filter((m) => !m.custom);
   const remembered = rows.filter((m) => m.custom);
+  const isCurrentDefault = (m: AgentModel) => Boolean(m.default && m.id !== LAUNCHER_DEFAULT_MODEL_ID && !m.custom);
   const takesTyped = custom || typing;
   const queryId = cleanModelId(query);
   const exact = exactModelMatch(rows, queryId);
@@ -78,8 +81,10 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
     else if (rows[0]) onPick(rows[0].id);
     else if (typed) onPick(typed);
   };
-  const label = picked ? modelName(picked) : unlisted ? modelName({ id: unlisted }) : defaultLabel || t("ui-modelpicker.default");
+  const label = picked ? modelName(picked) : unlisted ? modelName({ id: unlisted }) : followLabel;
   const detail = picked ? (picked.variants ? model : picked.custom ? t("ui-modelpicker.typed") : modelDetail(picked)) : unlisted ? (typing ? t("ui-modelpicker.typed") : t("ui-modelpicker.not_in_list")) : locked ? (ownModel ?? "") : defaultDetail(all, followed);
+  const fallbackDescription = (picked ?? (locked ? undefined : defaultModel(all)))?.description;
+  const hasTriggerSecondary = Boolean((loading && !all.length) || (models.status === "error" && !unlisted && !typing) || detail || fallbackDescription);
   const otherLabel = all.some((m) => m.id !== LAUNCHER_DEFAULT_MODEL_ID && !m.custom) ? t("ui-modelpicker.other") : t("ui-modelpicker.enter_id");
   const typedRow = (m: AgentModel) => (
     <div key={m.id} className="flex items-center gap-0.5">
@@ -99,7 +104,7 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
         title={picked?.description ?? (picked || unlisted ? undefined : defaultModel(all)?.description)}
         className="flex h-9 w-full items-center gap-2 rounded-control bg-inset px-3 text-left shadow-hairline outline-none transition-colors enabled:hover:bg-hover focus-visible:shadow-[0_0_0_1px_var(--line-strong)] disabled:cursor-not-allowed"
       >
-        <span className={cx("max-w-[60%] shrink-0 truncate text-[12.5px]", locked ? "text-ink-3" : "text-ink", unlisted && "font-mono")}>{label}</span>
+        <span className={cx("min-w-0 truncate text-[12.5px]", hasTriggerSecondary && "max-w-[60%]", locked ? "text-ink-3" : "text-ink", unlisted && "font-mono")}>{label}</span>
         {loading && !all.length ? (
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-ink-3"><Spinner size={10} /><span className="truncate">{t("ui-modelpicker.loading")}</span></span>
         ) : models.status === "error" && !unlisted && !typing ? (
@@ -107,7 +112,7 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
         ) : detail ? (
           <span className={cx("min-w-0 flex-1 truncate text-ink-3", unlisted ? "text-[11.5px]" : "font-mono text-[11px]")}>{detail}</span>
         ) : (
-          <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{(picked ?? (locked ? undefined : defaultModel(all)))?.description}</span>
+          <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{fallbackDescription}</span>
         )}
         <Icon name={locked ? "lock" : "chevron"} size={13} className={cx("shrink-0 text-ink-3 transition-transform duration-200", open && !locked && "rotate-180")} />
       </button>
@@ -145,11 +150,20 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
             )}
             <IconButton icon="retry" label={t("ui-modelpicker.reload")} size={24} iconSize={12} disabled={loading} onClick={onReload} />
           </div>
+          {/* the rows' 4 px corners: the box's 8 px less the list's 4 px padding (concentric) */}
           <div role="listbox" aria-label={t("ui-modelpicker.list_label")} className="max-h-[min(50vh,360px)] overflow-y-auto p-1">
-            {showDefault && <ModelRow name={defaultLabel || t("ui-modelpicker.default")} detail={defaultDetail(all, followed)} note={defaultModel(all)?.description} selected={!picked && !unlisted} onPick={() => onPick("")} />}
+            {showDefault && <ModelRow name={followLabel} detail={defaultDetail(all, followed)} note={defaultModel(all)?.description} selected={!picked && !unlisted} onPick={() => onPick("")} />}
             {unlisted && !query.trim() && <ModelRow name={modelName({ id: unlisted })} note={typing ? t("ui-modelpicker.typed") : t("ui-modelpicker.current_unlisted")} selected onPick={() => onPick(unlisted)} mono />}
             {own.map((m) => (
-              <ModelRow key={m.id} name={modelName(m)} detail={modelDetail(m)} note={m.description} selected={m === picked} onPick={() => onPick(m.id)} />
+              <ModelRow
+                key={m.id}
+                name={modelName(m)}
+                detail={modelDetail(m)}
+                note={m.description}
+                badge={isCurrentDefault(m) ? t("ui-modelpicker.current_default") : undefined}
+                selected={m === picked}
+                onPick={() => onPick(m.id)}
+              />
             ))}
             {remembered.length > 0 && (
               <div role="presentation" className="px-2 pt-2 pb-1 text-[10.5px] font-medium tracking-[0.06em] text-ink-3 uppercase">{t("ui-modelpicker.typed_before")}</div>
@@ -192,7 +206,7 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
                   type="button"
                   data-testid="model-picker-other"
                   onClick={() => setEntering(true)}
-                  className="flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[12.5px] text-ink-2 transition-colors hover:bg-hover hover:text-ink pointer-coarse:min-h-11"
+                  className="flex h-8 w-full items-center gap-2 rounded-[4px] px-2 text-left text-[12.5px] text-ink-2 transition-colors hover:bg-hover hover:text-ink pointer-coarse:min-h-11"
                 >
                   <Icon name="keyboard" size={13} className="shrink-0 text-ink-3" />
                   <span className="min-w-0 flex-1 truncate">{otherLabel}</span>
@@ -207,8 +221,9 @@ export function ModelPicker({ models, model, followed = {}, defaultLabel, ownMod
 }
 
 // A row of the list: the model's name, then the id / concrete model it stands for, or its description when the name
-// already says that (Codex's GPT-5.5-Mini).
-function ModelRow({ name, detail, note, selected, onPick, mono }: { name: string; detail?: string; note?: string; selected: boolean; onPick: () => void; mono?: boolean }) {
+// already says that (Codex's GPT-5.5-Mini), plus an optional restrained badge for the launcher's current default model.
+function ModelRow({ name, detail, note, badge, selected, onPick, mono }: { name: string; detail?: string; note?: string; badge?: string; selected: boolean; onPick: () => void; mono?: boolean }) {
+  const hasSecondary = Boolean(detail || note);
   return (
     <button
       type="button"
@@ -216,10 +231,21 @@ function ModelRow({ name, detail, note, selected, onPick, mono }: { name: string
       aria-selected={selected}
       onClick={onPick}
       title={note}
-      className={cx("flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left transition-colors", selected ? "bg-accent-tint" : "hover:bg-hover")}
+      className={cx("flex min-h-8 w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left outline-none transition-colors focus-visible:shadow-[0_0_0_1px_var(--line-strong)]", selected ? "bg-accent-tint" : "hover:bg-hover")}
     >
-      <span className={cx("max-w-[60%] shrink-0 truncate text-[12.5px]", selected ? "font-medium text-accent-ink" : "text-ink", mono && "font-mono")}>{name}</span>
-      {detail ? <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-3">{detail}</span> : <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{note}</span>}
+      <span className={cx("min-w-0 truncate text-[12.5px]", hasSecondary && "max-w-[60%]", selected ? "font-medium text-accent-ink" : "text-ink", mono && "font-mono")}>{name}</span>
+      {detail ? <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-3">{detail}</span> : note ? <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3">{note}</span> : <span className="min-w-0 flex-1" />}
+      {badge && (
+        <span
+          data-current-default-badge=""
+          className={cx(
+            "shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-submeta font-medium",
+            selected ? "bg-surface text-accent-ink" : "bg-inset text-ink-3 shadow-hairline",
+          )}
+        >
+          {badge}
+        </span>
+      )}
       {selected && <Icon name="check" size={13} stroke={2.5} className="shrink-0 text-accent-ink" />}
     </button>
   );

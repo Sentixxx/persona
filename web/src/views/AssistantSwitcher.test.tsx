@@ -76,7 +76,7 @@ const render = async (route: Parameters<typeof AssistantSwitcher>[0]["route"] = 
   act(() => root.render(<AssistantSwitcher phase="online" online={2} total={3} route={route} />));
   await flush();
 };
-const head = () => host.querySelector<HTMLElement>("[data-assistant-switcher], [data-assistant-title]")!;
+const head = () => host.querySelector<HTMLElement>("[data-assistant-switcher]")!;
 const open = async () => {
   await act(async () => head().click());
   await flush();
@@ -92,6 +92,19 @@ const expectDescribedStatus = (text: string) => {
   expect(line!.textContent).toBe(text);
 };
 const row = (name: string) => rows().find((r) => r.textContent?.includes(name))!;
+const radios = () => [...document.body.querySelectorAll<HTMLElement>("[role=menuitemradio]")];
+// One installed assistant: the head is still a menu, and its roster is that one row, checked and untagged.
+const expectOneRowRoster = (name: string) => {
+  expect(radios()).toHaveLength(1);
+  expect(radios()[0].textContent).toContain(name);
+  expect(radios()[0].getAttribute("aria-checked")).toBe("true");
+  expect(radios()[0].textContent).not.toContain("默认");
+  expect(rows().map((r) => r.textContent).filter((x) => x === "新建助手" || x === "管理助手…")).toEqual(["新建助手", "管理助手…"]);
+};
+const closeMenu = async () => {
+  await open();
+  expect(document.body.querySelector("[role=menu]")).toBeNull();
+};
 const choose = async (name: string) => {
   await act(async () => row(name).click());
   await flush();
@@ -225,21 +238,31 @@ describe("the sidebar's assistant switcher", () => {
     expect(document.body.textContent).toContain("mi_again");
   });
 
-  it("shows one assistant as a static title with no roster menu", async () => {
+  it("keeps the head a menu with one assistant: its one-row roster, then the pages, appearance and Disconnect", async () => {
     setRoster({ default: "assistant", managers: [ROSTER.managers[0]] });
     await render();
     expect(head().textContent).toContain("助手");
     expect(head().textContent).toContain("在线 · server");
-    expect(head().getAttribute("data-assistant-title")).toBe("assistant");
-    expect(head().hasAttribute("data-assistant-switcher")).toBe(false);
-    expect(head().hasAttribute("aria-haspopup")).toBe(false);
+    expect(host.querySelector("[data-assistant-title]")).toBeNull();
+    expect(head().tagName).toBe("BUTTON");
+    expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
+    expect(head().getAttribute("aria-haspopup")).toBe("menu");
+    expect(head().getAttribute("aria-expanded")).toBe("false");
+    expect(head().getAttribute("aria-label")).toBe("助手，切换助手");
     // The default assistant's head is the look's face, not the first-letter disc (#6401).
     expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
     expect(head().querySelector("svg")).not.toBeNull();
     expect(head().querySelector("[data-avatar-status=green]")).not.toBeNull();
     expect(head().querySelector("[data-avatar-waiting]")).toBeNull();
     await open();
-    expect(document.body.querySelector("[role=menu]")).toBeNull();
+    expect(head().getAttribute("aria-expanded")).toBe("true");
+    expect(menuHeader()).toBe("助手");
+    expectOneRowRoster("助手");
+    expect(rows().map((r) => r.textContent).slice(-5)).toEqual(["跟随系统", "浅色", "深色", "设置", "断开当前浏览器…"]);
+    // picking the current one again changes nothing
+    await choose("助手");
+    expect(shownManager()).toBe("assistant");
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("shows a renamed sole assistant's identity even when it is not built in and is offline", async () => {
@@ -248,26 +271,28 @@ describe("the sidebar's assistant switcher", () => {
     expect(head().textContent).toContain("Home helper");
     expect(head().textContent).toContain("离线");
     expect(head().textContent).not.toContain("Persona");
-    expect(head().getAttribute("data-assistant-title")).toBe("m-only");
+    expect(head().getAttribute("data-assistant-switcher")).toBe("m-only");
     // It is the roster's default, so its head is the look's face even with a custom name (#6401).
     expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
     expect(head().querySelector("svg")).not.toBeNull();
     expect(head().querySelector("[data-avatar-status=grey]")).not.toBeNull();
     await open();
-    expect(document.body.querySelector("[role=menu]")).toBeNull();
+    expectOneRowRoster("Home helper");
   });
 
-  it("stays static with one installed and one installing assistant", async () => {
+  it("counts one installed and one installing assistant as one: an untagged roster row plus the installing one", async () => {
     setRoster({ default: "assistant", managers: [ROSTER.managers[0], ROSTER.managers[3]] });
     await render();
     expect(head().textContent).toContain("助手");
-    expect(head().getAttribute("data-assistant-title")).toBe("assistant");
-    expect(head().hasAttribute("data-assistant-switcher")).toBe(false);
+    expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
     expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
     expect(head().querySelector("svg")).not.toBeNull();
     expect(head().querySelector("[data-avatar-waiting]")).toBeNull();
     await open();
-    expect(document.body.querySelector("[role=menu]")).toBeNull();
+    expectOneRowRoster("助手");
+    // the installing one is not a pick: its row shows its install code
+    expect(row("测试").getAttribute("role")).toBe("menuitem");
+    expect(row("测试").textContent).toContain("安装中");
   });
 
   it("moves a mounted head from no roster to one, two and one assistant without a reload", async () => {
@@ -283,13 +308,14 @@ describe("the sidebar's assistant switcher", () => {
     await flush();
     expect(head().textContent).toContain("助手");
     expect(head().textContent).not.toContain("Persona");
-    expect(head().hasAttribute("data-assistant-title")).toBe(true);
+    expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
     await open();
-    expect(document.body.querySelector("[role=menu]")).toBeNull();
+    expectOneRowRoster("助手");
+    await closeMenu();
 
     act(() => setRoster({ default: "assistant", managers: ROSTER.managers.slice(0, 2) }));
     await flush();
-    expect(head().hasAttribute("data-assistant-switcher")).toBe(true);
+    expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
     await open();
     expect(document.body.querySelectorAll("[role=menuitemradio]")).toHaveLength(2);
     await choose("工作");
@@ -301,9 +327,9 @@ describe("the sidebar's assistant switcher", () => {
     expect(shownManager()).toBe("assistant");
     expect(head().textContent).toContain("助手");
     expect(head().textContent).not.toContain("Persona");
-    expect(head().hasAttribute("data-assistant-title")).toBe(true);
+    expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
     await open();
-    expect(document.body.querySelector("[role=menu]")).toBeNull();
+    expectOneRowRoster("助手");
   });
 
   it("uses the product head, width and appearance menu for a fresh empty roster", async () => {
@@ -355,9 +381,9 @@ describe("the sidebar's assistant switcher", () => {
     expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
     expect(head().querySelector("svg")).not.toBeNull();
     expect(head().querySelector("[data-avatar-waiting]")).toBeNull();
+    expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
     await open();
-    expect(document.body.querySelector("[role=menu]")).toBeNull();
-    expect(head().hasAttribute("data-assistant-title")).toBe(true);
+    expectOneRowRoster("助手");
   });
 
   it("keeps the row it had on a hub without a roster", async () => {
@@ -418,14 +444,18 @@ describe("the sidebar's assistant switcher", () => {
     await render();
     expect(head().textContent).toContain("助手");
     expect(head().textContent).not.toContain("Persona");
-    expect(head().getAttribute("data-assistant-title")).toBe("assistant");
+    expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
 
     await act(async () => { await loadRoster(); });
     await flush();
     expect(head().textContent).toContain("助手");
-    expect(head().getAttribute("data-assistant-title")).toBe("assistant");
+    expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
+    // no roster was read: the remembered assistant's menu lists none to switch to, and keeps its own width and header
     await open();
-    expect(document.body.querySelector("[role=menu]")).toBeNull();
+    expect(menuHeader()).toBe("助手");
+    expect(radios()).toHaveLength(0);
+    expect(rows().some((r) => r.textContent === "新建助手")).toBe(false);
+    await closeMenu();
 
     hub.error = new ApiError(404, "not found", { error: "not found" }); // no code: the roster endpoint is unsupported
     await act(async () => { await loadRoster(); });
@@ -448,7 +478,7 @@ describe("the sidebar's assistant switcher", () => {
     await render();
     expect(head().textContent).toContain("工作");
     expect(head().textContent).not.toContain("Persona");
-    expect(head().getAttribute("data-assistant-title")).toBe("m-1");
+    expect(head().getAttribute("data-assistant-switcher")).toBe("m-1");
     act(() => setRoster(ROSTER));
     await flush();
     expect(head().textContent).toContain("在线 · MacBook");
@@ -464,7 +494,7 @@ describe("the sidebar's assistant switcher", () => {
     expectDescribedStatus("无法连接 hub");
   });
 
-  it("keeps a static title while the roster reloads, then reveals the switcher for several", async () => {
+  it("keeps the default face while the roster reloads, then lists every assistant in the same head", async () => {
     setRoster(ROSTER);
     resetRoster(); // simulate reload before /managers responds
     hub.roster = new Promise(() => {});
@@ -475,14 +505,16 @@ describe("the sidebar's assistant switcher", () => {
     expect(initialHead.textContent).toContain("助手");
     expect(initialHead.textContent).toContain("在线");
     expect(initialHead.textContent).not.toContain("2 / 3 台电脑在线");
-    expect(initialHead.getAttribute("data-assistant-title")).toBe("assistant");
+    expect(initialHead.getAttribute("data-assistant-switcher")).toBe("assistant");
 
-    // When the multi-manager roster arrives, the static title gives way to the switcher.
+    // When the multi-manager roster arrives, the same head (no remount, no monogram flash) opens every assistant.
     act(() => setRoster(ROSTER));
     await flush();
-    expect(head()).not.toBe(initialHead);
+    expect(head()).toBe(initialHead);
     expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
     expect(head().querySelector("[data-assistant-avatar]")).toBeNull();
+    await open();
+    expect(radios()).toHaveLength(3);
   });
 
   it("treats a legacy remembered identity without isDefault as the default face when no non-default manager was chosen", async () => {

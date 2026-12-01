@@ -140,12 +140,16 @@ describe("the leader conversations in the sidebar", () => {
     expect(row("lead-a").textContent).not.toContain("在做");
     expect(row("lead-b").textContent).toContain("Infrastructure");
     expect(row("lead-b").textContent).not.toContain("在做");
-    // 常驻 is marked only by its heading and counts (#6214): a lead with nothing running draws the ordinary chat icon,
-    // the same one a 最近 row draws — no pin glyph that could read as a tappable button. (lead-a has Agents working, so
-    // it carries the working arc instead, asserted in the spin test below.)
-    const leadIcon = row("lead-b").querySelector("svg")!.outerHTML;
-    const recentIcon = row("newest").querySelector("svg")!.outerHTML;
-    expect(leadIcon).toBe(recentIcon);
+    // 常驻 is marked only by its heading and counts (#6214): a lead with nothing running starts with the same quiet mark
+    // a 最近 row does (a Persona chat's row leads with its state, the grey dot when nothing happens) — no pin glyph that
+    // could read as a tappable button, and no chat icon repeated on every row. (lead-a has Agents working, so it carries
+    // the working arc instead, asserted in the spin test below.)
+    const leadMark = row("lead-b").querySelector(".status-mark")!;
+    const recentMark = row("newest").querySelector(".status-mark")!;
+    expect(leadMark.getAttribute("data-state")).toBe("idle");
+    expect(leadMark.outerHTML).toBe(recentMark.outerHTML);
+    expect(row("lead-b").firstElementChild!.contains(leadMark)).toBe(true);
+    for (const id of ["lead-b", "newest"]) expect(row(id).querySelector("svg"), id).toBeNull();
     // 常驻 is marked only by its heading and counts (#6214): no pin glyph on the row that could read as a button
     const allChats = host.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
     expect(allChats.textContent).toContain(t("sidebar.all_chats"));
@@ -282,12 +286,18 @@ describe("the leader conversations in the sidebar", () => {
     expect(row("lead-a").textContent).toContain("Growth");
   });
 
-  it("leave 最近 and 全部对话 when the hub has none", async () => {
+  it("leave one list of chats ending in 全部对话 when the hub has none", async () => {
     leaders = undefined;
     await renderSidebar();
     expect(rowIds()).toEqual(["newest", "lead-a", "lead-b", "mine"]);
-    expect(headings()).toEqual([t("sidebar.recent_chats")]);
-    expect(host.querySelector('a[href="/history"]')).not.toBeNull();
+    // with no 常驻 there is no 最近 heading to tell the two apart: the chats sit on one group's fill, All chats its last row
+    expect(headings()).toEqual([]);
+    const allChats = host.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
+    expect(allChats).not.toBeNull();
+    const fill = allChats.closest<HTMLElement>(".bg-surface")!;
+    expect(fill).not.toBeNull();
+    const links = [...fill.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(links).toEqual([...["newest", "lead-a", "lead-b", "mine"].map((id) => `/persona/${id}`), "/history"]);
   });
 
   it("leave 最近 out when every other chat is 常驻", async () => {
@@ -326,29 +336,26 @@ describe("the leader conversations in the sidebar", () => {
       for (const id of ["newest", "wx", "mine"]) expect(mark(id), id).toBeNull();
     });
 
-    it("shows 5 more for each Show more until none are left, Show less goes back, and a reload keeps what was open", async () => {
+    it("has no Show more or Show less: the rest are one click away under All chats, which counts every chat", async () => {
       await renderSidebar();
+      expect(showMore()).toBeUndefined();
       expect(button(t("sidebar.show_less"))).toBeUndefined();
-      act(() => showMore()!.click());
-      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 10)]);
-      act(() => button(t("sidebar.show_more", { count: 5 }))!.click());
-      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 15)]);
-      // a reload keeps Show more's state
+      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5)]);
+      const allChats = host.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
+      expect(allChats.textContent).toContain(t("sidebar.all_chats"));
+      expect(allChats.textContent).toContain(String(conversations.length));
+      // a reload lists the same newest few
       act(() => root.unmount());
       root = createRoot(host);
       await renderSidebar();
-      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 15)]);
-      act(() => button(t("sidebar.show_less"))!.click());
       expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5)]);
-      expect(button(t("sidebar.show_less"))).toBeUndefined();
     });
 
-    it("lists as many as the setting says, and Show more adds as many again", async () => {
+    it("lists as many as the setting says", async () => {
       setRecentCount(10);
       await renderSidebar();
       expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 10)]);
-      act(() => button(t("sidebar.show_more", { count: 10 }))!.click());
-      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 20)]);
+      expect(button(t("sidebar.show_more", { count: 10 }))).toBeUndefined();
     });
 
     it("has no Show more when the count covers every Recent chat", async () => {

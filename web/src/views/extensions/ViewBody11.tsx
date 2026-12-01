@@ -111,7 +111,7 @@ function SceneView({ item, camera, interactive, busy, onPress, canPress, onCamer
   const placedPins = pins.map((pin) => ({ pin, at: project(pin.at[0], pin.at[1], pin.height ?? 0) }));
   const minPinDepth = Math.min(...placedPins.map(({ at }) => at.depth));
   const controlButtons = interactive && (
-    <div className="absolute right-3 bottom-3 z-[100] flex items-center gap-0.5 rounded-full border border-line bg-surface p-1 shadow-card">
+    <div className="absolute right-3 bottom-3 z-[100] flex items-center gap-0.5 rounded-[12px] border border-line bg-surface p-1 shadow-card">
       <IconButton icon="minus" label={t("extensions-viewbody.graph_zoom_out")} size={32} onClick={() => zoom(0.8)} />
       <IconButton icon="plus" label={t("extensions-viewbody.graph_zoom_in")} size={32} onClick={() => zoom(1.25)} />
       <IconButton icon="fit" label={t("extensions-viewbody.scene_reset")} size={32} onClick={onReset} />

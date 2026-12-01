@@ -445,7 +445,7 @@ function Step({ n, children }: { n: number; children: React.ReactNode }) {
 /** A command to paste, whole, with its copy button (it carries the pairing link: no wrapping into a shell's two lines). */
 function Command({ line, label }: { line: string; label: string }) {
   return (
-    <div className="ml-7 flex items-start gap-2 rounded-[10px] bg-inset p-2 pl-3">
+    <div className="ml-7 flex items-start gap-2 rounded-[16px] bg-inset p-2 pl-3">
       <code className="min-w-0 flex-1 select-all break-all py-1 font-mono text-[11.5px] leading-relaxed text-ink">{line}</code>
       <Button icon="copy" onClick={() => void copyText(line)}>
         {label}

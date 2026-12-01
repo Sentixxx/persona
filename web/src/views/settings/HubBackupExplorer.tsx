@@ -290,7 +290,7 @@ export function HubBackupExplorer({
             aria-selected={mode === "scope"}
             onClick={() => switchMode("scope")}
             className={cx(
-              "whitespace-nowrap rounded-[5px] px-2.5 py-1 text-label transition-colors pointer-coarse:min-h-9",
+              "whitespace-nowrap rounded-chip px-2.5 py-1 text-label transition-colors pointer-coarse:min-h-9",
               mode === "scope" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
             )}
           >
@@ -302,7 +302,7 @@ export function HubBackupExplorer({
             aria-selected={mode === "snapshot"}
             onClick={() => switchMode("snapshot")}
             className={cx(
-              "whitespace-nowrap rounded-[5px] px-2.5 py-1 text-label transition-colors pointer-coarse:min-h-9",
+              "whitespace-nowrap rounded-chip px-2.5 py-1 text-label transition-colors pointer-coarse:min-h-9",
               mode === "snapshot" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
             )}
           >

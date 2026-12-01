@@ -25,6 +25,7 @@
   "waiting_for_hub": "ハブの復帰を待っています",
   "view_only": "このセッションは閲覧のみです",
   "ask_placeholder": "今日は{name}に何をお願いしましょうか〜",
+  "reply_placeholder": "{name}に返信…",
   "resume_placeholder": "メッセージを送るとコンピューターでこのセッションが再開されます…",
   "agent_placeholder": "今日は何をしましょうか〜",
   "queue_placeholder": "補足（キューに入れて送信）",

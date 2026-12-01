@@ -152,3 +152,24 @@ describe("the clock held while the sidebar is in use", () => {
     act(() => root.unmount());
   });
 });
+
+describe("the hub's space order (#19150)", () => {
+  it("orders a computer's spaces as the hub says, pinned ones still first and unnamed ones after", async () => {
+    const { priorityTrees } = await import("./agent-sort");
+    const all = [
+      session("working", "working", 9, { space_id: "s1", space_name: "工作", space_index: 0, slot_id: "t1", slot_index: 0, state_since: date(9) }),
+      session("unread", "unread", 1, { space_id: "s2", space_name: "未看", space_index: 1, slot_id: "t2", slot_index: 0 }),
+      session("idle", "idle", 5, { space_id: "s3", space_name: "空闲", space_index: 2, slot_id: "t3", slot_index: 0 }),
+      session("new", "idle", 7, { space_id: "s4", space_name: "新的", space_index: 3, slot_id: "t4", slot_index: 0 }),
+    ];
+    const names = (tree: ReturnType<typeof buildMachineTree>) => tree.find((m) => m.machine.id === "machine-a")!.spaces.map((sp) => sp.name);
+    // the hub's rule puts an unread space before a working one (the iPhone's); s4 came after its last read
+    const hub = new Map([["machine-a/s2", 0], ["machine-a/s1", 1], ["machine-a/s3", 2]]);
+    expect(names(priorityTrees(undefined, undefined, hub).machineTree(buildMachineTree(machines, all)))).toEqual(["未看", "工作", "空闲", "新的"]);
+    // without the hub's order the client's own ranking stands (working first by the hub's rank)
+    expect(names(priorityTrees().machineTree(buildMachineTree(machines, all)))[0]).toBe("工作");
+    // a pinned space stays first whatever the hub's place for it
+    const pinned = buildMachineTree(machines, all, { pins: { sessions: [], spaces: ["machine-a/空闲"] } });
+    expect(names(priorityTrees(undefined, undefined, hub).machineTree(pinned))).toEqual(["空闲", "未看", "工作", "新的"]);
+  });
+});

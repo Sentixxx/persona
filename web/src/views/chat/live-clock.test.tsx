@@ -75,9 +75,9 @@ describe("live clock (#3534)", () => {
   it("the bar keeps its time while a work line ticks, and while it lingers after the turn", () => {
     const live = { verb: "Frosting", elapsed_s: 12 };
     act(() => root.render(<RunningStatusView live={live} working clock={false} />));
-    expect(box.querySelector("[data-running-elapsed]")?.textContent).toBe("12s");
+    expect(box.querySelector("[data-running-elapsed]")?.textContent).toBe("12 秒");
     act(() => root.render(<RunningStatusView live={live} working={false} clock />));
     expect(box.querySelector('[data-running-status="linger"]')).not.toBeNull();
-    expect(box.querySelector("[data-running-elapsed]")?.textContent).toBe("12s");
+    expect(box.querySelector("[data-running-elapsed]")?.textContent).toBe("12 秒");
   });
 });

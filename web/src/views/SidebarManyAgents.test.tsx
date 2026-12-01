@@ -23,6 +23,7 @@ const { intersections, sizes } = vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
   return { intersections, sizes };
 });
+import { t } from "../i18n";
 import { buildMachineTree } from "../lib/herdr-tree";
 import { buildTodoTree } from "../lib/todo-tree";
 import type { Machine, Session } from "../lib/types";
@@ -149,6 +150,12 @@ describe("a long list of Agents", () => {
     const tabLinks = () => [...host.querySelectorAll<HTMLAnchorElement>('a[href^="/t/"]')];
     const draw = (activeKey: string) => act(() => root.render(<MachineSection m={m!} machines={machines} activeKey={activeKey} mutes={{ spaces: [], sessions: [], allowed: [] }} onSpaceMenu={() => {}} onNodeMenu={() => {}} {...stable} />));
     draw("");
+    await settle();
+    // a workspace where nothing goes on sits under the computer's folded Idle spaces, which mounts none of its rows
+    const idleSpaces = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => b.textContent === t("sidebar.idle_spaces", { count: 1 }))!;
+    expect(idleSpaces.getAttribute("aria-expanded")).toBe("false");
+    expect(tabLinks()).toHaveLength(0);
+    act(() => idleSpaces.click());
     await settle();
     // before, its 400 tabs were drawn at once whatever the grouping's windowing did elsewhere
     expect(tabLinks()).toHaveLength(HEAD + 1);

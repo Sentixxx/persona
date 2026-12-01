@@ -62,8 +62,11 @@ const show = async () => {
   await flush();
 };
 const agentRow = (sid: string) => host.querySelector<HTMLAnchorElement>(`[data-sidebar-rows] a[href$="/s/mac/${sid}"]`)!;
-const pageRow = (path: string) => [...host.querySelectorAll<HTMLAnchorElement>(`a[href="${path}"]`)];
-const lit = () => [...host.querySelectorAll<HTMLElement>('[aria-current="page"]')].map((el) => el.getAttribute("href"));
+const HEAD = "assistant head";
+/** The page's own row, or the assistant head for a page its menu holds (Knowledge, Routines, Machines, Settings). */
+const pageRow = (path: string) => [...host.querySelectorAll<HTMLElement>(path === HEAD ? "[data-assistant-switcher]" : `a[href="${path}"]`)];
+/** What the sidebar lights: each lit row's address, the assistant head as HEAD. */
+const lit = () => [...host.querySelectorAll<HTMLElement>('[aria-current="page"]')].map((el) => el.hasAttribute("data-assistant-switcher") ? HEAD : el.getAttribute("href"));
 const back = () => act(() => new Promise<void>((done) => {
   addEventListener("popstate", () => setTimeout(done, 0), { once: true });
   history.back();
@@ -72,6 +75,7 @@ const back = () => act(() => new Promise<void>((done) => {
 describe("the sidebar on an Agent's page opened from inside a page (#12055)", () => {
   it.each([
     { from: "/todos?id=t1", row: "/todos", what: "a to-do's Agent row or hand-off" },
+    // the knowledge base is a row in the assistant head's menu: the head is lit for it
     { from: "/kb/projects/p1", row: "/kb", what: "a knowledge project's Agents" },
     { from: "/kb/recordings/r1", row: "/kb", what: "a meeting's hand-off" },
   ])("keeps the page's row lit: $what", async ({ from, row }) => {

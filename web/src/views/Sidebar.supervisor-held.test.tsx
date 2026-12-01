@@ -17,6 +17,7 @@ import { STATE_LABEL } from "../lib/state-labels";
 import { connect, reset } from "../lib/store";
 import type { Interaction, Session } from "../lib/types";
 import { AgentsList, SessionRow } from "./Sidebar";
+import { SidebarRowHoverHost } from "./SidebarRowHover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -136,29 +137,49 @@ describe("sidebar row status dot with supervisor-held cards (#13931)", () => {
     go: () => () => {},
   });
 
+  /** Draws rows as the sidebar does, with its hover card host. */
+  const renderRows = (rows: React.ReactNode) => act(() => root.render(<>
+    <aside data-sidebar-root>{rows}</aside>
+    <SidebarRowHoverHost />
+  </>));
+  /** What the row's hover card says it waits on: an Agent row is one line, so the line it had under its title (what it
+   *  asks you) is the card's first words now. */
+  const hoverLine = async (sid: string) => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: true, media, addEventListener() {}, removeEventListener() {} }));
+    // jsdom lays nothing out: the card is placed beside a row with a height
+    Object.defineProperty(rowLink(sid)!, "getBoundingClientRect", { configurable: true, value: () => ({ top: 120, bottom: 152, left: 0, right: 280, width: 280, height: 32, x: 0, y: 120 }) });
+    act(() => rowLink(sid)!.dispatchEvent(new PointerEvent("pointerover", { pointerType: "mouse", bubbles: true, relatedTarget: document.body })));
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    const card = document.querySelector("[data-sidebar-row-hover-card]");
+    expect(card).not.toBeNull();
+    return card!.querySelector("[data-sidebar-hover-preview]")?.textContent ?? "";
+  };
+
   it("shows working dot (not needs_you), hides held row line, and drops held pending count for a held-only row", async () => {
     const heldOnly = session("held-only", "needs_you", { pending_interactions: 1 });
     await mountStore([screenCard("h1", "held-only", { delegating: true })]);
-    act(() => root.render(<SessionRow {...rowProps(heldOnly)} />));
+    renderRows(<SessionRow {...rowProps(heldOnly)} />);
     await flush();
 
     expect(rowDotState("held-only")).toBe("working");
     expect(rowDotShape("held-only")).toBe("arc");
-    expect(rowLink("held-only")?.querySelector("[data-row-line]")).toBeNull();
     expect(rowLink("held-only")?.textContent).not.toContain("Do you want to proceed?");
     expect(rowLink("held-only")?.querySelector(".text-attention")).toBeNull();
+    expect(await hoverLine("held-only")).not.toContain("Do you want to proceed?");
   });
 
   it("treats a parent whose folded child only has a supervisor-held card as working", async () => {
     const parent = session("parent-held", "needs_you", { children: { total: 1, needs_you: 1 } });
     await mountStore([screenCard("hc1", "child-1", { delegating: true, folded_under: "parent-held" })]);
-    act(() => root.render(<SessionRow {...rowProps(parent)} />));
+    renderRows(<SessionRow {...rowProps(parent)} />);
     await flush();
 
     expect(rowDotState("parent-held")).toBe("working");
     expect(rowDotShape("parent-held")).toBe("arc");
-    expect(rowLink("parent-held")?.querySelector("[data-row-line]")).toBeNull();
     expect(rowLink("parent-held")?.querySelector(".text-attention")).toBeNull();
+    expect(await hoverLine("parent-held")).not.toContain("Do you want to proceed?");
   });
 
   it("keeps needs_you dot, shows the user-owned card line, and counts only non-held cards for mixed rows", async () => {
@@ -168,16 +189,16 @@ describe("sidebar row status dot with supervisor-held cards (#13931)", () => {
 
     // Held card listed first in store.interactions must still pick the user-owned card and keep needs_you dot.
     await mountStore([held, mine]);
-    act(() => root.render(<SessionRow {...rowProps(mixed)} />));
+    renderRows(<SessionRow {...rowProps(mixed)} />);
     await flush();
 
     expect(rowDotState("mixed")).toBe("needs_you");
     expect(rowDotShape("mixed")).toBe("alert");
-    const lineText = rowLink("mixed")?.querySelector("[data-row-line]")?.textContent ?? "";
-    expect(lineText).toContain("Run git status");
-    expect(lineText).not.toContain("Do you want to proceed?");
     const badge = rowLink("mixed")?.querySelector(".rounded-full.text-attention");
     expect(badge?.textContent).toBe("1");
+    const lineText = await hoverLine("mixed");
+    expect(lineText).toContain("Run git status");
+    expect(lineText).not.toContain("Do you want to proceed?");
   });
 
   it("preserves needs_you dot and count for zero-held rows (user-owned, delegating question, bare needs_you)", async () => {

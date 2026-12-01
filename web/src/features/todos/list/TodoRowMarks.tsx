@@ -5,16 +5,14 @@ import { Tag } from "../../../views/assistant/parts";
 
 import type { TodoRowView } from "./todo-row-view";
 
-/** On a row the sidebar's To-dos badge counts (lib/todo-owner-needs.ts): the badge's look (neutral surface with
- *  attention amber, matching SidebarParts BADGE_CLASS.attention) and its words, why it counts in the tooltip and said after them. */
+/** On a row the sidebar's To-dos badge counts (lib/todo-owner-needs.ts): the row's title is bold (D-5), and a screen
+ *  reader hears the badge's words and why it counts. */
 export function OwnerMark({ need }: { need: OwnerNeed }) {
   const why = t(`todos.owner_why_${need}`);
   return (
-    <span data-testid="todo-owner-mark" data-need={need} title={t("todos.owner_mark_title", { why })} className="inline-flex shrink-0">
-      <Tag tone="attention">
-        {t("todos.owner_mark")}
-        <span className="sr-only">{t("todos.owner_mark_said", { why })}</span>
-      </Tag>
+    <span data-testid="todo-owner-mark" data-need={need} title={t("todos.owner_mark_title", { why })} className="sr-only">
+      {t("todos.owner_mark")}
+      {t("todos.owner_mark_said", { why })}
     </span>
   );
 }

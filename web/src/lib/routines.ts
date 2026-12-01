@@ -101,6 +101,8 @@ export interface Task {
   last_session_id?: string;
   last_status?: string;
   last_error?: string;
+  /** A briefing (the default morning and evening routines): the run's fixed part is Persona's `brief` (docs/protocol/protocol.md `/assistant/tasks`). */
+  facts?: boolean;
   next_run?: string;
   /** Permission for this manager's viewer to select or cancel a schedule skip. */
   can_skip_next?: boolean;

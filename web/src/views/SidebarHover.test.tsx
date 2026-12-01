@@ -139,7 +139,8 @@ describe("hovering sidebar rows", () => {
 
     const activeRow = host.querySelector<HTMLAnchorElement>('a[href="/s/mac/s1"]')!;
     const otherAgent = host.querySelector<HTMLAnchorElement>('a[href="/s/mac/s2"]')!;
-    const inboxRow = host.querySelector<HTMLAnchorElement>('a[href="/inbox"]')!;
+    // a full-width row of another list: a Persona chat (the pages are a grid of icons, not rows the glide visits)
+    const chatRow = host.querySelector<HTMLAnchorElement>('a[href="/persona/trip"]')!;
 
     // Hovering non-active agent: appears via opacity snap (no transform slide from stale row) and matches row width
     act(() => void otherAgent.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
@@ -149,7 +150,7 @@ describe("hovering sidebar rows", () => {
     expect(glide.style.transition).toBe("opacity 150ms ease");
 
     // Moving directly to another non-active row: glides via transform and adopts that row's width
-    act(() => void inboxRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
+    act(() => void chatRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: null })));
     expect(glide.style.opacity).toBe("1");
     expect(glide.style.left).toBe("10px");
     expect(glide.style.width).toBe("236px");

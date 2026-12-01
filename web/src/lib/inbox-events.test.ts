@@ -90,6 +90,11 @@ describe("收件箱事件：建议的按钮", () => {
     expect(suggestionButtons(conclusion.suggestion!)).toEqual({ confirm: "知道了", edit: false });
     expect(suggestionButtons({ ...reply.suggestion!, handback: true })).toEqual({ confirm: "确认", edit: true });
   });
+  it("offers Edit as the manager's actions say (#19151), the confirm still named by kind", () => {
+    expect(suggestionButtons({ ...reply.suggestion!, actions: ["confirm", "reject", "instruct"] })).toEqual({ confirm: "发送", edit: false });
+    expect(suggestionButtons({ ...conclusion.suggestion!, actions: ["confirm", "edit", "reject", "instruct"] })).toEqual({ confirm: "知道了", edit: true });
+    expect(suggestionButtons({ ...reply.suggestion!, kind: "future", actions: ["confirm", "reject", "instruct"] })).toEqual({ confirm: "确认", edit: false });
+  });
 });
 
 describe("handoff suggestion copy", () => {

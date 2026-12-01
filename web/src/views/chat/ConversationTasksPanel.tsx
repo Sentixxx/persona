@@ -11,7 +11,8 @@ import { todoLook, waitOf } from "../../lib/todo-wait-reason";
 import { Button, Loading } from "../../ui/atoms";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { Empty } from "../assistant/parts";
-import { NeedsYouBody, progressOf, statusOf, useTaskLookup } from "../assistant/Tasks";
+import { progressOf, statusOf, useTaskLookup } from "../assistant/Tasks";
+import { NeedsYouBody } from "../assistant/TaskRows";
 
 export function conversationTasks(todos: readonly Todo[], sid: string, manager: string, fallbackManager: string) {
   return todos.filter((todo) => (todo.manager ?? fallbackManager) === manager &&

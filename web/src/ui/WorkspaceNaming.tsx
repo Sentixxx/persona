@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import "./WorkspaceNaming.css";
 import { t } from "../i18n";
 import { api, ApiError } from "../lib/api";
@@ -102,16 +102,17 @@ export function WorkspaceNamingSettingsGroup({ version, manager, owner }: { vers
   return <Group><WorkspaceNaming manager={manager} owner={owner} /></Group>;
 }
 
-/** Secondary advanced area. It changes no creation mode and never starts an Agent. */
-export function WorkspaceNaming({ manager, owner, todoId }: { manager: string; owner: string; todoId?: string }) {
-  return <WorkspaceNamingSession key={`${owner}:${manager}:${todoId ?? "settings"}`} manager={manager} owner={owner} todoId={todoId} />;
+/** Secondary advanced area. It changes no creation mode and never starts an Agent. `defaultOpen`: it starts open and
+ *  loading, as a click on its title would (the classic to-do page opens it from its "+" chip). */
+export function WorkspaceNaming({ manager, owner, todoId, defaultOpen }: { manager: string; owner: string; todoId?: string; defaultOpen?: boolean }) {
+  return <WorkspaceNamingSession key={`${owner}:${manager}:${todoId ?? "settings"}`} manager={manager} owner={owner} todoId={todoId} defaultOpen={defaultOpen} />;
 }
-function WorkspaceNamingSession({ manager, owner, todoId }: { manager: string; owner: string; todoId?: string }) {
+function WorkspaceNamingSession({ manager, owner, todoId, defaultOpen = false }: { manager: string; owner: string; todoId?: string; defaultOpen?: boolean }) {
   const context = useRepositoryRequestContext(manager, owner);
   const machines = useStore((s) => s.machines);
   const id = useId();
   const [optionsOpen, setOptionsOpen] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [loaded, setLoaded] = useState(false);
   const [supported, setSupported] = useState(false);
   const [draft, setDraft] = useState<WorkspaceRules>({});
@@ -193,6 +194,13 @@ function WorkspaceNamingSession({ manager, owner, todoId }: { manager: string; o
     } catch (error) { if (context.isCurrent() && generation === sequence.current) failure(error, t("workspace-naming.preview_failed")); }
     finally { if (context.isCurrent() && generation === sequence.current) setPreviewBusy(false); }
   };
+  // opened at the start: the first load a click on the title would have started, once
+  const loadAtStart = useRef(defaultOpen);
+  useEffect(() => {
+    if (!loadAtStart.current) return;
+    loadAtStart.current = false;
+    void load();
+  });
   const dirty = !sameRules(draft, saved);
   const hasOverrides = RULE_FIELDS.some((field) => draft[field] !== undefined);
   return <div data-workspace-naming className="min-w-0">

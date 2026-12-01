@@ -104,8 +104,6 @@ vi.mock("../assistant/Tasks", () => ({
   QuickResultCard: () => null,
   RouteChip: () => null,
   AssistantActionBar: () => null,
-  TaskDock: () => null,
-  TaskQuestions: () => null,
 }));
 
 function sender(assistant = true) {

@@ -382,13 +382,14 @@ describe("TodosView right-pane hierarchy reorder, compact chrome, blocker title 
     }
     expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(t("todos.check_explanation"));
 
-    // Turning todos_v2 off restores legacy expanded completion check, legacy max-w-[760px] detail width, and max-w-56 project select
+    // Turning todos_v2 off restores legacy expanded completion check, legacy max-w-[760px] detail width, and the classic
+    // page's project row, its select drawn as text (D-6)
     await act(async () => patchAssistant({ todos_v2: false }));
     await flush();
     expect(host.querySelector<HTMLElement>("[data-testid=task-completion-check]")?.getAttribute("data-compact")).toBeNull();
     expect(host.querySelector<HTMLElement>("[data-testid=task-completion-check]")?.textContent).toContain(t("todos.check_explanation"));
     expect(host.querySelector<HTMLElement>("[data-testid=todo-detail]")?.className).toContain("max-w-[760px]");
-    expect(host.querySelector<HTMLElement>("[data-testid=todo-plan-project]")?.className).toContain("max-w-56");
+    expect(host.querySelector<HTMLElement>("[data-testid=todo-plan-project]")?.className).toContain("appearance-none");
   });
 
   it("uses the primary wait caption as readable title fallback when a single internal todo blocker is not loaded locally", async () => {

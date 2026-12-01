@@ -1,7 +1,8 @@
 // Inbox (docs/assistant/inbox.md): Feishu messages, mail, Feishu documents and Moments in one list, sorted by the AI's triage,
 // with the agents waiting on you at the head of "Needs you". Wide: the list (380px) and the opened item side by side;
 // narrow: the opened item takes the list's place, with a way back. "Select" (top right) picks several items to mark them
-// done at once (#2059).
+// done at once (#2059). J / K open the next and previous item, ? lists the page's single keys (lib/inbox-keys.ts); the
+// hand-offs' toasts sit over the pane the page shows (InboxHandOff.tsx).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { TodoDialogHost } from "./InboxTodoDialog";
 import { useInbox, refreshInbox, loadRoutedItem, type InboxItem } from "../../lib/inbox";
@@ -20,6 +21,9 @@ import { PolicyDialogHost } from "./PolicyDialog";
 import { FolderDialogHost } from "./InboxFolders";
 import { useStore } from "../../lib/store";
 import { lazyDialog } from "../LazyOverlay";
+import { HandOffToasts } from "./InboxHandOff";
+import { InboxShortcutsHost, openInboxShortcuts } from "./InboxShortcuts";
+import { inboxKey } from "../../lib/inbox-keys";
 
 const BackgroundActivity = lazyDialog(() => import("../chat/BackgroundActivity").then((m) => m.default));
 
@@ -97,6 +101,30 @@ export function Inbox({ id, manager, onToggleSidebar }: { id?: string; manager?:
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [id]);
+  // J / K: the next and previous row of the list as drawn (folded sections and groups have none); with nothing open,
+  // the first. ?: the keys. Not while selecting.
+  useEffect(() => {
+    if (picking) return;
+    const onKey = (e: KeyboardEvent) => {
+      const does = inboxKey(e);
+      if (does === "help") {
+        e.preventDefault();
+        openInboxShortcuts();
+        return;
+      }
+      if (does !== "next" && does !== "previous") return;
+      const rows = [...(listBox.current?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].filter((r) => r.querySelector(":scope > a"));
+      if (!rows.length) return;
+      e.preventDefault();
+      const at = id ? rows.findIndex((r) => r.dataset.item === id && sameManager(r.dataset.manager, manager)) : -1;
+      const row = at < 0 ? rows[0] : rows[does === "next" ? Math.min(at + 1, rows.length - 1) : Math.max(at - 1, 0)];
+      if (row === rows[at]) return;
+      row.querySelector<HTMLAnchorElement>(":scope > a")?.click();
+      row.scrollIntoView?.({ block: "nearest" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [picking, id, manager]);
   return (
     <LarkWriteGate>
     <InboxViewMemoryContext.Provider value={view}>
@@ -119,18 +147,22 @@ export function Inbox({ id, manager, onToggleSidebar }: { id?: string; manager?:
         )}
       </header>
       <div className="flex min-h-0 flex-1">
-        <section ref={listBox} aria-label={t("inbox-inbox.list")} className={cx("min-h-0 w-full flex-col @3xl:flex @3xl:w-[380px] @3xl:shrink-0 @3xl:border-r @3xl:border-line", id ? "hidden" : "flex")}>
+        <section ref={listBox} aria-label={t("inbox-inbox.list")} className={cx("relative min-h-0 w-full flex-col @3xl:flex @3xl:w-[380px] @3xl:shrink-0 @3xl:border-r @3xl:border-line", id ? "hidden" : "flex")}>
           <InboxSourceBanner />
           <InboxList key={view.revision} selected={item ?? (id ? { id, manager } : undefined)} routed={item} picked={picked} onPicked={setPicked} listBeside={listBeside} />
+          {/* a row's Look into it on a narrow page, where the list is all there is; a wide page shows them over the item's pane */}
+          {!id && <HandOffToasts className="@3xl:hidden" />}
         </section>
-        <section ref={detailBox} tabIndex={-1} aria-label={t("inbox-inbox.detail")} className={cx("min-h-0 min-w-0 flex-1 flex-col outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent @3xl:flex", id ? "flex" : "hidden")}>
-          {id ? <InboxDetail item={item} loaded={loaded && !routing} /> : <DetailPlaceholder />}
+        <section ref={detailBox} tabIndex={-1} aria-label={t("inbox-inbox.detail")} className={cx("relative min-h-0 min-w-0 flex-1 flex-col outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent @3xl:flex", id ? "flex" : "hidden")}>
+          {id ? <InboxDetail item={item} loaded={loaded && !routing} keys={!picking} /> : <DetailPlaceholder />}
+          <HandOffToasts />
         </section>
       </div>
       {main && <BackgroundActivity open={activityOpen} onClose={() => setActivityOpen(false)} mid={main.mid} sid={main.sid} updatedAt={main.updatedAt} rev={main.rev} live={main.live} />}
       <PolicyDialogHost />
       <FolderDialogHost />
       <TodoDialogHost />
+      <InboxShortcutsHost />
       {mailbox && composing && (
         <ItemManager.Provider value={composer}>
           <mailbox.Compose accounts={accounts} onClose={() => setComposing(false)} />

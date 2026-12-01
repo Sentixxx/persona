@@ -371,3 +371,12 @@ it("shows a folder-only plan and then one container repository with its named br
   expect(host.querySelector("[data-naming-repo]")?.textContent).toContain("Starts from the selected branch · release/next");
   expect(host.textContent).not.toContain("repository’s default branch");
 });
+
+it("starts open and loading with defaultOpen, as a click on its title would, and loads once", async () => {
+  await act(async () => root.render(<WorkspaceNaming manager="assistant" owner={credentialOwner()} defaultOpen />));
+  expect(button("Workspace naming").getAttribute("aria-expanded")).toBe("true");
+  expect(calls.map((c) => c.path)).toEqual(["/assistant"]);
+  await answer(calls[0], settings);
+  expect(document.querySelectorAll(".workspace-naming-field")).toHaveLength(3);
+  expect(calls).toHaveLength(1);
+});

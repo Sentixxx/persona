@@ -171,9 +171,10 @@ describe("TodoDetail dual template, default-expanded sections & status summary u
   };
 
   it("keeps TodoDetail DOM 100% identical when todos_v2 is false or omitted by an older Hub", async () => {
-    // Compare both detail views after the same lazy workspace section has loaded.
+    // Compare both detail views once the same sections have answered: on the classic page the empty ones are chips (D-6),
+    // the external sources' among them once its lazy list has answered.
     const waitForWorkspaceNaming = () => vi.waitFor(() => {
-      expect(host.querySelector("[data-workspace-naming]")).toBeTruthy();
+      for (const chip of ["naming", "decision", "source"]) expect(host.querySelector(`[data-testid=todo-add-chip-${chip}]`)).toBeTruthy();
     });
     await render({
       todos: dualTodos,

@@ -9,7 +9,7 @@
 import { useMemo, useRef } from "react";
 import type { Space } from "./agent-groups";
 import type { RepoMachine, RepoWorktree } from "./agent-repos-core";
-import { stateOf } from "./format";
+import { stateOf, viewOf } from "./format";
 import type { HerdrMachine, HerdrSpace } from "./herdr-tree";
 import type { TodoTree, TreeAgent } from "./todo-tree";
 import type { Session } from "./types";
@@ -35,6 +35,95 @@ export function useActivityDates(sessions: readonly Session[], frozen: boolean):
   if (!frozen) held.current = live;
   const dates = frozen ? held.current : live;
   return useMemo(() => (s: Session) => dates.get(keyOf(s)) ?? sortDate(s), [dates]);
+}
+
+/** An agent's place in the priority order (#18750), lower first: the hub's rank as it sends it (docs/protocol/agent-states.md
+ *  "Rank": needs you, error, working, done, idle, a muted one last in its phase), the order the iPhone sorts its rows by
+ *  (AgentListOrder.rank). Nothing is derived here: a different order is the hub's to say, so every client shows the same. */
+export type ActivityRank = (s: Session) => number;
+const rankOf: ActivityRank = (s) => viewOf(s).rank;
+
+/** The ranks as of the last render the list was not held still, as `useActivityDates` keeps the times: while `frozen`
+ *  a row that changes state keeps its place until the person looks away. */
+export function useActivityRanks(sessions: readonly Session[], frozen: boolean): ActivityRank {
+  const live = useMemo(() => new Map(sessions.map((s): [string, number] => [keyOf(s), rankOf(s)])), [sessions]);
+  const held = useRef(live);
+  if (!frozen) held.current = live;
+  const ranks = frozen ? held.current : live;
+  return useMemo(() => (s: Session) => ranks.get(keyOf(s)) ?? rankOf(s), [ranks]);
+}
+
+/** The priority order (the iPhone's By Status): by rank, then the most recently updated, then by id. */
+export function priorityOrder(rank: ActivityRank = rankOf, dateOf: ActivityDate = sortDate) {
+  return (a: Session, b: Session): number =>
+    rank(a) - rank(b) || byTime(dateOf(b), dateOf(a)) || a.session_id.localeCompare(b.session_id) || a.machine_id.localeCompare(b.machine_id);
+}
+
+/** The priority order applied to a whole grouping's tree (#18750), as the phone lists it: inside each machine (which keep
+ *  the hub's order, so a section does not jump), its spaces, nested spaces, tabs and repositories by their most urgent
+ *  agent (its rank), then their latest; the agents in each by `priorityOrder`. Pinned spaces still lead their machine
+ *  and a tab's panes keep their layout order. */
+/** `spaceOrder`: the hub's order of the spaces (lib/space-order.ts, `machine/id` → place), which "By machine" takes over
+ *  its own ranking where the hub sends one (the iPhone's rule, #19150); a space it does not name keeps its place after
+ *  those it does. */
+export function priorityTrees(rank: ActivityRank = rankOf, dateOf: ActivityDate = sortDate, spaceOrder?: ReadonlyMap<string, number> | null) {
+  const byPriority = priorityOrder(rank, dateOf);
+  /** The most urgent rank among `sessions` and, for a tie, the latest time. */
+  const best = (sessions: readonly Session[]): { r: number; d: string } => {
+    let r = Number.MAX_SAFE_INTEGER, d = "";
+    for (const s of sessions) {
+      const x = rank(s);
+      if (x < r) r = x;
+      const at = dateOf(s);
+      if (timeMs(at) > timeMs(d)) d = at;
+    }
+    return { r, d };
+  };
+  const urgentFirst = <T,>(list: readonly T[], sessions: (x: T) => readonly Session[], id: (x: T) => string): T[] =>
+    list.map((x) => ({ x, b: best(sessions(x)), k: id(x) }))
+      .sort((a, b) => a.b.r - b.b.r || byTime(b.b.d, a.b.d) || a.k.localeCompare(b.k))
+      .map(({ x }) => x);
+
+  const space = (sp: HerdrSpace): HerdrSpace => ({
+    ...sp,
+    tabs: urgentFirst(sp.tabs, (tab) => tab.sessions, (tab) => tab.key),
+    children: urgentFirst(sp.children.map(space), (c) => c.tree, (c) => c.key),
+    loose: [...sp.loose].sort(byPriority),
+  });
+
+  /** "By machine". */
+  const machineTree = (tree: readonly HerdrMachine[]): HerdrMachine[] =>
+    tree.map((m) => {
+      const spaces = m.spaces.map(space);
+      const pinned = spaces.filter((sp) => sp.pinned);
+      const rest = spaces.filter((sp) => !sp.pinned);
+      const hubPlace = (sp: HerdrSpace) => spaceOrder?.get(`${sp.machineId}/${sp.sessions.find((x) => x.space_id)?.space_id ?? ""}`) ?? Number.MAX_SAFE_INTEGER;
+      const urgent = (list: HerdrSpace[]) => {
+        const ranked = urgentFirst(list, (sp) => sp.tree, (sp) => sp.key);
+        return spaceOrder ? ranked.map((sp, i) => ({ sp, i })).sort((a, b) => hubPlace(a.sp) - hubPlace(b.sp) || a.i - b.i).map(({ sp }) => sp) : ranked;
+      };
+      return { ...m, spaces: [...urgent(pinned), ...urgent(rest)], other: [...m.other].sort(byPriority) };
+    });
+
+  /** "By project": the spaces by their most urgent agent (`arrangeSpaces` still puts the pinned ones first), "Other
+   *  agents" by priority. */
+  const projects = <T extends { spaces: readonly Space[]; loose: readonly Session[] }>(built: T): T =>
+    ({ ...built, spaces: urgentFirst(built.spaces.map((sp) => ({ ...sp, sessions: [...sp.sessions].sort(byPriority) })), (sp) => sp.sessions, (sp) => sp.key), loose: [...built.loose].sort(byPriority) });
+
+  const worktree = (w: RepoWorktree): RepoWorktree => ({
+    ...w,
+    sessions: [...w.sessions].sort(byPriority),
+    children: urgentFirst(w.children.map(worktree), (c) => c.tree, (c) => c.key).sort(byWorkspacePin),
+  });
+
+  /** "By repo": each machine's repositories by their most urgent agent; a repository's main checkout still first. */
+  const repoMachines = (list: readonly RepoMachine[]): RepoMachine[] =>
+    list.map((m) => ({
+      ...m,
+      repos: urgentFirst(m.repos.map((r) => ({ ...r, worktrees: r.worktrees.map(worktree) })), (r) => r.worktrees.flatMap((w) => w.tree), (r) => r.key).sort(byWorkspacePin),
+    }));
+
+  return { machineTree, projects, repoMachines };
 }
 
 /** The helpers for one clock. */

@@ -8,8 +8,10 @@ const PATH = "/agents/display-settings";
 /** `sort_by_activity` and `show_filter` are the effective values (saved choice, else the hub's initial default, else off);
  *  absent from a hub that has not got them, where the Settings switches stay hidden and the list keeps its stable order. */
 /** `botmux_owner_union_id` is the BotMux Owner Union ID ("" for none), absent from a hub without it. */
-export interface AgentsDisplay { show_botmux: boolean; configured: boolean; use_herdr_tab_name?: boolean; sort_by_activity?: boolean; show_filter?: boolean; botmux_owner_union_id?: string }
-export type DisplayChange = { show_botmux: boolean } | { use_herdr_tab_name: boolean } | { sort_by_activity: boolean } | { show_filter: boolean } | { botmux_owner_union_id: string };
+/** `grouping` and `sort` are the Agents list's, one choice every client follows (#18750): "" while nobody chose one,
+ *  absent from an older hub, where this browser keeps its own. */
+export interface AgentsDisplay { show_botmux: boolean; configured: boolean; use_herdr_tab_name?: boolean; sort_by_activity?: boolean; show_filter?: boolean; botmux_owner_union_id?: string; grouping?: string; sort?: string; row_style?: string }
+export type DisplayChange = { show_botmux: boolean } | { use_herdr_tab_name: boolean } | { sort_by_activity: boolean } | { show_filter: boolean } | { botmux_owner_union_id: string } | { grouping: string } | { sort: AgentSort } | { row_style: AgentRowStyle };
 interface State { value: AgentsDisplay | null; saving: boolean; error?: unknown; change?: DisplayChange }
 let state: State = { value: null, saving: false };
 let revision = 0;
@@ -25,7 +27,10 @@ function checked(value: AgentsDisplay): AgentsDisplay {
     (value.use_herdr_tab_name !== undefined && typeof value.use_herdr_tab_name !== "boolean") ||
     (value.sort_by_activity !== undefined && typeof value.sort_by_activity !== "boolean") ||
     (value.show_filter !== undefined && typeof value.show_filter !== "boolean") ||
-    (value.botmux_owner_union_id !== undefined && typeof value.botmux_owner_union_id !== "string")) throw new Error("Invalid Agents display settings");
+    (value.botmux_owner_union_id !== undefined && typeof value.botmux_owner_union_id !== "string") ||
+    (value.grouping !== undefined && typeof value.grouping !== "string") ||
+    (value.sort !== undefined && typeof value.sort !== "string") ||
+    (value.row_style !== undefined && typeof value.row_style !== "string")) throw new Error("Invalid Agents display settings");
   return value;
 }
 function legacyHidden() {
@@ -87,6 +92,8 @@ export async function saveAgentsDisplay(input: boolean | DisplayChange): Promise
 
 export function resetAgentsDisplay() {
   revision++;
+  localSort = undefined;
+  localRowStyle = undefined;
   reading = undefined;
   lastReadAt = -Infinity;
   set({ value: null, saving: false });
@@ -127,6 +134,87 @@ export function useHerdrTabName(): boolean {
   return useSyncExternalStore(subscribe, herdrTabName, herdrTabName);
 }
 
+/** How the Agents list orders its rows (#18750): `priority` the hub's rank (needs you, error, working, done, idle), then
+ *  the latest update, as the iPhone orders them, and what a browser that never chose shows (the hub keeping no choice);
+ *  `updated` the latest update only; `structural` the stable order of computers, workspaces, tabs and panes (#11801). */
+export type AgentSort = "priority" | "updated" | "structural";
+const AGENT_SORTS: readonly AgentSort[] = ["priority", "updated", "structural"];
+const LOCAL_SORT = "persona.agentSort";
+function readLocalSort(): AgentSort {
+  try {
+    const v = localStorage.getItem(LOCAL_SORT);
+    return v === "structural" ? "structural" : "priority";
+  } catch {
+    return "priority";
+  }
+}
+let localSort: AgentSort | undefined;
+/** The order shown now: the hub's choice, else (an older hub) its activity switch on, else this browser's own. */
+const agentSort = (): AgentSort => {
+  const v = state.value;
+  const hub = AGENT_SORTS.find((x) => x === v?.sort);
+  if (hub) return hub;
+  if (v?.sort_by_activity === true) return "updated";
+  return (localSort ??= readLocalSort());
+};
+
+/** The Agents list's order, the same on every device on a hub that keeps it. */
+export function useAgentSort(): AgentSort {
+  return useSyncExternalStore(subscribe, agentSort, agentSort);
+}
+
+/** Chooses the Agents list's order: on the hub when it keeps one (every device follows), else its activity switch for
+ *  the two orders it can say, and this browser keeps the choice either way for an older hub. */
+export function chooseAgentSort(sort: AgentSort) {
+  localSort = sort === "updated" ? localSort : sort;
+  try {
+    if (sort !== "updated") localStorage.setItem(LOCAL_SORT, sort);
+  } catch { /* the hub keeps it where it can */ }
+  set({ ...state });
+  if (state.value?.sort !== undefined) void saveAgentsDisplay({ sort });
+  else if (state.value?.sort_by_activity !== undefined && (sort === "updated" || state.value.sort_by_activity)) void saveAgentsDisplay({ sort_by_activity: sort === "updated" });
+}
+
+/** How an Agent's row is drawn (#18851), the iPhone's four: `avatar` (the agent's avatar, title and time, two lines of
+ *  what it last said, where it runs), `compact` (title and time, one line of what it said), `cards` (a card per agent,
+ *  its state's colour down the side), `list` (one line: the agent's mark, its state, title and time; the default). */
+export type AgentRowStyle = "avatar" | "compact" | "cards" | "list";
+const ROW_STYLES: readonly AgentRowStyle[] = ["avatar", "compact", "cards", "list"];
+const LOCAL_ROW_STYLE = "persona.agentRowStyle";
+let localRowStyle: AgentRowStyle | undefined;
+const readLocalRowStyle = (): AgentRowStyle => {
+  try {
+    return ROW_STYLES.find((x) => x === localStorage.getItem(LOCAL_ROW_STYLE)) ?? "list";
+  } catch {
+    return "list";
+  }
+};
+/** The style shown now: the hub's choice, else this browser's own. */
+const rowStyle = (): AgentRowStyle => ROW_STYLES.find((x) => x === state.value?.row_style) ?? (localRowStyle ??= readLocalRowStyle());
+export function useAgentRowStyle(): AgentRowStyle {
+  return useSyncExternalStore(subscribe, rowStyle, rowStyle);
+}
+/** Chooses the row style: on the hub when it keeps one (every device follows), and in this browser either way. */
+export function chooseAgentRowStyle(style: AgentRowStyle) {
+  localRowStyle = style;
+  try {
+    localStorage.setItem(LOCAL_ROW_STYLE, style);
+  } catch { /* the hub keeps it where it can */ }
+  set({ ...state });
+  if (state.value?.row_style !== undefined) void saveAgentsDisplay({ row_style: style });
+}
+
+/** The hub's grouping for the Agents list ("" or undefined: none, or an older hub). */
+const hubGrouping = () => state.value?.grouping || undefined;
+export function useHubGrouping(): string | undefined {
+  return useSyncExternalStore(subscribe, hubGrouping, hubGrouping);
+}
+
+/** Saves the Agents list's grouping on the hub, when it keeps one, so every device follows it. */
+export function shareGrouping(grouping: string) {
+  if (state.value?.grouping !== undefined && state.value.grouping !== grouping) void saveAgentsDisplay({ grouping });
+}
+
 const sortByActivity = () => state.value?.sort_by_activity === true;
 const showFilter = () => state.value?.show_filter === true;
 export const showFilterNow = showFilter;
@@ -144,5 +232,7 @@ export function useShowFilter(): boolean {
 /** Tests: the hub's answer as already read (no request). */
 export function seedAgentsDisplay(value: AgentsDisplay) {
   revision++;
+  localSort = undefined;
+  localRowStyle = undefined;
   set({ value, saving: false });
 }

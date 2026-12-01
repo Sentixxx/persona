@@ -76,9 +76,10 @@ let root: Root;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); });
 };
-const grouping = () => host.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Agent 分组"]')!;
-const checked = () => [...grouping().querySelectorAll('[role="radio"]')].find((b) => b.getAttribute("aria-checked") === "true")?.getAttribute("aria-label");
-const agentsBlock = () => grouping().closest<HTMLElement>("[data-sidebar-agents]")!;
+// the grouping is one menu button on the Agents title row naming the current one; its menu lists them as radios
+const grouping = () => host.querySelector<HTMLButtonElement>(`button[aria-haspopup="menu"][aria-label^="${t("sidebar.grouping_header")}: "]`)!;
+const checked = () => grouping().textContent;
+const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
 const alerts = () => [...agentsBlock().querySelectorAll('[role="alert"]')].map((el) => el.textContent);
 const retryButton = () => [...agentsBlock().querySelectorAll("button")].find((b) => b.textContent === t("sidebar.retry"));
 const render = async () => {
@@ -264,7 +265,10 @@ describe("By to-do's to-dos read again from the grouping bar (audit item 27)", (
     await render();
     expect(checked()).toBe("按状态");
     todos = () => json({ todos: [todo] });
-    await act(async () => grouping().querySelector<HTMLElement>('[role="radio"][aria-label="按待办"]')!.click());
+    await act(async () => grouping().click());
+    const byTodo = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((b) => b.textContent === "按待办")!;
+    expect(byTodo.getAttribute("aria-checked")).toBe("false");
+    await act(async () => byTodo.click());
     await flush();
     expect(alerts()).toEqual([]);
     expect(checked()).toBe("按待办");

@@ -1,8 +1,8 @@
 // The inbox list (docs/assistant/inbox.md"App"): the section bar on top (Needs you, In progress, FYI, Done or All;
 // "Section bar", #9053), filters by source and kind, search, then the section chosen; under All every section stacked,
 // Needs you (agents waiting on you first), In progress, FYI, Collapsed and Done, each opening / closing from its title.
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { agentDraft, conversationRoute, interactionAsk, interactionTitle, isDone, isLark, itemKey, itemRoute, muteItem, sameItem, kindLabel, matches, reloadInbox, sections, sendReply, setAllDone, setDone, shortTime, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { agentDraft, conversationRoute, interactionAsk, interactionTitle, isDone, isLark, itemKey, itemRoute, muteItem, sameItem, matches, reloadInbox, sections, sendReply, setAllDone, setDone, shortTime, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { agentWorking, connectorSources, KIND_FILTERS, labelIsUrgent, mailAccounts, repeatsSummary, interactionAgentTitle, listInboxMutes, muteLine, muteShortName, muteTitle, policyMenuTitle, unmuteInbox, BULK_CONFIRM_AT, bulkScope, bulkScopeName, mailShort } from "../../lib/inbox-page";
 import { nowText, rowMeta } from "../../lib/inbox-now";
@@ -30,7 +30,7 @@ import { Button, Collapse, cx, Dialog, IconButton, Loading, Menu, toast, useMenu
 import { errorText } from "../../lib/api";
 import { contextMenuProps } from "../../ui/context-menu";
 import type { MenuAt } from "../../ui/menu-model";
-import { Icon } from "../../ui/icons";
+import { Icon, type IconName } from "../../ui/icons";
 import { openPolicyDialog, RulesDialog } from "./PolicyDialog";
 import { isNoHover } from "../../ui/media-query";
 import { scrollBehavior } from "../../ui/stream/motion";
@@ -41,13 +41,16 @@ import { UnreadNotice } from "./UnreadNotice";
 import { EventMark } from "./InboxEvent";
 import { todoForwardLabel } from "./InboxTaskLinks";
 import { canMerge, mergeItems } from "../../lib/inbox-actions";
-import { openTodoDialog } from "./InboxTodoDialog";
+import { dueMenu, openTodoDialog } from "./InboxTodoDialog";
+import { backgroundPreset } from "./InboxHandOff";
+import { queueHandOff, rowTarget } from "./handoff-send";
+import { handOffPresets } from "../../lib/inbox-handoff";
 import { FolderBar, FolderLine, FolderSettingsDialog, openFolderDialog, useFoldersShown } from "./InboxFolders";
 import { folderCrumbs, UNFILED } from "../../lib/inbox-folders";
-import { AgentWorking, Chip, Count, DraftCard, Glyph, ItemAvatar, Spark, StatusMenu, Tag, type GlyphName } from "./InboxParts";
+import { AgentWorking, DraftCard, Glyph, ItemAvatar, KindMark, Spark, StatusMenu, type GlyphName } from "./InboxParts";
 import { useItemReadOnly } from "./item-write-gate";
 import { CheckMark } from "../settings/ProviderFields";
-import { barFade, InboxBar } from "./InboxBar";
+import { InboxBar } from "./InboxBar";
 import { groupClear, type GroupClear } from "./group-clear";
 import { OfflineState, useShownOffline } from "../ManagerParts";
 
@@ -58,32 +61,6 @@ function useStored(key: string): [string, (v: string) => void] {
     if (x) localStorage.setItem(key, x);
     else localStorage.removeItem(key);
   }];
-}
-
-/** Whether the Inbox filter chip strip is expanded to wrap onto multiple lines, kept on this device (#16990). */
-const FILTERS_EXPANDED_KEY = "inbox.filters.expanded";
-
-function useStoredFlag(key: string): [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
-  const [v, setV] = useState(() => {
-    try {
-      return localStorage.getItem(key) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const set = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
-    setV((prev) => {
-      const resolved = typeof next === "function" ? next(prev) : next;
-      try {
-        if (resolved) localStorage.setItem(key, "1");
-        else localStorage.removeItem(key);
-      } catch {
-        // Storage unavailable or blocked; keep the toggle working in memory.
-      }
-      return resolved;
-    });
-  }, [key]);
-  return [v, set];
 }
 
 /** The groups opened or closed by hand, kept on this device (#2059): "<manager group>|<section>|<group>" → open. */
@@ -222,8 +199,8 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // several assistants: the list's one group is the current assistant's (its Done history and day counts are asked of
   // it by name); one: the group "" as before
   const byManager = useMemo(() => (mine.manager ? [{ manager: mine.manager, sec: s, ags: agents }] : null), [mine.manager, s, agents]);
-  // the hub's list of mail accounts is the default assistant's: with several, the chips are the accounts the current
-  // one's items name
+  // the hub's list of mail accounts is the default assistant's: with several, the Source menu's accounts are the ones the
+  // current one's items name
   const chips = mailAccounts(mine.several ? [] : accounts, items);
   const connectors = useMemo(() => connectorSources(items), [items]);
   const failed = Boolean(error) && !items.length;
@@ -236,45 +213,18 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   const sources = useInboxSources(ready && empty && !failed && !away && !items.length && !query && !source && !kind && !folder);
   const unconnected = sources && !sources.connected ? sources : null;
   const filtered = Boolean(source || kind || query || folder);
-  // a chip or a folder narrows the list (the search alone says so in its own field)
+  // a filter or a folder narrows the list (the search alone says so in its own field)
   const chipsOn = Boolean(source || kind || folder);
-  // "Clear filters" under a filtered list that shows nothing open: back to the whole Inbox (the chips are kept on this
+  // "Clear filters" under a filtered list that shows nothing open: back to the whole Inbox (the filters are kept on this
   // device, so a list left filtered last time opens filtered). The button goes with the empty state, so the keyboard
-  // moves to the first filter chip in the toolbar (a button: no phone keyboard comes up for it).
-  const filtersBar = useRef<HTMLDivElement>(null);
-  const filtersBarId = useId();
-  const [filtersExpanded, setFiltersExpanded] = useStoredFlag(FILTERS_EXPANDED_KEY);
-  const [filtersOverflow, setFiltersOverflow] = useState(false);
-  const [filtersFade, setFiltersFade] = useState({ left: 0, right: 0 });
-  const filtersKey = `${sourceVisibility.lark}|${sourceVisibility.mail}|${chips.map((a) => `${a.id}:${a.email}`).join("\0")}|${connectors.map((c) => `${c.id}:${c.name}`).join("\0")}`;
-  const hasSourceChips = sourceVisibility.lark || chips.length > 0 || connectors.length > 0;
-  // The Mail kind chip follows the same offered/retained rule as the Mail source entry (#17814).
+  // moves to the first filter's menu button (a button: no phone keyboard comes up for it).
+  const filtersRow = useRef<HTMLDivElement>(null);
+  // the sources to choose from: Lark, each mail account, each connector (the source groups' order)
+  const hasSources = sourceVisibility.lark || chips.length > 0 || connectors.length > 0;
+  // The Mail kind follows the same offered/retained rule as the Mail source entry (#17814).
   const kindFilters = visibleInboxKinds(KIND_FILTERS, sourceVisibility);
-  const measureFilters = useCallback(() => {
-    if (filtersExpanded) {
-      setFiltersFade((prev) => (prev.left === 0 && prev.right === 0 ? prev : { left: 0, right: 0 }));
-      return;
-    }
-    const el = filtersBar.current;
-    if (!el) return;
-    const left = Math.max(0, Math.round(el.scrollLeft));
-    const right = Math.max(0, Math.round(el.scrollWidth - el.clientWidth - el.scrollLeft));
-    const overflow = el.scrollWidth > el.clientWidth;
-    setFiltersFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-    setFiltersOverflow((prev) => (prev === overflow ? prev : overflow));
-  }, [filtersExpanded]);
-  useLayoutEffect(measureFilters, [measureFilters, filtersKey, source, kind, filtersExpanded]);
-  useEffect(() => {
-    const el = filtersBar.current;
-    if (!el || filtersExpanded || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measureFilters);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [measureFilters, filtersExpanded]);
-  const filtersMask = filtersExpanded ? undefined : barFade(filtersFade.left, filtersFade.right);
-  const showExpandFilters = filtersExpanded || filtersOverflow;
   const clearFilters = () => {
-    filtersBar.current?.querySelector<HTMLButtonElement>("button[aria-pressed]")?.focus();
+    filtersRow.current?.querySelector<HTMLButtonElement>("[data-filter-menu]")?.focus();
     setSource("");
     setKind("");
     setFolder("");
@@ -287,6 +237,9 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
     KIND_FILTERS.find((k) => k.key === kind)?.label ?? "",
     folder === UNFILED ? t("inbox-folders.unfiled") : folderCrumbs(folder).at(-1)?.name ?? "",
   ];
+  // what each filter's button says: its choice, or "All …"; a source no longer listed by its id, so it can be seen and cleared
+  const sourceName = source ? filterNames[0] || source : t("inbox-inboxlist.all_sources");
+  const kindName = kind ? filterNames[1] || kind : t("inbox-inboxlist.all_kinds");
   // what it covers, said only once the list is in: loading or after a failed read there is nothing to count yet, and
   // "Nothing to do" there claimed an Inbox nobody had read (audit item 84). Nothing open under filters or a search
   // names them without a count: "Nothing to do" there read as the whole Inbox done (audit item 15).
@@ -522,15 +475,28 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   useLayoutEffect(() => {
     if (goneBack && listBox.current) return restoreListScroll(listBox.current, goneBack.top);
   }, [goneBack]);
-  // Agents have no source: picking one leaves the Agent filter, and the Agent filter leaves the source.
+  // Agents have no source: choosing one leaves the Agent filter, and the Agent filter leaves the source. "All …" ("")
+  // clears that filter alone.
   const pickSource = (v: string) => {
-    setSource(source === v ? "" : v);
-    if (kind === "agent") setKind("");
+    setSource(v);
+    if (v && kind === "agent") setKind("");
   };
   const pickKind = (v: string) => {
-    setKind(kind === v ? "" : v);
+    setKind(v);
     if (v === "agent") setSource("");
   };
+  // The two filters' menus (R1 / B, 2026-12): "All …" first, then each choice, the one made checked
+  const choiceOf = (key: string, label: string, on: boolean, run: () => void, extra: Partial<MenuItem> = {}): MenuItem => ({ key, label, radio: true, checked: on, onSelect: run, ...extra });
+  const sourceItems: MenuItem[] = [
+    choiceOf("all", t("inbox-inboxlist.all_sources"), !source, () => pickSource("")),
+    ...(sourceVisibility.lark ? [choiceOf("feishu", t("inbox-inboxlist.source_lark"), source === "feishu", () => pickSource("feishu"))] : []),
+    ...chips.map((a) => choiceOf(`mail:${a.id}`, mailShort(a.email), source === a.id, () => pickSource(a.id), { tip: a.email })),
+    ...connectors.map((c) => choiceOf(`c:${c.id}`, c.name, source === c.id, () => pickSource(c.id))),
+  ].map((entry, i) => (i === 1 ? { ...entry, divider: true } : entry));
+  const kindItems: MenuItem[] = [
+    choiceOf("all", t("inbox-inboxlist.all_kinds"), !kind, () => pickKind("")),
+    ...kindFilters.map((k, i) => choiceOf(k.key, k.label, kind === k.key, () => pickKind(k.key), { divider: i === 0 })),
+  ];
 
   // why the list draws nothing under the choice; the whole Inbox's own states (a failed read, the assistant offline,
   // nothing connected) take the place of any of them, as before the bar
@@ -557,78 +523,17 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("inbox-inboxlist.search_placeholder")} aria-label={t("inbox-inboxlist.search_label")} className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3" />
           {query && <IconButton icon="x" label={t("inbox-inboxlist.clear")} size={20} iconSize={11} onClick={() => setQuery("")} />}
         </label>
-        {/* One horizontally scrollable row of toggleable source/kind filters by default; expands to wrapped rows on request
-            when chips overflow (#16990). InboxBar above owns the section scope (All), so no second "All" button sits here,
-            and the expand toggle, Clean up all (hidden in narrow split panes, where it remains first in the ⋯ menu) and ⋯
-            stay outside the scrolling strip. */}
-        <div className={cx("mt-2.5 flex gap-1.5", filtersExpanded ? "items-start" : "items-center")}>
-        <div
-          id={filtersBarId}
-          ref={filtersBar}
-          onScroll={filtersExpanded ? undefined : measureFilters}
-          onWheel={(ev) => {
-            if (filtersExpanded) return;
-            const box = filtersBar.current;
-            if (box && box.scrollWidth > box.clientWidth && Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
-              box.scrollLeft += ev.deltaY * (ev.deltaMode === 1 ? 16 : 1);
-            }
-          }}
-          style={filtersMask ? { maskImage: filtersMask, WebkitMaskImage: filtersMask } : undefined}
-          className={cx(
-            "flex min-w-0 flex-1 items-center gap-1.5",
-            filtersExpanded
-              ? "flex-wrap"
-              : "-my-1 flex-nowrap overflow-x-auto py-1 scrollbar-none [&>*]:shrink-0",
+        {/* The filters (R1 / B, 2026-12): two menus of one width, Source and Kind, each saying its choice and tinted while
+            it narrows the list, on a phone too; then Clean up all (hidden in narrow split panes, where it stays first in the
+            ⋯ menu) and ⋯. The section bar above owns the sections' All. A list with no source to choose has no Source
+            menu, unless one is still chosen, so it can be cleared. */}
+        <div ref={filtersRow} role="group" aria-label={t("inbox-inboxlist.filters")} className="mt-2 flex items-center gap-1.5" data-inbox-filters>
+        <div className="grid min-w-0 flex-1 grid-cols-2 gap-1.5">
+          {(hasSources || source) && (
+            <FilterMenu id="source" icon="inbox" header={t("inbox-inboxlist.source_header")} name={sourceName} label={t("inbox-inboxlist.filter_source", { name: sourceName })} on={Boolean(source)} items={sourceItems} />
           )}
-          role="toolbar"
-          aria-label={t("inbox-inboxlist.filters")}
-        >
-          {(source || kind) && (
-            <button
-              type="button"
-              data-clear-filters
-              aria-label={t("inbox-inboxlist.clear_filters")}
-              title={t("inbox-inboxlist.clear_filters")}
-              onClick={() => {
-                setSource("");
-                setKind("");
-                filtersBar.current?.querySelector<HTMLButtonElement>("button[aria-pressed]")?.focus();
-              }}
-              className="touch-hit inline-flex h-7 items-center gap-1 rounded-control bg-field px-2 text-label whitespace-nowrap text-ink-2 transition-colors duration-150 hover:bg-hover hover:text-ink"
-            >
-              <Icon name="x" size={11} stroke={2.4} />
-              {t("inbox-inboxlist.clear")}
-            </button>
-          )}
-          {sourceVisibility.lark && <Chip on={source === "feishu"} onClick={() => pickSource("feishu")}>{t("inbox-inboxlist.source_lark")}</Chip>}
-          {chips.map((a) => (
-            <Chip key={a.id} on={source === a.id} onClick={() => pickSource(a.id)} title={a.email}>{mailShort(a.email)}</Chip>
-          ))}
-          {connectors.map((c) => (
-            <Chip key={`c:${c.id}`} on={source === c.id} onClick={() => pickSource(c.id)}>{c.name}</Chip>
-          ))}
-          {!filtersExpanded && hasSourceChips && <span aria-hidden data-source-kind-divider className="mx-0.5 h-4 w-px bg-line-strong" />}
-          {kindFilters.map((k) => (
-            <Chip key={k.key} on={kind === k.key} onClick={() => pickKind(k.key)}>{k.label}</Chip>
-          ))}
+          <FilterMenu id="kind" icon="filter" header={t("inbox-inboxlist.kind_header")} name={kindName} label={t("inbox-inboxlist.filter_kind", { name: kindName })} on={Boolean(kind)} items={kindItems} />
         </div>
-        {showExpandFilters && (
-          <button
-            type="button"
-            data-expand-filters
-            aria-controls={filtersBarId}
-            aria-expanded={filtersExpanded}
-            aria-label={filtersExpanded ? t("inbox-inboxlist.collapse_filters") : t("inbox-inboxlist.expand_filters")}
-            title={filtersExpanded ? t("inbox-inboxlist.collapse_filters") : t("inbox-inboxlist.expand_filters")}
-            onClick={() => setFiltersExpanded((v) => !v)}
-            className={cx(
-              "touch-hit flex size-7 shrink-0 items-center justify-center rounded-[8px] transition-[background-color,color,transform] duration-150 enabled:active:scale-[0.94]",
-              filtersExpanded ? "bg-hover text-ink" : "text-ink-3 enabled:hover:bg-hover enabled:hover:text-ink",
-            )}
-          >
-            <Icon name="chevron" size={13} stroke={2.2} className={cx("transition-transform duration-200", filtersExpanded && "rotate-180")} />
-          </button>
-        )}
         <button
           type="button"
           disabled={!openInView.length || picking}
@@ -705,7 +610,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
             </div>
           </div>
         )}
-        {/* nothing open: the green "All caught up", or, where the chips, a folder or the search point, a neutral mark that
+        {/* nothing open: the green "All caught up", or, where the filters, a folder or the search point, a neutral mark that
             says so and the way back (the Inbox outside the filters may still hold plenty, audit item 15); a choice with
             nothing in it while other sections have rows says so in its own words, under the bar that counts them. One
             block, so all keep the same type */}
@@ -882,10 +787,11 @@ function Section({ k, title, count, open, onToggle, action, menu, children }: { 
         )}
         {menu && jump.anchor && <Menu anchor={jump.anchor} onClose={jump.close} align="right" width={220} items={menu} />}
       </div>
-      {/* the clip pulled out by 2px with 2px of padding inside: the cards stay put and the selected one's 1.5px ring
-          (and the cards' shadow) is not cut at the sides; the top 2px stays while closed, so the header keeps its 6px */}
+      {/* the clip pulled out by 2px with 2px of padding inside: the rows stay put and a focused one's 1.5px ring is not
+          cut at the sides; the top 2px stays while closed, so the header keeps its 6px. The rows sit on the list, one
+          under the other with a hairline between them (R1, 2026-12) */}
       <Collapse open={open} unclipped className="-mx-0.5" clipClassName="px-0.5 pt-0.5">
-        <div inert={!open} className="flex flex-col gap-1.5 pb-0.5">{children}</div>
+        <div inert={!open} className="flex flex-col pb-0.5">{children}</div>
       </Collapse>
     </section>
   );
@@ -949,10 +855,10 @@ function Group({ id, title, count, more, open, onToggle, pick, clear, children }
         {pick && pick.picked > 0 && <span className="shrink-0 text-[11px] text-accent-ink tabular-nums">{t("inbox-inboxlist.group_picked", { count: pick.picked })}</span>}
         {clear && <GroupClearMenu clear={clear} />}
       </div>
-      {/* the same 2px of room as the section's (#2703), so a selected card's ring isn't cut inside a group; the header's
+      {/* the same 2px of room as the section's (#2703), so a focused row's ring isn't cut inside a group; the header's
           bottom padding gives up those 2px to keep its 4px */}
       <Collapse open={open} className="-mx-0.5" clipClassName="px-0.5 pt-0.5">
-        <div inert={!open} className="flex flex-col gap-1.5 pb-1">{children}</div>
+        <div inert={!open} className="flex flex-col pb-1">{children}</div>
       </Collapse>
     </div>
   );
@@ -978,8 +884,29 @@ function GroupClearMenu({ clear }: { clear: GroupClear }) {
   );
 }
 
-/** Room for the row's "Done" check, always shown on a touch screen (#4141), right of the time. */
-const TOUCH_DONE_ROOM = "[@media(hover:none)]:mr-8";
+/** One of the list's two filters (R1 / B, 2026-12): a button as wide as the other that says the choice made ("All
+ *  sources", "Lark", "@Me"), tinted in the accent while it narrows the list, and its menu: "All …" first, then each choice,
+ *  the one made checked. */
+function FilterMenu({ id, icon, header, name, label, on, items }: { id: "source" | "kind"; icon: IconName; header: string; name: string; label: string; on: boolean; items: MenuItem[] }) {
+  const menu = useMenu();
+  return (
+    <>
+      <button type="button" onClick={menu.open} aria-haspopup="menu" aria-expanded={Boolean(menu.anchor)} aria-label={label} title={label} data-filter-menu={id} data-on={on || undefined}
+        className={cx("touch-hit inline-flex h-7 min-w-0 items-center gap-1.5 rounded-control px-2.5 text-label transition-colors duration-150",
+          on ? "bg-accent/12 font-semibold text-accent-ink" : "bg-surface text-ink shadow-btn hover:bg-hover")}>
+        <Icon name={icon} size={13} stroke={2} className={cx("shrink-0", !on && "text-ink-3")} />
+        <span className="min-w-0 flex-1 truncate text-left">{name}</span>
+        <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-70" />
+      </button>
+      {/* each opens under its own button and stays over the list's column: Source from its start, Kind from its end */}
+      {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} align={id === "kind" ? "right" : "left"} width={224} header={header} items={items} />}
+    </>
+  );
+}
+
+/** Room for the row's buttons, always shown on a touch screen (#4141), right of the time: "Move back" alone on a done
+ *  row, three on an open one. */
+const touchRoom = (done: boolean) => (done ? "[@media(hover:none)]:mr-8" : "[@media(hover:none)]:mr-20");
 
 /** The row's "Done" / "Move back": on a touch screen marking done says so with "Undo", since a tap there can be a slip. */
 export async function markFromRow(it: InboxItem, done: boolean, touch = isNoHover()): Promise<void> {
@@ -989,103 +916,173 @@ export async function markFromRow(it: InboxItem, done: boolean, touch = isNoHove
 }
 
 /**
+ * A row of the list (R1, 2026-12): rows sit on the list, not each on a card, with a hairline between them from the text
+ * column's start (none under the avatar, none after a run's last row, none beside a row whose background is drawn). The
+ * pointer's row takes the hover color; the opened or picked one an accent tint; both drop the hairlines at their edges.
+ */
+const ROW = "relative rounded-[8px] after:pointer-events-none after:absolute after:right-2.5 after:bottom-0 after:left-12 after:h-px after:bg-line last:after:hidden hover:after:hidden [&:has(+*:hover)]:after:hidden [&:has(+[data-filled])]:after:hidden";
+
+/**
  * Memoized: a push that leaves this item's object as it was (or one for sessions and machines) skips the row. Selecting
  * (#2059): with `pick` the row is a checkbox that picks it instead of opening it; `off`: it cannot be picked (a done item).
+ * Its lines: what the matter is and when; the AI's one line, marked ✦ as the AI's and never as anything said in the chat,
+ * with the count of new messages; the kind's mark, then where, who and what was said last. Without a summary that last
+ * line is the second and there is no third.
  */
 const ItemRow = memo(function ItemRow({ it, selected, showAccount, folder, onEdit, pick, picked = false, off = false }: { it: InboxItem; selected: boolean; showAccount: boolean; /** the folder picked; undefined: folders are not shown */ folder?: string; onEdit: (it: InboxItem) => void; pick?: (it: InboxItem) => void; picked?: boolean; off?: boolean }) {
   const readOnly = useItemReadOnly(it);
   const to = itemRoute(it);
   const done = isDone(it);
-  const label = kindLabel(it);
   // a suggestion takes the AI twin's draft's place, and the event's handling the AI twin's "working on it"
   const draft = !done && !it.suggestion && agentDraft(it);
   const working = !done && !it.handling && agentWorking(it);
-  const mark = nowText(it) !== undefined || (done ? it.done_by === "manager" : Boolean(it.suggestion || it.handling)) ? <EventMark it={it} /> : null;
+  // the plain "Needs you" state, nothing prepared, says what its section's title says already: only a state of its own
+  // (a reply to confirm, the AI on it, a failure) gets a line
+  const needsYou = !done && barSectionOf(it) === "action";
+  const plain = needsYou && it.now === "needs_you";
+  const mark = !plain && (nowText(it) !== undefined || (done ? it.done_by === "manager" : Boolean(it.suggestion || it.handling))) ? <EventMark it={it} /> : null;
+  const forward = it.todo_forward;
   const rows = !done ? it.doc?.rows ?? [] : [];
   const first = rows[0];
   const translated = hubTranslation(it, useTranslatePrefs());
   const meta = rowMeta(it, translated?.preview);
   const from = markdownInSummary(it) ? withoutMarks(meta) : meta; // an older assistant row's line is its Markdown (#9041)
+  // a connector's own label ("review requested") was the row's tag: it leads the line, the mark says the kind
+  const said = it.connector?.label ? `${it.connector.label} · ${from}` : from;
+  const unread = !done && !it.read;
   // a right click: "Done" / "Move back", then what it can be muted by (iOS: the row's long press)
   // (the menu key / Shift+F10 open it next to the row, see ui/context-menu.ts)
   const [menu, setMenu] = useState<MenuAt | null>(null);
   const picking = Boolean(pick) || off;
+  const filled = picked || (selected && !picking);
+  // on a touch screen the buttons' 44 pt tap areas reach the second line: keep its words and count clear of them
+  const clearOfButtons = done ? "[@media(hover:none)]:pr-8" : "[@media(hover:none)]:pr-20";
+  const n = it.count > 1 && !done ? it.count : 0;
+  const count = n > 0 && (
+    <span title={t("inbox-inboxlist.count_items", { count: n })} className={cx("shrink-0 text-submeta tabular-nums", labelIsUrgent(it) ? "font-medium text-attention" : "text-ink-3")} data-row-count>
+      <span aria-hidden>{n > 99 ? "99+" : n}</span>
+      <span className="sr-only">{t("inbox-inboxlist.count_items", { count: n })}</span>
+    </span>
+  );
+  const saidLine = (
+    <>
+      <KindMark it={it} />
+      <span className="min-w-0 truncate">{said}</span>
+    </>
+  );
   const head = (
     <>
-        {pick && <CheckMark on={picked} className="mt-3" />}
-        <ItemAvatar it={it} />
+        {pick && <CheckMark on={picked} className="mt-1.5" />}
+        <span className="relative mt-px shrink-0">
+          {/* selecting, the tick takes the place on the left: the title's weight still says it */}
+          {unread && !pick && <span aria-hidden className="absolute top-1/2 -left-2 size-1.5 -translate-y-1/2 rounded-full bg-accent" data-unread-dot />}
+          <ItemAvatar it={it} size={28} />
+        </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className={cx("truncate text-[13.5px] group-focus-within:pr-11 group-hover:pr-11", done ? "text-ink-2" : "font-semibold text-ink")}>{translated?.subject || it.title}</span>
+            <span className={cx("truncate text-meta group-focus-within:pr-11 group-hover:pr-11", done ? "text-ink-2" : unread || needsYou ? "font-semibold text-ink" : "font-medium text-ink")}>{translated?.subject || it.title}</span>
+            {unread && <span className="sr-only">{t("inbox-inboxlist.unread")}</span>}
             {translated && <span role="img" aria-label={t("inbox-inboxlist.translated")} title={t("inbox-inboxlist.translated")} className="shrink-0 text-ink-3"><Icon name="translate" size={12} /></span>}
-            {label && <Tag urgent={labelIsUrgent(it)}>{label}</Tag>}
-            {it.todo_forward && <Tag urgent={it.todo_forward.status === "fallback" || it.todo_forward.status === "failed"}><span data-inbox-forward-badge={it.todo_forward.status}>{todoForwardLabel(it.todo_forward.status)}</span></Tag>}
             <span className="flex-1" />
-            <span className={cx("shrink-0 text-[11.5px] text-ink-3 tabular-nums group-focus-within:invisible group-hover:invisible", TOUCH_DONE_ROOM)}>{shortTime(it.updated_at)}</span>
+            <span className={cx("shrink-0 text-submeta text-ink-3 tabular-nums group-focus-within:invisible group-hover:invisible", touchRoom(done))}>{shortTime(it.updated_at)}</span>
           </span>
-          {/* on a touch screen the check's 44 pt tap area reaches this line: keep the summary and count clear of it */}
-          <span className="mt-0.5 flex items-start gap-2 [@media(hover:none)]:pr-8">
-            <span className="min-w-0 flex-1">
-              {it.summary ? (
-                <>
-                  <span className={cx("line-clamp-2 text-[12.5px] leading-[1.5] break-words", done ? "text-ink-2" : "text-ink")}><Spark />{lineSummary(it)}</span>
-                  {!repeatsSummary(it) && <span className="mt-0.5 block truncate text-[11.5px] text-ink-2">{from}</span>}
-                </>
-              ) : (
-                <span className="line-clamp-2 text-[12.5px] leading-[1.5] break-words text-ink-2">{from}</span>
-              )}
-              {it.merged_from && it.merged_from.length > 0 && <span className="mt-0.5 block truncate text-label text-ink-3" data-merged>{t("inbox-inboxlist.merged_from", { count: it.merged_from.length + 1 })}</span>}
-              {showAccount && !isLark(it) && !it.connector && <span className="mt-0.5 block truncate text-[11px] text-ink-3">{it.account_name}</span>}
-              {folder !== undefined && <FolderLine it={it} folder={folder} />}
+          {it.summary ? (
+            <>
+              <span className={cx("mt-0.5 flex min-w-0 items-center gap-2", clearOfButtons)} data-row-summary>
+                <span className={cx("min-w-0 flex-1 truncate text-tree-row", done ? "text-ink-2" : "text-ink")}><Spark size={10} ai />{lineSummary(it)}</span>
+                {count}
+              </span>
+              {!repeatsSummary(it) && <span className="mt-px flex min-w-0 items-center gap-1.5 text-submeta text-ink-3" data-row-said>{saidLine}</span>}
+            </>
+          ) : (
+            <span className={cx("mt-0.5 flex min-w-0 items-center gap-2", clearOfButtons)}>
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 text-tree-row text-ink-2" data-row-said>{saidLine}</span>
+              {count}
             </span>
-            {it.count > 1 && !done && <Count n={it.count} accent={it.kind === "mention"} />}
-          </span>
+          )}
+          {it.merged_from && it.merged_from.length > 0 && <span className="mt-px block truncate text-submeta text-ink-3" data-merged>{t("inbox-inboxlist.merged_from", { count: it.merged_from.length + 1 })}</span>}
+          {showAccount && !isLark(it) && !it.connector && <span className="mt-px block truncate text-submeta text-ink-3">{it.account_name}</span>}
+          {folder !== undefined && <FolderLine it={it} folder={folder} />}
         </span>
     </>
   );
+  const lines = "flex gap-2.5 rounded-[8px] px-2.5 pt-1.5 pb-2";
   return (
-    // selecting: a click anywhere on the card picks it (its draft and the rest under it are inert, so clicks there land here)
-    <div data-item={it.id} data-manager={it.manager} data-picked={picked || undefined} onClick={pick ? () => pick(it) : undefined} {...(picking ? {} : contextMenuProps((at) => setMenu(at)))}
-      className={cx("group relative scroll-my-3 rounded-[14px] transition-[background-color,box-shadow,opacity] duration-150 has-[a:focus-visible]:shadow-[0_0_0_1.5px_var(--accent)]", off && "opacity-45",
-        picked ? "bg-accent-tint shadow-[0_0_0_1.5px_var(--accent)]" : selected && !picking ? "bg-surface shadow-[0_0_0_1.5px_var(--accent)]" : cx("bg-surface shadow-card", !off && "card-interactive"))}>
+    // selecting: a click anywhere on the row picks it (its draft and the rest under it are inert, so clicks there land here)
+    <div data-item={it.id} data-manager={it.manager} data-picked={picked || undefined} data-filled={filled || undefined} onClick={pick ? () => pick(it) : undefined} {...(picking ? {} : contextMenuProps((at) => setMenu(at)))}
+      className={cx(ROW, "group scroll-my-3 transition-[background-color,box-shadow,opacity] duration-150 has-[a:focus-visible]:shadow-[0_0_0_1.5px_var(--accent)]", pick && "after:left-[74px]", off && "opacity-45",
+        filled ? "bg-accent/10 after:hidden" : !off && "hover:bg-hover")}>
       {pick ? (
-        <button type="button" role="checkbox" aria-checked={picked} className="flex w-full gap-3 rounded-[14px] p-3 text-left outline-offset-[-2px]">{head}</button>
+        <button type="button" role="checkbox" aria-checked={picked} className={cx(lines, "w-full text-left outline-offset-[-2px]")}>{head}</button>
       ) : off ? (
-        <div inert className="flex gap-3 rounded-[14px] p-3">{head}</div>
+        <div inert className={lines}>{head}</div>
       ) : (
-        <a href={href(to)} onClick={(e) => onLinkClick(e, to, openedItemState())} aria-current={selected ? "page" : undefined} className="flex gap-3 rounded-[14px] p-3 outline-none!">{head}</a>
+        <a href={href(to)} onClick={(e) => onLinkClick(e, to, openedItemState())} aria-current={selected ? "page" : undefined} className={cx(lines, "outline-none!")}>{head}</a>
       )}
-      {(first || draft || working || mark) && (
-        <div inert={picking} className={cx("-mt-1 flex flex-col gap-2 pr-3 pb-3", pick ? "pl-[92px]" : "pl-[64px]")}>
-          {first && (
-            <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-2">
-              <Glyph name="reply" size={12} className="shrink-0 -scale-y-100 text-ink-3" />
-              <span className="min-w-0 truncate">{first.title}</span>
-              {first.status?.[0] && <StatusMenu it={it} row={first} status={first.status[0]} />}
-              {rows.length > 1 && <span className="shrink-0 text-ink-3">{t("inbox-inboxlist.more_rows", { count: rows.length - 1 })}</span>}
-            </div>
-          )}
-          {draft && <DraftCard it={it} onEdit={() => onEdit(it)} onSend={(text, changes) => { if (!readOnly) void sendReply(it, text, changes); }} />}
-          {working && <AgentWorking it={it} />}
-          {mark}
+      {/* what goes on under the row, in its text column: a document's row, the AI twin's draft, an Agent at work, a state of
+          its own (a reply to confirm, the assistant on it, a failure) and where a to-do it became went */}
+      {(first || draft || working || mark || forward) && (
+        <div inert={picking} className="-mt-1 flex gap-2.5 px-2.5 pb-2">
+          {pick && <span className="w-4 shrink-0" />}
+          <span className="w-7 shrink-0" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            {first && (
+              <div className="flex min-w-0 items-center gap-1.5 text-submeta text-ink-2">
+                <Glyph name="reply" size={12} className="shrink-0 -scale-y-100 text-ink-3" />
+                <span className="min-w-0 truncate">{first.title}</span>
+                {first.status?.[0] && <StatusMenu it={it} row={first} status={first.status[0]} />}
+                {rows.length > 1 && <span className="shrink-0 text-ink-3">{t("inbox-inboxlist.more_rows", { count: rows.length - 1 })}</span>}
+              </div>
+            )}
+            {draft && <DraftCard it={it} onEdit={() => onEdit(it)} onSend={(text, changes) => { if (!readOnly) void sendReply(it, text, changes); }} />}
+            {working && <AgentWorking it={it} />}
+            {mark}
+            {forward && (
+              <p className={cx("flex min-w-0 items-center gap-1.5 text-submeta", forward.status === "fallback" || forward.status === "failed" ? "text-attention" : "text-ink-2")} data-inbox-forward-badge={forward.status}>
+                <Icon name="todo" size={12} className="shrink-0" />
+                <span className="truncate">{todoForwardLabel(forward.status)}</span>
+              </p>
+            )}
+          </div>
         </div>
       )}
-      {/* Shown on hover with a mouse; on a touch screen (no hover, #4141) always there as a check beside the time, so an
-          item is marked without opening it, with "Undo" in the toast in case the tap was a slip. */}
-      {!picking && <button
-        type="button"
-        onClick={() => void markFromRow(it, !done)}
-        aria-label={done ? t("inbox-inboxlist.move_back_title") : t("inbox-inboxlist.mark_done_title")}
-        className="touch-hit absolute top-2.5 right-2.5 flex h-6 items-center gap-1 rounded-[7px] bg-surface px-2 text-[11.5px] font-medium whitespace-nowrap text-ink-2 opacity-0 shadow-btn transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-ink focus-visible:opacity-100 [@media(hover:none)]:w-6 [@media(hover:none)]:justify-center [@media(hover:none)]:px-0 [@media(hover:none)]:opacity-100"
-        title={done ? t("inbox-inboxlist.move_back_title") : t("inbox-inboxlist.mark_done_title")}
-      >
-        {done ? <Glyph name="undo" size={12} stroke={2.2} /> : <Icon name="check" size={12} stroke={2.6} />}
-        <span className="[@media(hover:none)]:hidden">{done ? t("inbox-inboxlist.move_back") : t("inbox-inboxlist.done")}</span>
-      </button>}
+      {/* Shown on hover with a mouse, in the time's place; on a touch screen (no hover, #4141) always there beside the
+          time, so an item is looked into, made a to-do or marked without opening it, with "Undo" in the toast in case the
+          tap was a slip. */}
+      {!picking && <RowActions it={it} done={done} />}
       {menu && <Menu anchor={menu.anchor ?? null} point={menu.point} onClose={() => setMenu(null)} width={224} items={rowMenu(it, done, folder !== undefined)} />}
     </div>
   );
 });
+
+/** A row's own buttons (the 2026-12 quick actions): Look into it (handed to where its source went last time, behind a
+ *  toast with Undo), Add to to-dos ⌄ (the due times), Done; a done row has Move back. */
+function RowActions({ it, done }: { it: InboxItem; done: boolean }) {
+  const due = useMenu();
+  const look = it.source !== "assistant" && !done ? backgroundPreset(handOffPresets()) : undefined;
+  // borderless, 24px, at the end of the row's first line in the time's place; 4px in from the row's corners, so their
+  // corners are the row's 8px less those 4
+  const button = "touch-hit flex size-6 shrink-0 items-center justify-center rounded-[4px] text-ink-2 transition-colors duration-150 hover:bg-hover-2 hover:text-ink";
+  return (
+    <div data-row-actions className="absolute top-1 right-1 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:opacity-100">
+      {look && (
+        <button type="button" onClick={() => queueHandOff(it, rowTarget(it), { preset: look })} aria-label={look.title} title={look.title} data-row-action="background" className={button}>
+          <Icon name="search" size={12} stroke={2.4} />
+        </button>
+      )}
+      {!done && (
+        <button type="button" onClick={due.open} aria-haspopup="menu" aria-expanded={Boolean(due.anchor)} aria-label={t("inbox-inboxlist.todo_add_short")} title={t("inbox-inboxlist.todo_add_short")} data-row-action="todo" className={button}>
+          <Icon name="todo" size={12} stroke={2.2} />
+        </button>
+      )}
+      <button type="button" onClick={() => void markFromRow(it, !done)} aria-label={done ? t("inbox-inboxlist.move_back_title") : t("inbox-inboxlist.mark_done_title")}
+        title={done ? t("inbox-inboxlist.move_back_title") : t("inbox-inboxlist.mark_done_title")} data-row-action={done ? "undone" : "done"} className={button}>
+        {done ? <Glyph name="undo" size={12} stroke={2.2} /> : <Icon name="check" size={12} stroke={2.6} />}
+      </button>
+      {due.anchor && <Menu anchor={due.anchor} onClose={due.close} align="right" width={200} items={dueMenu([it])} />}
+    </div>
+  );
+}
 
 /** A row's menu: "Done" (or "Move back"), then "Mute this repository / chat / sender" with the name under it (iOS InboxView.rowMenu),
  *  and "Move to folder…" when the list shows folders. */
@@ -1219,28 +1216,29 @@ const AgentRow = memo(function AgentRow({ ix, off = false }: { ix: Interaction; 
   const ask = interactionAsk(ix);
   const glyph = IX_GLYPH[ix.kind];
   return (
-    <a href={href(to)} onClick={(e) => onLinkClick(e, to)} inert={off} className={cx("flex gap-3 rounded-[14px] bg-surface p-3 shadow-card transition-opacity duration-150", off ? "opacity-45" : "card-interactive")}>
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-field text-attention">
-        {glyph === "list" || glyph === "terminal" ? <Icon name={glyph} size={18} stroke={2} /> : <Glyph name={glyph} size={18} stroke={2} />}
+    // an item row's treatment (R1, 2026-12): on the list, the hairline under it, its mark as small as an avatar there
+    <a href={href(to)} onClick={(e) => onLinkClick(e, to)} inert={off} className={cx(ROW, "flex gap-2.5 px-2.5 pt-1.5 pb-2 transition-[background-color,opacity] duration-150", off ? "opacity-45" : "hover:bg-hover")}>
+      <span className="mt-px flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-field text-attention">
+        {glyph === "list" || glyph === "terminal" ? <Icon name={glyph} size={14} stroke={2} /> : <Glyph name={glyph} size={14} stroke={2} />}
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-[13.5px] font-semibold text-ink">{interactionAgentTitle(ix)}</span>
+          <span className="truncate text-meta font-semibold text-ink">{interactionAgentTitle(ix)}</span>
           <span className="flex-1" />
-          <span className="shrink-0 text-[11.5px] text-ink-3 tabular-nums">{shortTime(ix.created_at)}</span>
+          <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{shortTime(ix.created_at)}</span>
         </span>
         {ask ? (
           <>
-            <span className="mt-0.5 line-clamp-2 text-[12.5px] leading-[1.5] text-ink">{ask}</span>
-            <span className="mt-0.5 block truncate text-[11.5px]">
+            <span className="mt-0.5 block truncate text-tree-row text-ink">{ask}</span>
+            <span className="mt-px block truncate text-submeta">
               <span className="font-medium text-attention">{interactionTitle(ix)}</span>
               <span className="text-ink-3"> · {where}</span>
             </span>
           </>
         ) : (
           <>
-            <span className="mt-0.5 block truncate text-[12.5px] font-medium text-attention">{interactionTitle(ix)}</span>
-            <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">{where}</span>
+            <span className="mt-0.5 block truncate text-tree-row font-medium text-attention">{interactionTitle(ix)}</span>
+            <span className="mt-px block truncate text-submeta text-ink-3">{where}</span>
           </>
         )}
       </span>

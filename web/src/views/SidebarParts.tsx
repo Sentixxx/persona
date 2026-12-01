@@ -179,15 +179,12 @@ export function morePagesMenu(more: NavPage[], activeKey: string, onNavigate?: (
     ...more.map((p): MenuItem => ({
       key: p.k,
       label: p.label,
-      ...(p.navIconUrl
-        ? {
-            lead: (
-              <span className={p.k === activeKey ? "text-ink" : "text-ink-3"} style={pageIconStyle(p.color, p.k === activeKey)}>
-                <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} manager={p.manager} size={14} templateSize={15} />
-              </span>
-            ),
-          }
-        : { icon: p.icon }),
+      // its icon in its color (#10822), as in the list; the open one keeps the open row's ink
+      lead: (
+        <span className={p.k === activeKey ? "text-ink" : "text-ink-3"} style={pageIconStyle(p.color, p.k === activeKey)}>
+          <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} manager={p.manager} size={14} templateSize={15} />
+        </span>
+      ),
       hint: p.badge !== undefined ? String(p.badge) : p.hint,
       checked: p.k === activeKey || undefined,
       onSelect: open(p.to),

@@ -20,7 +20,8 @@ import { answeredSessions } from "./answered-lookup";
 import { Empty } from "./parts";
 import { openAgent, openTask } from "../../lib/handoff";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
-import { place, progressOf, removeTaskNow, statusOf, TaskMark, taskAsk, taskInteraction, useTaskLookup } from "./Tasks";
+import { place, progressOf, statusOf, TaskMark, taskAsk, taskInteraction, useTaskLookup } from "./Tasks";
+import { removeTaskNow } from "./TaskRows";
 
 const BOARD_TITLE: Record<BoardSectionKey, string> = {
   waiting: stateName("needs_you"),

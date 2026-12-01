@@ -12,8 +12,10 @@ import { DirectionCountsText } from "../../../views/DirectionMarks";
 import type { TodoProjectGroup } from "../project-groups";
 
 import type { TodoReorganizeSelection } from "../dialogs/useTodoReorganize";
+import { useBulkSection } from "./bulk-store";
 import type { TodoRowMenuOpener } from "./list-types";
 import { DONE_UNCATEGORIZED_ID } from "./list-types";
+import { BulkSectionToggle } from "./TodoBulkParts";
 import type { TodoRowView } from "./todo-row-view";
 import { TodoListItem } from "./TodoListItem";
 import { ownerCount, OwnerMarkCount } from "./TodoRowMarks";
@@ -176,6 +178,9 @@ export const TodoProjectSection = memo(function TodoProjectSection({
     [foldChildren, group.todos, allTodosById, sectionOf],
   );
   const isNamedProject = !group.unsorted;
+  const memberIds = useMemo(() => group.todos.map((td) => td.id), [group.todos]);
+  const bulk = useBulkSection(memberIds);
+  const bulkShown = bulk !== undefined && !folded;
   const hideProjectBadge = Boolean(slim && isNamedProject);
   const contextGroupLabel = slim && isNamedProject ? group.name : undefined;
   const renderRows = () =>
@@ -226,8 +231,8 @@ export const TodoProjectSection = memo(function TodoProjectSection({
     );
   }
   return (
-    <div className="mt-1 first:mt-0" data-testid="todo-group" data-group={group.key}>
-      <button type="button" aria-expanded={!folded} onClick={toggle} className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-control px-2 text-left text-[12px] text-ink-2 hover:bg-hover">
+    <div className={cx("mt-1 first:mt-0", bulkShown && "relative")} data-testid="todo-group" data-group={group.key}>
+      <button type="button" aria-expanded={!folded} onClick={toggle} className={cx("flex h-7 w-full min-w-0 items-center gap-1.5 rounded-control px-2 text-left text-[12px] text-ink-2 hover:bg-hover", bulkShown && "pr-20")}>
         <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-60 transition-transform" style={{ transform: folded ? "rotate(-90deg)" : "none" }} />
         <Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" />
         <span className="min-w-0 flex-1 truncate font-semibold">{group.name}</span>
@@ -237,6 +242,7 @@ export const TodoProjectSection = memo(function TodoProjectSection({
           <span className={cx("shrink-0 text-[11px] font-semibold whitespace-nowrap", TREE_TONE[group.state])}>{treeStateLabel(group.state)}</span>
         )}
       </button>
+      {bulkShown && <BulkSectionToggle ids={memberIds} state={bulk} name={group.name} className="absolute top-0.5 right-1 h-6" />}
       {!folded && (
         <div className="flex flex-col gap-1 pl-2 pt-0.5">
           {renderRows()}
@@ -308,6 +314,8 @@ export const TodoDirectionSection = memo(function TodoDirectionSection({
       }
     : direction;
   const showsDirectionNeeds = headerDirection.counts.needs_you > 0;
+  const memberIds = useMemo(() => todos.map((td) => td.id), [todos]);
+  const bulk = useBulkSection(memberIds);
   return (
     <div className="mt-1 first:mt-0" data-testid="todo-group" data-group={`direction:${direction.secretary ? "secretary" : direction.id}`}>
       <div className="flex min-w-0 items-center gap-1">
@@ -319,6 +327,7 @@ export const TodoDirectionSection = memo(function TodoDirectionSection({
           <DirectionCountsText direction={headerDirection} className="px-0.5" />
           <span data-testid="todo-direction-open-count" className="shrink-0 text-submeta text-ink-3 tabular-nums">{todos.length}</span>
         </button>
+        {bulk !== undefined && !folded && <BulkSectionToggle ids={memberIds} state={bulk} name={title} className="h-6" />}
         {slim && completedCount > 0 && onReviewCompleted && (
           <button
             type="button"

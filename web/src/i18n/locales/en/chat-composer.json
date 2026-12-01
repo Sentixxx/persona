@@ -34,7 +34,7 @@
   "more_actions": "More actions",
   "add_more": "Add files, images and more",
   "queue": "Queue message",
-  "queue_hint": "Queue message: it goes once the agent finishes (Enter)",
+  "queue_hint": "Queue message: it goes once the current reply finishes (Enter)",
   "cmd_permissions_desc": "Switch permission mode",
   "files_uploading": "The files are still uploading. Send once they're done.",
   "see_files": "Please look at the attached files",

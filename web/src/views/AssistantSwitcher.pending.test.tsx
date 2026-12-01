@@ -133,7 +133,8 @@ it("keeps every entry dismissible before its chunk, then keeps selection and dia
   await vi.waitFor(() => expect(expanded()).toBe("false"));
   expect(document.activeElement).toBe(head());
 
-  // Settings' Switch and a sole assistant's other-hub menu use the same pending boundary, not an eager shortcut around it.
+  // Settings' Switch and a sole assistant's head (a menu with one assistant too) use the same pending boundary, not an
+  // eager shortcut around it.
   const settings = host.querySelector<HTMLElement>("[data-settings-switch]")!;
   await open(settings);
   expect(settings.getAttribute("aria-expanded")).toBe("true");
@@ -143,12 +144,13 @@ it("keeps every entry dismissible before its chunk, then keeps selection and dia
 
   act(() => setRoster({ default: "assistant", managers: [ROSTER.managers[0]] }));
   await flush();
-  const hubButton = host.querySelector<HTMLElement>("[data-assistant-title] button")!;
-  await open(hubButton);
-  expect(hubButton.getAttribute("aria-expanded")).toBe("true");
+  expect(head().getAttribute("data-assistant-switcher")).toBe("assistant");
+  await open();
+  expect(expanded()).toBe("true");
   expect(document.querySelector('[role="menu"]')).toBeNull();
   await closeWithEscape();
-  await vi.waitFor(() => expect(hubButton.getAttribute("aria-expanded")).toBe("false"));
+  await vi.waitFor(() => expect(expanded()).toBe("false"));
+  expect(document.activeElement).toBe(head());
 
   // Narrow Back is armed eagerly and is released without leaving a second entry once the loaded menu takes over.
   act(() => setRoster(ROSTER));
@@ -162,15 +164,18 @@ it("keeps every entry dismissible before its chunk, then keeps selection and dia
   await vi.waitFor(() => expect(expanded()).toBe("false"));
   act(() => setNarrow(false));
 
-  // A cold open can be invalidated by the roster itself: the multi-assistant trigger disappears, but its owner remains.
-  // Releasing that vanished anchor must also release narrow Back and the global Escape handler.
+  // A cold open can be invalidated by the roster itself: Settings' Switch disappears with the roster, but its owner
+  // remains (the sidebar's head stays, now a menu with any roster). Releasing that vanished anchor must also release
+  // narrow Back and the global Escape handler.
   act(() => setNarrow(true));
-  await open();
+  const switchButton = host.querySelector<HTMLElement>("[data-settings-switch]")!;
+  await open(switchButton);
+  expect(switchButton.getAttribute("aria-expanded")).toBe("true");
   expect(overlayDepth(history.state)).toBe(1);
-  act(() => setRoster({ default: "assistant", managers: [ROSTER.managers[0]] }));
+  act(() => setRoster(null));
   await flush();
-  expect(host.querySelector("[data-assistant-switcher]")).toBeNull();
-  expect(host.querySelector("[data-assistant-title]")).not.toBeNull();
+  expect(host.querySelector("[data-settings-switch]")).toBeNull();
+  expect(host.querySelector("[data-assistant-switcher]")).not.toBeNull();
   await vi.waitFor(() => expect(overlayDepth(history.state)).toBe(0));
   const outside = document.createElement("input");
   document.body.append(outside);

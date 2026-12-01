@@ -8,6 +8,8 @@ describe("due choices", () => {
     expect(dueBody({ kind: "hour" }, now)).toEqual({ due_at: new Date(2026, 10, 14, 10, 30).toISOString() });
     expect(dueBody({ kind: "today" }, now)).toEqual({ due_date: "2026-11-14" });
     expect(dueBody({ kind: "none" }, now)).toEqual({});
+    expect(dueBody({ kind: "tomorrow" }, now)).toEqual({ due_date: "2026-11-15" });
+    expect(dueBody({ kind: "tomorrow" }, new Date(2026, 11, 31, 23, 30))).toEqual({ due_date: "2027-01-01" });
     const at = new Date(2026, 10, 20, 15, 0);
     expect(dueBody({ kind: "at", at }, now)).toEqual({ due_at: at.toISOString() });
   });

@@ -4,6 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../i18n";
 import { requestDirectWaiting, takeDirectWaitingRequest } from "../lib/direct-waiting";
 import { needsYouAutoOpen, setNeedsYouAutoOpen } from "../lib/needs-you-auto-open";
 import { refresh, reset } from "../lib/store";
@@ -47,8 +48,6 @@ describe("Needs you auto-open on Main chat entry (#17061)", () => {
   function renderExpandedEntry() {
     act(() => root.render(
       <PersonaRow
-        reg={() => () => {}}
-        hover={() => {}}
         active={false}
         go={() => (event) => event.preventDefault()}
         main={main}
@@ -98,7 +97,8 @@ describe("Needs you auto-open on Main chat entry (#17061)", () => {
     await act(() => refresh());
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await act(async () => { await vi.dynamicImportSettled(); });
-    const entry = [...host.querySelectorAll<HTMLAnchorElement>("a")].find((a) => a.getAttribute("aria-label") === "Persona 1");
+    // the rail's main chat: the home icon, named Main chat with what waits on you
+    const entry = [...host.querySelectorAll<HTMLAnchorElement>("a")].find((a) => a.getAttribute("aria-label") === `${t("sidebar.main_chat")} 1`);
     expect(entry).toBeDefined();
     return entry!;
   }

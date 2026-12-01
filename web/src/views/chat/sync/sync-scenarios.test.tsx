@@ -43,7 +43,7 @@ vi.mock("../../assistant/Tasks", async () => {
     return <DecisionPager pager={pager} id="sync-decisions" openSource={() => {}} />;
   }
   return { DayLine: () => null, FeedLineView: () => null, QuickResultCard: () => null, RouteChip: () => null,
-    AssistantActionBar, TaskDock: () => null };
+    AssistantActionBar };
 });
 
 const store = await import("../../../lib/store");

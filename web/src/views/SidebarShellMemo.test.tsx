@@ -204,7 +204,7 @@ describe("the sidebar shell across store pushes", () => {
     expect(shellReads()).toEqual(shellReads().map(([key]) => [key, 0]));
     // A change to the counted state must still update the quick filter.
     await push({ type: "sessions", machine_id: "laptop", sessions: [{ ...agent, state: "needs_you", status: "needs_you" }] });
-    expect(filterBar().textContent).toContain(t("lib-state-labels.needs_you"));
+    expect([...filterBar().querySelectorAll("button")].some((b) => b.title === t("lib-state-labels.needs_you"))).toBe(true);
     expect(renders.get("sidebar.quick_filters")).toBeGreaterThan(0);
     expect(filterBar().textContent).toContain("1");
   });
@@ -214,7 +214,8 @@ describe("the sidebar shell across store pushes", () => {
     const replacement = { ...agent, session_id: "replacement", title: "Build replacement" };
     await push({ type: "sessions", machine_id: "laptop", sessions: [replacement] });
     expect(renders.get("sidebar.quick_filters") ?? 0).toBe(0);
-    const working = [...filterBar().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(t("lib-state-labels.working")))!;
+    // a quick filter names itself in its title until chosen (its text is a mark and a count)
+    const working = [...filterBar().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.title === t("lib-state-labels.working"))!;
     act(() => working.click());
     await flush();
     expect(localStorage.getItem("persona.agentFilter")).toBe("working");
@@ -252,7 +253,7 @@ describe("the sidebar shell across store pushes", () => {
   it("opens, cancels and completes mark seen through its stable callbacks", async () => {
     await mount();
     await push({ type: "sessions", machine_id: "laptop", sessions: [{ ...agent, state: "unread", status: "idle" }] });
-    const unread = [...filterBar().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(t("lib-state-labels.unread")))!;
+    const unread = [...filterBar().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.title === t("lib-state-labels.unread"))!;
     act(() => unread.click());
     await flush();
     const openSeen = async () => {
@@ -301,7 +302,7 @@ describe("the sidebar shell across store pushes", () => {
     // The head's connection line (the eager SwitcherRow, not the click-loaded appearance menu) re-reads the online
     // count when the machine totals change.
     expect(renders.get("sidebar.computers_online")).toBeGreaterThan(0);
-    expect(host.textContent).toContain("1/2");
+    expect(host.textContent).toContain(t("sidebar.computers_online", { online: 1, total: 2, count: 2 }));
     // the agent moves into the folded Recent section, which mounts no rows: it is there once Recent opens
     const recent = () => host.querySelector<HTMLButtonElement>('[data-tree-branch="recent"] button[aria-expanded]');
     expect(row()).toBeNull();
@@ -311,7 +312,7 @@ describe("the sidebar shell across store pushes", () => {
     expect(row()?.closest('[data-tree-branch="recent"]')).toBeTruthy();
     await push({ type: "machines", machines });
     expect(getState().machines[0].name).toBe("Laptop");
-    expect(host.textContent).toContain("2/2");
+    expect(host.textContent).toContain(t("sidebar.computers_online", { online: 2, total: 2, count: 2 }));
   });
 
   it("keeps the usage meter's own refresh live behind its memo boundary", async () => {

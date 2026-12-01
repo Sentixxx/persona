@@ -108,7 +108,7 @@ export function SidebarGroup({ heading, children, className }: { heading: React.
  *  selection behind it (#6458); what a group holds, when its name does not say, is an ⓘ in `right` (InfoTip).
  *  `top`: one of the sidebar's top-level headings (Pages, Persona chats, Personal Agents), whose row is the Agents
  *  title row's box, `sidebar-heading` (#10637), whatever `right` carries; a group's heading inside a list keeps its own. */
-export function Section({ title, children, folded, onToggle, right, onMenu, first, top }: { title: React.ReactNode; children: React.ReactNode; folded: boolean; onToggle: () => void; right?: React.ReactNode; onMenu?: (at: MenuAt, el: HTMLElement) => void; first?: boolean; top?: boolean }) {
+export function Section({ title, children, folded, onToggle, right, onMenu, first, top, pinned }: { title: React.ReactNode; children: React.ReactNode; folded: boolean; onToggle: () => void; right?: React.ReactNode; onMenu?: (at: MenuAt, el: HTMLElement) => void; first?: boolean; top?: boolean; /** Drawn under the heading whether the section is folded or not (Persona chats' main chat). */ pinned?: React.ReactNode }) {
   return (
     <SidebarGroup className={first ? "mt-1" : "mt-3"} heading={
       <div className={cx("group/sec relative flex select-none items-center gap-1 px-2 pb-1", top && "sidebar-heading")} {...(onMenu ? contextMenuProps(onMenu) : {})}>
@@ -119,6 +119,7 @@ export function Section({ title, children, folded, onToggle, right, onMenu, firs
         {right}
       </div>
     }>
+      {pinned}
       <Collapse open={!folded} sidebarFold unclipped>
         <div className="flex flex-col gap-px" inert={folded || undefined}>{children}</div>
       </Collapse>

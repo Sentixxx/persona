@@ -300,7 +300,7 @@ function PortsProcesses({ machine }: { machine?: Machine }) {
             aria-selected={tab === "ports"}
             onClick={() => setTab("ports")}
             className={cx(
-              "h-7 rounded-[7px] px-3 text-xs transition-colors",
+              "h-7 rounded-[6px] px-3 text-xs transition-colors",
               tab === "ports" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
             )}
           >
@@ -313,7 +313,7 @@ function PortsProcesses({ machine }: { machine?: Machine }) {
             aria-selected={tab === "processes"}
             onClick={() => setTab("processes")}
             className={cx(
-              "h-7 rounded-[7px] px-3 text-xs transition-colors",
+              "h-7 rounded-[6px] px-3 text-xs transition-colors",
               tab === "processes" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
             )}
           >
@@ -339,7 +339,7 @@ function PortsProcesses({ machine }: { machine?: Machine }) {
                 type="button"
                 onClick={() => setProtocol(p)}
                 className={cx(
-                  "h-7 rounded-[7px] px-2.5 text-xs transition-colors",
+                  "h-7 rounded-[6px] px-2.5 text-xs transition-colors",
                   protocol === p ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
                 )}
               >
@@ -368,7 +368,7 @@ function PortsProcesses({ machine }: { machine?: Machine }) {
                 type="button"
                 onClick={() => setSort(s)}
                 className={cx(
-                  "h-7 rounded-[7px] px-2.5 text-xs transition-colors",
+                  "h-7 rounded-[6px] px-2.5 text-xs transition-colors",
                   sort === s ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
                 )}
               >

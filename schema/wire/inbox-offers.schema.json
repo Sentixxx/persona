@@ -4,9 +4,10 @@
   "title": "Inbox offers",
   "description": "What an Inbox item offers the user now, decided once by the item's manager (#19151, docs/protocol/protocol.md \"Inbox API\", docs/assistant/inbox.md \"Item actions\"): whether it can be answered and drafted, the buttons of its suggestion card, and, on the item's own page, the hand-off presets in the request's language and the Agents it can be handed to. Every field is an addition: a manager from before it sends none of them, and a client then keeps its own rule.",
   "x-out": {
-    "go": "server/internal/assistantwire/inbox_offers_gen.go"
+    "go": "server/internal/assistantwire/inbox_offers_gen.go",
+    "ts": "web/src/lib/inbox-offers-wire.ts"
   },
-  "x-guard": ["ts", "swift", "kotlin"],
+  "x-guard": ["swift", "kotlin"],
   "$defs": {
     "InboxOffered": {
       "description": "Whether the item offers an action now. Absent means a manager from before #19151, never false.",

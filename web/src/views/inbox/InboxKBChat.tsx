@@ -1,15 +1,12 @@
 // An Inbox item's knowledge base chat (#15356, docs/assistant/knowledge.md "A chat's Inbox items"): the item's own read
-// (GET /inbox/{id}) names it as kb_chat, and "Knowledge page" opens that chat's page through the shared route table
-// (lib/deep-links.ts). Asked once per item a page shows; an item with no chat, or of another assistant than the
-// knowledge pages read, shows nothing.
+// (GET /inbox/{id}, shared with the page's other reader, item-page.ts) names it as kb_chat, and "Knowledge page" in the
+// item's ⋯ opens that chat's page through the shared route table (lib/deep-links.ts). Asked once per item a page shows;
+// an item with no chat, or of another assistant than the knowledge pages read, has no such row.
 import { useEffect, useState } from "react";
-import { api } from "../../lib/api";
 import { pagePath } from "../../lib/deep-links";
-import { itemKey, itemPath, itemRequest, type InboxItem } from "../../lib/inbox";
+import { itemKey, type InboxItem } from "../../lib/inbox";
 import { sameManager, shownManager } from "../../lib/manager-choice";
-import { navigate } from "../../lib/router";
-import { Button } from "../../ui/atoms";
-import { t } from "../../i18n";
+import { readItemPage } from "./item-page";
 
 /** Each item's chat as its read said, by itemKey: its id, or null for none. A read that failed is asked again. */
 const chats = new Map<string, string | null>();
@@ -21,18 +18,18 @@ export function resetKBChatsForTests() {
 
 /** The id of the knowledge base chat item came from, once its read says; null for none (or not said yet). Only items
  *  of a chat or a mail correspondent can have one. */
-export function useKBChat(item: InboxItem): string | null {
-  const key = itemKey(item);
-  const asks = Boolean(item.lark || item.mail || item.connector);
+export function useKBChat(item: InboxItem | undefined): string | null {
+  const key = item ? itemKey(item) : "";
+  const asks = Boolean(item && (item.lark || item.mail || item.connector));
   const [chat, setChat] = useState(() => chats.get(key) ?? null);
   useEffect(() => {
-    if (!asks) return;
+    if (!item || !asks) return;
     if (chats.has(key)) {
       setChat(chats.get(key) ?? null);
       return;
     }
     let live = true;
-    api<InboxItem>(itemPath(item.id), { headers: itemRequest(item) })
+    readItemPage(item)
       .then((r) => {
         const id = r?.kb_chat?.id || null;
         chats.set(key, id);
@@ -47,14 +44,9 @@ export function useKBChat(item: InboxItem): string | null {
   return asks ? chat : null;
 }
 
-/** "Knowledge page": the item's chat's page in the knowledge base, which is the current assistant's. */
-export function KBChatButton({ item }: { item: InboxItem }) {
+/** "Knowledge page" as a row of the item's ⋯ menu: where it goes, or nothing when the item has no chat of the knowledge
+ *  pages' assistant. */
+export function useKBChatPath(item: InboxItem | undefined): string | null {
   const chat = useKBChat(item);
-  if (!chat || !sameManager(item.manager, shownManager())) return null;
-  const path = pagePath({ page: "knowledge-entry", kind: "chats", id: chat });
-  return (
-    <Button tone="secondary" icon="book" testId="inbox-kb-chat" onClick={() => navigate(path)}>
-      {t("inbox-inboxdetail.open_kb_chat")}
-    </Button>
-  );
+  return item && chat && sameManager(item.manager, shownManager()) ? pagePath({ page: "knowledge-entry", kind: "chats", id: chat }) : null;
 }

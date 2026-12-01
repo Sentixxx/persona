@@ -1,5 +1,5 @@
-// An agent row behind a prefix keeps room for its title: the prefix gives way first, and a tab with several panes
-// (endRoom) leaves its terminal mark to its pane rows.
+// An agent row with a tab's name or a pane's code keeps room for its title: the code follows the title and gives way
+// first, and a tab with several panes (endRoom) leaves its source mark to its pane rows.
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Session } from "../lib/types";
@@ -39,7 +39,8 @@ describe("a pinned direction row's title beside long metadata", () => {
     try {
       const html = renderToStaticMarkup(<SessionRow {...props} hint="Antigravity · Needs you 12 · 123 minutes ago" hintFull showState={false} keepTrailing onMenu={() => {}} />);
       expect(html).toContain('data-draft=""');
-      const column = html.match(/<span class="([^"]*)"><span class="truncate text-\[13px\][^"]*">整理发布说明<\/span><span data-row-line="true" data-draft=""/)?.[1] ?? "";
+      // the column holds the title's line (the title, then any code after it) and the draft's line under it
+      const column = html.match(/<span class="([^"]*)"><span class="flex min-w-0 items-baseline[^"]*"><span class="[^"]*truncate text-\[13px\][^"]*">整理发布说明<\/span><\/span><span data-row-line="true" data-draft=""/)?.[1] ?? "";
       expect(column).toContain("min-w-(--row-title-min)");
       expect(column).not.toContain("min-w-0");
     } finally {
@@ -48,11 +49,19 @@ describe("a pinned direction row's title beside long metadata", () => {
   });
 });
 
-describe("an agent row's title behind a prefix", () => {
-  it("keeps its named minimum width, and the prefix may shrink", () => {
+describe("an agent row's title with a prefix after it", () => {
+  it("keeps its named minimum width on the title and its code, the code after the title giving way first", () => {
     const html = renderToStaticMarkup(<SessionRow {...props} prefix="release" prefixClass="min-w-0 shrink truncate" />);
-    expect(titleOf(html)).toContain("min-w-(--row-title-min)");
-    expect(titleOf(html)).not.toContain("min-w-0");
+    // the title and the code after it share one line whose minimum is the title's room
+    const line = html.match(/<span class="([^"]*)"><span class="[^"]*">整理发布说明<\/span><span class="[^"]*">release<\/span><\/span>/)?.[1] ?? "";
+    expect(line).toContain("min-w-(--row-title-min)");
+    expect(line).not.toContain("min-w-0");
+    // the code comes after the title (the title is what a row is read by) and shrinks well before it
+    expect(html.indexOf("整理发布说明")).toBeLessThan(html.indexOf(">release<"));
+    const code = html.match(/<span class="([^"]*)">release<\/span>/)?.[1] ?? "";
+    expect(code).toContain("shrink-[20]");
+    expect(code).toContain("truncate");
+    expect(titleOf(html)).toContain("truncate");
   });
 
   it("without a prefix it is what it was", () => {
@@ -61,8 +70,11 @@ describe("an agent row's title behind a prefix", () => {
     expect(html).not.toContain("--row-title-min");
   });
 
-  it("a tab with several panes leaves its 终端 mark to the rows of its panes", () => {
-    expect(renderToStaticMarkup(<SessionRow {...props} prefix="release" />)).toContain('data-source="terminal"');
-    expect(renderToStaticMarkup(<SessionRow {...props} prefix="release" endRoom />)).not.toContain("data-source=");
+  it("draws no 终端 mark for a terminal pane, and a tab with several panes leaves a desktop mark to its pane rows", () => {
+    // most rows are terminals: the row's end says when it last moved instead of a terminal mark on every row
+    expect(renderToStaticMarkup(<SessionRow {...props} prefix="release" />)).not.toContain("data-source=");
+    const desktop = { ...s, pane_id: undefined, space_kind: "codex_app", source_kind: "codex_history" };
+    expect(renderToStaticMarkup(<SessionRow {...props} s={desktop} prefix="release" />)).toContain('data-source="desktop"');
+    expect(renderToStaticMarkup(<SessionRow {...props} s={desktop} prefix="release" endRoom />)).not.toContain("data-source=");
   });
 });

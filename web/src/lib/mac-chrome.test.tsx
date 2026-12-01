@@ -4,6 +4,10 @@ import { resolve } from "node:path";
 import { act, useCallback, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// the rail's module graph (its assistant menu) reads matchMedia when it loads: before any test's own stub
+vi.hoisted(() => {
+  window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+});
 import { MacBayTools, MacMainContour } from "../views/MacChrome";
 import { getLayout, setSidebarCollapsed, toggleMaximized } from "./layout";
 import { appleG2Contour, appleG2ContourAt, macHeaderInset, sidebarBayCutout, useMacChrome, useMacChromeMode } from "./mac-chrome";

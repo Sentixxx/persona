@@ -113,7 +113,7 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     const badge = () => host.querySelector("[data-main-waiting]");
     const needs = host.querySelector<HTMLButtonElement>('[data-assistant-actionbar] [data-tray-entry="needs"]')!;
     const needsLabel = t("assistant-tasks.tray_needs_you");
-    expect(badge()?.textContent).toBe("1");
+    expect(badge()?.textContent).toBe(`${t("sidebar.main_chat")}1`); // the main chat row: its label, then the count
     expect(needs.textContent).toBe(`${needsLabel}1`);
 
     await act(async () => needs.click());
@@ -316,7 +316,8 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     // 2. Main Chat sidebar row (useMainWaiting) and bottom chip projection: 1
     const mainWaitingBadge = host.querySelector<HTMLElement>("[data-main-waiting]")!;
     expect(mainWaitingBadge?.getAttribute("data-main-waiting")).toBe("1");
-    expect(mainWaitingBadge?.textContent).toBe("1");
+    // the main chat row: its label, then the count
+    expect(mainWaitingBadge?.textContent).toBe(`${t("sidebar.main_chat")}1`);
     const entries = assistantEntries({ conversation: "main", main: "main", todos, sessions, interactions, plans: {}, feed: [], now: Date.parse(AT) });
     expect(directWaitingCount(directUserWaiting(entries.needsYou), [])).toBe(1);
 

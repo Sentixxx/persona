@@ -269,7 +269,7 @@ const handOffAgentTitle = (s: Session) => s.title?.trim() || baseName(s.cwd);
 
 /** Hands the item to Persona (its manager's main conversation by default, which may write back to the item, or a new
  *  one) or to a running agent, as a <persona-context> plus the ask. The item's source remembers where it went (#2121). */
-export function HandOffDialog({ item, onClose }: { item: InboxItem; onClose: () => void }) {
+export function HandOffDialog({ item, onClose, presets = HANDOFF_PRESETS }: { item: InboxItem; onClose: () => void; /** the asks to offer, the first the default: the item's manager's (#19151), else this client's */ presets?: string[] }) {
   const sessions = useStore((s) => s.sessions);
   const machines = useStore((s) => s.machines);
   const [ask, setAsk] = useState("");
@@ -310,7 +310,7 @@ export function HandOffDialog({ item, onClose }: { item: InboxItem; onClose: () 
       const full = await api<InboxItem>(itemPath(item.id), { headers: itemRequest(item) });
       openNewAgent({
         forwards: [handOffContext({ ...item, ...full })],
-        prompt: ask.trim() || HANDOFF_PRESETS[0],
+        prompt: ask.trim() || presets[0] || HANDOFF_PRESETS[0],
         onStarted: (s) => {
           if (memoryKey) rememberHandOff(memoryKey, agentTarget(s.machine_id, s.session_id));
           void recordHandOff(item, s, "agent", handOffAgentTitle(s));
@@ -330,7 +330,7 @@ export function HandOffDialog({ item, onClose }: { item: InboxItem; onClose: () 
     setError("");
     try {
       const full = await api<InboxItem>(itemPath(item.id), { headers: itemRequest(item) });
-      const text = handOffMessage({ ...item, ...full }, ask);
+      const text = handOffMessage({ ...item, ...full }, ask.trim() || presets[0] || "");
       if (target === "main") {
         const id = attempt.current?.text === text ? attempt.current.id : uuid();
         attempt.current = { text, id };
@@ -429,12 +429,12 @@ export function HandOffDialog({ item, onClose }: { item: InboxItem; onClose: () 
           }
         }}
         rows={3}
-        placeholder={HANDOFF_PRESETS[0]}
+        placeholder={presets[0] || HANDOFF_PRESETS[0]}
         aria-label={t("inbox-inboxdialogs.ask_label")}
         className="block w-full resize-none rounded-control bg-field px-3 py-2 text-[13px] leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
       />
       <div className="mt-2 flex flex-wrap gap-1.5">
-        {HANDOFF_PRESETS.map((p) => (
+        {presets.map((p) => (
           <button key={p} type="button" onClick={() => setAsk(p)} className={cx("h-6.5 max-w-full truncate rounded-full px-2.5 text-[11.5px] whitespace-nowrap transition-colors", ask === p ? "bg-ink text-surface" : "bg-field text-ink-2 hover:bg-hover-2 hover:text-ink")}>
             {p}
           </button>

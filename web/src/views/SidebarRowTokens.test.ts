@@ -18,8 +18,10 @@ describe("sidebar row tokens", () => {
   });
 
   it("every interactive sidebar row uses sidebar-row, with no vertical padding of its own", () => {
-    const rows = rowClasses.filter((c) => /\bflex\b/.test(c) && /\bitems-center\b/.test(c));
-    expect(rows.length).toBeGreaterThanOrEqual(6); // the Automatic chats rows went with #4331
+    // an Agent row's alignment is its row style's (#18851: centred in the one-line list, top-aligned in the two-line
+    // styles), so a row is any flex row here, centred or not
+    const rows = rowClasses.filter((c) => /\bflex\b/.test(c));
+    expect(rows.length).toBeGreaterThanOrEqual(6); // the Automatic chats rows went with #4331; the main chat is an icon now
     for (const c of rows) {
       expect(c, c).toMatch(/\bsidebar-row\b/);
       expect(c, c).not.toMatch(/\bpy-/);

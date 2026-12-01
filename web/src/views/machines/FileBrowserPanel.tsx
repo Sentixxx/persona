@@ -1614,7 +1614,7 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                         aria-selected={mode === "preview"}
                         onClick={() => switchMode("preview")}
                         className={cx(
-                          "rounded px-2 py-1 text-xs transition-colors",
+                          "rounded-chip px-2 py-1 text-xs transition-colors",
                           mode === "preview" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
                         )}
                       >
@@ -1626,7 +1626,7 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                         aria-selected={mode === "tail"}
                         onClick={() => switchMode("tail")}
                         className={cx(
-                          "rounded px-2 py-1 text-xs transition-colors",
+                          "rounded-chip px-2 py-1 text-xs transition-colors",
                           mode === "tail" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
                         )}
                       >

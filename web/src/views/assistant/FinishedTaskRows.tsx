@@ -5,7 +5,7 @@ import type { FinishedItem } from "../../lib/assistant-entries";
 import { getState } from "../../lib/store";
 import { setTodoSeen, todoSeenOn } from "../../lib/todo-seen";
 import { t } from "../../i18n";
-import { ProgressTaskRow } from "./Tasks";
+import { ProgressTaskRow } from "./TaskRows";
 
 /** Opening a Finished row the owner has not seen counts as seeing it (#5707), where the hub keeps seen marks: it stays in
  *  Finished without its Just finished mark (#10922); a failure leaves the mark. */

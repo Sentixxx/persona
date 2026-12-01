@@ -86,7 +86,8 @@ export function PickerMenu<T>({ items, current, label, itemKey, group, renderRow
       className={`absolute left-0 z-20 max-w-full ${mode === "plus" ? "bottom-0" : "bottom-full mb-2"}`}
       style={{ width, animation: `pop-in 150ms ${EASE} both`, transformOrigin: "bottom left" }}
       onBlur={onBlur} onMouseDown={e => { if (!(e.target as Element).closest("input")) e.preventDefault(); }}>
-      <div ref={panel} className="relative flex max-h-[min(400px,calc(var(--kb-h)*0.5),var(--picker-room,400px))] flex-col rounded-xl border border-line bg-surface p-1.5 shadow-overlay">
+      {/* the card's corner (14 px) less its hairline and padding (7 px) is about the rows' 8 px, so a lit row follows it */}
+      <div ref={panel} className="relative flex max-h-[min(400px,calc(var(--kb-h)*0.5),var(--picker-room,400px))] flex-col rounded-card border border-line bg-surface p-1.5 shadow-overlay">
         {header}
         {items.length > 0 && (
           <div ref={list} role="listbox" aria-label={label} onScroll={detail ? measure : undefined} className="relative min-h-0 overflow-y-auto overscroll-contain">
@@ -118,7 +119,7 @@ export function PickerMenu<T>({ items, current, label, itemKey, group, renderRow
       </div>
       {detail && place.side !== "inside" && (
         <div ref={card} id={detailId} data-picker-detail data-slash-card={mode === "slash" || undefined}
-          className="absolute overflow-y-auto overscroll-contain rounded-xl border border-line bg-surface p-3.5 shadow-overlay [overflow-wrap:anywhere]"
+          className="absolute overflow-y-auto overscroll-contain rounded-card border border-line bg-surface p-3.5 shadow-overlay [overflow-wrap:anywhere]"
           style={{ width: CARD_WIDTH, left: place.side === "right" ? (panel.current?.offsetWidth || width) + EDGE : -(CARD_WIDTH + EDGE), top: place.top, maxHeight: place.height }}>
           <div className="text-sm font-medium text-ink">{title}</div>
           <div className="mt-2 text-meta leading-normal">{detail}</div>

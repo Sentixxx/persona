@@ -49,7 +49,7 @@ export function FindBar({
     <div
       role="search"
       aria-label={t("session-terminal-findbar.search_region")}
-      className="pointer-events-auto absolute top-2 right-2 z-20 flex h-9 max-w-[calc(100%-1rem)] items-center gap-0.5 rounded-control bg-surface py-1 pr-1 pl-2.5 shadow-overlay"
+      className="pointer-events-auto absolute top-2 right-2 z-20 flex h-9 max-w-[calc(100%-1rem)] items-center gap-0.5 rounded-[12px] bg-surface py-1 pr-1 pl-2.5 shadow-overlay"
       style={{ animation: `pop-in 160ms ${EASE} both`, transformOrigin: "top right" }}
     >
       <Icon name="search" size={14} className="mr-1.5 shrink-0 text-ink-3" />

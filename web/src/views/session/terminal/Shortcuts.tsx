@@ -71,7 +71,7 @@ export function ShortcutsPopover({ onPick, onEdit, onClose }: { onPick: (text: s
               type="button"
               title={t("session-terminal-shortcuts.type", { command: s })}
               onClick={() => onPick(s, false)}
-              className="h-8 min-w-0 flex-1 truncate rounded-chip px-1.5 text-left font-mono text-[12.5px] text-ink hover:bg-hover"
+              className="h-8 min-w-0 flex-1 truncate rounded-[8px] px-1.5 text-left font-mono text-[12.5px] text-ink hover:bg-hover"
             >
               {s}
             </button>

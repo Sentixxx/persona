@@ -25,6 +25,7 @@ const starredLink = () => host.querySelector<HTMLAnchorElement>('a[href="/starre
 
 beforeEach(async () => {
   localStorage.clear();
+  localStorage.setItem("fold:pages:more", "0"); // More open: a page that waits under it is drawn
   await initI18n("en");
   vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { headers: { "Content-Type": "application/json" } }))));
   Object.assign(getState() as unknown as Record<string, unknown>, { features: ["starred_messages"] });

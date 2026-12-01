@@ -75,8 +75,6 @@ vi.mock("../assistant/Tasks", () => ({
   QuickResultCard: () => null,
   RouteChip: () => null,
   AssistantActionBar: () => null,
-  TaskDock: () => null,
-  TaskQuestions: () => null,
 }));
 vi.mock("../assistant/Readiness", () => ({
   ChatOnlyNote: () => null,

@@ -9,9 +9,11 @@ import { cx } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 
 import type { TodoReorganizeSelection } from "../dialogs/useTodoReorganize";
+import { useBulkSection } from "./bulk-store";
 import { ClosedHistoryMore } from "./ClosedHistoryMore";
 import type { ClosedHistory, TodoRowMenuOpener } from "./list-types";
 import type { TodoRowView } from "./todo-row-view";
+import { BulkSectionToggle } from "./TodoBulkParts";
 import { TodoListItem } from "./TodoListItem";
 import { ownerCount, OwnerMarkCount } from "./TodoRowMarks";
 
@@ -97,12 +99,16 @@ export const TodoTriageSection = memo(function TodoTriageSection({
   const [storedFolded, toggle] = useFolded(`todos-section:${section}`, foldedFirst, { follow: true, holds });
   const folded = forceOpen ? false : storedFolded;
   const title = sectionTitle(section, groups.flatMap((g) => [...g.triage.values()].map((t) => t.rule)));
+  // selecting several: the header picks or unpicks the to-dos its count counts (open sections only)
+  const memberIds = useMemo(() => groups.flatMap((g) => g.members.map((m) => m.id)), [groups]);
+  const bulk = useBulkSection(memberIds);
+  const bulkShown = bulk !== undefined && !folded;
   return (
-    <section className="mt-1 first:mt-0" data-testid="todo-section" data-section={section} data-count={groups.length} data-todos={count}>
+    <section className={cx("mt-1 first:mt-0", bulkShown && "relative")} data-testid="todo-section" data-section={section} data-count={groups.length} data-todos={count}>
       <button type="button" aria-expanded={!folded} onClick={() => {
         if (folded && closedHistory?.hasMore) closedHistory.onLoad();
         toggle();
-      }} className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-control px-2 text-left text-label hover:bg-hover">
+      }} className={cx("flex h-8 w-full min-w-0 items-center gap-1.5 rounded-control px-2 text-left text-label hover:bg-hover", bulkShown && "pr-20")}>
         <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 text-ink-3 opacity-60 transition-transform" style={{ transform: folded ? "rotate(-90deg)" : "none" }} />
         <span className={cx("shrink-0 truncate font-semibold whitespace-nowrap", !(slim && folded && section === "parked") && "min-w-0 flex-1", SECTION_TONE[section])}>{title}</span>
         {slim && folded && section === "parked" && (
@@ -113,9 +119,12 @@ export const TodoTriageSection = memo(function TodoTriageSection({
         {folded && <OwnerMarkCount count={ownerCount(groups.flatMap((g) => g.members), views)} />}
         <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{count}</span>
       </button>
+      {bulkShown && <BulkSectionToggle ids={memberIds} state={bulk} name={title} className="absolute top-1 right-1 h-6" />}
       {!folded && section === "shelved" && <p className="px-2.5 pb-1 text-[11.5px] text-ink-3">{t("todos.shelved_hint")}</p>}
       {!folded && (
-        <div className="flex flex-col gap-1 pt-0.5">
+        // the default rows sit on the list, a hairline between them and none under the last (D-5: in CSS, so a reorder
+        // redraws no row); todos_v2's rows keep their gap
+        <div className={cx("flex flex-col pt-0.5", slim ? "gap-1" : "[&>:last-child>[data-todo]:last-child>:last-child]:border-transparent")}>
           {groups.map((g) => (
             <TodoTriageRow
               key={g.key}

@@ -63,15 +63,26 @@ const panel = () => document.querySelector<HTMLElement>('[role="menu"]')!;
 const label = (id: string) => PERMISSION_MODES.find((m) => m.id === id)!.title;
 
 describe("the chip (#5324)", () => {
-  it("names each mode in cindy's words, with its symbol and a chevron, and says what it does on hover", () => {
+  it("names each mode in cindy's words, with its symbol and a chevron (the assistant's default: its symbol alone), and says what it does on hover", () => {
     expect(PERMISSION_MODES.map((m) => m.title)).toEqual([
       t("lib-session-actions.mode_default"), t("lib-session-actions.mode_accept_edits"), t("lib-session-actions.mode_plan"), t("lib-session-actions.mode_auto"), t("lib-session-actions.mode_bypass_permissions"),
     ]);
     for (const m of PERMISSION_MODES) {
       const html = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: m.id }} assistant />);
-      expect(html).toContain(`>${m.title}<`);
       expect(html).toContain(`aria-label="${t("chat-sessiondialogs.header_mode", { mode: m.title })}"`);
       expect(html).toContain(`title="${m.id === "bypassPermissions" ? t("lib-session-actions.bypass_warning") : m.detail}"`);
+      if (m.id === "default") {
+        // the assistant's box says only what is not as usual: at the default mode the chip is its symbol alone, the
+        // words staying its accessible name and tooltip
+        expect(html).not.toContain(`>${m.title}<`);
+        expect(html.match(/<svg/g)).toHaveLength(1);
+        // an Agent's own composer still names the default mode in words
+        const agent = renderToStaticMarkup(<PermissionPicker session={{ ...session, assistant: false, permission_mode: m.id } as Session} />);
+        expect(agent).toContain(`>${m.title}<`);
+        expect(agent.match(/<svg/g)).toHaveLength(2);
+        continue;
+      }
+      expect(html).toContain(`>${m.title}<`);
       expect(html.match(/<svg/g)).toHaveLength(2); // the mode's symbol and the chevron
     }
     // a mode this page has no name for is named by its ID

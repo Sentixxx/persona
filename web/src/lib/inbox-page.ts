@@ -108,8 +108,10 @@ export function openInboxConversation(mid: string, sid: string, manager?: string
   openFromInbox(inboxSessionRoute(mid, sid, manager, assumeAssistant));
 }
 
-/** Whether "AI draft reply" applies: a connector's thread only when the hub can answer it (a CI run cannot). */
+/** Whether "AI draft reply" applies: as the item's manager says (`can_draft`, #19151); from an older hub, this client's
+ *  own rule: a connector's thread only when the hub can answer it (a CI run cannot). */
 export function canDraft(it: InboxItem): boolean {
+  if (typeof it.can_draft === "boolean") return it.can_draft;
   return !it.connector || !!it.connector.can_reply;
 }
 

@@ -30,7 +30,7 @@ export function WorkspaceChoices({ groups, onPick }: { groups: StartGroup[]; onP
                 data-workspace-choice
                 onClick={() => onPick(w)}
                 title={w.cwd}
-                className="flex min-h-8 w-full items-center gap-2 rounded-[6px] px-2 py-1 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11"
+                className="flex min-h-8 w-full items-center gap-2 rounded-[4px] px-2 py-1 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11"
               >
                 <Icon name={startKind(w) === "folder" ? "folder" : "git"} size={13} className="shrink-0 text-ink-3" />
                 <span className="min-w-0 truncate text-meta text-ink">{startTitle(w)}</span>

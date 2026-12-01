@@ -3,7 +3,7 @@
 // among them, where they are by default unless named; the edits (move, drop, hide, widen) and what an arrangement
 // writes (lib/overview-edit.ts).
 import { describe, expect, it } from "vitest";
-import { arrangeOverview, entryKey, halvesPaired, keepSections, overviewRuns, readOverview, SECTIONS, type ArrangedCard, type OverviewEntry } from "./overview-cards";
+import { ALWAYS_SHOWN, arrangeOverview, entryKey, halvesPaired, keepSections, overviewRuns, readOverview, SECTIONS, type ArrangedCard, type OverviewEntry } from "./overview-cards";
 import { changeEntry, dropEntry, entriesOf, moveEntry, OVERVIEW_MOST, written } from "./overview-edit";
 
 const card = (extension: string, id: string) => ({ extension, id, title: id });
@@ -15,7 +15,7 @@ const arrangeCards = <T extends { extension: string; id: string }>(cards: readon
   arrangeOverview(cards, prefs).filter((i): i is ArrangedCard<T> => "card" in i);
 const id = (e: OverviewEntry) => ("id" in e ? e.id : entryKey(e));
 // Overview's own sections as they are by default, above the cards (the cards last, #11147)
-const DEFAULT_SECTIONS = ["section:needs_you", "section:waiting_on_computer", "section:in_progress", "section:working", "section:unread", "section:computers"];
+const DEFAULT_SECTIONS = ["section:computers", "section:tokens", "section:knowledge", "section:persona"];
 const section = (s: string, hidden?: true): OverviewEntry => ({ section: s, ...(hidden ? { hidden } : {}) });
 
 describe("arrangeCards", () => {
@@ -110,10 +110,10 @@ describe("halvesPaired", () => {
 
 describe("Overview's own sections (#10905)", () => {
   const CARD_KEYS = ["example-gateway/today", "example-quota/left", "example-today/needs", "example-today/agenda"];
-  // In progress first, then the other sections in their order, then the cards: the user's target arrangement
-  const IN_PROGRESS_FIRST: OverviewEntry[] = [
-    section("in_progress"),
-    ...SECTIONS.filter((s) => s !== "in_progress").map((s) => section(s)),
+  // Knowledge first, then the other sections in their order, then the cards: the user's target arrangement
+  const KNOWLEDGE_FIRST: OverviewEntry[] = [
+    section("knowledge"),
+    ...SECTIONS.filter((s) => s !== "knowledge").map((s) => section(s)),
     ...HUB.map((c) => ({ extension: c.extension, id: c.id })),
   ];
 
@@ -121,7 +121,7 @@ describe("Overview's own sections (#10905)", () => {
     const out = arrangeOverview(HUB, []);
     expect(keys(out)).toEqual([...DEFAULT_SECTIONS, ...CARD_KEYS]);
     expect(out.every((i) => !i.hidden)).toBe(true);
-    expect(SECTIONS).toEqual(["needs_you", "waiting_on_computer", "in_progress", "working", "unread", "computers"]);
+    expect(SECTIONS).toEqual(["computers", "tokens", "knowledge", "persona"]);
   });
 
   it("an arrangement of only cards (#9745's) leaves the sections where they are by default, above the cards", () => {
@@ -129,63 +129,80 @@ describe("Overview's own sections (#10905)", () => {
     expect(keys(out)).toEqual([...DEFAULT_SECTIONS, "example-today/agenda", "example-quota/left", "example-gateway/today", "example-today/needs"]);
   });
 
-  it("a section the arrangement moves comes in its place: In progress first, above Needs you", () => {
-    const out = arrangeOverview(HUB, IN_PROGRESS_FIRST);
-    expect(keys(out)).toEqual(["section:in_progress", ...DEFAULT_SECTIONS.filter((k) => k !== "section:in_progress"), ...CARD_KEYS]);
+  it("a section the arrangement moves comes in its place: Knowledge first, above Computers", () => {
+    const out = arrangeOverview(HUB, KNOWLEDGE_FIRST);
+    expect(keys(out)).toEqual(["section:knowledge", ...DEFAULT_SECTIONS.filter((k) => k !== "section:knowledge"), ...CARD_KEYS]);
   });
 
   it("a section it does not name (one added since) comes where it is by default: right after the one before it", () => {
-    const without = (x: string) => IN_PROGRESS_FIRST.filter((e) => !("section" in e && e.section === x));
-    // Working (after In progress by default) follows In progress, which stays first
-    expect(keys(arrangeOverview(HUB, without("working")))).toEqual([
-      "section:in_progress", "section:working", "section:needs_you", "section:waiting_on_computer", "section:unread", "section:computers", ...CARD_KEYS,
-    ]);
-    // Computers after Unread, still above the cards
-    const noComputers = keys(arrangeOverview(HUB, without("computers")));
-    expect(noComputers.slice(noComputers.indexOf("section:unread"), noComputers.indexOf("section:unread") + 3)).toEqual(["section:unread", "section:computers", CARD_KEYS[0]]);
+    const without = (x: string, from = KNOWLEDGE_FIRST) => from.filter((e) => !("section" in e && e.section === x));
+    // Persona (after Knowledge by default) follows Knowledge, which stays first
+    expect(keys(arrangeOverview(HUB, without("persona")))).toEqual(["section:knowledge", "section:persona", "section:computers", "section:tokens", ...CARD_KEYS]);
+    // Persona after Knowledge, still above the cards
+    const inOrder = [...SECTIONS.map((s) => section(s)), ...HUB.map((c) => ({ extension: c.extension, id: c.id }))];
+    const noPersona = keys(arrangeOverview(HUB, without("persona", inOrder)));
+    expect(noPersona.slice(noPersona.indexOf("section:knowledge"), noPersona.indexOf("section:knowledge") + 3)).toEqual(["section:knowledge", "section:persona", CARD_KEYS[0]]);
     // the first of them by default comes first
-    expect(keys(arrangeOverview(HUB, without("needs_you"))).slice(0, 2)).toEqual(["section:needs_you", "section:in_progress"]);
+    expect(keys(arrangeOverview(HUB, without("computers"))).slice(0, 2)).toEqual(["section:computers", "section:knowledge"]);
   });
 
   it("cards it does not name come after the last card it names; with none named, at the end, where they are by default", () => {
-    const some = [section("in_progress"), { extension: "example-quota", id: "left" }, ...SECTIONS.filter((s) => s !== "in_progress").map((s) => section(s))];
-    expect(keys(arrangeOverview(HUB, some)).slice(0, 6)).toEqual(["section:in_progress", "example-quota/left", "example-gateway/today", "example-today/needs", "example-today/agenda", "section:needs_you"]);
-    // arranged while there was no card: a card installed since comes at the end, not in In progress's place at the top
-    const noCards = IN_PROGRESS_FIRST.filter((e) => "section" in e);
-    expect(keys(arrangeOverview(HUB, noCards))).toEqual(keys(arrangeOverview(HUB, IN_PROGRESS_FIRST)));
+    const some = [section("knowledge"), { extension: "example-quota", id: "left" }, ...SECTIONS.filter((s) => s !== "knowledge").map((s) => section(s))];
+    expect(keys(arrangeOverview(HUB, some)).slice(0, 6)).toEqual(["section:knowledge", "example-quota/left", "example-gateway/today", "example-today/needs", "example-today/agenda", "section:computers"]);
+    // arranged while there was no card: a card installed since comes at the end, not in Knowledge's place at the top
+    const noCards = KNOWLEDGE_FIRST.filter((e) => "section" in e);
+    expect(keys(arrangeOverview(HUB, noCards))).toEqual(keys(arrangeOverview(HUB, KNOWLEDGE_FIRST)));
   });
 
-  it("Needs you and Stuck are never hidden, whatever the list says; the others can be", () => {
-    const out = arrangeOverview(HUB, [section("needs_you", true), section("waiting_on_computer", true), section("working", true), section("computers", true)]);
-    const hidden = Object.fromEntries(out.filter((i) => "section" in i).map((i) => [i.key, i.hidden]));
-    expect(hidden).toMatchObject({ "section:needs_you": false, "section:waiting_on_computer": false, "section:working": true, "section:computers": true, "section:in_progress": false });
+  it("every section can be hidden: none is only moved", () => {
+    expect(ALWAYS_SHOWN).toEqual([]);
+    const hiddenOf = (prefs: OverviewEntry[]) => Object.fromEntries(arrangeOverview(HUB, prefs).filter((i) => "section" in i).map((i) => [i.key, i.hidden]));
+    expect(hiddenOf(SECTIONS.map((s) => section(s, true)))).toEqual(Object.fromEntries(DEFAULT_SECTIONS.map((k) => [k, true])));
+    // the ones the list does not hide stay shown
+    expect(hiddenOf([section("computers", true), section("persona", true)])).toEqual({ "section:computers": true, "section:tokens": false, "section:knowledge": false, "section:persona": true });
   });
 
   it("a section this web does not have (a newer web's) is passed over, and one named twice once", () => {
-    const out = arrangeOverview(HUB, [section("later_section"), section("unread"), section("unread", true)]);
+    const out = arrangeOverview(HUB, [section("later_section"), section("tokens"), section("tokens", true)]);
     expect(keys(out)).not.toContain("section:later_section");
-    expect(keys(out).filter((k) => k === "section:unread")).toHaveLength(1);
-    expect(out.find((i) => i.key === "section:unread")?.hidden).toBe(false);
+    expect(keys(out).filter((k) => k === "section:tokens")).toHaveLength(1);
+    expect(out.find((i) => i.key === "section:tokens")?.hidden).toBe(false);
+  });
+
+  it("an arrangement saved before the morning glance: its old sections are passed over, and a change keeps them", () => {
+    // In progress moved first, Needs you after it, Unread hidden after Computers (the one section both webs have)
+    const cards = HUB.map((c) => ({ extension: c.extension, id: c.id }));
+    const old = [section("in_progress"), section("needs_you"), section("computers"), section("unread", true), ...cards];
+    const now = arrangeOverview(HUB, old);
+    // Computers in its place, the sections added since each after the one before it, the cards after them
+    expect(keys(now)).toEqual([...DEFAULT_SECTIONS, ...CARD_KEYS]);
+    expect(keys(now)).not.toContain("section:needs_you");
+    expect(keys(now)).not.toContain("section:in_progress");
+    // Persona moved before Knowledge: the old sections are written where they were, after the entry they followed
+    const out = written(now, moveEntry(entriesOf(now), "section:persona", -1), old);
+    expect(out).toEqual([
+      section("in_progress"), section("needs_you"), section("computers"), section("unread", true), section("tokens"), section("persona"), section("knowledge"), ...cards,
+    ]);
   });
 
   it("readOverview keeps the entries that name a section, with or without hidden", () => {
-    expect(readOverview([section("in_progress"), { section: 3 }, section("working", true), { extension: "example-quota", id: "left" }])).toEqual([
-      section("in_progress"), section("working", true), { extension: "example-quota", id: "left" },
+    expect(readOverview([section("knowledge"), { section: 3 }, section("persona", true), { extension: "example-quota", id: "left" }])).toEqual([
+      section("knowledge"), section("persona", true), { extension: "example-quota", id: "left" },
     ]);
   });
 
   it("runs: the cards that come one after another are one row, named by their place among the rows", () => {
-    const rest = ["waiting_on_computer", "working", "unread", "computers"].map((s) => section(s));
-    const runs = overviewRuns(arrangeOverview(HUB, [section("in_progress"), { extension: "example-quota", id: "left" }, section("needs_you"), { extension: "example-today", id: "agenda" }, ...rest]));
+    const rest = ["tokens", "persona"].map((s) => section(s));
+    const runs = overviewRuns(arrangeOverview(HUB, [section("knowledge"), { extension: "example-quota", id: "left" }, section("computers"), { extension: "example-today", id: "agenda" }, ...rest]));
     expect(runs.map((r) => ("cards" in r ? [r.key, keys(r.cards)] : r.key)).slice(0, 4)).toEqual([
-      "section:in_progress",
+      "section:knowledge",
       ["cards:0", ["example-quota/left"]],
-      "section:needs_you",
+      "section:computers",
       ["cards:1", ["example-today/agenda", "example-gateway/today", "example-today/needs"]],
     ]);
     // the default's one row keeps its name when a section moves: its cards are not drawn again
     const row = (prefs: OverviewEntry[]) => overviewRuns(arrangeOverview(HUB, prefs)).find((r) => "cards" in r)?.key;
-    expect(row(IN_PROGRESS_FIRST)).toBe("cards:0");
+    expect(row(KNOWLEDGE_FIRST)).toBe("cards:0");
     expect(row([])).toBe("cards:0");
   });
 
@@ -198,26 +215,26 @@ describe("Overview's own sections (#10905)", () => {
     });
 
     it("every section once one is moved or hidden, and from then on, back in its place too (until Reset)", () => {
-      const moved = written(items, dropEntry(entriesOf(items), "section:in_progress", "section:needs_you"), []);
-      expect(moved).toEqual(IN_PROGRESS_FIRST);
-      const hidden = written(items, changeEntry(entriesOf(items), "section:computers", { hidden: true }), []);
-      expect(hidden.find((e) => entryKey(e) === "section:computers")).toEqual(section("computers", true));
+      const moved = written(items, dropEntry(entriesOf(items), "section:knowledge", "section:computers"), []);
+      expect(moved).toEqual(KNOWLEDGE_FIRST);
+      const hidden = written(items, changeEntry(entriesOf(items), "section:persona", { hidden: true }), []);
+      expect(hidden.find((e) => entryKey(e) === "section:persona")).toEqual(section("persona", true));
       expect(hidden.filter((e) => "section" in e)).toHaveLength(SECTIONS.length);
       // put back where it was by default: the list still names them, or a hub keeping the sections of a list naming
       // none (for #9745's web) would keep the old place
       const now = arrangeOverview(HUB, moved);
-      const back = written(now, dropEntry(entriesOf(now), "section:in_progress", "section:waiting_on_computer"), moved);
+      const back = written(now, dropEntry(entriesOf(now), "section:knowledge", "section:tokens"), moved);
       expect(back.filter((e) => "section" in e).map(entryKey)).toEqual(DEFAULT_SECTIONS);
     });
 
     it("a section this web does not have stays after the entry it followed, or first", () => {
       const cards = HUB.map((c) => ({ extension: c.extension, id: c.id }));
-      const rest = SECTIONS.filter((s) => s !== "in_progress").map((s) => section(s));
-      const prefs = [section("later_first"), section("in_progress"), ...cards.slice(0, 2), section("later_section"), ...cards.slice(2), ...rest];
+      const rest = SECTIONS.filter((s) => s !== "knowledge").map((s) => section(s));
+      const prefs = [section("later_first"), section("knowledge"), ...cards.slice(0, 2), section("later_section"), ...cards.slice(2), ...rest];
       const now = arrangeOverview(HUB, prefs);
       const out = written(now, moveEntry(entriesOf(now), "example-today/needs", -1), prefs);
       // Needs me moved before Quota left: the newer web's section stays after Quota left, the entry it followed
-      expect(out.map(entryKey).slice(0, 7)).toEqual(["section:later_first", "section:in_progress", "example-gateway/today", "example-today/needs", "example-quota/left", "section:later_section", "example-today/agenda"]);
+      expect(out.map(entryKey).slice(0, 7)).toEqual(["section:later_first", "section:knowledge", "example-gateway/today", "example-today/needs", "example-quota/left", "section:later_section", "example-today/agenda"]);
     });
 
     it("preserves another assistant's unprojected cards (order, hidden, span) across card-only edits", () => {
@@ -260,12 +277,12 @@ describe("Overview's own sections (#10905)", () => {
       ];
       const itemsB = arrangeOverview(assistantB, prefsA);
       // Moving a section on Assistant B promotes prefs from cards-only to section-aware
-      const saved = written(itemsB, dropEntry(entriesOf(itemsB), "section:in_progress", "section:needs_you"), prefsA);
-      // Assistant A's cards stay below the sections (where cards belong by default), never jumping above Needs you
+      const saved = written(itemsB, dropEntry(entriesOf(itemsB), "section:knowledge", "section:computers"), prefsA);
+      // Assistant A's cards stay below the sections (where cards belong by default), never jumping above Computers
       const restoredA = arrangeOverview(assistantA, saved);
       expect(keys(restoredA)).toEqual([
-        "section:in_progress",
-        ...DEFAULT_SECTIONS.filter((k) => k !== "section:in_progress"),
+        "section:knowledge",
+        ...DEFAULT_SECTIONS.filter((k) => k !== "section:knowledge"),
         "ext-a/second",
         "ext-a/first",
       ]);
@@ -317,11 +334,11 @@ describe("Overview's own sections (#10905)", () => {
 
     it("hides and shows a section, moves it, and drops it on a card, writing only what differs from the default", () => {
       const list = entriesOf(items);
-      expect(list.slice(0, 6)).toEqual(SECTIONS.map((s) => section(s)));
-      expect(changeEntry(list, "section:working", { hidden: true, span: "full" }).find((e) => entryKey(e) === "section:working")).toEqual(section("working", true));
-      expect(changeEntry(changeEntry(list, "section:working", { hidden: true }), "section:working", { hidden: false }).find((e) => entryKey(e) === "section:working")).toEqual(section("working"));
-      expect(moveEntry(list, "section:computers", 1).map(entryKey).slice(5, 7)).toEqual(["example-gateway/today", "section:computers"]);
-      expect(dropEntry(list, "section:in_progress", "example-gateway/today").map(entryKey).slice(5, 7)).toEqual(["example-gateway/today", "section:in_progress"]);
+      expect(list.slice(0, 4)).toEqual(SECTIONS.map((s) => section(s)));
+      expect(changeEntry(list, "section:tokens", { hidden: true, span: "full" }).find((e) => entryKey(e) === "section:tokens")).toEqual(section("tokens", true));
+      expect(changeEntry(changeEntry(list, "section:tokens", { hidden: true }), "section:tokens", { hidden: false }).find((e) => entryKey(e) === "section:tokens")).toEqual(section("tokens"));
+      expect(moveEntry(list, "section:persona", 1).map(entryKey).slice(3, 5)).toEqual(["example-gateway/today", "section:persona"]);
+      expect(dropEntry(list, "section:knowledge", "example-gateway/today").map(entryKey).slice(3, 5)).toEqual(["example-gateway/today", "section:knowledge"]);
     });
   });
 });

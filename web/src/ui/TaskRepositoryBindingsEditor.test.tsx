@@ -1012,3 +1012,35 @@ it("compacts empty repositories under todosV2 and attaches a pasted PR URL in on
   expect(host.querySelector("[data-testid=todo-repo-compact-empty]")).toBeNull();
   expect(host.querySelector("[data-repository-link]")?.textContent).toContain("#7");
 });
+
+// The classic to-do page (D-6): nothing linked draws no section, only what the page asked for in its place (its "+"
+// chip), which opens the same editor; once something is linked the section is drawn as before.
+it("draws emptyAs instead of an empty section, its action opening the editor, and the section once there are links", async () => {
+  const renderChip = () => act(async () => root.render(<TodoRepositoryBindings manager="assistant" owner={credentialOwner()} todoId="todo_example"
+    emptyAs={(add) => <button type="button" data-testid="repo-chip" onClick={add}>Repository</button>} />));
+  await renderChip();
+  // nothing while the store has not answered: no spinner, no chip
+  expect(document.querySelector("[data-todo-repositories]")).toBeNull();
+  expect(document.querySelector("[data-testid=repo-chip]")).toBeNull();
+  await answer(calls[0], emptySet);
+  expect(document.querySelector("[data-todo-repositories]")).toBeNull();
+  expect(document.body.textContent).not.toContain("No repositories linked");
+  await act(async () => document.querySelector<HTMLButtonElement>("[data-testid=repo-chip]")!.click());
+  expect(calls.slice(1).map((c) => c.path).sort()).toEqual(["/assistant/repositories?include_references=true", "/todos/todo_example/repositories"]);
+  await answerEditor(catalog, emptySet);
+  expect(document.querySelector('[role="dialog"]')!.textContent).toContain("Add repository");
+
+  act(() => root.unmount()); root = createRoot(host); calls = [];
+  await renderChip();
+  await answer(calls[0], set);
+  expect(document.querySelector("[data-testid=repo-chip]")).toBeNull();
+  expect(document.querySelector("[data-todo-repositories]")!.textContent).toContain("#7");
+});
+
+it("draws the section, not emptyAs, when the read fails", async () => {
+  await act(async () => root.render(<TodoRepositoryBindings manager="assistant" owner={credentialOwner()} todoId="todo_example"
+    emptyAs={() => <span data-testid="repo-chip" />} />));
+  await answer(calls[0], { error: "boom" }, 500);
+  expect(document.querySelector("[data-testid=repo-chip]")).toBeNull();
+  expect(document.querySelector("[data-todo-repositories]")).toBeTruthy();
+});

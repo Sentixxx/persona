@@ -13,6 +13,7 @@ import {
   useMessagesMix,
 } from "../../lib/messages-prefs";
 import { resolveMessagingCapabilities, useMessagingSources } from "../../lib/messaging-sources";
+import { showTurnedOnPage } from "../../lib/sidebar-pages";
 import { Icon } from "../../ui/icons";
 import { Group, Pill, Switch } from "./SettingsParts";
 
@@ -35,7 +36,7 @@ export function MessagesSettings() {
             <div className="text-meta text-ink">{t("settings-messages.show_label")}</div>
             <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-messages.show_hint")}</div>
           </div>
-          <Switch on={on} onChange={setMessagesHome} label={t("settings-messages.show_label")} />
+          <Switch on={on} onChange={(next) => { setMessagesHome(next); if (next) showTurnedOnPage("messages"); }} label={t("settings-messages.show_label")} />
         </div>
       </Group>
 

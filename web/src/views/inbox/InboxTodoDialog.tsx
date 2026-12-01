@@ -1,22 +1,37 @@
 // "Add to to-dos" (#6480): the due time asked once for the rows (1 hour later · today, all day · pick a date and time · no due
 // date), then one to-do per row. Opened from a row's menu, the item's page and the selecting bar; the Inbox page's
-// TodoDialogHost draws it.
+// TodoDialogHost draws it. The item's page and a row's hover offer the choices as a menu instead ("Add to to-dos ⌄",
+// dueMenu): one pick adds it, and "Pick date & time…" opens this dialog on the picker.
 import { useState, useSyncExternalStore } from "react";
 import { addTodos, fromLocalMoment, pickerStart, type DueChoice } from "../../lib/inbox-actions";
 import type { InboxItem } from "../../lib/inbox";
 import { t } from "../../i18n";
-import { Button, cx, Dialog } from "../../ui/atoms";
+import { Button, cx, Dialog, type MenuItem } from "../../ui/atoms";
 
-type Opening = { items: InboxItem[]; done?: () => void };
+type Opening = { items: InboxItem[]; done?: () => void; pick?: Pick };
 let opening: Opening | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
-/** Opens "Add to to-dos" for rows; `done` runs once they are added (the selecting bar ends selecting). */
-export function openTodoDialog(items: InboxItem[], done?: () => void) {
+/** Opens "Add to to-dos" for rows; `done` runs once they are added (the selecting bar ends selecting); `pick`: the
+ *  choice it opens on. */
+export function openTodoDialog(items: InboxItem[], done?: () => void, pick?: Pick) {
   if (!items.length) return;
-  opening = { items, done };
+  opening = { items, done, pick };
   emit();
+}
+
+/** "Add to to-dos ⌄" as a menu (the item's page, a row's hover, the T key): 1 hour later · today, all day · tomorrow ·
+ *  pick a date and time… · no due date. A pick adds the to-do at once, with Undo on its toast. */
+export function dueMenu(items: InboxItem[]): MenuItem[] {
+  const add = (due: DueChoice) => () => void addTodos(items, due);
+  return [
+    { key: "hour", label: t("inbox-inboxlist.todo_hour"), onSelect: add({ kind: "hour" }) },
+    { key: "today", label: t("inbox-inboxlist.todo_today"), onSelect: add({ kind: "today" }) },
+    { key: "tomorrow", label: t("inbox-quick.todo_tomorrow"), onSelect: add({ kind: "tomorrow" }) },
+    { key: "at", label: t("inbox-quick.todo_pick"), onSelect: () => openTodoDialog(items, undefined, "at") },
+    { key: "none", label: t("inbox-quick.todo_none"), divider: true, onSelect: add({ kind: "none" }) },
+  ];
 }
 
 function closeTodoDialog() {
@@ -27,13 +42,13 @@ function closeTodoDialog() {
 /** Mounted once on the Inbox page. */
 export function TodoDialogHost() {
   const o = useSyncExternalStore((l) => (listeners.add(l), () => void listeners.delete(l)), () => opening, () => opening);
-  return o ? <TodoDialog key={o.items.map((it) => it.id).join()} items={o.items} onDone={o.done} onClose={closeTodoDialog} /> : null;
+  return o ? <TodoDialog key={o.items.map((it) => it.id).join()} items={o.items} onDone={o.done} onClose={closeTodoDialog} initial={o.pick} /> : null;
 }
 
 type Pick = "hour" | "today" | "at" | "none";
 
-export function TodoDialog({ items, onDone, onClose }: { items: InboxItem[]; onDone?: () => void; onClose: () => void }) {
-  const [pick, setPick] = useState<Pick>("today");
+export function TodoDialog({ items, onDone, onClose, initial = "today" }: { items: InboxItem[]; onDone?: () => void; onClose: () => void; initial?: Pick }) {
+  const [pick, setPick] = useState<Pick>(initial);
   const [at, setAt] = useState(pickerStart);
   const [busy, setBusy] = useState(false);
   const moment = fromLocalMoment(at);

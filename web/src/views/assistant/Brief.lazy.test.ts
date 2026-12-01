@@ -18,12 +18,11 @@ describe("Brief.tsx stays off the first screen", () => {
     expect(read("./TaskDecision.tsx")).toMatch(/^import\s+[^;]*\bAcceptRow\b[^;]*from\s+["']\.\/Brief["']/m);
 
     const briefStartup = startup.filter((key) => key === "assistant-brief" || key.startsWith("assistant-brief."));
-    // Tasks.tsx (first screen) toasts an accept's outcome (#15680); the rest of the briefing words stay off it
-    expect(briefStartup).toEqual(["assistant-brief.accept_failed", "assistant-brief.accepted", "assistant-brief.failed_", "assistant-brief.open"]);
+    // only a failed run's words are read on the first screen; an accept's outcome toast (#15680) and a row's Open
+    // entry load with the trays' rows (TaskRows.tsx), off it, like the rest of the briefing words
+    expect(briefStartup).toEqual(["assistant-brief.failed_"]);
 
     const inStartup = startupMatcher(startup);
-    expect(inStartup("assistant-brief.open")).toBe(true);
-    expect(inStartup("assistant-brief.open_row")).toBe(true);
     expect(inStartup("assistant-brief.failed_task")).toBe(true);
     expect(inStartup("assistant-brief.failed_run")).toBe(true);
     expect(inStartup("assistant-brief.failed_skipped")).toBe(true);
@@ -32,7 +31,11 @@ describe("Brief.tsx stays off the first screen", () => {
       "assistant-brief.waiting_head",
       "assistant-brief.past_head",
       "assistant-brief.accept",
+      "assistant-brief.accept_failed",
       "assistant-brief.accept_head",
+      "assistant-brief.accepted",
+      "assistant-brief.open",
+      "assistant-brief.open_row",
       "assistant-brief.later_done",
       "assistant-brief.progress_head",
       "assistant-brief.recommend",
