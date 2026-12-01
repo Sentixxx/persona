@@ -171,6 +171,7 @@ func (s *Service) contextSnapshotWaiting(ctx context.Context, scope string, back
 		out.ModelProfile.Lookup = lookup()
 	}
 	out.ExecutionPools = s.executionPoolsContext(ctx)
+	out.DefaultCodingAgent = s.defaultCodingAgentSummary(ctx)
 	out = scopeSnapshot(out, scope)
 	out = s.scopeSnapshotAgents(ctx, out, scope, background)
 	if background {
@@ -184,6 +185,42 @@ func (s *Service) contextSnapshotWaiting(ctx context.Context, scope string, back
 // assistant's unanswered questions (Asked). Nothing is counted twice: each list holds different things.
 func waitingOnOwner(snap prompts.Snapshot) int {
 	return len(snap.Needs) + len(snap.Awaiting) + len(snap.UnreadAsking()) + len(snap.Approvals) + len(snap.Asked)
+}
+
+// defaultCodingAgentSummary describes the configured Coding (agent.new) default for the snapshot line using stored
+// bindings and managed metadata only (never RPCs), so main chat and orchestrators honor it instead of guessing.
+func (s *Service) defaultCodingAgentSummary(ctx context.Context) string {
+	b, err := s.resolveModel(ctx, "agent.new")
+	if err != nil || b.Provider == "" {
+		return ""
+	}
+	name, ok := strings.CutPrefix(b.Provider, "launcher.")
+	if !ok || name == "" {
+		return ""
+	}
+	label := name
+	if managed, ok := s.managedNamed(ctx, name); ok {
+		display := cmp.Or(managed.DisplayName, name)
+		if agent := agentDisplayName(managed.AgentType()); agent != "" && !strings.EqualFold(display, agent) {
+			label = display + " (" + agent + ")"
+		} else {
+			label = display
+		}
+	} else if agent := agentDisplayName(inferAgentFromLauncherName(name)); agent != "" {
+		if strings.EqualFold(name, agent) {
+			label = agent
+		} else {
+			label = agent + " (" + name + ")"
+		}
+	}
+	parts := []string{label}
+	if b.Model != "" {
+		parts = append(parts, b.Model)
+	}
+	if b.Effort != "" && !proto.IsOrchestratorModelID(b.Model) {
+		parts = append(parts, b.Effort)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // backgroundSnapshot is snap for the background supervisor (#7315): without what only the main conversation acts on,

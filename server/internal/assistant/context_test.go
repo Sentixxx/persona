@@ -142,3 +142,27 @@ func TestGoldenSnapshotAndAgentsListUltracode(t *testing.T) {
 		t.Fatalf("agents_list lost state or included the assistant:\n%s", text)
 	}
 }
+
+func TestContextSnapshotIncludesDefaultCodingAgent(t *testing.T) {
+	f := newFakeHub()
+	f.settings = &Settings{Timezone: "Asia/Shanghai"}
+	s := newServiceOn(t, f, &memStore{})
+	ctx := context.Background()
+	loc := s.location(ctx)
+	s.live.snap = &prompts.Snapshot{Now: time.Now().In(loc), Zone: loc.String()}
+	s.live.at = time.Now()
+
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.claude", Model: "claude-sonnet-4-5", Effort: "high"})
+	got := s.contextSnapshot(ctx, "", false, nil)
+	wantClaude := "默认编程 Agent：Claude Code (claude) · claude-sonnet-4-5 · high（launcher 留空即走这里）"
+	if !strings.Contains(got, wantClaude) {
+		t.Fatalf("snapshot missing configured Claude Coding default %q:\n%s", wantClaude, got)
+	}
+
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.codex", Model: "gpt-5"})
+	got = s.contextSnapshot(ctx, "", false, nil)
+	wantCodex := "默认编程 Agent：Codex · gpt-5（launcher 留空即走这里）"
+	if !strings.Contains(got, wantCodex) {
+		t.Fatalf("snapshot missing configured Codex Coding default %q:\n%s", wantCodex, got)
+	}
+}

@@ -581,3 +581,71 @@ func todoIDOfPlan(t *testing.T, s *Service, id string) string {
 	}
 	return p.Tasks[0].TodoID
 }
+
+func TestFitLauncherPrefersConfiguredDefaultFamily(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHub().withMachine()
+	f.sessions["mac"], f.sessions["linux"] = nil, nil
+	f.devices = []Device{
+		{ID: "mac", Name: "mac", Home: "/Users/me", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
+		{ID: "linux", Name: "linux", Home: "/home/me", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
+	}
+	f.zshrc = map[string][]proto.Launcher{
+		"mac": {
+			{Name: "agy", Agent: "agy", Source: "agy", Assistant: true},
+			{Name: "claude", Agent: "claude", Source: "builtin"},
+			{Name: claudeDesktopLauncher, Agent: "claude", Source: proto.SourceClaudeDesktop},
+		},
+		"linux": {
+			{Name: "agy", Agent: "agy", Source: "agy", Assistant: true},
+			{Name: "claude", Agent: "claude", Source: "builtin"},
+			{Name: "custom-wrap", Source: "zshrc"},
+		},
+	}
+	s := newServiceOn(t, f, &memStore{})
+	putLaunchers(t, s, storedLauncher{
+		ManagedLauncher: proto.ManagedLauncher{Name: "cc-work", Agent: "claude", Model: "sonnet"},
+		Share:           "selected",
+		ScopeMachines:   []string{"linux"},
+	})
+
+	t.Run("managed Claude launcher out of scope falls back to plain claude before agy", func(t *testing.T) {
+		params := map[string]any{"launcher": "cc-work", "model": "sonnet"}
+		note, agent, err := s.fitLauncher(ctx, f.devices[0], startPick{}, params)
+		if err != nil {
+			t.Fatalf("fitLauncher: %v", err)
+		}
+		if params["launcher"] != "claude" || agent.agent != "claude" || note == "" {
+			t.Fatalf("got launcher=%v agent=%+v note=%q, want claude", params["launcher"], agent, note)
+		}
+	})
+
+	t.Run("claude-desktop fallback prefers plain claude before agy", func(t *testing.T) {
+		params := map[string]any{"launcher": claudeDesktopLauncher}
+		_, _, err := s.fitLauncher(ctx, f.devices[0], startPick{}, params)
+		if err != nil {
+			t.Fatalf("fitLauncher claude-desktop: %v", err)
+		}
+		if params["launcher"] != "claude" {
+			t.Fatalf("fitLauncher claude-desktop launcher=%v, want claude", params["launcher"])
+		}
+		got := s.desktopDefaultHere(ctx, f.devices[0], map[string]any{"provider": claudeDesktopLauncher}, []ConfiguredLauncher{
+			{Launcher: proto.Launcher{Name: "agy", Agent: "agy", Source: "agy"}},
+			{Launcher: proto.Launcher{Name: "claude", Agent: "claude", Source: "builtin"}},
+		})
+		if got["provider"] != "claude" {
+			t.Fatalf("desktopDefaultHere=%v, want claude", got["provider"])
+		}
+	})
+
+	t.Run("unknown custom wrapper without agent metadata still falls back via launcherInstead", func(t *testing.T) {
+		params := map[string]any{"launcher": "mystery-wrap"}
+		_, _, err := s.fitLauncher(ctx, f.devices[1], startPick{}, params)
+		if err != nil {
+			t.Fatalf("fitLauncher unknown wrapper: %v", err)
+		}
+		if params["launcher"] != "agy" {
+			t.Fatalf("unknown wrapper fallback launcher=%v, want agy", params["launcher"])
+		}
+	})
+}

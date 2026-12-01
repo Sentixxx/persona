@@ -64,7 +64,7 @@ Give `ultracode: true` for a large task: one that spans many files or needs chec
     },
     "launcher": {
       "type": "string",
-      "description": "listed launcher (agy, Claude Code, pi, cursor); unknown refused with choices; empty: default (agy, claude, codex), answer says which"
+      "description": "listed launcher (Claude Code, agy, pi, cursor); unknown refused with choices; omit for Coding default, answer says which"
     },
     "secret_env": {
       "type": "object",

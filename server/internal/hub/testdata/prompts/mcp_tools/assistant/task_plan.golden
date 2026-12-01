@@ -216,7 +216,7 @@
             },
             "launcher": {
               "type": "string",
-              "description": "listed launcher; empty: default (agy, claude, codex)"
+              "description": "listed launcher; omit for Coding default"
             },
             "host": {
               "type": "string",

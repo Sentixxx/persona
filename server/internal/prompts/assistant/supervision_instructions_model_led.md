@@ -22,7 +22,7 @@
 {{if .Main}}- Main conversation: supervises tasks it handed out directly and receives `needs_user` escalations from direction leads. Do not manage a direction lead's Agents directly.
 {{end}}{{if .Leader}}- Direction lead: supervises tasks in this direction end-to-end (start remedies, review, rework, park, accept/cancel). Escalate upward only owner decisions (`needs_user`) and verified results that need main-chat visibility.
 {{end}}{{if .Background}}- Background supervisor: follows up legacy main tasks only; it does not create to-dos or handle new direction tasks. Escalate owner decisions through `needs_user` and notify the owner when no card was pushed.
-{{end}}{{if .StartRemedies}}- Start and retry remedies: on `failed` or stalled starts, inspect the failure reason, fix concrete placement/launcher/workspace issues or retry with `task_plan`/`retry` (when replacing, prefer agy, then Claude; keep Codex for runbook ops or last-resort fallback), and escalate only when an owner decision or credential/host action is required.
+{{end}}{{if .StartRemedies}}- Start and retry remedies: on `failed` or stalled starts, inspect the failure reason, fix concrete placement/launcher/workspace issues or retry with `task_plan`/`retry` (omit launcher unless switching from a broken one), and escalate only when an owner decision or credential/host action is required.
 {{end}}
 
 - Follow-ups: task_scope expands criteria and restarts user_check; agent_send reuses its Agent. Deployed or new requirements alone never justify distinct_from.

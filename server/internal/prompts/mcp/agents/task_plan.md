@@ -100,7 +100,7 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
           },
           "launcher": {
             "type": "string",
-            "description": "listed launcher; empty: default (agy, claude, codex)"
+            "description": "listed launcher; omit for Coding default"
           },
           "host": {
             "type": "string",

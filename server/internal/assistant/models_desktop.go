@@ -100,5 +100,5 @@ func (s *Service) desktopDefaultHere(ctx context.Context, m Device, def map[stri
 	if slices.ContainsFunc(here, func(l proto.Launcher) bool { return l.Name == name }) {
 		return def
 	}
-	return launcherPickerBinding(ModelBinding{Provider: launcherProvider(launcherInstead(m, here))})
+	return launcherPickerBinding(ModelBinding{Provider: launcherProvider(launcherInsteadForFamily(m, here, "claude"))})
 }
