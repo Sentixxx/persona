@@ -902,7 +902,7 @@ export async function sendRouted(conversation: string, text: string, decision?: 
     headers: decision?.manager ? { [MANAGER_HEADER]: decision.manager } : undefined,
   });
   if (!decision && st.routes[conversation] === route) setRoute(conversation, null);
-  if (res.item) received([res.item]);
+  if (res.item?.id) received([res.item]);
   if (askedAt) void refreshTodos();
   return true;
 }

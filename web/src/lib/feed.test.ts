@@ -261,6 +261,20 @@ describe("routing the next message to a task", () => {
     await refreshTodos();
   };
 
+  it("leaves the feed unchanged when a routed response has an empty item ID", async () => {
+    const conversation = "route-empty-item";
+    await tasks("task-empty-item");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce({
+      ...ok(),
+      text: async () => JSON.stringify({ item: { id: "" } }),
+    }));
+    setRoute(conversation, "task-empty-item");
+    const feeds = getFeedState().feeds;
+
+    expect(await sendRouted(conversation, "Continue.")).toBe(true);
+    expect(getFeedState().feeds).toEqual(feeds);
+  });
+
   it("addresses the original decision round and refreshes its card after a chat answer", async () => {
     await tasks("task-decision");
     const fetcher = vi.fn()
