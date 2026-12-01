@@ -1,6 +1,10 @@
 package node
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -189,5 +193,132 @@ alias agy-b='export AGY_ACCOUNT=b; command "$HOME/.local/bin/agy" --model fixed-
 				t.Fatalf("resume command = %q, %v", argv, ok)
 			}
 		})
+	}
+}
+
+func TestExternalAgyRuntimeLauncherBypassesHerdrPane(t *testing.T) {
+	n, f, home := herdrNode(t)
+	n.logger = log.New(io.Discard, "", 0)
+	n.runtimeSock = filepath.Join(filepath.Dir(f.sock), "runtime.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	if _, err := n.listenRuntimeSocket(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, filepath.Join(bin, "agy"), `#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'cli-model\tCLI Model\n'
+  exit 0
+fi
+exit 0
+`, 0o755)
+	for _, rc := range []string{".bashrc", ".bash_profile", ".zshrc"} {
+		writeFile(t, filepath.Join(home, rc), "export PATH=\"$HOME/.local/bin\"\n")
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	withShellLaunchers(t)
+	launcherCache.Lock()
+	oldCodex, oldAliases, oldSettings, oldScripts := launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts
+	launcherCache.Unlock()
+	t.Cleanup(func() {
+		launcherCache.Lock()
+		launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts = oldCodex, oldAliases, oldSettings, oldScripts
+		launcherCache.Unlock()
+	})
+	if _, err := n.launchers(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register the builtin agy companion alongside an external desktop runtime advertising its own launcher name.
+	builtin := dialRuntime(t, n, map[string]any{
+		"runtime": agyAgent,
+		"name":    "Antigravity",
+		"agent":   agyAgent,
+		"caps":    map[string]any{"start": true},
+		"launchers": []map[string]any{{
+			"name":   agyAgent,
+			"agent":  agyAgent,
+			"models": []map[string]any{{"id": "builtin-model", "name": "Builtin Model"}},
+		}},
+	})
+	_ = builtin
+
+	ext := dialRuntime(t, n, map[string]any{
+		"runtime": "external-agy-desktop",
+		"name":    "External Desktop",
+		"agent":   agyAgent,
+		"caps":    map[string]any{"start": true},
+		"launchers": []map[string]any{{
+			"name":   "antigravity",
+			"agent":  agyAgent,
+			"models": []map[string]any{{"id": "desktop-model", "name": "Desktop Model"}},
+		}},
+	})
+	ext.mu.Lock()
+	ext.answer = func(method string, params json.RawMessage) (any, error) {
+		if method == "session.start" {
+			return map[string]any{
+				"session": proto.Session{
+					SessionID: "desktop-agy-1234",
+					Cwd:       home,
+					Agent:     agyAgent,
+					Launcher:  "antigravity",
+					Model:     "desktop-model",
+					Status:    proto.StatusWorking,
+				},
+			}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	ext.mu.Unlock()
+
+	// Default behavior for the builtin agy CLI and Persona-managed agy launchers stays on herdr panes.
+	if !n.usesAgyPane(ctx, agyAgent, agyAgent) {
+		t.Fatal("plain agy with discovered CLI should still use a herdr pane by default")
+	}
+	n.setCatalog([]proto.ManagedLauncher{{Name: "managed-agy", Agent: agyAgent, Model: "cli-model"}})
+	if !n.usesAgyPane(ctx, "managed-agy", agyAgent) {
+		t.Fatal("managed agy launcher with discovered CLI should still use a herdr pane by default")
+	}
+
+	// An external runtime's own launcher must bypass usesAgyPane when host is omitted so bare starts and
+	// model discovery reach that runtime instead of failing in a herdr pane with command not found.
+	if n.usesAgyPane(ctx, "antigravity", agyAgent) {
+		t.Fatal("external runtime launcher 'antigravity' must not be routed to a herdr pane when host is omitted")
+	}
+	if !n.usesAgyPane(withStartHost(ctx, proto.EngineHerdr), "antigravity", agyAgent) {
+		t.Fatal("explicit host=herdr must still force a herdr pane")
+	}
+
+	sess, _, err, ok := n.runtimeStart(ctx, runtimeStartParams{
+		Cwd:       home,
+		Prompt:    "hello",
+		Launcher:  "antigravity",
+		AgentType: agyAgent,
+	})
+	if err != nil || !ok || sess == nil || sess.SessionID != "desktop-agy-1234" {
+		t.Fatalf("runtimeStart(antigravity) = (%+v, err=%v, ok=%v), want external runtime session", sess, err, ok)
+	}
+
+	models, err := n.launcherModels(ctx, "antigravity", agyAgent, false)
+	if err != nil || models.Agent != agyAgent || len(models.Models) != 1 || models.Models[0].ID != "desktop-model" {
+		t.Fatalf("launcherModels(antigravity) = (%+v, %v), want desktop-model from external runtime", models, err)
+	}
+
+	// If a matching shell/PATH launcher of the same name actually exists, it still takes precedence.
+	writeScript(t, filepath.Join(bin, "antigravity"), `#!/bin/sh
+exec "$HOME/.local/bin/agy" "$@"
+`, 0o755)
+	if _, err := n.launchers(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if !n.usesAgyPane(ctx, "antigravity", agyAgent) {
+		t.Fatal("matching shell/PATH launcher of the same name should still use a herdr pane")
 	}
 }
