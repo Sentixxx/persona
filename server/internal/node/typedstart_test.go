@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -139,7 +140,7 @@ func TestStartFileInRealShells(t *testing.T) {
 			for _, l := range []string{"claude", "ccf", "ccv"} {
 				_ = os.Remove(filepath.Join(home, "claude-env"))
 				cmd := n.agentCommand(n.claudeCommandLine(claudeLaunch{Launcher: l}, "--session-id "+startID, shellQuote), shellQuote, bin)
-				file, err := writeStartScript(dir, cmd)
+				file, err := writeStartScript(dir, cmd, "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -162,7 +163,7 @@ func TestStartFileInRealShells(t *testing.T) {
 			// worded in the language the shell picks (bash follows the system language on a Mac without LANG), ends the
 			// start (startProbe, shellmiss.go).
 			cmd := n.agentCommand(n.claudeCommandLine(claudeLaunch{Launcher: "nosuch"}, "--session-id "+startID, shellQuote), shellQuote, bin)
-			file, err := writeStartScript(dir, cmd)
+			file, err := writeStartScript(dir, cmd, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,5 +177,45 @@ func TestStartFileInRealShells(t *testing.T) {
 				t.Errorf("%s: start refused %v for %q", sh.name, refused, out)
 			}
 		})
+	}
+}
+
+// A fish pane of herdr-core gets the job-control line its start file needs: sourced files are read
+// non-interactively, where fish's default keeps the agent in the shell's process group and herdr-core then names the
+// shell as the foreground program. Every other shell, and every other host, keeps the start file as it was.
+func TestStartFilePreludeForFishOnHerdrCore(t *testing.T) {
+	fish := []string{"/usr/local/bin/fish"}
+	bash := []string{"/bin/bash"}
+	cases := []struct {
+		name   string
+		launch host.Launcher
+		shells []string
+		want   string
+	}{
+		{"herdr-core fish", &herdrCoreHost{}, fish, "status job-control full\n"},
+		{"herdr-core fish -l", &herdrCoreHost{}, []string{"/usr/local/bin/fish", "-l"}, "status job-control full\n"},
+		{"herdr-core bash", &herdrCoreHost{}, bash, ""},
+		{"herdr-core no shell", &herdrCoreHost{}, nil, ""},
+		{"herdr fish", &herdrHost{}, fish, ""},
+		{"orca fish", &orcaHost{}, fish, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := startPrelude(tc.launch, tc.shells...); got != tc.want {
+				t.Fatalf("startPrelude = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The file itself carries the prelude ahead of the command it removes itself for, and the command runs after both.
+func TestStartScriptPreludeComesFirst(t *testing.T) {
+	got := startScript("/d/agent-start-1.sh", "claude", "status job-control full\n")
+	want := "status job-control full\ncommand rm -f -- /d/agent-start-1.sh\nclaude\n"
+	if got != want {
+		t.Fatalf("startScript = %q, want %q", got, want)
+	}
+	if got := startScript("/d/agent-start-1.sh", "claude", ""); got != "command rm -f -- /d/agent-start-1.sh\nclaude\n" {
+		t.Fatalf("startScript without a prelude = %q", got)
 	}
 }

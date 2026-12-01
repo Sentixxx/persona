@@ -45,7 +45,7 @@ func TestPowerShellClaudeStartUsesAStartFile(t *testing.T) {
 	if !strings.HasPrefix(cmd, "unset ") || !strings.Contains(cmd, "PERSONA_HOME="+shellQuote(n.dir)+" ") {
 		t.Fatalf("start file lost the PERSONA_HOME / unset prefix: %s", cmd)
 	}
-	file, err := writeStartScript(t.TempDir(), cmd)
+	file, err := writeStartScript(t.TempDir(), cmd, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestWindowsHostNamedBashKeepsMainBytesAndClearsModelSource(t *testing.T) {
 	n := &Node{dir: `C:\node dir`}
 	shells := windowsPaneShellDecision(false, "bash", nil, "")
 	payload := n.agentStartCommand("claude", shellQuote, shells...)
-	got := startScript(r3MainStartPath, payload)
+	got := startScript(r3MainStartPath, payload, "")
 	// Clear inherited attribution before applying this Agent's source. Apart from
 	// these additional unset fields, preserve the established Windows shell bytes.
 	for _, key := range []string{modelSourceEnv, modelSourceBinEnv} {
@@ -389,7 +389,7 @@ func TestWindowsAdoptedPowerShellPaneUsesHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(b) != startScript(typed.path, cmd) {
+			if string(b) != startScript(typed.path, cmd, "") {
 				t.Fatalf("start file = %q", b)
 			}
 			var inputs []string
@@ -587,7 +587,7 @@ func TestWindowsClaudeStartFileArguments(t *testing.T) {
 	n.dir = `C:\Users\u\.persona`
 	spec := claudeLaunch{Launcher: "claude", Settings: `C:\Users\u\settings with space.json`, Hooks: `C:\Users\u\hook's`}
 	cmd := n.agentStartCommand(n.claudeCommandLine(spec, "--session-id "+startID, shellQuote), shellQuote, windowsPowerShellPane)
-	file, err := writeStartScript(t.TempDir(), cmd)
+	file, err := writeStartScript(t.TempDir(), cmd, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +615,7 @@ func TestWindowsOtherAgentStartFileArguments(t *testing.T) {
 	resume := "00000000-0000-4000-8000-000000000001"
 	cmd := otherAgentCommand("wrapper", resume, prompt, windowsPowerShellPane)
 	cmd = n.agentStartCommand(cmd, shellQuote, windowsPowerShellPane)
-	file, err := writeStartScript(t.TempDir(), cmd)
+	file, err := writeStartScript(t.TempDir(), cmd, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +647,7 @@ func TestPowerShellStartFileReadsBashrc(t *testing.T) {
 	n, _ := testNode(t)
 	n.dir = filepath.Join(home, "O'Brien ‘’‚‛“” $HOME ` & ; 雪")
 	cmd := n.agentStartCommand(n.claudeCommandLine(claudeLaunch{Launcher: "ccf"}, "--session-id "+startID, shellQuote), shellQuote, windowsPowerShellPane)
-	file, err := writeStartScript(n.dir, cmd)
+	file, err := writeStartScript(n.dir, cmd, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -741,7 +741,7 @@ func TestTypeStartPowerShellLineStaysShort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != startScript(typed.path, cmd) {
+	if string(b) != startScript(typed.path, cmd, "") {
 		t.Fatalf("start file lost the long command (%d bytes)", len(b))
 	}
 	if strings.Contains(typed.line, `'\\'`) || !strings.HasPrefix(typed.line, "& ") {

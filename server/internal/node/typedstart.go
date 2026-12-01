@@ -38,9 +38,30 @@ func isStartScriptTitle(title string) bool {
 	return transcript.IsStartScriptTitle(title)
 }
 
-// startScript is the start file at path that runs cmd: it removes itself, then runs cmd.
-func startScript(path, cmd string) string {
-	return "command rm -f -- " + shellQuote(path) + "\n" + cmd + "\n"
+// startScript is the start file at path that runs cmd: it removes itself, then runs cmd. prelude, when not empty, runs
+// first (startPrelude).
+func startScript(path, cmd, prelude string) string {
+	return prelude + "command rm -f -- " + shellQuote(path) + "\n" + cmd + "\n"
+}
+
+// startPrelude is the line a start file runs before the command, for a pane that needs one, else "". Sourcing a file
+// makes fish read it non-interactively (reader/reader.rs: `is_interactive = fd == STDIN_FILENO && isatty(STDIN_FILENO)`),
+// and fish's default `status job-control interactive` then keeps each job of it in fish's own process group without
+// handing it the terminal (parse_execution.rs setup_group → JobGroup::create). The agent runs, but the terminal's
+// foreground group stays fish's. herdr-core reads exactly that group (platform/unix.rs `tcgetpgrp`, foreground.rs),
+// so it names the shell in front and no agent in the pane, and a start waits for a claude that never shows.
+// `full` gives the job its own group and the terminal, as bash's `.` already does. Only herdr-core is given it: the
+// other hosts do not read the foreground group, and their fish panes keep the shell's own job-control setting.
+func startPrelude(launch host.Launcher, shells ...string) string {
+	if _, ok := launch.(*herdrCoreHost); !ok {
+		return ""
+	}
+	for _, s := range shells {
+		if strings.TrimPrefix(filepath.Base(s), "-") == "fish" {
+			return "status job-control full\n"
+		}
+	}
+	return ""
 }
 
 // startLine is what is typed into a pane whose shell is shells to run the start file at path: `source` in fish, `.`
@@ -74,7 +95,8 @@ func startLineChoice(cmd, path, anchor, bash string, useStartFile bool, shells .
 }
 
 // writeStartScript writes the start file for cmd in dir (0600; dir made 0700 when missing) and returns its path.
-func writeStartScript(dir, cmd string) (string, error) {
+// prelude runs before cmd (startPrelude; "" for none).
+func writeStartScript(dir, cmd, prelude string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -82,7 +104,7 @@ func writeStartScript(dir, cmd string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = f.WriteString(startScript(f.Name(), cmd))
+	_, err = f.WriteString(startScript(f.Name(), cmd, prelude))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -168,7 +190,7 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 		}
 	}
 	if useStartFile {
-		path, err := writeStartScript(n.dir, cmd)
+		path, err := writeStartScript(n.dir, cmd, startPrelude(launch, shells...))
 		if err != nil {
 			if closeOnError {
 				n.closeNewTab(ctx, launch, created, ws)
