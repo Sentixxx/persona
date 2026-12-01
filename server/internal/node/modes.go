@@ -954,9 +954,9 @@ func (n *Node) claudeBox(ctx context.Context, pane string, probe bool) (boxState
 	switch v, probed := n.probeClaudeBox(ctx, pane, text); {
 	case !probed:
 		return boxState{text: text, draft: true, plain: true}, nil
-	case v == boxSuggestion:
+	case v == boxSuggestion():
 		return boxState{text: text}, nil
-	case v == boxDraft:
+	case v == boxDraft():
 		return boxState{text: text, draft: true}, nil
 	}
 	return boxState{text: text, draft: true, unclear: true}, nil

@@ -99,14 +99,14 @@ func TestProbeBox(t *testing.T) {
 		keys          string // what the probe typed, joined by |
 		cursorFromEnd int
 	}{
-		{name: "suggestion", sim: newBoxSim("run the tests", ""), want: boxSuggestion, keys: "z|\x7f"},
-		{name: "suggestion starting with the sentinel", sim: newBoxSim("zip the logs", ""), want: boxSuggestion, keys: "z|\x7f"},
-		{name: "draft", sim: newBoxSim("run the tests", "fix the flaky test"), want: boxDraft, keys: "z|\x7f"},
-		{name: "draft ending in spaces", sim: newBoxSim("", "fix the test   "), want: boxDraft, keys: "z|\x7f"},
-		{name: "draft of two lines", sim: newBoxSim("", "line one\nline two"), want: boxDraft, keys: "z|\x7f"},
-		{name: "draft with the cursor inside", sim: newBoxSim("", "abc"), want: boxDraft, keys: "z|\x7f", cursorFromEnd: 2},
-		{name: "draft of the sentinel's letter", sim: newBoxSim("", "zz"), want: boxDraft, keys: "z|\x7f"},
-		{name: "suggestion taken with Tab", sim: newBoxSim("run the tests", "run the tests"), want: boxDraft, keys: "z|\x7f"},
+		{name: "suggestion", sim: newBoxSim("run the tests", ""), want: boxSuggestion(), keys: "z|\x7f"},
+		{name: "suggestion starting with the sentinel", sim: newBoxSim("zip the logs", ""), want: boxSuggestion(), keys: "z|\x7f"},
+		{name: "draft", sim: newBoxSim("run the tests", "fix the flaky test"), want: boxDraft(), keys: "z|\x7f"},
+		{name: "draft ending in spaces", sim: newBoxSim("", "fix the test   "), want: boxDraft(), keys: "z|\x7f"},
+		{name: "draft of two lines", sim: newBoxSim("", "line one\nline two"), want: boxDraft(), keys: "z|\x7f"},
+		{name: "draft with the cursor inside", sim: newBoxSim("", "abc"), want: boxDraft(), keys: "z|\x7f", cursorFromEnd: 2},
+		{name: "draft of the sentinel's letter", sim: newBoxSim("", "zz"), want: boxDraft(), keys: "z|\x7f"},
+		{name: "suggestion taken with Tab", sim: newBoxSim("run the tests", "run the tests"), want: boxDraft(), keys: "z|\x7f"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.sim.cursor -= c.cursorFromEnd
@@ -128,18 +128,18 @@ func TestProbeBox(t *testing.T) {
 	// vim mode's NORMAL state ignores the key: nothing changes, so nothing is erased.
 	s := newBoxSim("", "fix it")
 	s.normal = true
-	if v, why := probeBox(ctx, s, text(s)); v != boxUnclear || strings.Join(s.typedKeys, "|") != "z" {
+	if v, why := probeBox(ctx, s, text(s)); v != boxUnclear() || strings.Join(s.typedKeys, "|") != "z" {
 		t.Fatalf("NORMAL state: %v (%s), typed %q", v, why, s.typedKeys)
 	}
 	// The box changed between the caller's read and the probe's (someone typing at the computer): nothing typed.
 	s = newBoxSim("run the tests", "")
-	if v, _ := probeBox(ctx, s, "run the test"); v != boxUnclear || len(s.typedKeys) != 0 {
+	if v, _ := probeBox(ctx, s, "run the test"); v != boxUnclear() || len(s.typedKeys) != 0 {
 		t.Fatalf("changed box: %v, typed %q", v, s.typedKeys)
 	}
 	// The key showed as something else (someone typed with it): the sentinel is not erased on a guess.
 	s = newBoxSim("run the tests", "")
 	s.onType = func(s *claudeBoxSim, text string) { s.typed = []rune("hz") }
-	if v, _ := probeBox(ctx, s, text(s)); v != boxUnclear || strings.Join(s.typedKeys, "|") != "z" {
+	if v, _ := probeBox(ctx, s, text(s)); v != boxUnclear() || strings.Join(s.typedKeys, "|") != "z" {
 		t.Fatalf("other change: %v, typed %q", v, s.typedKeys)
 	}
 	// The backspace did not bring the box back: cannot tell, whatever the sentinel showed.
@@ -151,13 +151,13 @@ func TestProbeBox(t *testing.T) {
 			s.typed = []rune("fix i")
 		}
 	}
-	if v, _ := probeBox(ctx, s, text(s)); v != boxUnclear {
+	if v, _ := probeBox(ctx, s, text(s)); v != boxUnclear() {
 		t.Fatalf("backspace that took more: %v", v)
 	}
 	// A screen that cannot be read stops the probe before anything is typed.
 	s = newBoxSim("run the tests", "")
 	s.readErr = errors.New("terminal_handle_stale")
-	if v, _ := probeBox(ctx, s, "run the tests"); v != boxUnclear || len(s.typedKeys) != 0 {
+	if v, _ := probeBox(ctx, s, "run the tests"); v != boxUnclear() || len(s.typedKeys) != 0 {
 		t.Fatalf("unreadable: %v, typed %q", v, s.typedKeys)
 	}
 }

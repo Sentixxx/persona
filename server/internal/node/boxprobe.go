@@ -59,14 +59,30 @@ type pinnedBox interface {
 	Type(ctx context.Context, text string) error
 }
 
-// boxVerdict is what the probe found in a box that showed text.
-type boxVerdict int
+// boxVerdict is what the probe found in a box that showed text, a closed set with one constructor per value
+// (docs/server/architecture.md "Closed sets and lifecycles"). It is comparable. The zero boxVerdict is boxUnclear, so a
+// verdict nobody set refuses the command.
+type boxVerdict struct{ verdict uint8 }
 
-const (
-	boxUnclear    boxVerdict = iota // the probe could not tell: nothing may be typed
-	boxDraft                        // the text is typed: nothing may be typed
-	boxSuggestion                   // only Claude's suggestion: the box is free
-)
+// boxUnclear is a box the probe could not tell: nothing may be typed.
+func boxUnclear() boxVerdict { return boxVerdict{} }
+
+// boxDraft is a box whose text is typed: nothing may be typed.
+func boxDraft() boxVerdict { return boxVerdict{verdict: 1} }
+
+// boxSuggestion is a box that holds only Claude's suggestion: the box is free.
+func boxSuggestion() boxVerdict { return boxVerdict{verdict: 2} }
+
+// String names the verdict, for a test's failure.
+func (v boxVerdict) String() string {
+	switch v {
+	case boxDraft():
+		return "draft"
+	case boxSuggestion():
+		return "suggestion"
+	}
+	return "unclear"
+}
 
 // probeBox runs the probe on b, whose box showed before (not empty). why says what stopped a probe that could not
 // tell, for the log.
@@ -81,10 +97,10 @@ func probeBox(ctx context.Context, b pinnedBox, before string) (v boxVerdict, wh
 	// The box as the caller saw it, twice a moment apart: nobody typing, nothing redrawing it.
 	for i := range 2 {
 		if i > 0 && !sleepCtx(ctx, boxSteady) {
-			return boxUnclear, "cancelled"
+			return boxUnclear(), "cancelled"
 		}
 		if now, ok := box(); !ok || now != before {
-			return boxUnclear, "the box changed before the probe"
+			return boxUnclear(), "the box changed before the probe"
 		}
 	}
 	// waitChange reads the box until it is no longer was; ok false when it did not change in time or went away.
@@ -101,31 +117,31 @@ func probeBox(ctx context.Context, b pinnedBox, before string) (v boxVerdict, wh
 		}
 	}
 	if err := b.Type(ctx, boxSentinel); err != nil {
-		return boxUnclear, "the sentinel did not go in: " + err.Error()
+		return boxUnclear(), "the sentinel did not go in: " + err.Error()
 	}
 	after, ok := waitChange(before)
 	switch {
 	case !ok:
 		// Nothing to erase that the box shows (vim's NORMAL state ignores the key): no backspace on a guess.
-		return boxUnclear, "the box did not show the sentinel"
+		return boxUnclear(), "the box did not show the sentinel"
 	case after == boxSentinel:
-		v = boxSuggestion
+		v = boxSuggestion()
 	case sentinelAdded(before, after):
-		v = boxDraft
+		v = boxDraft()
 	default:
-		return boxUnclear, "the box changed another way"
+		return boxUnclear(), "the box changed another way"
 	}
 	if err := b.Type(ctx, boxBackspace); err != nil {
-		return boxUnclear, "the backspace did not go in: " + err.Error()
+		return boxUnclear(), "the backspace did not go in: " + err.Error()
 	}
 	final, ok := waitChange(after)
 	switch {
 	case !ok:
-		return boxUnclear, "the box did not show the backspace"
-	case final == before, v == boxSuggestion && final == "":
+		return boxUnclear(), "the box did not show the backspace"
+	case final == before, v == boxSuggestion() && final == "":
 		return v, ""
 	}
-	return boxUnclear, "the box is not as before after the backspace"
+	return boxUnclear(), "the box is not as before after the backspace"
 }
 
 // sentinelAdded: after is before with the sentinel typed in at one place. Orca's draft drops the box's trailing
@@ -182,28 +198,28 @@ func (m *boxDraftMemory) note(pane, text string) {
 func (n *Node) probeClaudeBox(ctx context.Context, pane, text string) (v boxVerdict, probed bool) {
 	h, ref, err := n.paneHost(pane)
 	if err != nil {
-		return boxUnclear, false
+		return boxUnclear(), false
 	}
 	p, ok := h.(boxProbeHost)
 	if !ok {
-		return boxDraft, false
+		return boxDraft(), false
 	}
 	if n.boxDrafts.seen(pane, text) {
-		return boxDraft, true
+		return boxDraft(), true
 	}
 	b, err := p.PinBox(ctx, ref)
 	if errors.Is(err, errBoxUnfenced) {
-		return boxDraft, false
+		return boxDraft(), false
 	}
 	if err != nil {
 		n.logf("box probe in %s: not run: %v", pane, err)
-		return boxUnclear, true
+		return boxUnclear(), true
 	}
 	v, why := probeBox(ctx, b, text)
 	switch v {
-	case boxDraft:
+	case boxDraft():
 		n.boxDrafts.note(pane, text)
-	case boxUnclear:
+	case boxUnclear():
 		// Never the box's text: only what stopped the probe.
 		n.logf("box probe in %s: cannot tell: %s", pane, why)
 	}
