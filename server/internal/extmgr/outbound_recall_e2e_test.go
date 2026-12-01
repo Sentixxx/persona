@@ -230,7 +230,9 @@ func TestExtmgrOutboundProcServeRecallNotBeforeEndToEnd(t *testing.T) {
 		srvWG.Wait()
 	})
 
-	installedAt := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	// proc.Conn's recall.can sends the wall-clock age of the message, and the fake plugin answers only within 24h, so
+	// the install (and the send a minute after it) are placed just before now rather than on a fixed date (#19664).
+	installedAt := time.Now().UTC().Add(-2 * time.Minute)
 	hp := host.Start(ctx, host.Spec{
 		ID:        "ext-plugproc",
 		Name:      "Proc Outbound Extension",
