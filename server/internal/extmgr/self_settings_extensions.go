@@ -6,37 +6,61 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// An extension's settings in persona_settings (#2385): extension.<id> for every extension the user can configure that has
-// a form, read and changed in a conversation the way Settings › Extensions does it. get lists each field (its title,
-// kind, choices and value); set takes only the fields to change, is held to the schema before the card, shows each
-// field before → after on the phone, and once approved saves through the registry's SaveConfig (the extension restarts
-// with it). Secrets never pass here; an extension set in manager.json is not listed (it is changed there).
+// An extension's settings in persona_settings (#2385): extension.<id>.enabled for every switchable extension (matching
+// Settings › Extensions and PUT /api/v1/admin/extensions/{id}/enabled) and extension.<id> for every extension the user
+// can configure that has a form. Both are read and changed in a conversation the way Settings › Extensions does it:
+// get describes the current state or fields; set validates before showing a before → after approval card on the phone
+// and applies only after explicit user approval. Secrets never pass here; an extension set in manager.json or dev mode
+// is not listed.
 
-const extensionSettingPrefix = "extension."
+const (
+	extensionSettingPrefix = "extension."
+	extensionEnabledSuffix = ".enabled"
+)
 
-// extensionSettings is one entry per configurable extension with a form.
+// extensionSettings is one enable/disable entry per switchable extension and one form entry per configurable extension
+// with a form.
 func (h *Manager) extensionSettings() []selfSetting {
 	if h.extensions == nil || h.extensions.reg == nil {
 		return nil
 	}
+	l := h.userLang()
 	var out []selfSetting
-	for _, p := range h.extensions.reg.List() {
-		if p.ReadOnly() || p.Record.Source == extension.SourceDev || p.Schema == nil || len(assistantExtensionFields(p.Schema.Fields)) == 0 {
+	for _, p := range h.extensions.reg.Snapshots() {
+		if p.ReadOnly() || p.Record.Source == extension.SourceDev {
 			continue
 		}
 		id, name := p.Record.ID, extensionDisplayName(p)
-		title := i18n.T(h.userLang(), "hub-self_settings_extensions.title", i18n.Args{"name": name})
+		enabledTitle := i18n.T(l, "hub-self_settings_extensions.enabled_title", i18n.Args{"name": name})
+		out = append(out, selfSetting{
+			key:   extensionSettingPrefix + id + extensionEnabledSuffix,
+			title: enabledTitle,
+			about: fmt.Sprintf("whether the extension %s (%s) is enabled, as in Settings › Extensions › %s; "+
+				"get reports its current enabled state and any active dependents or pack members; "+
+				"set turns it on or off after phone approval", name, id, name),
+			value: `true or false, or {"enabled": false, "cascade": true} (set cascade true when disabling an extension that other enabled extensions depend on)`,
+			get:   func(context.Context) (string, error) { return h.extensionEnabledText(id) },
+			set: func(ctx context.Context, v json.RawMessage) (*selfChange, error) {
+				return h.setExtensionEnabled(ctx, id, enabledTitle, v)
+			},
+		})
+		if p.Schema == nil || len(assistantExtensionFields(p.Schema.Fields)) == 0 {
+			continue
+		}
+		title := i18n.T(l, "hub-self_settings_extensions.title", i18n.Args{"name": name})
 		out = append(out, selfSetting{key: extensionSettingPrefix + id, title: title,
 			about: fmt.Sprintf("the settings of the extension %s (%s), as in Settings › Extensions › %s; get lists every field "+
 				"with its title, kind, choices and current value", name, id, name),
@@ -48,6 +72,212 @@ func (h *Manager) extensionSettings() []selfSetting {
 			}})
 	}
 	return out
+}
+
+func extensionEnabledStateText(l i18n.Lang, enabled bool) string {
+	if enabled {
+		return i18n.T(l, "hub-self_settings_extensions.enabled_on")
+	}
+	return i18n.T(l, "hub-self_settings_extensions.enabled_off")
+}
+
+func formatDependentViews(deps []DependentView) string {
+	parts := make([]string, 0, len(deps))
+	for _, d := range deps {
+		if d.Name != "" && d.Name != d.ID {
+			parts = append(parts, fmt.Sprintf("%s (%s)", d.Name, d.ID))
+		} else {
+			parts = append(parts, d.ID)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func joinDependentNames(deps []DependentView, sep string) string {
+	names := make([]string, 0, len(deps))
+	for _, d := range deps {
+		if d.Name != "" {
+			names = append(names, d.Name)
+		} else {
+			names = append(names, d.ID)
+		}
+	}
+	return strings.Join(names, sep)
+}
+
+func (h *Manager) packOffRestorable(ids []string) []DependentView {
+	var out []DependentView
+	for _, mid := range ids {
+		m := h.extensions.reg.Snapshot(mid)
+		if m == nil || m.Record.Source != extension.SourceInstalled || m.Record.Enabled {
+			continue
+		}
+		out = append(out, DependentView{ID: m.Record.ID, Name: extensionDisplayName(m)})
+	}
+	return out
+}
+
+// extensionEnabledText is get's answer for extension.<id>.enabled.
+func (h *Manager) extensionEnabledText(id string) (string, error) {
+	p := h.extensions.reg.Snapshot(id)
+	if p == nil {
+		return "", fmt.Errorf("no extension %s", id)
+	}
+	state := "disabled (false)"
+	if p.Record.Enabled {
+		state = "enabled (true)"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Extension %s (%s): %s.", extensionDisplayName(p), p.Record.ID, state)
+	isPack := p.Full != nil && p.Full.IsPack()
+	if isPack {
+		if p.Record.Enabled {
+			if members := h.extensions.packMembersOn(p); len(members) > 0 {
+				fmt.Fprintf(&b, "\nActive pack members that disabling will also turn off: %s.", formatDependentViews(members))
+			}
+		} else if restorable := h.packOffRestorable(p.Record.PackOff); len(restorable) > 0 {
+			fmt.Fprintf(&b, "\nPack members that re-enabling will turn back on: %s.", formatDependentViews(restorable))
+		}
+	}
+	if p.Record.Enabled {
+		targetIDs := []string{p.Record.ID}
+		if isPack {
+			targetIDs = append(targetIDs, dependentIDs(h.extensions.packMembersOn(p))...)
+		}
+		if deps := h.extensions.dependentsOf(targetIDs); len(deps) > 0 {
+			fmt.Fprintf(&b, "\nEnabled extensions depending on it: %s (disabling requires {\"enabled\": false, \"cascade\": true}).", formatDependentViews(deps))
+		}
+	}
+	return b.String(), nil
+}
+
+func parseExtensionEnabledValue(v json.RawMessage) (enabled, cascade bool, err error) {
+	const usage = `value must be true, false, or {"enabled": true|false, "cascade"?: true|false}`
+	trimmed := bytes.TrimSpace(v)
+	if len(trimmed) == 0 {
+		return false, false, errors.New(usage)
+	}
+	if trimmed[0] == 't' || trimmed[0] == 'f' {
+		var b bool
+		if err := json.Unmarshal(trimmed, &b); err != nil {
+			return false, false, errors.New(usage)
+		}
+		return b, false, nil
+	}
+	if trimmed[0] != '{' {
+		return false, false, errors.New(usage)
+	}
+	var obj struct {
+		Enabled *bool `json:"enabled"`
+		Cascade bool  `json:"cascade"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&obj); err != nil {
+		return false, false, errors.New(usage)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return false, false, errors.New(usage)
+	}
+	if obj.Enabled == nil {
+		return false, false, errors.New(`value object must include boolean field "enabled"`)
+	}
+	return *obj.Enabled, obj.Cascade, nil
+}
+
+// setExtensionEnabled validates an enable/disable toggle before showing the phone confirmation card, and applies the
+// exact same serialized switch logic as PUT /api/v1/admin/extensions/{id}/enabled after user approval.
+func (h *Manager) setExtensionEnabled(ctx context.Context, id, title string, v json.RawMessage) (*selfChange, error) {
+	enabled, cascade, err := parseExtensionEnabledValue(v)
+	if err != nil {
+		return nil, err
+	}
+	p := h.extensions.reg.Snapshot(id)
+	if p == nil {
+		return nil, fmt.Errorf("no extension %s", id)
+	}
+	if p.ReadOnly() {
+		return nil, fmt.Errorf("%s is set in manager.json: change it there (or in the admin page)", id)
+	}
+	if p.Record.Source == extension.SourceDev {
+		return nil, fmt.Errorf("%s is running in dev mode: stop or edit it there", id)
+	}
+	l := h.userLang()
+	if p.Record.Enabled == enabled {
+		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
+	}
+	if err := h.extensions.reg.CheckEnable(ctx, id, enabled); err != nil {
+		return nil, errors.New(i18n.Localize(err, i18n.En))
+	}
+	isPack := p.Full != nil && p.Full.IsPack()
+	sep := i18n.T(l, "hub-self_settings_extensions.list_separator")
+	expected := extensionSwitchExpectation{enabled: p.Record.Enabled}
+	lines := []string{changeSummary(l, title, extensionEnabledStateText(l, p.Record.Enabled), extensionEnabledStateText(l, enabled))}
+	var packMembers []DependentView
+	var deps []DependentView
+	if !enabled {
+		targetIDs := []string{id}
+		if isPack {
+			packMembers = h.extensions.packMembersOn(p)
+			expected.packMembers = dependentIDs(packMembers)
+			targetIDs = append(targetIDs, expected.packMembers...)
+			if len(packMembers) > 0 {
+				lines = append(lines, i18n.T(l, "hub-self_settings_extensions.enabled_pack_off", i18n.Args{"names": joinDependentNames(packMembers, sep)}))
+			}
+		}
+		deps = h.extensions.dependentsOf(targetIDs)
+		expected.dependents = dependentIDs(deps)
+		if len(deps) > 0 {
+			if !cascade {
+				return nil, fmt.Errorf("cannot disable %s because enabled extensions depend on it: %s (pass {\"enabled\": false, \"cascade\": true} to disable them too)", id, formatDependentViews(deps))
+			}
+			for _, d := range deps {
+				dp := h.extensions.reg.Snapshot(d.ID)
+				if dp != nil && dp.ReadOnly() {
+					return nil, fmt.Errorf("cannot disable %s: dependent extension %s is set in manager.json", id, d.ID)
+				}
+				if dp != nil && dp.Record.Source == extension.SourceDev {
+					return nil, fmt.Errorf("cannot disable %s: dependent extension %s is running in dev mode", id, d.ID)
+				}
+			}
+			lines = append(lines, i18n.T(l, "hub-self_settings_extensions.enabled_cascade_off", i18n.Args{"names": joinDependentNames(deps, sep)}))
+		}
+	} else if isPack {
+		expected.packOff = slices.Clone(p.Record.PackOff)
+		if restorable := h.packOffRestorable(p.Record.PackOff); len(restorable) > 0 {
+			lines = append(lines, i18n.T(l, "hub-self_settings_extensions.enabled_pack_on", i18n.Args{"names": joinDependentNames(restorable, sep)}))
+		}
+	}
+	name := extensionDisplayName(p)
+	key := extensionSettingPrefix + id + extensionEnabledSuffix
+	return &selfChange{
+		summary: strings.Join(lines, "\n"),
+		apply: func(ctx context.Context, _ map[string]string) (string, error) {
+			warnings, swErr := h.switchExtensionCore(ctx, id, enabled, cascade, actorAssistant, actorAssistant, i18n.En, l, &expected)
+			if swErr != nil {
+				if errors.Is(swErr, approval.ErrStale) {
+					return "", fmt.Errorf("%s changed since the card was shown; nothing saved: get it again (%w)", key, approval.ErrStale)
+				}
+				return "", errors.New(i18n.Localize(swErr, i18n.En))
+			}
+			if enabled {
+				out := fmt.Sprintf("%s (%s) is now enabled.", name, id)
+				if len(warnings) > 0 {
+					out += " Warnings: " + strings.Join(warnings, "; ")
+				}
+				return out, nil
+			}
+			out := fmt.Sprintf("%s (%s) is now disabled.", name, id)
+			var also []DependentView
+			also = append(also, packMembers...)
+			also = append(also, deps...)
+			if len(also) > 0 {
+				out += " Also disabled: " + formatDependentViews(also) + "."
+			}
+			return out, nil
+		},
+	}, nil
 }
 
 func extensionDisplayName(p *extension.Extension) string {

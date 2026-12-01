@@ -1,5 +1,11 @@
 {
   "title": "{name} settings",
+  "enabled_title": "{name} status",
+  "enabled_on": "Enabled",
+  "enabled_off": "Disabled",
+  "enabled_cascade_off": "Also turns off dependent extensions: {names}",
+  "enabled_pack_off": "Also turns off pack members: {names}",
+  "enabled_pack_on": "Also turns pack members back on: {names}",
   "default": "{value} (default)",
   "on": "On",
   "off": "Off",

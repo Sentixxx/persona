@@ -64,8 +64,11 @@ func TestSelfSettingsExtensionList(t *testing.T) {
 	if err != nil || !strings.Contains(list, `"key":"extension.example-chat","title":"示例聊天的设置"`) || !strings.Contains(list, `"actions":["get","set"]`) {
 		t.Fatalf("list: %v\n%s", err, list)
 	}
-	if strings.Contains(list, "example-bare") || strings.Contains(list, "example-fixed") {
-		t.Fatalf("an extension without a form, or set in manager.json, is listed:\n%s", list)
+	if strings.Contains(list, `"key":"extension.example-bare"`) || strings.Contains(list, "example-fixed") {
+		t.Fatalf("an extension without a form has a form entry, or one set in manager.json is listed:\n%s", list)
+	}
+	if !strings.Contains(list, `"key":"extension.example-chat.enabled"`) || !strings.Contains(list, `"key":"extension.example-bare.enabled"`) {
+		t.Fatalf("switchable extensions lack enabled entry:\n%s", list)
 	}
 	got, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"get","key":"extension.example-chat"}`))
 	if err != nil {

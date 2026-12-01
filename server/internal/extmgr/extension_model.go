@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -85,8 +87,13 @@ func (ps *extensions) dependentsOf(ids []string) []DependentView {
 			}
 			seen[p.Record.ID] = true
 			visit(p.Record.ID)
-			if p.Record.Enabled {
-				out = append(out, DependentView{ID: p.Record.ID, Name: p.Full.Name})
+			snap := ps.reg.Snapshot(p.Record.ID)
+			if snap != nil && snap.Record.Enabled {
+				name := extensionDisplayName(snap)
+				if snap.Full != nil && strings.TrimSpace(snap.Full.Name) != "" {
+					name = snap.Full.Name
+				}
+				out = append(out, DependentView{ID: snap.Record.ID, Name: name})
 			}
 		}
 	}
@@ -94,6 +101,100 @@ func (ps *extensions) dependentsOf(ids []string) []DependentView {
 		visit(id)
 	}
 	return out
+}
+
+type extensionSwitchError struct {
+	status      int
+	code        string
+	err         error
+	dependents  []DependentView
+	changeErr   bool
+	responseErr bool
+}
+
+func (e *extensionSwitchError) Error() string { return e.err.Error() }
+func (e *extensionSwitchError) Unwrap() error { return e.err }
+
+func (h *Manager) writeSwitchError(w http.ResponseWriter, r *http.Request, swErr *extensionSwitchError) {
+	switch {
+	case swErr.code == "has_dependents":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(swErr.status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": swErr.code, "dependents": swErr.dependents, "error": swErr.err.Error()})
+	case swErr.changeErr:
+		writeExtensionChangeError(w, r, swErr.status, swErr.code, swErr.err)
+	case swErr.responseErr:
+		writeExtensionResponseError(w, r, swErr.status, swErr.code, swErr.err)
+	default:
+		writeErrCode(w, swErr.status, swErr.code, swErr.err)
+	}
+}
+
+type extensionSwitchExpectation struct {
+	enabled     bool
+	packMembers []string
+	packOff     []string
+	dependents  []string
+}
+
+func sameIDSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	ac := slices.Clone(a)
+	bc := slices.Clone(b)
+	slices.Sort(ac)
+	slices.Sort(bc)
+	return slices.Equal(ac, bc)
+}
+
+func dependentIDs(deps []DependentView) []string {
+	out := make([]string, 0, len(deps))
+	for _, d := range deps {
+		out = append(out, d.ID)
+	}
+	return out
+}
+
+// takeDependentsCore checks dependents of ids and, when cascade is true, disables them atomically (undoing on error).
+func (h *Manager) takeDependentsCore(ctx context.Context, ids []string, cascade bool, actor string, lang i18n.Lang) (switched []string, swErr *extensionSwitchError) {
+	deps := h.extensions.dependentsOf(ids)
+	if len(deps) == 0 {
+		return nil, nil
+	}
+	if !cascade {
+		var names []string
+		for _, d := range deps {
+			names = append(names, d.Name)
+		}
+		return nil, &extensionSwitchError{
+			status:     http.StatusConflict,
+			code:       "has_dependents",
+			dependents: deps,
+			err:        errors.New(i18n.T(lang, "hub-extension_model.has_dependents", i18n.Args{"names": strings.Join(names, i18n.T(lang, "hub-extension_model.list_separator"))})),
+		}
+	}
+	for _, d := range deps {
+		if p := h.extensions.reg.Get(d.ID); p != nil && p.ReadOnly() {
+			return nil, &extensionSwitchError{
+				status: http.StatusConflict,
+				code:   "read_only",
+				err:    i18n.Err("hub-extension_model.read_only", i18n.Args{"name": d.Name}),
+			}
+		}
+	}
+	for _, d := range deps {
+		if err := h.extensions.reg.SetEnabled(ctx, d.ID, false, actor); err != nil {
+			h.extensions.turnBackOn(ctx, switched, actor)
+			return nil, &extensionSwitchError{
+				status: http.StatusConflict,
+				code:   "read_only",
+				err:    err,
+			}
+		}
+		switched = append(switched, d.ID)
+	}
+	return switched, nil
 }
 
 // takeDependents asks before switching off dependents; no write precedes the full read-only check.
@@ -109,35 +210,10 @@ func (h *Manager) takeDependentsOf(w http.ResponseWriter, r *http.Request, ids [
 // takeDependentsSwitched is takeDependentsOf saying which dependents it switched off (cascade), for a caller that has
 // to put them back. When one cannot be switched off, those already switched go back on.
 func (h *Manager) takeDependentsSwitched(w http.ResponseWriter, r *http.Request, ids []string, cascade bool) (switched []string, ok bool) {
-	deps := h.extensions.dependentsOf(ids)
-	if len(deps) == 0 {
-		return nil, true
-	}
-	if !cascade {
-		var names []string
-		for _, d := range deps {
-			names = append(names, d.Name)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]any{"code": "has_dependents", "dependents": deps,
-			"error": i18n.T(h.requestLang(r), "hub-extension_model.has_dependents", i18n.Args{"names": strings.Join(names, i18n.T(h.requestLang(r), "hub-extension_model.list_separator"))})})
+	switched, swErr := h.takeDependentsCore(r.Context(), ids, cascade, actorOr(r, "personad extension"), h.requestLang(r))
+	if swErr != nil {
+		h.writeSwitchError(w, r, swErr)
 		return nil, false
-	}
-	for _, d := range deps {
-		if p := h.extensions.reg.Get(d.ID); p != nil && p.ReadOnly() {
-			writeErrCode(w, http.StatusConflict, "read_only", i18n.Err("hub-extension_model.read_only", i18n.Args{"name": d.Name}))
-			return nil, false
-		}
-	}
-	actor := actorOr(r, "personad extension")
-	for _, d := range deps {
-		if err := h.extensions.reg.SetEnabled(r.Context(), d.ID, false, actor); err != nil {
-			h.extensions.turnBackOn(r.Context(), switched, actor)
-			writeErrCode(w, http.StatusConflict, "read_only", err)
-			return nil, false
-		}
-		switched = append(switched, d.ID)
 	}
 	return switched, true
 }
@@ -155,66 +231,93 @@ func (h *Manager) setByUser(ctx context.Context, id string, on bool, actor strin
 	return nil
 }
 
-// switchExtension is PUT …/-/enabled of the regular and admin routes; it writes the error itself and then says false.
-// A pack takes its installed members with it (docs/extensions/extensions.md "Dependencies, exports and packs", #1830):
-// off switches off the members that are on, after the same has_dependents question as for the pack's own
-// dependents, and remembers them on the pack (Record.PackOff); on switches the pack and then those members back on,
-// not the ones the user had turned off. A member switched by itself is forgotten by its pack. A member that cannot go
-// back on is a warning, the pack is on either way. Switches are one at a time (switchMu), so two devices switching a
-// pack, or a member switched while its pack goes off, do not lose or bring back the pack's record.
-func (h *Manager) switchExtension(w http.ResponseWriter, r *http.Request, p *extension.Extension, on, cascade bool, actor string) (warnings []string, ok bool) {
-	ps, id, ctx := h.extensions, p.Record.ID, r.Context()
+// switchExtensionCore performs the serialized enable/disable transition shared by the regular API, admin API, and
+// persona_settings. When expected is non-nil (persona_settings), it verifies under switchMu that the extension's
+// enabled state and affected dependents/pack members still match the approved card before mutating anything.
+func (h *Manager) switchExtensionCore(ctx context.Context, id string, on, cascade bool, actor, depActor string, depLang, warnLang i18n.Lang, expected *extensionSwitchExpectation) (warnings []string, swErr *extensionSwitchError) {
+	ps := h.extensions
 	ps.switchMu.Lock()
 	defer ps.switchMu.Unlock()
-	if !p.Full.IsPack() {
-		if !on && !h.takeDependents(w, r, id, cascade) {
-			return nil, false
-		}
-		if err := h.setByUser(ctx, id, on, actor); err != nil {
-			writeExtensionChangeError(w, r, http.StatusConflict, "read_only", err)
-			return nil, false
-		}
-		if len(p.Full.Items("text_lookup")) > 0 {
-			h.textLookupChanged()
-		}
-		return nil, true
-	}
 	cur := ps.reg.Snapshot(id)
 	if cur == nil {
-		writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
-		return nil, false
+		return nil, &extensionSwitchError{status: http.StatusNotFound, code: "not_found", err: errNoExtension, responseErr: true}
+	}
+	isPack := cur.Full != nil && cur.Full.IsPack()
+	if expected != nil {
+		if cur.Record.Enabled != expected.enabled {
+			return nil, &extensionSwitchError{status: http.StatusConflict, code: "stale", err: approval.ErrStale}
+		}
+		if !on {
+			targetIDs := []string{id}
+			if isPack {
+				memberIDs := dependentIDs(ps.packMembersOn(cur))
+				if !sameIDSet(memberIDs, expected.packMembers) {
+					return nil, &extensionSwitchError{status: http.StatusConflict, code: "stale", err: approval.ErrStale}
+				}
+				targetIDs = append(targetIDs, memberIDs...)
+			}
+			if !sameIDSet(dependentIDs(ps.dependentsOf(targetIDs)), expected.dependents) {
+				return nil, &extensionSwitchError{status: http.StatusConflict, code: "stale", err: approval.ErrStale}
+			}
+		} else if isPack {
+			if !sameIDSet(cur.Record.PackOff, expected.packOff) {
+				return nil, &extensionSwitchError{status: http.StatusConflict, code: "stale", err: approval.ErrStale}
+			}
+		}
+	}
+	if !isPack {
+		if cur.ReadOnly() || cur.Record.Source == extension.SourceDev {
+			if err := h.setByUser(ctx, id, on, actor); err != nil {
+				return nil, &extensionSwitchError{status: http.StatusConflict, code: "read_only", err: err, changeErr: true}
+			}
+		}
+		var cascaded []string
+		if !on {
+			var err *extensionSwitchError
+			cascaded, err = h.takeDependentsCore(ctx, []string{id}, cascade, depActor, depLang)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := h.setByUser(ctx, id, on, actor); err != nil {
+			if len(cascaded) > 0 {
+				ps.turnBackOn(ctx, cascaded, depActor)
+			}
+			return nil, &extensionSwitchError{status: http.StatusConflict, code: "read_only", err: err, changeErr: true}
+		}
+		if cur.Full != nil && len(cur.Full.Items("text_lookup")) > 0 {
+			h.textLookupChanged()
+		}
+		return nil, nil
 	}
 	if on {
 		if err := ps.reg.SetPackEnabled(ctx, id, true, nil, actor); err != nil {
-			writeExtensionChangeError(w, r, http.StatusConflict, "read_only", err)
-			return nil, false
+			return nil, &extensionSwitchError{status: http.StatusConflict, code: "read_only", err: err, changeErr: true}
 		}
 		pending, failed := ps.turnOnAll(ctx, cur.Record.PackOff, actor)
-		lang := h.contextLang(ctx)
 		for _, mid := range pending {
 			name := mid
 			if m := ps.reg.Snapshot(mid); m != nil {
 				name = m.Full.Name
 			}
-			warnings = append(warnings, i18n.T(lang, "hub-extension_model.pack_member_not_on", i18n.Args{"name": name, "error": i18n.Localize(failed[mid], lang)}))
+			warnings = append(warnings, i18n.T(warnLang, "hub-extension_model.pack_member_not_on", i18n.Args{"name": name, "error": i18n.Localize(failed[mid], warnLang)}))
 		}
-		return warnings, true
+		return warnings, nil
 	}
 	// Only the members that are on: one already off stays as it is, and its dependents are not asked about.
 	var members []string
-	for _, m := range ps.packMembersOn(p) {
+	for _, m := range ps.packMembersOn(cur) {
 		members = append(members, m.ID)
 	}
-	cascaded, ok := h.takeDependentsSwitched(w, r, append([]string{id}, members...), cascade)
-	if !ok {
-		return nil, false
+	cascaded, err := h.takeDependentsCore(ctx, append([]string{id}, members...), cascade, depActor, depLang)
+	if err != nil {
+		return nil, err
 	}
 	off := slices.Clone(cur.Record.PackOff)
 	var done []string
-	undo := func(err error) (warnings []string, ok bool) {
+	undo := func(err error) (warnings []string, swErr *extensionSwitchError) {
 		ps.turnBackOn(ctx, append(done, cascaded...), actor) // the members first, then what depends on them
-		writeExtensionChangeError(w, r, http.StatusConflict, "read_only", err)
-		return nil, false
+		return nil, &extensionSwitchError{status: http.StatusConflict, code: "read_only", err: err, changeErr: true}
 	}
 	for _, mid := range members {
 		m := ps.reg.Snapshot(mid)
@@ -232,7 +335,23 @@ func (h *Manager) switchExtension(w http.ResponseWriter, r *http.Request, p *ext
 	if err := ps.reg.SetPackEnabled(ctx, id, false, off, actor); err != nil {
 		return undo(err)
 	}
-	return nil, true
+	return nil, nil
+}
+
+// switchExtension is PUT …/-/enabled of the regular and admin routes; it writes the error itself and then says false.
+// A pack takes its installed members with it (docs/extensions/extensions.md "Dependencies, exports and packs", #1830):
+// off switches off the members that are on, after the same has_dependents question as for the pack's own
+// dependents, and remembers them on the pack (Record.PackOff); on switches the pack and then those members back on,
+// not the ones the user had turned off. A member switched by itself is forgotten by its pack. A member that cannot go
+// back on is a warning, the pack is on either way. Switches are one at a time (switchMu), so two devices switching a
+// pack, or a member switched while its pack goes off, do not lose or bring back the pack's record.
+func (h *Manager) switchExtension(w http.ResponseWriter, r *http.Request, p *extension.Extension, on, cascade bool, actor string) (warnings []string, ok bool) {
+	warnings, swErr := h.switchExtensionCore(r.Context(), p.Record.ID, on, cascade, actor, actorOr(r, "personad extension"), h.requestLang(r), h.contextLang(r.Context()), nil)
+	if swErr != nil {
+		h.writeSwitchError(w, r, swErr)
+		return nil, false
+	}
+	return warnings, true
 }
 
 // turnOnAll switches the installed extensions ids on that are off, in one pass: enabling does not wait for a

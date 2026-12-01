@@ -54,6 +54,8 @@ func TestSettingDecisionClass(t *testing.T) {
 		{"mail.accounts", "remove", false, DecisionIrreversible},
 		{"assistant.recording_audio_days", "set", false, DecisionIrreversible},
 		{"assistant.modules", "set", false, DecisionIrreversible},
+		{"extension.sample-ext.enabled", "set", false, DecisionIrreversible},
+		{"extension..enabled", "set", false, DecisionOwnerKnows},
 		{"assistant.outbound_identity", "set", false, DecisionOutward},
 		{"assistant.chat_reply_relay", "set", false, DecisionOutward},
 		{"assistant.launcher", "set", false, DecisionMoney},

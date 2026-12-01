@@ -126,6 +126,9 @@ func TestExtensionSelfSettingsStampsOwnerKnows(t *testing.T) {
 	if got := proto.SettingDecisionClass("extension.enkeep-memory", "set", false); got != proto.DecisionOwnerKnows {
 		t.Fatalf("extension.enkeep-memory SettingDecisionClass = %q, want %q", got, proto.DecisionOwnerKnows)
 	}
+	if got := proto.SettingDecisionClass("extension.sample-ext.enabled", "set", false); got != proto.DecisionIrreversible {
+		t.Fatalf("extension.sample-ext.enabled SettingDecisionClass = %q, want %q", got, proto.DecisionIrreversible)
+	}
 	if got := proto.SettingDecisionClass("mail.accounts", "add", true); got != proto.DecisionInPerson {
 		t.Fatalf("mail.accounts add SettingDecisionClass = %q, want %q", got, proto.DecisionInPerson)
 	}

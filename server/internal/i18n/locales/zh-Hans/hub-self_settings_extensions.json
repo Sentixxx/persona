@@ -1,5 +1,11 @@
 {
   "title": "{name}的设置",
+  "enabled_title": "{name}的启用状态",
+  "enabled_on": "启用",
+  "enabled_off": "停用",
+  "enabled_cascade_off": "同时停用依赖它的扩展：{names}",
+  "enabled_pack_off": "同时停用扩展包成员：{names}",
+  "enabled_pack_on": "同时重新启用扩展包成员：{names}",
   "default": "{value}（默认）",
   "on": "开",
   "off": "关",

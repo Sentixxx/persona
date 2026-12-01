@@ -82,6 +82,9 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 	action = strings.TrimSpace(action)
 
 	// 5: irreversible / data retention / stopping active capabilities.
+	if rest, ok := strings.CutPrefix(key, "extension."); ok && strings.HasSuffix(rest, ".enabled") && len(rest) > len(".enabled") {
+		return DecisionIrreversible
+	}
 	switch key {
 	case "assistant.recording_audio_days",
 		"assistant.recording_text_days",

@@ -620,7 +620,7 @@ func TestReversibleSettingAllowlistIsExactAndNotAgentWritable(t *testing.T) {
 			t.Errorf("reversibleSettingAutoApproved(%q) = %v, want %v", o.Key, got, want)
 		}
 	}
-	for _, key := range []string{autoApproveReversibleSettingsKey, "direction.d1.prompt", "mail.accounts", "inbox.rules", "notifications.low_distraction", "extension.x"} {
+	for _, key := range []string{autoApproveReversibleSettingsKey, "direction.d1.prompt", "mail.accounts", "inbox.rules", "notifications.low_distraction", "extension.x", "extension.sample-ext.enabled"} {
 		if reversibleSettingAutoApproved(key) {
 			t.Errorf("forwarded or dynamic key %q is auto-approved", key)
 		}

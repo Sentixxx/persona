@@ -43,6 +43,27 @@ func (r *Registry) editableSnapshot(id string) (*Extension, error) {
 	return p, nil
 }
 
+// CheckEnable reports whether extension id may be switched to on now, without modifying state.
+func (r *Registry) CheckEnable(ctx context.Context, id string, on bool) error {
+	p, err := r.editableSnapshot(id)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return nil
+	}
+	r.mu.Lock()
+	held := r.keptOff[p.Record.ID]
+	r.mu.Unlock()
+	if held != nil {
+		return held.why
+	}
+	if !p.Record.Enabled {
+		return r.canEnable(ctx, p.Record.Source, p.Manifest)
+	}
+	return nil
+}
+
 // SetEnabled switches a plugin on or off; on only when CanEnable lets it.
 func (r *Registry) SetEnabled(ctx context.Context, id string, on bool, actor string) error {
 	return r.setEnabled(ctx, id, on, nil, actor)
