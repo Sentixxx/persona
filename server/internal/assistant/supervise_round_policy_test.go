@@ -32,6 +32,10 @@ var backgroundSignals = []string{sigReview, sigReviewNudge, sigIdle, sigUnjudged
 	sigPRConflict, sigDraftPR, sigPRMerged, sigReport, sigOrphaned, sigRecovered, sigAsk, sigDecide, sigDecisionReply, sigRecheck, sigUndecidable, sigDeliveryHold, sigCardlessWait,
 	sigOwnerCannot, sigParkedDue, sigParkedSummary, sigParkDecided, sigInbox, sigNeedsUserExternalInfo, sigOwnerPresent, sigOverdue, sigCheck}
 
+// senderSignals go straight back to the conversation whose own call they answer, whichever it is (digestTo): an
+// agent_send batch's settled replies wake the conversation that sent it (#19452), a background round included.
+var senderSignals = []string{sigAgentSendReplies}
+
 // roundConnectorTools are the round's tools that come with the Lark extension (lark_search) or the lark-cli connector
 // (larkcli_search) rather than the assistant's own list.
 var roundConnectorTools = []string{"lark_search", "larkcli_search"}
@@ -124,7 +128,7 @@ func roundMessage(lang string) string {
 		{N: 1, Question: "Which branch", Choice: "main", When: "11-16 10:00", Source: prompts.TodoDecisionThread}}})
 	parked := &prompts.SuperviseParked{Reason: "the upstream release", WaitingOn: "external_event", Until: "11-18 09:00", Count: 1, Left: 2}
 	var entries []prompts.SuperviseEntry
-	for i, kind := range backgroundSignals {
+	for i, kind := range append(slices.Clone(backgroundSignals), senderSignals...) {
 		e := prompts.SuperviseEntry{ID: "t" + string(rune('a'+i)), Title: "Example task", Kind: kind, Link: "https://hub.example.com/t",
 			DoneWhen: []string{"the PR is merged"}, Machine: "box", Session: "s1", Last: "Pushed the fix.", Round: 1,
 			Asked: "fix the login page", AskedAt: "11-16", LastReview: review}
@@ -165,6 +169,8 @@ func roundMessage(lang string) string {
 		case sigInbox:
 			e.Inbox = &prompts.SuperviseInbox{Item: "in1", Title: "Release thread", Sender: "A colleague", Preview: "Is it out?",
 				Count: 2, URL: "https://github.com/example/repo/issues/2", ToAgent: "sent"}
+		case sigAgentSendReplies:
+			e.Detail = "Example Agent (box/s1): replied"
 		case sigNeedsUserExternalInfo:
 			e.ExternalInfo = &prompts.NeedsUserExternalInfo{Language: lang, Source: "PR status", Summary: "PR #12 merged",
 				PendingQuestion: "Merge PR #12 now?", PendingRecommend: "Merge after review"}
@@ -256,8 +262,8 @@ func TestRoundListsTheToolsItsMessageNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range regexp.MustCompile(`eq \$e\.Kind "([a-z_]+)"`).FindAllStringSubmatch(string(template), -1) {
-		if !slices.Contains(backgroundSignals, m[1]) && !slices.Contains(mainOnlySignals, m[1]) {
-			t.Errorf("the supervision message words signal %s, which backgroundSignals and mainOnlySignals leave out", m[1])
+		if !slices.Contains(backgroundSignals, m[1]) && !slices.Contains(mainOnlySignals, m[1]) && !slices.Contains(senderSignals, m[1]) {
+			t.Errorf("the supervision message words signal %s, which backgroundSignals, mainOnlySignals and senderSignals leave out", m[1])
 		}
 	}
 	for _, lang := range []string{answerLanguage("zh-Hans"), answerLanguage("en"), answerLanguage("ja"), "Japanese"} {
