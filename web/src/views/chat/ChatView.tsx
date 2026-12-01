@@ -1415,6 +1415,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (dragging.current) cancelNavigation();
     };
     const up = () => (dragging.current = false);
+    // a press the browser takes over (touch, pen, a scroll bar) can end in pointercancel instead of pointerup
+    sc.addEventListener("pointercancel", up);
     sc.addEventListener("wheel", wheel, { passive: true });
     sc.addEventListener("touchstart", touchStart, { passive: true });
     sc.addEventListener("touchmove", touchMove, { passive: true });
@@ -1426,6 +1428,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       sc.removeEventListener("touchstart", touchStart);
       sc.removeEventListener("touchmove", touchMove);
       sc.removeEventListener("pointerdown", down);
+      sc.removeEventListener("pointercancel", up);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("keydown", key);
     };
@@ -1452,7 +1455,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (delta < 0 && !nonScrollable) suppressAutoEarlier.current = false;
     holdLanding(600);
     if (atEnd.current) {
-      if (leavesOnScrollbarDrag({ dragging: dragging.current, delta })) follow(false);
+      if (leavesOnScrollbarDrag({ dragging: dragging.current, delta, gap })) follow(false);
     } else if (!detached && !anchor.current && !jumping.current && (nonScrollable || followsAgain({ gap, delta }))) follow(true);
     captureReadingAnchor(el);
     loadEarlierNearTop();

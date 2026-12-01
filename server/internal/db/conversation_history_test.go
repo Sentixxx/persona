@@ -354,3 +354,90 @@ func TestConversationPageReplayLeavesUnchangedRowsAlone(t *testing.T) {
 		t.Fatalf("edited row: %+v %v", row, err)
 	}
 }
+
+// planNode is the part of EXPLAIN (ANALYZE, FORMAT JSON) the plan-shape test reads.
+type planNode struct {
+	NodeType      string     `json:"Node Type"`
+	RelationName  string     `json:"Relation Name"`
+	ActualLoops   float64    `json:"Actual Loops"`
+	RowsRemovedJF float64    `json:"Rows Removed by Join Filter"`
+	Plans         []planNode `json:"Plans"`
+}
+
+// A page read must stay one bounded index range scan even when the planner knows nothing about the conversation:
+// a session created after the last ANALYZE (a logical conversation's new segment after an engine switch) used to
+// get a nested-loop semi join that re-ran the LIMIT subquery for every row of the range, and timed /items out at
+// 29.5 s before the node was ever asked.
+func TestConversationItemsPlanStaysBoundedWithoutStatistics(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := context.Background()
+	// The statistics know one small conversation only.
+	if err := d.PutConversationPage(ctx, ConversationPage{MachineID: "box", SessionID: "old", History: "h1", ThroughSeq: 2, Tail: true,
+		Items: []proto.Item{historyItem("a", 1, "one"), historyItem("b", 2, "two")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `ANALYZE conversation_histories, conversation_items`); err != nil {
+		t.Fatal(err)
+	}
+	// Then a new conversation with 3,000 lines of three blocks each arrives before autovacuum analyzes it again.
+	const lines = 3000
+	if _, err := d.pool.Exec(ctx, `INSERT INTO conversation_histories(machine_id,session_id,history,tail_seq) VALUES('box','segment','h1',$1)`, lines); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO conversation_items(machine_id,session_id,item_id,seq,position,payload,complete,source_bytes)
+		SELECT 'box','segment','i'||s||'-'||p,s,p,convert_to(json_build_object('id','i'||s||'-'||p,'seq',s,'kind','text','role','user','text','x')::text,'UTF8'),true,1
+		FROM generate_series(1,$1::int) s, generate_series(0,2) p`, lines); err != nil {
+		t.Fatal(err)
+	}
+	reads := []struct {
+		name                  string
+		after, through, limit int
+		newest                bool
+		first, last           int
+	}{
+		{"newest page", 0, lines, 80, true, lines - 26, lines},
+		{"newest turns", 0, lines, 2000, true, lines - 666, lines},
+		{"older page", 0, 2000, 80, true, 2000 - 26, 2000},
+		{"after the reader's end", 1000, lines, 500, false, 1001, 1167},
+		{"a frozen segment's range", 1000, 1400, 1000, false, 1001, 1334},
+		{"a user-input index batch", 0, lines, 5000, false, 1, 1667},
+	}
+	for _, r := range reads {
+		rows, err := d.ConversationItems(ctx, "box", "segment", "h1", r.after, r.through, r.limit, r.newest)
+		if err != nil {
+			t.Fatalf("%s: %v", r.name, err)
+		}
+		// Whole sequence groups, in order, exactly the run the limit picked.
+		if want := (r.last - r.first + 1) * 3; len(rows) != want || rows[0].Item.Seq != r.first || rows[len(rows)-1].Item.Seq != r.last {
+			t.Fatalf("%s: %d rows %d..%d, want %d rows %d..%d", r.name, len(rows), rows[0].Item.Seq, rows[len(rows)-1].Item.Seq, want, r.first, r.last)
+		}
+		for i := 1; i < len(rows); i++ {
+			a, b := rows[i-1].Item, rows[i].Item
+			if a.Seq > b.Seq || a.Seq == b.Seq && a.ID >= b.ID {
+				t.Fatalf("%s: rows out of order at %d: %s then %s", r.name, i, a.ID, b.ID)
+			}
+		}
+		var raw []byte
+		if err := d.pool.QueryRow(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) `+conversationItemsQuery(r.newest),
+			"box", "segment", "h1", r.after, r.through, r.limit).Scan(&raw); err != nil {
+			t.Fatalf("%s: explain: %v", r.name, err)
+		}
+		var plans []struct {
+			Plan planNode `json:"Plan"`
+		}
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("%s: explain output %s: %v", r.name, raw, err)
+		}
+		var walk func(n planNode)
+		walk = func(n planNode) {
+			if n.RelationName == "conversation_items" && n.ActualLoops > 1 {
+				t.Errorf("%s: %s on conversation_items runs %v times (rows removed by join filter %v): the page is re-read per row\n%s",
+					r.name, n.NodeType, n.ActualLoops, n.RowsRemovedJF, raw)
+			}
+			for _, c := range n.Plans {
+				walk(c)
+			}
+		}
+		walk(plans[0].Plan)
+	}
+}

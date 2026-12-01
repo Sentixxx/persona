@@ -26,6 +26,25 @@ reaches the entire cgroup, while Windows supervisor jobs need both explicit chil
 the enclosing job. A bounded replay journal must reject an expired cursor explicitly and subscribe to live output
 under the same lock used to read the replay tail (`docs/operations/node-update.md`, "Internal runner foundation").
 
+## `IN (SELECT … LIMIT n)` over a range is quadratic once the statistics miss the rows (2026-12-01, #19453)
+
+`db.ConversationItems` picked a run of rows with an inlined `ORDER BY … LIMIT $6` CTE and returned
+`seq IN (SELECT seq FROM selected)`. For a conversation the table statistics did not know (a session created after
+the last `ANALYZE`: every new segment of a logical conversation after an engine switch) or whose newest sequence
+numbers were past the histogram, Postgres estimated a few rows and chose a nested-loop semi join that re-ran the
+LIMIT subquery for every row of the range: 19 s for the newest 80 rows of a 30,000-line segment, 81 s (29.9 M rows
+removed by the join filter) for an `after_seq` page, and `/items` answered 502 at the hub's 29.5 s with the node
+never asked (`result=deadline took=0s sent=false`, the fallback running on an expired context).
+
+- When the picked rows are one contiguous run, select their bounds once (`MATERIALIZED` CTE read through scalar
+  subqueries, i.e. init plans) and read the page as one index range scan; no estimate can make that re-run per row.
+  Test the plan with `EXPLAIN (ANALYZE, FORMAT JSON)` on a conversation inserted after `ANALYZE`
+  (`TestConversationItemsPlanStaysBoundedWithoutStatistics`): fresh statistics hide the bad plan.
+- A durable read made while a reader waits gets its own bound (`historyDurableReadTimeout`), shorter than the
+  reader's: a slow database then falls back to the source with time left instead of spending the whole deadline.
+- Postgres' own log says which statement ate the time (`canceling statement due to user request` at the
+  millisecond of each 502) when the manager's log only shows the call that came after it.
+
 ## Reds only Postgres or a later hour shows: NUL map keys, fixture times near today (2026-11-29, #18274, #18276)
 
 - A map key joined with NUL came back in the failure-notice book (#18174): every save of `assistant.failure_notices`

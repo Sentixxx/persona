@@ -32,6 +32,11 @@ const (
 	// usually a few milliseconds and the reader then finds the page in the database as before; a slow one (full-text
 	// upgrades read one by one from a busy node) finishes behind the answer.
 	historyStoreWait = 300 * time.Millisecond
+	// historyDurableReadTimeout bounds one durable read made while a reader waits (a page, a user-input index, a
+	// handoff). The database answers these in milliseconds; when it does not (a bad plan, a stalled disk) the reader
+	// goes on to the source, which has the same lines, instead of spending the hub's whole 29.5 s deadline there and
+	// then reaching the node with no time left (#19453).
+	historyDurableReadTimeout = 5 * time.Second
 )
 
 var errHistoryGenerationUnavailable = errors.New("runtime did not provide a history generation")
@@ -58,6 +63,28 @@ type conversationHistoryBook struct {
 	persisting map[searchKey]bool
 	// remembered, when set (tests), is told each time a background store ends.
 	remembered func(searchKey, error)
+	// durableRead, when set (tests), replaces historyDurableReadTimeout.
+	durableRead time.Duration
+}
+
+// historyDurableRead bounds a durable read made on a waiting reader's behalf (historyDurableReadTimeout). A read
+// that runs out of it fails like any database error, and every caller then reads the source with the time left.
+func (s *Service) historyDurableRead(ctx context.Context) (context.Context, context.CancelFunc) {
+	s.history.mu.Lock()
+	limit := s.history.durableRead
+	s.history.mu.Unlock()
+	if limit <= 0 {
+		limit = historyDurableReadTimeout
+	}
+	return context.WithTimeout(ctx, limit)
+}
+
+// historyDurableReadFailed logs a durable read that ran out of its own bound while the reader still had time: the
+// database, not the reader, was slow, and the answer comes from the source instead.
+func (s *Service) historyDurableReadFailed(ctx, read context.Context, h *db.ConversationHistory, what string, err error) {
+	if ctx.Err() == nil && read.Err() != nil {
+		s.logf("assistant: durable history %s for %s/%s took over its bound: %v; reading the source", what, h.MachineID, h.SessionID, err)
+	}
 }
 
 func (s *Service) historyNow() time.Time {
@@ -537,8 +564,11 @@ func (s *Service) historyPage(ctx context.Context, st conversationHistoryStore, 
 	case p.Turns > 0:
 		limit = 2000
 	}
-	rows, err := st.ConversationItems(ctx, h.MachineID, h.SessionID, h.History, from, through, limit, newest)
+	read, cancel := s.historyDurableRead(ctx)
+	rows, err := st.ConversationItems(read, h.MachineID, h.SessionID, h.History, from, through, limit, newest)
+	cancel()
 	if err != nil {
+		s.historyDurableReadFailed(ctx, read, h, "page", err)
 		return nil, false
 	}
 	windowRows := rows
@@ -650,12 +680,15 @@ func (s *Service) historyUserInputs(ctx context.Context, st conversationHistoryS
 		useCompact = p.MetaOnly && !p.Highlights
 	)
 	after := 0
+	read, cancel := s.historyDurableRead(ctx) // one bound for every batch: the reader waits for all of them
+	defer cancel()
 	for batch := 0; after < end; batch++ {
 		if batch >= maxBatches {
 			return nil, false
 		}
-		rows, err := st.ConversationItems(ctx, h.MachineID, h.SessionID, h.History, after, end, batchLimit, false)
+		rows, err := st.ConversationItems(read, h.MachineID, h.SessionID, h.History, after, end, batchLimit, false)
 		if err != nil {
+			s.historyDurableReadFailed(ctx, read, h, "user inputs", err)
 			return nil, false
 		}
 		if len(rows) == 0 {
@@ -826,8 +859,11 @@ func (s *Service) historyHandoff(ctx context.Context, st conversationHistoryStor
 	if partial && !allowPartial {
 		return nil, false
 	}
-	rows, err := st.ConversationItems(ctx, h.MachineID, h.SessionID, h.History, 0, *h.TailSeq, 500, true)
+	read, cancel := s.historyDurableRead(ctx)
+	rows, err := st.ConversationItems(read, h.MachineID, h.SessionID, h.History, 0, *h.TailSeq, 500, true)
+	cancel()
 	if err != nil {
+		s.historyDurableReadFailed(ctx, read, h, "handoff", err)
 		return nil, false
 	}
 	result := mainHandoff{Summary: h.Summary, Partial: partial}

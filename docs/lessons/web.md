@@ -1,5 +1,18 @@
 # Lessons: web UI and interactions
 
+## A clamped scroll at the end is not the reader leaving it (2026-12-01, #19453)
+
+The chat ended following when a scroll event moved the offset up while a press on the view itself was held (a scroll
+bar drag). That press often gets no `pointerup` (a scroll bar press, `pointercancel`, a release outside the window), so
+the flag stayed set, and the browser clamping `scrollTop` when the content got shorter (a work group folding, the live
+line ending) read as a drag up: the reader sat at the end and the next message landed below the view.
+
+- Decide "left the end" from where the view is after the event (`gap > REPIN_AT_BOTTOM` in `leavesOnScrollbarDrag`),
+  not from the direction alone: a clamp leaves the view at the end, a real drag up does not.
+- Do not compare heights between the scroll event and the size observer to spot a clamp: the observer runs in the
+  frame the content shrank, before the clamp's scroll event is dispatched, so it has already seen the new height. A
+  test has to call the observer first (`ChatView.follow-shrink.test.tsx`).
+
 ## Inline marks and click-only modules on the first screen: measure each move (#18057)
 
 The first screen went 4,270 B over `FIRST_SCREEN_BUDGET` in ja from four features. Moving their code behind

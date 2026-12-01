@@ -101,8 +101,13 @@ export function isScrollbarPress(m: { targetIsView: boolean }): boolean {
   return m.targetIsView;
 }
 
-export function leavesOnScrollbarDrag(m: { dragging: boolean; delta: number }): boolean {
-  return m.dragging && m.delta < -SCROLLBAR_DEAD_ZONE;
+/** A scroll bar dragged up: the offset went up by more than SCROLLBAR_DEAD_ZONE *and* the end is out of view. Content
+ *  that gets shorter (a work group folding, the live line ending, a banner going away) also moves the offset up, the
+ *  browser clamping it to the new end, but the view is still at the end then: that is not the reader leaving. It used
+ *  to count whenever a press on the view had no release yet (a scroll bar press often sends none), and following
+ *  ended by itself while the reader sat at the end (#19453). */
+export function leavesOnScrollbarDrag(m: { dragging: boolean; delta: number; gap: number }): boolean {
+  return m.dragging && m.delta < -SCROLLBAR_DEAD_ZONE && m.gap > REPIN_AT_BOTTOM;
 }
 
 /** Whether a scroll event while not following brings following back: the reader scrolls down near the end. (While
