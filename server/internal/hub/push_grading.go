@@ -167,6 +167,8 @@ type pushPolicy struct {
 	derivedLevel bool
 	asked        bool
 	mainConv     bool
+	// link is the page the push opens (assistantwire.Notification.Link, checked): the payload carries it as `link`.
+	link string
 }
 
 func (p pushPolicy) levelOr(level string) pushPolicy {

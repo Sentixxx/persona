@@ -34,6 +34,13 @@ describe("hubNotice", () => {
     expect(hubNotice({ ...ask, machine_id: "m", session_id: "kid", interaction_id: "c1" }, nobody, [child])).toMatchObject({ key: "m/a", manager: "work" });
   });
 
+  it("opens the page an assistant push names, else its conversation (#19126)", () => {
+    const review = { kind: "assistant", machine_id: "server", session_id: "main", title: "Week 49 review is ready", link: "/reviews/2026-W49" };
+    expect(hubNotice(review, nobody, [])?.path).toBe("/reviews/2026-W49");
+    expect(hubNotice({ ...review, link: "https://evil.example/x" }, nobody, [])?.path).toBe("/s/server/main");
+    expect(hubNotice({ ...review, link: "/a/../b" }, nobody, [])?.path).toBe("/s/server/main");
+  });
+
   it("leaves a card of no session, a finished turn and unknown kinds alone", () => {
     expect(hubNotice({ ...ask, session_id: "" }, nobody, [])).toBeUndefined();
     expect(hubNotice({ kind: "done", machine_id: "server", session_id: "main", title: "Persona" }, nobody, [])).toBeUndefined();

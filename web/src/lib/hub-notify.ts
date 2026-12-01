@@ -74,6 +74,9 @@ export function hubNotice(msg: Record<string, unknown>, followed: (key: string) 
     return { ...words, tag: `todo:${todoId}`, key, path: `/todos/${encodeURIComponent(todoId)}`, needs: true, hush: true, manager: str(todo?.manager) || undefined };
   }
   const tag = id ? `alert:${id}` : `${kind}:${digest([mid, sid, title, subtitle, text].join("\n"))}`;
-  // notify_user and the assistant's pushes go to every device (no "Needs you" switch); an alert is under it (notify_api.go)
-  return { ...words, tag, key, path: at || "/", needs: kind === "alert", hush: false };
+  // notify_user and the assistant's pushes go to every device (no "Needs you" switch); an alert is under it (notify_api.go);
+  // a push that names its page (`link`, an app path the hub checked: assistantwire.PushLinkOK) opens it (#19126)
+  const link = str(msg.link);
+  const page = /^\/(?!\/)[\w/.~-]+$/.test(link) && !link.includes("/../") ? link : "";
+  return { ...words, tag, key, path: page || at || "/", needs: kind === "alert", hush: false };
 }

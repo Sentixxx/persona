@@ -206,3 +206,45 @@ func TestManagerPushCarriesItsRecording(t *testing.T) {
 		}
 	}
 }
+
+// A push names the page it opens (#19126): the push, the notify and the Web Push message carry `link` as sent when it
+// is an app path, and leave out anything else (a URL with a scheme, a path with "..", a query, too long).
+func TestManagerPushCarriesItsLink(t *testing.T) {
+	h, f, attempts := localizedHub(t)
+	if err := h.push.setPrefs("phone", NotifyPrefs{Input: true}); err != nil {
+		t.Fatal(err)
+	}
+	app := &client{device: "tablet", out: make(chan []byte, 8)}
+	h.mu.Lock()
+	h.clients[app] = struct{}{}
+	h.mu.Unlock()
+	h.onClientMessage(context.Background(), app, []byte(`{"type":"client_hello","features":["ws_notify"]}`))
+	<-app.out // client_hello_ack
+	for i, c := range []struct{ sent, want string }{
+		{"/reviews/2026-W49", "/reviews/2026-W49"},
+		{"https://example.com/reviews", ""},
+		{"//example.com/x", ""},
+		{"/reviews/../settings", ""},
+		{"/reviews?id=1", ""},
+		{"/" + strings.Repeat("a", 200), ""},
+		{"", ""},
+	} {
+		if _, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{ID: "ntf_link_" + strconv.Itoa(i),
+			Kind: assistantwire.NotifyPush, Title: "Your weekly review is ready", Link: c.sent}); err != nil {
+			t.Fatal(err)
+		}
+		var push, notify map[string]any
+		if err := json.Unmarshal(sentPushes(t, f, attempts, i+1)[i].Body, &push); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(<-app.out, &notify); err != nil {
+			t.Fatal(err)
+		}
+		web := webPushMessage("assistant", notify, false)
+		for what, p := range map[string]map[string]any{"push": push, "notify": notify, "web push": web} {
+			if got, ok := p["link"]; c.want == "" && ok || c.want != "" && got != c.want {
+				t.Fatalf("%q: the %s carries link %v, want %q", c.sent, what, got, c.want)
+			}
+		}
+	}
+}

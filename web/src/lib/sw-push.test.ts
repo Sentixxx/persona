@@ -34,6 +34,14 @@ describe("pushedNotification (#7459)", () => {
     expect(pushUrl(readPushMessage({ machine_id: "m", session_id: "s" }), "https://hub.example")).toBe("https://hub.example/s/m/s");
   });
 
+  it("opens the page a push names, and nothing but an app path (#19126)", () => {
+    const at = (link: string) => pushUrl(readPushMessage({ kind: "assistant", machine_id: "m", session_id: "s", link }), scope);
+    expect(at("/reviews/2026-W49")).toBe("https://hub.example/reviews/2026-W49");
+    for (const bad of ["https://evil.example/x", "//evil.example/x", "/reviews/../settings", "/reviews?id=1", "reviews/1", ""]) {
+      expect(at(bad)).toBe("https://hub.example/s/m/s");
+    }
+  });
+
   it("comes without a sound inside quiet hours", () => {
     expect(pushedNotification({ kind: "interaction", title: "t", quiet: true }, scope).options.silent).toBe(true);
   });

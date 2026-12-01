@@ -63,6 +63,7 @@ const (
 	cardHealthWater        = "health_water"         // health_water.go: the water reminders the owner switched on
 	cardPageAlert          = "page_alert"           // pages_alert.go: a watch page's alert rule newly tripped
 	cardMinutesReady       = "minutes_ready"        // kb_minutes.go: a recording's minutes
+	cardWeeklyReview       = "weekly_review"        // modules_weekly_review_meeting.go: the scheduled review is ready
 	cardDayRecap           = "day_recap"            // kb_day.go: the day's recap
 	cardBriefFallback      = "brief_fallback"       // briefing_fallback.go: the briefing itself, when its run failed
 	cardAgentDone          = "agent_done"           // fleet_push.go: a turn finished (the devices' "done" pushes setting)
@@ -171,6 +172,7 @@ var cardCategories = map[string]int{
 	cardHealthWater:   cardCatSubscribed, // a reminder the owner switched on
 	cardPageAlert:     cardCatSubscribed, // a watch page alert the owner switched on
 	cardMinutesReady:  cardCatSubscribed, // the minutes of a recording the owner made
+	cardWeeklyReview:  cardCatSubscribed, // the weekly review the owner scheduled
 	cardDayRecap:      cardCatSubscribed, // the recap the owner subscribed to
 	cardBriefFallback: cardCatSubscribed, // the briefing the owner subscribed to, when its run failed
 	cardAgentDone:     cardCatSubscribed, // the owner's own "done" pushes setting

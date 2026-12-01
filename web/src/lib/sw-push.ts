@@ -17,6 +17,8 @@ export interface PushMessage {
   /** A notify API alert's own id. */
   id?: string;
   todo_id?: string;
+  /** The app page a click opens (hub assistantwire.PushLinkOK): an app path such as `/reviews/2026-W49` (#19126). */
+  link?: string;
   /** Inside the browser's quiet hours: shown without a sound. */
   quiet?: boolean;
 }
@@ -49,6 +51,7 @@ export function readPushMessage(raw: unknown): PushMessage {
     interaction_id: str(m.interaction_id),
     id: str(m.id),
     todo_id: str(m.todo_id),
+    link: str(m.link),
     quiet: m.quiet === true,
   };
 }
@@ -76,6 +79,8 @@ export function pushTag(m: PushMessage): string | undefined {
 export function pushUrl(m: PushMessage, scope: string): string {
   const enc = encodeURIComponent;
   const root = scope.endsWith("/") ? scope : `${scope}/`;
+  const link = m.link ?? "";
+  if (/^\/(?!\/)[\w/.~-]+$/.test(link) && !link.includes("/../")) return root + link.slice(1); // the page it names
   if (m.session_id && m.machine_id) return `${root}s/${enc(m.machine_id)}/${enc(m.session_id)}`;
   if (m.interaction_id) return `${root}requests/${enc(m.interaction_id)}`;
   if (m.todo_id) return `${root}todos/${enc(m.todo_id)}`;

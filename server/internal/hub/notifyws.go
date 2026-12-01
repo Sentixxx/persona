@@ -76,6 +76,9 @@ func (h *Hub) notifyDoneUnder(owner, kind, machineID, machine, sessionID, title,
 		if recordingID != "" {
 			p["recording_id"] = recordingID
 		}
+		if policy.link != "" {
+			p["link"] = policy.link // the page it opens (#19126); an app that does not know it opens what it did
+		}
 		if policy.cardID != "" {
 			// card_id: the app keeps the push until the hub's withdrawal names it (an app from before reads only
 			// interaction_id, and clears it when its card list next comes without it).
@@ -415,6 +418,9 @@ func notifyMessage(kind string, payload map[string]any) map[string]any {
 	}
 	if id, ok := payload["recording_id"]; ok { // a meeting's minutes (notifyDoneUnder)
 		msg["recording_id"] = id
+	}
+	if link, ok := payload["link"]; ok { // the page the push opens (notifyDoneUnder)
+		msg["link"] = link
 	}
 	return msg
 }
