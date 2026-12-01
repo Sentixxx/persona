@@ -5,11 +5,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// linkHerdrChildren draws each session running in a herdr terminal that another terminal started under the session of
-// the nearest listed ancestor terminal (herdr-core's terminal.parent). They are side sessions (ParentAgentID): each
-// keeps its own state, unread and sends, and the manager folds it under that session's row. A chain with no listed
-// agent session above it (another machine's terminal, or only shells) links nothing, and a loop links nothing.
-func linkHerdrChildren(list []proto.Session, agents map[string]host.Agent) {
+// linkHostChildren draws each session running in a host's pane that another pane started under the session of the
+// nearest listed ancestor pane (host.Agent.ParentPaneID): a herdr-core terminal another terminal started (its
+// terminal.parent), an Orca worker its coordinator dispatched (worktree.ps's parentPaneKey, #4575). They are side
+// sessions (ParentAgentID): each keeps its own state, unread and sends, and the manager folds it under that session's
+// row. A chain with no listed agent session above it (another machine's terminal, or only shells) links nothing, and a
+// loop links nothing. Pane ids carry their host (host.PaneRef), so a pane never links across hosts.
+func linkHostChildren(list []proto.Session, agents map[string]host.Agent) {
 	if len(list) == 0 || len(agents) == 0 {
 		return
 	}

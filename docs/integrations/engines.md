@@ -178,6 +178,8 @@ Space ids carry no host kind, so a session's row names its host (`space_kind`), 
 
 Windows: herdr has native Windows support since 0.9.5; except live terminal, capabilities match above. Orca works too. See [windows.md](../operations/windows.md), "herdr."
 
+**Sessions another one started** fold into that session's chat as side sessions (`parent_agent_id`, [protocol.md](../protocol/protocol.md) "Session hierarchy"), with nothing to set up, where the engine says which pane started which: in Herdr App a terminal another terminal started (#11221), in Orca a worker its orchestration dispatched, under the coordinator Orca names for it (#4575, [orca.md](orca.md) "Mapping"). A worker keeps its own state, unread and sends and is reached from the coordinator's Side sessions; while its coordinator is not listed it is a row of its own.
+
 **Fresh TRAE CLI conversations in Herdr and Herdr App** use the terminal's own lifecycle state. A plain start can be matched by its exact conversation title and a same-thread log from its own foreground client. The [TRAE CLI integration](codex.md#trae-cli) describes the process-start and ambiguity checks.
 
 **Antigravity CLI panes** show chat history once the pane's conversation ID is known. Two sources report it, and either is

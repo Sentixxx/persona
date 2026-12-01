@@ -582,5 +582,24 @@ func (v *orcaView) agent(t orcart.Terminal) host.Agent {
 	} else if s := v.fallback[key]; s != "" {
 		a.AgentStatus = s
 	}
+	if current {
+		if p := v.paneKeyOf(row.ParentPaneKey); p != "" && p != key {
+			a.ParentPaneID = host.PaneRef{Kind: host.Orca, ID: p}.String()
+		}
+	}
 	return a
+}
+
+// paneKeyOf is the node's pane key for a pane key Orca reports (a worker's coordinator, AgentRow.ParentPaneKey): the
+// key this host created a terminal under when Orca re-keyed it since (#5547), else the key as reported.
+func (v *orcaView) paneKeyOf(orcaKey string) string {
+	if orcaKey == "" {
+		return ""
+	}
+	for made, now := range v.rekeyed {
+		if now == orcaKey {
+			return made
+		}
+	}
+	return orcaKey
 }

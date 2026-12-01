@@ -622,7 +622,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	parents, origins := n.offlineDesktop()
 	linkSideSessions(out, parents)             // the desktop app's side sessions under the sessions that started them (#5935)
 	linkPersonaSides(out, n.state.sideLinks()) // and the side chats opened here under theirs (fork_side.go, #19005)
-	linkHerdrChildren(out, agents)             // herdr's sub-agent terminals under the session of the terminal that started them
+	linkHostChildren(out, agents)              // herdr's sub-agent terminals and Orca's workers under the pane that started them
 	linkOrcaBotRuns(out, n.orcaBotHomes())     // an Orca bot's own runs under its Home Chat (orcabots.go, #16891)
 	placeClaudeDesktop(out, origins, n.home)   // and in their projects (#8521)
 	n.joinFolderSpaces(out)                    // one folder, one space, whichever app placed a session there (folderspace.go)
@@ -702,7 +702,7 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	} else {
 		s.BypassAvailable = n.hooks.canBypass(s.SessionID)
 	}
-	n.modeRestartRow(s)                                       // mode_restart.go
+	n.modeRestartRow(s) // mode_restart.go
 	n.ultracodeRow(s, pass)
 	n.wakeEffortChange(s)
 	n.assistantRewindCaps(s, st, pass)

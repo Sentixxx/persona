@@ -7,10 +7,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// linkHerdrChildren links a child to its agent parent when that parent has a listed session, leaves a child without a
-// listed ancestor alone, and never makes two rows each other's side.
-func TestLinkHerdrChildren(t *testing.T) {
+// linkHostChildren links a child to its agent parent when that parent has a listed session, leaves a child without a
+// listed ancestor alone, never makes two rows each other's side, and never links a pane to another host's.
+func TestLinkHostChildren(t *testing.T) {
 	pane := func(id string) string { return host.PaneRef{Kind: host.HerdrCore, ID: id}.String() }
+	orca := func(id string) string { return host.PaneRef{Kind: host.Orca, ID: id}.String() }
 	agent := func(paneID, parent string) host.Agent {
 		a := host.Agent{PaneID: pane(paneID)}
 		if parent != "" {
@@ -25,6 +26,9 @@ func TestLinkHerdrChildren(t *testing.T) {
 		{SessionID: "loop-a", PaneID: pane("t5")},
 		{SessionID: "loop-b", PaneID: pane("t6")},
 		{SessionID: "kept", PaneID: pane("t7")},
+		{SessionID: "orca-worker", PaneID: orca("t8")},
+		{SessionID: "orca-other-host", PaneID: orca("t10")},
+		{SessionID: "orca-lead", PaneID: orca("t11")},
 	}
 	list[5].SetParentAgentID("already")
 	agents := map[string]host.Agent{
@@ -34,13 +38,18 @@ func TestLinkHerdrChildren(t *testing.T) {
 		"loop-a": agent("t5", "t6"),
 		"loop-b": agent("t6", "t5"),
 		"kept":   agent("t7", "t1"),
+		// An Orca worker names its coordinator in Orca's panes; a herdr-core pane with the same id is another pane.
+		"orca-worker":     {PaneID: orca("t8"), ParentPaneID: orca("t11")},
+		"orca-other-host": {PaneID: orca("t10"), ParentPaneID: orca("t1")},
+		"orca-lead":       {PaneID: orca("t11")},
 	}
-	linkHerdrChildren(list, agents)
+	linkHostChildren(list, agents)
 	got := map[string]string{}
 	for i := range list {
 		got[list[i].SessionID] = list[i].ParentAgentID()
 	}
-	want := map[string]string{"lead": "", "child": "lead", "orphan": "", "loop-a": "", "loop-b": "", "kept": "already"}
+	want := map[string]string{"lead": "", "child": "lead", "orphan": "", "loop-a": "", "loop-b": "", "kept": "already",
+		"orca-worker": "orca-lead", "orca-other-host": "", "orca-lead": ""}
 	for id, parent := range want {
 		if got[id] != parent {
 			t.Errorf("%s parent_agent_id = %q, want %q", id, got[id], parent)

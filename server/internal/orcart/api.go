@@ -224,8 +224,12 @@ func (c *Client) WorktreeHeads(ctx context.Context) (map[string]string, error) {
 
 // AgentRow is one agent of worktree.ps: its pane, kind and state from Orca's hooks.
 type AgentRow struct {
-	PaneKey   string `json:"paneKey"`
-	AgentType string `json:"agentType"`
+	PaneKey string `json:"paneKey"`
+	// ParentPaneKey is the pane of the coordinator that dispatched this agent as a worker (Orca's orchestration), null
+	// for an agent no coordinator dispatched. Orca 1.4.277 and 1.4.284 report it while they present the dispatch: a
+	// finished one for 30 minutes after it completed. Older runtimes leave it out.
+	ParentPaneKey string `json:"parentPaneKey"`
+	AgentType     string `json:"agentType"`
 	// State: working | blocked | waiting | done, folding in the agent's children (a settled agent with live subagents
 	// reads working); MainAgent.State is the agent's own, when Orca has it.
 	State     string `json:"state"`
