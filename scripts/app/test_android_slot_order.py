@@ -62,6 +62,60 @@ class SlotOrderTest(unittest.TestCase):
         '''
         self.assertEqual([('JPublic', 'waiting', 'avatar')], violations(source))
 
+    def test_generic_bounds_and_nullable_or_generic_receivers(self):
+        source = '''
+            @Composable
+            fun <T : Comparable<T>> JPicker(
+                items: List<T>,
+                itemContent: @Composable (T) -> Unit,
+                enabled: Boolean = true,
+            ) { }
+
+            @Composable
+            fun RowScope?.JNullableItem(slot: @Composable () -> Unit, trailing: Int = 0) { }
+
+            @Composable
+            fun Map<String, List<Int>>.JGenericItem(slot: @Composable () -> Unit, flag: Boolean = false) { }
+        '''
+        self.assertEqual([
+            ('JPicker', 'enabled', 'itemContent'),
+            ('JNullableItem', 'trailing', 'slot'),
+            ('JGenericItem', 'flag', 'slot'),
+        ], violations(source))
+
+    def test_multiline_annotations_and_qualified_composable(self):
+        source = '''
+            @Composable
+            @OptIn(
+                ExperimentalFoundationApi::class,
+            )
+            @Deprecated("old", ReplaceWith("JNew()"))
+            internal fun JMultiLine(slot: @Composable () -> Unit, flag: Boolean = false) { }
+
+            @androidx.compose.runtime.Composable
+            fun JQualified(
+                slot: @androidx.compose.runtime.Composable () -> Unit,
+                flag: Boolean = false,
+            ) { }
+
+            @Composable
+            fun JQualifiedSlot(
+                slot: (@androidx.compose.runtime.Composable RowScope.() -> Unit)? = null,
+                flag: Boolean = false,
+            ) { }
+
+            @Composable
+            @OptIn(
+                ExperimentalFoundationApi::class,
+            )
+            private fun JPrivateMultiLine(slot: @Composable () -> Unit, flag: Boolean = false) { }
+        '''
+        self.assertEqual([
+            ('JMultiLine', 'flag', 'slot'),
+            ('JQualified', 'flag', 'slot'),
+            ('JQualifiedSlot', 'flag', 'slot'),
+        ], violations(source))
+
     def test_the_baseline_may_only_shrink(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

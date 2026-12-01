@@ -19,8 +19,65 @@ from android_token_baseline import code_only
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = 'android/core/designsystem/src/main'
 BASELINE = ROOT / 'android/core/designsystem/tools/slot-order-baseline.json'
-FUN = re.compile(r'\bfun\s+(?:<[^>{}]*>\s*)?(?:[\w.]+\.)?([A-Z]\w*)\s*\(')
+FUN_KEYWORD = re.compile(r'\bfun\b')
+COMPOSABLE = re.compile(r'@(?:androidx\.compose\.runtime\.)?Composable\b')
+ANNOTATION = re.compile(r'@[A-Za-z_][\w.]*')
+IDENT = re.compile(r'[A-Za-z_]\w*')
+MODIFIERS = {
+    'public', 'internal', 'private', 'protected', 'inline', 'noinline', 'crossinline',
+    'override', 'actual', 'expect', 'suspend', 'operator', 'infix', 'tailrec', 'external',
+}
 OPEN, CLOSE = '([{<', ')]}>'
+
+
+def _skip_ws(code, i):
+    n = len(code)
+    while i < n and code[i].isspace():
+        i += 1
+    return i
+
+
+def _matching(code, start, open_ch, close_ch):
+    depth = 0
+    for i in range(start, len(code)):
+        if code[i] == open_ch:
+            depth += 1
+        elif code[i] == close_ch:
+            if close_ch == '>' and i > start and code[i - 1] == '-':
+                continue
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(code)
+
+
+def _matching_backward(code, end, open_ch, close_ch):
+    depth = 0
+    for i in range(end, -1, -1):
+        if code[i] == close_ch:
+            if close_ch == '>' and i > 0 and code[i - 1] == '-':
+                continue
+            depth += 1
+        elif code[i] == open_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _strip_annotations(text):
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ann = ANNOTATION.match(text, i)
+        if ann:
+            i = _skip_ws(text, ann.end())
+            if i < n and text[i] == '(':
+                i = _matching(text, i, '(', ')') + 1
+            out.append(' ')
+            continue
+        out.append(text[i])
+        i += 1
+    return ''.join(out)
 
 
 def parameters(code, start):
@@ -85,7 +142,7 @@ def _wrapped(t):
 
 def is_function(type_text):
     """A function type, nullable, annotated, suspending or with a receiver: `(@Composable RowScope.() -> Unit)?`."""
-    t = re.sub(r'@[\w.]+(?:\([^)]*\))?', ' ', type_text)
+    t = _strip_annotations(type_text)
     while True:
         t = re.sub(r'^suspend\s+', '', t.strip()).rstrip('?').strip()
         if not _wrapped(t):
@@ -106,43 +163,116 @@ def is_function(type_text):
     return False
 
 
-MODIFIER_LINE = re.compile(r'^\s*(?:@[\w.]+(?:\(.*\))?\s*)*(?:(?:public|internal|private|protected|inline|override|actual|expect|suspend)\s+)*$')
+def _word_before(code, end):
+    start = end
+    while start > 0 and (code[start - 1].isalnum() or code[start - 1] in '_.'):
+        start -= 1
+    return start, code[start:end]
 
 
 def declaration_head(code, fun_at):
-    """The annotations and modifiers of the declaration whose `fun` is at [fun_at]: the text before it on its line, and the
-    annotation lines right above (`@Composable`, `@OptIn(…)`), not a declaration before them."""
-    line_start = code.rfind('\n', 0, fun_at) + 1
-    lines = [code[line_start:fun_at]]
-    end = line_start - 1
-    while end > 0:
-        start = code.rfind('\n', 0, end) + 1
-        line = code[start:end]
-        if not line.strip() or not MODIFIER_LINE.match(line):
-            if line.strip():
+    """The annotations and modifiers of the declaration whose `fun` is at [fun_at], including multi-line annotations."""
+    pos = fun_at
+    while pos > 0:
+        p = pos
+        while p > 0 and code[p - 1].isspace():
+            p -= 1
+        if p == 0:
+            pos = 0
+            break
+        if code[p - 1] == ')':
+            open_at = _matching_backward(code, p - 1, '(', ')')
+            if open_at < 0:
                 break
-        lines.append(line)
-        end = start - 1
-    return '\n'.join(reversed(lines))
+            q = open_at
+            while q > 0 and code[q - 1].isspace():
+                q -= 1
+            if q > 0 and code[q - 1] == '>':
+                angle_at = _matching_backward(code, q - 1, '<', '>')
+                if angle_at < 0:
+                    break
+                q = angle_at
+                while q > 0 and code[q - 1].isspace():
+                    q -= 1
+            start, token = _word_before(code, q)
+            if start > 0 and code[start - 1] == '@' and token and (token[0].isalpha() or token[0] == '_'):
+                pos = start - 1
+                continue
+            break
+        start, token = _word_before(code, p)
+        if start > 0 and code[start - 1] == '@' and token and (token[0].isalpha() or token[0] == '_'):
+            pos = start - 1
+            continue
+        if token in MODIFIERS and (start == 0 or code[start - 1] not in '@$'):
+            pos = start
+            continue
+        break
+    return code[pos:fun_at]
+
+
+def _components(code):
+    """(fun_at, name, params_open) for each PascalCase `fun` declaration in [code]."""
+    n = len(code)
+    for m in FUN_KEYWORD.finditer(code):
+        i = _skip_ws(code, m.end())
+        if i < n and code[i] == '<':
+            i = _skip_ws(code, _matching(code, i, '<', '>') + 1)
+        last_ident = None
+        while i < n:
+            i = _skip_ws(code, i)
+            if i >= n:
+                break
+            ch = code[i]
+            if ch == '(':
+                close = _matching(code, i, '(', ')')
+                after = _skip_ws(code, close + 1)
+                if after < n and code[after] == '?':
+                    after = _skip_ws(code, after + 1)
+                if after < n and code[after] == '.':
+                    last_ident = None
+                    i = after + 1
+                    continue
+                if last_ident and last_ident[0].isupper():
+                    yield m.start(), last_ident, i
+                break
+            if ch == '<':
+                i = _matching(code, i, '<', '>') + 1
+                continue
+            if ch in '.?':
+                last_ident = None
+                i += 1
+                continue
+            ann = ANNOTATION.match(code, i)
+            if ann:
+                i = _skip_ws(code, ann.end())
+                if i < n and code[i] == '(':
+                    i = _matching(code, i, '(', ')') + 1
+                continue
+            ident = IDENT.match(code, i)
+            if ident:
+                last_ident = ident.group(0)
+                i = ident.end()
+                continue
+            break
 
 
 def violations(source):
     """(component, last parameter, slot) for each non-private composable component whose slot isn't last."""
     code = code_only(source)
     found = []
-    for m in FUN.finditer(code):
-        head = declaration_head(code, m.start())
-        if '@Composable' not in head or re.search(r'\bprivate\b', head):
+    for fun_at, comp_name, params_open in _components(code):
+        head = declaration_head(code, fun_at)
+        if not COMPOSABLE.search(head) or re.search(r'\bprivate\b', _strip_annotations(head)):
             continue
-        params = parameters(code, m.end() - 1)
+        params = parameters(code, params_open)
         named = []
         for p in params:
             name, rest = split_top(p, ':')
             type_text = split_top(rest, '=')[0]
             named.append((name.split()[-1] if name.split() else name, type_text))
-        slots = [name for name, t in named if '@Composable' in t and is_function(t)]
+        slots = [name for name, t in named if COMPOSABLE.search(t) and is_function(t)]
         if slots and not is_function(named[-1][1]):
-            found.append((m.group(1), named[-1][0], slots[-1]))
+            found.append((comp_name, named[-1][0], slots[-1]))
     return found
 
 
