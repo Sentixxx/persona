@@ -2204,3 +2204,125 @@ func readProcTreeRSSKB(rootPID int) int64 {
 	}
 	return total
 }
+
+func TestModelRunAgyWarmDollarHomeWrapperFailsFastWithDiagnostic(t *testing.T) {
+	assertActionableNotFound := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("expected error for $HOME-dependent agy wrapper under isoHome, got nil")
+		}
+		msg := err.Error()
+		for _, want := range []string{
+			"executable not found under isolated HOME",
+			"overrides HOME",
+			"$0",
+			"$HOME",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("error missing %q: %s", want, msg)
+			}
+		}
+		// Ensure the diagnostic is not truncated away by LauncherErrorSummary's 400-rune tail clip.
+		summarized := checkOutput(strings.TrimPrefix(msg, "model.run: "))
+		if !strings.Contains(summarized, "executable not found under isolated HOME") {
+			t.Errorf("checkOutput clipped diagnostic prefix: %s", summarized)
+		}
+	}
+
+	t.Run("shell_wrapper_exit_127_fails_fast_without_cold_fallback", func(t *testing.T) {
+		invocations := filepath.Join(t.TempDir(), "invocations")
+		home := fakeModelRunCLIHome(t, "agy", "agy", "printf '%s\\n' \"$*\" >> "+shellQuote(invocations)+"\nexec \"$HOME/.local/lib/antigravity/agy\" \"$@\"\n")
+		realDir := filepath.Join(home, ".local", "lib", "antigravity")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realBin := filepath.Join(realDir, "agy")
+		if err := os.WriteFile(realBin, []byte("#!/bin/sh\nprintf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"real-agy-ok\"}}\\n'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		n := &Node{home: home, dir: filepath.Join(home, ".persona"), logger: log.New(io.Discard, "", 0)}
+		t.Cleanup(n.closeAgyModelRunPool)
+
+		_, err := runModelWithNode(t, n, proto.ModelRunParams{Launcher: "agy", Prompt: "hello"})
+		assertActionableNotFound(t, err)
+
+		rawInv, readErr := os.ReadFile(invocations)
+		if readErr != nil {
+			t.Fatalf("wrapper was never invoked: %v", readErr)
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawInv)), "\n")
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], "acp ") {
+			t.Fatalf("expected exactly 1 warm acp invocation without cold fallback, got %d: %q", len(lines), lines)
+		}
+		if n.agyPool().isUnsupported("shell:" + n.launcherForScript("agy")) {
+			t.Fatal("wrapper exit 127 must not permanently mark launcher unsupported")
+		}
+
+		// Fixing the wrapper to use an absolute path recovers cleanly without restarting the node.
+		wrapperPath := filepath.Join(home, "bin", "agy")
+		if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\n[ \"$1\" = acp ] && exit 2\nexec "+shellQuote(realBin)+" \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := runModelWithNode(t, n, proto.ModelRunParams{Launcher: "agy", Prompt: "recovered"})
+		if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "real-agy-ok" {
+			t.Fatalf("expected recovery after fixing wrapper, got %#v %v", got, err)
+		}
+	})
+
+	t.Run("builtin_agy_wrapper_exit_127_fails_fast_without_cold_fallback", func(t *testing.T) {
+		home := t.TempDir()
+		invocations := filepath.Join(t.TempDir(), "invocations")
+		wrapper := filepath.Join(home, "agy-wrapper")
+		if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+shellQuote(invocations)+"\nexec \"$HOME/.local/lib/antigravity/agy\" \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		n, _ := runtimeNode(t)
+		n.home = home
+		t.Cleanup(n.closeAgyModelRunPool)
+		const inst = "builtin-wrapper-127"
+		n.runtimeHost.agy.mu.Lock()
+		n.runtimeHost.agy.instance = inst
+		n.runtimeHost.agy.bin = wrapper
+		n.runtimeHost.agy.mu.Unlock()
+		dialRuntime(t, n, map[string]any{
+			"runtime":  "agy",
+			"agent":    "agy",
+			"instance": inst,
+			"launcher": "agy",
+			"caps":     map[string]any{"start": true},
+		})
+
+		_, err := runModelWithNode(t, n, proto.ModelRunParams{Launcher: "agy", Prompt: "hello"})
+		assertActionableNotFound(t, err)
+
+		rawInv, readErr := os.ReadFile(invocations)
+		if readErr != nil {
+			t.Fatalf("wrapper was never invoked: %v", readErr)
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawInv)), "\n")
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], "acp ") {
+			t.Fatalf("expected 1 warm invocation without cold fallback, got %d: %q", len(lines), lines)
+		}
+	})
+
+	t.Run("wrapper_non_127_exit_referencing_isohome_not_found", func(t *testing.T) {
+		invocations := filepath.Join(t.TempDir(), "invocations")
+		home := fakeModelRunCLIHome(t, "agy", "agy", "printf '%s\\n' \"$*\" >> "+shellQuote(invocations)+"\necho \"$HOME/.local/lib/antigravity/agy: not found\" >&2\nexit 1\n")
+		n := &Node{home: home, dir: filepath.Join(home, ".persona"), logger: log.New(io.Discard, "", 0)}
+		t.Cleanup(n.closeAgyModelRunPool)
+
+		_, err := runModelWithNode(t, n, proto.ModelRunParams{Launcher: "agy", Prompt: "hello"})
+		assertActionableNotFound(t, err)
+
+		rawInv, readErr := os.ReadFile(invocations)
+		if readErr != nil {
+			t.Fatalf("wrapper was never invoked: %v", readErr)
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawInv)), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("expected 1 warm invocation without cold fallback, got %d: %q", len(lines), lines)
+		}
+	})
+}

@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,8 +56,11 @@ func (s *Service) checkModelProvider(ctx context.Context, provider ModelProvider
 	observed, _ := s.launcherHealth(ctx, machine, name)
 	var res proto.LauncherCheck
 	params := map[string]any{"name": name}
-	if purpose == "assistant" {
+	switch {
+	case purpose == "assistant":
 		params["purpose"] = purpose
+	case purpose == "model_run" || slices.Contains(backgroundModelGroupIDs, purpose):
+		params["purpose"] = "model_run"
 	}
 	if err := s.call(ctx, machine, assistantwire.DeviceLaunchersCheck, params, &res); err != nil {
 		return "", proto.LauncherCheck{}, err

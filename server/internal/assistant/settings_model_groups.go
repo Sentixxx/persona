@@ -107,7 +107,7 @@ func (s *Service) testModelGroupProvider(ctx context.Context, id, action string,
 	}
 	ctx, cancel := context.WithTimeout(ctx, launcherCheckTimeout)
 	defer cancel()
-	machine, check, err := s.checkModelProvider(ctx, provider, "", "")
+	machine, check, err := s.checkModelProvider(ctx, provider, "", "model_run")
 	if err != nil {
 		return nil, err
 	}

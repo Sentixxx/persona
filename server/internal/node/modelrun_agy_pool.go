@@ -69,6 +69,7 @@ const (
 	agyWarmCommandsProbeWait  = 50 * time.Millisecond
 	agyWarmMaxScanTokenSize   = 16 * 1024 * 1024
 	agyWarmStderrBufLimit     = 8 * 1024
+	agyACPCodeStdoutClosed    = -32001
 )
 
 var agyWarmBuiltinSlashCommands = []string{"plan", "grill-me", "learn"}
@@ -954,7 +955,7 @@ func (w *agyWarmWorker) readStdoutLoop() {
 		for id, ch := range w.pending {
 			delete(w.pending, id)
 			select {
-			case ch <- agyRPCResponse{Err: &agyRPCError{Code: -32001, Message: "agy acp stdout closed"}}:
+			case ch <- agyRPCResponse{Err: &agyRPCError{Code: agyACPCodeStdoutClosed, Message: "agy acp stdout closed"}}:
 			default:
 			}
 		}
@@ -1197,7 +1198,14 @@ func (w *agyWarmWorker) destroy() {
 			<-w.waitDone
 		}
 
-		// 4. Close read ends and wait for writer + reader goroutines so zero goroutines or fds leak.
+		// 4. Briefly let readStderrLoop drain buffered output from the exited process before closing read ends so
+		// startup diagnostics are not lost to an EBADF race, then wait for all goroutines so zero fds leak.
+		drainTimer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-w.stderrDone:
+		case <-drainTimer.C:
+		}
+		drainTimer.Stop()
 		if w.stdout != nil {
 			_ = w.stdout.Close()
 		}
@@ -1346,6 +1354,9 @@ func (n *Node) startAgyWarmWorker(
 		}
 		if isAgyACPPermanentUnsupported(initRPCErr, stderr) {
 			return nil, agyWarmStartUnsupported, nil
+		}
+		if (initRPCErr == nil || initRPCErr.Code == agyACPCodeStdoutClosed) && isAgyBinaryNotFound(w.waitErr, stderr, w.isoHome) {
+			return nil, agyWarmStartError, agyIsolatedHomeNotFoundError(p.Launcher, w.waitErr, stderr)
 		}
 		// Transient I/O, crash, or non-capability RPC failures fall back without permanently disabling warm reuse.
 		return nil, agyWarmStartFallbackNoCache, nil

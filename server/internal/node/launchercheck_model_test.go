@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -34,4 +35,132 @@ func TestLauncherCheckRejectsInvalidModel(t *testing.T) {
 	if res.OK || res.Error != "invalid model" {
 		t.Fatalf("invalid probe model accepted: %+v", res)
 	}
+}
+
+func TestLauncherCheckAgyModelRunPurposeExposesIsoHomeWrapperFailure(t *testing.T) {
+	// Real agy binary handles both plain `-p` checks and cold model.run `--input-format stream-json`.
+	realAgyScript := `#!/bin/sh
+if [ "$1" = acp ]; then
+  exit 2
+fi
+for arg in "$@"; do
+  if [ "$arg" = "--output-format" ]; then
+    printf '{"event":"init","conversation_id":"c-1","init":{"model":"gemini-test"}}\n'
+    printf '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"OK"}}\n'
+    exit 0
+  fi
+done
+echo "OK"
+`
+
+	t.Run("shell_wrapper_fails_under_model_run_purpose_and_passes_when_fixed", func(t *testing.T) {
+		home := fakeModelRunCLIHome(t, "agy", "agy", "exec \"$HOME/.local/lib/antigravity/agy\" \"$@\"\n")
+		realDir := filepath.Join(home, ".local", "lib", "antigravity")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realBin := filepath.Join(realDir, "agy")
+		if err := os.WriteFile(realBin, []byte(realAgyScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
+		t.Cleanup(n.closeAgyModelRunPool)
+
+		// Ordinary interactive check (empty purpose) keeps running under normal HOME and succeeds.
+		plainRaw, err := nodeCall(t, n, "launchers.check", map[string]any{"name": "agy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plain proto.LauncherCheck
+		if err := json.Unmarshal(plainRaw, &plain); err != nil || !plain.OK || plain.Answer != "OK" {
+			t.Fatalf("plain interactive check should still pass: %s (err=%v)", plainRaw, err)
+		}
+
+		// Background model_run purpose exercises HOME=isoHome and surfaces the wrapper failure.
+		bgRaw, err := nodeCall(t, n, "launchers.check", map[string]any{"name": "agy", "purpose": "model_run"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bg proto.LauncherCheck
+		if err := json.Unmarshal(bgRaw, &bg); err != nil {
+			t.Fatalf("unmarshal bg check: %v (%s)", err, bgRaw)
+		}
+		if bg.OK || bg.Agent != agyAgent {
+			t.Fatalf("expected model_run check to fail on $HOME wrapper, got %+v", bg)
+		}
+		for _, want := range []string{"executable not found under isolated HOME", "overrides HOME", "$0"} {
+			if !strings.Contains(bg.Error, want) {
+				t.Errorf("model_run check error missing %q: %s", want, bg.Error)
+			}
+		}
+
+		// Fixing the wrapper to use a $0-relative path makes the model_run check pass.
+		wrapperPath := filepath.Join(home, "bin", "agy")
+		fixedWrapper := "#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nexec \"$DIR/.local/lib/antigravity/agy\" \"$@\"\n"
+		if err := os.WriteFile(wrapperPath, []byte(fixedWrapper), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fixedRaw, err := nodeCall(t, n, "launchers.check", map[string]any{"name": "agy", "purpose": "model_run"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fixed proto.LauncherCheck
+		if err := json.Unmarshal(fixedRaw, &fixed); err != nil || !fixed.OK || fixed.Answer != "OK" || fixed.Model != "gemini-test" {
+			t.Fatalf("fixed wrapper should pass model_run check: %s (err=%v)", fixedRaw, err)
+		}
+	})
+
+	t.Run("builtin_companion_runtime_does_not_mask_wrapper_failure_for_model_run", func(t *testing.T) {
+		home := t.TempDir()
+		wrapper := filepath.Join(home, "agy-wrapper")
+		if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec \"$HOME/.local/lib/antigravity/agy\" \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		n, _ := runtimeNode(t)
+		n.home = home
+		t.Cleanup(n.closeAgyModelRunPool)
+		const inst = "builtin-probe-wrapper"
+		n.runtimeHost.agy.mu.Lock()
+		n.runtimeHost.agy.instance = inst
+		n.runtimeHost.agy.bin = wrapper
+		n.runtimeHost.agy.mu.Unlock()
+		host := dialRuntime(t, n, map[string]any{
+			"runtime":  "agy",
+			"agent":    "agy",
+			"instance": inst,
+			"launcher": "agy",
+			"caps":     map[string]any{"start": true, "check": true},
+		})
+		host.answer = func(method string, _ json.RawMessage) (any, error) {
+			if method == "launchers.check" {
+				return proto.LauncherCheck{OK: true, Agent: agyAgent, Answer: "runtime-ok"}, nil
+			}
+			return nil, nil
+		}
+
+		// Plain check goes through the companion runtime and reports OK.
+		plainRaw, err := nodeCall(t, n, "launchers.check", map[string]any{"name": "agy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plain proto.LauncherCheck
+		if err := json.Unmarshal(plainRaw, &plain); err != nil || !plain.OK || plain.Answer != "runtime-ok" {
+			t.Fatalf("plain check should keep using runtime probe: %s (err=%v)", plainRaw, err)
+		}
+
+		// model_run check probes via isolated modelRunAgy and catches the $HOME wrapper failure.
+		bgRaw, err := nodeCall(t, n, "launchers.check", map[string]any{"name": "agy", "purpose": "model_run"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bg proto.LauncherCheck
+		if err := json.Unmarshal(bgRaw, &bg); err != nil {
+			t.Fatalf("unmarshal bg check: %v (%s)", err, bgRaw)
+		}
+		if bg.OK || !strings.Contains(bg.Error, "executable not found under isolated HOME") {
+			t.Fatalf("expected isolated model_run failure under builtin companion, got %+v", bg)
+		}
+	})
 }

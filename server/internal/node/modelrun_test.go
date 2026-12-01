@@ -834,3 +834,29 @@ func TestModelRunWaitsForASlot(t *testing.T) {
 		t.Fatal("ran without a slot")
 	}
 }
+
+func TestModelRunAgyColdDollarHomeWrapperDiagnostic(t *testing.T) {
+	home := fakeModelRunCLIHome(t, "agy", "agy", "exec \"$HOME/.local/lib/antigravity/agy\" \"$@\"\n")
+	realDir := filepath.Join(home, ".local", "lib", "antigravity")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "agy"), []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Prompt matching a built-in slash command bypasses warm ACP and exercises modelRunAgyCold directly.
+	_, err := runModel(t, proto.ModelRunParams{Launcher: "agy", Prompt: "/plan check wrapper"})
+	if err == nil {
+		t.Fatal("expected cold model.run error for $HOME-dependent agy wrapper")
+	}
+	for _, want := range []string{
+		"executable not found under isolated HOME",
+		"overrides HOME",
+		"$0",
+		"$HOME",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("cold error missing %q: %s", want, err.Error())
+		}
+	}
+}

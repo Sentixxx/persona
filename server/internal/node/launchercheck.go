@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -68,6 +70,9 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		return proto.LauncherCheck{Agent: "codex", Error: codexAppCheckMsg}
 	}
 	agent := n.launcherAgent(ctx, name)
+	if modelRunLauncherPurpose(ctx) && agent == agyAgent {
+		return n.agyModelRunCheck(ctx, name, model, prompts.RenderLauncherCheck())
+	}
 	if argv, ok := n.codexArgv(name); ok && n.codexOnSharedDaemon(argv) {
 		// codex exec runs in its own process and passes while a start, which joins the shared daemon, cannot.
 		if err := codexDaemonSocketGone(n.codexHome()); err != nil {
@@ -227,6 +232,75 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 	if res.Error == "" && err != nil {
 		res.Error = clipText(redactCheck(err.Error()), 400)
 	}
+	return res
+}
+
+// agyModelRunCheck probes an Antigravity launcher through the isolated model.run path (HOME=isoHome, strict zero-tool
+// settings) so background model_config.* tests expose wrapper or isolation failures instead of returning a false
+// positive from an unisolated interactive probe.
+func (n *Node) agyModelRunCheck(ctx context.Context, name, model, prompt string) proto.LauncherCheck {
+	_, managed := n.managedLauncher(name)
+	rt := n.runtimeOf(name)
+	builtinAgyBacked := false
+	quotaScope := ""
+	if rt != nil && !managed {
+		if !n.isBuiltinAgyRuntime(rt) {
+			return proto.LauncherCheck{
+				Agent: agyAgent,
+				Error: fmt.Sprintf("%s runs on runtime %s, which can't answer model.run requests", name, rt.label()),
+			}
+		}
+		builtinAgyBacked = true
+		rt.mu.Lock()
+		runtimeName := rt.hello.Runtime
+		rt.mu.Unlock()
+		quotaScope = runtimeQuotaScope(runtimeName, name)
+	} else if !managed {
+		for _, l := range launcherQuotaScopes(n.cachedLaunchers()) {
+			if l.Name == name {
+				quotaScope = l.QuotaScope
+				break
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, launcherCheckTimeout)
+	defer cancel()
+	timedOut := &rpc.Error{
+		Code:    proto.CodeModelRunTimeout,
+		Message: fmt.Sprintf("no answer in %s", launcherCheckTimeout.Round(time.Second)),
+	}
+	start := time.Now()
+	ans, err := n.modelRunAgy(ctx, proto.ModelRunParams{
+		Launcher: name,
+		Model:    model,
+		Prompt:   prompt,
+	}, builtinAgyBacked, timedOut)
+	res := proto.LauncherCheck{
+		Agent:      agyAgent,
+		QuotaScope: quotaScope,
+		Millis:     int(time.Since(start).Milliseconds()),
+	}
+	if err != nil {
+		if errors.Is(err, timedOut) || ctx.Err() != nil {
+			res.Error = timedOut.Message
+			return res
+		}
+		msg := strings.TrimPrefix(err.Error(), "model.run: ")
+		res.Error = checkOutput(msg)
+		if res.Error == "" {
+			res.Error = clipText(redactCheck(msg), 400)
+		}
+		return res
+	}
+	answer := clipText(textfmt.StripTerminalEscapes(ans.Text), 200)
+	if answer == "" {
+		res.Error = "empty answer"
+		return res
+	}
+	res.OK = true
+	res.Model = ans.Model
+	res.Answer = answer
 	return res
 }
 
