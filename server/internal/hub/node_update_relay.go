@@ -68,7 +68,7 @@ func (h *Hub) nodeUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var info proto.NodeInfo
 	if err := m.call(ctx, "node.info", map[string]any{}, &info); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	if info.MachineUID != p.MachineUID || info.Executable != p.Executable || info.OS != p.OS || info.Arch != p.Arch || h.machineOwner(mid) != p.ManagerID {
@@ -97,7 +97,7 @@ func (h *Hub) nodeUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	var out json.RawMessage
 	if err := m.call(ctx, method, params, &out); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	writeJSON(w, out)

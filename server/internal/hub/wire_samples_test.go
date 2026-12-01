@@ -683,7 +683,7 @@ func wireErrors(t *testing.T, add wireAdder) {
 			data = json.RawMessage(`{"delivered":"none","draft":"❯ 示例草稿","clearable":"示例草稿"}`)
 		}
 		w := httptest.NewRecorder()
-		callErr(w, &rpc.Error{Code: code, Message: "请先处理示例终端状态。", Data: data})
+		callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), &rpc.Error{Code: code, Message: "请先处理示例终端状态。", Data: data})
 		fields := map[string]any{"/error": "请先处理示例终端状态。", "/code": code, "/delivered": "none"}
 		if code == "input_draft" {
 			fields["/draft"] = "❯ 示例草稿"

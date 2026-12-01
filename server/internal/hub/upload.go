@@ -125,7 +125,7 @@ func (h *Hub) uploadFile(w http.ResponseWriter, r *http.Request, m *Machine) {
 			writeCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.T(h.requestLang(r), "hub-upload.outdated", i18n.Args{"name": m.name()}), nil)
 			return
 		}
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	outdated := func() {
@@ -153,7 +153,7 @@ func (h *Hub) uploadFile(w http.ResponseWriter, r *http.Request, m *Machine) {
 		n, err := io.ReadFull(body, buf)
 		if n > 0 {
 			if cerr := step("file.upload.chunk", map[string]any{"upload_id": begin.UploadID, "offset": off, "data": buf[:n]}, nil); cerr != nil {
-				callErr(w, cerr)
+				callErr(w, r, cerr)
 				return
 			}
 			off += int64(n)
@@ -172,7 +172,7 @@ func (h *Hub) uploadFile(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	var out proto.UploadedFile
 	if err := step("file.upload.end", map[string]any{"upload_id": begin.UploadID}, &out); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	done = true

@@ -160,5 +160,5 @@ func (h *Hub) sessionNavigationError(w http.ResponseWriter, r *http.Request, err
 			return
 		}
 	}
-	callErr(w, err)
+	callErr(w, r, err)
 }

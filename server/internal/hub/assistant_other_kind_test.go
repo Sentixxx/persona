@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 // the kinds flat in the body and delivered "none", not as the plain 400 of a bad request.
 func TestAssistantOtherKindRefusalIs409WithItsData(t *testing.T) {
 	w := httptest.NewRecorder()
-	writeAssistantErr(w, &rpc.Error{Code: assistantwire.CodeLauncherOtherKind, Message: "cx runs Codex",
+	writeAssistantErr(w, httptest.NewRequest(http.MethodGet, "/", nil), &rpc.Error{Code: assistantwire.CodeLauncherOtherKind, Message: "cx runs Codex",
 		Data: json.RawMessage(`{"conversation_agent":"claude","launcher":"cx","launcher_agent":"codex","delivered":"none"}`)})
 	var body map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {

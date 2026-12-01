@@ -256,7 +256,7 @@ func withLauncherNote(status int, body []byte, note string) []byte {
 
 // writeAssistantErr answers an app's request the assistant could not take: 503 assistant_offline while it is not
 // connected, 400 when it says the request is wrong, else as a node call's error.
-func writeAssistantErr(w http.ResponseWriter, err error) {
+func writeAssistantErr(w http.ResponseWriter, r *http.Request, err error) {
 	var re *rpc.Error
 	if errors.As(err, &re) {
 		switch re.Code {
@@ -270,14 +270,14 @@ func writeAssistantErr(w http.ResponseWriter, err error) {
 			writeErrCode(w, http.StatusConflict, assistantwire.CodeMeetingEnded, errors.New(re.Message))
 			return
 		case assistantwire.CodeMachineOffline: // as the hub's own call to that machine would answer
-			callErr(w, fmt.Errorf("%s: %w", re.Message, errOffline))
+			callErr(w, r, fmt.Errorf("%s: %w", re.Message, errOffline))
 			return
 		case assistantwire.CodeNodeClosed:
-			callErr(w, fmt.Errorf("%s: %w", re.Message, rpc.ErrClosed))
+			callErr(w, r, fmt.Errorf("%s: %w", re.Message, rpc.ErrClosed))
 			return
 		}
 	}
-	callErr(w, err)
+	callErr(w, r, err)
 }
 
 // renameSession is POST /api/v1/sessions/{mid}/{sid}/rename ({"title", "tab_name"}): the node renames the tab and /
@@ -304,7 +304,7 @@ func (h *Hub) renameSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 		}
 		res, err := h.asstOf(h.sessionOwner(m.cfg.ID, sid)).Rename(ctx, m.cfg.ID, sid, p, ext)
 		if err != nil {
-			writeAssistantErr(w, err)
+			writeAssistantErr(w, r, err)
 			return
 		}
 		if len(res) > 0 {
@@ -313,7 +313,7 @@ func (h *Hub) renameSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 	} else if p["title"] != nil || p["tab_name"] != nil {
 		p["session_id"] = sid
 		if err := m.call(ctx, "session.rename", p, &out); err != nil {
-			callErr(w, err)
+			callErr(w, r, err)
 			return
 		}
 	}

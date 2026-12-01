@@ -45,7 +45,7 @@ func (h *Hub) continueInNewChat(w http.ResponseWriter, r *http.Request, m *Machi
 		Recent  []prompts.HandoffTurn `json:"recent"`
 	}
 	if err := m.call(ctx, assistantwire.DeviceAssistantHandoff, map[string]string{"session_id": sid}, &old); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	old.Summary = strings.TrimSpace(strings.Map(handoffCharacter, old.Summary))

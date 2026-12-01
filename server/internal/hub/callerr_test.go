@@ -13,9 +13,45 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+// The 499 mapping keys on the HTTP request context being cancelled (the client left), not on the error type alone:
+// a hub-internal context.Canceled failure on a still-connected request stays the generic 502 (#19729 review).
+func TestCallErrClientCanceledRequestIs499(t *testing.T) {
+	// Client gone: the request context is cancelled, even if the propagated error is a coded rpc wrapper.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m/s/items", nil).WithContext(ctx)
+	w := httptest.NewRecorder()
+	callErr(w, req, &rpc.Error{Code: "internal", Message: "context canceled"})
+	if w.Code != statusClientClosedRequest || w.Body.Len() != 0 {
+		t.Fatalf("cancelled request: code=%d body=%q, want bare 499", w.Code, w.Body.String())
+	}
+
+	// Still-connected request but the call failed with context.Canceled (hub-internal cancellation): 502 internal.
+	live := httptest.NewRequest(http.MethodGet, "/api/v1/assistant/readiness", nil)
+	w2 := httptest.NewRecorder()
+	callErr(w2, live, context.Canceled)
+	if w2.Code != http.StatusBadGateway {
+		t.Fatalf("live request with canceled error: code=%d, want 502", w2.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w2.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["code"] != "internal" {
+		t.Fatalf("body code = %v, want internal", body["code"])
+	}
+
+	// The hub's own deadline with the client still waiting stays 502.
+	w3 := httptest.NewRecorder()
+	callErr(w3, httptest.NewRequest(http.MethodGet, "/x", nil), context.DeadlineExceeded)
+	if w3.Code != http.StatusBadGateway {
+		t.Fatalf("deadline: code=%d, want 502", w3.Code)
+	}
+}
+
 func TestCallErrRefusedSend(t *testing.T) {
 	w := httptest.NewRecorder()
-	callErr(w, fmt.Errorf("send: %w", &rpc.Error{Code: "input_draft", Message: "输入框里有字",
+	callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), fmt.Errorf("send: %w", &rpc.Error{Code: "input_draft", Message: "输入框里有字",
 		Data: json.RawMessage(`{"delivered":"none","draft":"❯ hi","clearable":"hi"}`)}))
 	var body map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
@@ -25,13 +61,13 @@ func TestCallErrRefusedSend(t *testing.T) {
 	}
 	// Old apps read only error: it is the message they show.
 	w = httptest.NewRecorder()
-	callErr(w, &rpc.Error{Message: "socket closed", Data: json.RawMessage(`{"delivered":"unknown"}`)})
+	callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), &rpc.Error{Message: "socket closed", Data: json.RawMessage(`{"delivered":"unknown"}`)})
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
 	if w.Code != http.StatusBadGateway || body["delivered"] != "unknown" || body["error"] != "socket closed" {
 		t.Fatalf("%d %v", w.Code, body)
 	}
 	w = httptest.NewRecorder()
-	callErr(w, errors.New("plain"))
+	callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), errors.New("plain"))
 	if w.Code != http.StatusBadGateway {
 		t.Fatal(w.Code)
 	}
@@ -67,7 +103,7 @@ func TestReadCallErrClientGone(t *testing.T) {
 
 func TestCallErrEffortChangePending(t *testing.T) {
 	w := httptest.NewRecorder()
-	callErr(w, &rpc.Error{Code: "effort_change_pending", Message: "Thinking effort will change after this turn.",
+	callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), &rpc.Error{Code: "effort_change_pending", Message: "Thinking effort will change after this turn.",
 		Data: json.RawMessage(`{"delivered":"none","effort":"high"}`)})
 	body := errorResponse(t, w)
 	if w.Code != http.StatusConflict || body["code"] != "effort_change_pending" || body["delivered"] != "none" || body["effort"] != "high" {

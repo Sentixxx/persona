@@ -95,7 +95,7 @@ func (h *Hub) managerConnected() {
 // requireStartCapability keeps the ordinary startup wait and distinguishes an offline manager from an older one.
 func (h *Hub) requireStartCapability(w http.ResponseWriter, ctx context.Context, owner, capability string) bool {
 	if !h.waitManagerOf(ctx, owner) {
-		callErr(w, errManagerOffline)
+		callErrNoRequest(w, errManagerOffline)
 		return false
 	}
 	if !h.managerCan(owner, capability) {

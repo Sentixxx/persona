@@ -131,10 +131,13 @@ func (h *Hub) previewConnect(w http.ResponseWriter, r *http.Request, m *Machine)
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many connections to this machine"))
 		return
 	}
+	// Use the pre-trackRelayed request for the client-close decision so a revoked relay child context is not read as
+	// a 499 client disconnect (#19729 review r4).
+	clientReq := r
 	r, untrack := h.trackRelayed(r)
 	defer untrack()
 	if err := r.Context().Err(); err != nil {
-		callErr(w, err)
+		callErr(w, clientReq, err)
 		return
 	}
 	num := func(k string) float64 { f, _ := strconv.ParseFloat(q.Get(k), 64); return f }

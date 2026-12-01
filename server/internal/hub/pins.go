@@ -198,7 +198,7 @@ func (h *Hub) renameSpace(w http.ResponseWriter, r *http.Request, m *Machine) {
 		Name string `json:"name"`
 	}
 	if err := m.call(ctx, "space.rename", map[string]any{"workspace_id": wid, "name": name}, &res); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	if res.Name != "" { // the name the space shows now (a named herdr session's has the session in front); older nodes say none

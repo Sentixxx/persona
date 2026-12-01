@@ -89,7 +89,7 @@ func TestCallErrorDelivery(t *testing.T) {
 		{"eof", io.EOF, 502, "node_unreachable", "", nil},
 		{"timeout", fmt.Errorf("send: %w", context.DeadlineExceeded), 502, "timeout", "", nil},
 		{"network timeout", &net.DNSError{IsTimeout: true}, 502, "timeout", "", nil},
-		{"cancelled", context.Canceled, 502, "internal", "", nil},
+		{"cancelled error with a live request stays 502", context.Canceled, 502, "internal", "", nil},
 		{"plain", errors.New("node failed"), 502, "internal", "", nil},
 		{"remote timeout", &rpc.Error{Message: context.DeadlineExceeded.Error()}, 502, "timeout", "", nil},
 		{"coded timeout", &rpc.Error{Code: "timeout", Message: "node deadline"}, 502, "timeout", "", nil},
@@ -103,7 +103,7 @@ func TestCallErrorDelivery(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			callErr(w, tt.err)
+			callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), tt.err)
 			body := errorResponse(t, w)
 			if delivered, _ := body["delivered"].(string); w.Code != tt.status || body["code"] != tt.code || delivered != tt.delivered || body["retryable"] != tt.retryable {
 				t.Fatalf("%d %v", w.Code, body)
@@ -157,7 +157,7 @@ func TestCallErrorRefusalFields(t *testing.T) {
 	for _, code := range []string{"input_draft", "dialog_open", "prompt_changed", "attach_busy", "node_outdated"} {
 		t.Run(code, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			callErr(w, fmt.Errorf("send: %w", &rpc.Error{Code: code, Message: "请先处理当前输入", Data: json.RawMessage(`{"delivered":"none","draft":"示例草稿","clearable":"示例草稿","code":"ignored","error":"ignored"}`)}))
+			callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), fmt.Errorf("send: %w", &rpc.Error{Code: code, Message: "请先处理当前输入", Data: json.RawMessage(`{"delivered":"none","draft":"示例草稿","clearable":"示例草稿","code":"ignored","error":"ignored"}`)}))
 			body := errorResponse(t, w)
 			if w.Code != 409 || body["code"] != code || body["error"] != "请先处理当前输入" || body["draft"] != "示例草稿" || body["clearable"] != "示例草稿" || body["delivered"] != "none" {
 				t.Fatalf("%d %v", w.Code, body)
@@ -215,7 +215,7 @@ func TestRouteErrorsJSON(t *testing.T) {
 func TestCallErrorKeepsWrappedLegacyMessage(t *testing.T) {
 	w := httptest.NewRecorder()
 	err := fmt.Errorf("send: %w", &rpc.Error{Message: "failed"})
-	callErr(w, err)
+	callErr(w, httptest.NewRequest(http.MethodGet, "/", nil), err)
 	if body := errorResponse(t, w); body["error"] != err.Error() {
 		t.Fatalf("legacy error text changed: %v", body)
 	}

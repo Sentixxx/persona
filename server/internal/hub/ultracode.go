@@ -215,7 +215,7 @@ func (h *Hub) writePartialModesError(w http.ResponseWriter, r *http.Request, err
 		msg = i18n.T(i18n.Default, partialKey)
 	}
 	b, _ := json.Marshal(data)
-	callErr(lw, &rpc.Error{Code: re.Code, Message: msg, Data: b})
+	callErr(lw, r, &rpc.Error{Code: re.Code, Message: msg, Data: b})
 	return true
 }
 

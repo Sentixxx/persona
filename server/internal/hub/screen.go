@@ -43,10 +43,13 @@ func (h *Hub) screenVideoConnect(w http.ResponseWriter, r *http.Request, m *Mach
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many connections to this machine"))
 		return
 	}
+	// Keep the original caller request for the 499 decision: trackRelayed's child context is cancelled on credential
+	// revocation, which is a server-side relay end, not a client disconnect (#19729 review r4).
+	clientReq := r
 	r, untrack := h.trackRelayed(r)
 	defer untrack()
 	if err := r.Context().Err(); err != nil {
-		callErr(w, err)
+		callErr(w, clientReq, err)
 		return
 	}
 	id := hubStreamIDs.next("v")
@@ -81,7 +84,7 @@ func (h *Hub) screenVideoConnect(w http.ResponseWriter, r *http.Request, m *Mach
 				return
 			}
 		}
-		callErr(w, err)
+		callErr(w, clientReq, err)
 		return
 	}
 	h.bridgeStream(w, r, mux, id, link && res.Link == 1)

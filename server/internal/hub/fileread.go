@@ -21,13 +21,13 @@ func (h *Hub) readFile(w http.ResponseWriter, r *http.Request, m *Machine) {
 	defer cancel()
 	var out json.RawMessage
 	if err := m.call(ctx, "file.read", params, &out); err != nil {
-		callErr(w, err)
+		callErr(w, r, err)
 		return
 	}
 	if stream && streamedScript(ctx, m, q.Get("cwd"), out) {
 		params["stream"] = false
 		if err := m.call(ctx, "file.read", params, &out); err != nil {
-			callErr(w, err)
+			callErr(w, r, err)
 			return
 		}
 	}
