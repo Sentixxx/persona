@@ -475,6 +475,12 @@ func (c *Client) paneProcessInfo(ctx context.Context, pane string) (paneProcessI
 	return out.ProcessInfo, nil
 }
 
+// PaneShellProcesses returns a pane's shell PID (0 when herdr does not report one) and its foreground processes.
+func (c *Client) PaneShellProcesses(ctx context.Context, pane string) (shellPID int, foreground []Process, err error) {
+	info, err := c.paneProcessInfo(ctx, pane)
+	return info.ShellPID, info.Foreground, err
+}
+
 // PaneForeground returns a pane's foreground processes.
 func (c *Client) PaneForeground(ctx context.Context, pane string) ([]Process, error) {
 	info, err := c.paneProcessInfo(ctx, pane)

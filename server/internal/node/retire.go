@@ -378,11 +378,7 @@ func (n *Node) closeExitedChecked(ctx context.Context, id string, before func() 
 	if pane == "" || host.ParsePane(pane).Kind != host.Herdr {
 		return false, nil // no shell it left that Persona can tell apart safely: kept, as before
 	}
-	_, kept := n.keptPane(id) // in the hosts' last snapshots; closeAfterExit reads the engine again before closing
-	if err := n.closeAfterExit(ctx, id, st, before); err != nil {
-		return false, err
-	}
-	return kept, nil
+	return n.closeAfterExit(ctx, id, st, before)
 }
 
 // stop quits session id's agent and keeps its pane (retire: only one that is still); stopped false (and no error)

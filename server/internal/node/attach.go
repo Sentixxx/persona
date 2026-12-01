@@ -135,6 +135,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 	keeper := newAssistantKeeper()
 	go recordRunners(ctx, keeper) // handover records of runner-hosted conversations (runner_handover.go)
 	scans := &bgCarry{}           // background-task scans go on from one connection's Node to the next (carry.go)
+	finished := &finishedCarry{}  // finished-terminal grace clocks survive hub reconnects (carry.go)
 	// Launcher switches too: one that outlives its connection is seen, waited for and written by the next Node
 	// (switch_share.go).
 	switches := &switchShare{}
@@ -276,6 +277,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 				n.runtimes = runtimes.reg
 			}
 			n.adoptBgScans(scans)
+			n.adoptFinishedTerminals(finished)
 			n.share.Store(switches)
 			n.keeper = keeper // conversations go on from one connection to the next (assistant_keep.go)
 			n.spool = sp      // what standby took goes to this connection first (spool.go)
@@ -287,6 +289,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 				n.logger.Printf("connection ended: %v", err)
 			}
 			n.handOverBgScans(scans)
+			n.handOverFinishedTerminals(finished)
 		}()
 	}
 }

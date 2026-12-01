@@ -393,10 +393,12 @@ type Node struct {
 	// keptStarts: the tabs of failed starts kept open for a while, by pane (shellsettle.go keepStartTab); n.mu.
 	keptStarts map[string]keptStart
 	// finishedSince: when each finished Agent's terminal was first seen at rest, with its screen; agentTerms: the
-	// terminals opened for Agents on engines without marks of their own (finished_close.go); n.mu.
+	// terminals opened for Agents on engines without marks of their own (finished_close.go); herdrTabMarks: server-scoped
+	// fallback ownership for herdr tabs whose initial persona_tab metadata report failed (personatab.go); n.mu.
 	finishedSince map[string]finishedClock
-	agentTerms    map[string]string // pane -> the session it was opened for ("agent": not known yet)
-	agentRoots    map[string]bool   // first shells of Agent worktrees on engines without tokens (personatab.go)
+	agentTerms    map[string]string       // pane -> the session it was opened for ("agent": not known yet)
+	agentRoots    map[string]bool         // first shells of Agent worktrees on engines without tokens (personatab.go)
+	herdrTabMarks map[string]herdrTabMark // pane -> {serverID, id} when herdr ReportMetadata failed transiently
 
 	expectedTokensMu sync.Mutex
 	expectedTokens   map[string]map[string]string

@@ -373,6 +373,7 @@ func (n *Node) noteWorkAgent(ctx context.Context, launch host.Launcher, pane, id
 	}
 	n.putAgentState(ctx, launch, id, st)
 	n.bindPane(pane, id)
+	n.namePersonaTab(ctx, pane, id) // the tab was marked before the session was known (personatab.go)
 	n.holdResume(ctx, launch, pane, id, agentLaunch{Agent: kind, Launcher: launcher, Model: model, Effort: effort, Mode: mode, ID: id})
 }
 

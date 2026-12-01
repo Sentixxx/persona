@@ -128,6 +128,11 @@ func (n *Node) bindPane(pane, id string) {
 	}
 	n.mu.Lock()
 	previous := n.panes[pane]
+	for oldPane, oldID := range n.panes {
+		if oldPane != pane && oldID == id {
+			delete(n.panes, oldPane)
+		}
+	}
 	n.panes[pane] = id
 	if mark := n.agentTerms[pane]; previous != "" && previous != id && mark == previous && host.ParsePane(pane).Kind == host.Orca {
 		delete(n.agentTerms, pane)

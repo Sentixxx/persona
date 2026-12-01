@@ -260,16 +260,27 @@ func (n *Node) closeFinished(ctx context.Context, only string, preview bool) (ma
 				kept = append(kept, t)
 				return
 			}
-			fg, ok := c.h.(host.ForegroundNamer)
 			org, ok2 := c.h.(host.Organizer)
-			if !ok || !ok2 {
+			if !ok2 {
 				t.Why = "this engine cannot close it from here"
 				kept = append(kept, t)
 				return
 			}
 			ref := n.hosts.Ref(c.p.PaneID)
-			names, err := fg.PaneForeground(ctx, ref)
-			if err != nil || len(names) == 0 || !allShells(names) {
+			var idle bool
+			switch h := c.h.(type) {
+			case restingShell:
+				rest, err := h.PaneShellAtRest(ctx, ref)
+				idle = err == nil && rest
+			case host.ForegroundNamer:
+				names, err := h.PaneForeground(ctx, ref)
+				idle = err == nil && len(names) > 0 && allShells(names)
+			default:
+				t.Why = "this engine cannot close it from here"
+				kept = append(kept, t)
+				return
+			}
+			if !idle {
 				t.Why = "something runs in it" // the user is using it
 				kept = append(kept, t)
 				return

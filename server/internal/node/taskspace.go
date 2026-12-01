@@ -116,6 +116,15 @@ func (n *Node) putAgentState(ctx context.Context, launch host.Launcher, id strin
 			}
 		}
 	}
+	if host.ParsePane(state.Pane).Kind == host.Herdr {
+		if adoptedPane(ctx) == nil {
+			state.PersonaTab = true
+		} else if prev, ok := n.state.get(id); ok && prev.PersonaTab && prev.Pane == state.Pane {
+			state.PersonaTab = true
+		} else {
+			state.PersonaTab = false
+		}
+	}
 	if h, ok := launch.(*orcaHost); ok {
 		state.OrcaTerminal = h.claimTerminalOwner(state.Pane, id)
 	}

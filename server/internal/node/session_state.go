@@ -41,16 +41,19 @@ type sessionState struct {
 	// RetiredAtEpoch and MinSegmentEpoch are the segment's optional monotonic fence (#18578): the logical epoch its
 	// last retirement named, and the lowest epoch a restore or send may still name once an activation sealed it.
 	// A manager from before sends no segment_epoch and is never refused by them; neither ever goes down.
-	RetiredAtEpoch          int64           `json:"retired_at_epoch,omitempty"`
-	MinSegmentEpoch         int64           `json:"min_segment_epoch,omitempty"`
-	SegmentOperation        string          `json:"segment_operation,omitempty"`
-	SegmentInputs           []string        `json:"segment_inputs,omitempty"`
-	TaskInstructions        string          `json:"task_instructions,omitempty"`
-	TaskInstructionFile     string          `json:"task_instruction_file,omitempty"`
-	TaskInstructionChannel  string          `json:"task_instruction_channel,omitempty"`
-	CreationID              string          `json:"creation_id,omitempty"`
-	Incarnation             string          `json:"incarnation,omitempty"`
-	Pane                    string          `json:"pane,omitempty"`
+	RetiredAtEpoch         int64    `json:"retired_at_epoch,omitempty"`
+	MinSegmentEpoch        int64    `json:"min_segment_epoch,omitempty"`
+	SegmentOperation       string   `json:"segment_operation,omitempty"`
+	SegmentInputs          []string `json:"segment_inputs,omitempty"`
+	TaskInstructions       string   `json:"task_instructions,omitempty"`
+	TaskInstructionFile    string   `json:"task_instruction_file,omitempty"`
+	TaskInstructionChannel string   `json:"task_instruction_channel,omitempty"`
+	CreationID             string   `json:"creation_id,omitempty"`
+	Incarnation            string   `json:"incarnation,omitempty"`
+	Pane                   string   `json:"pane,omitempty"`
+	// PersonaTab reports that Pane was opened by Persona itself (not adopted via Run Agent Here), so a herdr restart
+	// that drops pane metadata tokens can safely restore persona_tab while the Agent is live there.
+	PersonaTab              bool            `json:"persona_tab,omitempty"`
 	Launcher                string          `json:"launcher"`
 	Model                   string          `json:"model,omitempty"`
 	ModelFingerprint        string          `json:"model_fingerprint,omitempty"`

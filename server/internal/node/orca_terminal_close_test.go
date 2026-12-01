@@ -136,7 +136,7 @@ func TestOrcaCloseAfterExitVerifiesIdleOriginal(t *testing.T) {
 				})
 			}
 			f.o.Reset()
-			err := f.n.closeAfterExit(t.Context(), sidA, st, before)
+			_, err := f.n.closeAfterExit(t.Context(), sidA, st, before)
 			wantSuccess := scenario == "closed" || scenario == "already gone"
 			if (err == nil) != wantSuccess {
 				t.Fatalf("close error = %v, want success %v", err, wantSuccess)
@@ -221,7 +221,7 @@ func TestOrcaRekeyedTerminalNeedsLiveProof(t *testing.T) {
 				f.o.Move("term_user", tab, leaf)
 			}
 			st, _ := f.n.state.get(sidA)
-			if err := f.n.closeAfterExit(t.Context(), sidA, st, nil); err == nil {
+			if _, err := f.n.closeAfterExit(t.Context(), sidA, st, nil); err == nil {
 				t.Fatal("an unverifiable re-key was not refused")
 			}
 			f.closeCalls(t, 0)

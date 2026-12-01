@@ -376,6 +376,7 @@ func (n *Node) resumeOnSessionStart(pane, id string) {
 	}
 	n.mu.Lock()
 	spec, ok := n.launches[pane]
+	prevID := spec.ID
 	moved := ok && spec.ID != id
 	if moved {
 		spec.ID = id
@@ -389,7 +390,10 @@ func (n *Node) resumeOnSessionStart(pane, id string) {
 	if !isHerdr || h.c == nil || host.ParsePane(pane).Kind != host.Herdr {
 		return
 	}
-	go n.reportResume(context.Background(), h, pane, spec)
+	go func() {
+		n.reportResume(context.Background(), h, pane, spec)
+		n.updatePersonaTabOnSessionMove(context.Background(), h, pane, prevID, id)
+	}()
 }
 
 // backfillResume gives herdr the resume command of Persona-started agents found running in herdr that have none from
@@ -411,9 +415,11 @@ func (n *Node) backfillResume(agents []host.Agent) {
 		agy  string
 	}
 	type held struct{ pane, server string }
+	type tabMark struct{ pane, id string }
 	var work []todo
 	var recheck []held
 	var reports []string
+	var tabMarks []tabMark
 	agyByPane := map[string]string{}
 	for _, a := range agents {
 		if a.Agent == agyAgent && a.PaneID != "" && host.ParsePane(a.PaneID).Kind == host.Herdr {
@@ -421,6 +427,28 @@ func (n *Node) backfillResume(agents []host.Agent) {
 		}
 	}
 	n.mu.Lock()
+	paneTabToken := map[string]string{}
+	for _, p := range n.layouts[host.Herdr].panes {
+		if tok := p.Tokens[personaTabToken]; tok != "" {
+			paneTabToken[p.PaneID] = tok
+		}
+	}
+	wantTabMark := func(a host.Agent, id string, st sessionState) {
+		if !st.PersonaTab || st.Pane != a.PaneID {
+			return
+		}
+		tok := a.Tokens[personaTabToken]
+		if tok == "" {
+			tok = paneTabToken[a.PaneID]
+		}
+		if tok == id {
+			return
+		}
+		if m, pending := n.herdrTabMarks[a.PaneID]; pending && m.id == id {
+			return // already tracked for periodic reconciliation; avoid repeating every poll
+		}
+		tabMarks = append(tabMarks, tabMark{pane: a.PaneID, id: id})
+	}
 	for _, a := range agents {
 		if a.PaneID == "" || host.ParsePane(a.PaneID).Kind != host.Herdr {
 			continue
@@ -437,6 +465,9 @@ func (n *Node) backfillResume(agents []host.Agent) {
 			continue
 		}
 		if spec, ok := n.launches[a.PaneID]; ok && spec.ID == id {
+			if st, has := n.state.get(id); has {
+				wantTabMark(a, id, st)
+			}
 			if spec.Agent == agyAgent && spec.AgyConversation != agy {
 				spec.AgyConversation, spec.Server = agy, ""
 				n.launches[a.PaneID] = spec
@@ -452,6 +483,7 @@ func (n *Node) backfillResume(agents []host.Agent) {
 		if !ok || st.Launcher == "" {
 			continue // not started by Persona (the user's own agent: herdr resumes it as before)
 		}
+		wantTabMark(a, id, st)
 		kind := a.Agent
 		if kind == "" {
 			kind = launcherAgentType(st.Launcher)
@@ -484,12 +516,17 @@ func (n *Node) backfillResume(agents []host.Agent) {
 		}
 		n.mu.Unlock()
 	}
-	if len(work) == 0 && len(moved) == 0 && len(reports) == 0 {
+	if len(work) == 0 && len(moved) == 0 && len(reports) == 0 && len(tabMarks) == 0 {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
+		marked := map[string]bool{}
+		for _, tm := range tabMarks {
+			marked[tm.pane] = true
+			n.restorePersonaTab(ctx, h, tm.pane, tm.id)
+		}
 		for i, pane := range append(moved, reports...) {
 			n.mu.Lock()
 			spec, ok := n.launches[pane]
@@ -497,6 +534,11 @@ func (n *Node) backfillResume(agents []host.Agent) {
 			if ok {
 				if i < len(moved) {
 					n.logf("herdr resume: %s (%s) is on a new herdr server: its resume command again", pane, spec.ID)
+					if !marked[pane] {
+						if st, has := n.state.get(spec.ID); has && st.PersonaTab && st.Pane == pane {
+							n.restorePersonaTab(ctx, h, pane, spec.ID)
+						}
+					}
 				}
 				n.reportResume(ctx, h, pane, spec)
 			}

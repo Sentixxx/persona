@@ -99,6 +99,7 @@ type retireActivityGuard struct {
 type sessionRetireParams struct {
 	Session           wireids.SessionID `json:"session_id"`
 	CloseTerminal     bool              `json:"close_terminal,omitempty"`
+	AfterExit         bool              `json:"after_exit,omitempty"`
 	ExpectedRev       int64             `json:"expected_rev,omitempty"`
 	HasExpectedRev    bool              `json:"has_expected_rev,omitempty"`
 	ExpectedUpdatedAt time.Time         `json:"expected_updated_at,omitzero"`
@@ -149,9 +150,12 @@ func (svc *Service) retireArchived(ctx context.Context, row proto.Session, guard
 		method = "session.close"
 	}
 	// close_terminal: the user asked to close it (a node before #4754 closes it anyway).
+	// For an explicit Archive and close (unguarded, terminal-backed), also pass after_exit so a pane whose Agent
+	// exited between list and retire is still reclaimed instead of left stranded at its shell.
 	params := sessionRetireParams{
 		Session:       wireids.SessionID(row.SessionID),
 		CloseTerminal: !runtimeClose,
+		AfterExit:     !guarded && !runtimeClose,
 	}
 	if guarded {
 		g := guards[0]

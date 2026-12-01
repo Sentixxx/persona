@@ -858,7 +858,8 @@ func (n *Node) closeWithCauseChecked(ctx context.Context, id string, cause proto
 	}
 	if !ok {
 		if mine {
-			return n.closeAfterExit(ctx, id, st, before)
+			_, err := n.closeAfterExit(ctx, id, st, before)
+			return err
 		}
 		return failure("close_not_in_terminal", i18n.T(i18n.From(ctx), "rpc-errors.close_not_in_terminal"), nil)
 	}
