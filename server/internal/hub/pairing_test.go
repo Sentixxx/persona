@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -531,4 +532,329 @@ func TestPairTokenDatabaseFlow(t *testing.T) {
 		t.Fatalf("revoke %v %v", ok, err)
 	}
 	requireCode(t, securityRequest(mux, "GET", "/api/v1/machines", p.Token, "", "127.0.0.1:1", false), 401, "")
+}
+
+func setTestMeshView(h *Hub, hubs map[string]*viewHub) {
+	self := h.hubID()
+	h.mesh.mu.Lock()
+	h.mesh.running = true
+	h.mesh.group = meshGroup{Center: self, Term: 1}
+	h.mesh.mu.Unlock()
+	if hubs == nil {
+		hubs = map[string]*viewHub{}
+	}
+	if hubs[self] == nil {
+		hubs[self] = &viewHub{rec: &hubRecord{HubID: self, Center: self}, reachable: true}
+	}
+	h.mesh.view.Store(&meshView{self: self, hubs: hubs})
+}
+
+func TestNewPairCodeViaSelectionAndCaps(t *testing.T) {
+	const (
+		centerID = "00000000-0000-4000-8000-000000000001"
+		otherID  = "99999999-0000-4000-8000-000000000099"
+	)
+
+	t.Run("standalone and no members keep JSON and URL byte-for-byte identical", func(t *testing.T) {
+		for _, withEmptyMesh := range []bool{false, true} {
+			h := newPublicTestHub(t)
+			h.store = newPairStore()
+			h.public.id = centerID
+			h.public.port, h.public.fp = 19443, "test-pin"
+			h.public.endpoints = []Endpoint{
+				{URL: "https://center.example.com:19443", Kind: "name", Scheme: "https"},
+			}
+			if withEmptyMesh {
+				setTestMeshView(h, nil)
+			}
+			w := securityRequest(h.routes(), "POST", "/api/v1/auth/pair-codes", h.cfg.Token, "", "127.0.0.1:1", false)
+			requireCode(t, w, 200, "")
+			if bytes.Contains(w.Body.Bytes(), []byte(`"via"`)) {
+				t.Fatalf("withEmptyMesh=%t: unexpected via key in JSON: %s", withEmptyMesh, w.Body.String())
+			}
+			var got pairCode
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Via != nil {
+				t.Fatalf("withEmptyMesh=%t: Via = %v, want nil", withEmptyMesh, got.Via)
+			}
+			u, err := url.Parse(got.PairURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Query().Has("via") {
+				t.Fatalf("withEmptyMesh=%t: unexpected via param in %q", withEmptyMesh, got.PairURL)
+			}
+			// Compare exact pair_url and pairCode JSON against a baseline pairCode with no Via.
+			baseline := pairCode{
+				Token: got.Token, ExpiresAt: got.ExpiresAt, URL: got.URL, HubID: got.HubID,
+				FP: got.FP, TLSPort: got.TLSPort, Alt: got.Alt,
+			}
+			baseline.PairURL = baseline.pairURL()
+			if got.PairURL != baseline.PairURL {
+				t.Fatalf("withEmptyMesh=%t: pair_url = %q, want %q", withEmptyMesh, got.PairURL, baseline.PairURL)
+			}
+			gotJSON, _ := json.Marshal(got)
+			baseJSON, _ := json.Marshal(baseline)
+			if !bytes.Equal(gotJSON, baseJSON) {
+				t.Fatalf("withEmptyMesh=%t: JSON mismatch\ngot:  %s\nwant: %s", withEmptyMesh, gotJSON, baseJSON)
+			}
+		}
+	})
+
+	t.Run("online member picks public HTTPS ordered name ipv6 ipv4 capped at 2 and preserves alt", func(t *testing.T) {
+		h := newPublicTestHub(t)
+		h.store = newPairStore()
+		h.public.id = centerID
+		h.public.port, h.public.fp = 19443, "test-pin"
+		h.public.endpoints = []Endpoint{
+			{URL: "https://[2001:db8::a]:19443", Kind: "ipv6", Scheme: "https"},
+			{URL: "https://center.example.com:443", Kind: "name", Scheme: "https"},
+			{URL: "https://203.0.113.10:19443", Kind: "ipv4", Scheme: "https"},
+		}
+		setTestMeshView(h, map[string]*viewHub{
+			"member-1": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:  "member-1",
+					Center: centerID,
+					Endpoints: []string{
+						"http://member1.example.com:18660",
+						"https://" + ip4(192, 168, 1, 5) + ":18662",
+						"https://203.0.113.20:18662",
+						"https://[2001:db8::20]:18662",
+						"https://Member1.Example.com:443/",
+					},
+				},
+			},
+		})
+		p, err := h.newPairCode(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAlt := []string{"https://[2001:db8::a]:19443", "https://203.0.113.10:19443"}
+		if !slices.Equal(p.Alt, wantAlt) {
+			t.Fatalf("alt = %v, want %v", p.Alt, wantAlt)
+		}
+		wantVia := []string{"https://member1.example.com:443", "https://[2001:db8::20]:18662"}
+		if !slices.Equal(p.Via, wantVia) {
+			t.Fatalf("via = %v, want %v", p.Via, wantVia)
+		}
+		u, err := url.Parse(p.PairURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(u.Query()["via"], wantVia) || !slices.Equal(u.Query()["alt"], wantAlt) {
+			t.Fatalf("pair_url via=%v alt=%v, want via=%v alt=%v", u.Query()["via"], u.Query()["alt"], wantVia, wantAlt)
+		}
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			Via []string `json:"via"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil || !slices.Equal(decoded.Via, wantVia) {
+			t.Fatalf("JSON via = %v (%v), want %v", decoded.Via, err, wantVia)
+		}
+
+		// Computer pairing codes never include via, even when online public members exist.
+		linkCode, err := h.newPairCode(context.Background(), "laptop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if linkCode.Via != nil {
+			t.Fatalf("computer pair code had via = %v", linkCode.Via)
+		}
+		lu, err := url.Parse(linkCode.PairURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lu.Host != "link" || lu.Query().Has("via") {
+			t.Fatalf("computer pair URL leaked via: %s", linkCode.PairURL)
+		}
+		linkJSON, _ := json.Marshal(linkCode)
+		if bytes.Contains(linkJSON, []byte(`"via"`)) {
+			t.Fatalf("computer pair JSON leaked via: %s", linkJSON)
+		}
+	})
+
+	t.Run("offline, wrong-center, and non-public members are excluded", func(t *testing.T) {
+		h := newPublicTestHub(t)
+		h.store = newPairStore()
+		h.public.id = centerID
+		setTestMeshView(h, map[string]*viewHub{
+			"member-offline": {
+				reachable: false,
+				rec: &hubRecord{
+					HubID:     "member-offline",
+					Center:    centerID,
+					Endpoints: []string{"https://offline.example.com:18662"},
+				},
+			},
+			"member-other-center": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:     "member-other-center",
+					Center:    otherID,
+					Endpoints: []string{"https://other.example.com:18662"},
+				},
+			},
+			"member-no-tls": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:          "member-no-tls",
+					Center:         centerID,
+					PlainEndpoints: []string{"http://plain.example.com:18660"},
+				},
+			},
+			"member-non-public": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:  "member-non-public",
+					Center: centerID,
+					Endpoints: []string{
+						"http://plain.example.com:18660",
+						"https://" + ip4(192, 168, 1, 5) + ":18662",
+						"https://" + ip4(10, 0, 0, 5) + ":18662",
+						"https://" + ip4(172, 16, 0, 5) + ":18662",
+						"https://127.0.0.1:18662",
+						"https://[::1]:18662",
+						"https://[::ffff:" + ip4(192, 168, 1, 5) + "]:18662",
+						"https://[fd00::1]:18662",
+						"https://[fe80::1]:18662",
+						"https://[2001:db8::1%25eth0]:18662",
+						"https://" + ip4(169, 254, 1, 5) + ":18662",
+						"https://0.0.0.0:18662",
+						"https://" + ip4(100, 64, 0, 5) + ":18662",
+						"https://localhost:18662",
+						"https://sub.localhost:18662",
+						"https://mac.local:18662",
+						"https://mac.local.:18662",
+						"https://nas.home.arpa:18662",
+						"https://hub.internal:18662",
+						"https://my-nas:18662",
+						"https://user:pass@bad.example.com:18662",
+						"https://bad.example.com:18662?q=1",
+						"https://bad.example.com:18662#frag",
+						"https://bad.example.com:99999",
+					},
+				},
+			},
+		})
+		p, err := h.newPairCode(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Via != nil {
+			t.Fatalf("unexpected via = %v", p.Via)
+		}
+		u, _ := url.Parse(p.PairURL)
+		if u.Query().Has("via") {
+			t.Fatalf("unexpected via param in %q", p.PairURL)
+		}
+		raw, _ := json.Marshal(p)
+		if bytes.Contains(raw, []byte(`"via"`)) {
+			t.Fatalf("unexpected via key in JSON: %s", raw)
+		}
+	})
+
+	t.Run("members sorted by hub_id, deduplicated, capped at 2 per member and 4 total", func(t *testing.T) {
+		h := newPublicTestHub(t)
+		h.store = newPairStore()
+		h.public.id = centerID
+		setTestMeshView(h, map[string]*viewHub{
+			"member-c": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:  "member-c",
+					Center: centerID,
+					Endpoints: []string{
+						"https://c1.example.com:443",
+						"https://c2.example.com:443",
+					},
+				},
+			},
+			"member-a": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:  "member-a",
+					Center: centerID,
+					Endpoints: []string{
+						"https://203.0.113.1:18662",
+						"https://[2001:db8::a1]:18662",
+						"https://a.example.com:443",
+					},
+				},
+			},
+			"member-b": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:  "member-b",
+					Center: centerID,
+					Endpoints: []string{
+						"https://a.example.com:443", // duplicate across members: skipped without using a slot
+						"https://b1.example.com:443",
+						"https://203.0.113.2:18662",
+						"https://[2001:db8::b1]:18662",
+					},
+				},
+			},
+		})
+		p, err := h.newPairCode(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"https://a.example.com:443",
+			"https://[2001:db8::a1]:18662",
+			"https://b1.example.com:443",
+			"https://[2001:db8::b1]:18662",
+		}
+		if !slices.Equal(p.Via, want) {
+			t.Fatalf("via = %v, want %v", p.Via, want)
+		}
+
+		// When earlier members contribute fewer than 2 each, later members fill up to 4.
+		setTestMeshView(h, map[string]*viewHub{
+			"member-a": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:     "member-a",
+					Center:    centerID,
+					Endpoints: []string{"https://a.example.com:443"},
+				},
+			},
+			"member-b": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:     "member-b",
+					Center:    centerID,
+					Endpoints: []string{"https://b1.example.com:443", "https://b2.example.com:443"},
+				},
+			},
+			"member-c": {
+				reachable: true,
+				rec: &hubRecord{
+					HubID:     "member-c",
+					Center:    centerID,
+					Endpoints: []string{"https://c1.example.com:443", "https://c2.example.com:443"},
+				},
+			},
+		})
+		p2, err := h.newPairCode(context.Background(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want2 := []string{
+			"https://a.example.com:443",
+			"https://b1.example.com:443",
+			"https://b2.example.com:443",
+			"https://c1.example.com:443",
+		}
+		if !slices.Equal(p2.Via, want2) {
+			t.Fatalf("via = %v, want %v", p2.Via, want2)
+		}
+	})
 }

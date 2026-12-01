@@ -18,13 +18,70 @@ import (
 func TestPairURLMetadataContract(t *testing.T) {
 	p := pairCode{URL: "http://example.com:18660", Token: "temporary", HubID: "hub-example", FP: strings.Repeat("A", 43), TLSPort: 18662,
 		Alt: []string{"https://[2001:db8::1]:18662", "https://example.com:18662"}}
-	u, err := url.Parse(p.pairURL())
+	withoutVia := p.pairURL()
+	u, err := url.Parse(withoutVia)
 	if err != nil {
 		t.Fatal(err)
 	}
 	q := u.Query()
 	if u.Scheme != "persona" || u.Host != "pair" || q.Get("url") != p.URL || q.Get("token") != p.Token || q.Get("hub") != p.HubID || q.Get("fp") != p.FP || q.Get("tls") != "18662" || strings.Join(q["alt"], " ") != strings.Join(p.Alt, " ") {
 		t.Fatal("pairing parameter contract changed")
+	}
+	if q.Has("via") {
+		t.Fatalf("empty via emitted in pair URL: %s", withoutVia)
+	}
+	// Empty Via must stay omitted from JSON as well (byte-for-byte unchanged for single hub / no members).
+	rawWithoutVia, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawWithoutVia), `"via"`) {
+		t.Fatalf("empty via emitted in JSON: %s", rawWithoutVia)
+	}
+
+	p.Via = []string{"https://member-a.example.com:18662", "https://member-b.example.com:443"}
+	u, err = url.Parse(p.pairURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q = u.Query()
+	if strings.Join(q["via"], " ") != strings.Join(p.Via, " ") {
+		t.Fatalf("pair URL via = %v, want %v", q["via"], p.Via)
+	}
+	if strings.Join(q["alt"], " ") != strings.Join(p.Alt, " ") {
+		t.Fatalf("pair URL alt changed when via present: %v", q["alt"])
+	}
+}
+
+func TestPairCLIPreservesViaInPrintedLink(t *testing.T) {
+	setPairLanguage(t, "zh-Hans")
+	p := pairCode{
+		URL:       "http://" + ip4(192, 168, 1, 10) + ":18660",
+		Token:     "jp_temporary",
+		ExpiresAt: time.Now().Add(pairLifetime),
+		HubID:     "hub-center",
+		FP:        strings.Repeat("A", 43),
+		TLSPort:   18662,
+		Alt:       []string{},
+		Via:       []string{"https://member-a.example.com:18662", "https://member-b.example.com:443"},
+	}
+	p.PairURL = p.pairURL()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/auth/pair-codes" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(p)
+	}))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	cfg := &Config{Listen: net.JoinHostPort("127.0.0.1", port), Token: "master-secret", PublicURL: "https://member-a.example.com:18662"}
+	var out bytes.Buffer
+	if err := cfg.printPair(context.Background(), false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), p.PairURL) {
+		t.Fatalf("CLI output did not preserve via link %q:\n%s", p.PairURL, out.String())
 	}
 }
 

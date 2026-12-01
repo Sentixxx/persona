@@ -53,6 +53,73 @@ func TestHealthSourceDisclosure(t *testing.T) {
 	}
 }
 
+func TestHealthReportsCenterOnlyForMeshMember(t *testing.T) {
+	const (
+		selfID   = "aaaaaaaa-0000-4000-8000-000000000011"
+		centerID = "bbbbbbbb-0000-4000-8000-000000000022"
+	)
+	for _, tc := range []struct {
+		name        string
+		meshRunning bool
+		groupCenter string
+		wantCenter  string
+	}{
+		{name: "standalone", meshRunning: false, groupCenter: "", wantCenter: ""},
+		{name: "mesh center", meshRunning: true, groupCenter: selfID, wantCenter: ""},
+		{name: "mesh member", meshRunning: true, groupCenter: centerID, wantCenter: centerID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPublicTestHub(t)
+			h.public.id = selfID
+			h.public.port, h.public.fp = 19443, "test-pin"
+			h.mesh.running = tc.meshRunning
+			if tc.groupCenter != "" {
+				h.mesh.group = meshGroup{Center: tc.groupCenter, Term: 1}
+			}
+			for _, from := range []source{sourceLoopback, sourceLAN, sourcePublic} {
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest("GET", "/api/v1/health", nil)
+				h.healthWithSource(rec, req, func(*http.Request) source { return from })
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200", rec.Code)
+				}
+				var body map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				rawCenter, hasCenter := body["center"]
+				if tc.wantCenter == "" {
+					if hasCenter {
+						t.Fatalf("source %v: unexpected center field: %v", from, rawCenter)
+					}
+					wantKeys := 13
+					if from == sourcePublic {
+						wantKeys = 5
+					}
+					if len(body) != wantKeys {
+						t.Fatalf("source %v: key count = %d, want %d (%v)", from, len(body), wantKeys, body)
+					}
+					continue
+				}
+				if !hasCenter {
+					t.Fatalf("source %v: missing center field: %v", from, body)
+				}
+				cm, ok := rawCenter.(map[string]any)
+				if !ok || len(cm) != 1 || cm["hub_id"] != tc.wantCenter {
+					t.Fatalf("source %v: center = %#v, want {hub_id:%q}", from, rawCenter, tc.wantCenter)
+				}
+				wantKeys := 14
+				if from == sourcePublic {
+					wantKeys = 6
+				}
+				if len(body) != wantKeys {
+					t.Fatalf("source %v: key count = %d, want %d (%v)", from, len(body), wantKeys, body)
+				}
+			}
+		})
+	}
+}
+
 // iosEnvelopeKeys are the keys the iOS app's socket Envelope (apple/Shared/LiveConnection.swift) already types: a new
 // top-level hello key must not be one of them.
 var iosEnvelopeKeys = strings.Fields("type machine_id session_id machines sessions items backlog has_more more_after history from_seq to_seq text status interaction id call_id name args event message last_assistant_message error revs feed_ids fleet features epoch seq full cols rows data unsupported state")

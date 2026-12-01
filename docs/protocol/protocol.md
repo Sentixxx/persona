@@ -340,6 +340,8 @@ For trusted sources the health check also returns `channel` (`release` / `docker
 
 `hub_name` is this hub's human-readable name (hub.json's `name`, [config.md](../operations/config.md)). `hub_id` is a UUID persisted in the database's `settings`. Clients use it to tell hubs apart and to check they still reach the same instance after switching candidates. `fp` must come from a trusted QR scan or an authenticated trusted channel; never trust an arbitrary public health response to establish pinning.
 
+When a hub is a **member** of a linked-hub group ([mesh.md](../server/mesh.md)), `GET /api/v1/health` also reports its primary hub on both public and trusted sources: `"center": {"hub_id": "<primary hub UUID>"}` (the same `center.hub_id` shape used by `503 center_unreachable`, without `name`). Primary hubs and standalone hubs omit `center`. `center.hub_id` is only a routing hint during pairing: identity is still established by exchanging the pairing token and the authenticated WebSocket `hello`, whose `hub_id` must match the link's `hub`.
+
 The authenticated WS `hello.features` always lists server capabilities; trusted `/health` returns the same list. The hub builds it in `features()` (`server/internal/hub/extensions_link.go`): `proto.Features` (`server/internal/proto/proto.go`), then the flags the hub adds from its own state, then those the manager reports for the extensions. The full list:
 
 - Message receipt transport (`proto.Features`): `message_send_state` (hub-received message feedback, "Message feedback (#5258)") and `todo_send_state` (the same for a to-do's message or answer sent with an op id, #10465, its "To-do writes"). Their feature strings are informational; the dedicated current-socket hello versions establish receipt authority.
@@ -465,6 +467,7 @@ This shows the structure; actual parameter values are each URL-encoded, and orde
 | `fp` | SHA-256(SubjectPublicKeyInfo DER), base64url without padding, 43 characters; not a hash of the whole certificate |
 | `tls` | TLS listen port, decimal |
 | `alt` | Full HTTPS URL, repeatable; at most two, excluding `lan`. When both literal address families are available, the first IPv6 and first IPv4 candidates, IPv6 first; otherwise the first two eligible candidates in candidate order |
+| `via` | Full public HTTPS URL of an online linked-hub member, repeatable; at most 2 per member (domain names first, then public IPv6, then public IPv4) and 4 total in ascending `hub_id` order. Omitted when standalone, when no online member advertises a public HTTPS endpoint, or for computer pairing (`persona://link`). `alt` keeps its meaning and two-entry cap. Older apps and Android (until per-member certificate pins such as `via_fp=` land) ignore `via` and keep their existing behavior |
 
 For an app pairing request made over loopback, a native HTTP-only Hub using its own bare hostname and listener port can use a
 bracketed unique-local IPv6 address as the QR's primary URL. This applies when LAN discovery finds no private IPv4
@@ -475,7 +478,7 @@ keep their existing addresses.
 
 Hostnames (`name` candidates) do not count as either address family because their DNS records may not support both. They remain eligible in the fallback order when one or both literal families are absent. Reserving an explicit IPv4 candidate alongside IPv6 lets IPv4-only clients attempt pairing even when earlier candidates are IPv6 addresses or an IPv6-only hostname. This selection applies to both app and computer pairing codes.
 
-When TLS is off the QR code omits `fp` / `tls`; with no suitable candidate it omits `alt`. The API response still has the matching fields (empty string, 0 or empty array). Renewing a certificate with the same key does not change `fp`; changing the key requires restarting the hub and re-pairing devices through a trusted path. There is no `fp_next` yet.
+When TLS is off the QR code omits `fp` / `tls`; with no suitable candidate it omits `alt`. The API response still has the matching fields (empty string, 0 or empty array). When online linked-hub members advertise public HTTPS endpoints, an app pairing reply also includes a `"via"` JSON string array matching the link's `via=` parameters; when empty (standalone hub, no qualifying member, or computer pairing), `"via"` is omitted from both the link and the JSON response so existing single-hub and computer replies stay unchanged. Renewing a certificate with the same key does not change `fp`; changing the key requires restarting the hub and re-pairing devices through a trusted path. There is no `fp_next` yet.
 
 #### Computer pairing codes (feature `machines_add`, #3735)
 

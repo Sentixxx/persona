@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -900,5 +902,273 @@ func TestCredsImportForgetsEarlierUnknownTokenAnswer(t *testing.T) {
 	}
 	if st, b := center.do(t, http.MethodGet, "/api/v1/machines", tok, ""); st != http.StatusOK {
 		t.Fatalf("the credential right after the handover: %d %s, want 200", st, b)
+	}
+}
+
+// A new app that can only reach a mesh member pairs through it: pairing codes from either hub include the online
+// member's public HTTPS address in `via`, the member's health reports `center.hub_id`, the member forwards the
+// temporary token exchange unchanged to the center, and the resulting credential opens center APIs and WS hello.
+func TestCenterMemberPairingViaAndTokenExchange(t *testing.T) {
+	box := newMeshNode("uid-box", "box", "s1")
+	box.resident = true
+	center := startTestHub(t, hubB, "Office", []MachineConfig{{ID: "box", Name: "Box", Kind: "ssh"}}, []*meshNode{box})
+	center.h.cfg.PublicURL = "http://" + ip4(192, 168, 10, 2) + ":18660"
+	member := startTestHub(t, hubA, "Cloud", []MachineConfig{{ID: "lap", Name: "Laptop", Kind: kindLink}}, nil)
+
+	const memberPublicURL = "https://member.example.test:18662"
+	member.h.public.mu.Lock()
+	member.h.public.endpoints = append(member.h.public.endpoints,
+		Endpoint{URL: "https://" + ip4(192, 168, 1, 50) + ":18662", Kind: "lan", Port: 18662, Scheme: "https"},
+		Endpoint{URL: memberPublicURL, Kind: "name", Port: 18662, Scheme: "https"},
+	)
+	member.h.public.mu.Unlock()
+	member.h.meshPublish(true)
+
+	joinHubs(t, member, center)
+	member.waitCenter(t, hubB)
+	center.waitCenter(t, hubB)
+	center.waitReachable(t, hubA)
+	eventually(t, 10*time.Second, "center receives member public endpoint", func() bool {
+		v := center.h.meshView()
+		if v == nil {
+			return false
+		}
+		vh := v.hubs[hubA]
+		return vh != nil && vh.reachable && vh.rec != nil && vh.rec.Center == hubB && slices.Contains(vh.rec.Endpoints, memberPublicURL)
+	})
+
+	// Member health reports center.hub_id (on both trusted and public sources); center health does not.
+	for _, from := range []source{sourcePublic, sourceLAN} {
+		rec := httptest.NewRecorder()
+		member.h.healthWithSource(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil), func(*http.Request) source { return from })
+		var mh map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &mh); err != nil {
+			t.Fatal(err)
+		}
+		cm, ok := mh["center"].(map[string]any)
+		if rec.Code != http.StatusOK || mh["hub_id"] != hubA || !ok || len(cm) != 1 || cm["hub_id"] != hubB {
+			t.Fatalf("member health (source %v) = %d %s", from, rec.Code, rec.Body.String())
+		}
+
+		crec := httptest.NewRecorder()
+		center.h.healthWithSource(crec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil), func(*http.Request) source { return from })
+		var ch map[string]any
+		if err := json.Unmarshal(crec.Body.Bytes(), &ch); err != nil {
+			t.Fatal(err)
+		}
+		if crec.Code != http.StatusOK || ch["hub_id"] != hubB {
+			t.Fatalf("center health (source %v) = %d %s", from, crec.Code, crec.Body.String())
+		}
+		if _, has := ch["center"]; has {
+			t.Fatalf("center health must not include center field: %s", crec.Body.String())
+		}
+	}
+
+	// Pairing code issued on center includes the member's public HTTPS URL in JSON and pair_url.
+	centerStatus, centerBody := center.do(t, http.MethodPost, "/api/v1/auth/pair-codes", center.h.cfg.Token, "")
+	if centerStatus != http.StatusOK {
+		t.Fatalf("center pair-codes: %d %s", centerStatus, centerBody)
+	}
+	var centerCode pairCode
+	if err := json.Unmarshal(centerBody, &centerCode); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(centerCode.Via, []string{memberPublicURL}) {
+		t.Fatalf("center pair-codes via = %v, want [%s]", centerCode.Via, memberPublicURL)
+	}
+	cu, err := url.Parse(centerCode.PairURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cu.Query().Get("hub") != hubB || !slices.Equal(cu.Query()["via"], []string{memberPublicURL}) {
+		t.Fatalf("center pair_url = %q", centerCode.PairURL)
+	}
+
+	// `personad hub pair` on the member relays `pair.code` to the center and preserves `via` verbatim in JSON and CLI output.
+	memberPlain := httptest.NewServer(member.h.routes())
+	defer memberPlain.Close()
+	cliCfg := &Config{Listen: memberPlain.Listener.Addr().String(), Token: member.h.cfg.Token, PublicURL: memberPublicURL}
+	var cliOut bytes.Buffer
+	if err := cliCfg.printPair(context.Background(), false, &cliOut); err != nil {
+		t.Fatalf("member printPair: %v", err)
+	}
+	var printedLink string
+	for _, field := range strings.Fields(cliOut.String()) {
+		if strings.HasPrefix(field, "persona://pair?") {
+			printedLink = field
+			break
+		}
+	}
+	if printedLink == "" {
+		t.Fatalf("member printPair did not print persona://pair link:\n%s", cliOut.String())
+	}
+	mu, err := url.Parse(printedLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mu.Query().Get("hub") != hubB || mu.Query().Get("url") != center.h.cfg.PublicURL || !slices.Equal(mu.Query()["via"], []string{memberPublicURL}) {
+		t.Fatalf("member printed link = %q", printedLink)
+	}
+	pairTok := mu.Query().Get("token")
+	if !strings.HasPrefix(pairTok, "jp_") {
+		t.Fatalf("member printed token = %q", pairTok)
+	}
+
+	// Also confirm member's HTTP JSON reply for POST /api/v1/auth/pair-codes carries `via` and matching `pair_url`.
+	memberStatus, memberBody := member.do(t, http.MethodPost, "/api/v1/auth/pair-codes", member.h.cfg.Token, "")
+	if memberStatus != http.StatusOK {
+		t.Fatalf("member pair-codes: %d %s", memberStatus, memberBody)
+	}
+	var memberCode pairCode
+	if err := json.Unmarshal(memberBody, &memberCode); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(memberCode.Via, []string{memberPublicURL}) {
+		t.Fatalf("member JSON via = %v, want [%s]", memberCode.Via, memberPublicURL)
+	}
+	mju, err := url.Parse(memberCode.PairURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mju.Query()["via"], []string{memberPublicURL}) {
+		t.Fatalf("member JSON pair_url = %q", memberCode.PairURL)
+	}
+
+	// Client talks ONLY to the member from here on:
+	// 1. Probe health on member and match center.hub_id against the link's `hub`.
+	hst, hbody := member.do(t, http.MethodGet, "/api/v1/health", "", "")
+	if hst != http.StatusOK {
+		t.Fatalf("member HTTP health: %d %s", hst, hbody)
+	}
+	var healthResp struct {
+		OK     bool          `json:"ok"`
+		HubID  string        `json:"hub_id"`
+		Center *healthCenter `json:"center"`
+	}
+	if err := json.Unmarshal(hbody, &healthResp); err != nil {
+		t.Fatal(err)
+	}
+	if !healthResp.OK || healthResp.HubID != hubA || healthResp.Center == nil || healthResp.Center.HubID != mu.Query().Get("hub") {
+		t.Fatalf("member health mismatch: %+v", healthResp)
+	}
+
+	// 2. Temporary pairing token works through the member to list the center's machines.
+	eventually(t, 15*time.Second, "box online through member with pair token", func() bool {
+		st, b := member.do(t, http.MethodGet, "/api/v1/machines", pairTok, "")
+		if st != http.StatusOK {
+			return false
+		}
+		var out struct {
+			Machines []proto.Machine `json:"machines"`
+		}
+		if json.Unmarshal(b, &out) != nil {
+			return false
+		}
+		for _, m := range out.Machines {
+			if m.ID == "box" && m.Online {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 3. Exchange the temporary pairing token via the member: forwarded unchanged to center, which issues the credential.
+	exStatus, exBody := member.do(t, http.MethodPost, "/api/v1/auth/tokens", pairTok, `{"name":"Remote Phone","kind":"phone"}`)
+	if exStatus != http.StatusOK {
+		t.Fatalf("exchange through member: %d %s", exStatus, exBody)
+	}
+	var issued struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+		Role  string `json:"role"`
+	}
+	if err := json.Unmarshal(exBody, &issued); err != nil {
+		t.Fatal(err)
+	}
+	if issued.Role != roleFull || !strings.HasPrefix(issued.Token, "jd_") || issued.ID == "" {
+		t.Fatalf("unexpected issued credential: %+v", issued)
+	}
+	// Credential lives in center's store, not member's, and pair token is redeemed on center.
+	if dt, err := center.store.DeviceTokenByHash(context.Background(), hashToken(issued.Token)); err != nil || dt == nil || dt.ID != issued.ID {
+		t.Fatalf("center store missing issued credential: %+v %v", dt, err)
+	}
+	if dt, err := member.store.DeviceTokenByHash(context.Background(), hashToken(issued.Token)); err != nil || dt != nil {
+		t.Fatalf("member store unexpectedly kept center app credential: %+v %v", dt, err)
+	}
+	if pt, err := center.store.PairTokenByHash(context.Background(), hashToken(pairTok)); err != nil || pt == nil || pt.UsedAt == nil || pt.DeviceID != issued.ID {
+		t.Fatalf("center store did not mark pair token redeemed: %+v %v", pt, err)
+	}
+	// Replaying the temporary token through the member is refused by center (401).
+	if replayStatus, replayBody := member.do(t, http.MethodPost, "/api/v1/auth/tokens", pairTok, `{"name":"Replay","kind":"phone"}`); replayStatus != http.StatusUnauthorized {
+		t.Fatalf("replayed exchange through member: %d %s, want 401", replayStatus, replayBody)
+	}
+
+	// 4. Connect WS to member with the issued credential: hello's hub_id is the center's, and center's machines are visible.
+	wsApp := dialApp(t, member, issued.Token)
+	hello, _ := wsApp.wait(t, "hello", 0, typeIs("hello"))
+	if hello["hub_id"] != hubB {
+		t.Fatalf("hello hub_id = %v, want %s", hello["hub_id"], hubB)
+	}
+	if ms := member.machines(t, issued.Token); !ms["box"].Online {
+		t.Fatalf("center machine not visible through member with issued credential: %+v", ms)
+	}
+
+	// 5. Member's own link-computer code is still redeemed locally on member (not forwarded to center) and omits `via`.
+	linkSt, linkBody := member.do(t, http.MethodPost, "/api/v1/auth/pair-codes", member.h.cfg.Token, `{"machine":"lap"}`)
+	if linkSt != http.StatusOK {
+		t.Fatalf("member machine pair-code: %d %s", linkSt, linkBody)
+	}
+	if bytes.Contains(linkBody, []byte(`"via"`)) {
+		t.Fatalf("member machine pair-code leaked via: %s", linkBody)
+	}
+	var linkCode pairCode
+	if err := json.Unmarshal(linkBody, &linkCode); err != nil {
+		t.Fatal(err)
+	}
+	linkExSt, linkExBody := member.do(t, http.MethodPost, "/api/v1/auth/tokens", linkCode.Token, `{"kind":"link","machine":"lap"}`)
+	if linkExSt != http.StatusOK {
+		t.Fatalf("member machine token exchange: %d %s", linkExSt, linkExBody)
+	}
+	var linkIssued struct {
+		ID      string `json:"id"`
+		Token   string `json:"token"`
+		Role    string `json:"role"`
+		Machine string `json:"machine"`
+	}
+	if err := json.Unmarshal(linkExBody, &linkIssued); err != nil {
+		t.Fatal(err)
+	}
+	if linkIssued.Role != roleLink || linkIssued.Machine != "lap" {
+		t.Fatalf("unexpected link credential: %+v", linkIssued)
+	}
+	if dt, err := member.store.DeviceTokenByHash(context.Background(), hashToken(linkIssued.Token)); err != nil || dt == nil || dt.ID != linkIssued.ID {
+		t.Fatalf("member store missing its own link credential: %+v %v", dt, err)
+	}
+	if dt, err := center.store.DeviceTokenByHash(context.Background(), hashToken(linkIssued.Token)); err != nil || dt != nil {
+		t.Fatalf("center store unexpectedly received member link credential: %+v %v", dt, err)
+	}
+
+	// 6. Once the member goes offline, center stops including it in `via`.
+	member.stop()
+	eventually(t, 15*time.Second, "center sees member offline", func() bool {
+		return !center.h.meshView().reachable(hubA)
+	})
+	offSt, offBody := center.do(t, http.MethodPost, "/api/v1/auth/pair-codes", center.h.cfg.Token, "")
+	if offSt != http.StatusOK {
+		t.Fatalf("center pair-codes after member stop: %d %s", offSt, offBody)
+	}
+	if bytes.Contains(offBody, []byte(`"via"`)) {
+		t.Fatalf("offline member remained in JSON via: %s", offBody)
+	}
+	var offCode pairCode
+	if err := json.Unmarshal(offBody, &offCode); err != nil {
+		t.Fatal(err)
+	}
+	ou, err := url.Parse(offCode.PairURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ou.Query().Has("via") {
+		t.Fatalf("offline member remained in pair_url: %q", offCode.PairURL)
 	}
 }
