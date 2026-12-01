@@ -8,6 +8,8 @@ import { join } from 'node:path'
 // same variable), else ~/.omp/agent. A pi's own directory is not used: omp defaults to its own.
 export function agentDir(env = process.env) {
   const dir = typeof env.PI_CODING_AGENT_DIR === 'string' ? env.PI_CODING_AGENT_DIR.trim() : ''
+  if (dir === '~') return homedir()
+  if (dir.startsWith('~/') || dir.startsWith('~\\')) return join(homedir(), dir.slice(2))
   return dir || join(homedir(), '.omp', 'agent')
 }
 
@@ -21,6 +23,7 @@ export function ompConfigPath(dir = agentDir()) {
 export function oneShot(argv = process.argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
+    if (a === '--') return false
     if (a === '-p' || a === '--print' || a.startsWith('--print=') || a === '--mode=json') return true
     if (a === '--mode' && argv[i + 1] === 'json') return true
   }

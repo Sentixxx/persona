@@ -28,6 +28,9 @@ function deps() {
 test('the agent directory is omp\'s own unless PI_CODING_AGENT_DIR names one', () => {
   assert.equal(agentDir({}), join(homedir(), '.omp', 'agent'))
   assert.equal(agentDir({ PI_CODING_AGENT_DIR: '/somewhere/agent' }), '/somewhere/agent')
+  assert.equal(agentDir({ PI_CODING_AGENT_DIR: '~' }), homedir())
+  assert.equal(agentDir({ PI_CODING_AGENT_DIR: '  ~/custom-omp  ' }), join(homedir(), 'custom-omp'))
+  assert.equal(agentDir({ PI_CODING_AGENT_DIR: '~\\custom-omp' }), join(homedir(), 'custom-omp'))
   assert.equal(agentDir({ PI_CODING_AGENT_DIR: '  ' }), join(homedir(), '.omp', 'agent'))
   assert.equal(ompConfigPath('/a'), join('/a', 'persona.json'))
 })
@@ -43,7 +46,15 @@ test('a one-shot run is left alone', () => {
   ]) {
     assert.equal(oneShot(argv), true, argv.join(' '))
   }
-  for (const argv of [['omp'], ['omp', 'hi'], ['omp', 'explain this json']]) assert.equal(oneShot(argv), false, argv.join(' '))
+  for (const argv of [
+    ['omp'],
+    ['omp', 'hi'],
+    ['omp', 'explain this json'],
+    ['omp', '--', '-p'],
+    ['omp', '--', '--print'],
+    ['omp', '--', '--mode', 'json'],
+    ['omp', '--', '--mode=json'],
+  ]) assert.equal(oneShot(argv), false, argv.join(' '))
 })
 
 test('settings are the pi extension\'s, read from omp\'s own directory', (t) => {
