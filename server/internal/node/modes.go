@@ -914,14 +914,6 @@ func tuiPromptText(screen string) (string, bool) {
 	return "", false
 }
 
-// promptHasDraft: something the user typed sits in Claude's input box. Read with colors where the host can, so the
-// grey next-message suggestion Claude Code shows after a turn (and its new-session tip) count as empty; a plain read
-// can only tell the tip apart (tuiPromptEmpty). It types nothing, so on a plain screen any other text counts.
-func (n *Node) promptHasDraft(ctx context.Context, pane string) (bool, error) {
-	b, err := n.claudeBox(ctx, pane, false)
-	return b.draft, err
-}
-
 // boxState is Claude's input box before a command goes into it.
 type boxState struct {
 	text  string // the box's text as shown ("" for none)

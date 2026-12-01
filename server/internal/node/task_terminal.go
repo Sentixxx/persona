@@ -213,8 +213,10 @@ func (n *Node) taskTerminalAtRest(ctx context.Context, target devicewire.TaskTer
 	if err != nil || screen.DialogHead(text) != "" || offersSendNow(text) || n.allowDialog(id) != "" {
 		return false
 	}
-	draft, err := n.promptHasDraft(ctx, pane)
-	return err == nil && !draft
+	// Claude's grey suggestion is no draft: on a plain screen (Orca) text in the box is probed (#19352), and a draft, or
+	// a box the probe cannot tell, keeps the terminal open. The node holds the session's typing lock here.
+	box, err := n.claudeBox(ctx, pane, true)
+	return err == nil && !box.draft
 }
 
 func (n *Node) taskTerminalLocallyIdle(target devicewire.TaskTerminal, agent host.Agent) bool {

@@ -100,7 +100,7 @@ suggested next message; Orca 1.4.284 still says on the local socket nothing of t
 takes only `cursor`, `limit` and `screen`; Orca's own "typed text" check, which skips dim cells, feeds only its
 delivery holds). Typing tells them apart: the suggestion gives way to a typed character, a draft keeps its text. So
 before Persona types a message (#19340) or one of its own slash commands (an effort, speed, model or queued ultracode
-change) into a box that shows text, the node (`node/boxprobe.go`):
+change, or `/rename` for a new title, #19353) into a box that shows text, the node (`node/boxprobe.go`):
 
 1. pins the terminal (`orcaHost.PinBox`): an Agent in front and no permission dialog (`front`), then every read and
    key fenced to the process Orca listed (`expectedIncarnationId`), never looked up again;
@@ -127,9 +127,10 @@ history or command completion opens; one backspace brings the suggestion back; a
 taken with Tab gets the `z` at the cursor and is exactly as before after the backspace; nothing reaches the model; the
 box answers a key in about 35 ms; `/effort` typed after the probe opens its picker. `z` was picked because Claude
 Code gives a leading `z` no meaning (unlike `/ ! # @ ? &` and space) and its vim keys leave it alone in the NORMAL
-state, where the probe then sees no change and refuses. Not probed: the at-rest check before a task's terminal is
-closed, which types nothing. The effort and speed changes read the box themselves after the send check, in words of
-their own (`sendOpts.boxByCaller`), so it is probed once.
+state, where the probe then sees no change and refuses. The at-rest check before a task's terminal is closed probes
+the box too (#19352): a terminal whose box shows only Claude's suggestion is at rest and closes; a draft, or a box the
+probe cannot tell, keeps it open. The effort and speed changes read the box themselves after the send check, in words
+of their own (`sendOpts.boxByCaller`), so it is probed once.
 
 The probe costs only execution time, and only while the box shows text: the hub shows Processing when it receives
 the message, before the node checks anything (#19340). Measured on isolated Orca 1.4.284 and 1.4.277 with Claude Code

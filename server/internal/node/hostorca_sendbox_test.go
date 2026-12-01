@@ -223,3 +223,34 @@ func TestOrcaSendWhenTheProbeCannotTell(t *testing.T) {
 		t.Fatalf("without incarnations: typed %q", w)
 	}
 }
+
+// Renaming a live Claude types /rename into its box after the same check (#19353): over Claude's suggestion it goes in,
+// a draft refuses it with nothing but the probe typed (before, /rename went in after the draft and both were sent).
+func TestOrcaRenameChecksTheBox(t *testing.T) {
+	fastBoxProbe(t)
+	withSubmitGrace(t, 20*time.Millisecond)
+	rename := func(n *Node) error {
+		_, err := request(t, n, "session.rename", map[string]any{"session_id": sidA, "title": "fix the build"})
+		return err
+	}
+	n, o, _ := orcaSession(t)
+	orcaBoxReads(o, "run the tests", "", nil)
+	if err := rename(n); err != nil {
+		t.Fatal(err)
+	}
+	if w := orcaWritten(o); strings.Join(w, "|") != "z|\x7f|"+pasteStart+"/rename fix the build"+pasteEnd+"|\r" {
+		t.Fatalf("typed %q", w)
+	}
+	n, o, _ = orcaSession(t)
+	orcaBoxReads(o, "run the tests", "fix the flaky test", nil)
+	err := rename(n)
+	if code, data := refusalOf(t, err); code != screen.InputDraft || data["draft"] != "fix the flaky test" {
+		t.Fatalf("rename over a draft: %q %v: %v", code, data, err)
+	}
+	if w := orcaWritten(o); strings.Join(w, "|") != "z|\x7f" {
+		t.Fatalf("typed %q into a draft", w)
+	}
+	if inv := o.Invalid(); len(inv) != 0 {
+		t.Errorf("params Orca would refuse: %v", inv)
+	}
+}

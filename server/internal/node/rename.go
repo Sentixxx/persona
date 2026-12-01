@@ -173,6 +173,16 @@ func (n *Node) renameSession(ctx context.Context, id string, tab, title *string)
 			}
 		}
 		if live && !n.isAssistantSession(id) {
+			// The same checks as Persona's other commands before /rename is typed (#19353): a dialog with the keyboard
+			// or a draft in the box refuses it, nothing typed (on Orca the box probe tells Claude's grey suggestion from
+			// a draft, #17042).
+			kind := a.Agent
+			if kind == "" {
+				kind = "claude"
+			}
+			if err := n.checkPaneFor(ctx, a.PaneID, kind, sendOpts{}); err != nil {
+				return err
+			}
 			return n.prompt(ctx, a.PaneID, "/rename "+t)
 		}
 		return n.retitle(id, t)

@@ -310,6 +310,25 @@ func TestOrcaFinishedTerminalSurvivesNodeRestart(t *testing.T) {
 	f.closeCalls(t, 1)
 }
 
+// claudeBox answers the task terminal's screen reads with a resting Claude Code whose box shows suggestion and typed
+// as it takes the keys typed into it (orcaBoxShown).
+func (f orcaCloseFixture) claudeBox(suggestion, typed string) {
+	f.o.Handle("terminal.read", func(map[string]any) any {
+		return orcaRead(orcaClaudeScreen(orcaManualFooter), orcaBoxShown(f.typed(), suggestion, typed))
+	})
+}
+
+// typed is what went into the task terminal so far, one string per write.
+func (f orcaCloseFixture) typed() []string {
+	var out []string
+	for _, w := range f.o.Writes() {
+		if w.Handle == f.owner.Handle && !w.Close {
+			out = append(out, w.Text)
+		}
+	}
+	return out
+}
+
 func (f orcaCloseFixture) task(t *testing.T, pid int) devicewire.TaskTerminal {
 	t.Helper()
 	l := host.ParsePane(f.owner.Pane).ID
@@ -344,7 +363,8 @@ func (f orcaCloseFixture) task(t *testing.T, pid int) devicewire.TaskTerminal {
 }
 
 func TestOrcaTaskTerminalCloseAfterAcceptance(t *testing.T) {
-	for _, scenario := range []string{"closed", "no authorization", "orphaned during check", "focus changes", "split", "last tab", "process replaced", "live work", "inspection changes", "draft", "viewer", "wrong session", "write fails"} {
+	fastBoxProbe(t)
+	for _, scenario := range []string{"closed", "no authorization", "orphaned during check", "focus changes", "split", "last tab", "process replaced", "live work", "inspection changes", "draft", "typed draft", "suggestion", "viewer", "wrong session", "write fails"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newOrcaCloseFixture(t)
 			target := f.task(t, idleTaskTerminalPID(t))
@@ -353,6 +373,12 @@ func TestOrcaTaskTerminalCloseAfterAcceptance(t *testing.T) {
 			switch scenario {
 			case "closed":
 				want = devicewire.TaskTerminalClosed
+			case "suggestion":
+				// Claude's grey suggestion is no draft: the box probe tells it apart (#19352), and the terminal closes.
+				f.claudeBox("run the tests", "")
+				want = devicewire.TaskTerminalClosed
+			case "typed draft":
+				f.claudeBox("run the tests", "unfinished draft")
 			case "no authorization":
 				allow = func() bool { return false }
 			case "orphaned during check":
@@ -400,10 +426,24 @@ func TestOrcaTaskTerminalCloseAfterAcceptance(t *testing.T) {
 			if got := f.n.closeTaskTerminal(t.Context(), target, allow); got != want {
 				t.Fatalf("close-on-accept = %s, want %s; calls %v", got, want, f.o.Trace())
 			}
-			if scenario == "closed" || scenario == "write fails" {
+			if scenario == "closed" || scenario == "suggestion" || scenario == "write fails" {
 				f.closeCalls(t, 1)
 			} else {
 				f.closeCalls(t, 0)
+			}
+			switch w := f.typed(); scenario {
+			case "suggestion": // probed before and after the authorization, the suggestion back each time
+				if strings.Join(w, "|") != "z|\x7f|z|\x7f" {
+					t.Fatalf("typed %q", w)
+				}
+			case "typed draft": // probed once, the draft left as it was
+				if strings.Join(w, "|") != "z|\x7f" || orcaBoxShown(w, "run the tests", "unfinished draft") != "unfinished draft" {
+					t.Fatalf("typed %q into a draft", w)
+				}
+			case "closed":
+				if len(w) != 0 {
+					t.Fatalf("typed %q into an empty box", w)
+				}
 			}
 		})
 	}
