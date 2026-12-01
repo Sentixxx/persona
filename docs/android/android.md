@@ -1133,6 +1133,16 @@ shrinking stays off (below), and debug builds are not shrunk.
   recorded size, and is only noted (so its line can go) when it drops to at most 10,000 or leaves the dex. Do not add a
   line to get a release through; split the method, unless it is a library's. It currently holds only zxing's
   `PDF417Common.<clinit>` (11,178, generated data).
+- **Register count**: narrow 8-bit dex instructions such as `and-int/lit8` address only `v0..v255`. When an R8-shrunk
+  method exceeds 255 registers and places incoming parameters (`v(registers - ins)..v(registers - 1)`) at `>= v256`, R8
+  in AGP 9.5.0 can emit `and-int/lit8` directly on the high parameter without a `move/from16`, truncating `reg & 0xff`
+  onto `v0` or `v1` and crashing ART verification with `java.lang.VerifyError` even when `insns_size` is well below
+  10,000 (#19565). `scripts/release/check_android_shrink.py` reads `(registers_size, ins_size)` from each `code_item`
+  and fails when any method passes 255 registers (`registers_size > 255`). Every `persona.*` method and every method
+  with `ins_size > 0` must stay at or below 255 registers without exception; only parameterless (`ins_size == 0`)
+  third-party table initializers already in the dex (`androidx.glance.appwidget.GeneratedLayoutsKt.<clinit>` and
+  `org.intellij.markdown.html.entities.Entities.<clinit>` / `map1..map7`) are listed in
+  `scripts/release/known_high_register_methods.txt`, under the same shrink-only ratchet.
 
 - **On every change, from the source**: this check needs a release build, which nothing runs on a PR, so two of its
   failures used to reach `main` and stop the next release (#17578). Two count ratchets look for their causes in the

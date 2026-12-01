@@ -178,28 +178,59 @@ class ShrinkGuardTests(unittest.TestCase):
 
 
 def build_dex(methods, class_name="Lpersona/SizeTest;"):
-    """A dex holding one class with `methods`: (name, code units or None for a method without code). Only what
-    read_dex reads is written: string, type, proto and method ids, one class_def, its class_data and its code_items."""
-    descriptors = [class_name, "V"] + [name for name, _ in methods]
+    """A dex holding one class with `methods`: `(name, code units[, registers[, ins[, (params, returns)]]])`, or
+    `code units = None` for a method without code. Only what read_dex reads is written: string, type, proto and method
+    ids, one class_def, optional parameter type_lists, its class_data and its code_items."""
+    normalized = []
+    for entry in methods:
+        name, size = entry[0], entry[1]
+        registers = entry[2] if len(entry) > 2 else 1
+        ins = entry[3] if len(entry) > 3 else 0
+        params, returns = entry[4] if len(entry) > 4 else ((), "V")
+        normalized.append((name, size, registers, ins, tuple(params), returns))
+    types = [class_name, "V"]
+    for _, _, _, _, params, returns in normalized:
+        for descriptor in (*params, returns):
+            if descriptor not in types:
+                types.append(descriptor)
+    type_index = {descriptor: idx for idx, descriptor in enumerate(types)}
+    protos = []
+    for _, _, _, _, params, returns in normalized:
+        if (params, returns) not in protos:
+            protos.append((params, returns))
+    proto_index = {proto: idx for idx, proto in enumerate(protos)}
+    names = []
+    for name, *_ in normalized:
+        if name not in names:
+            names.append(name)
+    descriptors = types + [name for name in names if name not in type_index]
+    string_index = {text: idx for idx, text in enumerate(descriptors)}
     string_ids_off = 0x70
     type_ids_off = string_ids_off + 4 * len(descriptors)
-    proto_off = type_ids_off + 8
-    method_ids_off = proto_off + 12
-    class_def_off = method_ids_off + 8 * len(methods)
-    string_data_off = class_def_off + 32
+    proto_off = type_ids_off + 4 * len(types)
+    method_ids_off = proto_off + 12 * len(protos)
+    class_def_off = method_ids_off + 8 * len(normalized)
+    type_lists_off = class_def_off + 32
+    param_offsets, type_lists = {}, b""
+    for params, _ in protos:
+        if params and params not in param_offsets:
+            param_offsets[params] = type_lists_off + len(type_lists)
+            type_lists += struct.pack("<I", len(params)) + struct.pack(
+                f"<{len(params)}H", *(type_index[p] for p in params))
+    string_data_off = type_lists_off + len(type_lists)
     string_offsets, string_data = [], b""
     for text in descriptors:
         string_offsets.append(string_data_off + len(string_data))
         string_data += uleb_bytes(len(text)) + text.encode() + b"\0"
     class_data_off = string_data_off + len(string_data)
-    head = bytes([0, 0, len(methods), 0])
+    head = bytes([0, 0, len(normalized), 0])
     base = class_data_off + len(head)  # then as long as uleb(code offset) grows with the code before it
     for _ in range(4):
         code_offsets, codes, entries = [], b"", b""
-        for index, (_, size) in enumerate(methods):
+        for index, (_, size, registers, ins, _, _) in enumerate(normalized):
             code_offsets.append(0 if size is None else base + len(codes))
             if size is not None:
-                codes += struct.pack("<4HII", 1, size + 1, 0, 0, 0, size) + b"\0\0" * size
+                codes += struct.pack("<4HII", registers, ins, 0, 0, 0, size) + b"\0\0" * size
         entries = b"".join(uleb_bytes(index - previous) + b"\x01" + uleb_bytes(offset)
                            for index, (previous, offset) in
                            enumerate(zip([0] + list(range(len(code_offsets) - 1)), code_offsets)))
@@ -207,14 +238,16 @@ def build_dex(methods, class_name="Lpersona/SizeTest;"):
     class_data = head + entries
     header = bytearray(0x70)
     header[:8] = b"dex\n035\0"
-    struct.pack_into("<12I", header, 56, len(descriptors), string_ids_off, 2, type_ids_off, 1, proto_off,
-                     0, 0, len(methods), method_ids_off, 1, class_def_off)
+    struct.pack_into("<12I", header, 56, len(descriptors), string_ids_off, len(types), type_ids_off, len(protos),
+                     proto_off, 0, 0, len(normalized), method_ids_off, 1, class_def_off)
     body = b"".join(struct.pack("<I", off) for off in string_offsets)
-    body += struct.pack("<2I", 0, 1)              # type ids: the class descriptor, then "V"
-    body += struct.pack("<3I", 1, 1, 0)           # proto: shorty "V", returns "V", no parameters
-    body += b"".join(struct.pack("<HHI", 0, 0, 2 + index) for index in range(len(methods)))
+    body += b"".join(struct.pack("<I", string_index[t]) for t in types)
+    body += b"".join(struct.pack("<3I", string_index["V"], type_index[returns], param_offsets.get(params, 0))
+                     for params, returns in protos)
+    body += b"".join(struct.pack("<HHI", 0, proto_index[(params, returns)], string_index[name])
+                     for name, _, _, _, params, returns in normalized)
     body += struct.pack("<8I", 0, 1, shrink.NO_INDEX, 0, shrink.NO_INDEX, 0, class_data_off, 0)
-    return bytes(header) + body + string_data + class_data + codes
+    return bytes(header) + body + type_lists + string_data + class_data + codes
 
 
 def uleb_bytes(value):
@@ -416,6 +449,128 @@ class MethodSizeTests(unittest.TestCase):
         path = Path(directory) / "list.txt"
         path.write_text("persona.A.c()V 10001\n")
         self.assertEqual(shrink.read_known(path)[0], {"persona.A.c()V": 10001})
+
+
+class MethodRegisterTests(unittest.TestCase):
+    def test_the_register_and_in_counts_come_from_the_code_items(self):
+        classes = shrink.read_dex(build_dex([
+            ("page", 8524, 258, 34, (("Landroidx/compose/runtime/GapComposer;", "I"), "Lkotlin/Unit;")),
+            ("small", 12, 8, 2),
+            ("abstract", None),
+        ]))
+        item = classes["persona.SizeTest"]
+        self.assertEqual(item.registers, {
+            ("page", "(Landroidx/compose/runtime/GapComposer;I)Lkotlin/Unit;"): (258, 34),
+            ("small", "()V"): (8, 2),
+        })
+
+    def test_methods_at_or_under_255_registers_pass_and_over_255_fail(self):
+        for registers, ins in ((1, 0), (254, 30), (255, 0), (255, 34)):
+            with self.subTest(registers=registers, ins=ins):
+                classes = shrink.read_dex(build_dex([("ok", 100, registers, ins)]))
+                self.assertEqual(shrink.method_register_problems(classes, {}), ([], []))
+        for registers, ins in ((256, 0), (256, 26), (258, 34), (328, 26)):
+            with self.subTest(registers=registers, ins=ins):
+                classes = shrink.read_dex(build_dex([("tooMany", 100, registers, ins)]))
+                failures, warnings = shrink.method_register_problems(classes, {})
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn(f"persona.SizeTest.tooMany()V: {registers} registers (ins={ins}), over the 255",
+                              failures[0])
+                self.assertEqual(warnings, [])
+
+    def test_r8_high_register_composable_under_compiled_limit_is_caught(self):
+        # Issue #19565: AssistantScreen$lambda$2 (8,524 code units, 258 registers, ins=34) and ChatPage (7,533 code
+        # units, 328 registers, ins=26) both stayed below COMPILED_LIMIT = 10,000, so method_size_problems passed while
+        # R8 truncated `$changed: I` at >= v256 in `and-int/lit8` onto v0/v1 and crashed ART with VerifyError.
+        assistant = shrink.read_dex(
+            build_dex([("AssistantScreen$lambda$2", 8524, 258, 34,
+                        (("Landroidx/compose/runtime/GapComposer;", "I"), "Lkotlin/Unit;"))],
+                      class_name="Lpersona/feature/assistant/AssistantScreenKt;"))
+        chat = shrink.read_dex(
+            build_dex([("ChatPage", 7533, 328, 26,
+                        (("Landroidx/compose/runtime/GapComposer;", "I"), "V"))],
+                      class_name="Lpersona/feature/chat/ChatScreenKt;"))
+        classes = {**assistant, **chat}
+        self.assertEqual(shrink.method_size_problems(classes, {}), ([], []))
+        failures, warnings = shrink.method_register_problems(classes, {})
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(failures), 2, failures)
+        self.assertIn("persona.feature.chat.ChatScreenKt.ChatPage(Landroidx/compose/runtime/GapComposer;I)V: "
+                      "328 registers (ins=26)", failures[0])
+        self.assertIn("persona.feature.assistant.AssistantScreenKt.AssistantScreen$lambda$2"
+                      "(Landroidx/compose/runtime/GapComposer;I)Lkotlin/Unit;: 258 registers (ins=34)", failures[1])
+
+    def test_persona_and_parameterized_methods_over_255_registers_cannot_be_exempted(self):
+        # App methods and any method with incoming register arguments (`ins > 0`, including instance methods' `this` or
+        # app methods R8 merged into a library class) must always fail, even if someone passes them in `known`.
+        app_key = "persona.feature.chat.ChatScreenKt.<clinit>()V"
+        merged_key = "androidx.compose.animation.TransformScopeImpl.merged(I)V"
+        instance_key = "org.example.Library.build()Ljava/util/Map;"
+        classes = {
+            "persona.feature.chat.ChatScreenKt": DexClass(registers={("<clinit>", "()V"): (260, 0)}),
+            "androidx.compose.animation.TransformScopeImpl": DexClass(registers={("merged", "(I)V"): (260, 2)}),
+            "org.example.Library": DexClass(registers={("build", "()Ljava/util/Map;"): (260, 1)}),
+        }
+        known = {app_key: 300, merged_key: 300, instance_key: 300}
+        failures, warnings = shrink.method_register_problems(classes, known)
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(failures), 3, failures)
+        self.assertTrue(any(app_key in f for f in failures), failures)
+        self.assertTrue(any(merged_key in f and "incoming parameters" in f for f in failures), failures)
+        self.assertTrue(any(instance_key in f and "incoming parameters" in f for f in failures), failures)
+
+    def test_listed_parameterless_library_initializers_may_only_shrink(self):
+        key = "org.intellij.markdown.html.entities.Entities.map5()Ljava/util/HashMap;"
+        method = ("map5", "()Ljava/util/HashMap;")
+        known = {key: 280}
+        listed = DexClass(registers={method: (280, 0)})
+        classes = {"org.intellij.markdown.html.entities.Entities": listed}
+        self.assertEqual(shrink.method_register_problems(classes, known), ([], [
+            f"{key}: 280 registers (ins=0), over the 255 8-bit DEX register limit, listed in "
+            "known_high_register_methods.txt (may only shrink)"]))
+        listed.registers[method] = (256, 0)
+        self.assertEqual(shrink.method_register_problems(classes, known), ([], [
+            f"{key}: 256 registers (ins=0), over the 255 8-bit DEX register limit, listed in "
+            "known_high_register_methods.txt (may only shrink)"]))
+        listed.registers[method] = (281, 0)
+        failures, _ = shrink.method_register_problems(classes, known)
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("281 registers (ins=0), grown past the 280 recorded", failures[0])
+        listed.registers[method] = (255, 0)
+        self.assertEqual(shrink.method_register_problems(classes, known), ([], [
+            f"{key}: now 255 registers, at or under the 255 8-bit DEX register limit, so it can leave "
+            "known_high_register_methods.txt (nothing fails)"]))
+        self.assertEqual(shrink.method_register_problems({}, known), ([], [
+            f"{key}: gone from the dex, so it can leave known_high_register_methods.txt (nothing fails)"]))
+
+    def test_register_list_rejects_app_methods_parameterized_methods_and_counts_under_limit(self):
+        directory = Path(tempfile.mkdtemp())
+        cases = (
+            ("persona.feature.chat.ChatScreenKt.<clinit>()V 260", "app method"),
+            ("org.example.Lib.build(I)V 260", "takes parameters"),
+            ("org.example.Lib.<clinit>()V 255", "not over the 255"),
+            ("org.example.Lib.<clinit>(not-a-descriptor)V 260", "not a dex descriptor"),
+            ("org.example.Lib.<clinit> 260", "expected `Class.method(descriptor) registers`"),
+        )
+        for line, expected in cases:
+            with self.subTest(line):
+                path = directory / "registers.txt"
+                path.write_text("org.example.Ok.<clinit>()V 260\n" + line + "\n")
+                with self.assertRaises(ValueError) as raised:
+                    shrink.read_known_registers(path)
+                message = str(raised.exception)
+                self.assertIn("registers.txt:2:", message)
+                self.assertIn(expected, message)
+        self.assertTrue(shrink.read_known_registers("/nonexistent")[1])
+
+    def test_the_shipped_register_list_holds_only_the_parameterless_library_tables(self):
+        known, notice = shrink.read_known_registers(shrink.KNOWN_HIGH_REGISTERS)
+        self.assertEqual(notice, "")
+        self.assertEqual(len(known), 9)
+        for key, count in known.items():
+            self.assertFalse(key.startswith("persona."), key)
+            self.assertIn("()", key)
+            self.assertGreater(count, shrink.REGISTER_LIMIT, key)
 
 
 if __name__ == "__main__":

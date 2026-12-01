@@ -20,6 +20,13 @@ when it grows past the size recorded there, and one between 9,000 and 10,000 onl
 before the limit. Methods are named by their whole signature, `Class.method(descriptor)`, so an overload is judged on
 its own size. A listed method now at or under the limit (or gone from the dex) is only noted, so the list shrinks to
 empty.
+
+Finally, it fails when any method exceeds 255 DEX registers (`registers_size > 255`), unless KNOWN_HIGH_REGISTERS lists
+it as an existing parameterless (`ins_size == 0`) library table initializer at or below its recorded register count.
+Narrow 8-bit DEX instructions such as `and-int/lit8` address only `v0..v255`; when a shrunk method exceeds 255 registers
+and places incoming parameters at `>= v256`, R8 (AGP 9.5.0) can emit `and-int/lit8` without moving the parameter into a
+low register first, truncating `reg & 0xff` onto `v0`/`v1` and causing ART `java.lang.VerifyError` at runtime (#19565).
+Any `persona.*` method or any method with `ins_size > 0` over 255 registers always fails.
 """
 from __future__ import annotations
 
@@ -78,6 +85,11 @@ NEAR_LIMIT = 9000
 # and a line whose method is now at or under the limit (or gone) is only noted, so the list shrinks to empty.
 # `Class.method(descriptor) size` per line, `#` starts a comment.
 KNOWN_OVERSIZED = Path(__file__).with_name("known_oversized_methods.txt")
+# Narrow 8-bit DEX instructions such as `and-int/lit8` address only v0..v255. Above 255 registers, incoming parameters
+# land at >= v256, where R8 (AGP 9.5.0) emits `and-int/lit8` without moving the parameter into a low register first and
+# truncates `reg & 0xff` onto v0/v1, causing ART `java.lang.VerifyError` at runtime (#19565).
+REGISTER_LIMIT = 255
+KNOWN_HIGH_REGISTERS = Path(__file__).with_name("known_high_register_methods.txt")
 # One `Class.method(descriptor) size` per line, the descriptor carrying its return type (`()V`); a name without a
 # descriptor, a bare class name or a descriptor no dex method can have would never match and is rejected.
 # A class descriptor is slash-separated, non-empty SimpleNames. Dex permits ASCII letters, digits, `$`, `-`, `_`;
@@ -92,13 +104,15 @@ KNOWN_LINE = re.compile(r"^(\S+\.\S+)\.([^\s.()]+)\((\S*)\)(\S+)\s+(\d+)$")
 
 class DexClass:
     """What the checks need of one class: supertypes, access flags, methods as (name, descriptor), annotation types,
-    and the code size in 16-bit units of the methods that have code."""
+    and the code size (16-bit units) and `(registers_size, ins_size)` counts of the methods that have code."""
 
-    def __init__(self, superclass=None, interfaces=(), access=0, methods=None, annotations=None, sizes=None):
+    def __init__(self, superclass=None, interfaces=(), access=0, methods=None, annotations=None, sizes=None,
+                 registers=None):
         self.superclass, self.interfaces, self.access = superclass, tuple(interfaces), access
         self.methods = set(methods or ())
         self.annotations = set(annotations or ())
         self.sizes = dict(sizes or {})
+        self.registers = dict(registers or {})
 
 
 def uleb(data, offset):
@@ -175,6 +189,8 @@ def read_dex(data):
                     item.methods.add(key)
                     if code:
                         # code_item: 4 u2 (registers, ins, outs, tries), u4 debug info, u4 insns_size (16-bit units).
+                        registers_size, ins_size = struct.unpack_from("<HH", data, code)
+                        item.registers[key] = (registers_size, ins_size)
                         item.sizes[key] = struct.unpack_from("<I", data, code + 12)[0]
         classes[type_name(index)] = item
     return classes
@@ -344,6 +360,77 @@ def method_size_problems(classes, known=None, list_name=KNOWN_OVERSIZED.name):
     return failures, warnings
 
 
+def read_known_registers(path):
+    """`Class.method(descriptor) registers` lines of parameterless library methods over REGISTER_LIMIT, and a notice
+    when the file is missing. App (`persona.*`) methods and methods with parameter descriptors are rejected outright."""
+    if not Path(path).exists():
+        return {}, f"{Path(path).name} is missing, so no method may pass the {REGISTER_LIMIT}-register limit"
+    known = {}
+    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        match = KNOWN_LINE.match(line)
+        if not match:
+            raise ValueError(f"{Path(path).name}:{number}: expected `Class.method(descriptor) registers`, got {line!r}")
+        owner, method, parameters, returns, count = match[1], match[2], match[3], match[4], int(match[5])
+        if not re.fullmatch(FIELD_DESCRIPTOR + "*", parameters) or not re.fullmatch(RETURN_DESCRIPTOR, returns):
+            raise ValueError(f"{Path(path).name}:{number}: {parameters!r} -> {returns!r} is not a dex descriptor "
+                             f"(`Class.method(descriptor) return registers`), got {line!r}")
+        signature = f"{owner}.{method}({parameters}){returns}"
+        if owner.startswith("persona."):
+            raise ValueError(f"{Path(path).name}:{number}: app method {signature} may not exceed {REGISTER_LIMIT} "
+                             "registers: split it")
+        if parameters:
+            raise ValueError(f"{Path(path).name}:{number}: {signature} takes parameters, so high registers place "
+                             "incoming arguments at >= v256: only parameterless library initializers may be listed")
+        if count <= REGISTER_LIMIT:
+            raise ValueError(f"{Path(path).name}:{number}: {count} is not over the {REGISTER_LIMIT} 8-bit DEX register "
+                             "limit, so the method was never over the limit: remove it")
+        known[signature] = count
+    return known, ""
+
+
+def method_register_problems(classes, known=None, list_name=KNOWN_HIGH_REGISTERS.name):
+    """Every method over REGISTER_LIMIT (255), as (failures, warnings).
+
+    Every class in the dex counts because R8 merges classes across packages. Any `persona.*` method or any method with
+    incoming register arguments (`ins_size > 0`, where parameters sit at `v(registers - ins)..v(registers - 1)` and land
+    at `>= v256`) fails unconditionally: R8's narrow 8-bit instructions (`and-int/lit8`) truncate `>= v256` incoming int
+    parameters modulo 256 onto low reference registers, causing ART VerifyError (#19565). Parameterless library table
+    initializers (`ins_size == 0`) listed in `known` warn while at or below their recorded count and fail if they grow."""
+    known = dict(known or {})
+    registers = {}
+    for name, item in classes.items():
+        for (method, descriptor), pair in item.registers.items():
+            registers[f"{name}.{method}{descriptor}"] = pair
+    failures, warnings = [], []
+    for key, (count, ins) in sorted(registers.items(), key=lambda pair: (-pair[1][0], pair[0])):
+        if count > REGISTER_LIMIT:
+            if key.startswith("persona."):
+                failures.append(f"{key}: {count} registers (ins={ins}), over the {REGISTER_LIMIT} 8-bit DEX register "
+                                "limit (split it so R8 cannot truncate >= v256 registers)")
+            elif ins > 0:
+                failures.append(f"{key}: {count} registers (ins={ins}), over the {REGISTER_LIMIT} 8-bit DEX register "
+                                "limit with incoming parameters at >= v256 (split it)")
+            elif key not in known:
+                failures.append(f"{key}: {count} registers (ins={ins}), over the {REGISTER_LIMIT} 8-bit DEX register "
+                                "limit (split it, or list a parameterless library initializer)")
+            elif count > known[key]:
+                failures.append(f"{key}: {count} registers (ins={ins}), grown past the {known[key]} recorded in "
+                                f"{list_name} (a listed method may only shrink)")
+            else:
+                warnings.append(f"{key}: {count} registers (ins={ins}), over the {REGISTER_LIMIT} 8-bit DEX register "
+                                f"limit, listed in {list_name} (may only shrink)")
+    for key in sorted(known):
+        if key not in registers:
+            warnings.append(f"{key}: gone from the dex, so it can leave {list_name} (nothing fails)")
+        elif registers[key][0] <= REGISTER_LIMIT:
+            warnings.append(f"{key}: now {registers[key][0]} registers, at or under the {REGISTER_LIMIT} 8-bit DEX "
+                            f"register limit, so it can leave {list_name} (nothing fails)")
+    return failures, warnings
+
+
 def problems(classes, manifest, missing_rules="", seeds=None, usage=""):
     """Everything reached by name that R8 removed or renamed. seeds and usage are R8's seeds.txt and usage.txt (None:
     no R8 output, an unshrunk APK)."""
@@ -405,6 +492,9 @@ def main(argv=None):
     parser.add_argument("--build-tools", help="Android build-tools directory holding aapt2")
     parser.add_argument("--known-oversized", type=Path,
                         help=f"methods over the limit that may only shrink (default: {KNOWN_OVERSIZED.name})")
+    parser.add_argument("--known-high-registers", type=Path,
+                        help=f"parameterless library methods over {REGISTER_LIMIT} registers that may only shrink "
+                             f"(default: {KNOWN_HIGH_REGISTERS.name})")
     args = parser.parse_args(argv)
     if not (args.mapping / "usage.txt").exists():
         # isMinifyEnabled = false, a deliberate rollback (test_check_android_shrink.py pins true): nothing was removed,
@@ -425,10 +515,17 @@ def main(argv=None):
     known, notice = read_known(args.known_oversized or KNOWN_OVERSIZED)
     failures, warnings = method_size_problems(classes, known, (args.known_oversized or KNOWN_OVERSIZED).name)
     found += failures
+    known_registers_path = args.known_high_registers or KNOWN_HIGH_REGISTERS
+    known_registers, registers_notice = read_known_registers(known_registers_path)
+    register_failures, register_warnings = method_register_problems(
+        classes, known_registers, known_registers_path.name)
+    found += register_failures
+    warnings += register_warnings
     for line in found:
         print("check_android_shrink: " + line, file=sys.stderr)
-    if notice:
-        print("check_android_shrink: " + notice)
+    for item in (notice, registers_notice):
+        if item:
+            print("check_android_shrink: " + item)
     for line in warnings:
         print("check_android_shrink: warning: " + line)
     print(f"check_android_shrink: {'FAIL' if found else 'PASS'} {args.apk.name}")
