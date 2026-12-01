@@ -1,0 +1,1413 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "herdr_three_level_scope_live",
+      "input": {
+        "persisted": [],
+        "sessions": [
+          {
+            "machine_id": "devbox",
+            "session_id": "offline-1",
+            "title": "Archived investigation",
+            "status": "offline",
+            "state": "offline",
+            "cwd": "/repo/old",
+            "agent": "codex",
+            "model": "codex/gpt-6.2-astra",
+            "last_text": "Finished old investigation",
+            "updated_at": "2026-11-28T10:00:00Z"
+          },
+          {
+            "machine_id": "devbox",
+            "session_id": "lead-1",
+            "title": "Lead refactor plan",
+            "status": "idle",
+            "state": "idle",
+            "cwd": "/repo/app",
+            "space_name": "app",
+            "branch": "main",
+            "agent": "claude",
+            "model": "group/auto-claude-opus-5-5",
+            "context_tokens": 160000,
+            "context_window": 200000,
+            "updated_at": "2026-12-01T08:00:00Z"
+          },
+          {
+            "machine_id": "devbox",
+            "session_id": "worker-1",
+            "title": "Build gateway config",
+            "agent_name": "build-gw-config",
+            "host": "herdr-core",
+            "status": "working",
+            "state": "working",
+            "activity": "Running tests",
+            "cwd": "/wt/gw-config",
+            "agent": "claude",
+            "parent_agent_id": "lead-1",
+            "folded_under": "lead-1",
+            "folded_as": "side",
+            "updated_at": "2026-12-01T08:20:00Z"
+          },
+          {
+            "machine_id": "devbox",
+            "session_id": "review-1",
+            "title": "Review gateway config",
+            "agent_name": "review-gwconfig",
+            "host": "herdr-core",
+            "status": "unread",
+            "state": "unread",
+            "last_text": "**LGTM** with 1 nit",
+            "cwd": "/wt/gw-config",
+            "agent": "codex",
+            "parent_agent_id": "worker-1",
+            "folded_under": "lead-1",
+            "folded_as": "side",
+            "updated_at": "2026-12-01T08:15:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "unread-solo",
+            "title": "Needs review reply",
+            "status": "unread",
+            "state": "unread",
+            "cwd": "/repo/notes",
+            "space_name": "notes",
+            "last_text": "Ready for confirmation",
+            "updated_at": "2026-12-01T08:10:00Z"
+          }
+        ],
+        "query": {
+          "scope": "live"
+        }
+      },
+      "expected": {
+        "trees": [
+          {
+            "node": {
+              "machine_id": "devbox",
+              "session_id": "lead-1",
+              "root_machine_id": "devbox",
+              "root_session_id": "lead-1",
+              "depth": 0,
+              "kind": "session",
+              "title": "Lead refactor plan",
+              "state": "waiting",
+              "workspace": {
+                "mode": "shared_ro",
+                "path": "/repo/app",
+                "branch": "main"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "updated_at": "2026-12-01T08:00:00Z",
+              "created_at": "2026-12-01T08:00:00Z"
+            },
+            "rollup": {
+              "total": 3,
+              "active": 1,
+              "waiting": 1,
+              "needs_you": 1,
+              "working": 1,
+              "unread": 1,
+              "idle": 1,
+              "attention": 1,
+              "max_depth": 2
+            },
+            "projection": {
+              "own_status": "idle",
+              "status": "working",
+              "bucket": "running",
+              "kanban_column": "waiting",
+              "sort_rank": 2,
+              "sort_at": "2026-12-01T08:20:00Z",
+              "auto_expand": true,
+              "live": true,
+              "views": [
+                "active",
+                "trees",
+                "all"
+              ],
+              "title": "Lead refactor plan",
+              "project_label": "app",
+              "full_path": "/repo/app",
+              "branch": "main",
+              "agent": "claude",
+              "model": "claude-opus-5-5",
+              "raw_model": "group/auto-claude-opus-5-5",
+              "context_pct": 80
+            },
+            "children": [
+              {
+                "node": {
+                  "machine_id": "devbox",
+                  "session_id": "worker-1",
+                  "parent_machine_id": "devbox",
+                  "parent_session_id": "lead-1",
+                  "root_machine_id": "devbox",
+                  "root_session_id": "lead-1",
+                  "depth": 1,
+                  "kind": "session",
+                  "title": "Build gateway config",
+                  "state": "active",
+                  "workspace": {
+                    "mode": "shared_ro",
+                    "path": "/wt/gw-config"
+                  },
+                  "policy": {
+                    "max_depth": 3,
+                    "max_active_children": 4,
+                    "max_tree_active": 12,
+                    "allow_write": true
+                  },
+                  "updated_at": "2026-12-01T08:20:00Z",
+                  "created_at": "2026-12-01T08:20:00Z"
+                },
+                "rollup": {
+                  "total": 2,
+                  "active": 1,
+                  "needs_you": 1,
+                  "working": 1,
+                  "unread": 1,
+                  "attention": 1,
+                  "max_depth": 2
+                },
+                "projection": {
+                  "own_status": "working",
+                  "status": "working",
+                  "bucket": "running",
+                  "kanban_column": "active",
+                  "sort_rank": 2,
+                  "sort_at": "2026-12-01T08:20:00Z",
+                  "auto_expand": true,
+                  "live": true,
+                  "views": [
+                    "active",
+                    "trees",
+                    "all"
+                  ],
+                  "title": "Build gateway config",
+                  "activity": "Running tests",
+                  "worker_name": "build-gw-config",
+                  "project_label": "gw-config",
+                  "full_path": "/wt/gw-config",
+                  "agent": "claude",
+                  "host": "herdr-core"
+                },
+                "children": [
+                  {
+                    "node": {
+                      "machine_id": "devbox",
+                      "session_id": "review-1",
+                      "parent_machine_id": "devbox",
+                      "parent_session_id": "worker-1",
+                      "root_machine_id": "devbox",
+                      "root_session_id": "lead-1",
+                      "depth": 2,
+                      "kind": "session",
+                      "title": "Review gateway config",
+                      "state": "needs_you",
+                      "workspace": {
+                        "mode": "shared_ro",
+                        "path": "/wt/gw-config"
+                      },
+                      "policy": {
+                        "max_depth": 3,
+                        "max_active_children": 4,
+                        "max_tree_active": 12,
+                        "allow_write": true
+                      },
+                      "updated_at": "2026-12-01T08:15:00Z",
+                      "created_at": "2026-12-01T08:15:00Z"
+                    },
+                    "rollup": {
+                      "total": 1,
+                      "needs_you": 1,
+                      "unread": 1,
+                      "attention": 1,
+                      "max_depth": 2
+                    },
+                    "projection": {
+                      "own_status": "unread",
+                      "status": "unread",
+                      "bucket": "attention",
+                      "kanban_column": "in_review",
+                      "sort_rank": 3,
+                      "sort_at": "2026-12-01T08:15:00Z",
+                      "live": true,
+                      "views": [
+                        "active",
+                        "attention",
+                        "all"
+                      ],
+                      "title": "Review gateway config",
+                      "preview": "LGTM with 1 nit",
+                      "worker_name": "review-gwconfig",
+                      "project_label": "gw-config",
+                      "full_path": "/wt/gw-config",
+                      "agent": "codex",
+                      "host": "herdr-core",
+                      "unread": true
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "node": {
+              "machine_id": "local",
+              "session_id": "unread-solo",
+              "root_machine_id": "local",
+              "root_session_id": "unread-solo",
+              "depth": 0,
+              "kind": "session",
+              "title": "Needs review reply",
+              "state": "needs_you",
+              "workspace": {
+                "mode": "shared_ro",
+                "path": "/repo/notes"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "updated_at": "2026-12-01T08:10:00Z",
+              "created_at": "2026-12-01T08:10:00Z"
+            },
+            "rollup": {
+              "total": 1,
+              "needs_you": 1,
+              "unread": 1,
+              "attention": 1
+            },
+            "projection": {
+              "own_status": "unread",
+              "status": "unread",
+              "bucket": "attention",
+              "kanban_column": "in_review",
+              "sort_rank": 3,
+              "sort_at": "2026-12-01T08:10:00Z",
+              "live": true,
+              "views": [
+                "active",
+                "attention",
+                "all"
+              ],
+              "title": "Needs review reply",
+              "preview": "Ready for confirmation",
+              "project_label": "notes",
+              "full_path": "/repo/notes",
+              "unread": true
+            }
+          }
+        ],
+        "counts": {
+          "total": 3,
+          "active": 2,
+          "running": 1,
+          "attention": 1,
+          "needs_you": 0,
+          "unread": 1,
+          "trees": 1,
+          "history": 1
+        }
+      }
+    },
+    {
+      "name": "subagent_cross_machine_and_urgency_order_scope_all",
+      "input": {
+        "persisted": [],
+        "sessions": [
+          {
+            "machine_id": "devbox",
+            "session_id": "offline-1",
+            "title": "Old run",
+            "status": "offline",
+            "state": "offline",
+            "updated_at": "2026-11-28T10:00:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "cross-root",
+            "title": "Coordinator",
+            "status": "idle",
+            "state": "idle",
+            "updated_at": "2026-12-01T08:05:00Z"
+          },
+          {
+            "machine_id": "worker-box",
+            "session_id": "cross-child",
+            "title": "Remote subagent",
+            "status": "blocked",
+            "state": "needs_you",
+            "parent_machine_id": "local",
+            "parent_session_id": "cross-root",
+            "is_subagent": true,
+            "asks": "Approve migration?",
+            "updated_at": "2026-12-01T08:25:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "thread-child",
+            "title": "Thread subagent",
+            "status": "working",
+            "state": "working",
+            "parent_thread_id": "cross-root",
+            "updated_at": "2026-12-01T08:20:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "err-solo",
+            "title": "Failed deploy",
+            "status": "idle",
+            "state": "idle",
+            "turn_error": "API 503 upstream",
+            "updated_at": "2026-12-01T08:12:00Z"
+          }
+        ],
+        "query": {
+          "scope": "all"
+        }
+      },
+      "expected": {
+        "trees": [
+          {
+            "node": {
+              "machine_id": "local",
+              "session_id": "cross-root",
+              "root_machine_id": "local",
+              "root_session_id": "cross-root",
+              "depth": 0,
+              "kind": "session",
+              "title": "Coordinator",
+              "state": "waiting",
+              "workspace": {
+                "mode": "shared_ro"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "updated_at": "2026-12-01T08:05:00Z",
+              "created_at": "2026-12-01T08:05:00Z"
+            },
+            "rollup": {
+              "total": 3,
+              "active": 1,
+              "waiting": 1,
+              "needs_you": 1,
+              "working": 1,
+              "idle": 1,
+              "attention": 1,
+              "max_depth": 1
+            },
+            "projection": {
+              "own_status": "idle",
+              "status": "needs_you",
+              "bucket": "attention",
+              "kanban_column": "waiting",
+              "sort_rank": 0,
+              "sort_at": "2026-12-01T08:25:00Z",
+              "auto_expand": true,
+              "live": true,
+              "views": [
+                "active",
+                "attention",
+                "trees",
+                "all"
+              ],
+              "title": "Coordinator"
+            },
+            "children": [
+              {
+                "node": {
+                  "machine_id": "worker-box",
+                  "session_id": "cross-child",
+                  "parent_machine_id": "local",
+                  "parent_session_id": "cross-root",
+                  "root_machine_id": "local",
+                  "root_session_id": "cross-root",
+                  "depth": 1,
+                  "kind": "session",
+                  "title": "Remote subagent",
+                  "state": "needs_you",
+                  "workspace": {
+                    "mode": "shared_ro"
+                  },
+                  "policy": {
+                    "max_depth": 3,
+                    "max_active_children": 4,
+                    "max_tree_active": 12,
+                    "allow_write": true
+                  },
+                  "updated_at": "2026-12-01T08:25:00Z",
+                  "created_at": "2026-12-01T08:25:00Z"
+                },
+                "rollup": {
+                  "total": 1,
+                  "needs_you": 1,
+                  "attention": 1,
+                  "max_depth": 1
+                },
+                "projection": {
+                  "own_status": "needs_you",
+                  "status": "needs_you",
+                  "bucket": "attention",
+                  "kanban_column": "in_review",
+                  "sort_rank": 0,
+                  "sort_at": "2026-12-01T08:25:00Z",
+                  "live": true,
+                  "views": [
+                    "active",
+                    "attention",
+                    "all"
+                  ],
+                  "title": "Remote subagent",
+                  "preview": "Approve migration?",
+                  "needs_you": true
+                }
+              },
+              {
+                "node": {
+                  "machine_id": "local",
+                  "session_id": "thread-child",
+                  "parent_machine_id": "local",
+                  "parent_session_id": "cross-root",
+                  "root_machine_id": "local",
+                  "root_session_id": "cross-root",
+                  "depth": 1,
+                  "kind": "session",
+                  "title": "Thread subagent",
+                  "state": "active",
+                  "workspace": {
+                    "mode": "shared_ro"
+                  },
+                  "policy": {
+                    "max_depth": 3,
+                    "max_active_children": 4,
+                    "max_tree_active": 12,
+                    "allow_write": true
+                  },
+                  "updated_at": "2026-12-01T08:20:00Z",
+                  "created_at": "2026-12-01T08:20:00Z"
+                },
+                "rollup": {
+                  "total": 1,
+                  "active": 1,
+                  "working": 1,
+                  "max_depth": 1
+                },
+                "projection": {
+                  "own_status": "working",
+                  "status": "working",
+                  "bucket": "running",
+                  "kanban_column": "active",
+                  "sort_rank": 2,
+                  "sort_at": "2026-12-01T08:20:00Z",
+                  "live": true,
+                  "views": [
+                    "active",
+                    "all"
+                  ],
+                  "title": "Thread subagent"
+                }
+              }
+            ]
+          },
+          {
+            "node": {
+              "machine_id": "local",
+              "session_id": "err-solo",
+              "root_machine_id": "local",
+              "root_session_id": "err-solo",
+              "depth": 0,
+              "kind": "session",
+              "title": "Failed deploy",
+              "state": "failed",
+              "workspace": {
+                "mode": "shared_ro"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "updated_at": "2026-12-01T08:12:00Z",
+              "created_at": "2026-12-01T08:12:00Z"
+            },
+            "rollup": {
+              "total": 1,
+              "error": 1,
+              "attention": 1,
+              "failed": 1
+            },
+            "projection": {
+              "own_status": "error",
+              "status": "error",
+              "bucket": "attention",
+              "kanban_column": "done",
+              "sort_rank": 1,
+              "sort_at": "2026-12-01T08:12:00Z",
+              "live": true,
+              "views": [
+                "active",
+                "attention",
+                "all"
+              ],
+              "title": "Failed deploy",
+              "preview": "API 503 upstream",
+              "has_error": true
+            }
+          },
+          {
+            "node": {
+              "machine_id": "devbox",
+              "session_id": "offline-1",
+              "root_machine_id": "devbox",
+              "root_session_id": "offline-1",
+              "depth": 0,
+              "kind": "session",
+              "title": "Old run",
+              "state": "completed",
+              "workspace": {
+                "mode": "shared_ro"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "updated_at": "2026-11-28T10:00:00Z",
+              "created_at": "2026-11-28T10:00:00Z"
+            },
+            "rollup": {
+              "total": 1,
+              "completed": 1,
+              "offline": 1
+            },
+            "projection": {
+              "own_status": "offline",
+              "status": "offline",
+              "bucket": "history",
+              "kanban_column": "done",
+              "sort_rank": 5,
+              "sort_at": "2026-11-28T10:00:00Z",
+              "views": [
+                "all"
+              ],
+              "title": "Old run"
+            }
+          }
+        ],
+        "counts": {
+          "total": 3,
+          "active": 2,
+          "running": 0,
+          "attention": 2,
+          "needs_you": 1,
+          "unread": 0,
+          "trees": 1,
+          "history": 1
+        }
+      }
+    },
+    {
+      "name": "persisted_project_kanban_directories_and_work_locations",
+      "input": {
+        "persisted": [
+          {
+            "machine_id": "macbook",
+            "session_id": "root-1",
+            "root_machine_id": "macbook",
+            "root_session_id": "root-1",
+            "depth": 0,
+            "kind": "project",
+            "title": "Root Project",
+            "directories": [
+              {
+                "machine_id": "macbook",
+                "path": "/repo/main",
+                "role": "primary",
+                "label": "Main"
+              },
+              {
+                "machine_id": "macbook",
+                "path": "/repo/docs",
+                "role": "secondary",
+                "label": "Docs"
+              }
+            ],
+            "default_pool": "coding-pool",
+            "state": "active",
+            "workspace": {
+              "mode": "shared_ro",
+              "path": "/repo/main"
+            },
+            "policy": {
+              "max_depth": 3,
+              "max_active_children": 4,
+              "max_tree_active": 12,
+              "allow_write": true
+            },
+            "updated_at": "2026-12-01T08:00:00Z"
+          },
+          {
+            "machine_id": "macbook",
+            "session_id": "issue-1",
+            "parent_machine_id": "macbook",
+            "parent_session_id": "root-1",
+            "root_machine_id": "macbook",
+            "root_session_id": "root-1",
+            "depth": 1,
+            "kind": "issue",
+            "title": "Docs Issue",
+            "todo_id": "todo_42",
+            "state": "needs_you",
+            "workspace": {
+              "mode": "shared_ro",
+              "path": "/repo/docs/guide"
+            },
+            "policy": {
+              "max_depth": 3,
+              "max_active_children": 4,
+              "max_tree_active": 12,
+              "allow_write": true
+            },
+            "updated_at": "2026-12-01T08:05:00Z"
+          },
+          {
+            "machine_id": "macbook",
+            "session_id": "worker-wt",
+            "parent_machine_id": "macbook",
+            "parent_session_id": "issue-1",
+            "root_machine_id": "macbook",
+            "root_session_id": "root-1",
+            "depth": 2,
+            "kind": "session",
+            "title": "Worktree Worker",
+            "state": "completed",
+            "workspace": {
+              "mode": "isolated_worktree",
+              "path": "/tmp/wt-1",
+              "base_cwd": "/repo/main"
+            },
+            "policy": {
+              "max_depth": 3,
+              "max_active_children": 4,
+              "max_tree_active": 12,
+              "allow_write": true
+            },
+            "updated_at": "2026-12-01T08:02:00Z"
+          },
+          {
+            "machine_id": "macbook",
+            "session_id": "worker-none",
+            "parent_machine_id": "macbook",
+            "parent_session_id": "root-1",
+            "root_machine_id": "macbook",
+            "root_session_id": "root-1",
+            "depth": 1,
+            "kind": "session",
+            "title": "No Dir Worker",
+            "state": "waiting",
+            "workspace": {
+              "mode": "shared_ro"
+            },
+            "policy": {
+              "max_depth": 3,
+              "max_active_children": 4,
+              "max_tree_active": 12,
+              "allow_write": true
+            },
+            "updated_at": "2026-12-01T08:03:00Z"
+          },
+          {
+            "machine_id": "macbook",
+            "session_id": "worker-custom",
+            "parent_machine_id": "macbook",
+            "parent_session_id": "root-1",
+            "root_machine_id": "macbook",
+            "root_session_id": "root-1",
+            "depth": 1,
+            "kind": "session",
+            "title": "Custom Dir Worker",
+            "state": "canceled",
+            "workspace": {
+              "mode": "shared_ro",
+              "path": "/other/scratch"
+            },
+            "policy": {
+              "max_depth": 3,
+              "max_active_children": 4,
+              "max_tree_active": 12,
+              "allow_write": true
+            },
+            "updated_at": "2026-12-01T08:01:00Z"
+          }
+        ],
+        "sessions": [],
+        "query": {
+          "scope": "trees"
+        }
+      },
+      "expected": {
+        "trees": [
+          {
+            "node": {
+              "machine_id": "macbook",
+              "session_id": "root-1",
+              "root_machine_id": "macbook",
+              "root_session_id": "root-1",
+              "depth": 0,
+              "kind": "project",
+              "title": "Root Project",
+              "directories": [
+                {
+                  "machine_id": "macbook",
+                  "path": "/repo/main",
+                  "role": "primary",
+                  "label": "Main"
+                },
+                {
+                  "machine_id": "macbook",
+                  "path": "/repo/docs",
+                  "role": "secondary",
+                  "label": "Docs"
+                }
+              ],
+              "default_pool": "coding-pool",
+              "state": "active",
+              "workspace": {
+                "mode": "shared_ro",
+                "path": "/repo/main"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "updated_at": "2026-12-01T08:00:00Z"
+            },
+            "rollup": {
+              "total": 5,
+              "active": 1,
+              "waiting": 1,
+              "needs_you": 1,
+              "completed": 1,
+              "canceled": 1,
+              "working": 1,
+              "idle": 1,
+              "offline": 2,
+              "attention": 1,
+              "isolated_worktrees": 1,
+              "max_depth": 2,
+              "issues": 1,
+              "projects": 1
+            },
+            "projection": {
+              "own_status": "working",
+              "status": "needs_you",
+              "bucket": "attention",
+              "kanban_column": "active",
+              "sort_rank": 0,
+              "sort_at": "2026-12-01T08:05:00Z",
+              "auto_expand": true,
+              "live": true,
+              "persisted": true,
+              "views": [
+                "active",
+                "attention",
+                "trees",
+                "all"
+              ],
+              "title": "Root Project",
+              "project_label": "main",
+              "full_path": "/repo/main",
+              "effective_directories": [
+                {
+                  "machine_id": "macbook",
+                  "path": "/repo/main",
+                  "role": "primary",
+                  "label": "Main"
+                },
+                {
+                  "machine_id": "macbook",
+                  "path": "/repo/docs",
+                  "role": "secondary",
+                  "label": "Docs"
+                }
+              ],
+              "effective_default_pool": "coding-pool",
+              "directory_owner": "session:macbook/root-1",
+              "work_location": {
+                "kind": "primary",
+                "label": "Main",
+                "path": "/repo/main",
+                "directory_path": "/repo/main"
+              }
+            },
+            "children": [
+              {
+                "node": {
+                  "machine_id": "macbook",
+                  "session_id": "issue-1",
+                  "parent_machine_id": "macbook",
+                  "parent_session_id": "root-1",
+                  "root_machine_id": "macbook",
+                  "root_session_id": "root-1",
+                  "depth": 1,
+                  "kind": "issue",
+                  "title": "Docs Issue",
+                  "todo_id": "todo_42",
+                  "state": "needs_you",
+                  "workspace": {
+                    "mode": "shared_ro",
+                    "path": "/repo/docs/guide"
+                  },
+                  "policy": {
+                    "max_depth": 3,
+                    "max_active_children": 4,
+                    "max_tree_active": 12,
+                    "allow_write": true
+                  },
+                  "updated_at": "2026-12-01T08:05:00Z"
+                },
+                "rollup": {
+                  "total": 2,
+                  "needs_you": 1,
+                  "completed": 1,
+                  "offline": 1,
+                  "attention": 1,
+                  "isolated_worktrees": 1,
+                  "max_depth": 2,
+                  "issues": 1
+                },
+                "projection": {
+                  "own_status": "needs_you",
+                  "status": "needs_you",
+                  "bucket": "attention",
+                  "kanban_column": "in_review",
+                  "sort_rank": 0,
+                  "sort_at": "2026-12-01T08:05:00Z",
+                  "live": true,
+                  "persisted": true,
+                  "views": [
+                    "active",
+                    "attention",
+                    "trees",
+                    "all"
+                  ],
+                  "title": "Docs Issue",
+                  "project_label": "guide",
+                  "full_path": "/repo/docs/guide",
+                  "needs_you": true,
+                  "effective_directories": [
+                    {
+                      "machine_id": "macbook",
+                      "path": "/repo/main",
+                      "role": "primary",
+                      "label": "Main"
+                    },
+                    {
+                      "machine_id": "macbook",
+                      "path": "/repo/docs",
+                      "role": "secondary",
+                      "label": "Docs"
+                    }
+                  ],
+                  "effective_default_pool": "coding-pool",
+                  "directory_owner": "session:macbook/root-1",
+                  "work_location": {
+                    "kind": "secondary",
+                    "label": "Docs",
+                    "path": "/repo/docs/guide",
+                    "directory_path": "/repo/docs"
+                  }
+                },
+                "children": [
+                  {
+                    "node": {
+                      "machine_id": "macbook",
+                      "session_id": "worker-wt",
+                      "parent_machine_id": "macbook",
+                      "parent_session_id": "issue-1",
+                      "root_machine_id": "macbook",
+                      "root_session_id": "root-1",
+                      "depth": 2,
+                      "kind": "session",
+                      "title": "Worktree Worker",
+                      "state": "completed",
+                      "workspace": {
+                        "mode": "isolated_worktree",
+                        "path": "/tmp/wt-1",
+                        "base_cwd": "/repo/main"
+                      },
+                      "policy": {
+                        "max_depth": 3,
+                        "max_active_children": 4,
+                        "max_tree_active": 12,
+                        "allow_write": true
+                      },
+                      "updated_at": "2026-12-01T08:02:00Z"
+                    },
+                    "rollup": {
+                      "total": 1,
+                      "completed": 1,
+                      "offline": 1,
+                      "isolated_worktrees": 1,
+                      "max_depth": 2
+                    },
+                    "projection": {
+                      "own_status": "offline",
+                      "status": "offline",
+                      "bucket": "history",
+                      "kanban_column": "done",
+                      "sort_rank": 5,
+                      "sort_at": "2026-12-01T08:02:00Z",
+                      "persisted": true,
+                      "views": [
+                        "trees",
+                        "all"
+                      ],
+                      "title": "Worktree Worker",
+                      "project_label": "wt-1",
+                      "full_path": "/tmp/wt-1",
+                      "effective_directories": [
+                        {
+                          "machine_id": "macbook",
+                          "path": "/repo/main",
+                          "role": "primary",
+                          "label": "Main"
+                        },
+                        {
+                          "machine_id": "macbook",
+                          "path": "/repo/docs",
+                          "role": "secondary",
+                          "label": "Docs"
+                        }
+                      ],
+                      "effective_default_pool": "coding-pool",
+                      "directory_owner": "session:macbook/root-1",
+                      "work_location": {
+                        "kind": "primary",
+                        "label": "Main",
+                        "path": "/tmp/wt-1",
+                        "directory_path": "/repo/main"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "node": {
+                  "machine_id": "macbook",
+                  "session_id": "worker-none",
+                  "parent_machine_id": "macbook",
+                  "parent_session_id": "root-1",
+                  "root_machine_id": "macbook",
+                  "root_session_id": "root-1",
+                  "depth": 1,
+                  "kind": "session",
+                  "title": "No Dir Worker",
+                  "state": "waiting",
+                  "workspace": {
+                    "mode": "shared_ro"
+                  },
+                  "policy": {
+                    "max_depth": 3,
+                    "max_active_children": 4,
+                    "max_tree_active": 12,
+                    "allow_write": true
+                  },
+                  "updated_at": "2026-12-01T08:03:00Z"
+                },
+                "rollup": {
+                  "total": 1,
+                  "waiting": 1,
+                  "idle": 1,
+                  "max_depth": 1
+                },
+                "projection": {
+                  "own_status": "idle",
+                  "status": "idle",
+                  "bucket": "idle",
+                  "kanban_column": "waiting",
+                  "sort_rank": 4,
+                  "sort_at": "2026-12-01T08:03:00Z",
+                  "live": true,
+                  "persisted": true,
+                  "views": [
+                    "active",
+                    "trees",
+                    "all"
+                  ],
+                  "title": "No Dir Worker",
+                  "effective_directories": [
+                    {
+                      "machine_id": "macbook",
+                      "path": "/repo/main",
+                      "role": "primary",
+                      "label": "Main"
+                    },
+                    {
+                      "machine_id": "macbook",
+                      "path": "/repo/docs",
+                      "role": "secondary",
+                      "label": "Docs"
+                    }
+                  ],
+                  "effective_default_pool": "coding-pool",
+                  "directory_owner": "session:macbook/root-1",
+                  "work_location": {
+                    "kind": "none"
+                  }
+                }
+              },
+              {
+                "node": {
+                  "machine_id": "macbook",
+                  "session_id": "worker-custom",
+                  "parent_machine_id": "macbook",
+                  "parent_session_id": "root-1",
+                  "root_machine_id": "macbook",
+                  "root_session_id": "root-1",
+                  "depth": 1,
+                  "kind": "session",
+                  "title": "Custom Dir Worker",
+                  "state": "canceled",
+                  "workspace": {
+                    "mode": "shared_ro",
+                    "path": "/other/scratch"
+                  },
+                  "policy": {
+                    "max_depth": 3,
+                    "max_active_children": 4,
+                    "max_tree_active": 12,
+                    "allow_write": true
+                  },
+                  "updated_at": "2026-12-01T08:01:00Z"
+                },
+                "rollup": {
+                  "total": 1,
+                  "canceled": 1,
+                  "offline": 1,
+                  "max_depth": 1
+                },
+                "projection": {
+                  "own_status": "offline",
+                  "status": "offline",
+                  "bucket": "history",
+                  "kanban_column": "done",
+                  "sort_rank": 5,
+                  "sort_at": "2026-12-01T08:01:00Z",
+                  "persisted": true,
+                  "views": [
+                    "trees",
+                    "all"
+                  ],
+                  "title": "Custom Dir Worker",
+                  "project_label": "scratch",
+                  "full_path": "/other/scratch",
+                  "effective_directories": [
+                    {
+                      "machine_id": "macbook",
+                      "path": "/repo/main",
+                      "role": "primary",
+                      "label": "Main"
+                    },
+                    {
+                      "machine_id": "macbook",
+                      "path": "/repo/docs",
+                      "role": "secondary",
+                      "label": "Docs"
+                    }
+                  ],
+                  "effective_default_pool": "coding-pool",
+                  "directory_owner": "session:macbook/root-1",
+                  "work_location": {
+                    "kind": "custom",
+                    "path": "/other/scratch"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "counts": {
+          "total": 1,
+          "active": 1,
+          "running": 0,
+          "attention": 1,
+          "needs_you": 1,
+          "unread": 0,
+          "trees": 1,
+          "history": 0
+        }
+      }
+    },
+    {
+      "name": "view_attention_and_descendant_search",
+      "input": {
+        "persisted": [],
+        "sessions": [
+          {
+            "machine_id": "devbox",
+            "session_id": "lead-1",
+            "title": "Lead",
+            "status": "idle",
+            "state": "idle",
+            "updated_at": "2026-12-01T08:00:00Z"
+          },
+          {
+            "machine_id": "devbox",
+            "session_id": "worker-1",
+            "title": "Worker",
+            "agent_name": "review-gwconfig",
+            "status": "working",
+            "state": "working",
+            "parent_agent_id": "lead-1",
+            "updated_at": "2026-12-01T08:05:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "unread-1",
+            "title": "Reply ready",
+            "status": "unread",
+            "state": "unread",
+            "updated_at": "2026-12-01T08:03:00Z"
+          },
+          {
+            "machine_id": "devbox",
+            "session_id": "old-1",
+            "title": "Old",
+            "status": "offline",
+            "state": "offline",
+            "updated_at": "2026-11-20T00:00:00Z"
+          }
+        ],
+        "query": {
+          "scope": "all",
+          "view": "attention"
+        }
+      },
+      "expected": {
+        "trees": [
+          {
+            "node": {
+              "machine_id": "local",
+              "session_id": "unread-1",
+              "root_machine_id": "local",
+              "root_session_id": "unread-1",
+              "depth": 0,
+              "kind": "session",
+              "title": "Reply ready",
+              "state": "needs_you",
+              "workspace": {
+                "mode": "shared_ro"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "updated_at": "2026-12-01T08:03:00Z",
+              "created_at": "2026-12-01T08:03:00Z"
+            },
+            "rollup": {
+              "total": 1,
+              "needs_you": 1,
+              "unread": 1,
+              "attention": 1
+            },
+            "projection": {
+              "own_status": "unread",
+              "status": "unread",
+              "bucket": "attention",
+              "kanban_column": "in_review",
+              "sort_rank": 3,
+              "sort_at": "2026-12-01T08:03:00Z",
+              "live": true,
+              "views": [
+                "active",
+                "attention",
+                "all"
+              ],
+              "title": "Reply ready",
+              "unread": true
+            }
+          }
+        ],
+        "counts": {
+          "total": 3,
+          "active": 2,
+          "running": 1,
+          "attention": 1,
+          "needs_you": 0,
+          "unread": 1,
+          "trees": 1,
+          "history": 1
+        }
+      }
+    },
+    {
+      "name": "descendant_query_matches_root",
+      "input": {
+        "persisted": [],
+        "sessions": [
+          {
+            "machine_id": "devbox",
+            "session_id": "lead-1",
+            "title": "Lead",
+            "status": "idle",
+            "state": "idle",
+            "updated_at": "2026-12-01T08:00:00Z"
+          },
+          {
+            "machine_id": "devbox",
+            "session_id": "worker-1",
+            "title": "Worker",
+            "agent_name": "review-gwconfig",
+            "status": "working",
+            "state": "working",
+            "parent_agent_id": "lead-1",
+            "updated_at": "2026-12-01T08:05:00Z"
+          },
+          {
+            "machine_id": "local",
+            "session_id": "unread-1",
+            "title": "Reply ready",
+            "status": "unread",
+            "state": "unread",
+            "updated_at": "2026-12-01T08:03:00Z"
+          }
+        ],
+        "query": {
+          "scope": "all",
+          "q": "review-gwconfig"
+        }
+      },
+      "expected": {
+        "trees": [
+          {
+            "node": {
+              "machine_id": "devbox",
+              "session_id": "lead-1",
+              "root_machine_id": "devbox",
+              "root_session_id": "lead-1",
+              "depth": 0,
+              "kind": "session",
+              "title": "Lead",
+              "state": "waiting",
+              "workspace": {
+                "mode": "shared_ro"
+              },
+              "policy": {
+                "max_depth": 3,
+                "max_active_children": 4,
+                "max_tree_active": 12,
+                "allow_write": true
+              },
+              "updated_at": "2026-12-01T08:00:00Z",
+              "created_at": "2026-12-01T08:00:00Z"
+            },
+            "rollup": {
+              "total": 2,
+              "active": 1,
+              "waiting": 1,
+              "working": 1,
+              "idle": 1,
+              "max_depth": 1
+            },
+            "projection": {
+              "own_status": "idle",
+              "status": "working",
+              "bucket": "running",
+              "kanban_column": "waiting",
+              "sort_rank": 2,
+              "sort_at": "2026-12-01T08:05:00Z",
+              "auto_expand": true,
+              "live": true,
+              "views": [
+                "active",
+                "trees",
+                "all"
+              ],
+              "title": "Lead"
+            },
+            "children": [
+              {
+                "node": {
+                  "machine_id": "devbox",
+                  "session_id": "worker-1",
+                  "parent_machine_id": "devbox",
+                  "parent_session_id": "lead-1",
+                  "root_machine_id": "devbox",
+                  "root_session_id": "lead-1",
+                  "depth": 1,
+                  "kind": "session",
+                  "title": "Worker",
+                  "state": "active",
+                  "workspace": {
+                    "mode": "shared_ro"
+                  },
+                  "policy": {
+                    "max_depth": 3,
+                    "max_active_children": 4,
+                    "max_tree_active": 12,
+                    "allow_write": true
+                  },
+                  "updated_at": "2026-12-01T08:05:00Z",
+                  "created_at": "2026-12-01T08:05:00Z"
+                },
+                "rollup": {
+                  "total": 1,
+                  "active": 1,
+                  "working": 1,
+                  "max_depth": 1
+                },
+                "projection": {
+                  "own_status": "working",
+                  "status": "working",
+                  "bucket": "running",
+                  "kanban_column": "active",
+                  "sort_rank": 2,
+                  "sort_at": "2026-12-01T08:05:00Z",
+                  "live": true,
+                  "views": [
+                    "active",
+                    "all"
+                  ],
+                  "title": "Worker",
+                  "worker_name": "review-gwconfig"
+                }
+              }
+            ]
+          }
+        ],
+        "counts": {
+          "total": 2,
+          "active": 2,
+          "running": 1,
+          "attention": 1,
+          "needs_you": 0,
+          "unread": 1,
+          "trees": 1,
+          "history": 0
+        }
+      }
+    }
+  ]
+}

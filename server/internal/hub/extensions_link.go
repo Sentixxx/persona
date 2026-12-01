@@ -240,7 +240,7 @@ func (h *Hub) features() []string {
 	out = append(out, h.assistantSearchFeatures()...)
 	out = append(out, h.assistantPagesFeatures()...)
 	for _, f := range h.defaultManagerModuleFeatures() {
-		if f == assistantwire.CapabilityExecutionPools || f == assistantwire.CapabilityEntityLinks {
+		if f == assistantwire.CapabilityExecutionPools || f == assistantwire.CapabilityEntityLinks || f == assistantwire.CapabilitySessionTree {
 			continue // these start methods require an explicit capability
 		}
 		if !slices.Contains(out, f) {
@@ -269,6 +269,9 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityEntityLinks) {
 		out = append(out, assistantwire.CapabilityEntityLinks)
 	}
+	if h.defaultManagerNames(assistantwire.CapabilitySessionTree) {
+		out = append(out, assistantwire.CapabilitySessionTree)
+	}
 	out = append(out, h.directionSessionsFeatures()...)
 	if h.defaultManagerNames(assistantwire.CapabilityTaskInput) {
 		out = append(out, assistantwire.CapabilityTaskInput)
@@ -290,7 +293,7 @@ func (h *Hub) features() []string {
 			continue // only the default manager's hello and its approved providers (reportedModules) publish module presence
 		}
 		switch f {
-		case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks,
+		case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilitySessionTree,
 			assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,
 			featureMeetingPhotos, featureMeetingLiveView, featureMeetingHighlights, featureMeetingNotes, featureMeetingEcho, featureMeetingTranscription, featureMeetingSpeakers, featureRecordingDay,
 			assistantwire.CapabilityTaskInput, featureAssistantSearch, featureAssistantPages, featureDirectionSessions, featureAssistantStartServiceTier, featureSessionsSideFold, featureRemoteImages, featureTodoView, featureTodoRevision, featureTodoPlaces, featureTodoAsks, featureTodoTimeline, featurePreviewOrigin:

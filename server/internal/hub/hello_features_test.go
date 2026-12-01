@@ -76,3 +76,28 @@ func TestModuleFeaturesFollowDefaultManagerHello(t *testing.T) {
 		t.Fatalf("module features remain after their manager disconnected: %v", got)
 	}
 }
+
+func TestSessionTreeFeatureFollowsDefaultManagerHello(t *testing.T) {
+	if slices.Contains(proto.Features, proto.FeatureSessionTree) {
+		t.Fatalf("%q must be manager-gated, not unconditionally in proto.Features", proto.FeatureSessionTree)
+	}
+	h := newTestHub(t)
+	h.keepExtReport("extension", &extwire.Report{Features: []string{proto.FeatureSessionTree}})
+	if got := h.features(); slices.Contains(got, proto.FeatureSessionTree) {
+		t.Fatalf("extension report must not spoof %q: %v", proto.FeatureSessionTree, got)
+	}
+	var p busPresence
+	if err := json.Unmarshal([]byte(`{"id":"assistant","capabilities":["session_tree"]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	h.bus.current = map[string]*busConn{"assistant": {presence: p}}
+	if got := h.features(); !slices.Contains(got, proto.FeatureSessionTree) {
+		t.Fatalf("%q missing after default manager hello: %v", proto.FeatureSessionTree, got)
+	}
+	h.bus.mu.Lock()
+	delete(h.bus.current, "assistant")
+	h.bus.mu.Unlock()
+	if got := h.features(); slices.Contains(got, proto.FeatureSessionTree) {
+		t.Fatalf("%q remains after default manager disconnected: %v", proto.FeatureSessionTree, got)
+	}
+}

@@ -9,6 +9,7 @@ import "github.com/nwverse/persona/server/internal/proto"
 const (
 	CapabilityExecutionPools       = proto.FeatureExecutionPools
 	CapabilityEntityLinks          = proto.FeatureEntityLinks
+	CapabilitySessionTree          = proto.FeatureSessionTree
 	CapabilityExecutionPoolReserve = "execution_pool_reserve"
 
 	// MethodExecutionPoolResolve resolves a pool request on behalf of POST /api/v1/sessions {pool}.
