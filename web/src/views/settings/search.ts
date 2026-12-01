@@ -70,6 +70,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "appearance", group: t("ui-look.agent_engine_badge"), hint: t("ui-look.agent_engine_badge_hint"), anchor: "agent-engine-badge" },
   { tab: "appearance", group: t("ui-look.sidebar_icons"), hint: words(t("ui-look.sidebar_icons_monochrome"), t("ui-look.sidebar_icons_colored")), anchor: "sidebar-icons" },
   { tab: "appearance", group: t("ui-look.phone_nav"), hint: words(t("ui-look.phone_nav_switch"), t("ui-look.phone_nav_tabs")), anchor: "phone-nav" },
+  { tab: "appearance", group: t("ui-look.conversation_topics_bar"), hint: t("ui-look.conversation_topics_bar_hint"), anchor: "conversation-topics-bar" },
   // General › Translation (its language and what it translates show once it is on)
   { tab: "general", group: t("settings-nav.tab_translate"), anchor: "settings-translation" },
   { tab: "general", group: t("settings-translationsettings.auto"), anchor: "translate-auto" },

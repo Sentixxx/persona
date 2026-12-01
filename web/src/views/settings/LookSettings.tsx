@@ -26,6 +26,7 @@ import {
   type AgentIconBackdrop,
 } from "../../lib/agent-avatar-style";
 import { PHONE_NAV_MODES, setPhoneNavMode, usePhoneNavMode, type PhoneNavMode } from "../../lib/phone-nav";
+import { setConversationTopicsBarShown, useConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
 import { usePersona } from "../assistant/Persona";
 import { Segmented } from "../assistant/parts";
 import { Slider } from "../../ui/Slider";
@@ -463,5 +464,20 @@ export function AgentIconStyleRows() {
         <Switch on={badgeShown} onChange={setAgentEngineBadgeShown} label={t("ui-look.agent_engine_badge")} />
       </Row>
     </>
+  );
+}
+
+/** "Top conversation topics bar": browser-local switch (default on) controlling the top ConversationTopicsBar in chats. */
+export function ConversationTopicsBarRow() {
+  const shown = useConversationTopicsBarShown();
+  return (
+    <Row
+      label={t("ui-look.conversation_topics_bar")}
+      hint={t("ui-look.conversation_topics_bar_hint")}
+      wrapHint
+      anchor="conversation-topics-bar"
+    >
+      <Switch on={shown} onChange={setConversationTopicsBarShown} label={t("ui-look.conversation_topics_bar")} />
+    </Row>
   );
 }

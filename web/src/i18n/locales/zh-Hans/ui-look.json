@@ -96,5 +96,7 @@
   "agent_icon_backdrop_none": "无底托",
   "agent_icon_backdrop_circle": "圆形底托",
   "agent_engine_badge": "托管引擎角标",
-  "agent_engine_badge_hint": "在 Agent 图标右下角显示所属运行环境角标（如 Orca、herdr、Paseo、T3 Code）。仅保存在当前浏览器。"
+  "agent_engine_badge_hint": "在 Agent 图标右下角显示所属运行环境角标（如 Orca、herdr、Paseo、T3 Code）。仅保存在当前浏览器。",
+  "conversation_topics_bar": "对话顶部话题栏",
+  "conversation_topics_bar_hint": "在对话顶部显示可折叠的话题回顾横幅。仅保存在当前浏览器中。"
 }

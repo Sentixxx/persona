@@ -25,6 +25,7 @@ import {
   type TodoBadgeTone,
 } from "../../lib/conversation-topics";
 import { conversationPage } from "../../lib/conversation-page";
+import { setConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
 import { navigate } from "../../lib/router";
 import { onHubEvent } from "../../lib/store";
 import { PHONE, useMedia } from "../../lib/viewport";
@@ -404,6 +405,17 @@ export default function ConversationTopicsBar({
           <Button size="sm" tone="quiet" onClick={handleRetryUnavailable} busy={retrying} testId="topics-unavailable-retry">
             {t("conversation-topics.retry")}
           </Button>
+          <Button
+            size="sm"
+            tone="quiet"
+            icon="x"
+            testId="topics-bar-hide"
+            title={t("conversation-topics.hide_bar_label")}
+            aria-label={t("conversation-topics.hide_bar_label")}
+            onClick={() => setConversationTopicsBarShown(false)}
+          >
+            {t("conversation-topics.hide_bar")}
+          </Button>
         </div>
       </section>
     );
@@ -430,7 +442,7 @@ export default function ConversationTopicsBar({
       onKeyDown={handleKeyDown}
       className="relative z-10 shrink-0 border-b border-line bg-surface"
     >
-      <div className="mx-auto w-full max-w-[880px] px-5 sm:px-8">
+      <div className="mx-auto flex w-full max-w-[880px] items-center gap-1 px-5 sm:px-8">
         <button
           ref={toggleRef}
           type="button"
@@ -439,7 +451,7 @@ export default function ConversationTopicsBar({
           aria-label={open ? t("conversation-topics.collapse") : t("conversation-topics.expand")}
           data-testid="topics-bar-toggle"
           onClick={() => setOpen((v) => !v)}
-          className="flex min-h-10 w-full min-w-0 items-center gap-2 py-1.5 text-left transition-colors hover:text-ink"
+          className="flex min-h-10 min-w-0 flex-1 items-center gap-2 py-1.5 text-left transition-colors hover:text-ink"
         >
           <span className="flex shrink-0 items-center" aria-hidden="true">
             {hasNeedsAction ? (
@@ -487,6 +499,18 @@ export default function ConversationTopicsBar({
             className={cx("shrink-0 text-ink-3 transition-transform duration-150", open && "rotate-180")}
           />
         </button>
+        <Button
+          size="sm"
+          tone="quiet"
+          icon="x"
+          testId="topics-bar-hide"
+          title={t("conversation-topics.hide_bar_label")}
+          aria-label={t("conversation-topics.hide_bar_label")}
+          onClick={() => setConversationTopicsBarShown(false)}
+          className="shrink-0"
+        >
+          {t("conversation-topics.hide_bar")}
+        </Button>
       </div>
 
       {open && (

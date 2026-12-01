@@ -48,5 +48,7 @@
   "todo_someday": "稍后处理",
   "todo_open": "待开始",
   "todo_missing": "待办链接失效",
-  "todo_unavailable": "待办状态暂不可用"
+  "todo_unavailable": "待办状态暂不可用",
+  "hide_bar": "隐藏",
+  "hide_bar_label": "隐藏对话顶部话题栏"
 }

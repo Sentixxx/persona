@@ -56,6 +56,7 @@ const LEGACY_APPEARANCE_ANCHORS = new Set([
   "agent-engine-badge",
   "sidebar-icons",
   "phone-nav",
+  "conversation-topics-bar",
 ]);
 
 // `hint`: one short line under the category on the phone's list (#3636), so what it holds is clear without opening it.

@@ -20,8 +20,9 @@ import { applyFonts, fontPreference } from "../../ui/font-preference";
 import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
 import { ACCENT_PRESETS, applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
-import { AgentIconStyleRows, FontRows, SurfaceStyleRow, ThemeColorPicker, ToneRow } from "./LookSettings";
+import { AgentIconStyleRows, ConversationTopicsBarRow, FontRows, SurfaceStyleRow, ThemeColorPicker, ToneRow } from "./LookSettings";
 import { setAgentEngineBadgeShown, setAgentIconBackdrop } from "../../lib/agent-avatar-style";
+import { conversationTopicsBarShown, setConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // preload() waits on <img> loads, which jsdom never fires
@@ -344,5 +345,57 @@ describe("Agent icon presentation controls", () => {
     const bareBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === t("ui-look.agent_icon_backdrop_none"))!;
     await act(async () => bareBtn.click());
     expect(localStorage.getItem("persona.agent-icon-backdrop")).toBeNull();
+  });
+});
+
+describe("Top conversation topics bar setting", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    setConversationTopicsBarShown(true);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<ConversationTopicsBarRow />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    setConversationTopicsBarShown(true);
+  });
+
+  it("defaults to on, persists browser-local toggle changes, and syncs across tabs", async () => {
+    const sw = host.querySelector<HTMLButtonElement>('[data-settings-row="conversation-topics-bar"] [role="switch"]')!;
+    expect(sw).not.toBeNull();
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(conversationTopicsBarShown()).toBe(true);
+    expect(localStorage.getItem("persona.conversation-topics-bar")).toBeNull();
+
+    await act(async () => sw.click());
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(conversationTopicsBarShown()).toBe(false);
+    expect(localStorage.getItem("persona.conversation-topics-bar")).toBe("false");
+
+    await act(async () => sw.click());
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(conversationTopicsBarShown()).toBe(true);
+    expect(localStorage.getItem("persona.conversation-topics-bar")).toBeNull();
+
+    // Cross-tab storage sync
+    localStorage.setItem("persona.conversation-topics-bar", "false");
+    await act(async () => {
+      dispatchEvent(new StorageEvent("storage", { key: "persona.conversation-topics-bar" }));
+    });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+
+    localStorage.setItem("persona.conversation-topics-bar", "true");
+    await act(async () => {
+      dispatchEvent(new StorageEvent("storage", { key: "persona.conversation-topics-bar" }));
+    });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
   });
 });

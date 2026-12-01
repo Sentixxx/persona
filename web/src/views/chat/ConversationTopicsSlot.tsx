@@ -1,6 +1,7 @@
 // Lightweight first-screen gate for Conversation Topics: loads the bar and drawer chunk only when the hub
 // advertises `conversation_topics` (or a non-default manager conversation is open), keeping cold startup lean.
 import { lazy, memo, Suspense, useEffect, useState } from "react";
+import { useConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
 import { otherManager } from "../../lib/manager-choice";
 import { hubHas, useStore } from "../../lib/store";
 
@@ -24,6 +25,7 @@ export const ConversationTopicsSlot = memo(function ConversationTopicsSlot({
   onJumpToItem,
   onOpenTodo,
 }: ConversationTopicsSlotProps) {
+  const shown = useConversationTopicsBarShown();
   const defaultFeatureOn = useStore((s) => hubHas(s.features, CONVERSATION_TOPICS_FEATURE));
   const featuresReady = useStore((s) => s.features.length > 0);
   const nonDefault = Boolean(otherManager(manager));
@@ -35,7 +37,7 @@ export const ConversationTopicsSlot = memo(function ConversationTopicsSlot({
     if (featureAvailable) setEverActive(true);
   }, [featureAvailable]);
 
-  if (!featureAvailable && !everActive) return null;
+  if (!shown || (!featureAvailable && !everActive)) return null;
 
   return (
     <Suspense fallback={null}>

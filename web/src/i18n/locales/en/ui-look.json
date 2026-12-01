@@ -96,5 +96,7 @@
   "agent_icon_backdrop_none": "Bare",
   "agent_icon_backdrop_circle": "Circle",
   "agent_engine_badge": "Hosting engine corner badge",
-  "agent_engine_badge_hint": "Show the hosting runtime icon (Orca, herdr, Paseo, T3 Code) in the bottom-right corner of Agent icons. Saved in this browser only."
+  "agent_engine_badge_hint": "Show the hosting runtime icon (Orca, herdr, Paseo, T3 Code) in the bottom-right corner of Agent icons. Saved in this browser only.",
+  "conversation_topics_bar": "Top conversation topics bar",
+  "conversation_topics_bar_hint": "Show the collapsible conversation topics bar at the top of chats. Saved in this browser only."
 }

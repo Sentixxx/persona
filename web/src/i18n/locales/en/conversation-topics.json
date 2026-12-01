@@ -48,5 +48,7 @@
   "todo_someday": "Later",
   "todo_open": "To do",
   "todo_missing": "To-do link unavailable",
-  "todo_unavailable": "To-do status unavailable"
+  "todo_unavailable": "To-do status unavailable",
+  "hide_bar": "Hide",
+  "hide_bar_label": "Hide top conversation topics bar"
 }
