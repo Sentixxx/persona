@@ -669,3 +669,22 @@ test('a watched terminal conversation receives the turns the terminal appends', 
   await until('terminal answer pushed', () => f.node.events.some((e) => e.event === 'session.items' && e.params.session_id === ID &&
     e.params.items.some((i) => i.text === 'Terminal answer')))
 })
+
+test('closed conversations persist in persona-runtime.json and stay closed across companion restarts', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  const { dir } = await nativeSummary(f)
+  assert.equal((await f.runtime.driver.listSessions()).length, 1)
+
+  await f.node.peer.call('session.close', { session_id: ID })
+  assert.deepEqual(await f.runtime.driver.listSessions(), [])
+  const meta = JSON.parse(await readFile(join(dir, 'persona-runtime.json'), 'utf8'))
+  assert.equal(meta.closed, true)
+
+  const restarted = createGrokRuntime({ home: f.home, env: {}, grokHome: f.acp.grokHome, acp: new FakeAcp() })
+  t.after(() => restarted.stop())
+  assert.deepEqual(await restarted.driver.listSessions(), [])
+  await assert.rejects(restarted.driver.send({ session_id: ID, text: 'Reopen?' }), (err) => err.code === 'closed')
+  await assert.rejects(restarted.driver.modes({ session_id: ID, permission_mode: 'plan' }), (err) => err.code === 'closed')
+  await assert.rejects(restarted.driver.rename({ session_id: ID, title: 'Renamed after close' }), (err) => err.code === 'closed')
+})

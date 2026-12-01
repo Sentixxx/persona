@@ -141,7 +141,7 @@ export function createGrokRuntime(options = {}) {
   async function saveMetadata(s) {
     if (s.probe) return
     // Provider-owned metadata shares the native session's lifecycle. Nothing is written to Persona's server state directory.
-    const data = JSON.stringify({ version: 1, session_id: s.raw, assistant: s.assistant,
+    const data = JSON.stringify({ version: 1, session_id: s.raw, assistant: s.assistant, ...(s.closed ? { closed: true } : {}),
       ...(s.modeKnown ? { mode: s.mode } : {}), ...(s.failure ? { failure: { message: s.failure.slice(0, 8192), input: s.failureKey } } : {}) })
     s.metadataLoaded = true
     s.saving = (s.saving || Promise.resolve()).catch(() => {}).then(async () => {
@@ -164,6 +164,7 @@ export function createGrokRuntime(options = {}) {
       if (value.version !== 1 || value.session_id !== s.raw) throw new Error('Invalid Grok runtime metadata')
       if (MODES.has(value.mode)) { s.mode = value.mode; s.modeKnown = true }
       s.assistant = value.assistant === true
+      if (value.closed === true) s.closed = true
       if (typeof value.failure?.message === 'string' && value.failure.input === inputKey(s)) {
         s.failure = value.failure.message
         s.failureKey = value.failure.input
@@ -435,6 +436,7 @@ export function createGrokRuntime(options = {}) {
     if (!name) throw new RpcError('A conversation title is required', 'invalid_params')
     await scan()
     const s = await requireWritable(session_id)
+    if (s.closed) throw new RpcError('Grok conversation is closed', 'closed')
     // The native operation persists a manual title, so refreshes and later turns keep the user's name.
     const result = await acp.call('_x.ai/session/rename', { sessionId: s.raw, title: name, cwd: s.cwd })
     if (result?.success !== true) throw new Error('Grok did not rename the conversation')
@@ -442,15 +444,23 @@ export function createGrokRuntime(options = {}) {
     rt.sessionsChanged()
   }
   async function close(params) {
+    await scan()
     await requireWritable(params.session_id)
     await interrupt(params)
     const s = requireSession(params.session_id)
     await acp.call('session/close', { sessionId: s.raw })
     s.closed = true
     s.loaded = 0
+    await saveMetadata(s)
     rt.sessionsChanged()
   }
-  async function modes({ session_id, permission_mode, model, effort }) { const s = await requireWritable(session_id); await loaded(s); await apply(s, { mode: permission_mode, model, effort }); rt.sessionsChanged() }
+  async function modes({ session_id, permission_mode, model, effort }) {
+    const s = await requireWritable(session_id)
+    if (s.closed) throw new RpcError('Grok conversation is closed', 'closed')
+    await loaded(s)
+    await apply(s, { mode: permission_mode, model, effort })
+    rt.sessionsChanged()
+  }
 
   async function ask(s, name, input, key) {
     const abort = new AbortController()
