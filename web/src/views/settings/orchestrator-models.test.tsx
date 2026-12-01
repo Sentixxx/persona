@@ -139,7 +139,8 @@ describe("orchestrator-models & pickers", () => {
       fields: ["provider", "model", "effort", "permission_mode"],
     };
 
-    // Clearing orchestrator sends explicit null only when override previously held orchestrator.
+    // Clearing orchestrator sends explicit null only when override previously held orchestrator. A model save carries
+    // no permission mode: that choice lives in Safety & approvals (#19286).
     expect(
       modelPatch(agyPurpose, { provider: "launcher.agy", model: "gemini-pro-orchestrator-neon", effort: "", runtime: "" }),
     ).toEqual({
@@ -148,7 +149,6 @@ describe("orchestrator-models & pickers", () => {
       model: "gemini-pro-orchestrator-neon",
       effort: null,
       orchestrator: null,
-      permission_mode: null,
     });
 
     // Unrelated non-orchestrator purpose must never emit orchestrator key.
