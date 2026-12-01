@@ -254,7 +254,7 @@ export interface ExecutionPoolSlotSpec {
 
 /** Core 3 default capability bindings shown in compact top bars and L1 assistant settings. */
 export const PRIMARY_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
-  { key: "chat", label: "主对话", hint: "与助理日常对话及主会话执行", purposeIds: ["assistant.main", "assistant"], requiredKind: "node" },
+  { key: "chat", label: "主对话", hint: "与助理日常对话及主会话执行", purposeIds: ["assistant.main", "assistant"], requiredKind: "node", syncAll: true },
   { key: "agent", label: "默认 Agent", hint: "派发编码或研发 Agent 时的默认执行池", purposeIds: ["agent.new"], requiredKind: "node" },
   { key: "triage", label: "分拣与轻任务", hint: "收件箱分类、会话分拣与轻决策（无状态）", purposeIds: ["inbox.triage", "agent.delegate"], requiredKind: "api", syncAll: true },
 ];
