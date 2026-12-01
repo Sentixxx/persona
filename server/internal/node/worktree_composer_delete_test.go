@@ -286,3 +286,32 @@ func TestWorktreeDeletionExplicitBranchDeletionAndMainCheckoutGuard(t *testing.T
 		t.Fatalf("branch deletion result: %v %v", res, err)
 	}
 }
+
+// A folder project's worktree Persona made with Git (#13363) is a project of its own in Orca, whose worktree.rm refuses
+// a project's own folder: Delete takes it away with git, after the preview, and Orca then forgets the project.
+func TestWorktreeDeletionOfAFolderProjectsWorktree(t *testing.T) {
+	w := composerNode(t)
+	w.orcaProjects("folder")
+	created, err := w.create(t, "task/todo_9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, path := str(created["workspace_id"]), str(created["path"])
+	res, err := request(t, w.n, "worktree.delete", map[string]any{"workspace_id": id, "kind": "orca", "preview": true})
+	if err != nil || res["path"] != path || res["branch"] != "task/todo_9" {
+		t.Fatalf("preview: %v %v", res, err)
+	}
+	res, err = request(t, w.n, "worktree.delete", map[string]any{"workspace_id": id, "kind": "orca", "preview_token": str(res["preview_token"])})
+	if err != nil || res["removed"] != true || res["state"] != "removed" {
+		t.Fatalf("delete: %v %v", res, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) || !branchExists(t.Context(), w.repo, "task/todo_9") {
+		t.Fatalf("after: %v, branch kept %v", err, branchExists(t.Context(), w.repo, "task/todo_9"))
+	}
+	if w.o.Count("worktree.rm") != 0 || w.o.Count("repo.rm") != 1 {
+		t.Fatalf("worktree.rm %d, repo.rm %d", w.o.Count("worktree.rm"), w.o.Count("repo.rm"))
+	}
+	if inv := w.o.Invalid(); len(inv) != 0 {
+		t.Fatalf("params Orca would refuse: %v", inv)
+	}
+}

@@ -260,11 +260,24 @@ func (n *Node) worktreeRemove(ctx context.Context, kind, path string, deleteBran
 	if runtime { // ours: a worktree workspace the runtime made
 		return n.runtimeAgentWorktreeRemove(ctx, rt, st, deleteBranch, force)
 	}
-	// One of Orca's worktrees goes through Orca, which then drops it from its sidebar (hostorca_agentworktree.go).
+	// One of Orca's worktrees goes through Orca, which then drops it from its sidebar (hostorca_agentworktree.go). One
+	// Orca holds as a project of its own (a folder project's, made with Git, #13363) goes the git way, and Orca then
+	// forgets the project.
+	var forget func()
 	if h, _ := n.hostOfKind(kind); h != nil {
 		if o, ok := h.(*orcaHost); ok {
 			if w := o.agentWorktreeAt(ctx, st.Path); w != nil {
-				if res, done, err := n.orcaAgentWorktreeRemove(ctx, o, w, deleteBranch, force); done {
+				if project := o.orcaProjectRootAt(ctx, w); project != "" {
+					if len(w.ChildWorktreeIDs) > 0 {
+						return res, refusal("worktree_failed", composerError(ctx, "children").Error(), nil)
+					}
+					forget = func() {
+						if err := o.c.RepoRemove(ctx, project); err != nil {
+							n.logf("worktree %s: removed, but Orca still lists its project: %v", st.Path, err)
+						}
+						_ = n.refreshHosts(ctx, o) // the worktree leaves the workspaces
+					}
+				} else if res, done, err := n.orcaAgentWorktreeRemove(ctx, o, w, deleteBranch, force); done {
 					return res, err
 				}
 			}
@@ -278,6 +291,9 @@ func (n *Node) worktreeRemove(ctx context.Context, kind, path string, deleteBran
 		return res, refusal("worktree_failed", gitFailure(err), nil)
 	}
 	res.Removed = true
+	if forget != nil {
+		forget()
+	}
 	if deleteBranch && st.Branch != "" {
 		flag := "-d"
 		if force {

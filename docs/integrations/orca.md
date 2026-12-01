@@ -106,7 +106,7 @@ Orca is an engine of its own (engine name `orca`, display name "Orca"), alone or
   `sessions/<pid>.json`, without printing screen content. Orca-mutating calls are tested against fake runtimes: `orcarttest` validates every request against Orca's
   parameter schema (`src/shared/rpc-contract`), returning and recording `invalid_argument` for invalid requests; tests verify none occur. And against a real Orca
   that is not the user's: the `orcaiso` tests start a headless Orca server with a temporary HOME, profile and port and drive start, send, keys, close, split,
-  close tab, rename and worktree create / remove through the host, refusing any profile but the temporary one (`node/hostorca_iso_test.go`,
+  close tab, rename, worktree create / remove and a folder project's worktree made with Git (#13363) through the host, refusing any profile but the temporary one (`node/hostorca_iso_test.go`,
   [testing.md](../operations/testing.md), "Isolated Orca runtime (#17058)").
   node's test package points `ORCA_USER_DATA_PATH` at a nonexistent directory, preventing every test from touching real Orca.
 

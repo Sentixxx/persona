@@ -234,11 +234,20 @@ func (f *Fake) answerLocked(method string, p map[string]any) any {
 	case "repo.add":
 		path, _ := p["path"].(string)
 		return map[string]any{"repo": map[string]any{"path": path, "ok": true}}
+	case "repo.rm": // Orca forgets the project; its folder stays
+		return map[string]any{"removed": true}
 	case "worktree.set":
 		id, _ := p["worktree"].(string)
 		for _, tree := range f.trees {
 			if tree["worktreeId"] == strings.TrimPrefix(id, "id:") {
-				tree["displayName"] = p["displayName"]
+				for _, k := range []string{"displayName", "comment"} {
+					if v, ok := p[k]; ok {
+						tree[k] = v
+					}
+				}
+				if parent, ok := p["parentWorktree"].(string); ok {
+					tree["parentWorktreeId"] = strings.TrimPrefix(parent, "id:")
+				}
 				return map[string]any{"worktree": tree}
 			}
 		}
@@ -568,8 +577,12 @@ func validate(method string, p map[string]any) string {
 		return first(handle(), str("title", true))
 	case "repo.add":
 		return str("path", true)
-	case "worktree.set":
-		return first(str("worktree", true), str("displayName", true))
+	case "repo.show":
+		return first(str("repo", true), str("repoHostId", false))
+	case "repo.rm":
+		return str("repo", true)
+	case "worktree.set": // a rename, a sidebar parent, a comment, or several at once
+		return first(str("worktree", true), str("displayName", false), str("parentWorktree", false), str("comment", false))
 	case "worktree.create":
 		return first(str("repo", true), str("name", false), str("branchNameOverride", false), str("baseBranch", false),
 			str("parentWorktree", false), boolean("activate"), boolean("nameWasGenerated"))

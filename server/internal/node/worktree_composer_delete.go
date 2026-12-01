@@ -167,6 +167,14 @@ func (n *Node) worktreeDelete(ctx context.Context, kind, id string, raw json.Raw
 	if folderComposerWorkspace(w) && strings.HasPrefix(id, "folder:") {
 		err = o.c.Call(ctx, 2*time.Minute, "folderWorkspace.delete", map[string]any{
 			"folderWorkspaceId": strings.TrimPrefix(id, "folder:"), "requireUniqueId": true}, &result)
+	} else if o.orcaProjectRootAt(ctx, &w) != "" {
+		// A project's own folder (a folder project's worktree Persona made with Git, #13363): Orca's worktree.rm
+		// refuses it, so it goes the way worktree.remove takes it (git, then Orca forgets the project).
+		removed, rerr := n.worktreeRemove(ctx, kind, w.Path, in.DeleteBranch, in.Force)
+		if rerr != nil {
+			return nil, rerr
+		}
+		result.Removed, result.BranchDeleted = removed.Removed, removed.BranchDeleted
 	} else {
 		err = o.c.Call(ctx, 2*time.Minute, "worktree.rm", map[string]any{"worktree": "id:" + id, "hostId": "local",
 			"deleteBranch": in.DeleteBranch, "force": in.Force, "runHooks": true, "waitForBackgroundRemoval": true}, &result)

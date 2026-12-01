@@ -123,6 +123,27 @@ func (h *orcaHost) agentWorktreeAt(ctx context.Context, path string) *orcart.Wor
 	return nil
 }
 
+// orcaProjectRootAt is the id of the Orca project whose own folder w is, when w is a linked worktree Orca holds as a Git
+// project of its own: a folder project's worktree Persona made with Git (folderProjectWorktree), or a checkout a start
+// registered (repo.add). Orca's worktree.rm refuses a project's own folder ("protected worktree path", Orca 1.4.277 and
+// 1.4.284), so worktreeRemove leaves the checkout to git and then has Orca forget the project (repo.rm, which keeps the
+// files). "" for a worktree of another project's repository, which Orca removes (orcaAgentWorktreeRemove), and when
+// Orca cannot say.
+func (h *orcaHost) orcaProjectRootAt(ctx context.Context, w *orcart.Worktree) string {
+	id := w.RepoID
+	if id == "" {
+		id, _, _ = strings.Cut(w.WorktreeID, "::")
+	}
+	if id == "" {
+		return ""
+	}
+	root, folder, err := h.c.RepoShow(ctx, id)
+	if err != nil || root == "" || folder || realPath(filepath.Clean(root)) != realPath(filepath.Clean(w.Path)) {
+		return ""
+	}
+	return id
+}
+
 // orcaAgentWorktreeRemove is worktree.remove's last step for an Orca worktree (agentWorktreeAt), after its guards:
 // worktree.rm, keeping the branch unless deleteBranch, forcing only what the user confirmed, with Orca's archive hooks.
 // done false: this Orca cannot be told to keep the branch (orcaRemoveBranchPolicy), and git removes it as before.

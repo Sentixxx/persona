@@ -1,8 +1,11 @@
 package node
 
 import (
+	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -285,8 +288,8 @@ func TestOrcaWorktreeReportsARenamedBranch(t *testing.T) {
 	}
 }
 
-// directoryWorkspace has the fake answer worktree.create as Orca does when the repository's checkout at path is itself
-// open as an Orca worktree (#13363): ok, with a directory-level workspace in that checkout (id
+// directoryWorkspace has the fake answer worktree.create as Orca does for a folder project, even one whose folder is a
+// Git checkout (#13363): ok, with a directory-level workspace in that checkout at path (id
 // "<repo id>::<path>::workspace:<uuid>", no branch, no head) and no git worktree add.
 func (w *orcaWorktreeFixture) directoryWorkspace(path string) {
 	w.o.Handle("worktree.create", func(map[string]any) any {
@@ -295,15 +298,93 @@ func (w *orcaWorktreeFixture) directoryWorkspace(path string) {
 	})
 }
 
+// orcaProjects has the fake keep Orca's projects as Orca 1.4.284 does: repo.show tells each one's folder and kind,
+// repo.add of a folder Orca does not hold makes a Git project whose one worktree is that checkout (id
+// "<project id>::<path>", not the main checkout, on the branch git has there), and repo.rm forgets a project and its
+// worktrees. kind is repo1's (the source's project): "folder", "git", or "" for an Orca whose repo.show says nothing;
+// extra are more of its worktrees.
+func (w *orcaWorktreeFixture) orcaProjects(kind string, extra ...map[string]any) {
+	type project struct{ path, kind string }
+	projects := map[string]project{"repo1": {w.repo, kind}}
+	main := orcarttest.Worktree(w.src, w.repo, "refs/heads/dev")
+	main["isMainWorktree"], main["hostId"] = true, "local"
+	if kind == "folder" {
+		main["branch"] = "" // Orca reads no Git state in a folder project
+	}
+	rows := append([]map[string]any{main}, extra...)
+	w.o.SetWorktrees(rows...)
+	w.o.Handle("repo.show", func(p map[string]any) any {
+		id := strings.TrimPrefix(str(p["repo"]), "id:")
+		pr, ok := projects[id]
+		if !ok {
+			return orcarttest.Refuse("selector_not_found", "Project not found")
+		}
+		repo := map[string]any{"id": id, "path": pr.path}
+		if pr.kind != "" {
+			repo["kind"] = pr.kind
+		}
+		return map[string]any{"repo": repo}
+	})
+	w.o.Handle("repo.add", func(p map[string]any) any {
+		path := str(p["path"])
+		for id, pr := range projects {
+			if pr.path == path {
+				return map[string]any{"repo": map[string]any{"id": id, "path": path, "kind": pr.kind}}
+			}
+		}
+		id := fmt.Sprintf("added%d", len(projects))
+		projects[id] = project{path, "git"}
+		row := orcarttest.Worktree(id+"::"+path, path, "refs/heads/"+branchOfPath(path))
+		row["isMainWorktree"], row["hostId"], row["repoId"], row["worktreeInstanceId"] = false, "local", id, id+"-instance"
+		rows = append(rows, row)
+		w.o.SetWorktrees(rows...)
+		return map[string]any{"repo": map[string]any{"id": id, "path": path, "kind": "git"}}
+	})
+	w.o.Handle("repo.rm", func(p map[string]any) any {
+		id := strings.TrimPrefix(str(p["repo"]), "id:")
+		delete(projects, id)
+		rows = slices.DeleteFunc(rows, func(r map[string]any) bool { return strings.HasPrefix(str(r["worktreeId"]), id+"::") })
+		w.o.SetWorktrees(rows...)
+		return map[string]any{"removed": true}
+	})
+}
+
+// wantGitWorktree: res is a Git worktree of the repository on branch at path, from base, which Orca holds as a project
+// of its own (added<n>::<path>) listed under parent with a comment saying why; the source checkout is untouched.
+func (w *orcaWorktreeFixture) wantGitWorktree(t *testing.T, res map[string]any, branch, path, base, parent string) {
+	t.Helper()
+	if str(res["path"]) != path || res["branch"] != branch || !strings.HasSuffix(str(res["workspace_id"]), "::"+path) ||
+		!strings.HasPrefix(str(res["workspace_id"]), "added") || res["parent_workspace_id"] != parent {
+		t.Fatalf("create = %v", res)
+	}
+	if branchOf(t, path) != branch || runPullGit(t, path, "rev-parse", "HEAD") != runPullGit(t, w.repo, "rev-parse", base) {
+		t.Fatalf("the checkout at %s is not on %s from %s", path, branch, base)
+	}
+	if branchOf(t, w.repo) != "dev" {
+		t.Fatal("the source checkout changed branch")
+	}
+	if got := w.o.Params("repo.add"); len(got) == 0 || got[len(got)-1]["path"] != path || got[len(got)-1]["kind"] != "git" {
+		t.Fatalf("repo.add %v", got)
+	}
+	set := w.o.Params("worktree.set")
+	if len(set) == 0 || set[len(set)-1]["worktree"] != "id:"+str(res["workspace_id"]) || set[len(set)-1]["parentWorktree"] != "id:"+parent ||
+		!strings.Contains(str(set[len(set)-1]["comment"]), "文件夹项目") {
+		t.Fatalf("worktree.set %v", set)
+	}
+	if inv := w.o.Invalid(); len(inv) != 0 {
+		t.Fatalf("params Orca would refuse: %v", inv)
+	}
+}
+
 // wantDirectoryWorkspace: err says Orca made a directory-level workspace in the checkout at path, with no worktree
-// and no branch, and that the task can start without one; not a branch or a folder taken.
+// and no branch, for a folder project; not a branch or a folder taken.
 func wantDirectoryWorkspace(t *testing.T, err error, path string) {
 	t.Helper()
 	if err == nil {
 		t.Fatal("a directory-level workspace was taken for a new worktree")
 	}
 	msg := err.Error()
-	for _, want := range []string{"目录级工作区", "没有新建 Git 工作树", path, `workspace "none"`} {
+	for _, want := range []string{"目录级工作区", "没有新建 Git 工作树", path, "文件夹项目"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("err = %q, want %q in it", msg, want)
 		}
@@ -315,28 +396,78 @@ func wantDirectoryWorkspace(t *testing.T, err error, path string) {
 	}
 }
 
-// On a checkout that is open as an Orca worktree, Orca answers a named branch's create with a directory-level
-// workspace in that checkout: the error says so (in the request's language), the branch is not made, and nothing
-// falls back to running in the checkout.
-func TestOrcaWorktreeReportsADirectoryWorkspace(t *testing.T) {
+// A repository Orca holds as a folder project (#13363): Orca's worktree.create would only make a directory-level
+// workspace in the checkout, so it is not asked. The task's worktree is made with Git on its own branch from the source
+// branch, Orca takes it in as a project of its own under the source workspace, and the Agent never starts in the source
+// checkout. An existing branch is checked out as it is.
+func TestOrcaWorktreeInAFolderProjectIsMadeWithGit(t *testing.T) {
 	w := orcaWorktreeNode(t)
-	w.directoryWorkspace(w.repo)
+	w.orcaProjects("folder")
+	path := filepath.Join(w.dir, "task-todo_1")
 	res, err := w.create(t, "task/todo_1")
-	wantDirectoryWorkspace(t, err, w.repo)
-	if str(res["workspace_id"]) != "" || str(res["path"]) != "" {
-		t.Errorf("create = %v, want no workspace", res)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := git(t.Context(), w.repo, "show-ref", "--verify", "--quiet", "refs/heads/task/todo_1"); err == nil {
-		t.Error("the branch was made")
+	w.wantGitWorktree(t, res, "task/todo_1", path, "dev", w.src)
+	if n := w.o.Count("worktree.create"); n != 0 {
+		t.Fatalf("Orca was asked for a worktree %d times", n)
 	}
+	// an existing branch, and the task names the source by a folder in it
+	sub := mkdir(t, filepath.Join(w.repo, "pkg"))
+	res, err = request(t, w.n, "worktree.create", map[string]any{"cwd": sub, "branch": "spare", "path": filepath.Join(w.dir, "spare")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.wantGitWorktree(t, res, "spare", filepath.Join(w.dir, "spare"), "spare", w.src)
+	// in English
 	_, err = request(t, w.n, "worktree.create", map[string]any{"workspace_id": w.src, "branch": "task/todo_2",
 		"path": filepath.Join(w.dir, "task-todo_2"), "locale": "en"})
-	if err == nil || !strings.Contains(err.Error(), "directory-level workspace in the existing checkout "+w.repo) {
-		t.Errorf("in English: err = %v", err)
+	set := w.o.Params("worktree.set")
+	if err != nil || !strings.Contains(str(set[len(set)-1]["comment"]), "Orca holds proj as a folder project") {
+		t.Fatalf("in English: %v, %v", err, set[len(set)-1])
 	}
 }
 
-// An automatic create gets the same answer and the same error, not "Orca did not report its generated branch".
+// An Orca whose repo.show does not tell the kind answers worktree.create with a directory-level workspace: a named
+// branch is made with Git all the same; nothing runs in the source checkout and its branch is not made there.
+func TestOrcaWorktreeAfterADirectoryWorkspaceIsMadeWithGit(t *testing.T) {
+	for _, kind := range []string{"", "unanswered"} {
+		t.Run(cmp.Or(kind, "no-kind"), func(t *testing.T) {
+			w := orcaWorktreeNode(t)
+			w.orcaProjects("")
+			if kind == "unanswered" {
+				w.o.Lack("repo.show") // an Orca without it
+			}
+			w.directoryWorkspace(w.repo)
+			path := filepath.Join(w.dir, "task-todo_1")
+			res, err := w.create(t, "task/todo_1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.wantGitWorktree(t, res, "task/todo_1", path, "dev", w.src)
+			if n := w.o.Count("worktree.create"); n != 1 {
+				t.Fatalf("Orca was asked %d times", n)
+			}
+		})
+	}
+}
+
+// Orca does not take the checkout in: the error says where Persona made it (it is kept, for a retry to reuse) and why.
+func TestOrcaWorktreeInAFolderProjectNotTakenIn(t *testing.T) {
+	w := orcaWorktreeNode(t)
+	w.orcaProjects("folder")
+	w.o.Handle("repo.add", func(map[string]any) any { return orcarttest.Refuse("runtime_error", "no room") })
+	path := filepath.Join(w.dir, "task-todo_1")
+	_, err := w.create(t, "task/todo_1")
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "文件夹项目") || !strings.Contains(err.Error(), "no room") {
+		t.Fatalf("err = %v", err)
+	}
+	if branchOf(t, path) != "task/todo_1" {
+		t.Fatal("the checkout was not kept")
+	}
+}
+
+// An automatic create gets the directory-level workspace's error: Orca's generated name and branch prefix are its own.
 func TestOrcaAutomaticWorktreeReportsADirectoryWorkspace(t *testing.T) {
 	w := orcaWorktreeNode(t)
 	w.directoryWorkspace(w.repo)
@@ -345,16 +476,19 @@ func TestOrcaAutomaticWorktreeReportsADirectoryWorkspace(t *testing.T) {
 }
 
 // The id alone tells: from a linked worktree of the repository, Orca's directory-level workspace is in the main
-// checkout, which is not the source's path.
+// checkout, which is not the source's path. The worktree is then made with Git from the linked worktree's branch.
 func TestOrcaWorktreeDirectoryWorkspaceByItsID(t *testing.T) {
 	w := orcaWorktreeNode(t)
 	child := filepath.Join(w.dir, "other")
 	runPullGit(t, w.repo, "worktree", "add", "-b", "other", "--", child)
-	w.o.SetWorktrees(orcarttest.Worktree(w.src, w.repo, "refs/heads/dev"), orcarttest.Worktree("repo1::"+child, child, "refs/heads/other"))
+	w.orcaProjects("", orcarttest.Worktree("repo1::"+child, child, "refs/heads/other"))
 	w.directoryWorkspace(w.repo)
-	_, err := request(t, w.n, "worktree.create", map[string]any{"workspace_id": "repo1::" + child, "branch": "feat-e",
+	res, err := request(t, w.n, "worktree.create", map[string]any{"workspace_id": "repo1::" + child, "branch": "feat-e",
 		"path": filepath.Join(w.dir, "feat-e")})
-	wantDirectoryWorkspace(t, err, w.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.wantGitWorktree(t, res, "feat-e", filepath.Join(w.dir, "feat-e"), "other", "repo1::"+child)
 }
 
 // A real worktree whose path holds "::workspace:" in an earlier folder is still a real worktree: its id is

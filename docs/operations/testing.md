@@ -2060,6 +2060,10 @@ profile and loopback port, and drives Persona's own Orca host and client against
   open a second tab and close it whole, and rename the worktree.
 - **Worktree**: make a worktree through Orca (New worktree…), then remove it as an Agent's worktree is removed
   (`worktree.rm`, the branch kept).
+- **Folder project's worktree** (#13363): a Git repository Orca holds as a folder project gets its task worktree from
+  Git, listed under the folder project's workspace and with no directory-level workspace made; a terminal opens in it
+  by its id, and removing it as an Agent's worktree removes the checkout with git and has Orca forget its project
+  (`repo.rm`), the branch and the source folder kept.
 - **Antigravity CLI (#16531)**: start the installed `agy` in a terminal, fresh in the temporary HOME (signed out, so it
   stops at its sign-in screen: nothing signs in, no model is called, its self-update is off), holding a conversation's
   `presence/<conversation>.lock` as an agy with that conversation open does. Check that the process scan finds the
