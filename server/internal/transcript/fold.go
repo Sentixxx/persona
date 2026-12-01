@@ -115,7 +115,10 @@ func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) 
 			use, hasUse := taskUses[it.ToolUseID]
 			result, hasResult := results[it.ToolUseID]
 			// Keep the silent receipt and its call so even a partial history replay can respect the disposition.
-			return it.ToolUseID != "" && hasUse && hasResult && !agents[it.ToolUseID] &&
+			// A successful notification's pair also stays: its input is the visible card's content after history reloads.
+			// Clients still collapse the tool execution itself (super rule 2).
+			keepNotification := hasUse && hasResult && !result.IsError && supervisionToolName(use.ToolName) == "notify_user"
+			return it.ToolUseID != "" && hasUse && hasResult && !agents[it.ToolUseID] && !keepNotification &&
 				!silentSupervisionFinish(use.ToolName, *result) && use.ToolName != claudeDesktopWrapUp &&
 				(use.ToolName != claudeDesktopPlan || taskObject(use.ToolInput)["items"] != nil)
 		}

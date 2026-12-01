@@ -127,11 +127,32 @@ describe("quiet supervision rendering", () => {
     expect(tool?.closest("[data-work-group]")).not.toBeNull();
   });
 
-  it("shows a final reply after failed delivery and keeps the work collapsed", () => {
+  it("shows successful notify_user content outside the still-collapsed, inspectable work", async () => {
+    const notify = {
+      ...finish,
+      tool_name: "mcp__persona__notify_user",
+      tool_input: { title: "Release ready", body: "**All checks passed.**\nOpen the report." },
+    };
+    draw([u, thought, use, result, notify, { ...receipt, text: "Notification sent." }, answer]);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const card = host.querySelector("[data-notify-user]");
+    expect(card?.textContent).toContain("Release ready");
+    expect(card?.querySelector("[data-notify-user-body] strong")?.textContent).toBe("All checks passed.");
+    expect(card?.querySelector("[data-notify-user-body]")?.textContent).toContain("Open the report.");
+    expect(card?.closest("[data-work-group]")).toBeNull();
+    expect(host.querySelector("[data-work-group] > button")?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-work-detail]")).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>("[data-work-group] > button")!.click());
+    expect(host.querySelector('[data-work-detail] [data-action-row="mcp__persona__notify_user"]')).not.toBeNull();
+  });
+
+  it("shows a final reply after failed delivery and keeps the work collapsed without a notification card", async () => {
     const notify = { ...finish, tool_name: "mcp__persona__notify_user", tool_input: { text: "Fictional notification" } };
     draw([u, thought, use, result, notify, { ...receipt, is_error: true, text: "Unavailable" }, answer]);
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(host.querySelector("[data-supervision]")).toBeNull();
     expect(host.querySelector("[data-answer]")?.textContent).toBe(answer.text);
+    expect(host.querySelector("[data-notify-user]")).toBeNull();
     expect(host.querySelector("[data-work-group] > button")?.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-work-detail]")).toBeNull();
   });

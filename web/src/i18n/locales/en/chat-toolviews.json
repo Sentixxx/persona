@@ -1,3 +1,5 @@
 {
+  "notification_label": "Notification",
+  "notification_region_label": "Notifications",
   "region_label": "Tool views"
 }

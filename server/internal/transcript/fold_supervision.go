@@ -106,17 +106,18 @@ func promotedSupervisionRound(items []proto.Item, uses map[string]proto.Item) bo
 	return false
 }
 
-var supervisionMCPTools = compat.MCPToolNames([]string{"notify_user", "ask_user", "supervision_finish", "task_review"})
+var supervisionTools = []string{"notify_user", "ask_user", "supervision_finish", "task_review"}
 
 func supervisionToolName(name string) string {
 	name = compat.CanonicalMCPToolName(name)
 	if !strings.HasPrefix(name, "mcp__") {
 		return name
 	}
-	if !slices.Contains(supervisionMCPTools, name) {
+	server, tool, ok := strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
+	if !ok || tool == "" || !compat.IsMCPServer(strings.TrimPrefix(server, "plugin_")) || !slices.Contains(supervisionTools, tool) {
 		return "" // A similarly named tool on another MCP server is not Persona's user action.
 	}
-	return name[strings.LastIndex(name, "__")+2:]
+	return tool
 }
 
 func supervisionFinishVisibility(result proto.Item) string {

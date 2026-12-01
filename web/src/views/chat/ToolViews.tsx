@@ -1,16 +1,44 @@
-// Out-of-band declarative UI cards attached to tool calls (#14730, #14998): rendered in a turn between work rows
-// and the final assistant answer through view-sections-lazy so first-screen bundle limits stay intact.
+// Out-of-band declarative UI cards and successful notify_user content: rendered between the collapsed work and the
+// final assistant answer through this lazy boundary, so first-screen bundle limits stay intact.
 import { memo, useMemo } from "react";
 import { t } from "../../i18n";
 import { ExtensionOwnerScope } from "../../lib/extension-owner";
+import { notifyUserCards, type NotifyUserCard } from "../../lib/notify-user";
 import { turnToolViews, type TurnToolView } from "../../lib/turn-tool-views";
 import type { Step } from "../../lib/turns";
+import { Icon } from "../../ui/icons";
+import { Markdown } from "../../ui/Markdown";
 import { INERT, ViewSections } from "../extensions/view-sections-lazy";
 
 export function TurnToolViews({ steps, mid, sid }: { steps: readonly Step[]; mid: string; sid: string }) {
+  const notifications = useMemo(() => notifyUserCards(steps), [steps]);
   const views = useMemo(() => turnToolViews(steps, mid, sid), [steps, mid, sid]);
-  return <ToolViews views={views} />;
+  return <>
+    <NotificationCards notifications={notifications} />
+    <ToolViews views={views} />
+  </>;
 }
+
+/** The notification's own words, not a delivery claim; its tool call stays collapsed and manually inspectable. */
+export const NotificationCards = memo(function NotificationCards({ notifications }: { notifications: readonly NotifyUserCard[] }) {
+  if (!notifications.length) return null;
+  return (
+    <section aria-label={t("chat-toolviews.notification_region_label")} data-notify-user-cards={notifications.length} className="flex min-w-0 flex-col gap-2">
+      {notifications.map((notification) => (
+        <article key={notification.id} aria-label={t("chat-toolviews.notification_label")} data-notify-user={notification.id} className="flex min-w-0 gap-2.5 rounded-card bg-accent-tint px-3 py-2.5 shadow-hairline">
+          <span aria-hidden className="w-[3px] shrink-0 self-stretch rounded-full bg-accent" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex items-start gap-1.5 text-[length:var(--chat-secondary)] font-semibold text-ink" data-notify-user-title>
+              <Icon name="bell" size={13} className="mt-0.5 shrink-0 text-accent" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{notification.title || t("chat-toolviews.notification_label")}</span>
+            </div>
+            {notification.body && <div data-notify-user-body><Markdown text={notification.body} small compact lineBreaks /></div>}
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+});
 
 export const ToolViews = memo(function ToolViews({ views }: { views: readonly TurnToolView[] }) {
   if (!views.length) return null;

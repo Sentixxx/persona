@@ -5113,7 +5113,9 @@ starts drawing outcomes must bump its item cache version: items cached from olde
 ### Folded work
 
 A successful `supervision_finish` with `visibility: "silent"` keeps its call and receipt on a folded page so clients
-can honor the disposition when other work is folded. They remain in the work summary in the app. The app uses the
+can honor the disposition when other work is folded. A successful `notify_user` likewise keeps its call and receipt so
+clients can render the notification's title and body after a history reload; failed and still-running calls gain no such
+content card. These calls remain in the work summary in the app. The app uses the
 optional `narration` and `codex_heartbeat_quiet` markers to exclude commentary and generated quiet acknowledgements
 from the final-reply rule for background rounds.
 

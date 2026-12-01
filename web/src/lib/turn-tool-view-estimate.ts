@@ -7,7 +7,11 @@ export function estimateTurnToolViews(steps: readonly Step[]): number {
   let count = 0;
   for (const step of steps) {
     if (step.kind === "fold") count += step.item.fold?.tool_views?.length ?? 0;
-    if (step.kind === "tool") count += step.result?.tool_views?.length ?? 0;
+    if (step.kind === "tool") {
+      // Conservative lazy trigger only: the card module checks a successful Persona receipt and payload before drawing.
+      if (step.use.tool_name?.endsWith("notify_user")) count++;
+      count += step.result?.tool_views?.length ?? 0;
+    }
     if (count >= MAX_TURN_TOOL_VIEWS) return MAX_TURN_TOOL_VIEWS;
   }
   return count;

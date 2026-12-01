@@ -74,11 +74,77 @@ func TestFoldPreservesSupervisionVisibility(t *testing.T) {
 				{ID: "result", Seq: 3, Kind: proto.KindToolResult, ToolUseID: "call-example", Text: tc.result, IsError: tc.failed},
 			}
 			folded := FoldWork(items)
-			if len(folded) != 1 || folded[0].Fold == nil || folded[0].Fold.SupervisionUser != tc.visible {
+			preserveNotification := !tc.failed && supervisionToolName(tc.tool) == "notify_user"
+			if preserveNotification {
+				if len(folded) != 3 || folded[1].ID != "call" || folded[2].ID != "result" || string(folded[1].ToolInput) != tc.input {
+					t.Fatalf("successful notification payload must survive history folding: %+v", folded)
+				}
+				if !HasUserVisibleAction(folded) {
+					t.Fatalf("preserved notification lost promotion: %+v", folded)
+				}
+			} else if len(folded) != 1 || folded[0].Fold == nil || folded[0].Fold.SupervisionUser != tc.visible {
 				t.Fatalf("folded visibility: %+v, want %v", folded, tc.visible)
 			}
 			if len(items) != 3 || items[2].Text != tc.result {
 				t.Fatal("folding discarded the audit transcript")
+			}
+		})
+	}
+}
+
+func TestFoldKeepsNotificationContentWhileFoldingOtherWork(t *testing.T) {
+	items := []proto.Item{
+		{ID: "thought-before", Seq: 1, Kind: proto.KindThinking, Text: "Checking the result."},
+		{ID: "read-before", Seq: 2, Kind: proto.KindToolUse, ToolUseID: "read-before", ToolName: "Read"},
+		{ID: "read-before-result", Seq: 3, Kind: proto.KindToolResult, ToolUseID: "read-before", Text: "Synthetic source."},
+		{ID: "notify", Seq: 4, Kind: proto.KindToolUse, ToolUseID: "notify", ToolName: "mcp__persona__notify_user", ToolInput: json.RawMessage(`{"title":"Release ready","body":"All checks passed."}`)},
+		{ID: "notify-result", Seq: 5, Kind: proto.KindToolResult, ToolUseID: "notify", Text: "Notification sent."},
+		{ID: "thought-after", Seq: 6, Kind: proto.KindThinking, Text: "Recording the result."},
+		{ID: "read-after", Seq: 7, Kind: proto.KindToolUse, ToolUseID: "read-after", ToolName: "Read"},
+		{ID: "read-after-result", Seq: 8, Kind: proto.KindToolResult, ToolUseID: "read-after", Text: "Synthetic result."},
+	}
+	folded := FoldWork(items)
+	if len(folded) != 4 || folded[0].Kind != proto.KindFold || folded[3].Kind != proto.KindFold {
+		t.Fatalf("unrelated work must stay folded around the notification: %+v", folded)
+	}
+	if folded[1].ID != "notify" || string(folded[1].ToolInput) != string(items[3].ToolInput) || folded[2].ID != "notify-result" {
+		t.Fatalf("notification content was not retained: %+v", folded)
+	}
+	failed := append([]proto.Item(nil), items...)
+	failed[4].IsError = true
+	failedFold := FoldWork(failed)
+	if len(failedFold) != 1 || failedFold[0].Kind != proto.KindFold {
+		t.Fatalf("a failed notification needs no visible content card: %+v", failedFold)
+	}
+}
+
+func TestFoldPluginNotificationContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool string
+		preserve   bool
+	}{
+		{name: "persona-plugin", tool: "mcp__plugin_persona__notify_user", preserve: true},
+		{name: "legacy-persona-plugin", tool: "mcp__plugin_" + compat.MCPServer + "__notify_user", preserve: true},
+		{name: "unrelated-plugin", tool: "mcp__plugin_example__notify_user", preserve: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := []proto.Item{
+				{ID: "thought", Seq: 1, Kind: proto.KindThinking, Text: "Checking the result."},
+				{ID: "notify", Seq: 2, Kind: proto.KindToolUse, ToolUseID: "notify", ToolName: tc.tool, ToolInput: json.RawMessage(`{"title":"Release ready","body":"All checks passed."}`)},
+				{ID: "notify-result", Seq: 3, Kind: proto.KindToolResult, ToolUseID: "notify", Text: "Notification sent."},
+			}
+			folded := FoldWork(items)
+			if !tc.preserve {
+				if len(folded) != 1 || folded[0].Fold == nil || folded[0].Fold.SupervisionUser {
+					t.Fatalf("an unrelated plugin notification must fold without promotion: %+v", folded)
+				}
+				return
+			}
+			if len(folded) != 3 || folded[1].ID != "notify" || string(folded[1].ToolInput) != string(items[1].ToolInput) || folded[2].ID != "notify-result" {
+				t.Fatalf("plugin notification content must survive history folding: %+v", folded)
+			}
+			if !HasUserVisibleAction(folded) {
+				t.Fatalf("preserved plugin notification lost promotion: %+v", folded)
 			}
 		})
 	}
