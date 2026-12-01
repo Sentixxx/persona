@@ -152,6 +152,9 @@ func TestTerminalResumeTextAnswerKeepsDecisionOpen(t *testing.T) {
 	}
 	a := askOf(s, todo.ID)
 	round := a.AskedAt.Format(timeKeyLayout)
+	// Raising the decision scheduled a direction tree rebuild a second later (askChanged), which lists the task
+	// machine's sessions: let it run before the baseline, or a slow loop below counts its read (#19497).
+	s.dtree.runs.Wait()
 	calls := f.callCount()
 	for _, label := range []string{legacyTerminalOption, "在终端点 Resume", "ターミナルで Resume を押す"} {
 		setLegacyResumeOption(s, todo.ID, 1, label)
