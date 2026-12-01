@@ -285,17 +285,41 @@ describe("useTranscript notLive recovery and reload", () => {
     expect(tr.notLive).toBe(false);
   });
 
+  it.each(["HTTP", "WebSocket"])("keeps an incomplete fresh %s page live without polling", async (transport) => {
+    const incomplete = {
+      ...item(100),
+      full_size: 100000,
+      stored: { complete: false, source_bytes: 100000, machine_id: "m1", session_id: "fresh", history: "h1", item_id: "i100" },
+    };
+    const page: ItemsPage = { items: [incomplete], history: "h1", to_seq: 100, has_more: false, partial: true };
+    apiHandler = async () => transport === "HTTP" ? page : { items: [item(99)], history: "h1", to_seq: 99, has_more: false };
+
+    act(() => root.render(<Probe sid="fresh" rev={100} />));
+    await act(async () => {});
+    if (transport === "WebSocket") {
+      act(() => listener!.items!({ ...page, machine_id: "m1", session_id: "fresh", backlog: true }));
+    }
+
+    expect(tr.firstRead).toBe(true);
+    expect(tr.items).toContainEqual(incomplete);
+    expect(tr.partial).toBe(false);
+    expect(tr.notLive).toBe(false);
+    await wait(2 * STALE_PULL_EVERY_MS);
+    expect(calls).toHaveLength(1);
+    expect(tr.notLive).toBe(false);
+  });
+
   it("keeps partial=true and notLive=true for degraded durable fallback pages until a live page or catch-up lands", async () => {
     let returnPartial = true;
     apiHandler = async (path) => {
       if (path.includes("after_seq=")) {
         if (returnPartial) {
-          return { items: [], to_seq: 100, history: "h1", partial: true } as ItemsPage;
+          return { items: [], to_seq: 100, history: "h1", partial: true, fallback: true } as ItemsPage;
         }
         return { items: [item(101)], to_seq: 101, history: "h1" } as ItemsPage;
       }
       if (returnPartial) {
-        return { items: [item(100)], to_seq: 100, history: "h1", partial: true } as ItemsPage;
+        return { items: [item(100)], to_seq: 100, history: "h1", partial: true, fallback: true } as ItemsPage;
       }
       return { items: [item(100), item(101)], to_seq: 101, history: "h1" } as ItemsPage;
     };
@@ -307,13 +331,13 @@ describe("useTranscript notLive recovery and reload", () => {
     expect(tr.notLive).toBe(true);
     expect(tr.error).toBe("");
 
-    // Background gap fill runs; while the hub keeps returning partial=true, both flags stay set.
+    // Background gap fill runs; while the hub keeps returning fallback=true, both flags stay set.
     await wait(2000);
     expect(calls.some((c) => c.includes("after_seq=100"))).toBe(true);
     expect(tr.partial).toBe(true);
     expect(tr.notLive).toBe(true);
 
-    // Once the live source recovers and returns a non-partial catch-up, partial and notLive both clear.
+    // Once the live source recovers and returns a live catch-up, partial and notLive both clear.
     returnPartial = false;
     await wait(STALE_PULL_EVERY_MS + 2000);
     expect(tr.partial).toBe(false);
@@ -394,9 +418,9 @@ describe("useTranscript notLive recovery and reload", () => {
     expect(pageCalls).toBe(2);
     expect(tr.replacing).toBe(true);
 
-    // Second read resolves with partial: true -> must keep partial=true and notLive=true.
+    // Second read resolves with fallback: true -> must keep partial=true and notLive=true.
     await act(async () => {
-      resolveSecond({ items: [item(1)], history: "h2", to_seq: 1, partial: true } as ItemsPage);
+      resolveSecond({ items: [item(1)], history: "h2", to_seq: 1, partial: true, fallback: true } as ItemsPage);
       await Promise.resolve();
     });
     expect(tr.replacing).toBe(false);
@@ -408,7 +432,7 @@ describe("useTranscript notLive recovery and reload", () => {
     let returnPartialAfter = false;
     apiHandler = async (path) => {
       if (path.includes("after_seq=")) {
-        return { items: [], to_seq: 100, history: "h1", ...(returnPartialAfter ? { partial: true } : {}) } as ItemsPage;
+        return { items: [], to_seq: 100, history: "h1", ...(returnPartialAfter ? { partial: true, fallback: true } : {}) } as ItemsPage;
       }
       return { items: [item(100)], to_seq: 100, history: "h1", has_more: false } as ItemsPage;
     };
@@ -419,10 +443,10 @@ describe("useTranscript notLive recovery and reload", () => {
     expect(tr.liveUpdatedAfterPage).toBe(false);
     expect(tr.partial).toBe(false);
 
-    // A same-history WS push marked partial: true must mark partial/notLive and queue gap fill.
+    // A same-history WS push marked fallback: true must mark partial/notLive and queue gap fill.
     returnPartialAfter = true;
     act(() => {
-      listener!.items!({ items: [item(100)], history: "h1", to_seq: 100, has_more: false, partial: true } as ItemsEvent);
+      listener!.items!({ items: [item(100)], history: "h1", to_seq: 100, has_more: false, partial: true, fallback: true } as ItemsEvent);
     });
     expect(tr.partial).toBe(true);
     expect(tr.notLive).toBe(true);

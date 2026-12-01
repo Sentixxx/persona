@@ -24,6 +24,7 @@ type decodedItemsFrame struct {
 	Items     []proto.Item `json:"items"`
 	Backlog   bool         `json:"backlog"`
 	Partial   bool         `json:"partial"`
+	Fallback  bool         `json:"fallback"`
 	HasMore   *bool        `json:"has_more"`
 	MoreAfter bool         `json:"more_after"`
 	History   string       `json:"history"`
@@ -62,6 +63,7 @@ func TestMarshalItemsFramesSplitsOverBudget(t *testing.T) {
 		span:      itemSpan{History: "h1", ToSeq: &toSeq},
 		backlog:   true,
 		partial:   true,
+		fallback:  true,
 		moreAfter: true,
 		hasMore:   &hasMore,
 	}, budget)
@@ -79,7 +81,7 @@ func TestMarshalItemsFramesSplitsOverBudget(t *testing.T) {
 			t.Fatalf("frame %d size %d exceeds budget %d", i, len(raw), budget)
 		}
 		f := decodeItemsFrame(t, raw)
-		if f.Type != "items" || f.MachineID != "m1" || f.SessionID != "s1" || !f.Backlog || !f.Partial || f.History != "h1" {
+		if f.Type != "items" || f.MachineID != "m1" || f.SessionID != "s1" || !f.Backlog || !f.Partial || !f.Fallback || f.History != "h1" {
 			t.Fatalf("frame %d metadata mismatch: %+v", i, f)
 		}
 		if i == 0 {

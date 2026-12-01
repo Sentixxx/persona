@@ -11,13 +11,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The hub is only transport: keep the manager's partial-coverage and source
-// reference evidence on both HTTP pages and subscription catch-up.
+// Keep the manager's completeness, fallback, and source reference evidence on
+// both HTTP pages and subscription catch-up.
 func TestHubRelaysDurableHistoryCompleteness(t *testing.T) {
-	for _, partial := range []bool{false, true} {
+	for _, flags := range []struct{ partial, fallback bool }{{}, {partial: true}, {partial: true, fallback: true}} {
 		m := wireNode(t, func(json.RawMessage) any {
 			return map[string]any{
-				"history": "h1", "from_seq": 10, "to_seq": 20, "partial": partial, "has_more": true,
+				"history": "h1", "from_seq": 10, "to_seq": 20, "partial": flags.partial, "fallback": flags.fallback, "has_more": true,
 				"items": []proto.Item{{ID: "tool-1", Seq: 11, Role: "user", Kind: proto.KindToolResult, Text: "bounded preview", FullSize: 100000,
 					Stored: &proto.StoredItem{Complete: false, SourceBytes: 100000, MachineID: "m1", SessionID: "s1", History: "h1", ItemID: "tool-1"}}},
 			}
@@ -32,14 +32,15 @@ func TestHubRelaysDurableHistoryCompleteness(t *testing.T) {
 		check := func(raw []byte) {
 			t.Helper()
 			var page struct {
-				Partial bool         `json:"partial"`
-				Items   []proto.Item `json:"items"`
+				Partial  bool         `json:"partial"`
+				Fallback bool         `json:"fallback"`
+				Items    []proto.Item `json:"items"`
 			}
 			if err := json.Unmarshal(raw, &page); err != nil {
 				t.Fatal(err)
 			}
-			if page.Partial != partial || len(page.Items) != 1 || page.Items[0].Stored == nil || page.Items[0].Stored.ItemID != "tool-1" || page.Items[0].Stored.Complete {
-				t.Fatalf("lost completeness evidence: %s", raw)
+			if page.Partial != flags.partial || page.Fallback != flags.fallback || len(page.Items) != 1 || page.Items[0].Stored == nil || page.Items[0].Stored.ItemID != "tool-1" || page.Items[0].Stored.Complete {
+				t.Fatalf("wrong durable history metadata for %+v: %s", flags, raw)
 			}
 		}
 		check(w.Body.Bytes())

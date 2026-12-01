@@ -658,7 +658,7 @@ describe("other chats' memory cache", () => {
   it("does not overwrite the cached page with a degraded partial durable fallback", async () => {
     writeFeedCache(scope, saved());
     render();
-    await answer({ items: [item("question", 10, "Question", "user")], has_more: true, history: "v1", to_seq: 10, partial: true });
+    await answer({ items: [item("question", 10, "Question", "user")], has_more: true, history: "v1", to_seq: 10, partial: true, fallback: true });
     expect(shown.partial).toBe(true);
     expect(shown.notLive).toBe(true);
     // Preserves the newer cached answer in storage instead of replacing it with the truncated partial page.
@@ -689,7 +689,7 @@ describe("recovering from a failed first read", () => {
   it("advances covered cursor on live pushes after a partial first read without false gaps", async () => {
     vi.useFakeTimers();
     render({ sid: "agent", main: false });
-    await answer({ items: [item("question", 10, "Question", "user")], has_more: true, history: "v1", to_seq: 10, partial: true });
+    await answer({ items: [item("question", 10, "Question", "user")], has_more: true, history: "v1", to_seq: 10, partial: true, fallback: true });
     push({ items: [item("a1", 11)], history: "v1", from_seq: 10, to_seq: 11 });
     push({ items: [item("a2", 12)], history: "v1", from_seq: 11, to_seq: 12 });
     await act(async () => void vi.advanceTimersByTime(1500));

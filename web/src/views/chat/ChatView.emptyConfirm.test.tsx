@@ -211,7 +211,7 @@ describe("ChatView empty-response confirmation reread and partial protection", (
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes("/items?") && url.includes("after_seq=")) {
         const body: ItemsPage = degraded
-          ? { items: [], history: "h1", to_seq: 11, partial: true }
+          ? { items: [], history: "h1", to_seq: 11, partial: true, fallback: true }
           : { items: [], history: "h1", to_seq: 11 };
         return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
       }
@@ -219,7 +219,7 @@ describe("ChatView empty-response confirmation reread and partial protection", (
         fullPageCalls++;
         if (fullPageCalls === 1) return hub.fetch(input, init);
         const body: ItemsPage = degraded
-          ? { items: [question, thinking], history: "h2-old", has_more: false, to_seq: 11, partial: true }
+          ? { items: [question, thinking], history: "h2-old", has_more: false, to_seq: 11, partial: true, fallback: true }
           : { items: [question, thinking, inPlaceAnswer], history: "h1", has_more: false, to_seq: 11 };
         return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
       }

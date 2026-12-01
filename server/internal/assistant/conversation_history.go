@@ -192,6 +192,9 @@ type historyPage struct {
 	StrictRead     bool         `json:"strict_read,omitempty"`
 	// Partial marks missing coverage, incomplete payloads or an uncertain offline end.
 	Partial bool `json:"partial,omitempty"`
+	// Fallback marks durable history served when the machine is offline or the live source read failed.
+	// The page may lag behind live items.
+	Fallback bool `json:"fallback,omitempty"`
 }
 
 // historyCall covers both manager-internal reads and hub-proxied node calls. It
@@ -451,6 +454,7 @@ func partialHistoryPage(raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	page.Partial = true
+	page.Fallback = true
 	out, err := json.Marshal(page)
 	if err != nil {
 		return raw

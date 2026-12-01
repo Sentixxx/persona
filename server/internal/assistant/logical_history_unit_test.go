@@ -314,6 +314,7 @@ func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
 			return map[string]any{
 				"history":  "h2",
 				"partial":  true,
+				"fallback": true,
 				"to_seq":   2,
 				"has_more": false,
 				"items": []proto.Item{
@@ -327,8 +328,8 @@ func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("matching-generation partial fallback failed: %v", err)
 		}
-		if !page.Partial || len(page.Items) != 2 {
-			t.Fatalf("expected partial page with 2 items, got %+v", page)
+		if !page.Partial || !page.Fallback || len(page.Items) != 2 {
+			t.Fatalf("expected partial fallback page with 2 items, got %+v", page)
 		}
 		st.mu.Lock()
 		observed := append([]string(nil), st.observed...)

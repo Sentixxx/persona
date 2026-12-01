@@ -189,14 +189,14 @@ describe("ChatView empty-response guard while waiting for user input", () => {
     let returnPartial = true;
     hub = new SyncHub(makeCase({ state: "idle", status: "idle", pending_interactions: 0 }, [], true), "a");
     const origPush = hub.push.bind(hub);
-    hub.push = (frame) => origPush(returnPartial && frame.type === "items" ? { ...frame, partial: true } : frame);
+    hub.push = (frame) => origPush(returnPartial && frame.type === "items" ? { ...frame, partial: true, fallback: true } : frame);
     FakeSocket.hub = hub;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const res = await hub.fetch(input, init);
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (returnPartial && url.includes("/items?") && res.ok) {
         const body = await res.json();
-        return new Response(JSON.stringify({ ...body, partial: true }), {
+        return new Response(JSON.stringify({ ...body, partial: true, fallback: true }), {
           status: res.status,
           headers: { "Content-Type": "application/json" },
         });

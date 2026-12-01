@@ -136,16 +136,16 @@ export interface Transcript {
   history?: string;
   /** Monotonic counter bumped whenever a full-page replacement commits (e.g. history rewrite or gap-fill fallback). */
   replaceEpoch?: number;
-  /** Monotonic counter bumped whenever a non-partial newest-page read commits. */
+  /** Monotonic counter bumped whenever a newest-page read without a fallback commits. */
   pageEpoch?: number;
-  /** True when live pushes or after_seq pulls arrived/recovered after the last non-partial newest-page read. */
+  /** True when live pushes or after_seq pulls arrived/recovered after the last newest-page read without a fallback. */
   liveUpdatedAfterPage?: boolean;
   /** A history rewrite / full-page replacement is currently in flight. */
   replacing?: boolean;
   loading: boolean;
   /** The hub's first page came or failed: until then a cached page says nothing about what went in since. */
   firstRead: boolean;
-  /** The latest page came from a degraded durable-history fallback (`ItemsPage.partial`) and may lag behind live items. */
+  /** The latest page came from a degraded durable-history fallback (`ItemsPage.fallback`) and may lag behind live items. */
   partial?: boolean;
   error: string;
   hasMore: boolean;
@@ -589,9 +589,9 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       for (let n = 0; n < 8 && !dead && !sig.aborted; n++) {
         const p = await api<ItemsPage>(`${pageReadKey}/items?after_seq=${covered.current}&lazy_images=1`, { signal: sig, dedupe: false });
         if (dead || version !== pageRequest || sig.aborted) return fresh;
-        const isPartial = Boolean(p.partial);
+        const isFallback = Boolean(p.fallback);
         if (p.history && history.current && p.history !== history.current) {
-          if (isPartial) { markPartial(); return fresh; }
+          if (isFallback) { markPartial(); return fresh; }
           rewritten(p.history);
           return fresh;
         }
@@ -604,11 +604,11 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
           apply(got);
           setLiveUpdatedAfterPage(true);
         }
-        remember(got, Boolean(p.more_after) || isPartial);
+        remember(got, Boolean(p.more_after) || isFallback);
         showLive(got);
         if (p.to_seq) covered.current = Math.max(covered.current, p.to_seq);
         lastArrival = Date.now();
-        if (isPartial) { markPartial(); return fresh; }
+        if (isFallback) { markPartial(); return fresh; }
         if (!p.more_after) {
           const recoveredPartial = partialPage;
           partialPage = false;
@@ -705,8 +705,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       if (dead) return;
       const known = replacing.current ? pendingHistory : history.current;
       if (e.history && known && e.history !== known) {
-        if (e.partial && itemsRef.current.length > 0) { markPartial(true); return; }
-        if (!replacing.current && e.has_more !== undefined && !e.partial) {
+        if (e.fallback && itemsRef.current.length > 0) { markPartial(true); return; }
+        if (!replacing.current && e.has_more !== undefined && !e.fallback) {
           commitPage(e);
           endRefused();
           return;
@@ -716,7 +716,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       if (replacing.current) {
         if (e.history) pendingHistory = e.history;
         recordPending(e);
-        if (e.has_more !== undefined && !e.partial) replacementReplay = e;
+        if (e.has_more !== undefined && !e.fallback) replacementReplay = e;
         if (ready && replacementReplay) {
           // A failed/refused GET may recover from the authoritative newest page on the socket.
           commitPage(replacementReplay);
@@ -725,7 +725,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         return;
       }
       const batch = e.items ?? [];
-      if (e.partial && itemsRef.current.length > 0 && e.has_more !== undefined && batch.length > 0 && batch[batch.length - 1].seq < itemsRef.current[0].seq) {
+      if (e.fallback && itemsRef.current.length > 0 && e.has_more !== undefined && batch.length > 0 && batch[batch.length - 1].seq < itemsRef.current[0].seq) {
         markPartial(true);
         return;
       }
@@ -746,7 +746,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         if (skips) disownReads();
         latest = skips ? [] : withoutFolded(latest, batch);
         if (replay) visible = keepExpanded(batch);
-        if (!e.partial) authoritative = true;
+        if (!e.fallback) authoritative = true;
         if (skips || visible.length) {
           const update = (have: Item[]) => mergeItems(skips ? [] : withoutFolded(have, visible), visible);
           const commit = () => {
@@ -761,8 +761,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         }
       }
       const gap = !replacedCache && covered.current > 0 && ((e.from_seq ?? covered.current) > covered.current || (replay && batch.length > 0 && batch[0].seq > covered.current + 1));
-      const clearedPartial = partialPage && !e.partial && !gap && !e.more_after && e.has_more !== undefined;
-      if (e.partial) {
+      const clearedPartial = partialPage && !e.fallback && !gap && !e.more_after && e.has_more !== undefined;
+      if (e.fallback) {
         partialPage = true;
         setPartial(true);
         setNotLive(true);
@@ -795,7 +795,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         itemCoalescer.push(visible, liveHandoff);
       }
       if (!gap && e.to_seq && (ready || authoritative)) covered.current = Math.max(replacedCache ? 0 : covered.current, e.to_seq);
-      if (gap || e.more_after || (e.partial && covered.current > 0)) queueGapFill();
+      if (gap || e.more_after || (e.fallback && covered.current > 0)) queueGapFill();
     };
 
     const off = listenSession(mid, sid, {
@@ -818,10 +818,10 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     });
 
     function commitPage(p: ItemsPage) {
-      const isPartial = Boolean(p.partial);
+      const isFallback = Boolean(p.fallback);
       const batch = p.items ?? [];
       const changed = Boolean(p.history && history.current && p.history !== history.current);
-      if (isPartial && itemsRef.current.length > 0 && (
+      if (isFallback && itemsRef.current.length > 0 && (
         changed ||
         (p.history && pendingHistory && p.history !== pendingHistory) ||
         (!replacing.current && batch.length > 0 && batch[batch.length - 1].seq < itemsRef.current[0].seq)
@@ -834,11 +834,11 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       }
       const active = authoritative && !replacing.current && !changed;
       const skips = !active && skipsCached(batch);
-      const replace = replacing.current || changed || (!batch.length && !isPartial) || skips;
+      const replace = replacing.current || changed || (!batch.length && !isFallback) || skips;
       const buffered = replace ? (itemCoalescer.cancel(), []) : itemCoalescer.drain();
       const gap = active && !replace && batch.length > 0 && batch[0].seq > covered.current + 1;
       if (replace) disownReads();
-      if (replacing.current || changed || skips || (!batch.length && !isPartial && itemsRef.current.length > 0)) {
+      if (replacing.current || changed || skips || (!batch.length && !isFallback && itemsRef.current.length > 0)) {
         setReplaceEpoch((n) => n + 1);
       }
       const keepPushes = !(changed && !replacing.current && pendingHistory !== p.history);
@@ -855,9 +855,9 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       history.current = p.history || pendingHistory || history.current;
       if (replacing.current || changed) endLive();
       setReplacing(false);
-      partialPage = isPartial;
-      setPartial(isPartial);
-      if (!isPartial) {
+      partialPage = isFallback;
+      setPartial(isFallback);
+      if (!isFallback) {
         authoritative = true;
         setPageEpoch((n) => n + 1);
         setLiveUpdatedAfterPage(false);
@@ -869,7 +869,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       const pageTo = p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq));
       let nextCovered = Math.max(replace ? 0 : covered.current, pageTo);
       let pendingGap = false;
-      if (!isPartial && spans.length) {
+      if (!isFallback && spans.length) {
         spans.sort((a, b) => (a.from ?? (a.first !== undefined ? a.first - 1 : 0)) - (b.from ?? (b.first !== undefined ? b.first - 1 : 0)));
         for (const s of spans) {
           if (s.from !== undefined) {
@@ -884,8 +884,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
           if (s.more) pendingGap = true;
         }
       }
-      if (!isPartial && !replace && !active && cached?.items.some((i) => i.seq <= nextCovered) && latest.some((i) => i.seq > nextCovered + 1)) pendingGap = true;
-      if (isPartial) {
+      if (!isFallback && !replace && !active && cached?.items.some((i) => i.seq <= nextCovered) && latest.some((i) => i.seq > nextCovered + 1)) pendingGap = true;
+      if (isFallback) {
         setNotLive(true);
         cancelSave();
         covered.current = nextCovered;
@@ -910,7 +910,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
 
     const [pageHub, offPageReads] = listenPageReads(pageReadKey, (p) => {
       if (dead) return;
-      if (!p.partial && pendingHistory && p.history && pendingHistory !== p.history) {
+      if (!p.fallback && pendingHistory && p.history && pendingHistory !== p.history) {
         rewritten(); // Take a fresh snapshot after both conflicting observations.
         return;
       }
@@ -941,7 +941,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         if (dead || version !== pageRequest) return;
         publishPageRead(pageReadKey, ticket, p);
         if (dead || version !== pageRequest) return;
-        if (p.partial) {
+        if (p.fallback) {
           setNotLive(true);
         } else {
           revs.answered(sent);
@@ -1081,7 +1081,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         const p = await api<ItemsPage>(`${sessionPath(mid, sid)}/items?${PAGE}&before_seq=${first.seq}`, { signal });
         if (!current()) return;
         if (p.history && history.current && p.history !== history.current) {
-          if (p.partial) {
+          if (p.fallback) {
             setPartial(true);
             setNotLive(true);
             return;

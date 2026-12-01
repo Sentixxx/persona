@@ -1279,6 +1279,30 @@ func TestDurableHistoryOnlineSourceFailureRejectsStaleOrDirtyFallback(t *testing
 		}
 	})
 
+	t.Run("fresh durable page with a clipped item is partial without fallback", func(t *testing.T) {
+		s, f, st := setup(t)
+		f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Rev: 100})
+		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+			t.Error("fresh durable page should not need a source read")
+			return nil, errors.New("unexpected source read")
+		})
+		if err := st.PutConversationPage(t.Context(), db.ConversationPage{
+			MachineID: "server", SessionID: "main-chat", History: "h1", Revision: 100,
+			FromSeq: 0, ThroughSeq: 2, Tail: true,
+			Items: []proto.Item{
+				{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "question"},
+				{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "clipped answer", FullSize: 100000},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		p := readHistory(t, s, "main-chat", map[string]any{"turns": 1, "lazy_images": true})
+		if !p.Partial || p.Fallback || len(p.Items) != 2 || p.Items[1].Stored == nil || p.Items[1].Stored.Complete {
+			t.Fatalf("expected fresh partial page with an incomplete item: %+v", p)
+		}
+	})
+
 	t.Run("online node timeout with fresh partial tail still degrades to partial durable page", func(t *testing.T) {
 		s, f, st := setup(t)
 		// Seed only partial tail coverage (seq 3..4, missing 0..2) at the exact live revision.
@@ -1289,7 +1313,7 @@ func TestDurableHistoryOnlineSourceFailureRejectsStaleOrDirtyFallback(t *testing
 		})
 
 		p := readHistory(t, s, "main-chat", map[string]any{"turns": 2, "lazy_images": true})
-		if !p.Partial || len(p.Items) != 2 || p.History != "h1" {
+		if !p.Partial || !p.Fallback || len(p.Items) != 2 || p.History != "h1" {
 			t.Fatalf("fresh partial durable fallback failed: %+v", p)
 		}
 	})
@@ -1310,7 +1334,7 @@ func TestDurableHistoryOnlineSourceFailureRejectsStaleOrDirtyFallback(t *testing
 		})
 
 		p := readHistory(t, s, "main-chat", map[string]any{"turns": 2, "lazy_images": true})
-		if !p.Partial || len(p.Items) != 4 || p.History != "h1" {
+		if !p.Partial || !p.Fallback || len(p.Items) != 4 || p.History != "h1" {
 			t.Fatalf("offline durable fallback failed: %+v", p)
 		}
 	})

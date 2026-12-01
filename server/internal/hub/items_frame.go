@@ -26,6 +26,7 @@ type itemsFrameOpts struct {
 	span      itemSpan
 	backlog   bool
 	partial   bool
+	fallback  bool
 	moreAfter bool
 	hasMore   *bool
 }
@@ -45,6 +46,9 @@ func buildItemsFrameMap(opts itemsFrameOpts, items []proto.Item, span itemSpan, 
 	}
 	if opts.partial {
 		out["partial"] = true
+	}
+	if opts.fallback {
+		out["fallback"] = true
 	}
 	if includeHasMore && opts.hasMore != nil {
 		out["has_more"] = *opts.hasMore

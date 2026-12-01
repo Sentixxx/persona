@@ -989,8 +989,10 @@ export interface ItemsPage {
   history?: string;
   to_seq?: number;
   from_seq?: number;
-  /** Degraded durable-history fallback when the live source read failed or the machine is offline. */
+  /** Missing coverage, incomplete payloads, or an uncertain offline end. Fresh pages can be partial. */
   partial?: boolean;
+  /** Durable history served after a live read failed or while the machine is offline. Items may lag. */
+  fallback?: boolean;
   /** Detached rewound branches at the tail when no replacement message has been sent yet (#18238). */
   tail_branches?: BranchSummary[];
 }

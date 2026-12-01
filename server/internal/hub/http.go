@@ -752,6 +752,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 		More           bool                  `json:"more,omitempty"` // a fold's lines go on after these
 		StrictRead     bool                  `json:"strict_read,omitempty"`
 		Partial        bool                  `json:"partial,omitempty"`
+		Fallback       bool                  `json:"fallback,omitempty"`
 		CommittedToSeq *int                  `json:"committed_to_seq,omitempty"`
 		itemSpan
 	}
@@ -2340,6 +2341,7 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			HasMore   bool         `json:"has_more"`
 			MoreAfter bool         `json:"more_after"`
 			Partial   bool         `json:"partial,omitempty"`
+			Fallback  bool         `json:"fallback,omitempty"`
 			itemSpan
 		}
 		if err := m.call(ctx, "session.items", params, &res); err != nil {
@@ -2361,6 +2363,7 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			span:      res.itemSpan,
 			backlog:   true,
 			partial:   res.Partial,
+			fallback:  res.Fallback,
 		}
 		if since == 0 {
 			// Only a page counted back from the end knows whether older items exist. A catch-up after since_seq does

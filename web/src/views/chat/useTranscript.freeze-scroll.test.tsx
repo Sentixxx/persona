@@ -280,7 +280,7 @@ describe("degraded partial fallback generation protection", () => {
     expect(shown.notLive).toBe(false);
 
     // Reconnect triggers a refresh readPage(false) that times out on the node and falls back to an older
-    // Postgres generation marked partial: true.
+    // Postgres generation marked fallback: true.
     const h = listeners.get("m/partial-old-gen")!;
     act(() => h.reconnected?.());
     await answer(["/m/partial-old-gen/items?", "turns=2"], {
@@ -289,6 +289,7 @@ describe("degraded partial fallback generation protection", () => {
       has_more: true,
       to_seq: 11,
       partial: true,
+      fallback: true,
     });
 
     // Must keep the current transcript and generation without wiping, bumping replaceEpoch, or jumping back.
@@ -308,6 +309,7 @@ describe("degraded partial fallback generation protection", () => {
       history: "gen-old",
       to_seq: 11,
       partial: true,
+      fallback: true,
     });
     expect(shown.items.map((i) => i.id)).toEqual(["new-200", "new-201"]);
     expect(shown.history).toBe("gen-new");
@@ -343,6 +345,7 @@ describe("degraded partial fallback generation protection", () => {
       has_more: false,
       to_seq: 1,
       partial: true,
+      fallback: true,
     });
     expect(calls).toHaveLength(0);
     expect(shown.replacing).toBe(false);
