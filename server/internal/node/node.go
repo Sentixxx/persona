@@ -192,10 +192,9 @@ type Node struct {
 	// agyStopped: agy conversation -> the pane the user closed or stopped it in, and when (agystopped.go).
 	agyStopped map[string]agyStop
 	// agyCompactions holds checkpoint cursors. Each cursor is accessed under its session's typing lock.
-	agyCompactions map[string]*agyCompactionCursor
-	// projectGlobs counts globProjects calls, each a read of every projects directory: one per row looked up again
-	// was a few hundred a list on a computer with many parked sessions, past the half minute a found path is trusted for.
-	projectGlobs atomic.Int64
+	agyCompactions     map[string]*agyCompactionCursor
+	projectGlobs       atomic.Int64          // counts project lookups (globProjects)
+	projectDirectories projectDirectoryCache // directory entries shared by session discovery and the usage sweep
 	// liveClaudeScans counts liveClaudes calls, each a glob+stat+proc scan of every sessions/*.json directory.
 	liveClaudeScans atomic.Int64
 	listPush        listPush // the list pushes sends ask for, one build at a time (notifySessionsSoon)

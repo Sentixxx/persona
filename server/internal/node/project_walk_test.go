@@ -45,6 +45,96 @@ func requireWalkMatchesGlob(t testing.TB, root string) {
 	}
 }
 
+func TestProjectDirectoryCacheRefreshesOnlyChangedDirectories(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	session := filepath.Join(project, "session.jsonl")
+	run := filepath.Join(project, "session", "subagents", "workflows", "run")
+	agent := filepath.Join(run, "agent-a.jsonl")
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(session, "{}\n")
+	write(agent, "{}\n")
+	old := time.Now().Add(-time.Hour)
+	for _, dir := range []string{root, project, run} {
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var cache projectDirectoryCache
+	mains, _, flows := cache.walk(root, true)
+	if !slices.Equal(mains, []string{session}) || !slices.Equal(flows, []string{agent}) {
+		t.Fatalf("initial listing: mains %v, workflows %v", mains, flows)
+	}
+	first := cache.readDir(project)
+	write(session, "{}\n{}\n") // changing the transcript does not change the directory entries
+	if next := cache.readDir(project); len(next) != len(first) || &next[0] != &first[0] {
+		t.Fatal("reopened a directory after editing a file inside it")
+	}
+	if st, err := os.Stat(mains[0]); err != nil || st.Size() != 6 {
+		t.Fatalf("updated transcript stat: %v, %v", st, err)
+	}
+
+	renamed := filepath.Join(project, "renamed.jsonl")
+	if err := os.Rename(session, renamed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(agent); err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(run, "agent-b.jsonl")
+	write(replacement, "{}\n")
+	mains, _, flows = cache.walk(root, true)
+	if !slices.Equal(mains, []string{renamed}) || !slices.Equal(flows, []string{replacement}) {
+		t.Fatalf("updated listing: mains %v, workflows %v", mains, flows)
+	}
+	if err := os.Remove(renamed); err != nil {
+		t.Fatal(err)
+	}
+	if mains, _, flows := cache.walk(root, false); len(mains) != 0 || len(flows) != 0 {
+		t.Fatalf("main-only listing after deletion: mains %v, workflows %v", mains, flows)
+	}
+}
+
+func TestProjectDirectoryCacheDetectsReplacementAtSameStamp(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "project")
+	replacement := filepath.Join(root, "replacement")
+	old := time.Now().Add(-time.Hour)
+	for path, name := range map[string]string{dir: "old.jsonl", replacement: "new.jsonl"} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var cache projectDirectoryCache
+	if entries := cache.readDir(dir); len(entries) != 1 || entries[0].Name() != "old.jsonl" {
+		t.Fatalf("initial entries: %v", entries)
+	}
+	if err := os.Rename(dir, filepath.Join(root, "old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, dir); err != nil {
+		t.Fatal(err)
+	}
+	if entries := cache.readDir(dir); len(entries) != 1 || entries[0].Name() != "new.jsonl" {
+		t.Fatalf("replacement entries: %v", entries)
+	}
+}
+
 // The walk lists exactly what the globs list, in their order, across what a projects directory can hold: hidden
 // names, a directory named like a transcript (listed, and walked into), a transcript or a whole project reached
 // through a symlink, dangling links, a file where a directory is expected (a project, a session folder, subagents,

@@ -400,7 +400,12 @@ func (n *Node) globProjects(pattern ...string) []string {
 		if n.sessionScope != nil && !sessionScopeWithin(n.sessionScope.claude, p) {
 			continue
 		}
-		m := globLiteralLast(filepath.Join(append([]string{p}, pattern...)...))
+		var m []string
+		if len(pattern) == 2 && pattern[0] == "*" && pattern[1] == "*.jsonl" && !hasGlobMeta(p) {
+			m, _, _ = n.projectDirectories.walk(filepath.Clean(p), false)
+		} else {
+			m = globLiteralLast(filepath.Join(append([]string{p}, pattern...)...))
+		}
 		for _, path := range m {
 			if n.scopedTranscript(path) {
 				out = append(out, path)
