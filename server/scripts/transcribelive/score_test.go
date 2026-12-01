@@ -38,6 +38,14 @@ func TestLatinRecallSeesTranslation(t *testing.T) {
 	if got := latinRecall(refs, "周三有点紧，回归测试至少要留两天。Let's keep the landing page on the web."); got >= 1 {
 		t.Errorf("translated: %v, want below 1", got)
 	}
+	// Translated words whose letters appear inside unrelated English words must not count as recalled.
+	shortRefs := []string{"决定：Bo 负责 cap 调整", "在 API 层记录 ID"}
+	if got := latinRecall(shortRefs, "决定：博负责上限调整，在接口层记录编号。The dashboard avoids recap and paid plans."); got != 0 {
+		t.Errorf("substring false positive: got %v, want 0", got)
+	}
+	if got := latinRecall(shortRefs, "决定：Bo 负责 cap 调整，在 API 层记录 ID。"); got != 1 {
+		t.Errorf("short words kept as said: got %v, want 1", got)
+	}
 }
 
 func TestHanShare(t *testing.T) {

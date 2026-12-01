@@ -90,12 +90,15 @@ func latinWords(s string) []string {
 // latinRecall is the share of the reference lines' Latin words found, still in Latin script, in hyp: whether English
 // said inside Chinese (and English lines) came out as said rather than translated.
 func latinRecall(refs []string, hyp string) float64 {
-	h := strings.ToLower(norm.NFKC.String(hyp))
+	seen := make(map[string]struct{})
+	for _, w := range latinWords(hyp) {
+		seen[w] = struct{}{}
+	}
 	n, found := 0, 0
 	for _, r := range refs {
 		for _, w := range latinWords(r) {
 			n++
-			if strings.Contains(h, w) {
+			if _, ok := seen[w]; ok {
 				found++
 			}
 		}
