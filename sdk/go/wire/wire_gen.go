@@ -5087,6 +5087,17 @@ type ConnectorKBItem struct {
 	BodyHash string `json:"body_hash,omitempty"`
 	// The item's text (a document as Markdown, a meeting's transcript), bounded by the source.
 	Content string `json:"content,omitempty"`
+	// The document's summary, as kb.get shows it.
+	Summary string `json:"summary,omitempty"`
+	// The document's information category, a lowercase slug (a value that is not one is left out). health, finance,
+	// relationships, emotion and legal_id make it sensitive.
+	Category string `json:"category,omitempty"`
+	// The document carries sensitive information: reads follow sensitive-information gating.
+	Sensitive bool `json:"sensitive,omitempty"`
+	// When the content last changed at the source (kb.recent's by_modified).
+	ModifiedAt time.Time `json:"modified_at,omitzero"`
+	// The store's: who owns a controlled document (kb.put_doc). A connector's is ignored.
+	Writer *ConnectorKBDocWriter `json:"writer,omitempty"`
 	// Every place the content was read from.
 	Sources      []ConnectorKBSourceRef `json:"sources,omitempty"`
 	Importance   string                 `json:"importance,omitempty"`
@@ -5117,6 +5128,13 @@ type ConnectorKBProvenance struct {
 	By       string                `json:"by"`
 	At       time.Time             `json:"at"`
 	Evidence []ConnectorKBEvidence `json:"evidence,omitempty"`
+}
+
+// ConnectorKBDocWriter: who owns a controlled knowledge-base document and the digest of its last write (kb.put_doc).
+type ConnectorKBDocWriter struct {
+	By  string    `json:"by"`
+	Sum string    `json:"sum"`
+	At  time.Time `json:"at"`
 }
 
 type ConnectorKBEvidence struct {
@@ -9756,6 +9774,7 @@ var newDef = map[string]func() any{
 	"ConnectorKBItem":                func() any { return new(ConnectorKBItem) },
 	"ConnectorKBSourceRef":           func() any { return new(ConnectorKBSourceRef) },
 	"ConnectorKBProvenance":          func() any { return new(ConnectorKBProvenance) },
+	"ConnectorKBDocWriter":           func() any { return new(ConnectorKBDocWriter) },
 	"ConnectorKBEvidence":            func() any { return new(ConnectorKBEvidence) },
 	"ConnectorDocTitleParams":        func() any { return new(ConnectorDocTitleParams) },
 	"ConnectorDocTitle":              func() any { return new(ConnectorDocTitle) },

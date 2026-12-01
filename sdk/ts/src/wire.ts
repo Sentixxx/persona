@@ -5549,6 +5549,19 @@ export interface ConnectorKBItem {
   body_hash?: string;
   /** The item's text (a document as Markdown, a meeting's transcript), bounded by the source. */
   content?: string;
+  /** The document's summary, as kb.get shows it. */
+  summary?: string;
+  /**
+   * The document's information category, a lowercase slug (a value that is not one is left out). health, finance,
+   * relationships, emotion and legal_id make it sensitive.
+   */
+  category?: string;
+  /** The document carries sensitive information: reads follow sensitive-information gating. */
+  sensitive?: boolean;
+  /** When the content last changed at the source (kb.recent's by_modified). */
+  modified_at?: string;
+  /** The store's: who owns a controlled document (kb.put_doc). A connector's is ignored. */
+  writer?: ConnectorKBDocWriter;
   /** Every place the content was read from. */
   sources?: ConnectorKBSourceRef[];
   importance?: string;
@@ -5582,6 +5595,15 @@ export interface ConnectorKBProvenance {
   by: string;
   at: string;
   evidence?: ConnectorKBEvidence[];
+}
+
+/**
+ * Who owns a controlled knowledge-base document and the digest of its last write (kb.put_doc).
+ */
+export interface ConnectorKBDocWriter {
+  by: string;
+  sum: string;
+  at: string;
 }
 
 export interface ConnectorKBEvidence {

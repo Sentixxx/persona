@@ -1316,6 +1316,11 @@
         "revision": {"type": "integer", "description": "Only grows: an item handed over with a lower revision than the stored one does not replace it."},
         "body_hash": {"type": "string"},
         "content": {"type": "string", "description": "The item's text (a document as Markdown, a meeting's transcript), bounded by the source."},
+        "summary": {"type": "string", "description": "The document's summary, as kb.get shows it."},
+        "category": {"type": "string", "description": "The document's information category, a lowercase slug (a value that is not one is left out). health, finance, relationships, emotion and legal_id make it sensitive."},
+        "sensitive": {"type": "boolean", "description": "The document carries sensitive information: reads follow sensitive-information gating."},
+        "modified_at": {"type": "string", "format": "date-time", "description": "When the content last changed at the source (kb.recent's by_modified)."},
+        "writer": {"$ref": "#/$defs/ConnectorKBDocWriter", "description": "The store's: who owns a controlled document (kb.put_doc). A connector's is ignored."},
         "sources": {"type": "array", "items": {"$ref": "#/$defs/ConnectorKBSourceRef"}, "description": "Every place the content was read from."},
         "importance": {"type": "string"},
         "relevance": {"type": "integer"},
@@ -1350,6 +1355,16 @@
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/ConnectorKBEvidence"}}
       },
       "required": ["by", "at"]
+    },
+    "ConnectorKBDocWriter": {
+      "description": "Who owns a controlled knowledge-base document and the digest of its last write (kb.put_doc).",
+      "type": "object",
+      "properties": {
+        "by": {"type": "string"},
+        "sum": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["by", "sum", "at"]
     },
     "ConnectorKBEvidence": {
       "type": "object",
