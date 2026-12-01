@@ -32,6 +32,8 @@ const EmptyResponse = lazy(() => import("./EmptyResponse"));
 
 export interface LineProps {
   line: ChatLine;
+  /** This exchange holds the unread divider: the reader's `seen_at` as the chat opened (SegmentView `unreadAfter`). */
+  unreadAfter?: number;
   mid: string;
   sid: string;
   streaming?: string;
@@ -77,7 +79,7 @@ export const ChatLineView = memo(function ChatLineView(props: LineProps) {
   );
 });
 
-function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, turnErrorCode, limit, exhausted, trace, offscreen, busy, retryEmpty, dockTurnClock, liveLabel }: LineProps) {
+function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, turnErrorCode, limit, exhausted, trace, offscreen, busy, retryEmpty, dockTurnClock, liveLabel, unreadAfter }: LineProps) {
   switch (line.kind) {
     case "supervision":
       return <SupervisionLine line={line} mid={mid} sid={sid} streaming={streaming} expandFold={expandFold} assistant={assistant} dockTurnClock={dockTurnClock} liveLabel={liveLabel} />;
@@ -99,6 +101,7 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
           )}
           dockTurnClock={dockTurnClock}
           liveLabel={line.live ? liveLabel : undefined}
+          unreadAfter={unreadAfter}
         />
       );
     case "notice":

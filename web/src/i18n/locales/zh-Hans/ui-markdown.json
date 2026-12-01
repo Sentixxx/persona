@@ -5,5 +5,12 @@
   "quote_more": "展开全部",
   "quote_less": "收起",
   "toggle_wrap": "切换自动换行",
-  "wrap": "换行"
+  "wrap": "换行",
+  "steps": "步骤",
+  "step_done": "已完成",
+  "step_active": "进行中",
+  "step_error": "受阻",
+  "step_todo": "待办",
+  "metric_good": "向好",
+  "metric_bad": "变差"
 }

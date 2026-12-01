@@ -742,6 +742,8 @@ button:disabled { cursor: default; }
 /* A code block with its title bar (#2984, CodeBar): the box is the wrap's, the pre sits in it. */
 .prose-j .code-block { margin: .7em 0; background: var(--inset); border-radius: 10px; box-shadow: var(--shadow-hairline); overflow: hidden; }
 .prose-j .code-block > pre { margin: 0; background: none; border-radius: 0; box-shadow: none; }
+/* ```steps and ```metrics blocks (ui/RichBlocks.tsx): spaced as a code block is. */
+.prose-j :is(.md-steps, .md-metrics) { margin: .7em 0; }
 /* Inline code (#2984, #9477): no background, border or padding; 0.94 em, where the monospaced letters sit as large as the
    words beside them. In a link (a path that opens, a written link) it is the link's color. A little room where it meets a
    CJK letter, none beside a space or CJK punctuation (ReplyBlocks.tsx rehypeLinkedCode marks the sides). A click copies it:

@@ -111,6 +111,7 @@ import type { MessageView } from "./land-message";
 import { publishTranscript, unpublishTranscript } from "./transcript-share";
 import { useEarlierStretches } from "./useEarlierStretches";
 import { dayRowKey, withDayDividers } from "./day-dividers";
+import { assistantRowUnread, firstUnread, lineUnread, UnreadDivider } from "./unread-divider";
 import type { ChatRowWithModes, ModeChanges } from "./mode-changes";
 import { useFoldSearch } from "./useFoldSearch";
 import { DeleteSessionDialog, preloadSessionDialogs, RenameDialog, RenameSpaceDialog, renameTitle, SessionInfoDialog, SideChatDialog } from "./SessionDialogs";
@@ -245,6 +246,8 @@ const NO_SUBAGENTS: Subagent[] = [];
 /** How long a jump waits for layout to settle, and how long a search hit stays lit (Android: 3 s). */
 const GIVE_UP_MS = 2000;
 const HIT_MS = 3000;
+// how far under the view's top a chat opened at its unread divider shows it (px)
+const UNREAD_TOP = 12;
 const SEARCH_NOTICE: Record<SearchLoadOutcome, string | null> = {
   start: null,
   stopped: "chat-chatview.search_stopped",
@@ -1066,6 +1069,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // something came in since the reader left the end: the pill says "New messages"
   const [newSince, setNewSince] = useState(false);
   const sessionKey = `${mid}/${sid}`;
+  // The unread divider (unread-divider.tsx): `seen_at` as the chat opened, read in render before viewSession's effect
+  // moves it on; `row` is picked once the first page is in (null: none), `placed` once the opening went to it.
+  const unread = useRef<{ key: string; seenAt?: number; row?: string | null; placed?: boolean }>({ key: "" });
+  if (unread.current.key !== sessionKey && session) unread.current = { key: sessionKey, seenAt: Date.parse(session.seen_at ?? "") || undefined };
+  // Gone for this opening once the reader, having moved the view themselves, is at the end; or jumps there.
+  const [unreadGone, setUnreadGone] = useState("");
+  const readerActed = useRef("");
+  const readUnread = useCallback(() => setUnreadGone(sessionKey), [sessionKey]);
   const readingAnchor = useRef<{ session: string; line: string; offset: number } | null>(null);
   const captureReadingAnchor = useCallback((el: HTMLDivElement | null) => {
     if (!el || atEnd.current) {
@@ -1167,6 +1178,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     return () => clearTimeout(late);
   }, [mid, sid, follow]);
 
+  useEffect(() => {
+    if (!away && readerActed.current === sessionKey) readUnread();
+  }, [away, sessionKey, readUnread]);
+
   const lastId = live.items.at(-1)?.id;
   useEffect(() => {
     if (lastId && !atEnd.current) setNewSince(true);
@@ -1207,6 +1222,24 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const alignRow = (row: Element, offset: number) => {
       el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - offset;
     };
+    // Opening with an unread divider above the fold (unread-divider.tsx): the divider just under the view's top, held
+    // there while what is around it settles; one that fits on screen opens at the end as any chat does. A chat opened from
+    // its kept page gets the divider with the hub's page, a moment later: it still goes there while the reader has not moved.
+    const placeUnread = () => {
+      const u = unread.current;
+      if (!(first.current || (atEnd.current && readerActed.current !== sessionKey)) || u.key !== sessionKey || !u.row || u.placed || kept.current.back || pendingTarget.current) return false;
+      const mark = el.querySelector("[data-unread-divider]");
+      if (!mark) return false;
+      u.placed = true;
+      const top = mark.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      if (el.scrollHeight - top <= el.clientHeight) return false;
+      el.scrollTop = top - UNREAD_TOP;
+      lastTop.current = el.scrollTop;
+      first.current = false;
+      follow(false);
+      land(mark, UNREAD_TOP);
+      return true;
+    };
     const place = kept.current.place;
     const row = place && findLine(place.line!);
     if (place && row) {
@@ -1217,6 +1250,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       first.current = false;
       follow(false);
       land(row, place.offset);
+    } else if (placeUnread()) {
+      // placed at the unread divider
     } else if (atEnd.current || first.current) {
       pinEnd();
     } else if (historyRewritten || prepended) {
@@ -1253,6 +1288,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     };
     const readerMoves = () => {
       moved = true;
+      readerActed.current = sessionKey;
+      if (atEnd.current) readUnread();
       suppressAutoEarlier.current = false;
       drop();
       stopGlide();
@@ -1286,7 +1323,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       sc.removeEventListener("click", onClick, true);
       for (const ev of ["wheel", "touchstart", "keydown", "pointerdown"]) sc.removeEventListener(ev, readerMoves);
     };
-  }, [follow, scrollEl, stopGlide, captureReadingAnchor]);
+  }, [follow, scrollEl, stopGlide, captureReadingAnchor, sessionKey, readUnread]);
 
   // content that grows by itself (images loading, a live group's steps) keeps the end in view; a held row stays put.
   // A ResizeObserver runs after layout and before paint, so the offset moves in the same frame as the height. The view
@@ -1456,6 +1493,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
 
   const toEnd = () => {
     cancelNavigation();
+    readUnread();
     const el = scroller.current;
     if (!el) return;
     follow(true);
@@ -2039,6 +2077,19 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     [assistant, holdUnanchoredFeed, lines, quiet.timelineFeed, feedFrom],
   );
   const groupedAssistantLines = useMemo(() => (assistant ? groupAssistantLines(assistantLines) : NO_DISPLAY_LINES), [assistant, assistantLines]);
+  // the unread divider's row, picked once per opening when the hub's first page is in (see `unread` above): a page kept
+  // from the last opening (useTranscript's cache) predates what came in since, so it cannot say where reading stopped
+  if (unread.current.key === sessionKey && unread.current.row === undefined && tr.firstRead && !tr.loading && lines.length) {
+    unread.current.row = firstUnread(
+      assistant ? groupedAssistantLines.map(assistantRowUnread) : chatRows.flatMap((r) => (r.kind === "line" ? [{ id: r.line.id, ...lineUnread(r.line) }] : [])),
+      unread.current.seenAt,
+    ) ?? null;
+  }
+  const unreadRow = !detached && unreadGone !== sessionKey && unread.current.key === sessionKey ? unread.current.row ?? undefined : undefined;
+  // An exchange draws the divider itself, before its first reply newer than the mark (SegmentView `unreadAfter`); any
+  // other row (a notice, a quiet round, a feed card) has it above.
+  const unreadSeen = unread.current.seenAt;
+  const unreadInside = (line: ChatLine | undefined) => line?.kind === "segment";
   const handoffGroupState = useMemo(() => new Map<string, boolean>(), [mid, sid]);
   // A pending send belongs to the next exchange. Keep the completed reply and its translation usable
   // until that prompt reaches the transcript, matching chatLines' outgoing guard above.
@@ -3081,6 +3132,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               {earlier.host && <Suspense fallback={null}><EarlierStretches {...earlier.host} offscreen={offscreen} /></Suspense>}
               {assistant
                 ? groupedAssistantLines.flatMap((d) => [
+                    ...(d.id === unreadRow && !unreadInside(d.kind === "chat" ? d.line : undefined) ? [<UnreadDivider key="unread-divider" />] : []),
                     ...failedBefore(d.kind === "chat" ? d.id : ""),
                     d.kind === "handoff_run" ? (
                       <HandoffFeedRun key={d.id} items={d.items} renderOther={renderSimplifiedFeedLine} />
@@ -3110,6 +3162,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                         retryEmpty={!detached && !viewingHistory && d.line.kind === "segment" && d.line.seg.emptyResponse && d.line.id === lastLine?.id ? emptyAction : undefined}
                         dockTurnClock={!viewingHistory && ("live" in d.line && d.line.live && dockTurnClock) || undefined}
                         liveLabel={!viewingHistory && ("live" in d.line && d.line.live && liveLabel) || undefined}
+                        unreadAfter={!viewingHistory && d.id === unreadRow && unreadInside(d.line) ? unreadSeen : undefined}
                       />
                     ),
                   ])
@@ -3117,7 +3170,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                   <div key={row.id} data-day-divider={row.id}><DayLine date={row.date} /></div>
                 ) : row.kind === "mode" ? (
                   modes && <modes.kit.ModeChangeDivider key={row.id} change={row.change} session={session} />
-                ) : [...failedBefore(row.line.id), open?.line === row.line.id ? (
+                ) : [...(row.line.id === unreadRow && !unreadInside(row.line) ? [<UnreadDivider key="unread-divider" />] : []), ...failedBefore(row.line.id), open?.line === row.line.id ? (
                 <OpenRecapLine key={row.line.id} open={open} onClose={dismissRecap} />
               ) : row.line.id === bannerError?.id ? null : (
                 <ChatLineView
@@ -3138,6 +3191,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                   retryEmpty={!detached && !viewingHistory && row.line.kind === "segment" && row.line.seg.emptyResponse && row.line.id === lastLine?.id ? emptyAction : undefined}
                   dockTurnClock={!viewingHistory && ("live" in row.line && row.line.live && dockTurnClock) || undefined}
                   liveLabel={!viewingHistory && ("live" in row.line && row.line.live && liveLabel) || undefined}
+                  unreadAfter={!viewingHistory && row.line.id === unreadRow && unreadInside(row.line) ? unreadSeen : undefined}
                 />
               )])}
               </CardConversation.Provider>

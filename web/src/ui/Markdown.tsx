@@ -18,6 +18,7 @@ import { ExternalImage } from "./ExternalImage";
 import { ReplyPicturesContext } from "./reply-pictures-context";
 import { LocalImageRun, ReplyImagesRun, useReplyImages } from "./reply-images-lazy";
 import { AssistantCard, CARD_LANGUAGES } from "./AssistantCard";
+import { RICH_LANGUAGES, RichBlock } from "./RichBlocks";
 import { rehypePathLinks, textPaths, writtenText } from "./PathLinks";
 import { usePathLinks } from "../lib/path-presence";
 import { StreamChunk } from "./stream/Chunk";
@@ -432,6 +433,8 @@ function renderPre(children: React.ReactNode) {
   if (lang === "mermaid") return <MermaidPre>{children}</MermaidPre>;
   // the assistant's cards (#1850): drawn with the extensions' components; a block that does not read stays code
   if (CARD_LANGUAGES.includes(lang)) return <AssistantCard lang={lang} code={textOf(children)} fallback={<CodeBlock lang={lang}>{children}</CodeBlock>} />;
+  // ```steps and ```metrics (ui/RichBlocks.tsx): a block with no line that reads, as one still being written, stays code
+  if (RICH_LANGUAGES.includes(lang)) return <RichBlock lang={lang} code={code()} fallback={<CodeBlock lang={lang}>{children}</CodeBlock>} />;
   return <CodeBlock lang={lang}>{children}</CodeBlock>;
 }
 

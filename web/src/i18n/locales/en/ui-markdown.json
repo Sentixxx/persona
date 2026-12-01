@@ -5,5 +5,12 @@
   "quote_more": "Show all",
   "quote_less": "Show less",
   "toggle_wrap": "Toggle word wrap",
-  "wrap": "Wrap"
+  "wrap": "Wrap",
+  "steps": "Steps",
+  "step_done": "Done",
+  "step_active": "In progress",
+  "step_error": "Blocked",
+  "step_todo": "To do",
+  "metric_good": "better",
+  "metric_bad": "worse"
 }
