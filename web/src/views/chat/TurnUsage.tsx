@@ -9,7 +9,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
-import { compactTokens } from "../../lib/tokens";
+import { formatTokens } from "../../lib/tokens";
 import { formatCost, parseUsage, personaLines, turnCost, usageLines, usageTotals, usePrices } from "../../lib/turn-cost";
 import { cx, EASE, EXIT_MS, useExit } from "../../ui/atoms";
 import { placeMenu, useEscapeClose } from "../../ui/overlay";
@@ -56,7 +56,7 @@ export function TurnUsage({ usage: key, ms, ttftMs, persona, touch, onOpen }: {
   if (persona && !priced) return null;
   const total = usageTotals(usage.models).total;
   if (!priced && total <= 0) return null;
-  const label = priced ? t(persona ? "chat-replybar.approx" : "chat-replybar.worth", { cost: formatCost(priced.total) }) : t("chat-replybar.tokens", { tokens: compactTokens(total) });
+  const label = priced ? t(persona ? "chat-replybar.approx" : "chat-replybar.worth", { cost: formatCost(priced.total) }) : t("chat-replybar.tokens", { tokens: formatTokens(total) });
   const lines = persona && priced ? personaLines(priced) : usageLines(usage, priced, ms, ttftMs);
   const title = persona ? t("chat-replybar.persona_title") : t("chat-replybar.details_title");
   return <UsageTrigger label={label} lines={lines} title={title} tip={!priced} touch={touch} onOpen={onOpen} />;

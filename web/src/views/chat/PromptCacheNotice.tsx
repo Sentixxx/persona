@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { t } from "../../i18n";
-import { formatTokens } from "../../lib/compaction";
+import { formatTokens } from "../../lib/tokens";
 import { bareModel } from "../../lib/model-change";
 import { promptCacheExtraUsd } from "../../lib/prompt-cache-cost";
 import type { PromptCache } from "../../lib/prompt-cache-wire";

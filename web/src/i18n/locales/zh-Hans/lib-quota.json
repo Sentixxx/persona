@@ -1,6 +1,4 @@
 {
-  "count_1e8": "{n} 亿",
-  "count_1e4": "{n} 万",
   "used_up": "已用完",
   "amount_tokens": "{used} / {limit} token",
   "amount_requests": "{used} / {limit} 次",

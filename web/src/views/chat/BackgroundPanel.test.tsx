@@ -152,7 +152,7 @@ describe("the list", () => {
     expect(live.querySelector("[data-bg-kind]")!.getAttribute("data-bg-kind")).toBe("workflow");
     expect(live.querySelector("[data-bg-status]")!.getAttribute("data-bg-status")).toBe("running");
     expect(live.querySelector("button")!.textContent).toContain("run-w1");
-    expect(meta('[data-bg-run="w1"]')).toBe("运行中 · 4/5 Agent · 10m · 12.3k tokens · 7 次工具调用");
+    expect(meta('[data-bg-run="w1"]')).toBe("运行中 · 4/5 Agent · 10m · 12.3K tokens · 7 次工具调用");
     const failed = q('[data-bg-run="w2"] [data-bg-status]')!;
     expect(failed.getAttribute("data-bg-status")).toBe("failed");
     expect(failed.className).toContain("text-red");

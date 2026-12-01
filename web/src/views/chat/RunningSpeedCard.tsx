@@ -10,7 +10,7 @@ import { t } from "../../i18n";
 import { formatRate, shownRate, turnAverage, useRateHistory, type RateHistory, type RateSample } from "../../lib/token-rate";
 import type { SessionLive } from "../../lib/types";
 import { hasFinePointer } from "../../lib/viewport";
-import { compactTokens } from "../../lib/tokens";
+import { formatTokens } from "../../lib/tokens";
 import { EASE, EXIT_MS, useExit } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { useEscapeClose } from "../../ui/overlay";
@@ -157,7 +157,7 @@ export function RunningSpeedCard({ id, anchor, closeRef, open, pinned, data, onC
           </div>
           <div className="flex min-w-0 flex-col items-start gap-1">
             <dt className="text-ink-2">{t("chat-runningspeed.output")}</dt>
-            <dd className="font-medium" data-speed-output>{t("chat-runningstatusbar.token_count", { tokens: compactTokens(output) })}</dd>
+            <dd className="font-medium" data-speed-output>{t("chat-runningstatusbar.token_count", { tokens: formatTokens(output) })}</dd>
           </div>
           <div className="flex min-w-0 flex-col items-start gap-1">
             <dt className="text-ink-2">{t("chat-runningspeed.peak")}</dt>
@@ -223,7 +223,7 @@ function SpeedButton({ elapsed, card, onPinned, onEngaged, children }: { elapsed
   const id = useId();
   const label = card.rate !== null
     ? `${elapsed} · ${t("chat-runningspeed.latest")}: ${rateText(card.rate)}`
-    : card.output ? `${elapsed} · ${t("chat-runningstatusbar.token_count", { tokens: compactTokens(card.output) })}` : elapsed;
+    : card.output ? `${elapsed} · ${t("chat-runningstatusbar.token_count", { tokens: formatTokens(card.output) })}` : elapsed;
   return (
     <>
       <button

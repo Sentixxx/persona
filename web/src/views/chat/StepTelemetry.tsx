@@ -3,7 +3,7 @@
 import { Fragment, useMemo, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { formatLatencyMs, summarizeStepTelemetry } from "../../lib/session-insights";
-import { compactTokens } from "../../lib/tokens";
+import { formatTokens } from "../../lib/tokens";
 import type { Item } from "../../lib/types";
 import { workDuration } from "../../lib/work-groups";
 import { cx } from "../../ui/atoms";
@@ -27,13 +27,13 @@ export function StepTelemetry({
   const tokenDetail = telemetry.tokens
     ? [
         t("chat-sessioninsights.step_tokens_detail", {
-          input: compactTokens(telemetry.tokens.input),
-          output: compactTokens(telemetry.tokens.output),
+          input: formatTokens(telemetry.tokens.input),
+          output: formatTokens(telemetry.tokens.output),
         }),
         telemetry.tokens.hasCache
           ? t("chat-sessioninsights.step_tokens_cache", {
-              read: compactTokens(telemetry.tokens.cacheRead),
-              write: compactTokens(telemetry.tokens.cacheWrite),
+              read: formatTokens(telemetry.tokens.cacheRead),
+              write: formatTokens(telemetry.tokens.cacheWrite),
             })
           : "",
       ]
@@ -45,7 +45,7 @@ export function StepTelemetry({
   if (telemetry.tokens) {
     parts.push(
       <span key="tokens" data-step-tokens title={tokenDetail}>
-        {t("chat-sessioninsights.step_tokens", { tokens: compactTokens(telemetry.tokens.total) })}
+        {t("chat-sessioninsights.step_tokens", { tokens: formatTokens(telemetry.tokens.total) })}
       </span>,
     );
   }

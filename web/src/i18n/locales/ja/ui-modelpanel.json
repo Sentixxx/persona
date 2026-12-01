@@ -29,7 +29,7 @@
   "refresh_provider_models": "{provider} のモデルを更新",
   "weekly_left": "{label} · 残り {percent}%",
   "price_tier": "参考価格ティア {tier}/3",
-  "price_per_million": "100万トークン単位",
+  "price_per_million": "1Mトークン単位",
   "price_input": "入力",
   "price_output": "出力",
   "price_cache_read": "キャッシュ読取",

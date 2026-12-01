@@ -78,7 +78,7 @@ describe("the header's popover (#4054)", () => {
   it("says the share with the tokens, then what happens when it fills; only notes, nothing to choose", () => {
     const notes = contextNotes(contextUsage({ context_tokens: 78000, context_window: 200000 })!);
     expect(notes.map((n) => [n.label, n.hint])).toEqual([
-      ["上下文已用 39%，剩余 61%", "7.8 万 / 20 万 token"], // the token count as the compaction divider writes it
+      ["上下文已用 39%，剩余 61%", "78K / 200K token"], // the token count as every token display writes it (formatTokens)
       ["上下文表示 Agent 在当前对话中能够记住的内容容量。用满后会自动压缩，较早的对话内容将仅保留摘要。", undefined],
     ]);
     expect(notes.every((n) => n.note)).toBe(true);

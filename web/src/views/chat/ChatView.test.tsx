@@ -300,7 +300,7 @@ describe("Agent context usage", () => {
       captured.items = [{ id: "a1", seq: 1, role: "assistant", kind: "text", usage: [{ in: 2000, out: 1000 }] }];
       const withUsage = await renderAssistant();
       expect(withUsage).toContain("data-composer-usage");
-      expect(withUsage).toContain("3.0k tok");
+      expect(withUsage).toContain("3K tok");
 
       captured.items = [];
       expect(await renderAssistant()).not.toContain("data-composer-usage");

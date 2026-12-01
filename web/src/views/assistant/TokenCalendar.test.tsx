@@ -60,13 +60,13 @@ describe("TokenCalendar", () => {
     expect(hub.calls).toEqual(["/usage/days?days=280"]);
     const card = host.querySelector("[data-token-calendar]")!;
     expect(card).not.toBeNull();
-    // the tests run in Chinese: its own short numbers
-    expect(card.textContent).toContain("今天 32亿 token");
-    expect(card.textContent).toContain("近 30 天 95.3亿");
+    // the tests run in Chinese, and token counts still read K / M / B (docs/design/DESIGN_SYSTEM.md "Token counts")
+    expect(card.textContent).toContain("今天 3.2B token");
+    expect(card.textContent).toContain("近 30 天 9.53B");
     const squares = [...card.querySelectorAll<HTMLElement>("span[title]")];
-    const busy = squares.find((s) => s.title.includes("58.3亿"))!;
+    const busy = squares.find((s) => s.title.includes("5.83B"))!;
     act(() => busy.click());
-    expect(card.textContent).toContain("缓存读 58亿");
+    expect(card.textContent).toContain("缓存读 5.8B");
     expect(card.textContent).not.toContain("近 30 天");
     act(() => busy.click());
     expect(card.textContent).toContain("近 30 天");

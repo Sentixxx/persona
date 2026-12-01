@@ -11,32 +11,34 @@ describe("launcher quota", () => {
   it("reads amounts by unit", () => {
     expect(quotaAmount({ label: "每周", used: 496, limit: 800, unit: "usd" })).toBe("$496 / $800");
     expect(quotaAmount({ label: "每周", used: 2.5, limit: 10, unit: "usd" })).toBe("$2.50 / $10.00");
-    expect(quotaAmount({ label: "每月", used: 6401, limit: 10000, unit: "credits" })).toBe("6401 / 1 万");
-    expect(quotaAmount({ label: "TPM", used: 8400, limit: 500000, unit: "tokens" })).toBe("8400 / 50 万 token");
+    expect(quotaAmount({ label: "每月", used: 6401, limit: 10000, unit: "credits" })).toBe("6.4K / 10K");
+    expect(quotaAmount({ label: "TPM", used: 8400, limit: 500000, unit: "tokens" })).toBe("8.4K / 500K token");
     expect(quotaAmount({ label: "日", used: 3, limit: 100, unit: "requests" })).toBe("3 / 100 次");
     expect(quotaAmount({ label: "5 小时", used_ratio: 0.42, used: 42, limit: 100, unit: "percent" })).toBe("已用 42%");
     expect(quotaAmount({ label: "5 小时", used_ratio: 1, exhausted: true })).toBe("已用完");
     expect(quotaAmount({ label: "x" })).toBe("—");
   });
 
-  it("counts in 万 and 亿", () => {
+  // Token counts, and the request and credit counts beside them, read K / M / B in every language, never 万 / 亿
+  // (docs/design/DESIGN_SYSTEM.md "Token counts", #19300).
+  it("counts in K, M and B", () => {
     expect(quotaCount(287)).toBe("287");
-    expect(quotaCount(12000)).toBe("1.2 万");
-    expect(quotaCount(210552323)).toBe("2.1 亿");
-    expect(quotaUsage({ label: "今日", requests: 287, tokens: 210552323, cost_usd: 123.12 })).toBe("287 次 · 2.1 亿 token · $123");
+    expect(quotaCount(12000)).toBe("12K");
+    expect(quotaCount(210552323)).toBe("211M");
+    expect(quotaUsage({ label: "今日", requests: 12_400, tokens: 210552323, cost_usd: 123.12 })).toBe("12.4K 次 · 211M token · $123");
     expect(quotaUsage({ label: "今日", requests: 1, tokens: 2 })).toBe("1 次 · 2 token");
   });
 
   it("moves up a unit where rounding reaches the next one (#9913)", () => {
     // the unit follows the number as it is shown, as formatTokens does (999,500 → 1M, not 1000K)
-    expect(quotaCount(99_999_499)).toBe("9999.9 万");
-    expect(quotaCount(99_999_500)).toBe("1 亿");
-    expect(quotaCount(99_999_999)).toBe("1 亿");
-    expect(quotaCount(1e8)).toBe("1 亿");
-    expect(quotaCount(-99_999_999)).toBe("-1 亿");
-    expect(quotaCount(9_999.4)).toBe("9999");
-    expect(quotaCount(9_999.5)).toBe("1 万");
-    expect(quotaAmount({ label: "每月", used: 99_999_800, limit: 1e8, unit: "tokens" })).toBe("1 亿 / 1 亿 token");
+    expect(quotaCount(999_499)).toBe("999K");
+    expect(quotaCount(999_500)).toBe("1M");
+    expect(quotaCount(99_999_999)).toBe("100M");
+    expect(quotaCount(999_999_999)).toBe("1B");
+    expect(quotaCount(-999_999_999)).toBe("-1B");
+    expect(quotaCount(999.4)).toBe("999");
+    expect(quotaCount(999.5)).toBe("1K");
+    expect(quotaAmount({ label: "每月", used: 999_999_800, limit: 1e9, unit: "tokens" })).toBe("1B / 1B token");
   });
 
   it("selects the tightest weekly window for a provider's rail bar, and nothing when it is unknown", () => {

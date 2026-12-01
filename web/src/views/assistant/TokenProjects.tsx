@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { formatDate, formatNumber, t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
-import { USAGE_COLOR, type UsageKind } from "../../lib/tokens";
+import { formatTokens, USAGE_COLOR, type UsageKind } from "../../lib/tokens";
 import {
   fetchUsageProjectDetail,
   PROJECT_RANGES,
@@ -31,7 +31,6 @@ import { Icon, type IconName } from "../../ui/icons";
 import { SHEET_QUERY } from "../../ui/overlay";
 import { Segmented } from "./parts";
 
-const short = (n: number) => formatNumber(n, { notation: "compact", maximumSignificantDigits: 3 });
 const KINDS: UsageKind[] = ["cache_read", "cache_write", "out", "in"];
 /** How many of a group's projects show before "Show N more". */
 const FIRST = 6;
@@ -114,14 +113,14 @@ function ProjectList({ range, onOpen, phone }: { range: UsageProjectRange; onOpe
   const row = (p: UsageProject) => {
     const total = projectTotal(p.tokens);
     const color = groupColor(p.group);
-    const label = `${projectName(p)}, ${short(total)}, ${sharePercent(p.share)}`;
+    const label = `${projectName(p)}, ${formatTokens(total)}, ${sharePercent(p.share)}`;
     if (phone) {
       return (
         <button key={p.key} type="button" onClick={() => onOpen(p)} aria-label={label} className="block w-full py-1.5 text-left">
           <span className="flex items-center gap-2 text-meta">
             <span className="shrink-0" style={{ color }}><Icon name={KIND_ICON[p.kind]} size={14} /></span>
             <span className="min-w-0 flex-1"><ProjectLabel p={p} /></span>
-            <span className="shrink-0 text-label text-ink-2 tabular-nums">{short(total)}</span>
+            <span className="shrink-0 text-label text-ink-2 tabular-nums">{formatTokens(total)}</span>
             <span className="shrink-0 text-right text-label text-ink-3 tabular-nums" style={{ minWidth: 34 }}>{sharePercent(p.share)}</span>
             <span className="shrink-0 text-ink-3"><Icon name="chevronRight" size={13} /></span>
           </span>
@@ -134,7 +133,7 @@ function ProjectList({ range, onOpen, phone }: { range: UsageProjectRange; onOpe
         <span className="flex justify-center" style={{ color }}><Icon name={KIND_ICON[p.kind]} size={15} /></span>
         <span className="min-w-0 text-meta"><ProjectLabel p={p} /></span>
         <Bar share={total / top} color={color} />
-        <span className="text-right text-label text-ink-2 tabular-nums">{short(total)}</span>
+        <span className="text-right text-label text-ink-2 tabular-nums">{formatTokens(total)}</span>
         <span className="text-right text-label text-ink-3 tabular-nums">{sharePercent(p.share)}</span>
         <span className="flex text-ink-3"><Icon name="chevronRight" size={14} /></span>
       </button>
@@ -148,7 +147,7 @@ function ProjectList({ range, onOpen, phone }: { range: UsageProjectRange; onOpe
         <div key={`h-${key}`} className="flex items-center gap-2 pt-3 pb-1 text-label font-medium text-ink-3">
           {dot}
           <span className="flex-1">{name}</span>
-          <span className="tabular-nums">{short(sum)} · {sharePercent(sum / all)}</span>
+          <span className="tabular-nums">{formatTokens(sum)} · {sharePercent(sum / all)}</span>
         </div>
       );
     }
@@ -157,7 +156,7 @@ function ProjectList({ range, onOpen, phone }: { range: UsageProjectRange; onOpe
         <span className="flex justify-center">{dot}</span>
         <span>{name}</span>
         <span />
-        <span className="text-right tabular-nums">{short(sum)}</span>
+        <span className="text-right tabular-nums">{formatTokens(sum)}</span>
         <span className="text-right tabular-nums">{sharePercent(sum / all)}</span>
         <span />
       </div>
@@ -193,7 +192,7 @@ function ProjectList({ range, onOpen, phone }: { range: UsageProjectRange; onOpe
           <div key="not-split" className="py-1.5">
             <span className="flex items-center gap-2 text-meta text-ink-3">
               <span className="min-w-0 flex-1 truncate">{t("tokencalendar.not_split")}</span>
-              <span className="shrink-0 text-label tabular-nums">{short(notSplit)}</span>
+              <span className="shrink-0 text-label tabular-nums">{formatTokens(notSplit)}</span>
               <span className="shrink-0 text-right text-label tabular-nums" style={{ minWidth: 34 }}>{sharePercent(notSplit / all)}</span>
               <span style={{ width: 13 }} />
             </span>
@@ -204,7 +203,7 @@ function ProjectList({ range, onOpen, phone }: { range: UsageProjectRange; onOpe
             <span />
             <span className="truncate text-meta">{t("tokencalendar.not_split")}</span>
             <Bar share={notSplit / top} color={groupColor("not_split")} />
-            <span className="text-right text-label tabular-nums">{short(notSplit)}</span>
+            <span className="text-right text-label tabular-nums">{formatTokens(notSplit)}</span>
             <span className="text-right text-label tabular-nums">{sharePercent(notSplit / all)}</span>
             <span />
           </div>
@@ -279,7 +278,7 @@ function Parts({ rows }: { rows: { key: string; name: React.ReactNode; tokens: P
         <div key={r.key} className="contents">
           <span className="flex min-w-0 items-center gap-2 text-meta text-ink">{r.name}</span>
           <Bar share={projectTotal(r.tokens) / top} color="var(--accent)" />
-          <span className="text-right text-label text-ink-3 tabular-nums">{short(projectTotal(r.tokens))}</span>
+          <span className="text-right text-label text-ink-3 tabular-nums">{formatTokens(projectTotal(r.tokens))}</span>
         </div>
       ))}
     </div>
@@ -307,7 +306,7 @@ function Columns({ detail, days }: { detail: UsageProjectDetail; days: number })
   const largest = cols.reduce<(typeof cols)[number] | undefined>((a, c) => (!a || c.value > a.value ? c : a), undefined);
   const shown = cols.find((c) => c.key === hovered) ?? cols.find((c) => c.key === picked) ?? largest;
   const line = (c: (typeof cols)[number]) =>
-    c.hour ? t("tokencalendar.hour_line", { day: c.day, hour: c.hour, tokens: short(c.value) }) : t("tokencalendar.day_line", { day: c.day, tokens: short(c.value) });
+    c.hour ? t("tokencalendar.hour_line", { day: c.day, hour: c.hour, tokens: formatTokens(c.value) }) : t("tokencalendar.day_line", { day: c.day, tokens: formatTokens(c.value) });
   return (
     <div>
       <div className="mb-2 text-meta text-ink-2 tabular-nums" aria-live="polite" style={{ minHeight: "1.25em" }} data-token-project-line>
@@ -475,7 +474,7 @@ export function ProjectDetail({ project, range, onRange }: { project: UsageProje
         )}
         <div className="mt-2 flex flex-wrap items-end gap-y-2" style={{ columnGap: 28 }}>
           <div className="text-2xl font-semibold text-ink tabular-nums">
-            {short(projectTotal(b.total))}
+            {formatTokens(projectTotal(b.total))}
           </div>
           <Stat label={t("tokencalendar.project_share")} value={sharePercent(b.share)} />
           <Stat label={t("tokencalendar.project_requests")} value={formatNumber(b.total.req ?? 0)} />
@@ -507,7 +506,7 @@ export function ProjectDetail({ project, range, onRange }: { project: UsageProje
                   <Icon name={pl.worktree ? "branch" : "folder"} size={14} />
                 </span>
                 <span className="min-w-0 flex-1 break-all text-ink">{pl.place}</span>
-                <span className="shrink-0 text-label text-ink-3 tabular-nums">{short(projectTotal(pl.tokens))}</span>
+                <span className="shrink-0 text-label text-ink-3 tabular-nums">{formatTokens(projectTotal(pl.tokens))}</span>
               </span>
               <span className="block text-submeta text-ink-3" style={{ marginLeft: 22 }}>{pl.machine_name || t("tokencalendar.removed_computer")}</span>
               <span className="mt-1 block" style={{ marginLeft: 22 }}><Bar share={projectTotal(pl.tokens) / placeTop} color="var(--accent)" /></span>
@@ -528,7 +527,7 @@ export function ProjectDetail({ project, range, onRange }: { project: UsageProje
                   <span className="shrink-0 text-submeta text-ink-3">{pl.machine_name || t("tokencalendar.removed_computer")}</span>
                 </span>
                 <Bar share={projectTotal(pl.tokens) / placeTop} color="var(--accent)" />
-                <span className="text-right text-label text-ink-3 tabular-nums">{short(projectTotal(pl.tokens))}</span>
+                <span className="text-right text-label text-ink-3 tabular-nums">{formatTokens(projectTotal(pl.tokens))}</span>
               </div>
             ))}
           </div>

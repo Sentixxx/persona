@@ -15,7 +15,7 @@ import { openPanel, type Panel } from "../../lib/panel";
 import { composing } from "../../lib/send-history";
 import { getSession, useStore } from "../../lib/store";
 import { backgroundDurationMs, backgroundStatus, backgroundTitle, loopCadence, loopNext, loopTask } from "../../lib/tasks";
-import { compactTokens } from "../../lib/tokens";
+import { formatTokens } from "../../lib/tokens";
 import type { BackgroundTask, LoopInfo, Session, Workflow } from "../../lib/types";
 import { mediaMatches, NARROW } from "../../lib/viewport";
 import { workDuration, type AgentStatus } from "../../lib/work-groups";
@@ -502,7 +502,7 @@ function RunRow({ run, onOpen }: { run: Workflow; onOpen: (task: string) => void
   const took = workflowDurationMs(run);
   if (run.running && Number.isFinite(start)) parts.push(<LiveDuration key="time" since={start} />);
   else if (took !== null) parts.push(<span key="time" className="tabular-nums">{workDuration(took)}</span>);
-  if (run.tokens) parts.push(<span key="tokens">{t("chat-subagentcard.tokens", { value: compactTokens(run.tokens) })}</span>);
+  if (run.tokens) parts.push(<span key="tokens">{t("chat-subagentcard.tokens", { value: formatTokens(run.tokens) })}</span>);
   if (run.calls) parts.push(<span key="calls">{t("chat-subagentcard.tool_uses", { count: run.calls })}</span>);
   return (
     <TaskRow

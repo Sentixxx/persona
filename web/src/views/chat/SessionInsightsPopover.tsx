@@ -4,9 +4,9 @@
 // (turn duration, tok/s, TTFT), and one-click /compact.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { formatNumber, t } from "../../i18n";
+import { t } from "../../i18n";
 import { api, errorText } from "../../lib/api";
-import { COMPACT_FEATURE, compactBody, compactPath, formatTokens } from "../../lib/compaction";
+import { COMPACT_FEATURE, compactBody, compactPath } from "../../lib/compaction";
 import { contextHint } from "../../lib/context-notes";
 import { contextTier, contextTooltip, currentContextTokens, type ContextTier } from "../../lib/context-usage";
 import { useFeed } from "../../lib/feed";
@@ -20,7 +20,7 @@ import {
 } from "../../lib/session-insights";
 import { hubHas, useStore } from "../../lib/store";
 import { formatRate, type RateHistory } from "../../lib/token-rate";
-import { compactTokens, USAGE_COLOR } from "../../lib/tokens";
+import { formatTokens, USAGE_COLOR } from "../../lib/tokens";
 import type { ContextBreakdown, Item, Session } from "../../lib/types";
 import { workDuration } from "../../lib/work-groups";
 import { cx, EASE, toast } from "../../ui/atoms";
@@ -80,7 +80,7 @@ function StackedBreakdownBar({ breakdown }: { breakdown: SessionContextBreakdown
   const markerLabel =
     breakdown.autoCompactThreshold !== null && breakdown.autoCompactShare !== null
       ? t("chat-sessioninsights.breakdown_auto_compact_at", {
-          tokens: compactTokens(breakdown.autoCompactThreshold),
+          tokens: formatTokens(breakdown.autoCompactThreshold),
           percent: Math.round(breakdown.autoCompactShare),
         })
       : undefined;
@@ -92,8 +92,8 @@ function StackedBreakdownBar({ breakdown }: { breakdown: SessionContextBreakdown
           if (seg.tokens <= 0 || seg.windowShare <= 0) return null;
           const label = t(BREAKDOWN_LABEL_KEY[seg.key]);
           const tokText = breakdown.source === "estimated"
-            ? t("chat-sessioninsights.breakdown_estimated_tokens", { tokens: compactTokens(seg.tokens) })
-            : compactTokens(seg.tokens);
+            ? t("chat-sessioninsights.breakdown_estimated_tokens", { tokens: formatTokens(seg.tokens) })
+            : formatTokens(seg.tokens);
           return (
             <div
               key={seg.key}
@@ -122,7 +122,7 @@ function StackedBreakdownBar({ breakdown }: { breakdown: SessionContextBreakdown
 function BreakdownCard({ breakdown }: { breakdown: SessionContextBreakdown }) {
   const estimated = breakdown.source === "estimated";
   const formatCatTokens = (n: number) =>
-    estimated ? t("chat-sessioninsights.breakdown_estimated_tokens", { tokens: compactTokens(n) }) : compactTokens(n);
+    estimated ? t("chat-sessioninsights.breakdown_estimated_tokens", { tokens: formatTokens(n) }) : formatTokens(n);
 
   return (
     <div className="rounded-lg bg-inset px-2.5 py-2" data-insights-breakdown>
@@ -169,7 +169,7 @@ function BreakdownCard({ breakdown }: { breakdown: SessionContextBreakdown }) {
               <span className="truncate">{t("chat-sessioninsights.breakdown_free")}</span>
             </dt>
             <dd className="shrink-0 text-ink-2">
-              <span className="font-medium">{compactTokens(breakdown.freeTokens)}</span>
+              <span className="font-medium">{formatTokens(breakdown.freeTokens)}</span>
               {breakdown.freeShare !== null && (
                 <span className="ml-1 text-ink-3">{formatShare(breakdown.freeShare)}</span>
               )}
@@ -184,7 +184,7 @@ function BreakdownCard({ breakdown }: { breakdown: SessionContextBreakdown }) {
               <span className="truncate">{t("chat-sessioninsights.breakdown_auto_compact")}</span>
             </dt>
             <dd className="shrink-0 font-medium text-ink-2">
-              {compactTokens(breakdown.autoCompactThreshold)}
+              {formatTokens(breakdown.autoCompactThreshold)}
               {breakdown.autoCompactShare !== null && (
                 <span className="ml-1 font-normal text-ink-3">{formatShare(breakdown.autoCompactShare)}</span>
               )}
@@ -361,7 +361,7 @@ export function SessionInsightsPopover({
                 </span>
               </div>
             ) : current > 0 && (
-              <span className="font-medium tabular-nums text-ink-2">{t("context.current_tokens", { tokens: formatNumber(current) })}</span>
+              <span className="font-medium tabular-nums text-ink-2">{t("context.current_tokens", { tokens: formatTokens(current) })}</span>
             )}
             {normalizedBreakdown && normalizedBreakdown.totalTokens > 0 ? (
               <StackedBreakdownBar breakdown={normalizedBreakdown} />
@@ -385,27 +385,27 @@ export function SessionInsightsPopover({
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-ink-2">{t("chat-sessioninsights.tokens_section")}</span>
               <span className="tabular-nums text-ink-3">
-                {t("chat-sessioninsights.total_tokens", { tokens: compactTokens(tokens.total) })}
+                {t("chat-sessioninsights.total_tokens", { tokens: formatTokens(tokens.total) })}
               </span>
             </div>
             <dl className="grid grid-cols-2 gap-2 tabular-nums">
               <div className="rounded-lg bg-inset px-2.5 py-1.5">
                 <dt className="text-ink-3">{t("chat-sessioninsights.input")}</dt>
-                <dd className="font-medium text-ink" data-insights-input>{compactTokens(tokens.input)}</dd>
+                <dd className="font-medium text-ink" data-insights-input>{formatTokens(tokens.input)}</dd>
               </div>
               <div className="rounded-lg bg-inset px-2.5 py-1.5">
                 <dt className="text-ink-3">{t("chat-sessioninsights.output")}</dt>
-                <dd className="font-medium text-ink" data-insights-output>{compactTokens(tokens.output)}</dd>
+                <dd className="font-medium text-ink" data-insights-output>{formatTokens(tokens.output)}</dd>
               </div>
               {tokens.hasCache && (
                 <>
                   <div className="rounded-lg bg-inset px-2.5 py-1.5">
                     <dt className="text-ink-3">{t("chat-sessioninsights.cache_read")}</dt>
-                    <dd className="font-medium text-ink" data-insights-cache-read>{compactTokens(tokens.cacheRead)}</dd>
+                    <dd className="font-medium text-ink" data-insights-cache-read>{formatTokens(tokens.cacheRead)}</dd>
                   </div>
                   <div className="rounded-lg bg-inset px-2.5 py-1.5">
                     <dt className="text-ink-3">{t("chat-sessioninsights.cache_write")}</dt>
-                    <dd className="font-medium text-ink" data-insights-cache-write>{compactTokens(tokens.cacheWrite)}</dd>
+                    <dd className="font-medium text-ink" data-insights-cache-write>{formatTokens(tokens.cacheWrite)}</dd>
                   </div>
                 </>
               )}
@@ -428,7 +428,7 @@ export function SessionInsightsPopover({
                       <li key={`${m.model || "__unknown__"}\n${m.fast ? 1 : 0}`} className="flex items-center justify-between gap-2 rounded-lg bg-inset px-2.5 py-1.5">
                         <span className="min-w-0 truncate font-medium text-ink">{label}</span>
                         <span className="shrink-0 text-ink-3">
-                          {compactTokens(m.total)}
+                          {formatTokens(m.total)}
                           {modelHit ? ` · ${modelHit}` : ""}
                         </span>
                       </li>

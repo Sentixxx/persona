@@ -192,7 +192,7 @@ describe("ContextMeter with controlled props", () => {
     // Explicit usage=null + tokens forces the token-only fallback even when session has window data
     await mount({ session: baseSession, usage: null, tokens: 4200, renderPopover: () => null });
     expect(host.querySelector('[role="progressbar"]')).toBeNull();
-    expect(host.querySelector("[data-context-tokens]")?.textContent).toBe(t("chat-runningstatusbar.token_count", { tokens: "4.2k" }));
+    expect(host.querySelector("[data-context-tokens]")?.textContent).toBe(t("chat-runningstatusbar.token_count", { tokens: "4.2K" }));
 
     // Explicit usage=null + tokens=0 hides the meter
     await mount({ session: baseSession, usage: null, tokens: 0, renderPopover: () => null });

@@ -7,8 +7,9 @@
 // its own would name itself on the first screen); there the calendar is drawn again with only a picked day's line
 // (`page`). A project picked under By project (#16530, TokenProjects.tsx) shows in the same dialog, its title going back.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { formatDate, formatNumber, t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
+import { formatTokens } from "../../lib/tokens";
 import { calendarLayout, dayTotal, fetchUsageDays, lastDays, weeksThatFit, type UsageDay, type UsageDays } from "../../lib/usage-history";
 import type { UsageProject } from "../../lib/usage-projects";
 import { Dialog } from "../../ui/atoms";
@@ -29,7 +30,6 @@ function fill(level: number): string {
   return level >= STEPS.length ? "var(--accent)" : `color-mix(in srgb, var(--accent) ${STEPS[level - 1]}%, transparent)`;
 }
 
-const short = (n: number) => formatNumber(n, { notation: "compact", maximumSignificantDigits: 3 });
 const utc = (date: string) => new Date(`${date}T00:00:00Z`);
 const dayName = (date: string) => formatDate(utc(date), { month: "short", day: "numeric", weekday: "short", timeZone: "UTC" });
 
@@ -87,16 +87,16 @@ export default function TokenCalendar({ days, page }: { days?: UsageDays | null;
       <div className="text-meta text-ink-2" aria-live="polite">
         {day && picked ? (
           <>
-            <div>{tRich("tokencalendar.day_line", { day: <b className="font-semibold text-ink">{dayName(picked)}</b>, tokens: <b className="font-semibold text-ink">{short(dayTotal(day))}</b> })}</div>
+            <div>{tRich("tokencalendar.day_line", { day: <b className="font-semibold text-ink">{dayName(picked)}</b>, tokens: <b className="font-semibold text-ink">{formatTokens(dayTotal(day))}</b> })}</div>
             <div className="mt-0.5 text-submeta">
-              {t("tokencalendar.kinds", { input: short(day.in ?? 0), output: short(day.out ?? 0), write: short(day.cache_write ?? 0), read: short(day.cache_read ?? 0) })}
+              {t("tokencalendar.kinds", { input: formatTokens(day.in ?? 0), output: formatTokens(day.out ?? 0), write: formatTokens(day.cache_write ?? 0), read: formatTokens(day.cache_read ?? 0) })}
             </div>
           </>
         ) : page ? null : (
           <button type="button" onClick={() => setOpened(true)} title={t("tokencalendar.open_page")} aria-haspopup="dialog" className="text-left hover:underline" data-token-calendar-line>
             {tRich("tokencalendar.line", {
-              today: <b className="font-semibold text-ink">{short(lastDays(data.days, 1))}</b>,
-              month: <b className="font-semibold text-ink">{short(lastDays(data.days, 30))}</b>,
+              today: <b className="font-semibold text-ink">{formatTokens(lastDays(data.days, 1))}</b>,
+              month: <b className="font-semibold text-ink">{formatTokens(lastDays(data.days, 30))}</b>,
             })}
           </button>
         )}
@@ -119,7 +119,7 @@ export default function TokenCalendar({ days, page }: { days?: UsageDays | null;
           <div
             role="img"
             tabIndex={0}
-            aria-label={picked && day ? t("tokencalendar.read_day", { day: dayName(picked), tokens: short(dayTotal(day)) }) : t("tokencalendar.grid")}
+            aria-label={picked && day ? t("tokencalendar.read_day", { day: dayName(picked), tokens: formatTokens(dayTotal(day)) }) : t("tokencalendar.grid")}
             onKeyDown={(e) => {
               const by = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[e.key];
               if (by) {
@@ -136,7 +136,7 @@ export default function TokenCalendar({ days, page }: { days?: UsageDays | null;
                 ) : (
                   <span
                     key={cell.date}
-                    title={`${dayName(cell.date)} · ${short(dayTotal(byDate.get(cell.date) ?? { date: cell.date }))}`}
+                    title={`${dayName(cell.date)} · ${formatTokens(dayTotal(byDate.get(cell.date) ?? { date: cell.date }))}`}
                     onClick={() => setPicked(picked === cell.date ? null : cell.date)}
                     style={{
                       background: fill(cell.level),

@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import type { MenuItem } from "../ui/menu-model";
-import { formatTokens } from "./compaction";
+import { formatTokens } from "./tokens";
 import { contextTooltip, contextWarn, type ContextUsage } from "./context-usage";
 
 /** What happens when the window fills, and what to do once it is close (#3668): the header's tooltip under the share. */

@@ -159,10 +159,10 @@ describe("TokenUsagePage", () => {
 
   it("an hour clicked says its tokens", async () => {
     await show(<TokenUsage />);
-    const busy = [...host.querySelectorAll<HTMLElement>("span[title]")].find((s) => s.title.includes("9亿"))!;
+    const busy = [...host.querySelectorAll<HTMLElement>("span[title]")].find((s) => s.title.includes("900M"))!;
     expect(busy).toBeDefined();
     act(() => busy.click());
-    expect(host.textContent).toContain("9亿 token");
+    expect(host.textContent).toContain("900M token");
   });
 });
 

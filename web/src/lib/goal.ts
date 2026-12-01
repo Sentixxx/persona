@@ -1,5 +1,6 @@
 // The agent's goal (docs/integrations/agent-goal.md) in words: its status, its first line and what it has spent (iOS GoalInfo).
-import { formatNumber, t } from "../i18n";
+import { t } from "../i18n";
+import { formatTokens } from "./tokens";
 import type { GoalInfo } from "./types";
 
 const known = new Set(["active", "complete", "paused", "blocked", "usage_limited", "budget_limited"]);
@@ -13,14 +14,12 @@ export function goalHeadline(g: GoalInfo): string {
   return (g.objective.split("\n").find((l) => l.trim()) ?? g.objective).trim();
 }
 
-const compact = (n: number) => formatNumber(n, { notation: "compact", maximumFractionDigits: 1 });
-
-/** What it has spent ("182K / 500K tokens · 42 min", with Chinese units), "" when nothing is known. */
+/** What it has spent ("182K / 500K tokens · 42 min", K / M / B in every language), "" when nothing is known. */
 export function goalUsage(g: GoalInfo): string {
   const parts: string[] = [];
   if (g.tokens_used && g.tokens_used > 0) {
-    const used = compact(g.tokens_used);
-    parts.push(g.token_budget && g.token_budget > 0 ? t("agent-goal.tokens_budget", { used, budget: compact(g.token_budget) }) : t("agent-goal.tokens", { used }));
+    const used = formatTokens(g.tokens_used);
+    parts.push(g.token_budget && g.token_budget > 0 ? t("agent-goal.tokens_budget", { used, budget: formatTokens(g.token_budget) }) : t("agent-goal.tokens", { used }));
   }
   const s = g.seconds ?? 0;
   if (s > 0) {

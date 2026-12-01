@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDate, formatNumber, t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
-import { USAGE_COLOR, type UsageKind } from "../../lib/tokens";
+import { formatTokens, USAGE_COLOR, type UsageKind } from "../../lib/tokens";
 import {
   dayTotal,
   fetchUsageDays,
@@ -41,7 +41,6 @@ function fill(level: number): string {
   return level >= STEPS.length ? "var(--accent)" : `color-mix(in srgb, var(--accent) ${STEPS[level - 1]}%, transparent)`;
 }
 
-const short = (n: number) => formatNumber(n, { notation: "compact", maximumSignificantDigits: 3 });
 const utc = (date: string) => new Date(`${date}T00:00:00Z`);
 const hourName = (h: number) => formatDate(Date.UTC(2024, 0, 1, h), { hour: "numeric", timeZone: "UTC" });
 
@@ -97,7 +96,7 @@ function Shares({ rows }: { rows: { key: string; name: React.ReactNode; total: n
           <div className="h-1 rounded-full bg-inset">
             <div className="h-1 rounded-full bg-accent" style={{ width: `${(100 * r.total) / top}%` }} />
           </div>
-          <span className="text-right text-label text-ink-3 tabular-nums">{short(r.total)}</span>
+          <span className="text-right text-label text-ink-3 tabular-nums">{formatTokens(r.total)}</span>
         </div>
       ))}
     </div>
@@ -132,7 +131,7 @@ function HourGrid({ hours }: { hours: UsageHours }) {
     <div>
       <div className="mb-2 text-meta text-ink-2" aria-live="polite" style={{ minHeight: "1.25em" }}>
         {picked &&
-          t("tokencalendar.hour_line", { day: dayName(picked[0]), hour: hourName(picked[1]), tokens: short(layout.tokens[picked[0]][picked[1]]) })}
+          t("tokencalendar.hour_line", { day: dayName(picked[0]), hour: hourName(picked[1]), tokens: formatTokens(layout.tokens[picked[0]][picked[1]]) })}
       </div>
       <div className="flex gap-2 text-submeta text-ink-3">
         <div aria-hidden className="grid shrink-0 text-right" style={{ gridTemplateRows: `repeat(${layout.dates.length}, ${CELL}px)`, rowGap: GAP }}>
@@ -160,7 +159,7 @@ function HourGrid({ hours }: { hours: UsageHours }) {
               row.map((level, c) => (
                 <span
                   key={`${r}-${c}`}
-                  title={level < 0 ? undefined : `${dayName(r)} ${hourName(c)} · ${short(layout.tokens[r][c])}`}
+                  title={level < 0 ? undefined : `${dayName(r)} ${hourName(c)} · ${formatTokens(layout.tokens[r][c])}`}
                   onClick={() => level >= 0 && setPicked(picked && picked[0] === r && picked[1] === c ? null : [r, c])}
                   style={{
                     background: fill(level),
@@ -216,7 +215,7 @@ function Kinds({ total }: { total: UsageHours["total"] }) {
               <span aria-hidden className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: USAGE_COLOR[k] }} />
               {t(`machines-usage.kind_${k}`)}
             </span>
-            <span className="text-right text-label text-ink-3 tabular-nums">{short(value(k))}</span>
+            <span className="text-right text-label text-ink-3 tabular-nums">{formatTokens(value(k))}</span>
             <span className="text-right text-label text-ink-3 tabular-nums">
               {formatNumber(value(k) / all, { style: "percent", maximumSignificantDigits: 3 })}
             </span>
@@ -262,7 +261,7 @@ export default function TokenUsage({ project, onProject }: { project?: UsageProj
                 ).map(([key, n]) => (
                   <div key={key} className="min-w-0">
                     <div className="truncate text-label text-ink-3">{t(`tokencalendar.${key}`)}</div>
-                    <div className="truncate text-card-title font-semibold text-ink tabular-nums">{short(lastDays(days.days, n))}</div>
+                    <div className="truncate text-card-title font-semibold text-ink tabular-nums">{formatTokens(lastDays(days.days, n))}</div>
                   </div>
                 ))}
               </div>

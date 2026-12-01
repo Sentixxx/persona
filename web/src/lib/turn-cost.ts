@@ -9,7 +9,7 @@ import { t } from "../i18n";
 import { api } from "./api";
 import { bareModel, replyModelName } from "./model-change";
 import type { PanelPrice } from "./model-panel";
-import { compactTokens } from "./tokens";
+import { formatTokens } from "./tokens";
 import { formatLatencyMs } from "./session-insights";
 import type { TurnUsage } from "./turn-usage";
 import type { TokenUsage } from "./types";
@@ -260,9 +260,9 @@ export function usageLines(usage: UsageSummary, cost: TurnCost | null, ms?: numb
     lines.push(t("chat-replybar.by_model"));
     for (const m of priced.models) lines.push(t("chat-replybar.model_cost", { model: replyModelName(m.model), cost: formatCost(m.cost) }));
   }
-  lines.push(t("chat-replybar.token_line", { total: compactTokens(s.total), input: compactTokens(s.in), output: compactTokens(s.out) }));
+  lines.push(t("chat-replybar.token_line", { total: formatTokens(s.total), input: formatTokens(s.in), output: formatTokens(s.out) }));
   const rate = formatPercent(s.hit);
-  lines.push(rate ? t("chat-replybar.cache_line", { read: compactTokens(s.cache_read), write: compactTokens(s.cache_write), rate }) : t("chat-replybar.cache_line_no_rate", { read: compactTokens(s.cache_read), write: compactTokens(s.cache_write) }));
+  lines.push(rate ? t("chat-replybar.cache_line", { read: formatTokens(s.cache_read), write: formatTokens(s.cache_write), rate }) : t("chat-replybar.cache_line_no_rate", { read: formatTokens(s.cache_read), write: formatTokens(s.cache_write) }));
   if (ms !== undefined && ms > 0) lines.push(t("chat-replybar.time_line", { duration: workDuration(ms) }));
   if (ttftMs !== undefined && Number.isFinite(ttftMs) && ttftMs >= 0) lines.push(t("chat-replybar.ttft_line", { ttft: formatLatencyMs(ttftMs) }));
   if (!breakdown) {

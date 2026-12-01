@@ -3,6 +3,7 @@
 // (favorites, recent setups, per-model customizations). The panel (ui/model-panel/ModelPanel.tsx) draws them; each chat
 // kind builds them from its own sources (an Agent: its computer's launchers; a Persona chat: the assistant's list).
 import { t } from "../i18n";
+import { formatTokens } from "./tokens";
 import { effortVariantBase, matches } from "./launcher-models";
 import { cleanModelId, validModelId } from "./model-id";
 import { isCurrentModel } from "./model-switch";
@@ -680,10 +681,7 @@ export function priceAmount(value: number): string {
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: value > 0 && value < 0.01 ? 4 : 2, useGrouping: false }).format(value);
 }
 
-/** A context window as the flyout writes it: 200K, 1M. */
+/** A context window as the flyout writes it: 200K, 1M (formatTokens, docs/design/DESIGN_SYSTEM.md "Token counts"). */
 export function contextSize(tokens: number): string {
-  // 999,600 rounds to 1000K: that is 1M
-  if (tokens >= 1_000_000 || Math.round(tokens / 1_000) >= 1_000) return `${+(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`;
-  return String(tokens);
+  return formatTokens(tokens);
 }

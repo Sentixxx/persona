@@ -1,6 +1,4 @@
 {
-  "count_1e8": "{n} × 100M",
-  "count_1e4": "{n} × 10K",
   "used_up": "Used up",
   "amount_tokens": "{used} / {limit} tokens",
   "amount_requests": "{used} / {limit} requests",

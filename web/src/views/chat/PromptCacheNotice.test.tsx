@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
-import { formatTokens } from "../../lib/compaction";
+import { formatTokens } from "../../lib/tokens";
 import { api } from "../../lib/api";
 import { apiOp } from "../../lib/ops";
 import type { PromptCache } from "../../lib/prompt-cache-wire";

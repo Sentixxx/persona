@@ -273,7 +273,7 @@ describe("the model panel", () => {
     expect(row("Unknown").querySelector("[data-price-tier]")).toBeNull();
     act(() => row("Opus").querySelector<HTMLButtonElement>("[data-row-customize]")!.click());
     await flush();
-    expect(flyout()!.textContent).toContain("每 100 万 token");
+    expect(flyout()!.textContent).toContain("每 1M token");
     expect(flyout()!.textContent).toContain("输入 $4");
     expect(flyout()!.textContent).toContain("输出 $20");
     expect(flyout()!.textContent).toContain("缓存读取 $0.2");

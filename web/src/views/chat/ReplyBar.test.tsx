@@ -217,7 +217,7 @@ describe("what the exchange cost, after the time", () => {
     wait(10);
     expect(card()?.dataset.usageCard).toBe("hover");
     expect(card()?.getAttribute("role")).toBe("dialog");
-    expect(cardLines()).toEqual(["本轮明细", "本轮 token 价值：$0.35", "Tokens：共 1.2M · 输入 2 · 输出 3.4k", "缓存拆分：读取 1.2M · 写入 9.0k · 命中率 99.3%", "耗时 1m 5s", "模型：Opus 5.5"]);
+    expect(cardLines()).toEqual(["本轮明细", "本轮 token 价值：$0.35", "Tokens：共 1.21M · 输入 2 · 输出 3.4K", "缓存拆分：读取 1.2M · 写入 9K · 命中率 99.3%", "耗时 1m 5s", "模型：Opus 5.5"]);
     // the pointer crosses to the card and stays: open; it leaves the card: gone 220 ms later
     pointer("pointerout", usageText()!);
     pointer("pointerover", card()!);
@@ -279,7 +279,7 @@ describe("what the exchange cost, after the time", () => {
 
   it("without a price for every model, says the tokens, their lines in a tooltip that cannot be pinned", async () => {
     await draw({ usage: usageKey({ entries: [tokens({ in: 100, out: 23_300 }), tokens({ model: "claude-haiku-5-5", out: 10 })] }) });
-    expect(usageText()?.textContent).toBe("23.4k tokens");
+    expect(usageText()?.textContent).toBe("23.4K tokens");
     expect(usageText()?.dataset.turnUsage).toBe("tokens");
     enter();
     pointer("pointerover", usageText()!);
@@ -288,7 +288,7 @@ describe("what the exchange cost, after the time", () => {
     wait(10);
     expect(card()?.getAttribute("role")).toBe("tooltip");
     expect(usageText()?.getAttribute("aria-describedby")).toBe(card()?.id);
-    expect(cardLines()).toEqual(["Tokens：共 23.4k · 输入 100 · 输出 23.3k", "缓存拆分：读取 0 · 写入 0 · 命中率 0%", "模型：2 个模型", "本轮暂无法计算费用，仅显示用量。"]);
+    expect(cardLines()).toEqual(["Tokens：共 23.4K · 输入 100 · 输出 23.3K", "缓存拆分：读取 0 · 写入 0 · 命中率 0%", "模型：2 个模型", "本轮暂无法计算费用，仅显示用量。"]);
     pointer("pointerout", usageText()!);
     expect(card()).toBeNull();
     // a click closes a tooltip rather than pinning it
@@ -301,7 +301,7 @@ describe("what the exchange cost, after the time", () => {
   it("says the tokens when the catalog cannot be asked, and nothing at all without usage", async () => {
     catalog.mockRejectedValue(new Error("offline"));
     await draw({ usage: OPUS_TURN });
-    expect(usageText()?.textContent).toBe("1.2M tokens");
+    expect(usageText()?.textContent).toBe("1.21M tokens");
     await draw();
     expect(usageText()).toBeNull();
   });
@@ -369,7 +369,7 @@ describe("on a touch screen", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     const row = [...host.querySelectorAll<HTMLElement>("[data-turn-usage]")].find((el) => !el.closest("[data-reply-bar]"));
-    expect(row?.textContent).toBe("1.2k tokens");
+    expect(row?.textContent).toBe("1.2K tokens");
     act(() => row!.click());
     expect(card()?.getAttribute("role")).toBe("tooltip");
     act(() => row!.click());

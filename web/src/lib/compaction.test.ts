@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  archivedMainTitle, COMMAND_TEXT, compactBody, compactionLabel, compactionView, compactPath, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions, formatTokens,
+  archivedMainTitle, COMMAND_TEXT, compactBody, compactionLabel, compactionView, compactPath, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions,
   isCompaction, newMainBody, NEW_MAIN_PATH,
 } from "./compaction";
+import { formatTokens } from "./tokens";
 import { chatLines } from "./turns";
 import type { Compaction, Item } from "./types";
 
@@ -66,12 +67,12 @@ describe("compactionView", () => {
 
 describe("the divider", () => {
   it("labels what is known", () => {
-    expect(compactionLabel({ trigger: "manual", pre_tokens: 181_000 })).toBe("以上内容已压缩 · 手动 · 压缩前 18.1 万 token");
-    expect(compactionLabel({ trigger: "auto", pre_tokens: 150_000 })).toBe("以上内容已压缩 · 自动 · 压缩前 15 万 token");
+    expect(compactionLabel({ trigger: "manual", pre_tokens: 181_000 })).toBe("以上内容已压缩 · 手动 · 压缩前 181K token");
+    expect(compactionLabel({ trigger: "auto", pre_tokens: 150_000 })).toBe("以上内容已压缩 · 自动 · 压缩前 150K token");
     expect(compactionLabel({ trigger: "idle" })).toBe("以上内容已压缩 · 空闲时");
     expect(compactionLabel({ trigger: "weird" })).toBe("以上内容已压缩");
     expect(compactionLabel(undefined)).toBe("以上内容已压缩");
-    expect(formatTokens(8500)).toBe("8,500");
+    expect(formatTokens(8500)).toBe("8.5K");
   });
 
   it("folds the command, the boundary and the summary into one", () => {
@@ -137,7 +138,7 @@ describe("the divider", () => {
       notice(5, "压缩上下文"), notice(6, "Compacted")]);
     expect(ls.map((l) => l.kind)).toEqual(["segment", "compact"]);
     expect(ls[1].kind === "compact" && ls[1].item.compact?.notes).toEqual(["上下文已压缩", "已从压缩的上下文继续", "压缩上下文", "Compacted"]);
-    expect(ls[1].kind === "compact" && compactionLabel(ls[1].item.compact)).toBe("以上内容已压缩 · 手动 · 压缩前 8.9 万 token");
+    expect(ls[1].kind === "compact" && compactionLabel(ls[1].item.compact)).toBe("以上内容已压缩 · 手动 · 压缩前 89.1K token");
   });
 
   it("stays a step of the work when compacted in the middle of it", () => {

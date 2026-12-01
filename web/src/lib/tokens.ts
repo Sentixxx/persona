@@ -1,15 +1,17 @@
 // Token usage by machine (docs/server/machines.md "Token usage", #4973): the counts' format, the API's shapes, and what the
-// charts draw from them. The apps have the same rules (apple/Shared/TokenUsage.swift).
+// charts draw from them. The apps have the same rules (TokenFormat in apple/Packages/PersonaWire).
 
-/** Token counts: K / M / B with three significant digits and no trailing zeros (1,250 → 1.25K, 2,960,000 → 2.96M,
- *  178,000,000 → 178M); under 1,000 the number itself. Rounding that reaches 1,000 of a unit moves up a unit
- *  (999,500 → 1M, not 1000K). */
+/** Token counts, the one formatter every token display on the web uses (docs/design/DESIGN_SYSTEM.md "Token counts",
+ *  #19300): K / M / B / T with three significant digits and no trailing zeros (1,250 → 1.25K, 2,960,000 → 2.96M,
+ *  178,000,000 → 178M, 1,250,000,000,000 → 1.25T); under 1,000 the number itself. Rounding that reaches 1,000 of a unit
+ *  moves up a unit (999,500 → 1M, not 1000K). The same in every language, never 万 / 亿 / 億;
+ *  spec/fixtures/token-count pins it for the hub, the web and the apps. */
 export function formatTokens(n: number): string {
   const sign = n < 0 ? "-" : "";
   const v = Math.abs(Math.round(n));
   if (v < 1000) return sign + String(v);
-  const units: [number, string][] = [[1e3, "K"], [1e6, "M"], [1e9, "B"]];
-  let i = v >= 1e9 ? 2 : v >= 1e6 ? 1 : 0;
+  const units: [number, string][] = [[1e3, "K"], [1e6, "M"], [1e9, "B"], [1e12, "T"]];
+  let i = units.findLastIndex(([size]) => v >= size);
   for (;;) {
     const x = v / units[i][0];
     const digits = x >= 100 ? 0 : x >= 10 ? 1 : 2;
@@ -21,16 +23,6 @@ export function formatTokens(n: number): string {
     }
     return sign + String(Number(rounded.toFixed(digits))) + units[i][1];
   }
-}
-
-/** A count of tokens on one line (a subagent card's "23.4k tokens", #5030): under 1,000 the number itself, then one
- *  decimal with k, M or B, moving up a unit where rounding would reach 1,000 (999,960 → 1.0M, not 1000.0k). */
-export function compactTokens(n: number): string {
-  const v = Math.max(0, Math.round(n));
-  if (v < 1000) return String(v);
-  const units: [number, string][] = [[1e3, "k"], [1e6, "M"], [1e9, "B"]];
-  for (const [div, unit] of units) if (v / div < 999.95 || unit === "B") return `${(v / div).toFixed(1)}${unit}`;
-  return String(v);
 }
 
 export type UsageKind = "in" | "out" | "cache_write" | "cache_read";

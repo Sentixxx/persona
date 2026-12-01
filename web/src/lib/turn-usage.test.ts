@@ -220,16 +220,16 @@ describe("the card's lines", () => {
     expect(usageLines(one, { total: 0.1234, models: [{ model: OPUS, cost: 0.1234 }] }, 65_000)).toEqual([
       "Request details",
       "Token value this turn: $0.12",
-      "Tokens: 1.2M total · input 2 · output 3.4k",
-      "Cache breakdown: read 1.2M · write 9.0k · hit rate 99.3%",
+      "Tokens: 1.21M total · input 2 · output 3.4K",
+      "Cache breakdown: read 1.2M · write 9K · hit rate 99.3%",
       "Time 1m 5s",
       "Model: Opus 5.5",
     ]);
     expect(usageLines(one, { total: 0.1234, models: [{ model: OPUS, cost: 0.1234 }] }, 65_000, 342)).toEqual([
       "Request details",
       "Token value this turn: $0.12",
-      "Tokens: 1.2M total · input 2 · output 3.4k",
-      "Cache breakdown: read 1.2M · write 9.0k · hit rate 99.3%",
+      "Tokens: 1.21M total · input 2 · output 3.4K",
+      "Cache breakdown: read 1.2M · write 9K · hit rate 99.3%",
       "Time 1m 5s",
       "First token 342 ms",
       "Model: Opus 5.5",
@@ -254,7 +254,7 @@ describe("the card's lines", () => {
       "By model:",
       "· Opus 5.5 $0.10",
       "· Sonnet 5.5 $0.02",
-      "Tokens: 7.0k total · input 0 · output 7.0k",
+      "Tokens: 7K total · input 0 · output 7K",
       "Cache breakdown: read 0 · write 0",
     ]);
   });
@@ -262,7 +262,7 @@ describe("the card's lines", () => {
   it("without a cost: the tokens, how many models, and why there is no cost", () => {
     const two = usage([tokens({ in: 100, out: 23_300 }), tokens({ model: "claude-haiku-5-5", out: 10 })]);
     expect(usageLines(two, null)).toEqual([
-      "Tokens: 23.4k total · input 100 · output 23.3k",
+      "Tokens: 23.4K total · input 100 · output 23.3K",
       "Cache breakdown: read 0 · write 0 · hit rate 0%",
       "Model: 2 models",
       "Cost unavailable for this turn; showing usage only",

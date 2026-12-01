@@ -51,7 +51,7 @@ describe("SubagentCard: the two lines", () => {
     expect(h).toContain("运行中");
     expect(h).toContain(">Claude Code<");
     expect(h).toMatch(/data-task-model[^>]*>Haiku 4\.5</);
-    expect(h).toContain(">23.5k tokens<");
+    expect(h).toContain(">23.5K tokens<");
     expect(h).toContain(">12 次工具调用<");
     expect(h).toContain("已运行 ");
     expect(h).toContain('aria-expanded="false"');

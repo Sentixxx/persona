@@ -29,7 +29,7 @@
   "refresh_provider_models": "刷新 {provider} 的模型",
   "weekly_left": "{label} · 剩余 {percent}%",
   "price_tier": "参考价格 {tier}/3 档",
-  "price_per_million": "每 100 万 token",
+  "price_per_million": "每 1M token",
   "price_input": "输入",
   "price_output": "输出",
   "price_cache_read": "缓存读取",

@@ -91,12 +91,12 @@ describe("L3 per-step attribution on expanded step cards (#13054)", () => {
       host.querySelector<HTMLButtonElement>("[data-action-row] > button")!.click();
     });
     const bar = await waitForTelemetry();
-    expect(bar.querySelector("[data-step-tokens]")?.textContent).toContain("10.0k tok");
-    expect(bar.querySelector("[data-step-tokens]")?.getAttribute("title")).toContain("Input 1.2k");
-    expect(bar.querySelector("[data-step-tokens]")?.getAttribute("title")).toContain("Cache read 8.4k");
+    expect(bar.querySelector("[data-step-tokens]")?.textContent).toContain("10K tok");
+    expect(bar.querySelector("[data-step-tokens]")?.getAttribute("title")).toContain("Input 1.2K");
+    expect(bar.querySelector("[data-step-tokens]")?.getAttribute("title")).toContain("Cache read 8.4K");
     expect(bar.querySelector("[data-step-duration]")?.textContent).toContain("2.45 s");
     expect(bar.querySelector("[data-step-ttft]")?.textContent).toContain("TTFT 280 ms");
-    expect(bar.textContent).toBe("10.0k tok·2.45 s·TTFT 280 ms");
+    expect(bar.textContent).toBe("10K tok·2.45 s·TTFT 280 ms");
     expect(bar.querySelector("svg")).toBeNull();
     expect(bar.innerHTML).not.toContain("rounded-chip");
   });
@@ -164,7 +164,7 @@ describe("L3 per-step attribution on expanded step cards (#13054)", () => {
     });
     const bar = host.querySelector<HTMLElement>("[data-step-telemetry]")!;
     expect(bar).not.toBeNull();
-    expect(bar.querySelector("[data-step-tokens]")?.textContent).toContain("2.0k tok");
+    expect(bar.querySelector("[data-step-tokens]")?.textContent).toContain("2K tok");
     expect(bar.querySelector("[data-step-ttft]")?.textContent).toContain("TTFT 190 ms");
   });
 
@@ -198,7 +198,7 @@ describe("L3 per-step attribution on expanded step cards (#13054)", () => {
     await act(async () => {
       rowBtn.click();
     });
-    expect(host.querySelector("[data-step-tokens]")?.textContent).toContain("1.0k tok");
+    expect(host.querySelector("[data-step-tokens]")?.textContent).toContain("1K tok");
     expect(host.querySelector("[data-step-ttft]")?.textContent).toContain("TTFT 140 ms");
 
     // Transition back to empty/whitespace (e.g. page merge) without violating Rules of Hooks.
@@ -212,7 +212,7 @@ describe("L3 per-step attribution on expanded step cards (#13054)", () => {
       root.render(<ThinkingRow item={{ ...base, text: "Recovered line 1\nRecovered line 2" }} />);
     });
     expect(host.querySelector('[data-thinking="words"]')).not.toBeNull();
-    expect(host.querySelector("[data-step-tokens]")?.textContent).toContain("1.0k tok");
+    expect(host.querySelector("[data-step-tokens]")?.textContent).toContain("1K tok");
   });
 
   it("shows L3 token and duration badges inside an expanded SubagentCard", async () => {
@@ -248,7 +248,7 @@ describe("L3 per-step attribution on expanded step cards (#13054)", () => {
     });
     const bar = host.querySelector<HTMLElement>("[data-step-telemetry]")!;
     expect(bar).not.toBeNull();
-    expect(bar.querySelector("[data-step-tokens]")?.textContent).toContain("12.0k tok");
+    expect(bar.querySelector("[data-step-tokens]")?.textContent).toContain("12K tok");
     expect(bar.querySelector("[data-step-duration]")?.textContent).toContain("35s");
   });
 
@@ -291,10 +291,10 @@ describe("L3 per-step attribution on expanded step cards (#13054)", () => {
     });
     const bar = host.querySelector<HTMLElement>("[data-step-telemetry]")!;
     expect(bar).not.toBeNull();
-    // 600 (use) + 3400 (result counted once, NOT 600 + 6800 = 7400) = 4.0k tok
-    expect(bar.querySelector("[data-step-tokens]")?.textContent).toContain("4.0k tok");
-    expect(bar.querySelector("[data-step-tokens]")?.getAttribute("title")).toContain("Input 1.5k · Output 500");
-    expect(bar.querySelector("[data-step-tokens]")?.getAttribute("title")).toContain("Cache read 2.0k");
+    // 600 (use) + 3400 (result counted once, NOT 600 + 6800 = 7400) = 4K tok
+    expect(bar.querySelector("[data-step-tokens]")?.textContent).toContain("4K tok");
+    expect(bar.querySelector("[data-step-tokens]")?.getAttribute("title")).toContain("Input 1.5K · Output 500");
+    expect(bar.querySelector("[data-step-tokens]")?.getAttribute("title")).toContain("Cache read 2K");
     expect(bar.querySelector("[data-step-duration]")?.textContent).toContain("12s");
   });
 });

@@ -22,7 +22,7 @@ import { useSessionLive } from "../../lib/live";
 import { parseRetryAPIError } from "../../lib/api-errors";
 import type { RunStep } from "../../lib/run-step";
 import { useStore } from "../../lib/store";
-import { compactTokens } from "../../lib/tokens";
+import { formatTokens } from "../../lib/tokens";
 import { timeOrNaN } from "../../lib/times";
 import { toolDisplayName } from "../../lib/turns";
 import type { SessionLive } from "../../lib/types";
@@ -301,7 +301,7 @@ export function RunningStatusView({ live, working, done: finished, startedAt, cl
   const count = own && shown?.tokens_down ? (
     <>
       <Icon name="arrowDown" size={13} className="shrink-0" />
-      <span data-running-tokens>{t("chat-runningstatusbar.token_count", { tokens: compactTokens(tokens) })}</span>
+      <span data-running-tokens>{t("chat-runningstatusbar.token_count", { tokens: formatTokens(tokens) })}</span>
     </>
   ) : null;
   const time = <span data-running-elapsed>{elapsedText(elapsed)}</span>;

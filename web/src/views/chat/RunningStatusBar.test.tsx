@@ -84,7 +84,7 @@ describe("RunningStatusView", () => {
     const html = render({ live: { verb: "Frosting", elapsed_s: 975, tokens_down: 22_800 }, working: true, step: tool("Bash") });
     expect(html).toContain("Bash 运行中…");
     expect(html).toContain("16m 15s");
-    expect(html).toContain("22.8k tok");
+    expect(html).toContain("22.8K tok");
     expect(html).toContain("data-running-tokens");
     expect(html).not.toContain("tok/s");
     expect(html).not.toContain("data-running-speed");

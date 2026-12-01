@@ -12,7 +12,7 @@ describe("goal", () => {
   });
   it("says what it spent", () => {
     expect(goalUsage({ objective: "x", status: "active" })).toBe("");
-    expect(goalUsage({ objective: "x", status: "active", tokens_used: 12345, token_budget: 500000, seconds: 30 })).toBe("1.2万 / 50万 tokens · 1 分钟");
+    expect(goalUsage({ objective: "x", status: "active", tokens_used: 12345, token_budget: 500000, seconds: 30 })).toBe("12.3K / 500K tokens · 1 分钟");
     expect(goalUsage({ objective: "x", status: "complete", seconds: 3600 + 120 })).toBe("1 小时 2 分");
   });
 });

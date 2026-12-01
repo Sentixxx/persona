@@ -64,8 +64,8 @@ describe("ContextMeter", () => {
       <ContextMeter session={{ ...s, agent: "agy", model: "custom", context_tokens: 7200, context_window: 0 }}
         items={[{ id: "1", seq: 1, role: "assistant", kind: "text", usage: [{ in: 25_000 }] }]} />,
     );
-    expect(html).toContain(t("context.current_tokens", { tokens: "7.2k" }));
-    expect(html).not.toMatch(/progressbar|%|25.0k/);
+    expect(html).toContain(t("context.current_tokens", { tokens: "7.2K" }));
+    expect(html).not.toMatch(/progressbar|%|25K/);
   });
   it("shows a compact token pill when context window is unknown but item token usage exists", () => {
     const html = renderToStaticMarkup(
@@ -75,7 +75,7 @@ describe("ContextMeter", () => {
         assistant
       />,
     );
-    expect(html).toContain("4.0k tok");
+    expect(html).toContain("4K tok");
     expect(html).not.toContain("progressbar");
   });
   it("deduplicates subagent reports by per-field maxima so the pill total matches aggregateSessionTokens", () => {
@@ -100,7 +100,7 @@ describe("ContextMeter", () => {
         ]}
       />,
     );
-    // max(1200, 900) + max(400, 700) = 1900 -> 1.9k tok (not max(1600, 1600) = 1.6k tok)
-    expect(html).toContain("1.9k tok");
+    // max(1200, 900) + max(400, 700) = 1900 -> 1.9K tok (not max(1600, 1600) = 1.6K tok)
+    expect(html).toContain("1.9K tok");
   });
 });

@@ -11,7 +11,7 @@ import { t } from "../../i18n";
 import { bytes } from "../../lib/format";
 import { agentSummary, isLaunchReceipt, modelChipLabel, subagentCardKey, subagentEnded, subagentFor, subagentTitle, type TaskIndex } from "../../lib/tasks";
 import { openPanel, type Panel } from "../../lib/panel";
-import { compactTokens } from "../../lib/tokens";
+import { formatTokens } from "../../lib/tokens";
 import { withoutCutMark } from "../../lib/tool-detail";
 import type { Item, Subagent, TaskNote } from "../../lib/types";
 import { tsMs, workDuration, type AgentStatus, type ToolStep, type WorkLineStyle } from "../../lib/work-groups";
@@ -92,7 +92,7 @@ export function subagentMeta(meta: Subagent | undefined, took: string, harness: 
   return {
     ...(harness ? { harness } : {}),
     model: modelChipLabel(meta?.model),
-    ...(meta?.tokens ? { tokens: t("chat-subagentcard.tokens", { value: compactTokens(meta.tokens) }) } : {}),
+    ...(meta?.tokens ? { tokens: t("chat-subagentcard.tokens", { value: formatTokens(meta.tokens) }) } : {}),
     ...(meta?.steps ? { uses: t("chat-subagentcard.tool_uses", { count: meta.steps }) } : {}),
     ...(took ? { took } : {}),
   };

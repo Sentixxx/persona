@@ -1,7 +1,8 @@
 // Compacting the assistant's context and starting a new main conversation (#1727), and how a compaction reads in the
 // chat: the transcript's notices of one compaction fold into one divider.
-import { currentLanguage, formatDate, formatNumber, t } from "../i18n";
+import { formatDate, t } from "../i18n";
 import { enc } from "./api";
+import { formatTokens } from "./tokens";
 import type { Compaction, Item } from "./types";
 
 // ── the actions ─────────────────────────────────────────
@@ -159,14 +160,6 @@ export function foldCompactions(items: Item[]): Item[] {
 }
 
 const TRIGGERS: Record<string, string> = { manual: t("lib-compaction.trigger_manual"), auto: t("lib-compaction.trigger_auto"), idle: t("lib-compaction.trigger_idle") };
-
-/** 18.1 with the Chinese ten-thousand unit, 8,500 */
-export function formatTokens(n: number): string {
-  // Chinese keeps its ten-thousand unit with a space (Intl's compact zh output has none); other languages use Intl's compact form
-  if (currentLanguage() !== "zh-Hans") return formatNumber(n, n >= 10_000 ? { notation: "compact", maximumFractionDigits: 1 } : {});
-  if (n >= 10_000) return t("lib-compaction.tokens_wan", { n: (n / 10_000).toFixed(1).replace(/\.0$/, "") });
-  return n.toLocaleString("en-US");
-}
 
 /** The divider's words: "the above was compacted · manual · 181K tokens before" (the parts that are known). */
 export function compactionLabel(c: Item["compact"]): string {

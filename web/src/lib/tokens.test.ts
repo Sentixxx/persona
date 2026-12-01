@@ -1,15 +1,17 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { compactTokens, formatTokens, hitRate, hitRuns, nearestStep, offlineRuns, totalTokens, type MachineUsage } from "./tokens";
+import { formatTokens, hitRate, hitRuns, nearestStep, offlineRuns, totalTokens, type MachineUsage } from "./tokens";
 import { perMinute, stackLayers, stepMinutes } from "./usage-rate";
 
+// The token count rule every client shares (docs/design/DESIGN_SYSTEM.md "Token counts", #19300): the hub and the apps
+// replay the same cases.
+const fixture = JSON.parse(readFileSync(new URL("../../../spec/fixtures/token-count/cases.json", import.meta.url), "utf8")) as {
+  cases: { name: string; input: { tokens: number }; expected: { text: string } }[];
+};
+
 describe("formatTokens", () => {
-  // The same table as the apps' TokenUsageTests (#4973).
-  it.each([
-    [0, "0"], [7, "7"], [999, "999"],
-    [1_000, "1K"], [1_250, "1.25K"], [1_999, "2K"], [12_340, "12.3K"], [31_000, "31K"], [999_499, "999K"],
-    [999_500, "1M"], [1_000_000, "1M"], [2_960_000, "2.96M"], [178_000_000, "178M"], [999_999_999, "1B"],
-    [1_170_000_000, "1.17B"], [25_000_000_000, "25B"], [-1_250, "-1.25K"],
-  ])("%d → %s", (n, want) => {
+  it("has the shared cases", () => expect(fixture.cases.length).toBeGreaterThan(0));
+  it.each(fixture.cases.map((c) => [c.name, c.input.tokens, c.expected.text] as const))("%s: %d → %s", (_, n, want) => {
     expect(formatTokens(n)).toBe(want);
   });
 });
@@ -62,13 +64,5 @@ describe("usage charts", () => {
     expect(hitRuns(u).map((r) => r.map((p) => p.t))).toEqual([[0], [240]]);
     expect(nearestStep(u, 130)).toBeUndefined(); // over the offline time
     expect(nearestStep(u, 250)?.t).toBe(240);
-  });
-});
-
-describe("compactTokens (#5030, a subagent card's tokens)", () => {
-  it.each([
-    [0, "0"], [999, "999"], [1_000, "1.0k"], [23_456, "23.5k"], [999_949, "999.9k"], [999_960, "1.0M"], [2_500_000, "2.5M"], [3_210_000_000, "3.2B"],
-  ])("%d → %s", (n, want) => {
-    expect(compactTokens(n)).toBe(want);
   });
 });

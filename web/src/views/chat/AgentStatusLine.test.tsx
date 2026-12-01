@@ -44,7 +44,7 @@ describe("Agent status line", () => {
     expect(known).toContain('aria-valuenow="25"');
     expect(known).toContain(t("context.label", { percent: 25 }));
     const unknown = renderToStaticMarkup(<AgentStatusLine session={{ ...agy, model: "custom", context_window: 0 }} />);
-    expect(unknown).toContain(t("context.current_tokens", { tokens: "32.8k" }));
+    expect(unknown).toContain(t("context.current_tokens", { tokens: "32.8K" }));
     expect(unknown).not.toMatch(/progressbar|%/);
   });
 
@@ -62,7 +62,7 @@ describe("Agent status line", () => {
         items={[{ id: "a1", seq: 1, role: "assistant", kind: "text", usage: [{ in: 1200, out: 800 }] }]}
       />,
     );
-    expect(usageOnly).toContain("2.0k tok");
+    expect(usageOnly).toContain("2K tok");
 
     expect(renderToStaticMarkup(<AgentStatusLine session={{ ...session, assistant: true }} assistant />)).toBe("");
   });
