@@ -87,7 +87,7 @@ func TestClosedParentKeepsItsStepsApart(t *testing.T) {
 		v.Steps == nil || v.Steps.Total != 1 || v.Steps.Done != 0 || len(v.Asks) != 0 {
 		t.Fatalf("closed parent: %+v", v)
 	}
-	if c := Counts(list, views); c.NeedsYou != 1 || c.Open != 1 || c.Sections["just_finished"] != 1 {
+	if c := Counts(list, views); c.NeedsYou != 1 || c.Open != 1 || c.Sections.Of(assistantwire.TodoListSectionJustFinished) != 1 {
 		t.Fatalf("a closed parent's asking step counts %+v", c)
 	}
 
@@ -100,7 +100,7 @@ func TestClosedParentKeepsItsStepsApart(t *testing.T) {
 		v.Asks[0].ID != "step:todo_s/run:m1/s1@"+hours(-1).Format(time.RFC3339Nano) {
 		t.Fatalf("open parent: %+v (line %+v)", v, v.Line)
 	}
-	if c := Counts(list, views); c.NeedsYou != 1 || c.Open != 1 || c.Sections["needs_you"] != 1 {
+	if c := Counts(list, views); c.NeedsYou != 1 || c.Open != 1 || c.Sections.Of(assistantwire.TodoListSectionNeedsYou) != 1 {
 		t.Fatalf("an open parent and its asking step count %+v", c)
 	}
 }
@@ -175,7 +175,7 @@ func TestOwnerDecidesWithoutAReview(t *testing.T) {
 	f := Facts{ID: "todo_r", CreatedAt: hours(-5), UpdatedAt: hours(-5), Agents: []Agent{},
 		Supervision: &Supervision{State: reviewNeedsUser, UpdatedAt: hours(-1)}}
 	if v := View(f, testNow); v.Reason != assistantwire.TodoReasonOwnerDecides || v.Line == nil ||
-		v.Line.Key != assistantwire.TodoLineKeyDecision || v.Line.Args != nil || !v.Since.IsZero() {
+		!v.Line.HasKey(assistantwire.TodoLineKeyDecision) || v.Line.Args != nil || !v.Since.IsZero() {
 		t.Fatalf("%+v", v)
 	}
 }

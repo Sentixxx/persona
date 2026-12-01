@@ -10,7 +10,11 @@ import (
 
 // The section table already ran in state. This table translates the canonical sections to the existing list
 // vocabulary, which has no separate pending-review or cancelled section. The board uses the canonical section.
-var canonicalListSections = map[string]struct{ phase, section, reason string }{
+var canonicalListSections = map[string]struct {
+	phase   assistantwire.TodoPhase
+	section assistantwire.TodoListSection
+	reason  assistantwire.TodoReason
+}{
 	"todo":           {assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo, assistantwire.TodoReasonRest},
 	"working":        {assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonAgentRunning},
 	"needs_you":      {assistantwire.TodoPhaseNeedsYou, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonOwnerDecides},
@@ -172,7 +176,7 @@ func (r *reading) canonicalStepRollup(p *placement) bool {
 	p.Phase = lead.Phase
 	p.Section = lead.Section
 	p.Reason = lead.Reason
-	p.boardSection = lead.Section
+	p.boardSection = string(lead.Section)
 	p.Line = withArg(lead.Line, "step", lead.step.Title)
 	p.Since = lead.Since
 	p.Seen = r.seenSince(latest(r.last, lead.last))
@@ -214,7 +218,7 @@ func (r *reading) canonicalAttention(p *placement) {
 				continue
 			}
 			ask := runAsk(rn)
-			if ask.ID == string(state.AskID) || ask.Interaction != "" && ask.Interaction == string(state.AskID) {
+			if ask.ID == string(state.AskID) || ask.Interaction != "" && string(ask.Interaction) == string(state.AskID) {
 				p.Asks = []assistantwire.OwnerAsk{ask}
 				p.Line, p.Since = line(assistantwire.TodoLineKeyAgentAsks, "run", rn.title(), "text", ask.Text), utc(rn.since())
 				break

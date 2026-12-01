@@ -199,7 +199,7 @@ func TestTodosCompleteAnswerKeepsMoreThanFiftyClosedRowsAndTheCompleteBoard(t *t
 	if list.Board == nil || list.Board.Counts.Done != 57 {
 		t.Fatalf("the complete board counts %+v, want 57 done", list.Board)
 	}
-	if got := list.Counts.Sections["done"]; got != 57 {
+	if got := list.Counts.Sections.Of(assistantwire.TodoListSectionDone); got != 57 {
 		t.Fatalf("the complete counts report %d done rows, want 57", got)
 	}
 	var fields map[string]json.RawMessage

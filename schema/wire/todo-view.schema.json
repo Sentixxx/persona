@@ -11,7 +11,6 @@
     "arkts": "harmony/entry/src/main/ets/models/TodoViewWire.ets"
   },
   "x-guard": ["arkts", "rust"],
-  "x-typed-except": ["go"],
   "x-reserved": ["AssistantNeeds"],
   "x-guard-keys": ["next_change_at", "default_at", "can_wait", "finished_seen", "finished_recent", "closed_unseen", "steps_proposed"],
   "$defs": {

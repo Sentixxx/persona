@@ -66,22 +66,18 @@ func TestTodoViewSamplesRoundTrip(t *testing.T) {
 	}
 }
 
-// A nil slice or map writes null, which the schema refuses for the required places and sections: whoever builds one
-// (the projection, the hub's merge) allocates them, and checks what it writes the same way.
+// A nil slice or map writes null, which the schema refuses for the required places: whoever builds one (the
+// projection, the hub's merge) allocates them, and checks what it writes the same way. The sections are a struct, so
+// a zero TodoCounts names every section with 0 and holds to the schema.
 func TestTodoViewNilListsAreCaught(t *testing.T) {
 	root := todoViewSchema(t)
-	sections := map[string]int{}
-	for _, s := range TodoListSections {
-		sections[s] = 0
-	}
 	for _, c := range []struct {
 		def  string
 		v    any
 		want string
 	}{
-		{"TodoCounts", TodoCounts{}, "$.sections: should be object, is null"},
-		{"TodoPlaces", TodoPlaces{Counts: TodoCounts{Sections: sections}}, "$.places: should be array, is null"},
-		{"TodoCounts", TodoCounts{Sections: map[string]int{"needs_you": 0}}, `$.sections: missing required "can_wait"`},
+		{"TodoCounts", TodoCounts{}, ""},
+		{"TodoPlaces", TodoPlaces{}, "$.places: should be array, is null"},
 	} {
 		out, err := json.Marshal(c.v)
 		if err != nil {

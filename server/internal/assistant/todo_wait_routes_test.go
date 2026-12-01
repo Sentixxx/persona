@@ -161,7 +161,7 @@ func TestActiveBlockerWaitEmitsTypedTodoWait(t *testing.T) {
 		waits[1].WaitingOn != "Upstream CDN rollout" {
 		t.Fatalf("unexpected external blocker wait: %+v", waits[1])
 	}
-	if line := views[1].Line; line == nil || line.Key != assistantwire.TodoLineKeyParked ||
+	if line := views[1].Line; !line.HasKey(assistantwire.TodoLineKeyParked) ||
 		line.Args[assistantwire.TodoLineArgReason] != "Upstream CDN rollout" || line.Args["remaining"] != "1" {
 		t.Fatalf("external blocker did not send a target and separate count: %+v", line)
 	}

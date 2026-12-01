@@ -78,7 +78,7 @@ func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, loo
 		// explicitly waiting on a named condition rather than stopped unfinished.
 		return at(triageWorking, ruleAgentRunning)
 	case v.Section == assistantwire.TodoListSectionJustFinished:
-		if v.Line != nil && v.Line.Key == assistantwire.TodoLineKeyAccepted {
+		if v.Line.HasKey(assistantwire.TodoLineKeyAccepted) {
 			return at(triageJustDone, ruleAccepted)
 		}
 		return at(triageJustDone, ruleFinishedUnseen)
@@ -86,7 +86,7 @@ func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, loo
 		return at(triageShelved, ruleStale)
 	default:
 		if v.Reason == assistantwire.TodoReasonFinishedSeen {
-			if v.Line != nil && v.Line.Key == assistantwire.TodoLineKeyAccepted {
+			if v.Line.HasKey(assistantwire.TodoLineKeyAccepted) {
 				return at(triageDone, ruleAccepted)
 			}
 			return at(triageDone, ruleSeen)

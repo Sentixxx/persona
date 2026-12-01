@@ -153,7 +153,7 @@ func (r *reader) recap(roundOf map[*item]string) *assistantwire.TodoRecap {
 		if out == nil {
 			out = &assistantwire.TodoRecap{Since: seen.UTC(), Round: roundOf[it], Counts: map[string]int{}}
 		}
-		out.Counts[it.e.Type]++
+		out.Counts[string(it.e.Type)]++
 	}
 	return out
 }

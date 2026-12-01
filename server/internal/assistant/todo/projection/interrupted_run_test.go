@@ -49,7 +49,7 @@ func TestInterruptedRunSkipsArchivedOrDeletedSession(t *testing.T) {
 				})
 				v := View(canonical, testNow)
 				if v.Section != assistantwire.TodoListSectionWorking || v.Line == nil ||
-					v.Line.Key != assistantwire.TodoLineKeyWorking || v.Line.Args["run"] != "Running worker" {
+					!v.Line.HasKey(assistantwire.TodoLineKeyWorking) || v.Line.Args["run"] != "Running worker" {
 					t.Errorf("view = %+v, line = %+v, want the running worker on the canonical Working row", v, v.Line)
 				}
 			})
@@ -60,7 +60,7 @@ func TestInterruptedRunSkipsArchivedOrDeletedSession(t *testing.T) {
 					Kind: proto.IxPermission, CreatedAt: hours(-2)}
 				f.Interactions = []proto.Interaction{card}
 				for _, v := range []assistantwire.TodoSummary{View(f, testNow), Views([]Facts{f}, testNow)[0]} {
-					if v.Reason != assistantwire.TodoReasonAgentAsks || len(v.Asks) != 1 || v.Asks[0].Interaction != card.ID {
+					if v.Reason != assistantwire.TodoReasonAgentAsks || len(v.Asks) != 1 || string(v.Asks[0].Interaction) != card.ID {
 						t.Errorf("view = %+v, want the linked park card %q", v, card.ID)
 					}
 				}
@@ -69,7 +69,7 @@ func TestInterruptedRunSkipsArchivedOrDeletedSession(t *testing.T) {
 				other.ID, other.Supervision = "todo_other", nil
 				f.Sessions[0].Todo = &proto.TodoRef{ID: other.ID}
 				views := Views([]Facts{other, f}, testNow)
-				if len(views[0].Asks) != 0 || len(views[1].Asks) != 1 || views[1].Asks[0].Interaction != card.ID {
+				if len(views[0].Asks) != 0 || len(views[1].Asks) != 1 || string(views[1].Asks[0].Interaction) != card.ID {
 					t.Errorf("shared worker views = %+v, want the linked card only on %s", views, f.ID)
 				}
 			})
@@ -95,8 +95,8 @@ func TestInterruptedRunYieldsToNewerCleanWork(t *testing.T) {
 	for _, mode := range []struct {
 		name    string
 		sup     *Supervision
-		section string
-		reason  string
+		section assistantwire.TodoListSection
+		reason  assistantwire.TodoReason
 	}{
 		{"unsupervised", nil, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonInterrupted},
 		{"supervised", &Supervision{Supervisor: "conv_lead"}, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonPersonaWorking},
@@ -127,7 +127,7 @@ func TestInterruptedRunYieldsToNewerCleanWork(t *testing.T) {
 							assistantwire.TodoLineKeyFinished, f.Sessions[1].Title, tc.finishedAt
 					}
 					v := View(f, testNow)
-					if v.Section != section || v.Reason != reason || v.Line == nil || v.Line.Key != key ||
+					if v.Section != section || v.Reason != reason || !v.Line.HasKey(key) ||
 						v.Line.Args["run"] != title || !v.Since.Equal(since) {
 						t.Errorf("view = %+v, line = %+v, want %s/%s, %s for %q since %v", v, v.Line, section, reason, key, title, since)
 					}

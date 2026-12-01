@@ -239,7 +239,7 @@ func TestTimelineFeedKindsAreWhatItReads(t *testing.T) {
 // Together the cases show every entry type and round kind, and only values of the schema's enums: a client drawn
 // from them meets everything the hub sends.
 func TestTimelineCasesCoverTheSchema(t *testing.T) {
-	types, kinds, actors := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	types, kinds, actors := map[assistantwire.TodoEntryType]bool{}, map[string]bool{}, map[string]bool{}
 	check := func(where string, e assistantwire.TodoTimelineEntry) {
 		types[e.Type], actors[e.Actor.Kind] = true, true
 		if e.Via != "" && !slices.Contains(assistantwire.TodoEntryVias, e.Via) {

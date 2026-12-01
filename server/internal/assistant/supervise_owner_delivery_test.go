@@ -128,7 +128,7 @@ func ownerDeliveryFinish(at time.Time, visibility string) []proto.Item {
 	}
 }
 
-func assertOwnerResultClosed(t *testing.T, s *Service, id, phase string) {
+func assertOwnerResultClosed(t *testing.T, s *Service, id string, phase assistantwire.TodoPhase) {
 	t.Helper()
 	cur := todoNow(s, id)
 	review := triageLatestReview(cur.Supervision)

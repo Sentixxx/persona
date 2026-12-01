@@ -40,7 +40,7 @@ func TestSupervisedInterruptedStaysWithSupervisor(t *testing.T) {
 			v.Reason != assistantwire.TodoReasonPersonaWorking {
 			t.Fatalf("supervised 503 view = %+v, want working/working/persona_working", v)
 		}
-		if v.Line == nil || v.Line.Key != assistantwire.TodoLineKeyInterrupted || v.Line.Args["run"] != "Worker run" {
+		if v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyInterrupted) || v.Line.Args["run"] != "Worker run" {
 			t.Fatalf("supervised 503 line = %+v, want interrupted line for Worker run", v.Line)
 		}
 		if c := Counts([]Facts{f}, views); c.NeedsYou != 0 || c.InProgress != 1 {

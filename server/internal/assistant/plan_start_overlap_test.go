@@ -210,7 +210,7 @@ func TestParentTodoWithRunningSubtaskRollsUpInBoardDetailAndSnapshotPostgres(t *
 	if parentRow.View == nil || parentRow.View.Phase != assistantwire.TodoPhaseWorking || parentRow.View.Section != assistantwire.TodoListSectionWorking {
 		t.Fatalf("parent list view = %+v, want working/working", parentRow.View)
 	}
-	if list.Counts.InProgress != 1 || list.Counts.Sections[assistantwire.TodoListSectionTodo] != 0 {
+	if list.Counts.InProgress != 1 || list.Counts.Sections.Of(assistantwire.TodoListSectionTodo) != 0 {
 		t.Fatalf("list counts = %+v, want in_progress=1 todo=0", list.Counts)
 	}
 	if list.Board == nil {
@@ -426,7 +426,7 @@ func TestParentTodoWithRunningSubtaskRollsUpInBoardAndDetailInMemory(t *testing.
 	if v := payload.Todos[pi].View; v == nil || v.Phase != assistantwire.TodoPhaseWorking || v.Section != assistantwire.TodoListSectionWorking {
 		t.Fatalf("parent view = %+v, want working/working", v)
 	}
-	if payload.Counts.InProgress != 1 || payload.Counts.Sections[assistantwire.TodoListSectionTodo] != 0 {
+	if payload.Counts.InProgress != 1 || payload.Counts.Sections.Of(assistantwire.TodoListSectionTodo) != 0 {
 		t.Fatalf("counts = %+v, want in_progress=1 todo=0", payload.Counts)
 	}
 	ipGroup := requireBoardStatusGroup(t, payload.Board, boardSectionInProgress)

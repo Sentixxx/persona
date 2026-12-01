@@ -144,8 +144,9 @@ func TestProjectionReadsTheManagersWords(t *testing.T) {
 		return listedTodo{Todo: base(id), Ask: a}
 	}
 	rows := []struct {
-		row          listedTodo
-		reason, line string
+		row    listedTodo
+		reason assistantwire.TodoReason
+		line   string
 	}{
 		{listedTodo{Todo: formatTodo(parked)}, assistantwire.TodoReasonSomeoneElse, "parked"},
 		{listedTodo{Todo: formatTodo(accepted)}, assistantwire.TodoReasonFinishedUnseen, "accepted"},
@@ -232,7 +233,12 @@ func TestProjectionOfTheManagersList(t *testing.T) {
 	got := e.s.todoProjectionOf(ctx, listed.Todos, now)
 	views := got.byID()
 
-	want := map[string][3]string{
+	type place struct {
+		phase   assistantwire.TodoPhase
+		section assistantwire.TodoListSection
+		reason  assistantwire.TodoReason
+	}
+	want := map[string]place{
 		plain.ID:  {assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo, assistantwire.TodoReasonRest},
 		worked.ID: {assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonAgentRunning},
 		closed.ID: {assistantwire.TodoPhaseDone, assistantwire.TodoListSectionJustFinished, assistantwire.TodoReasonClosedUnseen},
@@ -240,7 +246,7 @@ func TestProjectionOfTheManagersList(t *testing.T) {
 	}
 	for id, w := range want {
 		v := views[id]
-		if [3]string{v.Phase, v.Section, v.Reason} != w {
+		if (place{v.Phase, v.Section, v.Reason}) != w {
 			t.Errorf("%s: %s · %s · %s, want %v", id, v.Phase, v.Section, v.Reason, w)
 		}
 	}
@@ -248,7 +254,7 @@ func TestProjectionOfTheManagersList(t *testing.T) {
 		l.Args["text"] != "measuring the hedge" {
 		t.Errorf("the working run's line: %+v", l)
 	}
-	if c := got.counts(); c.Open != 3 || c.InProgress != 1 || c.NeedsYou != 1 || c.Sections["just_finished"] != 1 {
+	if c := got.counts(); c.Open != 3 || c.InProgress != 1 || c.NeedsYou != 1 || c.Sections.Of(assistantwire.TodoListSectionJustFinished) != 1 {
 		t.Errorf("counts %+v", c)
 	}
 	places := e.s.todoPlaces(ctx, got).Places

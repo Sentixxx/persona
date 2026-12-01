@@ -6,118 +6,225 @@ package assistantwire
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// TodoViewWireUnknownEnum is called with a closed enum's name and the raw value each time one with x-unknown "count"
+// decodes a value it does not know (the value keeps it, and Valid reports false). nil: nothing is
+// called. Set it once, before decoding starts.
+var TodoViewWireUnknownEnum func(enum, raw string)
 
 // TodoPhase: the to-do's state in the domain (proposal 6.3): needs_you, the owner has to act; working, Persona or an
 // Agent works on it now; waiting, it waits on something named; ready, finished work nobody has ticked; todo, nobody
 // works on it and nothing waits; someday, the owner put it off; done, closed. done holds exactly when the to-do is
 // closed, and a start that failed reads as open. Closed: a client decodes a value a newer hub sends as unknown and
 // counts it.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoPhase string
+
 const (
-	TodoPhaseNeedsYou = "needs_you"
-	TodoPhaseWorking  = "working"
-	TodoPhaseWaiting  = "waiting"
-	TodoPhaseReady    = "ready"
-	TodoPhaseTodo     = "todo"
-	TodoPhaseSomeday  = "someday"
-	TodoPhaseDone     = "done"
+	TodoPhaseNeedsYou TodoPhase = "needs_you"
+	TodoPhaseWorking  TodoPhase = "working"
+	TodoPhaseWaiting  TodoPhase = "waiting"
+	TodoPhaseReady    TodoPhase = "ready"
+	TodoPhaseTodo     TodoPhase = "todo"
+	TodoPhaseSomeday  TodoPhase = "someday"
+	TodoPhaseDone     TodoPhase = "done"
 )
 
 // TodoPhases are the values of TodoPhase, in order.
-var TodoPhases = []string{"needs_you", "working", "waiting", "ready", "todo", "someday", "done"}
+var TodoPhases = []TodoPhase{TodoPhaseNeedsYou, TodoPhaseWorking, TodoPhaseWaiting, TodoPhaseReady, TodoPhaseTodo, TodoPhaseSomeday, TodoPhaseDone}
+
+// Valid reports whether v is one of TodoPhases.
+func (v TodoPhase) Valid() bool {
+	switch v {
+	case TodoPhaseNeedsYou, TodoPhaseWorking, TodoPhaseWaiting, TodoPhaseReady, TodoPhaseTodo, TodoPhaseSomeday, TodoPhaseDone:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoViewWireUnknownEnum.
+func (v *TodoPhase) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoPhase(raw)
+	if !v.Valid() && TodoViewWireUnknownEnum != nil {
+		TodoViewWireUnknownEnum("TodoPhase", raw)
+	}
+	return nil
+}
 
 // TodoListSection: where the list draws the row, in the list's order (proposal 3.4): needs_you; can_wait, folded at
 // the foot of Needs you, listed but not counted; working; waiting; todo; just_finished, open work finished and not
 // ticked, and closed work not seen yet within 24 hours; someday; done. Closed: a client decodes a value a newer hub
 // sends as unknown, counts it and draws the row in no section.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoListSection string
+
 const (
-	TodoListSectionNeedsYou     = "needs_you"
-	TodoListSectionCanWait      = "can_wait"
-	TodoListSectionWorking      = "working"
-	TodoListSectionWaiting      = "waiting"
-	TodoListSectionTodo         = "todo"
-	TodoListSectionJustFinished = "just_finished"
-	TodoListSectionSomeday      = "someday"
-	TodoListSectionDone         = "done"
+	TodoListSectionNeedsYou     TodoListSection = "needs_you"
+	TodoListSectionCanWait      TodoListSection = "can_wait"
+	TodoListSectionWorking      TodoListSection = "working"
+	TodoListSectionWaiting      TodoListSection = "waiting"
+	TodoListSectionTodo         TodoListSection = "todo"
+	TodoListSectionJustFinished TodoListSection = "just_finished"
+	TodoListSectionSomeday      TodoListSection = "someday"
+	TodoListSectionDone         TodoListSection = "done"
 )
 
 // TodoListSections are the values of TodoListSection, in order.
-var TodoListSections = []string{"needs_you", "can_wait", "working", "waiting", "todo", "just_finished", "someday", "done"}
+var TodoListSections = []TodoListSection{TodoListSectionNeedsYou, TodoListSectionCanWait, TodoListSectionWorking, TodoListSectionWaiting, TodoListSectionTodo, TodoListSectionJustFinished, TodoListSectionSomeday, TodoListSectionDone}
+
+// Valid reports whether v is one of TodoListSections.
+func (v TodoListSection) Valid() bool {
+	switch v {
+	case TodoListSectionNeedsYou, TodoListSectionCanWait, TodoListSectionWorking, TodoListSectionWaiting, TodoListSectionTodo, TodoListSectionJustFinished, TodoListSectionSomeday, TodoListSectionDone:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoViewWireUnknownEnum.
+func (v *TodoListSection) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoListSection(raw)
+	if !v.Valid() && TodoViewWireUnknownEnum != nil {
+		TodoViewWireUnknownEnum("TodoListSection", raw)
+	}
+	return nil
+}
 
 // TodoReason: why the row is where it is: the row of proposal 6.3 that placed it
 // (docs/design/proposals/todos-redesign.md 3.4 and 6.3 say which reasons each section holds). Inactivity is a mark
 // (TodoSummary.inactive), not a reason. Closed: a client decodes a value a newer hub sends as unknown and counts it.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoReason string
+
 const (
-	TodoReasonFailedStart       = "failed_start"
-	TodoReasonAgentAsks         = "agent_asks"
-	TodoReasonInterrupted       = "interrupted"
-	TodoReasonStoppedUnfinished = "stopped_unfinished"
-	TodoReasonOwnerDecides      = "owner_decides"
-	TodoReasonVerify            = "verify"
-	TodoReasonStepsProposed     = "steps_proposed"
-	TodoReasonSignin            = "signin"
-	TodoReasonCanWait           = "can_wait"
-	TodoReasonAwaitsReply       = "awaits_reply"
-	TodoReasonPersonaWorking    = "persona_working"
-	TodoReasonAgentRunning      = "agent_running"
-	TodoReasonStarting          = "starting"
-	TodoReasonQueued            = "queued"
-	TodoReasonBackground        = "background"
-	TodoReasonClosedUnseen      = "closed_unseen"
-	TodoReasonCompleted         = "completed"
-	TodoReasonCanceled          = "canceled"
-	TodoReasonReported          = "reported"
-	TodoReasonSuperseded        = "superseded"
-	TodoReasonParked            = "parked"
-	TodoReasonFinishedUnseen    = "finished_unseen"
-	TodoReasonFinishedRecent    = "finished_recent"
-	TodoReasonPrOpen            = "pr_open"
-	TodoReasonUsageLimit        = "usage_limit"
-	TodoReasonComputerOffline   = "computer_offline"
-	TodoReasonScheduledReport   = "scheduled_report"
-	TodoReasonSomeoneElse       = "someone_else"
-	TodoReasonFinishedSeen      = "finished_seen"
-	TodoReasonDeferred          = "deferred"
-	TodoReasonRest              = "rest"
+	TodoReasonFailedStart       TodoReason = "failed_start"
+	TodoReasonAgentAsks         TodoReason = "agent_asks"
+	TodoReasonInterrupted       TodoReason = "interrupted"
+	TodoReasonStoppedUnfinished TodoReason = "stopped_unfinished"
+	TodoReasonOwnerDecides      TodoReason = "owner_decides"
+	TodoReasonVerify            TodoReason = "verify"
+	TodoReasonStepsProposed     TodoReason = "steps_proposed"
+	TodoReasonSignin            TodoReason = "signin"
+	TodoReasonCanWait           TodoReason = "can_wait"
+	TodoReasonAwaitsReply       TodoReason = "awaits_reply"
+	TodoReasonPersonaWorking    TodoReason = "persona_working"
+	TodoReasonAgentRunning      TodoReason = "agent_running"
+	TodoReasonStarting          TodoReason = "starting"
+	TodoReasonQueued            TodoReason = "queued"
+	TodoReasonBackground        TodoReason = "background"
+	TodoReasonClosedUnseen      TodoReason = "closed_unseen"
+	TodoReasonCompleted         TodoReason = "completed"
+	TodoReasonCanceled          TodoReason = "canceled"
+	TodoReasonReported          TodoReason = "reported"
+	TodoReasonSuperseded        TodoReason = "superseded"
+	TodoReasonParked            TodoReason = "parked"
+	TodoReasonFinishedUnseen    TodoReason = "finished_unseen"
+	TodoReasonFinishedRecent    TodoReason = "finished_recent"
+	TodoReasonPrOpen            TodoReason = "pr_open"
+	TodoReasonUsageLimit        TodoReason = "usage_limit"
+	TodoReasonComputerOffline   TodoReason = "computer_offline"
+	TodoReasonScheduledReport   TodoReason = "scheduled_report"
+	TodoReasonSomeoneElse       TodoReason = "someone_else"
+	TodoReasonFinishedSeen      TodoReason = "finished_seen"
+	TodoReasonDeferred          TodoReason = "deferred"
+	TodoReasonRest              TodoReason = "rest"
 )
 
 // TodoReasons are the values of TodoReason, in order.
-var TodoReasons = []string{"failed_start", "agent_asks", "interrupted", "stopped_unfinished", "owner_decides", "verify", "steps_proposed", "signin", "can_wait", "awaits_reply", "persona_working", "agent_running", "starting", "queued", "background", "closed_unseen", "completed", "canceled", "reported", "superseded", "parked", "finished_unseen", "finished_recent", "pr_open", "usage_limit", "computer_offline", "scheduled_report", "someone_else", "finished_seen", "deferred", "rest"}
+var TodoReasons = []TodoReason{TodoReasonFailedStart, TodoReasonAgentAsks, TodoReasonInterrupted, TodoReasonStoppedUnfinished, TodoReasonOwnerDecides, TodoReasonVerify, TodoReasonStepsProposed, TodoReasonSignin, TodoReasonCanWait, TodoReasonAwaitsReply, TodoReasonPersonaWorking, TodoReasonAgentRunning, TodoReasonStarting, TodoReasonQueued, TodoReasonBackground, TodoReasonClosedUnseen, TodoReasonCompleted, TodoReasonCanceled, TodoReasonReported, TodoReasonSuperseded, TodoReasonParked, TodoReasonFinishedUnseen, TodoReasonFinishedRecent, TodoReasonPrOpen, TodoReasonUsageLimit, TodoReasonComputerOffline, TodoReasonScheduledReport, TodoReasonSomeoneElse, TodoReasonFinishedSeen, TodoReasonDeferred, TodoReasonRest}
+
+// Valid reports whether v is one of TodoReasons.
+func (v TodoReason) Valid() bool {
+	switch v {
+	case TodoReasonFailedStart, TodoReasonAgentAsks, TodoReasonInterrupted, TodoReasonStoppedUnfinished, TodoReasonOwnerDecides, TodoReasonVerify, TodoReasonStepsProposed, TodoReasonSignin, TodoReasonCanWait, TodoReasonAwaitsReply, TodoReasonPersonaWorking, TodoReasonAgentRunning, TodoReasonStarting, TodoReasonQueued, TodoReasonBackground, TodoReasonClosedUnseen, TodoReasonCompleted, TodoReasonCanceled, TodoReasonReported, TodoReasonSuperseded, TodoReasonParked, TodoReasonFinishedUnseen, TodoReasonFinishedRecent, TodoReasonPrOpen, TodoReasonUsageLimit, TodoReasonComputerOffline, TodoReasonScheduledReport, TodoReasonSomeoneElse, TodoReasonFinishedSeen, TodoReasonDeferred, TodoReasonRest:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoViewWireUnknownEnum.
+func (v *TodoReason) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoReason(raw)
+	if !v.Valid() && TodoViewWireUnknownEnum != nil {
+		TodoViewWireUnknownEnum("TodoReason", raw)
+	}
+	return nil
+}
 
 // TodoLineKey: the line keys produced by this version of the projection; see the Line keys table in
 // spec/fixtures/todo-view/README.md. Closed: a client reads a row's TodoLine.key as one of these, a newer key as
 // unknown, and draws no line for that. TodoLine.key itself stays a string: a timeline entry's line takes the keys of
 // spec/fixtures/todo-rounds/README.md.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoLineKey string
+
 const (
-	TodoLineKeyFailedStart       = "failed_start"
-	TodoLineKeyAgentAsks         = "agent_asks"
-	TodoLineKeyInterrupted       = "interrupted"
-	TodoLineKeyStoppedUnfinished = "stopped_unfinished"
-	TodoLineKeyDecision          = "decision"
-	TodoLineKeyDecisionDefault   = "decision_default"
-	TodoLineKeyCannot            = "cannot"
-	TodoLineKeyAwaitsReply       = "awaits_reply"
-	TodoLineKeyWorking           = "working"
-	TodoLineKeyPersonaWorking    = "persona_working"
-	TodoLineKeyStarting          = "starting"
-	TodoLineKeyBackground        = "background"
-	TodoLineKeyParked            = "parked"
-	TodoLineKeyFinished          = "finished"
-	TodoLineKeyAccepted          = "accepted"
-	TodoLineKeyDeployed          = "deployed"
-	TodoLineKeyPrOpen            = "pr_open"
-	TodoLineKeyUsageLimit        = "usage_limit"
-	TodoLineKeyRunWaits          = "run_waits"
-	TodoLineKeyFinishedSeen      = "finished_seen"
-	TodoLineKeyCompleted         = "completed"
-	TodoLineKeyCanceled          = "canceled"
-	TodoLineKeyReported          = "reported"
-	TodoLineKeySuperseded        = "superseded"
-	TodoLineKeySomeday           = "someday"
+	TodoLineKeyFailedStart       TodoLineKey = "failed_start"
+	TodoLineKeyAgentAsks         TodoLineKey = "agent_asks"
+	TodoLineKeyInterrupted       TodoLineKey = "interrupted"
+	TodoLineKeyStoppedUnfinished TodoLineKey = "stopped_unfinished"
+	TodoLineKeyDecision          TodoLineKey = "decision"
+	TodoLineKeyDecisionDefault   TodoLineKey = "decision_default"
+	TodoLineKeyCannot            TodoLineKey = "cannot"
+	TodoLineKeyAwaitsReply       TodoLineKey = "awaits_reply"
+	TodoLineKeyWorking           TodoLineKey = "working"
+	TodoLineKeyPersonaWorking    TodoLineKey = "persona_working"
+	TodoLineKeyStarting          TodoLineKey = "starting"
+	TodoLineKeyBackground        TodoLineKey = "background"
+	TodoLineKeyParked            TodoLineKey = "parked"
+	TodoLineKeyFinished          TodoLineKey = "finished"
+	TodoLineKeyAccepted          TodoLineKey = "accepted"
+	TodoLineKeyDeployed          TodoLineKey = "deployed"
+	TodoLineKeyPrOpen            TodoLineKey = "pr_open"
+	TodoLineKeyUsageLimit        TodoLineKey = "usage_limit"
+	TodoLineKeyRunWaits          TodoLineKey = "run_waits"
+	TodoLineKeyFinishedSeen      TodoLineKey = "finished_seen"
+	TodoLineKeyCompleted         TodoLineKey = "completed"
+	TodoLineKeyCanceled          TodoLineKey = "canceled"
+	TodoLineKeyReported          TodoLineKey = "reported"
+	TodoLineKeySuperseded        TodoLineKey = "superseded"
+	TodoLineKeySomeday           TodoLineKey = "someday"
 )
 
 // TodoLineKeys are the values of TodoLineKey, in order.
-var TodoLineKeys = []string{"failed_start", "agent_asks", "interrupted", "stopped_unfinished", "decision", "decision_default", "cannot", "awaits_reply", "working", "persona_working", "starting", "background", "parked", "finished", "accepted", "deployed", "pr_open", "usage_limit", "run_waits", "finished_seen", "completed", "canceled", "reported", "superseded", "someday"}
+var TodoLineKeys = []TodoLineKey{TodoLineKeyFailedStart, TodoLineKeyAgentAsks, TodoLineKeyInterrupted, TodoLineKeyStoppedUnfinished, TodoLineKeyDecision, TodoLineKeyDecisionDefault, TodoLineKeyCannot, TodoLineKeyAwaitsReply, TodoLineKeyWorking, TodoLineKeyPersonaWorking, TodoLineKeyStarting, TodoLineKeyBackground, TodoLineKeyParked, TodoLineKeyFinished, TodoLineKeyAccepted, TodoLineKeyDeployed, TodoLineKeyPrOpen, TodoLineKeyUsageLimit, TodoLineKeyRunWaits, TodoLineKeyFinishedSeen, TodoLineKeyCompleted, TodoLineKeyCanceled, TodoLineKeyReported, TodoLineKeySuperseded, TodoLineKeySomeday}
+
+// Valid reports whether v is one of TodoLineKeys.
+func (v TodoLineKey) Valid() bool {
+	switch v {
+	case TodoLineKeyFailedStart, TodoLineKeyAgentAsks, TodoLineKeyInterrupted, TodoLineKeyStoppedUnfinished, TodoLineKeyDecision, TodoLineKeyDecisionDefault, TodoLineKeyCannot, TodoLineKeyAwaitsReply, TodoLineKeyWorking, TodoLineKeyPersonaWorking, TodoLineKeyStarting, TodoLineKeyBackground, TodoLineKeyParked, TodoLineKeyFinished, TodoLineKeyAccepted, TodoLineKeyDeployed, TodoLineKeyPrOpen, TodoLineKeyUsageLimit, TodoLineKeyRunWaits, TodoLineKeyFinishedSeen, TodoLineKeyCompleted, TodoLineKeyCanceled, TodoLineKeyReported, TodoLineKeySuperseded, TodoLineKeySomeday:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoViewWireUnknownEnum.
+func (v *TodoLineKey) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoLineKey(raw)
+	if !v.Valid() && TodoViewWireUnknownEnum != nil {
+		TodoViewWireUnknownEnum("TodoLineKey", raw)
+	}
+	return nil
+}
 
 // TodoLineArg: the argument names produced by this version of the projection. TodoLine.args remains an open string
 // dictionary on the wire.
@@ -161,9 +268,9 @@ type TodoStepCount struct {
 // model or folder.
 type TodoRunRef struct {
 	// The machine the session runs on.
-	MachineID string `json:"machine_id"`
+	MachineID wireids.MachineID `json:"machine_id"`
 	// The session.
-	SessionID string `json:"session_id"`
+	SessionID wireids.SessionID `json:"session_id"`
 	// The session's title as the session list has it, else as the to-do's link recorded it; absent when neither has one.
 	Title string `json:"title,omitempty"`
 }
@@ -267,7 +374,7 @@ type OwnerAsk struct {
 	// The id of the run's pending card this ask is (the session's own before Persona's card about its turn, then the
 	// oldest), answered through POST /api/v1/interactions/{id}/resolve; only on a run's ask, and absent while the hub
 	// holds no card for the run (its kind is then question).
-	Interaction string `json:"interaction,omitempty"`
+	Interaction wireids.InteractionID `json:"interaction,omitempty"`
 }
 
 // TodoSummary: the view of a to-do: the row's `view` on GET /api/v1/todos and GET /api/v1/todos/{id}. The manager
@@ -275,9 +382,9 @@ type OwnerAsk struct {
 // rules of its own (proposal 6.1, 6.3). A row without it comes from an older manager and is drawn as before; so is a
 // row whose section or reason the client does not know.
 type TodoSummary struct {
-	Phase   string `json:"phase"`
-	Section string `json:"section"`
-	Reason  string `json:"reason"`
+	Phase   TodoPhase       `json:"phase"`
+	Section TodoListSection `json:"section"`
+	Reason  TodoReason      `json:"reason"`
 	// Line 2 of the row; absent when there is nothing to say (a plain To do row).
 	Line *TodoLine `json:"line,omitempty"`
 	// When the reason began (the ask, the failure, the park, the close…); absent when nothing says.
@@ -345,7 +452,7 @@ type TodoCounts struct {
 	InProgress int `json:"in_progress"`
 	// Rows per section, every section named, 0 included, so the bytes stay stable and the hub adds maps up key by key.
 	// Quiet tasks count here as the rows they are.
-	Sections map[string]int `json:"sections"`
+	Sections TodoCountsSections `json:"sections"`
 }
 
 // TodoPlaces: the answer of GET /api/v1/todos/places: the places, and the counts of the whole list.
@@ -381,28 +488,53 @@ var TodoMessageStates = []string{"sending", "processing", "delivered", "queued",
 // made; result, what the work came to; closed, the to-do was closed; scope, its scope changed; review, parked, report
 // and overdue, supervision nobody asked for. Closed: a client decodes a value a newer hub sends as unknown, counts it
 // and skips the entry.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoEntryType string
+
 const (
-	TodoEntryTypeInstruction = "instruction"
-	TodoEntryTypeAnswer      = "answer"
-	TodoEntryTypeRelay       = "relay"
-	TodoEntryTypeRun         = "run"
-	TodoEntryTypeRunStarted  = "run_started"
-	TodoEntryTypeRunEnded    = "run_ended"
-	TodoEntryTypeRunFailed   = "run_failed"
-	TodoEntryTypeInterrupted = "interrupted"
-	TodoEntryTypeAsk         = "ask"
-	TodoEntryTypeDecision    = "decision"
-	TodoEntryTypeResult      = "result"
-	TodoEntryTypeClosed      = "closed"
-	TodoEntryTypeScope       = "scope"
-	TodoEntryTypeReview      = "review"
-	TodoEntryTypeParked      = "parked"
-	TodoEntryTypeReport      = "report"
-	TodoEntryTypeOverdue     = "overdue"
+	TodoEntryTypeInstruction TodoEntryType = "instruction"
+	TodoEntryTypeAnswer      TodoEntryType = "answer"
+	TodoEntryTypeRelay       TodoEntryType = "relay"
+	TodoEntryTypeRun         TodoEntryType = "run"
+	TodoEntryTypeRunStarted  TodoEntryType = "run_started"
+	TodoEntryTypeRunEnded    TodoEntryType = "run_ended"
+	TodoEntryTypeRunFailed   TodoEntryType = "run_failed"
+	TodoEntryTypeInterrupted TodoEntryType = "interrupted"
+	TodoEntryTypeAsk         TodoEntryType = "ask"
+	TodoEntryTypeDecision    TodoEntryType = "decision"
+	TodoEntryTypeResult      TodoEntryType = "result"
+	TodoEntryTypeClosed      TodoEntryType = "closed"
+	TodoEntryTypeScope       TodoEntryType = "scope"
+	TodoEntryTypeReview      TodoEntryType = "review"
+	TodoEntryTypeParked      TodoEntryType = "parked"
+	TodoEntryTypeReport      TodoEntryType = "report"
+	TodoEntryTypeOverdue     TodoEntryType = "overdue"
 )
 
 // TodoEntryTypes are the values of TodoEntryType, in order.
-var TodoEntryTypes = []string{"instruction", "answer", "relay", "run", "run_started", "run_ended", "run_failed", "interrupted", "ask", "decision", "result", "closed", "scope", "review", "parked", "report", "overdue"}
+var TodoEntryTypes = []TodoEntryType{TodoEntryTypeInstruction, TodoEntryTypeAnswer, TodoEntryTypeRelay, TodoEntryTypeRun, TodoEntryTypeRunStarted, TodoEntryTypeRunEnded, TodoEntryTypeRunFailed, TodoEntryTypeInterrupted, TodoEntryTypeAsk, TodoEntryTypeDecision, TodoEntryTypeResult, TodoEntryTypeClosed, TodoEntryTypeScope, TodoEntryTypeReview, TodoEntryTypeParked, TodoEntryTypeReport, TodoEntryTypeOverdue}
+
+// Valid reports whether v is one of TodoEntryTypes.
+func (v TodoEntryType) Valid() bool {
+	switch v {
+	case TodoEntryTypeInstruction, TodoEntryTypeAnswer, TodoEntryTypeRelay, TodoEntryTypeRun, TodoEntryTypeRunStarted, TodoEntryTypeRunEnded, TodoEntryTypeRunFailed, TodoEntryTypeInterrupted, TodoEntryTypeAsk, TodoEntryTypeDecision, TodoEntryTypeResult, TodoEntryTypeClosed, TodoEntryTypeScope, TodoEntryTypeReview, TodoEntryTypeParked, TodoEntryTypeReport, TodoEntryTypeOverdue:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoViewWireUnknownEnum.
+func (v *TodoEntryType) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoEntryType(raw)
+	if !v.Valid() && TodoViewWireUnknownEnum != nil {
+		TodoViewWireUnknownEnum("TodoEntryType", raw)
+	}
+	return nil
+}
 
 // TodoActorKind: who an entry is by: owner; persona, Persona (the conversation that supervises the to-do included);
 // lead, a Pinned direction's lead; run, one of the to-do's Agent sessions; hub, the hub itself (its done judge
@@ -448,8 +580,8 @@ var TodoEntryVias = []string{"app", "card", "push", "chat", "thread", "briefing"
 type TodoTimelineEntry struct {
 	// Unique within the to-do's timeline, and the same on every read while the hub keeps what it was read from. Opaque
 	// to clients (spec/fixtures/todo-rounds/README.md says how the hub forms it).
-	ID   string `json:"id"`
-	Type string `json:"type"`
+	ID   string        `json:"id"`
+	Type TodoEntryType `json:"type"`
 	// When it happened; a run line's latest turn, or since when the run works for a live line that has no turn yet.
 	At    time.Time `json:"at"`
 	Actor TodoActor `json:"actor"`
@@ -590,7 +722,7 @@ type TodoRecap struct {
 // in spec/fixtures/todo-push.
 type TodoDecidePush struct {
 	// The to-do.
-	ID string `json:"id"`
+	ID wireids.TodoID `json:"id"`
 	// The round the decision waits in, as POST /api/v1/todos/{id}/accept takes it: an answer to an earlier round takes
 	// nothing.
 	AskedAt time.Time `json:"asked_at"`
@@ -692,25 +824,38 @@ type TodoItemDetail struct {
 	Results []TodoResult `json:"results,omitempty"`
 }
 
+// TodoCountsSections: one field for each TodoListSection of TodoCounts.sections.
+type TodoCountsSections struct {
+	NeedsYou     int `json:"needs_you"`
+	CanWait      int `json:"can_wait"`
+	Working      int `json:"working"`
+	Waiting      int `json:"waiting"`
+	Todo         int `json:"todo"`
+	JustFinished int `json:"just_finished"`
+	Someday      int `json:"someday"`
+	Done         int `json:"done"`
+}
+
 // todoViewDefs makes a value of each definition, for tests that read examples by definition name.
 var todoViewDefs = map[string]func() any{
-	"TodoLine":          func() any { return new(TodoLine) },
-	"TodoStepCount":     func() any { return new(TodoStepCount) },
-	"TodoRunRef":        func() any { return new(TodoRunRef) },
-	"OwnerAskOption":    func() any { return new(OwnerAskOption) },
-	"OwnerAsk":          func() any { return new(OwnerAsk) },
-	"TodoSummary":       func() any { return new(TodoSummary) },
-	"TodoPlace":         func() any { return new(TodoPlace) },
-	"TodoCounts":        func() any { return new(TodoCounts) },
-	"TodoPlaces":        func() any { return new(TodoPlaces) },
-	"TodoActor":         func() any { return new(TodoActor) },
-	"TodoTimelineEntry": func() any { return new(TodoTimelineEntry) },
-	"TodoRound":         func() any { return new(TodoRound) },
-	"TodoTimeline":      func() any { return new(TodoTimeline) },
-	"TodoResult":        func() any { return new(TodoResult) },
-	"TodoRecap":         func() any { return new(TodoRecap) },
-	"TodoDecidePush":    func() any { return new(TodoDecidePush) },
-	"TodoAskAnswer":     func() any { return new(TodoAskAnswer) },
-	"TodoAskAnswered":   func() any { return new(TodoAskAnswered) },
-	"TodoItemDetail":    func() any { return new(TodoItemDetail) },
+	"TodoLine":           func() any { return new(TodoLine) },
+	"TodoStepCount":      func() any { return new(TodoStepCount) },
+	"TodoRunRef":         func() any { return new(TodoRunRef) },
+	"OwnerAskOption":     func() any { return new(OwnerAskOption) },
+	"OwnerAsk":           func() any { return new(OwnerAsk) },
+	"TodoSummary":        func() any { return new(TodoSummary) },
+	"TodoPlace":          func() any { return new(TodoPlace) },
+	"TodoCounts":         func() any { return new(TodoCounts) },
+	"TodoPlaces":         func() any { return new(TodoPlaces) },
+	"TodoActor":          func() any { return new(TodoActor) },
+	"TodoTimelineEntry":  func() any { return new(TodoTimelineEntry) },
+	"TodoRound":          func() any { return new(TodoRound) },
+	"TodoTimeline":       func() any { return new(TodoTimeline) },
+	"TodoResult":         func() any { return new(TodoResult) },
+	"TodoRecap":          func() any { return new(TodoRecap) },
+	"TodoDecidePush":     func() any { return new(TodoDecidePush) },
+	"TodoAskAnswer":      func() any { return new(TodoAskAnswer) },
+	"TodoAskAnswered":    func() any { return new(TodoAskAnswered) },
+	"TodoItemDetail":     func() any { return new(TodoItemDetail) },
+	"TodoCountsSections": func() any { return new(TodoCountsSections) },
 }

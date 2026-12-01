@@ -207,9 +207,9 @@ func todoViewGet(t *testing.T, h *Hub, srv *httptest.Server, path string, header
 
 // todoCountsJSON is counts with every section, n in the ones named.
 func todoCountsJSON(open, needsYou, inProgress int, sections map[string]int) string {
-	c := assistantwire.TodoCounts{Open: open, NeedsYou: needsYou, InProgress: inProgress, Sections: map[string]int{}}
+	c := assistantwire.TodoCounts{Open: open, NeedsYou: needsYou, InProgress: inProgress}
 	for _, s := range assistantwire.TodoListSections {
-		c.Sections[s] = sections[s]
+		c.Sections.Add(s, sections[string(s)])
 	}
 	b, _ := json.Marshal(c)
 	return string(b)
@@ -324,11 +324,8 @@ func TestTodosListCountsAddedUp(t *testing.T) {
 		return resp, body, out.Counts, out.Todos
 	}
 	resp, body, counts, todos := read()
-	want := assistantwire.TodoCounts{Open: 5, NeedsYou: 2, InProgress: 3, Sections: map[string]int{}}
-	for _, s := range assistantwire.TodoListSections {
-		want.Sections[s] = 0
-	}
-	want.Sections["needs_you"], want.Sections["working"], want.Sections["waiting"], want.Sections["todo"], want.Sections["done"] = 3, 1, 2, 1, 3
+	want := assistantwire.TodoCounts{Open: 5, NeedsYou: 2, InProgress: 3,
+		Sections: assistantwire.TodoCountsSections{NeedsYou: 3, Working: 1, Waiting: 2, Todo: 1, Done: 3}}
 	if counts == nil || !reflect.DeepEqual(*counts, want) {
 		t.Fatalf("counts %+v, want %+v", counts, want)
 	}
@@ -353,13 +350,13 @@ func TestTodosListCountsAddedUp(t *testing.T) {
 
 	// An older m-0c0c0c sends no counts: the default's alone, though its list still merges.
 	rb.set(`{"todos":[{"id":"todo_b1","title":"Book the ferry"}]}`, "", 0)
-	if _, _, counts, todos := read(); counts == nil || counts.Open != 3 || counts.Sections["done"] != 2 || len(todos) != 2 {
+	if _, _, counts, todos := read(); counts == nil || counts.Open != 3 || counts.Sections.Done != 2 || len(todos) != 2 {
 		t.Fatalf("with an older manager: %+v, %d rows", counts, len(todos))
 	}
 	// An older default and a newer m-0c0c0c: its counts, though the rest of the answer is the default's.
 	ra.set(`{"todos":[{"id":"todo_a1","title":"Water the roses"}],"as_of":"t"}`, "", 0)
 	rb.set(`{"counts":`+cb+`,"todos":[{"id":"todo_b1","title":"Book the ferry"}],"as_of":"u"}`, "", 0)
-	if _, body, counts, _ := read(); counts == nil || counts.Open != 2 || counts.Sections["waiting"] != 2 {
+	if _, body, counts, _ := read(); counts == nil || counts.Open != 2 || counts.Sections.Waiting != 2 {
 		t.Fatalf("with an older default: %s", body)
 	}
 	// Nobody sends counts: the list has none.

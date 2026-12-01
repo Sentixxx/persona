@@ -104,8 +104,8 @@ func BenchmarkRound(b *testing.B) {
 
 // roundTodos is the to-do list's counts a round's view carries once the manager has counted its to-dos.
 func roundTodos() opt.Option[assistantwire.TodoCounts] {
-	return opt.Some(assistantwire.TodoCounts{Open: 9, NeedsYou: 3, InProgress: 4, Sections: map[string]int{
-		assistantwire.TodoListSectionNeedsYou: 3, assistantwire.TodoListSectionWorking: 4}})
+	return opt.Some(assistantwire.TodoCounts{Open: 9, NeedsYou: 3, InProgress: 4, Sections: assistantwire.TodoCountsSections{
+		NeedsYou: 3, Working: 4}})
 }
 
 // coreValues is a round's agents and cards as fleetcount's values, built through its adapter.

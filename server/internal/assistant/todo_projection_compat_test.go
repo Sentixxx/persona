@@ -182,8 +182,8 @@ func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 	cases := []struct {
 		name        string
 		id          string
-		wantSection string
-		wantReason  string
+		wantSection assistantwire.TodoListSection
+		wantReason  assistantwire.TodoReason
 		wantTree    string
 	}{
 		{"agent_ask", idAgentAsk, assistantwire.TodoListSectionNeedsYou, assistantwire.TodoReasonAgentAsks, treeNeedsYou},

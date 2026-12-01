@@ -49,11 +49,13 @@ const (
 // each is answered by (interaction: a card that lands after the run came to ask changes how its row answers it), its
 // marks (Inactive, Can wait, seen) and its steps' count. Comparable: two rows filed alike are ==.
 type todoClass struct {
-	phase, section, reason string
-	asks                   string // the ids, each with its card's, in order, one per line
-	inactive               int64  // the Inactive mark's time in Unix nanoseconds; 0 without one
-	canWait, seen          bool
-	steps                  assistantwire.TodoStepCount
+	phase         assistantwire.TodoPhase
+	section       assistantwire.TodoListSection
+	reason        assistantwire.TodoReason
+	asks          string // the ids, each with its card's, in order, one per line
+	inactive      int64  // the Inactive mark's time in Unix nanoseconds; 0 without one
+	canWait, seen bool
+	steps         assistantwire.TodoStepCount
 }
 
 // todoClassOf is the classification of view v.
@@ -68,7 +70,7 @@ func todoClassOf(v assistantwire.TodoSummary) todoClass {
 	if len(v.Asks) > 0 {
 		ids := make([]string, len(v.Asks))
 		for i, a := range v.Asks {
-			ids[i] = a.ID + " " + a.Interaction
+			ids[i] = a.ID + " " + string(a.Interaction)
 		}
 		c.asks = strings.Join(ids, "\n")
 	}

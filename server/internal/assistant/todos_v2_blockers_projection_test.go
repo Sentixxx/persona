@@ -223,7 +223,7 @@ func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 	if gotBlocked.View == nil || gotBlocked.View.Section != assistantwire.TodoListSectionWaiting || gotBlocked.View.Phase != assistantwire.TodoPhaseWaiting {
 		t.Fatalf("plainBlocked.View = %+v, want waiting section/phase", gotBlocked.View)
 	}
-	if gotBlocked.View.Reason != assistantwire.TodoReasonParked || gotBlocked.View.Line == nil || gotBlocked.View.Line.Key != assistantwire.TodoLineKeyParked {
+	if gotBlocked.View.Reason != assistantwire.TodoReasonParked || gotBlocked.View.Line == nil || !gotBlocked.View.Line.HasKey(assistantwire.TodoLineKeyParked) {
 		t.Fatalf("plainBlocked.View reason/line = %+v, want parked with line", gotBlocked.View)
 	}
 	if target := gotBlocked.View.Line.Args[assistantwire.TodoLineArgReason]; target != "example/upstream#101" {

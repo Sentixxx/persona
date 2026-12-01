@@ -16,8 +16,9 @@ func TestCanonicalPlacementIgnoresConflictingRuntimeFacts(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	canWait, cannotWait := true, false
 	cases := []struct {
-		record         stateadapt.Record
-		section, phase string
+		record  stateadapt.Record
+		section string
+		phase   assistantwire.TodoPhase
 	}{
 		{stateadapt.Record{Lifecycle: "open", ExecutionState: "idle"}, "todo", "todo"},
 		{stateadapt.Record{Lifecycle: "open", ExecutionState: "queued"}, "working", "working"},
@@ -85,8 +86,9 @@ func TestCanonicalIdleKeepsExternalRunPresentation(t *testing.T) {
 	}}
 	f.ExternalRun = &assistantwire.TodoExternalRun{Source: "workflow", RunID: "run-1", UpdatedAt: now, Summary: "Checks"}
 	for _, tc := range []struct {
-		status              assistantwire.TodoExternalRunStatus
-		phase, boardSection string
+		status       assistantwire.TodoExternalRunStatus
+		phase        assistantwire.TodoPhase
+		boardSection string
 	}{
 		{assistantwire.TodoExternalRunStatusRunning, assistantwire.TodoPhaseWorking, "working"},
 		{assistantwire.TodoExternalRunStatusWaiting, assistantwire.TodoPhaseWorking, "working"},
@@ -135,7 +137,7 @@ func TestCanonicalParentRollsUpWorkingAndWaitingSteps(t *testing.T) {
 			t.Fatalf("active parent should not be inactive: %+v", views[0])
 		}
 		counts := Counts([]Facts{parent, child}, views)
-		if counts.InProgress != 1 || counts.Sections[assistantwire.TodoListSectionTodo] != 0 || counts.Open != 1 {
+		if counts.InProgress != 1 || counts.Sections.Of(assistantwire.TodoListSectionTodo) != 0 || counts.Open != 1 {
 			t.Fatalf("counts = %+v, want in_progress=1 todo=0 open=1", counts)
 		}
 	})

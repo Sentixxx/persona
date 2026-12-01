@@ -161,7 +161,7 @@ func TestCloseoutCountsUseTheDecidedPartition(t *testing.T) {
 	list := []Facts{stopped, done, parked}
 	c := Counts(list, Views(list, now))
 	if c.NeedsYou != 1 || c.InProgress != 1 || c.Open != 3 ||
-		c.Sections[assistantwire.TodoListSectionJustFinished] != 1 {
+		c.Sections.Of(assistantwire.TodoListSectionJustFinished) != 1 {
 		t.Fatalf("Needs you=1, Waiting=1, uncounted Just finished=1, open=3: %+v", c)
 	}
 }

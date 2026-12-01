@@ -88,7 +88,7 @@ func TestSupervisePendingReviewNudgeTodosV2(t *testing.T) {
 
 	// > 24h: forced escalation into needs_you, and no further review_nudge.
 	v25h, c25h := projectAt(since.Add(25 * time.Hour))
-	if v25h.Section != assistantwire.TodoListSectionNeedsYou || c25h.Sections[assistantwire.TodoListSectionNeedsYou] != 1 {
+	if v25h.Section != assistantwire.TodoListSectionNeedsYou || c25h.Sections.Of(assistantwire.TodoListSectionNeedsYou) != 1 {
 		t.Fatalf("todos_v2 >24h: view=%+v counts=%+v, want needs_you", v25h, c25h)
 	}
 	s.superviseWatch(ctx, since.Add(25*time.Hour))

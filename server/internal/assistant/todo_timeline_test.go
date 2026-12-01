@@ -190,7 +190,7 @@ func TestTodoTimelineOnTheItem(t *testing.T) {
 			item.Results[0].URL != "https://github.com/o/garden/pull/7" {
 			t.Errorf("results: %+v", item.Results)
 		}
-		if r := item.Recap; r == nil || r.Round != want[len(want)-3] || r.Counts[assistantwire.TodoEntryTypeRun] != 1 {
+		if r := item.Recap; r == nil || r.Round != want[len(want)-3] || r.Counts[string(assistantwire.TodoEntryTypeRun)] != 1 {
 			t.Errorf("recap: %+v", item.Recap)
 		}
 		if again := e.must("GET", "/api/v1/todos/"+id, "").Body.Bytes(); !bytes.Equal(again, body) {

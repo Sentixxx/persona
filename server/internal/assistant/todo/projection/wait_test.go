@@ -67,7 +67,7 @@ func TestProjectionStructuredWaitKinds(t *testing.T) {
 				views, waits := ViewsAndWaits([]Facts{f}, at)
 				v, w := views[0], waits[0]
 				if v.Phase != assistantwire.TodoPhaseWaiting || v.Section != assistantwire.TodoListSectionWaiting ||
-					v.Line == nil || v.Line.Key != assistantwire.TodoLineKeyParked || len(v.Asks) != 0 {
+					v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyParked) || len(v.Asks) != 0 {
 					t.Fatalf("todos_v2=%t has unexpected view: %+v", enabled, v)
 				}
 				if w == nil || w.Kind != tc.kind || w.WaitingOn != tc.label || w.HandoffTodoID.String() != tc.handoff ||

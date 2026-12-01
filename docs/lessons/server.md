@@ -3412,3 +3412,9 @@ An observation can wait behind a topology transaction and arrive after an upstre
 to the edge epoch and the observed completion under ordered to-do row locks. Lock ordering prevents deadlocks
 among overlapping edits. A dependency cycle can also arise from disjoint concurrent edits, so graph changes
 serialize before checking reachability. The wake receipt and its settlement commit together.
+
+- Turning a wire map into a generated struct changes the bytes even when every value stays (typed core P4b,
+  #15397). `encoding/json` writes a `map[string]int` in key order and a struct in field order, so `TodoCounts.sections`
+  would have moved from `can_wait, done, …` to `needs_you, can_wait, …`, changing manager answers and the ETags hashed
+  from them. Semantic fixture comparisons (decode, then `reflect.DeepEqual`) do not notice; keep the old order with a
+  `MarshalJSON` (`assistantwire/todo_counts_sections.go`) and pin the exact bytes in a test.

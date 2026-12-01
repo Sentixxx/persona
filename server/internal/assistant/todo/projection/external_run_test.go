@@ -13,8 +13,8 @@ func TestExternalRunProjection(t *testing.T) {
 		name    string
 		status  assistantwire.TodoExternalRunStatus
 		todosV2 bool
-		phase   string
-		section string
+		phase   assistantwire.TodoPhase
+		section assistantwire.TodoListSection
 	}{
 		{"running", assistantwire.TodoExternalRunStatusRunning, true, assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking},
 		{"waiting", assistantwire.TodoExternalRunStatusWaiting, true, assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking},

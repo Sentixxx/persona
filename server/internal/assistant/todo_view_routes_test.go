@@ -81,7 +81,7 @@ func TestTodosListCarriesTheView(t *testing.T) {
 		if !reflect.DeepEqual(*got.Counts, p.counts()) || got.Counts.Open != 3 || got.Counts.InProgress != 1 || got.Counts.NeedsYou != 1 {
 			t.Fatalf("the list's counts %+v, the projection's %+v", *got.Counts, p.counts())
 		}
-		for id, reason := range map[string]string{plain: assistantwire.TodoReasonRest, worked: assistantwire.TodoReasonAgentRunning,
+		for id, reason := range map[string]assistantwire.TodoReason{plain: assistantwire.TodoReasonRest, worked: assistantwire.TodoReasonAgentRunning,
 			closed: assistantwire.TodoReasonClosedUnseen, failed: assistantwire.TodoReasonFailedStart} {
 			if views[id].Reason != reason {
 				t.Errorf("%s: %s, want %s", id, views[id].Reason, reason)

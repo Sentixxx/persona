@@ -160,7 +160,7 @@ func TestOutsideDecisionSharesSupervisorNeedsYouCount(t *testing.T) {
 			if got := page.Counts.NeedsYou; got != 2 {
 				t.Errorf("projection Needs you count = %d, want one supervisor decision and outside decision %s", got, outside.ID)
 			}
-			if got := page.Counts.Sections[assistantwire.TodoListSectionNeedsYou]; got != 2 {
+			if got := page.Counts.Sections.Of(assistantwire.TodoListSectionNeedsYou); got != 2 {
 				t.Errorf("projection Needs you rows = %d, want one supervisor decision and outside decision %s", got, outside.ID)
 			}
 			if tc.attached {

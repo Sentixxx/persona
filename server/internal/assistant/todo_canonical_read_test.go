@@ -128,7 +128,7 @@ func TestTodoExternalRunWithStoredIdleStatePostgres(t *testing.T) {
 	for _, step := range []struct {
 		at     time.Time
 		status assistantwire.TodoExternalRunStatus
-		phase  string
+		phase  assistantwire.TodoPhase
 	}{
 		{at, assistantwire.TodoExternalRunStatusRunning, assistantwire.TodoPhaseWorking},
 		{at.Add(time.Second), assistantwire.TodoExternalRunStatusDone, assistantwire.TodoPhaseReady},

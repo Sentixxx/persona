@@ -219,7 +219,7 @@ func TestProjectionFollowsTheCountsCases(t *testing.T) {
 			}
 			got, rankOf := map[string][]string{}, map[string]int{}
 			for i, v := range views {
-				got[v.Section] = append(got[v.Section], list[i].ID)
+				got[string(v.Section)] = append(got[string(v.Section)], list[i].ID)
 				rankOf[list[i].ID] = v.Rank
 			}
 			for _, ids := range got {
@@ -235,7 +235,7 @@ func TestProjectionFollowsTheCountsCases(t *testing.T) {
 // Every documented line key has a fixture that produces it. Both standalone and list projections use known reasons and keys.
 func TestProjectionCasesUseKnownNames(t *testing.T) {
 	keys, documented := assistantwire.TodoLineKeys, readmeLineKeys(t)
-	seen := map[string]bool{}
+	seen := map[assistantwire.TodoLineKey]bool{}
 	for _, k := range keys {
 		if !slices.Contains(documented, k) {
 			t.Errorf("line key %s is not in spec/fixtures/todo-view/README.md's \"Line keys\"", k)
@@ -251,8 +251,9 @@ func TestProjectionCasesUseKnownNames(t *testing.T) {
 			t.Errorf("%s: reason %s", where, v.Reason)
 		}
 		if v.Line != nil {
-			seen[v.Line.Key] = true
-			if !slices.Contains(keys, v.Line.Key) {
+			key := assistantwire.TodoLineKey(v.Line.Key)
+			seen[key] = true
+			if !key.Valid() {
 				t.Errorf("%s: line key %s", where, v.Line.Key)
 			}
 		}
@@ -275,7 +276,7 @@ func TestProjectionCasesUseKnownNames(t *testing.T) {
 }
 
 // readmeLineKeys are the keys of the "### Line keys" table of spec/fixtures/todo-view/README.md.
-func readmeLineKeys(t *testing.T) []string {
+func readmeLineKeys(t *testing.T) []assistantwire.TodoLineKey {
 	t.Helper()
 	readme, err := os.ReadFile(fixtures + "todo-view/README.md")
 	if err != nil {
@@ -288,11 +289,11 @@ func readmeLineKeys(t *testing.T) []string {
 	if end := strings.Index(section, "\n#"); end >= 0 {
 		section = section[:end]
 	}
-	var out []string
+	var out []assistantwire.TodoLineKey
 	for line := range strings.Lines(section) {
 		if cell, ok := strings.CutPrefix(line, "| `"); ok {
 			if key, _, ok := strings.Cut(cell, "`"); ok {
-				out = append(out, key)
+				out = append(out, assistantwire.TodoLineKey(key))
 			}
 		}
 	}

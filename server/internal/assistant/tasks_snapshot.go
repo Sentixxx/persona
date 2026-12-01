@@ -231,7 +231,7 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 			rule, canWait := snapshotDoneRuleWithConfig(t, agents, ask, decision, blockersByTodo[t.ID], now, loc, cfg)
 			switch {
 			case canWait:
-				st = assistantwire.TodoListSectionCanWait
+				st = taskStateCanWait
 			case rule == ruleOwnerDecides:
 				st = "owner_wait"
 			case rule == ruleAccepted || rule == ruleSeen:
@@ -334,7 +334,7 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 		if v := t.Supervision; v.state(t) == reviewParked {
 			task.Health = parkedHealth(v.parked(), loc) // until when, in the owner's zone (parked.go)
 		}
-		if st == assistantwire.TodoListSectionCanWait {
+		if st == taskStateCanWait {
 			task.Health, rank = "", 6 // the state already describes the deferred wait
 		}
 		if o, ok := s.orphanOf(t.ID); ok && t.DoneAt == nil {
@@ -587,9 +587,12 @@ func agentWaits(c proto.Session) bool {
 		(w.On == proto.WaitAgent || w.On == proto.WaitExternal || w.On == proto.WaitTransient)
 }
 
+// taskStateCanWait is the snapshot state of a deferred owner wait: the list section's own name.
+const taskStateCanWait = string(assistantwire.TodoListSectionCanWait)
+
 func taskStateLabel(st string) string {
 	return map[string]string{"done": "已完成", "auto_done": "已完成（hub 判断做完了，自动关的）", "failed": "没开起来", "needs_you": "等用户",
-		"owner_wait": "等你处理", "awaiting_review": "已交付·待看", assistantwire.TodoListSectionCanWait: "可稍后处理", // i18n-ignore: the model reads these snapshot labels
+		"owner_wait": "等你处理", "awaiting_review": "已交付·待看", taskStateCanWait: "可稍后处理", // i18n-ignore: the model reads these snapshot labels
 		"interrupted": "模型服务出错，中断了（没做完，等用户让它继续）", "unread": "已交付·待看", "working": "在做",
 		"followup": "停着", "not_started": "还没开始", "timed_out": "Timed out; Continue resumes the retained session",
 		// "cancelled" shares the ignored final line: every label here is model-read prompt text, and this keeps the

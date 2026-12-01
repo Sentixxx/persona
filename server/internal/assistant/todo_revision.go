@@ -113,15 +113,15 @@ func (s *Service) todoBoardCountsAt(ctx context.Context, now time.Time, cfg Sett
 
 // todoRevisionView is the comparable part of a row's view, with its id, in a JSON-encodable form.
 type todoRevisionView struct {
-	ID       string                      `json:"id"`
-	Phase    string                      `json:"phase"`
-	Section  string                      `json:"section"`
-	Reason   string                      `json:"reason"`
-	Asks     string                      `json:"asks,omitempty"`
-	Inactive int64                       `json:"inactive,omitempty"`
-	CanWait  bool                        `json:"can_wait,omitempty"`
-	Seen     bool                        `json:"seen,omitempty"`
-	Steps    assistantwire.TodoStepCount `json:"steps"`
+	ID       string                        `json:"id"`
+	Phase    assistantwire.TodoPhase       `json:"phase"`
+	Section  assistantwire.TodoListSection `json:"section"`
+	Reason   assistantwire.TodoReason      `json:"reason"`
+	Asks     string                        `json:"asks,omitempty"`
+	Inactive int64                         `json:"inactive,omitempty"`
+	CanWait  bool                          `json:"can_wait,omitempty"`
+	Seen     bool                          `json:"seen,omitempty"`
+	Steps    assistantwire.TodoStepCount   `json:"steps"`
 }
 
 func todoRevisionViewOf(id string, c todoClass) todoRevisionView {
