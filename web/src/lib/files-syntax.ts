@@ -140,13 +140,6 @@ export function lexLine(line: string, lang: Lang, state: LexState): { tokens: To
   }
   outer: while (i < n) {
     const c = line[i];
-    for (const lc of lang.line ?? []) {
-      // "#" is a comment only at the start or after a space: not in $#, ${#a}, url#frag, "#fff"
-      if (line.startsWith(lc, i) && (lc !== "#" || i === 0 || /\s/.test(line[i - 1]))) {
-        tokens.push({ from: i, to: n, kind: "comment" });
-        break outer;
-      }
-    }
     for (const [open, close] of lang.block ?? []) {
       if (line.startsWith(open, i)) {
         const end = findEnd(line, i + open.length, close, false);
@@ -157,6 +150,13 @@ export function lexLine(line: string, lang: Lang, state: LexState): { tokens: To
         tokens.push({ from: i, to: end, kind: "comment" });
         i = end;
         continue outer;
+      }
+    }
+    for (const lc of lang.line ?? []) {
+      // "#" is a comment only at the start or after a space: not in $#, ${#a}, url#frag, "#fff"
+      if (line.startsWith(lc, i) && (lc !== "#" || i === 0 || /\s/.test(line[i - 1]))) {
+        tokens.push({ from: i, to: n, kind: "comment" });
+        break outer;
       }
     }
     for (const d of lang.strings ?? []) {
