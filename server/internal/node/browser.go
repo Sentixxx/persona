@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,9 +76,24 @@ func ensureBrowserDownloadsDir() (string, error) {
 	return real, nil
 }
 
+func validDownloadFilename(filename string) bool {
+	return filename != "" && filename != "." && filename != ".." &&
+		!strings.ContainsAny(filename, "/\\\x00") && filepath.Base(filename) == filename
+}
+
+func browserDownloadCandidates(filename string) []string {
+	candidates := []string{filename}
+	if escaped := url.PathEscape(filename); escaped != filename && validDownloadFilename(escaped) {
+		candidates = append(candidates, escaped)
+	}
+	if unescaped, err := url.PathUnescape(filename); err == nil && unescaped != filename && validDownloadFilename(unescaped) && !slices.Contains(candidates, unescaped) {
+		candidates = append(candidates, unescaped)
+	}
+	return candidates
+}
+
 func resolveBrowserDownload(filename string) (string, os.FileInfo, error) {
-	if filename == "" || filename == "." || filename == ".." ||
-		strings.ContainsAny(filename, "/\\\x00") || filepath.Base(filename) != filename {
+	if !validDownloadFilename(filename) {
 		return "", nil, errors.New("give the exact filename in Persona browser downloads, without a directory")
 	}
 	dir := browserDownloadsDir()
@@ -88,25 +104,35 @@ func resolveBrowserDownload(filename string) (string, os.FileInfo, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("locate Persona browser downloads: %w", err)
 	}
-	path := filepath.Join(dir, filename)
-	info, err := os.Lstat(path)
-	if err != nil {
-		return "", nil, fmt.Errorf("find %q in Persona browser downloads: %w", filename, err)
+	var firstErr error
+	for _, cand := range browserDownloadCandidates(filename) {
+		path := filepath.Join(dir, cand)
+		info, err := os.Lstat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			return "", nil, fmt.Errorf("find %q in Persona browser downloads: %w", filename, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return "", nil, errors.New("only regular files in Persona browser downloads can be retrieved")
+		}
+		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return "", nil, fmt.Errorf("check Persona browser downloads directory: %w", err)
+		}
+		if parent != dirReal {
+			return "", nil, errors.New("the Persona browser downloads directory changed")
+		}
+		if info.Size() > proto.MaxTerminalUploadBytes {
+			return "", nil, fmt.Errorf("the download is larger than %d bytes", proto.MaxTerminalUploadBytes)
+		}
+		return filepath.Join(dirReal, cand), info, nil
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", nil, errors.New("only regular files in Persona browser downloads can be retrieved")
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return "", nil, fmt.Errorf("check Persona browser downloads directory: %w", err)
-	}
-	if parent != dirReal {
-		return "", nil, errors.New("the Persona browser downloads directory changed")
-	}
-	if info.Size() > proto.MaxTerminalUploadBytes {
-		return "", nil, fmt.Errorf("the download is larger than %d bytes", proto.MaxTerminalUploadBytes)
-	}
-	return filepath.Join(dirReal, filename), info, nil
+	return "", nil, fmt.Errorf("find %q in Persona browser downloads: %w", filename, firstErr)
 }
 
 func openBrowserDownload(filename string) (*os.File, os.FileInfo, error) {
@@ -1107,11 +1133,21 @@ func browserScript(session, script string, look, full, screenshot bool, shot, dl
 	b.WriteString("const page = task.page(\"p1\");\n")
 	if !look && dlDir != "" {
 		b.WriteString("const __dlDir = " + jsString(dlDir) + ";\n")
-		b.WriteString(`const __bindDl = async (p) => { try { await p.cdp("Page.setDownloadBehavior", { behavior: "allow", downloadPath: __dlDir }); } catch (e) {} };
+		b.WriteString(`const __bindDl = async (p) => {
+  if (!p || typeof p.cdp !== "function") return;
+  try { await p.cdp("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: __dlDir }); } catch (e) {}
+  try { await p.cdp("Page.setDownloadBehavior", { behavior: "allow", downloadPath: __dlDir }); } catch (e) {}
+};
 await __bindDl(page);
 try {
   const __origNewPage = task.newPage.bind(task);
   task.newPage = async (...args) => { const p = await __origNewPage(...args); await __bindDl(p); return p; };
+} catch (e) {}
+try {
+  if (typeof task.getPage === "function") {
+    const __origGetPage = task.getPage.bind(task);
+    task.getPage = async (...args) => { const p = await __origGetPage(...args); await __bindDl(p); return p; };
+  }
 } catch (e) {}
 `)
 	}

@@ -73,19 +73,27 @@ func TestBrowserDownloadDirectoryRequiresAbsoluteHome(t *testing.T) {
 
 func TestBrowserDownloadScriptConfiguresInitialAndNewPages(t *testing.T) {
 	const dir = "/tmp/dl"
-	const command = `p.cdp("Page.setDownloadBehavior", { behavior: "allow", downloadPath: __dlDir })`
 	run := browserScript("persona-1", "return 1;", false, false, false, "", dir, "", nil)
 	for _, want := range []string{
 		"const page = task.page(\"p1\");\nconst __dlDir = \"/tmp/dl\";",
-		command, "await __bindDl(page);", "task.newPage.bind(task)", "task.newPage = async", "await __bindDl(p);",
+		`p.cdp("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: __dlDir })`,
+		`p.cdp("Page.setDownloadBehavior", { behavior: "allow", downloadPath: __dlDir })`,
+		"await __bindDl(page);",
+		"task.newPage.bind(task)",
+		"task.newPage = async",
+		"task.getPage.bind(task)",
+		"task.getPage = async",
+		"await __bindDl(p);",
 	} {
 		if !strings.Contains(run, want) {
 			t.Errorf("missing %q from browser script:\n%s", want, run)
 		}
 	}
 	look := browserScript("persona-1", "", true, false, false, "", dir, "", nil)
-	if strings.Contains(look, "Page.setDownloadBehavior") || strings.Contains(look, "__bindDl") {
-		t.Fatalf("look script configures downloads:\n%s", look)
+	for _, forbid := range []string{"Browser.setDownloadBehavior", "Page.setDownloadBehavior", "__bindDl", "task.getPage"} {
+		if strings.Contains(look, forbid) {
+			t.Fatalf("look script contains %q:\n%s", forbid, look)
+		}
 	}
 }
 
@@ -225,4 +233,105 @@ func TestBrowserDownloadPermissionError(t *testing.T) {
 	}
 	defer os.Chmod(dir, 0o700)
 	assertRefused()
+}
+
+func TestBrowserDownloadResolvesPercentEncodedAndDecodedNames(t *testing.T) {
+	n, dir := browserDownloadNode(t)
+	dirReal, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	readFullDownload := func(reqName, diskName string, wantBytes []byte) {
+		t.Helper()
+		res, err := pluginCall(t, n, "browser.download_info", map[string]any{"filename": reqName})
+		if err != nil {
+			t.Fatalf("download_info(%q): %v", reqName, err)
+		}
+		raw, _ := json.Marshal(res)
+		var info proto.UploadedFile
+		if err := json.Unmarshal(raw, &info); err != nil {
+			t.Fatal(err)
+		}
+		wantPath := filepath.Join(dirReal, diskName)
+		wantSHA := fmt.Sprintf("%x", sha256.Sum256(wantBytes))
+		if info.Name != reqName || info.Path != wantPath || info.Size != int64(len(wantBytes)) || info.SHA256 != wantSHA {
+			t.Fatalf("download_info(%q) = %+v, want Name=%q Path=%q Size=%d SHA256=%s", reqName, info, reqName, wantPath, len(wantBytes), wantSHA)
+		}
+		cres, err := pluginCall(t, n, "browser.download_chunk", map[string]any{"filename": reqName, "offset": 0, "length": len(wantBytes) + 16})
+		if err != nil {
+			t.Fatalf("download_chunk(%q): %v", reqName, err)
+		}
+		craw, _ := json.Marshal(cres)
+		var chunk struct {
+			proto.FileChunk
+			EOF bool `json:"eof"`
+		}
+		if err := json.Unmarshal(craw, &chunk); err != nil {
+			t.Fatal(err)
+		}
+		if chunk.Name != reqName || chunk.Size != int64(len(wantBytes)) || !chunk.EOF || !bytes.Equal(chunk.Data, wantBytes) {
+			t.Fatalf("download_chunk(%q) mismatch: name=%q size=%d eof=%t bytes=%q", reqName, chunk.Name, chunk.Size, chunk.EOF, chunk.Data)
+		}
+	}
+
+	t.Run("disk_encoded_request_decoded", func(t *testing.T) {
+		payload := []byte("encoded-on-disk-payload")
+		diskName := "%E5%9F%BA%E9%87%91_R07.zip"
+		if err := os.WriteFile(filepath.Join(dir, diskName), payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		readFullDownload("基金_R07.zip", diskName, payload)
+	})
+
+	t.Run("disk_decoded_request_encoded", func(t *testing.T) {
+		payload := []byte("decoded-on-disk-payload")
+		diskName := "报告 01.zip"
+		if err := os.WriteFile(filepath.Join(dir, diskName), payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		readFullDownload("%E6%8A%A5%E5%91%8A%2001.zip", diskName, payload)
+	})
+
+	t.Run("exact_match_takes_precedence", func(t *testing.T) {
+		exactBytes := []byte("exact-match-bytes")
+		escapedBytes := []byte("escaped-fallback-bytes")
+		if err := os.WriteFile(filepath.Join(dir, "基金_精确.zip"), exactBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "%E5%9F%BA%E9%87%91_%E7%B2%BE%E7%A1%AE.zip"), escapedBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		readFullDownload("基金_精确.zip", "基金_精确.zip", exactBytes)
+	})
+
+	t.Run("rejects_percent_encoded_traversal_and_symlinks", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(dir), "secret.txt"), []byte("nope"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "sub", "file.bin"), []byte("sub"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"..%2Fsecret.txt", "%2e%2e", "%2e", "sub%2Ffile.bin", "sub%5Cfile.bin", "nul%00.bin"} {
+			for _, method := range []string{"browser.download_info", "browser.download_chunk"} {
+				if _, err := pluginCall(t, n, method, map[string]any{"filename": bad}); err == nil {
+					t.Errorf("%s accepted unsafe encoded filename %q", method, bad)
+				}
+			}
+		}
+		if err := os.Symlink(filepath.Join(dir, "报告 01.zip"), filepath.Join(dir, "%E9%93%BE%E6%8E%A5.zip")); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		for _, method := range []string{"browser.download_info", "browser.download_chunk"} {
+			if _, err := pluginCall(t, n, method, map[string]any{"filename": "链接.zip"}); err == nil || !strings.Contains(err.Error(), "regular file") {
+				t.Errorf("%s allowed symlink via encoded fallback: %v", method, err)
+			}
+		}
+	})
 }
