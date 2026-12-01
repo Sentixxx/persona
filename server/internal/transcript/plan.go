@@ -28,7 +28,7 @@ var PlanMarkers = [][]byte{[]byte(`"name":"TodoWrite"`), []byte(`"name":"TaskCre
 	[]byte(`"name":"TaskList"`), []byte(`update_plan"`), []byte(`"plan_update"`)}
 
 // planCurrentLen (runes): the step in progress is one line on a task card and in the snapshot.
-const planCurrentLen = 120
+const planCurrentLen = proto.PlanCurrentMaxRunes
 
 // planItem is one item of the plan; activeForm is what the agent says while it works on it ("Running the tests").
 type planItem struct {
@@ -240,6 +240,7 @@ func (m *Meta) countPlan(at time.Time) {
 		return
 	}
 	next := proto.PlanInfo{Total: len(m.planItems)}
+	steps := make([]proto.PlanStep, 0, len(m.planItems))
 	for _, p := range m.planItems {
 		switch p.status {
 		case "completed":
@@ -249,12 +250,40 @@ func (m *Meta) countPlan(at time.Time) {
 				next.Current = planLine(p)
 			}
 		}
+		if text := planStepText(p); text != "" {
+			steps = append(steps, proto.PlanStep{Text: text, Status: planStepStatus(p.status)})
+		}
 	}
-	if was := m.Plan; was != nil && was.Done == next.Done && was.Total == next.Total && was.Current == next.Current {
+	next.Items = proto.SanitizePlanSteps(steps)
+	if was := m.Plan; was != nil && was.Done == next.Done && was.Total == next.Total && was.Current == next.Current && slices.Equal(was.Items, next.Items) {
 		return
 	}
 	next.At = at
 	m.Plan = &next
+}
+
+func planStepStatus(status string) proto.PlanStepStatus {
+	switch status {
+	case "completed", "done":
+		return proto.PlanStepDone
+	case "in_progress":
+		return proto.PlanStepInProgress
+	case "skipped":
+		return proto.PlanStepSkipped
+	case "failed":
+		return proto.PlanStepFailed
+	default:
+		return proto.PlanStepPending
+	}
+}
+
+// planStepText is one checklist item on one line: its subject, else its activeForm.
+func planStepText(p planItem) string {
+	s := strings.TrimSpace(p.subject)
+	if s == "" {
+		s = strings.TrimSpace(p.activeForm)
+	}
+	return proto.ClipPlanLine(s)
 }
 
 // planLine is an item in progress on one line: its activeForm, else its subject.
@@ -263,11 +292,5 @@ func planLine(p planItem) string {
 	if s == "" {
 		s = strings.TrimSpace(p.subject)
 	}
-	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
-		s = strings.TrimSpace(s[:i])
-	}
-	if r := []rune(s); len(r) > planCurrentLen {
-		return string(r[:planCurrentLen-1]) + "…"
-	}
-	return s
+	return proto.ClipPlanLine(s)
 }

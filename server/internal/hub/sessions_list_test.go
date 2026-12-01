@@ -1108,3 +1108,41 @@ func TestRuntimeSummaryKeepsAutoDegraded(t *testing.T) {
 		t.Fatalf("summary should omit auto_degraded when false: %s", cleanBody)
 	}
 }
+
+func TestSessionListPlanItemsBoundedAndCloned(t *testing.T) {
+	at := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	big := make([]proto.PlanStep, 16)
+	for i := range big {
+		st := proto.PlanStepPending
+		if i < 6 {
+			st = proto.PlanStepDone
+		} else if i == 6 {
+			st = proto.PlanStepInProgress
+		}
+		big[i] = proto.PlanStep{Text: fmt.Sprintf("Step %d\nignored", i+1), Status: st}
+	}
+	big = append(big, proto.PlanStep{Text: "bad", Status: proto.PlanStepStatus("invalid")})
+	origPlan := &proto.PlanInfo{Done: 6, Total: 16, Current: strings.Repeat("p", 200), At: at, Items: big}
+	sess := proto.Session{MachineID: "m1", SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, Plan: origPlan}
+
+	summary := runtimeSummary(sess)
+	if summary.Plan == nil || summary.Plan.Total != 16 || len(summary.Plan.Items) != proto.PlanItemsMax {
+		t.Fatalf("runtimeSummary plan = %+v", summary.Plan)
+	}
+	if summary.Plan.Items[0].Text != "Step 4" || summary.Plan.Items[3].Text != "Step 7" {
+		t.Fatalf("runtimeSummary window = %+v", summary.Plan.Items)
+	}
+	// Must not mutate origPlan.
+	if len(origPlan.Items) != 17 || origPlan.Items[0].Text != "Step 1\nignored" {
+		t.Fatalf("runtimeSummary mutated original PlanInfo: %+v", origPlan.Items[0])
+	}
+
+	cut := sess
+	legacyListCut(&cut)
+	if cut.Plan == nil || len(cut.Plan.Items) != proto.PlanItemsMax || cut.Plan.Items[0].Text != "Step 4" {
+		t.Fatalf("legacyListCut plan = %+v", cut.Plan)
+	}
+	if len(origPlan.Items) != 17 || origPlan.Current != strings.Repeat("p", 200) {
+		t.Fatalf("legacyListCut mutated original PlanInfo")
+	}
+}

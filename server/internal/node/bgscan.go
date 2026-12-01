@@ -163,8 +163,7 @@ func (n *Node) bgPlan(path string) *proto.PlanInfo {
 	if sc.pending || sc.meta.Plan == nil {
 		return nil
 	}
-	p := *sc.meta.Plan
-	return &p
+	return sc.meta.Plan.Clone()
 }
 
 // bgReaders are scanBackground's 256 KiB buffers: every session list scans each growing transcript, and a fresh

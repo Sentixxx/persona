@@ -141,6 +141,19 @@ func TestCodexPlanMarkersAndPendingIDs(t *testing.T) {
 	if m.Plan == nil || m.Plan.Done != 2 || m.Plan.Total != 3 || m.Plan.Current != "Test" {
 		t.Fatalf("Plan after native plan_update = %+v", m.Plan)
 	}
+	wantItems := []proto.PlanStep{
+		{Text: "Read", Status: proto.PlanStepDone},
+		{Text: "Fix", Status: proto.PlanStepDone},
+		{Text: "Test", Status: proto.PlanStepInProgress},
+	}
+	if len(m.Plan.Items) != len(wantItems) {
+		t.Fatalf("Codex Plan.Items len = %d (%+v), want %d", len(m.Plan.Items), m.Plan.Items, len(wantItems))
+	}
+	for i := range wantItems {
+		if m.Plan.Items[i] != wantItems[i] {
+			t.Fatalf("Codex Plan.Items[%d] = %+v, want %+v", i, m.Plan.Items[i], wantItems[i])
+		}
+	}
 
 	// Rejected output must also clear the pending id.
 	call3 := []byte(`{"timestamp":"2026-11-22T10:00:03Z","type":"response_item","payload":{"type":"function_call","name":"update_plan","call_id":"call_codex_3","arguments":"{\"plan\":[]}"}}`)

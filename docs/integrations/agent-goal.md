@@ -61,7 +61,7 @@ A new line is written when usage changes too. A `null` `goal` means cleared. The
 far along an agent is without reading its transcript and without the agent reporting (#5271's report, when there is
 one, is more specific).
 
-- **Parsing** (`transcript/plan.go`): `Meta.Plan` (`proto.PlanInfo {done, total, current, at}`) is rebuilt from the
+- **Parsing** (`transcript/plan.go`): `Meta.Plan` (`proto.PlanInfo {done, total, current, at, items?}`) is rebuilt from the
   plan tools' successful results with the same logic as the folded runs' task lists (`fold_tasks.go`
   `foldTaskSnapshots`): `TodoWrite` replaces the todo items, `TaskList` the task items, `TaskCreate` / `TaskUpdate`
   merge into an item by id, a `deleted` task goes, and a failed call changes nothing. `done` counts the `completed`

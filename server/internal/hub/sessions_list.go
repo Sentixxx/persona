@@ -540,6 +540,29 @@ func rowText(s string, max int) string {
 	return s
 }
 
+func planNeedsListCut(p *proto.PlanInfo) bool {
+	if p == nil {
+		return false
+	}
+	if len(p.Current) > 180 && utf8.RuneCountInString(p.Current) > 180 {
+		return true
+	}
+	if len(p.Items) > proto.PlanItemsMax {
+		return true
+	}
+	for _, it := range p.Items {
+		if !it.Status.Valid() {
+			return true
+		}
+		t := it.Text
+		if t == "" || strings.ContainsAny(t, "\r\n") || t != strings.TrimSpace(t) ||
+			(len(t) > proto.PlanCurrentMaxRunes && utf8.RuneCountInString(t) > proto.PlanCurrentMaxRunes) {
+			return true
+		}
+	}
+	return false
+}
+
 // legacyListCut bounds a whole-list answer's row in place (http.go writeSessionLists): the legacy keys only, none of
 // the summary's additions (pane_source, the counts scalars), but bounded like one — the long texts cut and the task
 // arrays (subagents, background, workflows, queued, ports) left out, what the chat routes serve. s's pointer fields
@@ -564,8 +587,11 @@ func legacyListCut(s *proto.Session) {
 	if s.Todo != nil {
 		s.Todo.Title = rowText(s.Todo.Title, 256)
 	}
-	if s.Plan != nil {
-		s.Plan.Current = rowText(s.Plan.Current, 180)
+	if planNeedsListCut(s.Plan) {
+		cp := *s.Plan
+		cp.Current = rowText(cp.Current, 180)
+		cp.Items = proto.SanitizePlanSteps(s.Plan.Items)
+		s.Plan = &cp
 	}
 	if s.Goal != nil {
 		s.Goal.Objective = rowText(s.Goal.Objective, 180)
@@ -680,6 +706,7 @@ func runtimeSummary(s proto.Session) runtimeRowSummary {
 	if s.Plan != nil {
 		cp := *s.Plan
 		cp.Current = rowText(cp.Current, 180)
+		cp.Items = proto.SanitizePlanSteps(s.Plan.Items)
 		out.Plan = &cp
 	}
 	if s.Goal != nil {

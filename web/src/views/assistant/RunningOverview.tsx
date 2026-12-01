@@ -14,7 +14,7 @@ import { openAgent, openTask } from "../../lib/handoff";
 import { stateName } from "../../lib/state-labels";
 import { SOURCE_INLINE, SOURCE_NARROW, taskSourceId } from "../../lib/task-source";
 import type { Todo } from "../../lib/todos";
-import type { Session } from "../../lib/types";
+import type { PlanStep, Session } from "../../lib/types";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
@@ -110,6 +110,75 @@ function StepRow({ step }: { step: OverviewStep }) {
   );
 }
 
+function planStepStatusLabel(status: PlanStep["status"]): string {
+  switch (status) {
+    case "done":
+      return t("assistant-tasks.overview_plan_status_done");
+    case "in_progress":
+      return t("assistant-tasks.overview_plan_status_in_progress");
+    case "pending":
+      return t("assistant-tasks.overview_plan_status_pending");
+    case "skipped":
+      return t("assistant-tasks.overview_plan_status_skipped");
+    case "failed":
+      return t("assistant-tasks.overview_plan_status_failed");
+  }
+}
+
+function PlanStepRow({ step, index }: { step: PlanStep; index: number }) {
+  const statusLabel = planStepStatusLabel(step.status);
+  return (
+    <div
+      data-overview-plan-step={index}
+      data-overview-plan-step-status={step.status}
+      className="flex items-center gap-2 py-1 pl-6 pr-3"
+    >
+      <span className="flex w-4 shrink-0 justify-center">
+        {step.status === "done" ? (
+          <Icon name="check" size={13} className="text-green" />
+        ) : step.status === "in_progress" ? (
+          <StatusMark state="working" size="sm" label={false} />
+        ) : step.status === "failed" ? (
+          <Icon name="alertCircle" size={13} className="text-red" />
+        ) : step.status === "skipped" ? (
+          <Icon name="minus" size={13} className="text-ink-3" />
+        ) : (
+          <StatusMark state="idle" size="sm" label={false} />
+        )}
+      </span>
+      <span className="sr-only">{statusLabel}</span>
+      <span
+        className={cx(
+          "min-w-0 flex-1 truncate text-xs",
+          step.status === "done"
+            ? "text-ink-2 line-through"
+            : step.status === "in_progress"
+              ? "font-medium text-ink"
+              : step.status === "failed"
+                ? "font-medium text-red"
+                : step.status === "skipped"
+                  ? "text-ink-3 line-through"
+                  : "text-ink-2",
+        )}
+        title={step.text}
+      >
+        {step.text}
+      </span>
+      {(step.status === "skipped" || step.status === "failed") && (
+        <span
+          data-overview-plan-step-badge={step.status}
+          className={cx(
+            "shrink-0 rounded-full bg-field px-1.5 py-0.5 text-submeta font-medium",
+            step.status === "failed" ? "text-red" : "text-ink-3",
+          )}
+        >
+          {statusLabel}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function OverviewGroupRow({
   group,
   conversation,
@@ -129,80 +198,122 @@ function OverviewGroupRow({
     ? t("assistant-tasks.progress_count", { value: group.progress.done, total: group.progress.total })
     : undefined;
   const groupState = group.externalWaiting ? "external" : group.queued ? "queued" : "active";
-  return (
-    <div data-overview-group={group.todoId} data-overview-group-state={groupState}>
-      <button
-        type="button"
-        data-overview-group-toggle={group.todoId}
-        aria-expanded={open}
-        onClick={onToggle}
-        className="flex w-full min-w-0 items-start gap-2.5 px-3 py-2.5 text-left hover:bg-hover"
-      >
-        <span className="mt-1 flex w-4 shrink-0 justify-center">
-          <StatusMark state={group.hasActiveAgent ? "working" : "idle"} size="sm" />
-        </span>
-        <div className="@container/task-row min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2">
-            {/* a row with a source keeps its label beside the title; the others are as they were */}
-            <span className={cx("min-w-0 truncate text-sm font-semibold", !sourceTodo && "flex-1")} title={group.title}>
-              {group.title}
+  const hasChildSteps = group.steps.length > 0;
+  const hasPlanItems = !hasChildSteps && (group.planItems?.length ?? 0) > 0;
+  const canExpand = hasChildSteps || hasPlanItems;
+
+  const headerBody = (
+    <>
+      <span className="mt-1 flex w-4 shrink-0 justify-center">
+        <StatusMark state={group.hasActiveAgent ? "working" : "idle"} size="sm" />
+      </span>
+      <div className="@container/task-row min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          {/* a row with a source keeps its label beside the title; the others are as they were */}
+          <span className={cx("min-w-0 truncate text-sm font-semibold", !sourceTodo && "flex-1")} title={group.title}>
+            {group.title}
+          </span>
+          {sourceTodo && <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_INLINE} />}
+          {group.queued && (
+            <span data-overview-queued-badge className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-submeta font-medium text-ink-2">
+              {t("assistant-tasks.overview_status_queued")}
             </span>
-            {sourceTodo && <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_INLINE} />}
-            {group.queued && (
-              <span data-overview-queued-badge className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-submeta font-medium text-ink-2">
-                {t("assistant-tasks.overview_status_queued")}
-              </span>
-            )}
-            {progressLabel && (
-              <span data-overview-progress-text className="ml-auto shrink-0 text-xs text-ink-2 tabular-nums">
-                {progressLabel}
-              </span>
-            )}
-          </div>
-          {/* too narrow beside the title, the source leads the summary line (#18618) */}
-          {sourceTodo && (
-            <div className={cx("mt-0.5 flex min-w-0 items-start gap-1.5", !group.summary && "@min-[20rem]/task-row:hidden")}>
-              <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} />
-              {group.summary && (
-                <p data-overview-group-summary className="min-w-0 flex-1 truncate text-xs text-ink-2" title={group.summary}>
-                  {group.summary}
-                </p>
-              )}
-            </div>
           )}
-          {!sourceTodo && group.summary && (
-            <p data-overview-group-summary className="mt-0.5 truncate text-xs text-ink-2" title={group.summary}>
-              {group.summary}
-            </p>
-          )}
-          {group.progress && (
-            <div className="mt-1.5 flex items-center gap-2">
-              <div
-                role="progressbar"
-                aria-label={group.title}
-                aria-valuemin={0}
-                aria-valuemax={group.progress.total}
-                aria-valuenow={group.progress.done}
-                aria-valuetext={progressLabel}
-                className="task-count-meter min-w-0 flex-1 overflow-hidden rounded-full bg-field"
-              >
-                <span
-                  className={cx("block h-full origin-left rounded-full", group.externalWaiting || group.queued ? "bg-ink-3" : "bg-accent")}
-                  style={{ width: `${Math.max(0, Math.min(100, group.progress.ratio * 100))}%` }}
-                />
-              </div>
-            </div>
+          {progressLabel && (
+            <span data-overview-progress-text className="ml-auto shrink-0 text-xs text-ink-2 tabular-nums">
+              {progressLabel}
+            </span>
           )}
         </div>
-        <span className="mt-0.5 flex w-4 shrink-0 justify-center">
-          <Icon name={open ? "chevron" : "chevronRight"} size={14} className="text-ink-3" />
-        </span>
-      </button>
-      {open && (
-        <div data-overview-steps={group.todoId} className="border-t border-line/60 bg-field/30 pb-2 pt-1">
-          {group.steps.map((step) => (
-            <StepRow key={step.todoId} step={step} />
-          ))}
+        {/* too narrow beside the title, the source leads the summary line (#18618) */}
+        {sourceTodo && (
+          <div className={cx("mt-0.5 flex min-w-0 items-start gap-1.5", !group.summary && "@min-[20rem]/task-row:hidden")}>
+            <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} />
+            {group.summary && (
+              <p data-overview-group-summary className="min-w-0 flex-1 truncate text-xs text-ink-2" title={group.summary}>
+                {group.summary}
+              </p>
+            )}
+          </div>
+        )}
+        {!sourceTodo && group.summary && (
+          <p data-overview-group-summary className="mt-0.5 truncate text-xs text-ink-2" title={group.summary}>
+            {group.summary}
+          </p>
+        )}
+        {group.progress && (
+          <div className="mt-1.5 flex items-center gap-2">
+            <div
+              role="progressbar"
+              aria-label={group.title}
+              aria-valuemin={0}
+              aria-valuemax={group.progress.total}
+              aria-valuenow={group.progress.done}
+              aria-valuetext={progressLabel}
+              className="task-count-meter min-w-0 flex-1 overflow-hidden rounded-full bg-field"
+            >
+              <span
+                className={cx("block h-full origin-left rounded-full", group.externalWaiting || group.queued ? "bg-ink-3" : "bg-accent")}
+                style={{ width: `${Math.max(0, Math.min(100, group.progress.ratio * 100))}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <div data-overview-group={group.todoId} data-overview-group-state={groupState}>
+      {canExpand ? (
+        <button
+          type="button"
+          data-overview-group-toggle={group.todoId}
+          aria-expanded={open}
+          onClick={onToggle}
+          className="flex w-full min-w-0 items-start gap-2.5 px-3 py-2.5 text-left hover:bg-hover"
+        >
+          {headerBody}
+          <span className="mt-0.5 flex w-4 shrink-0 justify-center">
+            <Icon name={open ? "chevron" : "chevronRight"} size={14} className="text-ink-3" />
+          </span>
+        </button>
+      ) : (
+        <div className="flex w-full min-w-0 items-start gap-2 pr-3 hover:bg-hover">
+          <button
+            type="button"
+            data-overview-open-task={group.todoId}
+            aria-label={t("assistant-tasks.overview_open_task_label", { title: group.title })}
+            onClick={() => openTask(group.todoId)}
+            className="flex min-w-0 flex-1 items-start gap-2.5 py-2.5 pl-3 text-left"
+          >
+            {headerBody}
+          </button>
+          {group.agent && (
+            <button
+              type="button"
+              data-overview-open-agent={`${group.agent.machineId}/${group.agent.sessionId}`}
+              aria-label={t("assistant-tasks.overview_open_agent_label", { title: group.title })}
+              onClick={() => openAgent(group.agent!.machineId, group.agent!.sessionId)}
+              className="mt-2 inline-flex shrink-0 items-center gap-1 rounded-chip bg-field px-2 py-1 text-submeta font-medium text-ink-2 hover:bg-hover hover:text-ink"
+            >
+              <Icon name="agent" size={12} />
+              <span>{t("assistant-tasks.overview_open_agent")}</span>
+            </button>
+          )}
+        </div>
+      )}
+      {canExpand && open && (
+        <div
+          data-overview-steps={group.todoId}
+          data-overview-steps-source={hasChildSteps ? "children" : "plan"}
+          className="border-t border-line/60 bg-field/30 pb-2 pt-1"
+        >
+          {hasChildSteps
+            ? group.steps.map((step) => <StepRow key={step.todoId} step={step} />)
+            : group.planItems!.map((step, index) => (
+                <PlanStepRow key={`${index}:${step.text}`} step={step} index={index} />
+              ))}
           <div className="flex flex-wrap items-center gap-2 pl-9 pr-3 pt-1.5">
             <button
               type="button"

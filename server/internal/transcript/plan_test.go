@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -50,22 +51,34 @@ func TestPlanFromTodoWrite(t *testing.T) {
 		t.Fatalf("a call without its result changed the plan: %+v", m.Plan)
 	}
 	parse(p.result("toolu_1", "Todos have been modified successfully.", false, t0.Add(time.Second)))
-	want := proto.PlanInfo{Done: 3, Total: 5, Current: "Reproducing the crash in landscape", At: t0.Add(time.Second)}
-	if m.Plan == nil || *m.Plan != want {
+	want := proto.PlanInfo{
+		Done:    3,
+		Total:   5,
+		Current: "Reproducing the crash in landscape",
+		At:      t0.Add(time.Second),
+		Items: []proto.PlanStep{
+			{Text: "Read the crash log", Status: proto.PlanStepDone},
+			{Text: "Find the view", Status: proto.PlanStepDone},
+			{Text: "Write a test", Status: proto.PlanStepDone},
+			{Text: "Reproduce the crash", Status: proto.PlanStepInProgress},
+			{Text: "Fix it", Status: proto.PlanStepPending},
+		},
+	}
+	if m.Plan == nil || !reflect.DeepEqual(*m.Plan, want) {
 		t.Fatalf("plan %+v, want %+v", m.Plan, want)
 	}
 
 	// The same list again: nothing it shows changed, At stays.
 	parse(p.call("toolu_2", "TodoWrite", list, t0.Add(time.Minute)))
 	parse(p.result("toolu_2", "Todos have been modified successfully.", false, t0.Add(time.Minute)))
-	if *m.Plan != want {
+	if !reflect.DeepEqual(*m.Plan, want) {
 		t.Fatalf("the same list moved the plan: %+v", m.Plan)
 	}
 
 	// A failed call changes nothing.
 	parse(p.call("toolu_3", "TodoWrite", todos(todo("Other", "pending", "Othering")), t0.Add(2*time.Minute)))
 	parse(p.result("toolu_3", "InputValidationError", true, t0.Add(2*time.Minute)))
-	if *m.Plan != want {
+	if !reflect.DeepEqual(*m.Plan, want) {
 		t.Fatalf("a failed call changed the plan: %+v", m.Plan)
 	}
 
@@ -164,5 +177,50 @@ func TestPlanCurrentClipped(t *testing.T) {
 	}
 	if len(m.PlanPending()) != 0 {
 		t.Fatalf("still pending: %q", m.PlanPending())
+	}
+}
+
+func TestPlanItemsWindowingAndItemOnlyChange(t *testing.T) {
+	var m Meta
+	var p planLines
+	t0 := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
+	parse := func(line string) { ParseLine(p.n, []byte(line), &m) }
+
+	var entries []string
+	for i := 1; i <= 16; i++ {
+		st := "pending"
+		if i <= 7 {
+			st = "completed"
+		} else if i == 8 {
+			st = "in_progress"
+		}
+		content := fmt.Sprintf("Step %d", i)
+		if i == 8 {
+			content = strings.Repeat("a", 130) + "\nsecond line"
+		}
+		entries = append(entries, todo(content, st, ""))
+	}
+	parse(p.call("toolu_w1", "TodoWrite", todos(entries...), t0))
+	parse(p.result("toolu_w1", "ok", false, t0.Add(time.Second)))
+	if m.Plan == nil || m.Plan.Done != 7 || m.Plan.Total != 16 || len(m.Plan.Items) != proto.PlanItemsMax {
+		t.Fatalf("windowed plan = %+v", m.Plan)
+	}
+	// anchor=7 (Step 8) -> start=4 -> Steps 5..16
+	if m.Plan.Items[0].Text != "Step 5" || m.Plan.Items[0].Status != proto.PlanStepDone {
+		t.Fatalf("window start = %+v", m.Plan.Items[0])
+	}
+	if active := m.Plan.Items[3]; active.Status != proto.PlanStepInProgress || len([]rune(active.Text)) != proto.PlanCurrentMaxRunes || !strings.HasSuffix(active.Text, "…") {
+		t.Fatalf("clipped active item = %+v", active)
+	}
+	if last := m.Plan.Items[11]; last.Text != "Step 16" || last.Status != proto.PlanStepPending {
+		t.Fatalf("window end = %+v", last)
+	}
+
+	// Editing a pending step's text changes Items and advances At even when Done/Total/Current stay identical.
+	entries[15] = todo("Step 16 revised", "pending", "")
+	parse(p.call("toolu_w2", "TodoWrite", todos(entries...), t0.Add(time.Minute)))
+	parse(p.result("toolu_w2", "ok", false, t0.Add(time.Minute)))
+	if !m.Plan.At.Equal(t0.Add(time.Minute)) || m.Plan.Items[11].Text != "Step 16 revised" {
+		t.Fatalf("item-only update did not advance plan: %+v", m.Plan)
 	}
 }

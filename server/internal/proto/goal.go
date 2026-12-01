@@ -1,6 +1,11 @@
 package proto
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
 
 // GoalInfo is a goal the agent keeps working toward until it holds (docs/integrations/agent-goal.md): Claude Code's /goal, whose
 // Stop hook checks the condition each time the agent would stop, or a Codex thread goal.
@@ -16,14 +21,141 @@ type GoalInfo struct {
 	UpdatedAt   time.Time `json:"updated_at,omitempty"`
 }
 
-// PlanInfo is an agent's latest task list, counted (docs/integrations/agent-goal.md "Plan"): Done of Total items completed, and
-// Current, the item in progress (its activeForm, else its subject) on one line, "" when none is. At is when the
-// counts or Current last changed.
+// PlanCurrentMaxRunes is the single-line rune cap for PlanInfo.Current and each PlanStep.Text.
+const PlanCurrentMaxRunes = 120
+
+// PlanItemsMax is the maximum number of lightweight checklist steps carried in PlanInfo.Items.
+const PlanItemsMax = 12
+
+// PlanStepStatus is the closed set of statuses for one step in PlanInfo.Items.
+type PlanStepStatus string
+
+const (
+	PlanStepPending    PlanStepStatus = "pending"
+	PlanStepInProgress PlanStepStatus = "in_progress"
+	PlanStepDone       PlanStepStatus = "done"
+	PlanStepSkipped    PlanStepStatus = "skipped"
+	PlanStepFailed     PlanStepStatus = "failed"
+)
+
+// Valid reports whether s is a defined PlanStepStatus value.
+func (s PlanStepStatus) Valid() bool {
+	switch s {
+	case PlanStepPending, PlanStepInProgress, PlanStepDone, PlanStepSkipped, PlanStepFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s PlanStepStatus) String() string { return string(s) }
+
+// PlanStep is one lightweight checklist entry in PlanInfo.Items.
+type PlanStep struct {
+	Text   string         `json:"text"`
+	Status PlanStepStatus `json:"status"`
+}
+
+// PlanInfo is an agent's latest task list, counted (docs/integrations/agent-goal.md "Plan"): Done of Total items completed,
+// Current, the item in progress (its activeForm, else its subject) on one line, "" when none is, and Items, an optional
+// bounded snapshot (at most PlanItemsMax entries) of the checklist steps. At is when Done, Total, Current, or Items last changed.
 type PlanInfo struct {
-	Done    int       `json:"done"`
-	Total   int       `json:"total"`
-	Current string    `json:"current,omitempty"`
-	At      time.Time `json:"at"`
+	Done    int        `json:"done"`
+	Total   int        `json:"total"`
+	Current string     `json:"current,omitempty"`
+	At      time.Time  `json:"at"`
+	Items   []PlanStep `json:"items,omitempty"`
+}
+
+// Clone returns a deep copy of p (including its Items slice), or nil when p is nil.
+func (p *PlanInfo) Clone() *PlanInfo {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if len(p.Items) > 0 {
+		cp.Items = slices.Clone(p.Items)
+	} else {
+		cp.Items = nil
+	}
+	return &cp
+}
+
+// ClipPlanLine trims s to its first non-newline line and clips it rune-safely to PlanCurrentMaxRunes runes
+// (ending with "…" as the final rune when truncated).
+func ClipPlanLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	if len(s) <= PlanCurrentMaxRunes || utf8.RuneCountInString(s) <= PlanCurrentMaxRunes {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:PlanCurrentMaxRunes-1]) + "…"
+}
+
+// SanitizePlanSteps filters out entries with invalid statuses or empty single-line text, clips each text to
+// PlanCurrentMaxRunes, and windows the list to at most PlanItemsMax entries centered around the active step.
+func SanitizePlanSteps(items []PlanStep) []PlanStep {
+	if len(items) == 0 {
+		return nil
+	}
+	capHint := len(items)
+	if capHint > 64 {
+		capHint = 64
+	}
+	clean := make([]PlanStep, 0, capHint)
+	for _, item := range items {
+		if !item.Status.Valid() {
+			continue
+		}
+		text := ClipPlanLine(item.Text)
+		if text == "" {
+			continue
+		}
+		clean = append(clean, PlanStep{Text: text, Status: item.Status})
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	return windowPlanSteps(clean)
+}
+
+const planWindowLeadContext = 3
+
+func windowPlanSteps(steps []PlanStep) []PlanStep {
+	if len(steps) <= PlanItemsMax {
+		return steps
+	}
+	anchor := -1
+	for i, s := range steps {
+		if s.Status == PlanStepInProgress {
+			anchor = i
+			break
+		}
+	}
+	if anchor < 0 {
+		for i, s := range steps {
+			if s.Status == PlanStepPending || s.Status == PlanStepFailed {
+				anchor = i
+				break
+			}
+		}
+	}
+	if anchor < 0 {
+		anchor = len(steps) - 1
+	}
+	start := anchor - planWindowLeadContext
+	if start < 0 {
+		start = 0
+	}
+	if maxStart := len(steps) - PlanItemsMax; start > maxStart {
+		start = maxStart
+	}
+	out := make([]PlanStep, PlanItemsMax)
+	copy(out, steps[start:start+PlanItemsMax])
+	return out
 }
 
 // StartGoalMax is the longest goal a session.start carries (Claude Code 2.1.325 takes a /goal condition of at most 4000

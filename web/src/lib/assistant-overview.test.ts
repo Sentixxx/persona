@@ -189,6 +189,94 @@ describe("assistant-overview", () => {
       expect(overview.active).toHaveLength(1);
       expect(overview.active[0].progress).toEqual({ done: 2, total: 5, ratio: 0.4, source: "steps" });
       expect(overview.active[0].agent).toEqual({ machineId: "m1", sessionId: "s-solo", live: true });
+      expect(overview.active[0].planItems).toBeUndefined();
+    });
+
+    it("falls back to bound active agent plan.items only when a task has no part_of child todos", () => {
+      const solo = makeTodo({
+        id: "solo-plan",
+        title: "Audit service",
+        agents: [{ machine_id: "m1", session_id: "s-plan", linked_at: "2026-11-29T01:00:00Z" }],
+      });
+      const legacySolo = makeTodo({
+        id: "solo-legacy",
+        title: "Legacy node task",
+        agents: [{ machine_id: "m1", session_id: "s-legacy", linked_at: "2026-11-29T01:00:00Z" }],
+      });
+      const parentWithChildren = makeTodo({
+        id: "goal-parent",
+        title: "Parent project",
+        kind: "concern",
+        agents: [{ machine_id: "m1", session_id: "s-parent", linked_at: "2026-11-29T01:00:00Z" }],
+      });
+      const childStep = makeTodo({
+        id: "goal-child-1",
+        title: "Child task",
+        part_of: "goal-parent",
+        agents: [{ machine_id: "m1", session_id: "s-child", linked_at: "2026-11-29T01:02:00Z" }],
+      });
+
+      const planSession = makeSession({
+        machine_id: "m1",
+        session_id: "s-plan",
+        state: "working",
+        plan: {
+          done: 1,
+          total: 5,
+          current: "Run checks",
+          items: [
+            { text: "  Inspect logs  ", status: "done" },
+            { text: "Run checks", status: "in_progress" },
+            { text: "   ", status: "pending" },
+            { text: "Bad status", status: "unknown" as never },
+            { text: "Skip lint", status: "skipped" },
+            { text: "Probe failure", status: "failed" },
+            { text: "Wrap up", status: "pending" },
+          ],
+        },
+      });
+      const legacySession = makeSession({
+        machine_id: "m1",
+        session_id: "s-legacy",
+        state: "working",
+        plan: { done: 2, total: 4, current: "Compile server" },
+      });
+      const parentSession = makeSession({
+        machine_id: "m1",
+        session_id: "s-parent",
+        state: "working",
+        plan: { done: 1, total: 2, current: "Parent agent step", items: [{ text: "Parent step", status: "in_progress" }] },
+      });
+      const childSession = makeSession({ machine_id: "m1", session_id: "s-child", state: "working" });
+
+      const overview = buildRunningOverview({
+        running: [
+          makeRunningTask(solo, { status: "working" }),
+          makeRunningTask(legacySolo, { status: "working" }),
+          makeRunningTask(childStep, { status: "working" }),
+        ],
+        todos: [solo, legacySolo, parentWithChildren, childStep],
+        sessions: [planSession, legacySession, parentSession, childSession],
+      });
+
+      const soloGroup = overview.active.find((g) => g.todoId === "solo-plan")!;
+      expect(soloGroup.progress).toEqual({ done: 1, total: 5, ratio: 0.2, source: "steps" });
+      expect(soloGroup.planItems).toEqual([
+        { text: "Inspect logs", status: "done" },
+        { text: "Run checks", status: "in_progress" },
+        { text: "Skip lint", status: "skipped" },
+        { text: "Probe failure", status: "failed" },
+        { text: "Wrap up", status: "pending" },
+      ]);
+
+      const legacyGroup = overview.active.find((g) => g.todoId === "solo-legacy")!;
+      expect(legacyGroup.progress).toEqual({ done: 2, total: 4, ratio: 0.5, source: "steps" });
+      expect(legacyGroup.summary).toBe("Compile server");
+      expect(legacyGroup.planItems).toBeUndefined();
+
+      const parentGroup = overview.active.find((g) => g.todoId === "goal-parent")!;
+      expect(parentGroup.steps).toHaveLength(1);
+      expect(parentGroup.planItems).toBeUndefined();
     });
 
     it("follows summary priority: active activity -> after prerequisite -> PR/wait -> note first line", () => {

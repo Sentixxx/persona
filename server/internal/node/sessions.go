@@ -399,8 +399,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 						}
 					}
 					if s.Plan == nil && runtimeRow.Plan != nil {
-						cp := *runtimeRow.Plan
-						s.Plan = &cp
+						s.Plan = runtimeRow.Plan.Clone()
 					}
 					// The companion has already applied the native rewind cut.
 					agyBackgroundTasks{running: runtimeRow.Background, ended: runtimeRow.BackgroundEnded()}.apply(&s)

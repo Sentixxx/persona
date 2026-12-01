@@ -206,7 +206,16 @@ func listKeySized(list []proto.Session, size int) string {
 			w.b.WriteString("plan:")
 			w.int(int64(p.Done), '/')
 			w.int(int64(p.Total), '/')
-			w.quote(p.Current, '\n')
+			if len(p.Items) == 0 {
+				w.quote(p.Current, '\n')
+			} else {
+				w.quote(p.Current, '/')
+				for _, it := range p.Items {
+					w.str(string(it.Status), ':')
+					w.quote(it.Text, ',')
+				}
+				w.b.WriteByte('\n')
+			}
 		}
 		// A subagent's new call shows at once (its card says what it does now, #5602); the list goes out at most once a
 		// second, with the poll. Its model and tokens ride along (#5030).

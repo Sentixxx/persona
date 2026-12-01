@@ -62,6 +62,14 @@ describe('update_steps -> Session.plan mapping', () => {
         total: 6,
         current: 'Implement plan sync',
         at: t(2),
+        items: [
+          { text: 'Inspect contracts', status: 'done' },
+          { text: 'Optional cleanup', status: 'skipped' },
+          { text: 'Initial probe', status: 'failed' },
+          { text: 'Implement plan sync', status: 'in_progress' },
+          { text: 'Secondary active step', status: 'in_progress' },
+          { text: 'Verify checks', status: 'pending' },
+        ],
       })
     }
   })
@@ -78,7 +86,16 @@ describe('update_steps -> Session.plan mapping', () => {
       resultStep(1, { at: t(2) }),
     ]
     const pendingPlan = stepsToItems(pendingOnly, { summaryOnly: true }).plan
-    assert.deepEqual(pendingPlan, { done: 1, total: 3, at: t(2) })
+    assert.deepEqual(pendingPlan, {
+      done: 1,
+      total: 3,
+      at: t(2),
+      items: [
+        { text: 'Step A', status: 'done' },
+        { text: 'Step B', status: 'skipped' },
+        { text: 'Step C', status: 'pending' },
+      ],
+    })
     assert.equal('current' in pendingPlan, false)
 
     const allDone = [
@@ -92,7 +109,15 @@ describe('update_steps -> Session.plan mapping', () => {
       resultStep(3, { at: t(4) }),
     ]
     const donePlan = stepsToItems(allDone, { summaryOnly: true }).plan
-    assert.deepEqual(donePlan, { done: 2, total: 2, at: t(4) })
+    assert.deepEqual(donePlan, {
+      done: 2,
+      total: 2,
+      at: t(4),
+      items: [
+        { text: 'Step A', status: 'done' },
+        { text: 'Step B', status: 'done' },
+      ],
+    })
     assert.equal('current' in donePlan, false)
   })
 
@@ -111,6 +136,11 @@ describe('update_steps -> Session.plan mapping', () => {
       total: 3,
       current: 'Run unit tests',
       at: t(6),
+      items: [
+        { text: 'Prepare workspace', status: 'done' },
+        { text: 'Run unit tests', status: 'in_progress' },
+        { text: 'Open PR', status: 'pending' },
+      ],
     })
   })
 
@@ -149,6 +179,37 @@ describe('update_steps -> Session.plan mapping', () => {
     assert.equal([...clippedMixed.current].length, 120)
     assert.equal(clippedMixed.current.includes('\n'), false)
     assert.equal(clippedMixed.current.endsWith('…'), true)
+    assert.deepEqual(clippedMixed.items, [{ text: clippedMixed.current, status: 'in_progress' }])
+  })
+
+  it('caps PlanInfo.items to a 12-step active window while keeping full done/total counts and advances at on item-only changes', () => {
+    const rawSteps = Array.from({ length: 18 }, (_, i) => ({
+      title: `Step ${i + 1}`,
+      status: i < 7 ? 'done' : i === 7 ? 'in_progress' : 'pending',
+    }))
+    const first = stepsToItems([
+      callStep(0, { steps: rawSteps }, { at: t(1) }),
+      resultStep(1, { at: t(2) }),
+    ]).plan
+    assert.equal(first.done, 7)
+    assert.equal(first.total, 18)
+    assert.equal(first.current, 'Step 8')
+    assert.equal(first.items.length, 12)
+    // anchor=7 -> start=4 -> Steps 5..16
+    assert.deepEqual(first.items[0], { text: 'Step 5', status: 'done' })
+    assert.deepEqual(first.items[3], { text: 'Step 8', status: 'in_progress' })
+    assert.deepEqual(first.items[11], { text: 'Step 16', status: 'pending' })
+
+    // Changing a non-done step status from pending to skipped updates items and advances at
+    const updatedSteps = rawSteps.map((s, i) => (i === 9 ? { ...s, status: 'skipped' } : s))
+    const second = stepsToItems([
+      callStep(0, { steps: rawSteps }, { at: t(1) }),
+      resultStep(1, { at: t(2) }),
+      callStep(2, { steps: updatedSteps }, { at: t(5) }),
+      resultStep(3, { at: t(6) }),
+    ]).plan
+    assert.equal(second.at, t(6))
+    assert.deepEqual(second.items[5], { text: 'Step 10', status: 'skipped' })
   })
 
   it('clears an existing plan on confirmed empty update_steps ([] and "[]") and stays empty without churn when no prior plan exists', async () => {
@@ -162,7 +223,12 @@ describe('update_steps -> Session.plan mapping', () => {
       }, { at: t(1) }),
       resultStep(1, { at: t(2) }),
     ]
-    const expected = { done: 1, total: 3, current: 'Step 2', at: t(2) }
+    const expectedItems = [
+      { text: 'Step 1', status: 'done' },
+      { text: 'Step 2', status: 'in_progress' },
+      { text: 'Step 3', status: 'pending' },
+    ]
+    const expected = { done: 1, total: 3, current: 'Step 2', at: t(2), items: expectedItems }
 
     const clearCases = [
       ['empty array', [callStep(2, { steps: [] }, { at: t(3) }), resultStep(3, { at: t(4) })]],
@@ -211,7 +277,7 @@ describe('update_steps -> Session.plan mapping', () => {
       }, { at: t(9) }),
       resultStep(5, { at: t(10) }),
     ]
-    assert.deepEqual(stepsToItems(seq).plan, { done: 1, total: 3, current: 'Step 2', at: t(10) })
+    assert.deepEqual(stepsToItems(seq).plan, { done: 1, total: 3, current: 'Step 2', at: t(10), items: expectedItems })
 
     // Incremental summaryState split after valid plan and between empty call and result
     const prefixBeforeClear = stepsToItems(seq.slice(0, 2), { summaryOnly: true })
@@ -243,7 +309,17 @@ describe('update_steps -> Session.plan mapping', () => {
       }, { at: t(1) }),
       resultStep(1, { at: t(2) }),
     ]
-    const expected = { done: 1, total: 3, current: 'Step 2', at: t(2) }
+    const expected = {
+      done: 1,
+      total: 3,
+      current: 'Step 2',
+      at: t(2),
+      items: [
+        { text: 'Step 1', status: 'done' },
+        { text: 'Step 2', status: 'in_progress' },
+        { text: 'Step 3', status: 'pending' },
+      ],
+    }
 
     const badCases = [
       ['missing steps field', [callStep(2, {}, { at: t(3) }), resultStep(3, { at: t(4) })]],
@@ -307,24 +383,44 @@ describe('update_steps -> Session.plan mapping', () => {
       { step_index: 8, type: 'GENERIC', source: 'MODEL', status: 'DONE', content: 'OK' },
     ]
 
-    assert.deepEqual(stepsToItems(seq.slice(0, 5)).plan, { done: 0, total: 2, current: 'Read docs', at: t(3) })
-    assert.deepEqual(stepsToItems(seq.slice(0, 7)).plan, { done: 0, total: 2, current: 'Read docs', at: t(3) })
-    assert.deepEqual(stepsToItems(seq).plan, { done: 1, total: 2, current: 'Code fix', at: t(20) })
+    const p1 = {
+      done: 0,
+      total: 2,
+      current: 'Read docs',
+      at: t(3),
+      items: [
+        { text: 'Read docs', status: 'in_progress' },
+        { text: 'Code fix', status: 'pending' },
+      ],
+    }
+    const p2 = {
+      done: 1,
+      total: 2,
+      current: 'Code fix',
+      at: t(20),
+      items: [
+        { text: 'Read docs', status: 'done' },
+        { text: 'Code fix', status: 'in_progress' },
+      ],
+    }
+    assert.deepEqual(stepsToItems(seq.slice(0, 5)).plan, p1)
+    assert.deepEqual(stepsToItems(seq.slice(0, 7)).plan, p1)
+    assert.deepEqual(stepsToItems(seq).plan, p2)
 
     // Incremental summaryState split right between PLANNER_RESPONSE (index 7) and GENERIC (index 8)
     const prefix = stepsToItems(seq.slice(0, 8), { summaryOnly: true })
-    assert.deepEqual(prefix.plan, { done: 0, total: 2, current: 'Read docs', at: t(3) })
+    assert.deepEqual(prefix.plan, p1)
     const resumed = await stepsToItemsAsync(seq, { summaryOnly: true, startIndex: 8, summaryState: prefix.summaryState })
-    assert.deepEqual(resumed.plan, { done: 1, total: 2, current: 'Code fix', at: t(20) })
+    assert.deepEqual(resumed.plan, p2)
     // Re-verifying prefix summaryState was not mutated by resumed run
-    assert.deepEqual(prefix.summaryState.plan, { done: 0, total: 2, current: 'Read docs', at: t(3) })
+    assert.deepEqual(prefix.summaryState.plan, p1)
 
     // Incremental cacheKey path
     const cacheKey = 'plan-cache-key-test'
     const firstCached = stepsToItems(seq.slice(0, 8), { cacheKey, immutablePrefix: 8 })
-    assert.deepEqual(firstCached.plan, { done: 0, total: 2, current: 'Read docs', at: t(3) })
+    assert.deepEqual(firstCached.plan, p1)
     const secondCached = stepsToItems(seq, { cacheKey, immutablePrefix: seq.length })
-    assert.deepEqual(secondCached.plan, { done: 1, total: 2, current: 'Code fix', at: t(20) })
+    assert.deepEqual(secondCached.plan, p2)
   })
 
   it('replays update_steps from transcript.jsonl and transcript_full.jsonl on disk', async () => {
@@ -344,13 +440,19 @@ describe('update_steps -> Session.plan mapping', () => {
       ]
       writeFileSync(join(logsDir, 'transcript.jsonl'), compactLines.map((s) => JSON.stringify(s)).join('\n') + '\n')
 
-      const syncRead = readTranscript(brainDir, false)
-      assert.deepEqual(stepsToItems(syncRead.steps, { summaryOnly: true }).plan, {
+      const expectedReplay = {
         done: 1,
         total: 3,
         current: 'Write tests',
         at: t(2),
-      })
+        items: [
+          { text: 'Clone repo', status: 'done' },
+          { text: 'Write tests', status: 'in_progress' },
+          { text: 'Push PR', status: 'pending' },
+        ],
+      }
+      const syncRead = readTranscript(brainDir, false)
+      assert.deepEqual(stepsToItems(syncRead.steps, { summaryOnly: true }).plan, expectedReplay)
 
       const fullLines = [
         { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: t(0), content: 'Ship it' },
@@ -359,12 +461,7 @@ describe('update_steps -> Session.plan mapping', () => {
       ]
       writeFileSync(join(logsDir, 'transcript_full.jsonl'), fullLines.map((s) => JSON.stringify(s)).join('\n') + '\n')
       const asyncRead = await readTranscriptAsync(brainDir, true)
-      assert.deepEqual((await stepsToItemsAsync(asyncRead.steps, { summaryOnly: true })).plan, {
-        done: 1,
-        total: 3,
-        current: 'Write tests',
-        at: t(2),
-      })
+      assert.deepEqual((await stepsToItemsAsync(asyncRead.steps, { summaryOnly: true })).plan, expectedReplay)
 
       // Appending a confirmed empty update_steps clears the replayed plan on both compact and full transcripts
       const clearCompact = [
@@ -507,6 +604,11 @@ test('AGY companion publishes Session.plan from live ACP update_steps, preserves
   assert.equal(second.done, 2)
   assert.equal(second.total, 3)
   assert.equal(second.current, 'Verify tests')
+  assert.deepEqual(second.items, [
+    { text: 'Design schema', status: 'done' },
+    { text: 'Implement mapper', status: 'done' },
+    { text: 'Verify tests', status: 'in_progress' },
+  ])
   assert.equal(Number.isFinite(Date.parse(second.at)), true)
 
   // Confirmed empty update_steps clears the prior live plan immediately
@@ -566,5 +668,10 @@ test('AGY companion publishes Session.plan from historical transcript replay on 
     total: 3,
     current: 'Step 3',
     at: t(2),
+    items: [
+      { text: 'Step 1', status: 'done' },
+      { text: 'Step 2', status: 'skipped' },
+      { text: 'Step 3', status: 'in_progress' },
+    ],
   })
 })
