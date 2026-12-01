@@ -39,11 +39,11 @@ func (s *Service) ownerResultCompactTail(ctx context.Context, t Todo) bool {
 	if !s.taskWorkCurrent(t.ID, turn.Work) {
 		return false
 	}
-	agents := s.taskAgents(ctx, t)
-	if !taskAgentsSettled(t, s.rowsProven(agents)) {
+	agents, gone, _, ok := s.ownerResultAgents(ctx, t, turn)
+	if !ok || !taskAgentsSettledCurrent(t, s.rowsProven(agents), gone) {
 		return false
 	}
-	for _, agent := range currentTaskAgents(agents, supersededAgents(t, agents)) {
+	for _, agent := range currentTaskAgents(agents, gone) {
 		if agent.MachineID != turn.Machine || agent.SessionID != turn.Session {
 			continue
 		}

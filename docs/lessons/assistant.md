@@ -1,5 +1,12 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- A completed Agent can leave the live session inventory before its read-only result is accepted (#19860). Absence alone
+  never proves settlement: require a known current-connection list, a fresh node probe that omits both the session id
+  and every alias (any alias fork fails closed), no pending interaction, and a persisted closed turn or an exact
+  `turnDone` receipt. Keep supersession fixed to the actual live rows so a synthetic archived row cannot hide an older
+  active worker. The acceptance transaction's final guard must recheck current-list absence, connectivity and pending
+  interactions without RPC or database reads.
+
 - An Outbox-owned wake always waits in the relay queue, so the drain's recheck routes every one of them (#19003). The
   recheck sends a signal of a ledger with no assignment source to its recorded supervisor, while dispatch sends it to
   main, so the wake left main's queue for a side conversation. Compare a queued relay with the conversation dispatch

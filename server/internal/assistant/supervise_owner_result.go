@@ -18,12 +18,21 @@ var errOwnerResultNeedsReview = errors.New("bare accepted refused: the owner nee
 // ownerResultDelivery is bound to the Agent work and conversation checked before the review. For a
 // same-turn delivery, notice must be committed with the closure. A promotion alone can leave an empty turn.
 type ownerResultDelivery struct {
-	task    Todo
-	work    time.Time
-	after   time.Time
-	agents  []turnLook
-	replyID string
-	notice  *FeedItem
+	task     Todo
+	work     time.Time
+	after    time.Time
+	agents   []turnLook
+	archived map[SessionRef]ownerResultArchivedProof
+	replyID  string
+	notice   *FeedItem
+}
+
+// ownerResultArchivedProof is a settled session that has left the live
+// inventory. row is synthetic settlement evidence, never a live observation;
+// end comes from its independently read persisted turn.
+type ownerResultArchivedProof struct {
+	row proto.Session
+	end turnClose
 }
 
 // ownerResultRelayTurn correlates the delivered wake with the turn that raised its review.
@@ -101,14 +110,16 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 		// resume still blocks the bare accept.
 		return nil
 	}
-	agents := s.taskAgents(ctx, t)
-	if !taskAgentsSettled(t, s.rowsProven(agents)) {
+	turn, _ := s.turnOf(ctx, t.ID)
+	agents, gone, archived, ok := s.ownerResultAgents(ctx, t, turn)
+	if !ok || !taskAgentsSettledCurrent(t, s.rowsProven(agents), gone) {
 		return nil
 	}
-	turn, _ := s.turnOf(ctx, t.ID)
+	delivery.archived = archived
 	var resultTurnEnd time.Time
-	for _, agent := range currentTaskAgents(agents, supersededAgents(t, agents)) {
-		if s.devs != nil {
+	for _, agent := range currentTaskAgents(agents, gone) {
+		proof, isArchived := archived[SessionRef{MachineID: agent.MachineID, SessionID: agent.SessionID}]
+		if s.devs != nil && !isArchived {
 			// The final guard reads the same raw inventory, without the app's state decorations.
 			raw, ok := s.nodeSession(agent.MachineID, agent.SessionID)
 			if !ok || raw.Starting || raw.Status == proto.StatusWorking || raw.Rev != agent.Rev ||
@@ -117,7 +128,10 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 			}
 			delivery.agents = append(delivery.agents, lookOf(raw))
 		}
-		end := s.ownerResultAgentEnd(ctx, t.ID, agent, turn)
+		end := proof.end
+		if !isArchived {
+			end = s.ownerResultAgentEnd(ctx, t.ID, agent, turn)
+		}
 		if end.At.IsZero() {
 			return nil
 		}
@@ -146,6 +160,74 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 	}
 	delivery.notice = s.ownerResultNotice(ctx, t, result)
 	return delivery
+}
+
+// ownerResultAgents adds only those missing rows whose archived completion can
+// be proven independently. Supersession stays fixed to the actual live inventory:
+// a synthetic archived row must never hide an older live worker that still runs.
+func (s *Service) ownerResultAgents(ctx context.Context, t Todo, turn taskTurn) (
+	agents []proto.Session, gone map[[2]string]bool, archived map[SessionRef]ownerResultArchivedProof, ok bool,
+) {
+	agents = s.taskAgents(ctx, t)
+	gone = supersededAgents(t, agents)
+	for _, link := range t.Agents {
+		key := [2]string{link.MachineID, link.SessionID}
+		if !link.active() || gone[key] {
+			continue
+		}
+		listed := slices.ContainsFunc(agents, func(row proto.Session) bool {
+			return row.MachineID == link.MachineID && sessionNamesID(row, link.SessionID)
+		})
+		if listed {
+			continue
+		}
+		proof, proved := s.ownerResultArchivedAgent(ctx, t, link, turn)
+		if !proved {
+			return nil, nil, nil, false
+		}
+		if archived == nil {
+			archived = make(map[SessionRef]ownerResultArchivedProof)
+		}
+		ref := SessionRef{MachineID: link.MachineID, SessionID: link.SessionID}
+		archived[ref] = proof
+		agents = append(agents, proof.row)
+	}
+	return agents, gone, archived, true
+}
+
+// ownerResultArchivedAgent proves a missing live row without treating absence
+// itself as completion. The machine's current connection must have listed its
+// sessions, a fresh node probe must still omit the session, no interaction may
+// wait for it, and its persisted last turn must close through the same proof
+// required of a listed session (or an exact unnamed turnDone receipt).
+func (s *Service) ownerResultArchivedAgent(ctx context.Context, t Todo, link TodoAgent, turn taskTurn) (ownerResultArchivedProof, bool) {
+	if s.physicalDevices() == nil || !s.physicalSessionMissing(ctx, link.MachineID, link.SessionID) ||
+		s.ownerResultArchivedInteractionPending(link.MachineID, link.SessionID) {
+		return ownerResultArchivedProof{}, false
+	}
+	row := proto.Session{MachineID: link.MachineID, SessionID: link.SessionID, Status: proto.StatusDone}
+	if turn.State == turnDone && turn.Machine == link.MachineID && turn.Session == link.SessionID {
+		row.Rev, row.UpdatedAt = turn.Rev, turn.Seen
+	}
+	end := s.ownerResultAgentEnd(ctx, t.ID, row, turn)
+	if end.At.IsZero() {
+		return ownerResultArchivedProof{}, false
+	}
+	return ownerResultArchivedProof{row: row, end: end}, true
+}
+
+// ownerResultArchivedInteractionPending reads only the manager's in-memory
+// pending inventory. It is safe at both the initial proof and the DB transaction's
+// final guard; an unknown or archived row must not make an open card disappear.
+func (s *Service) ownerResultArchivedInteractionPending(machine, session string) bool {
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	for _, p := range s.fleet.interactions {
+		if p.ix.MachineID == machine && p.ix.SessionID == session {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) ownerResultAgentEnd(ctx context.Context, todo string, agent proto.Session, turn taskTurn) turnClose {
@@ -232,6 +314,16 @@ func (d *ownerResultDelivery) current(s *Service, t Todo) bool {
 	for _, observed := range d.agents {
 		current, ok := s.nodeSessionNoDB(observed.Machine, observed.Session)
 		if !ok || current.Starting || lookOf(current) != observed {
+			return false
+		}
+	}
+	for _, proof := range d.archived {
+		// No RPC or DB read is allowed here. The current connection must still
+		// have a known list that omits the archived session; any reappearance,
+		// disconnect, reconnection grace or newly pending interaction refuses.
+		if proof.end.At.IsZero() ||
+			!physicalSessionUnlisted(s.physicalDevices(), proof.row.MachineID, proof.row.SessionID) ||
+			s.ownerResultArchivedInteractionPending(proof.row.MachineID, proof.row.SessionID) {
 			return false
 		}
 	}

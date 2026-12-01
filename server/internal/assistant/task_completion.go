@@ -141,7 +141,13 @@ func freshTaskDoneReport(t Todo, items []proto.Item, since time.Time) (text stri
 // not evidence that its work ended; raw runtime status also outranks a stale UI state.
 // A link another agent took over from (supersededAgents) is no longer the task's agent and is not waited for.
 func taskAgentsSettled(t Todo, agents []proto.Session) bool {
-	gone := supersededAgents(t, agents)
+	return taskAgentsSettledCurrent(t, agents, supersededAgents(t, agents))
+}
+
+// taskAgentsSettledCurrent uses the supersession decision made from the actual
+// live inventory. A caller may add independently proven archived rows afterwards;
+// those rows must not make an older live worker look superseded.
+func taskAgentsSettledCurrent(t Todo, agents []proto.Session, gone map[[2]string]bool) bool {
 	expected := 0
 	for _, a := range t.Agents {
 		if a.ReleasedAt == nil && a.DismissedAt == nil && !gone[[2]string{a.MachineID, a.SessionID}] {
