@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Workflows: Claude Code's Workflow tool runs a script that drives many agents in the background. The transcript says
@@ -59,7 +60,7 @@ type wfEntry struct {
 	mu        sync.Mutex
 	journal   wfJournal
 	read      bool
-	status    string // the run's status in the transcript when w was read
+	status    proto.WorkflowStatus // the run's status in the transcript when w was read
 	readAt    time.Time
 	final     bool // ended: w does not change any more
 	waitState bool // final, though without the state file: read once more when it appears
@@ -71,7 +72,7 @@ type wfEntry struct {
 // client that only knows Background still sees it, and one that has ended (or stalled) is not counted.
 func (n *Node) setBackground(s *proto.Session, m quickMeta) {
 	s.Workflows = n.workflows(s.SessionID, m.wf, m.wfScript)
-	running := map[string]bool{}
+	running := map[proto.BackgroundTaskID]bool{}
 	for _, w := range s.Workflows {
 		running[w.TaskID] = w.Running
 	}
@@ -80,7 +81,7 @@ func (n *Node) setBackground(s *proto.Session, m quickMeta) {
 	for _, t := range m.bg {
 		switch {
 		case t.Kind == proto.BackgroundTaskKindAgent:
-		case t.Kind == proto.BackgroundTaskKindWorkflow && !running[string(t.ID)]:
+		case t.Kind == proto.BackgroundTaskKindWorkflow && !running[t.ID]:
 		default:
 			s.Background = append(s.Background, t)
 		}
@@ -98,20 +99,13 @@ func (n *Node) workflows(parent string, runs []proto.Workflow, scripts map[strin
 	}
 	var out []proto.Workflow
 	for i := len(runs) - 1; i >= 0; i-- {
-		w := readWorkflow(dir, parent, runs[i], scripts[runs[i].RunID])
-		if !w.Running && time.Since(cmpTime(deref(w.EndedAt), w.UpdatedAt, w.StartedAt)) > workflowKeep {
+		w := readWorkflow(dir, parent, runs[i], scripts[string(runs[i].RunID)])
+		if !w.Running && time.Since(cmpTime(w.EndedAt, w.UpdatedAt, w.StartedAt)) > workflowKeep {
 			continue
 		}
 		out = append(out, w)
 	}
 	return out
-}
-
-func deref(t *time.Time) time.Time {
-	if t == nil {
-		return time.Time{}
-	}
-	return *t
 }
 
 func cmpTime(ts ...time.Time) time.Time {
@@ -126,11 +120,12 @@ func cmpTime(ts ...time.Time) time.Time {
 // readWorkflow is run as the transcript tells it (launched, maybe ended), with its progress from disk. subagents is
 // the session's subagents directory.
 func readWorkflow(subagents, parent string, run proto.Workflow, script string) proto.Workflow {
-	if run.RunID == "" || strings.ContainsAny(run.RunID, "/\\") || strings.Contains(run.RunID, "..") {
+	runID := string(run.RunID)
+	if runID == "" || strings.ContainsAny(runID, "/\\") || strings.Contains(runID, "..") {
 		return run
 	}
-	runDir := filepath.Join(subagents, "workflows", run.RunID)
-	stateFile := filepath.Join(filepath.Dir(subagents), "workflows", run.RunID+".json")
+	runDir := filepath.Join(subagents, "workflows", runID)
+	stateFile := filepath.Join(filepath.Dir(subagents), "workflows", runID+".json")
 	wfCache.Lock()
 	e, ok := wfCache.m.get(runDir)
 	if !ok {
@@ -182,17 +177,17 @@ type wfJournal struct {
 
 type wfJournalAgent struct {
 	id, label, phase string
-	outcome          string // "" while it runs, then wfAgentDone or wfAgentFailed
+	outcome          proto.WorkflowAgentStatus // "" while it runs, then wfAgentDone or wfAgentFailed
 	// replaced: its call started again later (a retry): the later attempt stands for the call (#2323).
 	replaced bool
 }
 
 // A workflow agent's statuses (WorkflowAgent.Status).
 const (
-	wfAgentRunning = "running"
-	wfAgentDone    = "done"    // it returned (a result line)
-	wfAgentFailed  = "failed"  // the journal says it failed (a failed line: an API error ended it)
-	wfAgentStopped = "stopped" // its run ended before it came back
+	wfAgentRunning = proto.WorkflowAgentRunning
+	wfAgentDone    = proto.WorkflowAgentDone
+	wfAgentFailed  = proto.WorkflowAgentFailed
+	wfAgentStopped = proto.WorkflowAgentStopped
 )
 
 // update reads what the journal at path gained since the last read; all of it when it is new or was rewritten.
@@ -291,9 +286,8 @@ func workflowProgress(j *wfJournal, runDir, stateFile, parent string, run proto.
 		for _, p := range state.Phases {
 			w.Phases = append(w.Phases, p.Title)
 		}
-		if state.StartTime > 0 && state.DurationMS > 0 && w.EndedAt == nil {
-			at := time.UnixMilli(state.StartTime + state.DurationMS)
-			w.EndedAt = &at
+		if state.StartTime > 0 && state.DurationMS > 0 && w.EndedAt.IsZero() {
+			w.EndedAt = time.UnixMilli(state.StartTime + state.DurationMS)
 		}
 	}
 	if len(w.Phases) == 0 || w.Name == "" {
@@ -308,22 +302,26 @@ func workflowProgress(j *wfJournal, runDir, stateFile, parent string, run proto.
 	j.update(filepath.Join(runDir, "journal.jsonl"))
 	type agent struct {
 		proto.WorkflowAgent
-		outcome  string
+		outcome  proto.WorkflowAgentStatus
 		lastAt   time.Time
 		replaced bool
 	}
 	agents := make([]*agent, 0, len(j.agents))
 	updated := j.mtime
 	for _, ja := range j.agents {
-		a := &agent{WorkflowAgent: proto.WorkflowAgent{ID: ja.id, SessionID: parent + subagentSep + ja.id, Label: ja.label,
-			Phase: ja.phase}, outcome: ja.outcome, replaced: ja.replaced}
+		a := &agent{WorkflowAgent: proto.WorkflowAgent{
+			ID:        proto.WorkflowAgentID(ja.id),
+			SessionID: wireids.SessionID(parent + subagentSep + ja.id),
+			Label:     ja.label,
+			Phase:     proto.WorkflowPhase(ja.phase),
+		}, outcome: ja.outcome, replaced: ja.replaced}
 		agents = append(agents, a)
 		if a.Label == "" || a.Phase == "" {
-			if m, ok := subagentMetaCached(filepath.Join(runDir, "agent-"+a.ID+".meta.json")); ok {
-				a.Label, a.Phase = cmpStr(a.Label, m.Description), cmpStr(a.Phase, m.Phase)
+			if m, ok := subagentMetaCached(filepath.Join(runDir, "agent-"+a.ID.String()+".meta.json")); ok {
+				a.Label, a.Phase = cmpStr(a.Label, m.Description), cmpPhase(a.Phase, proto.WorkflowPhase(m.Phase))
 			}
 		}
-		jp := filepath.Join(runDir, "agent-"+a.ID+".jsonl")
+		jp := filepath.Join(runDir, "agent-"+a.ID.String()+".jsonl")
 		if st, err := os.Stat(jp); err == nil {
 			a.UpdatedAt = st.ModTime()
 			if a.UpdatedAt.After(updated) {
@@ -341,8 +339,8 @@ func workflowProgress(j *wfJournal, runDir, stateFile, parent string, run proto.
 	// Status: the transcript's word (the notification, a TaskStop) first, then the state file, then signs of life.
 	switch {
 	case !run.Running:
-	case state != nil && state.Status != proto.WorkflowRunning:
-		w.Status = map[string]string{"failed": proto.WorkflowFailed, "killed": proto.WorkflowKilled,
+	case state != nil && state.Status != string(proto.WorkflowRunning):
+		w.Status = map[string]proto.WorkflowStatus{"failed": proto.WorkflowFailed, "killed": proto.WorkflowKilled,
 			"aborted": proto.WorkflowKilled}[state.Status]
 		if w.Status == "" {
 			w.Status = proto.WorkflowCompleted
@@ -353,15 +351,14 @@ func workflowProgress(j *wfJournal, runDir, stateFile, parent string, run proto.
 		w.Status = proto.WorkflowRunning
 	}
 	w.Running = w.Status == proto.WorkflowRunning
-	if !w.Running && w.EndedAt == nil {
-		at := cmpTime(updated, run.StartedAt)
-		w.EndedAt = &at
+	if !w.Running && w.EndedAt.IsZero() {
+		w.EndedAt = cmpTime(updated, run.StartedAt)
 	}
 	if state != nil && w.Status != proto.WorkflowCompleted && state.Error != "" {
 		w.Error = snippet(strings.SplitN(strings.TrimSpace(state.Error), "\n", 2)[0])
 	}
 
-	var latest, latestRunning string
+	var latest, latestRunning proto.WorkflowPhase
 	phaseIndex := map[string]int{}
 	phaseStats := func(title string) *proto.WorkflowPhaseStats {
 		i, ok := phaseIndex[title]
@@ -384,7 +381,7 @@ func workflowProgress(j *wfJournal, runDir, stateFile, parent string, run proto.
 		}
 		listed = append(listed, a)
 		w.AgentsStarted++
-		p := phaseStats(a.Phase)
+		p := phaseStats(string(a.Phase))
 		p.Started++
 		a.Running = w.Running && a.outcome == ""
 		switch {
@@ -404,12 +401,12 @@ func workflowProgress(j *wfJournal, runDir, stateFile, parent string, run proto.
 			a.Status = wfAgentStopped
 		}
 		if !a.Running {
-			at := cmpTime(a.lastAt, a.UpdatedAt, deref(w.EndedAt))
+			at := cmpTime(a.lastAt, a.UpdatedAt, w.EndedAt)
 			if a.outcome == "" { // stopped: when its run ended
-				at = cmpTime(deref(w.EndedAt), at)
+				at = cmpTime(w.EndedAt, at)
 			}
 			if !at.IsZero() {
-				a.EndedAt = &at
+				a.EndedAt = at
 			}
 		}
 		if a.Phase != "" {
@@ -419,9 +416,9 @@ func workflowProgress(j *wfJournal, runDir, stateFile, parent string, run proto.
 			}
 		}
 	}
-	w.Phase = cmpStr(latestRunning, latest) // where the latest started agent still at it is, else the latest one
+	w.Phase = cmpPhase(latestRunning, latest) // where the latest started agent still at it is, else the latest one
 	for i, p := range w.Phases {
-		if p == w.Phase {
+		if proto.WorkflowPhase(p) == w.Phase {
 			w.PhaseIndex = i + 1
 		}
 	}
@@ -463,6 +460,13 @@ func workflowScript(path string) (name string, phases []string) {
 }
 
 func cmpStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func cmpPhase(a, b proto.WorkflowPhase) proto.WorkflowPhase {
 	if a != "" {
 		return a
 	}

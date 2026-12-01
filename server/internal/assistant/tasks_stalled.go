@@ -36,14 +36,14 @@ func stalledSessionMoved(c proto.Session) time.Time {
 	for _, w := range c.Workflows {
 		advance(w.StartedAt)
 		advance(w.UpdatedAt)
-		if w.EndedAt != nil {
-			advance(*w.EndedAt)
+		if !w.EndedAt.IsZero() {
+			advance(w.EndedAt)
 		}
 		for _, a := range w.Agents {
 			advance(a.StartedAt)
 			advance(a.UpdatedAt)
-			if a.EndedAt != nil {
-				advance(*a.EndedAt)
+			if !a.EndedAt.IsZero() {
+				advance(a.EndedAt)
 			}
 		}
 	}

@@ -196,7 +196,7 @@ func TestBuildFleetProgressAddsNoChanges(t *testing.T) {
 			wf := func(phase bool, done, started int) proto.Workflow {
 				w := proto.Workflow{TaskID: "w1", Name: tc.name, Summary: tc.summary, Running: true, StartedAt: at, AgentsDone: done, AgentsStarted: started}
 				if phase {
-					w.Phase = tc.phase
+					w.Phase = proto.WorkflowPhase(tc.phase)
 				}
 				return w
 			}

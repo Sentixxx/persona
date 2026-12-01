@@ -1,6 +1,10 @@
 package proto
 
-import "time"
+import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
+)
 
 // BackgroundTaskID identifies a background command, subagent, Monitor or workflow task on the wire (e.g. "b85polnoj").
 type BackgroundTaskID string
@@ -13,6 +17,24 @@ type WorkflowRunID string
 
 // String returns the workflow run ID as it is on the wire.
 func (id WorkflowRunID) String() string { return string(id) }
+
+// WorkflowToolUseID identifies the tool call that launched a workflow.
+type WorkflowToolUseID string
+
+// String returns the tool-use ID as it is on the wire.
+func (id WorkflowToolUseID) String() string { return string(id) }
+
+// WorkflowAgentID identifies one agent in a workflow run.
+type WorkflowAgentID string
+
+// String returns the agent ID as it is on the wire.
+func (id WorkflowAgentID) String() string { return string(id) }
+
+// WorkflowPhase is a script-defined workflow phase title. Unknown titles remain raw strings on JSON round-trips.
+type WorkflowPhase string
+
+// String returns the phase title as it is on the wire.
+func (p WorkflowPhase) String() string { return string(p) }
 
 // BackgroundTaskKind classifies a BackgroundTask on the wire (docs/protocol/protocol.md).
 // A value this side does not know keeps its raw string on JSON round-trip and is not Valid.
@@ -99,23 +121,83 @@ type BackgroundTask struct {
 	MovedFromForeground bool `json:"moved_from_foreground,omitempty"`
 }
 
+// WorkflowStatus is the lifecycle state of a workflow run. An unknown value keeps its raw string on JSON round-trips
+// and is not Valid.
+type WorkflowStatus string
+
+const (
+	WorkflowRunning   WorkflowStatus = "running"
+	WorkflowCompleted WorkflowStatus = "completed"
+	WorkflowFailed    WorkflowStatus = "failed"
+	WorkflowKilled    WorkflowStatus = "killed"
+	WorkflowStalled   WorkflowStatus = "stalled"
+)
+
+// WorkflowStatuses lists every known WorkflowStatus, in order.
+var WorkflowStatuses = []WorkflowStatus{
+	WorkflowRunning,
+	WorkflowCompleted,
+	WorkflowFailed,
+	WorkflowKilled,
+	WorkflowStalled,
+}
+
+// Valid reports whether s is one of WorkflowStatuses.
+func (s WorkflowStatus) Valid() bool {
+	switch s {
+	case WorkflowRunning, WorkflowCompleted, WorkflowFailed, WorkflowKilled, WorkflowStalled:
+		return true
+	default:
+		return false
+	}
+}
+
+// WorkflowAgentStatus is the lifecycle state of one workflow agent. An unknown value keeps its raw string on JSON
+// round-trips and is not Valid.
+type WorkflowAgentStatus string
+
+const (
+	WorkflowAgentRunning WorkflowAgentStatus = "running"
+	WorkflowAgentDone    WorkflowAgentStatus = "done"
+	WorkflowAgentFailed  WorkflowAgentStatus = "failed"
+	WorkflowAgentStopped WorkflowAgentStatus = "stopped"
+)
+
+// WorkflowAgentStatuses lists every known WorkflowAgentStatus, in order.
+var WorkflowAgentStatuses = []WorkflowAgentStatus{
+	WorkflowAgentRunning,
+	WorkflowAgentDone,
+	WorkflowAgentFailed,
+	WorkflowAgentStopped,
+}
+
+// Valid reports whether s is one of WorkflowAgentStatuses.
+func (s WorkflowAgentStatus) Valid() bool {
+	switch s {
+	case WorkflowAgentRunning, WorkflowAgentDone, WorkflowAgentFailed, WorkflowAgentStopped:
+		return true
+	default:
+		return false
+	}
+}
+
 // Workflow is a Claude Code workflow run (the Workflow tool): a script that drives many agents in the background and
 // reports back to the session with a task notification when it ends (docs/protocol/agent-states.md "Background workflows").
 type Workflow struct {
-	TaskID  string `json:"task_id"`          // the background task's id, as in Background and the task notification
-	RunID   string `json:"run_id,omitempty"` // "wf_…": its directory under <session>/subagents/workflows/
-	Name    string `json:"name,omitempty"`   // the script's meta.name ("parity-audit")
-	Summary string `json:"summary,omitempty"`
+	TaskID  BackgroundTaskID `json:"task_id"`          // the background task's id, as in Background and the task notification
+	RunID   WorkflowRunID    `json:"run_id,omitempty"` // "wf_…": its directory under <session>/subagents/workflows/
+	Name    string           `json:"name,omitempty"`   // the script's meta.name ("parity-audit")
+	Summary string           `json:"summary,omitempty"`
 	// Status is one of the Workflow* values. Running is Status == WorkflowRunning, for clients that only need that.
-	Status  string `json:"status"`
-	Running bool   `json:"running"`
+	Status  WorkflowStatus `json:"status"`
+	Running bool           `json:"running"`
 	// Phases are the script's phase titles in order; Phase is the one its latest started agent is in, PhaseIndex its
 	// 1-based place in Phases (0: not known).
-	Phases     []string `json:"phases,omitempty"`
-	Phase      string   `json:"phase,omitempty"`
-	PhaseIndex int      `json:"phase_index,omitempty"`
-	PhaseCount int      `json:"phase_count,omitempty"` // len(Phases)
-	ToolUseID  string   `json:"tool_use_id,omitempty"` // the Workflow call that launched it
+	Phases     []string          `json:"phases,omitempty"`
+	Phase      WorkflowPhase     `json:"phase,omitempty"`
+	PhaseIndex int               `json:"phase_index,omitempty"`
+	PhaseCount int               `json:"phase_count,omitempty"` // len(Phases)
+	ToolUseID  WorkflowToolUseID `json:"tool_use_id,omitempty"` // the Workflow call that launched it
 	// PhaseStats counts all agents, before Agents is capped, in Phases order then any undeclared phases.
 	PhaseStats []WorkflowPhaseStats `json:"phase_stats,omitempty"`
 	// AgentsStarted counts the agents it started so far (the total is not known before it ends: scripts fan out as
@@ -123,16 +205,16 @@ type Workflow struct {
 	// from older nodes, which counted them as done), AgentsRunning those still at it. Agents stopped when the run ended
 	// are none of the three. A retried agent counts once, as its latest attempt: the attempts it replaced are in no
 	// count, PhaseStats or Agents (#2323; older nodes counted each, running until the run ended).
-	AgentsStarted int        `json:"agents_started"`
-	AgentsDone    int        `json:"agents_done"`
-	AgentsFailed  int        `json:"agents_failed,omitempty"`
-	AgentsRunning int        `json:"agents_running"`
-	Tokens        int        `json:"tokens,omitempty"` // sum of each agent's latest usage, not cumulative usage; replaced attempts too
-	Calls         int        `json:"calls,omitempty"`  // all agents' tool calls, before Agents is capped; replaced attempts too
-	StartedAt     time.Time  `json:"started_at"`
-	EndedAt       *time.Time `json:"ended_at,omitempty"`   // nil while it runs
-	UpdatedAt     time.Time  `json:"updated_at,omitempty"` // its last sign of life (journal or an agent's transcript)
-	Error         string     `json:"error,omitempty"`      // a failed or killed run's error, first line
+	AgentsStarted int       `json:"agents_started"`
+	AgentsDone    int       `json:"agents_done"`
+	AgentsFailed  int       `json:"agents_failed,omitempty"`
+	AgentsRunning int       `json:"agents_running"`
+	Tokens        int       `json:"tokens,omitempty"` // sum of each agent's latest usage, not cumulative usage; replaced attempts too
+	Calls         int       `json:"calls,omitempty"`  // all agents' tool calls, before Agents is capped; replaced attempts too
+	StartedAt     time.Time `json:"started_at"`
+	EndedAt       time.Time `json:"ended_at,omitzero"`    // zero while it runs
+	UpdatedAt     time.Time `json:"updated_at,omitempty"` // its last sign of life (journal or an agent's transcript)
+	Error         string    `json:"error,omitempty"`      // a failed or killed run's error, first line
 	// Agents are its agents in the order they started (at most WorkflowAgentsMax, the latest kept); a retried one is
 	// listed as its latest attempt, where that attempt started.
 	Agents []WorkflowAgent `json:"agents,omitempty"`
@@ -151,32 +233,22 @@ type WorkflowPhaseStats struct {
 	Running int    `json:"running"`
 }
 
-// A workflow's statuses. Stalled: no notification and no state file, yet nothing written for a long while (its
-// claude went away): not counted as running.
-const (
-	WorkflowRunning   = "running"
-	WorkflowCompleted = "completed"
-	WorkflowFailed    = "failed"
-	WorkflowKilled    = "killed"
-	WorkflowStalled   = "stalled"
-)
-
 // WorkflowAgent is one agent of a workflow run. Its transcript reads like a subagent's, as the session SessionID.
 type WorkflowAgent struct {
-	ID         string        `json:"id"`
-	SessionID  string        `json:"session_id"` // "<parent>@<agent id>"
-	Label      string        `json:"label,omitempty"`
-	Phase      string        `json:"phase,omitempty"`
-	Running    bool          `json:"running"`
-	Status     string        `json:"status"` // running | done | failed (the journal says so) | stopped (its run ended before it returned)
-	StartedAt  time.Time     `json:"started_at,omitempty"`
-	EndedAt    *time.Time    `json:"ended_at,omitempty"` // nil while running; last exchange, or the run's end if stopped
-	UpdatedAt  time.Time     `json:"updated_at,omitempty"`
-	LastText   string        `json:"last_text,omitempty"`
-	Model      string        `json:"model,omitempty"`
-	LatestTool *WorkflowTool `json:"latest_tool,omitempty"`
-	Tokens     int           `json:"tokens,omitempty"` // latest usage's input + cache read + cache creation + output
-	Calls      int           `json:"calls,omitempty"`  // tool_use and server_tool_use blocks in its transcript
+	ID         WorkflowAgentID     `json:"id"`
+	SessionID  wireids.SessionID   `json:"session_id"` // "<parent>@<agent id>"
+	Label      string              `json:"label,omitempty"`
+	Phase      WorkflowPhase       `json:"phase,omitempty"`
+	Running    bool                `json:"running"`
+	Status     WorkflowAgentStatus `json:"status"` // running | done | failed (the journal says so) | stopped (its run ended before it returned)
+	StartedAt  time.Time           `json:"started_at,omitempty"`
+	EndedAt    time.Time           `json:"ended_at,omitzero"` // zero while running; last exchange, or the run's end if stopped
+	UpdatedAt  time.Time           `json:"updated_at,omitempty"`
+	LastText   string              `json:"last_text,omitempty"`
+	Model      string              `json:"model,omitempty"`
+	LatestTool *WorkflowTool       `json:"latest_tool,omitempty"`
+	Tokens     int                 `json:"tokens,omitempty"` // latest usage's input + cache read + cache creation + output
+	Calls      int                 `json:"calls,omitempty"`  // tool_use and server_tool_use blocks in its transcript
 }
 
 // WorkflowTool is an agent's most recent tool call, retained after its final text arrives. Summary is a short line on

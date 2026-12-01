@@ -699,7 +699,7 @@ func runningWorkflows(c proto.Session, now time.Time) []prompts.SnapshotWorkflow
 		if !w.Running {
 			continue
 		}
-		sw := prompts.SnapshotWorkflow{Name: cmp.Or(w.Name, w.Summary, w.TaskID), Phase: w.Phase, PhaseIndex: w.PhaseIndex,
+		sw := prompts.SnapshotWorkflow{Name: cmp.Or(w.Name, w.Summary, w.TaskID.String()), Phase: w.Phase.String(), PhaseIndex: w.PhaseIndex,
 			Phases: len(w.Phases), Done: w.AgentsDone, Started: w.AgentsStarted}
 		if d := now.Sub(w.StartedAt); !w.StartedAt.IsZero() && d >= time.Minute {
 			sw.For = humanDuration(d)

@@ -245,7 +245,7 @@ func randomFleet(rng *rand.Rand) ([]fleetInput, []proto.Interaction, map[string]
 			}
 			if s.BackgroundWorking {
 				for range rng.IntN(3) {
-					s.Workflows = append(s.Workflows, proto.Workflow{Name: pick("", "parity-audit"), Phase: pick("", "Verify"),
+					s.Workflows = append(s.Workflows, proto.Workflow{Name: pick("", "parity-audit"), Phase: proto.WorkflowPhase(pick("", "Verify")),
 						Running: rng.IntN(3) > 0, StartedAt: at(), AgentsStarted: rng.IntN(5), AgentsDone: rng.IntN(5) - 1})
 				}
 				for range rng.IntN(3) {

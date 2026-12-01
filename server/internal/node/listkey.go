@@ -169,15 +169,15 @@ func listKeySized(list []proto.Session, size int) string {
 		// a retried agent replaces its earlier attempt without changing any count (#2323).
 		for _, run := range s.Workflows {
 			w.b.WriteString("workflow:")
-			w.str(run.TaskID, '/')
-			w.str(run.Status, '/')
-			w.quote(run.Phase, '/')
+			w.str(run.TaskID.String(), '/')
+			w.str(string(run.Status), '/')
+			w.quote(run.Phase.String(), '/')
 			w.int(int64(run.AgentsDone), '/')
 			w.int(int64(run.AgentsStarted), '/')
 			w.int(int64(run.AgentsRunning), '/')
 			w.int(int64(run.AgentsFailed), '\n')
 			for _, a := range run.Agents {
-				w.str(a.ID, '/')
+				w.str(a.ID.String(), '/')
 				if a.LatestTool != nil {
 					w.b.WriteString(a.LatestTool.Name)
 				}

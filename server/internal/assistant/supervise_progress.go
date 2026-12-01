@@ -72,9 +72,9 @@ type spinWatch struct {
 }
 
 type workflowProgressSnap struct {
-	status        string
+	status        proto.WorkflowStatus
 	running       bool
-	phase         string
+	phase         proto.WorkflowPhase
 	phaseIndex    int
 	agentsStarted int
 	agentsDone    int
@@ -137,7 +137,7 @@ func aliveBackgroundWork(c proto.Session, now time.Time) bool {
 }
 
 func workflowSnapKey(w proto.Workflow, idx int) string {
-	return cmp.Or(w.RunID, w.TaskID, w.ToolUseID, w.Name, fmt.Sprintf("idx:%d", idx))
+	return cmp.Or(string(w.RunID), string(w.TaskID), string(w.ToolUseID), w.Name, fmt.Sprintf("idx:%d", idx))
 }
 
 func workflowSnapshot(w proto.Workflow) workflowProgressSnap {
@@ -149,13 +149,13 @@ func workflowSnapshot(w proto.Workflow) workflowProgressSnap {
 		if a.UpdatedAt.After(updated) {
 			updated = a.UpdatedAt
 		}
-		if a.EndedAt != nil && a.EndedAt.After(updated) {
-			updated = *a.EndedAt
+		if !a.EndedAt.IsZero() && a.EndedAt.After(updated) {
+			updated = a.EndedAt
 		}
 	}
 	var ended time.Time
-	if w.EndedAt != nil {
-		ended = *w.EndedAt
+	if !w.EndedAt.IsZero() {
+		ended = w.EndedAt
 	}
 	return workflowProgressSnap{
 		status:        w.Status,

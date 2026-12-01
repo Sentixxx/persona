@@ -652,7 +652,7 @@ func TestNoProgressTracksBackgroundWorkflowAndSubagentProgress(t *testing.T) {
 		doneRow := spinning(base, 41)
 		doneRow.Workflows = []proto.Workflow{{
 			RunID: "wf_1", TaskID: "w1", Name: "audit", Status: proto.WorkflowCompleted, Running: false,
-			Phase: "Verify", PhaseIndex: 2, AgentsStarted: 2, AgentsDone: 2, StartedAt: base, UpdatedAt: doneAt, EndedAt: &doneAt,
+			Phase: "Verify", PhaseIndex: 2, AgentsStarted: 2, AgentsDone: 2, StartedAt: base, UpdatedAt: doneAt, EndedAt: doneAt,
 		}}
 		s.observeProgress(doneRow, doneAt)
 		if got := s.lastProgressAt("box", "s1"); !got.Equal(doneAt) {

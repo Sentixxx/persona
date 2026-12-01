@@ -713,7 +713,7 @@ func runtimeSummary(s proto.Session) runtimeRowSummary {
 				// A single bounded projection, newest running run first: no agent, phase or tool arrays.
 				row.WorkflowProgress = &proto.Workflow{
 					TaskID: flow.TaskID, Name: rowText(flow.Name, 256), Summary: rowText(flow.Summary, 180),
-					Status: flow.Status, Running: true, Phase: rowText(flow.Phase, 120),
+					Status: flow.Status, Running: true, Phase: proto.WorkflowPhase(rowText(flow.Phase.String(), 120)),
 					PhaseIndex: flow.PhaseIndex, PhaseCount: flow.PhaseCount,
 					AgentsStarted: flow.AgentsStarted, AgentsDone: flow.AgentsDone, AgentsRunning: flow.AgentsRunning,
 					StartedAt: flow.StartedAt,

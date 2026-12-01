@@ -593,7 +593,7 @@ func backgroundDetail(l i18n.Lang, sess *proto.Session) string {
 	if w, ok := shownWorkflow(sess); ok {
 		parts := []string{cmp.Or(w.Name, w.Summary, "workflow")}
 		if w.Phase != "" {
-			parts = append(parts, w.Phase)
+			parts = append(parts, w.Phase.String())
 		}
 		counts := fmt.Sprintf(" · %d/%d", w.AgentsDone, w.AgentsStarted)
 		return clip(strings.Join(parts, " · "), max(fleetDetailMax-utf8.RuneCountInString(counts), 0)) + counts

@@ -288,7 +288,7 @@ func (m *Meta) backgroundStarted(toolUseID, result string, isError bool, ts time
 	if t.Kind == bgPendingStopKind {
 		if !isError {
 			m.finishBackground(t.ID, proto.BackgroundTaskStatusStopped, nil, "", ts)
-			m.workflowEnded(string(t.ID), proto.WorkflowKilled, ts)
+			m.workflowEnded(t.ID, proto.WorkflowKilled, ts)
 		}
 		return
 	}
@@ -332,12 +332,12 @@ const workflowsKept = 8
 const backgroundEndedKept = 8
 
 func (m *Meta) workflowStarted(t *proto.BackgroundTask, toolUseID, result string) {
-	w := proto.Workflow{TaskID: string(t.ID), Name: t.Description, Status: proto.WorkflowRunning, Running: true, StartedAt: t.StartedAt,
-		ToolUseID: toolUseID}
+	w := proto.Workflow{TaskID: t.ID, Name: t.Description, Status: proto.WorkflowRunning, Running: true, StartedAt: t.StartedAt,
+		ToolUseID: proto.WorkflowToolUseID(toolUseID)}
 	if r := wfRunRe.FindStringSubmatch(result); r != nil {
-		w.RunID = r[1]
+		w.RunID = proto.WorkflowRunID(r[1])
 	} else if r := wfDirRe.FindStringSubmatch(result); r != nil {
-		w.RunID = r[1]
+		w.RunID = proto.WorkflowRunID(r[1])
 	}
 	if r := wfSumRe.FindStringSubmatch(result); r != nil {
 		w.Summary = strings.TrimSpace(r[1])
@@ -346,7 +346,7 @@ func (m *Meta) workflowStarted(t *proto.BackgroundTask, toolUseID, result string
 		if m.WorkflowScripts == nil {
 			m.WorkflowScripts = map[string]string{}
 		}
-		m.WorkflowScripts[w.RunID] = r[1]
+		m.WorkflowScripts[string(w.RunID)] = r[1]
 		if w.Name == "" {
 			w.Name = scriptName(r[1])
 		}
@@ -364,14 +364,14 @@ func (m *Meta) workflowStarted(t *proto.BackgroundTask, toolUseID, result string
 	m.Workflows = append(m.Workflows, w)
 	if n := len(m.Workflows) - workflowsKept; n > 0 {
 		for _, o := range m.Workflows[:n] {
-			delete(m.WorkflowScripts, o.RunID)
+			delete(m.WorkflowScripts, string(o.RunID))
 		}
 		m.Workflows = append([]proto.Workflow(nil), m.Workflows[n:]...)
 	}
 }
 
 // workflowEnded records that the workflow with task id ended with status (its notification, a TaskStop).
-func (m *Meta) workflowEnded(id, status string, ts time.Time) {
+func (m *Meta) workflowEnded(id proto.BackgroundTaskID, status proto.WorkflowStatus, ts time.Time) {
 	for i := range m.Workflows {
 		w := &m.Workflows[i]
 		if w.TaskID != id || !w.Running {
@@ -379,13 +379,13 @@ func (m *Meta) workflowEnded(id, status string, ts time.Time) {
 		}
 		switch status {
 		case proto.WorkflowFailed, proto.WorkflowKilled:
-			status = strings.Clone(status) // a piece of the notification, which it would keep whole
+			status = proto.WorkflowStatus(strings.Clone(string(status))) // a piece of the notification, which it would keep whole
 		case "stopped":
 			status = proto.WorkflowKilled
 		default:
 			status = proto.WorkflowCompleted
 		}
-		w.Status, w.Running, w.EndedAt = status, false, &ts
+		w.Status, w.Running, w.EndedAt = status, false, ts
 	}
 }
 
@@ -420,7 +420,7 @@ func (m *Meta) taskFinished(notification string, ts time.Time) {
 	}
 	if id := firstTag(notification, "task-id"); id != "" {
 		m.finishBackground(proto.BackgroundTaskID(id), proto.BackgroundTaskStatus(n.Status), n.ExitCode, n.OutputFile, ts)
-		m.workflowEnded(id, n.Status, ts)
+		m.workflowEnded(proto.BackgroundTaskID(id), proto.WorkflowStatus(n.Status), ts)
 	}
 }
 

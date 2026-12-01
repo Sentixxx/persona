@@ -61,7 +61,7 @@ func TestWorkflowAndMonitorBackground(t *testing.T) {
 	if len(meta.Background) != 2 || meta.Background[0].ID != "bqke1prjm" {
 		t.Fatalf("background after the notification: %+v", meta.Background)
 	}
-	if w := meta.Workflows[0]; w.Running || w.Status != proto.WorkflowCompleted || w.EndedAt == nil {
+	if w := meta.Workflows[0]; w.Running || w.Status != proto.WorkflowCompleted || w.EndedAt.IsZero() {
 		t.Fatalf("ended run: %+v", w)
 	}
 	// A TaskStop kills the other one.

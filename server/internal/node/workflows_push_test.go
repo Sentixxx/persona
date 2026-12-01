@@ -82,7 +82,7 @@ func TestWorkflowPollPushesRetriedAgent(t *testing.T) {
 	ids := func(s proto.Session) string {
 		var out []string
 		for _, a := range s.Workflows[0].Agents {
-			out = append(out, a.ID)
+			out = append(out, a.ID.String())
 		}
 		return strings.Join(out, ",")
 	}
