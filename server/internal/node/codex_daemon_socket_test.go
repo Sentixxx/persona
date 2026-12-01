@@ -13,8 +13,8 @@ import (
 )
 
 // codexDaemonHome is a Codex home whose 0.163 control alias points where Codex puts the daemon's socket (nothing is
-// there: the test never makes it) and whose daemon.pid names pid.
-func codexDaemonHome(t *testing.T, home string, pid int) {
+// there: the test never makes it).
+func codexDaemonHome(t *testing.T, home string) {
 	t.Helper()
 	ctl := filepath.Join(home, ".codex", "app-server-control")
 	if err := os.MkdirAll(ctl, 0o700); err != nil {
@@ -34,9 +34,6 @@ func codexDaemonHome(t *testing.T, home string, pid int) {
 	if err := os.MkdirAll(daemon, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(daemon, "daemon.pid"), fmt.Appendf(nil, `{"pid":%d,"processStartTime":"x"}`, pid), 0o600); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // A daemon that runs while its control socket is gone takes no new Codex: the start and the check say so and name
@@ -48,7 +45,8 @@ func TestCodexDaemonSocketGone(t *testing.T) {
 	if err := codexDaemonSocketGone(codex); err != nil {
 		t.Fatalf("no daemon: %v", err)
 	}
-	codexDaemonHome(t, home, os.Getpid())
+	codexDaemonHome(t, home)
+	writeFile(t, filepath.Join(codex, "app-server-daemon", "daemon.pid"), fmt.Sprintf(`{"pid":%d,"processStartTime":"x"}`, os.Getpid()))
 	err := codexDaemonSocketGone(codex)
 	if err == nil || refusalCode(err) != "codex_daemon_socket_gone" || !strings.Contains(err.Error(), "codex app-server daemon restart") {
 		t.Fatalf("running daemon without its socket: %v", err)
@@ -72,5 +70,31 @@ func TestCodexDaemonSocketGone(t *testing.T) {
 	}
 	if err := codexDaemonSocketGone(codex); err != nil {
 		t.Fatalf("stopped daemon: %v", err)
+	}
+}
+
+func TestCodexDaemonSocketGoneStandalone(t *testing.T) {
+	for _, tc := range []struct {
+		name, primary, standalone string
+		wantHint                  bool
+	}{
+		{name: "standalone only", standalone: fmt.Sprintf(`{"pid":%d,"processStartTime":"x"}`, os.Getpid()), wantHint: true},
+		{name: "invalid primary", primary: "{", standalone: fmt.Sprintf(`{"pid":%d}`, os.Getpid()), wantHint: true},
+		{name: "dead standalone", standalone: `{"pid":2147483600}`},
+		{name: "invalid standalone", standalone: `{"pid":4294967296}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			codexDaemonHome(t, home)
+			codex := filepath.Join(home, ".codex")
+			state := filepath.Join(codex, "app-server-daemon")
+			if tc.primary != "" {
+				writeFile(t, filepath.Join(state, "daemon.pid"), tc.primary)
+			}
+			writeFile(t, filepath.Join(state, "app-server.pid"), tc.standalone)
+			if err := codexDaemonSocketGone(codex); (err != nil) != tc.wantHint || (err != nil && refusalCode(err) != "codex_daemon_socket_gone") {
+				t.Fatalf("restart hint = %v, want hint %t", err, tc.wantHint)
+			}
+		})
 	}
 }

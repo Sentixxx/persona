@@ -16,6 +16,112 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func testCodexControlSocket(t *testing.T) (home, socket string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix control socket fixture")
+	}
+	// Keep the Unix socket address under sockaddr_un's platform limit.
+	home, err := os.MkdirTemp("/tmp", "cxs-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	dir := filepath.Join(home, "app-server-control")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return home, filepath.Join(dir, "app-server-control.sock")
+}
+
+func listenCodexControlSocket(t *testing.T, socket string) *net.UnixListener {
+	t.Helper()
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	if err := os.Chmod(socket, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return listener
+}
+
+func TestCodexDaemonNeedsStart(t *testing.T) {
+	_, socket := testCodexControlSocket(t)
+	if !codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("a missing socket needs a daemon start")
+	}
+	listener := listenCodexControlSocket(t, socket)
+	if codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("a listening socket does not need a daemon start")
+	}
+	listener.SetUnlinkOnClose(false)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if codexDaemonNeedsStart(ctx, socket) {
+		t.Fatal("a canceled dial is not a refused connection")
+	}
+	if err := os.Chmod(socket, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("a non-private socket must not trigger a daemon start")
+	}
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, socket, "not a socket")
+	if codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("a regular file must not trigger a daemon start")
+	}
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(filepath.Dir(socket), "foreign.sock"), socket); err != nil {
+		t.Fatal(err)
+	}
+	if codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("an unrecognized dangling alias must not trigger a daemon start")
+	}
+}
+
+func TestCodexStartEffortDelegatesStaleSocketToDaemonStart(t *testing.T) {
+	home, socket := testCodexControlSocket(t)
+	listener := listenCodexControlSocket(t, socket)
+	listener.SetUnlinkOnClose(false)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := testNode(t)
+	n.codices = newCodexRegistry()
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
+	exe := writeExecutable(t, filepath.Join(home, "codex"), `#!/bin/sh
+printf '%s\n' "$@" > "$CODEX_HOME/start-args"
+exit 1
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if remote := n.startEffortRemote(ctx, home, "", exe, home, nil); remote != nil {
+		t.Fatal("a failed daemon start must leave the terminal fallback available")
+	}
+	args, err := os.ReadFile(filepath.Join(home, "start-args"))
+	if err != nil || string(args) != "app-server\ndaemon\nstart\n" {
+		t.Fatalf("expected daemon start, got %q (%v)", args, err)
+	}
+	if after, err := os.Lstat(socket); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("the node changed the stale socket instead of delegating it to Codex: %v", err)
+	}
+}
+
 func TestCodexStartsWithEffortOnSharedDaemon(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix control socket fixture")

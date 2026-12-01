@@ -23,9 +23,8 @@ func (n *Node) codexOnSharedDaemon(argv []string) bool {
 	return len(argv) > 0 && argv[0] != n.bin && codexOwnProcess(argv) == "" && !codexOnRemote(argv)
 }
 
-// codexDaemonSocketGone says, for a Codex home, whether its daemon runs (daemon.pid names a live process of this
-// user) while the socket its control alias points to is missing; the error then names the fix. nil otherwise: no
-// daemon (0.153, a stopped one: codex starts a new one), an alias that resolves, or nothing to tell.
+// codexDaemonSocketGone reports a missing control socket target while a daemon PID file names a live process
+// of this user. The error names the fix. Without a daemon or a dangling Codex alias, it returns nil.
 func codexDaemonSocketGone(home string) error {
 	if home == "" {
 		return nil
@@ -38,17 +37,29 @@ func codexDaemonSocketGone(home string) error {
 	if _, err := codexSocketPath(alias); !errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(home, "app-server-daemon", "daemon.pid"))
-	if err != nil {
-		return nil
-	}
-	var pid struct {
-		PID int `json:"pid"`
-	}
-	if json.Unmarshal(b, &pid) != nil || pid.PID <= 0 || !osproc.AliveMine(pid.PID) {
+	if !codexHasLiveDaemonPID(home) {
 		return nil // no daemon running: codex starts one and makes the socket again
 	}
 	return refusal("codex_daemon_socket_gone",
 		"这台电脑上 Codex 的共享 app-server 还在运行，但它的控制 socket（/tmp/codex-daemon-*）已经不在了（多半是 /tmp 被清理过），新开的 Codex 都连不上它。"+
 			"在这台电脑上运行 `codex app-server daemon restart` 后再试（会断开挂在它上面的 Codex 会话，会话记录还在，可以恢复）。", nil)
+}
+
+func codexHasLiveDaemonPID(home string) bool {
+	state := filepath.Join(home, "app-server-daemon")
+	// Codex writes daemon.pid for a daemon-owned install and app-server.pid for standalone installs.
+	// The check only informs the hint; Codex verifies process identity for lifecycle operations.
+	for _, name := range []string{"daemon.pid", "app-server.pid"} {
+		b, err := os.ReadFile(filepath.Join(state, name))
+		if err != nil {
+			continue
+		}
+		var record struct {
+			PID int32 `json:"pid"`
+		}
+		if json.Unmarshal(b, &record) == nil && osproc.AliveMine(int(record.PID)) {
+			return true
+		}
+	}
+	return false
 }

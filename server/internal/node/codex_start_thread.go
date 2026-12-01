@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,6 +92,27 @@ func (n *Node) readyStartRemote(home, endpoint string) *codexRemote {
 	return nil
 }
 
+func codexDaemonNeedsStart(ctx context.Context, socket string) bool {
+	path, err := codexSocketPath(socket)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist) // the recognized Codex alias has lost its target
+	}
+	if _, err := os.Lstat(path); err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if err := privateSocket(path); err != nil {
+		return false
+	}
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
+	if err != nil {
+		// Only try Codex's serialized start on a refused connection. It handles a stale socket
+		// itself or waits for an already-starting daemon; never remove the socket or restart it here.
+		return codexSocketRefused(err)
+	}
+	conn.Close()
+	return false
+}
+
 func (n *Node) startEffortRemote(ctx context.Context, home, endpoint, exe, cwd string, pane []string) *codexRemote {
 	home = canonicalCodexHome(home, n.home)
 	socket := filepath.Join(home, "app-server-control", "app-server-control.sock")
@@ -105,7 +127,7 @@ func (n *Node) startEffortRemote(ctx context.Context, home, endpoint, exe, cwd s
 	if !local || n.sessionScope != nil || cfg.Discovery != nil && !*cfg.Discovery {
 		return nil
 	}
-	if _, err := os.Stat(socket); os.IsNotExist(err) {
+	if codexDaemonNeedsStart(ctx, socket) {
 		cmd := exec.CommandContext(ctx, exe, "app-server", "daemon", "start")
 		var daemonExtraEnv []string
 		if runtime.GOOS != "windows" {

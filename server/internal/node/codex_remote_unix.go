@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/nwverse/persona/server/internal/osproc"
 )
@@ -27,3 +28,5 @@ func privateSocket(path string) error {
 	}
 	return nil
 }
+
+func codexSocketRefused(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }

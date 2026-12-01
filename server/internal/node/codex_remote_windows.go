@@ -29,6 +29,8 @@ func privateSocket(path string) error {
 	return nil
 }
 
+func codexSocketRefused(err error) bool { return errors.Is(err, windows.WSAECONNREFUSED) }
+
 // onlyMine: the file is this user's and its access list grants nothing to anyone but this user, SYSTEM and the
 // Administrators group (an empty or missing list grants everything).
 func onlyMine(path string) bool {
