@@ -46,19 +46,17 @@ func TestPoolCLIListShowResolve(t *testing.T) {
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/execution/pools/coding":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"pool": proto.ExecutionPoolView{
-					ExecutionPoolConfig: proto.ExecutionPoolConfig{
-						ID:   "coding",
-						Name: "Coding Pool",
-						Kind: proto.ExecutionPoolNode,
-						Candidates: []proto.ExecutionPoolCandidate{
-							{Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "claude-opus-5"}},
-							{Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "claude-sonnet-5"}},
-						},
+			_ = json.NewEncoder(w).Encode(proto.ExecutionPoolView{
+				ExecutionPoolConfig: proto.ExecutionPoolConfig{
+					ID:   "coding",
+					Name: "Coding Pool",
+					Kind: proto.ExecutionPoolNode,
+					Candidates: []proto.ExecutionPoolCandidate{
+						{Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "claude-opus-5"}},
+						{Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "claude-sonnet-5"}},
 					},
-					ReadyMachines: []string{"devbox"},
 				},
+				ReadyMachines: []string{"devbox"},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/execution/pools/resolve":
 			var req proto.ExecutionPoolResolveRequest

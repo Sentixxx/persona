@@ -119,16 +119,14 @@ func Pool(ctx context.Context, args []string, stdout io.Writer) error {
 		if !hubclient.ValidID(id) {
 			return clitext.UsageError("invalid pool id")
 		}
-		var reply struct {
-			Pool proto.ExecutionPoolView `json:"pool"`
-		}
-		if _, err := client.JSON(ctx, http.MethodGet, "/api/v1/execution/pools/"+url.PathEscape(id), nil, poolMaxRespBytes, &reply); err != nil {
+		var view proto.ExecutionPoolView
+		if _, err := client.JSON(ctx, http.MethodGet, "/api/v1/execution/pools/"+url.PathEscape(id), nil, poolMaxRespBytes, &view); err != nil {
 			return err
 		}
 		if *asJSON {
-			return writeIndentedJSON(stdout, reply.Pool)
+			return writeIndentedJSON(stdout, view)
 		}
-		return printPoolDetail(stdout, reply.Pool)
+		return printPoolDetail(stdout, view)
 
 	case "resolve":
 		id := strings.TrimSpace(pos[0])
