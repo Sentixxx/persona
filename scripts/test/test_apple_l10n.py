@@ -465,6 +465,24 @@ class LiteralsTest(unittest.TestCase):
         lit = swift_literals.literals('let a = "\\(name ?? "未知")"')[0]
         self.assertFalse(lit.has_cjk)
 
+    def test_has_cjk_handles_nested_parens_escaped_backslashes_and_raw_delimiters(self):
+        trailing = swift_literals.literals('let a = "Count: \\(items.joined(separator: "(")) 个"')[0]
+        self.assertTrue(trailing.has_cjk)
+        closing = swift_literals.literals('let b = "\\(fn(")中文"))"')[0]
+        self.assertFalse(closing.has_cjk)
+        escaped = swift_literals.literals(r'let c = "Pattern \\(中文)"')[0]
+        self.assertTrue(escaped.has_cjk)
+        raw_plain = swift_literals.literals(r'let d = #"Pattern \(中文)"#')[0]
+        self.assertTrue(raw_plain.has_cjk)
+        raw_interp = swift_literals.literals(r'let e = #"Value: \#(name ?? "未知")"#' )[0]
+        self.assertFalse(raw_interp.has_cjk)
+        for unlocalized in (
+            'let a = "Count: \\(items.joined(separator: "(")) 个"',
+            r'let c = "Pattern \\(中文)"',
+            r'let d = #"Pattern \(中文)"#',
+        ):
+            self.assertEqual(len(apple_l10n.source_problems(unlocalized, {"Localizable": ()})), 1, unlocalized)
+
 
 class NormalizeTest(unittest.TestCase):
     def test_a_literal_matches_its_catalog_key(self):

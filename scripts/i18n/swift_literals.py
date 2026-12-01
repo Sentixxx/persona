@@ -17,26 +17,27 @@ class Literal:
     col: int  # 1-based column (characters) of the opening quote
     text: str  # the literal's body as written, interpolations kept as \(…)
     end_line: int
+    hashes: int = 0
 
     @property
     def has_cjk(self) -> bool:
         # Only the literal's own text, not what is interpolated into it.
-        return bool(CJK.search(strip_interpolations(self.text)))
+        return bool(CJK.search(strip_interpolations(self.text, self.hashes)))
 
 
-def strip_interpolations(text: str) -> str:
-    out, i, depth = [], 0, 0
-    while i < len(text):
-        if depth == 0 and text.startswith("\\(", i):
-            depth, i = 1, i + 2
-            continue
-        if depth:
-            if text[i] == "(":
-                depth += 1
-            elif text[i] == ")":
-                depth -= 1
-            i += 1
-            continue
+def strip_interpolations(text: str, hashes: int = 0) -> str:
+    esc = "\\" + "#" * hashes
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text.startswith(esc, i):
+            k = i + len(esc)
+            if k < n and text[k] == "(":
+                i = _scan(text, k + 1, n, [], stop_paren=True)
+                continue
+            if k < n:
+                out.append(text[i : k + 1])
+                i = k + 1
+                continue
         out.append(text[i])
         i += 1
     return "".join(out)
@@ -130,7 +131,7 @@ def _string(src, start, q, hashes, end, found):
         if src.startswith(close, i):
             line, col = _pos(src, q)
             end_line, _ = _pos(src, i)
-            found.append(Literal(line, col - hashes if hashes else col, src[body_start:i], end_line))
+            found.append(Literal(line, col - hashes if hashes else col, src[body_start:i], end_line, hashes))
             return i + len(close)
         if not multi and src[i] == "\n":
             break
