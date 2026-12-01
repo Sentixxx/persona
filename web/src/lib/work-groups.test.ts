@@ -317,6 +317,26 @@ describe("the timeline inside a summary", () => {
     expect(groups(b)[0].children.map(shape)).toEqual(["th1", "t1", "t2"]);
   });
 
+  it.each([false, true])("summarizes work after the only visible reply with earlier work present: %s", (earlierWork) => {
+    const seg = segments([user("u1", 0), ...(earlierWork ? tool("t1", "Bash", 1000) : []),
+      say("reply", "Checked.", 2000), ...tool("t2", "Read", 3000, 5000, { file_path: "/example.txt" })])[0];
+    const draw = (live: boolean, streaming = false) => workBlocks(exchangeSteps(seg), { live, streaming, turnStart: seg.user?.ts, identity: seg.id });
+    const running = draw(true);
+    const [outer] = groups(running);
+    expect(topSteps(running)).toEqual(["reply"]);
+    expect(outer.children.map(shape)).toEqual(earlierWork ? [["t1"], ["t2"]] : ["t2"]);
+    expect(outer).toMatchObject({ live: true, startedAt: T0, durationMs: 5000 });
+    const [done] = groups(draw(false));
+    expect(done).toMatchObject({ id: outer.id, live: false, startedAt: outer.startedAt, durationMs: outer.durationMs });
+    expect(done.children.map(shape)).toEqual(outer.children.map(shape));
+    const streamed = draw(true, true);
+    const [streamGroup] = groups(streamed);
+    expect(topSteps(streamed)).toEqual([]);
+    expect(streamGroup).toMatchObject({ id: outer.id, startedAt: T0, durationMs: 5000 });
+    expect(streamGroup.children.map(shape)).toEqual(earlierWork ? [["t1"], "reply", ["t2"]] : ["reply", ["t2"]]);
+    expect(groups(streamGroup.children).at(-1)).toMatchObject({ live: true, startedAt: T0 + 2000, durationMs: 3000 });
+  });
+
   it("narration only: the words, no inner group", () => {
     const b = blocks([user("u1", 0), say("n1", "First part.", 1000), say("n2", "Second part.", 2000)]);
     expect(topSteps(b)).toEqual(["n2"]);

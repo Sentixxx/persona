@@ -7,7 +7,7 @@ import { splitInlineTrailer } from "./inline-mentions";
 
 import { t } from "../i18n";
 import { errorSignature, IMAGE_LIMIT_CODE, isRetryText, parseAPIError, parseRetryAPIError, type APIErrorInfo } from "./api-errors";
-import { foldCompactions, isCompaction } from "./compaction";
+import { foldCompactions, isCompaction, isCompactionCommand } from "./compaction";
 import { engineSwitchOf, type EngineSwitch } from "./engine-switch";
 import { injectedOf } from "./injected";
 import { markModelChanges, type ModelChange } from "./model-change";
@@ -933,7 +933,7 @@ export function buildBlocks(items: readonly Item[], background = false): Block[]
       blocks.push({ kind: "row", item: it });
       continue;
     }
-    if (it.kind === "recap") {
+    if (it.kind === "recap" || isCompactionCommand(it)) {
       close();
       blocks.push({ kind: "row", item: it });
       continue;
@@ -989,7 +989,7 @@ export type ChatLine =
     completedSilent?: boolean; start?: string; until?: string }
   /** A message (or none), one work row for what the agent did after it, the agent's last words. */
   | { kind: "segment"; id: string; seg: Segment; live: boolean }
-  /** A notice of its own line: a wake that opens new work, "Interrupted" after an exchange. */
+  /** A notice of its own line, such as a wake, an interruption or a /compact command. */
   | { kind: "notice"; id: string; item: Item }
   /** Where the context was compacted: a divider across the chat (lib/compaction.ts). */
   | { kind: "compact"; id: string; item: Item }
@@ -1134,7 +1134,14 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
       else if (source) round = { lines: [], ordered: [], live: false, source };
     }
     if (b.kind === "row") {
-      append([isCompaction(b.item) ? { kind: "compact", id: b.item.id, item: b.item } : { kind: "recaps", id: b.item.id, items: [b.item] }], [b.item], false);
+      const item = b.item;
+      if (isCompaction(item)) append([{ kind: "compact", id: item.id, item }], [item], false);
+      else if (item.kind === "recap") append([{ kind: "recaps", id: item.id, items: [item] }], [item], false);
+      else {
+        // The command starts its own activity, even after a folded background round.
+        flush(item.ts);
+        out.push({ kind: "notice", id: item.id, item });
+      }
     } else {
       const live = b.turn.id === liveId;
       const waiting = b.turn.id === waitingId;

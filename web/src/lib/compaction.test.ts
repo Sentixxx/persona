@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  archivedMainTitle, compactBody, compactionLabel, compactionView, compactPath, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions, formatTokens,
+  archivedMainTitle, COMMAND_TEXT, compactBody, compactionLabel, compactionView, compactPath, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions, formatTokens,
   isCompaction, newMainBody, NEW_MAIN_PATH,
 } from "./compaction";
 import { chatLines } from "./turns";
@@ -100,6 +100,35 @@ describe("the divider", () => {
     expect(ls.map((l) => l.kind)).toEqual(["segment", "compact", "segment"]);
     expect(ls[0].kind === "segment" && ls[0].seg.answer?.text).toBe("done");
     expect(ls[1].kind === "compact" && ls[1].item.id).toBe("n6#0");
+  });
+
+  it("keeps a pending /compact after the finished answer and before the live placeholder", () => {
+    const reply = a(4, "Done.");
+    const exchange = [u(1, "Check this"), tool(2, "x"), res(3, "x"), reply];
+    const command = notice(5, COMMAND_TEXT);
+    const [finished] = chatLines(exchange);
+    const lines = chatLines([...exchange, command], { live: true });
+    expect(lines).toEqual([
+      finished,
+      { kind: "notice", id: command.id, item: command },
+      expect.objectContaining({ kind: "segment", id: "live", live: true, seg: expect.objectContaining({ steps: [] }) }),
+    ]);
+    expect(chatLines([...exchange, command])).toEqual(lines.slice(0, 2));
+    expect(chatLines([...exchange, command, boundary(6, { trigger: "manual" })])).toEqual([
+      finished,
+      expect.objectContaining({ kind: "compact", id: "n6#0" }),
+    ]);
+  });
+
+  it("keeps a pending /compact and its live placeholder outside a finished supervision round", () => {
+    const input = { ...u(1, "Check the status"), injected: { kind: "system", state: "supervise", line: "Check the status" } } satisfies Item;
+    const command = notice(2, COMMAND_TEXT);
+    const lines = chatLines([input, command], { background: true, live: true });
+    expect(lines).toEqual([
+      expect.objectContaining({ kind: "supervision", live: false }),
+      { kind: "notice", id: command.id, item: command },
+      expect.objectContaining({ kind: "segment", id: "live", live: true }),
+    ]);
   });
 
   it("takes in the command claude -p writes after the boundary (#1865)", () => {

@@ -152,6 +152,11 @@ function timeline(work: Step[], answer: Step | undefined, turnStart: number | nu
     prev = stepStart(s);
   }
   flush(answer, live && !answer);
+  // The latest words can leave a single run with no narration in the disclosure.
+  const visible = out.filter((n) => n.kind === "group" || isAnswer(n.step));
+  if (visible.length === 1 && visible[0].kind === "group") {
+    return out.flatMap((n) => n.kind === "group" ? n.children : [n]);
+  }
   return out;
 }
 
