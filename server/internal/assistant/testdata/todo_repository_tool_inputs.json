@@ -52,6 +52,14 @@
     },
     {
       "requested_ref": {
+        "kind": ""
+      },
+      "error": "requested_ref.kind",
+      "schema": "rejects",
+      "note": "the zero Go RequestedRef marshals this way; a tool call names its kind"
+    },
+    {
+      "requested_ref": {
         "kind": "default",
         "extra": true
       },
