@@ -733,6 +733,56 @@ func (s *Service) isZeroTurnPreparedSegment(ctx context.Context, c *db.LogicalCo
 	return err == nil && !dispatched
 }
 
+// isFirstTranscriptPendingSegment: the active segment of a switched conversation whose runtime has not written a
+// transcript yet. Its first message may already be dispatched (so it is no longer the zero-turn placeholder of
+// isZeroTurnPreparedSegment), but no generation of its source was ever observed: the runtime is still starting that
+// first turn (Claude Code writes its transcript a few seconds after the input arrives). Until then the segment holds
+// nothing readable, and the earlier segments are intact. Only while its physical session is listed live: a dispatched
+// segment whose session is gone (or not known to be there) lost real history and stays refused.
+func (s *Service) isFirstTranscriptPendingSegment(ctx context.Context, c *db.LogicalConversation, seg conversationlog.Segment) bool {
+	if c == nil || seg.Ordinal <= 1 || seg.State != "active" || seg.FrozenEnd != nil || seg.SourceHistory != "" || seg.SourceRevision != 0 {
+		return false
+	}
+	if a, ok := c.Active(); !ok || a.ID != seg.ID {
+		return false
+	}
+	physical := s.physicalDevices()
+	if physical == nil {
+		return false
+	}
+	if _, live := physical.Session(seg.MachineID, seg.SessionID); !live {
+		return false
+	}
+	hs, ok := s.store().(conversationHistoryStore)
+	if !ok {
+		return false
+	}
+	h, err := hs.ConversationHistory(ctx, seg.MachineID, seg.SessionID)
+	if err != nil {
+		return false
+	}
+	if h == nil {
+		return true
+	}
+	if h.Summary != "" || h.TailSeq != nil && *h.TailSeq != 0 {
+		return false
+	}
+	for _, r := range h.Coverage {
+		if r.From != 0 || r.Through != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// isUnwrittenSegmentReadable is what a history read (pages, windows, the input index) asks of a segment whose source
+// answered with no transcript or no generation: true reads it as an empty span instead of refusing the whole
+// conversation with missing_generation / not_found, which clients show as a failed sync while its first message is
+// being delivered. Switch and recovery decisions keep isZeroTurnPreparedSegment's stricter proof.
+func (s *Service) isUnwrittenSegmentReadable(ctx context.Context, c *db.LogicalConversation, seg conversationlog.Segment) bool {
+	return s.isZeroTurnPreparedSegment(ctx, c, seg) || s.isFirstTranscriptPendingSegment(ctx, c, seg)
+}
+
 func (s *Service) physicalSegmentMissing(ctx context.Context, seg conversationlog.Segment) bool {
 	physical := s.physicalDevices()
 	if physical != nil {

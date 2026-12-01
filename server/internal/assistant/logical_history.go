@@ -277,7 +277,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		}
 		var source historyPage
 		if err := s.physicalHistoryCall(segCtx, seg.MachineID, DeviceSessionItems, params, &source); err != nil {
-			if isMissingTranscriptErr(err) && s.isZeroTurnPreparedSegment(ctx, c, seg) {
+			if isMissingTranscriptErr(err) && s.isUnwrittenSegmentReadable(ctx, c, seg) {
 				var spanErr error
 				coverage, end, spanErr = mergeLogicalSpan(coverage, end, seg, 0, 0)
 				if spanErr != nil {
@@ -299,7 +299,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			}
 		}
 		if source.History == "" {
-			if len(source.Items) == 0 && intValue(source.ToSeq) == 0 && s.isZeroTurnPreparedSegment(ctx, c, seg) {
+			if len(source.Items) == 0 && intValue(source.ToSeq) == 0 && s.isUnwrittenSegmentReadable(ctx, c, seg) {
 				var spanErr error
 				coverage, end, spanErr = mergeLogicalSpan(coverage, end, seg, 0, 0)
 				if spanErr != nil {
@@ -537,7 +537,7 @@ func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationS
 		}
 		var source proto.UserInputIndex
 		if err := s.physicalHistoryCall(ctx, seg.MachineID, DeviceSessionItems, params, &source); err != nil {
-			if isMissingTranscriptErr(err) && s.isZeroTurnPreparedSegment(ctx, c, seg) {
+			if isMissingTranscriptErr(err) && s.isUnwrittenSegmentReadable(ctx, c, seg) {
 				continue
 			}
 			return nil, err
