@@ -409,14 +409,112 @@ func readModelSettingsKey(path string) ([]byte, error) {
 // that does gets the hooks as a plugin (hooksplugin.go), and nothing of the launcher's is replaced, a function's
 // --settings too, which no merge can see.
 
-// claudeSettings is the --settings a claude start of launcher passes: ours (a file in n.dir), or, when the launcher
-// is an alias with its own --settings, the two merged into launcher-settings/<launcher>-<ours>. cwd is where claude
-// runs (a relative path in the alias is from there). Anything wrong with the launcher's file: ours, as before.
+// pluginWorktreeCwd identifies a working directory below the node's disposable plugin root. The scope helpers
+// resolve symlinks on both sides so a link out of the root keeps the user's normal startup behavior.
+func (n *Node) pluginWorktreeCwd(cwd string) bool {
+	return n.pluginWorktreeStartCwd(cwd) != ""
+}
+
+func (n *Node) pluginWorktreeStartCwd(cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	cwd = realPath(cwd)
+	rel, err := filepath.Rel(realPath(n.pluginWorktreesDir()), cwd)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return cwd
+}
+
+func (n *Node) pluginWorktreesDir() string {
+	root := n.dir
+	if root == "" {
+		root = identity.DataDir(n.home)
+	}
+	return filepath.Join(root, nodePluginsDir)
+}
+
+func pluginCheckoutRoot(cwd, plugins string) string {
+	for dir := cwd; dir != plugins && filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+	}
+	return cwd
+}
+
+func (n *Node) excludePluginWorktreeInstructions(s map[string]any, cwd, configDir string) {
+	plugins := n.pluginWorktreesDir()
+	resolvedPlugins := realPath(plugins)
+	worktree := pluginCheckoutRoot(cwd, resolvedPlugins)
+	worktrees := []string{worktree}
+	if rel, err := filepath.Rel(resolvedPlugins, worktree); err == nil && filepath.IsLocal(rel) {
+		if spelled := filepath.Join(plugins, rel); spelled != worktree {
+			worktrees = append(worktrees, spelled)
+		}
+	}
+
+	var configs []string
+	if n.home != "" {
+		configs = append(configs, filepath.Join(n.home, ".claude"))
+	}
+	if configDir != "" {
+		configDir = n.expandClaudeDir(configDir)
+		if !filepath.IsAbs(configDir) {
+			configDir = cwd + string(filepath.Separator) + configDir
+		}
+		if claudeDirHasParent(configDir) {
+			configDir = realPath(configDir)
+		}
+		configs = append(configs, configDir)
+	}
+	var paths []string
+	for _, config := range configs {
+		resolved := realPath(config)
+		if pathWithin(resolved, worktree) {
+			continue
+		}
+		for _, dir := range []string{config, resolved} {
+			paths = append(paths, filepath.Join(dir, "CLAUDE.md"), filepath.Join(dir, "AGENTS.md"), filepath.Join(dir, "rules", "**"))
+		}
+	}
+	// A start in a subdirectory still keeps instruction files throughout its checkout.
+	for _, dir := range worktrees {
+		for parent := filepath.Dir(dir); parent != dir; dir, parent = parent, filepath.Dir(parent) {
+			paths = append(paths, filepath.Join(parent, "CLAUDE.md"), filepath.Join(parent, "CLAUDE.local.md"))
+		}
+	}
+	s["claudeMdExcludes"] = mergeUniqueStrings(claudeMdExcludes(s), paths)
+}
+
+func claudeMdExcludes(s map[string]any) []string {
+	switch list := s["claudeMdExcludes"].(type) {
+	case []string:
+		return list
+	case []any:
+		var paths []string
+		for _, v := range list {
+			if path, ok := v.(string); ok {
+				paths = append(paths, path)
+			}
+		}
+		return paths
+	}
+	return nil
+}
+
+// claudeSettings is the --settings a Claude Code launch passes. cwd is where Claude runs and resolves an alias's
+// relative settings path. Settings for a plugin worktree have their own filenames.
 func (n *Node) claudeSettings(ctx context.Context, launcher, ours, cwd string, configDir ...string) string {
+	return n.mergeClaudeStartSettings(ctx, launcher, ours, cwd, n.pluginWorktreeStartCwd(cwd), configDir...)
+}
+
+func (n *Node) mergeClaudeStartSettings(ctx context.Context, launcher, ours, cwd, worktreeCwd string, configDir ...string) string {
 	if m, ok := n.managedLauncher(launcher); ok {
 		// A managed launcher has no settings file of its own, but its gateway and key must beat the user's global
 		// settings env (another gateway): put them in ours.
-		if path, err := n.mergeManagedSettings(launcher, m, ours, configDir...); err != nil {
+		if path, err := n.mergeManagedStartSettings(launcher, m, ours, worktreeCwd, configDir...); err != nil {
 			n.logf("launcher %s: its gateway not merged with Persona's settings: %v", launcher, err)
 			return ours
 		} else {
@@ -425,15 +523,40 @@ func (n *Node) claudeSettings(ctx context.Context, launcher, ours, cwd string, c
 	}
 	own := n.launcherOwnSettings(ctx, launcher)
 	if own == "" {
+		if worktreeCwd != "" && (launcher == "" || launcher == "claude") {
+			if path, err := n.plainPluginWorktreeSettings(ours, worktreeCwd); err == nil {
+				return path
+			} else {
+				n.logf("Claude plugin worktree settings not written: %v", err)
+			}
+		}
 		return ours
 	}
-	path, err := n.mergeLauncherSettings(launcher, own, ours, cwd)
+	path, err := n.mergeLauncherStartSettings(launcher, own, ours, cwd, worktreeCwd)
 	if err != nil {
 		// Not the value: an inline --settings '{…}' can hold a token.
 		n.logf("launcher %s: its own --settings not merged with Persona's, it will be ignored: %v", launcher, err)
 		return ours
 	}
 	return path
+}
+
+func (n *Node) plainPluginWorktreeSettings(ours, cwd string) (string, error) {
+	settings := map[string]any{}
+	if ours != "" {
+		var err error
+		if settings, err = readSettingsFile(ours); err != nil {
+			return "", err
+		}
+		if settings == nil { // the file says null
+			settings = map[string]any{}
+		}
+	}
+	var configDir string
+	if dir := n.claudeStartDir.Load(); dir != nil {
+		configDir = *dir
+	}
+	return n.writeClaudeStartSettings("claude-plugin-worktree-settings.json", settings, cwd, configDir)
 }
 
 // launcherOwnSettings is the --settings the launcher's alias gives claude, "" for none (plain claude, a managed
@@ -459,6 +582,10 @@ func (n *Node) launcherOwnSettings(ctx context.Context, launcher string) string 
 // mergeLauncherSettings writes the launcher's settings (own: what its alias passes) merged with ours, and says where.
 // Written again on every start: the launcher's file may have changed. 0600: it holds the launcher's token.
 func (n *Node) mergeLauncherSettings(launcher, own, ours, cwd string) (string, error) {
+	return n.mergeLauncherStartSettings(launcher, own, ours, cwd, "")
+}
+
+func (n *Node) mergeLauncherStartSettings(launcher, own, ours, cwd, worktreeCwd string) (string, error) {
 	theirs, err := readLauncherSettings(own, cwd, n.home)
 	if err != nil {
 		return "", err
@@ -471,20 +598,24 @@ func (n *Node) mergeLauncherSettings(launcher, own, ours, cwd string) (string, e
 	if err := json.Unmarshal(b, &mine); err != nil {
 		return "", err
 	}
-	out, err := json.MarshalIndent(mergeClaudeSettings(theirs, mine), "", "  ")
-	if err != nil {
-		return "", err
+	settings := mergeClaudeSettings(theirs, mine)
+	if worktreeCwd != "" {
+		settings["claudeMdExcludes"] = mergeUniqueStrings(claudeMdExcludes(theirs), claudeMdExcludes(mine))
 	}
-	return writeSettings(n.dir, launcher+"-"+filepath.Base(ours), out)
+	return n.writeClaudeStartSettings(launcher+"-"+filepath.Base(ours), settings, worktreeCwd, "")
 }
 
 // mergeManagedSettings writes ours with the managed launcher's env on top and says where (see writeSettings). ours
 // "": the env alone, for a start whose hooks go in a plugin (hooksplugin.go).
 func (n *Node) mergeManagedSettings(launcher string, l proto.ManagedLauncher, ours string, configDir ...string) (string, error) {
+	return n.mergeManagedStartSettings(launcher, l, ours, "", configDir...)
+}
+
+func (n *Node) mergeManagedStartSettings(launcher string, l proto.ManagedLauncher, ours, worktreeCwd string, configDir ...string) (string, error) {
 	mine := map[string]any{}
-	name := launcher + "-env-settings.json"
+	name := "env-settings.json"
 	if ours != "" {
-		name = launcher + "-" + filepath.Base(ours)
+		name = filepath.Base(ours)
 		b, err := os.ReadFile(ours)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -507,7 +638,8 @@ func (n *Node) mergeManagedSettings(launcher string, l proto.ManagedLauncher, ou
 			env[k] = v
 		}
 	}
-	for k, v := range managedSettingsEnv(l) {
+	launcherEnv := managedSettingsEnv(l)
+	for k, v := range launcherEnv {
 		env[k] = v
 	}
 	// A provider that follows the computer's proxy adds its bypass list to each spelling the user's settings env sets
@@ -526,9 +658,11 @@ func (n *Node) mergeManagedSettings(launcher string, l proto.ManagedLauncher, ou
 	}
 	// A proxy the user's settings give every claude that no longer answers would hold this launcher's requests until
 	// they time out; one the launcher does not set itself is taken away (deadproxy.go, #5953).
+	profile := launcherEnv["CLAUDE_CONFIG_DIR"]
 	if len(configDir) > 0 {
 		// Config selection precedes settings load. The caller supplies the real
 		// profile; do not turn that selection into a settings.env override.
+		profile = configDir[0]
 		delete(env, "CLAUDE_CONFIG_DIR")
 	}
 	for _, k := range n.deadSettingsProxies(env, l.BaseURL, configDir...) {
@@ -544,9 +678,20 @@ func (n *Node) mergeManagedSettings(launcher string, l proto.ManagedLauncher, ou
 	// can only authenticate it against the wrong gateway: Claude Code runs the helper and sends its token in the other
 	// auth header, and the launcher's gateway answers 401. An empty string disables the helper for this start.
 	mine["apiKeyHelper"] = ""
-	out, err := json.MarshalIndent(mine, "", "  ")
+	return n.writeClaudeStartSettings(launcher+"-"+name, mine, worktreeCwd, profile)
+}
+
+func (n *Node) writeClaudeStartSettings(name string, settings map[string]any, worktreeCwd, configDir string) (string, error) {
+	if worktreeCwd != "" {
+		n.excludePluginWorktreeInstructions(settings, worktreeCwd, configDir)
+	}
+	out, err := marshalJSON(settings)
 	if err != nil {
 		return "", err
+	}
+	if worktreeCwd != "" {
+		// Resume commands keep this path. A start with different exclusions must write a separate file.
+		return writeModelSettings(n.dir, "plugin-worktree", out)
 	}
 	return writeSettings(n.dir, name, out)
 }
@@ -613,7 +758,7 @@ func shellPath(p, home string) string {
 }
 
 // mergeClaudeSettings is the launcher's settings (theirs) with ours on top: for each hook event our hooks after its
-// own, so both run; any other key of ours (there is none today) in place of its.
+// own, so both run; any other key of ours in place of its.
 func mergeClaudeSettings(theirs, mine map[string]any) map[string]any {
 	out := make(map[string]any, len(theirs)+len(mine))
 	for k, v := range theirs {

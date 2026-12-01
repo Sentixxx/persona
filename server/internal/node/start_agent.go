@@ -230,7 +230,7 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 			}
 			var keys []string
 			if strings.HasPrefix(d.Question, "Do you trust the contents of this directory?") {
-				_, keys = matchStartDialog(codexStartDialogs, text, false)
+				_, keys = matchStartDialog(codexStartDialogs, text, startDialogPolicy{})
 			}
 			if keys != nil {
 				dialogLooks = 0

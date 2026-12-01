@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,6 +70,66 @@ func TestClaudeModelSourceUsesEffectiveAddress(t *testing.T) {
 		if (path != "") != tc.injected {
 			t.Fatalf("injected=%v, want %v", path != "", tc.injected)
 		}
+	}
+}
+
+func TestClaudePluginWorktreeSettingsSurviveLaunchWrappers(t *testing.T) {
+	t.Setenv(modelhttp.SourceHostsEnv, "*.example.com")
+	fakeClaudeManagedSettings(t)
+	n := codexTestNode(t)
+	n.dir = t.TempDir()
+	cwd := mkdir(t, filepath.Join(n.dir, nodePluginsDir, "plugin", "worktree"))
+	ctx := context.Background()
+	launcher := proto.ManagedLauncher{Name: "gateway", BaseURL: "https://gw.example.com", Model: "provider/default"}
+	n.setManaged([]proto.ManagedLauncher{launcher})
+	path := n.claudeSettings(ctx, launcher.Name, "", cwd)
+	want := excludesOf(readSettings(t, path))
+	sourced, err := n.sourceClaudeSettings(ctx, launcher.Name, cwd, path, "", modelhttp.Source{Role: "task_agent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sourced == path {
+		t.Fatal("model source did not generate settings")
+	}
+	fast, err := n.claudeFastModeSettings(ctx, launcher.Name, sourced, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fast == sourced {
+		t.Error("fast mode rewrote the base settings")
+	}
+	for _, path := range []string{sourced, fast} {
+		s := readSettings(t, path)
+		if got := excludesOf(s); !slices.Equal(got, want) {
+			t.Errorf("excludes in %s = %v, want %v", filepath.Base(path), got, want)
+		}
+		env, _ := s["env"].(map[string]any)
+		if headers, _ := env["ANTHROPIC_CUSTOM_HEADERS"].(string); !strings.Contains(headers, "X-Persona-Role: task_agent") {
+			t.Errorf("model source header missing in %s", filepath.Base(path))
+		}
+		if path == fast && s["fastMode"] != true {
+			t.Error("fast mode was not enabled")
+		}
+	}
+
+	env := managedEnv(launcher)
+	const model = "provider/selected"
+	args, _, err := managedClaudeLaunchOverride([]string{"--settings", path, "--model", model}, env,
+		launcher.Model, managedClaudeModelDefaults(launcher, env), n.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overridden := settingsArg(args)
+	settings := readSettings(t, overridden)
+	if vars, _ := settings["env"].(map[string]any); vars["ANTHROPIC_MODEL"] != model {
+		t.Errorf("managed model override = %v, want %q", vars["ANTHROPIC_MODEL"], model)
+	}
+	if got := excludesOf(settings); !slices.Equal(got, want) {
+		t.Errorf("excludes after model override = %v, want %v", got, want)
+	}
+	config := managedClaudeFingerprint(launcher)
+	if got := managedLaunchStamp(launcher.Name, config, overridden, n.dir); got != launcher.Name+":"+config+":"+config {
+		t.Errorf("managed launch stamp lost the settings fingerprint: %q", got)
 	}
 }
 

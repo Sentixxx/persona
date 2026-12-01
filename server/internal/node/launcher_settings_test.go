@@ -281,6 +281,261 @@ func TestClaudeSettingsMergesTheLaunchers(t *testing.T) {
 	}
 }
 
+func pluginWorktreeHomeExcludes(t *testing.T, home string) []string {
+	t.Helper()
+	var paths []string
+	for _, h := range homeSpellings(t, home) {
+		paths = append(paths, filepath.Join(h, ".claude", "CLAUDE.md"),
+			filepath.Join(h, ".claude", "AGENTS.md"), filepath.Join(h, ".claude", "rules", "**"))
+	}
+	return paths
+}
+
+func TestPluginWorktreeCwd(t *testing.T) {
+	home := t.TempDir()
+	n := &Node{home: home, dir: filepath.Join(home, "state")}
+	root := filepath.Join(n.dir, nodePluginsDir)
+	cwd := mkdir(t, filepath.Join(root, "plugin", "worktree"))
+	outside := mkdir(t, filepath.Join(home, "project"))
+	outsideChild := mkdir(t, filepath.Join(outside, "child"))
+	escapeChild := filepath.Join(root, "escape-child")
+	links := map[string]string{
+		filepath.Join(root, "escape"): outside,
+		filepath.Join(home, "alias"):  cwd,
+		filepath.Join(home, "root"):   root,
+		escapeChild:                   outsideChild,
+	}
+	for name, target := range links {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, cwd string
+		want      bool
+	}{
+		{"empty", "", false},
+		{"inside", cwd, true},
+		{"root itself", root, false},
+		{"symlink to root itself", filepath.Join(home, "root"), false},
+		{"prefix sibling", filepath.Join(root+"-backup", "plugin"), false},
+		{"ordinary directory", outside, false},
+		{"symlink out of root", filepath.Join(root, "escape"), false},
+		{"parent segment after a symlink", escapeChild + string(filepath.Separator) + filepath.FromSlash("../child"), false},
+		{"symlink into root", filepath.Join(home, "alias"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := n.pluginWorktreeCwd(tc.cwd); got != tc.want {
+				t.Errorf("pluginWorktreeCwd(%q) = %v, want %v", tc.cwd, got, tc.want)
+			}
+		})
+	}
+	t.Run("symlinked plugin root and data directory fallback", func(t *testing.T) {
+		state := mkdir(t, filepath.Join(home, "fallback"))
+		t.Setenv("PERSONA_HOME", state)
+		if err := os.Symlink(root, filepath.Join(state, nodePluginsDir)); err != nil {
+			t.Fatal(err)
+		}
+		n := &Node{home: home}
+		if !n.pluginWorktreeCwd(cwd) || n.pluginWorktreeCwd(root) {
+			t.Error("resolved plugin root must contain its descendants and exclude itself")
+		}
+	})
+}
+
+func TestClaudePluginWorktreeSettingsWithoutHooksPlugin(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(t.TempDir(), home); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{home: home, dir: filepath.Join(home, ".persona"), logger: log.New(io.Discard, "", 0)}
+	ctx := context.Background()
+	cwd := mkdir(t, filepath.Join(n.dir, nodePluginsDir, "plugin", "worktree"))
+	repo := mkdir(t, filepath.Join(home, "project"))
+	n.setManaged([]proto.ManagedLauncher{{Name: "gateway", BaseURL: "https://gateway.example.com"}})
+	withLauncherSettings(t, map[string]string{"work": "project-settings.json"})
+
+	ours := filepath.Join(n.dir, "claude-settings.json")
+	writeFile(t, ours, `{"claudeMdExcludes":["project-rules/**"],"hooks":{"Stop":[{"hooks":[{"type":"command","command":"personad hook"}]}]}}`)
+	writeFile(t, filepath.Join(cwd, "project-settings.json"),
+		`{"claudeMdExcludes":["custom-rules/**","project-rules/**"],"model":"custom-model"}`)
+	assistant := filepath.Join(n.dir, "assistant-settings.json")
+	writeFile(t, assistant, `{}`)
+	if s, h := n.claudeStartSettings(ctx, "claude", "assistant", cwd); s != assistant || h != "" {
+		t.Fatalf("assistant settings = %q, hooks = %q", s, h)
+	}
+
+	for _, launcher := range []string{"claude", "gateway", "work"} {
+		t.Run(launcher, func(t *testing.T) {
+			path := n.claudeSettings(ctx, launcher, ours, cwd)
+			if want := filepath.Join(n.dir, "launcher-settings"); filepath.Dir(path) != want {
+				t.Fatalf("settings = %q, want a generated file in %q", path, want)
+			}
+			if s, h := n.claudeStartSettings(ctx, launcher, "claude", cwd); s != path || h != "" {
+				t.Fatalf("start settings = %q, hooks = %q", s, h)
+			}
+			s := readSettings(t, path)
+			wantExcludes := append(pluginWorktreeHomeExcludes(t, home), "project-rules/**")
+			if launcher == "work" {
+				wantExcludes = append(wantExcludes, "custom-rules/**")
+				if s["model"] != "custom-model" {
+					t.Error("merged settings lost the alias's model")
+				}
+			}
+			got := excludesOf(s)
+			for _, path := range wantExcludes {
+				if !slices.Contains(got, path) {
+					t.Errorf("missing exclusion %q", path)
+				}
+			}
+			slices.Sort(got)
+			if unique := slices.Compact(got); len(unique) != len(got) {
+				t.Error("duplicate worktree exclusions")
+			}
+			if got := hookCommands(t, s, "Stop"); !slices.Equal(got, []string{"personad hook"}) {
+				t.Errorf("hooks = %v", got)
+			}
+		})
+	}
+	for _, launcher := range []string{"claude", "gateway"} {
+		if got := excludesOf(readSettings(t, n.claudeSettings(ctx, launcher, ours, repo))); !slices.Equal(got, []string{"project-rules/**"}) {
+			t.Errorf("normal workspace %s excludes = %v", launcher, got)
+		}
+	}
+}
+
+func TestClaudePluginWorktreeSettingsUseLaunchConfigDir(t *testing.T) {
+	home := t.TempDir()
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	cwd := mkdir(t, filepath.Join(n.dir, nodePluginsDir, "plugin", "worktree"))
+	repo := mkdir(t, filepath.Join(home, "project"))
+	defaultProfile := mkdir(t, filepath.Join(home, ".claude"))
+	plainProfile := mkdir(t, filepath.Join(home, ".config", "claude-work"))
+	managedProfile := mkdir(t, filepath.Join(home, "Managed Claude"))
+	explicitProfile := mkdir(t, filepath.Join(home, "Explicit Claude"))
+	startDir := "~/.config/claude-work"
+	n.claudeStartDir.Store(&startDir)
+	if got := n.launcherCommand("claude"); got != `CLAUDE_CONFIG_DIR="$HOME"/.config/claude-work claude` {
+		t.Fatalf("plain Claude command = %q", got)
+	}
+	n.setManaged([]proto.ManagedLauncher{{
+		Name: "gateway", BaseURL: "https://gateway.example.com",
+		Env: "CLAUDE_CONFIG_DIR=" + managedProfile,
+	}})
+	writeFile(t, filepath.Join(n.dir, "claude-settings.json"), `{}`)
+	plugin := n.hooksPlugin("claude")
+
+	for _, mode := range []struct {
+		name    string
+		plugins bool
+	}{{"settings hooks", false}, {"hooks plugin", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			wantHooks := ""
+			if mode.plugins {
+				n.claudeV.set("2.1.318")
+				writeFile(t, filepath.Join(plugin, "hooks", "hooks.json"), `{"hooks":{}}`)
+				wantHooks = plugin
+			}
+			for _, tc := range []struct {
+				name, launcher, profile, unwanted string
+				configDir                         []string
+			}{
+				{name: "plain Claude", launcher: "claude", profile: plainProfile, unwanted: managedProfile},
+				{name: "managed launcher", launcher: "gateway", profile: managedProfile, unwanted: plainProfile},
+				{name: "explicit managed profile", launcher: "gateway", profile: explicitProfile, unwanted: managedProfile, configDir: []string{explicitProfile}},
+				{name: "empty managed profile", launcher: "gateway", profile: defaultProfile, unwanted: managedProfile, configDir: []string{""}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					path, hooks := n.claudeStartSettings(t.Context(), tc.launcher, "claude", cwd, tc.configDir...)
+					if hooks != wantHooks {
+						t.Fatalf("hooks = %q, want %q", hooks, wantHooks)
+					}
+					settings := readSettings(t, path)
+					excludes := excludesOf(settings)
+					for _, profile := range homeSpellings(t, tc.profile) {
+						for _, instruction := range []string{"CLAUDE.md", "AGENTS.md", filepath.Join("rules", "**")} {
+							if want := filepath.Join(profile, instruction); !slices.Contains(excludes, want) {
+								t.Errorf("missing exclusion %q", want)
+							}
+						}
+					}
+					if stale := filepath.Join(tc.unwanted, "CLAUDE.md"); slices.Contains(excludes, stale) {
+						t.Errorf("excluded a profile this launch does not use: %q", stale)
+					}
+					if len(tc.configDir) != 0 {
+						env, _ := settings["env"].(map[string]any)
+						if _, pinned := env["CLAUDE_CONFIG_DIR"]; pinned {
+							t.Error("the managed launcher overrode the explicit profile in settings.env")
+						}
+					}
+					regular, _ := n.claudeStartSettings(t.Context(), tc.launcher, "claude", repo, tc.configDir...)
+					if regular != "" {
+						if got := excludesOf(readSettings(t, regular)); len(got) != 0 {
+							t.Errorf("normal workspace excludes = %v", got)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestClaudePluginWorktreeSettingsExcludeAncestorInstructions(t *testing.T) {
+	home := t.TempDir()
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	plugins := filepath.Join(n.dir, nodePluginsDir)
+	parent := filepath.Join(plugins, "plugin", "checkouts")
+	worktree := filepath.Join(parent, "worktree")
+	subdir := filepath.Join(worktree, "subdir")
+	cwd := mkdir(t, filepath.Join(subdir, "nested"))
+	writeFile(t, filepath.Join(worktree, ".git"), "gitdir: ../metadata\n")
+	writeFile(t, filepath.Join(n.dir, "claude-settings.json"), `{}`)
+	files := []string{"CLAUDE.md", "CLAUDE.local.md"}
+	for _, dir := range []string{home, n.dir, parent, worktree, subdir, cwd} {
+		for _, file := range files {
+			writeFile(t, filepath.Join(dir, file), "# Startup instructions\n")
+		}
+	}
+
+	path, _ := n.claudeStartSettings(t.Context(), "claude", "claude", cwd)
+	got := excludesOf(readSettings(t, path))
+	volumeRoot := filepath.VolumeName(cwd) + string(filepath.Separator)
+	for _, dir := range []string{parent, filepath.Dir(parent), plugins, n.dir, home, volumeRoot} {
+		for _, spelling := range homeSpellings(t, dir) {
+			for _, file := range files {
+				if want := filepath.Join(spelling, file); !slices.Contains(got, want) {
+					t.Errorf("missing ancestor exclusion %q", want)
+				}
+			}
+		}
+	}
+	for _, dir := range []string{worktree, subdir, cwd} {
+		for _, spelling := range homeSpellings(t, dir) {
+			for _, file := range files {
+				if keep := filepath.Join(spelling, file); slices.Contains(got, keep) {
+					t.Errorf("excluded a worktree instruction %q", keep)
+				}
+			}
+		}
+	}
+
+	n.claudeStartDir.Store(&worktree)
+	localProfile, _ := n.claudeStartSettings(t.Context(), "claude", "claude", cwd)
+	if excludes := excludesOf(readSettings(t, localProfile)); !slices.Equal(excludes, got) {
+		t.Errorf("a profile inside the worktree added exclusions: %v, want %v", excludes, got)
+	}
+	n.claudeStartDir.Store(nil)
+
+	other := mkdir(t, filepath.Join(plugins, "other", "worktree"))
+	otherPath, _ := n.claudeStartSettings(t.Context(), "claude", "claude", other)
+	if path == otherPath {
+		t.Fatal("two worktrees with different ancestors share a settings file")
+	}
+	if after := excludesOf(readSettings(t, path)); !slices.Equal(after, got) {
+		t.Errorf("another worktree rewrote the exclusions: %v, want %v", after, got)
+	}
+}
+
 // A managed launcher's gateway must be in the settings file: settings env wins over the process env, so the user's
 // global settings (another gateway) would otherwise replace it.
 func TestManagedSettingsCarryTheLaunchersEnv(t *testing.T) {
