@@ -1459,6 +1459,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		p.mu.Lock()
 		wasBusy := p.busy
 		p.busy = true
+		p.printed()
 		p.turnInterrupted = false
 		p.turnError = ""
 		p.turnErrorKind = ""
