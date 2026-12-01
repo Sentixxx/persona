@@ -85,3 +85,59 @@ func (p *assistantProc) syncClaudeTasks(ctx context.Context) {
 		}
 	}
 }
+
+// refreshClaudeTaskInventory forces a fresh background-task inventory from a running Claude process even when an
+// earlier (possibly stale) non-empty list was observed. It is the #20009 escape for an idle resident whose task list
+// lingers after its tasks finished (the clearing background_tasks_changed event was missed in a long-lived
+// conversation): the initialize control makes Claude report the current set, an empty list included. A control
+// failure or a CLI that cannot answer leaves the recorded list untouched, so callers conservatively keep protecting
+// it. Returns the number of tasks recorded after the refresh.
+func (p *assistantProc) refreshClaudeTaskInventory(ctx context.Context) int {
+	if p.stdin == nil || !p.alive() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return len(p.tasks)
+	}
+	for range 2 {
+		p.mu.Lock()
+		revision := p.tasksRevision
+		p.mu.Unlock()
+		// The control answer itself is enough for a CLI that pushes the inventory as a system event right after;
+		// wait briefly for that event to be read and recorded.
+		if err := p.control(ctx, map[string]any{"subtype": "initialize"}); err != nil {
+			break
+		}
+		deadline := time.Now().Add(claudeTasksSnapshotWait)
+		for time.Now().Before(deadline) && ctx.Err() == nil {
+			p.mu.Lock()
+			changed := p.tasksRevision != revision
+			p.mu.Unlock()
+			if changed {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.tasks)
+}
+
+// categoriesIdleRecycleAllowed reports whether a categories-stale resident process has no turn/compaction/queued
+// input running and its explicitly reported background-task inventory is now empty after a fresh sync, so replacing
+// it with a process that carries the new PERSONA_CATEGORIES loses no active work (#20009). It must be called outside
+// p.mu (the inventory refresh performs control RPCs and takes p.mu itself). A task list that was never explicitly
+// observed (or is empty) is left to the ordinary active decision: the #13246 guard seeds task fields directly in
+// tests and must not trigger a probe or recycle.
+func (n *Node) categoriesIdleRecycleAllowed(ctx context.Context, p *assistantProc) bool {
+	p.mu.Lock()
+	idle := !p.busy && !p.compacting && !p.manual && !slices.ContainsFunc(p.written, p.holdsLocked)
+	agent := p.agent
+	observed := p.tasksObserved
+	hasTasks := len(p.tasks) > 0
+	p.mu.Unlock()
+	if !idle || agent != "claude" || !hasTasks || !observed {
+		return false
+	}
+	return p.refreshClaudeTaskInventory(ctx) == 0
+}

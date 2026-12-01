@@ -1255,6 +1255,17 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if otherTools && !active && alive && !restartForRecovery {
 			active = !n.stopSettled(ctx, p) // once it settled: one that began to work meanwhile is not cut
 		}
+		// #20009: a done resident Claude can retain a stale non-empty task inventory when the
+		// empty background_tasks_changed that cleared its finished tasks was missed in a long-lived
+		// conversation. The categories branch above then keeps the process "active" via workingLocked
+		// and every later message is refused with assistant_categories_busy until the process is killed.
+		// Re-sync the authoritative inventory; an empty result makes the idle process replaceable so
+		// the restart below starts it with the new PERSONA_CATEGORIES. A still-listed task keeps the
+		// busy refusal (the #13246 work-protection guard).
+		if categoriesStale && active && !restartForRecovery && p.agent == "claude" && n.categoriesIdleRecycleAllowed(ctx, p) {
+			active = false
+			n.logf("assistant %s: idle resident with stale categories task inventory re-synced empty; recycling with updated categories (#20009)", short(id))
+		}
 		if active && p.alive() && !restartForRecovery { // a recovery's busy is its own hold on the failed turn
 			if originChanged {
 				// Unlike a model switch, an origin change cannot queue onto the old process: its built-in tools are the
