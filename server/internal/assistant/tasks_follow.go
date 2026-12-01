@@ -1022,12 +1022,13 @@ func (s *Service) routeToTask(ctx context.Context, conversation, todoID, text st
 // routeToTaskChecked lets automatic decisions recheck their task after slow session/device lookups.
 // Direct user messages retain routeToTask's ability to reuse a completed task's agent.
 func (s *Service) routeToTaskChecked(ctx context.Context, conversation, todoID, text string, guard func(Todo) bool) (FeedItem, error) {
-	return s.routeToTaskAs(ctx, conversation, todoID, text, "", guard)
+	return s.routeToTaskAs(ctx, conversation, todoID, text, "", "", guard)
 }
 
 // routedRelay marks a routed item the hub wrote for the owner (`relay`): an answer of theirs it put into words for the
 // task's agent (a recommendation taken, an option chosen, a reply to a card), as opposed to what they typed to the
-// task themselves. The apps draw both as the owner's; where a task came from reads only the latter (decision.go).
+// task themselves. Clients draw relayed answers as a compact expandable line (using the optional single-line `answer`
+// summary) rather than a user bubble; where a task came from reads only the owner's own words (decision.go).
 const routedRelay = "answer"
 
 // agentUnavailableError marks a routing refusal that no Agent can receive. The wrapper keeps the localized route error;
@@ -1051,8 +1052,10 @@ func noAgentCanTake(err error) bool {
 }
 
 // relayToTask is routeToTaskChecked for what the hub words on the owner's behalf (routedRelay).
-func (s *Service) relayToTask(ctx context.Context, conversation, todoID, text string, guard func(Todo) bool) (FeedItem, error) {
-	return s.routeToTaskAs(ctx, conversation, todoID, text, routedRelay, guard)
+// answer is the concise option or reply being relayed, kept on the routed item so clients can draw a compact line
+// without parsing the third-person prompt text.
+func (s *Service) relayToTask(ctx context.Context, conversation, todoID, text, answer string, guard func(Todo) bool) (FeedItem, error) {
+	return s.routeToTaskAs(ctx, conversation, todoID, text, routedRelay, answer, guard)
 }
 
 func filterTaskRouteAgents(agents []proto.Session, restricted bool) (live []proto.Session, last proto.Session) {
@@ -1068,8 +1071,9 @@ func filterTaskRouteAgents(agents []proto.Session, restricted bool) (live []prot
 	return live, last
 }
 
-// routeToTaskAs is routeToTaskChecked; relay marks the routed item it leaves ("": the owner's own words).
-func (s *Service) routeToTaskAs(ctx context.Context, conversation, todoID, text, relay string, guard func(Todo) bool) (FeedItem, error) {
+// routeToTaskAs is routeToTaskChecked; relay marks the routed item it leaves ("": the owner's own words), and answer
+// carries the concise label to display when relay is set.
+func (s *Service) routeToTaskAs(ctx context.Context, conversation, todoID, text, relay, answer string, guard func(Todo) bool) (FeedItem, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return FeedItem{}, err
 	}
@@ -1117,7 +1121,7 @@ func (s *Service) routeToTaskAs(ctx context.Context, conversation, todoID, text,
 		// A start that ended between the look at the agents and the claim linked its agent: the text is that one's.
 		if c, ok := s.newlyLinkedAgent(t, todoID); ok {
 			s.endTaskStart(todoID, st, proto.Session{})
-			return s.sendToTaskAgent(ctx, conversation, todoID, c, text, relay, guard)
+			return s.sendToTaskAgent(ctx, conversation, todoID, c, text, relay, answer, guard)
 		}
 		if exitText(text) { // what it would close is closed: no new agent, and a closed task stays closed (#7539)
 			s.endTaskStart(todoID, st, proto.Session{})
@@ -1142,7 +1146,7 @@ func (s *Service) routeToTaskAs(ctx context.Context, conversation, todoID, text,
 		}
 		return it, nil
 	}
-	return s.sendToTaskAgent(ctx, conversation, todoID, pickTaskAgent(live), text, relay, guard)
+	return s.sendToTaskAgent(ctx, conversation, todoID, pickTaskAgent(live), text, relay, answer, guard)
 }
 
 // routeAfterStart waits for task todoID's agent start st, then sends text to the new agent it started. Only a start
@@ -1163,10 +1167,10 @@ func (s *Service) routeAfterStart(ctx context.Context, conversation, todoID, tex
 	c := st.agent
 	s.tasks.mu.Unlock()
 	if c.SessionID == "" {
-		return s.routeToTaskAs(context.WithoutCancel(ctx), conversation, todoID, text, "", guard)
+		return s.routeToTaskAs(context.WithoutCancel(ctx), conversation, todoID, text, "", "", guard)
 	}
 	s.logf("task %s: a message waited for its new agent %s/%s", todoID, c.MachineID, short(c.SessionID))
-	return s.sendToTaskAgent(context.WithoutCancel(ctx), conversation, todoID, c, text, "", guard)
+	return s.sendToTaskAgent(context.WithoutCancel(ctx), conversation, todoID, c, text, "", "", guard)
 }
 
 // newlyLinkedAgent is an agent linked to task todoID since t was read, still active: one a start that ended meanwhile
@@ -1189,7 +1193,7 @@ func (s *Service) newlyLinkedAgent(t Todo, todoID string) (proto.Session, bool) 
 }
 
 // sendToTaskAgent sends text to c, an agent of task todoID, and keeps it in conversation's feed (routeToTaskAs).
-func (s *Service) sendToTaskAgent(ctx context.Context, conversation, todoID string, c proto.Session, text, relay string, guard func(Todo) bool) (FeedItem, error) {
+func (s *Service) sendToTaskAgent(ctx context.Context, conversation, todoID string, c proto.Session, text, relay, answer string, guard func(Todo) bool) (FeedItem, error) {
 	if _, ok := s.device(ctx, c.MachineID); !ok {
 		return FeedItem{}, agentUnavailable("assistant-tasks.route_offline")
 	}
@@ -1226,6 +1230,9 @@ func (s *Service) sendToTaskAgent(ctx context.Context, conversation, todoID stri
 	body := map[string]string{"text": text, "machine_id": c.MachineID, "session_id": c.SessionID}
 	if relay != "" {
 		body["relay"] = relay
+		if short := clip(oneLine(answer), answeredLineMax); short != "" {
+			body["answer"] = short
+		}
 	}
 	it, err := s.appendFeed(sctx, conversation, feedRouted, todoID, body)
 	if err != nil { // its agent has the text

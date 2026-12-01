@@ -801,7 +801,7 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 	}
 	var sendErr error
 	if a.Check == "" && a.OutsideID == "" {
-		if _, err := s.relayToTask(ctx, t.Origin, id, msg, func(cur Todo) bool {
+		if _, err := s.relayToTask(ctx, t.Origin, id, msg, a.Recommend, func(cur Todo) bool {
 			return cur.DoneAt == nil && !acceptAskStale(&a, cur)
 		}); err != nil {
 			s.logf("task %s: conclusion to agent: %v", id, err)

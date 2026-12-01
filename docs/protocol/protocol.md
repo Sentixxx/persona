@@ -6529,7 +6529,7 @@ in plan order (a task without `todo_id` did not start and has no link); no extra
 //         "interrupted":true when the assistant stopped the Agent's turn first and then told it (agent_interrupt with then, #5112); clients that don't know it show an ordinary line to the task
 //         "from":"assistant" when Persona wrote it (agent_send with task, agent_interrupt's then, a rework; #1542): the apps fold it (a line, or the task card's
 //         "N instructions sent", docs/assistant/unified-entry.md "Messages to agents") instead of the user's bubble; what the user sent has no from; older clients ignore it
-//         "relay":"answer" when the hub worded an answer of the user's for the Agent (a recommendation taken, an option chosen, a reply to a card; #3804): drawn like the user's own words
+//         "relay":"answer" when the hub worded an answer of the user's for the Agent (a recommendation taken, an option chosen, a reply to a card; #3804); carries optional single-line "answer" (clipped to 120 runes, matching answered.answer) for the chosen option or reply without the prompt wrapper (#19825). Clients draw it as a compact expandable line like answered (falling back to "text" on older entries without "answer"); from remains absent
 //         "new_agent":"<session id>","new_agent_machine":"<machine id>" when every Agent of the task had stopped and the message started a new one (#4754)
 //         "machine_id","session_id" (#10465): the run the line reached, on every line written since, the user's, the hub's and Persona's alike; on a message that
 //         started a new Agent they equal new_agent_machine / new_agent. Absent on entries written before, and when a new Agent's start named no session:

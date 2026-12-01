@@ -29,7 +29,7 @@ func TestTaskRelaySkipsIneligibleSessions(t *testing.T) {
 		}
 	}
 	f.setSessions(machine, child, history, worker)
-	item, err := s.relayToTask(t.Context(), todo.Origin, todo.ID, "Use the alternative.", nil)
+	item, err := s.relayToTask(t.Context(), todo.Origin, todo.ID, "Use the alternative.", "Use the alternative.", nil)
 	var body struct {
 		SessionID string `json:"session_id"`
 	}
@@ -39,7 +39,7 @@ func TestTaskRelaySkipsIneligibleSessions(t *testing.T) {
 
 	f.setSessions(machine, child, history)
 	before := len(sentToAgent(f))
-	if _, err := s.relayToTask(t.Context(), todo.Origin, todo.ID, "Use the alternative.", nil); !noAgentCanTake(err) {
+	if _, err := s.relayToTask(t.Context(), todo.Origin, todo.ID, "Use the alternative.", "Use the alternative.", nil); !noAgentCanTake(err) {
 		t.Fatalf("expected the no-Agent supervisor fallback, got %v", err)
 	}
 	if len(sentToAgent(f)) != before {
@@ -101,12 +101,14 @@ func TestTaskRelayRetriesOtherMachineAfterFiltering(t *testing.T) {
 			}
 			f.mu.Unlock()
 
-			route := s.relayToTask
+			const decision = "Use the alternative."
+			route := func(ctx context.Context, conversation, todoID, text string, guard func(Todo) bool) (FeedItem, error) {
+				return s.relayToTask(ctx, conversation, todoID, text, decision, guard)
+			}
 			var guard func(Todo) bool
 			if tc.checked {
 				route, guard = s.routeToTaskChecked, func(cur Todo) bool { return cur.ID == todo.ID }
 			}
-			const decision = "Use the alternative."
 			item, err := route(t.Context(), todo.Origin, todo.ID, decision, guard)
 			if tc.successor {
 				f.mu.Lock()
@@ -171,7 +173,7 @@ func TestStoppedTaskGoesOnWithANewAgent(t *testing.T) {
 	if _, err := s.sendToTask(ctx, todo, "（督办：返工）"); !errors.Is(err, errTaskAgentsStopped) {
 		t.Fatalf("rework to a stopped task: %v", err)
 	}
-	if _, err := s.routeToTaskAs(ctx, "conv1", todo.ID, "接着把环比也算上", "acceptance", nil); err == nil {
+	if _, err := s.routeToTaskAs(ctx, "conv1", todo.ID, "接着把环比也算上", "acceptance", "接着把环比也算上", nil); err == nil {
 		t.Fatal("a relayed answer went to a stopped task")
 	}
 	f.mu.Lock()

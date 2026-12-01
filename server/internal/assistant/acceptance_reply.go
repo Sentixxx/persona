@@ -262,7 +262,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 			s.decisionsChanged(ctx, id, at)
 		}
 	}
-	if _, err := s.relayToTask(ctx, t.Origin, id, msg, nil); err != nil {
+	if _, err := s.relayToTask(ctx, t.Origin, id, msg, text, nil); err != nil {
 		s.logf("task %s: acceptance to agent: %v", id, err)
 		why := clip(oneLine(err.Error()), 120)
 		if !decideAsk(&ask) {

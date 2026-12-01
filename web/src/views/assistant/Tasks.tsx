@@ -18,6 +18,8 @@ import {
   feedNotice,
   getFeedState,
   itemPlan,
+  relayedAnswer,
+  relayedAnswerSummary,
   sentByPersona,
   routeTodoId,
   startFailure,
@@ -294,6 +296,8 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
     case "routed":
       // Persona's own message to the task's agent is folded, never the user's bubble (#1542)
       if (sentByPersona(item)) return <SentLine item={item} title={title} onOpenTask={known && item.ref ? () => openTask(item.ref!) : undefined} />;
+      // Hub-relayed answers to decision/conclusion/acceptance cards render as a compact expandable capsule (#19825)
+      if (relayedAnswer(item)) return <AnsweredLine item={item} title={title} onOpenTask={known && item.ref ? () => openTask(item.ref!) : undefined} />;
       // what the user said straight to the task (its card's Message); interrupted: from a hub before #1542
       return (
         <div className="flex flex-col gap-2">
@@ -344,14 +348,22 @@ function NewAgentHandoff({ sid, mid, title, todo }: { sid: string; mid?: string;
   return <HandoffCard handoff={{ key: sid, title, wake: "created", mid, sid: mid ? sid : undefined, todo }} />;
 }
 
-/** A card of a task's agent the user dealt with, kept as a line "✓ task · answer". Click it for every question with its
- *  answer in full (#1231), selectable, and again to fold it; the task's name opens the task. */
+/** A card of a task's agent the user dealt with (`answered`), or a hub-relayed decision/conclusion/acceptance answer
+ *  (`routed` with `relay: "answer"`, #19825), kept as a line "✓ task · answer". Click it for the full details (every
+ *  question with its answer for `answered`, or the full relayed prompt text for `routed`), selectable, and again to
+ *  fold it; the task's name opens the task. */
 export function AnsweredLine({ item, title, onOpenTask }: { item: FeedItem; title: string; onOpenTask?: () => void }) {
   const [open, setOpen] = useState(false);
-  const items = answeredItems(item);
+  const relay = relayedAnswer(item);
+  const relayedText = relay ? field(item, "text")?.trim() ?? "" : "";
+  const items = relay ? (relayedText ? [{ question: "", answer: relayedText }] : []) : answeredItems(item);
+  const summary = relay ? (relayedAnswerSummary(item) ?? t("assistant-tasks.answered")) : (field(item, "answer") ?? t("assistant-tasks.answered"));
   const expandable = items.length > 0;
   return (
-    <div className={cx("flex max-w-full flex-col self-start bg-field text-label text-ink-2", open ? "w-full rounded-card" : "rounded-full")}>
+    <div
+      data-testid={relay ? "relayed-answer-line" : undefined}
+      className={cx("flex max-w-full flex-col self-start bg-field text-label text-ink-2", open ? "w-full rounded-card" : "rounded-full")}
+    >
       <div className="flex min-w-0 items-center gap-1.5 px-3 py-1.5">
         <Icon name="check" size={12} className="shrink-0" />
         {onOpenTask ? (
@@ -368,7 +380,7 @@ export function AnsweredLine({ item, title, onOpenTask }: { item: FeedItem; titl
           onClick={() => setOpen(!open)}
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left enabled:cursor-pointer"
         >
-          <span className="min-w-0 flex-1 truncate">· {field(item, "answer") ?? t("assistant-tasks.answered")}</span>
+          <span className="min-w-0 flex-1 truncate">· {summary}</span>
           {expandable && (
             <Icon name="chevronRight" size={12} stroke={2.2} className="shrink-0 text-ink-3 transition-transform duration-200" style={{ transform: open ? "rotate(90deg)" : "none" }} />
           )}
