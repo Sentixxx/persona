@@ -6,7 +6,7 @@ const tools = { execute: 'Bash', terminal: 'Bash', read: 'Read', edit: 'Edit', w
 export const toolName = (update) => appToolName(update.kind ?? update.title ?? 'Tool', tools)
 
 export function transcript() {
-  return { items: [], segment: null, activeTools: new Set(), lastText: '' }
+  return { items: [], segment: null, activeTools: new Map(), lastText: '' }
 }
 
 export function addItem(state, item) {
@@ -83,11 +83,21 @@ function chunk(state, update, role, kind) {
 }
 
 function toolText(update) {
-  return (update.content ?? []).map(({ content }) => content?.text).filter(Boolean).join('\n')
+  if (!Array.isArray(update?.content)) return ''
+  return update.content
+    .map((entry) => {
+      const text = entry?.content?.text ?? entry?.text
+      return typeof text === 'string' ? text : ''
+    })
+    .filter(Boolean)
+    .join('\n')
 }
 
 export function toolInput(update) {
-  if (update.rawInput && typeof update.rawInput === 'object') return clipInput(update.rawInput)
+  if (update.rawInput && typeof update.rawInput === 'object' && !Array.isArray(update.rawInput) &&
+      Object.keys(update.rawInput).length) {
+    return clipInput(update.rawInput)
+  }
   const text = toolText(update)
   if (update.kind === 'execute' && text.startsWith('$ ')) return clipInput({ command: text.slice(2) })
   const path = update.locations?.[0]?.path
@@ -107,16 +117,41 @@ export function applyUpdate(state, update, replay) {
       break
     case 'tool_call': {
       flush(state)
-      state.activeTools.add(update.toolCallId)
-      addItem(state, { role: 'assistant', kind: 'tool_use', tool_use_id: update.toolCallId,
+      const item = addItem(state, { role: 'assistant', kind: 'tool_use', tool_use_id: update.toolCallId,
         tool_name: toolName(update), tool_input: toolInput(update) })
+      state.activeTools.set(update.toolCallId, {
+        item, kind: update.kind, title: update.title, content: undefined, rawOutput: undefined,
+      })
       break
     }
     case 'tool_call_update': {
-      if (!['completed', 'failed'].includes(update.status) || !state.activeTools.delete(update.toolCallId)) break
+      const tracked = state.activeTools.get(update.toolCallId)
+      if (!tracked) break
+      if (update.kind !== undefined) tracked.kind = update.kind
+      if (update.title !== undefined) {
+        tracked.title = update.title
+        if (tracked.item.tool_name === 'Tool') {
+          tracked.item.tool_name = toolName({ kind: tracked.kind, title: tracked.title })
+        }
+      }
+      const nextInput = toolInput({ ...update, kind: tracked.kind })
+      if (Object.keys(nextInput).length) tracked.item.tool_input = nextInput
+      if (toolText(update)) tracked.content = update.content
+      if (update.rawOutput !== undefined && update.rawOutput !== null && update.rawOutput !== '') {
+        tracked.rawOutput = update.rawOutput
+      }
+      if (!['completed', 'failed'].includes(update.status)) break
+      state.activeTools.delete(update.toolCallId)
       flush(state)
-      const fallback = typeof update.rawOutput === 'string' ? update.rawOutput : JSON.stringify(update.rawOutput ?? '')
-      const text = toolText(update)
+      const text = toolText({ content: tracked.content })
+      const raw = tracked.rawOutput
+      const fallback = raw == null
+        ? ''
+        : typeof raw === 'string'
+          ? raw
+          : typeof raw === 'object' && typeof raw.output === 'string'
+            ? raw.output
+            : JSON.stringify(raw)
       addItem(state, { role: 'user', kind: 'tool_result', tool_use_id: update.toolCallId,
         text: text || fallback, is_error: update.status === 'failed' })
       break

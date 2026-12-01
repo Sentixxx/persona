@@ -377,3 +377,42 @@ test('consecutive Hermes message IDs live-stream the full text and clear it at t
   await until('next turn starts a fresh stream', () => deltas().at(-1) === 'streaming')
   await call('session.interrupt', params)
 })
+
+test('tool_call_update preserves intermediate state, handles nullish/direct content, and avoids quoted empty output', async (t) => {
+  const { cwd, storage, call } = await setup(t)
+  const updates = [
+    sessionText('user_message_chunk', 'run tools'),
+    { sessionUpdate: 'tool_call', toolCallId: 'silent-1', kind: 'execute', rawInput: { command: 'true' } },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'silent-1', status: 'completed' },
+    { sessionUpdate: 'tool_call', toolCallId: 'stream-2', kind: 'execute', rawInput: {} },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'stream-2',
+      status: 'in_progress',
+      rawInput: { command: 'printf streamed' },
+      content: [null, { type: 'text', text: 'direct line' }, { content: { type: 'text', text: 'nested line' } }],
+    },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'stream-2', status: 'completed', content: [] },
+    { sessionUpdate: 'tool_call', toolCallId: 'raw-3', kind: 'execute', rawInput: { command: 'fail-cmd' } },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'raw-3',
+      status: 'in_progress',
+      rawOutput: { output: 'stderr summary', exitCode: 1 },
+    },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'raw-3', status: 'failed', rawOutput: null },
+  ]
+  const session = await seedSession(storage, cwd, {}, updates)
+  const { items } = await call('session.items', session)
+  assert.equal(items[1].kind, 'tool_use')
+  assert.equal(items[2].kind, 'tool_result')
+  assert.equal(items[2].text, '')
+  assert.equal(items[2].is_error, false)
+
+  assert.deepEqual(items[3].tool_input, { command: 'printf streamed' })
+  assert.equal(items[4].text, 'direct line\nnested line')
+  assert.equal(items[4].is_error, false)
+
+  assert.equal(items[6].text, 'stderr summary')
+  assert.equal(items[6].is_error, true)
+})
