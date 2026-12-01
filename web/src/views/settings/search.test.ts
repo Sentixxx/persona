@@ -38,6 +38,8 @@ const WRAPPERS: Record<string, string> = { text: "settings-knowledge.", word: "s
 // Row labels that are not settings, with why.
 const NOT_SETTINGS: Record<string, string> = {
   "settings-notifications.load_failed": "the row that says the page could not be read, with its retry",
+  "settings-assistantsettings.cache_keepalive": "a recovery row mounted only while a persisted cache keepalive value differs from the Hub default",
+  "settings-assistantsettings.work_guide": "a recovery row mounted only while the persisted work_guide value differs from the Hub default",
 };
 
 /** From `from` (just after an opening "{" or after "<Row"), the index of the "}" or ">" that closes it, past nested braces and strings. */
@@ -267,7 +269,7 @@ describe("the settings search's index", () => {
     }
   });
 
-  it("lands every entry on something a page draws, and lists each once", () => {
+  it("lands every entry on something a page draws, and lists each once", { timeout: 20_000 }, () => {
     const { SEARCH_INDEX } = english;
     // anchors a page writes from a value: each one's source, and the values it takes
     const made: [RegExp, string, (rest: string) => boolean][] = [

@@ -225,5 +225,10 @@
   "orchestration_policy_hint": "安全・承認ガードレールを維持したまま細かい手順を原則へ簡素化し、完了後に未着手タスクを提示します。高性能モデル向けです。",
   "orchestration_policy_guided": "ガイド付き（既定）",
   "orchestration_policy_model_led": "原則ベース",
-  "orchestration_policy_unconfirmed": "タスク編成スタイルの設定を確認できませんでした。再読み込みして再試行してください。"
+  "orchestration_policy_unconfirmed": "タスク編成スタイルの設定を確認できませんでした。再読み込みして再試行してください。",
+  "cache_keepalive": "待機中の会話を準備する",
+  "cache_keepalive_current": "{state}・{minutes} 分ごと・最大 {max} 回の更新",
+  "work_guide": "仕事用スキルとMCPツールのオンデマンド読込",
+  "restore_default": "既定値に戻す",
+  "restore_unconfirmed": "アシスタントの既定設定を確認できませんでした。再読み込みしてからもう一度お試しください。"
 }

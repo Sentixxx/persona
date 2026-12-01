@@ -227,5 +227,10 @@
   "orchestration_policy_hint": "Model-led keeps safety and approval guardrails, replaces step-by-step workflow rules with concise principles, and shows unstarted backlog after task closeout. Best with flagship models.",
   "orchestration_policy_guided": "Guided (default)",
   "orchestration_policy_model_led": "Model-led",
-  "orchestration_policy_unconfirmed": "The assistant did not confirm the task orchestration policy. Reload before trying again."
+  "orchestration_policy_unconfirmed": "The assistant did not confirm the task orchestration policy. Reload before trying again.",
+  "cache_keepalive": "Keep idle chats ready",
+  "cache_keepalive_current": "{state} · every {minutes} min · at most {max} refreshes",
+  "work_guide": "On-demand work skill and MCP tools",
+  "restore_default": "Restore default",
+  "restore_unconfirmed": "The default assistant setting was not confirmed. Reload before trying again."
 }

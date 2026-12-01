@@ -225,5 +225,10 @@
   "orchestration_policy_hint": "「原则优先」保留所有安全与审批护栏，将细碎流程规则收敛为简洁原则，并在任务结单后提示剩余待办，适合主力强模型。",
   "orchestration_policy_guided": "标准引导（默认）",
   "orchestration_policy_model_led": "原则优先",
-  "orchestration_policy_unconfirmed": "助手未能确认任务编排方式设置，请重新加载后再试。"
+  "orchestration_policy_unconfirmed": "助手未能确认任务编排方式设置，请重新加载后再试。",
+  "cache_keepalive": "保持空闲对话就绪",
+  "cache_keepalive_current": "{state} · 每 {minutes} 分钟 · 最多刷新 {max} 次",
+  "work_guide": "按需加载工作技能与 MCP 工具",
+  "restore_default": "恢复默认",
+  "restore_unconfirmed": "助手的默认设置未能确认，请重新加载后再试。"
 }
