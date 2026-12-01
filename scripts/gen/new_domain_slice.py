@@ -282,9 +282,44 @@ class Slice:
         if self.decider:
             taken |= {"Command", "Event", "EventVisitor", "Decided", "DecidedVisitor"}
             taken |= {"Closed", "Events"}  # a field named closed or events would clash with the entity's or Decided's
+            if self.adapter:
+                taken.add("ClosedAt")
         clash = sorted(taken & set(self.names))
         if clash:
             raise Refused(f"{', '.join(clash)}: the scaffold declares that name itself; name the type otherwise")
+        if self.decider and lower_camel(self.entity) in GO_KEYWORDS:
+            raise Refused(f"--entity {self.entity}: its field {lower_camel(self.entity)} is a Go keyword; name the "
+                          "entity otherwise")
+        seen = {}
+        for v in self.values:
+            if not v.simple:
+                continue
+            if v.field in GO_KEYWORDS:
+                raise Refused(f"--value {v.name}: its field {v.field} is a Go keyword; name the type otherwise")
+            if v.field in seen:
+                raise Refused(f"{seen[v.field]} and {v.name} both name their field {v.field}; name one otherwise")
+            seen[v.field] = v.name
+        for c in self.closed:
+            if c.plain and c.field in GO_KEYWORDS:
+                raise Refused(f"--closed {c.name}: its field {c.field} is a Go keyword; name the type otherwise")
+            for _, pname, ptype in c.cases:
+                if ptype and pname in GO_KEYWORDS:
+                    raise Refused(f"--closed {c.name}: {pname} is a Go keyword; name the payload otherwise")
+        if self.entity:
+            reserved = {"id", "known", "wrongParts"} | ({"closed"} if self.decider else set())
+            part_fields = {}
+            recorder_fields = {"record", "prev"} if self.decider else {"record"}
+            for p in self.parts:
+                if p.field in reserved:
+                    raise Refused(f"{p.name}: its field {p.field} clashes with {self.entity}.{p.field}; name the type "
+                                  "otherwise")
+                if p.field in part_fields:
+                    raise Refused(f"{part_fields[p.field]} and {p.name} both name their field {p.field}; name one "
+                                  "otherwise")
+                part_fields[p.field] = p.name
+                if self.adapter and isinstance(p, Closed) and lower_camel(p.name) in recorder_fields:
+                    raise Refused(f"{p.name}: its visitor field {lower_camel(p.name)} clashes with recorder."
+                                  f"{lower_camel(p.name)}; name the type otherwise")
 
     def value(self, spec, zero_is):
         name, _, kind = spec.partition("=")
@@ -299,6 +334,8 @@ class Slice:
             part, _, t = item.partition(":")
             if not re.fullmatch(r"[a-z][A-Za-z0-9]*", part) or not t:
                 raise Refused(f"--value {spec}: parts are part:Type, part a lowerCamel name (opens:instant.Instant)")
+            if part in GO_KEYWORDS:
+                raise Refused(f"--value {spec}: {part} is a Go keyword; name the part otherwise")
             parts.append((part, t))
         if not parts or len(parts) > 4 or len({p for p, _ in parts}) != len(parts):
             raise Refused(f"--value {spec}: one to four parts with distinct names (a function takes four at most)")

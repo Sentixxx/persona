@@ -146,6 +146,18 @@ class GenerateTests(unittest.TestCase):
             ("--value", "Pair=left:Pair"): "its parts hold Pair again",
             ("--value", "A=left:B", "--value", "B=right:A"): "its parts hold",
             ("--value", "Known=string", "--entity", "Box", "--id", "BoxID"): "the scaffold declares that name itself",
+            ("--value", "KnownID=string", "--entity", "Box", "--id", "BoxID"): "clashes with Box.known",
+            ("--value", "ClosedID=string", "--entity", "Box", "--id", "BoxID", "--decider"): "clashes with Box.closed",
+            ("--value", "ID=string", "--entity", "Box", "--id", "BoxID"): "clashes with Box.id",
+            ("--value", "ClosedAt=string", "--entity", "Box", "--id", "BoxID", "--decider", "--adapter"):
+                "the scaffold declares that name itself",
+            ("--value", "SpaceID=string", "--value", "Space=string"): "both name their field space",
+            ("--value", "TaskID=string", "--closed", "Task=open,done", "--entity", "Box", "--id", "BoxID"):
+                "both name their field task",
+            ("--value", "Type=string"): "is a Go keyword",
+            ("--value", "TypeID=string"): "is a Go keyword",
+            ("--closed", "Select=a,b"): "is a Go keyword",
+            ("--value", "Title=string", "--value", "Pair=type:Title"): "is a Go keyword",
             ("--value", "Tag=string", "--value", "Pair=tag:Tag", "--entity", "Box", "--id", "BoxID"):
                 "holds only its id, which makes it a value",
         }
