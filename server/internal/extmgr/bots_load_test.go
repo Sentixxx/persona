@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,8 +72,11 @@ type botLoadWorld struct {
 	routes http.Handler
 	token  string
 	now    time.Time
-	ctx    context.Context
-	cancel context.CancelFunc
+	// recoveryNow is the Lark CLI recovery cooldown's clock (UnixNano), w.now's twin: that cooldown is read without
+	// bots.mu, so it cannot share w.now.
+	recoveryNow atomic.Int64
+	ctx         context.Context
+	cancel      context.CancelFunc
 }
 
 func newBotLoadWorld(t *testing.T, outage bool, saved bool) *botLoadWorld {
@@ -83,6 +87,8 @@ func newBotLoadWorld(t *testing.T, outage bool, saved bool) *botLoadWorld {
 	h := New(Options{Dir: dir, Config: &Config{Token: "synthetic-load-token", PublicURL: "http://hub.example", dir: dir}, Store: st})
 	w := &botLoadWorld{h: h, store: st, now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	h.bots.now = func() time.Time { return w.now }
+	w.recoveryNow.Store(w.now.UnixNano())
+	h.larkCLIRecovery.now = func() time.Time { return time.Unix(0, w.recoveryNow.Load()) }
 	if saved {
 		api := newFakeOpenAPI(t)
 		w.api = api
@@ -114,6 +120,7 @@ func (w *botLoadWorld) advance() {
 	w.h.bots.mu.Lock()
 	defer w.h.bots.mu.Unlock()
 	w.now = w.now.Add(botSettingsRetry)
+	w.recoveryNow.Add(int64(botSettingsRetry))
 }
 
 func (w *botLoadWorld) status() (assistantwire.FeishuStatus, error) {

@@ -88,6 +88,11 @@ exec "$LARKCLI_RECOVERY_REAL" "$@"
 	w.h.botAPI()
 	count := func() int { raw, _ := os.ReadFile(attempts); return strings.Count(string(raw), "attempt") }
 	eventually(t, 2*time.Second, "first managed profile sync failure", func() bool { return count() == 1 })
+	// The failed refresh records its cooldown before it lets go of the refresh lock; then the cooldown has passed
+	// (#19484: on the wall clock that took 5 of this test's 8 seconds).
+	w.h.larkCLIRefreshMu.Lock()
+	w.h.larkCLIRefreshMu.Unlock() //nolint:staticcheck // an empty critical section: wait for the failed refresh to end
+	w.advance()
 	if err := os.WriteFile(allow, []byte("synthetic recovery"), 0600); err != nil {
 		t.Fatal(err)
 	}
