@@ -334,8 +334,14 @@ def declared(language, text, names):
 
 # core's opaque agentref (server/internal/agentref) declares MachineID, SessionID and InteractionID on purpose: they are
 # not copies of the contract IDs but their opaque counterparts, which an adapter converts once (typed core plan 2.3).
+# The Conversation Topics domain (server/internal/assistant/conversationtopics) follows the same value-object rule:
+# ConversationID/MachineID/TodoID are parsed and validated inside the domain (outcome.Of, private struct fields) and
+# leave through Wire()/the adapter as plain strings; they are not the generated wireids contract types.
 # Exempt only that package's files and only those names; any other Go file declaring them still fails.
-OPAQUE_COUNTERPARTS = (("go", "/internal/agentref/", {"MachineID", "SessionID", "InteractionID"}),)
+OPAQUE_COUNTERPARTS = (
+    ("go", "/internal/agentref/", {"MachineID", "SessionID", "InteractionID"}),
+    ("go", "/internal/assistant/conversationtopics/", {"ConversationID", "MachineID", "TodoID"}),
+)
 
 
 def hand_copies(schemas, read, tracked):
@@ -531,6 +537,25 @@ class WireSchema(unittest.TestCase):
         }
         self.assertEqual(hand_copies(schemas, files.__getitem__, sorted(files)), [
             ("server/internal/agentref/other.go", "TodoID"), ("server/internal/other/ref.go", "SessionID")])
+
+    def test_conversationtopics_exemption_is_narrow(self):
+        schemas = {"ids.schema.json": {"x-out": {"go": "server/internal/wireids/ids_gen.go"},
+                                       "$defs": {"ConversationID": {}, "MachineID": {}, "TodoID": {}, "SessionID": {}}}}
+        files = {
+            # The domain's parsed value objects are the documented opaque counterparts.
+            "server/internal/assistant/conversationtopics/values.go":
+                "type ConversationID struct{ conversation string }\ntype MachineID struct{ machine string }\ntype TodoID struct{ todo string }\n",
+            # The adapter subpackage is the same domain's conversion layer and stays under the exempt tree.
+            "server/internal/assistant/conversationtopics/conversationtopicsadapt/adapt.go":
+                "type ConversationID string\n",
+            # Another package declaring the same wire name is still a copy.
+            "server/internal/assistant/other/values.go": "type ConversationID string\n",
+            # A name the exemption does not list stays flagged even inside the package.
+            "server/internal/assistant/conversationtopics/other.go": "type SessionID string\n",
+        }
+        self.assertEqual(hand_copies(schemas, files.__getitem__, sorted(files)), [
+            ("server/internal/assistant/conversationtopics/other.go", "SessionID"),
+            ("server/internal/assistant/other/values.go", "ConversationID")])
 
     def test_empty_strings_are_samples(self):
         # "" is a value, not an absent field: a generated type must write it back (Go omitempty would not).
