@@ -538,7 +538,7 @@ func TestNetDialRefusals(t *testing.T) {
 		h := newNetTestHarness(t,
 			[]MachineConfig{
 				{ID: "a", Name: "Alpha", Kind: "ssh"},
-				{ID: "w", Name: "Workbox", Kind: "ssh", Trust: "work"},
+				{ID: "w", Name: "Workstation", Kind: "ssh", Trust: "work"},
 			},
 			map[string]*netFakeNode{"a": a, "w": w},
 		)
@@ -1149,7 +1149,7 @@ func TestNetLiveCuts(t *testing.T) {
 		cfgs := []MachineConfig{
 			{ID: "a", Name: "Alpha", Kind: "ssh"},
 			{ID: "b", Name: "Beta", Kind: "ssh", Trust: "work"},
-			{ID: "w", Name: "Workbox", Kind: "ssh", Trust: "work"},
+			{ID: "w", Name: "Workstation", Kind: "ssh", Trust: "work"},
 		}
 		h := newNetTestHarness(t, cfgs, map[string]*netFakeNode{"a": a, "b": b, "w": w})
 		toWork, bStreamID := openTunnel(t, a, b, "net-na-w1", 22)
@@ -1359,7 +1359,7 @@ func TestNetList(t *testing.T) {
 			{ID: "a", Name: "Alpha", Kind: "ssh"},
 			{ID: "c", Name: "Gamma", Kind: "ssh"},
 			{ID: "b", Name: "Beta", Kind: "ssh"},
-			{ID: "w", Name: "Workbox", Kind: "ssh", Trust: "work"},
+			{ID: "w", Name: "Workstation", Kind: "ssh", Trust: "work"},
 			{ID: "p", Name: "Pending", Kind: "ssh"},
 			{ID: "a-twin", Name: "AlphaTwin", Kind: "ssh"},
 		},
