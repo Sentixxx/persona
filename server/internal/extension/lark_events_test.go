@@ -49,7 +49,7 @@ func TestLarkMessagesEventSubscribersNeedExplicitScope(t *testing.T) {
 		r.mu.Unlock()
 	}
 
-	if EventScopes["lark.messages"] != ScopeLarkMessagesRead {
+	if !slices.Equal(EventScopes["lark.messages"], []string{ScopeLarkMessagesRead}) {
 		t.Fatalf("EventScopes[lark.messages] = %q, want %q", EventScopes["lark.messages"], ScopeLarkMessagesRead)
 	}
 	if InEveryScope(ScopeLarkMessagesRead) {

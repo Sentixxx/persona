@@ -131,6 +131,9 @@ func (ps *extensions) detail(ctx context.Context, p *extension.Extension) Extens
 		}
 		d.PackOn = ps.packMembersOn(p)
 	}
+	if implied := ps.impliedEvents(p); len(implied) > 0 { // revocable: DELETE …/-/implied-events (event_scope_grants.go)
+		d.Permissions = append(d.Permissions, extension.ImpliedEventsLine(l, implied))
+	}
 	if d.Permissions == nil {
 		d.Permissions = []extension.PermissionLine{}
 	}
@@ -317,6 +320,7 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		}
 	}
 	h.authRoutes(api, full)
+	h.eventGrantRoutes(api, full)
 	h.assistantDataRoutes(api, full)
 	// Installing, upgrading and removing run or delete code on this machine: the master token over loopback only.
 	owner := func(f http.HandlerFunc) http.HandlerFunc {

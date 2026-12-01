@@ -72,3 +72,15 @@ func (r *Registry) adoptDormant(ctx context.Context, held Record, pv *Preview, m
 	row.NewInstallation = false
 	return r.guardHandoff(ctx, orphan, row)
 }
+
+// DormantKeys are the storage keys of the rows Load set aside: still installed, though not listed.
+func (r *Registry) DormantKeys() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, 0, len(r.dormant))
+	for _, row := range r.dormant {
+		out = append(out, row.StorageKey())
+	}
+	slices.Sort(out)
+	return out
+}

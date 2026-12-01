@@ -287,6 +287,7 @@ func (ps *extensions) forgetSandbox(ctx context.Context, id string) {
 		}
 	}
 	ps.forgetOwnerHosts(ctx, id)
+	ps.forgetEventGrants(ctx, id)
 }
 
 // saveSandboxes writes the owner's choices as they are now. The copy is taken after the previous write, under the

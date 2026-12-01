@@ -456,6 +456,14 @@ func (m *Manifest) Lint() []string {
 	if m.Permissions.FullHub() {
 		out = append(out, i18n.T(i18n.En, "extension-status.legacy_full_token"))
 	}
+	// A subscription whose scope the manifest does not ask for is told nothing (EventScopes): said, never refused, so
+	// an older package still parses (#19435).
+	for _, topic := range m.Topics() {
+		if anyOf := EventScopes[topic]; !m.Permissions.HasAnyScope(anyOf) {
+			out = append(out, i18n.T(i18n.En, "extension-status.event_scope_missing",
+				i18n.Args{"topic": topic, "scopes": strings.Join(anyOf, " or ")}))
+		}
+	}
 	if s, err := ParseSchema(m.Configuration); err == nil && s != nil {
 		for _, f := range s.Fields {
 			if looksSecret(f.Name) {

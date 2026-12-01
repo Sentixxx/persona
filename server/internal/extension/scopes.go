@@ -48,10 +48,11 @@ const (
 	ScopeAssistantEvents         = extwire.ScopeAssistantEvents
 	ScopeLarkMessagesRead        = extwire.ScopeLarkMessagesRead
 	ScopeHealthArchiveRead       = extwire.ScopeHealthArchiveRead
+	ScopeAgentsAttention         = extwire.ScopeAgentsAttention
 )
 
 // HubScopes are the scopes, in the order the install screen lists them.
-var HubScopes = []string{ScopeKBRead, ScopeKBWrite, ScopeKBImportStatus, ScopeSentRead, ScopeInboxRead, ScopeInboxWrite, ScopeAgentsRead, ScopeAgentsControl,
+var HubScopes = []string{ScopeKBRead, ScopeKBWrite, ScopeKBImportStatus, ScopeSentRead, ScopeInboxRead, ScopeInboxWrite, ScopeAgentsRead, ScopeAgentsAttention, ScopeAgentsControl,
 	ScopeAgentsArchiveIdle, ScopeAgentsPermissionMode, ScopeMachinesRead, ScopeMachinesPair, ScopeBrowserRun, ScopeNotify, ScopePushGrading, ScopeAssistantAsk, ScopeSpaces, ScopeAssistantRead, ScopeAssistantMemoryRead, ScopeAssistantEntriesRead,
 	ScopeTodosRead, ScopeTodosWrite, ScopeTasksSchedule, ScopeDecisionsRaise, ScopeBotsFeishuIdentity, ScopeBotsFeishuHandoff, ScopeLeadersRead, ScopeLeadersWrite, ScopeAssistantDispatchPolicy, ScopeAssistantStartDefaults, ScopeDispatchGuard, ScopeModels,
 	ScopeTranscription, ScopeMarketRefreshOwn, ScopeAssistantEvents, ScopeLarkMessagesRead, ScopeHealthArchiveRead}
@@ -69,7 +70,8 @@ var HubScopes = []string{ScopeKBRead, ScopeKBWrite, ScopeKBImportStatus, ScopeSe
 // lark.messages.read (which receives newly synced Lark message metadata events), and
 // bots.feishu.handoff (which makes the bot write in a group and can interrupt the owner), and
 // health.archive.read (which reads the owner's Apple Health records).
-// bots.feishu.identity stays in every scope: it names the bot and holds no secret.
+// bots.feishu.identity stays in every scope: it names the bot and holds no secret. agents.attention stays too: it is
+// event-only (opens no route) and tells less than agents.read, which every scope has.
 func InEveryScope(s string) bool {
 	return s != ScopeKBImportStatus && s != ScopeAgentsArchiveIdle && s != ScopeAgentsPermissionMode && s != ScopePushGrading && s != ScopeAssistantStartDefaults && s != ScopeDecisionsRaise && s != ScopeDispatchGuard && s != ScopeMachinesPair && s != ScopeBrowserRun && s != ScopeMarketRefreshOwn && s != ScopeSpaces && s != ScopeTasksSchedule && s != ScopeLarkMessagesRead && s != ScopeBotsFeishuHandoff && s != ScopeHealthArchiveRead
 }
@@ -87,6 +89,7 @@ var scopeTitles = map[string]string{
 	ScopeInboxRead:               "scope_inbox_read",
 	ScopeInboxWrite:              "scope_inbox_write",
 	ScopeAgentsRead:              "scope_agents_read",
+	ScopeAgentsAttention:         "scope_agents_attention",
 	ScopeAgentsControl:           "scope_agents_control",
 	ScopeAgentsArchiveIdle:       "scope_agents_archive_idle",
 	ScopeAgentsPermissionMode:    "scope_agents_permission_mode",

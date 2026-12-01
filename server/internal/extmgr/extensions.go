@@ -275,6 +275,9 @@ type extensions struct {
 	nodes extensionNodes
 	// sandboxes are the owner's sandbox choices and the egress proxy (extension_sandbox.go).
 	sandboxes extensionSandboxes
+	// eventGrants are the implied event grants of the extensions installed before their topics needed a scope
+	// (event_scope_grants.go).
+	eventGrants extensionEventGrants
 	// sentLimit is the rate limit of the extensions' sent.record calls (sent_ledger.go).
 	sentLimit sentLimiter
 	// eventLimit is the rate limit of the extensions' assistant.event calls (extension_assistant_event.go).
@@ -615,16 +618,18 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	for _, m := range modapi.ExtensionModules() {
 		reg.HoldModule(string(m.ID), !h.modules().On(string(m.ID)))
 	}
-	if err := reg.Load(ctx); err != nil {
-		h.logf("plugins: %v", err)
+	loadErr := reg.Load(ctx)
+	if loadErr != nil {
+		h.logf("plugins: %v", loadErr)
 	}
 	h.fixMachineSettings(ctx, reg) // machine names typed into settings become ids (extension_machines.go)
 	reg.OnChange = ps.changed
 	ps.mu.Lock()
 	ps.reg = reg
 	ps.mu.Unlock()
-	go ps.refreshLeaseReadiness(ctx) // the plugins' lease round answers from memory from the start (#18578)
-	ps.loadSandboxes(ctx)            // before any of them starts (extension_sandbox.go)
+	go ps.refreshLeaseReadiness(ctx)        // the plugins' lease round answers from memory from the start (#18578)
+	ps.loadSandboxes(ctx)                   // before any of them starts (extension_sandbox.go)
+	ps.loadEventGrants(ctx, loadErr == nil) // the same: what an older install keeps hearing (event_scope_grants.go)
 	for _, p := range reg.DependencyOrder() {
 		if len(p.Manifest.Items("connectors")) > 0 {
 			ps.apply(ctx, p.Record.ID)
@@ -678,6 +683,7 @@ func (ps *extensions) changed(c extension.Change) {
 	if c.Kind == "config" {
 		ps.settingsMoved(c.ID) // before the restart: the old address is refused from now on
 	}
+	ps.eventGrantsChanged(ctx, c) // a revision of its own is never granted events by implication (event_scope_grants.go)
 	if c.Old != nil && c.Old.Record.ID != c.ID {
 		// Retire the old public identity synchronously before opening the same data slot.
 		// This is not an uninstall: connector data and upgrade preferences survive.

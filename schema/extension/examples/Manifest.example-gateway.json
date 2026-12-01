@@ -78,6 +78,9 @@
     ]
   },
   "permissions": {
+    "hub": [
+      "agents.attention"
+    ],
     "launcher_keys": true
   }
 }

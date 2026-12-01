@@ -14,6 +14,7 @@
   "unknown_point": "contributes.{name}：这台 hub 没有这个扩展点（需要新版 hub？），不会生效",
   "legacy_full_token": "permissions.hub_api 是旧方式：会取得 hub 的完整 token，请在 permissions.hub 下只申请需要的权限",
   "plaintext_secret": "configuration.{name} 看起来是密钥：会以明文存储和显示，请改在 secrets 下声明",
+  "event_scope_missing": "contributes.events：{topic} 需要在 permissions.hub 下申请 {scopes}；没有申请的新安装或更新收不到它",
   "missing_secret": "密钥「{title}」",
   "missing_config": "配置（{err}）",
   "dep_install": "先装扩展「{name}」",

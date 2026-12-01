@@ -6,7 +6,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/extension"
 )
 
 // todo.changed and todo.decision: the assistant tells of its todos (assistant/todo_events.go); the subscribers granted
@@ -41,7 +40,7 @@ func (ps *extensions) todoWanted(topic string) bool {
 	if ps == nil {
 		return false
 	}
-	return ps.reg == nil || len(ps.reg.EventSubscribers(topic, extension.EventScopes[topic])) > 0
+	return ps.reg == nil || len(ps.eventSubscribers(topic)) > 0
 }
 
 // changedNotice is a todo.changed with exactly the typed event's fields.

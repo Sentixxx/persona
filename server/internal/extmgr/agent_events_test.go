@@ -39,6 +39,7 @@ func TestAgentChangedReachesOnlyAuthorizedExtensions(t *testing.T) {
 			var permissions map[string]any
 			_ = json.Unmarshal([]byte(tc.permissions), &permissions)
 			permissions["launcher_keys"] = true
+			permissions = withAttention(permissions) // the agent.finished sentinel
 			manifest["permissions"] = permissions
 			manifest["contributes"].(map[string]any)["events"] = []any{map[string]any{"id": "agents", "subscribe": tc.subscribe}}
 			raw, _ = json.Marshal(manifest)
@@ -75,4 +76,15 @@ func TestAgentChangedReachesOnlyAuthorizedExtensions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withAttention adds agents.attention to a test manifest's permissions, so the agent.finished sentinel reaches it
+// (#19435); a legacy full-hub grant has it already and is left as it is.
+func withAttention(permissions map[string]any) map[string]any {
+	if full, _ := permissions["hub_api"].(bool); full && permissions["hub"] == nil {
+		return permissions
+	}
+	hub, _ := permissions["hub"].([]any)
+	permissions["hub"] = append(hub, extension.ScopeAgentsAttention)
+	return permissions
 }

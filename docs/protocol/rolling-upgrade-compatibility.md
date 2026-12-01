@@ -380,6 +380,18 @@ reads each binding's alias as the name of its runtime or direct API, its Base UR
 and a bare name as `{protocol}`, and never writes `bindings` again. Older computers and `personad launch <alias>` keep
 seeing one managed launcher per runtime and direct API (the channel's `aliases`, read-only), named as before.
 
+### Extension event scopes (#19435)
+
+`agent.needs_you` and `agent.finished` now need `agents.attention` or `agents.read`, and `inbox.changed` needs
+`inbox.read` (`extension.EventScopes`, docs/extensions/extensions.md "Events that gained a scope").
+
+| Combination | Behavior |
+| --- | --- |
+| New extension declaring `agents.attention`, older hub/manager | The older hub never sees the scope: it relays extension routes and `extensions.emit` without reading permissions, and tokens carry it as an inert name. An older manager's closed scope vocabulary refuses a package naming it, and after a manager rollback an extension installed with it shows the manifest problem until rolled forward, as with every scope added before. A package that must install on older managers too declares `agents.read`, which every manager knows and which covers both events. An older manager tells every subscriber regardless of scopes. |
+| Older extension (no scope declared), new manager | Installed or updated by a manager without this change: the next start that loads every row records an implied grant of the topics it subscribed to for that install and version (setting `extension_event_scope_grants`, audit `event_scope_implied`), so it keeps hearing them until the owner revokes them. Installed or updated by this manager: told nothing until it declares a scope; the manifest check warns, and an update ends an implied grant the version before held (audit `event_scope_implied_ended`). |
+| New manager rolled back to an older one, then forward | The older manager ignores the setting and tells every subscriber as before. Rolled forward again, revisions the new manager already checked or wrote keep their grants and revocations; one the older manager installed or updated meanwhile was never checked, so it is checked then and granted what it subscribed to without a scope (except a topic revoked from that install). |
+| Older client, new hub | The implied grant is one more permission line (`key: implied_events`) in the extension's detail, drawn like the others; revoking it is the new `DELETE /api/v1/extensions/{id}/-/implied-events`, which no client calls yet; the line's text points to switching the events contribution off, which every client already offers and which stops delivery. |
+
 ### The spec as the execution identity
 
 A pick, a tier candidate, a switch request and a logical segment keep the spec (runtime, channel, canonical model,

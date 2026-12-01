@@ -36,6 +36,7 @@ func TestKBEventsReachOnlyAuthorizedExtensions(t *testing.T) {
 			var permissions map[string]any
 			_ = json.Unmarshal([]byte(tc.permissions), &permissions)
 			permissions["launcher_keys"] = true
+			permissions = withAttention(permissions) // the agent.finished sentinel
 			manifest["permissions"] = permissions
 			manifest["contributes"].(map[string]any)["events"] = []any{map[string]any{"id": "kb", "subscribe": []string{"kb.changed", "kb.forgotten", "agent.finished"}}}
 			raw, _ = json.Marshal(manifest)
@@ -65,7 +66,7 @@ func TestKBEventsReachOnlyAuthorizedExtensions(t *testing.T) {
 				if err := h.extensions.reg.SetContribution(context.Background(), "example-ui", "events", "kb", false, "test"); err != nil {
 					t.Fatal(err)
 				}
-				if ids := h.extensions.reg.EventSubscribers("kb.changed", extension.ScopeKBRead); len(ids) != 0 {
+				if ids := h.extensions.reg.EventSubscribers("kb.changed", []string{extension.ScopeKBRead}); len(ids) != 0 {
 					t.Fatalf("disabled contribution still receives KB: %v", ids)
 				}
 				if err := h.extensions.reg.SetContribution(context.Background(), "example-ui", "events", "kb", true, "test"); err != nil {
@@ -74,7 +75,7 @@ func TestKBEventsReachOnlyAuthorizedExtensions(t *testing.T) {
 				if err := h.extensions.reg.SetEnabled(context.Background(), "example-ui", false, "test"); err != nil {
 					t.Fatal(err)
 				}
-				if ids := h.extensions.reg.EventSubscribers("kb.forgotten", extension.ScopeKBRead); len(ids) != 0 {
+				if ids := h.extensions.reg.EventSubscribers("kb.forgotten", []string{extension.ScopeKBRead}); len(ids) != 0 {
 					t.Fatalf("disabled extension still receives KB: %v", ids)
 				}
 			} else {

@@ -14,6 +14,7 @@
   "unknown_point": "contributes.{name}: this hub has no such extension point (a newer hub's?); it does not take effect",
   "legacy_full_token": "permissions.hub_api is the old way: it gets the hub's full token; ask for the scopes it uses under permissions.hub",
   "plaintext_secret": "configuration.{name} looks like a secret: it is stored and shown in plain text; declare it under secrets",
+  "event_scope_missing": "contributes.events: {topic} needs {scopes} under permissions.hub; a new install or an update without one is not told it",
   "missing_secret": "Secret “{title}”",
   "missing_config": "Configuration ({err})",
   "dep_install": "Install extension “{name}” first",

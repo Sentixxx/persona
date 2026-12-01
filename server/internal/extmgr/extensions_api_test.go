@@ -59,15 +59,26 @@ func serveConnectorExtensionForTest() {
 // extensionStore is a hub store that keeps plugins too (the database's tables, in memory).
 type extensionStore struct {
 	*keepStore
-	mu         sync.Mutex
-	rows       map[string]extension.Record
-	secrets    map[string]map[string]string
-	audit      []string
-	auditRows  []storeAudit // the same rows, with their details
-	markets    map[string]extension.MarketRecord
-	failDelete string // only this extension's delete fails
-	failPut    bool   // every PutExtension fails (a database that cannot be written)
-	failPutID  string // a selected member or main record fails before its write
+	mu          sync.Mutex
+	rows        map[string]extension.Record
+	secrets     map[string]map[string]string
+	audit       []string
+	auditRows   []storeAudit // the same rows, with their details
+	markets     map[string]extension.MarketRecord
+	failDelete  string // only this extension's delete fails
+	failPut     bool   // every PutExtension fails (a database that cannot be written)
+	failPutID   string // a selected member or main record fails before its write
+	failSetting string // PutSetting of this key fails (a database that cannot be written for a while)
+}
+
+func (s *extensionStore) PutSetting(ctx context.Context, key string, v any) error {
+	s.mu.Lock()
+	fail := s.failSetting != "" && s.failSetting == key
+	s.mu.Unlock()
+	if fail {
+		return errors.New("settings cannot be written")
+	}
+	return s.keepStore.PutSetting(ctx, key, v)
 }
 
 func (s *extensionStore) Extensions(context.Context) ([]extension.Record, error) {

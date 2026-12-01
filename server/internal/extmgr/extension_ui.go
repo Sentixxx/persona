@@ -785,7 +785,7 @@ func (ps *extensions) emit(topic string, payload map[string]any) {
 	if ps == nil {
 		return
 	}
-	for _, id := range ps.reg.EventSubscribers(topic, extension.EventScopes[topic]) {
+	for _, id := range ps.eventSubscribers(topic) {
 		if hp := ps.get(id); hp != nil && hp.proc != nil {
 			_ = hp.proc.Notify("event."+topic, payload)
 		}

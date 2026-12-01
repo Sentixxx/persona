@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"time"
 )
@@ -34,7 +33,7 @@ func (ps *extensions) emitPersonalEntries(payload map[string]any) {
 		}
 		local = err == nil && json.Unmarshal(raw, &p) == nil && p.OK && owner != "" && p.Machine == owner
 	}
-	for _, id := range ps.reg.EventSubscribers(assistantwire.EventAssistantEntriesChanged, extension.ScopeAssistantEntriesRead) {
+	for _, id := range ps.eventSubscribers(assistantwire.EventAssistantEntriesChanged) {
 		allowed, personal := ps.h.EntriesReadAccess(id)
 		if !allowed || !personal && !local {
 			continue

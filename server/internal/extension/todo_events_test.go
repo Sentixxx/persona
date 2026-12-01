@@ -3,6 +3,7 @@ package extension
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,7 +48,7 @@ func TestTodoEventSubscribersNeedTheGrantedScope(t *testing.T) {
 			t.Errorf("%s: told %v, want %v", topic, got, want)
 		}
 	}
-	if EventScopes["todo.changed"] != ScopeTodosRead || EventScopes["todo.decision"] != ScopeTodosRead {
+	if !slices.Equal(EventScopes["todo.changed"], []string{ScopeTodosRead}) || !slices.Equal(EventScopes["todo.decision"], []string{ScopeTodosRead}) {
 		t.Fatalf("the scope of the to-do events: %v", EventScopes)
 	}
 	for topic := range EventScopes {
@@ -91,24 +92,24 @@ func TestTodoEventTopicsAreDeclaredAndRequireConsent(t *testing.T) {
 	}
 }
 
-// Every event topic has its scope settled here, in so many words: a topic that needs none says "". An event added to
-// EventTopics without a line here, or without the scope it needs in EventScopes, fails, rather than going to every
-// subscriber unchecked.
+// Every event topic has its scopes settled here, in so many words, any one of them enough: a topic that needs none
+// says nil. An event added to EventTopics without a line here, or without the scopes it needs in EventScopes, fails,
+// rather than going to every subscriber unchecked. Since #19435 every topic needs one.
 func TestEveryEventTopicHasItsScopeSettled(t *testing.T) {
-	want := map[string]string{
-		"assistant.entries.changed": ScopeAssistantEntriesRead,
-		"kb.changed":                ScopeKBRead,
-		"kb.forgotten":              ScopeKBRead,
-		"todo.changed":              ScopeTodosRead,
-		"todo.decision":             ScopeTodosRead,
-		"leader.changed":            ScopeLeadersRead,
-		"leader.report":             ScopeLeadersRead,
-		"placement.pending":         ScopeTasksSchedule,
-		"lark.messages":             ScopeLarkMessagesRead,
-		"inbox.changed":             "",
-		"agent.needs_you":           "",
-		"agent.finished":            "",
-		"agent.changed":             ScopeAgentsRead,
+	want := map[string][]string{
+		"assistant.entries.changed": {ScopeAssistantEntriesRead},
+		"kb.changed":                {ScopeKBRead},
+		"kb.forgotten":              {ScopeKBRead},
+		"todo.changed":              {ScopeTodosRead},
+		"todo.decision":             {ScopeTodosRead},
+		"leader.changed":            {ScopeLeadersRead},
+		"leader.report":             {ScopeLeadersRead},
+		"placement.pending":         {ScopeTasksSchedule},
+		"lark.messages":             {ScopeLarkMessagesRead},
+		"inbox.changed":             {ScopeInboxRead},
+		"agent.needs_you":           {ScopeAgentsAttention, ScopeAgentsRead},
+		"agent.finished":            {ScopeAgentsAttention, ScopeAgentsRead},
+		"agent.changed":             {ScopeAgentsRead},
 	}
 	for topic := range EventTopics {
 		scope, ok := want[topic]
@@ -116,7 +117,7 @@ func TestEveryEventTopicHasItsScopeSettled(t *testing.T) {
 			t.Errorf("event %q: say in this test which scope it needs (\"\" for none), and put it in EventScopes", topic)
 			continue
 		}
-		if got := EventScopes[topic]; got != scope {
+		if got := EventScopes[topic]; !slices.Equal(got, scope) {
 			t.Errorf("event %q: EventScopes says %q, want %q", topic, got, scope)
 		}
 	}

@@ -99,6 +99,17 @@ func (p Permissions) normalized() Permissions {
 // FullHub says whether it gets the hub's full token: hub_api, the old way, without scopes.
 func (p Permissions) FullHub() bool { return p.HubAPI && len(p.Hub) == 0 }
 
+// HasAnyScope says whether p grants one of anyOf (true for none): by name, or through the legacy full-hub grant for a
+// scope in every scope (InEveryScope). What an event of EventScopes needs.
+func (p Permissions) HasAnyScope(anyOf []string) bool {
+	if len(anyOf) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(anyOf, func(s string) bool {
+		return p.FullHub() && InEveryScope(s) || slices.Contains(p.Hub, s)
+	})
+}
+
 // Covers says whether p grants everything q asks (an upgrade asking for no more needs no new consent). The full token
 // covers only inherited scope consent; named-only scopes and remote personal ledger reads need a grant naming them.
 // Scopes never cover the full token.
@@ -124,8 +135,11 @@ func (p Permissions) Covers(q Permissions) bool {
 
 // A legacy full-hub reader retains its existing co-location path, but upgrading
 // to a manifest that names assistant.entries.read must ask before enabling remote personal reads.
+// agents.read covers agents.attention: the two events it opens are agents.read's too (#19435), so narrowing to it asks
+// nothing new.
 func (p Permissions) coversScopeConsent(scope string) bool {
-	return slices.Contains(p.Hub, scope) || scope != ScopeAssistantEntriesRead && p.FullHub() && InEveryScope(scope)
+	return slices.Contains(p.Hub, scope) || scope != ScopeAssistantEntriesRead && p.FullHub() && InEveryScope(scope) ||
+		scope == ScopeAgentsAttention && slices.Contains(p.Hub, ScopeAgentsRead)
 }
 
 // nodeConsent is what the user agrees to of a program on computers: the systems it runs on, what it asks for there,
@@ -498,6 +512,17 @@ func nodeSecrets(m, old *Manifest) []string {
 		}
 	}
 	return out
+}
+
+// ImpliedEventsLine is the line for the events an extension installed before they needed a scope keeps hearing through
+// the extension manager's one-time implied grant (#19435): shown with its permissions so the owner can revoke it.
+func ImpliedEventsLine(l i18n.Lang, topics []string) PermissionLine {
+	var what []string
+	for _, t := range topics {
+		what = append(what, permissionText(l, "event_"+strings.ReplaceAll(t, ".", "_")))
+	}
+	return PermissionLine{Key: "implied_events", Title: permissionText(l, "implied_events_title"),
+		Detail: permissionText(l, "implied_events_detail", i18n.Args{"events": strings.Join(what, permissionText(l, "sentence_separator"))})}
 }
 
 // NodeAdds says whether m's program on computers asks for more than old's: a first one, more systems, hosts,

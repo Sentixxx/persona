@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
@@ -33,7 +32,7 @@ func (ps *extensions) larkMessagesWanted() bool {
 	if ps == nil {
 		return false
 	}
-	return ps.reg == nil || len(ps.reg.EventSubscribers(larksyncwire.EventLarkMessages, extension.EventScopes[larksyncwire.EventLarkMessages])) > 0
+	return ps.reg == nil || len(ps.eventSubscribers(larksyncwire.EventLarkMessages)) > 0
 }
 
 // larkMessageEventPages projects msgs to allowlisted metadata (no body, no display names, no attachments), sorts

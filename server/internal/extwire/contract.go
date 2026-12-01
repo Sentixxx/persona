@@ -76,6 +76,10 @@ const (
 	// messages to the outbox (binding, chat_id, message_id, sender_open_id, at, type; no message body). Granted by
 	// name only, not covered by the legacy full-hub grant.
 	ScopeLarkMessagesRead = "lark.messages.read"
+	// ScopeAgentsAttention: being told that an Agent needs the owner (event.agent.needs_you) or finished
+	// (event.agent.finished), with the session's machine, id and title, and nothing else (#19435). Event-only: it opens
+	// no route, so no RouteScopes entry names it. agents.read includes it.
+	ScopeAgentsAttention = "agents.attention"
 	// ScopeCallPrefix and an extension's id: calling that extension's own HTTP (/api/v1/extensions/<id>/…).
 	ScopeCallPrefix = "extensions.call:"
 )

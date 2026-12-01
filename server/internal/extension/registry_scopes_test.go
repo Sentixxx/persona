@@ -45,18 +45,18 @@ func TestRegistryScopeAndSubscriberSnapshots(t *testing.T) {
 	if !r.HubScopeAllowed("read", ScopeKBRead) || r.HubScopeAllowed("read", ScopeKBWrite) || !r.HubScopeAllowed("legacy", ScopeKBWrite) {
 		t.Fatal("scope isolation or legacy full grant")
 	}
-	if ids := r.EventSubscribers("kb.changed", ScopeKBRead); !reflect.DeepEqual(ids, []string{"legacy", "read"}) {
+	if ids := r.EventSubscribers("kb.changed", []string{ScopeKBRead}); !reflect.DeepEqual(ids, []string{"legacy", "read"}) {
 		t.Fatalf("KB subscribers: %v", ids)
 	}
-	if ids := r.EventSubscribers("agent.finished", ""); !reflect.DeepEqual(ids, []string{"legacy", "none", "read", "write"}) {
+	if ids := r.EventSubscribers("agent.finished", nil); !reflect.DeepEqual(ids, []string{"legacy", "none", "read", "write"}) {
 		t.Fatalf("ordinary subscribers: %v", ids)
 	}
-	if ids := r.EventSubscribers("unknown", ""); len(ids) != 0 {
+	if ids := r.EventSubscribers("unknown", nil); len(ids) != 0 {
 		t.Fatalf("unknown topic subscribers: %v", ids)
 	}
-	ids := r.EventSubscribers("kb.changed", ScopeKBRead)
+	ids := r.EventSubscribers("kb.changed", []string{ScopeKBRead})
 	ids[0] = "changed snapshot"
-	if ids := r.EventSubscribers("kb.changed", ScopeKBRead); ids[0] != "legacy" {
+	if ids := r.EventSubscribers("kb.changed", []string{ScopeKBRead}); ids[0] != "legacy" {
 		t.Fatal("caller changed the registry's subscriber snapshot")
 	}
 
@@ -75,7 +75,7 @@ func TestRegistryScopeAndSubscriberSnapshots(t *testing.T) {
 		defer wg.Done()
 		for range 500 {
 			r.HubScopeAllowed("read", ScopeKBRead)
-			for _, id := range r.EventSubscribers("kb.changed", ScopeKBRead) {
+			for _, id := range r.EventSubscribers("kb.changed", []string{ScopeKBRead}) {
 				if id != "legacy" && id != "read" {
 					t.Errorf("unexpected subscriber: %s", id)
 				}
@@ -162,10 +162,10 @@ func TestFullHubGrantLeavesOutThePermissionMode(t *testing.T) {
 	if r.HubScopeAllowed("legacy", ScopePushGrading) || !r.HubScopeAllowed("grading", ScopePushGrading) {
 		t.Fatal("the full-hub grant and push grading")
 	}
-	if ids := r.EventSubscribers("agent.finished", ScopeAgentsPermissionMode); !reflect.DeepEqual(ids, []string{"named"}) {
+	if ids := r.EventSubscribers("agent.finished", []string{ScopeAgentsPermissionMode}); !reflect.DeepEqual(ids, []string{"named"}) {
 		t.Fatalf("permission mode subscribers: %v", ids)
 	}
-	if ids := r.EventSubscribers("agent.finished", ScopeAgentsControl); !reflect.DeepEqual(ids, []string{"legacy"}) {
+	if ids := r.EventSubscribers("agent.finished", []string{ScopeAgentsControl}); !reflect.DeepEqual(ids, []string{"legacy"}) {
 		t.Fatalf("agents.control subscribers: %v", ids)
 	}
 }

@@ -277,20 +277,28 @@ var (
 		"lark.messages":             true,
 	}
 
-	// EventScopes are the hub scopes an event needs besides the subscription: only an extension granted the scope
-	// (or the legacy full-hub grant) is told. A topic not listed needs none.
-	EventScopes = map[string]string{
-		"assistant.entries.changed": ScopeAssistantEntriesRead,
-		"kb.changed":                ScopeKBRead,
-		"kb.forgotten":              ScopeKBRead,
-		"agent.changed":             ScopeAgentsRead,
-		"todo.changed":              ScopeTodosRead,
-		"todo.decision":             ScopeTodosRead,
-		"leader.changed":            ScopeLeadersRead,
-		"leader.report":             ScopeLeadersRead,
-		"placement.pending":         ScopeTasksSchedule,
-		"lark.messages":             ScopeLarkMessagesRead,
+	// EventScopes are the hub scopes an event needs besides the subscription, any one of them: only an extension
+	// granted one (or the legacy full-hub grant, for a scope in every scope) is told. A topic not listed needs none.
+	EventScopes = map[string][]string{
+		"assistant.entries.changed": {ScopeAssistantEntriesRead},
+		"kb.changed":                {ScopeKBRead},
+		"kb.forgotten":              {ScopeKBRead},
+		"inbox.changed":             {ScopeInboxRead},
+		"agent.needs_you":           {ScopeAgentsAttention, ScopeAgentsRead},
+		"agent.finished":            {ScopeAgentsAttention, ScopeAgentsRead},
+		"agent.changed":             {ScopeAgentsRead},
+		"todo.changed":              {ScopeTodosRead},
+		"todo.decision":             {ScopeTodosRead},
+		"leader.changed":            {ScopeLeadersRead},
+		"leader.report":             {ScopeLeadersRead},
+		"placement.pending":         {ScopeTasksSchedule},
+		"lark.messages":             {ScopeLarkMessagesRead},
 	}
+
+	// EventsScopedLater are the topics that reached every subscriber without a scope until #19435. An extension
+	// installed before then that subscribes to one keeps hearing it through a one-time implied grant the extension
+	// manager records (docs/extensions/extensions.md "Events"); new installs and updates declare a scope of EventScopes.
+	EventsScopedLater = []string{"agent.needs_you", "agent.finished", "inbox.changed"}
 )
 
 // The View and its components are the wire types generated from schema/extension/view.schema.json (sdk/go/wire):

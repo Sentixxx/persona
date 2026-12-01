@@ -541,10 +541,11 @@ func (r *Registry) SendsAsUser(id, contribution string) bool {
 	return slices.ContainsFunc(p.Full.SendsAsUser(), func(c ConnectorItem) bool { return c.ID == contribution })
 }
 
-// EventSubscribers snapshots the enabled, compatible extensions subscribed to topic. A nonempty scope additionally
-// requires that actual grant (or the legacy full-hub grant, where InEveryScope); an empty scope preserves the other
-// event topics' rules.
-func (r *Registry) EventSubscribers(topic, scope string) []string {
+// EventSubscribers snapshots the enabled, compatible extensions subscribed to topic. A nonempty anyOf (EventScopes)
+// additionally requires an actual grant of one of those scopes (or the legacy full-hub grant, where InEveryScope);
+// an empty one preserves the other event topics' rules. What a pre-#19435 install was granted by implication is the
+// extension manager's to add (extmgr/event_scope_grants.go).
+func (r *Registry) EventSubscribers(topic string, anyOf []string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ids := []string{}
@@ -552,7 +553,7 @@ func (r *Registry) EventSubscribers(topic, scope string) []string {
 		if !p.Record.Enabled || p.Problem != "" || p.Manifest == nil {
 			continue
 		}
-		if scope != "" && !(p.Record.Granted.FullHub() && InEveryScope(scope)) && !slices.Contains(p.Record.Granted.Hub, scope) {
+		if !p.Record.Granted.HasAnyScope(anyOf) {
 			continue
 		}
 		if slices.Contains(p.Manifest.Topics(), topic) {

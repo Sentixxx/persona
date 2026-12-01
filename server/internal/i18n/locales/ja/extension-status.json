@@ -14,6 +14,7 @@
   "unknown_point": "contributes.{name}：このハブにはこの拡張ポイントがありません（新しいハブが必要かもしれません）。適用されません",
   "legacy_full_token": "permissions.hub_apiは旧方式で、ハブの完全なトークンを取得します。permissions.hubで必要な権限だけを指定してください",
   "plaintext_secret": "configuration.{name}はシークレットのようですが、平文で保存・表示されます。secretsで宣言してください",
+  "event_scope_missing": "contributes.events：{topic} には permissions.hub で {scopes} の指定が必要です。指定のない新規インストールや更新には届きません",
   "missing_secret": "シークレット「{title}」",
   "missing_config": "設定（{err}）",
   "dep_install": "先に拡張機能「{name}」をインストールしてください",

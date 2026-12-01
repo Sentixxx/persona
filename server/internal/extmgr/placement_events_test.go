@@ -35,6 +35,7 @@ func TestPlacementPendingEventsReachOnlyAuthorizedExtensions(t *testing.T) {
 			var permissions map[string]any
 			_ = json.Unmarshal([]byte(tc.permissions), &permissions)
 			permissions["launcher_keys"] = true
+			permissions = withAttention(permissions) // the agent.finished sentinel
 			manifest["permissions"] = permissions
 			manifest["contributes"].(map[string]any)["events"] = []any{map[string]any{
 				"id":        "placement",

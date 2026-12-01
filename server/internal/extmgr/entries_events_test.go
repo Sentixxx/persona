@@ -23,7 +23,7 @@ func TestEntriesWrongEventRequiresGrantedRead(t *testing.T) {
 			raw, _ := os.ReadFile(path)
 			var m map[string]any
 			_ = json.Unmarshal(raw, &m)
-			scopes := []string{}
+			scopes := []string{extension.ScopeAgentsAttention} // the agent.finished sentinel
 			if allowed {
 				scopes = append(scopes, extension.ScopeAssistantEntriesRead)
 			}
@@ -61,7 +61,7 @@ func TestEntriesWrongEventRequiresGrantedRead(t *testing.T) {
 			if err := h.extensions.reg.SetEnabled(context.Background(), "example-ui", false, "test"); err != nil {
 				t.Fatal(err)
 			}
-			if ids := h.extensions.reg.EventSubscribers(assistantwire.EventAssistantEntriesChanged, extension.ScopeAssistantEntriesRead); len(ids) != 0 {
+			if ids := h.extensions.reg.EventSubscribers(assistantwire.EventAssistantEntriesChanged, []string{extension.ScopeAssistantEntriesRead}); len(ids) != 0 {
 				t.Fatal("disabled subscriber retained")
 			}
 		})

@@ -215,7 +215,7 @@ func uiPackage(t *testing.T) string {
 			       {"id": "list", "title": "笔记", "placement": "extension_page"},
 			       {"id": "badpush", "title": "乱跳", "placement": "extension_page"}],
 			"events": [{"id": "agents", "subscribe": ["agent.finished"]}]},
-		"permissions": {"launcher_keys": true}}`, runtime.GOOS+"-"+runtime.GOARCH)
+		"permissions": {"hub": ["agents.attention"], "launcher_keys": true}}`, runtime.GOOS+"-"+runtime.GOARCH)
 	_ = os.WriteFile(filepath.Join(dir, extension.ManifestFile), []byte(manifest), 0o644)
 	_ = os.MkdirAll(filepath.Join(dir, extension.L10nDir), 0o755)
 	_ = os.WriteFile(filepath.Join(dir, extension.L10nDir, "en.json"), []byte(`{"groups": {"work": "Workbench"}}`), 0o644)
