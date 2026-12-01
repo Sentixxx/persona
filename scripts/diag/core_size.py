@@ -9,7 +9,7 @@ Prints, for each ref:
 
     python3 scripts/diag/core_size.py [--no-build] [--json] [ref …]   (default: HEAD)
 
-Each ref is read with git archive into a temporary directory: the checkout and its worktrees are not touched.
+Line counts stream a Go-only archive from Git. Builds extract their sources into a temporary directory.
 """
 import argparse
 import json
@@ -31,7 +31,12 @@ def lines(data):
 
 def count(ref):
     """Core and per-module line counts at ref, straight from git's objects."""
-    command = ["git", "-C", str(ROOT), "archive", "--format=tar", ref, "server"]
+    git = ["git", "-C", str(ROOT)]
+    paths = subprocess.check_output([*git, "ls-tree", "-r", "--name-only", "-z", ref, "--", "server"])
+    # Unlike a server directory archive, the Go pathspec would fail on a ref with no matches.
+    if not any(path.endswith(b".go") for path in paths.split(b"\0")):
+        return {"core_lines": 0, "core_test_lines": 0, "modules": {}}
+    command = [*git, "archive", "--format=tar", ref, "--", ":(glob)server/**/*.go"]
     core, core_test, modules = 0, 0, {}
     with subprocess.Popen(command, stdout=subprocess.PIPE) as archive:
         with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
