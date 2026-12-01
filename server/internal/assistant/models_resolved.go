@@ -558,14 +558,16 @@ func (s *Service) resolveBindingFacts(
 		effort = ""
 	} else if effort == "" && !noEffort {
 		switch {
-		case effProvider != nil && effProvider.Effort != "":
+		case effProvider != nil && effortAllowedForModel(effProvider.Effort, modelEfforts):
 			effort = effProvider.Effort
-		case local != nil && local.Effort != "":
+		case localEffortAppliesToModel(agent, model, local, modelEfforts):
 			effort = local.Effort
 		case rowDefaultEffort != "":
 			effort = rowDefaultEffort
 		case catalogDefaultEffort != "":
 			effort = catalogDefaultEffort
+		case agent == "agy":
+			effort = agyModelEffortSuffix(model)
 		}
 	}
 	if modelEfforts == nil && effProvider != nil && effProvider.Kind == "launcher" && agent == "codex" && model == "" {
@@ -833,20 +835,45 @@ func (s *Service) resolveConcreteModelAndEffort(ctx context.Context, effective M
 			}
 		}
 	}
-	if supportsEffort && effort == "" {
-		switch {
-		case providerEffort != "":
-			effort = providerEffort
-		case local != nil && local.Effort != "":
-			effort = local.Effort
-		case model != "" && len(rows) > 0:
+	if supportsEffort && effort == "" && !proto.IsOrchestratorModelID(model) {
+		var rowEfforts []string
+		var rowDefaultEffort string
+		if model != "" && len(rows) > 0 {
 			for _, row := range rows {
 				if row.ID == model || row.Resolved == model {
-					effort = row.DefaultEffort
+					rowEfforts = row.Efforts
+					rowDefaultEffort = row.DefaultEffort
 					break
 				}
 			}
 		}
+		switch {
+		case effortAllowedForModel(providerEffort, rowEfforts):
+			effort = providerEffort
+		case localEffortAppliesToModel(agent, model, local, rowEfforts):
+			effort = local.Effort
+		case rowDefaultEffort != "":
+			effort = rowDefaultEffort
+		case agent == "agy":
+			effort = agyModelEffortSuffix(model)
+		}
 	}
 	return model, effort
+}
+
+func effortAllowedForModel(effort string, allowed []string) bool {
+	return effort != "" && (len(allowed) == 0 || slices.Contains(allowed, effort))
+}
+
+func localEffortAppliesToModel(agent, model string, local *proto.LocalCLIDefault, allowed []string) bool {
+	if local == nil || local.Effort == "" {
+		return false
+	}
+	// Antigravity (agy) has no independent effort setting in settings.json; local.Effort
+	// comes purely from local.Model's variant suffix. When a binding resolves to another
+	// model, inheriting local.Model's effort misreports the selected model's real level.
+	if agent == "agy" && model != "" && local.Model != model {
+		return false
+	}
+	return effortAllowedForModel(local.Effort, allowed)
 }
