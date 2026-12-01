@@ -1486,6 +1486,9 @@ func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, la
 	if runtime.GOOS == "windows" {
 		envExports.WriteString(" USERPROFILE=" + scriptPath(isoHome))
 	}
+	if a := agyFileSignInAssignment(filepath.Join(isoHome, ".gemini", "antigravity-cli")); a != "" {
+		envExports.WriteString(" " + a)
+	}
 	script := "cd " + scriptPath(wsDir) +
 		" && unset ANTIGRAVITY_CLI_CONFIG_DIR && " +
 		envExports.String() + " && " +
@@ -1515,7 +1518,7 @@ func agyWarmProcessEnv(base []string, isoHome string) []string {
 	if runtime.GOOS == "windows" {
 		out = append(out, "USERPROFILE="+isoHome)
 	}
-	return out
+	return withAgyFileSignIn(out, filepath.Join(isoHome, ".gemini", "antigravity-cli"))
 }
 
 type agyACPConfigChoice struct {

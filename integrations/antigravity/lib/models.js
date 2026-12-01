@@ -1,4 +1,4 @@
-import{execFile}from"node:child_process";import{promisify,stripVTControlCharacters}from"node:util";const run=promisify(execFile);const EFFORTS=["low","medium","high","xhigh","max"];
+import{execFile}from"node:child_process";import{promisify,stripVTControlCharacters}from"node:util";import{fileSignInEnv}from"./sign-in.js";const run=promisify(execFile);const EFFORTS=["low","medium","high","xhigh","max"];
 const EFFORT_SUFFIX=new RegExp(`-(${EFFORTS.join("|")})$`);
 const ORCHESTRATOR_MODEL_RE=/^gemini-(?:pro-)?orchestrator(?:-([a-z0-9-]+))?$/i;
 
@@ -29,7 +29,7 @@ const SIGNIN_TIMEOUT = "agy_signin_timeout";
 async function discoverModels(bin, { env = process.env, timeout = 25e3, signal, args = [], keep, proxy } = {}) {
   signal?.throwIfAborted();
   const childArgs = [...args, "models"];
-  const childEnv = { ...env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+  const childEnv = { ...env, ...fileSignInEnv(env), AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
   if (proxy) {
     await proxy.check();
     signal?.throwIfAborted();

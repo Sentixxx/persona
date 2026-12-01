@@ -846,7 +846,11 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 
 		// Override HOME only on the agy invocation (after loginShell sources ~/.zshrc) so shell aliases/PATH still resolve
 		// while agy itself reads zero global hooks/MCP from ~/.gemini/config and persists nothing into the real ~/.gemini/antigravity-cli.
-		script := "cd " + scriptPath(dir) + " && HOME=" + scriptPath(isoHome) + " " + launcherCmd + b.String() + " < " + scriptPath(inPath)
+		script := "cd " + scriptPath(dir) + " && "
+		if a := agyFileSignInAssignment(filepath.Join(isoHome, ".gemini", "antigravity-cli")); a != "" {
+			script += "export " + a + " && "
+		}
+		script += "HOME=" + scriptPath(isoHome) + " " + launcherCmd + b.String() + " < " + scriptPath(inPath)
 		runCtx, cancelRun := context.WithCancelCause(ctx)
 		defer cancelRun(nil)
 

@@ -14,6 +14,7 @@ if (pidFile) {
   appendFileSync(pidFile, `${process.pid}\n`)
   appendFileSync(`${pidFile}.cwds`, `${process.cwd()}\n`)
 appendFileSync(`${pidFile}.config-dirs`, `${process.env.ANTIGRAVITY_CLI_CONFIG_DIR || ''}\n`)
+appendFileSync(`${pidFile}.file-stores`, `${process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || ''}\n`)
 }
 
 let first = false

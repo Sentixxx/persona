@@ -235,8 +235,7 @@ func probeAgyWrapperUsage(ctx context.Context, launcher agyUsageLauncher) proto.
 	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
 		return empty
 	}
-	cmd := agyUsageCommand(ctx, launcher, logPath)
-	cmd.Dir = dir
+	cmd := agyUsageCommand(ctx, launcher, logPath, dir)
 	killGroupOnCancel(cmd)
 	msysCmdLine(cmd)
 	in, err := cmd.StdinPipe()
@@ -305,7 +304,9 @@ func probeAgyWrapperUsage(ctx context.Context, launcher agyUsageLauncher) proto.
 	}
 }
 
-func agyUsageCommand(ctx context.Context, launcher agyUsageLauncher, logPath string) *exec.Cmd {
+// agyUsageCommand runs the launcher's ACP worker in dir. Dir is set before the environment is read, so a changed
+// environment still carries PWD=dir.
+func agyUsageCommand(ctx context.Context, launcher agyUsageLauncher, logPath, dir string) *exec.Cmd {
 	var cmd *exec.Cmd
 	if launcher.path != "" && runtime.GOOS != "windows" {
 		cmd = exec.CommandContext(ctx, launcher.path, "acp", "--log-file", logPath)
@@ -316,11 +317,24 @@ func agyUsageCommand(ctx context.Context, launcher agyUsageLauncher, logPath str
 		}
 		cmd = loginShell(ctx, command+" acp --log-file "+scriptPath(logPath))
 	}
+	cmd.Dir = dir
 	const configDir = "ANTIGRAVITY_CLI_CONFIG_DIR"
-	if dir := os.Getenv(configDir); dir != "" && !filepath.IsAbs(dir) {
-		if abs, err := filepath.Abs(dir); err == nil {
+	dataDir := os.Getenv(configDir)
+	if dataDir != "" && !filepath.IsAbs(dataDir) {
+		if abs, err := filepath.Abs(dataDir); err == nil {
+			dataDir = abs
 			cmd.Env = append(cmd.Environ(), configDir+"="+abs)
 		}
+	}
+	if dataDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return cmd
+		}
+		dataDir = filepath.Join(home, ".gemini", "antigravity-cli")
+	}
+	if env := cmd.Environ(); agyKeepsFileSignIn(env, dataDir) {
+		cmd.Env = append(env, agyFileSignInEnv+"=1")
 	}
 	return cmd
 }

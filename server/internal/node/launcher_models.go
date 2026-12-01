@@ -332,6 +332,9 @@ func (n *Node) agentModelsCommand(ctx context.Context, name, agent, dir string, 
 	switch agent {
 	case agyAgent:
 		launcher += " models"
+		if a := agyFileSignInAssignment(n.agyDataRoot()); a != "" {
+			launcher = "export " + a + "; " + launcher
+		}
 	case traexAgent:
 		// Frame the JSON separately from output printed by the interactive shell's startup files.
 		launcher = `builtin printf '\036'; ` + launcher + ` "$@"`

@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +30,39 @@ const (
 	agyKeychainMissing = 44 // `security` exits 44 when the item does not exist
 	agyKeychainWait    = 5 * time.Second
 )
+
+// agyFileSignInEnv is the agy setting that keeps its sign-in in the token file of its data directory, never the OS
+// keyring.
+const agyFileSignInEnv = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+
+// agyKeepsFileSignIn reports whether an agy using dataDir must stay on its token file (#19904). agy keeps its sign-in
+// in the OS keyring, or in antigravity-oauth-token where it can't use the keyring (an SSH session, say). After saving a
+// token to the keyring it deletes that file as a leftover copy, so an agy the node starts from the login session would
+// sign out every agy that uses the file. A value env already sets wins.
+func agyKeepsFileSignIn(env []string, dataDir string) bool {
+	if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, agyFileSignInEnv+"=") }) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dataDir, "antigravity-oauth-token"))
+	return err == nil
+}
+
+// agyFileSignInAssignment is the shell assignment that keeps an agy a script starts on dataDir's token file, or ""
+// without the file. A value the environment or the shell's startup files set wins.
+func agyFileSignInAssignment(dataDir string) string {
+	if !agyKeepsFileSignIn(nil, dataDir) {
+		return ""
+	}
+	return agyFileSignInEnv + `="${` + agyFileSignInEnv + `-1}"`
+}
+
+// withAgyFileSignIn is env with agyFileSignInEnv set when agyKeepsFileSignIn says so.
+func withAgyFileSignIn(env []string, dataDir string) []string {
+	if !agyKeepsFileSignIn(env, dataDir) {
+		return env
+	}
+	return append(slices.Clip(env), agyFileSignInEnv+"=1")
+}
 
 // agyKeychainStampFn is replaced in tests.
 var agyKeychainStampFn = agyKeychainStamp
