@@ -163,6 +163,12 @@ func (s *Service) allOwnSettings() []ownSetting {
 			Value: "true or false"},
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.startRequestedTasks(ctx)), nil },
 			set: s.setStartRequestedTasks},
+		{Setting: Setting{Key: "assistant.supervised_tasks_quiet_unread", Title: "Keep supervised task sessions out of Unread", Actions: getSet,
+			About: "off (the default): supervised task sessions (agent_start / task_plan) appear in Unread as usual. " +
+				"on: treat assistant/leader-dispatched supervised task sessions as digested by their supervisor so they stay out of Unread and finished-turn pushes unless escalated (needs_you) or replied to directly by the owner",
+			Value: "true or false"},
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.supervisedTasksQuietUnread(ctx)), nil },
+			set: s.setSupervisedTasksQuietUnread},
 		{Setting: Setting{Key: "assistant.idle_auto_compact", Title: "Compact idle conversations", Actions: getSet,
 			About: "on (the default): compact an idle conversation when the idle time and context size thresholds are both reached. " +
 				"Antigravity assistant chats (the main chat and leader chats among them) follow it and the two settings below too",
@@ -946,7 +952,7 @@ func orNone(s string) string {
 
 // settingTitles are the settings' titles for the card the user approves on, in this file's namespace (Title stays
 // what the assistant reads).
-var settingTitles = map[string]string{modulesKey: "title_modules", standingAuthorizationsKey: "title_standing_authorizations", "assistant.notes": "title_notes", "assistant.main_tasks_quiet": "title_main_tasks_quiet",
+var settingTitles = map[string]string{modulesKey: "title_modules", standingAuthorizationsKey: "title_standing_authorizations", "assistant.notes": "title_notes", "assistant.main_tasks_quiet": "title_main_tasks_quiet", "assistant.supervised_tasks_quiet_unread": "title_supervised_tasks_quiet_unread",
 	"assistant.idle_auto_compact": "title_idle_auto_compact", "assistant.idle_auto_compact_minutes": "title_idle_auto_compact_minutes", "assistant.idle_auto_compact_tokens": "title_idle_auto_compact_tokens",
 	"assistant.agy_idle_auto_compact": "title_agy_idle_auto_compact", "assistant.agy_idle_auto_compact_minutes": "title_agy_idle_auto_compact_minutes", "assistant.agy_idle_auto_compact_tokens": "title_agy_idle_auto_compact_tokens",
 	"assistant.idle_release_minutes":      "title_idle_release_minutes",
@@ -1059,10 +1065,23 @@ func (s *Service) setAgyIdleAutoCompact(ctx context.Context, raw json.RawMessage
 	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
 		return nil, i18n.Err("assistant-settings_tool.bad_agy_idle_auto_compact")
 	}
-	return s.setBoolSetting(ctx, raw, s.agyIdleAutoCompact, i18n.T(s.lang(ctx), "assistant-settings_tool.agy_idle_auto_compact_unchanged"), func(l i18n.Lang, before, after string) string {
+	before := s.agyIdleAutoCompact(ctx)
+	change, err := s.setBoolSetting(ctx, raw, s.agyIdleAutoCompact, i18n.T(s.lang(ctx), "assistant-settings_tool.agy_idle_auto_compact_unchanged"), func(l i18n.Lang, before, after string) string {
 		return i18n.T(l, "assistant-settings_tool.change_agy_idle_auto_compact", i18n.Args{"before": before, "after": after})
 	}, func(v *Settings) **bool { return &v.AgyIdleAutoCompact },
 		"Antigravity idle compaction setting saved (%v).")
+	if err == nil && change != nil && change.apply != nil {
+		orig := change.apply
+		after := *value
+		change.apply = func(ctx context.Context) (string, error) {
+			out, aerr := orig(ctx)
+			if aerr == nil && before != after {
+				s.logf("assistant: agy_idle_auto_compact changed: %v -> %v (via persona_settings)", before, after)
+			}
+			return out, aerr
+		}
+	}
+	return change, err
 }
 
 func (s *Service) setAgyIdleAutoCompactMinutes(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
@@ -1245,6 +1264,17 @@ func (s *Service) setMainTasksQuiet(ctx context.Context, v json.RawMessage) (*ow
 		return i18n.T(l, "assistant-settings_tool.change_main_tasks_quiet", i18n.Args{"before": before, "after": after})
 	}, func(v *Settings) **bool { return &v.MainTasksQuiet },
 		"assistant.main_tasks_quiet is %v for tasks opened from now on (existing ones keep theirs).")
+}
+
+func (s *Service) setSupervisedTasksQuietUnread(ctx context.Context, v json.RawMessage) (*ownChange, error) {
+	var value *bool
+	if err := json.Unmarshal(v, &value); err != nil || value == nil {
+		return nil, i18n.Err("assistant-settings_tool.bad_supervised_tasks_quiet_unread")
+	}
+	return s.setBoolSetting(ctx, v, s.supervisedTasksQuietUnread, i18n.T(s.lang(ctx), "assistant-settings_tool.supervised_tasks_quiet_unread_unchanged"), func(l i18n.Lang, before, after string) string {
+		return i18n.T(l, "assistant-settings_tool.change_supervised_tasks_quiet_unread", i18n.Args{"before": before, "after": after})
+	}, func(v *Settings) **bool { return &v.SupervisedTasksQuietUnread },
+		"assistant.supervised_tasks_quiet_unread is %v now.")
 }
 
 func (s *Service) setApprovalMirrorMain(ctx context.Context, v json.RawMessage) (*ownChange, error) {

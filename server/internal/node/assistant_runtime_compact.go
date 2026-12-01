@@ -16,18 +16,22 @@ import (
 )
 
 type runtimeCompaction struct {
-	runtime    *runtimeConn
-	state      *proto.Compaction
-	prevStatus string
-	silent     bool
-	revision   int64
-	turnError  string
-	sawWork    bool
-	settled    chan string
-	done       chan struct{}
-	doneOnce   sync.Once
-	mu         sync.Mutex
-	failure    string
+	runtime          *runtimeConn
+	state            *proto.Compaction
+	prevStatus       string
+	prevUpdatedAt    time.Time
+	settledUpdatedAt time.Time
+	settledRev       int64
+	postCompactWork  bool
+	silent           bool
+	revision         int64
+	turnError        string
+	sawWork          bool
+	settled          chan string
+	done             chan struct{}
+	doneOnce         sync.Once
+	mu               sync.Mutex
+	failure          string
 }
 
 func (c *runtimeCompaction) failureMessage() string {
@@ -169,7 +173,7 @@ func (b *runtimeRegistry) beginCompaction(ctx context.Context, host *runtimeConn
 		prevStatus = ""
 	}
 	compaction := &runtimeCompaction{
-		runtime: host, prevStatus: prevStatus, silent: silent, revision: row.Rev, turnError: row.TurnError,
+		runtime: host, prevStatus: prevStatus, prevUpdatedAt: row.UpdatedAt, silent: silent, revision: row.Rev, turnError: row.TurnError,
 		settled: make(chan string, 1), done: make(chan struct{}),
 		state: &proto.Compaction{State: proto.CompactionRunning, StartedAt: time.Now().UTC()},
 	}
@@ -238,6 +242,12 @@ func (n *Node) finishRuntimeCompaction(id string, compaction *runtimeCompaction,
 	compaction.mu.Unlock()
 	b := n.runtimes
 	b.mu.Lock()
+	if compaction.silent && compaction.runtime != nil {
+		if row, ok := compaction.runtime.row(id); ok {
+			compaction.settledUpdatedAt = row.UpdatedAt
+			compaction.settledRev = row.Rev
+		}
+	}
 	finished := *compaction.state
 	now := time.Now().UTC()
 	finished.FinishedAt = &now

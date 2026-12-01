@@ -326,10 +326,11 @@ type Node struct {
 
 	// agyIdle*: Antigravity idle auto-compaction policy, per-session idle tracking, and hub-reported pending
 	// interaction session IDs (agy_idle_compact.go).
-	agyIdleMu         sync.Mutex
-	agyIdleClock      func() time.Time // nil uses time.Now (tests override per-node)
-	agyIdlePolicy     *assistantwire.AgyIdleCompaction
-	agyIdleSessions   map[string]*agyIdleState
+	agyIdleMu           sync.Mutex
+	agyIdleClock        func() time.Time // nil uses time.Now (tests override per-node)
+	agyIdlePolicy       *assistantwire.AgyIdleCompaction
+	agyIdlePolicyLoaded bool
+	agyIdleSessions     map[string]*agyIdleState
 	agyIdleInFlight   int
 	agyAttemptSeq     uint64
 	pendingIxSessions map[string]bool
@@ -1145,6 +1146,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		// Interactive: assistant.send, session.send and assistant.warm run Claude as interactive Claude Code
 		// (assistant_tui.go).
 		Interactive bool `json:"claude_interactive"`
+
+		// Explicit subagent provenance on session.start (omitted for normal user-started sessions).
+		IsSubagent      bool   `json:"is_subagent"`
+		ParentSessionID string `json:"parent_session_id"`
+		ParentMachineID string `json:"parent_machine_id"`
+		SubagentOrigin  string `json:"subagent_origin"`
 	}
 	// Ordinary conversations ignore legacy runtime selections and always use the CLI. External selections keep the
 	// raw value only to refuse unsupported requests before normalization or process start.
@@ -1933,6 +1940,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if p.Orchestrator != nil && p.ResumeSessionID != "" {
 			return nil, refusal("orchestrator_override_unsupported", "orchestrator settings require a new Antigravity session", nil)
 		}
+		if (p.IsSubagent || p.ParentSessionID != "" || p.ParentMachineID != "" || p.SubagentOrigin != "") && p.ResumeSessionID != "" {
+			return nil, refusal("subagent_resume_unsupported", "subagent provenance requires a new session", nil)
+		}
+		subagentStart := p.IsSubagent || p.ParentSessionID != "" || p.ParentMachineID != "" || p.SubagentOrigin != ""
 		if len(p.ModelAliases) != 0 {
 			_, onRuntime := engineRuntimes[cmp.Or(p.Host, n.defaultKind())]
 			runtime, _ := n.startRuntimeIn(withStartHost(ctx, p.Host), p.Launcher)
@@ -1958,6 +1969,21 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 					}
 				}
 				finishOp(sess)
+			}()
+		}
+		if subagentStart {
+			parentSID := strings.TrimSpace(p.ParentSessionID)
+			parentMID := strings.TrimSpace(p.ParentMachineID)
+			origin := cmp.Or(strings.TrimSpace(p.SubagentOrigin), proto.SubagentOriginDispatch)
+			defer func() {
+				if resultErr != nil {
+					return
+				}
+				if out, ok := result.(map[string]any); ok {
+					if sess, ok := out["session"].(*proto.Session); ok && sess != nil {
+						n.recordStartSubagent(sess, parentSID, parentMID, origin)
+					}
+				}
 			}()
 		}
 		if err := n.guardAgentDirectory(ctx, p.Cwd); err != nil {

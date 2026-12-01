@@ -27,25 +27,50 @@ const (
 	maxIdleReleaseMinutes     = assistantwire.MaxReleaseMinutes
 )
 
+func idleAutoCompactOf(v Settings) bool { return v.IdleAutoCompact == nil || *v.IdleAutoCompact }
+
+func idleAutoCompactMinutesOf(v Settings) int {
+	if v.IdleAutoCompactMinutes == nil || *v.IdleAutoCompactMinutes < minIdleAutoCompactMinutes || *v.IdleAutoCompactMinutes > maxIdleAutoCompactMinutes {
+		return defaultIdleAutoCompactMinutes
+	}
+	return *v.IdleAutoCompactMinutes
+}
+
+func idleAutoCompactTokensOf(v Settings) int {
+	if v.IdleAutoCompactTokens == nil || *v.IdleAutoCompactTokens < minIdleAutoCompactTokens || *v.IdleAutoCompactTokens > maxIdleAutoCompactTokens {
+		return defaultIdleAutoCompactTokens
+	}
+	return *v.IdleAutoCompactTokens
+}
+
+func agyIdleAutoCompactOf(v Settings) bool {
+	return v.AgyIdleAutoCompact == nil || *v.AgyIdleAutoCompact
+}
+
+func agyIdleAutoCompactMinutesOf(v Settings) int {
+	if v.AgyIdleAutoCompactMinutes == nil || !assistantwire.AgyIdleMinutesValid(*v.AgyIdleAutoCompactMinutes) {
+		return assistantwire.DefaultAgyIdleAutoCompactMinutes
+	}
+	return *v.AgyIdleAutoCompactMinutes
+}
+
+func agyIdleAutoCompactTokensOf(v Settings) int {
+	if v.AgyIdleAutoCompactTokens == nil || !assistantwire.AgyIdleTokensValid(*v.AgyIdleAutoCompactTokens) {
+		return assistantwire.DefaultAgyIdleAutoCompactTokens
+	}
+	return *v.AgyIdleAutoCompactTokens
+}
+
 func (s *Service) idleAutoCompact(ctx context.Context) bool {
-	v := s.settings(ctx).IdleAutoCompact
-	return v == nil || *v
+	return idleAutoCompactOf(s.settings(ctx))
 }
 
 func (s *Service) idleAutoCompactMinutes(ctx context.Context) int {
-	v := s.settings(ctx).IdleAutoCompactMinutes
-	if v == nil || *v < minIdleAutoCompactMinutes || *v > maxIdleAutoCompactMinutes {
-		return defaultIdleAutoCompactMinutes
-	}
-	return *v
+	return idleAutoCompactMinutesOf(s.settings(ctx))
 }
 
 func (s *Service) idleAutoCompactTokens(ctx context.Context) int {
-	v := s.settings(ctx).IdleAutoCompactTokens
-	if v == nil || *v < minIdleAutoCompactTokens || *v > maxIdleAutoCompactTokens {
-		return defaultIdleAutoCompactTokens
-	}
-	return *v
+	return idleAutoCompactTokensOf(s.settings(ctx))
 }
 
 func (s *Service) idleReleaseMinutes(ctx context.Context) int {
@@ -63,7 +88,7 @@ func (s *Service) idleReleaseMinutes(ctx context.Context) int {
 func (s *Service) idleCompactionPolicy(ctx context.Context) assistantwire.IdleCompaction {
 	cfg := s.settings(ctx)
 	c := assistantwire.IdleCompaction{
-		Enabled: s.idleAutoCompact(ctx), IdleMinutes: s.idleAutoCompactMinutes(ctx), ContextTokens: s.idleAutoCompactTokens(ctx),
+		Enabled: idleAutoCompactOf(cfg), IdleMinutes: idleAutoCompactMinutesOf(cfg), ContextTokens: idleAutoCompactTokensOf(cfg),
 	}
 	if v := cfg.IdleReleaseMinutes; v != nil && assistantwire.ReleaseMinutesValid(*v) {
 		c.ReleaseMinutes = *v
@@ -75,38 +100,29 @@ func (s *Service) idleCompactionPolicy(ctx context.Context) assistantwire.IdleCo
 }
 
 func (s *Service) agyIdleAutoCompact(ctx context.Context) bool {
-	v := s.settings(ctx).AgyIdleAutoCompact
-	return v == nil || *v
+	return agyIdleAutoCompactOf(s.settings(ctx))
 }
 
 func (s *Service) agyIdleAutoCompactMinutes(ctx context.Context) int {
-	v := s.settings(ctx).AgyIdleAutoCompactMinutes
-	if v == nil || !assistantwire.AgyIdleMinutesValid(*v) {
-		return assistantwire.DefaultAgyIdleAutoCompactMinutes
-	}
-	return *v
+	return agyIdleAutoCompactMinutesOf(s.settings(ctx))
 }
 
 func (s *Service) agyIdleAutoCompactTokens(ctx context.Context) int {
-	v := s.settings(ctx).AgyIdleAutoCompactTokens
-	if v == nil || !assistantwire.AgyIdleTokensValid(*v) {
-		return assistantwire.DefaultAgyIdleAutoCompactTokens
-	}
-	return *v
+	return agyIdleAutoCompactTokensOf(s.settings(ctx))
 }
 
 // agyIdleCompactionPolicy is what node.configure carries (agy_idle_compaction). The agy_idle_auto_compact_* settings
 // hold the task Agents to their thresholds; Antigravity assistant conversations (the main chat and the leaders' among
 // them) follow the assistant's own idle_auto_compact_* settings, as Claude Code main chats do (#17260), and the agy
 // switch still turns all of it off. The main and lead chats also have a shorter trigger at main_compact_window.
-func (s *Service) agyIdleCompactionPolicy(ctx context.Context, cfg Settings) assistantwire.AgyIdleCompaction {
+func (s *Service) agyIdleCompactionPolicy(_ context.Context, cfg Settings) assistantwire.AgyIdleCompaction {
 	return assistantwire.AgyIdleCompaction{
-		Enabled:                s.agyIdleAutoCompact(ctx),
-		IdleMinutes:            s.agyIdleAutoCompactMinutes(ctx),
-		ContextTokens:          s.agyIdleAutoCompactTokens(ctx),
-		AssistantOff:           !s.idleAutoCompact(ctx),
-		AssistantIdleMinutes:   s.idleAutoCompactMinutes(ctx),
-		AssistantContextTokens: s.idleAutoCompactTokens(ctx),
+		Enabled:                agyIdleAutoCompactOf(cfg),
+		IdleMinutes:            agyIdleAutoCompactMinutesOf(cfg),
+		ContextTokens:          agyIdleAutoCompactTokensOf(cfg),
+		AssistantOff:           !idleAutoCompactOf(cfg),
+		AssistantIdleMinutes:   idleAutoCompactMinutesOf(cfg),
+		AssistantContextTokens: idleAutoCompactTokensOf(cfg),
 		MainCompactWindow:      mainCompactWindowOf(cfg),
 	}
 }
@@ -166,6 +182,12 @@ func (b *agyNodeConfigPush) rememberPolicy(machine, policy string) bool {
 	return true
 }
 
+func (b *agyNodeConfigPush) forgetPolicy(machine string) {
+	b.mu.Lock()
+	delete(b.lastPolicy, machine)
+	b.mu.Unlock()
+}
+
 func (s *Service) pendingInteractionSessionsFor(machine string) []string {
 	if machine == "" {
 		return []string{}
@@ -190,7 +212,11 @@ func (s *Service) pendingInteractionSessionsFor(machine string) []string {
 func (s *Service) agyNodeConfigureCall(ctx context.Context, machine string) (devicewire.NodeCall, bool) {
 	s.agyNodePush.policyMu.Lock()
 	defer s.agyNodePush.policyMu.Unlock()
-	cfg := s.settings(ctx)
+	saved, ok := s.settingsLastGood(ctx)
+	if !ok {
+		return devicewire.NodeCall{}, false
+	}
+	cfg := s.effective(ctx, saved)
 	policy := s.agyIdleCompactionPolicy(ctx, cfg)
 	policy.MainCompactSessions = s.agyMainCompactSessions(ctx, cfg)[machine]
 	encoded, err := json.Marshal(policy)
@@ -205,7 +231,9 @@ func (s *Service) agyNodeConfigureCall(ctx context.Context, machine string) (dev
 	if err != nil {
 		return devicewire.NodeCall{}, false
 	}
-	s.agyNodePush.rememberPolicy(machine, string(encoded))
+	// Do not latch lastPolicy before the connect-time node.configure RPC succeeds: if delivery fails or times out,
+	// a later syncAgyIdleCompactionToNodes must still push the policy instead of mistaking it for already delivered.
+	s.agyNodePush.forgetPolicy(machine)
 	s.agyNodePush.mu.Lock()
 	if s.agyNodePush.pendingByID == nil {
 		s.agyNodePush.pendingByID = map[string][]string{}
@@ -222,7 +250,11 @@ func (s *Service) syncAgyIdleCompactionToNodes(ctx context.Context) {
 	}
 	s.agyNodePush.policyMu.Lock()
 	defer s.agyNodePush.policyMu.Unlock()
-	cfg := s.settings(ctx)
+	saved, ok := s.settingsLastGood(ctx)
+	if !ok {
+		return
+	}
+	cfg := s.effective(ctx, saved)
 	policy := s.agyIdleCompactionPolicy(ctx, cfg)
 	sessions := s.agyMainCompactSessions(ctx, cfg)
 	for _, m := range d.List() {

@@ -89,6 +89,14 @@ type NodeSession struct {
 	// AgyIdleUncompactable marks an Antigravity session whose idle auto-compaction hit a permanent unreadable/missing
 	// session error, owned by the node so restarts do not re-trigger fruitless compactions until activity or reset.
 	AgyIdleUncompactable json.RawMessage `json:"agy_idle_uncompactable,omitempty"`
+	// AgyIdleCompacted records the last row timestamp at which idle auto-compaction succeeded, so restarts do not
+	// re-compact stale sessions whose reported context_tokens stay above threshold.
+	AgyIdleCompacted json.RawMessage `json:"agy_idle_compacted,omitempty"`
+	// Explicit subagent provenance recorded on session.start, kept across restarts so decoration restores it.
+	IsSubagent      bool   `json:"is_subagent,omitempty"`
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	ParentMachineID string `json:"parent_machine_id,omitempty"`
+	SubagentOrigin  string `json:"subagent_origin,omitempty"`
 	// FollowsSetting: a leader/supervisor conversation follows the main chat model setting (node/session_state.go).
 	FollowsSetting bool `json:"follows_setting,omitempty"`
 	// An empty assistant start has not delivered its first message or runtime instructions.
@@ -160,7 +168,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 			'app_mode_explicit', $35::boolean, 'ran_at', $36::bigint, 'start_op_id', $37::text, 'remote_agent', $38::boolean,
 			'segment_inputs', $39::jsonb, 'orca_terminal', $40::jsonb, 'runtime_assistant', $41::boolean,
 			'agy_idle_uncompactable', $42::jsonb, 'external_resume', $43::boolean, 'launch_transcript', $44::text,
-			'app_mode_at', $45::bigint), now() FROM saved
+			'app_mode_at', $45::bigint, 'agy_idle_compacted', $46::jsonb, 'is_subagent', $47::boolean,
+			'parent_session_id', $48::text, 'parent_machine_id', $49::text, 'subagent_origin', $50::text), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -175,7 +184,11 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 				'remote_agent', COALESCE((settings.value->>'remote_agent')::boolean, false) OR $38::boolean,
 				'runtime_assistant', COALESCE((settings.value->>'runtime_assistant')::boolean, false) OR $41::boolean,
 				'external_resume', COALESCE((settings.value->>'external_resume')::boolean, $43::boolean),
-				'launch_transcript', COALESCE(NULLIF(settings.value->>'launch_transcript', ''), $44::text))
+				'launch_transcript', COALESCE(NULLIF(settings.value->>'launch_transcript', ''), $44::text),
+				'is_subagent', COALESCE((settings.value->>'is_subagent')::boolean, false) OR $47::boolean,
+				'parent_session_id', COALESCE(NULLIF(settings.value->>'parent_session_id', ''), $48::text),
+				'parent_machine_id', COALESCE(NULLIF(settings.value->>'parent_machine_id', ''), $49::text),
+				'subagent_origin', COALESCE(NULLIF(settings.value->>'subagent_origin', ''), $50::text))
 			-- start_op_id is immutable once recorded: a later update carrying "" keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> '' AND $37::text = ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
@@ -209,7 +222,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		s.UltracodeProcess, unknownStart, s.CreationID, s.Incarnation, guest, s.GuestKind, s.ConfigDir, pendingSwitch, engineHistory, pendingHandoff,
 		modelRecovery, s.FollowsSetting, string(s.StopCause), s.StopCauseAt, s.AwaitingFirstMessage, jsonOrNil(s.IdleCompaction), s.Origin, s.OriginKnown,
 		s.EngineRuntime, jsonOrNil(s.ModelSource), s.DesktopPendingModel, s.DesktopPendingEffort, s.AppModeExplicit, s.RanAt, s.StartOpID, s.RemoteAgent,
-		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt)
+		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
+		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin)
 	return err
 }
 
@@ -252,6 +266,11 @@ type nodeModel struct {
 	ModelRecovery        json.RawMessage `json:"model_recovery"`
 	IdleCompaction       json.RawMessage `json:"idle_compaction"`
 	AgyIdleUncompactable json.RawMessage `json:"agy_idle_uncompactable"`
+	AgyIdleCompacted     json.RawMessage `json:"agy_idle_compacted"`
+	IsSubagent           bool            `json:"is_subagent"`
+	ParentSessionID      string          `json:"parent_session_id"`
+	ParentMachineID      string          `json:"parent_machine_id"`
+	SubagentOrigin       string          `json:"subagent_origin"`
 	FollowsSetting       bool            `json:"follows_setting"`
 	StopCause            proto.StopCause `json:"stop_cause"`
 	StopCauseAt          int64           `json:"stop_cause_at"`
@@ -308,6 +327,11 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.ModelRecovery = jsonOrNil(m.ModelRecovery)
 		s.IdleCompaction = jsonOrNil(m.IdleCompaction)
 		s.AgyIdleUncompactable = jsonOrNil(m.AgyIdleUncompactable)
+		s.AgyIdleCompacted = jsonOrNil(m.AgyIdleCompacted)
+		s.IsSubagent = m.IsSubagent
+		s.ParentSessionID = m.ParentSessionID
+		s.ParentMachineID = m.ParentMachineID
+		s.SubagentOrigin = m.SubagentOrigin
 		s.FollowsSetting = m.FollowsSetting
 		s.AwaitingFirstMessage = m.AwaitingFirstMessage
 		s.EngineRuntime = m.EngineRuntime

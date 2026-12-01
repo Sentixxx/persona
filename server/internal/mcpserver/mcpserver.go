@@ -347,6 +347,14 @@ func handle(ctx context.Context, version string, req request) (any, *rpcError) {
 		var p struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
+			Meta      struct {
+				ConversationID  string `json:"conversationId"`
+				ConversationID2 string `json:"conversation_id"`
+				CascadeID       string `json:"cascadeId"`
+				CascadeID2      string `json:"cascade_id"`
+				SessionID       string `json:"sessionId"`
+				SessionID2      string `json:"session_id"`
+			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return nil, &rpcError{Code: -32602, Message: err.Error()}
@@ -380,6 +388,12 @@ func handle(ctx context.Context, version string, req request) (any, *rpcError) {
 			"session_id": sessionID(), "assistant": isAssistant(), "guest": isGuest(), "pane": nodeclient.HookPane(os.Getenv)}
 		if thread := os.Getenv("CODEX_THREAD_ID"); thread != "" {
 			call["codex_thread_id"] = thread
+		}
+		for _, cid := range []string{p.Meta.ConversationID, p.Meta.ConversationID2, p.Meta.CascadeID, p.Meta.CascadeID2, p.Meta.SessionID, p.Meta.SessionID2} {
+			if cid = strings.TrimSpace(cid); cid != "" {
+				call["mcp_conversation_id"] = cid
+				break
+			}
 		}
 		if token := os.Getenv("PERSONA_A2A_TOKEN"); token != "" {
 			call["a2a_token"] = token

@@ -625,6 +625,9 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 	}
 	h.mu.Lock()
 	h.builtinAgy = isBuiltinAgy
+	if h.daemon == "" {
+		h.hostPIDs = cleanHostPIDs(hello.HostPIDs)
+	}
 	h.mu.Unlock()
 	for _, old := range stale {
 		old.mu.Lock()
@@ -864,6 +867,17 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 	h.mu.Unlock()
 	if !ready {
 		return // hello first
+	}
+	if event == "runtime.host_pids" {
+		if !h.isDaemon() {
+			var p struct {
+				PIDs []int `json:"pids"`
+			}
+			if json.Unmarshal(params, &p) == nil {
+				rh.reg.setHostPIDs(h, p.PIDs)
+			}
+		}
+		return
 	}
 	if event == "runtime.assistant_pids" {
 		var p struct {

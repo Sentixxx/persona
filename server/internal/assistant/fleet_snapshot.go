@@ -32,6 +32,7 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 	}
 	oldSessions, oldWork, oldOn, oldLinks, oldQuiet, oldMarks := r.sessions, r.work, r.workOn, r.links, r.quiet, r.marks
 	oldCompleted := r.completed
+	oldSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
 	views := make(map[string]SessionView, len(snap.Sessions))
 	for _, v := range snap.Sessions {
 		views[v.SessionID] = v
@@ -86,7 +87,8 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 			changed = append(changed, mid)
 		}
 	}
-	if oldOn != r.workOn {
+	newSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
+	if oldOn != r.workOn || oldSupervisedQuiet != newSupervisedQuiet {
 		for _, m := range s.fleetMachines() {
 			add(m.ID)
 		}

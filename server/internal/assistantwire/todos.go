@@ -47,6 +47,10 @@ type TodoLink struct {
 	// Task: the todo is a task an assistant conversation opened (its agents' cards name it: proto.Interaction.TaskTitle).
 	Task      bool `json:"task,omitempty"`
 	Cancelled bool `json:"cancelled,omitempty"` // completed ownership ended by cancellation, not completion
+	// Supervised: the session belongs to an assistant/leader-dispatched supervised task (agent_start / task_plan)
+	// eligible for opt-in quiet-unread digestion, with LinkedAt recording when it was bound to that task.
+	Supervised bool      `json:"supervised,omitempty"`
+	LinkedAt   time.Time `json:"linked_at,omitempty"`
 }
 
 // TodoHandoff is assistant.todo_handoff's params: an agent is handed work for a todo (POST /api/v1/sessions or

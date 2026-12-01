@@ -378,7 +378,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				}
 			} else if session == "" && c != nil {
 				if pid, err := peerPID(c); err == nil {
-					session, _ = n.runtimeAgentCaller(lineage(pid, parentPID), "")
+					session, _ = n.runtimeAgentCaller(lineage(pid, parentPID), req, "")
 				}
 			}
 		}
@@ -472,9 +472,9 @@ func (n *Node) a2aCaller(c net.Conn, req sockRequest, claimed string) (string, b
 func (n *Node) a2aAgentCallerOf(pid int, parent func(int) (int, error), req sockRequest, claimed string) string {
 	line := lineage(pid, parent)
 	// A process inside a connected local runtime's tree (such as Antigravity's companion -> agy acp ->
-	// mcp-proxy.mjs / run_command) stays scoped to that runtime so it cannot pivot into another runtime,
-	// Codex thread, or ancestor pane.
-	if id, inRuntime := n.runtimeAgentCaller(line, claimed); inRuntime {
+	// mcp-proxy.mjs / run_command, or Antigravity Desktop's language_server -> run_command / mcp)
+	// stays scoped to that runtime so it cannot pivot into another runtime, Codex thread, or ancestor pane.
+	if id, inRuntime := n.runtimeAgentCaller(line, req, claimed); inRuntime {
 		return id
 	}
 	envThread := outermostCodexThread(line)
@@ -637,11 +637,17 @@ func (n *Node) liveCodexAgentForThread(thread string) string {
 }
 
 // runtimeAgentCaller binds a connected local runtime's non-assistant Agent process (e.g., Antigravity's
-// mcp-proxy.mjs / personad mcp or run_command shell calling personad tool) to the session owned by that
-// runtime. It walks strictly below the runtime process outermost-first so a shell's runtime-injected
+// mcp-proxy.mjs / personad mcp or run_command shell calling personad tool, or Antigravity Desktop's
+// language_server -> run_command / direct MCP child) to the session owned by that runtime.
+// It walks strictly below the runtime/host process outermost-first so a shell's runtime-injected
 // conversation binding cannot be overridden by deeper child processes.
-func (n *Node) runtimeAgentCaller(line []int, claimed string) (string, bool) {
+func (n *Node) runtimeAgentCaller(line []int, req sockRequest, claimed string) (string, bool) {
 	h, runtimeIdx := n.runtimes.localIn(line)
+	if h == nil || runtimeIdx <= 0 {
+		if hosts := n.agyDesktopHostPIDs(); len(hosts) > 0 {
+			h, runtimeIdx = n.runtimes.localAgyDesktopIn(line, hosts)
+		}
+	}
 	if h == nil || runtimeIdx <= 0 {
 		return "", false
 	}
@@ -658,6 +664,22 @@ func (n *Node) runtimeAgentCaller(line []int, claimed string) (string, bool) {
 		if sid := runtimeEnvSessionID(env); sid != "" {
 			id = sid
 			break
+		}
+	}
+	// A shared MCP stdio server spawned directly by a verified desktop host process (runtimeIdx == 1,
+	// no intermediate user shell) may supply a per-call conversation ID from MCP tools/call _meta.
+	if req.MCPConversationID != "" {
+		if !h.isAgyRuntime() || runtimeIdx != 1 {
+			if id == "" {
+				return "", true
+			}
+			if metaID := n.runtimeAgySession(h, req.MCPConversationID); metaID != id {
+				return "", true
+			}
+		} else if id == "" {
+			id = n.runtimeAgySession(h, req.MCPConversationID)
+		} else if metaID := n.runtimeAgySession(h, req.MCPConversationID); metaID != id {
+			return "", true
 		}
 	}
 	if id == "" || !n.runtimes.owns(h, id) {
@@ -678,7 +700,8 @@ func (h *runtimeConn) isAgyRuntime() bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.hello.Runtime == agyRuntimeID || h.hello.Agent == agyAgent
+	return h.hello.Runtime == agyRuntimeID || h.hello.Agent == agyAgent ||
+		h.hello.Runtime == agyDesktopRuntimeID || h.hello.Agent == agyDesktopRuntimeID
 }
 
 func (n *Node) runtimeAgySession(h *runtimeConn, raw string) string {

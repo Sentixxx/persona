@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"os"
@@ -753,8 +754,71 @@ func (n *Node) decorateState(s *proto.Session, managesModel bool) (sessionState,
 		if (s.Cwd == "" || s.PaneID == "" && identity.IsAssistantDir(st.Cwd)) && !n.unlistedAssistantDir(st.Cwd) {
 			s.Cwd = st.Cwd
 		}
+		if st.IsSubagent && !s.Assistant {
+			n.applySubagentState(s, st.ParentSessionID, st.ParentMachineID, st.SubagentOrigin)
+		}
 	}
 	return st, ok
+}
+
+func (n *Node) applySubagentState(s *proto.Session, parentSID, parentMID, origin string) {
+	if s == nil {
+		return
+	}
+	if s.Status == proto.StatusBlocked {
+		// Preserve #4494: blocked subagents stay surfaced as top-level rows with asking_parent_session_id.
+		if parentSID != "" && s.AskingParentSessionID() == "" {
+			s.SetAskingParentSessionID(parentSID)
+		}
+		return
+	}
+	s.IsSubagent = true
+	if s.ParentSessionID == "" && parentSID != "" {
+		s.ParentSessionID = parentSID
+	}
+	n.mu.Lock()
+	localMid := n.machineID
+	n.mu.Unlock()
+	if parentMID != "" && localMid != "" && parentMID == localMid {
+		parentMID = ""
+	}
+	s.SetSubagentProvenance(
+		cmp.Or(s.ParentMachineID(), parentMID),
+		s.A2ATaskID(),
+		cmp.Or(s.SubagentOrigin(), origin),
+	)
+}
+
+func (n *Node) recordStartSubagent(s *proto.Session, parentSID, parentMID, origin string) {
+	if s == nil || s.SessionID == "" {
+		return
+	}
+	if n.state != nil {
+		found := false
+		n.state.update(s.SessionID, func(st *sessionState) bool {
+			found = true
+			if st.IsSubagent && st.ParentSessionID == parentSID && st.ParentMachineID == parentMID && st.SubagentOrigin == origin {
+				return false
+			}
+			st.IsSubagent = true
+			st.ParentSessionID = parentSID
+			st.ParentMachineID = parentMID
+			st.SubagentOrigin = origin
+			return true
+		})
+		if !found {
+			n.state.put(s.SessionID, sessionState{
+				Launcher:        s.Launcher,
+				Cwd:             s.Cwd,
+				StartedAt:       time.Now().UTC(),
+				IsSubagent:      true,
+				ParentSessionID: parentSID,
+				ParentMachineID: parentMID,
+				SubagentOrigin:  origin,
+			})
+		}
+	}
+	n.applySubagentState(s, parentSID, parentMID, origin)
 }
 
 func snippet(s string) string {

@@ -1053,6 +1053,27 @@ type sessionStartRequest struct {
 	Parent proto.EntityRef `json:"parent,omitempty"`
 	// Links optionally attaches additional Core peer EntityLinks once the session starts.
 	Links []proto.EntityLinkInput `json:"links,omitempty"`
+	// Optional explicit subagent provenance for agent- or orchestrator-dispatched starts.
+	// Omitted/false preserves default top-level session behavior.
+	IsSubagent      bool   `json:"is_subagent,omitempty"`
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	ParentMachineID string `json:"parent_machine_id,omitempty"`
+	SubagentOrigin  string `json:"subagent_origin,omitempty"`
+}
+
+func validateSubagentStartField(v string, maxLen int, name string) error {
+	if v == "" {
+		return nil
+	}
+	if len(v) > maxLen {
+		return fmt.Errorf("%s is too long", name)
+	}
+	for _, r := range v {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid %s", name)
+		}
+	}
+	return nil
 }
 
 func (h *Hub) startSession(w http.ResponseWriter, r *http.Request) {
@@ -1105,10 +1126,53 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		writeErrCode(w, http.StatusBadRequest, "work_target_required", errors.New("Choose a computer, project folder, harness and launcher for the new session."))
 		return
 	}
+	p.ParentSessionID = strings.TrimSpace(p.ParentSessionID)
+	p.ParentMachineID = strings.TrimSpace(p.ParentMachineID)
+	p.SubagentOrigin = strings.TrimSpace(p.SubagentOrigin)
+	hasSubagent := p.IsSubagent || p.ParentSessionID != "" || p.ParentMachineID != "" || p.SubagentOrigin != ""
+	if hasSubagent {
+		if p.ResumeSessionID != "" {
+			writeErr(w, http.StatusBadRequest, errors.New("subagent provenance requires a new session"))
+			return
+		}
+		if role := principalOf(r.Context()).Role; role != roleFull && role != roleExtension {
+			writeErr(w, http.StatusForbidden, errors.New("this role cannot set subagent provenance"))
+			return
+		}
+		if err := validateSubagentStartField(p.ParentSessionID, 256, "parent_session_id"); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := validateSubagentStartField(p.ParentMachineID, 128, "parent_machine_id"); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if p.SubagentOrigin == "" {
+			p.SubagentOrigin = proto.SubagentOriginDispatch
+		}
+		switch p.SubagentOrigin {
+		case proto.SubagentOriginDispatch, proto.SubagentOriginSpawned, proto.SubagentOriginA2A, proto.SubagentOriginRuntime, proto.SubagentOriginNative:
+		default:
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported subagent_origin %q", p.SubagentOrigin))
+			return
+		}
+		if p.ParentSessionID == "" && p.Parent != "" {
+			if rest, ok := strings.CutPrefix(string(p.Parent), "session:"); ok {
+				if pm, ps, ok := strings.Cut(rest, "/"); ok && pm != "" && ps != "" {
+					p.ParentSessionID = ps
+					if p.ParentMachineID == "" {
+						p.ParentMachineID = pm
+					}
+				}
+			}
+		}
+		p.IsSubagent = true
+		indirect = true
+	}
 	if apierr.ImagesOverLimit(w, proto.HubImageLimits.For(p.AgentType), len(p.Images)) {
 		return
 	}
-	if !handoff && replay == nil {
+	if !handoff && !hasSubagent && replay == nil {
 		r = h.captureHumanSubmission(r, p.Prompt)
 	}
 	// Taken before the to-do handoff adds its own words and images: only the owner's own input counts.
@@ -1497,6 +1561,21 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 	}
 	res.Session.MachineID = m.cfg.ID
+	if hasSubagent && res.Session.SessionID != "" && res.Session.Status != proto.StatusBlocked {
+		res.Session.IsSubagent = true
+		if res.Session.ParentSessionID == "" && p.ParentSessionID != "" {
+			res.Session.ParentSessionID = p.ParentSessionID
+		}
+		parentMachine := p.ParentMachineID
+		if parentMachine == m.cfg.ID {
+			parentMachine = ""
+		}
+		res.Session.SetSubagentProvenance(
+			cmp.Or(res.Session.ParentMachineID(), parentMachine),
+			res.Session.A2ATaskID(),
+			cmp.Or(res.Session.SubagentOrigin(), p.SubagentOrigin),
+		)
+	}
 	if hasLinks && res.Session.SessionID != "" {
 		allLinks := make([]proto.EntityLinkInput, 0, len(p.Links)+1)
 		if strings.TrimSpace(string(p.Parent)) != "" {

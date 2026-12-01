@@ -343,7 +343,8 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	// signals) and tells the owner what is theirs (notify_user, ask_user and the decision push, the conclusion card), so
 	// the turn's own push and Feishu card would only say it again, as a quiet task's would (#1731). A failed or cut-off
 	// turn neither: the supervisor hears of it as an interruption. The to-do's own topic still gets its line.
-	if s.supervisedTurn(machine, id, start) {
+	if s.supervisedTurn(machine, id, start) ||
+		(!sess.Assistant && sess.State != proto.StateNeedsYou && !sess.AwaitsReply && s.supervisedSessionDigested(machine, id)) {
 		s.threadAgentDone(machine, sess)
 		return
 	}

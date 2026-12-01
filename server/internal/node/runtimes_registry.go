@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -594,9 +595,47 @@ func (b *runtimeRegistry) assistantIn(pids []int) *runtimeConn {
 	return nil
 }
 
-// localIn is the connected local (non-daemon) runtime whose process is a strict ancestor of pids[0],
-// along with its index in pids, or (nil, -1) when none is. When more than one runtime appears in pids,
-// the closest ancestor (smallest index > 0, then newest serial) wins.
+func cleanHostPIDs(pids []int) []int {
+	if len(pids) == 0 {
+		return nil
+	}
+	self := os.Getpid()
+	out := make([]int, 0, min(len(pids), 16))
+	for _, pid := range pids {
+		if pid <= 1 || pid == self || slices.Contains(out, pid) {
+			continue
+		}
+		out = append(out, pid)
+		if len(out) >= 16 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (b *runtimeRegistry) setHostPIDs(h *runtimeConn, pids []int) {
+	if b == nil || h == nil {
+		return
+	}
+	cleaned := cleanHostPIDs(pids)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conns[h.serial] != h {
+		return
+	}
+	h.mu.Lock()
+	if h.ready && h.daemon == "" {
+		h.hostPIDs = cleaned
+	}
+	h.mu.Unlock()
+}
+
+// localIn is the connected local (non-daemon) runtime whose process (or verified sibling host PID)
+// is a strict ancestor of pids[0], along with its index in pids, or (nil, -1) when none is.
+// When more than one runtime appears in pids, the closest ancestor (smallest index > 0, then newest serial) wins.
 func (b *runtimeRegistry) localIn(pids []int) (*runtimeConn, int) {
 	if b == nil || len(pids) < 2 {
 		return nil, -1
@@ -605,6 +644,14 @@ func (b *runtimeRegistry) localIn(pids []int) (*runtimeConn, int) {
 	defer b.mu.Unlock()
 	var best *runtimeConn
 	bestIdx := -1
+	consider := func(h *runtimeConn, rpid int) {
+		if rpid <= 0 {
+			return
+		}
+		if idx := slices.Index(pids, rpid); idx > 0 && (bestIdx < 0 || idx < bestIdx || (idx == bestIdx && h.serial > best.serial)) {
+			best, bestIdx = h, idx
+		}
+	}
 	for _, h := range b.conns {
 		if h.peer != nil {
 			select {
@@ -614,15 +661,59 @@ func (b *runtimeRegistry) localIn(pids []int) (*runtimeConn, int) {
 			}
 		}
 		h.mu.Lock()
-		ok := h.ready && h.daemon == "" && h.pid > 0
+		ok := h.ready && h.daemon == ""
 		rpid := h.pid
+		hosts := slices.Clone(h.hostPIDs)
 		h.mu.Unlock()
 		if !ok {
 			continue
 		}
-		if idx := slices.Index(pids, rpid); idx > 0 && (bestIdx < 0 || idx < bestIdx || (idx == bestIdx && h.serial > best.serial)) {
-			best, bestIdx = h, idx
+		consider(h, rpid)
+		for _, hp := range hosts {
+			consider(h, hp)
 		}
+	}
+	return best, bestIdx
+}
+
+// localAgyDesktopIn matches a connected local Antigravity Desktop runtime against externally discovered
+// desktop host PIDs (hub_<port>.json) when the companion has not explicitly reported runtime.host_pids.
+func (b *runtimeRegistry) localAgyDesktopIn(pids, hostPIDs []int) (*runtimeConn, int) {
+	if b == nil || len(pids) < 2 || len(hostPIDs) == 0 {
+		return nil, -1
+	}
+	bestIdx := -1
+	for _, hp := range hostPIDs {
+		if hp <= 1 {
+			continue
+		}
+		if idx := slices.Index(pids, hp); idx > 0 && (bestIdx < 0 || idx < bestIdx) {
+			bestIdx = idx
+		}
+	}
+	if bestIdx < 0 {
+		return nil, -1
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var best *runtimeConn
+	for _, h := range b.conns {
+		if h.peer != nil {
+			select {
+			case <-h.peer.Done():
+				continue
+			default:
+			}
+		}
+		h.mu.Lock()
+		ok := h.ready && h.daemon == "" && (h.hello.Runtime == agyDesktopRuntimeID || h.hello.Agent == agyDesktopRuntimeID)
+		h.mu.Unlock()
+		if ok && (best == nil || h.serial > best.serial) {
+			best = h
+		}
+	}
+	if best == nil {
+		return nil, -1
 	}
 	return best, bestIdx
 }
@@ -1100,8 +1191,14 @@ func (b *runtimeRegistry) setSessionList(h *runtimeConn, list []proto.Session, a
 		if startedHere(s) {
 			b.remember(h, s.SessionID, now)
 		}
-		if compact := b.compactions[s.SessionID]; compact != nil && compact.runtime == h {
-			compact.observe(s)
+		if compact := b.compactions[s.SessionID]; compact != nil {
+			if compact.runtime == h {
+				compact.observe(s)
+			} else if compact.silent && compact.state != nil &&
+				(compact.state.State == proto.CompactionDone || compact.state.State == proto.CompactionFailed) &&
+				(s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked) {
+				compact.postCompactWork = true
+			}
 		}
 		if st, ok := b.started[s.SessionID]; ok && st.runtime != h.hello.Runtime && now.Sub(st.at) < drivenFor &&
 			s.Status != proto.StatusOffline && !h.drivenTold[s.SessionID] {
@@ -1196,9 +1293,31 @@ func (b *runtimeRegistry) appendSessions(dst []proto.Session) []proto.Session {
 				row := h.sessions[i]
 				if compact := b.compactions[row.SessionID]; compact != nil {
 					row.Compaction = compact.state
-					if compact.silent && compact.state != nil && compact.state.State == proto.CompactionRunning &&
-						row.Status == proto.StatusWorking && compact.prevStatus != "" {
-						row.Status = compact.prevStatus
+					if compact.silent && compact.state != nil {
+						switch compact.state.State {
+						case proto.CompactionRunning:
+							if row.Status == proto.StatusWorking && compact.prevStatus != "" {
+								row.Status = compact.prevStatus
+							}
+							if !compact.prevUpdatedAt.IsZero() {
+								row.UpdatedAt = compact.prevUpdatedAt
+							}
+						case proto.CompactionDone, proto.CompactionFailed:
+							if !compact.prevUpdatedAt.IsZero() && !compact.postCompactWork {
+								if row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked {
+									compact.postCompactWork = true
+								} else {
+									withinGrace := compact.state.FinishedAt != nil && !row.UpdatedAt.After(compact.state.FinishedAt.Add(5*time.Second))
+									sameRev := compact.settledRev == 0 || row.Rev <= compact.settledRev
+									sameTime := !compact.settledUpdatedAt.IsZero() && !row.UpdatedAt.After(compact.settledUpdatedAt)
+									if (sameRev && (sameTime || withinGrace)) || (withinGrace && row.Rev <= compact.settledRev+1) {
+										row.UpdatedAt = compact.prevUpdatedAt
+									} else {
+										compact.postCompactWork = true
+									}
+								}
+							}
+						}
 					}
 				}
 				dst = append(dst, row)

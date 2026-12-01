@@ -712,6 +712,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	s.decorateSubagents(context.Background(), machine, list)
 	s.decorateTodos(machine, list)
+	s.applySupervisedQuietUnread(machine, list)
 	for i := range list {
 		// The todos' alone, stripped before push to client (#762).
 		list[i].SpawnFrom, list[i].Chat, list[i].Topic, list[i].Dispatched = "", "", "", nil
@@ -823,5 +824,74 @@ func (s *Service) decorateTodos(mid string, list []proto.Session) {
 			list[i].SetCompletedTodo(&proto.TodoRef{ID: l.TodoID, Title: l.Title, Cancelled: l.Cancelled})
 		}
 		list[i].Quiet = r.quiet[key]
+	}
+}
+
+func (s *Service) supervisedQuietUnreadEnabled() bool {
+	r := &s.fleet.rep
+	r.mu.RLock()
+	p := r.profile
+	r.mu.RUnlock()
+	if p != nil {
+		return p.SupervisedTasksQuietUnread
+	}
+	return s.supervisedTasksQuietUnread(context.Background())
+}
+
+// supervisedSessionDigested reports whether (machine, session) belongs to an assistant/leader-dispatched
+// supervised task under the opt-in supervised_tasks_quiet_unread mode and has not been replied to by the owner.
+func (s *Service) supervisedSessionDigested(machine, session string) bool {
+	if !s.supervisedQuietUnreadEnabled() || machine == "" || session == "" {
+		return false
+	}
+	key := [2]string{s.canonical(machine), session}
+	r := &s.fleet.rep
+	r.mu.RLock()
+	link, ok := r.links[key]
+	if !ok {
+		link, ok = r.completed[key]
+	}
+	r.mu.RUnlock()
+	if !ok || !link.Supervised {
+		return false
+	}
+	s.fleet.mu.Lock()
+	eng := s.fleet.engagement[key]
+	s.fleet.mu.Unlock()
+	if !eng.LastUserMsgAt.IsZero() && (link.LinkedAt.IsZero() || !eng.LastUserMsgAt.Before(link.LinkedAt)) {
+		return false
+	}
+	return true
+}
+
+// applySupervisedQuietUnread keeps opt-in supervisor-digested task sessions out of Unread while preserving
+// Needs you escalations, awaiting-reply questions, and sessions the owner personally replied to.
+func (s *Service) applySupervisedQuietUnread(mid string, list []proto.Session) {
+	if len(list) == 0 || !s.supervisedQuietUnreadEnabled() {
+		return
+	}
+	for i := range list {
+		row := &list[i]
+		if row.Assistant || row.SessionID == "" {
+			continue
+		}
+		if row.State == proto.StateNeedsYou || row.PendingInteractions > 0 || row.Status == proto.StatusBlocked || row.AwaitsReply {
+			continue
+		}
+		if !s.supervisedSessionDigested(mid, row.SessionID) {
+			continue
+		}
+		if row.State == proto.StateUnread {
+			row.State = proto.StateIdle
+		}
+		if row.Todo != nil {
+			t := *row.Todo
+			t.Supervised = true
+			row.Todo = &t
+		} else if ct := row.CompletedTodo(); ct != nil {
+			t := *ct
+			t.Supervised = true
+			row.SetCompletedTodo(&t)
+		}
 	}
 }

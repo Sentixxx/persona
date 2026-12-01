@@ -60,6 +60,9 @@ type runtimeHello struct {
 	// Launchers are more entries for the form, each with the agent it starts and its models: a runtime running
 	// several agents (Paseo: one per provider, runtimecontrol.go). runtime.launchers replaces them later.
 	Launchers []runtimeLauncher `json:"launchers,omitempty"`
+	// HostPIDs optionally names local desktop host processes (such as Antigravity Desktop's language_server)
+	// managed as siblings of a local companion runtime so child tools/shells can be OS-lineage verified for A2A.
+	HostPIDs []int `json:"host_pids,omitempty"`
 	// Package is the code the runtime runs when this node can keep it up to date (runtimepkg, docs/integrations/runtimes.md "Auto-update"):
 	// its package name and hash. A different hash than the node's gets an update offer in the reply.
 	Package *struct {
@@ -192,8 +195,9 @@ type runtimeConn struct {
 	builtinAgy bool
 	// pid is the process at the other end of the runtime socket; 0 when not known (a daemon's link, the Orca bridge,
 	// a system that does not tell). A runtime running the assistant vouches for its descendants' MCP servers
-	// (mcpAssistantOf).
-	pid int
+	// (mcpAssistantOf). hostPIDs optionally records verified sibling desktop host PIDs (runtime.host_pids).
+	pid      int
+	hostPIDs []int
 	// superseded is true once a newer runtime.hello of the same runtime replaced this connection as stale (guarded by
 	// runtimeRegistry.mu).
 	superseded bool
