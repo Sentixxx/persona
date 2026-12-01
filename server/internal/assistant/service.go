@@ -341,6 +341,7 @@ type Service struct {
 	lastGood      lastGoodBook
 	sessionTree   sessionTreeBook        // session_tree.go: fallback store when running without Postgres
 	sessionTreeRT sessionTreeRuntimeBook // session_tree_runtime.go: brief queue, structured events, and runtime tracking
+	contextFilter contextDirFilterBook   // context_dir_filter.go: path-level Assistant context & wakeup filter
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
@@ -562,8 +563,9 @@ func New(o Options) *Service {
 	s.reporterRoutes()
 	s.directionRoutes()
 	s.directionOutsideRoutes()
-	s.dispatchPolicyRoutes() // dispatch_policy_routes.go
-	s.dispatchGuardRoutes()  // dispatch_guard.go
+	s.dispatchPolicyRoutes()   // dispatch_policy_routes.go
+	s.dispatchGuardRoutes()    // dispatch_guard.go
+	s.contextDirFilterRoutes() // context_dir_filter.go
 	s.toolVisibilityRoutes()
 	s.startPresetRoutes()
 	s.startDefaultsRoutes()    // start_defaults_routes.go

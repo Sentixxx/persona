@@ -69,6 +69,7 @@ type fakeHub struct {
 	failLauncherRefresh bool                               // launchers.list with refresh:true fails, ordinary reads still answer
 	launcherListParams  []map[string]any                   // launchers.list params in order
 	agentModels         map[string][]proto.AgentModel      // the nodes' launchers.models, by launcher
+	launcherModelsErr   map[string]error                   // optional launchers.models error, by launcher
 	modelsLocked        map[string]string                  // launchers.models's locked, by launcher
 	managed             map[string][]proto.ManagedLauncher // what each node was given (launchers.managed)
 	// catalogNodes: the nodes take launchers.catalog (a node from before it answers unknown method); catalog is what each got.
@@ -665,6 +666,9 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+		}
+		if err := f.launcherModelsErr[name]; err != nil {
+			return nil, err
 		}
 		models := f.agentModels[name]
 		if models == nil {

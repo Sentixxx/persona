@@ -168,8 +168,5 @@ func (s *Service) logicalItemsWindow(ctx context.Context, st logicalConversation
 }
 
 func observeNavigationSource(ctx context.Context, st logicalConversationStore, seg conversationlog.Segment, history string) error {
-	if history == "" {
-		return logicalRefusal(ctx, "missing_generation")
-	}
-	return st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, history)
+	return observeReadSource(ctx, st, seg, history)
 }

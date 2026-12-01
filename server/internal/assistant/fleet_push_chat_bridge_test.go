@@ -73,9 +73,11 @@ func TestChatBridgeNormalFinishIsNotPushed(t *testing.T) {
 		{"claude", "claude", bridgeSession},
 		{"claude, no agent named", "", bridgeSession},
 		{"codex", "codex", bridgeSession},
-		{"traex", "traex", bridgeSession},                                    // #8845: a Codex rollout, its failures told as Codex's
+		{"traex", "traex", bridgeSession}, // #8845: a Codex rollout, its failures told as Codex's
+		{"agy", "agy", bridgeSession},
 		{"codex on the bridge's herdr backend", "codex", bridgeHerdrSession}, // #8845
 		{"claude on the bridge's herdr backend", "claude", bridgeHerdrSession},
+		{"agy on the bridge's herdr backend", "agy", bridgeHerdrSession},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newSupervisedEnv(t, true)
@@ -126,6 +128,10 @@ func TestChatBridgeFailedFinishAndTerminalStillPushed(t *testing.T) {
 		{"traex model error", func(s *proto.Session) { s.Agent, s.TurnError = "traex", "stream disconnected before completion" }},
 		{"traex usage limit", func(s *proto.Session) {
 			s.Agent, s.TurnError, s.TurnErrorKind = "traex", "usage limit", proto.TurnErrorUsageLimit
+		}},
+		{"agy model error", func(s *proto.Session) { s.Agent, s.TurnError = "agy", "503 Service Unavailable" }},
+		{"agy usage limit", func(s *proto.Session) {
+			s.Agent, s.TurnError, s.TurnErrorKind = "agy", "quota exhausted", proto.TurnErrorUsageLimit
 		}},
 		{"herdr backend, model error", func(s *proto.Session) {
 			*s = bridgeHerdrSession(t)

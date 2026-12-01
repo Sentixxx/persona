@@ -20,6 +20,8 @@ func TestFinishedTextAndNormalFinish(t *testing.T) {
 		{"done work line", proto.Session{LastText: "好了", Work: &proto.WorkState{Phase: proto.WorkDone, Line: "合并了 PR"}}, "合并了 PR", true},
 		{"stuck", proto.Session{LastText: "等部署", Work: &proto.WorkState{Phase: proto.WorkBlocked, Line: "在等部署跑完"}}, "在等部署跑完", false},
 		{"model error", proto.Session{LastText: "没有新邮件。", TurnError: "unexpected status 503"}, "没有新邮件。", false},
+		{"turn error kind only", proto.Session{LastText: "没有新邮件。", TurnErrorKind: proto.TurnErrorTransient}, "没有新邮件。", false},
+		{"host failure reason", proto.Session{LastText: "没有新邮件。", FailureReason: "runtime crashed"}, "没有新邮件。", false},
 		{"cut off", proto.Session{LastText: "API Error: 529 overloaded"}, "API Error: 529 overloaded", false},
 		{"working line is not the text", proto.Session{LastText: "查完了", Work: &proto.WorkState{Phase: proto.WorkWorking, Line: "在查"}}, "查完了", true},
 	} {
@@ -32,33 +34,92 @@ func TestFinishedTextAndNormalFinish(t *testing.T) {
 	}
 }
 
-// A Claude Code or headless Codex conversation that is not the main one may go unpushed: a runtime's failed turn is
-// not on the session, and the main conversation's turns are the user's. A Codex turn the model service cut off
-// carries TurnError (#2571) and is pushed as ever.
+func TestRuntimeCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		agent string
+		want  RuntimeCapabilities
+	}{
+		{"", RuntimeCapabilities{ReportsTurnErrors: true, ChatBridgeFinish: true}},
+		{"claude", RuntimeCapabilities{ReportsTurnErrors: true, ChatBridgeFinish: true}},
+		{"codex", RuntimeCapabilities{ReportsTurnErrors: true, ChatBridgeFinish: true}},
+		{"traex", RuntimeCapabilities{ReportsTurnErrors: true, ChatBridgeFinish: true}},
+		{"agy", RuntimeCapabilities{ReportsTurnErrors: true, ChatBridgeFinish: true}},
+		{" AGY ", RuntimeCapabilities{ReportsTurnErrors: true, ChatBridgeFinish: true}},
+		{"dsh", RuntimeCapabilities{}},
+		{"unknown-runtime", RuntimeCapabilities{}},
+	} {
+		if got := RuntimeCapabilitiesOf(tc.agent); got != tc.want {
+			t.Errorf("RuntimeCapabilitiesOf(%q) = %+v, want %+v", tc.agent, got, tc.want)
+		}
+		if got := ReportsTurnErrors(tc.agent); got != tc.want.ReportsTurnErrors {
+			t.Errorf("ReportsTurnErrors(%q) = %v, want %v", tc.agent, got, tc.want.ReportsTurnErrors)
+		}
+		if got := SupportsChatBridgeFinish(tc.agent); got != tc.want.ChatBridgeFinish {
+			t.Errorf("SupportsChatBridgeFinish(%q) = %v, want %v", tc.agent, got, tc.want.ChatBridgeFinish)
+		}
+	}
+}
+
+// A Claude Code, Codex, TRAE CLI, or Antigravity conversation that is not the main one may go unpushed:
+// unknown runtimes do not reliably report failed turns on the session, and the main conversation's turns
+// are the user's. Any turn carrying TurnError, TurnErrorKind, FailureReason, CutOff, or WorkBlocked is pushed as ever.
 func TestQuietTaskFinish(t *testing.T) {
 	ok := proto.Session{SessionID: "own-q", LastText: "没有新邮件。"}
-	codex, runtime := ok, ok
-	codex.Agent, runtime.Agent = "codex", "dsh"
+	claude, codex, traex, agy, runtime := ok, ok, ok, ok, ok
+	claude.Agent, codex.Agent, traex.Agent, agy.Agent, runtime.Agent = "claude", "codex", "traex", "agy", "dsh"
 	failed := ok
 	failed.TurnError = "unexpected status 503"
 	codexFailed := codex
 	codexFailed.TurnError, codexFailed.TurnErrorKind = "unexpected status 503 Service Unavailable", proto.TurnErrorTransient
+	agyFailed := agy
+	agyFailed.TurnError, agyFailed.TurnErrorKind = "quota exhausted", proto.TurnErrorUsageLimit
+	agyHostFailed := agy
+	agyHostFailed.FailureReason = "process exited unexpectedly"
 	for _, c := range []struct {
 		name string
 		s    proto.Session
 		main string
 		want bool
 	}{
-		{"claude, normal finish", ok, "main-1", true},
+		{"claude (empty agent), normal finish", ok, "main-1", true},
+		{"claude (explicit agent), normal finish", claude, "main-1", true},
 		{"no main conversation yet", ok, "", true},
 		{"headless codex, normal finish", codex, "main-1", true},
 		{"headless codex, failed turn", codexFailed, "main-1", false},
 		{"headless codex, made the main conversation", codex, "own-q", false},
+		{"traex, normal finish", traex, "main-1", true},
+		{"agy, normal finish", agy, "main-1", true},
+		{"agy, no main conversation yet", agy, "", true},
+		{"agy, failed turn", agyFailed, "main-1", false},
+		{"agy, host failure", agyHostFailed, "main-1", false},
+		{"agy, made the main conversation", agy, "own-q", false},
 		{"a runtime", runtime, "main-1", false},
 		{"made the main conversation", ok, "own-q", false},
 		{"model error", failed, "main-1", false},
 	} {
 		if got := QuietTaskFinish(c.s, c.main); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSupervisedFinish(t *testing.T) {
+	agy := proto.Session{SessionID: "lead-1", Agent: "agy", LastText: "All tasks healthy."}
+	agyFailed := agy
+	agyFailed.TurnError = "503 Service Unavailable"
+	unknown := proto.Session{SessionID: "lead-1", Agent: "dsh", LastText: "All tasks healthy."}
+	for _, c := range []struct {
+		name        string
+		s           proto.Session
+		supervising bool
+		want        bool
+	}{
+		{"agy supervising normal finish", agy, true, true},
+		{"agy not supervising", agy, false, false},
+		{"agy supervising failed turn", agyFailed, true, false},
+		{"unknown runtime supervising", unknown, true, false},
+	} {
+		if got := SupervisedFinish(c.s, c.supervising); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}

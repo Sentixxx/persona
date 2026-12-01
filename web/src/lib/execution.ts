@@ -272,8 +272,33 @@ export function clearExecutionCatalogCache(): void {
   catalogInFlight.clear();
 }
 
-export const refreshExecutionChannelModels = (name: string, revision?: number) =>
-  api<unknown>(`/execution/channels/${enc(name)}/refresh-models`, { method: "POST", json: revision !== undefined ? { revision } : {} });
+export interface RefreshExecutionChannelModelsResult {
+  ok?: boolean;
+  channel?: string;
+  models?: ChannelModel[];
+  machines?: string[];
+  code?: string;
+  reason?: string;
+}
+
+export const refreshExecutionChannelModels = (
+  name: string,
+  optsOrRevision?: number | { revision?: number; machines?: string[]; refresh?: boolean; signal?: AbortSignal },
+) => {
+  clearExecutionCatalogCache();
+  const opts = typeof optsOrRevision === "number" ? { revision: optsOrRevision } : optsOrRevision;
+  const machines = opts?.machines?.map((m) => m.trim()).filter(Boolean);
+  return api<RefreshExecutionChannelModelsResult>(`/execution/channels/${enc(name)}/refresh-models`, {
+    method: "POST",
+    ...(opts?.signal ? { signal: opts.signal } : {}),
+    timeout: 75_000,
+    json: {
+      ...(opts?.revision !== undefined ? { revision: opts.revision } : {}),
+      ...(machines?.length ? { machines } : {}),
+      ...(opts?.refresh !== undefined ? { refresh: opts.refresh } : {}),
+    },
+  });
+};
 
 export const syncExecutionChannelExtension = (name: string, revision?: number) => {
   clearExecutionCatalogCache();
