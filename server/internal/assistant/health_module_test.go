@@ -35,6 +35,10 @@ func needsHealthModule(t testing.TB) {
 
 const intakeTestID = "00000000-0000-4000-8000-000000000001"
 
+// archiveTestID fits the archive batch-id pattern ([A-Za-z0-9_-]{1,64}), so getArchiveBatch reaches the store check
+// instead of rejecting the query. This store keeps no archive, so the module answers 503 here, never 404.
+const archiveTestID = "archive-batch-test"
+
 // intakeTestStore keeps intake entries in memory (the module's tests keep the same one, with the Postgres store's
 // commit ordering tested there on the real SQL).
 type intakeTestStore struct {
@@ -145,7 +149,8 @@ func intakePageResult(t *testing.T, w *httptest.ResponseRecorder) wire.ActionRes
 	return res
 }
 
-// healthRoutes are the module's routes, each with a request it answers when the module is loaded.
+// healthRoutes are the module's routes, each with a request it answers when the module is loaded. The archive
+// requests answer 400 or 503 here (no archive store, no batch body): the guard checks presence, not a happy path.
 var healthRouteRequests = []struct{ method, path, body string }{
 	{"GET", "/api/v1/assistant/health/items", ""},
 	{"PUT", "/api/v1/assistant/health/items", `{"items":[],"revision":0}`},
@@ -156,6 +161,13 @@ var healthRouteRequests = []struct{ method, path, body string }{
 	{"POST", "/api/v1/assistant/health/intake/ui", `{"state":"{\"kind\":\"water\",\"days\":7}"}`},
 	{"POST", "/api/v1/assistant/health/intake/import", ""},
 	{"POST", "/api/v1/assistant/health/water/reminder", `{"reminder":"r","action":"snooze"}`},
+	{"POST", "/api/v1/assistant/health/archive/batches", ""},
+	{"GET", "/api/v1/assistant/health/archive/batches/" + archiveTestID, ""},
+	{"GET", "/api/v1/assistant/health/archive/changes", ""},
+	{"GET", "/api/v1/assistant/health/archive/samples", ""},
+	{"GET", "/api/v1/assistant/health/archive/status", ""},
+	{"GET", "/api/v1/assistant/health/archive/settings", ""},
+	{"PUT", "/api/v1/assistant/health/archive/settings", ""},
 }
 
 type healthTellModuleTestStore struct {
@@ -197,7 +209,9 @@ func TestHealthFollowsItsModule(t *testing.T) {
 			}
 			for _, rq := range healthRouteRequests {
 				w := intakeHTTP(s, rq.method, rq.path, rq.body, "full")
-				listed := slices.Contains(s.Routes(), rq.method+" "+strings.ReplaceAll(rq.path, intakeTestID, "{id}"))
+				listedPattern := strings.ReplaceAll(rq.path, intakeTestID, "{id}")
+				listedPattern = strings.ReplaceAll(listedPattern, archiveTestID, "{id}")
+				listed := slices.Contains(s.Routes(), rq.method+" "+listedPattern)
 				if absent {
 					if w.Code != http.StatusNotFound {
 						t.Errorf("%s %s = %d %s with the module off, want 404", rq.method, rq.path, w.Code, w.Body)

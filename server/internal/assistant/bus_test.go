@@ -37,10 +37,13 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 				r != "GET /api/v1/recordings/{id}/photos/{n}"
 		})
 	}
-	if !s.healthOn() { // the Health module's routes likewise (health_layer.go); workouts stay in the core
+	if !s.healthOn() { // the Health module's routes likewise (health_layer.go); Tell Health and workouts stay in the core
 		want = slices.DeleteFunc(want, func(r string) bool {
-			return strings.Contains(r, " /api/v1/assistant/health/intake") ||
-				strings.Contains(r, " /api/v1/assistant/health/items") || strings.Contains(r, " /api/v1/assistant/health/water/")
+			// Every /health route is the module's except the core's own Tell Health (health_tell.go) and workout
+			// upload (workouts.go); the archive routes (assistantwire/health_intake.go) go with the module too.
+			_, path, _ := strings.Cut(r, " ")
+			return strings.HasPrefix(path, "/api/v1/assistant/health/") &&
+				path != "/api/v1/assistant/health/tell" && path != "/api/v1/assistant/health/workouts"
 		})
 	}
 	slices.Sort(got)
