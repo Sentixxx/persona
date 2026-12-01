@@ -459,18 +459,44 @@ type Process struct {
 	Argv []string `json:"argv"`
 }
 
-// PaneForeground returns a pane's foreground processes.
-func (c *Client) PaneForeground(ctx context.Context, pane string) ([]Process, error) {
+type paneProcessInfo struct {
+	ShellPID   int       `json:"shell_pid"`
+	Foreground []Process `json:"foreground_processes"`
+}
+
+func (c *Client) paneProcessInfo(ctx context.Context, pane string) (paneProcessInfo, error) {
 	var out struct {
-		ProcessInfo struct {
-			Foreground []Process `json:"foreground_processes"`
-		} `json:"process_info"`
+		ProcessInfo paneProcessInfo `json:"process_info"`
 	}
 	// pane_id, never target: given a target herdr answers for the focused pane.
 	if err := c.call(ctx, "pane.process_info", map[string]any{"pane_id": pane}, &out, "pane", "process-info", "--pane", pane); err != nil {
-		return nil, err
+		return paneProcessInfo{}, err
 	}
-	return out.ProcessInfo.Foreground, nil
+	return out.ProcessInfo, nil
+}
+
+// PaneForeground returns a pane's foreground processes.
+func (c *Client) PaneForeground(ctx context.Context, pane string) ([]Process, error) {
+	info, err := c.paneProcessInfo(ctx, pane)
+	return info.Foreground, err
+}
+
+// PaneShell names the original shell when it is in the process report. A startup command may put a different
+// shell in the foreground. Without a shell PID, use the first reported process, the foreground group leader.
+func (c *Client) PaneShell(ctx context.Context, pane string) (Process, error) {
+	info, err := c.paneProcessInfo(ctx, pane)
+	if err != nil {
+		return Process{}, err
+	}
+	if info.ShellPID == 0 && len(info.Foreground) > 0 {
+		return info.Foreground[0], nil
+	}
+	for _, p := range info.Foreground {
+		if p.PID == info.ShellPID {
+			return p, nil
+		}
+	}
+	return Process{}, nil
 }
 
 // PaneProcesses returns the pids of a pane's foreground processes, Claude Code's own first (claudeRank). herdr lists

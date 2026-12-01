@@ -948,13 +948,11 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		return err
 	}
 	pane := created.Pane.String()
-	if adoptedPane(ctx) != nil {
-		// A shell that just took the agent's exit back: at rest before the line goes in (shellsettle.go).
-		if err := n.settleShell(ctx, pane); err != nil {
+	if err := n.settleShell(ctx, pane); err != nil {
+		if adoptedPane(ctx) != nil {
 			return err
 		}
-	} else {
-		time.Sleep(300 * time.Millisecond) // the fresh shell loads ~/.zshrc; typed input is buffered either way
+		return n.startTabFailed(ctx, launch, created, ws, id, err)
 	}
 	shells := n.startPaneShells(ctx, launch, created)
 	done, err := n.runAgentCommand(ctx, launch, created, ws, "", n.agentStartCommand(shellQuote(n.bin)+" codex-start "+shellQuote(file), shellQuote, shells...), shells...) // typedstart.go

@@ -400,18 +400,6 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 		args = "--resume " + id
 	}
 	planThen := planThenOf(mode, execution.PlanThen)
-	// herdr told it is Claude (hostherdr.go): a launcher that wraps another binary is otherwise not seen as one. The
-	// node's directory in front, the assistant's environment left out (agentenv.go).
-	shells := n.startPaneShells(ctx, launch, created)
-	line := n.claudeCommandLine(lineSpec, args+modeFlags(mode, effort)+planThenFlags(mode, planThen), shellQuote)
-	if execution.SecretTicket != "" { // through personad launch --ticket; the spec herdr resumes with keeps none (secretenv.go)
-		line = n.withSecretTicket(line, launcher, execution.SecretTicket, shellQuote)
-	}
-	cmd := withHerdrAgent(typedHerdrAgent(launch, "claude", shells...), line)
-	cmd = n.agentStartCommand(cmd, shellQuote, shells...)
-	if cdFirst(ctx) { // a launcher switch in a shell that is not in the conversation's folder (launcher_switch.go)
-		cmd = cdThen(cwd, cmd, shells...)
-	}
 	n.notePaneStart(launcher) // not in the agent sandbox unless a managed launcher (agentsandbox.go)
 	st := sessionState{ModelSource: execution.Source, Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: time.Now().UTC(), Model: execution.Model, ModelEffort: effort, ModelFingerprint: execution.Fingerprint,
 		PlanThen: planThen, TaskInstructions: execution.TaskInstructions, TaskInstructionFile: instructionFile, TaskInstructionChannel: instructionChannel}
@@ -441,6 +429,18 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 	// The fresh shell at rest first: a question its startup files ask would eat the typed line's head (#2570).
 	if err := n.settleShell(ctx, pane); err != nil {
 		return nil, n.startTabFailed(ctx, launch, created, ws, id, err)
+	}
+	// herdr told it is Claude (hostherdr.go): a launcher that wraps another binary is otherwise not seen as one. The
+	// node's directory in front, the assistant's environment left out (agentenv.go).
+	shells := n.startPaneShells(ctx, launch, created)
+	line := n.claudeCommandLine(lineSpec, args+modeFlags(mode, effort)+planThenFlags(mode, planThen), shellQuote)
+	if execution.SecretTicket != "" { // through personad launch --ticket; the spec herdr resumes with keeps none (secretenv.go)
+		line = n.withSecretTicket(line, launcher, execution.SecretTicket, shellQuote)
+	}
+	cmd := withHerdrAgent(typedHerdrAgent(launch, "claude", shells...), line)
+	cmd = n.agentStartCommand(cmd, shellQuote, shells...)
+	if cdFirst(ctx) { // a launcher switch in a shell that is not in the conversation's folder (launcher_switch.go)
+		cmd = cdThen(cwd, cmd, shells...)
 	}
 	n.beginUltracodeProcess(id, resume != "", true, time.Now())
 	typed, err := n.typeStart(ctx, launch, created, ws, id, cmd, shells...) // typedstart.go
