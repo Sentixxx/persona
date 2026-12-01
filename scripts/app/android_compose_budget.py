@@ -33,10 +33,13 @@ CAPS = {'lines': 400, 'remembers': 30, 'effects': 12}
 METRICS = tuple(CAPS)
 # A @Composable function declaration (the annotation bare or as `@androidx.compose.runtime.Composable`), more
 # annotations or modifiers, `fun`, type parameters, a receiver.
-DECLARATION = re.compile(
-    r'@(?:androidx\.compose\.runtime\.)?Composable\b(?:\s*@[\w.]+(?:\([^()]*\))?)*\s*'
-    r'(?:(?:private|internal|public|protected|inline|override|actual|expect|suspend|operator|infix|tailrec)\s+)*'
-    r'fun\s+(?:<[^>]*>\s*)?(?:[\w.]+(?:<[^>]*>)?\.)?(\w+)\s*\(')
+COMPOSABLE = re.compile(r'@(?:androidx\.compose\.runtime\.)?Composable\b')
+ANNOTATION = re.compile(r'@[A-Za-z_][\w.]*')
+MODIFIER = re.compile(
+    r'(?:private|internal|public|protected|inline|noinline|crossinline|override|'
+    r'actual|expect|suspend|operator|infix|tailrec|external)\b'
+)
+IDENT = re.compile(r'[A-Za-z_]\w*')
 # Calls bare or qualified with the Compose runtime's package (`androidx.compose.runtime.saveable.rememberSaveable(...)`);
 # a method of another object (`state.remember(...)`) is not one.
 RUNTIME = r'(?<![\w.])(?:androidx\.compose\.runtime\.(?:\w+\.)*)?'
@@ -49,14 +52,103 @@ EFFECT = re.compile(RUNTIME + r'(?:LaunchedEffect|DisposableEffect|SideEffect)\s
 # as with android_token_baseline.code_only, which nests them.
 LITERALS = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""(?!")|"""[\s\S]*?"+(?=[^"]|$)'
                       r'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
+TOP_TOKEN = re.compile(r'//[^\n]*|/\*(?:[\s\S]*?\*/|[\s\S]*)|"""|"|\'')
+EXPR_TOKEN = re.compile(r'//[^\n]*|/\*(?:[\s\S]*?\*/|[\s\S]*)|"""|"|\'|[{}]')
+STR_TOKEN = re.compile(r'\\.|"|\n|\$\{')
+RAW_TOKEN = re.compile(r'"{3,}|\$\{')
+CHAR_LIT = re.compile(r"'(?:\\.|[^'\\\n])*'")
 NOT_NEWLINE = re.compile(r'[^\n]')
+
+
+def _blank(text):
+    return NOT_NEWLINE.sub(' ', text)
 
 
 def code_of(source):
     """source with comments and literals blanked to spaces (offsets and newlines kept): braces and words inside them are
-    not read as code, and a line holding only a comment is blank. One regular expression over the file, so the whole
-    tree takes a fraction of a second (android_token_baseline.code_only walks it character by character)."""
-    return LITERALS.sub(lambda match: NOT_NEWLINE.sub(' ', match.group(0)), source)
+    not read as code, while `${...}` template expressions keep their code offsets."""
+    if '${' not in source:
+        return LITERALS.sub(lambda match: _blank(match.group(0)), source)
+    out = []
+    n = len(source)
+
+    def scan_string(i):
+        out.append(' ')
+        k = i + 1
+        while k < n:
+            m = STR_TOKEN.search(source, k)
+            if m is None:
+                out.append(_blank(source[k:]))
+                return n
+            tok = m.group(0)
+            if tok == '\n':
+                out.append(' ' * (m.start() - k))
+                return m.start()
+            if tok == '"':
+                out.append(' ' * (m.end() - k))
+                return m.end()
+            if tok == '${':
+                out.append(' ' * (m.end() - k))
+                k = scan_code(m.end(), True)
+                continue
+            out.append(_blank(source[k:m.end()]))
+            k = m.end()
+        return n
+
+    def scan_raw_string(i):
+        out.append('   ')
+        k = i + 3
+        while k < n:
+            m = RAW_TOKEN.search(source, k)
+            if m is None:
+                out.append(_blank(source[k:]))
+                return n
+            if m.group(0) == '${':
+                out.append(_blank(source[k:m.end()]))
+                k = scan_code(m.end(), True)
+                continue
+            out.append(_blank(source[k:m.end()]))
+            return m.end()
+        return n
+
+    def scan_code(i, in_template):
+        pattern = EXPR_TOKEN if in_template else TOP_TOKEN
+        depth = 0
+        while i < n:
+            m = pattern.search(source, i)
+            if m is None:
+                out.append(source[i:])
+                return n
+            out.append(source[i:m.start()])
+            tok = m.group(0)
+            s = m.start()
+            if tok == '{':
+                depth += 1
+                out.append('{')
+                i = s + 1
+            elif tok == '}':
+                if depth == 0:
+                    out.append(' ')
+                    return s + 1
+                depth -= 1
+                out.append('}')
+                i = s + 1
+            elif tok == '"""':
+                i = scan_raw_string(s)
+            elif tok == '"':
+                i = scan_string(s)
+            elif tok == "'":
+                cm = CHAR_LIT.match(source, s)
+                end = cm.end() if cm else s + 1
+                out.append(' ' * (end - s))
+                i = end
+            else:
+                out.append(_blank(tok))
+                i = m.end()
+        return n
+
+    scan_code(0, False)
+    return ''.join(out)
 
 
 def matching(code, start, open_ch, close_ch):
@@ -66,10 +158,81 @@ def matching(code, start, open_ch, close_ch):
         if code[i] == open_ch:
             depth += 1
         elif code[i] == close_ch:
+            if close_ch == '>' and i > start and code[i - 1] == '-':
+                continue
             depth -= 1
             if depth == 0:
                 return i
     return len(code)
+
+
+def _skip_ws(code, i):
+    n = len(code)
+    while i < n and code[i].isspace():
+        i += 1
+    return i
+
+
+def _declaration_after(code, i):
+    """(name, params_open) if the @Composable ending at i annotates a `fun` declaration, else None."""
+    n = len(code)
+    while True:
+        i = _skip_ws(code, i)
+        ann = ANNOTATION.match(code, i)
+        if ann:
+            i = _skip_ws(code, ann.end())
+            if i < n and code[i] == '<':
+                i = _skip_ws(code, matching(code, i, '<', '>') + 1)
+            if i < n and code[i] == '(':
+                i = matching(code, i, '(', ')') + 1
+            continue
+        mod = MODIFIER.match(code, i)
+        if mod:
+            i = mod.end()
+            continue
+        break
+    fun = re.match(r'fun\b', code[i:])
+    if not fun:
+        return None
+    i = _skip_ws(code, i + fun.end())
+    if i < n and code[i] == '<':
+        i = _skip_ws(code, matching(code, i, '<', '>') + 1)
+    last_ident = None
+    while i < n:
+        i = _skip_ws(code, i)
+        if i >= n:
+            return None
+        ch = code[i]
+        if ch == '(':
+            close = matching(code, i, '(', ')')
+            after = _skip_ws(code, close + 1)
+            if after < n and code[after] == '?':
+                after = _skip_ws(code, after + 1)
+            if after < n and code[after] == '.':
+                last_ident = None
+                i = after + 1
+                continue
+            return (last_ident, i) if last_ident else None
+        if ch == '<':
+            i = matching(code, i, '<', '>') + 1
+            continue
+        if ch in '.?':
+            last_ident = None
+            i += 1
+            continue
+        ann = ANNOTATION.match(code, i)
+        if ann:
+            i = _skip_ws(code, ann.end())
+            if i < n and code[i] == '(':
+                i = matching(code, i, '(', ')') + 1
+            continue
+        ident = IDENT.match(code, i)
+        if ident:
+            last_ident = ident.group(0)
+            i = ident.end()
+            continue
+        return None
+    return None
 
 
 def body_span(code, params_open):
@@ -83,6 +246,9 @@ def body_span(code, params_open):
         if ch in '(<[':
             depth += 1
         elif ch in ')>]':
+            if ch == '>' and i > 0 and code[i - 1] == '-':
+                i += 1
+                continue
             depth -= 1
         elif depth <= 0 and ch == '{':
             return i, matching(code, i, '{', '}')
@@ -101,12 +267,20 @@ def functions(source):
     """[(name, {'lines', 'remembers', 'effects'})] of every @Composable function in a Kotlin source, in order."""
     code = code_of(source)
     found = []
-    for match in DECLARATION.finditer(code):
-        span = body_span(code, match.end() - 1)
+    skip_until = 0
+    for match in COMPOSABLE.finditer(code):
+        if match.start() < skip_until:
+            continue
+        decl = _declaration_after(code, match.end())
+        if decl is None:
+            continue
+        name, params_open = decl
+        skip_until = params_open
+        span = body_span(code, params_open)
         if span is None:
             continue
         body = code[span[0]:span[1] + 1]
-        found.append((match.group(1), {
+        found.append((name, {
             'lines': sum(1 for line in body.splitlines() if line.strip()),
             'remembers': len(REMEMBER.findall(body)),
             'effects': len(EFFECT.findall(body)),

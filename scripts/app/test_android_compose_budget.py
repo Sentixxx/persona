@@ -123,6 +123,51 @@ class CountTest(unittest.TestCase):
         self.assertNotIn('//', code)
         self.assertIn('val b = 1', code)
 
+    def test_finds_nested_generics_nullable_receivers_and_nested_annotations(self):
+        source = '''
+            @Composable
+            fun <T : Comparable<T>> GenericPicker(items: List<T>) {
+                val a = remember { 1 }
+            }
+            @Composable
+            fun String?.PrettyLabel() {
+                LaunchedEffect(this) { }
+            }
+            @Composable
+            fun Map<String, List<Int>>.Summary() {
+                val a = remember { 1 }
+                val b = remember { 2 }
+            }
+            @Composable
+            @Deprecated("old", ReplaceWith("NewPage()"))
+            fun OldPage() {
+                SideEffect { }
+            }
+        '''
+        self.assertEqual([
+            ('GenericPicker', {'lines': 3, 'remembers': 1, 'effects': 0}),
+            ('PrettyLabel', {'lines': 3, 'remembers': 0, 'effects': 1}),
+            ('Summary', {'lines': 4, 'remembers': 2, 'effects': 0}),
+            ('OldPage', {'lines': 3, 'remembers': 0, 'effects': 1}),
+        ], functions(source))
+
+    def test_string_templates_with_nested_quotes_and_braces_keep_body_intact(self):
+        source = '''
+            @Composable
+            fun TemplatePage(ok: Boolean) {
+                val s = "open ${if (ok) "{" else "}"} tail"
+                val r = """raw ${if (ok) """}""" else "{"} end"""
+                val escaped = "literal \\${not_code} }"
+                Text("inline ${remember { 1 }}")
+                val a = remember { 2 }
+                LaunchedEffect(ok) { }
+            }
+        '''
+        code = code_of(source)
+        self.assertEqual(len(source), len(code))
+        self.assertEqual(source.count('\n'), code.count('\n'))
+        self.assertEqual([('TemplatePage', {'lines': 8, 'remembers': 2, 'effects': 1})], functions(source))
+
 
 class RatchetTest(unittest.TestCase):
     def tree(self, files):
