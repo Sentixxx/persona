@@ -45,10 +45,19 @@ var captureClientID = lazyre.New(`^[A-Za-z0-9._:-]{8,128}$`)
 var (
 	captureSources = []string{assistantwire.CaptureSourceShareIOS, assistantwire.CaptureSourceShareAndroid, assistantwire.CaptureSourceWatch,
 		assistantwire.CaptureSourceSiri, assistantwire.CaptureSourceWeb, assistantwire.CaptureSourceFeishu, assistantwire.CaptureSourceShortcut}
-	captureKinds    = []string{assistantwire.CaptureKindText, assistantwire.CaptureKindURL, assistantwire.CaptureKindVoice}
-	captureStatuses = []string{assistantwire.CaptureNew, assistantwire.CaptureSorted, assistantwire.CaptureFiled, assistantwire.CaptureDismissed,
-		assistantwire.CaptureFailed}
+	captureKinds    = captureStrings(assistantwire.CaptureKindText, assistantwire.CaptureKindURL, assistantwire.CaptureKindVoice)
+	captureStatuses = captureStrings(assistantwire.CaptureNew, assistantwire.CaptureSorted, assistantwire.CaptureFiled,
+		assistantwire.CaptureDismissed, assistantwire.CaptureFailed)
 )
+
+// captureStrings are enum values as plain strings, for validation messages and store filters.
+func captureStrings[T ~string](values ...T) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = string(v)
+	}
+	return out
+}
 
 func (s *Service) captureRoutes() {
 	s.handle("GET /api/v1/assistant/captures", s.captureList)
@@ -80,11 +89,11 @@ func (s *Service) captureTargets(ctx context.Context) []trackEntry {
 func (s *Service) checkCapture(ctx context.Context, in *assistantwire.CaptureCreate) error {
 	in.Text, in.URL, in.SpaceHint = strings.TrimSpace(in.Text), strings.TrimSpace(in.URL), strings.TrimSpace(in.SpaceHint)
 	switch {
-	case !captureClientID.MatchString(in.ClientID):
+	case !captureClientID.MatchString(string(in.ClientID)):
 		return errors.New("client_id: 8-128 letters, digits, dots, dashes, underscores or colons, the same on every retry")
 	case !slices.Contains(captureSources, in.Source):
 		return fmt.Errorf("source: one of %s", strings.Join(captureSources, ", "))
-	case !slices.Contains(captureKinds, in.Kind):
+	case !in.Kind.Valid():
 		return fmt.Errorf("kind: one of %s (images and files come later)", strings.Join(captureKinds, ", "))
 	case len(in.Text) > captureTextMax:
 		return fmt.Errorf("text: larger than %d bytes", captureTextMax)
@@ -127,8 +136,8 @@ func (s *Service) captureCreate(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
-	got, created, err := st.InsertCapture(ctx, db.Capture{ID: "cap_" + randomHex(8), ClientID: in.ClientID, Source: in.Source, Kind: in.Kind,
-		Text: in.Text, URL: in.URL, SpaceHint: in.SpaceHint})
+	got, created, err := st.InsertCapture(ctx, db.Capture{ID: "cap_" + randomHex(8), ClientID: string(in.ClientID), Source: in.Source,
+		Kind: string(in.Kind), Text: in.Text, URL: in.URL, SpaceHint: in.SpaceHint})
 	if err != nil {
 		apierr.Write(w, http.StatusInternalServerError, err)
 		return
@@ -140,7 +149,8 @@ func (s *Service) captureCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(assistantwire.CaptureAccepted{ID: got.ID, Status: got.Status, Duplicate: !created})
+	_ = json.NewEncoder(w).Encode(assistantwire.CaptureAccepted{ID: assistantwire.CaptureID(got.ID), Status: assistantwire.CaptureStatus(got.Status),
+		Duplicate: !created})
 }
 
 func (s *Service) captureList(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +164,7 @@ func (s *Service) captureList(w http.ResponseWriter, r *http.Request) {
 	}
 	var f db.CaptureFilter
 	if status := r.URL.Query().Get("status"); status != "" {
-		if !slices.Contains(captureStatuses, status) {
+		if !assistantwire.CaptureStatus(status).Valid() {
 			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("status: one of %s", strings.Join(captureStatuses, ", ")))
 			return
 		}
@@ -219,8 +229,9 @@ func (s *Service) captureCategories(ctx context.Context, rows []db.Capture) map[
 
 // wireCapture is c as the apps see it.
 func wireCapture(c db.Capture, cats captureCats) assistantwire.Capture {
-	out := assistantwire.Capture{ID: c.ID, ClientID: c.ClientID, CreatedAt: c.CreatedAt, Source: c.Source, Kind: c.Kind, Text: c.Text,
-		URL: c.URL, SpaceHint: c.SpaceHint, Status: c.Status, Categories: cats.cats, Tagged: cats.tagged}
+	out := assistantwire.Capture{ID: assistantwire.CaptureID(c.ID), ClientID: assistantwire.CaptureClientID(c.ClientID), CreatedAt: c.CreatedAt,
+		Source: c.Source, Kind: assistantwire.CaptureKind(c.Kind), Text: c.Text, URL: c.URL, SpaceHint: c.SpaceHint,
+		Status: assistantwire.CaptureStatus(c.Status), Categories: cats.cats, Tagged: cats.tagged}
 	if out.Categories == nil {
 		out.Categories = []string{}
 	}

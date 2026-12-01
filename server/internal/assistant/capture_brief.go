@@ -25,13 +25,13 @@ func (s *Service) captureBriefLines(ctx context.Context, l i18n.Lang, since time
 	if !ok {
 		return nil
 	}
-	waiting, err := st.Captures(ctx, db.CaptureFilter{Statuses: []string{assistantwire.CaptureNew, assistantwire.CaptureSorted,
-		assistantwire.CaptureFailed}, Limit: captureListMax})
+	waiting, err := st.Captures(ctx, db.CaptureFilter{Statuses: captureStrings(assistantwire.CaptureNew, assistantwire.CaptureSorted,
+		assistantwire.CaptureFailed), Limit: captureListMax})
 	if err != nil {
 		s.logf("captures: briefing: %v", err)
 		return nil
 	}
-	filed, err := st.Captures(ctx, db.CaptureFilter{Statuses: []string{assistantwire.CaptureFiled}, UpdatedSince: since, Limit: captureListMax})
+	filed, err := st.Captures(ctx, db.CaptureFilter{Statuses: captureStrings(assistantwire.CaptureFiled), UpdatedSince: since, Limit: captureListMax})
 	if err != nil {
 		s.logf("captures: briefing: %v", err)
 		return nil

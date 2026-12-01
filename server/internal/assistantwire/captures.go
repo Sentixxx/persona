@@ -17,6 +17,12 @@ func init() { Routes = append(Routes, captureRoutes...) }
 // assistant.prepare; name a plain file name. A node without the capability is never asked.
 const DeviceTrackInboxWrite = "assistant.track_inbox_write"
 
+// CaptureID identifies one capture, as the manager mints it. It is opaque: never parsed.
+type CaptureID string
+
+// CaptureClientID is a device's own id for one capture, sent again with every retry so an offline queue delivers once.
+type CaptureClientID string
+
 // Where a capture comes from (CaptureCreate.Source).
 const (
 	CaptureSourceShareIOS     = "share_ios"
@@ -28,31 +34,57 @@ const (
 	CaptureSourceShortcut     = "shortcut"
 )
 
-// What a capture is (CaptureCreate.Kind): text, a link, or a voice note already transcribed on the device.
+// CaptureKind is what a capture is (CaptureCreate.Kind): text, a link, or a voice note already transcribed on the
+// device. A kind a newer peer made up keeps its raw string and is not Valid.
+type CaptureKind string
+
 const (
-	CaptureKindText  = "text"
-	CaptureKindURL   = "url"
-	CaptureKindVoice = "voice"
+	CaptureKindText  CaptureKind = "text"
+	CaptureKindURL   CaptureKind = "url"
+	CaptureKindVoice CaptureKind = "voice"
 )
 
-// A capture's status: new (not sorted yet), sorted (sorted and left for the user), filed (written into a track's
-// inbox/), dismissed (the user's), failed (could not be sorted; still listed).
+// Valid reports whether k is a known capture kind.
+func (k CaptureKind) Valid() bool {
+	switch k {
+	case CaptureKindText, CaptureKindURL, CaptureKindVoice:
+		return true
+	default:
+		return false
+	}
+}
+
+// CaptureStatus is a capture's status: new (not sorted yet), sorted (sorted and left for the user), filed (written
+// into a track's inbox/), dismissed (the user's), failed (could not be sorted; still listed). A status a newer peer
+// made up keeps its raw string and is not Valid.
+type CaptureStatus string
+
 const (
-	CaptureNew       = "new"
-	CaptureSorted    = "sorted"
-	CaptureFiled     = "filed"
-	CaptureDismissed = "dismissed"
-	CaptureFailed    = "failed"
+	CaptureNew       CaptureStatus = "new"
+	CaptureSorted    CaptureStatus = "sorted"
+	CaptureFiled     CaptureStatus = "filed"
+	CaptureDismissed CaptureStatus = "dismissed"
+	CaptureFailed    CaptureStatus = "failed"
 )
+
+// Valid reports whether s is a known capture status.
+func (s CaptureStatus) Valid() bool {
+	switch s {
+	case CaptureNew, CaptureSorted, CaptureFiled, CaptureDismissed, CaptureFailed:
+		return true
+	default:
+		return false
+	}
+}
 
 // CaptureCreate is POST /api/v1/assistant/captures. ClientID is made by the device once per capture and sent again
 // with every retry (an offline watch's queue): the same ClientID is one capture, delivered once.
 type CaptureCreate struct {
-	ClientID string `json:"client_id"`
-	Source   string `json:"source"`
-	Kind     string `json:"kind"`
-	Text     string `json:"text,omitempty"`
-	URL      string `json:"url,omitempty"`
+	ClientID CaptureClientID `json:"client_id"`
+	Source   string          `json:"source"`
+	Kind     CaptureKind     `json:"kind"`
+	Text     string          `json:"text,omitempty"`
+	URL      string          `json:"url,omitempty"`
 	// SpaceHint is the track the user chose for it, if any: it is then tagged, never sorted elsewhere.
 	SpaceHint string `json:"space_hint,omitempty"`
 }
@@ -60,9 +92,9 @@ type CaptureCreate struct {
 // CaptureAccepted answers POST /api/v1/assistant/captures: 202 for a new capture, 200 with Duplicate for a ClientID
 // already delivered (its first capture, as it is now).
 type CaptureAccepted struct {
-	ID        string `json:"id"`
-	Status    string `json:"status"`
-	Duplicate bool   `json:"duplicate,omitempty"`
+	ID        CaptureID     `json:"id"`
+	Status    CaptureStatus `json:"status"`
+	Duplicate bool          `json:"duplicate,omitempty"`
 }
 
 // CaptureSort is what sorting made of a capture: the track it fits (Track "" for none), what to do with it, a short
@@ -80,26 +112,36 @@ type CaptureSort struct {
 	AutoFile bool `json:"auto_file,omitempty"`
 }
 
+// CaptureFiledKind is the kind of place a filed capture went. A kind a newer peer made up keeps its raw string and is
+// not Valid.
+type CaptureFiledKind string
+
+// CaptureFiledKindSpaceFile is a file in a track's directory.
+const CaptureFiledKindSpaceFile CaptureFiledKind = "space_file"
+
+// Valid reports whether k is a known filed-to kind.
+func (k CaptureFiledKind) Valid() bool { return k == CaptureFiledKindSpaceFile }
+
 // CaptureFiledTo is where a filed capture went: kind space_file and ref the file's path in the track's directory.
 type CaptureFiledTo struct {
-	Kind  string `json:"kind"`
-	Track string `json:"track,omitempty"`
-	Ref   string `json:"ref"`
+	Kind  CaptureFiledKind `json:"kind"`
+	Track string           `json:"track,omitempty"`
+	Ref   string           `json:"ref"`
 }
 
 // Capture is one capture as the user's apps see it. Categories are the information categories it carries (its
 // target track's default ones included); Tagged says they were told (untagged ones count as sensitive outside the
 // list).
 type Capture struct {
-	ID         string          `json:"id"`
-	ClientID   string          `json:"client_id"`
+	ID         CaptureID       `json:"id"`
+	ClientID   CaptureClientID `json:"client_id"`
 	CreatedAt  time.Time       `json:"created_at"`
 	Source     string          `json:"source"`
-	Kind       string          `json:"kind"`
+	Kind       CaptureKind     `json:"kind"`
 	Text       string          `json:"text"`
 	URL        string          `json:"url,omitempty"`
 	SpaceHint  string          `json:"space_hint,omitempty"`
-	Status     string          `json:"status"`
+	Status     CaptureStatus   `json:"status"`
 	Sort       *CaptureSort    `json:"sort,omitempty"`
 	FiledTo    *CaptureFiledTo `json:"filed_to,omitempty"`
 	Categories []string        `json:"categories"`

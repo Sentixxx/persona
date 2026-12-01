@@ -126,7 +126,7 @@ func (s *Service) captureRound(ctx context.Context, st captureStore) (full bool)
 	wg.Wait()
 	// Another round at once only when this one sorted something: captures waiting for their computer would make it
 	// spin.
-	return len(rows) == captureBatch && slices.ContainsFunc(rows, func(c db.Capture) bool { return c.Status == assistantwire.CaptureNew })
+	return len(rows) == captureBatch && slices.ContainsFunc(rows, func(c db.Capture) bool { return c.Status == string(assistantwire.CaptureNew) })
 }
 
 // captureSortInput is the user message of a sorting call: data, never instructions (prompts/assistant/capture_sort.md).
@@ -207,7 +207,7 @@ func captureSortOf(a captureSortAnswer, targets []trackEntry, hint string) assis
 // sortCapture sorts capture c and files it when it should be; a capture sorted before to be filed is only filed.
 func (s *Service) sortCapture(ctx context.Context, st captureStore, c db.Capture) {
 	var sorted assistantwire.CaptureSort
-	if c.Status == assistantwire.CaptureSorted && json.Unmarshal(c.Sort, &sorted) == nil && sorted.AutoFile {
+	if c.Status == string(assistantwire.CaptureSorted) && json.Unmarshal(c.Sort, &sorted) == nil && sorted.AutoFile {
 		s.fileCapture(ctx, st, c, sorted, s.captureCategories(ctx, []db.Capture{c})[c.ID])
 		return
 	}
@@ -228,9 +228,9 @@ func (s *Service) sortCapture(ctx context.Context, st captureStore, c db.Capture
 		if modelUnconfigured(err) || ctx.Err() != nil {
 			return // stays new: no try counted
 		}
-		status := assistantwire.CaptureNew
+		status := string(assistantwire.CaptureNew)
 		if c.Attempts+1 >= captureMaxAttempts {
-			status = assistantwire.CaptureFailed
+			status = string(assistantwire.CaptureFailed)
 		}
 		s.logf("captures: sort %s: %v", c.ID, infoTagFailure(err))
 		if _, err := st.SetCaptureResult(ctx, c.ID, status, nil, nil, infoTagFailure(err), true); err != nil {
@@ -251,14 +251,14 @@ func (s *Service) sortCapture(ctx context.Context, st captureStore, c db.Capture
 	if err != nil {
 		return
 	}
-	changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false)
+	changed, err := st.SetCaptureResult(ctx, c.ID, string(assistantwire.CaptureSorted), raw, nil, "", false)
 	if err != nil || !changed {
 		if err != nil {
 			s.logf("captures: keep %s: %v", c.ID, err)
 		}
 		return
 	}
-	c.Status, c.Sort = assistantwire.CaptureSorted, raw
+	c.Status, c.Sort = string(assistantwire.CaptureSorted), raw
 	if sorted.AutoFile {
 		s.fileCapture(ctx, st, c, sorted, captureCats{cats: cats, tagged: tagged})
 	}
@@ -299,7 +299,7 @@ func (s *Service) fileCapture(ctx context.Context, st captureStore, c db.Capture
 	if !ok {
 		sorted.AutoFile = false
 		if raw, err := json.Marshal(sorted); err == nil {
-			if _, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false); err != nil {
+			if _, err := st.SetCaptureResult(ctx, c.ID, string(assistantwire.CaptureSorted), raw, nil, "", false); err != nil {
 				s.logf("captures: keep %s: %v", c.ID, err)
 			}
 		}
@@ -311,16 +311,16 @@ func (s *Service) fileCapture(ctx context.Context, st captureStore, c db.Capture
 	}
 	if err != nil {
 		s.logf("captures: file %s into %q: %v", c.ID, e.Slug, err)
-		if _, err2 := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, nil, nil, err.Error(), true); err2 != nil {
+		if _, err2 := st.SetCaptureResult(ctx, c.ID, string(assistantwire.CaptureSorted), nil, nil, err.Error(), true); err2 != nil {
 			s.logf("captures: keep %s: %v", c.ID, err2)
 		}
 		return
 	}
-	raw, err := json.Marshal(assistantwire.CaptureFiledTo{Kind: "space_file", Track: e.Slug, Ref: path})
+	raw, err := json.Marshal(assistantwire.CaptureFiledTo{Kind: assistantwire.CaptureFiledKindSpaceFile, Track: e.Slug, Ref: path})
 	if err != nil {
 		return
 	}
-	changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureFiled, nil, raw, "", false)
+	changed, err := st.SetCaptureResult(ctx, c.ID, string(assistantwire.CaptureFiled), nil, raw, "", false)
 	if err != nil {
 		s.logf("captures: keep %s: %v", c.ID, err)
 		return

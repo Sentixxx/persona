@@ -33,7 +33,7 @@ func (st *captureMemStore) InsertCapture(_ context.Context, c db.Capture) (db.Ca
 			return was, false, nil
 		}
 	}
-	c.Status, c.Sort, c.FiledTo, c.CreatedAt, c.UpdatedAt = assistantwire.CaptureNew, []byte("{}"), []byte("{}"), time.Now().UTC(), time.Now().UTC()
+	c.Status, c.Sort, c.FiledTo, c.CreatedAt, c.UpdatedAt = string(assistantwire.CaptureNew), []byte("{}"), []byte("{}"), time.Now().UTC(), time.Now().UTC()
 	st.caps = append(st.caps, c)
 	return c, true, nil
 }
@@ -60,8 +60,8 @@ func (st *captureMemStore) CapturesToSort(_ context.Context, maxAttempts, limit 
 		for _, c := range st.caps {
 			var sorted assistantwire.CaptureSort
 			_ = json.Unmarshal(c.Sort, &sorted)
-			isNew := c.Status == assistantwire.CaptureNew
-			if isNew == wantNew && c.Attempts < maxAttempts && (isNew || c.Status == assistantwire.CaptureSorted && sorted.AutoFile) && len(out) < limit {
+			isNew := c.Status == string(assistantwire.CaptureNew)
+			if isNew == wantNew && c.Attempts < maxAttempts && (isNew || c.Status == string(assistantwire.CaptureSorted) && sorted.AutoFile) && len(out) < limit {
 				out = append(out, c)
 			}
 		}
@@ -73,7 +73,7 @@ func (st *captureMemStore) SetCaptureResult(_ context.Context, id, status string
 	st.capMu.Lock()
 	defer st.capMu.Unlock()
 	for i, c := range st.caps {
-		if c.ID != id || (c.Status != assistantwire.CaptureNew && c.Status != assistantwire.CaptureSorted) {
+		if c.ID != id || (c.Status != string(assistantwire.CaptureNew) && c.Status != string(assistantwire.CaptureSorted)) {
 			continue
 		}
 		c.Status, c.Error, c.UpdatedAt = status, errText, time.Now().UTC()
@@ -186,7 +186,7 @@ func TestCaptureCreate(t *testing.T) {
 	body := `{"client_id":"qa-watch-0001","source":"watch","kind":"voice","text":"qa: a placeholder note","future_field":1}`
 	w := serve(s, http.MethodPost, "/api/v1/assistant/captures", body)
 	var first assistantwire.CaptureAccepted
-	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &first) != nil || !strings.HasPrefix(first.ID, "cap_") ||
+	if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &first) != nil || !strings.HasPrefix(string(first.ID), "cap_") ||
 		first.Status != assistantwire.CaptureNew || first.Duplicate {
 		t.Fatalf("first: %d %s", w.Code, w.Body)
 	}
@@ -238,13 +238,13 @@ func TestCaptureSortAndFile(t *testing.T) {
 	s, f, st, written := captureService(t)
 	add := func(client, text, hint string) string {
 		t.Helper()
-		body, _ := json.Marshal(assistantwire.CaptureCreate{ClientID: client, Source: assistantwire.CaptureSourceShareIOS, Kind: "text", Text: text, SpaceHint: hint})
+		body, _ := json.Marshal(assistantwire.CaptureCreate{ClientID: assistantwire.CaptureClientID(client), Source: assistantwire.CaptureSourceShareIOS, Kind: "text", Text: text, SpaceHint: hint})
 		w := serve(s, http.MethodPost, "/api/v1/assistant/captures", string(body))
 		var a assistantwire.CaptureAccepted
 		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &a) != nil {
 			t.Fatalf("add: %d %s", w.Code, w.Body)
 		}
-		return a.ID
+		return string(a.ID)
 	}
 	sort := func(answer string) {
 		t.Helper()
@@ -257,7 +257,7 @@ func TestCaptureSortAndFile(t *testing.T) {
 	plain := add("qa-share-0001", "qa: a placeholder reading list", "")
 	sort(`{"space":"qa-plain","confidence":0.92,"action":"keep","title":"Reading list","deep":false,"categories":[]}`)
 	c := st.capture(t, plain)
-	if c.Status != assistantwire.CaptureFiled || len(*written) != 1 {
+	if c.Status != string(assistantwire.CaptureFiled) || len(*written) != 1 {
 		t.Fatalf("a sure capture: %+v, %d written", c, len(*written))
 	}
 	p := (*written)[0]
@@ -279,7 +279,7 @@ func TestCaptureSortAndFile(t *testing.T) {
 	// A finance note, filed into qa-finance: its push and its briefing line say only "1 capture".
 	money := add("qa-share-0002", "qa: a placeholder monthly budget", "")
 	sort(`{"space":"qa-finance","confidence":0.95,"action":"keep","title":"Monthly budget","categories":["finance"]}`)
-	if c := st.capture(t, money); c.Status != assistantwire.CaptureFiled {
+	if c := st.capture(t, money); c.Status != string(assistantwire.CaptureFiled) {
 		t.Fatalf("a sensitive capture: %+v", c)
 	}
 	one := i18n.T(l, "assistant-captures.count", i18n.Args{"count": 1})
@@ -294,7 +294,7 @@ func TestCaptureSortAndFile(t *testing.T) {
 	// An unsure one stays in the list, sorted; nothing written, nothing pushed.
 	unsure := add("qa-share-0003", "qa: a placeholder thought", "")
 	sort(`{"space":"qa-plain","confidence":0.4,"action":"discuss","title":"A thought","categories":[]}`)
-	if c := st.capture(t, unsure); c.Status != assistantwire.CaptureSorted || len(*written) != 2 || len(f.pushes) != 2 {
+	if c := st.capture(t, unsure); c.Status != string(assistantwire.CaptureSorted) || len(*written) != 2 || len(f.pushes) != 2 {
 		t.Fatalf("an unsure capture: %+v, %d written, %d pushed", c, len(*written), len(f.pushes))
 	}
 
@@ -330,10 +330,10 @@ func TestCaptureFileWaitsAndFails(t *testing.T) {
 	f.captureSort = `{"space":null,"confidence":0.1,"action":"keep","title":"Placeholder","categories":[]}`
 	f.mu.Unlock()
 	s.captureRound(ctx, st)
-	c := st.capture(t, a.ID)
+	c := st.capture(t, string(a.ID))
 	var sorted assistantwire.CaptureSort
 	_ = json.Unmarshal(c.Sort, &sorted)
-	if c.Status != assistantwire.CaptureSorted || !sorted.AutoFile || sorted.Track != "qa-plain" || c.Attempts != 0 || len(*written) != 0 {
+	if c.Status != string(assistantwire.CaptureSorted) || !sorted.AutoFile || sorted.Track != "qa-plain" || c.Attempts != 0 || len(*written) != 0 {
 		t.Fatalf("on an older node: %+v %+v, %d written", c, sorted, len(*written))
 	}
 	s.devs = inboxDevs{fleetDevs: newFleetDevs()}
@@ -341,7 +341,7 @@ func TestCaptureFileWaitsAndFails(t *testing.T) {
 	f.mu.Lock()
 	asked := len(f.captureSortAsked)
 	f.mu.Unlock()
-	if c := st.capture(t, a.ID); c.Status != assistantwire.CaptureFiled || len(*written) != 1 || asked != 1 {
+	if c := st.capture(t, string(a.ID)); c.Status != string(assistantwire.CaptureFiled) || len(*written) != 1 || asked != 1 {
 		t.Fatalf("once the node can: %+v, %d written, asked %d times", c, len(*written), asked)
 	}
 
@@ -356,7 +356,7 @@ func TestCaptureFileWaitsAndFails(t *testing.T) {
 	for range captureMaxAttempts + 1 {
 		s.captureRound(ctx, st)
 	}
-	if c := st.capture(t, a.ID); c.Status != assistantwire.CaptureFailed || c.Attempts != captureMaxAttempts {
+	if c := st.capture(t, string(a.ID)); c.Status != string(assistantwire.CaptureFailed) || c.Attempts != captureMaxAttempts {
 		t.Fatalf("a model that keeps failing: %+v", c)
 	}
 }
@@ -369,13 +369,13 @@ func TestCaptureWaitingNeverStarvesNew(t *testing.T) {
 	s.devs = inboxDevs{fleetDevs: newFleetDevs(), old: true}
 	add := func(client, hint string) string {
 		t.Helper()
-		body, _ := json.Marshal(assistantwire.CaptureCreate{ClientID: client, Source: assistantwire.CaptureSourceShareIOS, Kind: "text", Text: "qa: a placeholder", SpaceHint: hint})
+		body, _ := json.Marshal(assistantwire.CaptureCreate{ClientID: assistantwire.CaptureClientID(client), Source: assistantwire.CaptureSourceShareIOS, Kind: "text", Text: "qa: a placeholder", SpaceHint: hint})
 		w := serve(s, http.MethodPost, "/api/v1/assistant/captures", string(body))
 		var a assistantwire.CaptureAccepted
 		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &a) != nil {
 			t.Fatalf("add: %d %s", w.Code, w.Body)
 		}
-		return a.ID
+		return string(a.ID)
 	}
 	f.mu.Lock()
 	f.captureSort = `{"space":null,"confidence":0.1,"action":"keep","title":"Placeholder","categories":[]}`
@@ -390,7 +390,7 @@ func TestCaptureWaitingNeverStarvesNew(t *testing.T) {
 		t.Fatalf("waiting to be filed: %d (%v), %d written", len(waiting), err, len(*written))
 	}
 	for _, c := range waiting {
-		if c.Status != assistantwire.CaptureSorted || c.Attempts != 0 {
+		if c.Status != string(assistantwire.CaptureSorted) || c.Attempts != 0 {
 			t.Fatalf("a waiting capture: %+v", c)
 		}
 	}
@@ -400,7 +400,7 @@ func TestCaptureWaitingNeverStarvesNew(t *testing.T) {
 	f.captureSort = `{"space":"qa-plain","confidence":0.4,"action":"discuss","title":"A thought","categories":[]}`
 	f.mu.Unlock()
 	s.captureRound(ctx, st)
-	if c := st.capture(t, fresh); c.Status != assistantwire.CaptureSorted {
+	if c := st.capture(t, fresh); c.Status != string(assistantwire.CaptureSorted) {
 		t.Fatalf("the new capture behind %d waiting ones: %+v", captureBatch+1, c)
 	}
 }
