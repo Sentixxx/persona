@@ -124,6 +124,9 @@ func readProcess(stats, role string, start time.Time, minutes int) (*processRepo
 		alloc, objects, cpu = append(alloc, minute.AllocMB), append(objects, minute.Objects), append(cpu, minute.CPUMs)
 		gc, live = append(gc, minute.GCCPUMs), append(live, minute.LiveMB)
 	}
+	if minutes <= 0 || len(p.PerMinute) == 0 {
+		return nil, fmt.Errorf("no measured minutes of `personad %s` in %s", role, stats)
+	}
 	p.AllocMB, p.Objects, p.CPUMs, p.GCCPUMs, p.LiveMB = spreadOf(alloc), spreadOf(objects), spreadOf(cpu), spreadOf(gc), spreadOf(live)
 	return p, nil
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ if [ "$1" = run ]; then exit 23; fi
 	t.Setenv("FLEETSOAK_TEST_DOCKER_CALLS", log)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	o := options{tree: root, out: filepath.Join(root, "out")}
+	o := options{tree: root, out: filepath.Join(root, "out"), machines: 1, sessions: 1, minutes: 1, interval: time.Second}
 	if _, err := run(ctx, &o); err == nil || !strings.Contains(err.Error(), "docker run:") {
 		t.Fatalf("run error = %v, want docker run failure", err)
 	}
@@ -53,6 +54,84 @@ if [ "$1" = run ]; then exit 23; fi
 	calls := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(calls) != 2 || !strings.Contains(calls[0], "--name "+o.pgc) || calls[1] != "rm -fv "+o.pgc {
 		t.Fatalf("Docker calls = %q, want creation followed by rm -fv of the same container", calls)
+	}
+}
+
+func TestRunRejectsInvalidFlagBounds(t *testing.T) {
+	if args := os.Getenv("FLEETSOAK_TEST_MAIN_ARGS"); args != "" {
+		os.Args = append([]string{"fleetsoak"}, strings.Split(args, "\x1f")...)
+		main()
+		os.Exit(0)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "cmd", "personad"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	callsLog := filepath.Join(root, "tool-calls")
+	for _, name := range []string{"go", "docker"} {
+		script := "#!/bin/sh\nprintf '%s %s\\n' \"" + name + "\" \"$*\" >> \"$FLEETSOAK_TEST_CALLS\"\nexit 19\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FLEETSOAK_TEST_CALLS", callsLog)
+
+	base := options{
+		tree:     root,
+		out:      filepath.Join(root, "out"),
+		machines: 1,
+		sessions: 1,
+		minutes:  1,
+		clients:  0,
+		interval: time.Second,
+		warmup:   0,
+	}
+	for _, tc := range []struct {
+		name string
+		mod  func(*options)
+		want string
+	}{
+		{"zero machines", func(o *options) { o.machines = 0 }, "-machines"},
+		{"negative machines", func(o *options) { o.machines = -2 }, "-machines"},
+		{"zero sessions", func(o *options) { o.sessions = 0 }, "-sessions"},
+		{"zero minutes", func(o *options) { o.minutes = 0 }, "-minutes"},
+		{"negative clients", func(o *options) { o.clients = -1 }, "-clients"},
+		{"zero interval", func(o *options) { o.interval = 0 }, "-interval"},
+		{"negative interval", func(o *options) { o.interval = -time.Second }, "-interval"},
+		{"negative warmup", func(o *options) { o.warmup = -time.Second }, "-warmup"},
+		{"negative memprofilerate", func(o *options) { o.memRate = -1 }, "-memprofilerate"},
+	} {
+		o := base
+		o.out = filepath.Join(root, "out-"+strings.ReplaceAll(tc.name, " ", "-"))
+		tc.mod(&o)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := run(ctx, &o)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: run error = %v, want %q", tc.name, err, tc.want)
+		}
+		if _, statErr := os.Stat(callsLog); statErr == nil {
+			data, _ := os.ReadFile(callsLog)
+			t.Fatalf("%s: invoked build or Docker before rejecting flags: %s", tc.name, data)
+		}
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunRejectsInvalidFlagBounds$")
+	cmd.Env = append(os.Environ(), "FLEETSOAK_TEST_MAIN_ARGS="+strings.Join([]string{"-tree", root, "-sessions", "0"}, "\x1f"))
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if code != 2 || !strings.Contains(string(out), "-sessions") {
+		t.Fatalf("CLI -sessions 0: exit %d, output %q, want exit 2 mentioning -sessions", code, out)
 	}
 }
 
@@ -209,6 +288,21 @@ func TestReadProcessCutsWholeMinutes(t *testing.T) {
 	}
 	if _, err := readProcess(dir, "hub", start, 5); err == nil {
 		t.Error("a role with no samples was read")
+	}
+	if _, err := readProcess(dir, "assistant", start, 0); err == nil {
+		t.Error("readProcess accepted a 0-minute window")
+	}
+	warmupOnlyDir := t.TempDir()
+	var wb bytes.Buffer
+	for i := range 18 { // 85 s of samples starting 60 s before start: stops 25 s into the first minute
+		at := start.Add(-time.Minute + time.Duration(i)*5*time.Second)
+		_ = json.NewEncoder(&wb).Encode(soakSampleLine{UnixMilli: at.UnixMilli(), AllocBytes: uint64(i+1) << 20})
+	}
+	if err := os.WriteFile(filepath.Join(warmupOnlyDir, "assistant-21.jsonl"), wb.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pZero, err := readProcess(warmupOnlyDir, "assistant", start, 5); err == nil {
+		t.Errorf("readProcess passed with 0 measured minutes: %+v", pZero)
 	}
 	if s := spreadOf([]float64{4, 1, 3, 2}); s.Median != 2.5 || s.Mean != 2.5 || s.Min != 1 || s.Max != 4 {
 		t.Errorf("spread of 1..4: %+v", s)

@@ -82,6 +82,10 @@ func main() {
 		}
 		return
 	}
+	if err := o.validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithTimeout(ctx, o.warmup+time.Duration(o.minutes)*time.Minute+15*time.Minute)
 	rep, err := run(ctx, &o)
@@ -100,8 +104,31 @@ func main() {
 		rep.Label, m.AllocMB.Median, m.CPUMs.Median, rep.Minutes, filepath.Join(o.out, "report.md"))
 }
 
+func (o *options) validate() error {
+	switch {
+	case o.machines < 1:
+		return fmt.Errorf("-machines must be >= 1 (got %d)", o.machines)
+	case o.sessions < 1:
+		return fmt.Errorf("-sessions must be >= 1 (got %d)", o.sessions)
+	case o.minutes < 1:
+		return fmt.Errorf("-minutes must be >= 1 (got %d)", o.minutes)
+	case o.clients < 0:
+		return fmt.Errorf("-clients must be >= 0 (got %d)", o.clients)
+	case o.interval <= 0:
+		return fmt.Errorf("-interval must be > 0 (got %s)", o.interval)
+	case o.warmup < 0:
+		return fmt.Errorf("-warmup must be >= 0 (got %s)", o.warmup)
+	case o.memRate < 0:
+		return fmt.Errorf("-memprofilerate must be >= 0 (got %d)", o.memRate)
+	}
+	return nil
+}
+
 // run is one soak: build, start, warm up, measure, stop, report. Everything it started is gone when it returns.
 func run(ctx context.Context, o *options) (*report, error) {
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
 	tree, err := filepath.Abs(o.tree)
 	if err != nil {
 		return nil, err
