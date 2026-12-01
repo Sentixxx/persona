@@ -547,7 +547,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			available, _, _ := s.availabilityOn(m.ID).check(ctx, launcher)
 			bad = !available
 		}
-		if bad && !(retry && r.Kind == errKindNotInTerminal) {
+		// The hub's own retry of a passing failure (start_auto_retry.go) is not refused by the timeout record that
+		// failure itself just left.
+		if bad && !(retry && r.Kind == errKindNotInTerminal) && !(t.autoRetrying && r.Kind == errKindTimeout) {
 			return "", "", i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{
 				"machine": m.ID, "launcher": t.Launcher, "reason": r.Error,
 			})

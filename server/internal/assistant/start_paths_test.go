@@ -29,6 +29,9 @@ var startWrappers = map[string]string{
 	"startBackendTask": "a planned task's prepared-backend agent start (tasks_backend_launch.go), called by startTaskAgent",
 	// The owner's handoff launch moved into its own wrapper in #18554.
 	"launchOwnerContinuation": "the owner's handoff launch (todo_continuation.go), called only by executeOwnerTodoHandoff after its ensureSupervisor",
+	// The hub's automatic retry of a planned task's start after a passing failure (start_auto_retry.go), called only by
+	// runPlanTaskStart.
+	"autoRetryStart": "a planned task's automatic start retry (start_auto_retry.go), called by runPlanTaskStart",
 	// Captures the legacy authorization tuple before forwarding to the policy-authorized start below.
 	"startInboxAgent": "an inbox event's authorization-capturing wrapper, forwarding to startInboxAgentAuthorized",
 }

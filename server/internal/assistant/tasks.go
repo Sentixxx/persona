@@ -244,6 +244,8 @@ type PlanTask struct {
 	// defaulted: Launcher was filled in from a default by an earlier try of this start (startTaskAgent), not named by
 	// whoever planned the task, so a retry may still swap it for one its computer has (launcher_fit.go).
 	defaulted bool
+	// autoRetrying: this try is the hub's automatic retry of a passing failure (start_auto_retry.go).
+	autoRetrying bool
 	// inPane: the kept tab this try starts in (task_retry), "" for a new one.
 	inPane    string
 	planID    string

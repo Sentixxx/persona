@@ -49,6 +49,7 @@
   "speed_resume": "speed {speed} applies only to a new Agent start, not a resume; leave speed out to use the launcher's own setting",
   "speed_unsupported": "launcher {launcher} ({kind}) cannot apply speed {speed} to a new Agent start; leave speed out or choose standard",
   "retried_on_launcher": "started again with {to}: {from} couldn’t start on {machine}",
+  "start_auto_retried": "started again automatically after a temporary failure ({count} time(s)): {reason}",
   "retry_launcher_unusable": "{launcher} can’t start on {machine} right now: {reason}. Nothing was started. Launchers to try instead: {launchers}",
   "retry_model_without_launcher": "A model goes with a launcher: name the launcher too.",
   "retry_launcher_not_started": "Nothing was started on {launcher}: this task is already starting again, or it started since. If that start fails too, choose the launcher again.",

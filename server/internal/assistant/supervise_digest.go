@@ -1041,8 +1041,9 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	}
 	t, ok := s.todoNow(g.Todo)
 	acceptedFeedback := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.AfterAcceptance
+	stuckKind := g.Kind == sigStuck || g.Kind == sigStuckEscalated // a failed start's is stored done (#1077)
 	if !ok || t.Supervision == nil && g.Kind != sigFailed && g.Kind != sigReport ||
-		t.DoneAt != nil && g.Kind != sigFailed && !acceptedFeedback {
+		t.DoneAt != nil && g.Kind != sigFailed && !acceptedFeedback && !stuckKind {
 		return prompts.SuperviseEntry{}, false
 	}
 	v := t.Supervision
@@ -1096,6 +1097,10 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 					return prompts.SuperviseEntry{}, false
 				}
 			}
+		}
+	case sigStuck, sigStuckEscalated:
+		if !s.stuckSignalHolds(ctx, g) {
+			return prompts.SuperviseEntry{}, false // moving again, taken up, or another stretch by now
 		}
 	case sigDraftPR:
 		if t.PRURL != g.PRURL && !slices.Contains(t.PRs, g.PRURL) {
@@ -1566,7 +1571,7 @@ func coalesceAgentSendReplyEntries(list []prompts.SuperviseEntry) []prompts.Supe
 
 // sortEntries puts what waits on a decision first.
 func sortEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
-	rank := map[string]int{sigNeedsYou: 0, sigAsk: 0, sigEscalated: 0, sigDecide: 0, sigOwnerCannot: 0, sigUndecidable: 1, sigDeliveryHold: 1, sigRecheck: 1, sigCardlessWait: 1, sigNeedsUserExternalInfo: 1, sigEstimateDue: 2, sigParkedDue: 2, sigParkDecided: 2, sigIdle: 2, sigUnjudged: 2, sigAllStopped: 2, sigFailed: 3, sigStarted: 3, sigTodoReady: 3, sigPRMerged: 3, sigParentCloseout: 3, sigInterrupted: 4, sigOutageRecovery: 4, sigOrphaned: 4, sigRecovered: 4, sigTimedOut: 4, sigReview: 5, sigReviewNudge: 5, sigStalled: 6, sigNoProgress: 6, sigLoopNoop: 6, sigLeaderStuck: 6, sigOverdue: 6, sigInbox: 6, sigReport: 7}
+	rank := map[string]int{sigNeedsYou: 0, sigAsk: 0, sigEscalated: 0, sigStuckEscalated: 0, sigStuck: 1, sigDecide: 0, sigOwnerCannot: 0, sigUndecidable: 1, sigDeliveryHold: 1, sigRecheck: 1, sigCardlessWait: 1, sigNeedsUserExternalInfo: 1, sigEstimateDue: 2, sigParkedDue: 2, sigParkDecided: 2, sigIdle: 2, sigUnjudged: 2, sigAllStopped: 2, sigFailed: 3, sigStarted: 3, sigTodoReady: 3, sigPRMerged: 3, sigParentCloseout: 3, sigInterrupted: 4, sigOutageRecovery: 4, sigOrphaned: 4, sigRecovered: 4, sigTimedOut: 4, sigReview: 5, sigReviewNudge: 5, sigStalled: 6, sigNoProgress: 6, sigLoopNoop: 6, sigLeaderStuck: 6, sigOverdue: 6, sigInbox: 6, sigReport: 7}
 	rank[sigBlockersUnblocked], rank[sigWriteConflict] = 3, 3
 	rank[sigAgentSendReplies] = 2
 	at := func(e prompts.SuperviseEntry) int {

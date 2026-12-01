@@ -1484,6 +1484,17 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 			}
 		}
 	}
+	if err != nil && autoRetryableStart(err) {
+		// Still failing for a passing reason: the hub retries it by itself, with a growing wait, before anyone is told
+		// (start_auto_retry.go).
+		var cancels []context.CancelFunc
+		ctx, mid, sid, err = s.autoRetryStart(ctx, &t, retry, mid, sid, err, &cancels)
+		defer func() {
+			for _, c := range cancels {
+				c()
+			}
+		}()
+	}
 	if errors.As(err, &blocked) {
 		s.deferBlockedTaskStart(ctx, t, blocked, retry)
 		return

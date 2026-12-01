@@ -49,6 +49,7 @@
   "speed_resume": "speed {speed} 只能用于新的 Agent 启动，不能用于恢复；请留空以使用 launcher 自己的设置。",
   "speed_unsupported": "launcher {launcher}（{kind}）不能在新的 Agent 启动中应用 speed {speed}；请留空或选择 standard。",
   "retried_on_launcher": "改用 {to} 重新开始：{from} 在 {machine} 上没开起来",
+  "start_auto_retried": "临时出错后已自动重新开始 {count} 次：{reason}",
   "retry_launcher_unusable": "{launcher} 现在在 {machine} 上开不起来：{reason}。没有启动任何 Agent。可以改用的启动器：{launchers}",
   "retry_model_without_launcher": "模型要和启动器一起给：请同时指定启动器。",
   "retry_launcher_not_started": "没有改用 {launcher} 启动：这个任务已经在重新开始，或者已经开始了。如果那次也没开起来，再选一次启动器。",

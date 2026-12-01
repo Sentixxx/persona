@@ -212,7 +212,7 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 			continue
 		}
 		switch g.Kind {
-		case sigIdle, sigStalled, sigOrphaned, sigAllStopped:
+		case sigIdle, sigStalled, sigOrphaned, sigAllStopped, sigStuck, sigStuckEscalated:
 		default:
 			if timedRuntimeWait && g.Kind == sigReport {
 				continue
@@ -249,7 +249,7 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 		for key, g := range b.pending {
 			if g.Todo == t.ID {
 				switch g.Kind {
-				case sigIdle, sigStalled, sigOrphaned, sigAllStopped:
+				case sigIdle, sigStalled, sigOrphaned, sigAllStopped, sigStuck, sigStuckEscalated:
 					delete(b.pending, key)
 				}
 			}

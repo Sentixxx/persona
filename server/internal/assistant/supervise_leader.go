@@ -272,7 +272,7 @@ func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal)
 	}
 	// Explicit escalations keep their destination; needs_user alone is not an escalation.
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() &&
-		g.Kind != sigAsk && g.Kind != sigEscalated &&
+		g.Kind != sigAsk && g.Kind != sigEscalated && g.Kind != sigStuckEscalated &&
 		!(g.Kind == sigDecide && g.Unreachable && g.Recipient != "" && g.To == cfg.Main) {
 		return s.effectiveSupervisor(ctx, cfg, t)
 	}
@@ -298,7 +298,7 @@ func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal)
 		return g.To
 	}
 	switch g.Kind {
-	case sigEscalated, sigStarted, sigLeaderStuck:
+	case sigEscalated, sigStarted, sigLeaderStuck, sigStuckEscalated:
 		return cfg.Main
 	}
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil {

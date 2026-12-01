@@ -204,7 +204,7 @@ func (s *Service) recheckDigestTo(ctx context.Context, cfg Settings, g supervise
 		return s.digestTo(ctx, cfg, g)
 	}
 	switch g.Kind {
-	case sigEscalated, sigFailed, sigStarted, sigLeaderStuck:
+	case sigEscalated, sigFailed, sigStarted, sigLeaderStuck, sigStuckEscalated:
 		return cfg.Main
 	}
 	t, ok := s.todoNow(g.Todo)

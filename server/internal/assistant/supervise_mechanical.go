@@ -28,7 +28,7 @@ func (s *Service) screenMechanicalSignals(ctx context.Context, list []superviseS
 	actionable := map[string]bool{}
 	for _, g := range list {
 		switch g.Kind {
-		case sigIdle, sigStalled, sigOrphaned, sigAllStopped:
+		case sigIdle, sigStalled, sigOrphaned, sigAllStopped, sigStuck, sigStuckEscalated:
 		default:
 			actionable[g.Todo] = true
 		}
