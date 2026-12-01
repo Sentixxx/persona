@@ -68,14 +68,14 @@ func (c mailConnector) Changes(ctx context.Context, cursor string, _ int) ([]con
 	var batches []connector.ChatBatch
 	more := false
 	for _, a := range accounts {
-		boxes, err := c.h.mail.IntakeMailboxes(ctx, a.ID)
+		boxes, err := c.h.mail.IntakeMailboxes(ctx, a.ID.String())
 		if err != nil {
 			boxes = []string{"INBOX"} // Keep collecting INBOX while folder discovery is unavailable.
 		}
 		for _, box := range boxes {
-			key := assistantwire.MailFolderKey(a.ID, box)
+			key := assistantwire.MailFolderKey(a.ID.String(), box)
 			st := loadMailCursor(cursors, key)
-			msgs, ok, err := c.mailChanges(ctx, a.ID, box, &st)
+			msgs, ok, err := c.mailChanges(ctx, a.ID.String(), box, &st)
 			if err != nil {
 				return nil, cursor, false, err
 			}
@@ -88,7 +88,7 @@ func (c mailConnector) Changes(ctx context.Context, cursor string, _ int) ([]con
 					// A second renumbering may occur before the new cursor is published.
 					id = fmt.Sprintf("v%d-e%d:%d", st.validity, st.epoch, m.UID)
 				}
-				if key != a.ID {
+				if key != a.ID.String() {
 					id = key + ":" + id
 				}
 				batches = append(batches, c.archiveMessage(ctx, a, box, m, id, len(batches) < mailArchiveReads))
@@ -104,7 +104,7 @@ func (c mailConnector) Changes(ctx context.Context, cursor string, _ int) ([]con
 func (c mailConnector) archiveMessage(ctx context.Context, a mailwire.MailAccount, box string, m mailwire.MailSummary, id string, readFull bool) connector.ChatBatch {
 	text := m.Snippet
 	if readFull {
-		if full, err := c.h.mail.GetMessage(ctx, a.ID, m.UID, box); err == nil && strings.TrimSpace(full.Text) != "" {
+		if full, err := c.h.mail.GetMessage(ctx, a.ID.String(), m.UID, box); err == nil && strings.TrimSpace(full.Text) != "" {
 			text = full.Text
 		}
 	}
@@ -114,7 +114,7 @@ func (c mailConnector) archiveMessage(ctx context.Context, a mailwire.MailAccoun
 		name = addr
 	}
 	return connector.ChatBatch{
-		Chat: kb.SourceChat{ID: a.ID + "-" + addr, Name: name + " · 邮件", Kind: "mail"},
+		Chat: kb.SourceChat{ID: a.ID.String() + "-" + addr, Name: name + " · 邮件", Kind: "mail"},
 		Messages: []kb.SourceMessage{{ID: id, SenderID: addr, SenderName: name, At: at, Type: "TEXT",
 			SenderHandles: []kb.Handle{{Kind: kb.HandleEmail, Value: addr}},
 			Mine:          strings.EqualFold(addr, a.Email),
@@ -155,7 +155,7 @@ func (c mailConnector) mailChanges(ctx context.Context, account, box string, st 
 	if st.epoch != 0 && st.validity == 0 {
 		return nil, false, errors.New("mail archive identity epoch has no known validity")
 	}
-	res, err := c.h.mail.ListMessages(ctx, mailwire.ListOptions{AccountID: account, Mailbox: box, Limit: mailArchivePage})
+	res, err := c.h.mail.ListMessages(ctx, mailwire.ListOptions{AccountID: mailwire.MailAccountID(account), Mailbox: box, Limit: mailArchivePage})
 	if err != nil {
 		return nil, false, nil
 	}
@@ -188,7 +188,7 @@ func (c mailConnector) mailChanges(ctx context.Context, account, box string, st 
 	pages := 1
 	fill := func() {
 		for ; st.holeTop != 0 && pages < mailArchivePages; pages++ {
-			page, err := c.h.mail.ListMessages(ctx, mailwire.ListOptions{AccountID: account, Mailbox: box, Limit: mailArchivePage, BeforeUID: st.holeTop})
+			page, err := c.h.mail.ListMessages(ctx, mailwire.ListOptions{AccountID: mailwire.MailAccountID(account), Mailbox: box, Limit: mailArchivePage, BeforeUID: st.holeTop})
 			if err != nil || (page.UIDValidity != 0 && page.UIDValidity != st.validity) {
 				pages = mailArchivePages // read again next time; a renumbering in between is seen on the newest page then
 				return

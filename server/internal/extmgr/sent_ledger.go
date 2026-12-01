@@ -228,7 +228,7 @@ func mailTarget(args json.RawMessage) (map[string]any, string, bool) {
 		target["bcc"] = emails(req.Bcc)
 	}
 	if req.AccountID != "" {
-		target["account_id"] = cutRunes(cleanText(req.AccountID), sentValueMost)
+		target["account_id"] = cutRunes(cleanText(req.AccountID.String()), sentValueMost)
 	}
 	brief := "to " + strings.Join(emails(req.To), ", ")
 	if req.Subject != "" {

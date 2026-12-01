@@ -49,10 +49,10 @@ func (m *slowMail) ListMessages(ctx context.Context, opts mailwire.ListOptions) 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if m.fail[opts.AccountID] {
+	if m.fail[opts.AccountID.String()] {
 		return nil, errors.New("imap: operation timed out")
 	}
-	return &mailwire.ListResult{Messages: []mailwire.MailSummary{{Mailbox: "INBOX", UID: 1, Subject: "from " + opts.AccountID}}}, nil
+	return &mailwire.ListResult{Messages: []mailwire.MailSummary{{Mailbox: "INBOX", UID: 1, Subject: "from " + opts.AccountID.String()}}}, nil
 }
 
 func newSlowMailHub(t *testing.T, m *slowMail) *Manager {
@@ -107,7 +107,7 @@ func TestReadMailBoundsParallelReads(t *testing.T) {
 	m := &slowMail{release: make(chan struct{})}
 	for i := 0; i < 3*inboxMailParallel; i++ {
 		id := string(rune('a' + i))
-		m.accounts = append(m.accounts, mailwire.MailAccount{ID: id, Email: id + "@example.com"})
+		m.accounts = append(m.accounts, mailwire.MailAccount{ID: mailwire.MailAccountID(id), Email: id + "@example.com"})
 	}
 	h := newSlowMailHub(t, m)
 
@@ -135,7 +135,7 @@ func TestReadMailBoundsParallelReads(t *testing.T) {
 		t.Fatalf("read %v, want %d accounts", r, len(m.accounts))
 	}
 	for i, a := range r.Accounts {
-		if a.ID != m.accounts[i].ID {
+		if a.ID != m.accounts[i].ID.String() {
 			t.Fatalf("account %d is %s, want %s", i, a.ID, m.accounts[i].ID)
 		}
 	}

@@ -107,7 +107,7 @@ func mailReply(lang i18n.Lang, accountID string, orig *mailwire.MailMessage, tex
 	if !strings.HasPrefix(strings.ToLower(subject), "re:") {
 		subject = "Re: " + subject
 	}
-	refs := append(append([]string{}, orig.References...), orig.MessageID)
+	refs := append(append([]string{}, orig.References...), orig.MessageID.String())
 	var quoted []string
 	for i, l := range strings.Split(orig.Text, "\n") {
 		if i >= 40 {
@@ -120,6 +120,6 @@ func mailReply(lang i18n.Lang, accountID string, orig *mailwire.MailMessage, tex
 		from = orig.From.Email
 	}
 	body := text + "\n\n" + i18n.T(lang, "hub-inbox.reply_attribution", i18n.Args{"date": orig.Date, "from": from}) + "\n" + strings.Join(quoted, "\n")
-	return mailwire.SendRequest{AccountID: accountID, To: []mailwire.Address{orig.From}, Subject: subject, Text: body,
-		InReplyTo: orig.MessageID, References: mailwire.MessageIDs(strings.Join(refs, " "))}
+	return mailwire.SendRequest{AccountID: mailwire.MailAccountID(accountID), To: []mailwire.Address{orig.From}, Subject: subject, Text: body,
+		InReplyTo: orig.MessageID.String(), References: mailwire.MessageIDs(strings.Join(refs, " "))}
 }

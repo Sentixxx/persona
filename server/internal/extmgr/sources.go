@@ -73,7 +73,7 @@ func (h *Manager) importSource(b extwire.SourceBundle) (extwire.SourceRef, error
 	if err != nil {
 		return extwire.SourceRef{}, err
 	}
-	ref := extwire.SourceRef{Source: sourceKindMail + ":" + a.ID}
+	ref := extwire.SourceRef{Source: sourceKindMail + ":" + a.ID.String()}
 	h.logf("source %s imported", ref.Source)
 	return ref, nil
 }
@@ -95,7 +95,7 @@ func (h *Manager) mailSource(method, source string) (string, error) {
 		return "", err
 	}
 	for _, a := range accounts {
-		if a.ID == id {
+		if a.ID.String() == id {
 			return id, nil
 		}
 	}

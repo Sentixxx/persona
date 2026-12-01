@@ -297,11 +297,11 @@ func (h *Manager) removeMailAccount(_ context.Context, id string) (*selfChange, 
 		return nil, err
 	}
 	for _, a := range as {
-		if a.ID == id || strings.EqualFold(a.Email, id) {
+		if a.ID.String() == id || strings.EqualFold(a.Email, id) {
 			acct := a
 			return &selfChange{summary: ss(h.userLang(), "remove_mail", i18n.Args{"email": acct.Email}),
 				apply: func(context.Context, map[string]string) (string, error) {
-					if err := h.mail.DeleteAccount(acct.ID); err != nil {
+					if err := h.mail.DeleteAccount(acct.ID.String()); err != nil {
 						return "", err
 					}
 					h.broadcast(map[string]any{"type": "mail_accounts"})

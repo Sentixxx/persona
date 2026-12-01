@@ -71,7 +71,7 @@ func (h *Manager) readMail(ctx context.Context) *assistantwire.InboxMailRead {
 		if acc != nil {
 			out.Accounts = append(out.Accounts, *acc)
 			if errs[i] == nil {
-				h.inboxReads.note("mail:"+accounts[i].ID, now, "")
+				h.inboxReads.note("mail:"+accounts[i].ID.String(), now, "")
 				continue
 			}
 		}
@@ -81,7 +81,7 @@ func (h *Manager) readMail(ctx context.Context) *assistantwire.InboxMailRead {
 				health, checked = h.mailHealth(), true
 			}
 			if health != nil {
-				status, there := health[accounts[i].ID]
+				status, there := health[accounts[i].ID.String()]
 				if !there {
 					continue // deleted meanwhile: nothing to say of it
 				}
@@ -90,8 +90,8 @@ func (h *Manager) readMail(ctx context.Context) *assistantwire.InboxMailRead {
 				}
 			}
 		}
-		out.Failed = append(out.Failed, assistantwire.InboxMailFailed{ID: accounts[i].ID, Email: accounts[i].Email, ReadError: code})
-		h.inboxReads.note("mail:"+accounts[i].ID, now, code)
+		out.Failed = append(out.Failed, assistantwire.InboxMailFailed{ID: accounts[i].ID.String(), Email: accounts[i].Email, ReadError: code})
+		h.inboxReads.note("mail:"+accounts[i].ID.String(), now, code)
 	}
 	return out
 }
@@ -99,11 +99,11 @@ func (h *Manager) readMail(ctx context.Context) *assistantwire.InboxMailRead {
 // readMailAccount keeps INBOX on the original wire field so an older assistant only processes that mailbox.
 // A failed folder's page is left out. Other pages can be applied while the account reports that it is behind.
 func (h *Manager) readMailAccount(ctx context.Context, a mailwire.MailAccount) (*assistantwire.InboxMailAccount, error) {
-	boxes, firstErr := h.mail.IntakeMailboxes(ctx, a.ID)
+	boxes, firstErr := h.mail.IntakeMailboxes(ctx, a.ID.String())
 	if firstErr != nil {
 		boxes = []string{"INBOX"}
 	}
-	acc := &assistantwire.InboxMailAccount{ID: a.ID, Email: a.Email, Messages: []assistantwire.InboxMailSummary{}}
+	acc := &assistantwire.InboxMailAccount{ID: a.ID.String(), Email: a.Email, Messages: []assistantwire.InboxMailSummary{}}
 	for _, box := range boxes {
 		res, err := h.mail.ListMessages(ctx, mailwire.ListOptions{AccountID: a.ID, Mailbox: box, Limit: 40})
 		if err != nil {
@@ -117,7 +117,7 @@ func (h *Manager) readMailAccount(ctx context.Context, a mailwire.MailAccount) (
 		}
 		msgs := make([]assistantwire.InboxMailSummary, 0, len(res.Messages))
 		for _, m := range res.Messages {
-			msgs = append(msgs, assistantwire.InboxMailSummary{Mailbox: box, UID: m.UID, MessageID: m.MessageID,
+			msgs = append(msgs, assistantwire.InboxMailSummary{Mailbox: box, UID: m.UID, MessageID: m.MessageID.String(),
 				Subject: m.Subject, From: mailAddress(m.From), To: mailAddresses(m.To), Date: m.Date, Snippet: m.Snippet, Seen: m.Seen, Answered: m.Answered})
 		}
 		if box == "INBOX" {
@@ -145,7 +145,7 @@ func (h *Manager) mailHealth() map[string]string {
 	}
 	out := map[string]string{}
 	for _, a := range accounts {
-		out[a.ID] = a.Status
+		out[a.ID.String()] = string(a.Status)
 	}
 	return out
 }

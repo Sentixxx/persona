@@ -29,7 +29,7 @@ func (mailReceiptSource) Download(context.Context, string, string) error {
 }
 
 func receiptMail(account string, uid uint32, at time.Time, text string) mailwire.MailSummary {
-	return mailwire.MailSummary{AccountID: account, Mailbox: "INBOX", UID: uid,
+	return mailwire.MailSummary{AccountID: mailwire.MailAccountID(account), Mailbox: "INBOX", UID: uid,
 		From: mailwire.Address{Email: "sender@example.com"}, Subject: text, Snippet: text,
 		Date: at.Format(time.RFC3339)}
 }
@@ -203,13 +203,13 @@ type multiReceiptMail struct {
 
 func (m *multiReceiptMail) ListAccounts() ([]mailwire.MailAccount, error) { return m.accounts, nil }
 func (m *multiReceiptMail) ListMessages(ctx context.Context, opt mailwire.ListOptions) (*mailwire.ListResult, error) {
-	if m.fail[opt.AccountID] {
+	if m.fail[opt.AccountID.String()] {
 		return nil, errors.New("unreadable inbox")
 	}
 	if opt.Mailbox != "" && opt.Mailbox != "INBOX" {
 		return nil, errors.New("unexpected mailbox")
 	}
-	return m.inboxes[opt.AccountID].ListMessages(ctx, opt)
+	return m.inboxes[opt.AccountID.String()].ListMessages(ctx, opt)
 }
 func (m *multiReceiptMail) GetMessage(context.Context, string, uint32, string) (*mailwire.MailMessage, error) {
 	return nil, errors.New("use snippet")

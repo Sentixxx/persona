@@ -36,9 +36,9 @@ func (m *brokenMail) ListAccounts() ([]mailwire.MailAccount, error) {
 	for _, a := range m.accounts {
 		a.Status = "ok"
 		switch {
-		case m.gone[a.ID] && m.tried[a.ID]:
+		case m.gone[a.ID.String()] && m.tried[a.ID.String()]:
 			continue
-		case m.refuse[a.ID] && m.tried[a.ID]:
+		case m.refuse[a.ID.String()] && m.tried[a.ID.String()]:
 			a.Status, a.Error = "error", "the server refused the login"
 		}
 		out = append(out, a)
@@ -47,12 +47,12 @@ func (m *brokenMail) ListAccounts() ([]mailwire.MailAccount, error) {
 }
 
 func (m *brokenMail) ListMessages(ctx context.Context, opts mailwire.ListOptions) (*mailwire.ListResult, error) {
-	if err := m.errs[opts.AccountID]; err != nil {
+	if err := m.errs[opts.AccountID.String()]; err != nil {
 		m.mu.Lock()
 		if m.tried == nil {
 			m.tried = map[string]bool{}
 		}
-		m.tried[opts.AccountID] = true
+		m.tried[opts.AccountID.String()] = true
 		m.mu.Unlock()
 		return nil, err
 	}

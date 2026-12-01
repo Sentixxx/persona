@@ -19,7 +19,7 @@ type attachmentMail struct {
 
 func (m *attachmentMail) FetchAttachment(_ context.Context, account string, uid uint32, mailbox, id string, max int64) (mailwire.Attachment, []byte, error) {
 	m.asked = append(m.asked, fmt.Sprintf("%s/%d/%s/%s/%d", account, uid, mailbox, id, max))
-	return mailwire.Attachment{ID: id, Filename: "statement.pdf", Mime: "application/pdf", Size: 4}, []byte("%PDF"), nil
+	return mailwire.Attachment{ID: mailwire.MailAttachmentID(id), Filename: "statement.pdf", Mime: "application/pdf", Size: 4}, []byte("%PDF"), nil
 }
 
 // The node saving mail_save_attachment gets the bytes, within the limit, only while the mail connector offers the

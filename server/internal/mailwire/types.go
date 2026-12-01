@@ -30,24 +30,74 @@ const (
 	ProviderFeishu = "feishu" // Feishu / Lark mail on a company domain: larkoffice.com or feishu.cn servers, whichever signs in first
 )
 
+// MailAccountID identifies one configured mail account.
+type MailAccountID string
+
+// String returns the raw account identifier.
+func (id MailAccountID) String() string { return string(id) }
+
+// MailMessageID is an RFC 5322 Message-ID, including its angle brackets when supplied.
+type MailMessageID string
+
+// String returns the raw message identifier.
+func (id MailMessageID) String() string { return string(id) }
+
+// MailAttachmentID identifies one attachment within a message.
+type MailAttachmentID string
+
+// String returns the raw attachment identifier.
+func (id MailAttachmentID) String() string { return string(id) }
+
+// OAuthClientID identifies an OAuth client registration.
+type OAuthClientID string
+
+// String returns the raw OAuth client identifier.
+func (id OAuthClientID) String() string { return string(id) }
+
+// MailAccountStatus is the account health status exposed on the wire.
+type MailAccountStatus string
+
+const (
+	MailAccountStatusOK    MailAccountStatus = "ok"
+	MailAccountStatusError MailAccountStatus = "error"
+)
+
+// Valid reports whether s is a defined status. Unknown values still decode and re-encode unchanged.
+func (s MailAccountStatus) Valid() bool {
+	return s == MailAccountStatusOK || s == MailAccountStatusError
+}
+
+// MailboxRole is the server's classification of a mailbox.
+type MailboxRole string
+
 // Mailbox roles. The values match the role field in docs/protocol/protocol.md.
 const (
-	RoleInbox   = "inbox"
-	RoleSent    = "sent"
-	RoleDrafts  = "drafts"
-	RoleTrash   = "trash"
-	RoleArchive = "archive"
-	RoleJunk    = "junk"
+	RoleInbox   MailboxRole = "inbox"
+	RoleSent    MailboxRole = "sent"
+	RoleDrafts  MailboxRole = "drafts"
+	RoleTrash   MailboxRole = "trash"
+	RoleArchive MailboxRole = "archive"
+	RoleJunk    MailboxRole = "junk"
 )
+
+// Valid reports whether r is a defined role. Unknown values still decode and re-encode unchanged.
+func (r MailboxRole) Valid() bool {
+	switch r {
+	case RoleInbox, RoleSent, RoleDrafts, RoleTrash, RoleArchive, RoleJunk:
+		return true
+	default:
+		return false
+	}
+}
 
 // MailAccount is the public view of an account (no secrets).
 type MailAccount struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Email    string `json:"email"`
-	Provider string `json:"provider"` // gmail | imap
-	Auth     string `json:"auth"`     // password | oauth2
-	Username string `json:"username"`
+	ID       MailAccountID `json:"id"`
+	Name     string        `json:"name"`
+	Email    string        `json:"email"`
+	Provider string        `json:"provider"` // gmail | imap
+	Auth     string        `json:"auth"`     // password | oauth2
+	Username string        `json:"username"`
 
 	IMAPHost string `json:"imap_host"`
 	IMAPPort int    `json:"imap_port"`
@@ -60,8 +110,8 @@ type MailAccount struct {
 	SMTPPort     int    `json:"smtp_port"`
 	SMTPSecurity string `json:"smtp_security"` // tls | starttls (| none for tests)
 
-	Status string `json:"status"` // ok | error
-	Error  string `json:"error"`
+	Status MailAccountStatus `json:"status"` // ok | error
+	Error  string            `json:"error"`
 
 	// Secrets. Never marshalled into API responses.
 	Password string      `json:"-"`
@@ -71,9 +121,9 @@ type MailAccount struct {
 // OAuthCreds is the long-lived credential of an OAuth account, stored encrypted.
 type OAuthCreds struct {
 	// Provider is whose sign-in it is: "" Google, "microsoft" (the module's microsoft.go).
-	Provider     string `json:"provider,omitempty"`
-	ClientID     string `json:"client_id"`
-	RefreshToken string `json:"refresh_token"`
+	Provider     string        `json:"provider,omitempty"`
+	ClientID     OAuthClientID `json:"client_id"`
+	RefreshToken string        `json:"refresh_token"`
 }
 
 // AddAccountRequest is the POST /api/v1/mail/accounts body. Fields that the
@@ -97,35 +147,35 @@ type AddAccountRequest struct {
 
 // Mailbox is a mailbox with its role and counters.
 type Mailbox struct {
-	Name   string `json:"name"`
-	Role   string `json:"role"`
-	Unseen int    `json:"unseen"`
-	Total  int    `json:"total"`
+	Name   string      `json:"name"`
+	Role   MailboxRole `json:"role"`
+	Unseen int         `json:"unseen"`
+	Total  int         `json:"total"`
 }
 
 // MailSummary is one row of a message list.
 type MailSummary struct {
-	AccountID string    `json:"account_id"`
-	Mailbox   string    `json:"mailbox"`
-	UID       uint32    `json:"uid"`
-	MessageID string    `json:"message_id"`
-	Subject   string    `json:"subject"`
-	From      Address   `json:"from"`
-	To        []Address `json:"to"`
-	Date      string    `json:"date"` // RFC3339, UTC
-	Snippet   string    `json:"snippet"`
-	Seen      bool      `json:"seen"`
-	Answered  bool      `json:"answered"`
-	Flagged   bool      `json:"flagged"`
-	HasAttach bool      `json:"has_attachments"`
+	AccountID MailAccountID `json:"account_id"`
+	Mailbox   string        `json:"mailbox"`
+	UID       uint32        `json:"uid"`
+	MessageID MailMessageID `json:"message_id"`
+	Subject   string        `json:"subject"`
+	From      Address       `json:"from"`
+	To        []Address     `json:"to"`
+	Date      string        `json:"date"` // RFC3339, UTC
+	Snippet   string        `json:"snippet"`
+	Seen      bool          `json:"seen"`
+	Answered  bool          `json:"answered"`
+	Flagged   bool          `json:"flagged"`
+	HasAttach bool          `json:"has_attachments"`
 }
 
 // Attachment is attachment metadata; the body is not downloaded.
 type Attachment struct {
-	ID       string `json:"id"`
-	Filename string `json:"filename"`
-	Mime     string `json:"mime"`
-	Size     int64  `json:"size"`
+	ID       MailAttachmentID `json:"id"`
+	Filename string           `json:"filename"`
+	Mime     string           `json:"mime"`
+	Size     int64            `json:"size"`
 }
 
 // MailMessage is a full message.
@@ -141,7 +191,7 @@ type MailMessage struct {
 
 // ListOptions selects messages. AccountID == "" merges every account's inbox.
 type ListOptions struct {
-	AccountID string
+	AccountID MailAccountID
 	Mailbox   string
 	Limit     int
 	BeforeUID uint32
@@ -188,15 +238,15 @@ type MoveResult struct {
 
 // SendRequest is a message to send.
 type SendRequest struct {
-	AccountID  string     `json:"account_id"`
-	To         []Address  `json:"to"`
-	Cc         []Address  `json:"cc,omitempty"`
-	Bcc        []Address  `json:"bcc,omitempty"`
-	Subject    string     `json:"subject"`
-	Text       string     `json:"text"`
-	HTML       string     `json:"html,omitempty"`
-	InReplyTo  string     `json:"in_reply_to,omitempty"`
-	References MessageIDs `json:"references,omitempty"`
+	AccountID  MailAccountID `json:"account_id"`
+	To         []Address     `json:"to"`
+	Cc         []Address     `json:"cc,omitempty"`
+	Bcc        []Address     `json:"bcc,omitempty"`
+	Subject    string        `json:"subject"`
+	Text       string        `json:"text"`
+	HTML       string        `json:"html,omitempty"`
+	InReplyTo  string        `json:"in_reply_to,omitempty"`
+	References MessageIDs    `json:"references,omitempty"`
 }
 
 // MessageIDs is a space-separated list of Message-IDs, such as a References header. Clients send it either as

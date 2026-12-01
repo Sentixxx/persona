@@ -224,7 +224,7 @@ func (b builtinSources) mail(src *subscriptionsui.Builtin) {
 		return
 	}
 	for _, a := range accounts {
-		src.Accounts = append(src.Accounts, subscriptionsui.Account{ID: a.ID, Name: a.Email, Read: h.inboxReads.get("mail:" + a.ID)})
+		src.Accounts = append(src.Accounts, subscriptionsui.Account{ID: a.ID.String(), Name: a.Email, Read: h.inboxReads.get("mail:" + a.ID.String())})
 	}
 }
 

@@ -791,7 +791,7 @@ type replyMail struct {
 }
 
 func (*replyMail) GetMessage(_ context.Context, account string, uid uint32, mailbox string) (*mailwire.MailMessage, error) {
-	return &mailwire.MailMessage{MailSummary: mailwire.MailSummary{AccountID: account, UID: uid, Mailbox: mailbox, Subject: "季度汇报",
+	return &mailwire.MailMessage{MailSummary: mailwire.MailSummary{AccountID: mailwire.MailAccountID(account), UID: uid, Mailbox: mailbox, Subject: "季度汇报",
 		MessageID: "<m9@example.com>", From: mailwire.Address{Email: "sender@example.com"}}, Text: "请周五前提交"}, nil
 }
 
