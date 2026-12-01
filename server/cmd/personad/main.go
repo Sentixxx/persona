@@ -180,8 +180,13 @@ func main() {
 	case "share-http":
 		err = shareproxy.Run(ctx, os.Args[2:], os.Stderr)
 	case "relay":
-		if len(os.Args) > 3 { // only the config path: anything after it would be ignored
-			err = usageError("usage: " + commandName() + " relay [config]")
+		relayUsage := "usage: " + commandName() + " relay [config]"
+		if len(os.Args) == 3 && (nodecmd.IsHelpArg(os.Args[2]) || os.Args[2] == "-help" || os.Args[2] == "help") {
+			fmt.Println(relayUsage)
+			break
+		}
+		if len(os.Args) > 3 || (len(os.Args) == 3 && strings.HasPrefix(os.Args[2], "-")) { // only the config path: flags or anything after it would be ignored
+			err = usageError(relayUsage)
 			break
 		}
 		path := filepath.Join(identity.HomeDir(), "relay.json")
