@@ -122,12 +122,10 @@ func Own(ctx context.Context, base string) (string, func(), error) {
 		if err != nil {
 			return // the run's databases stay until a later run's sweep
 		}
-		drop(ctx, admin, name+"_manager")
-		for _, next := range madeNextTo(ctx, admin, name) {
-			drop(ctx, admin, next)
-		}
-		drop(ctx, admin, name)
-		_ = admin.Close(ctx)
+		// The tests' own and the templates first, the assistant's second database last: in parallel when slots are free
+		// (drops.go), and in this order as far as one connection goes.
+		dropAll(ctx, base, admin, runDatabases(ctx, admin, name))
+		_ = admin.Close(context.WithoutCancel(ctx))
 	}, nil
 }
 
@@ -195,15 +193,20 @@ func databaseOf(u string) string {
 	return strings.TrimPrefix(pu.Path, "/")
 }
 
-// madeNextTo are the databases made next to a run's database and still there: its templates (Template) and its tests'
-// own (Scratch).
-func madeNextTo(ctx context.Context, admin *pgx.Conn, name string) []string {
-	rows, err := admin.Query(ctx, `SELECT datname FROM pg_database WHERE starts_with(datname, $1) OR starts_with(datname, $2)`,
-		name+"_tpl_", name+"_t_")
+// runDatabases are a run's databases still there, in the order its cleanup drops them: the ones made next to it (its
+// templates, Template, and its tests' own, Scratch), then the run's own, then the assistant's second ("_manager"). When
+// the server cannot say, the run's own and its second.
+func runDatabases(ctx context.Context, admin *pgx.Conn, name string) []string {
+	rows, err := admin.Query(ctx, `SELECT datname FROM pg_database
+		WHERE starts_with(datname, $1) OR starts_with(datname, $2) OR datname = $3 OR datname = $4
+		ORDER BY datname = $4, datname = $3, datname`, name+"_tpl_", name+"_t_", name, name+"_manager")
 	if err != nil {
-		return nil
+		return []string{name, name + "_manager"}
 	}
-	out, _ := pgx.CollectRows(rows, pgx.RowTo[string])
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return []string{name, name + "_manager"}
+	}
 	return out
 }
 

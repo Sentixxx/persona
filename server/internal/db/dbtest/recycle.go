@@ -240,8 +240,7 @@ func rename(ctx context.Context, admin *pgx.Conn, from, to string) error {
 	return err
 }
 
-// reset empties database name (renamed away from the test that had it) to want: it truncates the tables want has no
-// rows in, puts the sequences back, and then compares all of it with want.
+// reset empties database name (renamed away from the test that had it) to want, on a connection of its own (resetOn).
 func reset(ctx context.Context, own, name string, want *shape) error {
 	u, err := urlFor(own, name)
 	if err != nil {
@@ -252,6 +251,12 @@ func reset(ctx context.Context, own, name string, want *shape) error {
 		return fmt.Errorf("connect: %w", err)
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return resetOn(ctx, c, want)
+}
+
+// resetOn empties the database c is connected to, to want: it truncates the tables want has no rows in, puts the
+// sequences back, and then compares all of it with want, and says how it differs.
+func resetOn(ctx context.Context, c *pgx.Conn, want *shape) error {
 	tables, err := readTables(ctx, c, false)
 	if err != nil {
 		return err
@@ -287,7 +292,7 @@ func reset(ctx context.Context, own, name string, want *shape) error {
 			return fmt.Errorf("sequence %s: %w", s, err)
 		}
 	}
-	got, err := readShape(ctx, u)
+	got, err := shapeOn(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -304,6 +309,11 @@ func readShape(ctx context.Context, u string) (*shape, error) {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return shapeOn(ctx, c)
+}
+
+// shapeOn reads the shape of the database c is connected to, as c sees it (inside its transaction, when one is open).
+func shapeOn(ctx context.Context, c *pgx.Conn) (*shape, error) {
 	q, err := bin.catalogQuery(ctx, c)
 	if err != nil {
 		return nil, err

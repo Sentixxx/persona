@@ -192,13 +192,29 @@ func TestAReturnedDatabaseComesBackAsAFreshCopy(t *testing.T) {
 	}
 }
 
-// A database whose structure, settings or template rows a test changed is refused and dropped, and the next test gets a
-// new copy. A change undone in full leaves the catalogs as they were, and the database is handed on: what Return compares
-// is what is there, not what happened, which is why a test that changes the structure on purpose asks for a new database.
-func TestAChangedDatabaseIsRefused(t *testing.T) {
+// inDatabase runs sql (with %I for the database's name) on the database the session is connected to.
+func inDatabase(sql string) string {
+	return `DO $$ BEGIN EXECUTE format('` + strings.ReplaceAll(sql, "'", "''") + `', current_database()); END $$`
+}
+
+// A database whose structure, settings or template rows a test changed is not what a fresh copy is: the check Return
+// makes says how it differs. Each change is made in a transaction the check reads in and that is rolled back after, so
+// that checking these drops no database (each drop is a checkpoint of the whole server, #19462); the database comes
+// back unchanged and is handed on at the end. A change undone in full leaves the catalogs as they were and passes: what
+// the check compares is what is there, not what happened, which is why a test that changes the structure on purpose
+// asks for a new database.
+func TestAChangedDatabaseIsNotAFreshCopy(t *testing.T) {
 	r := newRecycleRun(t)
-	inDatabase := func(sql string) string {
-		return `DO $$ BEGIN EXECUTE format('` + strings.ReplaceAll(sql, "'", "''") + `', current_database()); END $$`
+	u, oid := r.copy(t)
+	bin.mu.Lock()
+	want := bin.shapes[r.template]
+	bin.mu.Unlock()
+	if want == nil {
+		t.Fatal("no fresh copy's shape was read")
+	}
+	conn, err := pgx.Connect(r.ctx, u)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, c := range []struct{ name, sql, says string }{
 		{"a table", `CREATE TABLE extra (x int)`, "catalog"},
@@ -231,28 +247,51 @@ func TestAChangedDatabaseIsRefused(t *testing.T) {
 		{"a template row added", `INSERT INTO kept VALUES ('three')`, "table public.kept"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			u, oid := r.copy(t)
-			conn, err := pgx.Connect(r.ctx, u)
+			tx, err := conn.Begin(r.ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := conn.Exec(r.ctx, c.sql); err != nil {
+			defer func() { _ = tx.Rollback(r.ctx) }()
+			if _, err := tx.Exec(r.ctx, c.sql); err != nil {
 				var pe *pgconn.PgError
-				_ = conn.Close(r.ctx)
 				if c.name == "an extension" && errors.As(err, &pe) && (pe.Code == "58P01" || pe.Code == "0A000" || pe.Code == "42501") {
-					_ = Return(r.ctx, r.own, u)
 					t.Skipf("no extension to create: %v", err)
 				}
 				t.Fatalf("%s: %v", c.sql, err)
 			}
-			_ = conn.Close(r.ctx)
-			err = Return(r.ctx, r.own, u)
-			if c.says == "" { // undone in full
-				if err != nil {
-					t.Fatalf("refused: %v", err)
-				}
-				return
+			err = resetOn(r.ctx, tx.Conn(), want)
+			switch {
+			case c.says == "" && err != nil: // undone in full
+				t.Fatalf("found different: %v", err)
+			case c.says != "" && err == nil:
+				t.Fatal("found the same as a fresh copy")
+			case c.says != "" && !strings.Contains(err.Error(), c.says):
+				t.Errorf("found different for %v, want something about %q", err, c.says)
 			}
+		})
+	}
+	_ = conn.Close(r.ctx)
+	if err := Return(r.ctx, r.own, u); err != nil {
+		t.Fatalf("refused after every change was rolled back: %v", err)
+	}
+	if _, again := r.copy(t); again != oid {
+		t.Fatalf("the database was not handed on: %d, was %d", again, oid)
+	}
+}
+
+// End to end, a database a test changed is refused when it is given back, and dropped; the next test gets a new copy,
+// which, given back unchanged, waits for the next one. One change of the catalogs and one of the database's settings:
+// each drop is a checkpoint of the whole server, and the check itself has the test above.
+func TestAChangedDatabaseIsRefused(t *testing.T) {
+	r := newRecycleRun(t)
+	for _, c := range []struct{ name, sql, says string }{
+		{"a column", `ALTER TABLE parent ADD COLUMN w int`, "catalog"},
+		{"a database setting", inDatabase(`ALTER DATABASE %I SET work_mem = '8MB'`), "database"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			u, oid := r.copy(t)
+			r.exec(t, u, c.sql)
+			err := Return(r.ctx, r.own, u)
 			if err == nil {
 				t.Fatal("handed on")
 			}
@@ -266,7 +305,6 @@ func TestAChangedDatabaseIsRefused(t *testing.T) {
 			if again == oid {
 				t.Fatal("the refused database came back")
 			}
-			// Handed back unchanged, it waits for the next case.
 			if err := Return(r.ctx, r.own, fresh); err != nil {
 				t.Fatalf("an unchanged copy refused: %v", err)
 			}
