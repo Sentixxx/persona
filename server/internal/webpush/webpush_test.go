@@ -311,3 +311,57 @@ func TestStatusMeaning(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpointTraversalCanonicalOriginAndNegativeTTL(t *testing.T) {
+	for _, raw := range []string{
+		"https://jmt17.google.com/fcm/send/",
+		"https://jmt17.google.com/fcm/send/.",
+		"https://jmt17.google.com/fcm/send/..",
+		"https://jmt17.google.com/fcm/send/../../other",
+		"https://jmt17.google.com/fcm/send/%2e%2e/other",
+		"https://jmt17.google.com/fcm/send/%2f../other",
+		`https://jmt17.google.com/fcm/send\..\other`,
+		`https://fcm.googleapis.com\evil/fcm/send/abc`,
+	} {
+		if host, err := CheckEndpoint(raw); err == nil {
+			t.Errorf("CheckEndpoint(%q) passed as %q", raw, host)
+		}
+	}
+
+	k, err := NewKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Unix(1_800_000_000, 0)
+	for endpoint, wantAud := range map[string]string{
+		"https://FCM.googleapis.com:443/wp/abc":                        "https://fcm.googleapis.com",
+		"https://updates.push.services.mozilla.com./wpush/v1/trailing": "https://updates.push.services.mozilla.com",
+		"https://fcm.googleapis.com:8443/wp/abc":                       "https://fcm.googleapis.com:8443",
+		"HTTP://127.0.0.1:80/push":                                     "http://127.0.0.1",
+		"https://[::1]:443/push":                                       "https://[::1]",
+	} {
+		h, err := Authorization(endpoint, "https://example.com", k, exp)
+		if err != nil {
+			t.Fatalf("Authorization(%q): %v", endpoint, err)
+		}
+		tok, _, ok := strings.Cut(strings.TrimPrefix(h, "vapid t="), ", k=")
+		if !ok {
+			t.Fatalf("header %q", h)
+		}
+		parts := strings.Split(tok, ".")
+		var claims map[string]any
+		_ = json.Unmarshal(mustB64(t, parts[1]), &claims)
+		if claims["aud"] != wantAud {
+			t.Errorf("Authorization(%q) aud = %v, want %q", endpoint, claims["aud"], wantAud)
+		}
+	}
+
+	_, _, sub := browser(t, "https://web.push.apple.com/QGuQ")
+	req, err := NewRequest(context.Background(), sub, k, "https://example.com", []byte(`{"title":"t"}`), Message{TTL: -5 * time.Second}, exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Header.Get("TTL"); got != "0" {
+		t.Fatalf("negative TTL header = %q, want \"0\"", got)
+	}
+}
