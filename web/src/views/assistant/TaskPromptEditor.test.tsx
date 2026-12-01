@@ -261,6 +261,43 @@ it("keeps the pickers closed for a known unsupported agent even with task input 
   expect(api.mock.calls.filter(([path]) => path === contextPath)).toHaveLength(1);
 });
 
+it("offers file and skill pickers for agy only when the node acknowledges task input", async () => {
+  const agyExecution = { machine_id: "current", cwd: "/current", launcher: "agy", agent: "agy" };
+  api.mockImplementation(async (path) => {
+    if (path === contextPath) return { execution: agyExecution, task_input: true, catalog };
+    if (path.includes("/fs?")) return { path: "/current", entries: [{ name: "notes.txt", dir: false }], truncated: false };
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  let serialized = "";
+  function Form() {
+    const [task, setTask] = useState(draft);
+    serialized = task.prompt;
+    return <TaskPromptEditor draft={task} saved={null} disabled={false}
+      onChange={(prompt, prompt_selections) => setTask({ ...task, prompt, prompt_selections })} />;
+  }
+  act(() => root.render(<Form />));
+  await settle();
+  const plus = host.querySelector<HTMLButtonElement>("[data-composer-plus]")!;
+  expect(plus.disabled).toBe(false);
+  act(() => plus.click());
+  await settle();
+  const notes = option("notes.txt") as HTMLElement | undefined;
+  expect(notes).toBeDefined();
+  act(() => notes?.click());
+  expect(splitSkillDraft(serialized, true).skills[0]).toMatchObject({
+    kind: "file",
+    attrs: { path: "notes.txt", machine: "current", cwd: "/current", launcher: "agy" },
+  });
+
+  // External/remote agy returns task_input: false from the node and keeps the picker closed.
+  const inputError = "This runtime does not support task file references.";
+  api.mockResolvedValue({ execution: agyExecution, task_input: false, input_error: inputError });
+  render({ ...draft, cwd: "/other" });
+  await settle();
+  expect(host.querySelector<HTMLButtonElement>("[data-composer-plus]")?.disabled).toBe(true);
+  expect(host.querySelector("[role=alert]")?.textContent).toBe(inputError);
+});
+
 it("selects a task-scoped slash skill with the keyboard and preserves prose and identity while editing", async () => {
   api.mockImplementation(async (path: string, options) => {
     if (path === contextPath) return { execution, task_input: true, catalog: options.json.catalog ? catalog : undefined };

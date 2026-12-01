@@ -19,13 +19,35 @@ var claudeSecretNames = []string{".credentials.json", "settings.json", "settings
 // codexSecretNames are the files of a Codex home that hold credentials.
 var codexSecretNames = []string{"auth.json"}
 
+// agyCredentialNames are the files of an Antigravity CLI data directory that hold credentials or settings.
+var agyCredentialNames = []string{"antigravity-oauth-token", "settings.json"}
+
 // agentSecret says whether path (absolute, clean) is a credential of an agent config directory the node knows. It
 // reads only what is already known (no process scan) and compares by name as written and by the directories' real
 // paths, so a link to such a directory is refused as the directory is.
 func (n *Node) agentSecret(path string) bool {
 	dir, base := filepath.Dir(path), strings.ToLower(filepath.Base(path))
 	claude, codex := n.knownAgentDirs()
-	return secretIn(dir, base, claude, claudeSecretNames) || secretIn(dir, base, codex, codexSecretNames)
+	return secretIn(dir, base, claude, claudeSecretNames) ||
+		secretIn(dir, base, codex, codexSecretNames) ||
+		secretIn(dir, base, n.knownAgyDirs(), agyCredentialNames)
+}
+
+func (n *Node) knownAgyDirs() []string {
+	var agy []string
+	add := func(p string) {
+		if p = proto.ExpandHome(strings.TrimSpace(p), n.home); p != "" && filepath.IsAbs(p) {
+			p = filepath.Clean(p)
+			if !slices.Contains(agy, p) {
+				agy = append(agy, p)
+			}
+		}
+	}
+	add(n.agyDataRoot())
+	if n.home != "" {
+		add(filepath.Join(n.home, ".gemini", "antigravity-cli"))
+	}
+	return agy
 }
 
 func secretIn(dir, base string, dirs, names []string) bool {

@@ -52,7 +52,7 @@ export function TaskPromptEditor({ draft, saved, disabled, onChange }: { draft: 
   }, [draft.prompt, draft.prompt_selections]);
   const invalidFile = ex && files.some((ref) => Object.entries(fileScope(ex)).some(([field, value]) => (ref.attrs?.[field] ?? "") !== value));
   const inputError = current?.error || current?.context?.input_error;
-  const supported = ex && context?.task_input === true && ["claude", "codex"].includes(agentOf(ex));
+  const supported = ex && context?.task_input === true && ["claude", "codex", "agy"].includes(agentOf(ex));
   const mention = useMemo<MentionSource | undefined>(() => ex && supported ? {
     cwd: ex.cwd, files: () => [], sessions: false,
     referenceFiles: fileScope(ex),

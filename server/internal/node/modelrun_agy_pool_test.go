@@ -313,7 +313,51 @@ func runFakeAgyHelper(args []string) int {
 				sysText = p.Meta.Antigravity.SystemPrompt.Append
 			}
 			sessionSystems[sid] = sysText
-			sessionModels[sid] = "gemini-3.8-flash-low"
+			newConfigOpts := []map[string]any{}
+			switch mode {
+			case "no_thought_level":
+				sessionModels[sid] = "gemini-2.5-flash"
+				newConfigOpts = []map[string]any{
+					{"id": "model", "category": "model", "currentValue": sessionModels[sid]},
+				}
+			case "thought_options_no_low":
+				sessionModels[sid] = "gemini-4-pro"
+				newConfigOpts = []map[string]any{
+					{"id": "model", "category": "model", "currentValue": sessionModels[sid]},
+					{"id": "thought_level", "category": "thought_level", "currentValue": "medium", "options": []map[string]any{
+						{"value": "medium", "name": "Medium"},
+						{"value": "high", "name": "High"},
+					}},
+				}
+			case "thought_medium_default":
+				sessionModels[sid] = "gemini-4-hydrogen-medium"
+				newConfigOpts = []map[string]any{
+					{"id": "model", "category": "model", "currentValue": "gemini-4-hydrogen"},
+					{"id": "thought_level", "category": "thought_level", "currentValue": "medium", "options": []map[string]any{
+						{"value": "low", "name": "Low"},
+						{"value": "medium", "name": "Medium"},
+						{"value": "high", "name": "High"},
+					}},
+				}
+			case "orchestrator_default":
+				sessionModels[sid] = "gemini-pro-orchestrator-neon"
+				newConfigOpts = []map[string]any{
+					{"id": "model", "category": "model", "currentValue": sessionModels[sid]},
+					{"id": "thought_level", "category": "thought_level", "currentValue": "medium"},
+				}
+			case "reject_thought_level":
+				sessionModels[sid] = "gemini-4-custom"
+				newConfigOpts = []map[string]any{
+					{"id": "model", "category": "model", "currentValue": sessionModels[sid]},
+					{"id": "thought_level", "category": "thought_level", "currentValue": "medium"},
+				}
+			default:
+				sessionModels[sid] = "gemini-3.8-flash-low"
+				newConfigOpts = []map[string]any{
+					{"id": "model", "category": "model", "currentValue": sessionModels[sid]},
+					{"id": "thought_level", "category": "thought_level", "currentValue": "low"},
+				}
+			}
 
 			// Simulate per-session files on disk inside isoHome to verify Guardrail ③ cleanup.
 			isoData := filepath.Join(home, ".gemini", "antigravity-cli")
@@ -360,12 +404,9 @@ func runFakeAgyHelper(args []string) int {
 				"jsonrpc": "2.0",
 				"id":      req.ID,
 				"result": map[string]any{
-					"sessionId": sid,
-					"models":    map[string]any{"currentModelId": sessionModels[sid]},
-					"configOptions": []map[string]any{
-						{"id": "model", "category": "model", "currentValue": sessionModels[sid]},
-						{"id": "thought_level", "category": "thought_level", "currentValue": "low"},
-					},
+					"sessionId":     sid,
+					"models":        map[string]any{"currentModelId": sessionModels[sid]},
+					"configOptions": newConfigOpts,
 				},
 			})
 			if mode == "block_stdin_after_session_new" {
@@ -409,8 +450,16 @@ func runFakeAgyHelper(args []string) int {
 				Value     string `json:"value"`
 			}
 			_ = json.Unmarshal(req.Params, &p)
-			sessionEfforts[p.SessionID] = p.Value
 			appendFakeTrace(tracePath, fakeAgyTraceEvent{Mode: "acp", PID: pid, Method: "session/set_config_option", SessionID: p.SessionID, Effort: p.Value})
+			if mode == "reject_thought_level" {
+				send(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"error":   map[string]any{"code": -32602, "message": "thought_level '" + p.Value + "' is not supported for this model"},
+				})
+				continue
+			}
+			sessionEfforts[p.SessionID] = p.Value
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -1416,6 +1465,149 @@ func TestModelRunAgyWarmAnomaliesDestroyAndRebuild(t *testing.T) {
 				t.Fatalf("conflicting model+effort should bypass warm ACP, saw %+v", ev)
 			}
 		}
+	})
+
+	t.Run("low effort without model and high-suffixed model without effort both stay warm", func(t *testing.T) {
+		fx := setupFakeAgyWarm(t, map[string]string{"FAKE_ACP_MODE": "thought_medium_default"})
+		got, err := runModelWithNode(t, fx.node, proto.ModelRunParams{
+			Launcher:       "agy",
+			Effort:         "low",
+			EffortOptional: true,
+			Prompt:         "short-title",
+		})
+		if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "warm(sys=):short-title" {
+			t.Fatalf("low effort without model failed: %#v %v", got, err)
+		}
+		got, err = runModelWithNode(t, fx.node, proto.ModelRunParams{
+			Launcher: "agy",
+			Model:    "gemini-4-hydrogen-high",
+			Effort:   "",
+			Prompt:   "suffixed-title",
+		})
+		if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "warm(sys=):suffixed-title" {
+			t.Fatalf("high-suffixed model without effort failed: %#v %v", got, err)
+		}
+		sawLowEffort := false
+		sawHighModel := false
+		for _, ev := range readFakeTrace(t, fx.tracePath) {
+			if ev.Mode == "cold" {
+				t.Fatalf("unexpected cold fallback: %+v", ev)
+			}
+			if ev.Method == "session/set_config_option" && ev.Effort == "low" {
+				sawLowEffort = true
+			}
+			if ev.Method == "session/set_model" && ev.Model == "gemini-4-hydrogen-high" {
+				sawHighModel = true
+			}
+		}
+		if !sawLowEffort || !sawHighModel {
+			t.Fatalf("expected warm set_config_option(low)=%v and set_model(high)=%v", sawLowEffort, sawHighModel)
+		}
+	})
+
+	t.Run("optional low effort skips unsupported or already-low models and keeps warm worker", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			mode string
+		}{
+			{"thought_level absent from configOptions", "no_thought_level"},
+			{"thought_level options omit low", "thought_options_no_low"},
+			{"active model is orchestrator", "orchestrator_default"},
+			{"active thought_level already low", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var env map[string]string
+				if tc.mode != "" {
+					env = map[string]string{"FAKE_ACP_MODE": tc.mode}
+				}
+				fx := setupFakeAgyWarm(t, env)
+				for i := range 2 {
+					got, err := runModelWithNode(t, fx.node, proto.ModelRunParams{
+						Launcher:       "agy",
+						Effort:         "low",
+						EffortOptional: true,
+						Prompt:         fmt.Sprintf("turn-%d", i),
+					})
+					if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != fmt.Sprintf("warm(sys=):turn-%d", i) {
+						t.Fatalf("turn %d failed: %#v %v", i, got, err)
+					}
+				}
+				var pids []int
+				for _, ev := range readFakeTrace(t, fx.tracePath) {
+					if ev.Mode == "cold" {
+						t.Fatalf("unexpected cold fallback: %+v", ev)
+					}
+					if ev.Method == "session/set_config_option" {
+						t.Fatalf("expected set_config_option to be skipped, saw %+v", ev)
+					}
+					if ev.Method == "session/prompt" {
+						pids = append(pids, ev.PID)
+					}
+				}
+				if len(pids) != 2 || pids[0] != pids[1] {
+					t.Fatalf("expected warm worker reuse across 2 turns, got prompt PIDs %v", pids)
+				}
+			})
+		}
+
+		t.Run("optional low ignores unsupported RPC rejection and keeps warm worker; explicit fails closed", func(t *testing.T) {
+			fx := setupFakeAgyWarm(t, map[string]string{"FAKE_ACP_MODE": "reject_thought_level"})
+			for i := range 2 {
+				got, err := runModelWithNode(t, fx.node, proto.ModelRunParams{
+					Launcher:       "agy",
+					Effort:         "low",
+					EffortOptional: true,
+					Prompt:         fmt.Sprintf("opt-%d", i),
+				})
+				if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != fmt.Sprintf("warm(sys=):opt-%d", i) {
+					t.Fatalf("optional turn %d failed: %#v %v", i, got, err)
+				}
+			}
+			var pids []int
+			for _, ev := range readFakeTrace(t, fx.tracePath) {
+				if ev.Mode == "cold" {
+					t.Fatalf("unexpected cold fallback: %+v", ev)
+				}
+				if ev.Method == "session/prompt" {
+					pids = append(pids, ev.PID)
+				}
+			}
+			if len(pids) != 2 || pids[0] != pids[1] {
+				t.Fatalf("expected warm worker kept after optional effort rejection, got PIDs %v", pids)
+			}
+
+			// Explicit EffortOptional=false must still fail closed on set_config_option error.
+			if _, err := runModelWithNode(t, fx.node, proto.ModelRunParams{
+				Launcher:       "agy",
+				Effort:         "low",
+				EffortOptional: false,
+				Prompt:         "explicit-must-fail",
+			}); err == nil || !strings.Contains(err.Error(), "not supported") {
+				t.Fatalf("expected explicit effort rejection error, got %v", err)
+			}
+		})
+
+		t.Run("optional low yields to conflicting model suffix and stays warm", func(t *testing.T) {
+			fx := setupFakeAgyWarm(t, nil)
+			got, err := runModelWithNode(t, fx.node, proto.ModelRunParams{
+				Launcher:       "agy",
+				Model:          "gemini-4-hydrogen-high",
+				Effort:         "low",
+				EffortOptional: true,
+				Prompt:         "suffix-yield",
+			})
+			if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "warm(sys=):suffix-yield" {
+				t.Fatalf("optional low with conflicting model suffix failed: %#v %v", got, err)
+			}
+			for _, ev := range readFakeTrace(t, fx.tracePath) {
+				if ev.Mode == "cold" {
+					t.Fatalf("unexpected cold fallback: %+v", ev)
+				}
+				if ev.Method == "session/set_config_option" {
+					t.Fatalf("unexpected set_config_option when optional effort yielded to suffix: %+v", ev)
+				}
+			}
+		})
 	})
 }
 

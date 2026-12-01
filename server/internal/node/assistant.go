@@ -802,8 +802,13 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if onRuntime, runs := n.assistantRuntimeRoute(id, rl, strictRuntime); guest != nil && (onRuntime != nil || runs) {
 		return "", errGuestAgent
 	} else if onRuntime != nil || runs {
+		var fileRuntime *runtimeConn
 		if refs, err := promptcontent.Files(text); err != nil || len(refs) > 0 {
-			return "", fileRuntimeUnsupported(ctx)
+			var ok bool
+			fileRuntime, ok = n.promptFileRuntimeFor(id, launcher, onRuntime, runs)
+			if !ok {
+				return "", fileRuntimeUnsupported(ctx)
+			}
 		}
 		if origin == originInbox {
 			targetRuntime := onRuntime
@@ -843,10 +848,27 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if id != "" && (onRuntime == nil || !runs) && !(runs && launcher == "") { // another kind of agent than its own
 			return "", errors.New("换到另一种 Agent 需要新建对话")
 		}
+		if err := n.checkSessionFileCwd(ctx, id, cwd, text, st); err != nil {
+			return "", err
+		}
 		skillCwd := n.runtimeAssistantCwd(id, cwd, st)
+		fileLauncher := rl
+		if fileLauncher == "" && fileRuntime != nil {
+			fileLauncher = fileRuntime.id()
+		}
+		files, err := n.selectedFiles(ctx, text, skillCwd, fileLauncher, execution.Runtime)
+		if err != nil {
+			return "", err
+		}
+		if len(files) > 0 {
+			cwd = skillCwd
+		}
 		selected, err := n.selectedSkills(ctx, id, skillCwd, rl, text, execution)
 		if err != nil {
 			return "", err
+		}
+		if len(files) > 0 {
+			text += "\n\n" + prompts.RenderAssistantSelectedFiles(files, agentPromptLanguage(ctx))
 		}
 		eff := effort
 		if eff == "" {

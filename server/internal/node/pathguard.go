@@ -42,6 +42,7 @@ var secretDirs = []string{
 var secretFiles = []string{
 	".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pgpass",
 	".claude/.credentials.json", ".codex/auth.json", ".claude.json", ".claude-custom-oauth.json",
+	".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/antigravity-cli/settings.json",
 }
 
 // keyNames are private keys by their usual names, wherever they are.

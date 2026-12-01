@@ -52,11 +52,7 @@ func (s *Service) modelRun(ctx context.Context, c ai.Config, r ai.Request) (ai.R
 			Executor: c.OrchestratorExecutor,
 		}).Normalized()
 	}
-	effortOK := !proto.IsOrchestratorModelID(c.Model) && (slices.Contains(proto.EffortLevels, c.ReasoningEffort) ||
-		(slices.Contains(proto.CodexEffortLevels, c.ReasoningEffort) && s.runLauncherAgent(ctx, c.ViaMachine, c.RunLauncher) == "codex"))
-	if effortOK { // "off" / "none" (and Codex-only levels on non-Codex launchers) defer to the launcher's own default
-		p.Effort = c.ReasoningEffort
-	}
+	p.Effort, p.EffortOptional = s.modelRunEffort(ctx, c, r)
 	_, p.Configured = s.configuredLauncher(ctx, c.ViaMachine, c.RunLauncher)
 	d, _ := ctx.Deadline()
 	p.TimeoutMS = max(time.Until(d).Milliseconds(), 1)
@@ -140,6 +136,158 @@ func (s *Service) runMachineName(ctx context.Context, c ai.Config) string {
 		}
 	}
 	return c.ViaMachine
+}
+
+// modelRunEffort resolves the CLI reasoning effort for one model.run call and whether that effort is a best-effort
+// lowering (EffortOptional) that the node may skip if the active model does not support it.
+// For Antigravity (agy), Request.DisableThinking and "off"/"none" map to agy's lowest thinking tier ("low", optional)
+// unless the resolved model ID is an Orchestrator model, carries a conflicting effort suffix (such as "-medium" or
+// "-high"), or is known from the launcher's model catalog to have NoEffort or omit "low".
+// Non-agy launchers keep their existing effort forwarding unchanged ("off"/"none" and Codex-only levels on non-Codex
+// launchers omit Effort to defer to the launcher's own default).
+func (s *Service) modelRunEffort(ctx context.Context, c ai.Config, r ai.Request) (string, bool) {
+	effectiveModel := c.Model
+	if effectiveModel == "" {
+		effectiveModel = s.runLauncherDefaultModel(ctx, c.ViaMachine, c.RunLauncher)
+	}
+	if proto.IsOrchestratorModelID(c.Model) || proto.IsOrchestratorModelID(effectiveModel) ||
+		c.OrchestratorPlanner != "" || c.OrchestratorExecutor != "" {
+		return "", false
+	}
+	agent := s.runLauncherAgent(ctx, c.ViaMachine, c.RunLauncher)
+	if agent == "agy" && (r.DisableThinking || isThinkingOffEffort(c.ReasoningEffort)) {
+		if me := agyModelEffortSuffix(effectiveModel); me != "" && !strings.EqualFold(me, "low") {
+			return "", false
+		}
+		if s.modelRejectsLowEffort(ctx, c.ViaMachine, c.RunLauncher, effectiveModel) {
+			return "", false
+		}
+		return "low", true
+	}
+	if slices.Contains(proto.EffortLevels, c.ReasoningEffort) ||
+		(slices.Contains(proto.CodexEffortLevels, c.ReasoningEffort) && agent == "codex") {
+		return c.ReasoningEffort, false
+	}
+	return "", false
+}
+
+// runLauncherDefaultModel resolves the launcher's configured default model following runLauncherAgent's precedence:
+// configuredLauncher (hub.json), storedLaunchers (managed), then zshrcLaunchers (shell wrappers only — excluding the
+// built-in/runtime agy companion whose advertised model reflects local settings.json rather than a fixed CLI flag).
+func (s *Service) runLauncherDefaultModel(ctx context.Context, machine, name string) string {
+	if l, ok := s.configuredLauncher(ctx, machine, name); ok && l.Model != "" {
+		return l.Model
+	}
+	for _, l := range s.storedLaunchers(ctx) {
+		if l.Name == name && l.Model != "" {
+			return l.Model
+		}
+	}
+	if machine != "" {
+		for _, m := range s.zshrcLaunchers(ctx, false) {
+			if m.MachineID != machine {
+				continue
+			}
+			for _, l := range m.Launchers {
+				if l.Name == name && l.Source != "agy" && !l.BuiltinCompanion && l.Model != "" {
+					return l.Model
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// modelRejectsLowEffort reports whether the known catalog metadata for (machine, launcher, model) explicitly marks
+// model as taking no effort (NoEffort / Orchestrator) or restricts efforts to a non-empty list excluding "low".
+func (s *Service) modelRejectsLowEffort(ctx context.Context, machine, launcher, model string) bool {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(proto.TrimModelWindow(model))
+	matchesID := func(candidate string) bool {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			return false
+		}
+		return strings.EqualFold(candidate, model) || strings.EqualFold(strings.TrimSpace(proto.TrimModelWindow(candidate)), trimmed)
+	}
+	for _, l := range s.storedLaunchers(ctx) {
+		if l.Name != launcher {
+			continue
+		}
+		for _, m := range l.Models {
+			if !matchesID(m.ID) {
+				continue
+			}
+			if m.NoEffort {
+				return true
+			}
+			if len(m.Efforts) > 0 && !containsEffortFold(m.Efforts, "low") {
+				return true
+			}
+			if len(m.AllEfforts) > 0 && !containsEffortFold(m.AllEfforts, "low") {
+				return true
+			}
+		}
+	}
+	for _, m := range s.cachedLauncherModelRows(ctx, machine, launcher) {
+		matched := matchesID(m.ID) || matchesID(m.Resolved) || slices.ContainsFunc(m.Aliases, matchesID)
+		if !matched {
+			continue
+		}
+		if m.Orchestrator != nil {
+			return true
+		}
+		if len(m.Efforts) > 0 && !containsEffortFold(m.Efforts, "low") {
+			return true
+		}
+		if len(m.EffortModels) > 0 {
+			hasLow := false
+			for k := range m.EffortModels {
+				if strings.EqualFold(k, "low") {
+					hasLow = true
+					break
+				}
+			}
+			if !hasLow {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsEffortFold(list []string, want string) bool {
+	for _, item := range list {
+		if strings.EqualFold(strings.TrimSpace(item), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func isThinkingOffEffort(effort string) bool {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "off", "none":
+		return true
+	default:
+		return false
+	}
+}
+
+// agyModelEffortSuffix extracts the trailing effort tier from a suffixed agy model ID, or "" if none.
+// Mirrors node.agyModelEffort so model.run never emits a conflicting effort alongside a suffixed model ID.
+func agyModelEffortSuffix(model string) string {
+	trimmed := strings.TrimSpace(proto.TrimModelWindow(model))
+	lower := strings.ToLower(trimmed)
+	for _, level := range proto.EffortLevels {
+		if strings.HasSuffix(lower, "-"+level) && len(trimmed) > len(level)+1 {
+			return level
+		}
+	}
+	return ""
 }
 
 // runLauncherAgent resolves the CLI agent behind launcher name on machine for model.run effort filtering.

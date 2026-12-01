@@ -24,14 +24,15 @@ const (
 
 // ModelRunParams are model.run's params. System and Prompt are the request's text: the node neither keeps nor logs them.
 type ModelRunParams struct {
-	Launcher     string              `json:"launcher"`
-	Configured   bool                `json:"configured,omitempty"` // the manager vouches for a launcher its config names (launchers.* "configured")
-	Model        string              `json:"model,omitempty"`      // "": the launcher's own
-	Effort       string              `json:"effort,omitempty"`     // "": the launcher's own
-	Orchestrator *OrchestratorConfig `json:"orchestrator,omitempty"`
-	System       string              `json:"system,omitempty"`
-	Prompt       string              `json:"prompt"`
-	TimeoutMS    int64               `json:"timeout_ms,omitempty"` // the whole run, waiting for a slot included; the node caps it
+	Launcher       string              `json:"launcher"`
+	Configured     bool                `json:"configured,omitempty"`      // the manager vouches for a launcher its config names (launchers.* "configured")
+	Model          string              `json:"model,omitempty"`           // "": the launcher's own
+	Effort         string              `json:"effort,omitempty"`          // "": the launcher's own
+	EffortOptional bool                `json:"effort_optional,omitempty"` // best-effort lowering (e.g. DisableThinking / "off"); skip if the model lacks it
+	Orchestrator   *OrchestratorConfig `json:"orchestrator,omitempty"`
+	System         string              `json:"system,omitempty"`
+	Prompt         string              `json:"prompt"`
+	TimeoutMS      int64               `json:"timeout_ms,omitempty"` // the whole run, waiting for a slot included; the node caps it
 }
 
 // ModelRunAnswer is the final text, model and usage reported by the CLI.

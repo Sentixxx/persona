@@ -822,36 +822,44 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 		launcherCmd = scriptPath(bin)
 	}
 
-	var b strings.Builder
-	// --agent persona-model-run: binds the run to our workspace zero-tool custom agent (tools: [], mcpServers: [],
-	// commandExecutionPolicy: off, skills: [], plugins: []) and delivers p.System as its system prompt.
-	b.WriteString(" --agent " + shellQuote(agyModelRunAgentName))
-	// --input-format stream-json: reads a single NDJSON user turn from stdin rather than passing the prompt on argv.
-	b.WriteString(" --input-format stream-json")
-	// --output-format stream-json: emits structured NDJSON init/step_update/result events for answer, model, and usage.
-	b.WriteString(" --output-format stream-json")
-	// --disable-slash-commands: stops prompts starting with `/` from triggering CLI slash commands or skill expansion.
-	b.WriteString(" --disable-slash-commands")
-	// --settings <file>: applies session-only strict/deny settings without modifying the user's settings.json.
-	b.WriteString(" --settings " + scriptPath(settingsPath))
-	if p.Model != "" {
-		// --model: selects the explicit Antigravity model ID for this turn.
-		b.WriteString(" --model " + shellQuote(p.Model))
-	}
-	if p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) {
-		// --effort: passes the requested reasoning effort (low|medium|high|xhigh|max).
-		b.WriteString(" --effort " + p.Effort)
+	runCold := func(includeEffort bool) (proto.ModelRunAnswer, bool, error) {
+		var b strings.Builder
+		// --agent persona-model-run: binds the run to our workspace zero-tool custom agent (tools: [], mcpServers: [],
+		// commandExecutionPolicy: off, skills: [], plugins: []) and delivers p.System as its system prompt.
+		b.WriteString(" --agent " + shellQuote(agyModelRunAgentName))
+		// --input-format stream-json: reads a single NDJSON user turn from stdin rather than passing the prompt on argv.
+		b.WriteString(" --input-format stream-json")
+		// --output-format stream-json: emits structured NDJSON init/step_update/result events for answer, model, and usage.
+		b.WriteString(" --output-format stream-json")
+		// --disable-slash-commands: stops prompts starting with `/` from triggering CLI slash commands or skill expansion.
+		b.WriteString(" --disable-slash-commands")
+		// --settings <file>: applies session-only strict/deny settings without modifying the user's settings.json.
+		b.WriteString(" --settings " + scriptPath(settingsPath))
+		if p.Model != "" {
+			// --model: selects the explicit Antigravity model ID for this turn.
+			b.WriteString(" --model " + shellQuote(p.Model))
+		}
+		if includeEffort && p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) {
+			// --effort: passes the requested reasoning effort (low|medium|high|xhigh|max).
+			b.WriteString(" --effort " + p.Effort)
+		}
+
+		// Override HOME only on the agy invocation (after loginShell sources ~/.zshrc) so shell aliases/PATH still resolve
+		// while agy itself reads zero global hooks/MCP from ~/.gemini/config and persists nothing into the real ~/.gemini/antigravity-cli.
+		script := "cd " + scriptPath(dir) + " && HOME=" + scriptPath(isoHome) + " " + launcherCmd + b.String() + " < " + scriptPath(inPath)
+		runCtx, cancelRun := context.WithCancelCause(ctx)
+		defer cancelRun(nil)
+
+		cmd := loginShell(runCtx, script)
+		killGroupOnCancel(cmd)
+		return runAgyModelCommandInDetailed(runCtx, cancelRun, cmd, p, isoHome, timedOut)
 	}
 
-	// Override HOME only on the agy invocation (after loginShell sources ~/.zshrc) so shell aliases/PATH still resolve
-	// while agy itself reads zero global hooks/MCP from ~/.gemini/config and persists nothing into the real ~/.gemini/antigravity-cli.
-	script := "cd " + scriptPath(dir) + " && HOME=" + scriptPath(isoHome) + " " + launcherCmd + b.String() + " < " + scriptPath(inPath)
-	runCtx, cancelRun := context.WithCancelCause(ctx)
-	defer cancelRun(nil)
-
-	cmd := loginShell(runCtx, script)
-	killGroupOnCancel(cmd)
-	return runAgyModelCommandIn(runCtx, cancelRun, cmd, p, isoHome, timedOut)
+	ans, effortUnsupported, err := runCold(true)
+	if err != nil && effortUnsupported && p.EffortOptional && p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) && ctx.Err() == nil {
+		ans, _, err = runCold(false)
+	}
+	return ans, err
 }
 
 var errAgyInteractiveAuth = errors.New("agy requested interactive authentication")
@@ -861,11 +869,16 @@ func runAgyModelCommand(ctx context.Context, cancel context.CancelCauseFunc, cmd
 }
 
 func runAgyModelCommandIn(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, p proto.ModelRunParams, isoHome string, timedOut error) (proto.ModelRunAnswer, error) {
+	ans, _, err := runAgyModelCommandInDetailed(ctx, cancel, cmd, p, isoHome, timedOut)
+	return ans, err
+}
+
+func runAgyModelCommandInDetailed(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, p proto.ModelRunParams, isoHome string, timedOut error) (proto.ModelRunAnswer, bool, error) {
 	raw, runErr := runWithEarlyAuthDetect(ctx, cancel, cmd, isAgyInteractiveAuthPrompt)
 	// Preserve the first cancellation cause even if the parent deadline expires during process cleanup.
 	cause := context.Cause(ctx)
 	if cause != nil && cause != errAgyInteractiveAuth {
-		return proto.ModelRunAnswer{}, timedOut
+		return proto.ModelRunAnswer{}, false, timedOut
 	}
 	text := strings.TrimSpace(string(raw))
 	res := parseAgyStreamOutput(text)
@@ -874,27 +887,44 @@ func runAgyModelCommandIn(ctx context.Context, cancel context.CancelCauseFunc, c
 			Text:  strings.TrimSuffix(res.response, "\n"),
 			Model: cmp.Or(res.model, p.Model),
 			Usage: res.usage,
-		}, nil
+		}, false, nil
 	}
 	if cause == errAgyInteractiveAuth {
-		return proto.ModelRunAnswer{}, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
+		return proto.ModelRunAnswer{}, false, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
 	}
 	errText := cmp.Or(res.errMsg, text)
 	if isAgyLoggedOut(errText) || isAgyLoggedOut(text) {
-		return proto.ModelRunAnswer{}, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
+		return proto.ModelRunAnswer{}, false, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
 	}
 	// Fail closed if the installed agy CLI rejects any required isolation flag or the zero-tool custom agent.
 	if isIsolationFlagError(errText) || isIsolationFlagError(text) || isAgyMissingAgentError(errText) {
-		return proto.ModelRunAnswer{}, fmt.Errorf("model.run: %s CLI does not support required isolation flags; update agy: %s", p.Launcher, checkOutput(errText))
+		return proto.ModelRunAnswer{}, false, fmt.Errorf("model.run: %s CLI does not support required isolation flags; update agy: %s", p.Launcher, checkOutput(errText))
 	}
 	if !res.hasResult && runErr != nil && isAgyBinaryNotFound(runErr, text, isoHome) {
-		return proto.ModelRunAnswer{}, agyIsolatedHomeNotFoundError(p.Launcher, runErr, text)
+		return proto.ModelRunAnswer{}, false, agyIsolatedHomeNotFoundError(p.Launcher, runErr, text)
 	}
+	effortUnsupported := isAgyColdEffortUnsupported(errText) || isAgyColdEffortUnsupported(text)
 	msg := checkOutput(errText)
 	if msg == "" && runErr != nil {
 		msg = clipText(redactCheck(runErr.Error()), 400)
 	}
-	return proto.ModelRunAnswer{}, errors.New("model.run: " + msg)
+	return proto.ModelRunAnswer{}, effortUnsupported, errors.New("model.run: " + msg)
+}
+
+// isAgyColdEffortUnsupported reports whether agy CLI rejected --effort for the active model (e.g. non-thinking model
+// or model without that effort tier), while explicitly excluding model/effort conflicts and unknown-flag errors.
+func isAgyColdEffortUnsupported(text string) bool {
+	low := strings.ToLower(text)
+	if !strings.Contains(low, "effort") {
+		return false
+	}
+	if strings.Contains(low, "conflicts with") || isIsolationFlagError(low) {
+		return false
+	}
+	return strings.Contains(low, "not supported") ||
+		strings.Contains(low, "unsupported") ||
+		strings.Contains(low, "does not support") ||
+		strings.Contains(low, "invalid effort")
 }
 
 // runWithEarlyAuthDetect captures combined stdout+stderr and cancels the process immediately if matchLine detects an

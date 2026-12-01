@@ -46,9 +46,13 @@ func (n *Node) checkTaskDirectory(id, cwd, launcher string) error {
 	if row, owner, listed := n.runtimes.rowOf(id); listed {
 		previous := row.Launcher
 		if previous == "" {
-			owner.mu.Lock()
-			previous = owner.hello.Launcher
-			owner.mu.Unlock()
+			if ok && st.Launcher != "" && n.assistantRuntime(st.Launcher) == owner {
+				previous = st.Launcher
+			} else {
+				owner.mu.Lock()
+				previous = owner.hello.Launcher
+				owner.mu.Unlock()
+			}
 		}
 		// Match the sender's stored-launcher precedence before falling back to the runtime owner.
 		launcher = launcherOr(launcher, previous)
