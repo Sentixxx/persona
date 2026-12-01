@@ -45,6 +45,35 @@ class LexerTest(unittest.TestCase):
         src = 'let a = 1 // 一\n/* 二 */ let b = "// 三"\n'
         self.assertEqual(apple_comments.strip(src), 'let a = 1 \n let b = "// 三"\n')
 
+    def test_js_single_quoted_and_template_literals(self):
+        src = (
+            "const u = 'https://example.com';\n"
+            "const a = '// 中文';\n"
+            "const b = `prefix // 中文 ${x /* 中文注释 */} ${y ? '// 假' : `// 假`}`;\n"
+        )
+        self.assertEqual([p.split(":")[0] for p in apple_comments.problems("a.js", src)], ["3"])
+        self.assertEqual(apple_comments.problems("a.ts", "const s: string = '// 中文';\n"), [])
+        self.assertEqual(
+            apple_comments.strip("const u = 'https://example.com'; // 中文\n", "a.js"),
+            "const u = 'https://example.com'; \n",
+        )
+
+    def test_escaped_c_char_literals(self):
+        self.assertEqual([p.split(":")[0] for p in apple_comments.problems("a.m", 'char q = \'\\"\'; // 中文\n')], ["1"])
+        self.assertEqual([p.split(":")[0] for p in apple_comments.problems("a.c", "char s = '\\''; // 中文\n")], ["1"])
+        self.assertEqual(apple_comments.strip('char q = \'\\"\'; // 中文\n', "a.m"), 'char q = \'\\"\'; \n')
+
+    def test_escaped_quotes_in_hash_comments(self):
+        self.assertEqual(apple_comments.problems("p.sh", 'msg="escaped \\" # 中文"\n'), [])
+        self.assertEqual(
+            apple_comments.strip('msg="escaped \\" # ok" # 中文\n', "p.sh"),
+            'msg="escaped \\" # ok" \n',
+        )
+        self.assertEqual([p.split(":")[0] for p in apple_comments.problems("p.sh", 'msg="escaped \\"" # 中文\n')], ["1"])
+        self.assertEqual([p.split(":")[0] for p in apple_comments.problems("p.yml", 'msg: "trail \\\\" # 中文\n')], ["1"])
+        self.assertEqual(apple_comments.problems("p.py", "msg = 'it\\'s # 中文'\n"), [])
+        self.assertEqual(apple_comments.problems("p.yml", "msg: 'it''s # 中文'\n"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
