@@ -266,7 +266,9 @@ func TestAgyModelRunOrchestratorSettingsAndValidation(t *testing.T) {
 	if _, err := n.modelRun(context.Background(), json.RawMessage(`{"launcher":"claude","model":"sonnet","orchestrator":{"planner":"gemini-4-neon-xhigh"}}`)); err == nil || !strings.Contains(err.Error(), "Antigravity") {
 		t.Fatalf("expected non-agy modelRun orchestrator rejection, got %v", err)
 	}
-	// Non-orchestrator model on agy fails closed.
+	// Non-orchestrator model on agy fails closed. model.run first needs a launcher agy that runs on this machine, so the
+	// check runs on a node with the package's fake agy instead of depending on a real Antigravity CLI being installed.
+	n = setupFakeAgyWarm(t, nil).node
 	if _, err := n.modelRun(context.Background(), json.RawMessage(`{"launcher":"agy","model":"gemini-4-neon-high","orchestrator":{"planner":"gemini-4-neon-xhigh"}}`)); err == nil || !strings.Contains(err.Error(), "Orchestrator") {
 		t.Fatalf("expected non-orchestrator modelRun rejection, got %v", err)
 	}
