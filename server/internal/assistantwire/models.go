@@ -190,6 +190,8 @@ var modelRoutes = []string{
 	"POST /api/v1/execution/channels/{name}/rotate-key",       // read a channel key's reference again (execution_channel_credentials.go)
 	"POST /api/v1/execution/channels/{name}/sync-extension",   // sync an extension-backed live channel now
 	"GET /api/v1/execution/catalog",
+	"GET /api/v1/execution/health",
+	"POST /api/v1/execution/health/check",
 	"POST /api/v1/execution/validate",
 	"GET /api/v1/execution/pools", // execution pools across machines (execution_pools_routes.go)
 	"GET /api/v1/execution/pools/{id}",

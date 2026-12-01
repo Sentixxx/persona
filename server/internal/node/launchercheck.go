@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -78,6 +79,11 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		if err := codexDaemonSocketGone(n.codexHome()); err != nil {
 			return proto.LauncherCheck{Agent: "codex", Error: err.Error()}
 		}
+	}
+	// Zero-model-request login pre-check for native sign-in channels (claude, codex, agy): when local credentials are
+	// absent, return NotLoggedIn immediately without spawning a CLI model request or runtime probe.
+	if pre, done := n.nativeLoginPrecheck(ctx, name, o); done {
+		return pre
 	}
 	dir, err := os.MkdirTemp("", launcherCheckDir)
 	if err != nil {
@@ -233,6 +239,64 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		res.Error = clipText(redactCheck(err.Error()), 400)
 	}
 	return res
+}
+
+// agyRuntimeGOOS is overridden in tests to exercise macOS Keychain behavior on Linux.
+var agyRuntimeGOOS = runtime.GOOS
+
+// nativeLoginPrecheck checks local sign-in state for native channels (claude, codex, agy) without sending any model
+// request. It only short-circuits when local credentials are definitely absent; unknown/ambiguous states fail open to
+// the normal check.
+func (n *Node) nativeLoginPrecheck(ctx context.Context, name string, o launcherCheckOpts) (proto.LauncherCheck, bool) {
+	if o.assistantTurn {
+		return proto.LauncherCheck{}, false
+	}
+	if _, managed := n.managedLauncher(name); managed {
+		return proto.LauncherCheck{}, false
+	}
+	switch name {
+	case "claude":
+		st, err := n.claudeAuthStatus(ctx, "claude")
+		if err == nil && st.State == proto.ClaudeNotLoggedIn {
+			return proto.LauncherCheck{OK: false, Agent: "claude", NotLoggedIn: true, Error: "not logged in"}, true
+		}
+	case "codex":
+		st, missing := codexLoginStatusDetail(ctx, proto.OwnServiceState{Agent: "codex"})
+		if st.Known && !st.Own && !missing {
+			return proto.LauncherCheck{OK: false, Agent: "codex", NotLoggedIn: true, Error: "not logged in"}, true
+		}
+	case agyAgent:
+		if n.agyNativeNotLoggedIn() {
+			return proto.LauncherCheck{OK: false, Agent: agyAgent, NotLoggedIn: true, Error: "not logged in"}, true
+		}
+	}
+	return proto.LauncherCheck{}, false
+}
+
+// agyNativeNotLoggedIn reports whether Antigravity's native local credentials (antigravity-oauth-token file and, on
+// macOS, login-keychain item, matching integrations/antigravity/lib/sign-in.js) are confirmed absent.
+func (n *Node) agyNativeNotLoggedIn() bool {
+	if os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("GOOGLE_API_KEY") != "" {
+		return false
+	}
+	agyDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR"))
+	if agyDir == "" {
+		if n.home == "" {
+			return false
+		}
+		agyDir = filepath.Join(n.home, ".gemini", "antigravity-cli")
+	}
+	info, err := os.Stat(filepath.Join(agyDir, "antigravity-oauth-token"))
+	if err == nil && info.Size() > 0 {
+		return false
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if agyRuntimeGOOS == "darwin" {
+		return agyKeychainStampFn() == "keychain:none"
+	}
+	return true
 }
 
 // agyModelRunCheck probes an Antigravity launcher through the isolated model.run path (HOME=isoHome, strict zero-tool

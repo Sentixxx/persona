@@ -38,7 +38,8 @@ import {
   type Level,
   type MetricRange,
 } from "../../lib/machine-detail";
-import { alertLabel, machineAlerts, loadDefinition, perCoreLabel } from "../../lib/machine-alerts";
+import { alertLabel, launcherFailing, launcherNotLoggedIn, loadDefinition, machineAlerts, perCoreLabel, type LauncherHealthRecord } from "../../lib/machine-alerts";
+import { channelLabel, executionHealth } from "../../lib/execution";
 import { hubLabel, routeText } from "../../lib/mesh";
 import { machineDeployment } from "../../lib/machine-deploy";
 import { classifyConnection } from "../../lib/node-health";

@@ -88,6 +88,15 @@ func mergeQuotaHealth(h LauncherHealth, bad bool, machine, launcher string, now,
 }
 
 func (s *Service) recordAccountQuota(ctx context.Context, machine string, sessions []proto.Session, now time.Time) {
+	targets := make(map[string]healthTarget, len(sessions))
+	for _, sess := range sessions {
+		if !accountQuotaEvidence(&sess, now) {
+			continue
+		}
+		if _, seen := targets[sess.Launcher]; !seen {
+			targets[sess.Launcher] = s.resolveHealthTarget(ctx, machine, sess.Launcher)
+		}
+	}
 	book := &s.health
 	book.mu.Lock()
 	defer book.mu.Unlock()
@@ -98,7 +107,7 @@ func (s *Service) recordAccountQuota(ctx context.Context, machine string, sessio
 			continue
 		}
 		key := accountQuotaKey{Machine: machine, Scope: sess.QuotaScope()}
-		if current := book.recs[healthKey(machine, sess.Launcher)]; current != nil && quotaCheckedSince(*current, sess.Launcher, sess.QuotaScope(), sess.UpdatedAt) {
+		if current, _ := book.recordFor(machine, sess.Launcher, targets[sess.Launcher]); current != nil && quotaCheckedSince(*current, sess.Launcher, sess.QuotaScope(), sess.UpdatedAt) {
 			continue
 		}
 		previous := book.quotaLimits[key]

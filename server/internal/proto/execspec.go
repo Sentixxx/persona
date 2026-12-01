@@ -646,6 +646,8 @@ const (
 	ReasonRuntimeNotReady CombinationReasonCode = "runtime_not_ready"
 	// ReasonChannelNotReady blocks: the computer has not got the runtime's own sign-in or shell launcher.
 	ReasonChannelNotReady CombinationReasonCode = "channel_not_ready"
+	// ReasonChannelNotLoggedIn blocks: the runtime is installed on the computer, but its native channel is not signed in.
+	ReasonChannelNotLoggedIn CombinationReasonCode = "channel_not_logged_in"
 	// ReasonChannelOutOfScope blocks: the managed channel's device scope leaves the computer out.
 	ReasonChannelOutOfScope CombinationReasonCode = "channel_out_of_scope"
 	// ReasonRuntimeUnmanaged blocks: no managed launcher runs the runtime, so it runs on no managed channel.
@@ -672,7 +674,7 @@ const (
 func (c CombinationReasonCode) Blocks() bool {
 	switch c {
 	case ReasonRuntimeUnknown, ReasonChannelUnknown, ReasonNoCommonProtocol, ReasonModelNotOffered,
-		ReasonMachineUnknown, ReasonRuntimeNotReady, ReasonChannelNotReady, ReasonChannelOutOfScope, ReasonRuntimeUnmanaged,
+		ReasonMachineUnknown, ReasonRuntimeNotReady, ReasonChannelNotReady, ReasonChannelNotLoggedIn, ReasonChannelOutOfScope, ReasonRuntimeUnmanaged,
 		ReasonNotAssistantCapable:
 		return true
 	}

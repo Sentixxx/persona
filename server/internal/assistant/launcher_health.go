@@ -1,12 +1,15 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,13 +29,42 @@ import (
 
 const launchersHealthKey = "launchers.health"
 
-// The launcher's states.
+// The launcher/channel health states.
 const (
-	healthOK        = "ok"
-	healthFailing   = "failing"   // failed, not repaired yet
-	healthRepairing = "repairing" // a repair agent is on it
-	healthBlocked   = "blocked"   // repairs did not help (or there is none): the user's to fix
+	healthOK          = "ok"
+	healthNotLoggedIn = "not_logged_in" // neutral state: native sign-in channel has no local login; not a red alert
+	healthFailing     = "failing"       // failed, not repaired yet
+	healthRepairing   = "repairing"     // a repair agent is on it
+	healthBlocked     = "blocked"       // repairs did not help (or there is none): the user's to fix
 )
+
+// HealthState is the closed set of channel and endpoint health states.
+type HealthState string
+
+// Valid reports whether s is a known health state.
+func (s HealthState) Valid() bool {
+	switch string(s) {
+	case healthOK, healthNotLoggedIn, healthFailing, healthRepairing, healthBlocked:
+		return true
+	}
+	return false
+}
+
+// HealthErrorKind is the closed set of health error/status classes.
+type HealthErrorKind string
+
+// Valid reports whether k is empty or a known health error class.
+func (k HealthErrorKind) Valid() bool {
+	switch string(k) {
+	case "", errKindOnboarding, errKindModelRoute, errKindAuth, errKindCLIOutdated, errKindTimeout,
+		errKindOther, errKindUsageLimit, errKindUpstream, errKindNotInTerminal, errKindNotLoggedIn:
+		return true
+	}
+	return false
+}
+
+// HealthErrorText is a sanitized one-line health error summary.
+type HealthErrorText string
 
 // The classes of a launcher's error (classifyLauncherError).
 const (
@@ -42,6 +74,7 @@ const (
 	errKindOnboarding  = "onboarding"
 	errKindModelRoute  = "model_route"
 	errKindAuth        = "auth"
+	errKindNotLoggedIn = "not_logged_in"
 	errKindCLIOutdated = "cli_outdated"
 	errKindTimeout     = "timeout"
 	errKindOther       = "other"
@@ -64,6 +97,9 @@ var (
 	// healthOnlineRecheck: a machine that comes online gets its launchers checked unless checked this recently (the
 	// hub's restarts would otherwise check everything each time).
 	healthOnlineRecheck = 10 * time.Minute
+	// healthNotLoggedInRecheck: native channels in the neutral not_logged_in state are re-probed less frequently
+	// (zero-cost local probe on updated nodes), while manual checks and local logins still recover immediately.
+	healthNotLoggedInRecheck = 2 * time.Hour
 	// healthStale: a failure older than this no longer keeps a launcher from being used (a usage limit with a known
 	// reset, its own or one of its families': until the reset instead). An agent's turn counts from its own time.
 	healthStale = 6 * time.Hour
@@ -95,20 +131,36 @@ const defaultHealthInterval = 30 * time.Minute
 // an approval card for each step (2026-11-05 user decision).
 const defaultRepairPermission = "bypassPermissions"
 
-// LauncherHealth is one launcher on one machine as last checked.
+// EndpointHealth is one protocol endpoint's latest health on a computer for a multi-protocol managed channel.
+type EndpointHealth struct {
+	Protocol  proto.WireProtocol `json:"protocol"`
+	Runtime   string             `json:"runtime,omitempty"`
+	Launcher  string             `json:"launcher,omitempty"`
+	State     HealthState        `json:"state"`
+	Kind      HealthErrorKind    `json:"kind,omitempty"`
+	Error     HealthErrorText    `json:"error,omitempty"`
+	Model     string             `json:"model,omitempty"`
+	Millis    int                `json:"millis,omitempty"`
+	CheckedAt time.Time          `json:"checked_at"`
+}
+
+// LauncherHealth is one channel (and compatible launcher view) on one machine as last checked.
 type LauncherHealth struct {
-	QuotaScope string    `json:"quota_scope,omitempty"`
-	Machine    string    `json:"machine"`
-	Launcher   string    `json:"launcher"`
-	Agent      string    `json:"agent,omitempty"` // claude, codex… (as the check ran it)
-	State      string    `json:"state"`
-	Kind       string    `json:"kind,omitempty"` // the error's class; "" when it works
-	Error      string    `json:"error,omitempty"`
-	Model      string    `json:"model,omitempty"` // which model answered
-	Millis     int       `json:"millis,omitempty"`
-	CheckedAt  time.Time `json:"checked_at"`
-	Source     string    `json:"source"`          // check | start (an agent's start failed) | session (an agent's turn met a usage limit)
-	Fails      int       `json:"fails,omitempty"` // failures in a row
+	QuotaScope  string            `json:"quota_scope,omitempty"`
+	Machine     string            `json:"machine"`
+	Launcher    string            `json:"launcher"`
+	Channel     string            `json:"channel,omitempty"`
+	ChannelKind proto.ChannelKind `json:"channel_kind,omitempty"`
+	Endpoints   []EndpointHealth  `json:"endpoints,omitempty"`
+	Agent       string            `json:"agent,omitempty"` // claude, codex… (as the check ran it)
+	State       string            `json:"state"`
+	Kind        string            `json:"kind,omitempty"` // the error's class; "" when it works
+	Error       string            `json:"error,omitempty"`
+	Model       string            `json:"model,omitempty"` // which model answered
+	Millis      int               `json:"millis,omitempty"`
+	CheckedAt   time.Time         `json:"checked_at"`
+	Source      string            `json:"source"`          // check | start (an agent's start failed) | session (an agent's turn met a usage limit)
+	Fails       int               `json:"fails,omitempty"` // failures in a row
 	// MissingFails: of those, the latest ones in a row that found no claude command ("command not found: claude"); any
 	// other outcome resets it. Readiness tells one such miss, which a Claude Code self-update can cause, from a removal.
 	MissingFails int `json:"missing_fails,omitempty"`
@@ -189,6 +241,211 @@ type healthRecheck struct {
 
 func healthKey(machine, launcher string) string { return machine + "/" + launcher }
 
+// channelHealthKey is the canonical primary key for health records: (machine, channel).
+func channelHealthKey(machine, channel string) string { return machine + "\x00" + channel }
+
+// healthTarget resolves a launcher name or canonical channel ID to its channel identity and protocol metadata.
+type healthTarget struct {
+	channel     string
+	channelKind proto.ChannelKind
+	launcher    string
+	runtime     string
+	protocol    proto.WireProtocol
+	multiProto  bool
+}
+
+func isNativeRuntimeName(name string) bool {
+	switch name {
+	case "claude", "codex", "agy", "pi", "omp", "traex":
+		return true
+	}
+	return false
+}
+
+// inferStoredHealthChannel fills missing Channel and ChannelKind on legacy persisted health records without doing I/O.
+func inferStoredHealthChannel(r *LauncherHealth) {
+	if r.Channel != "" {
+		if r.ChannelKind == "" {
+			if _, ok := proto.NativeChannelRuntime(r.Channel); ok {
+				r.ChannelKind = proto.ChannelNative
+			} else if _, ok := proto.ShellChannelLauncher(r.Channel); ok {
+				r.ChannelKind = proto.ChannelExternalShell
+			} else {
+				r.ChannelKind = proto.ChannelManaged
+			}
+		}
+		if r.Launcher == "" {
+			if rt, ok := proto.NativeChannelRuntime(r.Channel); ok {
+				r.Launcher = rt
+			} else if name, ok := proto.ShellChannelLauncher(r.Channel); ok {
+				r.Launcher = name
+			} else {
+				r.Launcher = r.Channel
+			}
+		}
+		return
+	}
+	if r.Launcher == "" {
+		return
+	}
+	if isNativeRuntimeName(r.Launcher) {
+		r.Channel = proto.NativeChannel(r.Launcher)
+		r.ChannelKind = proto.ChannelNative
+		return
+	}
+	r.Channel = proto.ShellChannel(r.Launcher)
+	r.ChannelKind = proto.ChannelExternalShell
+}
+
+// resolveHealthTarget maps a launcher name or canonical channel ID to its (channel, channelKind, runtime, protocol).
+// Safe to call before acquiring s.health.mu.
+func (s *Service) resolveHealthTarget(ctx context.Context, machine, name string) healthTarget {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return healthTarget{}
+	}
+	if rt, ok := proto.NativeChannelRuntime(name); ok {
+		return healthTarget{channel: name, channelKind: proto.ChannelNative, launcher: rt, runtime: rt}
+	}
+	if sh, ok := proto.ShellChannelLauncher(name); ok {
+		return healthTarget{channel: name, channelKind: proto.ChannelExternalShell, launcher: sh}
+	}
+	stored := s.storedLaunchers(ctx)
+	caps := s.runtimeCaps(ctx)
+	var apiMatch *storedLauncher
+	for i := range stored {
+		l := stored[i]
+		if l.Name != name {
+			continue
+		}
+		if l.Kind == "api" {
+			cp := l
+			apiMatch = &cp
+			continue
+		}
+		ch := cmp.Or(l.Channel, l.Name)
+		return healthTarget{
+			channel:     ch,
+			channelKind: proto.ChannelManaged,
+			launcher:    l.Name,
+			runtime:     l.AgentType(),
+			protocol:    managedProtocol(l.ManagedLauncher, caps),
+			multiProto:  l.Channel != "",
+		}
+	}
+	if apiMatch != nil {
+		ch := cmp.Or(apiMatch.Channel, apiMatch.Name)
+		return healthTarget{
+			channel:     ch,
+			channelKind: proto.ChannelManaged,
+			launcher:    apiMatch.Name,
+			runtime:     apiMatch.AgentType(),
+			protocol:    managedProtocol(apiMatch.ManagedLauncher, caps),
+			multiProto:  apiMatch.Channel != "",
+		}
+	}
+	if catalog, ok := s.channelCatalog(ctx); ok {
+		for _, c := range catalog {
+			if c.Name == name {
+				return healthTarget{channel: c.Name, channelKind: proto.ChannelManaged, multiProto: true}
+			}
+		}
+	}
+	if isNativeRuntimeName(name) {
+		return healthTarget{channel: proto.NativeChannel(name), channelKind: proto.ChannelNative, launcher: name, runtime: name}
+	}
+	if rt := namedAgent(name, ""); rt != "" && rt == name {
+		return healthTarget{channel: proto.NativeChannel(rt), channelKind: proto.ChannelNative, launcher: name, runtime: rt}
+	}
+	return healthTarget{channel: proto.ShellChannel(name), channelKind: proto.ChannelExternalShell, launcher: name}
+}
+
+// healthRecordLocked finds the canonical record for (machine, name), falling back to legacy keys (b.mu held).
+func (b *healthBook) recordFor(machine, name string, target healthTarget) (*LauncherHealth, string) {
+	if target.channel != "" {
+		if k := channelHealthKey(machine, target.channel); b.recs[k] != nil {
+			return b.recs[k], k
+		}
+	}
+	if name != "" {
+		if k := channelHealthKey(machine, name); b.recs[k] != nil {
+			return b.recs[k], k
+		}
+		if k := healthKey(machine, name); b.recs[k] != nil {
+			return b.recs[k], k
+		}
+		if k := channelHealthKey(machine, proto.ShellChannel(name)); b.recs[k] != nil {
+			return b.recs[k], k
+		}
+	}
+	if target.launcher != "" && target.launcher != name {
+		if k := healthKey(machine, target.launcher); b.recs[k] != nil {
+			return b.recs[k], k
+		}
+		if k := channelHealthKey(machine, proto.ShellChannel(target.launcher)); b.recs[k] != nil {
+			return b.recs[k], k
+		}
+	}
+	return nil, ""
+}
+
+// normalizeNativeAuthRecord idempotently converts a historical native:* auth failure record into healthNotLoggedIn.
+func normalizeNativeAuthRecord(r *LauncherHealth) bool {
+	if r == nil || r.ChannelKind != proto.ChannelNative {
+		return false
+	}
+	if r.State == healthOK || r.State == healthNotLoggedIn {
+		return false
+	}
+	if r.Kind != errKindAuth && !isNativeNotLoggedIn(r.Error, r.Kind, "", false) {
+		return false
+	}
+	r.State = healthNotLoggedIn
+	r.Kind = errKindNotLoggedIn
+	r.Fails = 0
+	r.MissingFails = 0
+	r.Repairs = 0
+	r.BlockedReason = ""
+	r.Repair = nil
+	return true
+}
+
+func healthRecordSortKey(r LauncherHealth) string {
+	return channelHealthKey(r.Machine, cmp.Or(r.Channel, r.Launcher)) + "\x00" + r.Launcher
+}
+
+func findEndpointIndex(eps []EndpointHealth, p proto.WireProtocol) int {
+	return slices.IndexFunc(eps, func(ep EndpointHealth) bool { return ep.Protocol == p })
+}
+
+func projectEndpointHealth(r LauncherHealth, target healthTarget) (LauncherHealth, bool) {
+	if !target.multiProto || target.protocol == "" || len(r.Endpoints) == 0 {
+		return r, true
+	}
+	i := findEndpointIndex(r.Endpoints, target.protocol)
+	if i < 0 {
+		return LauncherHealth{}, false
+	}
+	ep := r.Endpoints[i]
+	out := r
+	out.Launcher = cmp.Or(ep.Launcher, target.launcher, r.Launcher)
+	if ep.Runtime != "" {
+		out.Agent = ep.Runtime
+	}
+	out.State = string(ep.State)
+	out.Kind = string(ep.Kind)
+	out.Error = string(ep.Error)
+	out.Model = ep.Model
+	out.Millis = ep.Millis
+	if !ep.CheckedAt.IsZero() {
+		out.CheckedAt = ep.CheckedAt
+	}
+	if out.State == healthOK {
+		out.Fails, out.Repairs, out.BlockedReason = 0, 0, ""
+	}
+	return out, true
+}
+
 // healthConfig is manager.json agents.launcher_health with its defaults.
 type healthConfig struct {
 	on       bool
@@ -235,9 +492,27 @@ func (s *Service) healthLoadLocked(ctx context.Context) {
 			return // read again next time
 		}
 	}
+	migrated := false
 	for i := range stored.Records {
 		r := stored.Records[i]
-		b.recs[healthKey(r.Machine, r.Launcher)] = &r
+		hadChannel := r.Channel != "" && r.ChannelKind != ""
+		inferStoredHealthChannel(&r)
+		if normalizeNativeAuthRecord(&r) {
+			migrated = true
+		}
+		key := channelHealthKey(r.Machine, cmp.Or(r.Channel, r.Launcher))
+		if existing := b.recs[key]; existing != nil {
+			if existing.CheckedAt.After(r.CheckedAt) {
+				migrated = true
+				continue
+			}
+			migrated = true
+		}
+		if !hadChannel && r.Channel != "" {
+			migrated = true
+		}
+		cp := r
+		b.recs[key] = &cp
 	}
 	b.quotaLimits = make(map[accountQuotaKey]accountQuotaLimit, len(stored.QuotaLimits))
 	now := time.Now()
@@ -259,6 +534,9 @@ func (s *Service) healthLoadLocked(ctx context.Context) {
 		}
 	}
 	b.loaded = true
+	if migrated {
+		s.healthSaveLocked(ctx)
+	}
 }
 
 // healthSaveLocked writes the records (b.mu held); no database keeps them in memory only.
@@ -273,7 +551,7 @@ func (s *Service) healthSaveLocked(ctx context.Context) {
 		out.Records = append(out.Records, *r)
 	}
 	sort.Slice(out.Records, func(i, j int) bool {
-		return healthKey(out.Records[i].Machine, out.Records[i].Launcher) < healthKey(out.Records[j].Machine, out.Records[j].Launcher)
+		return healthRecordSortKey(out.Records[i]) < healthRecordSortKey(out.Records[j])
 	})
 	for _, limit := range b.quotaLimits {
 		if limit.Reset.After(time.Now()) {
@@ -304,32 +582,55 @@ func (s *Service) healthSaveLocked(ctx context.Context) {
 	}
 }
 
-// healthRecords are the records, by machine and launcher; state and machine filter them when set.
+// healthRecords are the records, by machine and channel; state and machine filter them when set.
 func (s *Service) healthRecords(ctx context.Context, state, machine string) []LauncherHealth {
+	return s.healthRecordsFor(ctx, state, machine, "")
+}
+
+// healthRecordsFor returns the health records filtered by optional state, machine, and channel.
+// ?state=failing strictly excludes healthNotLoggedIn.
+func (s *Service) healthRecordsFor(ctx context.Context, state, machine, channel string) []LauncherHealth {
+	state, machine, channel = strings.TrimSpace(state), strings.TrimSpace(machine), strings.TrimSpace(channel)
 	b := &s.health
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)
 	out := []LauncherHealth{}
 	for _, r := range b.recs {
-		if (state == "" || r.State == state) && (machine == "" || r.Machine == machine) {
-			out = append(out, cleanHealth(*r))
+		rec := *r
+		inferStoredHealthChannel(&rec)
+		if state != "" {
+			if state == healthFailing && rec.State == healthNotLoggedIn {
+				continue
+			}
+			if rec.State != state {
+				continue
+			}
 		}
+		if machine != "" && rec.Machine != machine {
+			continue
+		}
+		if channel != "" && rec.Channel != channel && rec.Launcher != channel {
+			continue
+		}
+		out = append(out, cleanHealth(rec))
 	}
 	b.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
-		return healthKey(out[i].Machine, out[i].Launcher) < healthKey(out[j].Machine, out[j].Launcher)
+		return healthRecordSortKey(out[i]) < healthRecordSortKey(out[j])
 	})
 	return out
 }
 
-// launcherHealth is launcher's record on machine.
+// launcherHealth is launcher's (or channel's) record on machine.
 func (s *Service) launcherHealth(ctx context.Context, machine, launcher string) (LauncherHealth, bool) {
+	target := s.resolveHealthTarget(ctx, machine, launcher)
 	b := &s.health
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s.healthLoadLocked(ctx)
-	if r := b.recs[healthKey(machine, launcher)]; r != nil {
-		return cleanHealth(*r), true
+	if r, _ := b.recordFor(machine, launcher, target); r != nil {
+		rec := cleanHealth(*r)
+		return projectEndpointHealth(rec, target)
 	}
 	return LauncherHealth{}, false
 }
@@ -342,6 +643,15 @@ func cleanHealth(r LauncherHealth) LauncherHealth {
 	}
 	if r.BlockedReason != "" {
 		r.BlockedReason = textfmt.Clip(textfmt.OneLine(textfmt.StripTerminalEscapes(r.BlockedReason)), 600)
+	}
+	if len(r.Endpoints) > 0 {
+		eps := slices.Clone(r.Endpoints)
+		for i := range eps {
+			if eps[i].Error != "" {
+				eps[i].Error = HealthErrorText(textfmt.LauncherErrorSummary(string(eps[i].Error), 400))
+			}
+		}
+		r.Endpoints = eps
 	}
 	return r
 }
@@ -357,17 +667,30 @@ func cleanCheck(c *proto.LauncherCheck) {
 	c.FailOnCLIError()
 }
 
-// unusable: the record says the launcher does not work (its latest result, failed within healthStale). A usage limit
-// whose reset is known holds until that reset, however far off, and no longer. One whose reset is unknown holds
-// within healthStale, and until any of its families' known resets (familyResetAhead).
-func (r LauncherHealth) unusable() bool {
-	if r.State == "" || r.State == healthOK {
+// failing reports whether the record represents an active fault (failing, repairing, or blocked within its validity
+// window). Used for alerts, FailingLaunchers, healthLines, and UI warning badges; healthNotLoggedIn is always false.
+func (r LauncherHealth) failing() bool {
+	if r.State == "" || r.State == healthOK || r.State == healthNotLoggedIn {
 		return false
 	}
 	if reset, ok := r.limitReset(); ok {
 		return time.Now().Before(reset)
 	}
 	return time.Since(r.CheckedAt) < healthStale || r.familyResetAhead()
+}
+
+// unusableForDispatch reports whether this (machine, channel) cannot currently execute work: either it is actively
+// failing, or it is a native channel in the neutral not_logged_in state.
+func (r LauncherHealth) unusableForDispatch() bool {
+	if r.State == healthNotLoggedIn {
+		return true
+	}
+	return r.failing()
+}
+
+// unusable reports whether this launcher/channel cannot be dispatched to right now (alias of unusableForDispatch).
+func (r LauncherHealth) unusable() bool {
+	return r.unusableForDispatch()
 }
 
 // familyResetAhead: r's usage limit has a family whose own reset is known and still ahead (and not past
@@ -497,6 +820,8 @@ var launcherErrorKinds = []struct {
 func classifyLauncherError(text string) string {
 	if kind, _ := proto.CLIErrorKind(text); kind == proto.CLIErrorQuota {
 		return errKindUsageLimit
+	} else if kind == proto.CLIErrorSignedOut {
+		return errKindAuth
 	}
 	for _, k := range launcherErrorKinds {
 		if k.re.MatchString(text) {
@@ -504,6 +829,26 @@ func classifyLauncherError(text string) string {
 		}
 	}
 	return errKindOther
+}
+
+var nativeNotLoggedInRe = lazyre.New(`(?i)not logged in|please run /login|missing bearer|401\s+unauthori[sz]ed|\bunauthori[sz]ed\b|unauthenticated|auth_required|no oauth token|no \w+ auth token|requires \w+ auth|auth login|codex_not_logged_in|sign in|please log in|authentication_error|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|token (has )?expired`)
+
+// isNativeNotLoggedIn reports whether a failure on a native sign-in channel means missing local credentials rather
+// than a broken managed gateway or CLI defect.
+func isNativeNotLoggedIn(cleanErr, kind, code string, explicit bool) bool {
+	if explicit || kind == errKindNotLoggedIn {
+		return true
+	}
+	if code == proto.CodeCodexNotLoggedIn || code == proto.TurnErrorNotLoggedIn {
+		return true
+	}
+	if cliKind, _ := proto.CLIErrorKind(cleanErr); cliKind == proto.CLIErrorSignedOut {
+		return true
+	}
+	if kind == errKindAuth && nativeNotLoggedInRe.MatchString(cleanErr) {
+		return true
+	}
+	return false
 }
 
 // codedLauncherErrorKinds are the node's coded start failures that name their class themselves. Their words are in the
@@ -522,20 +867,23 @@ func codedLauncherErrorKind(err error) string {
 	return ""
 }
 
-// repairNow: a current failure the repairs know right away; the others wait for a second one in a row. Never a usage limit or
-// an exhausted upstream account pool, however many in a row: nothing on the machine is broken. The same for an
-// unfinished first-run setup: only a person at the machine can finish it.
+// repairNow: a current failure the repairs know right away; the others wait for a second one in a row. Never a usage limit,
+// an exhausted upstream account pool, an unfinished first-run setup, or a native channel that is simply not logged in.
 func (r LauncherHealth) repairNow() bool {
-	if r.State != healthFailing || !r.unusable() {
+	if r.State == healthNotLoggedIn || r.State != healthFailing || !r.failing() {
 		return false
 	}
 	switch r.Kind {
-	case errKindUsageLimit, errKindOnboarding, errKindUpstream:
+	case errKindUsageLimit, errKindOnboarding, errKindUpstream, errKindNotLoggedIn:
 		return false
 	case errKindModelRoute, errKindAuth, errKindCLIOutdated:
 		return true
 	}
 	return r.Fails >= 2
+}
+
+type executionHealthResponse struct {
+	Records []LauncherHealth `json:"records"`
 }
 
 // ---- the loop and the routes ----
@@ -559,7 +907,7 @@ func (s *Service) healthLoop(ctx context.Context) {
 func (s *Service) launcherHealthRoutes() {
 	s.handle("GET /api/v1/launchers/health", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		apierr.WriteJSON(w, map[string]any{"records": s.healthRecords(r.Context(), q.Get("state"), q.Get("machine"))})
+		apierr.WriteJSON(w, executionHealthResponse{Records: s.healthRecordsFor(r.Context(), q.Get("state"), q.Get("machine"), q.Get("channel"))})
 	})
 	// A check now: of one launcher on one machine, all of a machine's, or every reachable machine's.
 	s.handle("POST /api/v1/launchers/health/check", func(w http.ResponseWriter, r *http.Request) {
@@ -580,6 +928,31 @@ func (s *Service) launcherHealthRoutes() {
 		if out == nil {
 			out = []LauncherHealth{}
 		}
-		apierr.WriteJSON(w, map[string]any{"records": out})
+		apierr.WriteJSON(w, executionHealthResponse{Records: out})
+	})
+	// Channel × Machine health matrix query and on-demand check.
+	s.handle("GET /api/v1/execution/health", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		apierr.WriteJSON(w, executionHealthResponse{Records: s.healthRecordsFor(r.Context(), q.Get("state"), q.Get("machine"), q.Get("channel"))})
+	})
+	s.handle("POST /api/v1/execution/health/check", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		defer cancel()
+		q := r.URL.Query()
+		machine, channel := strings.TrimSpace(q.Get("machine")), strings.TrimSpace(q.Get("channel"))
+		cfg := s.healthConfig(ctx)
+		cfg.interval = 0 // everything is due
+		var out []LauncherHealth
+		for _, d := range s.devices(ctx) {
+			if (machine != "" && d.ID != machine) || !d.Reachable {
+				continue
+			}
+			records := s.checkMachineChannel(ctx, d, cfg, channel)
+			out = append(out, records...)
+		}
+		if out == nil {
+			out = []LauncherHealth{}
+		}
+		apierr.WriteJSON(w, executionHealthResponse{Records: out})
 	})
 }

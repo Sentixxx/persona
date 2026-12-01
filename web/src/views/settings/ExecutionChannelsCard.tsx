@@ -9,10 +9,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import {
-  deleteExecutionChannel, detachExecutionChannelExtension, executionChannels, isRevisionConflict, rollbackExecutionChannels,
+  channelLabel, deleteExecutionChannel, detachExecutionChannelExtension, executionChannels, executionHealth, isRevisionConflict, rollbackExecutionChannels,
   refreshExecutionChannelModels, saveExecutionChannel, syncExecutionChannelExtension,
   type ChannelCatalogView, type ChannelConfig, type ChannelEndpoint, type ChannelRevision, type ModelPolicyMode,
 } from "../../lib/execution";
+import { launcherFailing, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import { ago } from "../../lib/format";
 import { useStore } from "../../lib/store";
 import { Button, Dialog, Loading, Pill, SECRET_INPUT, toast } from "../../ui/atoms";
@@ -76,8 +77,24 @@ function actionText(p: ChannelRevision): string {
             : t("execution.point_save", { channel: name });
 }
 
+function healthPillProps(r: LauncherHealthRecord): { tone: "green" | "red" | "orange" | undefined; text: string; title?: string } {
+  if (r.state === "ok") {
+    const epNote = r.endpoints?.length ? r.endpoints.map((ep) => `${ep.protocol}: ${ep.state}`).join(" · ") : undefined;
+    return { tone: "green", text: t("execution.health_ok"), title: epNote };
+  }
+  if (launcherNotLoggedIn(r)) {
+    return { tone: undefined, text: t("execution.health_not_logged_in"), title: t("execution.not_logged_in_managed_hint") };
+  }
+  if (r.state === "repairing") {
+    return { tone: "orange", text: t("execution.health_repairing"), title: r.error };
+  }
+  return { tone: "red", text: t("execution.health_failing"), title: r.error };
+}
+
 export function ExecutionChannelsCard() {
+  const machines = useStore((s) => s.machines);
   const [view, setView] = useState<ChannelCatalogView | null>(null);
+  const [health, setHealth] = useState<LauncherHealthRecord[]>([]);
   const [error, setError] = useState("");
   const [missing, setMissing] = useState(false);
   const [editing, setEditing] = useState<ChannelConfig | "new" | null>(null);
@@ -97,6 +114,16 @@ export function ExecutionChannelsCard() {
         if (e instanceof ApiError && e.status === 404) setMissing(true);
         else setError(errorText(e));
       });
+    return () => {
+      live = false;
+    };
+  }, [round]);
+
+  useEffect(() => {
+    let live = true;
+    executionHealth()
+      .then((r) => live && setHealth(r.records ?? []))
+      .catch(() => live && setHealth([]));
     return () => {
       live = false;
     };
@@ -197,6 +224,14 @@ export function ExecutionChannelsCard() {
     }
   };
 
+  const machineName = (id: string) => machines.find((m) => m.id === id)?.name || id;
+  const healthByChannel = (ch: string) => health.filter((r) => (r.channel || r.launcher) === ch);
+  const nativeChannels = [...new Map(
+    health
+      .filter((r) => r.channel_kind === "native" && r.channel)
+      .map((r) => [r.channel!, r.channel!]),
+  ).keys()].sort();
+
   if (missing) return null;
   return (
     <>
@@ -213,78 +248,122 @@ export function ExecutionChannelsCard() {
           const ext = c.extension_source;
           const isLiveExt = ext?.mode === "live";
           const isDegraded = isLiveExt && ext.health_state === "cached_degraded";
+          const chHealth = healthByChannel(c.name);
           return (
-          <div key={c.name} data-channel={c.name} className="flex flex-col gap-1.5 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="min-w-0 truncate text-meta font-medium text-ink">{c.display_name || c.name}</span>
-              {c.display_name && <span className="font-mono text-submeta text-ink-3">{c.name}</span>}
+            <div key={c.name} data-channel={c.name} className="flex flex-col gap-1.5 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 truncate text-meta font-medium text-ink">{c.display_name || c.name}</span>
+                {c.display_name && <span className="font-mono text-submeta text-ink-3">{c.name}</span>}
+                {isLiveExt && !isDegraded && (
+                  <Pill tone="green" size="sm">{t("execution.ext_live_badge", { extension: ext.extension_id })}</Pill>
+                )}
+                {isDegraded && (
+                  <Pill tone="orange" size="sm">{t("execution.ext_degraded_badge")}</Pill>
+                )}
+                {ext?.mode === "detached" && (
+                  <Pill size="sm">{t("execution.ext_detached_badge")}</Pill>
+                )}
+                <span className="flex-1" />
+                <Pill tone={c.has_key ? "green" : undefined} size="sm">{c.has_key ? t("execution.key_saved") : t("execution.key_none")}</Pill>
+                {c.has_headers && <Pill size="sm">{t("execution.headers_saved")}</Pill>}
+              </div>
+              <div className="truncate font-mono text-submeta text-ink-3">{c.base_url}</div>
+              {chHealth.length > 0 && (
+                <div className="flex flex-wrap gap-1" data-testid={`channel-health-${c.name}`}>
+                  {chHealth.map((r) => {
+                    const p = healthPillProps(r);
+                    return (
+                      <span key={r.machine} title={p.title} data-machine-health={r.machine} data-state={r.state} className="inline-flex">
+                        <Pill tone={p.tone} size="sm">{machineName(r.machine)} · {p.text}</Pill>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
               {isLiveExt && !isDegraded && (
-                <Pill tone="green" size="sm">{t("execution.ext_live_badge", { extension: ext.extension_id })}</Pill>
+                <div data-extension-source={ext.extension_id} className="truncate text-submeta text-ink-3">
+                  {ext.snapshot_version
+                    ? t("execution.ext_source_meta_ver", { extension: ext.extension_id, version: ext.snapshot_version })
+                    : t("execution.ext_source_meta", { extension: ext.extension_id })}
+                </div>
               )}
               {isDegraded && (
-                <Pill tone="orange" size="sm">{t("execution.ext_degraded_badge")}</Pill>
-              )}
-              {ext?.mode === "detached" && (
-                <Pill size="sm">{t("execution.ext_detached_badge")}</Pill>
-              )}
-              <span className="flex-1" />
-              <Pill tone={c.has_key ? "green" : undefined} size="sm">{c.has_key ? t("execution.key_saved") : t("execution.key_none")}</Pill>
-              {c.has_headers && <Pill size="sm">{t("execution.headers_saved")}</Pill>}
-            </div>
-            <div className="truncate font-mono text-submeta text-ink-3">{c.base_url}</div>
-            {isLiveExt && !isDegraded && (
-              <div data-extension-source={ext.extension_id} className="truncate text-submeta text-ink-3">
-                {ext.snapshot_version
-                  ? t("execution.ext_source_meta_ver", { extension: ext.extension_id, version: ext.snapshot_version })
-                  : t("execution.ext_source_meta", { extension: ext.extension_id })}
-              </div>
-            )}
-            {isDegraded && (
-              <div
-                role="status"
-                data-extension-degraded={c.name}
-                className="flex flex-col gap-1.5 rounded-control bg-orange-tint/40 px-3 py-2"
-              >
-                <div className="text-submeta text-ink">
-                  {t("execution.ext_degraded_detail", {
-                    extension: ext.extension_id,
-                    reason: degradedReasonText(ext.degraded_reason),
-                  })}
-                  {ext.last_error ? ` · ${ext.last_error}` : ""}
+                <div
+                  role="status"
+                  data-extension-degraded={c.name}
+                  className="flex flex-col gap-1.5 rounded-control bg-orange-tint/40 px-3 py-2"
+                >
+                  <div className="text-submeta text-ink">
+                    {t("execution.ext_degraded_detail", {
+                      extension: ext.extension_id,
+                      reason: degradedReasonText(ext.degraded_reason),
+                    })}
+                    {ext.last_error ? ` · ${ext.last_error}` : ""}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" disabled={busy} testId={`channel-ext-sync-${c.name}`} onClick={() => void syncExtension(c.name)}>
+                      {t("execution.ext_retry_sync")}
+                    </Button>
+                    <Button size="sm" tone="quiet" disabled={busy} testId={`channel-ext-detach-${c.name}`} onClick={() => void detachExtension(c.name)}>
+                      {t("execution.ext_detach")}
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" disabled={busy} testId={`channel-ext-sync-${c.name}`} onClick={() => void syncExtension(c.name)}>
-                    {t("execution.ext_retry_sync")}
-                  </Button>
-                  <Button size="sm" tone="quiet" disabled={busy} testId={`channel-ext-detach-${c.name}`} onClick={() => void detachExtension(c.name)}>
-                    {t("execution.ext_detach")}
-                  </Button>
-                </div>
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-submeta text-ink-3">{c.share === "selected" ? t("execution.scope_selected", { count: c.scope_machines?.length ?? 0 }) : c.share === "none" ? t("execution.scope_none") : t("execution.scope_all")}</span>
-              <span className="flex-1" />
-              {removing === c.name ? (
-                <>
-                  <Button size="sm" tone="quiet" disabled={busy} onClick={() => setRemoving(null)}>{t("common.cancel")}</Button>
-                  <Button size="sm" tone="danger" busy={busy} testId={`channel-delete-confirm-${c.name}`} onClick={() => void remove(c.name)}>{t("execution.channel_delete_confirm")}</Button>
-                </>
-              ) : (
-                <>
-                  {isLiveExt && !isDegraded && (
-                    <Button size="sm" disabled={busy} testId={`channel-ext-sync-${c.name}`} onClick={() => void syncExtension(c.name)}>{t("execution.ext_sync")}</Button>
-                  )}
-                  <Button size="sm" disabled={busy} testId={`channel-refresh-${c.name}`} onClick={() => void refresh(c.name)}>{t("execution.refresh_models")}</Button>
-                  <Button size="sm" tone="quiet" disabled={busy} testId={`channel-delete-${c.name}`} onClick={() => setRemoving(c.name)}>{t("execution.channel_delete")}</Button>
-                  <Button size="sm" disabled={busy} testId={`channel-edit-${c.name}`} onClick={() => setEditing(c)}>{t("execution.channel_edit")}</Button>
-                </>
               )}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-submeta text-ink-3">{c.share === "selected" ? t("execution.scope_selected", { count: c.scope_machines?.length ?? 0 }) : c.share === "none" ? t("execution.scope_none") : t("execution.scope_all")}</span>
+                <span className="flex-1" />
+                {removing === c.name ? (
+                  <>
+                    <Button size="sm" tone="quiet" disabled={busy} onClick={() => setRemoving(null)}>{t("common.cancel")}</Button>
+                    <Button size="sm" tone="danger" busy={busy} testId={`channel-delete-confirm-${c.name}`} onClick={() => void remove(c.name)}>{t("execution.channel_delete_confirm")}</Button>
+                  </>
+                ) : (
+                  <>
+                    {isLiveExt && !isDegraded && (
+                      <Button size="sm" disabled={busy} testId={`channel-ext-sync-${c.name}`} onClick={() => void syncExtension(c.name)}>{t("execution.ext_sync")}</Button>
+                    )}
+                    <Button size="sm" disabled={busy} testId={`channel-refresh-${c.name}`} onClick={() => void refresh(c.name)}>{t("execution.refresh_models")}</Button>
+                    <Button size="sm" tone="quiet" disabled={busy} testId={`channel-delete-${c.name}`} onClick={() => setRemoving(c.name)}>{t("execution.channel_delete")}</Button>
+                    <Button size="sm" disabled={busy} testId={`channel-edit-${c.name}`} onClick={() => setEditing(c)}>{t("execution.channel_edit")}</Button>
+                  </>
+                )}
+              </div>
             </div>
-          </div>
           );
         })}
       </Group>
+      {nativeChannels.length > 0 && (
+        <Group title={t("execution.native_channels_title")} footer={t("execution.native_channels_footer")} anchor="native-channels">
+          {nativeChannels.map((ch) => {
+            const recs = healthByChannel(ch);
+            return (
+              <div key={ch} data-native-channel={ch} className="flex flex-col gap-1.5 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 truncate text-meta font-medium text-ink">{channelLabel(undefined, ch)}</span>
+                  <span className="font-mono text-submeta text-ink-3">{ch}</span>
+                </div>
+                <div className="flex flex-wrap gap-1" data-testid={`channel-health-${ch}`}>
+                  {recs.map((r) => {
+                    const p = healthPillProps(r);
+                    return (
+                      <span key={r.machine} title={p.title} data-machine-health={r.machine} data-state={r.state} className="inline-flex">
+                        <Pill tone={p.tone} size="sm">{machineName(r.machine)} · {p.text}</Pill>
+                      </span>
+                    );
+                  })}
+                </div>
+                {recs.some((r) => launcherNotLoggedIn(r)) && (
+                  <p className="text-submeta text-ink-3">{t("execution.not_logged_in_managed_hint")}</p>
+                )}
+                {recs.some((r) => launcherFailing(r)) && (
+                  <p className="text-submeta text-red">{recs.find((r) => launcherFailing(r))?.error}</p>
+                )}
+              </div>
+            );
+          })}
+        </Group>
+      )}
       {view && view.rollbacks.length > 0 && (
         <Group
           title={t("execution.history_title", { count: view.rollbacks.length })}

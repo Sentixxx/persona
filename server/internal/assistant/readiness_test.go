@@ -231,7 +231,7 @@ func TestReadinessClaudeHealthMissAfterAnotherFailure(t *testing.T) {
 		return s.recordHealth(ctx, "server", "claude", healthResult{agent: "claude", err: err, source: healthSourceCheck})
 	}
 	claude := func() ReadinessStep { return readinessStep(t, getReadiness(t, s, "", ""), StepClaude) }
-	fail("401 unauthorized")
+	fail("API Error: 400 Bare Claude model name cannot be routed")
 	if h := fail("zsh:1: command not found: claude"); h.Fails != 2 || h.MissingFails != 1 {
 		t.Fatalf("record = %+v", h)
 	}

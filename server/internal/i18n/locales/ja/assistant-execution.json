@@ -6,6 +6,7 @@
   "reason_machine_unknown": "コンピュータ {machine} は不明です。",
   "reason_runtime_not_ready": "{machine} にはまだ「{runtime}」が用意されていません。",
   "reason_channel_not_ready": "{machine} には「{runtime}」用のこのサインインやランチャーがありません。",
+  "reason_channel_not_logged_in": "{machine} には「{runtime}」がインストールされていますが、ネイティブアカウントにサインインしていません。ローカルでサインインするか、マネージドチャネルを使用してください。",
   "reason_channel_out_of_scope": "チャネル「{channel}」は {machine} に共有されていません。",
   "reason_bridged_experimental": "チャネル「{channel}」経由は互換ブリッジ（実験的）です。既知の問題があり得るため、既定のおすすめにはしません。",
   "reason_bridge_warning": "互換ブリッジの注意：{warning}",

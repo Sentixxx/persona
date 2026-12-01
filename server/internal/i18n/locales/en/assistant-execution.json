@@ -6,6 +6,7 @@
   "reason_machine_unknown": "Computer {machine} is not known.",
   "reason_runtime_not_ready": "\"{runtime}\" is not set up on {machine} yet.",
   "reason_channel_not_ready": "{machine} has no such sign-in or launcher for \"{runtime}\".",
+  "reason_channel_not_logged_in": "\"{runtime}\" is installed on {machine}, but its native account is not signed in. Sign in locally or use a managed channel instead.",
   "reason_channel_out_of_scope": "Channel \"{channel}\" is not shared with {machine}.",
   "reason_bridged_experimental": "Channel \"{channel}\" reaches this through a compatibility bridge (experimental). It may have known issues and is not a default recommendation.",
   "reason_bridge_warning": "Compatibility bridge note: {warning}",

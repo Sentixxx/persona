@@ -55,6 +55,13 @@ echo "OK"
 
 	t.Run("shell_wrapper_fails_under_model_run_purpose_and_passes_when_fixed", func(t *testing.T) {
 		home := fakeModelRunCLIHome(t, "agy", "agy", "exec \"$HOME/.local/lib/antigravity/agy\" \"$@\"\n")
+		agyCfgDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(agyCfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agyCfgDir, "antigravity-oauth-token"), []byte("test-token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		realDir := filepath.Join(home, ".local", "lib", "antigravity")
 		if err := os.MkdirAll(realDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -113,6 +120,13 @@ echo "OK"
 
 	t.Run("builtin_companion_runtime_does_not_mask_wrapper_failure_for_model_run", func(t *testing.T) {
 		home := t.TempDir()
+		agyCfgDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(agyCfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agyCfgDir, "antigravity-oauth-token"), []byte("test-token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		wrapper := filepath.Join(home, "agy-wrapper")
 		if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec \"$HOME/.local/lib/antigravity/agy\" \"$@\"\n"), 0o755); err != nil {
 			t.Fatal(err)

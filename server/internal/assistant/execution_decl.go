@@ -325,6 +325,20 @@ func (s *Service) execDeclOf(ctx context.Context, computers bool, purpose string
 	for _, name := range slices.Sorted(maps.Keys(aliases)) {
 		d.aliases = append(d.aliases, aliases[name])
 	}
+	if computers {
+		for _, rec := range s.healthRecordsFor(ctx, healthNotLoggedIn, "", "") {
+			if rec.ChannelKind != proto.ChannelNative || rec.Channel == "" {
+				continue
+			}
+			if d.channelNotLoggedIn == nil {
+				d.channelNotLoggedIn = map[string]map[string]bool{}
+			}
+			if d.channelNotLoggedIn[rec.Machine] == nil {
+				d.channelNotLoggedIn[rec.Machine] = map[string]bool{}
+			}
+			d.channelNotLoggedIn[rec.Machine][rec.Channel] = true
+		}
+	}
 	d.channels = runnableRuntimes(d.channels, d.runtimes)
 	return d
 }

@@ -160,5 +160,12 @@
   "ext_reason_unknown": "利用できません",
   "point_adopt": "拡張機能から {channel} を取り込んだ",
   "point_sync": "拡張機能から {channel} を同期した",
-  "point_detach": "{channel} を手動管理に切り替えた"
+  "point_detach": "{channel} を手動管理に切り替えた",
+  "health_ok": "利用可能",
+  "health_not_logged_in": "未サインイン",
+  "health_failing": "エラー",
+  "health_repairing": "修復中",
+  "native_channels_title": "ネイティブサインインチャネル",
+  "native_channels_footer": "組み込みエンジンの各コンピューターでのサインイン状態です。未サインインでもマネージドチャネル経由でエンジンを利用できます。",
+  "not_logged_in_managed_hint": "マネージドチャネル経由でこのエンジンを引き続き利用できます"
 }

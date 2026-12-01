@@ -125,5 +125,11 @@
   "other_workspaces": "Other workspaces",
   "no_other_workspaces": "No other workspaces",
   "workspaces_loading": "Loading workspaces…",
-  "workspaces_failed": "Couldn’t load all workspaces. Trying again shortly."
+  "workspaces_failed": "Couldn’t load all workspaces. Trying again shortly.",
+  "channel_health": "Channel status",
+  "channel_ok": "Available",
+  "channel_not_logged_in": "Not signed in",
+  "channel_failing": "Error",
+  "channel_repairing": "Repairing",
+  "channel_not_logged_in_hint": "You can still use this engine through a managed channel."
 }

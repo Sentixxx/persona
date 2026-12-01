@@ -571,6 +571,8 @@ func (s *Service) readinessModel(ctx context.Context, lang i18n.Lang, d Device, 
 				}
 				ev = append(ev, readinessEvidence{at: h.CheckedAt, code: proto.TurnErrorRateLimited, occurrence: occurrence})
 			}
+		case h.State == healthNotLoggedIn:
+			ev = append(ev, readinessEvidence{at: h.CheckedAt, code: proto.TurnErrorNotLoggedIn})
 		case time.Since(h.CheckedAt) >= healthStale:
 		case h.State == healthOK:
 			ev = append(ev, readinessEvidence{at: h.CheckedAt, ok: true})

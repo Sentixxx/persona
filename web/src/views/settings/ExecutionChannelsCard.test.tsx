@@ -46,6 +46,7 @@ beforeEach(async () => {
     const call: Call = { url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
     if (call.method === "GET" && url.endsWith("/execution/channels")) return json(view);
+    if (call.method === "GET" && url.includes("/execution/health")) return json({ records: [] });
     if (writeStatus !== 200) return json({ error: "revision changed" }, writeStatus);
     return json({ ok: true, revision: 8 });
   }));
@@ -88,7 +89,7 @@ it("refreshes a saved channel and reloads authoritative models, with recoverable
   await card();
   await click(testId("channel-refresh-gw"));
   expect(writes()).toEqual([expect.objectContaining({ method: "POST", body: { revision: 7 }, url: expect.stringMatching(/execution\/channels\/gw\/refresh-models$/) })]);
-  expect(calls.filter((c) => c.method === "GET")).toHaveLength(2);
+  expect(calls.filter((c) => c.method === "GET" && c.url.endsWith("/execution/channels"))).toHaveLength(2);
   writeStatus = 500;
   await click(testId("channel-refresh-gw"));
   expect(toast).toHaveBeenLastCalledWith(expect.any(String), "error");
@@ -170,7 +171,7 @@ describe("Channels", () => {
     await click(testId("channel-save"));
     expect(document.querySelector('[data-channel-editor] [role="alert"]')?.textContent).toBe(t("execution.conflict"));
     expect(testId<HTMLButtonElement>("channel-save")!.disabled).toBe(true);
-    expect(calls.slice(reads).filter((c) => c.method === "GET")).toHaveLength(1);
+    expect(calls.slice(reads).filter((c) => c.method === "GET" && c.url.endsWith("/execution/channels"))).toHaveLength(1);
   });
 
   it("deletes with the revision after a confirm, and goes back to a point or undoes the last change", async () => {
@@ -190,6 +191,35 @@ describe("Channels", () => {
     writeStatus = 409;
     await click(testId("channel-undo"));
     expect(toast).toHaveBeenCalledWith(t("execution.conflict"), "error");
+  });
+
+  it("renders per-computer green/gray/red health pills on managed and native channels", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/execution/channels")) return json(view);
+      if (url.includes("/execution/health")) {
+        return json({
+          records: [
+            { machine: "m1", launcher: "gw", channel: "gw", channel_kind: "managed", state: "ok" },
+            { machine: "m2", launcher: "gw", channel: "gw", channel_kind: "managed", state: "failing", kind: "auth", error: "401 invalid key" },
+            { machine: "m1", launcher: "claude", channel: "native:claude", channel_kind: "native", state: "ok" },
+            { machine: "m2", launcher: "claude", channel: "native:claude", channel_kind: "native", state: "not_logged_in", kind: "not_logged_in" },
+          ],
+        });
+      }
+      return json({ ok: true });
+    }));
+    await card();
+    const gwHealth = testId("channel-health-gw")!;
+    expect(gwHealth.querySelector('[data-machine-health="m1"]')?.getAttribute("data-state")).toBe("ok");
+    expect(gwHealth.querySelector('[data-machine-health="m1"]')?.textContent).toContain(t("execution.health_ok"));
+    expect(gwHealth.querySelector('[data-machine-health="m2"]')?.getAttribute("data-state")).toBe("failing");
+    expect(gwHealth.querySelector('[data-machine-health="m2"]')?.textContent).toContain(t("execution.health_failing"));
+
+    const nativeSection = document.querySelector('[data-native-channel="native:claude"]')!;
+    expect(nativeSection.querySelector('[data-machine-health="m2"]')?.getAttribute("data-state")).toBe("not_logged_in");
+    expect(nativeSection.querySelector('[data-machine-health="m2"]')?.textContent).toContain(t("execution.health_not_logged_in"));
+    expect(nativeSection.textContent).toContain(t("execution.not_logged_in_managed_hint"));
   });
 
   it("is not there on a hub without channels", async () => {

@@ -160,5 +160,12 @@
   "ext_reason_unknown": "插件不可用",
   "point_adopt": "从插件接管了 {channel}",
   "point_sync": "从插件同步了 {channel}",
-  "point_detach": "将 {channel} 转为手动托管"
+  "point_detach": "将 {channel} 转为手动托管",
+  "health_ok": "可用",
+  "health_not_logged_in": "未登录",
+  "health_failing": "异常",
+  "health_repairing": "修复中",
+  "native_channels_title": "原生登录渠道",
+  "native_channels_footer": "内置引擎在各台电脑上的原生登录状态。未登录原生账号的电脑仍可通过托管渠道继续使用该引擎。",
+  "not_logged_in_managed_hint": "仍可通过托管渠道继续使用该引擎"
 }

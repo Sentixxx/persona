@@ -33,8 +33,8 @@ func TestLauncherHealthDropsClaudeWhenDiscoveryNoLongerListsIt(t *testing.T) {
 	if len(f.checked) != 1 || f.checked[0] != "box/claude" {
 		t.Fatalf("probe calls: %v, want box/claude only", f.checked)
 	}
-	if r := healthState(s, "box", "claude"); !r.unusable() || r.Kind != errKindAuth {
-		t.Fatalf("installed Claude's real failure was lost: %+v", r)
+	if r := healthState(s, "box", "claude"); !r.unusableForDispatch() || r.failing() || r.State != healthNotLoggedIn || r.Kind != errKindNotLoggedIn {
+		t.Fatalf("installed Claude's native not-logged-in state was lost: %+v", r)
 	}
 }
 

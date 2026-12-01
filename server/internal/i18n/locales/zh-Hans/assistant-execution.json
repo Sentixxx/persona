@@ -6,6 +6,7 @@
   "reason_machine_unknown": "不认识电脑 {machine}。",
   "reason_runtime_not_ready": "{machine} 上还没装好「{runtime}」。",
   "reason_channel_not_ready": "{machine} 上没有「{runtime}」可用的这个登录或启动器。",
+  "reason_channel_not_logged_in": "{machine} 已安装「{runtime}」，但原生账号尚未登录。请在该电脑上本地登录，或改用托管渠道。",
   "reason_channel_out_of_scope": "渠道「{channel}」没有共享给 {machine}。",
   "reason_bridged_experimental": "通过渠道「{channel}」走的是兼容桥接（实验），可能有已知问题，不作为默认推荐。",
   "reason_bridge_warning": "兼容桥接提示：{warning}",
