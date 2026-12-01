@@ -87,7 +87,7 @@ func (msg relayMsg) rankIn(lead bool) int {
 // nobody waits on them.
 func (g superviseSignal) waitsOnDecision() bool {
 	switch g.Kind {
-	case sigStarted:
+	case sigStarted, sigAgentSendReplies:
 		return false
 	case sigReport:
 		return g.Report == upReportQuestion || g.Report == upReportBlocked
@@ -201,12 +201,31 @@ func (b *relayBook) recordMsgFailedLocked(to string, msg relayMsg, at time.Time)
 	per[relayMsgID(to, msg)] = at
 }
 
+// recordMsgBackoffLocked sets a custom retry backoff duration for msg in conversation to (b.mu held).
+func (b *relayBook) recordMsgBackoffLocked(to string, msg relayMsg, d time.Duration) {
+	if b.msgBackoff == nil {
+		b.msgBackoff = map[string]map[string]time.Duration{}
+	}
+	per := b.msgBackoff[to]
+	if per == nil {
+		per = map[string]time.Duration{}
+		b.msgBackoff[to] = per
+	}
+	per[relayMsgID(to, msg)] = d
+}
+
 // clearMsgFailedLocked removes msgID's per-message failure backoff from conversation to (b.mu held).
 func (b *relayBook) clearMsgFailedLocked(to, msgID string) {
 	if per := b.msgFailedAt[to]; per != nil {
 		delete(per, msgID)
 		if len(per) == 0 {
 			delete(b.msgFailedAt, to)
+		}
+	}
+	if per := b.msgBackoff[to]; per != nil {
+		delete(per, msgID)
+		if len(per) == 0 {
+			delete(b.msgBackoff, to)
 		}
 	}
 }
@@ -219,16 +238,20 @@ func (b *relayBook) msgBackoffLocked(to string, msg relayMsg, now time.Time) tim
 	if relayRetryGap <= 0 {
 		return 0
 	}
+	want := relayRetryGap
+	if d := b.msgBackoff[to][relayMsgID(to, msg)]; d > want {
+		want = d
+	}
 	if last, stuck := b.stuck[to]; stuck && msg == last {
 		if at, ok := b.failedAt[to]; ok && !at.IsZero() {
-			if gap := relayRetryGap - now.Sub(at); gap > 0 {
+			if gap := want - now.Sub(at); gap > 0 {
 				return gap
 			}
 			return 0
 		}
 	}
 	if at, ok := b.msgFailedAt[to][relayMsgID(to, msg)]; ok && !at.IsZero() {
-		if gap := relayRetryGap - now.Sub(at); gap > 0 {
+		if gap := want - now.Sub(at); gap > 0 {
 			return gap
 		}
 	}

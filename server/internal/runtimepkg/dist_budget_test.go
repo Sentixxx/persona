@@ -137,9 +137,10 @@ import (
 // 1,033 B of required runtime code on the current discovery/model-ID baseline (332,521 B -> 333,554 B).
 // Returning structured not_found / session_unreadable when Antigravity reload still fails before typing (#17176) adds 53 B (333,554 B -> 333,607 B).
 // Subsequent main runtime fixes (#18650, #18693) brought main to 333,826 B, and skipping automated injected prompts in runtime-sdk page(turns) adds 1,135 B (333,826 B -> 334,961 B).
+// Immediately recycling stalled Antigravity ACP processes on promptInactive, supporting PERSONA_AGY_PROMPT_INACTIVITY_MS (8m default), and making usageWindowsTtlMs configurable (15m default) bring the total to 335,094 B (#19541).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 334_961
+	const budget = 335_094
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

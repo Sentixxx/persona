@@ -49,6 +49,11 @@ func (c *codexConn) receive(m codexMessage) {
 		}
 		return
 	}
+	// Only server-initiated frames (notifications and approval/tool requests) count as turn activity;
+	// pure JSON-RPC replies (including watchdog thread/read and turn/interrupt responses) must not reset quiet().
+	if m.Method != "" && c.p != nil {
+		c.p.printed()
+	}
 	if c.onMessage != nil {
 		c.onMessage(m)
 		return
@@ -62,6 +67,9 @@ func (c *codexConn) receive(m codexMessage) {
 
 func (c *codexConn) notification(method string, params json.RawMessage) {
 	n, p := c.p.ownerOr(c.n), c.p
+	if p != nil {
+		p.printed()
+	}
 	var ev struct {
 		ThreadID string `json:"threadId"`
 		Settings struct {

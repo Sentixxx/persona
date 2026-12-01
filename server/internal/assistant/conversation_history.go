@@ -81,6 +81,22 @@ func liveHistoryRead(ctx context.Context) bool {
 	return v
 }
 
+type frozenSegmentReadKey struct{}
+
+type frozenSegmentSpec struct {
+	history string
+	end     int
+}
+
+func withFrozenSegmentRead(ctx context.Context, history string, end int) context.Context {
+	return context.WithValue(ctx, frozenSegmentReadKey{}, frozenSegmentSpec{history: history, end: end})
+}
+
+func frozenSegmentRead(ctx context.Context) (frozenSegmentSpec, bool) {
+	v, ok := ctx.Value(frozenSegmentReadKey{}).(frozenSegmentSpec)
+	return v, ok && v.history != "" && v.end > 0
+}
+
 func (s *Service) historyDB(ctx context.Context) conversationHistoryStore {
 	st := s.store()
 	if st == nil {
@@ -263,9 +279,22 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 		if c, ok := s.historySession(ctx, machine, p.SessionID); ok {
 			fresh = c.Rev > 0 && h.Revision == c.Rev && !s.historyDirty(searchKey{machine, p.SessionID})
 		}
-		if h.TailSeq != nil {
-			if out, ok := s.historyPage(ctx, st, h, p, fresh || offline, offline); ok {
-				if offline {
+		frozenCovered := false
+		pageHistory := h
+		if frozen, ok := frozenSegmentRead(ctx); ok && h.History == frozen.history && conversationlog.Covers(h.Coverage, 0, frozen.end) {
+			// Retired frozen segments are immutable within [1..frozen.end] under their verified
+			// generation: serve straight from Postgres even if post-freeze bytes moved c.Rev or
+			// marked durable history dirty, avoiding live multi-megabyte JSONL re-parses on the node.
+			fresh = true
+			frozenCovered = true
+			copied := *h
+			end := frozen.end
+			copied.TailSeq = &end
+			pageHistory = &copied
+		}
+		if pageHistory.TailSeq != nil {
+			if out, ok := s.historyPage(ctx, st, pageHistory, p, fresh || offline, offline && !frozenCovered); ok {
+				if offline && !frozenCovered {
 					out = partialHistoryPage(out)
 				}
 				return out, true, nil

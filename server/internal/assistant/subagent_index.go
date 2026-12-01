@@ -100,6 +100,28 @@ func (s *Service) ensureLegacySubagentsLoaded(ctx context.Context) {
 			todosOK = true
 		}
 	}
+	treeOK := true
+	if st := s.sessionTreeStore(); st != nil {
+		if nodes, err := st.SessionTreeListAll(ctx, 2000); err != nil {
+			s.logf("subagent index: load session tree nodes: %v", err)
+			treeOK = false
+		} else {
+			for _, n := range nodes {
+				if n.ParentSessionID == "" || n.MachineID == "" || n.SessionID == "" {
+					continue
+				}
+				link := subagentLink{
+					ParentMachine: n.ParentMachineID,
+					ParentSession: n.ParentSessionID,
+					Origin:        proto.SubagentOriginSpawned,
+				}
+				legacy = append(legacy, legacySubagent{n.MachineID, n.SessionID, link})
+				if n.ResumeHandle != "" && n.ResumeHandle != n.SessionID {
+					legacy = append(legacy, legacySubagent{n.MachineID, n.ResumeHandle, link})
+				}
+			}
+		}
+	}
 	f.subagentsMu.Lock()
 	for _, item := range legacy {
 		key := [2]string{item.machine, item.session}
@@ -110,7 +132,7 @@ func (s *Service) ensureLegacySubagentsLoaded(ctx context.Context) {
 		}
 		s.putSubagentLinkLocked(item.machine, item.session, item.link)
 	}
-	if todosOK {
+	if todosOK && treeOK {
 		f.subagentsLegacyLoaded = true
 	}
 	f.subagentsMu.Unlock()

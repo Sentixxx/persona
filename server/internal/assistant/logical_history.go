@@ -24,6 +24,24 @@ func visibleSegments(c *db.LogicalConversation) []conversationlog.Segment {
 	return out
 }
 
+// observeReadSource records a segment's observed source history generation on the read path.
+// It skips the DB round-trip when the segment already recorded this generation and treats a
+// transient ErrConversationSwitchBusy as non-fatal because checkLogicalRead still validates the
+// logical snapshot before returning any data.
+func observeReadSource(ctx context.Context, st logicalConversationStore, seg conversationlog.Segment, history string) error {
+	if history == "" {
+		return logicalRefusal(ctx, "missing_generation")
+	}
+	if seg.SourceHistory == history {
+		return nil
+	}
+	err := st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, history)
+	if errors.Is(err, db.ErrConversationSwitchBusy) {
+		return nil
+	}
+	return err
+}
+
 func (s *Service) physicalHistoryCall(ctx context.Context, machine, method string, p any, out any) error {
 	ctx = context.WithValue(ctx, logicalSourceKey{}, true)
 	raw, err := json.Marshal(p)
@@ -130,10 +148,7 @@ func (s *Service) logicalFullItem(ctx context.Context, c *db.LogicalConversation
 		if err := s.physicalHistoryCall(ctx, seg.MachineID, DeviceSessionItems, map[string]any{"session_id": seg.SessionID, "limit": 1, "lazy_images": true, "strict_read": p.Strict}, &tail); err != nil {
 			return err
 		}
-		if tail.History == "" {
-			return logicalRefusal(ctx, "missing_generation")
-		}
-		if err := st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, tail.History); err != nil {
+		if err := observeReadSource(ctx, st, seg, tail.History); err != nil {
 			return err
 		}
 		return s.checkLogicalRead(ctx, st, c)
@@ -271,6 +286,9 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		segCtx := ctx
 		if seg.FrozenEnd != nil {
 			segCtx = withoutLiveHistoryRead(ctx) // retired frozen segments cannot receive new sends; durable history stays authoritative
+			if seg.State == "retired" && seg.SourceHistory != "" {
+				segCtx = withFrozenSegmentRead(segCtx, seg.SourceHistory, *seg.FrozenEnd)
+			}
 		}
 		var source historyPage
 		if err := s.physicalHistoryCall(segCtx, seg.MachineID, DeviceSessionItems, params, &source); err != nil {
@@ -306,7 +324,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			}
 			return page, logicalRefusal(ctx, "missing_generation")
 		}
-		if err := st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, source.History); err != nil {
+		if err := observeReadSource(ctx, st, seg, source.History); err != nil {
 			return page, err
 		}
 		strictQueried++
@@ -500,8 +518,12 @@ func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationS
 			// Scope excerpts as well as positions. The final visible input can have a reply in the private tail.
 			params["before_seq"] = *seg.FrozenEnd + 1
 		}
+		segCtx := ctx
+		if seg.FrozenEnd != nil {
+			segCtx = withoutLiveHistoryRead(ctx)
+		}
 		var source proto.UserInputIndex
-		if err := s.physicalHistoryCall(ctx, seg.MachineID, DeviceSessionItems, params, &source); err != nil {
+		if err := s.physicalHistoryCall(segCtx, seg.MachineID, DeviceSessionItems, params, &source); err != nil {
 			if isMissingTranscriptErr(err) && s.isZeroTurnPreparedSegment(ctx, c, seg) {
 				continue
 			}
@@ -511,7 +533,7 @@ func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationS
 			return nil, errors.New("incomplete source input positions")
 		}
 		if source.History != "" {
-			if err := st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, source.History); err != nil {
+			if err := observeReadSource(ctx, st, seg, source.History); err != nil {
 				return nil, err
 			}
 		}

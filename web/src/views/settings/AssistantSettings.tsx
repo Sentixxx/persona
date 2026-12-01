@@ -42,6 +42,7 @@ import { MemoryDialog, MemoryRow } from "./AssistantMemory";
 import { PersonaAvatar, usePersona } from "../assistant/Persona";
 import { TaskTrust } from "./TaskTrust";
 import { CacheKeepaliveSettings, type CacheKeepaliveState } from "./CacheKeepaliveSettings";
+import { ContextDirFilterSettings } from "./ContextDirFilterSettings";
 import { TriageSettings } from "./TriageSettings";
 import { PageBoundary } from "../PageBoundary";
 
@@ -787,6 +788,8 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
             <Switch on={info?.main_background_folded ?? true} onChange={(v) => void setFolded(v)} disabled={!info || foldBusy} label={t("settings-assistantsettings.background_folded")} />
           </Row>
         </Group>
+
+        <ContextDirFilterSettings manager={manager} />
       </SettingsChapter>
 
       {/* ── L2 · 安全：权限与对外授权 ──────────────────────────────────── */}

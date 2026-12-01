@@ -441,6 +441,7 @@ func (s *Service) ProfileChanged(context.Context) {
 	s.prefs.mu.Lock()
 	s.prefs.at = time.Time{}
 	s.prefs.mu.Unlock()
+	s.invalidateContextDirFilter()
 	s.invalidateLauncherListCache("")
 	// A manager.json pin may have changed the supervision interval even though the saved settings did not.
 	s.rescheduleSupervision()
@@ -494,10 +495,14 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 	working []prompts.SnapshotAgent) {
 	now := time.Now()
 	lang := s.lang(ctx)
+	loc := s.location(ctx)
 	for _, m := range devices {
 		list, off, _ := s.sessionsMuted(ctx, m.ID)
 		for _, c := range list {
 			if c.Assistant || c.HiddenByDirectory() || c.FoldedUnder() != "" || c.IsSubagent || c.IsCodexSubagent() {
+				continue
+			}
+			if s.excludedByContextDirFilterOn(ctx, m.ID, m.Home, m.HomeReal, c) {
 				continue
 			}
 			c.State = c.FoldedState()
@@ -514,6 +519,8 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 				a.Line = c.TurnError // why it is the owner's: no output, or Persona's Stop (#10187)
 			} else if upstreamRow(c) {
 				a.Line = s.upstreamSnapshotLine(lang, m.ID, c) // persistent upstream 5xx / pool outage (#13372)
+			} else if a.Line == "" && (strings.TrimSpace(c.TurnError) != "" || strings.TrimSpace(c.TurnErrorKind) != "") {
+				a.Line = turnErrorSnapshotLine(c, loc)
 			}
 			a.Line = clip(oneLine(a.Line), 160)
 			// An unread one stopped on the user's decision keeps its row among the unread (#16606).
@@ -543,6 +550,22 @@ func (s *Service) snapshotAgents(ctx context.Context, devices []Device, web stri
 		}
 	}
 	return needs, unread, awaiting, waiting, done, muted, working
+}
+
+// turnErrorSnapshotLine summarizes a top-level session's TurnError / TurnErrorKind / TurnErrorResetsAt
+// when no triage work line is present yet, so agy/provider errors and 429 limits surface in snapshotAgents.
+func turnErrorSnapshotLine(c proto.Session, loc *time.Location) string {
+	line := strings.TrimSpace(c.TurnError)
+	if line == "" {
+		line = strings.TrimSpace(c.TurnErrorKind)
+	}
+	if c.TurnErrorKind == proto.TurnErrorUsageLimit && c.TurnErrorResetsAt != nil && !c.TurnErrorResetsAt.IsZero() {
+		reset := c.TurnErrorResetsAt.In(loc).Format("15:04")
+		if !strings.Contains(line, reset) {
+			line = strings.TrimSpace(line + " (resets " + reset + ")")
+		}
+	}
+	return line
 }
 
 // runningWorkflows are c's background workflow runs still running, as the snapshot tells them (#2935).

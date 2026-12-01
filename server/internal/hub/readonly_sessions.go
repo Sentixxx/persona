@@ -58,6 +58,7 @@ var readOnlyAllowedRoutes = map[string]bool{
 	"GET /api/v1/assistant/capabilities":    true,
 	"GET /api/v1/assistant/availability":    true,
 	"GET /api/v1/assistant/attention":       true,
+	"GET /api/v1/assistant/context-filter":  true,
 	"GET /api/v1/assistant/directions/tree": true,
 	"GET /api/v1/assistant/directions/{id}": true,
 	"GET /api/v1/assistant/leaders":         true,

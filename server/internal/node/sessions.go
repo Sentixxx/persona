@@ -376,6 +376,27 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 					if s.UpdatedAt.IsZero() && !runtimeRow.UpdatedAt.IsZero() {
 						s.UpdatedAt = runtimeRow.UpdatedAt
 					}
+					if s.Status != proto.StatusWorking {
+						if s.TurnError == "" {
+							s.TurnError = runtimeRow.TurnError
+						}
+						if s.TurnErrorKind == "" {
+							s.TurnErrorKind = runtimeRow.TurnErrorKind
+						}
+						if s.TurnErrorCode == "" {
+							s.TurnErrorCode = runtimeRow.TurnErrorCode
+						}
+						if s.TurnErrorResetsAt == nil && runtimeRow.TurnErrorResetsAt != nil {
+							resetsAt := *runtimeRow.TurnErrorResetsAt
+							s.TurnErrorResetsAt = &resetsAt
+						}
+						if !s.TurnErrorAfterWork {
+							s.TurnErrorAfterWork = runtimeRow.TurnErrorAfterWork
+						}
+						if !s.TurnErrorResumes {
+							s.TurnErrorResumes = runtimeRow.TurnErrorResumes
+						}
+					}
 					// The companion has already applied the native rewind cut.
 					agyBackgroundTasks{running: runtimeRow.Background, ended: runtimeRow.BackgroundEnded()}.apply(&s)
 					n.agyRuntimeTaskLogs(&s, agyConversations[id])

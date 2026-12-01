@@ -156,3 +156,19 @@ test('T5 stale ghost background task from before this turn never pauses (mutatio
   const blocked = fixture({ options: { blocked: true } })
   assert.equal(isWaitingOnlyOnBackground(blocked.rawId, blocked.turn, blocked.exported, blocked.options), false)
 })
+
+test('promptInactivityMs reads PERSONA_AGY_PROMPT_INACTIVITY_MS and an explicit option overrides it', () => {
+  const saved = process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS
+  try {
+    process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS = '1234'
+    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 1234)
+    assert.equal(new AgyAcpClient({ bin: 'agy', promptInactivityMs: 5 }).promptInactivityMs, 5)
+    process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS = 'nope'
+    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 8 * 60_000)
+    delete process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS
+    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 8 * 60_000)
+  } finally {
+    if (saved === undefined) delete process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS
+    else process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS = saved
+  }
+})
