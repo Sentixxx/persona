@@ -142,6 +142,52 @@ class TestFlightActionTests(unittest.TestCase):
                 self.invoke(home, "uploaded", visible=False)
             self.assertEqual(json.loads((Path(home) / "testflight-checkpoint.json").read_text())["phase"], "uploaded")
 
+    def test_discard_generated_project_rejects_broken_symlinks_and_extra_dirs(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            project = root / "apple/Persona.xcodeproj"
+            for relative in (
+                "project.pbxproj", "project.xcworkspace/contents.xcworkspacedata",
+                "xcshareddata/xcschemes/Persona.xcscheme", "xcshareddata/xcschemes/PersonaVision.xcscheme",
+                "xcshareddata/xcschemes/PersonaWatch.xcscheme",
+            ):
+                (project / relative).parent.mkdir(parents=True, exist_ok=True)
+                (project / relative).write_text("generated: " + relative)
+            dangling = project / "dangling-link"
+            dangling.symlink_to(root / "does-not-exist")
+            self.assertFalse(action.discard_generated_project(root, ["apple/Persona.xcodeproj/dangling-link"]))
+            self.assertTrue(project.exists())
+            self.assertTrue(dangling.is_symlink())
+            dangling.unlink()
+
+            extra_dir = project / "xcuserdata"
+            extra_dir.mkdir()
+            self.assertFalse(action.discard_generated_project(root, ["apple/Persona.xcodeproj/project.pbxproj"]))
+            self.assertTrue(extra_dir.is_dir())
+
+    def test_complete_checkpoint_skips_wait_and_asc_queries(self):
+        with tempfile.TemporaryDirectory() as home:
+            state = Path(home) / "testflight-checkpoint.json"
+            state.write_text(json.dumps({"commit": "a" * 40, "build": "100", "phase": "complete"}))
+            asc = types.SimpleNamespace(
+                build_by_version=lambda number: (_ for _ in ()).throw(AssertionError("unexpected ASC query")),
+            )
+            argv = [str(PATH), "--repo", home, "--worktree", home + "/worktree", "--state-dir", home, "--commit", "a" * 40]
+            with patch.dict(os.environ, PERSONA_OPERATION_RELEASE_LOCKED="1"), patch.object(sys, "argv", argv), \
+                    patch.object(action, "prepare") as prepare, patch.object(action, "run") as run, \
+                    patch.object(action.subprocess, "call") as upload, patch.dict(sys.modules, asc_testflight=asc):
+                self.assertEqual(action.main(), 0)
+                prepare.assert_called_once()
+                run.assert_not_called()
+                upload.assert_not_called()
+
+    def test_empty_operation_locks_env_wraps_cleanly(self):
+        argv = [str(PATH), "--repo", "/repo", "--worktree", "/worktree", "--state-dir", "/state", "--commit", "a" * 40]
+        with patch.dict(os.environ, PERSONA_OPERATION_LOCKS="", clear=True), \
+                patch.object(sys, "argv", argv), patch.object(action.subprocess, "call", return_value=0) as wrapper:
+            self.assertEqual(action.main(), 0)
+            wrapper.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,18 +27,33 @@ def discard_generated_project(worktree, unexpected):
     prefix = "apple/Persona.xcodeproj/"
     if any(not path.startswith(prefix) for path in unexpected):
         return False
+    apple = worktree / "apple"
     project = worktree / prefix.removesuffix("/")
-    generated = {path.relative_to(project).as_posix(): path for path in project.rglob("*") if path.is_file()}
+    if apple.is_symlink() or project.is_symlink() or not project.is_dir():
+        return False
     expected = {
         "project.pbxproj", "project.xcworkspace/contents.xcworkspacedata",
         "xcshareddata/xcschemes/Persona.xcscheme", "xcshareddata/xcschemes/PersonaVision.xcscheme",
         "xcshareddata/xcschemes/PersonaWatch.xcscheme",
     }
-    if set(generated) != expected or project.is_symlink():
-        return False
-    if any(path.is_symlink() or not path.is_file() for path in generated.values()):
-        return False
-    if any(parent.is_symlink() for path in generated.values() for parent in path.parents if path != worktree):
+    expected_dirs = {
+        "project.xcworkspace", "xcshareddata", "xcshareddata/xcschemes",
+    }
+    generated = set()
+    for path in project.rglob("*"):
+        if path.is_symlink():
+            return False
+        rel = path.relative_to(project).as_posix()
+        if path.is_dir():
+            if rel not in expected_dirs:
+                return False
+            continue
+        if not path.is_file():
+            return False
+        if any(parent.is_symlink() for parent in path.parents if worktree in parent.parents):
+            return False
+        generated.add(rel)
+    if generated != expected:
         return False
     # release.sh regenerates the project from this exact tag. Never trust pre-existing content as source.
     shutil.rmtree(project)
@@ -77,7 +92,10 @@ def main():
     parser.add_argument("--commit", required=True)
     args = parser.parse_args()
     # The outer operation lock is intentionally retained until wait + membership verification finish.
-    locks = json.loads(os.environ.get("PERSONA_OPERATION_LOCKS", "{}"))
+    raw_locks = os.environ.get("PERSONA_OPERATION_LOCKS", "").strip()
+    locks = json.loads(raw_locks) if raw_locks else {}
+    if not isinstance(locks, dict):
+        locks = {}
     if os.environ.get("PERSONA_OPERATION_RELEASE_LOCKED") != "1" and not locks.get("release"):
         lock = Path(__file__).with_name("operation_lock.py")
         return subprocess.call([sys.executable, str(lock), "release", "--", sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
@@ -85,6 +103,9 @@ def main():
     args.state_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = args.state_dir / "testflight-checkpoint.json"
     state = json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
+    if state.get("commit") == args.commit and state.get("phase") == "complete":
+        print("Already published TestFlight commit=" + args.commit + " build=" + str(state.get("build", "")), flush=True)
+        return 0
     sys.path.insert(0, str(args.worktree / "scripts/release"))
     import asc_testflight as asc
     if state.get("commit") != args.commit:
