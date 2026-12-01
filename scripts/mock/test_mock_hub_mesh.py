@@ -18,7 +18,7 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import uuid
 
 MOCK = Path(__file__).with_name("mock_hub.py")
@@ -353,6 +353,77 @@ class ConfigErrorTests(unittest.TestCase):
         run = subprocess.run([sys.executable, "-I", str(MOCK)], env=env, capture_output=True, text=True, timeout=30)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("MOCK_MACHINE_OWNER", run.stderr)
+
+
+class MemberForwardTests(unittest.TestCase):
+    """Member mock relays HTTP and WebSocket to center even while center rejects direct client access (#19592)."""
+
+    @classmethod
+    def setUpClass(cls):
+        c_port, m_port = free_ports(2)
+        cls.center = Mock(c_port, MOCK_HUB_ID="hub-center", MOCK_HUB_NAME="中心", MOCK_MESH_CENTER="hub-center",
+                          MOCK_PAIR_TOKEN="jp_pair_via_test",
+                          MOCK_MESH_PEERS=json.dumps([{"hub_id": "hub-member", "name": "成员",
+                                                       "endpoints": [f"http://{LOOPBACK}:{m_port}"]}]))
+        cls.member = Mock(m_port, MOCK_HUB_ID="hub-member", MOCK_HUB_NAME="成员", MOCK_MESH_CENTER="hub-center",
+                          MOCK_MESH_FORWARD=f"http://{LOOPBACK}:{c_port}",
+                          MOCK_MESH_PEERS=json.dumps([{"hub_id": "hub-center", "name": "中心", "center": True,
+                                                       "endpoints": [f"http://{LOOPBACK}:{c_port}"]}]))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.member.stop()
+        cls.center.stop()
+
+    def test_member_health_and_forwarding_while_center_is_down(self):
+        center_health = self.center.get("/api/v1/health")
+        self.assertEqual(center_health["hub_id"], "hub-center")
+        self.assertNotIn("center", center_health)
+        member_health = self.member.get("/api/v1/health")
+        self.assertEqual(member_health["hub_id"], "hub-member")
+        self.assertEqual(member_health["center"], {"hub_id": "hub-center"})
+
+        self.center.get("/mock/down?s=60")
+        try:
+            with self.assertRaises((URLError, OSError)):
+                self.center.get("/api/v1/health")
+            # Member answers its own health and relays token exchange + authenticated WS to center.
+            self.assertEqual(self.member.get("/api/v1/health")["center"], {"hub_id": "hub-center"})
+            req = Request(self.member.base + "/api/v1/auth/tokens",
+                          data=json.dumps({"name": "Phone", "kind": "phone"}).encode(),
+                          headers={"Authorization": "Bearer jp_pair_via_test", "Content-Type": "application/json"},
+                          method="POST")
+            with urlopen(req, timeout=5) as resp:
+                traded = json.load(resp)
+            self.assertEqual(traded["role"], "full")
+            self.assertTrue(traded["token"].startswith("jd_mock_"))
+            # Forwarded WS reaches center and returns center's hello with mesh.hubs.
+            sock = socket.create_connection((LOOPBACK, self.member.port), timeout=5)
+            key = base64.b64encode(os.urandom(16)).decode()
+            sock.sendall((f"GET /api/v1/ws HTTP/1.1\r\nHost: {LOOPBACK}:{self.member.port}\r\n"
+                          f"Authorization: Bearer {traded['token']}\r\nUpgrade: websocket\r\n"
+                          f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            f = sock.makefile("rb")
+            try:
+                self.assertIn(b" 101 ", f.readline())
+                while f.readline() not in (b"\r\n", b""):
+                    pass
+                head = f.read(2)
+                length = head[1] & 0x7F
+                if length == 126:
+                    length = int.from_bytes(f.read(2), "big")
+                elif length == 127:
+                    length = int.from_bytes(f.read(8), "big")
+                hello = json.loads(f.read(length))
+            finally:
+                f.close()
+                sock.close()
+            self.assertEqual(hello["type"], "hello")
+            self.assertEqual(hello["hub_id"], "hub-center")
+            self.assertEqual([h["hub_id"] for h in hello["mesh"]["hubs"]], ["hub-center", "hub-member"])
+            self.assertIs(hello["mesh"]["hubs"][0]["center"], True)
+        finally:
+            self.center.get("/mock/down?s=0")
 
 
 if __name__ == "__main__":
