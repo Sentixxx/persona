@@ -36,11 +36,11 @@ func (s *Service) closeoutBrief(ctx context.Context, machine string, afterDelive
 }
 
 // withCloseoutBrief is prompt followed by the closeout's form, or prompt as it is while the switches are off.
+//
+// The result is the Agent's initial brief: a long prompt is cut at assistant.agent_brief_runes with its full text kept
+// behind show_event, and the closeout form, its protocol tail, always goes whole (agent_events.go spillBrief).
 func (s *Service) withCloseoutBrief(ctx context.Context, machine, prompt string, afterDelivery bool) string {
-	if brief := s.closeoutBrief(ctx, machine, afterDelivery); brief != "" {
-		return prompt + "\n\n" + brief
-	}
-	return prompt
+	return s.spillBrief(ctx, prompt, s.closeoutBrief(ctx, machine, afterDelivery))
 }
 
 // closeoutStart answers a node whose agent's session is starting: the form as starting context, or none. Never for a

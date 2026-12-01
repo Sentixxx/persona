@@ -256,6 +256,13 @@ type Settings struct {
 	// review still goes to the main conversation (#3128, supervise_sample.go); the rest the judge closes. nil is 100:
 	// every finished task waits for task_review, as before.
 	ReviewSamplePercent *int `json:"review_sample_percent,omitempty"`
+	// AgentEventRunes, AgentBriefRunes: how long (in runes) a machine event, and an initial task brief, an Agent gets may
+	// be before the rest is spilled behind show_event (agent_events.go); nil is 700 and 6000, held to 200–20000 and
+	// 1000–50000. AgentEventBatchMax: the most queued events one batch carries to an Agent at its idle; nil is 20, held
+	// to 1–50 (docs/assistant/agent-work.md, "Agent event delivery").
+	AgentEventRunes    *int `json:"agent_event_runes,omitempty"`
+	AgentBriefRunes    *int `json:"agent_brief_runes,omitempty"`
+	AgentEventBatchMax *int `json:"agent_event_batch_max,omitempty"`
 	// DispatchPolicy is the optional organization policy restricting which conversation classes may hand out work or
 	// relay to the main or a leader conversation (dispatch_policy.go). nil or expired: every conversation behaves as
 	// without it.

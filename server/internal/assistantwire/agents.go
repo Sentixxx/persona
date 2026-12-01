@@ -235,14 +235,16 @@ const WorkCardTool = "persona_triage"
 // command line of the Claude Agents it starts (--allowedTools), the Paseo bridge for the Agents it creates
 // (integrations/paseo/lib/map.js OWN_TOOLS). Not the phone's tools, the connectors' or dispatch_start / dispatch_read:
 // they act outside Persona, or start and read an Agent on another computer, and still ask.
-var AgentOwnTools = []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review"}
+var AgentOwnTools = []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review",
+	"show_event"}
 
 // AgentToolNames are the manager's tools of the agents (not the assistant's conversations), its agentToolNames:
-// reporting to the supervisor and the to-do it works on (decisions, thread, repositories and their links). Each acts
+// reporting to the supervisor, the to-do it works on (decisions, thread, repositories and their links) and reading back
+// an event Persona shortened before it reached the agent (show_event). Each acts
 // for the agent calling it, so the node names the session of the caller's pane for every one of them (node
 // callerTools). One list for both sides: a tool added here cannot reach the hub without its caller (#9089).
 var AgentToolNames = []string{"report_to_supervisor", "tree_spawn", "tree_report", "todo_decisions", "todo_decision_add", "todo_bind_thread",
-	"todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add"}
+	"todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", "show_event"}
 
 const (
 	// MethodAgentStartParams: AgentStartParams → {params}: an Agent the app starts (POST /api/v1/sessions), with what
@@ -328,6 +330,12 @@ var agentRoutes = []string{
 	"POST /api/v1/tabs/autoname",
 	"POST /api/v1/sessions/{mid}/{sid}/review",
 	"GET /api/v1/sessions/{mid}/{sid}/review",
+	RouteAgentEvent,
 }
+
+// RouteAgentEvent is an event Persona spilled or queued for an Agent, read in full by its owner (`personad agent
+// event`, docs/assistant/agent-work.md "Agent event delivery"): {"id","machine_id","session_id","source","created_at",
+// "queued","delivered_at","text"}; 404 for an unknown id.
+const RouteAgentEvent = "GET /api/v1/agents/events/{id}"
 
 func init() { Routes = append(Routes, agentRoutes...) }

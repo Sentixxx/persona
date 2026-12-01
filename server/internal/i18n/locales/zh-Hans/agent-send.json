@@ -1,5 +1,5 @@
 {
-  "usage": "用法：\n  {command} send --hub <地址> --token-file <文件> --message-file <文件或 -> [--request-id <UUID>] [--hold] [--timeout 30s] [--json] <电脑 ID> <会话 ID>\n  {command} receipt --hub <地址> --token-file <文件> [--wait] [--timeout 30s] [--json] <请求 ID>",
+  "usage": "用法：\n  {command} send --hub <地址> --token-file <文件> --message-file <文件或 -> [--request-id <UUID>] [--hold] [--timeout 30s] [--json] <电脑 ID> <会话 ID>\n  {command} receipt --hub <地址> --token-file <文件> [--wait] [--timeout 30s] [--json] <请求 ID>\n  {command} event --hub <地址> --token-file <文件> [--timeout 30s] [--json] <事件 ID>",
   "invalid_target": "请提供有效的电脑 ID 和会话 ID。",
   "invalid_id": "请使用 UUID 作为请求 ID。",
   "invalid_hub": "请将 --hub 设为 HTTPS 地址或本地 HTTP 地址，且不含凭据、查询参数或片段。",
@@ -25,5 +25,7 @@
   "invalid_hold": "请明确指定 Agent 电脑离线时是否暂存这条消息。",
   "target_required": "Hub 无法确认所选电脑和会话对应一个已有的 Agent。",
   "target_unsupported": "此 Hub 不支持从终端验证并向 Agent 发送消息。请先更新。",
-  "invalid_text": "请提供不超过 64 KiB 的非空文本和离线暂存选项。"
+  "invalid_text": "请提供不超过 64 KiB 的非空文本和离线暂存选项。",
+  "invalid_event_id": "事件 id 是截断行里的那个，例如 ev_3f2a…。",
+  "event_not_found": "此 hub 上没有事件 {id}。"
 }

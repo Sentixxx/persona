@@ -529,6 +529,25 @@ func (s *Service) allOwnSettings() []ownSetting {
 			Value: "a whole number, 0–100"},
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.reviewSamplePercent(ctx)), nil },
 			set: s.setReviewSamplePercent},
+		{Setting: Setting{Key: agentEventRunesKey, Title: "Longest event text an Agent gets", Actions: getSet,
+			About: "700 (the default): a machine event (a worker's report, a reminder, an Inbox follow-up, a stall nudge) longer than " +
+				"this many characters reaches an Agent as a preview ending on a show_event pointer; the full text stays readable. " +
+				"Applies to the next event",
+			Value: "a whole number, 200–20000"},
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.agentEventLimits(ctx).event), nil },
+			set: s.agentEventLimitSetter(agentEventRunesKey)},
+		{Setting: Setting{Key: agentBriefRunesKey, Title: "Longest initial task brief an Agent gets", Actions: getSet,
+			About: "6000 (the default): a task brief longer than this many characters starts its Agent with a preview and a " +
+				"show_event pointer; the closeout form after it always goes whole. Applies to the next start",
+			Value: "a whole number, 1000–50000"},
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.agentEventLimits(ctx).brief), nil },
+			set: s.agentEventLimitSetter(agentBriefRunesKey)},
+		{Setting: Setting{Key: agentEventBatchMaxKey, Title: "Most events in one batch to an Agent", Actions: getSet,
+			About: "20 (the default): machine events held while an Agent was busy go to it at its next idle in batches of at " +
+				"most this many; the rest follow in the next batch. Applies to the next batch",
+			Value: "a whole number, 1–50"},
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.agentEventLimits(ctx).batch), nil },
+			set: s.agentEventLimitSetter(agentEventBatchMaxKey)},
 		{Setting: Setting{Key: "assistant.leaders", Title: "Leader conversations", Actions: getSet,
 			About: "empty (the default): ordinary conversations use main for supervision. A direction lead supervises the tasks it " +
 				"plans or starts, and Agents explicitly assigned to it: ordinary signals, question cards, failed starts, retries, " +
@@ -1159,7 +1178,7 @@ var settingTitles = map[string]string{modulesKey: "title_modules", standingAutho
 	"assistant.start_requested_tasks":     "title_start_requested_tasks", "assistant.launcher": "title_launcher", "assistant.limit_fallbacks": "title_limit_fallbacks", "assistant.rulebooks": "title_rulebooks",
 	"assistant.machine_fallbacks": "title_machine_fallbacks", "assistant.machine_fallback_minutes": "title_machine_fallback_minutes",
 	"assistant.recording_days": "title_recording_days", "assistant.recording_audio_days": "title_recording_audio_days", "assistant.recording_text_days": "title_recording_text_days", "assistant.delivery_gate": "title_delivery_gate", "assistant.done_needs_delivery": "title_done_needs_delivery",
-	"assistant.review_sample_percent": "title_review_sample_percent", "assistant.leaders": "title_leaders", "assistant.briefing_waits": "title_briefing_waits", "assistant.background_supervisor_keeps_context": "title_background_supervisor_keeps_context", "assistant.chat_reply_relay": "title_chat_reply_relay", chatReplyMutedChatsKey: "title_chat_reply_relay_muted_chats",
+	"assistant.review_sample_percent": "title_review_sample_percent", agentEventRunesKey: "title_agent_event_runes", agentBriefRunesKey: "title_agent_brief_runes", agentEventBatchMaxKey: "title_agent_event_batch_max", "assistant.leaders": "title_leaders", "assistant.briefing_waits": "title_briefing_waits", "assistant.background_supervisor_keeps_context": "title_background_supervisor_keeps_context", "assistant.chat_reply_relay": "title_chat_reply_relay", chatReplyMutedChatsKey: "title_chat_reply_relay_muted_chats",
 	"assistant.interject_background": "title_interject_background", "assistant.claude_interactive": "title_claude_interactive", "assistant.agent_tasks": "title_agent_tasks", "assistant.task_lessons": "title_task_lessons", "assistant.memory_dreaming": "title_memory_dreaming", "assistant.close_ended_terminals": "title_close_ended_terminals", "assistant.inbox_signals": "title_inbox_signals", "assistant.auto_supervision_messages": "title_auto_supervision_messages", "assistant.auto_supervision_mode": "title_auto_supervision_mode", "inbox.todo_forward.enabled": "title_inbox_todo_forward", "assistant.pr_events_route_to_agent": "title_pr_events_route_to_agent", "assistant.main_supervises_own_tasks": "title_main_supervises_own_tasks", "assistant.supervision_batch_minutes": "title_supervision_batch_minutes", modelProfileBindingsKey: "title_model_bindings", "model_profiles.tiers": "title_model_tiers",
 	supervisionTriageSettingKey:               "title_supervision_triage",
 	"assistant.load_all_tools":                "title_load_all_tools",

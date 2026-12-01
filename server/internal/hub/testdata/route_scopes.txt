@@ -165,6 +165,7 @@ agents.read          GET /api/v1/agents
 agents.read          GET /api/v1/agents/accounts/{source}/{accountId}/avatar
 -                    GET /api/v1/agents/botmux-owner-candidates
 -                    GET /api/v1/agents/display-settings
+-                    GET /api/v1/agents/events/{id}
 -                    GET /api/v1/agents/hidden
 -                    GET /api/v1/agents/highlights
 -                    GET /api/v1/agents/outbox

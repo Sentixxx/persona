@@ -1,0 +1,10 @@
+{
+  "not_kept": "この hub ではイベントを保存していません。",
+  "not_found": "その id のイベントはありません。",
+  "bad_limit": "{min} から {max} までの整数を選んでください。",
+  "limit_unchanged": "{setting} は変わっていません。",
+  "change_limit": "{setting}：{before} → {after}",
+  "limit_saved": "{setting} は次のイベントから {value} です。",
+  "lead_stalled_title": "作業を率いる Agent が止まっています",
+  "lead_stalled_body": "{agent} は約 {minutes} 分間進展がなく、リマインドしても変わりません。確認するか、停止してください。"
+}

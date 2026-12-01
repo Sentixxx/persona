@@ -127,7 +127,7 @@ func TestAgentAllowsOnlyItsOwnPersonaTools(t *testing.T) {
 	n, home := testNode(t)
 	n.dir, n.bin = personaDir(home), "/usr/local/bin/personad"
 	var want []string
-	for _, tool := range []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review"} {
+	for _, tool := range []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review", "show_event"} {
 		want = append(want, "mcp__persona__"+tool, "mcp__"+compat.MCPServer+"__"+tool)
 	}
 	got := strings.Split(n.agentAllowedTools(false), ",")

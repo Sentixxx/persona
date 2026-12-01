@@ -74,6 +74,7 @@ const (
 	cardPlanIrreversible   = "plan_irreversible"    // tasks_plan.go: a plan waits for Start: an irreversible step not agreed
 	cardAgentPlan          = "agent_plan"           // an Agent's plan approval card
 	cardTaskFailed         = "task_failed"          // supervise_events.go notifyTaskFailed
+	cardLeadStalled        = "lead_stalled"         // lead_stall.go notifyLeadStalled: a task leader still stuck after its nudge
 	cardAgentPermission    = "agent_permission"     // an Agent's tool approval
 	cardAgentQuestion      = "agent_question"       // an Agent's question or screen dialog
 	cardAgentReply         = "agent_reply"          // agents_reply.go: an Agent still waits for an answer
@@ -184,6 +185,7 @@ var cardCategories = map[string]int{
 	cardPlanWaiting:        cardCatNone, // a plan's start: the supervisor's (the owner asked for the work)
 	cardAgentPlan:          cardCatNone, // an Agent's plan: its supervisor approves it
 	cardTaskFailed:         cardCatNone, // a failed start: the supervisor retries or reports it
+	cardLeadStalled:        cardCatNone, // a stuck task leader after its nudge: the platform's escalation, not one of the six
 	cardAgentPermission:    cardCatNone, // an Agent's tool approval: its supervisor's
 	cardAgentQuestion:      cardCatNone, // an Agent's question: its supervisor answers
 	cardAgentReply:         cardCatNone, // an Agent waiting for an answer: its supervisor's

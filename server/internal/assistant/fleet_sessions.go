@@ -301,6 +301,7 @@ func (s *Service) sessionsChanged(machine string) {
 	list := s.publishList(machine)
 	s.syncScreenInteractions(machine, list)
 	s.syncPlanInteractions(machine)
+	s.agentEventsSessionsChanged(machine, list) // queued machine events for Agents that went idle (agent_events.go)
 }
 
 // publishSessions tells the hub the machine's session list as the apps get it now.
