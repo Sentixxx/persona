@@ -41,11 +41,16 @@ export function mediaGuardPath() {
   // The active-version lease keeps this running generation present; choosing current once here could go stale later.
   return SOURCE_MEDIA_GUARD
 }
-export function mcpServers(bin, pid, assistant, a2aToken) {
+export function mcpServers(bin, pid, assistant, a2aToken, guest = false) {
   const env = []
-  for (const [name, value] of [['PERSONA_SESSION_ID', pid], ...(assistant ? [['PERSONA_ASSISTANT', '1']] : [])]) {
+  for (const [name, value] of [
+    ['PERSONA_SESSION_ID', pid],
+    ...(assistant ? [['PERSONA_ASSISTANT', '1']] : []),
+    ...(guest ? [['PERSONA_GUEST', '1']] : []),
+  ]) {
     env.push({ name, value }, { name: legacyEnvName(name), value })
   }
+  if (guest) return [{ name: 'persona', command: bin, args: ['mcp'], env }]
   // Route regular Agent persona tools through the agent-mode proxy so agy's eager tool budget keeps core/leader
   // coordination tools declared while secondary tools stay reachable via persona_call (#7333, #15822).
   // Keep persona_a2a on its separate direct scoped server.

@@ -1653,6 +1653,83 @@ test('hello advertises inbox_policy only with assistant and attestOrigin calls s
   assert.equal(noAsstNode.hello.caps.inbox_policy, undefined)
 })
 
+test('hello advertises guest_isolation only with assistant and attestGuest calls session.attest_guest', async (t) => {
+  const n = await startFakeNode(t, { features: ['guest_isolation'] })
+  const rt = createRuntime(minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => {} }), {
+    runtime: 'agy', assistant: true, guestIsolation: true, socketPath: n.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => rt.stop())
+  await assert.rejects(
+    rt.attestGuest({ session_id: 's1', kind: 'meeting_room', tools: ['meeting_say'], guest_token: 'gtok-1', worker_pid: 42 }),
+    /not connected/,
+  )
+  await rt.start()
+  await n.ready
+  assert.equal(n.hello.caps.assistant, true)
+  assert.equal(n.hello.caps.guest_isolation, true)
+  await until('runtime received hello features', () => rt.nodeHas('guest_isolation'))
+
+  const res = await rt.attestGuest({ session_id: 's1', kind: 'meeting_room', tools: ['meeting_say', 'meeting_skip'], guest_token: 'gtok-1', worker_pid: 42 })
+  assert.deepEqual(res, { ok: true })
+  assert.deepEqual(n.guestAttestations, [{ session_id: 's1', kind: 'meeting_room', tools: ['meeting_say', 'meeting_skip'], guest_token: 'gtok-1', worker_pid: 42 }])
+
+  for (const badReply of [{ ok: false }, {}, null]) {
+    n.attestGuest = () => badReply
+    await assert.rejects(
+      rt.attestGuest({ session_id: 's1', kind: 'meeting_room', tools: ['meeting_say'], guest_token: 'gtok-bad', worker_pid: 42 }),
+      (err) => err.code === 'guest_attestation_rejected',
+    )
+  }
+  n.attestGuest = () => ({ ok: true })
+
+  for (const bad of [
+    null,
+    { session_id: '', kind: 'meeting_room', tools: ['meeting_say'], guest_token: 'gtok-1', worker_pid: 42 },
+    { session_id: 's1', kind: '', tools: ['meeting_say'], guest_token: 'gtok-1', worker_pid: 42 },
+    { session_id: 's1', kind: 'meeting_room', tools: [], guest_token: 'gtok-1', worker_pid: 42 },
+    { session_id: 's1', kind: 'meeting_room', tools: [''], guest_token: 'gtok-1', worker_pid: 42 },
+    { session_id: 's1', kind: 'meeting_room', tools: ['meeting_say'], guest_token: '', worker_pid: 42 },
+    { session_id: 's1', kind: 'meeting_room', tools: ['meeting_say'], guest_token: 'gtok-1', worker_pid: 0 },
+  ]) {
+    await assert.rejects(rt.attestGuest(bad), TypeError)
+  }
+
+  let startSawReady = null
+  const holdNode = await startFakeNode(t, { features: ['guest_isolation'] })
+  const handshake = Promise.withResolvers()
+  const holdRt = createRuntime(minimal({
+    start: async () => {
+      startSawReady = holdRt.nodeHas('guest_isolation')
+      return { session: { session_id: 's-guest-race', status: 'idle' } }
+    },
+    send: async () => {},
+  }), {
+    runtime: 'agy-guest-race', assistant: true, guestIsolation: true, socketPath: holdNode.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => holdRt.stop())
+  await holdRt.start()
+  await holdNode.ready
+  holdNode.holdHello = handshake.promise
+  holdNode.peer.close()
+  await until('second hello pending', () => holdNode.hellos === 2)
+  const connecting = [...holdNode.peers].find((p) => !p.closed)
+  const startCall = connecting.call('session.start', { session_id: 's-guest-race', guest_policy: { kind: 'meeting_room', tools: ['meeting_say'] }, guest_token: 'gtok-race' })
+  await connecting.call('session.unwatch', { session_id: 's-guest-race' })
+  assert.equal(startSawReady, null, 'guest session.start must wait until runtime.hello completes')
+  handshake.resolve()
+  await startCall
+  assert.equal(startSawReady, true, 'driver.start must observe negotiated nodeFeatures after hello')
+
+  const noAsstNode = await startFakeNode(t)
+  const noAsst = createRuntime(minimal({ start: async () => ({}), send: async () => {} }), {
+    runtime: 'toy', assistant: false, guestIsolation: true, socketPath: noAsstNode.path, retryMs: 20, refreshMs: 0,
+  })
+  t.after(() => noAsst.stop())
+  await noAsst.start()
+  await noAsstNode.ready
+  assert.equal(noAsstNode.hello.caps.guest_isolation, undefined)
+})
+
 test('append reports whether items were accepted and unwatched append does not postpone urgent session pushes', async (t) => {
   const n = await startFakeNode(t)
   let releaseCatchup

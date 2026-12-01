@@ -28,6 +28,7 @@ export async function startFakeNode(t, opts = {}) {
   const n = { path, events: [], hello: undefined, peer: undefined, peers: new Set(), asked: [], refused: [], resolve: () => ({ dismiss: true }), hub: opts.hub ?? true, hellos: 0,
     tools: opts.tools ?? [], toolCalls: [], callTool: (params) => ({ content: [{ type: 'text', text: `${params.name} ran` }], is_error: false }),
     attestations: [], attestOrigin: () => ({ ok: true }),
+    guestAttestations: [], attestGuest: () => ({ ok: true }),
     refuseHello: undefined, offer: undefined, offerUpdates: true, packageCalls: [] }
   let connected
   n.ready = new Promise((r) => { connected = r })
@@ -57,6 +58,10 @@ export async function startFakeNode(t, opts = {}) {
         if (method === 'session.attest_origin') {
           n.attestations.push(params)
           return n.attestOrigin(params)
+        }
+        if (method === 'session.attest_guest') {
+          n.guestAttestations.push(params)
+          return n.attestGuest(params)
         }
         if (method === 'interaction.create') {
           const sid = params.interaction?.session_id
