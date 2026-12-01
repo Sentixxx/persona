@@ -18,6 +18,7 @@ type routineCheckHub struct {
 	*fakeHub
 	result  proto.RoutineCheckResult
 	err     error
+	onCheck func(context.Context)
 	calls   int
 	machine string
 }
@@ -28,6 +29,9 @@ func (h *routineCheckHub) DeviceCall(ctx context.Context, p DeviceCall) (json.Ra
 	}
 	h.calls++
 	h.machine = p.Device
+	if h.onCheck != nil {
+		h.onCheck(ctx)
+	}
 	if h.err != nil {
 		return nil, h.err
 	}
@@ -620,4 +624,159 @@ func TestRoutineCheckApprovalBookStaleRunDoesNotEvictReplacement(t *testing.T) {
 		t.Fatal("replacement approval context was not cancelled after all waiters left")
 	}
 	<-secondCall.done
+}
+
+func TestRoutineCheckModelReloadAppliesToCurrentRun(t *testing.T) {
+	newFixture := func(t *testing.T) (*fakeHub, *routineCheckHub, *Service) {
+		t.Helper()
+		f := readyHub()
+		f.zshrc = map[string][]proto.Launcher{
+			"server": {
+				{Name: "claude", Agent: "claude"},
+				{Name: "codex", Agent: "codex"},
+			},
+		}
+		h := &routineCheckHub{fakeHub: f}
+		st := &memStore{}
+		s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
+		return f, h, s
+	}
+
+	t.Run("patch updates launcher and model for this run", func(t *testing.T) {
+		f, h, s := newFixture(t)
+		task := Task{
+			ID:      "patrol",
+			Title:   "Patrol",
+			Prompt:  "Check status",
+			Repeat:  repeatDaily,
+			Time:    "09:00",
+			Enabled: true,
+			RunIf:   &routineCheck{RoutineCheckParams: proto.RoutineCheckParams{Command: "check", Timeout: 5}},
+		}
+		setTasks(s, task)
+		setModel(t, s, "task.patrol", ModelBinding{Provider: "launcher.claude", Model: "old-model", Effort: "low"})
+
+		h.onCheck = func(context.Context) {
+			w := request(s, http.MethodPatch, "/api/v1/model-config/purposes/task.patrol",
+				`{"revision":1,"provider":"launcher.codex","model":"new-model","effort":"high"}`)
+			if w.Code != http.StatusOK {
+				t.Errorf("PATCH model-config during run_if: %d %s", w.Code, w.Body.String())
+			}
+		}
+
+		now := time.Now()
+		if _, err := s.runTask(task, now, now, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if h.calls != 1 {
+			t.Fatalf("check calls = %d, want 1", h.calls)
+		}
+		sent := f.lastSend(t)
+		if sent["launcher"] != "codex" || sent["model"] != "new-model" || sent["effort"] != "high" {
+			t.Fatalf("run used stale pre-run_if model: sent=%v", sent)
+		}
+		r := lastRunOf(t, s, task.ID)
+		if r.Status != runOK || r.Execution == nil || r.Execution.Launcher != "codex" || r.Execution.Model != "new-model" || r.Execution.Effort != "high" {
+			t.Fatalf("unexpected run execution evidence: %+v", r)
+		}
+	})
+
+	t.Run("patch from existing run session starts new conversation on updated model", func(t *testing.T) {
+		f, h, s := newFixture(t)
+		f.known["prior-sess"] = true
+		task := Task{
+			ID:           "patrol",
+			Title:        "Patrol",
+			Prompt:       "Check status",
+			Repeat:       repeatDaily,
+			Time:         "09:00",
+			Enabled:      true,
+			RunMachineID: "server",
+			RunSessionID: "prior-sess",
+			RunLauncher:  "claude",
+			RunIf:        &routineCheck{RoutineCheckParams: proto.RoutineCheckParams{Command: "check", Timeout: 5}},
+		}
+		setTasks(s, task)
+		setModel(t, s, "task.patrol", ModelBinding{Provider: "launcher.claude", Model: "old-model"})
+		prevExec, err := s.taskExecution(t.Context(), task, true, ModelBinding{Provider: "launcher.claude", Model: "old-model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prevExec.Cwd, err = s.prepareSpace(t.Context(), "server", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.RunExecution = &prevExec
+		setTasks(s, task)
+
+		h.onCheck = func(context.Context) {
+			w := request(s, http.MethodPatch, "/api/v1/model-config/purposes/task.patrol",
+				`{"revision":1,"provider":"launcher.codex","model":"new-model"}`)
+			if w.Code != http.StatusOK {
+				t.Errorf("PATCH model-config during run_if: %d %s", w.Code, w.Body.String())
+			}
+		}
+
+		now := time.Now()
+		sess, err := s.runTask(task, now, now, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sess.SessionID == "prior-sess" {
+			t.Fatalf("run resumed incompatible prior session %q instead of starting on updated model", sess.SessionID)
+		}
+		sent := f.lastSend(t)
+		if sent["launcher"] != "codex" || sent["model"] != "new-model" || sent["session_id"] == "prior-sess" {
+			t.Fatalf("unexpected send params after run_if model change: %v", sent)
+		}
+		r := lastRunOf(t, s, task.ID)
+		if r.Status != runOK || r.Conversation != "new" || r.ConversationReason != "execution_changed" ||
+			r.Execution == nil || r.Execution.Launcher != "codex" || r.Execution.Model != "new-model" {
+			t.Fatalf("unexpected run record: %+v", r)
+		}
+	})
+
+	t.Run("fresh_each_run task with source session stays in its own conversation after reload", func(t *testing.T) {
+		f, h, s := newFixture(t)
+		f.known["source-conv"] = true
+		task := Task{
+			ID:           "patrol",
+			Title:        "Patrol",
+			Prompt:       "Check status",
+			Repeat:       repeatDaily,
+			Time:         "09:00",
+			Enabled:      true,
+			MachineID:    "server",
+			SessionID:    "source-conv",
+			FreshEachRun: true,
+			RunIf:        &routineCheck{RoutineCheckParams: proto.RoutineCheckParams{Command: "check", Timeout: 5}},
+		}
+		setTasks(s, task)
+
+		h.onCheck = func(context.Context) {
+			w := request(s, http.MethodPatch, "/api/v1/model-config/purposes/task.patrol",
+				`{"revision":0,"provider":"launcher.codex","model":"new-model"}`)
+			if w.Code != http.StatusOK {
+				t.Errorf("PATCH model-config during run_if: %d %s", w.Code, w.Body.String())
+			}
+		}
+
+		now := time.Now()
+		sess, err := s.runTask(task, now, now, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sess.SessionID == "source-conv" {
+			t.Fatalf("fresh_each_run task leaked back into source conversation %q after run_if reload", sess.SessionID)
+		}
+		sent := f.lastSend(t)
+		if sent["launcher"] != "codex" || sent["model"] != "new-model" || sent["session_id"] == "source-conv" {
+			t.Fatalf("unexpected send params for fresh_each_run after run_if model change: %v", sent)
+		}
+		r := lastRunOf(t, s, task.ID)
+		if r.Status != runOK || r.Conversation != "new" || r.Execution == nil ||
+			r.Execution.Launcher != "codex" || r.Execution.Model != "new-model" {
+			t.Fatalf("unexpected run record: %+v", r)
+		}
+	})
 }

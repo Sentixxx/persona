@@ -2270,6 +2270,41 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		}
 		t.pageHeader = header
 	}
+	// A retry continues a run that was already admitted. A one-off follow-up must never be condition-skipped.
+	if !manual && !retried && t.Repeat != repeatOnce && t.RunIf != nil {
+		checkTask := t
+		if checkTask.startsFresh() || (checkTask.SessionID != "" && !checkTask.pushesOnlyAsked() && s.quietConversation(ctx, checkTask.SessionID)) {
+			checkTask.SessionID = ""
+		}
+		message, skip := s.checkRoutine(ctx, checkTask)
+		if skip {
+			run.Status, run.Error, run.ConditionSkipped = runSkipped, message, true
+			s.recordRun(run)
+			return proto.Session{}, nil
+		}
+		run.RunIfError = message
+		// Refresh the paired task/model snapshot after run_if passes so model-config updates
+		// (e.g. PATCH /api/v1/model-config/purposes/task.<id>) made by the pre-check apply to this run.
+		refreshed, refreshedModel, err := s.taskRunSnapshot(ctx, t)
+		if err != nil {
+			if t.Facts || t.Report {
+				s.prepareRoutineFacts(ctx, &t, time.Now())
+			}
+			return s.failTaskRun(ctx, t, run, err, false)
+		}
+		pageHeader := t.pageHeader
+		t, model = refreshed, refreshedModel
+		run.Kind, run.Title = t.kind(), t.label()
+		if t.PageID != "" {
+			t.SessionID = ""
+			t.Push = pushAsked
+			t.Inbox = inboxOff
+			t.Report = false
+			t.Facts = false
+			t.TodoID = ""
+			t.pageHeader = pageHeader
+		}
+	}
 	legacyExecution := policy.legacyFallback && t.SessionID == "" && t.Space == "" && t.StartGrant == nil &&
 		t.ExecutionMachineID == "" && t.Cwd == "" && model.override == (ModelBinding{})
 	fresh := t.startsFresh()
@@ -2282,16 +2317,6 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		// runs in its own instead (#2396).
 		s.logf("task %s: %s is a quiet task's conversation; running in its own", t.ID, short(t.SessionID))
 		t.SessionID = ""
-	}
-	// A retry continues a run that was already admitted. A one-off follow-up must never be condition-skipped.
-	if !manual && !retried && t.Repeat != repeatOnce && t.RunIf != nil {
-		message, skip := s.checkRoutine(ctx, t)
-		if skip {
-			run.Status, run.Error, run.ConditionSkipped = runSkipped, message, true
-			s.recordRun(run)
-			return proto.Session{}, nil
-		}
-		run.RunIfError = message
 	}
 	if !manual && t.Repeat != repeatOnce { // a one-off is never held back: skipped it would be lost (schedule_ready.go)
 		if err := s.gateRun(ctx, t); err != nil { // not set up yet: skipped, nothing pushed (schedule_ready.go)
