@@ -7,6 +7,7 @@ import hubSettingsMessages from "./locales/en/settings-hubsettings.json";
 import notifyMessages from "./locales/en/notify.json";
 import assistantViewMessages from "./locales/en/lib-assistant-view.json";
 import assistantCardMessages from "./locales/en/ui-assistantcard.json";
+import extensionThemePickerMessages from "./locales/en/ui-extensionthemepicker.json";
 import engineMessages from "./locales/en/lib-engines.json";
 import workflowMessages from "./locales/en/lib-workflows.json";
 import attachedPhotoMessages from "./locales/en/chat-attachedphotos.json";
@@ -222,6 +223,28 @@ describe("startupMatcher", () => {
       "worktree.menu_new",
     ]) {
       expect(configured(key), key).toBe(false);
+    }
+  });
+
+  it("defers settings theme picker, full conversation menu, and lazy assistant-tasks copy while keeping eager startup keys", () => {
+    const configured = startupMatcher(startup);
+    expect(startup).not.toContain("ui-extensionthemepicker");
+    for (const key of Object.keys(extensionThemePickerMessages)) {
+      expect(configured(`ui-extensionthemepicker.${key}`), key).toBe(false);
+    }
+
+    for (const key of ["actions", "archive", "archived", "unarchived", "undo"]) {
+      expect(configured(`conversation-menu.${key}`), key).toBe(true);
+    }
+    for (const key of ["rename", "delete", "end", "make_leader", "copy_id", "arrange_chats"]) {
+      expect(configured(`conversation-menu.${key}`), key).toBe(false);
+    }
+
+    for (const key of ["tray_needs_you", "today_failed_n", "start_cause_", "handoff_wake_"]) {
+      expect(configured(`assistant-tasks.${key}`), key).toBe(true);
+    }
+    for (const key of ["plan_start", "plan_waiting", "today_title", "workspace", "perm_default", "dispatch_reason_first", "review_title"]) {
+      expect(configured(`assistant-tasks.${key}`), key).toBe(false);
     }
   });
 });

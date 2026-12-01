@@ -40,7 +40,7 @@ if (page) {
   root.render(createElement(StrictMode, null, createElement(NativePasswordLogin)));
 } else {
   // Error reports (docs/web/web.md "Error reports") start with the app: they go out only if the hub's hello has the feature.
-  const [{ ExtensionThemeProvider }, { App }] = await Promise.all([import("./ui/ExtensionThemePicker"), import("./App"), import("./lib/error-reports-start")]);
+  const [{ ExtensionThemeProvider }, { App }] = await Promise.all([import("./ui/extension-theme-provider"), import("./App"), import("./lib/error-reports-start")]);
   root.render(createElement(StrictMode, null, createElement(ExtensionThemeProvider, null, createElement(App))));
   await import("./lib/app-after-render");
 }

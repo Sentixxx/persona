@@ -173,7 +173,7 @@ function startupPreload(): Plugin {
         const page = (roots: string[]) => group(roots.map(find), new Set([...main, ...shared]));
         const files = {
           shared,
-          app: page(["/src/ui/ExtensionThemePicker.tsx", "/src/App.tsx"]),
+          app: page(["/src/ui/extension-theme-provider.tsx", "/src/App.tsx"]),
           // the modules with such pages, which main.tsx reads first, then the page's own code; the core-only lane builds
           // no module, so it has none of their pages
           standalone: Object.fromEntries((CORE_ONLY ? [] : standalonePages()).map(({ base, module }) => [base, { module, files: page(["/src/modules/standalone.ts", `/src/modules/${module}/standalone.tsx`]) }])),

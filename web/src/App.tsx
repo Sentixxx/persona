@@ -46,7 +46,7 @@ import { ChatView } from "./views/chat/ChatView";
 import { preloadCloseout } from "./views/chat/closeout-chunks";
 import { PersonaAssistant } from "./views/PersonaAssistant";
 import { NewWorktreeHost } from "./views/NewWorktreeHost";
-import { CloseAgentHost } from "./views/CloseAgentHost";
+import { CloseAgentLauncher } from "./views/CloseAgentLauncher";
 import { WorktreeActionsHost } from "./views/WorktreeActions";
 import { openWorktreeActions } from "./lib/worktree-actions";
 import { selectWorkspace } from "./lib/workspace-selection";
@@ -795,7 +795,7 @@ function Shell() {
         </OverlayBoundary>
       )}
       <NewWorktreeHost />
-      <CloseAgentHost />
+      <CloseAgentLauncher />
       <ForwardHost />
       <WorktreeActionsHost onOpenWorkspace={openWorkspaceInTree} />
       {/* tab title with the "Needs you" count, favicon badge, optional sounds (#2332): a leaf, so a sessions push re-renders
