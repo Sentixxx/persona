@@ -124,5 +124,11 @@
   "other_workspaces": "その他のワークスペース",
   "no_other_workspaces": "他のワークスペースはありません",
   "workspaces_loading": "ワークスペースを読み込み中…",
-  "workspaces_failed": "一部のワークスペースを読み込めませんでした。しばらくしてから再試行します。"
+  "workspaces_failed": "一部のワークスペースを読み込めませんでした。しばらくしてから再試行します。",
+  "channel_health": "チャネルの状態",
+  "channel_ok": "利用可能",
+  "channel_not_logged_in": "未サインイン",
+  "channel_failing": "エラー",
+  "channel_repairing": "修復中",
+  "channel_not_logged_in_hint": "マネージドチャネル経由でこのエンジンを引き続き利用できます。"
 }

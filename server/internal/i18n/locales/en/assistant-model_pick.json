@@ -21,6 +21,7 @@
   "unhealthy_usage_limit": "Reached its subscription usage limit on {machine}",
   "unhealthy_upstream": "Its gateway had no account free in its last check on {machine}",
   "unhealthy_onboarding": "First-run setup isn’t finished on {machine}",
+  "unhealthy_not_logged_in": "Not signed in on {machine}",
   "unhealthy_other": "Failed its last check on {machine}",
   "unhealthy_with_error": "{reason}: {error}"
 }

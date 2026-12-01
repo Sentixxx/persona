@@ -46,6 +46,7 @@ beforeEach(async () => {
     const call: Call = { url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
     if (call.method === "GET" && url.endsWith("/execution/channels")) return json(view);
+    if (call.method === "GET" && url.includes("/execution/health")) return json({ records: [] });
     if (writeStatus !== 200) return json({ error: "revision changed" }, writeStatus);
     return json({ ok: true, revision: 8 });
   }));
@@ -83,6 +84,17 @@ async function card() {
   await act(async () => root.render(<ExecutionChannelsCard />));
   await flush();
 }
+
+it("refreshes a saved channel and reloads authoritative models, with recoverable errors", async () => {
+  await card();
+  await click(testId("channel-refresh-gw"));
+  expect(writes()).toEqual([expect.objectContaining({ method: "POST", body: { revision: 7 }, url: expect.stringMatching(/execution\/channels\/gw\/refresh-models$/) })]);
+  expect(calls.filter((c) => c.method === "GET" && c.url.endsWith("/execution/channels"))).toHaveLength(2);
+  writeStatus = 500;
+  await click(testId("channel-refresh-gw"));
+  expect(toast).toHaveBeenLastCalledWith(expect.any(String), "error");
+  expect(testId<HTMLButtonElement>("channel-refresh-gw")!.disabled).toBe(false);
+});
 
 describe("Channels", () => {
   it("lists the channels with only whether a key and headers are kept, and ten points to go back to", async () => {
@@ -159,7 +171,7 @@ describe("Channels", () => {
     await click(testId("channel-save"));
     expect(document.querySelector('[data-channel-editor] [role="alert"]')?.textContent).toBe(t("execution.conflict"));
     expect(testId<HTMLButtonElement>("channel-save")!.disabled).toBe(true);
-    expect(calls.slice(reads).filter((c) => c.method === "GET")).toHaveLength(1);
+    expect(calls.slice(reads).filter((c) => c.method === "GET" && c.url.endsWith("/execution/channels"))).toHaveLength(1);
   });
 
   it("deletes with the revision after a confirm, and goes back to a point or undoes the last change", async () => {
@@ -181,10 +193,118 @@ describe("Channels", () => {
     expect(toast).toHaveBeenCalledWith(t("execution.conflict"), "error");
   });
 
+  it("renders per-computer green/gray/red health pills on managed and native channels", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/execution/channels")) return json(view);
+      if (url.includes("/execution/health")) {
+        return json({
+          records: [
+            { machine: "m1", launcher: "gw", channel: "gw", channel_kind: "managed", state: "ok" },
+            { machine: "m2", launcher: "gw", channel: "gw", channel_kind: "managed", state: "failing", kind: "auth", error: "401 invalid key" },
+            { machine: "m1", launcher: "claude", channel: "native:claude", channel_kind: "native", state: "ok" },
+            { machine: "m2", launcher: "claude", channel: "native:claude", channel_kind: "native", state: "not_logged_in", kind: "not_logged_in" },
+          ],
+        });
+      }
+      return json({ ok: true });
+    }));
+    await card();
+    const gwHealth = testId("channel-health-gw")!;
+    expect(gwHealth.querySelector('[data-machine-health="m1"]')?.getAttribute("data-state")).toBe("ok");
+    expect(gwHealth.querySelector('[data-machine-health="m1"]')?.textContent).toContain(t("execution.health_ok"));
+    expect(gwHealth.querySelector('[data-machine-health="m2"]')?.getAttribute("data-state")).toBe("failing");
+    expect(gwHealth.querySelector('[data-machine-health="m2"]')?.textContent).toContain(t("execution.health_failing"));
+
+    const nativeSection = document.querySelector('[data-native-channel="native:claude"]')!;
+    expect(nativeSection.querySelector('[data-machine-health="m2"]')?.getAttribute("data-state")).toBe("not_logged_in");
+    expect(nativeSection.querySelector('[data-machine-health="m2"]')?.textContent).toContain(t("execution.health_not_logged_in"));
+    expect(nativeSection.textContent).toContain(t("execution.not_logged_in_managed_hint"));
+  });
+
   it("is not there on a hub without channels", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ error: "not found" }, 404)));
     await card();
     expect(host.textContent).toBe("");
+  });
+
+  it("shows live extension source, degraded cached-config notice with actions, and detached state", async () => {
+    view = {
+      revision: 9,
+      channels: [
+        {
+          name: "live-gw",
+          display_name: "Live Gateway",
+          base_url: "https://live.example",
+          endpoints: [{ protocol: "anthropic_messages", api: true }, { protocol: "gemini_native" }],
+          has_key: true,
+          share: "all",
+          extension_source: {
+            extension_id: "example-gw",
+            contribution_id: "main",
+            mode: "live",
+            snapshot_version: "2.12.0",
+            health_state: "live",
+          },
+        },
+        {
+          name: "degraded-gw",
+          display_name: "Degraded Gateway",
+          base_url: "https://cached.example",
+          endpoints: [{ protocol: "anthropic_messages", api: true }],
+          has_key: true,
+          share: "all",
+          extension_source: {
+            extension_id: "example-gw",
+            contribution_id: "backup",
+            mode: "live",
+            snapshot_version: "2.12.0",
+            health_state: "cached_degraded",
+            degraded_reason: "extension_crashed",
+            last_error: "exit status 1",
+          },
+        },
+        {
+          name: "manual-gw",
+          display_name: "Manual Gateway",
+          base_url: "https://manual.example",
+          endpoints: [{ protocol: "openai_responses" }],
+          has_key: true,
+          share: "all",
+          extension_source: {
+            extension_id: "example-gw",
+            contribution_id: "old",
+            mode: "detached",
+          },
+        },
+      ],
+      rollbacks: [],
+    };
+    await card();
+    const liveRow = document.querySelector('[data-channel="live-gw"]')!;
+    expect(liveRow.textContent).toContain(t("execution.ext_live_badge", { extension: "example-gw" }));
+    expect(liveRow.textContent).toContain("v2.12.0");
+
+    const degradedRow = document.querySelector('[data-channel="degraded-gw"]')!;
+    expect(degradedRow.textContent).toContain(t("execution.ext_degraded_badge"));
+    expect(degradedRow.textContent).toContain(t("execution.ext_reason_crashed"));
+    expect(degradedRow.textContent).toContain("exit status 1");
+    expect(document.querySelector('[data-channel="manual-gw"]')!.textContent).toContain(t("execution.ext_detached_badge"));
+
+    await click(testId("channel-ext-sync-degraded-gw"));
+    await click(testId("channel-ext-detach-degraded-gw"));
+    expect(writes().map((c) => [c.method, c.url.replace(/^.*\/api\/v1/, ""), c.body])).toEqual([
+      ["POST", "/execution/channels/degraded-gw/sync-extension", { revision: 9 }],
+      ["POST", "/execution/channels/degraded-gw/detach-extension", { revision: 9 }],
+    ]);
+
+    // Verify zh-Hans displays exact required degraded notice copy.
+    await initI18n("zh-Hans");
+    await card();
+    const zhDegraded = document.querySelector('[data-channel="degraded-gw"]')!;
+    expect(zhDegraded.textContent).toContain("使用缓存配置（插件不可用）");
+    expect(zhDegraded.textContent).toContain("重试同步");
+    expect(zhDegraded.textContent).toContain("转为手动托管");
   });
 });
 

@@ -1,6 +1,7 @@
 {
   "not_in_terminal": "无法在该电脑的终端中使用",
   "auth": "Key 或登录凭证已被拒绝",
+  "not_logged_in": "未登录",
   "model_route": "该网关不支持使用此模型",
   "cli_outdated": "命令行工具版本过旧",
   "timeout": "上次检查未响应",

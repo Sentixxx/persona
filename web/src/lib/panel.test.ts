@@ -368,4 +368,18 @@ describe("side panel navigation stack", () => {
       host.remove();
     }
   });
+
+  it("toggles the global usage panel open, replaces another panel, and closes on repeat toggle (#19348)", () => {
+    togglePanel({ kind: "usage" });
+    expect(getPanel()).toEqual({ kind: "usage" });
+    expect(canGoBack()).toBe(false);
+
+    togglePanel({ kind: "usage" });
+    expect(getPanel()).toBeNull();
+
+    openPanel(filesPanel);
+    togglePanel({ kind: "usage" });
+    expect(getPanel()).toEqual({ kind: "usage" });
+    expect(getPanelHistory()).toEqual([]);
+  });
 });

@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, ApiError, enc } from "./api";
 import { modelName } from "./launcher-models";
+import type { LauncherHealthRecord } from "./machine-alerts";
 import type { ModelPick, Session } from "./types";
 
 // ── wire types (server/internal/proto/execspec.go) ───────────────────────────
@@ -72,6 +73,23 @@ export interface ChannelQuota {
   provider: string;
 }
 
+export type ChannelExtensionMode = "live" | "detached";
+export type ChannelExtensionHealthState = "live" | "cached_degraded";
+
+export interface ChannelExtensionSource {
+  extension_id: string;
+  contribution_id: string;
+  mode: ChannelExtensionMode;
+  snapshot_version?: string;
+  snapshot_hash?: string;
+  snapshot_etag?: string;
+  last_synced_at?: string;
+  health_state?: ChannelExtensionHealthState;
+  degraded_reason?: string;
+  degraded_since?: string;
+  last_error?: string;
+}
+
 export interface ChannelSupply {
   name: string;
   display_name?: string;
@@ -84,6 +102,7 @@ export interface ChannelSupply {
   models?: ChannelModel[];
   model_policy?: ModelPolicy;
   quota?: ChannelQuota;
+  extension_source?: ChannelExtensionSource;
   rev?: string;
 }
 
@@ -149,6 +168,7 @@ export interface ChannelConfig {
   quota?: ChannelQuota;
   /** Read-only: the launcher names the hub gives the channel's runtimes and direct APIs. */
   aliases?: LauncherAlias[];
+  extension_source?: ChannelExtensionSource;
   replace_launchers?: string[];
   rev?: string;
   updated?: string;
@@ -263,18 +283,57 @@ export interface RefreshExecutionChannelModelsResult {
 
 export const refreshExecutionChannelModels = (
   name: string,
-  opts?: { machines?: string[]; refresh?: boolean; signal?: AbortSignal },
+  optsOrRevision?: number | { revision?: number; machines?: string[]; refresh?: boolean; signal?: AbortSignal },
 ) => {
   clearExecutionCatalogCache();
+  const opts = typeof optsOrRevision === "number" ? { revision: optsOrRevision } : optsOrRevision;
   const machines = opts?.machines?.map((m) => m.trim()).filter(Boolean);
   return api<RefreshExecutionChannelModelsResult>(`/execution/channels/${enc(name)}/refresh-models`, {
     method: "POST",
-    signal: opts?.signal,
+    ...(opts?.signal ? { signal: opts.signal } : {}),
     timeout: 75_000,
     json: {
+      ...(opts?.revision !== undefined ? { revision: opts.revision } : {}),
       ...(machines?.length ? { machines } : {}),
       ...(opts?.refresh !== undefined ? { refresh: opts.refresh } : {}),
     },
+  });
+};
+
+export const syncExecutionChannelExtension = (name: string, revision?: number) => {
+  clearExecutionCatalogCache();
+  return api<{ ok: boolean; revision: number; changed?: boolean; health_state?: ChannelExtensionHealthState; channel?: ChannelConfig }>(
+    `/execution/channels/${enc(name)}/sync-extension`,
+    { method: "POST", json: revision !== undefined ? { revision } : {} },
+  );
+};
+
+export const detachExecutionChannelExtension = (name: string, revision?: number) => {
+  clearExecutionCatalogCache();
+  return api<{ ok: boolean; revision: number; channel?: ChannelConfig }>(
+    `/execution/channels/${enc(name)}/detach-extension`,
+    { method: "POST", json: revision !== undefined ? { revision } : {} },
+  );
+};
+
+/** GET /execution/health (?machine=&channel=&state=): channel × computer health records. */
+export const executionHealth = (params?: { machine?: string; channel?: string; state?: string }) => {
+  const query: Record<string, string> = {};
+  if (params?.machine) query.machine = params.machine;
+  if (params?.channel) query.channel = params.channel;
+  if (params?.state) query.state = params.state;
+  return api<{ records?: LauncherHealthRecord[] }>("/execution/health", Object.keys(query).length ? { query } : {});
+};
+
+/** POST /execution/health/check (?machine=&channel=): trigger an immediate channel × computer health probe. */
+export const checkExecutionHealth = (params?: { machine?: string; channel?: string }) => {
+  const query: Record<string, string> = {};
+  if (params?.machine) query.machine = params.machine;
+  if (params?.channel) query.channel = params.channel;
+  return api<{ records?: LauncherHealthRecord[] }>("/execution/health/check", {
+    method: "POST",
+    timeout: 180_000,
+    ...(Object.keys(query).length ? { query } : {}),
   });
 };
 

@@ -160,5 +160,8 @@
   "err_permission_mode_launcher_only": "権限モードはランチャー型のモデル用途でのみ設定できます",
   "err_permission_mode_unsupported": "このランチャーは選択した権限モードに対応していません",
   "name_assistant_main": "メインチャット",
-  "desc_assistant_main": "あなたと話し、タスクを任せます。この設定はメインチャットだけに適用され、新しい会話の既定値は変えません。"
+  "desc_assistant_main": "あなたと話し、タスクを任せます。この設定はメインチャットだけに適用され、新しい会話の既定値は変えません。",
+  "status_circuit_open": "エラー率が高いため（{failures}/{calls}）、{until} まで一時停止中です",
+  "status_circuit_open_fallback": "エラー率が高いため（{failures}/{calls}）、{until} まで予備 {fallback} に切り替えています",
+  "status_circuit_half_open": "直近 {failures}/{calls} 件失敗のため復旧プローブ中です"
 }

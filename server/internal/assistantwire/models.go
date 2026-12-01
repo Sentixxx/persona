@@ -175,17 +175,25 @@ const CodeNoGateway = "no_gateway"
 // models_launchers_routes.go there).
 var modelRoutes = []string{
 	"GET /api/v1/model-config",
+	"GET /api/v1/model-config/health",
+	"PUT /api/v1/model-config/purpose-fallbacks",
 	"GET /api/v1/model-config/purposes/{id}",
 	"GET /api/v1/model-config/providers/{id}/models",
 	"PATCH /api/v1/model-config/purposes/{id}",
 	"PUT /api/v1/model-config/purposes/{id}",
 	"GET /api/v1/execution/channels", // the four dimensions' channels and matrix (execution_routes.go)
+	"GET /api/v1/execution/extension-channels",
 	"PUT /api/v1/execution/channels/{name}",
 	"DELETE /api/v1/execution/channels/{name}",
 	"POST /api/v1/execution/channels/rollback",
-	"POST /api/v1/execution/channels/{name}/refresh-models", // refresh a native:<runtime> channel's models across online machines (execution_native_models.go)
-	"POST /api/v1/execution/channels/{name}/rotate-key",     // read a channel key's reference again (execution_channel_credentials.go)
+	"POST /api/v1/execution/channels/{name}/adopt-extension",  // activate or adopt an extension-backed live channel
+	"POST /api/v1/execution/channels/{name}/detach-extension", // convert an extension-backed channel to manual management
+	"POST /api/v1/execution/channels/{name}/refresh-models",   // refresh native:<runtime> or managed channel models (execution_native_models.go, execution_discover.go)
+	"POST /api/v1/execution/channels/{name}/rotate-key",       // read a channel key's reference again (execution_channel_credentials.go)
+	"POST /api/v1/execution/channels/{name}/sync-extension",   // sync an extension-backed live channel now
 	"GET /api/v1/execution/catalog",
+	"GET /api/v1/execution/health",
+	"POST /api/v1/execution/health/check",
 	"POST /api/v1/execution/validate",
 	"GET /api/v1/execution/pools", // execution pools across machines (execution_pools_routes.go)
 	"GET /api/v1/execution/pools/{id}",

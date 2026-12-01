@@ -160,5 +160,8 @@
   "err_permission_mode_launcher_only": "只有启动器类型的模型用途才能设置权限模式",
   "err_permission_mode_unsupported": "该启动器不支持所选的权限模式",
   "name_assistant_main": "主对话",
-  "desc_assistant_main": "和你对话并派发任务。这些设置只用于主对话，不改变新对话的默认值。"
+  "desc_assistant_main": "和你对话并派发任务。这些设置只用于主对话，不改变新对话的默认值。",
+  "status_circuit_open": "近期失败率过高（{failures}/{calls}）：已暂时熔断至 {until}",
+  "status_circuit_open_fallback": "近期失败率过高（{failures}/{calls}）：已自动切至备用 {fallback}（至 {until}）",
+  "status_circuit_half_open": "近期失败 {failures}/{calls} 次，正在探测恢复"
 }

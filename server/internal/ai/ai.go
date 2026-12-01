@@ -40,6 +40,7 @@ type Client struct {
 	resolve  func(context.Context) (*Client, error)
 	run      func(context.Context, Request) (Reply, error)
 	onResult func(Reply, error)
+	onPanic  func()
 }
 
 // NewResolved resolves the execution configuration at the start of every request.
@@ -54,6 +55,13 @@ func (c *Client) Config() Config { return c.cfg }
 func (c *Client) WithResult(report func(Reply, error)) *Client {
 	copied := *c
 	copied.onResult = report
+	return &copied
+}
+
+// WithPanicCleanup returns a client that runs cleanup if Chat unwinds via panic before onResult can run.
+func (c *Client) WithPanicCleanup(cleanup func()) *Client {
+	copied := *c
+	copied.onPanic = cleanup
 	return &copied
 }
 
@@ -230,7 +238,16 @@ type Reply struct {
 // Chat sends a conversation and returns the reply. A context with a deadline bounds the request by it instead of the
 // client's 60 seconds (a long answer).
 func (c *Client) Chat(ctx context.Context, r Request) (Reply, error) {
+	completed := false
+	if c.onPanic != nil {
+		defer func() {
+			if !completed {
+				c.onPanic()
+			}
+		}()
+	}
 	reply, err := c.chat(ctx, r)
+	completed = true
 	if c.onResult != nil {
 		c.onResult(reply, err)
 	}

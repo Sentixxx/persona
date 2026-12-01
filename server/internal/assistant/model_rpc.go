@@ -199,11 +199,7 @@ func (s *Service) runModelCall(ctx context.Context, purpose, who, what string, c
 	if chain := s.modelCandidates(ctx, purpose, c.p.Models); chain != nil {
 		return s.runCandidates(ctx, purpose, who, c, chain)
 	}
-	b, err := s.resolveModel(ctx, purpose)
-	if err != nil {
-		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.lang(ctx))}
-	}
-	config, err := s.apiConfig(ctx, b)
+	client, config, err := s.resolvePurposeClient(ctx, purpose, "")
 	if err != nil {
 		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.lang(ctx))}
 	}
@@ -212,7 +208,7 @@ func (s *Service) runModelCall(ctx context.Context, purpose, who, what string, c
 	}
 	var usage assistantwire.ModelUsage
 	started := time.Now()
-	out, outcome, err := s.attemptModel(ctx, s.countedClient(purpose, "", b.Provider, config), c, c.timeout, &usage)
+	out, outcome, err := s.attemptModel(ctx, client, c, c.timeout, &usage)
 	s.logf("assistant: %s model call%s on %s: %s in %s, %d request(s), %d input + %d output tokens (cache read %d, written %d)",
 		who, labelPart(c.p.Label), config.Model, outcome, time.Since(started).Round(time.Millisecond), usage.Requests,
 		usage.InputTokens, usage.OutputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)

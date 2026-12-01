@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
-// The sidebar's usage card can be turned off (lib/sidebar-usage.ts, Settings › General › Appearance): shown by default,
-// gone when off, and the setting's switch keeps nothing when it is back on.
+// When the sidebar's usage card shows (lib/sidebar-usage.ts, Settings › General › Basics & navigation): by default while a quota is
+// below the alert level, never when off, whenever there is a reading when "always"; the alert level moves that line.
+// The defaults store nothing.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
-import { SIDEBAR_USAGE_KEY, sidebarUsageShown } from "../lib/sidebar-usage";
+import { closePanel } from "../lib/panel";
+import { parseUsageAlert, SIDEBAR_USAGE_ALERT_KEY, SIDEBAR_USAGE_KEY, sidebarUsageMode, usageAlertAt } from "../lib/sidebar-usage";
+import { setUsageAlertAt } from "../lib/sidebar-usage-settings";
+import { remainingTone } from "../lib/usage-windows";
 import type { UsageAccount } from "../lib/usage-windows";
+import { SidePanel } from "./SidePanel";
 import { SidebarUsage } from "./UsageBars";
 import { SidebarUsageRow } from "./settings/LookSettings";
 import { UsageSettingsRow } from "./settings/UsageSettingsRow";
@@ -44,6 +49,7 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(async () => {
+  act(() => closePanel());
   act(() => root.unmount());
   await act(async () => { await vi.dynamicImportSettled(); });
   host.remove();
@@ -53,7 +59,7 @@ afterEach(async () => {
 describe("sidebar usage card setting", () => {
   it("is shown by default", async () => {
     await act(async () => root.render(<SidebarUsage />));
-    expect(sidebarUsageShown()).toBe(true);
+    expect(sidebarUsageMode()).toBe("attention");
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
     expect(host.textContent).toContain("账号 a");
   });
@@ -70,12 +76,12 @@ describe("sidebar usage card setting", () => {
 
   it("keeps every window reachable from Settings while the sidebar card is hidden", async () => {
     accounts = [{ ...accounts[0], windows: [{ ...accounts[0].windows[0], used_percent: 24 }] }];
-    await act(async () => root.render(<UsageSettingsRow />));
+    await act(async () => root.render(<><UsageSettingsRow /><SidePanel /></>));
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
     const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
     await act(async () => view.click());
     await act(async () => { await vi.dynamicImportSettled(); });
-    expect(document.body.querySelector("[data-usage-popover]")).not.toBeNull();
+    expect(document.body.querySelector("[data-usage-panel]")).not.toBeNull();
     expect(document.body.textContent).toContain("账号 a");
   });
 
@@ -95,18 +101,21 @@ describe("sidebar usage card setting", () => {
       },
       { id: "empty", provider: "codex", name: "空账号", sampled_at: new Date(now).toISOString(), windows: [] },
     ];
-    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /></>));
+    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /><SidePanel /></>));
     expect(host.textContent).toContain("账号 a");
     for (const name of ["四天前的账号", "已重置账号", "空账号"]) expect(host.textContent).not.toContain(name);
 
     const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
     await act(async () => view.click());
     await act(async () => { await vi.dynamicImportSettled(); });
-    const popover = document.body.querySelector("[data-usage-popover]")!;
-    expect(popover.textContent).toContain("账号 a");
-    for (const name of ["四天前的账号", "已重置账号", "空账号"]) expect(popover.textContent).not.toContain(name);
-    expect(popover.textContent).toContain("Claude Code");
-    expect(popover.textContent).toContain(t("usage.connect_action"));
+    const panel = document.body.querySelector("[data-usage-panel]")!;
+    expect(panel.textContent).toContain("账号 a");
+    for (const name of ["四天前的账号", "已重置账号", "空账号"]) expect(panel.textContent).not.toContain(name);
+    expect(panel.textContent).toContain("Claude Code");
+    const toggle = panel.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    expect(panel.textContent).toContain(t("usage.connect_action"));
   });
 
   it("keeps a historical-only Codex reading visible and actionable", async () => {
@@ -116,17 +125,18 @@ describe("sidebar usage card setting", () => {
       local: true, machines: ["MacBook"], sampled_at: new Date(now - 3600_000).toISOString(),
       windows: [{ label: "7d", window_minutes: 10080, used_percent: 68, resets_at: new Date(now + 86400_000).toISOString() }],
     }];
-    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /></>));
+    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /><SidePanel /></>));
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
     expect(host.textContent).toContain(t("usage.codex_local_reading"));
 
     const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
     await act(async () => view.click());
     await act(async () => { await vi.dynamicImportSettled(); });
-    const popover = document.body.querySelector("[data-usage-popover]")!;
-    expect(popover.textContent).toContain(t("usage.codex_local_reading"));
-    expect(popover.textContent).toContain("Claude Code");
-    expect(popover.textContent).toContain(t("usage.connect_action"));
+    const panel = document.body.querySelector("[data-usage-panel]")!;
+    expect(panel.textContent).toContain(t("usage.codex_local_reading"));
+    expect(panel.textContent).toContain("Claude Code");
+    await act(async () => panel.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!.click());
+    expect(panel.textContent).toContain(t("usage.connect_action"));
   });
 
   it("keeps mixed calm live and historical readings in Settings without forcing the sidebar open", async () => {
@@ -139,15 +149,15 @@ describe("sidebar usage card setting", () => {
         windows: [{ label: "7d", window_minutes: 10080, used_percent: 68, resets_at: new Date(now + 86400_000).toISOString() }],
       },
     ];
-    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /></>));
+    await act(async () => root.render(<><SidebarUsage /><UsageSettingsRow /><SidePanel /></>));
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
 
     const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
     await act(async () => view.click());
     await act(async () => { await vi.dynamicImportSettled(); });
-    const popover = document.body.querySelector("[data-usage-popover]")!;
-    expect(popover.textContent).toContain("账号 a");
-    expect(popover.textContent).toContain(t("usage.codex_local_reading"));
+    const panel = document.body.querySelector("[data-usage-panel]")!;
+    expect(panel.textContent).toContain("账号 a");
+    expect(panel.textContent).toContain(t("usage.codex_local_reading"));
   });
 
   it("keeps a notice-only extension visible even when no quota bar earns the card", async () => {
@@ -174,11 +184,11 @@ describe("sidebar usage card setting", () => {
 
   it("keeps provider setup reachable from Settings with no quota accounts", async () => {
     accounts = [];
-    await act(async () => root.render(<UsageSettingsRow />));
+    await act(async () => root.render(<><UsageSettingsRow /><SidePanel /></>));
     const view = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "查看用量")!;
     await act(async () => view.click());
     await act(async () => { await vi.dynamicImportSettled(); });
-    expect(document.body.querySelector("[data-usage-popover]")).not.toBeNull();
+    expect(document.body.querySelector("[data-usage-panel]")).not.toBeNull();
     expect(document.body.textContent).toContain("Claude Code");
     expect(document.body.textContent).toContain(t("usage.connect_action"));
   });
@@ -192,28 +202,90 @@ describe("sidebar usage card setting", () => {
     expect(host.textContent).toContain(t("usage.not_connected"));
   });
 
-  it("keeps unconnected providers in the popover when quota accounts exist", async () => {
+  it("keeps unconnected providers in the usage panel when quota accounts exist, without cluttering the sidebar strip", async () => {
     accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 86 }] }];
-    await act(async () => root.render(<SidebarUsage />));
+    await act(async () => root.render(<><SidebarUsage /><SidePanel /></>));
     await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.querySelector("[data-usage-unconnected]")).toBeNull();
     const strip = host.querySelector<HTMLButtonElement>("[data-usage-bars] button")!;
     await act(async () => strip.click());
     await act(async () => { await vi.dynamicImportSettled(); });
-    const popover = document.body.querySelector("[data-usage-popover]")!;
-    expect(popover.textContent).toContain("Claude Code");
-    expect(popover.textContent).toContain(t("usage.connect_action"));
+    const panel = document.body.querySelector("[data-usage-panel]")!;
+    expect(panel.textContent).toContain("Claude Code");
+    await act(async () => panel.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!.click());
+    expect(panel.textContent).toContain(t("usage.connect_action"));
   });
 
   it("is gone once the setting is off, and back when it is turned on", async () => {
     await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
-    const sw = () => host.querySelector<HTMLElement>("[role=switch]")!;
-    expect(sw().getAttribute("aria-checked")).toBe("true");
-    await act(async () => sw().click());
+    const radio = (name: string) => [...host.querySelectorAll<HTMLElement>("[role=radio]")].find((r) => r.textContent === name)!;
+    expect(radio("额度紧张时").getAttribute("aria-checked")).toBe("true");
+    await act(async () => radio("关闭").click());
     expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBe("0");
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
     expect(host.textContent).not.toContain("账号 a");
-    await act(async () => sw().click());
+    await act(async () => radio("额度紧张时").click());
     expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBeNull();
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
+  });
+
+  it("shows a comfortable quota only when set to always", async () => {
+    accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 10 }] }];
+    await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+    const always = [...host.querySelectorAll<HTMLElement>("[role=radio]")].find((r) => r.textContent === "总是显示")!;
+    await act(async () => always.click());
+    expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBe("always");
+    expect(host.querySelector("[data-usage-bars]")?.textContent).toContain("账号 a");
+    expect(host.querySelector("[data-usage-ring]")?.getAttribute("data-tone")).toBe("green");
+  });
+
+  it("moves the alert level: a quota with 40% left turns orange and shows from a level of 50", async () => {
+    accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 60 }] }];
+    await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+    const slider = () => host.querySelector<HTMLInputElement>("input[type=range]")!;
+    expect(slider().value).toBe("20");
+    expect(slider().getAttribute("aria-valuetext")).toBe("剩余低于 20% 时提醒");
+    await act(async () => setUsageAlertAt(50));
+    expect(localStorage.getItem(SIDEBAR_USAGE_ALERT_KEY)).toBe("50");
+    expect(slider().value).toBe("50");
+    expect(host.querySelector("[data-usage-ring]")?.getAttribute("data-tone")).toBe("orange");
+    // The slider stores as it moves; its late commit (600 ms after a key) stores nothing, so it cannot undo a newer value
+    // another tab wrote meanwhile.
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    await act(async () => {
+      slider().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true }));
+      slider().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => new Promise((r) => setTimeout(r, 700)));
+    expect(set.mock.calls.filter(([k]) => k === SIDEBAR_USAGE_ALERT_KEY)).toHaveLength(0);
+    set.mockRestore();
+    await act(async () => setUsageAlertAt(3)); // out of range: kept at the lowest level
+    expect(localStorage.getItem(SIDEBAR_USAGE_ALERT_KEY)).toBe("10");
+    await act(async () => setUsageAlertAt(20));
+    expect(localStorage.getItem(SIDEBAR_USAGE_ALERT_KEY)).toBeNull();
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+  });
+});
+
+describe("the stored settings", () => {
+  it("reads the old switch's off, the new modes, and nothing as the default", () => {
+    expect(sidebarUsageMode()).toBe("attention");
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "0");
+    expect(sidebarUsageMode()).toBe("off");
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "always");
+    expect(sidebarUsageMode()).toBe("always");
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "1");
+    expect(sidebarUsageMode()).toBe("attention");
+  });
+
+  it("takes an alert level only as a whole number from 10 to 90, and drives the tones", () => {
+    expect([null, "", "abc", "5", "95", "33.5", "10", "90", "45"].map(parseUsageAlert)).toEqual([20, 20, 20, 20, 20, 20, 10, 90, 45]);
+    expect(remainingTone(30, 0)).toBe("green");
+    localStorage.setItem(SIDEBAR_USAGE_ALERT_KEY, "40");
+    expect(usageAlertAt()).toBe(40);
+    expect([remainingTone(30, 0), remainingTone(4, 0), remainingTone(40, 0)]).toEqual(["orange", "red", "green"]);
+    expect(remainingTone(30, 0, 20)).toBe("green");
   });
 });

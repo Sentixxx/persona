@@ -140,6 +140,10 @@ func (p briefTaskPort) Confirmations(ctx context.Context, now time.Time, loc *ti
 			UserNotified: row.UserNotified, AutoAuthorized: row.AutoAuthorized,
 		}
 	}
+	lines := p.s.confirmationLines(l, c)
+	if extra := p.s.selfCheckBriefLines(ctx, l, now, loc); len(extra) > 0 {
+		lines = append(lines, extra...)
+	}
 	return modapi.BriefConfirmations{
 		Unknown:        c.Unknown,
 		Since:          c.Since,
@@ -147,7 +151,7 @@ func (p briefTaskPort) Confirmations(ctx context.Context, now time.Time, loc *ti
 		AutoAuthorized: c.AutoAuthorized,
 		Sources:        sources,
 		Summary:        c.summary(l),
-		Lines:          p.s.confirmationLines(l, c),
+		Lines:          lines,
 	}
 }
 

@@ -97,12 +97,15 @@ type LauncherDetail struct {
 
 // LauncherCheck is one "Test" run: a real one-word request through the launcher.
 type LauncherCheck struct {
-	OK     bool   `json:"ok"`
-	Agent  string `json:"agent,omitempty"`
-	Model  string `json:"model,omitempty"` // which model answered
-	Answer string `json:"answer,omitempty"`
-	Millis int    `json:"millis"`
-	Error  string `json:"error,omitempty"`
+	QuotaScope string `json:"quota_scope,omitempty"`
+	OK         bool   `json:"ok"`
+	// NotLoggedIn reports that a native sign-in channel has no local login credentials (zero-request local probe).
+	NotLoggedIn bool   `json:"not_logged_in,omitempty"`
+	Agent       string `json:"agent,omitempty"`
+	Model       string `json:"model,omitempty"` // which model answered
+	Answer      string `json:"answer,omitempty"`
+	Millis      int    `json:"millis"`
+	Error       string `json:"error,omitempty"`
 	// AssistantTurn: the check ran as the assistant runs a turn of conversation (launchers.check assistant_turn, a node
 	// with launcher_check_assistant_turn, Claude Code launchers only); absent, it was the plain check.
 	AssistantTurn bool `json:"assistant_turn,omitempty"`

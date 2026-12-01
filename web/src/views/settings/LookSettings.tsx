@@ -13,7 +13,8 @@ import {
   type AccentChoice, type SurfaceStyle, type TextSize,
 } from "../../ui/look";
 import { RECENT_COUNTS, setRecentCount, useRecentCount } from "../../lib/sidebar-recent";
-import { setSidebarUsageShown, useSidebarUsageShown } from "../../lib/sidebar-usage";
+import { USAGE_ALERT_MAX, USAGE_ALERT_MIN, useSidebarUsageMode, useUsageAlertAt, type SidebarUsageMode } from "../../lib/sidebar-usage";
+import { setSidebarUsageMode, setUsageAlertAt, SIDEBAR_USAGE_MODES, USAGE_ALERT_STEP } from "../../lib/sidebar-usage-settings";
 import { setSidebarIconMode, SIDEBAR_ICON_MODES, useSidebarIconMode, type SidebarIconMode } from "../../lib/sidebar-icons";
 import {
   AGENT_ICON_BACKDROPS,
@@ -304,13 +305,35 @@ export function SurfaceStyleRow() {
   );
 }
 
-/** "Launcher quota in the sidebar": the usage card under the sidebar, on by default. */
+/** "Launcher quota in the sidebar": when the usage card under the sidebar shows (by default while a quota is low), and
+ *  the alert level that makes a quota low. */
 export function SidebarUsageRow() {
-  const on = useSidebarUsageShown();
+  const mode = useSidebarUsageMode();
+  const alertAt = useUsageAlertAt();
+  const label = (v: SidebarUsageMode) =>
+    v === "off" ? t("ui-look.sidebar_usage_off") : v === "always" ? t("ui-look.sidebar_usage_always") : t("ui-look.sidebar_usage_attention");
   return (
-    <Row label={t("ui-look.sidebar_usage")} hint={t("ui-look.sidebar_usage_hint")} wrapHint anchor="sidebar-usage">
-      <Switch on={on} onChange={setSidebarUsageShown} label={t("ui-look.sidebar_usage")} />
-    </Row>
+    <>
+      <Row label={t("ui-look.sidebar_usage")} hint={t("ui-look.sidebar_usage_hint")} wrapHint stackOnNarrow anchor="sidebar-usage">
+        <Segmented<SidebarUsageMode> label={t("ui-look.sidebar_usage")} value={mode} options={SIDEBAR_USAGE_MODES.map((v) => ({ v, label: label(v) }))} onChange={setSidebarUsageMode} />
+      </Row>
+      <Row label={t("ui-look.sidebar_usage_alert")} hint={t("ui-look.sidebar_usage_alert_hint")} wrapHint stackOnNarrow anchor="sidebar-usage-alert">
+        <div className="flex items-center gap-3">
+          <Slider
+            value={alertAt}
+            min={USAGE_ALERT_MIN}
+            max={USAGE_ALERT_MAX}
+            step={USAGE_ALERT_STEP}
+            label={t("ui-look.sidebar_usage_alert")}
+            valueText={t("ui-look.sidebar_usage_alert_value", { percent: alertAt })}
+            onInput={setUsageAlertAt}
+            onCommit={() => undefined /* stored as it moves: a late commit would undo another tab's newer choice */}
+            className="w-36 sm:w-44"
+          />
+          <span className="w-9 text-right text-label font-medium tabular-nums text-ink-2">{alertAt}%</span>
+        </div>
+      </Row>
+    </>
   );
 }
 

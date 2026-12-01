@@ -15,5 +15,6 @@
   "task": "Task",
   "agent": "Agent",
   "sides": "Side sessions",
-  "subagent": "Subagent"
+  "subagent": "Subagent",
+  "usage": "Subscription limits"
 }

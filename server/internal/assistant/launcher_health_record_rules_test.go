@@ -606,8 +606,9 @@ func TestUsageLimitRuleUnknownResetTurnLifetime(t *testing.T) {
 			familyLimitTurn("ahead", "You've hit your Sonnet limit", now.Add(time.Hour), nil))
 		settle := func(sid string) LauncherHealth {
 			t.Helper()
+			target := s.resolveHealthTarget(ctx, "l4", "work")
 			s.health.mu.Lock()
-			if r := s.health.recs[healthKey("l4", "work")]; r != nil {
+			if r, _ := s.health.recordFor("l4", "work", target); r != nil {
 				r.State = healthOK // the limit before is over: the turn starts a record of its own
 			}
 			s.health.mu.Unlock()

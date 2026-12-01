@@ -38,7 +38,8 @@ import {
   type Level,
   type MetricRange,
 } from "../../lib/machine-detail";
-import { alertLabel, machineAlerts, loadDefinition, perCoreLabel } from "../../lib/machine-alerts";
+import { alertLabel, launcherFailing, launcherNotLoggedIn, loadDefinition, machineAlerts, perCoreLabel, type LauncherHealthRecord } from "../../lib/machine-alerts";
+import { channelLabel, executionHealth } from "../../lib/execution";
 import { hubLabel, routeText } from "../../lib/mesh";
 import { machineDeployment } from "../../lib/machine-deploy";
 import { classifyConnection } from "../../lib/node-health";
@@ -52,7 +53,7 @@ import { href, navigate, onLinkClick, routeAt, useRoute, type Route } from "../.
 import { getState, refresh, useStore } from "../../lib/store";
 import { useFullAgentSessions } from "../../lib/sessions";
 import type { MachineLinkSwitch } from "../../lib/types";
-import { Button, cx, EASE, IconButton, Loading, toast } from "../../ui/atoms";
+import { Button, cx, EASE, IconButton, Loading, Pill, toast } from "../../ui/atoms";
 import { AgentRow } from "./AgentRow";
 import { Icon } from "../../ui/icons";
 import { MetricChart, type ChartSeries } from "./MetricChart";
@@ -178,6 +179,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
     loaded: boolean;
     error: string;
   }>({ catalog: null, pools: [], topology: null, loaded: false, error: "" });
+  const [channelHealth, setChannelHealth] = useState<LauncherHealthRecord[]>([]);
   const [reconnecting, setReconnecting] = useState(false);
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
@@ -218,6 +220,21 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
       document.removeEventListener("visibilitychange", vis);
     };
   }, [mid, range, readMetrics]);
+
+  // Channel health: an offline computer has none to list; again once it comes online.
+  useEffect(() => {
+    if (!online || !management) {
+      setChannelHealth([]);
+      return;
+    }
+    let dead = false;
+    executionHealth({ machine: mid })
+      .then((r) => !dead && setChannelHealth(r.records ?? []))
+      .catch(() => !dead && setChannelHealth([]));
+    return () => {
+      dead = true;
+    };
+  }, [mid, online, management]);
 
   // Execution capability & topology alignment: read native CLI logins, reachable gateways, zones, and pools.
   useEffect(() => {
@@ -594,6 +611,53 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
         {m.computer && <ComputerSection mid={mid} computer={m.computer} online={online} manager={m.manager} />}
         {m.browser && <BrowserSection mid={mid} browser={m.browser} online={online} />}
         {m.iphone && <IPhoneSection mid={mid} iphone={m.iphone} online={online} mac={osFamily(m) === "macos"} />}
+
+        {/* channel health (channel × computer) */}
+        {online && channelHealth.length > 0 && (
+          <section data-testid="machine-channel-health">
+            <Heading title={t("machines-machinedetail.channel_health")} count={channelHealth.length} />
+            <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
+              {channelHealth.map((r) => {
+                const name = r.channel || r.launcher;
+                const label = r.channel_kind === "native" ? channelLabel(undefined, name) : name;
+                const notLoggedIn = launcherNotLoggedIn(r);
+                const failing = launcherFailing(r);
+                const tone = r.state === "ok" ? "green" : failing ? "red" : r.state === "repairing" ? "orange" : undefined;
+                const badge = r.state === "ok"
+                  ? t("machines-machinedetail.channel_ok")
+                  : notLoggedIn
+                    ? t("machines-machinedetail.channel_not_logged_in")
+                    : r.state === "repairing"
+                      ? t("machines-machinedetail.channel_repairing")
+                      : t("machines-machinedetail.channel_failing");
+                return (
+                  <div key={name} data-channel-health={name} data-state={r.state} className="flex flex-col gap-1 px-4 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{label}</span>
+                      {label !== name && <span className="shrink-0 font-mono text-submeta text-ink-3">{name}</span>}
+                      <Pill size="sm" tone={tone}>{badge}</Pill>
+                    </div>
+                    {notLoggedIn && (
+                      <p className="text-submeta text-ink-3">{t("machines-machinedetail.channel_not_logged_in_hint")}</p>
+                    )}
+                    {failing && r.error && (
+                      <p className="line-clamp-2 break-words font-mono text-submeta text-ink-3" title={r.error}>{r.error}</p>
+                    )}
+                    {(r.endpoints?.length ?? 0) > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {r.endpoints!.map((ep) => (
+                          <Pill key={ep.protocol} size="sm" tone={ep.state === "ok" ? "green" : launcherFailing(ep) ? "red" : undefined}>
+                            {ep.protocol} · {ep.state === "ok" ? t("machines-machinedetail.channel_ok") : t("machines-machinedetail.channel_failing")}
+                          </Pill>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Unified Execution Capabilities & Topology (replaces legacy per-machine launchers list) */}
         <section>
