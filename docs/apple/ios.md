@@ -3002,7 +3002,8 @@ The Apple part of two follow-ups of `docs/design/proposals/main-chat-availabilit
 Pro through the shared views. Neither shows against a hub that does not send the field.
 
 **A rule after the same answer three times** (`docs/assistant/unified-entry.md`, the section of that name). The hub
-attaches `suggestion` (`RuleSuggestion`, `Shared/RuleSuggestion.swift`) to an open plan, to a to-do's decision and to a
+attaches `suggestion` (the generated `TodoDecisionRuleSuggestion` from `schema/wire/todo-board.schema.json`; what the app
+draws from it is in `Shared/RuleSuggestion.swift`) to an open plan, to a to-do's decision and to a
 question a supervisor passed up. `RuleSuggestionLine` draws it as one quiet line under the card:
 
 | Card | Where the line is | Whose manager answers |
@@ -3012,7 +3013,7 @@ question a supervisor passed up. `RuleSuggestionLine` draws it as one quiet line
 | A question card (`InteractionPanel`) | Under the form, inside the panel; the form's cap leaves it room | The one that reported the card (`Interaction.manager`) |
 
 - **What it says**: the hub's `text` (what was noticed), then a sentence the app words from the fields, saying exactly
-  what Always creates and for what (`RuleSuggestion.createsText`): the entry in Auto-Start Tasks for that directory and
+  what Always creates and for what (`TodoDecisionRuleSuggestion.createsText`): the entry in Auto-Start Tasks for that directory and
   computer; a standing authorization for the action, directory and computer, with its conditions and the words it
   would keep as the owner's (`scope.quote`); or, for `delegate`, that Always stores no rule and turns nothing on and
   only puts the suggestion away for 30 days. That sentence names no key and no place: the hub's own line above it
@@ -3039,7 +3040,7 @@ question a supervisor passed up. `RuleSuggestionLine` draws it as one quiet line
   without full access, 503) say so in a toast and leave the line.
 - **Not offered**: a suggestion without an id or words, or whose `creates` this build does not know. It cannot say
   what the tap would make, so it draws nothing and the card is as before; the card itself is never dropped
-  (`RuleSuggestion` decodes without failing).
+  (each of its fields decodes on its own, and a plan, a decision and a card read the suggestion with `try?`).
 - **Not drawn**: the watch, the notifications' quick actions and the card previews in lists show the card without
   the line (`SessionlessCardSheet` draws the panel, so it has it). A plan's line follows the plan as the app last
   got it: the `task_plan` event of a new plan and every read of its feed carry the suggestion.

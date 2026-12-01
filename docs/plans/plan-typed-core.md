@@ -339,6 +339,17 @@ review #14928, #15202 and #15299.
 | **P9 storage CHECKs** | a migration lint (new enum-like TEXT columns need a CHECK); one PR per old table, `ADD CONSTRAINT … NOT VALID` then `VALIDATE`; CHECK values compared with the schema's closed enums | medium: illegal values already stored fail `VALIDATE`; check data first; migrations named by UTC second | recording and Lark tables after their modules move (they may get module-owned tables) |
 | **P10 delete handwritten mirrors** | per domain, delete the parts of Apple `Models.swift`, Android `Models.kt`, web `types.ts` that have generated types; where a client ratchet reaches 0, the lint turns from a count into a hard block. **Web and Android: done** (2026-12-01): web #19662 (`TodoAsk` extends `TodoDecisionAsk`, `AskOption` and the suggestion kinds gone) and #19663 (the integrations filter); Android #19744 (`AskOption` gone). Still handwritten, each waiting on something named: Android `TodoAsk` (its `asked_at` and `deadline` need `@WireTime`, which the Kotlin generator does not emit yet); `RuleSuggestion` / `RuleScope` on both clients (they mirror Go's handwritten `proto.RuleSuggestion`, which plan cards and passed-up questions carry too: it needs its own schema); web `ParkContact` (supervision has no schema). No client mirror ratchet exists yet, so none reached 0. Apple not started | low to medium | client module packages move with their modules |
 
+**P10 on Apple** (one domain per PR): the inventory of handwritten Swift types mirroring a generated wire type found
+three, all in todo-board. `RuleScope` and `RuleSuggestion` are deleted: callers read `TodoDecisionRuleScope` and
+`TodoDecisionRuleSuggestion` from `PersonaWire` (typed `MachineID` and suggestion ID), with what the app draws from them in
+extensions in `apple/Shared/RuleSuggestion.swift`; a plan and a card read the suggestion with `try?`, since the generated
+decoder throws on a non-object where the old one returned an empty, not-offered suggestion. `TodoAsk` stays: an ask
+without `asked_at`, or with `outcome`, `verdict` or `recommend` in another shape, is no ask on Apple, while the generated
+`TodoDecisionAsk` reads one with empty fields, so moving it needs a strict decode in todo-board.schema.json first. The other
+domains' callers were already on PersonaWire (P4a, P5b), and `Machine`, `Session`, `Interaction` and `TodoItem` have no
+schema yet. `AgentViewFallback.swift` stays until `persona-core-ffi` exports the Rust fallback. No Apple ratchet counts
+mirrors (the wire-types ratchet is Go-only), so no count turns into a hard block here.
+
 P7a types the hub's own core events in Go (`server/internal/proto/hub_events.go`): `machines`, `sessions`,
 `sessions_list`, `interaction` and `interaction_resolved` are structs with a closed `HubEventType` and `wireids` IDs, their
 fields in the alphabetical order of their JSON names so the bytes stay those of the old `map[string]any`
