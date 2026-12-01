@@ -421,7 +421,10 @@ export function splitSuggestions(body: string): BodyPart[] {
 
 /** The block a "Suggest a change" inserts: the lines picked, to edit into what they should be. */
 export function suggestionBlock(lines: readonly string[]): string {
-  return "```suggestion\n" + lines.join("\n") + "\n```\n";
+  const body = lines.join("\n");
+  const longest = Math.max(2, ...Array.from(body.matchAll(/`+/g), (m) => m[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}suggestion\n${body}\n${fence}\n`;
 }
 
 // ── picking lines ─────────────────────────────────────

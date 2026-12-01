@@ -182,8 +182,17 @@ describe("suggestions", () => {
     ]);
   });
 
-  it("writes the block of the lines picked", () => {
+  it("writes the block of the lines picked and widens the fence past inner code fences", () => {
     expect(suggestionBlock(["a", "b"])).toBe("```suggestion\na\nb\n```\n");
+    expect(suggestionBlock(["const s = `ok`;"])).toBe("```suggestion\nconst s = `ok`;\n```\n");
+    const fencedLines = ["```ts", "const x = 1;", "```"];
+    const block = suggestionBlock(fencedLines);
+    expect(block).toBe("````suggestion\n```ts\nconst x = 1;\n```\n````\n");
+    expect(splitSuggestions(`Before\n\n${block}After`)).toEqual([
+      { kind: "text", text: "Before\n\n" },
+      { kind: "suggestion", lines: fencedLines },
+      { kind: "text", text: "\nAfter" },
+    ]);
   });
 });
 
