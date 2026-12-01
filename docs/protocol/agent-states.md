@@ -446,6 +446,9 @@ The manager tells each computer's spaces in order with its list (`fleet.sessions
 the hub orders the spaces of all the computers a page covers by those keys, compared byte by byte
 (`server/internal/hub/sessions_space_order.go`): it merges the managers' order and decides nothing of it.
 
+The iPhone and iPad draw By Project's spaces in it (#19276, `docs/apple/ios.md` "Information architecture"); with an older hub
+they keep the rule above, worked out on the rows they hold.
+
 ## Spaces / slots (multi-tab collaboration)
 
 "A group of related agents" in a host is abstracted as a **space**, and each position in the group is a **slot**:
