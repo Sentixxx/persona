@@ -83,7 +83,7 @@ func (c *Client) snapshotParts(ctx context.Context) (*Snapshot, error) {
 			if firstPane[p.TabID] == "" {
 				firstPane[p.TabID] = p.PaneID
 			}
-			if p.Agent != "" {
+			if p.Agent != "" && p.RestoreError == "" {
 				// pane.list omits agent-only metadata such as the name. agent.list can be too large as well.
 				a, err := c.AgentGet(ctx, p.PaneID)
 				if err != nil {

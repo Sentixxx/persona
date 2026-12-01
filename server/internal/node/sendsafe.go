@@ -204,11 +204,23 @@ func (n *Node) checkPane(ctx context.Context, pane, kind, clearDraft string) err
 	return n.checkPaneFor(ctx, pane, kind, sendOpts{ClearDraft: clearDraft})
 }
 
+// checkPaneFor checks that a pane is ready for input and reconciles a vanished pane before refusing.
+func (n *Node) checkPaneFor(ctx context.Context, pane, kind string, opts sendOpts) error {
+	err := n.checkPaneReady(ctx, pane, kind, opts)
+	if !errors.Is(err, errTerminalFinished) {
+		return err
+	}
+	n.refreshFinishedHerdrPane(pane)
+	if opts.readBox {
+		return unreadBoxRefusal()
+	}
+	return deliveryRefusal(host.Mark(err, host.ErrNotDelivered))
+}
+
 // noticeTries is how many notices in a row a send closes at most (one may follow another).
 const noticeTries = 3
 
-// checkPaneFor is checkPane with the send's options: the draft to clear and whether to close a notice.
-func (n *Node) checkPaneFor(ctx context.Context, pane, kind string, opts sendOpts) error {
+func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendOpts) error {
 	clearDraft := opts.ClearDraft
 	// Codex and compatible variants: their own screen (codexask.go) — a draft in the box, an approval or a question overlay refuses;
 	// the transcript pager and 0.163's question pane are only shown, and step aside.
@@ -222,6 +234,9 @@ func (n *Node) checkPaneFor(ctx context.Context, pane, kind string, opts sendOpt
 	// same there), any other agent: only the numbered approvals and pickers.
 	if kind != "claude" || n.plainScreen(pane) {
 		text, err := n.readPane(ctx, pane, "visible", 60)
+		if errors.Is(err, errTerminalFinished) {
+			return err
+		}
 		if err != nil && opts.readBox {
 			return unreadBoxRefusal()
 		}
@@ -239,29 +254,36 @@ func (n *Node) checkPaneFor(ctx context.Context, pane, kind string, opts sendOpt
 	cut := false     // … because herdr cut its every answer (herdr.ErrTruncated): it is there, the screen is not
 	colored := false // the last read had colors: only they tell Claude's grey suggestion from a draft
 	partial := false // the last read is the screen's bottom rows only (bottomRead): a dialog's head may be above them
-	read := func() string {
+	read := func() (string, error) {
 		s, err := n.readPaneANSI(ctx, pane, "visible", 60) // a big one in two smaller reads (spliceRead, #6039)
 		colored = err == nil
-		if err != nil {
+		if err != nil && !errors.Is(err, errTerminalFinished) {
 			s, err = n.readPane(ctx, pane, "visible", 60) // no colors: any text in the box counts as a draft
+		}
+		if errors.Is(err, errTerminalFinished) {
+			return "", err
 		}
 		partial = false
 		if errors.Is(err, herdr.ErrTruncated) {
 			// Cut without colors too: the bottom rows, when they show the box or a dialog (bottomRead).
-			if b, c, ok := n.bottomRead(ctx, pane); ok {
+			if b, c, readErr := n.bottomRead(ctx, pane); b != "" {
 				s, err, colored, partial = b, nil, c, true
+			} else if errors.Is(readErr, errTerminalFinished) {
+				return "", readErr
 			}
 		}
 		unread, cut = err != nil, errors.Is(err, herdr.ErrTruncated)
-		return s
+		return s, nil
 	}
-	shown := read()
+	shown, err := read()
+	if err != nil {
+		return err
+	}
 	if unread && (opts.readBox || cut) {
 		return unreadBoxRefusal()
 	}
 	// Only a whole screen tells a notice from a dialog whose head is above the bottom rows: Enter there would answer it.
 	if opts.DismissNotice && !partial {
-		var err error
 		if shown, err = n.closeNotices(ctx, pane, shown, true); err != nil {
 			return err
 		}
@@ -271,7 +293,9 @@ func (n *Node) checkPaneFor(ctx context.Context, pane, kind string, opts sendOpt
 	// own message a draft.
 	for wait := time.Now().Add(2 * time.Second); code == screen.InputDraft && n.typing.ours(pane, in.Text) && time.Now().Before(wait); {
 		time.Sleep(100 * time.Millisecond)
-		shown = read()
+		if shown, err = read(); err != nil {
+			return err
+		}
 		code, in = screen.CheckClaude(shown)
 	}
 	if code == screen.InputDraft && clearDraft != "" && in.Clearable == clearDraft {
@@ -279,7 +303,9 @@ func (n *Node) checkPaneFor(ctx context.Context, pane, kind string, opts sendOpt
 			return refusal(code, draftMessage(in.Text), map[string]any{"draft": in.Text})
 		}
 		time.Sleep(150 * time.Millisecond)
-		shown = read()
+		if shown, err = read(); err != nil {
+			return err
+		}
 		code, in = screen.CheckClaude(shown)
 	}
 	if unread && (opts.readBox || cut) {
@@ -303,8 +329,7 @@ func (n *Node) checkPaneFor(ctx context.Context, pane, kind string, opts sendOpt
 	return nil
 }
 
-// errTerminalFinished marks a host refusal where the agent's terminal has already ended or disappeared (nothing typed;
-// retrying remotely cannot revive it).
+// errTerminalFinished marks a terminal that has ended or disappeared. ErrNotDelivered separately marks that no input was typed.
 var errTerminalFinished = errors.New("terminal finished")
 
 // Refusals of a host that takes input on its own terms (herdr-core): it refused the text with nothing typed, or it

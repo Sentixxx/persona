@@ -80,7 +80,7 @@ func (n *Node) closeAfterExit(ctx context.Context, id string, st sessionState, b
 			if p.PaneID != pane {
 				continue
 			}
-			if p.Agent != "" || p.Tokens[personaTabToken] != id || p.TabID == "" || p.WorkspaceID == "" ||
+			if p.RestoreFailed || p.Agent != "" || p.Tokens[personaTabToken] != id || p.TabID == "" || p.WorkspaceID == "" ||
 				st.Cwd != "" && (paneDir(p) == "" || filepath.Clean(paneDir(p)) != filepath.Clean(st.Cwd)) {
 				return host.Agent{}, false, busy()
 			}

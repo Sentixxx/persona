@@ -407,8 +407,13 @@ func IsNotFound(err error) bool {
 
 // IsPaneNotFound reports whether herdr rejected a call because its target pane no longer exists.
 func IsPaneNotFound(err error) bool {
+	return IsErrorCode(err, "pane_not_found")
+}
+
+// IsErrorCode reports whether herdr returned the given RPC error code.
+func IsErrorCode(err error, code string) bool {
 	var he *Error
-	return errors.As(err, &he) && he.Code == "pane_not_found"
+	return errors.As(err, &he) && he.Code == code
 }
 
 // IsBlocked: herdr refused an agent prompt because it takes the agent to be waiting on the user (agent_blocked).
@@ -436,6 +441,7 @@ type Agent struct {
 	PaneID        string        `json:"pane_id"`
 	TabID         string        `json:"tab_id"`
 	WorkspaceID   string        `json:"workspace_id"`
+	RestoreError  string        `json:"restore_error,omitempty"`
 	Title         string        `json:"terminal_title_stripped"`
 	// RawTitle keeps what the stripped title drops, e.g. the spinner a busy TUI puts in front ("⠸ fix the build").
 	RawTitle string            `json:"terminal_title"`
@@ -563,6 +569,17 @@ func (c *Client) AgentGet(ctx context.Context, target string) (*Agent, error) {
 		return nil, err
 	}
 	return &res.Agent, nil
+}
+
+// PaneGet reads the pane record, including restore errors omitted by agent.get.
+func (c *Client) PaneGet(ctx context.Context, id string) (*Agent, error) {
+	var res struct {
+		Pane Agent `json:"pane"`
+	}
+	if err := c.call(ctx, "pane.get", map[string]any{"pane_id": id}, &res, "pane", "get", id); err != nil {
+		return nil, err
+	}
+	return &res.Pane, nil
 }
 
 type Workspace struct {
@@ -1025,12 +1042,18 @@ func (c *Client) ServerID() string {
 // ReportSeq orders a reporter's reports (herdr drops one older than the last it took); tests fix it.
 var ReportSeq = func() int64 { return time.Now().UnixNano() }
 
-// Panes lists all panes in a workspace, including panes with no detected agent.
+// Panes lists panes, including panes with no detected agent. An empty workspace lists all panes.
 func (c *Client) Panes(ctx context.Context, workspace string) ([]Agent, error) {
 	var res struct {
 		Panes []Agent `json:"panes"`
 	}
-	err := c.call(ctx, "pane.list", map[string]any{"workspace_id": workspace}, &res, "pane", "list", "--workspace", workspace)
+	params := map[string]any{}
+	args := []string{"pane", "list"}
+	if workspace != "" {
+		params["workspace_id"] = workspace
+		args = append(args, "--workspace", workspace)
+	}
+	err := c.call(ctx, "pane.list", params, &res, args...)
 	return res.Panes, err
 }
 

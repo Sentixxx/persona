@@ -377,6 +377,8 @@ type Agent struct {
 	// TabID, WorkspaceID: the host's slot and space ids.
 	TabID       string
 	WorkspaceID string
+	// RestoreFailed marks a saved pane the host could not bring back. It has no usable terminal.
+	RestoreFailed bool
 	// Title is the terminal title without escapes; RawTitle as set (with the spinner a busy TUI puts in front).
 	Title    string
 	RawTitle string

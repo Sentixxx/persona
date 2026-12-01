@@ -258,6 +258,48 @@ func TestEngineSwitchRefusals(t *testing.T) {
 	}
 }
 
+func TestEngineSwitchRefusesAndEvictsVanishedPane(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reads int
+	}{
+		{name: "initial check", reads: 1},
+		{name: "before quitting", reads: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
+			n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+			missing := herdrFail{Code: "pane_not_found", Message: "pane not found"}
+			if tc.reads == 1 {
+				f.reply("pane.read", missing)
+			} else {
+				f.after(func(c herdrCall) {
+					if c.Method == "pane.read" && c.Params["format"] == "ansi" {
+						f.reply("pane.read", missing)
+					}
+				})
+			}
+
+			err := tell(t, n, "continue", true)
+			if code, data := refusalOf(t, err); code != notDelivered || data["reason"] != "terminal_finished" || data["delivered"] != deliveredNone {
+				t.Fatalf("send = %v, data = %v", err, data)
+			}
+			if got := f.trace("pane.read"); len(got) != tc.reads {
+				t.Errorf("screen reads = %v, want %d", got, tc.reads)
+			}
+			if got := drove(f); len(got) != 0 {
+				t.Errorf("the switch drove a vanished terminal: %v", got)
+			}
+			if a, ok := n.agent(sidA); ok {
+				t.Errorf("the vanished terminal still has a live agent: %+v", a)
+			}
+			if n.pendingSwitch(sidA) == nil {
+				t.Error("the switch no longer waits")
+			}
+		})
+	}
+}
+
 // A Codex session picking another Codex launcher stays refused (one engine's launchers switch within Claude Code
 // only, #5035); picking a Claude Code launcher is a switch to it.
 func TestEngineSwitchOfACodexSession(t *testing.T) {

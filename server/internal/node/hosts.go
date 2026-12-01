@@ -110,12 +110,12 @@ func spliceRead(ctx context.Context, h host.Host, ref host.PaneRef, source strin
 // wide pane full of CJK text is past 8192 bytes in 30 plain rows): the most rows that fit, colored where spliceRead can
 // splice them on, else plain (#6308). It is used only when those rows show Claude's input box or a dialog, which sit at
 // the bottom: Claude draws no box while a dialog has the keyboard, and a dialog's keys and footer end it. Without
-// either nothing is known of what is above (ok false), and the caller refuses as before. What is above stays unseen:
+// either nothing is known of what is above (empty screen), and the caller refuses as before. What is above stays unseen:
 // a dialog's head among it, so whether it is a notice that Enter closes is not known either.
-func (n *Node) bottomRead(ctx context.Context, pane string) (s string, colored, ok bool) {
+func (n *Node) bottomRead(ctx context.Context, pane string) (s string, colored bool, err error) {
 	h, ref, err := n.paneHost(pane)
 	if err != nil {
-		return "", false, false
+		return "", false, err
 	}
 	shows := func(s string) bool { return screen.ClaudeInput(s).Box || screen.Choosing(screen.Plain(s)) }
 	for _, lines := range []int{40, 30, 24, 16, 12} {
@@ -124,21 +124,21 @@ func (n *Node) bottomRead(ctx context.Context, pane string) (s string, colored, 
 			continue
 		}
 		if err != nil || !shows(plain) {
-			return "", false, false
+			return "", false, err
 		}
 		// The splice reads again, and the screen it gives is the one judged: a newer read that lines up and shows
 		// neither says they left these rows. When no colors line up, a fresh plain read stands for it, judged the same.
 		c, err := spliceRead(ctx, h, ref, "visible", lines)
 		spliced := err == nil
-		if err != nil {
+		if err != nil && !errors.Is(err, errTerminalFinished) {
 			c, err = h.Read(ctx, ref, host.ReadOpts{Source: "visible", Lines: lines})
 		}
 		if err != nil || !shows(c) {
-			return "", false, false
+			return "", false, err
 		}
-		return c, spliced, true
+		return c, spliced, nil
 	}
-	return "", false, false
+	return "", false, herdr.ErrTruncated
 }
 
 // dialogScreen is the plain screen a dialog is read from, screen.DialogLines rows: the same read for its card

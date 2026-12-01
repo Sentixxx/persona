@@ -186,7 +186,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			// best-effort read, this route may type only after a successful screen read (#5965).
 			opts.readBox = true
 		}
-		if err := n.checkPaneFor(ctx, pane, kind, opts); err != nil { // sendsafe.go
+		if err := n.checkPaneFor(ctx, pane, kind, opts); err != nil {
 			if opts.SwitchNow {
 				n.dropSwitchNow(id, err) // a draft or a dialog: nothing typed, and no switch left waiting for the user
 			}
@@ -209,7 +209,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		}
 		// A restarted Claude may have come up behind a dialog: the text would answer it.
 		if switched {
-			if err := n.checkPane(ctx, pane, "claude", ""); err != nil {
+			if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
 				return err
 			}
 		}
@@ -252,7 +252,7 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		n.forkStarted(id)
 		pane = s.PaneID
 		// start returns early when Claude comes up blocked (a dialog of its own): the text would answer it.
-		if err := n.checkPane(ctx, pane, "claude", ""); err != nil {
+		if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
 			return err
 		}
 	}
@@ -311,7 +311,10 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		// herdr refuses to prompt a Codex with an async question open; its box (checked above) takes the message.
 		err = n.codexType(ctx, pane, text, func(draft string) bool { return stillPrompted(draft, text) || codexPasted(draft, text) })
 	}
-	if r := deliveryRefusal(err); r != nil { // the host refused it with nothing typed (herdr-core, Orca's front)
+	if errors.Is(err, errTerminalFinished) {
+		n.refreshFinishedHerdrPane(pane)
+	}
+	if r := deliveryRefusal(err); r != nil {
 		log.Printf("send %s: the host refused it, nothing typed: %v", id, err) // which check refused, in its words
 		return r
 	}
@@ -340,6 +343,18 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		}
 	}
 	return uncertain(err)
+}
+
+func (n *Node) refreshFinishedHerdrPane(pane string) {
+	h, _ := n.hosts.Pane(pane)
+	if h, ok := h.(*herdrHost); ok {
+		n.evictHerdrPane(h, pane)
+		n.panesChanged()
+		n.notifySessionsSoon()
+		if n.events != nil {
+			n.events.poke(false)
+		}
+	}
 }
 
 // promptClaude is the Claude-only entry for queue re-entry and delivery retries.

@@ -63,9 +63,10 @@ type herdrSession struct {
 	c    *herdr.Client
 	busy atomic.Bool // a call to it is out
 
-	mu     sync.Mutex
-	layout *host.Layout // its last snapshot, ids qualified; nil: none yet
-	spaces []host.Space // its last workspace list
+	mu        sync.Mutex
+	layout    *host.Layout // its last snapshot, ids qualified; nil: none yet
+	layoutRev uint64       // increments when a pane is evicted during a snapshot read
+	spaces    []host.Space // its last workspace list
 }
 
 // newHerdrSessions are the named sessions next to own: nil when own is not the default server at its usual socket (a
@@ -265,6 +266,30 @@ func (ns *herdrSession) lastLayout() (*host.Layout, bool) {
 	ns.mu.Lock()
 	defer ns.mu.Unlock()
 	return ns.layout, ns.layout != nil
+}
+
+func (s *herdrSessions) evictPane(pane string) {
+	session, _ := herdr.SplitID(pane)
+	if s == nil || session == "" {
+		return
+	}
+	s.mu.Lock()
+	ns := s.sessions[session]
+	s.mu.Unlock()
+	if ns == nil {
+		return
+	}
+	ns.mu.Lock()
+	defer ns.mu.Unlock()
+	ns.layoutRev++
+	if ns.layout != nil {
+		l := *ns.layout
+		l.Agents = withoutPane(l.Agents, pane)
+		l.Panes = withoutPane(l.Panes, pane)
+		l.PaneIndex = maps.Clone(l.PaneIndex)
+		delete(l.PaneIndex, pane)
+		ns.layout = &l
+	}
 }
 
 func (ns *herdrSession) lastSpaces() ([]host.Space, bool) {

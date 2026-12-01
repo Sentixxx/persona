@@ -206,10 +206,12 @@ func TestHerdrListFallsBackToAgentListWithoutSnapshot(t *testing.T) {
 	f.reply("session.snapshot", herdrFail{Code: "internal", Message: "no snapshot"})
 	// (Still working: a turn ending would start reading the screen for a suggestion.)
 	// The agent moved to tab 2 and to a workspace the last snapshot did not have.
-	f.reply("agent.list", map[string]any{"agents": []any{
+	agents := []any{
 		claudeAgent(sidA, proto.StatusWorking, "w1:p1", "w1:t2", "w1", "/tmp/repo", "t"),
 		claudeAgent(sidB, proto.StatusIdle, "w8:p1", "w8:t1", "w8", "/tmp/repo", "t"),
-	}})
+	}
+	f.reply("agent.list", map[string]any{"agents": agents})
+	f.reply("pane.list", map[string]any{"panes": agents})
 	list := listSessions(t, n)
 	if got := ids(list); strings.Join(got, ",") != sidA+","+sidB {
 		t.Fatalf("listed %v", got)
@@ -221,7 +223,7 @@ func TestHerdrListFallsBackToAgentListWithoutSnapshot(t *testing.T) {
 	if b.SpaceKind != "herdr" || b.SpaceID != "w8" || b.SpaceName != "" || b.SlotName != "" {
 		t.Errorf("B = %+v", b)
 	}
-	assertTrace(t, f.trace(), []string{call("session.snapshot", nil), call("agent.list", nil)})
+	assertTrace(t, f.trace(), []string{call("session.snapshot", nil), call("agent.list", nil), call("pane.list", nil)})
 
 	// Both fail: the list keeps the agents it had.
 	f.reset()

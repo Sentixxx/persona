@@ -164,7 +164,7 @@ func taskTerminalAgent(ctx context.Context, route herdrRoute, target devicewire.
 			otherTabs++
 			continue
 		}
-		if p.PaneID != route.id || route.qualify(p.TabID) != target.TabID ||
+		if p.RestoreError != "" || p.PaneID != route.id || route.qualify(p.TabID) != target.TabID ||
 			p.Tokens[taskTerminalToken] != target.Token || p.Tokens[personaTabToken] != target.SessionID {
 			return host.Agent{}, false
 		}

@@ -151,6 +151,30 @@ func refusalOf(t *testing.T, err error) (string, map[string]any) {
 	return re.Code, data
 }
 
+type vanishedPaneReadHost struct{ bareHost }
+
+func (*vanishedPaneReadHost) Read(context.Context, host.PaneRef, host.ReadOpts) (string, error) {
+	return "", herdrPaneError(&herdr.Error{Code: "pane_not_found"})
+}
+
+func TestCheckPaneRefusesVanishedPane(t *testing.T) {
+	n := &Node{hosts: host.NewRegistry(&vanishedPaneReadHost{bareHost{kind: host.Herdr}})}
+	for _, tc := range []struct {
+		readBox bool
+		reason  string
+	}{
+		{reason: "terminal_finished"},
+		{readBox: true, reason: "screen_unreadable"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			err := n.checkPaneFor(t.Context(), "w1:p1", "claude", sendOpts{readBox: tc.readBox})
+			if code, data := refusalOf(t, err); code != notDelivered || data["reason"] != tc.reason || data["delivered"] != deliveredNone {
+				t.Fatalf("pane check = %v, data = %v, want %s", err, data, tc.reason)
+			}
+		})
+	}
+}
+
 func TestCheckPaneRefusesDraftAndClearsWhenAsked(t *testing.T) {
 	typed := screenFixture(t, "claude-2.1.312-typed-162.ansi")
 	f := &fakePane{screens: []string{typed, screenFixture(t, "claude-2.1.312-cleared-162.ansi")}}

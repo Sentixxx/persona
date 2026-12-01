@@ -65,12 +65,15 @@ func largeHerdrSnapshot(t *testing.T, f *fakeHerdr) {
 			switch p["workspace_id"] {
 			case "w1":
 				return map[string]any{key: rows}
+			case nil:
+				if method == "pane.list" {
+					return map[string]any{key: rows}
+				}
 			case "w2":
 				return map[string]any{key: []any{}}
-			default:
-				t.Errorf("%s must be scoped to a listed workspace: %v", method, p)
-				return herdrFail{Code: "workspace_not_found"}
 			}
+			t.Errorf("%s must be scoped to a listed workspace: %v", method, p)
+			return herdrFail{Code: "workspace_not_found"}
 		})
 	}
 	f.handle("pane.layout", func(p map[string]any) any {
@@ -143,10 +146,18 @@ func TestHerdrTruncatedSnapshotFallsBackToAgentsWhenSmallCallFails(t *testing.T)
 				}
 				previous := n.layouts[host.Herdr]
 				f.limitReplies(8192)
-				f.reply(method, herdrFail{Code: "internal", Message: "list unavailable"})
+				var fail any = herdrFail{Code: "internal", Message: "list unavailable"}
 				if truncated {
-					f.reply(method, map[string]any{"padding": strings.Repeat("x", 9000)})
+					fail = map[string]any{"padding": strings.Repeat("x", 9000)}
 				}
+				f.handle(method, func(p map[string]any) any {
+					if method == "pane.list" && p["workspace_id"] == nil {
+						return map[string]any{"panes": []any{
+							map[string]any{"pane_id": "w1:p1"}, map[string]any{"pane_id": "w1:p2"}, map[string]any{"pane_id": "w1:p3"},
+						}}
+					}
+					return fail
+				})
 				f.reset()
 				got, full, err := n.lookAt(context.Background(), h, n.engEpoch)
 				if err != nil || full || !reflect.DeepEqual(got, want) {
@@ -155,7 +166,11 @@ func TestHerdrTruncatedSnapshotFallsBackToAgentsWhenSmallCallFails(t *testing.T)
 				if !reflect.DeepEqual(n.layouts[host.Herdr], previous) {
 					t.Fatal("failed reconstruction replaced the last complete layout")
 				}
-				if len(f.trace(method)) != 1 || len(f.trace("agent.list")) != 1 {
+				wantCalls := 1
+				if method == "pane.list" {
+					wantCalls++
+				}
+				if len(f.trace(method)) != wantCalls || len(f.trace("agent.list")) != 1 {
 					t.Fatalf("small call failure must use agent.list: %v", f.trace())
 				}
 			})

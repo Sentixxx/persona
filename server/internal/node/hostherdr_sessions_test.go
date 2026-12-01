@@ -183,6 +183,7 @@ func TestHerdrHostRoutesEachCallToItsSession(t *testing.T) {
 	h, fs := namedHerdr(t, nil)
 	for _, f := range []*fakeHerdr{fs.own, fs.build, fs.review} {
 		f.reply("agent.get", map[string]any{"agent": claudeAgent(sidA, proto.StatusIdle, "w4:p1", "w4:t1", "w4", "/tmp/app", "")})
+		f.reply("pane.get", map[string]any{"pane": map[string]any{"pane_id": "w4:p1"}})
 		f.reply("pane.split", map[string]any{"pane": map[string]any{"pane_id": "w4:p2"}})
 		f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w4:t2"}, "root_pane": map[string]any{"pane_id": "w4:p3"}})
 		f.reply("pane.list", map[string]any{"panes": []any{map[string]any{"pane_id": "w4:p1", "tab_id": "w4:t1"}}})
@@ -254,7 +255,7 @@ func TestHerdrHostRoutesEachCallToItsSession(t *testing.T) {
 	}
 	wantIDs := []string{
 		"pane.read pane_id=w4:p1", "pane.send_text pane_id=w4:p1", "pane.send_keys pane_id=w4:p1", "agent.prompt target=w4:p1",
-		"agent.get target=w4:p1", "pane.process_info pane_id=w4:p1", "agent.rename target=w4:p1", "pane.send_input pane_id=w4:p1",
+		"agent.get target=w4:p1", "pane.get pane_id=w4:p1", "pane.process_info pane_id=w4:p1", "agent.rename target=w4:p1", "pane.send_input pane_id=w4:p1",
 		"pane.split target_pane_id=w4:p1", "tab.create workspace_id=w4", "tab.create label=new", "tab.rename tab_id=w4:t1",
 		"tab.rename label=tab", "workspace.rename workspace_id=w4", "workspace.rename label=renamed", "pane.list workspace_id=w4",
 		"tab.close tab_id=w4:t1", "tab.close tab_id=w4:t1", "pane.clear_agent_authority pane_id=w4:p1",

@@ -99,7 +99,8 @@ func TestStartTypesADroppedFirstMessageAgain(t *testing.T) {
 	trace := squeeze(f.trace())
 	i := strings.Index(strings.Join(trace, "\n"), prompt)
 	rest := strings.Join(trace, "\n")[i+len(prompt):]
-	if !strings.Contains(rest, agentGet("w1:p2")+"\n"+readVisible("w1:p2")) || !strings.Contains(rest, readANSI("w1:p2")+"\n"+prompt) {
+	if !strings.Contains(rest, strings.Join([]string{agentGet("w1:p2"), paneGet("w1:p2"), readVisible("w1:p2")}, "\n")) ||
+		!strings.Contains(rest, readANSI("w1:p2")+"\n"+prompt) {
 		t.Errorf("not checked before typing again:\n%s", rest)
 	}
 }

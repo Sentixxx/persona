@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -698,6 +699,8 @@ func (n *Node) codexScreen(ctx context.Context, pane string) (screen.CodexScreen
 	if !n.plainScreen(pane) {
 		if text, err := n.readPaneANSI(ctx, pane, "recent", 60); err == nil {
 			return screen.ReadCodex(text), nil
+		} else if errors.Is(err, errTerminalFinished) {
+			return screen.CodexScreen{}, err
 		}
 	}
 	text, err := n.readPane(ctx, pane, "recent", 60)
@@ -912,6 +915,9 @@ func (n *Node) codexType(ctx context.Context, pane, text string, shows func(draf
 		time.Sleep(codexStep)
 		var err error
 		if s, err = n.codexScreen(ctx, pane); err != nil {
+			if errors.Is(err, errTerminalFinished) {
+				n.refreshFinishedHerdrPane(pane)
+			}
 			return uncertain(err)
 		}
 		if s.View == screen.CodexComposer && shows(s.Draft) {
@@ -921,7 +927,11 @@ func (n *Node) codexType(ctx context.Context, pane, text string, shows func(draf
 			return uncertain(fmt.Errorf("粘贴进 Codex 的输入框后没看到它（%s），没有按回车：在电脑上看看输入框", s.View))
 		}
 	}
-	return uncertain(n.sendKeys(ctx, pane, "enter"))
+	err := n.sendKeys(ctx, pane, "enter")
+	if errors.Is(err, errTerminalFinished) {
+		n.refreshFinishedHerdrPane(pane)
+	}
+	return uncertain(err)
 }
 
 // codexSubmitted confirms that a terminal send left the composer, not just that the host accepted Enter.
@@ -937,6 +947,9 @@ func (n *Node) codexSubmitted(ctx context.Context, pane string) error {
 		}
 		s, err := n.codexScreen(ctx, pane)
 		if err != nil {
+			if errors.Is(err, errTerminalFinished) {
+				n.refreshFinishedHerdrPane(pane)
+			}
 			return uncertain(err)
 		}
 		if s.View == screen.CodexComposer && s.Draft == "" {

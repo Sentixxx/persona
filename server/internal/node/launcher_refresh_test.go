@@ -66,6 +66,32 @@ func TestManagedLauncherRefreshOnContinue(t *testing.T) {
 	}
 }
 
+func TestManagedLauncherRefreshRefusesAndEvictsVanishedPane(t *testing.T) {
+	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
+	original := proto.ManagedLauncher{Name: "work", Model: "glm-5", APIKey: "old-fixture"}
+	showManagedClaude(t, n, f, cwd, proto.StatusIdle, original, "")
+	updated := original
+	updated.APIKey = "new-fixture"
+	n.setManaged([]proto.ManagedLauncher{updated})
+	f.after(func(c herdrCall) {
+		// The normal send check succeeds. The pane vanishes before the refresh checks that the box is clear.
+		if c.Method == "pane.read" && c.Params["format"] == "ansi" {
+			f.reply("pane.read", herdrFail{Code: "pane_not_found", Message: "pane not found"})
+		}
+	})
+
+	err := tell(t, n, "continue", false)
+	if code, data := refusalOf(t, err); code != notDelivered || data["reason"] != "screen_unreadable" || data["delivered"] != deliveredNone {
+		t.Fatalf("send = %v, data = %v", err, data)
+	}
+	if got := drove(f); len(got) != 0 {
+		t.Errorf("the refresh drove a vanished terminal: %v", got)
+	}
+	if a, ok := n.agent(sidA); ok {
+		t.Errorf("the vanished terminal still has a live agent: %+v", a)
+	}
+}
+
 func TestManagedLauncherRefreshCatalog(t *testing.T) {
 	for _, change := range []string{"provider changed", "only the revision changed", "restored with older settings"} {
 		t.Run(change, func(t *testing.T) {

@@ -71,7 +71,7 @@ func (n *Node) traexCurrentPane(ctx context.Context, pane string) *host.Agent {
 		return nil
 	}
 	for _, raw := range snap.Panes {
-		if raw.PaneID == t.id {
+		if raw.PaneID == t.id && raw.RestoreError == "" {
 			p := fromHerdrAgent(t.session, raw)
 			return &p
 		}

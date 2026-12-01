@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -18,15 +19,7 @@ func (h *herdrHost) Snapshot(ctx context.Context) (*host.Layout, error) {
 	if h.named == nil {
 		return layoutOf(ctx, h.c, "")
 	}
-	others := fromNamedSessions(ctx, h.named, func(ctx context.Context, ns *herdrSession) (*host.Layout, error) {
-		l, err := layoutOf(ctx, ns.c, ns.name)
-		if err == nil {
-			ns.mu.Lock()
-			ns.layout, ns.spaces = l, nil
-			ns.mu.Unlock()
-		}
-		return l, err
-	}, (*herdrSession).lastLayout)
+	others := fromNamedSessions(ctx, h.named, snapshotNamedSession, (*herdrSession).lastLayout)
 	l, err := layoutOf(ctx, h.c, "")
 	named := others()
 	if err != nil {
@@ -96,15 +89,7 @@ func (h *herdrHost) snapshotForPaneStrict(ctx context.Context, paneID string) (*
 		go func() {
 			defer close(done)
 			until := time.Now().Add(namedWait)
-			out = fromNamed(ctx, until, otherSessions, func(ctx context.Context, os *herdrSession) (*host.Layout, error) {
-				l, err := layoutOf(ctx, os.c, os.name)
-				if err == nil {
-					os.mu.Lock()
-					os.layout, os.spaces = l, nil
-					os.mu.Unlock()
-				}
-				return l, err
-			}, (*herdrSession).lastLayout)
+			out = fromNamed(ctx, until, otherSessions, snapshotNamedSession, (*herdrSession).lastLayout)
 		}()
 		others = func() []*host.Layout {
 			<-done
@@ -133,13 +118,27 @@ func snapshotNamedSessionStrict(ctx context.Context, ns *herdrSession) (*host.La
 	defer ns.busy.Store(false)
 	sctx, cancel := context.WithTimeout(ctx, namedWait)
 	defer cancel()
-	l, err := layoutOf(sctx, ns.c, ns.name)
+	l, err := snapshotNamedSession(sctx, ns)
 	if err != nil {
 		return nil, fmt.Errorf("herdr session %q snapshot failed: %w", ns.name, err)
 	}
+	return l, nil
+}
+
+func snapshotNamedSession(ctx context.Context, ns *herdrSession) (*host.Layout, error) {
 	ns.mu.Lock()
-	ns.layout, ns.spaces = l, nil
+	rev := ns.layoutRev
 	ns.mu.Unlock()
+	l, err := layoutOf(ctx, ns.c, ns.name)
+	if err != nil {
+		return nil, err
+	}
+	ns.mu.Lock()
+	defer ns.mu.Unlock()
+	if ns.layoutRev != rev {
+		return nil, errors.New("layout was invalidated during snapshot")
+	}
+	ns.layout, ns.spaces = l, nil
 	return l, nil
 }
 
@@ -165,7 +164,7 @@ func layoutOf(ctx context.Context, c *herdr.Client, session string) (*host.Layou
 	if err != nil {
 		return nil, err
 	}
-	l := &host.Layout{Agents: fromHerdrAgents(session, snap.Agents), Panes: fromHerdrAgents(session, snap.Panes)}
+	l := &host.Layout{Agents: liveHerdrAgents(session, snap.Agents, snap.Panes), Panes: fromHerdrAgents(session, snap.Panes)}
 	if len(snap.Layouts) > 0 {
 		l.PaneIndex = herdr.PaneIndexes(snap.Layouts)
 		if session != "" {
@@ -210,12 +209,10 @@ func mergeLayout(l, o *host.Layout) {
 
 func (h *herdrHost) Agents(ctx context.Context) ([]host.Agent, error) {
 	if h.named == nil {
-		agents, err := h.c.Agents(ctx)
-		return fromHerdrAgents("", agents), err
+		return agentsOfHerdr(ctx, h.c, "")
 	}
 	others := fromNamedSessions(ctx, h.named, func(ctx context.Context, ns *herdrSession) ([]host.Agent, error) {
-		agents, err := ns.c.Agents(ctx)
-		return fromHerdrAgents(ns.name, agents), err
+		return agentsOfHerdr(ctx, ns.c, ns.name)
 	}, func(ns *herdrSession) ([]host.Agent, bool) {
 		l, ok := ns.lastLayout()
 		if !ok {
@@ -223,12 +220,60 @@ func (h *herdrHost) Agents(ctx context.Context) ([]host.Agent, error) {
 		}
 		return l.Agents, true
 	})
-	agents, err := h.c.Agents(ctx)
-	out := fromHerdrAgents("", agents)
+	out, err := agentsOfHerdr(ctx, h.c, "")
 	for _, o := range others() {
 		out = append(out, o...)
 	}
 	return out, err
+}
+
+func agentsOfHerdr(ctx context.Context, c *herdr.Client, session string) ([]host.Agent, error) {
+	agents, err := c.Agents(ctx)
+	if err != nil || len(agents) == 0 {
+		return nil, err
+	}
+	panes, err := c.Panes(ctx, "")
+	if errors.Is(err, herdr.ErrTruncated) {
+		// Many shell panes can make pane.list larger than agent.list.
+		var out []host.Agent
+		for _, a := range agents {
+			if a.RestoreError != "" {
+				continue
+			}
+			p, err := c.PaneGet(ctx, a.PaneID)
+			if herdr.IsErrorCode(err, "pane_not_found") {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if p.RestoreError == "" {
+				out = append(out, fromHerdrAgent(session, a))
+			}
+		}
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return liveHerdrAgents(session, agents, panes), nil
+}
+
+// Agent records may omit restore_error. Join on the pane id within the same Herdr server.
+func liveHerdrAgents(session string, agents, panes []herdr.Agent) []host.Agent {
+	failed := make(map[string]bool)
+	for _, p := range panes {
+		if p.RestoreError != "" {
+			failed[p.PaneID] = true
+		}
+	}
+	out := make([]host.Agent, 0, len(agents))
+	for _, a := range agents {
+		if a.RestoreError == "" && !failed[a.PaneID] {
+			out = append(out, fromHerdrAgent(session, a))
+		}
+	}
+	return out
 }
 
 // Spaces are the own server's workspaces and every running named session's (each one's last when it does not answer
@@ -288,6 +333,9 @@ func fromHerdrAgents(session string, agents []herdr.Agent) []host.Agent {
 // session's (herdr.QualifyID), as are its tab and workspace ids.
 func fromHerdrAgent(session string, a herdr.Agent) host.Agent {
 	q := func(id string) string { return herdr.QualifyID(session, id) }
+	if a.RestoreError != "" {
+		return host.Agent{PaneID: q(a.PaneID), TabID: q(a.TabID), WorkspaceID: q(a.WorkspaceID), Cwd: a.Cwd, RestoreFailed: true}
+	}
 	out := host.Agent{Agent: normalizeHerdrAgent(a.Agent), Name: a.Name, AgentStatus: a.AgentStatus, Cwd: a.Cwd, ForegroundCwd: a.ForegroundCwd,
 		PaneID: q(a.PaneID), TabID: q(a.TabID), WorkspaceID: q(a.WorkspaceID), Title: a.Title, RawTitle: a.RawTitle, Tokens: a.Tokens}
 	if a.AgentSession != nil {
