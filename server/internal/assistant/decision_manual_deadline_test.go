@@ -254,14 +254,14 @@ func TestTerminalResumeDeadlineOnOutsideDecisionReturnsChoiceToSource(t *testing
 	in := outsideFixture()
 	in.Recommend, in.Options[1].Label = legacyTerminalOption, legacyTerminalOption
 	d := raiseOutside(t, e, "release-script", in)
-	pastDeadline(t, e.s, d.AskTodoID)
-	pushes := deadlinePushes(e.f, d.AskTodoID)
+	pastDeadline(t, e.s, string(d.AskTodoID))
+	pushes := deadlinePushes(e.f, string(d.AskTodoID))
 	e.s.sweepTaskDeadlines(time.Now())
 	got := pollOutside(t, e, "release-script", d.ID)
 	if got.Answer == nil || got.Answer.Option != legacyTerminalOption || got.Answer.AnsweredBy != assistantwire.OutsideAnswerDefault {
 		t.Fatalf("outside default did not reach its caller: %+v", got)
 	}
-	if n := deadlinePushes(e.f, d.AskTodoID) - pushes; n != 0 {
+	if n := deadlinePushes(e.f, string(d.AskTodoID)) - pushes; n != 0 {
 		t.Fatalf("outside default generated %d reminders", n)
 	}
 }

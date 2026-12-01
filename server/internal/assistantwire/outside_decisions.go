@@ -1,9 +1,12 @@
 package assistantwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Outside-decision node requests. A local script reaches these through its
@@ -35,13 +38,31 @@ type OutsideDecisionIDParams struct {
 	ID OutsideDecisionID `json:"id"`
 }
 
-// The states and answer provenance of an outside decision.
+// OutsideDecisionState is the lifecycle state of an outside decision. A value
+// from a newer peer keeps its raw string on JSON round-trip and is not Valid.
+type OutsideDecisionState string
+
+// The states of an outside decision.
 const (
-	OutsideDecisionPending   = "pending"
-	OutsideDecisionAnswered  = "answered"
-	OutsideDecisionWithdrawn = "withdrawn"
-	OutsideAnswerOwner       = "owner"
-	OutsideAnswerDefault     = "default"
+	OutsideDecisionPending   OutsideDecisionState = "pending"
+	OutsideDecisionAnswered  OutsideDecisionState = "answered"
+	OutsideDecisionWithdrawn OutsideDecisionState = "withdrawn"
+)
+
+// Valid reports whether s is a known outside decision state.
+func (s OutsideDecisionState) Valid() bool {
+	switch s {
+	case OutsideDecisionPending, OutsideDecisionAnswered, OutsideDecisionWithdrawn:
+		return true
+	default:
+		return false
+	}
+}
+
+// The answer provenance of an outside decision.
+const (
+	OutsideAnswerOwner   = "owner"
+	OutsideAnswerDefault = "default"
 )
 
 // OutsideDecisionOptionID is an option's stable protocol identifier, independent of its localized label.
@@ -60,7 +81,7 @@ type OutsideDecisionOption struct {
 // disables it for this decision. Reversible is required and describes the action
 // itself, not whether the caller wants that default.
 type OutsideDecisionRequest struct {
-	TodoID        string                  `json:"todo_id,omitempty"`
+	TodoID        wireids.TodoID          `json:"todo_id,omitempty"`
 	Ref           string                  `json:"ref,omitempty"`
 	Title         string                  `json:"title"`
 	Background    string                  `json:"background"`
@@ -72,11 +93,32 @@ type OutsideDecisionRequest struct {
 	AllowDefault  *bool                   `json:"allow_default,omitempty"`
 }
 
+// OutsideDecisionSourceKind is the authenticated kind of an outside caller. A
+// value from a newer peer keeps its raw string on JSON round-trip and is not Valid.
+type OutsideDecisionSourceKind string
+
+// The authenticated kinds of outside decision callers.
+const (
+	OutsideDecisionSourceKindApp       OutsideDecisionSourceKind = "app"
+	OutsideDecisionSourceKindExtension OutsideDecisionSourceKind = "extension"
+	OutsideDecisionSourceKindScript    OutsideDecisionSourceKind = "script"
+)
+
+// Valid reports whether k is a known outside decision source kind.
+func (k OutsideDecisionSourceKind) Valid() bool {
+	switch k {
+	case OutsideDecisionSourceKindApp, OutsideDecisionSourceKindExtension, OutsideDecisionSourceKindScript:
+		return true
+	default:
+		return false
+	}
+}
+
 // OutsideDecisionSource is the authenticated kind and display name of the
 // caller, never a source asserted by its JSON body.
 type OutsideDecisionSource struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
+	Kind OutsideDecisionSourceKind `json:"kind"`
+	Name string                    `json:"name"`
 }
 
 // OutsideDecisionAnswer is what the owner (or the permitted deadline default)
@@ -93,10 +135,10 @@ type OutsideDecisionAnswer struct {
 // OutsideDecision is the caller's durable polling view. TodoID is the caller's
 // association; AskTodoID is the backing row the existing clients answer.
 type OutsideDecision struct {
-	ID            string                  `json:"id"`
-	TodoID        string                  `json:"todo_id,omitempty"`
-	AskTodoID     string                  `json:"ask_todo_id"`
-	State         string                  `json:"state"`
+	ID            OutsideDecisionID       `json:"id"`
+	TodoID        wireids.TodoID          `json:"todo_id,omitempty"`
+	AskTodoID     wireids.TodoID          `json:"ask_todo_id"`
+	State         OutsideDecisionState    `json:"state"`
 	Source        OutsideDecisionSource   `json:"source"`
 	Title         string                  `json:"title"`
 	Background    string                  `json:"background"`
@@ -106,10 +148,35 @@ type OutsideDecision struct {
 	CostOfWaiting string                  `json:"cost_of_waiting"`
 	Reversible    bool                    `json:"reversible"`
 	Default       string                  `json:"default"`
-	Deadline      *time.Time              `json:"deadline,omitempty"`
+	Deadline      time.Time               `json:"deadline,omitzero"`
 	CreatedAt     time.Time               `json:"created_at"`
-	WithdrawnAt   *time.Time              `json:"withdrawn_at,omitempty"`
+	WithdrawnAt   time.Time               `json:"withdrawn_at,omitzero"`
 	Answer        *OutsideDecisionAnswer  `json:"answer,omitempty"`
+}
+
+// UnmarshalJSON keeps the former pointer fields' null semantics: encoding/json
+// clears a *time.Time on null, while time.Time's own decoder leaves it unchanged.
+func (d *OutsideDecision) UnmarshalJSON(data []byte) error {
+	type plain OutsideDecision
+	decoded := plain(*d)
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var times struct {
+		Deadline    json.RawMessage `json:"deadline"`
+		WithdrawnAt json.RawMessage `json:"withdrawn_at"`
+	}
+	if err := json.Unmarshal(data, &times); err != nil {
+		return err
+	}
+	if bytes.Equal(bytes.TrimSpace(times.Deadline), []byte("null")) {
+		decoded.Deadline = time.Time{}
+	}
+	if bytes.Equal(bytes.TrimSpace(times.WithdrawnAt), []byte("null")) {
+		decoded.WithdrawnAt = time.Time{}
+	}
+	*d = OutsideDecision(decoded)
+	return nil
 }
 
 // OutsideDecisionReply is a node's answer to a local decision command. Error

@@ -16,7 +16,7 @@ func decisionResult(f *fake, stdin string, args ...string) result {
 	return result{code, out.String(), errOut.String()}
 }
 
-func decisionReplyJSON(t *testing.T, state string) string {
+func decisionReplyJSON(t *testing.T, state assistantwire.OutsideDecisionState) string {
 	t.Helper()
 	raw, err := json.Marshal(assistantwire.OutsideDecisionReply{Decision: &assistantwire.OutsideDecision{
 		ID: "odc_example", AskTodoID: "todo_od_example", State: state, Title: "Publish?",

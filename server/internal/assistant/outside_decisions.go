@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Outside decisions (#8235): an authorized script or extension raises the same
@@ -48,7 +49,8 @@ type outsideDecision struct {
 }
 
 type outsideCaller struct {
-	key, kind, name string
+	key, name string
+	kind      assistantwire.OutsideDecisionSourceKind
 }
 
 type outsideFailure struct {
@@ -107,8 +109,9 @@ func cloneOutsideDecisions(in map[string]*outsideDecision) map[string]*outsideDe
 func outsideView(rec *outsideDecision) assistantwire.OutsideDecision {
 	a := &rec.Ask
 	out := assistantwire.OutsideDecision{
-		ID: rec.ID, TodoID: rec.TodoID, AskTodoID: rec.AskTodoID, State: assistantwire.OutsideDecisionPending,
-		Source: assistantwire.OutsideDecisionSource{Kind: rec.SourceKind, Name: rec.SourceName},
+		ID: assistantwire.OutsideDecisionID(rec.ID), TodoID: wireids.TodoID(rec.TodoID),
+		AskTodoID: wireids.TodoID(rec.AskTodoID), State: assistantwire.OutsideDecisionPending,
+		Source: assistantwire.OutsideDecisionSource{Kind: assistantwire.OutsideDecisionSourceKind(rec.SourceKind), Name: rec.SourceName},
 		Title:  a.Reason, Background: a.OutsideBackground, WhyOwner: a.WhyOwner, Recommend: a.Recommend,
 		CostOfWaiting: fullCostOfWaiting(a), Reversible: a.Reversible, Default: defaultNever, CreatedAt: a.AskedAt,
 	}
@@ -117,13 +120,11 @@ func outsideView(rec *outsideDecision) assistantwire.OutsideDecision {
 	}
 	if a.DefaultAllowed && a.Reversible && !neverDefault(a.WhyOwner) && !a.Deadline.IsZero() && (a.DueAt.IsZero() || a.ByDefault) {
 		out.Default = defaultTaken
-		deadline := a.Deadline
-		out.Deadline = &deadline
+		out.Deadline = a.Deadline
 	}
 	if !a.WithdrawnAt.IsZero() {
 		out.State = assistantwire.OutsideDecisionWithdrawn
-		at := a.WithdrawnAt
-		out.WithdrawnAt = &at
+		out.WithdrawnAt = a.WithdrawnAt
 	} else if !a.AcceptedAt.IsZero() {
 		out.State = assistantwire.OutsideDecisionAnswered
 	}
@@ -227,7 +228,7 @@ func normalizeOutsideDecision(in assistantwire.OutsideDecisionRequest) (reviewDe
 			fmt.Errorf("ref must be at most %d characters without '#'", decisionRefMax))
 	}
 	allowDefault := in.AllowDefault == nil || *in.AllowDefault
-	in.TodoID = strings.TrimSpace(in.TodoID)
+	in.TodoID = wireids.TodoID(strings.TrimSpace(string(in.TodoID)))
 	in.Ref = strings.TrimSpace(in.Ref)
 	in.Title, in.Background, in.WhyOwner = d.Reason, background, d.WhyOwner
 	in.Recommend, in.CostOfWaiting, in.Options = d.Recommend, cmp.Or(d.CostOfWaitingFull, d.CostOfWaiting), nil
@@ -300,7 +301,7 @@ func (s *Service) raiseOutsideDecision(ctx context.Context, caller *outsideCalle
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return nil, false, outsideErr(http.StatusServiceUnavailable, "store_unavailable", err)
 	}
-	todoID := strings.TrimSpace(in.TodoID)
+	todoID := strings.TrimSpace(string(in.TodoID))
 	origin := ""
 	if todoID != "" {
 		parent, ok := s.todoNow(todoID)
@@ -333,13 +334,13 @@ func (s *Service) raiseOutsideDecision(ctx context.Context, caller *outsideCalle
 		EvidenceDetail: d.EvidenceDetail, Recommend: d.Recommend,
 		AskedAt: now, NoCard: true, WhyOwner: d.WhyOwner, Options: d.Options, OptionLeadsFull: d.OptionLeadsFull,
 		CostOfWaiting: d.CostOfWaiting, CostOfWaitingFull: d.CostOfWaitingFull,
-		Reversible: *in.Reversible, OutsideID: id, OutsideSource: caller.name, OutsideKind: caller.kind,
+		Reversible: *in.Reversible, OutsideID: id, OutsideSource: caller.name, OutsideKind: string(caller.kind),
 		OutsideBackground: background, DefaultAllowed: allowDefault, From: &askFrom{At: now, ByAssistant: true}}
 	if allowDefault && a.Reversible && !neverDefault(a.WhyOwner) {
 		a.Deadline = now.Add(decisionDefaultAfter)
 	}
 	rec := &outsideDecision{ID: id, Caller: caller.key, Ref: strings.TrimSpace(in.Ref), Fingerprint: fingerprint,
-		TodoID: todoID, AskTodoID: askTodoID, SourceKind: caller.kind, SourceName: caller.name, Ask: copyAcceptAsk(&a)}
+		TodoID: todoID, AskTodoID: askTodoID, SourceKind: string(caller.kind), SourceName: caller.name, Ask: copyAcceptAsk(&a)}
 
 	b.mu.Lock()
 	b.asks[askTodoID], b.outside[id] = &a, rec
@@ -573,14 +574,14 @@ func (s *Service) closeOutsideBacking(ctx context.Context, id string) {
 
 func outsideHTTPCaller(r *http.Request) (*outsideCaller, error) {
 	if fullRole(r) {
-		return &outsideCaller{key: "full", kind: "app", name: "Persona"}, nil
+		return &outsideCaller{key: "full", kind: assistantwire.OutsideDecisionSourceKindApp, name: "Persona"}, nil
 	}
 	if r.Header.Get(RoleHeader) == roleExtension {
 		ext := strings.TrimSpace(r.Header.Get(ExtensionHeader))
 		if ext == "" {
 			return nil, outsideErr(http.StatusBadRequest, "extension_unknown", errors.New("extension unknown"))
 		}
-		return &outsideCaller{key: "extension:" + ext, kind: "extension", name: ext}, nil
+		return &outsideCaller{key: "extension:" + ext, kind: assistantwire.OutsideDecisionSourceKindExtension, name: ext}, nil
 	}
 	return nil, outsideErr(http.StatusForbidden, "forbidden", i18n.ErrEnglish("http-status.forbidden"))
 }

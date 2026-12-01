@@ -284,8 +284,8 @@ func TestTerminalResumeTextOnOutsideDecisionReturnsToItsSource(t *testing.T) {
 	in := outsideFixture()
 	in.Options[1].Label, in.Recommend = legacyTerminalOption, legacyTerminalOption
 	d := raiseOutside(t, e, "release-script", in)
-	a := askOf(e.s, d.AskTodoID)
-	if result, err := e.s.answerDecisionText(t.Context(), d.AskTodoID, a.AskedAt.Format(timeKeyLayout), legacyTerminalOption); !result.taken || err != nil {
+	a := askOf(e.s, string(d.AskTodoID))
+	if result, err := e.s.answerDecisionText(t.Context(), string(d.AskTodoID), a.AskedAt.Format(timeKeyLayout), legacyTerminalOption); !result.taken || err != nil {
 		t.Fatalf("outside text answer: %+v, %v", result, err)
 	}
 	if got := pollOutside(t, e, "release-script", d.ID); got.Answer == nil || got.Answer.Text != legacyTerminalOption {

@@ -22,7 +22,7 @@ func TestOutsideDecisionStableOptionIDsAreSeparateFromLocalizedLabels(t *testing
 	if d.Recommend != "拒绝" || len(d.Options) != 2 || d.Options[0].ID != "Deny" || d.Options[0].Label != "拒绝" {
 		t.Fatalf("stable recommendation and localized labels = %+v", d)
 	}
-	if rec := answerAsk(e.s, d.AskTodoID, map[string]string{"option": "批准"}); rec.Code != http.StatusOK {
+	if rec := answerAsk(e.s, string(d.AskTodoID), map[string]string{"option": "批准"}); rec.Code != http.StatusOK {
 		t.Fatalf("answer the localized Approve label: %d %s", rec.Code, rec.Body)
 	}
 	answered := pollOutside(t, e, "user-cli", d.ID)

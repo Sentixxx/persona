@@ -45,7 +45,7 @@ func (s *Service) StartHandoffGuest(ctx context.Context, handoff, text, launcher
 
 // botHandoffCaller raises a proxy reply's confirmation. Its name is the owner's language, filled in at the call.
 func botHandoffCaller(name string) *outsideCaller {
-	return &outsideCaller{key: "bot:feishu", kind: "app", name: name}
+	return &outsideCaller{key: "bot:feishu", kind: assistantwire.OutsideDecisionSourceKindApp, name: name}
 }
 
 // RaiseHandoffDecision asks the owner to approve one draft. The caller is the bot, so an extension's decision never

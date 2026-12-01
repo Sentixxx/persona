@@ -157,7 +157,7 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 			}
 			p.Decision, p.Source = legacy.Decision, legacy.Source
 		}
-		caller := &outsideCaller{key: "node:" + machine, kind: "script", name: p.Source}
+		caller := &outsideCaller{key: "node:" + machine, kind: assistantwire.OutsideDecisionSourceKindScript, name: p.Source}
 		rec, inserted, err := s.raiseOutsideDecision(ctx, caller, p.Decision)
 		if err != nil {
 			return outsideErrorReply(err), true, nil
@@ -168,7 +168,7 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 		if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
 			return assistantwire.OutsideDecisionReply{Code: "invalid_decision", Error: "a decision id is required"}, true, nil
 		}
-		caller := &outsideCaller{key: "node:" + machine, kind: "script", name: machine}
+		caller := &outsideCaller{key: "node:" + machine, kind: assistantwire.OutsideDecisionSourceKindScript, name: machine}
 		var rec *outsideDecision
 		var err error
 		if method == assistantwire.DecisionGetMethod.Name {
