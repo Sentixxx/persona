@@ -45,11 +45,30 @@ func main() {
 	}
 }
 
+func isHelpFlag(arg string) bool {
+	return arg == "-h" || arg == "--help" || arg == "-help"
+}
+
+func hasHelpFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if isHelpFlag(arg) {
+			return true
+		}
+	}
+	return false
+}
+
 func run(args []string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
-	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" || len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+	if args[0] == "help" || isHelpFlag(args[0]) {
+		if len(args) > 1 {
+			return errors.New(usage)
+		}
 		fmt.Println(usage)
 		return nil
 	}
@@ -63,7 +82,14 @@ func run(args []string) error {
 		f := flag.NewFlagSet("serve", flag.ContinueOnError)
 		f.SetOutput(io.Discard)
 		address := f.String("listen", "127.0.0.1:18082", "literal loopback IP and port")
-		if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 {
+		if err := f.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Println(usage)
+				return nil
+			}
+			return errors.New(usage)
+		}
+		if f.NArg() != 0 {
 			return errors.New(usage)
 		}
 		var err error
@@ -72,10 +98,18 @@ func run(args []string) error {
 			return errors.New("listen must be a literal loopback IP and port")
 		}
 	case "grant":
+		if hasHelpFlag(args[1:]) {
+			fmt.Println(usage)
+			return nil
+		}
 		if len(args) != 4 || (args[3] != "reader" && args[3] != "writer" && args[3] != "approver") {
 			return errors.New(usage)
 		}
 	case "revoke":
+		if hasHelpFlag(args[1:]) {
+			fmt.Println(usage)
+			return nil
+		}
 		if len(args) != 3 {
 			return errors.New(usage)
 		}

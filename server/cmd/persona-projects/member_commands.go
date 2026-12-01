@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -46,7 +47,13 @@ func parseMemberCommand(args []string) (memberOptions, error) {
 	default:
 		return o, errors.New(usage)
 	}
-	if err := f.Parse(args[1:]); err != nil || f.NArg() != 2 {
+	if err := f.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return o, flag.ErrHelp
+		}
+		return o, errors.New(usage)
+	}
+	if f.NArg() != 2 {
 		return o, errors.New(usage)
 	}
 	o.project, o.document = f.Arg(0), f.Arg(1)
@@ -94,6 +101,10 @@ func readMemberFile(path string, limit int) ([]byte, error) {
 
 func runMemberCommand(ctx context.Context, args []string, out io.Writer) error {
 	o, err := parseMemberCommand(args)
+	if errors.Is(err, flag.ErrHelp) {
+		_, werr := fmt.Fprintln(out, usage)
+		return werr
+	}
 	if err != nil {
 		return err
 	}
