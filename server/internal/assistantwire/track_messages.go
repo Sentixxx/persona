@@ -6,10 +6,11 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// A space conversation's words for an extension with the spaces scope (docs/protocol/protocol.md, "Tracks"): an app
-// that cannot open a space's conversation natively from an extension page (iPhone builds before the row-tap
-// handoff) reads its latest words and writes the owner's next message there, through the extension's own page.
-// Only an open conversation of that space, and only what the extension's information policy shows.
+// A space conversation's words for an extension with the spaces scope
+// (docs/protocol/protocol.md, "REST (App → hub)"): an app that cannot open a space's conversation natively from an
+// extension page (iPhone builds before the row-tap handoff) reads its latest words and writes the owner's next
+// message there, through the extension's own page. Only an open conversation of that space, and only what the
+// extension's information policy shows.
 
 var trackMessageRoutes = []string{
 	"GET /api/v1/assistant/tracks/{slug}/conversations/{id}/messages",
