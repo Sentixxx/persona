@@ -8,7 +8,8 @@ import { Component, lazy, memo, Suspense, useEffect, useId, useMemo, useRef, use
 import { taskMeter, type TaskCardMetadata } from "../../lib/task-cards";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import { assistantEntries, type NeedsYouItem } from "../../lib/assistant-entries";
-import { directUserInteraction, directUserWaiting, directWaitingCount, takeDirectWaitingRequest } from "../../lib/direct-waiting";
+import { backgroundSupervisorTitle } from "../../lib/background-supervisor";
+import { directUserInteraction, directUserWaiting, projectDirectWaiting, takeDirectWaitingRequest } from "../../lib/direct-waiting";
 import { useRestoredTodos } from "../../lib/todo-restore";
 import {
   answeredItems,
@@ -756,6 +757,17 @@ export function OpenEntry({ title, onOpen }: { title: string; onOpen: () => void
   );
 }
 
+export function waitingSessionTitle(session: Session): string {
+  return session.assistant ? backgroundSupervisorTitle(session) : sessionTitle(session);
+}
+
+export function openWaitingSession(session: Session): void {
+  if (session.assistant) {
+    const nameMachine = session.machine_id !== getState().assistant?.machine_id;
+    navigate(conversationPage(session.session_id, session.machine_id, session.manager, undefined, nameMachine));
+  } else openAgent(session.machine_id, session.session_id);
+}
+
 /** One-click Pass row for a `user_check` task whose ask payload is absent (e.g. recovered or legacy ledger). */
 function VerifyPassRow({ todo, rowKey, countsOpenAttr }: { todo: Todo; rowKey?: string; countsOpenAttr: { "data-counts-open"?: string } }) {
   const [busy, setBusy] = useState(false);
@@ -796,8 +808,8 @@ export function NeedsYouBody({ item, nested = false, calmVerify = false, onOpenC
   if (item.kind === "message") return <MessageCard item={item.item} />;
   const taskOpenAttr = item.kind === "task" && !nested ? { "data-counts-open": item.countsOpen ? "true" : "false" } : {};
   if (item.asks.length) {
-    const title = item.kind === "agent" ? sessionTitle(item.session) : item.todo.title;
-    const open = () => item.kind === "agent" ? openAgent(item.session.machine_id, item.session.session_id) : openTask(item.todo.id);
+    const title = item.kind === "agent" ? waitingSessionTitle(item.session) : item.todo.title;
+    const open = () => item.kind === "agent" ? openWaitingSession(item.session) : openTask(item.todo.id);
     return <div data-needs-row={rowKey} {...taskOpenAttr}>
       {!nested && <button type="button" onClick={open} className="block max-w-full truncate px-1 text-left text-sm font-semibold hover:underline">{title}</button>}
       {item.asks.map((ix) => <InteractionCard key={ix.id} ix={ix} />)}
@@ -806,8 +818,8 @@ export function NeedsYouBody({ item, nested = false, calmVerify = false, onOpenC
   }
   if (item.kind === "agent") {
     const { session } = item;
-    return <button type="button" data-needs-row={rowKey} onClick={() => openAgent(session.machine_id, session.session_id)} className="flex items-center gap-2 rounded-control bg-field px-3 py-2 text-left text-sm">
-      <StatusMark state="needs_you" /><span className="min-w-0 flex-1 truncate">{sessionTitle(session)}</span><span className="shrink-0 text-xs text-ink-2">{stateName("needs_you")}</span>
+    return <button type="button" data-needs-row={rowKey} onClick={() => openWaitingSession(session)} className="flex items-center gap-2 rounded-control bg-field px-3 py-2 text-left text-sm">
+      <StatusMark state="needs_you" /><span className="min-w-0 flex-1 truncate">{waitingSessionTitle(session)}</span><span className="shrink-0 text-xs text-ink-2">{stateName("needs_you")}</span>
     </button>;
   }
   const { todo, status } = item;
@@ -922,6 +934,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   const interactions = useStore((s) => s.interactions);
   const answered = useStore((s) => s.answered);
   const main = useStore((s) => s.assistant?.main);
+  const backgroundSupervisor = useStore((s) => s.assistant?.background_supervisor);
   const lookup = useTaskLookup();
   const [restored] = useRestoredTodos();
   // a minute's tick moves tasks across the 48 h shelving line while nothing else changes, as on the To-dos page
@@ -931,12 +944,13 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     return () => window.clearInterval(id);
   }, []);
   const entries = useMemo(
-    () => assistantEntries({ conversation, main, manager, todos, sessions: answeredSessions(sessionRows, interactions, answered), interactions, plans, feed, cards: metadata, deferred, lookup, restored, now: Date.now() }),
+    () => assistantEntries({ conversation, main, backgroundSupervisor, manager, todos, sessions: answeredSessions(sessionRows, interactions, answered), interactions, plans, feed, cards: metadata, deferred, lookup, restored, now: Date.now() }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tick: re-read the clock once a minute
-    [conversation, main, manager, todos, sessionRows, interactions, answered, plans, feed, metadata, deferred, lookup, restored, tick],
+    [conversation, main, backgroundSupervisor, manager, todos, sessionRows, interactions, answered, plans, feed, metadata, deferred, lookup, restored, tick],
   );
   const directWaiting = main === conversation;
   const waiting = useMemo(() => directWaiting ? directUserWaiting(entries.needsYou, deferred) : entries.needsYou, [directWaiting, entries.needsYou, deferred]);
+  const direct = useMemo(() => directWaiting ? projectDirectWaiting(waiting, ownAsks) : undefined, [directWaiting, waiting, ownAsks]);
   const countedOwnAsks = useMemo(() => directWaiting ? ownAsks.filter(directUserInteraction) : ownAsks, [directWaiting, ownAsks]);
   const stackedAsks = useMemo(() => {
     const paged = new Set(cards.map(({ interaction }) => decisionKey(interaction)));
@@ -949,7 +963,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   const badgeOf = (items: { kind: string; countsOpen?: boolean }[]) =>
     items.reduce((n, item) => n + (item.kind === "task" ? (item.countsOpen ? 1 : 0) : 1), 0);
   // Finished counts its rows (#10922): finished work, never open work, so no To-dos count to agree with
-  const counts: Record<AssistantTray, number> = { needs: directWaiting ? directWaitingCount(waiting, ownAsks) : countedOwnAsks.length + badgeOf(waiting), verify: entries.verify.length, running: badgeOf(entries.running), parked: badgeOf(entries.parked), review: badgeOf(entries.review), finished: entries.finished.length };
+  const counts: Record<AssistantTray, number> = { needs: direct?.count ?? (countedOwnAsks.length + badgeOf(waiting)), verify: entries.verify.length, running: badgeOf(entries.running), parked: badgeOf(entries.parked), review: badgeOf(entries.review), finished: entries.finished.length };
   // the card is in the chat already: close the tray onto it and bring it into view. A folded stack shows only its first
   // card, so use its existing expander before looking for another one (#10347).
   const scrollOwn = (id: string, keepBar = false) => {
@@ -1040,7 +1054,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
           <LazyAssistantTray tray={tray} id={trayId} label={labels[tray]} expanded={expanded}
             toggleExpanded={() => setExpanded((value) => !value)} openBoard={() => setBoard(true)} close={() => setTray(null)}
             conversation={conversation} entries={entries} waiting={waiting} directWaiting={directWaiting}
-            needsCount={counts.needs} ownAsks={countedOwnAsks} openRows={openRows} toggleRow={toggleRow}
+            needsCount={counts.needs} ownAsks={direct?.ownAsks ?? countedOwnAsks} openRows={openRows} toggleRow={toggleRow}
             openOwn={openOwn} showShelved={showShelved} toggleShelved={() => setShowShelved((value) => !value)} />
         </Suspense>
       )}

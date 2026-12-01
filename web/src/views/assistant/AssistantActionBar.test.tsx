@@ -5,10 +5,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { formatDate, t } from "../../i18n";
 import { getFeedState, loadFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
+import { resetRoster, setRoster } from "../../lib/managers";
 import { setAgentOpenMode } from "../../lib/agent-open";
 import { closePanel, getPanel } from "../../lib/panel";
 import { loadPages } from "../../lib/lazy-page";
-import { getState, putTodo, refresh, refreshTodos, reset, upsertSession } from "../../lib/store";
+import { getSession, getState, putTodo, refresh, refreshTodos, reset, upsertSession } from "../../lib/store";
 import { interactionID } from "../../lib/ids-wire";
 import type { Todo } from "../../lib/todos";
 import { stateName } from "../../lib/state-labels";
@@ -81,6 +82,8 @@ afterEach(() => {
   setAgentOpenMode("panel");
   closePanel();
   reset();
+  resetRoster();
+  resetManagerChoice();
   delete getFeedState().plans[plan.id];
   delete getFeedState().feeds[conversation];
   delete getFeedState().taskCards[conversation];
@@ -1205,6 +1208,37 @@ describe("Assistant Needs you / In progress trays", () => {
     act(() => titleButton.click());
     expect(opened()).toBe(`/s/demo/${sid}`);
     expect(writes).toEqual([]);
+  });
+
+  it.each([
+    { configuration: "one manager", manager: "assistant", search: "?machine=review-box" },
+    { configuration: "two managers", manager: "review-manager", search: "?machine=review-box&manager=review-manager" },
+  ])("opens the background supervisor outside the paged sessions list with $configuration", async ({ manager, search }) => {
+    const sid = "background-supervisor";
+    const mid = "review-box";
+    const managers = [{ id: "assistant", name: "Persona", online: true }];
+    if (manager !== "assistant") managers.push({ id: manager, name: "Review assistant", online: true });
+    mainChat = conversation;
+    assistantExtra = { background_supervisor: sid };
+    moreInteractions = [{
+      id: "ix-supervisor", machine_id: mid, session_id: sid, manager, kind: "question", created_at: at,
+      questions: [{ question: "Which change should be reviewed?", options: null }],
+    }];
+    await act(async () => {
+      setRoster({ managers, default: "assistant" });
+      chooseManager(manager);
+      Object.assign(getState(), { features: ["sessions_list"] });
+      await refresh();
+    });
+    expect(getState().sessionSummaries.map((session) => session.session_id)).toEqual(["worker"]);
+    expect(getSession(mid, sid)).toBeUndefined();
+
+    const key = `agent:${mid}/${sid}`;
+    act(() => entry("needs").click());
+    await openRows(key);
+    const title = host.querySelector<HTMLButtonElement>(`[data-needs-row="${key}"] button[data-needs-title]`)!;
+    act(() => title.click());
+    expect(opened()).toBe(`/persona/${sid}${search}`);
   });
 
   it("keeps an expanded task question's free-text draft editable without sending it", async () => {

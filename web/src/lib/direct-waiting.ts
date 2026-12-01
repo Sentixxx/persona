@@ -1,5 +1,6 @@
 import { decisionDismissed, reviewState } from "./supervision";
 import { decisionLaterKey, type NeedsYouItem } from "./assistant-entries";
+import { decisionKey } from "./decision-pager";
 import { heldDelivery, isClosedForHistory, openAsk, taskReviewDecisionAsk } from "./todos";
 import { hubNeedsYou } from "./todo-triage";
 import type { Interaction } from "./types";
@@ -78,16 +79,24 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
       continue;
     }
     if (item.kind === "task" && (item.status === "failed" || (item.status === "not_started" && heldDelivery(item.todo)?.unblock !== "user"))) continue;
-    const asks = item.asks.filter(directUserInteraction);
+    const asks = item.kind === "agent" && item.session.assistant === true
+      ? item.asks.filter((ix) => !ix.delegating)
+      : item.asks.filter(directUserInteraction);
     if (asks.length) out.push({ ...item, asks });
     else if (item.kind === "task" && ownerDecision(item, deferred)) out.push({ ...item, asks: [] });
   }
   return out;
 }
 
-/** The same row-count rule in the main chat and its sidebar rows. Other Agent and To-dos counts do not use this. */
-export function directWaitingCount(items: NeedsYouItem[], ownAsks: Interaction[]): number {
-  return ownAsks.filter(directUserInteraction).length + items.length;
+/** A request surfaced in chat can already have a home in a waiting row. Keep one entry for it in Needs you. */
+export function projectDirectWaiting(items: readonly NeedsYouItem[], ownAsks: readonly Interaction[]) {
+  const listed = new Set(items.flatMap((item) => "asks" in item ? item.asks.map(decisionKey) : []));
+  const ownRows = ownAsks.filter((ix) => directUserInteraction(ix) && !listed.has(decisionKey(ix)));
+  return { ownAsks: ownRows, count: items.length + ownRows.length };
+}
+
+export function directWaitingCount(items: readonly NeedsYouItem[], ownAsks: readonly Interaction[]): number {
+  return projectDirectWaiting(items, ownAsks).count;
 }
 
 let requested = "";
