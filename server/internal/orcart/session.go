@@ -207,9 +207,13 @@ type Head struct {
 
 // Head reads the newest page of a session's history (the smallest one Orca gives).
 func (c *Client) Head(ctx context.Context, sessionID string) (*Head, error) {
+	if sessionID == "" {
+		return nil, fmt.Errorf("orca history: session id is required")
+	}
 	var res struct {
-		OK   bool `json:"ok"`
-		Page struct {
+		OK      bool            `json:"ok"`
+		Refusal *historyRefusal `json:"refusal"`
+		Page    struct {
 			Epoch               string   `json:"epoch"`
 			Fence               int64    `json:"fence"`
 			Working             bool     `json:"working"`
@@ -223,6 +227,9 @@ func (c *Client) Head(ctx context.Context, sessionID string) (*Head, error) {
 		map[string]any{"sessionId": sessionID, "direction": "tail", "limit": 1}, &res)
 	if err != nil {
 		return nil, err
+	}
+	if !res.OK {
+		return nil, historyErr(res.Refusal)
 	}
 	h := &Head{Fence: res.Page.Fence, Working: res.Page.Working, Prompts: res.Page.ActionablePromptIDs, Epoch: res.Page.Epoch}
 	if res.ProviderSession != nil {

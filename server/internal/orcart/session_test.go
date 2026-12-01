@@ -134,3 +134,56 @@ func TestWriteEnvelopeAndRefusal(t *testing.T) {
 		t.Errorf("an unknown outcome is not a refusal: %v", err)
 	}
 }
+
+func TestHeadChecksOKAndSessionID(t *testing.T) {
+	f := orcarttest.New(t)
+	c := &orcart.Client{MetaPath: f.MetaPath}
+	ctx := context.Background()
+
+	if _, err := c.Head(ctx, ""); err == nil {
+		t.Fatal("empty session id accepted")
+	}
+	if n := f.Count("agentSession.history"); n != 0 {
+		t.Errorf("%d upstream calls for empty session id", n)
+	}
+
+	f.Handle("agentSession.history", func(map[string]any) any {
+		return map[string]any{"ok": false}
+	})
+	if h, err := c.Head(ctx, chat); err == nil {
+		t.Errorf("ok:false returned head %+v, want error", h)
+	}
+
+	f.Handle("agentSession.history", func(map[string]any) any {
+		return map[string]any{
+			"ok":      false,
+			"refusal": map[string]any{"code": "agent_session_not_found", "message": "missing session"},
+		}
+	})
+	if _, err := c.Head(ctx, chat); !orcart.IsCode(err, "agent_session_not_found") || !orcart.Refused(err) {
+		t.Errorf("Head refusal: %v", err)
+	}
+	if _, err := c.History(ctx, chat, "", 1); !orcart.IsCode(err, "agent_session_not_found") || !orcart.Refused(err) {
+		t.Errorf("History refusal: %v", err)
+	}
+
+	f.Handle("agentSession.history", func(map[string]any) any {
+		return map[string]any{
+			"ok": true,
+			"page": map[string]any{
+				"epoch":               "epoch-9",
+				"fence":               9,
+				"working":             true,
+				"actionablePromptIds": []string{"p1"},
+			},
+			"providerSession": map[string]any{"id": "prov-9"},
+		}
+	})
+	h, err := c.Head(ctx, chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Fence != 9 || !h.Working || h.Epoch != "epoch-9" || h.Provider != "prov-9" || len(h.Prompts) != 1 || h.Prompts[0] != "p1" {
+		t.Fatalf("head %+v", h)
+	}
+}

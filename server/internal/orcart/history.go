@@ -98,6 +98,18 @@ func (c *Client) History(ctx context.Context, sessionID, cursor string, limit in
 	return c.Journal(ctx, sessionID, "before", &cur, limit)
 }
 
+type historyRefusal struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func historyErr(r *historyRefusal) error {
+	if r != nil && r.Code != "" {
+		return &Error{Method: "agentSession.history", Code: r.Code, Message: r.Message}
+	}
+	return fmt.Errorf("orca history: unavailable")
+}
+
 // Journal reads one page of agentSession.history: direction "tail" (the newest limit items, no cursor), "before" (the
 // items before cursor) or "after" (the items written or revised after cursor, a catch-up). limit is 1–200.
 func (c *Client) Journal(ctx context.Context, sessionID, direction string, cursor *HistoryCursor, limit int) (*HistoryPage, error) {
@@ -112,8 +124,9 @@ func (c *Client) Journal(ctx context.Context, sessionID, direction string, curso
 		params["cursor"] = *cursor
 	}
 	var res struct {
-		OK   bool `json:"ok"`
-		Page struct {
+		OK      bool            `json:"ok"`
+		Refusal *historyRefusal `json:"refusal"`
+		Page    struct {
 			SessionID string        `json:"sessionId"`
 			Epoch     string        `json:"epoch"`
 			Fence     int64         `json:"fence"`
@@ -131,7 +144,7 @@ func (c *Client) Journal(ctx context.Context, sessionID, direction string, curso
 		return nil, err
 	}
 	if !res.OK {
-		return nil, fmt.Errorf("orca history: unavailable")
+		return nil, historyErr(res.Refusal)
 	}
 	p := &HistoryPage{SessionID: res.Page.SessionID, Epoch: res.Page.Epoch, Fence: res.Page.Fence, Working: res.Page.Working,
 		Items: res.Page.Items, HasOlder: res.Page.HasOlder, HasNewer: res.Page.HasNewer}
