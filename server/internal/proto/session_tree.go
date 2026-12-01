@@ -138,6 +138,7 @@ type SessionTreeNode struct {
 	DefaultPool     string                  `json:"default_pool,omitempty"`
 	Zone            string                  `json:"zone,omitempty"`
 	Instructions    string                  `json:"instructions,omitempty"`
+	TodoID          string                  `json:"todo_id,omitempty"`
 	State           SessionTreeState        `json:"state"`
 	ProfileArtifact string                  `json:"profile_artifact,omitempty"`
 	Workspace       SessionWorkspaceBinding `json:"workspace"`
@@ -231,6 +232,8 @@ type SessionTreeRootRequest struct {
 	DefaultPool     string                  `json:"default_pool,omitempty"`
 	Zone            string                  `json:"zone,omitempty"`
 	Instructions    string                  `json:"instructions,omitempty"`
+	TodoID          string                  `json:"todo_id,omitempty"`
+	CreateTodo      bool                    `json:"create_todo,omitempty"`
 	ProfileArtifact string                  `json:"profile_artifact,omitempty"`
 	Workspace       SessionWorkspaceBinding `json:"workspace"`
 	Policy          *SessionTreePolicy      `json:"policy,omitempty"`
@@ -250,6 +253,8 @@ type SessionTreeSpawnRequest struct {
 	DefaultPool     string                  `json:"default_pool,omitempty"`
 	Zone            string                  `json:"zone,omitempty"`
 	Instructions    string                  `json:"instructions,omitempty"`
+	TodoID          string                  `json:"todo_id,omitempty"`
+	CreateTodo      bool                    `json:"create_todo,omitempty"`
 	Prompt          string                  `json:"prompt,omitempty"`
 	Launcher        string                  `json:"launcher,omitempty"`
 	Tier            string                  `json:"tier,omitempty"`
@@ -259,7 +264,7 @@ type SessionTreeSpawnRequest struct {
 	CreateWorktree  bool                    `json:"create_worktree,omitempty"`
 }
 
-// SessionTreeConfigRequest updates a Session node's title, kind, directory group, pool, zone, repo, and instructions.
+// SessionTreeConfigRequest updates a Session node's title, kind, directory group, pool, zone, repo, instructions, and todo binding.
 type SessionTreeConfigRequest struct {
 	MachineID    string               `json:"machine_id"`
 	SessionID    string               `json:"session_id"`
@@ -271,6 +276,7 @@ type SessionTreeConfigRequest struct {
 	DefaultPool  *string              `json:"default_pool,omitempty"`
 	Zone         *string              `json:"zone,omitempty"`
 	Instructions *string              `json:"instructions,omitempty"`
+	TodoID       *string              `json:"todo_id,omitempty"`
 }
 
 // SessionTreeReparentRequest moves a Session (and its descendants) under a new parent,

@@ -6,7 +6,9 @@ import {
   type ExecutionPoolResolveResult,
   type ExecutionTopologyView,
 } from "../../lib/execution-pools";
-import { useStore } from "../../lib/store";
+import { navigate } from "../../lib/router";
+import { refreshTodos, useStore } from "../../lib/store";
+import { createTodo } from "../../lib/todos";
 import { useWorkspaceCatalog } from "../../lib/workspace-catalog";
 import { Button, cx, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -50,9 +52,12 @@ export function SessionConfigTab({
   onCancelSubtree,
 }: Props) {
   const machines = useStore((s) => s.machines);
+  const todos = useStore((s) => s.todos);
   const { workspaces } = useWorkspaceCatalog(true);
 
   const [topology, setTopology] = useState<ExecutionTopologyView | null>(null);
+  const [todoPick, setTodoPick] = useState("");
+  const [todoBusy, setTodoBusy] = useState(false);
   const [title, setTitle] = useState(node.title || "");
   const [kind, setKind] = useState<SessionTreeNodeKind>(node.kind || "session");
   const [description, setDescription] = useState(node.description || "");
@@ -90,11 +95,56 @@ export function SessionConfigTab({
     setDirty(false);
     setResolveRes(null);
     setReparentTarget("");
+    setTodoPick("");
   }, [
     node.machine_id,
     node.session_id,
     node.updated_at,
   ]);
+
+  const boundTodo = useMemo(
+    () => (node.todo_id ? todos.find((td) => td.id === node.todo_id) ?? null : null),
+    [todos, node.todo_id],
+  );
+  const openTodos = useMemo(() => todos.filter((td) => !td.done_at), [todos]);
+
+  const handleBindTodo = async (todoId: string) => {
+    setTodoBusy(true);
+    try {
+      await onSaveConfig({
+        machine_id: node.machine_id,
+        session_id: node.session_id,
+        todo_id: todoId,
+      });
+      await refreshTodos();
+      setTodoPick("");
+      toast(todoId ? "已绑定待办（状态与督办已联动）" : "已解除待办绑定");
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setTodoBusy(false);
+    }
+  };
+
+  const handleCreateAndBindTodo = async () => {
+    setTodoBusy(true);
+    try {
+      const created = await createTodo(node.title || node.session_id, node.description || undefined, undefined, {
+        plan: { item_type: "task" },
+      });
+      await onSaveConfig({
+        machine_id: node.machine_id,
+        session_id: node.session_id,
+        todo_id: created.id,
+      });
+      await refreshTodos();
+      toast(`已创建并绑定待办「${created.title}」`);
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setTodoBusy(false);
+    }
+  };
 
   useEffect(() => {
     void executionTopology()
@@ -534,6 +584,63 @@ export function SessionConfigTab({
               setDirty(true);
             }}
           />
+        </section>
+
+        {/* Bidirectional Todo / Supervision Binding */}
+        <section className="space-y-2.5 border-t border-line pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-[13px] font-semibold text-ink">绑定待办（Todo / 督办）</h3>
+              <p className="mt-0.5 text-xs text-ink-3">
+                将当前会话/Issue 与待办双向绑定：待办承载督办验收、截止时间与决策队列，完成/重开状态两边自动同步。
+              </p>
+            </div>
+          </div>
+          {node.todo_id ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-line bg-surface px-3.5 py-2.5 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Icon name="todo" size={14} className="shrink-0 text-accent" />
+                  <span className="truncate font-semibold text-ink">{boundTodo?.title || node.todo_id}</span>
+                  <Pill tone={boundTodo?.done_at ? "green" : "accent"}>{boundTodo?.done_at ? "已完成" : "督办进行中"}</Pill>
+                </div>
+                <div className="mt-0.5 font-mono text-[11px] text-ink-3">todo_id: {node.todo_id}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button size="sm" tone="secondary" onClick={() => navigate({ name: "todos", id: node.todo_id })}>
+                  打开待办详情
+                </Button>
+                <Button size="sm" tone="secondary" busy={todoBusy} onClick={() => void handleBindTodo("")}>
+                  解除绑定
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {openTodos.length > 0 && (
+                <>
+                  <select
+                    className={cx(inputCls, "h-8 max-w-md flex-1 text-xs")}
+                    value={todoPick}
+                    onChange={(e) => setTodoPick(e.target.value)}
+                  >
+                    <option value="">选择已有进行中待办…</option>
+                    {openTodos.map((td) => (
+                      <option key={td.id} value={td.id}>
+                        {td.title}
+                      </option>
+                    ))}
+                  </select>
+                  <Button size="sm" tone="secondary" disabled={!todoPick} busy={todoBusy} onClick={() => void handleBindTodo(todoPick)}>
+                    绑定选中待办
+                  </Button>
+                </>
+              )}
+              <Button size="sm" tone="primary" icon="todo" busy={todoBusy} onClick={() => void handleCreateAndBindTodo()}>
+                新建并绑定待办
+              </Button>
+            </div>
+          )}
         </section>
 
         {/* Reparent (Move under another Session / Detach to Root) */}

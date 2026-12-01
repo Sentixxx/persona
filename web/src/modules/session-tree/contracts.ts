@@ -60,6 +60,7 @@ export interface SessionTreeNode {
   default_pool?: string;
   zone?: string;
   instructions?: string;
+  todo_id?: string;
   state: SessionTreeState;
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
@@ -102,6 +103,8 @@ export interface SessionTreeRootRequest {
   default_pool?: string;
   zone?: string;
   instructions?: string;
+  todo_id?: string;
+  create_todo?: boolean;
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
   policy?: Partial<SessionTreePolicy>;
@@ -120,6 +123,8 @@ export interface SessionTreeSpawnRequest {
   default_pool?: string;
   zone?: string;
   instructions?: string;
+  todo_id?: string;
+  create_todo?: boolean;
   prompt?: string;
   pool?: string;
   launcher?: string;
@@ -141,6 +146,7 @@ export interface SessionTreeConfigRequest {
   default_pool?: string;
   zone?: string;
   instructions?: string;
+  todo_id?: string;
 }
 
 export interface SessionTreeReparentRequest {

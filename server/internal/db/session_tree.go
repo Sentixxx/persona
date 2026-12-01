@@ -15,7 +15,7 @@ import (
 )
 
 const sessionTreeCols = `machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-	depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
+	depth, kind, title, description, repo, directories, default_pool, zone, instructions, todo_id, state, profile_artifact,
 	workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 	max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 	artifact_summary, created_at, updated_at`
@@ -33,7 +33,7 @@ func scanSessionTreeNode(row pgx.Row) (proto.SessionTreeNode, bool, error) {
 	var dirsJSON []byte
 	err := row.Scan(
 		&n.MachineID, &n.SessionID, &n.ParentMachineID, &n.ParentSessionID, &n.RootMachineID, &n.RootSessionID,
-		&n.Depth, &kind, &n.Title, &n.Description, &n.Repo, &dirsJSON, &n.DefaultPool, &n.Zone, &n.Instructions,
+		&n.Depth, &kind, &n.Title, &n.Description, &n.Repo, &dirsJSON, &n.DefaultPool, &n.Zone, &n.Instructions, &n.TodoID,
 		&state, &n.ProfileArtifact,
 		&wsMode, &n.Workspace.Path, &n.Workspace.BaseCWD, &n.Workspace.Branch, &n.Workspace.EngineKind, &n.Workspace.Dirty, &n.Workspace.AutoCommit,
 		&n.Policy.MaxDepth, &n.Policy.MaxActiveChildren, &n.Policy.MaxTreeActive, &n.Policy.AllowWrite, &n.Policy.AllowOutbound, &n.Policy.PolicyArtifact,
@@ -108,14 +108,14 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 				return fmt.Errorf("%w: %s/%s already exists at depth %d", sessiontree.ErrDuplicateNode, node.MachineID, node.SessionID, existing.Depth)
 			}
 			updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-				SET kind=$3, title=$4, description=$5, repo=$6, directories=$7, default_pool=$8, zone=$9, instructions=$10,
-				    profile_artifact=$11, workspace_mode=$12, workspace_path=$13,
-				    workspace_base_cwd=$14, workspace_branch=$15, workspace_engine=$16, workspace_dirty=$17,
-				    max_depth=$18, max_active_children=$19, max_tree_active=$20, allow_write=$21,
-				    allow_outbound=$22, policy_artifact=$23, updated_at=now()
+				SET kind=$3, title=$4, description=$5, repo=$6, directories=$7, default_pool=$8, zone=$9, instructions=$10, todo_id=$11,
+				    profile_artifact=$12, workspace_mode=$13, workspace_path=$14,
+				    workspace_base_cwd=$15, workspace_branch=$16, workspace_engine=$17, workspace_dirty=$18,
+				    max_depth=$19, max_active_children=$20, max_tree_active=$21, allow_write=$22,
+				    allow_outbound=$23, policy_artifact=$24, updated_at=now()
 				WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
 				node.MachineID, node.SessionID, string(node.Kind), node.Title,
-				node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions,
+				node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions, node.TodoID,
 				node.ProfileArtifact,
 				string(node.Workspace.Mode), node.Workspace.Path, node.Workspace.BaseCWD, node.Workspace.Branch,
 				node.Workspace.EngineKind, node.Workspace.Dirty,
@@ -129,14 +129,14 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 		}
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-				depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
+				depth, kind, title, description, repo, directories, default_pool, zone, instructions, todo_id, state, profile_artifact,
 				workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 				artifact_summary, created_at, updated_at
-			) VALUES ($1,$2,'','',$3,$4,0,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,false,$21,$22,$23,$24,$25,$26,'',now(),now())
+			) VALUES ($1,$2,'','',$3,$4,0,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,false,$22,$23,$24,$25,$26,$27,'',now(),now())
 			RETURNING `+sessionTreeCols,
 			node.MachineID, node.SessionID, node.RootMachineID, node.RootSessionID,
-			string(node.Kind), node.Title, node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions,
+			string(node.Kind), node.Title, node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions, node.TodoID,
 			string(node.State), node.ProfileArtifact,
 			string(node.Workspace.Mode), node.Workspace.Path, node.Workspace.BaseCWD, node.Workspace.Branch,
 			node.Workspace.EngineKind, node.Workspace.Dirty,
@@ -195,15 +195,15 @@ func (d *DB) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpa
 		}
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-				depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
+				depth, kind, title, description, repo, directories, default_pool, zone, instructions, todo_id, state, profile_artifact,
 				workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 				artifact_summary, created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,false,$24,$25,$26,$27,$28,$29,'',now(),now())
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,false,$25,$26,$27,$28,$29,$30,'',now(),now())
 			RETURNING `+sessionTreeCols,
 			child.MachineID, child.SessionID, child.ParentMachineID, child.ParentSessionID,
 			child.RootMachineID, child.RootSessionID, child.Depth, string(child.Kind), child.Title,
-			child.Description, child.Repo, dirsJSON, child.DefaultPool, child.Zone, child.Instructions,
+			child.Description, child.Repo, dirsJSON, child.DefaultPool, child.Zone, child.Instructions, child.TodoID,
 			string(child.State), child.ProfileArtifact,
 			string(child.Workspace.Mode), child.Workspace.Path, child.Workspace.BaseCWD, child.Workspace.Branch,
 			child.Workspace.EngineKind, child.Workspace.Dirty,
@@ -258,6 +258,31 @@ func (d *DB) SessionTreeListRoots(ctx context.Context, limit int) ([]proto.Sessi
 	}
 	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
 		WHERE depth = 0 ORDER BY updated_at DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []proto.SessionTreeNode
+	for rows.Next() {
+		n, ok, err := scanSessionTreeNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, n)
+		}
+	}
+	return out, rows.Err()
+}
+
+// SessionTreeListByTodo lists all SessionTree nodes bound to the given Todo ID.
+func (d *DB) SessionTreeListByTodo(ctx context.Context, todoID string) ([]proto.SessionTreeNode, error) {
+	tid := strings.TrimSpace(todoID)
+	if tid == "" {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
+		WHERE todo_id = $1 ORDER BY updated_at DESC`, tid)
 	if err != nil {
 		return nil, err
 	}
@@ -374,14 +399,17 @@ func (d *DB) SessionTreeUpdateConfig(ctx context.Context, req proto.SessionTreeC
 		if req.Instructions != nil {
 			cur.Instructions = strings.TrimSpace(*req.Instructions)
 		}
+		if req.TodoID != nil {
+			cur.TodoID = strings.TrimSpace(*req.TodoID)
+		}
 		dirsJSON, err := marshalSessionDirs(cur.Directories)
 		if err != nil {
 			return err
 		}
 		updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-			SET title=$3, kind=$4, description=$5, repo=$6, directories=$7, default_pool=$8, zone=$9, instructions=$10, updated_at=now()
+			SET title=$3, kind=$4, description=$5, repo=$6, directories=$7, default_pool=$8, zone=$9, instructions=$10, todo_id=$11, updated_at=now()
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
-			mid, sid, cur.Title, string(cur.Kind), cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions))
+			mid, sid, cur.Title, string(cur.Kind), cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions, cur.TodoID))
 		if err != nil {
 			return err
 		}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -23,6 +24,7 @@ type sessionTreeStore interface {
 	SessionTreeGet(context.Context, string, string) (*proto.SessionTreeNode, error)
 	SessionTreeListByRoot(context.Context, string, string) ([]proto.SessionTreeNode, error)
 	SessionTreeListRoots(context.Context, int) ([]proto.SessionTreeNode, error)
+	SessionTreeListByTodo(context.Context, string) ([]proto.SessionTreeNode, error)
 	SessionTreeUpdateState(context.Context, proto.SessionTreeStateRequest) (proto.SessionTreeNode, error)
 	SessionTreeUpdateConfig(context.Context, proto.SessionTreeConfigRequest) (proto.SessionTreeNode, error)
 	SessionTreeReparent(context.Context, proto.SessionTreeReparentRequest) (proto.SessionTreeNode, error)
@@ -152,6 +154,31 @@ func (b *sessionTreeBook) SessionTreeListRoots(_ context.Context, limit int) ([]
 	return out, nil
 }
 
+func (b *sessionTreeBook) SessionTreeListByTodo(_ context.Context, todoID string) ([]proto.SessionTreeNode, error) {
+	tid := strings.TrimSpace(todoID)
+	if tid == "" {
+		return nil, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []proto.SessionTreeNode
+	for _, n := range b.nodes {
+		if n.TodoID == tid {
+			out = append(out, n)
+		}
+	}
+	slices.SortFunc(out, func(a, b proto.SessionTreeNode) int {
+		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.MachineID, b.MachineID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.SessionID, b.SessionID)
+	})
+	return out, nil
+}
+
 func (b *sessionTreeBook) SessionTreeUpdateState(_ context.Context, req proto.SessionTreeStateRequest) (proto.SessionTreeNode, error) {
 	mid := strings.TrimSpace(req.MachineID)
 	sid := strings.TrimSpace(req.SessionID)
@@ -227,6 +254,9 @@ func (b *sessionTreeBook) SessionTreeUpdateConfig(_ context.Context, req proto.S
 	}
 	if req.Instructions != nil {
 		n.Instructions = strings.TrimSpace(*req.Instructions)
+	}
+	if req.TodoID != nil {
+		n.TodoID = strings.TrimSpace(*req.TodoID)
 	}
 	n.UpdatedAt = time.Now().UTC()
 	b.nodes[k] = n
@@ -344,13 +374,28 @@ func (s *Service) sessionTreeStore() sessionTreeStore {
 	return &s.sessionTree
 }
 
-// SessionTreeUpsertRoot registers or updates a depth-0 root Session node.
+// SessionTreeUpsertRoot registers or updates a depth-0 root Session node, optionally creating or binding a Todo.
 func (s *Service) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRootRequest) (proto.SessionTreeNode, error) {
-	return s.sessionTreeStore().SessionTreeUpsertRoot(ctx, req)
+	if req.CreateTodo && strings.TrimSpace(req.TodoID) == "" {
+		tid, err := s.createTodoForSessionTreeNode(ctx, req.Title, req.Description, req.SessionID)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		req.TodoID = tid
+	}
+	node, err := s.sessionTreeStore().SessionTreeUpsertRoot(ctx, req)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if node.TodoID != "" {
+		s.bindSessionTreeTodo(ctx, node)
+	}
+	return node, nil
 }
 
 // SessionTreeSpawnChild enforces all capability gates before optionally allocating an isolated
-// engine-managed git worktree (with auto_commit strictly disabled) and persisting the child node.
+// engine-managed git worktree (with auto_commit strictly disabled), persisting the child node,
+// and optionally creating/linking a governed Assistant Todo.
 func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpawnRequest) (proto.SessionTreeNode, error) {
 	st := s.sessionTreeStore()
 	if strings.TrimSpace(req.SessionID) == "" {
@@ -360,7 +405,7 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 		req.MachineID = strings.TrimSpace(req.ParentMachineID)
 	}
 
-	// Pre-validate against the current root tree before performing any side-effecting worktree creation.
+	// Pre-validate against the current root tree before performing any side-effecting worktree or todo creation.
 	parent, err := st.SessionTreeGet(ctx, req.ParentMachineID, req.ParentSessionID)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -399,6 +444,14 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 		req.Workspace.AutoCommit = false
 	}
 
+	if req.CreateTodo && strings.TrimSpace(req.TodoID) == "" {
+		tid, err := s.createTodoForSessionTreeNode(ctx, req.Title, req.Description, req.SessionID)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		req.TodoID = tid
+	}
+
 	child, err := st.SessionTreeSpawnChild(ctx, req)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -412,6 +465,10 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 		Origin:        proto.SubagentOriginSpawned,
 	})
 	s.fleet.subagentsMu.Unlock()
+
+	if child.TodoID != "" {
+		s.bindSessionTreeTodo(ctx, child)
+	}
 
 	return child, nil
 }
@@ -455,14 +512,162 @@ func (s *Service) SessionTreeListRoots(ctx context.Context, limit int) ([]proto.
 	return views, nil
 }
 
-// SessionTreeUpdateState updates a node's state, worktree dirty flag, and artifact summary.
+// SessionTreeUpdateState updates a node's state, worktree dirty flag, and artifact summary,
+// syncing completion/reopen transitions back to any bound Todo.
 func (s *Service) SessionTreeUpdateState(ctx context.Context, req proto.SessionTreeStateRequest) (proto.SessionTreeNode, error) {
-	return s.sessionTreeStore().SessionTreeUpdateState(ctx, req)
+	node, err := s.sessionTreeStore().SessionTreeUpdateState(ctx, req)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if node.TodoID != "" {
+		s.syncTodoFromSessionTreeState(ctx, node)
+	}
+	return node, nil
 }
 
-// SessionTreeUpdateConfig updates a node's title, kind, directory group, default_pool, zone, repo, and instructions.
+// SessionTreeUpdateConfig updates a node's title, kind, directory group, default_pool, zone, repo, instructions, and todo binding.
 func (s *Service) SessionTreeUpdateConfig(ctx context.Context, req proto.SessionTreeConfigRequest) (proto.SessionTreeNode, error) {
-	return s.sessionTreeStore().SessionTreeUpdateConfig(ctx, req)
+	st := s.sessionTreeStore()
+	var prevTodoID string
+	if req.TodoID != nil {
+		if existing, err := st.SessionTreeGet(ctx, req.MachineID, req.SessionID); err == nil && existing != nil {
+			prevTodoID = existing.TodoID
+		}
+	}
+	node, err := st.SessionTreeUpdateConfig(ctx, req)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	if req.TodoID != nil && prevTodoID != node.TodoID {
+		if prevTodoID != "" {
+			s.unbindSessionTreeTodo(ctx, prevTodoID, node.MachineID, node.SessionID)
+		}
+		if node.TodoID != "" {
+			s.bindSessionTreeTodo(ctx, node)
+		}
+	}
+	return node, nil
+}
+
+// createTodoForSessionTreeNode creates a task-typed Assistant Todo for a SessionTree Issue/Session.
+func (s *Service) createTodoForSessionTreeNode(ctx context.Context, title, description, fallbackID string) (string, error) {
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return "", err
+	}
+	t := strings.TrimSpace(title)
+	if t == "" {
+		t = strings.TrimSpace(fallbackID)
+	}
+	if t == "" {
+		t = "Issue"
+	}
+	taskType := "task"
+	plan := db.TodoEdit{ItemType: &taskType}
+	todo, err := s.createPlainTodo(ctx, t, strings.TrimSpace(description), plan, nil)
+	if err != nil {
+		return "", err
+	}
+	return todo.ID, nil
+}
+
+// bindSessionTreeTodo links a SessionTree node onto its bound Todo's agents list so supervision and /todos stay in sync.
+func (s *Service) bindSessionTreeTodo(ctx context.Context, node proto.SessionTreeNode) {
+	if node.TodoID == "" {
+		return
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return
+	}
+	if _, ok := s.todoNow(node.TodoID); !ok {
+		return
+	}
+	_ = s.linkTodoAgentWithSourceAllowingDone(ctx, node.TodoID, node.MachineID, node.SessionID, node.Title, node.Workspace.Path, "", "", "manual", "", true)
+	s.superviseLinkedTodo(ctx, node.TodoID)
+}
+
+// unbindSessionTreeTodo soft-unlinks a SessionTree node from its previously bound Todo.
+func (s *Service) unbindSessionTreeTodo(ctx context.Context, todoID, mid, sid string) {
+	if todoID == "" || mid == "" || sid == "" {
+		return
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return
+	}
+	key := [2]string{mid, sid}
+	s.todos.writing.Lock()
+	if st := s.todoDB(); st != nil {
+		_ = st.UnlinkTodoAgent(ctx, todoID, mid, sid)
+	}
+	now := time.Now().UTC()
+	s.todos.mu.Lock()
+	if target, ok := s.todos.todos[todoID]; ok {
+		for i := range target.Agents {
+			if target.Agents[i].MachineID == mid && target.Agents[i].SessionID == sid {
+				target.Agents[i].ReleasedAt = &now
+				target.Agents[i].DismissedAt = &now
+				break
+			}
+		}
+		target.UpdatedAt = now
+	}
+	if s.todos.activeBySession[key] == todoID {
+		delete(s.todos.activeBySession, key)
+	}
+	s.todos.mu.Unlock()
+	s.todos.writing.Unlock()
+	s.todosChanged(ctx)
+}
+
+// syncTodoFromSessionTreeState propagates Issue completion/reopen transitions to the bound Todo.
+func (s *Service) syncTodoFromSessionTreeState(ctx context.Context, node proto.SessionTreeNode) {
+	if node.TodoID == "" {
+		return
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return
+	}
+	cur, ok := s.todoNow(node.TodoID)
+	if !ok {
+		return
+	}
+	switch node.State {
+	case proto.SessionTreeStateCompleted:
+		if cur.DoneAt == nil {
+			done := true
+			_, _ = s.editTodo(ctx, node.TodoID, db.TodoEdit{Done: &done})
+		}
+	case proto.SessionTreeStateActive:
+		if cur.DoneAt != nil {
+			done := false
+			_, _ = s.editTodo(ctx, node.TodoID, db.TodoEdit{Done: &done})
+		}
+	}
+}
+
+// syncSessionTreeFromTodoDone propagates Todo completion/reopen transitions to any bound SessionTree nodes.
+func (s *Service) syncSessionTreeFromTodoDone(ctx context.Context, todoID string, done bool) {
+	st := s.sessionTreeStore()
+	nodes, err := st.SessionTreeListByTodo(ctx, todoID)
+	if err != nil || len(nodes) == 0 {
+		return
+	}
+	for _, n := range nodes {
+		if done && !n.State.Terminal() {
+			summary := "Completed with bound Todo"
+			_, _ = st.SessionTreeUpdateState(ctx, proto.SessionTreeStateRequest{
+				MachineID:       n.MachineID,
+				SessionID:       n.SessionID,
+				State:           proto.SessionTreeStateCompleted,
+				ArtifactSummary: &summary,
+			})
+		} else if !done && n.State == proto.SessionTreeStateCompleted {
+			_, _ = st.SessionTreeUpdateState(ctx, proto.SessionTreeStateRequest{
+				MachineID: n.MachineID,
+				SessionID: n.SessionID,
+				State:     proto.SessionTreeStateActive,
+			})
+		}
+	}
 }
 
 // SessionTreeReparent moves a Session subtree under a new parent, or detaches it back to a depth-0 root.
@@ -509,6 +714,15 @@ func (s *Service) sessionTreeRoutes() {
 				return
 			}
 			apierr.WriteJSON(w, view)
+			return
+		}
+		if tid := strings.TrimSpace(q.Get("todo_id")); tid != "" {
+			nodes, err := s.sessionTreeStore().SessionTreeListByTodo(r.Context(), tid)
+			if err != nil {
+				apierr.Write(w, sessionTreeHTTPStatus(err), err)
+				return
+			}
+			apierr.WriteJSON(w, map[string]any{"nodes": nodes})
 			return
 		}
 		limit := 50

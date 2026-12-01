@@ -1,0 +1,339 @@
+// Bidirectional link panel inside TodoDetail connecting an Assistant Todo to a SessionTree Issue node.
+// Talks directly to /api/v1/sessions/tree* without importing any feature module (respects Core boundary).
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api, errorText } from "../../../lib/api";
+import { navigate } from "../../../lib/router";
+import { refreshTodos } from "../../../lib/store";
+import type { Todo } from "../../../lib/todos";
+import { Button, cx, toast } from "../../../ui/atoms";
+import { Icon } from "../../../ui/icons";
+
+interface TreeDir {
+  machine_id: string;
+  path: string;
+  role: "primary" | "secondary";
+  label?: string;
+}
+
+interface TreeNode {
+  machine_id: string;
+  session_id: string;
+  depth: number;
+  kind: "session" | "issue" | "project";
+  title?: string;
+  todo_id?: string;
+  state: string;
+  directories?: TreeDir[];
+  workspace: {
+    mode: "shared_ro" | "isolated_worktree";
+    path?: string;
+    base_cwd?: string;
+    branch?: string;
+  };
+}
+
+interface TreeView {
+  node: TreeNode;
+  children?: TreeView[];
+}
+
+interface BoundMatch {
+  node: TreeNode;
+  root: TreeNode;
+  routePath: string;
+}
+
+const STATE_TEXT: Record<string, string> = {
+  active: "进行中",
+  waiting: "等待中",
+  in_review: "待审查",
+  needs_you: "等你处理",
+  completed: "已完成",
+  failed: "已失败",
+  canceled: "已取消",
+};
+
+function encodeSeg(n: Pick<TreeNode, "machine_id" | "session_id">): string {
+  return `${n.machine_id}~${n.session_id}`;
+}
+
+function findBoundMatches(trees: readonly TreeView[], todoId: string): BoundMatch[] {
+  const out: BoundMatch[] = [];
+  for (const rootTree of trees) {
+    const walk = (view: TreeView, segs: string[]) => {
+      const nextSegs = [...segs, encodeSeg(view.node)];
+      if (view.node.todo_id === todoId) {
+        out.push({
+          node: view.node,
+          root: rootTree.node,
+          routePath: `/session-tree/${nextSegs.join("/")}`,
+        });
+      }
+      for (const child of view.children ?? []) {
+        walk(child, nextSegs);
+      }
+    };
+    walk(rootTree, []);
+  }
+  return out;
+}
+
+export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: boolean }) {
+  const [trees, setTrees] = useState<TreeView[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [parentKey, setParentKey] = useState("");
+  const [workPath, setWorkPath] = useState("");
+  const [allowWrite, setAllowWrite] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const loadTrees = useCallback(async () => {
+    try {
+      const res = await api<{ trees?: TreeView[] }>("/sessions/tree");
+      setTrees(res.trees ?? []);
+    } catch {
+      setTrees([]);
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    setPickerOpen(false);
+    setWorkPath("");
+    void loadTrees();
+  }, [todo.id, loadTrees]);
+
+  const bound = useMemo(() => findBoundMatches(trees, todo.id), [trees, todo.id]);
+
+  // Prefer root sessions with configured directory groups ("projects") first.
+  const sortedRoots = useMemo(
+    () =>
+      [...trees].sort((a, b) => {
+        const aDirs = a.node.directories?.length ?? 0;
+        const bDirs = b.node.directories?.length ?? 0;
+        if (aDirs > 0 && bDirs === 0) return -1;
+        if (bDirs > 0 && aDirs === 0) return 1;
+        return (a.node.title || a.node.session_id).localeCompare(b.node.title || b.node.session_id);
+      }),
+    [trees],
+  );
+
+  useEffect(() => {
+    if (!parentKey && sortedRoots.length > 0) {
+      const first = sortedRoots[0]!.node;
+      setParentKey(`${first.machine_id}::${first.session_id}`);
+    }
+  }, [sortedRoots, parentKey]);
+
+  const selectedRoot = useMemo(() => {
+    const [mid, sid] = parentKey.split("::");
+    return sortedRoots.find((t) => t.node.machine_id === mid && t.node.session_id === sid)?.node ?? null;
+  }, [sortedRoots, parentKey]);
+
+  const handleAttachIssue = async () => {
+    if (!selectedRoot) return;
+    setBusy(true);
+    try {
+      const trimmed = workPath.trim();
+      await api("/sessions/tree/spawn", {
+        method: "POST",
+        json: {
+          parent_machine_id: selectedRoot.machine_id,
+          parent_session_id: selectedRoot.session_id,
+          kind: "issue",
+          title: todo.title,
+          description: todo.notes || undefined,
+          todo_id: todo.id,
+          create_worktree: allowWrite,
+          workspace: {
+            mode: allowWrite ? "isolated_worktree" : "shared_ro",
+            path: trimmed || undefined,
+            base_cwd: trimmed || undefined,
+            auto_commit: false,
+          },
+          policy: {
+            allow_write: allowWrite,
+            allow_outbound: false,
+          },
+        },
+      });
+      toast(`已挂载到「${selectedRoot.title || selectedRoot.session_id}」作为 Issue`);
+      setPickerOpen(false);
+      setWorkPath("");
+      await Promise.all([loadTrees(), refreshTodos()]);
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnbind = async (node: TreeNode) => {
+    setBusy(true);
+    try {
+      await api("/sessions/tree/config", {
+        method: "PUT",
+        json: {
+          machine_id: node.machine_id,
+          session_id: node.session_id,
+          todo_id: "",
+        },
+      });
+      toast("已解除待办与 Issue 会话的绑定");
+      await Promise.all([loadTrees(), refreshTodos()]);
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!loaded || (bound.length === 0 && (!open || sortedRoots.length === 0))) {
+    return null;
+  }
+
+  return (
+    <div className="mt-5" data-testid="todo-session-issue-section">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-[11.5px] font-medium tracking-[0.04em] text-ink-3">
+          关联项目会话 / Issue{bound.length > 0 ? ` (${bound.length})` : ""}
+        </span>
+        {open && sortedRoots.length > 0 && !pickerOpen && (
+          <button
+            type="button"
+            onClick={() => setPickerOpen(true)}
+            className="text-[12px] font-medium text-accent-ink hover:underline"
+          >
+            + 挂载到项目会话为 Issue
+          </button>
+        )}
+      </div>
+
+      {bound.length > 0 && (
+        <div className="space-y-2">
+          {bound.map((m) => (
+            <div
+              key={`${m.node.machine_id}/${m.node.session_id}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2.5 text-[12.5px]"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Icon name="workflow" size={13} className="shrink-0 text-accent" />
+                  <span className="truncate font-semibold text-ink">{m.node.title || m.node.session_id}</span>
+                  <span className="rounded bg-field px-1.5 py-0.5 text-[10.5px] text-ink-2">
+                    {STATE_TEXT[m.node.state] ?? m.node.state}
+                  </span>
+                  {m.root.session_id !== m.node.session_id && (
+                    <span className="truncate text-[11px] text-ink-3">
+                      所属：{m.root.title || m.root.session_id}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[11px] text-ink-3">
+                  {m.node.machine_id} · {m.node.workspace.path || "无目录对话"}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button size="sm" tone="secondary" onClick={() => navigate(m.routePath)}>
+                  打开 Issue 看板
+                </Button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleUnbind(m.node)}
+                  className="px-1.5 text-[11.5px] text-ink-3 hover:text-red"
+                >
+                  解绑
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {pickerOpen && selectedRoot && (
+        <div className="mt-2 space-y-2.5 rounded-control border border-line bg-surface p-3 text-[12.5px]">
+          <label className="block text-[11.5px] text-ink-3">
+            目标项目 / 父会话
+            <select
+              value={parentKey}
+              onChange={(e) => {
+                setParentKey(e.target.value);
+                setWorkPath("");
+              }}
+              className="mt-1 h-8 w-full rounded-control bg-field px-2.5 text-[12.5px] text-ink outline-none focus:ring-1 focus:ring-accent"
+            >
+              {sortedRoots.map((t) => (
+                <option key={`${t.node.machine_id}::${t.node.session_id}`} value={`${t.node.machine_id}::${t.node.session_id}`}>
+                  {t.node.title || t.node.session_id}
+                  {(t.node.directories?.length ?? 0) > 0 ? ` [${t.node.directories!.length} 目录]` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11.5px] text-ink-3">
+              物理工作目录（可选，与逻辑归属解耦）
+              <input
+                value={workPath}
+                onChange={(e) => setWorkPath(e.target.value)}
+                placeholder="留空为无目录对话，或点选项目目录 / 填任意路径"
+                className="mt-1 h-8 w-full rounded-control bg-field px-2.5 font-mono text-[12px] text-ink outline-none focus:ring-1 focus:ring-accent"
+              />
+            </label>
+            {(selectedRoot.directories?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setWorkPath("")}
+                  className={cx(
+                    "rounded-control border px-2 py-0.5",
+                    workPath === "" ? "border-accent bg-field text-ink" : "border-line text-ink-3 hover:border-accent",
+                  )}
+                >
+                  无目录
+                </button>
+                {selectedRoot.directories!
+                  .filter((d) => d.machine_id === selectedRoot.machine_id)
+                  .map((d, idx) => (
+                    <button
+                      key={`${d.path}-${idx}`}
+                      type="button"
+                      onClick={() => setWorkPath(d.path)}
+                      className={cx(
+                        "rounded-control border px-2 py-0.5 font-mono",
+                        workPath === d.path ? "border-accent bg-field text-ink" : "border-line text-ink-3 hover:border-accent",
+                      )}
+                    >
+                      {d.role === "primary" ? "主目录" : d.label || "副目录"}: {d.path}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-ink-2">
+              <input
+                type="checkbox"
+                checked={allowWrite}
+                onChange={(e) => setAllowWrite(e.target.checked)}
+              />
+              允许写代码（创建隔离工作树）
+            </label>
+            <div className="flex items-center gap-1.5">
+              <Button size="sm" tone="secondary" onClick={() => setPickerOpen(false)}>
+                取消
+              </Button>
+              <Button size="sm" tone="primary" busy={busy} onClick={() => void handleAttachIssue()}>
+                创建 Issue 会话
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

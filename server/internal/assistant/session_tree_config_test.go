@@ -156,3 +156,140 @@ func TestSessionTreeWorkspaceGroupAndReparent(t *testing.T) {
 		t.Fatalf("unexpected detached node: %+v", detached.Node)
 	}
 }
+
+func TestSessionTreeTodoBidirectionalBinding(t *testing.T) {
+	f := newFakeHub().withMachine()
+	svc := newServiceOn(t, f, nil)
+
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			if err := json.NewEncoder(&buf).Encode(body); err != nil {
+				t.Fatalf("encode body: %v", err)
+			}
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Register a Project Session root.
+	rec := doJSON(http.MethodPost, "/api/v1/sessions/tree/roots", proto.SessionTreeRootRequest{
+		MachineID: "local",
+		SessionID: "proj-core",
+		Kind:      proto.SessionTreeKindProject,
+		Title:     "Persona Core",
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/src/core"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register root: got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Spawn an Issue child with create_todo=true -> auto-creates a Todo and links the session onto Todo.agents.
+	rec = doJSON(http.MethodPost, "/api/v1/sessions/tree/spawn", proto.SessionTreeSpawnRequest{
+		ParentMachineID: "local",
+		ParentSessionID: "proj-core",
+		SessionID:       "issue-auth",
+		Kind:            proto.SessionTreeKindIssue,
+		Title:           "Fix OAuth token refresh",
+		Description:     "Handle 401 refresh cleanly.",
+		CreateTodo:      true,
+		Workspace:       proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("spawn issue with todo: got %d: %s", rec.Code, rec.Body.String())
+	}
+	var spawned struct {
+		Node proto.SessionTreeNode `json:"node"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &spawned); err != nil {
+		t.Fatalf("decode spawned: %v", err)
+	}
+	todoID := spawned.Node.TodoID
+	if todoID == "" {
+		t.Fatalf("expected auto-created todo_id on spawned issue, got empty")
+	}
+
+	// Verify Todo exists and has the Issue session linked in Todo.Agents.
+	td, ok := svc.todoNow(todoID)
+	if !ok {
+		t.Fatalf("bound todo %q not found in todoBook", todoID)
+	}
+	if td.Title != "Fix OAuth token refresh" || len(td.Agents) != 1 || td.Agents[0].SessionID != "issue-auth" {
+		t.Fatalf("unexpected bound todo state: title=%q agents=%+v", td.Title, td.Agents)
+	}
+
+	// 3. Query GET /api/v1/sessions/tree?todo_id=<id>.
+	rec = doJSON(http.MethodGet, "/api/v1/sessions/tree?todo_id="+todoID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("query by todo_id: got %d: %s", rec.Code, rec.Body.String())
+	}
+	var byTodo struct {
+		Nodes []proto.SessionTreeNode `json:"nodes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &byTodo); err != nil {
+		t.Fatalf("decode byTodo: %v", err)
+	}
+	if len(byTodo.Nodes) != 1 || byTodo.Nodes[0].SessionID != "issue-auth" {
+		t.Fatalf("unexpected nodes for todo_id: %+v", byTodo.Nodes)
+	}
+
+	// 4. Completing the SessionTree Issue marks the bound Todo done.
+	rec = doJSON(http.MethodPost, "/api/v1/sessions/tree/state", proto.SessionTreeStateRequest{
+		MachineID: "local",
+		SessionID: "issue-auth",
+		State:     proto.SessionTreeStateCompleted,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete issue: got %d: %s", rec.Code, rec.Body.String())
+	}
+	if td, _ := svc.todoNow(todoID); td.DoneAt == nil {
+		t.Fatalf("expected bound todo to be marked done when issue completed")
+	}
+
+	// 5. Reopening the Todo via PATCH /api/v1/todos/{id} reopens the bound Issue back to active.
+	rec = doJSON(http.MethodPatch, "/api/v1/todos/"+todoID, map[string]any{"done": false})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reopen todo: got %d: %s", rec.Code, rec.Body.String())
+	}
+	view, err := svc.SessionTreeGet(t.Context(), "local", "issue-auth")
+	if err != nil {
+		t.Fatalf("get issue after todo reopen: %v", err)
+	}
+	if view.Node.State != proto.SessionTreeStateActive {
+		t.Fatalf("expected issue to reopen to active, got %q", view.Node.State)
+	}
+
+	// 6. Completing the Todo via PATCH /api/v1/todos/{id} completes the bound Issue.
+	rec = doJSON(http.MethodPatch, "/api/v1/todos/"+todoID, map[string]any{"done": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete todo: got %d: %s", rec.Code, rec.Body.String())
+	}
+	view, err = svc.SessionTreeGet(t.Context(), "local", "issue-auth")
+	if err != nil {
+		t.Fatalf("get issue after todo complete: %v", err)
+	}
+	if view.Node.State != proto.SessionTreeStateCompleted {
+		t.Fatalf("expected issue to complete with todo, got %q", view.Node.State)
+	}
+
+	// 7. Unbinding todo_id via PUT /api/v1/sessions/tree/config clears node.TodoID.
+	empty := ""
+	rec = doJSON(http.MethodPut, "/api/v1/sessions/tree/config", proto.SessionTreeConfigRequest{
+		MachineID: "local",
+		SessionID: "issue-auth",
+		TodoID:    &empty,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unbind todo: got %d: %s", rec.Code, rec.Body.String())
+	}
+	view, err = svc.SessionTreeGet(t.Context(), "local", "issue-auth")
+	if err != nil || view.Node.TodoID != "" {
+		t.Fatalf("expected empty todo_id after unbind, got %q (err=%v)", view.Node.TodoID, err)
+	}
+}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type ModulePageProps } from "../../core/module-host";
 import { navigate } from "../../lib/router";
-import { useStore } from "../../lib/store";
+import { refreshTodos, useStore } from "../../lib/store";
+import type { Todo } from "../../lib/todos";
 import type { Session, StatusMarkState } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -79,11 +80,12 @@ type NodeTabId = "board" | "chat" | "config";
 interface SessionCardProps {
   view: SessionTreeView;
   directories?: readonly SessionDirectory[];
+  todo?: Todo | null;
   onDrillDown: (view: SessionTreeView, preferTab?: NodeTabId) => void;
   onMoveState: (node: SessionTreeNode, state: SessionTreeState, dirty?: boolean, summary?: string) => void;
 }
 
-function SessionCard({ view, directories, onDrillDown, onMoveState }: SessionCardProps) {
+function SessionCard({ view, directories, todo, onDrillDown, onMoveState }: SessionCardProps) {
   const n = view.node;
   const childCount = view.children?.length ?? 0;
   const descendantCount = Math.max(0, (view.rollup.total ?? 1) - 1);
@@ -111,6 +113,20 @@ function SessionCard({ view, directories, onDrillDown, onMoveState }: SessionCar
             <span className="rounded border border-line bg-field px-1.5 py-0.5 text-[10px] font-medium text-ink-3">
               {KIND_LABELS[n.kind]}
             </span>
+          )}
+          {n.todo_id && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate({ name: "todos", id: n.todo_id });
+              }}
+              title={todo ? `关联待办：${todo.title}` : `关联待办 ${n.todo_id}`}
+              className="inline-flex items-center gap-1 rounded border border-line bg-field px-1.5 py-0.5 text-[10px] font-medium text-accent-ink hover:border-accent"
+            >
+              <Icon name="todo" size={10} />
+              <span>{todo?.done_at ? "待办已完成" : "已挂督办"}</span>
+            </button>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
@@ -236,8 +252,12 @@ export function SessionTreeWorkspace({
   const adapter = useMemo(() => customAdapter ?? createHubSessionTreeAdapter(), [customAdapter]);
   const assistantState = useStore((s) => s.assistant);
   const machines = useStore((s) => s.machines);
+  const todos = useStore((s) => s.todos);
   const sessionsByMachine = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
+
+  const todoById = useMemo(() => new Map(todos.map((td) => [td.id, td])), [todos]);
+  const openTodos = useMemo(() => todos.filter((td) => !td.done_at), [todos]);
 
   const defaultMachineId = useMemo(
     () => machines.find((m) => m.online)?.id ?? machines[0]?.id ?? "local",
@@ -266,6 +286,8 @@ export function SessionTreeWorkspace({
   const [spawnKind, setSpawnKind] = useState<SessionTreeNodeKind>("session");
   const [spawnPool, setSpawnPool] = useState("");
   const [spawnPath, setSpawnPath] = useState("");
+  const [spawnTodoMode, setSpawnTodoMode] = useState<"none" | "auto" | "existing">("none");
+  const [spawnTodoId, setSpawnTodoId] = useState("");
   const [spawnAllowWrite, setSpawnAllowWrite] = useState(true);
   const [spawnAllowOutbound, setSpawnAllowOutbound] = useState(false);
   const [spawnMode, setSpawnMode] = useState<WorkspaceMode>("isolated_worktree");
@@ -358,6 +380,8 @@ export function SessionTreeWorkspace({
     setSpawnKind("session");
     setSpawnPool(dirContext.defaultPool);
     setSpawnPath("");
+    setSpawnTodoMode("none");
+    setSpawnTodoId("");
   }, [currentNode?.machine_id, currentNode?.session_id]);
 
   const filteredRoots = useMemo(() => {
@@ -457,6 +481,8 @@ export function SessionTreeWorkspace({
         kind: spawnKind,
         title: spawnTitle.trim() || `${spawnAllowWrite ? "执行子会话" : "只读审查子会话"} (L${currentNode.depth + 1})`,
         pool: spawnPool || undefined,
+        create_todo: spawnTodoMode === "auto" || undefined,
+        todo_id: spawnTodoMode === "existing" ? spawnTodoId || undefined : undefined,
         create_worktree: spawnAllowWrite,
         workspace: {
           mode: spawnMode,
@@ -476,8 +502,10 @@ export function SessionTreeWorkspace({
       setSpawnTitle("");
       setSpawnBranch("");
       setSpawnPath("");
-      toast(`已派生子会话「${created.title || created.session_id}」`);
-      await refresh();
+      setSpawnTodoMode("none");
+      setSpawnTodoId("");
+      toast(`已派生子会话「${created.title || created.session_id}」${created.todo_id ? "（已绑定待办）" : ""}`);
+      await Promise.all([refresh(), refreshTodos()]);
       setNodeTab("board");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -522,7 +550,7 @@ export function SessionTreeWorkspace({
         artifact_summary: summary,
       });
       toast(`已将「${node.title || node.session_id}」标记为${STATE_LABELS[state]}`);
-      await refresh();
+      await Promise.all([refresh(), refreshTodos()]);
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }
@@ -609,6 +637,17 @@ export function SessionTreeWorkspace({
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {currentNode?.todo_id && (
+            <button
+              type="button"
+              onClick={() => navigate({ name: "todos", id: currentNode.todo_id })}
+              title={todoById.get(currentNode.todo_id)?.title || currentNode.todo_id}
+              className="hidden shrink-0 items-center gap-1 rounded-control border border-line bg-field px-2 py-1 text-xs text-accent-ink transition-colors hover:border-accent sm:inline-flex"
+            >
+              <Icon name="todo" size={12} />
+              <span className="max-w-[120px] truncate">{todoById.get(currentNode.todo_id)?.title || "关联待办"}</span>
+            </button>
+          )}
           {currentNode ? (
             <>
               <div className="flex items-center rounded-control border border-line bg-field p-0.5">
@@ -953,6 +992,7 @@ export function SessionTreeWorkspace({
                                 key={nodeKey(item.node)}
                                 view={item}
                                 directories={dirContext.directories}
+                                todo={item.node.todo_id ? todoById.get(item.node.todo_id) ?? null : null}
                                 onDrillDown={drillInto}
                                 onMoveState={(node, state, dirty, summary) => void handleMoveState(node, state, dirty, summary)}
                               />
@@ -1073,15 +1113,53 @@ export function SessionTreeWorkspace({
         <div className="space-y-3 text-sm">
           <input value={spawnTitle} onChange={(e) => setSpawnTitle(e.target.value)} placeholder="子会话标题（例如：补齐 Postgres 并发锁测试）" className={field} />
           <div className="grid grid-cols-2 gap-2">
-            <select value={spawnKind} onChange={(e) => setSpawnKind(e.target.value as SessionTreeNodeKind)} className={field}>
+            <select
+              value={spawnKind}
+              onChange={(e) => {
+                const next = e.target.value as SessionTreeNodeKind;
+                setSpawnKind(next);
+                if (next === "issue" && spawnTodoMode === "none") {
+                  setSpawnTodoMode("auto");
+                }
+              }}
+              className={field}
+            >
               <option value="session">普通会话</option>
-              <option value="issue">标签：议题</option>
-              <option value="project">标签：项目</option>
+              <option value="issue">议题（Issue · 推荐挂督办）</option>
+              <option value="project">项目（Project）</option>
             </select>
             <select value={spawnMode} onChange={(e) => setSpawnMode(e.target.value as WorkspaceMode)} className={field}>
               <option value="isolated_worktree">隔离工作树（isolated_worktree）</option>
               <option value="shared_ro">只读共享（shared_ro）</option>
             </select>
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-xs text-ink-3">
+              绑定待办 / 督办（完成状态双向同步）
+              <select
+                value={spawnTodoMode}
+                onChange={(e) => setSpawnTodoMode(e.target.value as "none" | "auto" | "existing")}
+                className={cx(field, "mt-1")}
+              >
+                <option value="none">不绑定待办</option>
+                <option value="auto">自动新建待办并开启督办</option>
+                <option value="existing">关联已有待办…</option>
+              </select>
+            </label>
+            {spawnTodoMode === "existing" && (
+              <select
+                value={spawnTodoId}
+                onChange={(e) => setSpawnTodoId(e.target.value)}
+                className={field}
+              >
+                <option value="">选择进行中待办…</option>
+                {openTodos.map((td) => (
+                  <option key={td.id} value={td.id}>
+                    {td.title}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <div className="space-y-1.5">
             <label className="block text-xs text-ink-3">

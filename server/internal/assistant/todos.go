@@ -1490,6 +1490,9 @@ func (s *Service) todoRoutes() {
 		if ext && !s.extensionTodoAllowed(ctx, w, id, &resTodo, nil) {
 			return
 		}
+		if e.Done != nil {
+			s.syncSessionTreeFromTodoDone(ctx, id, *e.Done)
+		}
 		apierr.WriteJSON(w, s.todoWriteReply(ctx, id, observation, &resTodo))
 	})
 

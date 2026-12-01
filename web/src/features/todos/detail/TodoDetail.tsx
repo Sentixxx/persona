@@ -73,6 +73,7 @@ import { TodoAddPRBlockerForm, TodoDetailFocusBanner } from "./TodoDetailFocusBa
 import { TodoDetailHierarchy, useTodoDetailHierarchy } from "./TodoDetailHierarchy";
 import { TodoImages } from "./TodoImages";
 import { TodoPlanEditor } from "./TodoPlanEditor";
+import { TodoSessionIssueSection } from "./TodoSessionIssueSection";
 
 // A task's brief (#3822) comes with the first to-do that has one, not with the page.
 
@@ -1111,6 +1112,9 @@ export function TodoDetail({
           </div>
         </div>
       )}
+
+      {/* Bidirectional SessionTree Issue binding */}
+      <TodoSessionIssueSection todo={todo} open={open} />
 
       {/* Current Agents: omitted on v2 personal todos when 0; no flex-1 blank void under todos_v2 */}
       {(!isPersonalV2 || activeAgents.length > 0) && (
