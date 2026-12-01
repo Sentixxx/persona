@@ -82,6 +82,9 @@ python3 scripts/release/debug_switches.py check "$APP/Persona"
 python3 scripts/release/entitlements.py check "$ARCHIVE"
 # An iPhone app on a Mac must not strongly bind a symbol the Mac's frameworks lack (dyld stops before app code).
 python3 scripts/release/check_mac_imports.py "$APP/Persona"
+# Static archives linked without -force_load can silently drop cross-file Swift conformances such as
+# MarkdownUI.BlockNode: SwiftUI.View (#17178), causing swift_getAssociatedTypeWitnessSlow to abort at runtime.
+python3 scripts/release/check_swift_conformances.py "$APP/Persona"
 
 OPTS=$(mktemp -t export).plist
 if [ -n "$EXPORT_ONLY" ]; then

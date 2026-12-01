@@ -311,6 +311,11 @@ TABLE = (
          ("scripts/release/test_debug_switches.py", "scripts/release/test_release_debug_guard.py",
           "scripts/test/test_apple_release_switch_names.py")),
     ),
+    # The Release binary's Swift protocol conformance guard (#17178): release.sh runs it before export/upload.
+    (
+        (("scripts/release/check_swift_conformances.py", "scripts/release/release.sh"),
+         ("scripts/release/test_check_swift_conformances.py",)),
+    ),
     # test_docker_entrypoint.py also reads the root Dockerfile.
     (
         (("deploy/docker/*", "docs/operations/docker.md", "Dockerfile"), ("scripts/test/test_docker_entrypoint.py",)),
