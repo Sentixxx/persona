@@ -5,6 +5,8 @@
 import type { TextAnchor } from "./comments";
 
 const ITEM = "[data-items]";
+const SELECTABLE = `${ITEM}, [data-answer="streaming"]`;
+const REPLY = "[data-latest-text] [data-answer]";
 /** How many characters before the words are kept to tell the same words apart when the text moved. */
 const BEFORE = 16;
 
@@ -33,16 +35,28 @@ export function offsetIn(root: Node, node: Node, offset: number): number {
 
 /** The anchor of a selection inside one message of the transcript; null for words across messages or outside any. */
 export function anchorOf(range: Range): TextAnchor | null {
-  const from = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
-  const root = from?.closest<HTMLElement>(ITEM);
-  if (!root || !root.contains(range.endContainer)) return null;
-  const start = offsetIn(root, range.startContainer, range.startOffset);
-  const end = offsetIn(root, range.endContainer, range.endOffset);
+  const edge = (node: Node, offset: number, end: boolean) => {
+    const el = node instanceof Element ? node : node.parentElement;
+    const own = el?.closest<HTMLElement>(SELECTABLE);
+    if (own || !(node instanceof Element)) return own;
+    const child = node.children.length ? node.childNodes[offset - Number(end)] : undefined;
+    if (!(child instanceof Element)) return undefined;
+    if (child.matches(SELECTABLE)) return child as HTMLElement;
+    const roots = child.querySelectorAll<HTMLElement>(SELECTABLE);
+    return roots[end ? roots.length - 1 : 0];
+  };
+  const root = edge(range.startContainer, range.startOffset, false);
+  if (!root || root !== edge(range.endContainer, range.endOffset, true)) return null;
+  const text = textOf(root);
+  const start = root.contains(range.startContainer) ? offsetIn(root, range.startContainer, range.startOffset) : 0;
+  const end = root.contains(range.endContainer) ? offsetIn(root, range.endContainer, range.endOffset) : text.length;
   if (start < 0 || end <= start) return null;
   const item = (root.dataset.items ?? "").split(/\s+/)[0];
-  if (!item) return null;
-  const text = textOf(root);
-  return { item, version: root.dataset.replyTranslation ?? "original", start, end, exact: text.slice(start, end), before: text.slice(Math.max(0, start - BEFORE), start) };
+  const turn = item ? undefined : root.closest<HTMLElement>("[data-comment-turn]")?.dataset.commentTurn;
+  const id = item || turn;
+  const exact = text.slice(start, end);
+  if (!id || exact !== range.toString()) return null;
+  return { item: id, ...(turn ? { turn: true } : {}), version: root.dataset.replyTranslation ?? "original", start, end, exact, before: text.slice(Math.max(0, start - BEFORE), start) };
 }
 
 /** The offset of `exact` in `text` for an anchor that was at `near` with `before` in front of it: the matches that still
@@ -63,8 +77,17 @@ export function nearest(text: string, exact: string, near: number, before = ""):
 
 /** The anchor's words as a Range in the message under `scope`; null when the message or the words are not there. */
 export function rangeFor(scope: ParentNode, a: TextAnchor): Range | null {
+  if (a.turn) {
+    const segment = [...scope.querySelectorAll<HTMLElement>("[data-comment-turn]")].find((el) => el.dataset.commentTurn === a.item);
+    const reply = segment?.querySelector<HTMLElement>(REPLY);
+    return reply ? rangeInMessage(reply, a) : null;
+  }
   const root = [...scope.querySelectorAll<HTMLElement>(ITEM)].find((el) => (el.dataset.items ?? "").split(/\s+/).includes(a.item));
   return root ? rangeInMessage(root, a) : null;
+}
+
+export function turnCommentReply(message: HTMLElement): HTMLElement | null | undefined {
+  return message.closest("[data-comment-turn]")?.querySelector<HTMLElement>(REPLY);
 }
 
 export function rangeInMessage(root: HTMLElement, a: TextAnchor): Range | null {
@@ -72,12 +95,12 @@ export function rangeInMessage(root: HTMLElement, a: TextAnchor): Range | null {
   const nodes = textNodes(root);
   const text = nodes.map((n) => n.data).join("");
   // Offsets and preceding text describe one language version. Across versions only an unambiguous literal match is safe.
-  const differentVersion = a.version !== undefined && a.version !== (root.dataset.replyTranslation ?? "original");
-  const start = differentVersion
+  const withoutOffsets = a.start === a.end || a.version !== undefined && a.version !== (root.dataset.replyTranslation ?? "original");
+  const start = withoutOffsets
     ? text.indexOf(a.exact)
     : text.slice(a.start, a.end) === a.exact ? a.start : nearest(text, a.exact, a.start, a.before);
   if (start < 0) return null;
-  if (differentVersion && text.indexOf(a.exact, start + 1) >= 0) return null;
+  if (withoutOffsets && text.indexOf(a.exact, start + 1) >= 0) return null;
   const end = start + a.exact.length;
   const range = document.createRange();
   let seen = 0;

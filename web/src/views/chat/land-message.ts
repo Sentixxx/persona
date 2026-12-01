@@ -1,15 +1,17 @@
 // Search hits, deep links and forwarded originals share the final seek after any paging or fold expansion.
 import { t } from "../../i18n";
-import { untilStill } from "../../lib/chat-search";
-import { ApiError, fullItem } from "../../lib/api";
-import { rangeInMessage } from "../../lib/comment-marks";
+import { fetchFoldsForSearch, untilStill } from "../../lib/chat-search";
+import { ApiError, fullItem, READ_TIMEOUT_MS } from "../../lib/api";
+import { rangeInMessage, textOf, turnCommentReply } from "../../lib/comment-marks";
 import type { TextAnchor } from "../../lib/comments";
+import { plainMarkdown } from "../../lib/plain-markdown";
 import type { BranchRef, Item } from "../../lib/types";
 import { insideFold } from "../../lib/turns";
 import { toast } from "../../ui/atoms";
 import { revealItem } from "./search-reveal";
 import { openFoldRange } from "./expanded";
 import type { Transcript } from "./useTranscript";
+import { loadFold } from "./useFoldSearch";
 
 const LANDING_WAIT_MS = 5000;
 const FIND_ROW_MS = 400;
@@ -89,34 +91,99 @@ interface Landing {
   fromLink: boolean;
   current: () => boolean;
   loadEarlier: (stop: () => boolean) => Promise<unknown>;
+  missing?: () => void;
 }
 
 export function landCommentPassage(message: HTMLElement, scroller: HTMLElement, anchor: TextAnchor,
-  land: (row: HTMLElement | Range, offset: number) => void, light: (message: HTMLElement) => void, flash: () => void) {
+  land: (row: HTMLElement | Range, offset: number) => void, light: (message: HTMLElement) => void, flash: (range?: Range) => void) {
+  const reply = anchor.turn ? turnCommentReply(message) : message;
+  if (reply) message = reply;
   const viewport = scroller.getBoundingClientRect();
   const row = message.getBoundingClientRect();
   const offset = -scroller.clientHeight / 3;
   if (row.top >= viewport.bottom || row.bottom <= viewport.top) {
     scroller.scrollTop += row.top - viewport.top + offset;
   }
-  const words = message.dataset.items?.split(/\s+/).includes(anchor.item) ? rangeInMessage(message, anchor) : null;
+  const words = reply && (anchor.turn || message.dataset.items?.split(/\s+/).includes(anchor.item)) ? rangeInMessage(message, anchor) : null;
   if (words?.getClientRects().length) {
     land(words, offset);
-    flash();
+    flash(words);
   } else {
     light(message);
     land(message, offset);
   }
 }
 
-export function landComment(options: Landing, anchor: TextAnchor,
-  land: (row: HTMLElement | Range, offset: number) => void, light: (message: HTMLElement) => void, flash: () => void) {
-  return landMessage({ ...options, view: { ...options.view, land: (message, scroller) => {
-    landCommentPassage(message, scroller, anchor, land, light, flash);
-  } } });
+const commentWords = (text: string) => text.replace(/\s+/g, "");
+
+/** Old drafts may only have the displayed quote. Search the same bounded history as in-chat search and never pick
+ * one of several replies that repeat the quote. Rendered replies also cover a translation the page still shows. */
+async function findCommentReply(options: Landing, quote: string) {
+  const wanted = commentWords(quote);
+  if (!wanted) return;
+  const hits = new Map<string, { id: string; fold?: Item }>();
+  const scan = (items: readonly Item[], fold?: Item) => {
+    for (const item of items) {
+      if (item.role !== "assistant" || item.kind !== "text" || !item.text) continue;
+      if (commentWords(item.text).includes(wanted) || commentWords(plainMarkdown(item.text)).includes(wanted)) {
+        hits.set(item.id, { id: item.id, fold });
+      }
+    }
+  };
+  const { view, current } = options;
+  const scroller = view.beginSeek();
+  if (!scroller) return;
+  for (const row of scroller.querySelectorAll<HTMLElement>("[data-answer][data-items]")) {
+    if (row.dataset.items && commentWords(textOf(row)).includes(wanted)) hits.set(row.dataset.items, { id: row.dataset.items });
+  }
+  scan(view.transcript().items);
+  if (!hits.size && view.transcript().hasMore) {
+    await options.loadEarlier(() => {
+      if (!current()) return true;
+      scan(view.transcript().items);
+      return hits.size > 0;
+    });
+    scan(view.transcript().items);
+  }
+  if (!hits.size && current()) {
+    await fetchFoldsForSearch({
+      folds: view.transcript().items,
+      load: (fold) => loadFold(options.mid, options.sid, fold),
+      onFold: (fold, items) => scan(items, fold),
+      stopped: () => !current() || hits.size > 1,
+    });
+  }
+  if (current() && hits.size === 1) return hits.values().next().value;
 }
 
-export async function landMessage({ target, mid, sid, view, fromLink, current, loadEarlier }: Landing) {
+export async function landComment(options: Landing, anchor: TextAnchor | undefined, quote: string,
+  land: (row: HTMLElement | Range, offset: number) => void, light: (message: HTMLElement) => void, flash: (range?: Range) => void) {
+  // Cached history can render before the first read finishes, with loading already false. Resolve the draft against
+  // the first read or replacement, within the same timeout as a transcript read.
+  const until = performance.now() + READ_TIMEOUT_MS;
+  while (options.current() && performance.now() < until) {
+    const transcript = options.view.transcript();
+    if (transcript.firstRead && !transcript.loading && !transcript.replacing) break;
+    await nextFrame();
+  }
+  if (!options.current()) return;
+  const resolved = anchor ? undefined : await findCommentReply(options, quote).catch(() => undefined);
+  if (!options.current()) return;
+  const target = anchor ?? (resolved ? { item: resolved.id, start: 0, end: 0, exact: quote } : undefined);
+  if (!target) return void toast(t("chat-chatview.search_not_found"));
+  const view = { ...options.view, land: (message: HTMLElement, scroller: HTMLElement) => {
+    landCommentPassage(message, scroller, target, land, light, (range) => {
+      if (!anchor && typeof Highlight === "undefined") light(message);
+      else flash(range);
+    });
+  } };
+  if (resolved?.fold) return landSearchHit(target.item, resolved.fold, view, options.current);
+  return landMessage({ ...options, target: target.item, view, missing: anchor ? () => {
+    void landComment(options, undefined, quote, land, light, flash);
+  } : undefined });
+}
+
+export async function landMessage({ target, mid, sid, view, fromLink, current, loadEarlier, missing }: Landing) {
   const { transcript, scope } = view;
   if (!current()) return;
   const saved = readStarTarget(target);
@@ -142,46 +209,45 @@ export async function landMessage({ target, mid, sid, view, fromLink, current, l
     }
   }
   if (holds()) return void open(!saved);
-  if (!transcript().hasMore) {
+  if (transcript().hasMore) {
+    // Older pages may already be loading to fill the viewport. Wait, then give the target a bounded search back.
     try {
-      // A folded reply is not on screen. Open the fold (or archived historical branch) that holds the original.
-      const whole = verified ?? await fullItem(mid, sid, item);
-      if (!current()) return;
-      if (whole.branch_ref && view.openBranch) {
-        const opened = await view.openBranch(whole.branch_ref);
-        if (!current()) return;
-        if (opened) {
-          toast(t("chat-rewind-edit.archived_jump_notice", { current: whole.branch_ref.version_index, total: whole.branch_ref.total }), "info");
-          open();
-          return;
-        }
+      for (let page = 0, until = performance.now() + LANDING_WAIT_MS; page < 3 && current() && transcript().hasMore && !holds(); page++) {
+        while ((transcript().loading || transcript().loadingEarlier) && performance.now() < until && current()) await nextFrame();
+        if (current()) await loadEarlier(() => !current() || holds());
       }
-      const fold = transcript().items.find((f) => insideFold(whole, f));
-      if (!fold) {
-        if (fromLink) toast(t("chat-land-message.message_further_up"));
+      if (!current()) return;
+      if (holds()) return void open();
+    } catch {
+      if (!current()) return;
+    }
+  }
+  try {
+    // A folded reply is not on screen. Open the fold (or archived historical branch) that holds the original.
+    const whole = verified ?? await fullItem(mid, sid, item);
+    if (!current()) return;
+    if (whole.branch_ref && view.openBranch) {
+      const opened = await view.openBranch(whole.branch_ref);
+      if (!current()) return;
+      if (opened) {
+        toast(t("chat-rewind-edit.archived_jump_notice", { current: whole.branch_ref.version_index, total: whole.branch_ref.total }), "info");
+        open();
         return;
       }
-      openFoldRange(scope, fold.seq, fold.fold!.through_seq);
-      await transcript().expandFold(fold);
-      open();
-    } catch (error) {
-      if (!fromLink || !current()) return;
-      const missing = error instanceof ApiError && error.status === 404;
-      if (saved) toast(t(missing ? "starred.source_unavailable" : "starred.source_failed"));
-      else if (missing) toast(t("chat-chatview.search_not_found"));
     }
-    return;
-  }
-  // Older pages may already be loading to fill the viewport. Wait, then give the target a bounded search back.
-  try {
-    for (let page = 0, until = performance.now() + LANDING_WAIT_MS; page < 3 && current() && !holds(); page++) {
-      while ((transcript().loading || transcript().loadingEarlier) && performance.now() < until && current()) await nextFrame();
-      if (current()) await loadEarlier(() => !current() || holds());
+    const fold = transcript().items.find((f) => insideFold(whole, f));
+    if (!fold) {
+      if (fromLink) toast(t("chat-land-message.message_further_up"));
+      return;
     }
-    if (!current()) return;
-    if (holds()) open();
-    else toast(t("chat-land-message.message_further_up"));
-  } catch {
-    if (saved && current()) toast(t("starred.source_failed"));
+    openFoldRange(scope, fold.seq, fold.fold!.through_seq);
+    await transcript().expandFold(fold);
+    open();
+  } catch (error) {
+    if (!fromLink || !current()) return;
+    const unavailable = error instanceof ApiError && error.status === 404;
+    if (saved) toast(t(unavailable ? "starred.source_unavailable" : "starred.source_failed"));
+    else if (unavailable && missing) missing();
+    else if (unavailable) toast(t("chat-chatview.search_not_found"));
   }
 }

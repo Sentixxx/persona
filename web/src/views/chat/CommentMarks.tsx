@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { anchorOf, jumpToComment, onJumpToComment, rangeFor, readElementBounds, sameBounds } from "../../lib/comment-marks";
 import { textQuote, type TextAnchor } from "../../lib/comments";
-import { addQuote, cancelNote, removeQuote, setCommentImages, setNote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
+import { addQuote, cancelNote, getQuotes, removeQuote, setCommentImages, setNote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
 import { focusKind } from "../../lib/shortcuts";
 import { cx } from "../../ui/atoms";
 import { scrollBehavior } from "../../ui/stream/motion";
@@ -113,7 +113,7 @@ function rectInBounds(range: Range, bounds: DOMRect): CommentBarAnchor | null {
 export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   scroller: RefObject<HTMLDivElement | null>;
   jump?: (words: Range, topOffset: number) => void;
-  visitMessage?: (anchor: TextAnchor, flash: () => void, active: () => boolean) => void;
+  visitMessage?: (anchor: TextAnchor | undefined, flash: (range?: Range) => void, active: () => boolean, quote: string) => void;
   onAddImages?: CommentImagePicker;
 }) {
   const chat = useChatActions();
@@ -346,6 +346,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   const nativeHighlight = useMemo(() => supportsCustomHighlight(), []);
   const [highlightOwner] = useState(() => Symbol());
   const rangesNow = useRef(new Map<string, Range>());
+  const recoveredRange = useRef<Range | undefined>(undefined);
 
   const syncCustomHighlights = useCallback(
     (activeFlash: string | null) => {
@@ -356,9 +357,10 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
         if (id === activeFlash) pulsed.push(range);
         else base.push(range);
       }
+      if (activeFlash && recoveredRange.current && getQuotes(key).list.some((q) => q.id === activeFlash)) pulsed.push(recoveredRange.current);
       setInstanceHighlights(highlightOwner, base, pulsed);
     },
-    [highlightOwner, nativeHighlight],
+    [highlightOwner, nativeHighlight, key],
   );
 
   // Close the pin editor if its comment was removed from elsewhere (e.g. composer popover).
@@ -443,22 +445,28 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   }, [marks, measure, scroller, syncCustomHighlights]);
 
   // Find the message even if the transcript has only mounted its placeholder. Then resolve against the current text.
-  const navigationNow = useRef({ marks, measure, jump });
-  navigationNow.current = { marks, measure, jump };
+  const navigationNow = useRef({ measure, jump });
+  navigationNow.current = { measure, jump };
   useEffect(
     () =>
       onJumpToComment((id) => {
-        const mark = navigationNow.current.marks.find((m) => m.id === id);
-        if (!mark || !visitMessage) return false;
-        visitMessage(mark.anchor, () => {
+        const find = () => getQuotes(key).list.find((q) => q.id === id);
+        const quote = find();
+        if (!quote?.comment || !visitMessage) return false;
+        const anchor = quote.comment.anchor;
+        visitMessage(anchor, (range) => {
+          recoveredRange.current = anchor ? undefined : range;
           navigationNow.current.measure();
           window.clearTimeout(flashTimer.current);
           setFlash(id);
-          flashTimer.current = window.setTimeout(() => setFlash(null), FLASH_MS);
-        }, () => navigationNow.current.marks.some((m) => m.id === id && m.anchor === mark.anchor));
+          flashTimer.current = window.setTimeout(() => {
+            recoveredRange.current = undefined;
+            setFlash(null);
+          }, FLASH_MS);
+        }, () => find()?.text === quote.text, quote.text);
         return true;
       }),
-    [visitMessage],
+    [key, visitMessage],
   );
 
   const openPin = (id: string, e: React.MouseEvent<HTMLButtonElement>) => {

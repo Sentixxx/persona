@@ -175,7 +175,7 @@ export function goToComment(q: DraftQuote, handlers?: CommentNavigationHandlers)
     return ok;
   }
   if (q.id && (handlers?.jumpToText ?? jumpToComment)(q.id)) return true;
-  notice(t("chat-comments.jump_text_gone"));
+  notice(t("chat-chatview.search_not_found"));
   return false;
 }
 

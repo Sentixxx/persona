@@ -171,11 +171,11 @@ describe("CommentCard with controlled handlers", () => {
 
     jumpToText.mockReturnValueOnce(false);
     expect(goToComment(textQuote("q-missing"), handlers)).toBe(false);
-    expect(onNotice).toHaveBeenLastCalledWith(t("chat-comments.jump_text_gone"));
+    expect(onNotice).toHaveBeenLastCalledWith(t("chat-chatview.search_not_found"));
 
     onNotice.mockClear();
     expect(goToComment(textQuote(undefined), handlers)).toBe(false);
-    expect(onNotice).toHaveBeenCalledWith(t("chat-comments.jump_text_gone"));
+    expect(onNotice).toHaveBeenCalledWith(t("chat-chatview.search_not_found"));
 
     onNotice.mockClear();
     expect(goToComment({ text: "plain quote" }, handlers)).toBe(false);
@@ -249,7 +249,7 @@ describe("CommentCard default compatibility", () => {
 
     mocks.jumpToComment.mockReturnValueOnce(false);
     expect(goToComment(textQuote("q-gone"))).toBe(false);
-    expect(mocks.toast).toHaveBeenLastCalledWith(t("chat-comments.jump_text_gone"));
+    expect(mocks.toast).toHaveBeenLastCalledWith(t("chat-chatview.search_not_found"));
   });
 
   it("keeps CommentBlock non-interactive when neither open nor navigation is supplied", async () => {

@@ -496,7 +496,8 @@ on-demand model panel, not the everyday Assistant home (#6887).
   from before the edit. All pictures in the draft share the message's limits. The editor starts loading when a
   passage is selected or the comments list is opened. The comment card keeps the words selected. Its jump brings the
   reply into view and flashes the passage in the displayed language when it can be found, or highlights the whole
-  reply with the existing message jump outline.
+  reply with the existing message jump outline. A selection at the edge of a Markdown reply still belongs to that
+  reply, and a selection while it streams follows the same reply once it is saved in history.
 - Files (iOS `FileAttachmentsBar`, #8361): + › Files never types into the draft. Each file is a card in a row above the
   field that scrolls sideways like the photos' strip, 6 pt apart: `box56` tall and `box160` wide (a new size: a name of
   about 14 characters whole, and the next card showing) on `Fill.well` with the card radius,

@@ -2454,10 +2454,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       return page;
     });
   }, [findSource, sourceTarget, tr.firstRead, tr.loading, tr.loadingEarlier, tr.items, tr.hasMore, tr.loadEarlier, loadWithScrollAnchor]);
-  const landTarget = useCallback((target: string, fromLink: boolean, current: () => boolean, comment?: { anchor: TextAnchor; flash: () => void }) => {
+  const landTarget = useCallback((target: string, fromLink: boolean, current: () => boolean, comment?: { anchor?: TextAnchor; quote: string; flash: (range?: Range) => void }) => {
     void import("./land-message").then(({ landMessage, landComment }) => {
       const options = { target, mid, sid, view: messageView, fromLink, current, loadEarlier: (stop: () => boolean) => loadForSearch(() => {}, stop) };
-      return comment ? landComment(options, comment.anchor, landRow, lightRow, comment.flash) : landMessage(options);
+      return comment ? landComment(options, comment.anchor, comment.quote, landRow, lightRow, comment.flash) : landMessage(options);
     }, () => { if (current()) toast(t("chat-chatview.search_not_found")); });
   }, [mid, sid, messageView, loadForSearch, landRow, lightRow]);
   const openDecisionSource = useCallback((card: DecisionCard, target?: string) => {
@@ -2467,9 +2467,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     }
     if (target) landTarget(target, false, beginNavigation());
   }, [beginNavigation, landTarget]);
-  const visitCommentMessage = useCallback<NonNullable<ComponentProps<typeof CommentMarksComponent>["visitMessage"]>>((anchor, flash, active) => {
+  const visitCommentMessage = useCallback<NonNullable<ComponentProps<typeof CommentMarksComponent>["visitMessage"]>>((anchor, flash, active, quote) => {
     const current = beginNavigation();
-    landTarget(anchor.item, true, () => current() && active(), { anchor, flash });
+    landTarget(anchor?.item ?? "", true, () => current() && active(), { anchor, quote, flash });
   }, [beginNavigation, landTarget]);
   const jumpToTopicItem = useCallback((itemId: string) => {
     landTarget(itemId, true, beginNavigation());

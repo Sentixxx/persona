@@ -1761,3 +1761,10 @@ A stream and its end marker can both arrive before the new prompt's transcript e
 its pending bubble, never in the previous persisted answer's slot, and retain it until the echo takes ownership.
 Cover both the active stream and the end-marker / saved-item gap; a test that echoes the prompt before streaming
 misses this ordering and can pass while the deployed page still replaces the previous translation.
+
+## A comment's selection can start outside its reply wrapper (#19560)
+
+A DOM Range whose start or end is on a parent element can still select only one reply. Resolve the selected child at
+each boundary and check that both belong to the same reply. When the words are streamed, retain the prompt's item ID
+until the reply has its own. A draft with missing source metadata can search paginated and folded replies for its quote
+and use the existing message outline when the passage cannot be matched in the displayed Markdown.

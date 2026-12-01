@@ -63,6 +63,22 @@ describe("where picked words sit in the transcript", () => {
     expect(anchorOf(select(s.querySelector("#x")!.firstChild!, 0, 4))).toBeNull();
   });
 
+  it("anchors a Markdown reply selected from its outer wrapper boundaries", () => {
+    const s = scope('<div class="action-wrapper"><div data-items="reply"><p>从<strong>这里</strong>开始。</p></div></div>');
+    const range = document.createRange();
+    range.selectNodeContents(s.querySelector('.action-wrapper')!);
+    expect(anchorOf(range)).toMatchObject({ item: "reply", exact: "从这里开始。", start: 0, end: 6 });
+  });
+
+  it("anchors a streaming reply to the user message and matches its persisted rendering", () => {
+    const s = scope('<section data-comment-turn="prompt#0"><div data-latest-text><div data-answer="streaming"><p>保留这段文字。</p></div></div></section>');
+    const text = s.querySelector('p')!.firstChild!;
+    const anchor = anchorOf(select(text, 2, 6))!;
+    expect(anchor).toMatchObject({ item: "prompt#0", turn: true, exact: "这段文字" });
+    const saved = scope('<section data-comment-turn="prompt#0"><div data-latest-text><div data-answer="true" data-items="reply#0">最终内容：保留这段文字。</div></div></section>');
+    expect(rangeFor(saved, anchor)?.toString()).toBe("这段文字");
+  });
+
   it("finds the nearest of several matches", () => {
     expect(nearest("ab ab ab", "ab", 4)).toBe(3);
     expect(nearest("ab ab ab", "ab", 100)).toBe(6);

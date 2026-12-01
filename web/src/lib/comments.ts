@@ -39,6 +39,8 @@ export type DiffScope =
 /** Where picked words sit in the transcript: the message (its `data-items` id) and the offsets in its text. */
 export interface TextAnchor {
   item: string;
+  /** While the reply streams, item identifies the user message that owns the turn. */
+  turn?: true;
   /** Original text or the target language of the translation selected by the user. Legacy drafts omit it. */
   version?: string;
   start: number;

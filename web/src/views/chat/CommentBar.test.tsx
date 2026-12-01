@@ -1650,6 +1650,7 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
               </div>
             </div>
             <CommentMarks scroller={scroller} jump={jumpSpy} visitMessage={(anchor, flash) => {
+              if (!anchor) return;
               const el = scroller.current!;
               const words = rangeFor(el, anchor);
               if (words) jumpSpy(words, -el.clientHeight / 3);

@@ -78,6 +78,7 @@ function ChatPane({
 }) {
   const scroller = useRef<HTMLDivElement | null>(null);
   const visit: NonNullable<typeof visitMessage> = (anchor, flash) => {
+    if (!anchor) return;
     const el = scroller.current!;
     const message = el.querySelector<HTMLElement>(`[data-items="${anchor.item}"]`);
     if (message) landCommentPassage(message, el, anchor, (row, offset) => {
@@ -354,11 +355,11 @@ describe("CommentMarks multi-instance CSS.highlights coordination", () => {
     expect(entry.host.querySelector("[data-items]")).toBeNull();
     act(() => { expect(jumpToComment(id)).toBe(true); });
     expect(jump).not.toHaveBeenCalled();
-    expect(visit).toHaveBeenCalledWith(expect.objectContaining({ item: "m1" }), expect.any(Function), expect.any(Function));
+    expect(visit).toHaveBeenCalledWith(expect.objectContaining({ item: "m1" }), expect.any(Function), expect.any(Function), "earlier words");
 
     act(() => entry.root.render(pane()));
     const [anchor, flash] = visit.mock.calls[0];
-    act(() => landCommentPassage(entry.host.querySelector<HTMLElement>("[data-items]")!, entry.host.firstElementChild as HTMLElement, anchor, jump, vi.fn(), flash));
+    act(() => landCommentPassage(entry.host.querySelector<HTMLElement>("[data-items]")!, entry.host.firstElementChild as HTMLElement, anchor!, jump, vi.fn(), flash));
     expect(jump.mock.calls[0][0].toString()).toBe("earlier words");
     expect(highlightTexts("persona-comment-flash")).toEqual(["earlier words"]);
   });

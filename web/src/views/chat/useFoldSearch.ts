@@ -29,7 +29,7 @@ interface Cache {
 const NO_ITEMS: Item[] = [];
 
 /** A fold's steps, page by page (useTranscript's expandFold reads the same). */
-async function loadFold(mid: string, sid: string, fold: Item): Promise<Item[]> {
+export async function loadFold(mid: string, sid: string, fold: Item): Promise<Item[]> {
   const through = fold.fold!.through_seq;
   let from = fold.seq;
   const out: Item[] = [];

@@ -16,7 +16,6 @@
   "remove": "Remove comment",
   "jump": "Go to the commented spot",
   "jump_to_source": "Back to quote",
-  "jump_text_gone": "That passage is not on screen any more",
   "jump_code_gone": "That change is no longer in the diff",
   "omitted": "{count} more lines not included",
   "added": "Comment {n} added above the message box",
