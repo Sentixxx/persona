@@ -305,7 +305,7 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     expect(apiMock).toHaveBeenCalledTimes(2);
   });
 
-  it("folds/expands via left chevron and subtree chip, persists fold state, and auto-reveals active child via holds", async () => {
+  it("folds/expands via single inline child pill without a duplicate chip, persists fold state, and auto-reveals active child via holds", async () => {
     const child: SessionTreeView = {
       node: makeNode("worker-1", 1, "Worker task"),
       rollup: { total: 1 },
@@ -333,13 +333,13 @@ describe("SidebarLiveSessions thin projection renderer", () => {
 
     await renderSidebar("");
 
-    // Starts expanded (auto_expand=true): parent shows own_status (idle) while child is visible.
-    const toggle = () => host!.querySelector<HTMLButtonElement>('[data-live-tree-node="devbox/lead-1"] > div > button[data-live-tree-toggle]')!;
+    // Starts expanded (auto_expand=true): single inline toggle on the parent row.
+    const toggle = () => host!.querySelector<HTMLButtonElement>('[data-live-tree-node="devbox/lead-1"] button[data-live-tree-toggle]')!;
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     const childrenBox = () => host!.querySelector<HTMLElement>('[data-live-tree-children="devbox/lead-1"]')!;
     expect(childrenBox().hasAttribute("inert")).toBe(false);
 
-    // Clicking the left chevron collapses the subtree and shows the folded observation chip.
+    // Clicking the inline toggle collapses the subtree and displays the folded child status mark inside the same pill.
     await act(async () => {
       toggle().click();
       await Promise.resolve();
@@ -347,10 +347,8 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(childrenBox().hasAttribute("inert")).toBe(true);
     expect(localStorage.getItem("fold:live-tree:devbox/lead-1")).toBe("1");
-
-    const chip = host!.querySelector<HTMLButtonElement>('[data-live-subtree-chip="devbox/lead-1"]');
-    expect(chip).toBeTruthy();
-    expect(chip!.textContent).toContain("1");
+    expect(toggle().querySelector('[data-state="working"]')).toBeTruthy();
+    expect(toggle().textContent).toContain("1");
 
     // Navigating to a descendant auto-reveals the manually folded parent (`holds`), and marks the child aria-current="page".
     await renderSidebar("s:devbox/worker-1");
@@ -359,15 +357,14 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     const activeLink = host!.querySelector<HTMLAnchorElement>('[data-live-tree-node="devbox/worker-1"] a[aria-current="page"]');
     expect(activeLink).toBeTruthy();
 
-    // Collapsing again hides children; clicking the folded subtree chip re-expands them.
+    // Collapsing again hides children; clicking the toggle re-expands them.
     await act(async () => {
       toggle().click();
       await Promise.resolve();
     });
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
-    const chipAfter = host!.querySelector<HTMLButtonElement>('[data-live-subtree-chip="devbox/lead-1"]')!;
     await act(async () => {
-      chipAfter.click();
+      toggle().click();
       await Promise.resolve();
     });
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
@@ -457,18 +454,9 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     });
     expect(foldAll().getAttribute("aria-expanded")).toBe("true");
 
-    // Clicking the board shortcut on a parent tree navigates to the Session Tree board.
-    const boardBtn = host!.querySelector<HTMLButtonElement>('[data-live-tree-node="mac/run-1"] button[data-live-open-board]')!;
-    await act(async () => {
-      boardBtn.click();
-      await Promise.resolve();
-    });
-    expect(navigateMock).toHaveBeenCalledWith({
-      name: "module",
-      module: "session-tree",
-      base: "session-tree",
-      path: ["mac~run-1"],
-    });
+    // Row menu button is present without shifting or overlapping the child toggle.
+    const rowMenuBtn = host!.querySelector<HTMLButtonElement>('[data-live-tree-node="mac/run-1"] button[data-live-row-menu]');
+    expect(rowMenuBtn).toBeTruthy();
   });
 
   it("renders a Pinned section in pin order without duplicating rows and offers Archived agents in the header list menu", async () => {

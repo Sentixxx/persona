@@ -10,6 +10,7 @@ import { AGENT_ARCHIVES_FEATURE, appArchiveDeps, archiveAgent } from "../lib/age
 import type { AgentMutes } from "../lib/agent-groups";
 import { api, errorText } from "../lib/api";
 import { storedValue, storeValue } from "../lib/compatibility";
+import { useAgentDetails } from "../lib/context-usage";
 import { useLeftDraft } from "../lib/drafts";
 import type { FoldedCounts } from "../lib/folded-counts";
 import { baseName } from "../lib/format";
@@ -357,18 +358,19 @@ interface LiveTreeRowProps {
   machineName: (id: string) => string;
   pins: AgentPins;
   mutes: AgentMutes;
+  showDetails: boolean;
   engaged: boolean;
   now: number;
   reg: RegFn;
   hover: (k: string | null) => void;
   activeKey: string;
   go: GoFn;
-  onOpenBoard: (n: Pick<SessionTreeNode, "machine_id" | "session_id">) => void;
   onRowMenu: (tv: SessionTreeView, anchor: HTMLElement, at?: MenuAt) => void;
 }
 
-/** One node in the live session tree with left-side persistent disclosure, upstream row visuals,
- *  folded descendant rollup chip, hover detail card, and zero-shift trailing overlay actions. */
+/** One node in the live session tree: aligned left avatar/status column, compact single-line default
+ *  (second line only for actionable signals or when Appearance details are enabled), single zero-shift
+ *  inline child toggle pill, and fixed end slot where timestamp swaps in-place for the row menu button. */
 const LiveTreeNode = memo(function LiveTreeNode({
   tv,
   depth,
@@ -377,13 +379,13 @@ const LiveTreeNode = memo(function LiveTreeNode({
   machineName,
   pins,
   mutes,
+  showDetails,
   engaged,
   now,
   reg,
   hover,
   activeKey,
   go,
-  onOpenBoard,
   onRowMenu,
 }: LiveTreeRowProps) {
   const n = tv.node;
@@ -433,16 +435,18 @@ const LiveTreeNode = memo(function LiveTreeNode({
 
   const subMeta = useMemo(() => {
     const parts: string[] = [];
-    if (p?.project_label && grouping !== "project") parts.push(p.project_label);
-    if (p?.branch) parts.push(p.branch);
-    if (machines.length > 1 && grouping !== "machine") parts.push(machineName(n.machine_id));
     if (p?.retrying) parts.push(t("sidebar.live_retrying"));
     else if (p?.hibernated) parts.push(t("sidebar.live_hibernated"));
-    if (typeof p?.context_pct === "number" && p.context_pct >= 60) parts.push(`${p.context_pct}%`);
+    if (showDetails) {
+      if (p?.project_label && grouping !== "project") parts.push(p.project_label);
+      if (p?.branch) parts.push(p.branch);
+      if (machines.length > 1 && grouping !== "machine") parts.push(machineName(n.machine_id));
+      if (typeof p?.context_pct === "number" && p.context_pct >= 60) parts.push(`${p.context_pct}%`);
+    }
     return parts.join(" · ");
-  }, [p?.project_label, p?.branch, p?.retrying, p?.hibernated, p?.context_pct, grouping, machines.length, machineName, n.machine_id]);
+  }, [p?.retrying, p?.hibernated, showDetails, p?.project_label, p?.branch, p?.context_pct, grouping, machines.length, machineName, n.machine_id]);
 
-  // Prioritized second line: draft > error > needs_you preview > live working activity > unread preview > metadata.
+  // Keep rows single-line at rest (matching upstream SessionRow); show a second line only for live signals or when details are enabled.
   const secondLine = useMemo((): { text: string; lead?: string; tone: "draft" | "error" | "attention" | "working" | "unread" | "meta" } | null => {
     if (draft) return { text: draft.text, lead: draft.lead, tone: "draft" };
     if (p?.has_error && p.preview) return { text: p.preview, tone: "error" };
@@ -479,165 +483,160 @@ const LiveTreeNode = memo(function LiveTreeNode({
     [tv, go, to],
   );
 
-  const descendantParts = useMemo(() => {
-    if (!descendants) return [];
-    const list: Array<{ key: string; state: StatusMarkState; count: number }> = [];
-    if (descendants.needs_you > 0) list.push({ key: "needs_you", state: "needs_you", count: descendants.needs_you });
-    if (descendants.error > 0) list.push({ key: "error", state: "error", count: descendants.error });
-    if (descendants.working > 0) list.push({ key: "working", state: "working", count: descendants.working });
-    if (descendants.unread > 0) list.push({ key: "unread", state: "unread", count: descendants.unread });
-    return list;
-  }, [descendants]);
-
   const descendantCount = descendants?.total ?? Math.max(0, (tv.rollup.total ?? 1) - 1);
+  const topChildState: StatusMarkState | null = !descendants
+    ? null
+    : descendants.needs_you > 0
+      ? "needs_you"
+      : descendants.error > 0
+        ? "error"
+        : descendants.working > 0
+          ? "working"
+          : descendants.unread > 0
+            ? "unread"
+            : null;
+  const childBreakdownTip = useMemo(() => {
+    if (!descendants) return "";
+    const head = t("sidebar.live_children_badge", { count: descendantCount });
+    const parts: string[] = [];
+    if (descendants.needs_you > 0) parts.push(`${t("sidebar.live_status_needs_you")} ${descendants.needs_you}`);
+    if (descendants.working > 0) parts.push(`${t("sidebar.live_status_working")} ${descendants.working}`);
+    if (descendants.unread > 0) parts.push(`${t("sidebar.live_status_unread")} ${descendants.unread}`);
+    const detail = parts.length > 0 ? `${head} · ${parts.join(" · ")}` : head;
+    return `${detail} (${isExpanded ? t("sidebar.live_collapse_children") : t("sidebar.live_expand_children")})`;
+  }, [descendants, descendantCount, isExpanded]);
 
   return (
     <div data-live-tree-node={k}>
-      <div className="flex items-start">
-        {hasKids && (
-          <button
-            type="button"
-            data-live-tree-toggle
-            aria-expanded={isExpanded}
-            aria-label={isExpanded ? t("sidebar.live_collapse_children") : t("sidebar.live_expand_children")}
-            title={t("sidebar.live_dispatched_children", { count: descendantCount })}
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleNodeFolded();
-              hover(null);
-            }}
-            className="touch-hit relative z-10 mt-1.5 -mr-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-[5px] text-ink-3 transition-colors hover:bg-hover hover:text-ink [@media(pointer:coarse)]:mt-0 [@media(pointer:coarse)]:size-11"
-          >
-            <Icon
-              name="chevron"
-              size={9}
-              stroke={2.4}
-              className="opacity-70 transition-transform"
-              style={{ ...sidebarFoldMotion(isExpanded), transform: isExpanded ? "none" : "rotate(-90deg)" }}
-            />
-          </button>
+      <div
+        ref={regRow}
+        onMouseEnter={() => hover(rowK)}
+        onMouseLeave={() => hover(null)}
+        className={cx(
+          "group/row relative z-10 flex min-w-0 items-start rounded-[7px] transition-colors",
+          isActive && CURRENT_ROW,
         )}
-
-        <div className="group/row relative min-w-0 flex-1">
-          <a
-            ref={regRow}
-            href={href(to)}
-            onClick={handleLinkClick}
-            {...contextMenuProps((at, el) => onRowMenu(tv, el, at))}
-            {...hoverProps}
-            onMouseEnter={() => hover(rowK)}
-            onMouseLeave={() => hover(null)}
-            onFocus={() => hover(rowK)}
-            onBlur={() => hover(null)}
-            aria-current={isActive ? "page" : undefined}
-            className={cx(
-              "relative z-10 flex w-full min-w-0 items-start gap-2 rounded-[7px] px-2 sidebar-row transition-transform duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11",
-              isActive && CURRENT_ROW,
-              hasKids
-                ? cx(isActive ? "pr-14" : "group-hover/row:pr-14 group-focus-within/row:pr-14", "[@media(hover:none)]:pr-16")
-                : cx(isActive ? "pr-8" : "group-hover/row:pr-8 group-focus-within/row:pr-8", "[@media(hover:none)]:pr-11"),
-            )}
-          >
-            <span className="mt-[2px] flex shrink-0 items-center gap-1.5">
-              <CodingAgentAvatar session={avatarSession} size={16} markSize={15} ring="canvas" machine={machineObj} decorative />
-              <span className="flex size-3.5 shrink-0 items-center justify-center">
-                <StatusMark state={markState} size="md" />
-              </span>
+      >
+        <a
+          href={href(to)}
+          onClick={handleLinkClick}
+          {...contextMenuProps((at, el) => onRowMenu(tv, el.closest(".group\\/row") as HTMLElement ?? el, at))}
+          {...hoverProps}
+          onFocus={() => hover(rowK)}
+          onBlur={() => hover(null)}
+          aria-current={isActive ? "page" : undefined}
+          className="relative flex min-w-0 flex-1 items-start gap-2 rounded-[7px] py-1.5 pl-2 pr-1 sidebar-row transition-transform duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11"
+        >
+          <span className="mt-[1px] flex shrink-0 items-center gap-1.5">
+            <CodingAgentAvatar session={avatarSession} size={16} markSize={15} ring="canvas" machine={machineObj} decorative />
+            <span className="flex size-3.5 shrink-0 items-center justify-center">
+              <StatusMark state={markState} size="md" />
             </span>
+          </span>
 
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="flex min-w-0 items-center gap-1">
-                {p?.worker_name && depth > 0 && (
-                  <span className="max-w-[84px] shrink-0 truncate rounded bg-field px-1 py-px font-mono text-[10px] text-ink-2">
-                    {p.worker_name}
-                  </span>
-                )}
-                <span
-                  className={cx(
-                    "min-w-0 flex-1 truncate text-[13px] leading-[18px]",
-                    isActive
-                      ? "font-medium text-ink"
-                      : isUnread
-                        ? "font-medium text-ink"
-                        : isIdle
-                          ? "text-ink-2"
-                          : "text-ink",
-                  )}
-                >
-                  {title}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="flex min-w-0 items-center gap-1">
+              {p?.worker_name && depth > 0 && (
+                <span className="max-w-[76px] shrink-0 truncate rounded bg-field px-1 py-px font-mono text-[10px] text-ink-2">
+                  {p.worker_name}
                 </span>
-                {depth > 0 && rowPinned && (
-                  <span title={t("sidebar.pinned")} className="shrink-0 text-accent">
-                    <Icon name="pin" size={10} stroke={2.2} />
-                  </span>
+              )}
+              <span
+                className={cx(
+                  "min-w-0 flex-1 truncate text-[13px] leading-[18px]",
+                  isActive
+                    ? "font-medium text-ink"
+                    : isUnread
+                      ? "font-medium text-ink"
+                      : isIdle
+                        ? "text-ink-2"
+                        : "text-ink",
                 )}
-                {rowMuted && (
-                  <span title={t("sidebar.muted")} className="shrink-0 text-ink-3">
-                    <Icon name="bellOff" size={10} stroke={2.2} />
-                  </span>
-                )}
+              >
+                {title}
               </span>
-
-              {secondLine && (
-                <span
-                  data-row-line
-                  className={cx(
-                    "truncate text-[11.5px] leading-4",
-                    secondLine.tone === "error"
-                      ? "text-red/90"
-                      : secondLine.tone === "attention"
-                        ? "text-attention"
-                        : secondLine.tone === "working"
-                          ? "text-green"
-                          : secondLine.tone === "unread"
-                            ? "text-ink-2"
-                            : "text-ink-3",
-                  )}
-                >
-                  {secondLine.lead && (
-                    <span className="font-medium text-attention">{secondLine.lead}</span>
-                  )}
-                  {secondLine.text}
+              {depth > 0 && rowPinned && (
+                <span title={t("sidebar.pinned")} className="shrink-0 text-accent">
+                  <Icon name="pin" size={10} stroke={2.2} />
+                </span>
+              )}
+              {rowMuted && (
+                <span title={t("sidebar.muted")} className="shrink-0 text-ink-3">
+                  <Icon name="bellOff" size={10} stroke={2.2} />
                 </span>
               )}
             </span>
 
+            {secondLine && (
+              <span
+                data-row-line
+                className={cx(
+                  "truncate text-[11.5px] leading-4",
+                  secondLine.tone === "error"
+                    ? "text-red/90"
+                    : secondLine.tone === "attention"
+                      ? "text-attention"
+                      : secondLine.tone === "working"
+                        ? "text-green"
+                        : secondLine.tone === "unread"
+                          ? "text-ink-2"
+                          : "text-ink-3",
+                )}
+              >
+                {secondLine.lead && (
+                  <span className="font-medium text-attention">{secondLine.lead}</span>
+                )}
+                {secondLine.text}
+              </span>
+            )}
+          </span>
+        </a>
+
+        {/* Fixed trailing rail: child expand/collapse pill never shifts when timestamp swaps to ⋯ on hover. */}
+        <div className="relative z-20 flex shrink-0 items-center gap-0.5 self-start pt-[5px] pr-1 [@media(pointer:coarse)]:pt-1.5">
+          {hasKids && (
+            <button
+              type="button"
+              data-live-tree-toggle
+              aria-expanded={isExpanded}
+              aria-label={t("sidebar.live_dispatched_children", { count: descendantCount })}
+              title={childBreakdownTip}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleNodeFolded();
+                hover(null);
+              }}
+              className={cx(
+                "touch-hit inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] px-1.5 font-mono text-[10.5px] leading-none tabular-nums transition-colors [@media(pointer:coarse)]:h-8 [@media(pointer:coarse)]:px-2",
+                !isExpanded && (topChildState === "needs_you" || topChildState === "error")
+                  ? "bg-field text-attention hover:bg-hover-2"
+                  : isExpanded
+                    ? "text-ink-2 hover:bg-hover-2 hover:text-ink"
+                    : "bg-field/70 text-ink-3 hover:bg-hover-2 hover:text-ink",
+              )}
+            >
+              {!isExpanded && topChildState && <StatusMark state={topChildState} size="sm" label={false} />}
+              <Icon
+                name="chevron"
+                size={9}
+                stroke={2.4}
+                className="shrink-0 opacity-75 transition-transform"
+                style={{ ...sidebarFoldMotion(isExpanded), transform: isExpanded ? "none" : "rotate(-90deg)" }}
+              />
+              <span>{descendantCount}</span>
+            </button>
+          )}
+
+          <div className="relative flex h-5 w-6 shrink-0 items-center justify-end [@media(hover:none)]:h-8 [@media(hover:none)]:w-8">
             {rel && (
               <span
                 className={cx(
-                  "mt-[2px] shrink-0 font-mono text-[10.5px] tabular-nums text-ink-3/85",
+                  "pointer-events-none font-mono text-[10px] tabular-nums text-ink-3/80",
                   isActive ? "invisible" : "group-hover/row:invisible group-focus-within/row:invisible [@media(hover:none)]:invisible",
                 )}
               >
                 {rel}
               </span>
-            )}
-          </a>
-
-          <div
-            className={cx(
-              "absolute top-1 right-1 z-20 items-center gap-0.5 [@media(hover:none)]:top-1/2 [@media(hover:none)]:-translate-y-1/2",
-              isActive ? "flex" : "hidden group-hover/row:flex group-focus-within/row:flex [@media(hover:none)]:flex",
-            )}
-          >
-            {hasKids && (
-              <button
-                type="button"
-                data-live-open-board
-                aria-label={t("sidebar.live_open_board")}
-                title={t("sidebar.live_open_board")}
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenBoard(n);
-                }}
-                className={cx(
-                  "flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:text-ink [@media(hover:none)]:size-9",
-                  isActive ? "hover:bg-hover" : "hover:bg-hover-2",
-                )}
-              >
-                <Icon name="workflow" size={12} />
-              </button>
             )}
             <button
               type="button"
@@ -652,8 +651,8 @@ const LiveTreeNode = memo(function LiveTreeNode({
                 onRowMenu(tv, box ?? e.currentTarget);
               }}
               className={cx(
-                "flex size-6 items-center justify-center rounded-[6px] text-ink-3 hover:text-ink [@media(hover:none)]:size-9",
-                isActive ? "hover:bg-hover" : "hover:bg-hover-2",
+                "absolute inset-0 items-center justify-center rounded-[5px] text-ink-3 hover:text-ink [@media(hover:none)]:flex",
+                isActive ? "flex hover:bg-hover" : "hidden group-hover/row:flex group-focus-within/row:flex hover:bg-hover-2",
               )}
             >
               <Icon name="more" size={14} />
@@ -662,44 +661,11 @@ const LiveTreeNode = memo(function LiveTreeNode({
         </div>
       </div>
 
-      {/* Folded parent subtree observation chip: reveals child status breakdown & expands on click. */}
-      {hasKids && !isExpanded && (
-        <div className="mt-0.5 mb-1 pl-7">
-          <button
-            type="button"
-            data-live-subtree-chip={k}
-            aria-expanded={false}
-            aria-label={t("sidebar.live_dispatched_children", { count: descendantCount })}
-            title={t("sidebar.live_dispatched_children", { count: descendantCount })}
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleNodeFolded();
-              hover(null);
-            }}
-            className="relative z-10 inline-flex max-w-full items-center gap-1.5 rounded-[5px] border border-line bg-surface px-1.5 py-0.5 text-[10.5px] leading-none text-ink-2 shadow-hairline transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
-          >
-            <Icon name="workflow" size={10} stroke={2.1} className="shrink-0 text-ink-3" />
-            <span className="tabular-nums">{t("sidebar.live_children_badge", { count: descendantCount })}</span>
-            {descendantParts.length > 0 && (
-              <span className="inline-flex items-center gap-1 border-l border-line pl-1.5 tabular-nums">
-                {descendantParts.map((part) => (
-                  <span key={part.key} className="inline-flex items-center gap-0.5 text-ink-2">
-                    <StatusMark state={part.state} size="sm" label={false} />
-                    <span>{part.count}</span>
-                  </span>
-                ))}
-              </span>
-            )}
-            <Icon name="chevronRight" size={9} stroke={2.4} className="shrink-0 text-ink-3" />
-          </button>
-        </div>
-      )}
-
       {hasKids && (
         <Collapse open={isExpanded} sidebarFold>
           <div
             data-live-tree-children={k}
-            className={cx("mt-px flex flex-col gap-px border-l border-line", depth >= 3 ? "ml-2 pl-1" : "ml-2.5 pl-1.5")}
+            className={cx("mt-px flex flex-col gap-px border-l border-line", depth >= 3 ? "ml-[11px] pl-1" : "ml-[15px] pl-1.5")}
             inert={!isExpanded || undefined}
           >
             {kids.map((ch) => (
@@ -712,13 +678,13 @@ const LiveTreeNode = memo(function LiveTreeNode({
                 machineName={machineName}
                 pins={pins}
                 mutes={mutes}
+                showDetails={showDetails}
                 engaged={engaged}
                 now={now}
                 reg={reg}
                 hover={hover}
                 activeKey={activeKey}
                 go={go}
-                onOpenBoard={onOpenBoard}
                 onRowMenu={onRowMenu}
               />
             ))}
@@ -732,6 +698,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
 const LiveGroupSection = memo(function LiveGroupSection({
   foldKey,
   defaultFolded,
+  first,
   trees,
   title,
   activeKey,
@@ -742,6 +709,7 @@ const LiveGroupSection = memo(function LiveGroupSection({
 }: {
   foldKey: string;
   defaultFolded: boolean;
+  first?: boolean;
   trees: readonly SessionTreeView[];
   title: ReactNode;
   activeKey: string;
@@ -759,6 +727,7 @@ const LiveGroupSection = memo(function LiveGroupSection({
 
   return (
     <Section
+      first={first}
       title={title}
       folded={folded}
       onToggle={toggle}
@@ -810,6 +779,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
   const mutes = useStore((s) => s.mutes ?? NO_MUTES);
   const features = useStore((s) => s.features ?? EMPTY_FEATURES);
   const archives = features.includes(AGENT_ARCHIVES_FEATURE);
+  const showDetails = useAgentDetails();
   const launches = useMemo(
     () => Object.values(allLaunches).filter((launch) => launch.phase !== "ready"),
     [allLaunches],
@@ -1125,17 +1095,17 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
         machineName={machineName}
         pins={pins}
         mutes={mutes}
+        showDetails={showDetails}
         engaged={engaged}
         now={now}
         reg={reg}
         hover={hover}
         activeKey={activeKey}
         go={go}
-        onOpenBoard={openTreeBoard}
         onRowMenu={onRowMenu}
       />
     ),
-    [grouping, machines, machineName, pins, mutes, engaged, now, reg, hover, activeKey, go, openTreeBoard, onRowMenu],
+    [grouping, machines, machineName, pins, mutes, showDetails, engaged, now, reg, hover, activeKey, go, onRowMenu],
   );
 
   const groupings: ReadonlyArray<{ key: LiveSidebarGrouping; label: string }> = [
@@ -1208,7 +1178,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                 <div
                   role="radiogroup"
                   aria-label={t("sidebar.grouping_header")}
-                  className="mt-1.5 mx-1 flex gap-0.5 rounded-full bg-inset p-0.5 shadow-hairline"
+                  className="mt-1 mx-0.5 flex gap-0.5 rounded-full bg-inset p-0.5 shadow-hairline"
                 >
                   {groupings.map((g) => {
                     const on = g.key === grouping;
@@ -1220,7 +1190,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                         aria-checked={on}
                         onClick={() => chooseGrouping(g.key)}
                         className={cx(
-                          "touch-hit relative z-10 flex h-6 min-w-0 flex-auto items-center justify-center whitespace-nowrap rounded-full px-1.5 text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
+                          "touch-hit relative z-10 flex h-5.5 min-w-0 flex-auto items-center justify-center whitespace-nowrap rounded-full px-1.5 text-[11px] transition-[background-color,color,box-shadow] duration-150",
                           on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
                         )}
                       >
@@ -1234,7 +1204,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                   <div
                     role="radiogroup"
                     aria-label={t("sidebar.quick_filters")}
-                    className="mt-1.5 flex flex-wrap gap-0.5 px-1"
+                    className="mt-1 flex flex-wrap gap-0.5 px-0.5"
                   >
                     {visibleFilterChips.map((chip) => {
                       const on = chip.key === filter;
@@ -1247,12 +1217,12 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                           aria-label={chip.count === undefined ? chip.label : `${chip.label} ${chip.count}`}
                           onClick={() => chooseFilter(chip.key)}
                           className={cx(
-                            "touch-hit relative z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
+                            "touch-hit relative z-10 flex h-5.5 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[11px] transition-[background-color,color,box-shadow] duration-150",
                             on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
                           )}
                         >
                           {chip.state && <StatusMark state={chip.state} size="sm" label={false} />}
-                          {chip.icon && <Icon name={chip.icon} size={11} stroke={2} className="shrink-0 text-ink-3" />}
+                          {chip.icon && <Icon name={chip.icon} size={10} stroke={2} className="shrink-0 text-ink-3" />}
                           <span>{chip.label}</span>
                           {chip.count !== undefined && (
                             <span className={cx("tabular-nums", on ? "text-ink-2" : "text-ink-3")}>{chip.count}</span>
@@ -1291,6 +1261,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
 
               {pinnedTrees.length > 0 && (
                 <Section
+                  first
                   title={
                     <span className="flex items-center gap-1">
                       <Icon name="pin" size={10} stroke={2.2} />
@@ -1364,6 +1335,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                 <>
                   {statusBuckets.attention.length > 0 && (
                     <LiveGroupSection
+                      first={pinnedTrees.length === 0 && launches.length === 0}
                       foldKey="live-bucket:attention"
                       defaultFolded={false}
                       trees={statusBuckets.attention}
@@ -1379,6 +1351,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                   )}
                   {statusBuckets.running.length > 0 && (
                     <LiveGroupSection
+                      first={pinnedTrees.length === 0 && launches.length === 0 && statusBuckets.attention.length === 0}
                       foldKey="live-bucket:running"
                       defaultFolded={false}
                       trees={statusBuckets.running}
@@ -1394,6 +1367,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                   )}
                   {statusBuckets.idle.length > 0 && (
                     <LiveGroupSection
+                      first={pinnedTrees.length === 0 && launches.length === 0 && statusBuckets.attention.length === 0 && statusBuckets.running.length === 0}
                       foldKey="live-bucket:idle"
                       defaultFolded={statusBuckets.attention.length + statusBuckets.running.length > 0}
                       trees={statusBuckets.idle}
@@ -1412,9 +1386,10 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                   )}
                 </>
               ) : grouping === "project" ? (
-                projectGroups.map((g) => (
+                projectGroups.map((g, i) => (
                   <LiveGroupSection
                     key={g.key}
+                    first={i === 0 && pinnedTrees.length === 0 && launches.length === 0}
                     foldKey={`live-project:${g.key}`}
                     defaultFolded={false}
                     trees={g.trees}
@@ -1429,9 +1404,10 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                   />
                 ))
               ) : (
-                machineGroups.map((mg) => (
+                machineGroups.map((mg, i) => (
                   <LiveGroupSection
                     key={mg.id}
+                    first={i === 0 && pinnedTrees.length === 0 && launches.length === 0}
                     foldKey={`live-machine:${mg.id}`}
                     defaultFolded={!mg.online}
                     trees={mg.trees}
@@ -1450,14 +1426,14 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                 ))
               )}
 
-              {totalCount > 0 && (
+              {(counts?.history ?? 0) > 0 && (
                 <button
                   type="button"
                   onClick={openWorkbench}
-                  className="relative z-10 mt-1 flex w-full items-center justify-between rounded-[7px] px-2 py-1 text-[11.5px] text-ink-3 transition-colors hover:bg-hover hover:text-ink [@media(pointer:coarse)]:min-h-11"
+                  className="relative z-10 mt-0.5 flex w-full items-center justify-between rounded-[7px] px-2 py-1 text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink [@media(pointer:coarse)]:min-h-11"
                 >
                   <span>{t("sidebar.live_open_workbench")}</span>
-                  <span className="font-mono text-[10.5px] tabular-nums">{totalCount} →</span>
+                  <span className="font-mono text-[10px] tabular-nums">{totalCount} →</span>
                 </button>
               )}
             </div>
