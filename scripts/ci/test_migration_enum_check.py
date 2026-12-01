@@ -117,6 +117,34 @@ class FindingTests(unittest.TestCase):
             found("ALTER TABLE nowhere ADD COLUMN kind text;")
         self.assertEqual(found("ALTER TABLE IF EXISTS nowhere ADD COLUMN kind text;"), {})
 
+    def test_string_literals_in_column_defs_do_not_spoof_or_break_constraints(self):
+        sql = """CREATE TABLE jobs (
+            id text PRIMARY KEY,
+            kind text NOT NULL CHECK (kind <> 'check (' AND kind IN ('don''t)', 'ok')),
+            role text NOT NULL DEFAULT 'check (role)',
+            status text NOT NULL DEFAULT 'generated always as (id)',
+            note text NOT NULL DEFAULT 'check ('
+        );"""
+        self.assertEqual(found(sql), {"jobs.role": "enum", "jobs.status": "enum"})
+
+    def test_postgres_array_column_forms_are_not_scalar_enum_or_json_columns(self):
+        sql = """CREATE TABLE jobs (
+            id text PRIMARY KEY,
+            a_kind varchar(20)[] NOT NULL DEFAULT '{}',
+            b_status character varying[] NOT NULL DEFAULT '{}',
+            c_role character varying(16)[] NOT NULL DEFAULT '{}',
+            d_phase text [] NOT NULL DEFAULT '{}',
+            g_phase text[4] NOT NULL DEFAULT '{}',
+            e_outcome text ARRAY NOT NULL DEFAULT '{}',
+            f_state varchar(10) ARRAY[4],
+            items jsonb[] NOT NULL DEFAULT '{}',
+            spaced_items jsonb [] NOT NULL DEFAULT '{}',
+            named_items json ARRAY NOT NULL DEFAULT '{}',
+            bracket_default_kind text NOT NULL DEFAULT '[]',
+            real_status character varying NOT NULL
+        );"""
+        self.assertEqual(found(sql), {"jobs.bracket_default_kind": "enum", "jobs.real_status": "enum"})
+
 
 class RatchetTests(unittest.TestCase):
     def run_main(self, root, *args):
