@@ -5357,6 +5357,8 @@ trade-offs in `docs/integrations/herdr-core.md` ("herdr-core host")).
     show. When no single engine stands for the stored set (`{herdr, orca, paseo}`, say) and the set already holds X's hosts, X only becomes the default and
     the other hosts stay: `{"engine": "herdr"}` on that set leaves `{herdr, orca, paseo}` with herdr the default. An engine outside the set, and any set a
     single engine does stand for (`{orca}`, `{herdr, herdr-core}` with herdr the default), are replaced by X's set as before (`proto.LegacyEngineOnto`).
+    Android and iOS (#17056) send a pick inside such a set as the set itself with the new default (`{"hosts", "default"}`), and send nothing for
+    a choice that did not change (outside pairing).
   - **Storage**: the key `machine_engine_hosts` (machine id → `{hosts, default}`) is the choice. `machine_engines` (machine id → single engine) is written beside it
     with the single engine closest to the set (the host itself when there is one, `herdr-both` for herdr + herdr-core, else the default host, herdr for the empty set),
     so an older hub still works after a rollback. A machine with only `machine_engines` (chosen before sets) reads as the set its engine stands for and is not
