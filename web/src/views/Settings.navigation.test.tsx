@@ -652,6 +652,8 @@ describe("Settings category navigation", () => {
     expect(region.querySelector('[data-settings-row="agent-icon-backdrop"]')).not.toBeNull();
     expect(region.querySelector('[data-settings-row="agent-engine-badge"]')).not.toBeNull();
     expect(region.querySelector('[data-settings-row="sidebar-icons"]')).not.toBeNull();
+    expect(region.querySelector('[data-settings-row="turn-loading-icon"]')).not.toBeNull();
+    expect(region.querySelector('[data-settings-row="turn-loading-surface"]')).not.toBeNull();
     // the default still stores nothing
     expect(color.querySelector('[aria-checked="true"]')?.getAttribute("aria-label")).toContain(t("ui-look.default"));
 

@@ -417,6 +417,7 @@ export const SegmentView = memo(function SegmentView({
   offscreen,
   busy,
   dockTurnClock,
+  liveLabel,
 }: {
   seg: Segment;
   live: boolean;
@@ -440,6 +441,8 @@ export const SegmentView = memo(function SegmentView({
   busy?: boolean;
   /** The dock owns the live turn's elapsed clock; finished exchanges never receive this state. */
   dockTurnClock?: boolean;
+  /** Semantic stage label for a live foreground turn summary, forwarded into WorkGroup. */
+  liveLabel?: string;
 }) {
   const { subagents, tasks, scope, workflowCalls = NO_WORKFLOW_CALLS, lineStyle, closeoutSegment, children, windowHistory, windowDrawn } = useChatContext();
   const own = useMemo(() => exchangeSteps(seg), [seg]);
@@ -468,8 +471,8 @@ export const SegmentView = memo(function SegmentView({
   const p = useMemo<WorkProps>(() => {
     const agent = (s: ToolStep) =>
       isNestedSubagentStep(s) ? nestedSubagentStatus(subagentFor(subagents, s.use)) : agentStatus(s.result, subagentFor(subagents, s.use), live, s.use.tool_use_id ? tasks.notes.get(s.use.tool_use_id) : undefined);
-    return { mid, sid, scope, expandFold, agentStatus: agent, segment: seg.id, workflowCalls, trace, lineStyle, turnLive: live, plan, hideClock: dockTurnClock };
-  }, [mid, sid, scope, expandFold, subagents, tasks, live, seg.id, workflowCalls, trace, lineStyle, plan, dockTurnClock]);
+    return { mid, sid, scope, expandFold, agentStatus: agent, segment: seg.id, workflowCalls, trace, lineStyle, turnLive: live, plan, hideClock: dockTurnClock, liveLabel: live ? liveLabel : undefined };
+  }, [mid, sid, scope, expandFold, subagents, tasks, live, seg.id, workflowCalls, trace, lineStyle, plan, dockTurnClock, liveLabel]);
   const identity = segmentIdentity(seg);
   const last = steps.at(-1);
   const newWords = streaming !== undefined && (last?.kind !== "text" || last.item.text?.trimEnd() !== streaming.trimEnd());

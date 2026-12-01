@@ -89,7 +89,8 @@ import { isWorker, recordTeam, shownWorker, teamPanelOf, teamWorkers, useTeamRev
 import { hubSides, isSide, sidesAmong, SESSIONS_SIDE_FOLD_FEATURE } from "../../lib/side-fold";
 import { doneSideAsk, shownSide, sidesPanelOf, toggleSides, useSideAsk } from "../../lib/side-panel";
 import { canAskOnTheSide } from "../../lib/side-chat";
-import { RunningStatusBar } from "./RunningStatusBar";
+import { RunningStatusBar, statusWords } from "./RunningStatusBar";
+import { TurnStatusCapsule } from "./TurnStatusCapsule";
 import { latestPlan, usePlanClosed, usePlanOutOfView } from "./latest-plan";
 import { ApprovalHostChat, ChatContext, LiveClockContext, type ChatContextValue } from "./chat-context";
 import { addFreshWords, resetFreshWords } from "./fresh-words";
@@ -2649,15 +2650,18 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const waitingPending = shownPending.some((p) => p.waits);
   const postingPending = shownPending.some((p) => p.posting);
   const acceptedPending = !postingPending && shownPending.length > 0 && state !== "working" && !liveSeg;
+  const feedbackOwnedByLive = Boolean(liveSeg);
+  const sendFeedbackShown = sendFeedback === "unknown" ? sendFeedback : feedbackOwnedByLive ? "" : sendFeedback;
   const hasFeedback = Boolean(
-    waitingPending ||
-    (sendFeedback !== undefined ? Boolean(sendFeedback) : postingPending || acceptedPending || outbox.some((e) => e.state === "sending") || (starting && outgoing > 0)),
+    (!feedbackOwnedByLive && waitingPending) ||
+    (sendFeedback !== undefined ? Boolean(sendFeedbackShown) : (!feedbackOwnedByLive && (postingPending || acceptedPending || outbox.some((e) => e.state === "sending") || (starting && outgoing > 0)))),
   );
+  const isAssistantMode = Boolean(assistant || session?.assistant);
   // Keep empty-transcript "Loading chat" and inline "Processing…" mutually exclusive so at most one loader shows.
   const loadingChat = tr.loading && !tr.items.length && !opening && !hasFeedback;
-  const processing = !hasFeedback && !loadingChat && Boolean(assistant || session?.assistant) && state === "working" && !backgroundOnly &&
+  const processing = !hasFeedback && !loadingChat && isAssistantMode && state === "working" && !backgroundOnly &&
     !liveSeg && (tr.loading || (opening && !tr.streaming) || outgoing > 0);
-  const feedbackProcessing = sendFeedback === "processing" || processing || (sendFeedback === undefined && acceptedPending);
+  const feedbackProcessing = sendFeedbackShown === "processing" || processing || (sendFeedback === undefined && acceptedPending);
   // a Persona conversation (not an Agents session): its wait before the first words is told (WaitPhaseSlot)
   const personaWait = Boolean(assistant || session?.assistant);
   const runStart = (liveSeg ? turnStart(liveSeg) : undefined) ?? stateSince;
@@ -2665,6 +2669,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const lastStep = useRef<RunStep | undefined>(undefined);
   const step = useMemo(() => sameStep(lastStep.current, runStep(liveSeg, streaming, subagents, callsAnswered)), [liveSeg, streaming, subagents, callsAnswered]);
   lastStep.current = step;
+  const turnMode = isAssistantMode ? "assistant" : "agents";
+  const liveLabel = liveSeg ? statusWords(null, step, isAssistantMode).text : undefined;
   // as cindy's: gone once every step is done or a later message of the user's started another turn
   const planPill = plan && planOut && !plan.superseded && !planClosed && !planProgress(plan.todos).allDone ? (
     <Suspense key={plan.id} fallback={null}>
@@ -2675,7 +2681,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const background = useMemo(() => backgroundLine(session), [session]);
   // ✓ Done only for a turn that finished: one waiting on you, stopped or cut off by an error keeps its last words
   const done = !detached && turnDone(state, session, lastLine, tr.items);
-  const running = session && dockBarShown ? <RunningStatusBar mid={mid} sid={sid} working={runningWorking} done={done} startedAt={runStart} clock={barClock.current} plain={assistant} step={step} background={!backgroundState || backgroundState.kind === "workflow" ? background : null} wait={wait} subtasks={subtasks} command={command} onStop={canStopForeground ? interrupt : undefined} /> : null;
+  const running = session && dockBarShown ? <RunningStatusBar mid={mid} sid={sid} working={runningWorking} done={done} startedAt={runStart} clock={barClock.current} plain={assistant} step={step} background={!backgroundState || backgroundState.kind === "workflow" ? background : null} wait={wait} subtasks={subtasks} command={command} hideForegroundVerb={Boolean(dockTurnClock && clocks > 0)} onStop={canStopForeground ? interrupt : undefined} /> : null;
   // at the top of the composer's card, as cindy's pending queue (#5327); a phone on its side keeps it to one line beside
   // the run's status. The same element while nothing in it changes: the composer is memoized.
   const queue = useMemo(
@@ -3120,6 +3126,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                         busy={!viewingHistory && d.line.id === busySegment || undefined}
                         retryEmpty={!detached && !viewingHistory && d.line.kind === "segment" && d.line.seg.emptyResponse && d.line.id === lastLine?.id ? emptyAction : undefined}
                         dockTurnClock={!viewingHistory && ("live" in d.line && d.line.live && dockTurnClock) || undefined}
+                        liveLabel={!viewingHistory && ("live" in d.line && d.line.live && liveLabel) || undefined}
                       />
                     ),
                   ])
@@ -3147,6 +3154,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                   busy={!viewingHistory && row.line.id === busySegment || undefined}
                   retryEmpty={!detached && !viewingHistory && row.line.kind === "segment" && row.line.seg.emptyResponse && row.line.id === lastLine?.id ? emptyAction : undefined}
                   dockTurnClock={!viewingHistory && ("live" in row.line && row.line.live && dockTurnClock) || undefined}
+                  liveLabel={!viewingHistory && ("live" in row.line && row.line.live && liveLabel) || undefined}
                 />
               )])}
               </CardConversation.Provider>
@@ -3173,11 +3181,20 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               .map((x) => x.el)}
             {pendingReply && <Answer streaming={replyPreview} mid={mid} sid={sid} />}
             {!detached && !viewingHistory && !loadingChat && !pendingReply && (hasFeedback || processing) && (
-              <div className="flex items-center gap-2.5" data-message-feedback={sendFeedback || (feedbackProcessing ? "processing" : "sending")}>
-                {sendFeedback === "unknown" ? <span role="status" className="text-ink-3">{t("lib-outbox.delivery_unknown")}</span> : (() => {
-                  const plainLoading = <Loading label={waitingPending ? t("ultracode.send_waits") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")} />;
-                  // a Persona conversation says what its wait is (WaitPhaseLine); an Agents session keeps the plain line
-                  return personaWait && feedbackProcessing && !waitingPending ? <WaitPhaseSlot mid={mid} sid={sid} fallback={plainLoading} /> : plainLoading;
+              <div className="flex items-center gap-2.5" data-message-feedback={sendFeedbackShown || (feedbackProcessing ? "processing" : "sending")}>
+                {sendFeedbackShown === "unknown" ? (
+                  <span role="status" className="text-ink-3">{t("lib-outbox.delivery_unknown")}</span>
+                ) : (() => {
+                  const capsule = (
+                    <TurnStatusCapsule
+                      mode={turnMode}
+                      phase={feedbackProcessing ? "processing" : "sending"}
+                      tone="neutral"
+                      label={waitingPending ? t("ultracode.send_waits") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")}
+                    />
+                  );
+                  // a Persona conversation says what its wait is (WaitPhaseLine); an Agents session keeps the capsule
+                  return personaWait && feedbackProcessing && !waitingPending ? <WaitPhaseSlot mid={mid} sid={sid} fallback={capsule} /> : capsule;
                 })()}
               </div>
             )}

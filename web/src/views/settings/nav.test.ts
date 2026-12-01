@@ -125,6 +125,8 @@ describe("settings sidebar groups", () => {
       [t("ui-look.agent_icon_backdrop"), "agent-icon-backdrop"],
       [t("ui-look.agent_engine_badge"), "agent-engine-badge"],
       [t("ui-look.sidebar_icons"), "sidebar-icons"],
+      [t("ui-look.turn_loading_icon"), "turn-loading-icon"],
+      [t("ui-look.turn_loading_surface"), "turn-loading-surface"],
     ]) {
       const groups = searchSettings(query).groups;
       expect(groups).toContainEqual(expect.objectContaining({ tab: "appearance", anchor }));
@@ -306,6 +308,8 @@ describe("settings search", () => {
     finds(t("ui-look.agent_icon_backdrop"), "appearance", "agent-icon-backdrop");
     finds(t("ui-look.agent_engine_badge"), "appearance", "agent-engine-badge");
     finds(t("ui-look.sidebar_icons"), "appearance", "sidebar-icons");
+    finds(t("ui-look.turn_loading_icon"), "appearance", "turn-loading-icon");
+    finds(t("ui-look.turn_loading_surface"), "appearance", "turn-loading-surface");
     finds(t("settings.theme_dark"), "appearance", "theme");
     finds(t("settings.reply_motion"), "general", "reply-motion");
     finds(t("settings.disconnect_browser"), "general", "disconnect");

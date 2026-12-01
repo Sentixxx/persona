@@ -20,8 +20,9 @@ import { applyFonts, fontPreference } from "../../ui/font-preference";
 import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
 import { ACCENT_PRESETS, applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
-import { AgentIconStyleRows, ConversationTopicsBarRow, FontRows, SurfaceStyleRow, ThemeColorPicker, ToneRow } from "./LookSettings";
+import { AgentIconStyleRows, ConversationTopicsBarRow, FontRows, SurfaceStyleRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./LookSettings";
 import { setAgentEngineBadgeShown, setAgentIconBackdrop } from "../../lib/agent-avatar-style";
+import { setTurnLoadingIcon, setTurnLoadingSurface } from "../../lib/turn-loading-style";
 import { conversationTopicsBarShown, setConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -345,6 +346,70 @@ describe("Agent icon presentation controls", () => {
     const bareBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === t("ui-look.agent_icon_backdrop_none"))!;
     await act(async () => bareBtn.click());
     expect(localStorage.getItem("persona.agent-icon-backdrop")).toBeNull();
+  });
+});
+
+describe("Turn loading indicator and capsule controls", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    setTurnLoadingIcon("auto");
+    setTurnLoadingSurface("plain");
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<TurnLoadingStyleRows />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  });
+
+  it("updates loading icon and capsule background preferences and refreshes live preview", async () => {
+    const previewRoot = host.querySelector<HTMLElement>("[data-turn-loading-preview]")!;
+    const previewCapsules = () => [...previewRoot.querySelectorAll<HTMLElement>(".turn-capsule")];
+    expect(previewRoot.querySelectorAll("button")).toHaveLength(0);
+    expect(previewCapsules()).toHaveLength(2);
+    expect(previewCapsules().every((el) => el.dataset.expandable === "false")).toBe(true);
+    expect(previewCapsules().map((el) => el.dataset.surface)).toEqual(["plain", "plain"]);
+    expect(previewCapsules().map((el) => el.dataset.lead)).toEqual(["avatar", "mark"]);
+
+    const radios = () => [...host.querySelectorAll<HTMLButtonElement>('[data-settings-row="turn-loading-icon"] [role="radio"]')];
+    expect(radios().map((r) => r.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
+
+    const gridRadio = host.querySelector<HTMLButtonElement>(`[data-settings-row="turn-loading-icon"] [role="radio"][aria-label="${t("ui-look.turn_loading_icon_grid")}"]`)!;
+    await act(async () => gridRadio.click());
+    expect(localStorage.getItem("persona.turn-loading-icon")).toBe("grid");
+    expect(previewCapsules().map((el) => el.dataset.lead)).toEqual(["mark", "mark"]);
+
+    await act(async () => gridRadio.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+    expect(localStorage.getItem("persona.turn-loading-icon")).toBe("pulse");
+    expect(document.activeElement).toBe(radios()[5]);
+
+    await act(async () => radios()[5].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    expect(localStorage.getItem("persona.turn-loading-icon")).toBeNull();
+    expect(document.activeElement).toBe(radios()[0]);
+
+    const surfaceRadios = () => [...host.querySelectorAll<HTMLButtonElement>('[data-settings-row="turn-loading-surface"] [role="radio"]')];
+    expect(surfaceRadios().map((r) => r.tabIndex)).toEqual([0, -1, -1]);
+    expect(surfaceRadios().every((r) => r.className.includes("pointer-coarse:min-h-11"))).toBe(true);
+    expect(host.querySelector('[data-settings-row="turn-loading-icon"] [role="radiogroup"]')?.className).toContain("md:grid-cols-6");
+    expect(radios().every((r) => !r.innerHTML.includes("whitespace-nowrap"))).toBe(true);
+
+    const glowBtn = surfaceRadios().find((b) => b.textContent === t("ui-look.turn_loading_surface_glow"))!;
+    await act(async () => glowBtn.click());
+    expect(localStorage.getItem("persona.turn-loading-surface")).toBe("glow");
+    expect(previewCapsules().map((el) => el.dataset.surface)).toEqual(["glow", "glow"]);
+    expect(previewCapsules().map((el) => el.dataset.tone)).toEqual(["warm", "warm"]);
+
+    await act(async () => glowBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    expect(localStorage.getItem("persona.turn-loading-icon")).toBeNull();
+    expect(localStorage.getItem("persona.turn-loading-surface")).toBeNull();
+    expect(document.activeElement).toBe(surfaceRadios()[0]);
   });
 });
 

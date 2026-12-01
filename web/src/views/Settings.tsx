@@ -25,7 +25,7 @@ import { Group, Row, Pill, RowConfirm, SettingsHint, Switch } from "./settings/S
 import { SettingsChapter, SettingsTocLayout } from "./settings/SettingsToc";
 import { LanguageRow } from "./settings/LanguageRow";
 import { AccountLanguageRow } from "./settings/AccountLanguageRow";
-import { AgentIconStyleRows, ConversationTopicsBarRow, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker, ToneRow } from "./settings/LookSettings";
+import { AgentIconStyleRows, ConversationTopicsBarRow, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./settings/LookSettings";
 import { setNeedsYouAutoOpen, useNeedsYouAutoOpen } from "../lib/needs-you-auto-open";
 import { setReplyMotionEnabled, useReplyMotionSetting } from "../ui/stream/motion";
 import { setConfirmationEnabled, useApprovalConfirmation } from "../lib/approval-confirmation";
@@ -927,6 +927,12 @@ function Appearance() {
           <SidebarIconsRow />
           <PhoneNavRow />
           <ConversationTopicsBarRow />
+        </Group>
+      </SettingsChapter>
+
+      <SettingsChapter id="appearance-turn-loading" title={t("ui-look.turn_loading")} showHeading={false}>
+        <Group title={t("ui-look.turn_loading")} anchor="turn-loading">
+          <TurnLoadingStyleRows />
         </Group>
       </SettingsChapter>
     </>

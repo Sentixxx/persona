@@ -28,6 +28,7 @@ import rewindEditMessages from "./locales/en/chat-rewind-edit.json";
 import toneLabelsEn from "./locales/en/ui-look.json";
 import toneLabelsJa from "./locales/ja/ui-look.json";
 import toneLabelsZh from "./locales/zh-Hans/ui-look.json";
+import workgroupLibMessages from "./locales/en/lib-work-groups.json";
 
 describe("startupMatcher", () => {
   const inStartup = startupMatcher(["common", "settings.avatar", "todos.stage_"]);
@@ -165,6 +166,9 @@ describe("startupMatcher", () => {
         const key = `${namespace}.${name}`;
         expect(configured(key), key).toBe(false);
       }
+    }
+    for (const key of Object.keys(workgroupLibMessages)) {
+      expect(configured(`lib-work-groups.${key}`), `lib-work-groups.${key}`).toBe(!key.startsWith("live_"));
     }
     expect(configured("chat-composer.dictate")).toBe(true);
     for (const key of [

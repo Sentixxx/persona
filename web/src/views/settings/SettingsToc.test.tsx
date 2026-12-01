@@ -676,12 +676,13 @@ describe("SettingsToc integration with real Settings pages", () => {
     await act(async () => triggerResize(host.querySelector<HTMLElement>('[role="region"]')!, 780));
     expect(host.querySelector('[data-settings-toc="pills"]')).not.toBeNull();
 
-    // Appearance (3 chapters) -> wide right-rail outline.
+    // Appearance (4 chapters) -> wide right-rail outline.
     await mountTab("appearance", 1200);
     expect([...host.querySelectorAll<HTMLElement>("[data-settings-chapter]")].map((el) => el.dataset.settingsChapter)).toEqual([
       "appearance-theme",
       "appearance-typography",
       "appearance-icons-nav",
+      "appearance-turn-loading",
     ]);
     expect(host.querySelector('[data-settings-toc="rail"]')).not.toBeNull();
 

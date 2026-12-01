@@ -20,6 +20,7 @@ function sources(dir: string): string[] {
 // timeout hit it under the full parallel suite (#4955).
 const SOURCES = sources(SRC).map((file) => ({ file, lines: readFileSync(file, "utf8").split("\n") }));
 const CSS = readFileSync(join(SRC, "styles.css"), "utf8").replace(/\r\n/g, "\n");
+const CAPSULE_CSS = readFileSync(join(SRC, "views/chat/turn-capsule.css"), "utf8").replace(/\r\n/g, "\n");
 
 /** The body of the stylesheet's `@media (prefers-reduced-motion: reduce)` block that strips animations. */
 function stripBlock(css: string): string {
@@ -96,7 +97,7 @@ describe("spinners loop rarely", () => {
   it("nothing in the source loops the one-turn keyframes", () => {
     const short = /\bspin [\d.]+m?s\b|animation: spin\b(?!-)|animate-spin\b/;
     const found: string[] = [];
-    for (const { file, lines } of [...SOURCES, { file: join(SRC, "styles.css"), lines: CSS.split("\n") }]) {
+    for (const { file, lines } of [...SOURCES, { file: join(SRC, "styles.css"), lines: CSS.split("\n") }, { file: join(SRC, "views/chat/turn-capsule.css"), lines: CAPSULE_CSS.split("\n") }]) {
       lines.forEach((line, i) => {
         if (short.test(line) && !/^\s*(\/\/|\*|\/\*)/.test(line)) found.push(`${relative(SRC, file)}:${i + 1}`);
       });

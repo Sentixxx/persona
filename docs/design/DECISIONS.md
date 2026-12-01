@@ -2,6 +2,10 @@
 
 The history of the rules in `docs/design/DESIGN_SYSTEM.md`: what was decided, when, what it replaced, and where it landed. Append only; correct an entry with a new one. This file holds no rules: where it and DESIGN_SYSTEM.md differ, DESIGN_SYSTEM.md wins. The principles and their cases are in `docs/design/PRINCIPLES.md`.
 
+## 2026-12
+
+- **12-01 Web turn loading unifies transport and active execution behind a flat, zero-duplication capsule**: pre-execution transport feedback (`Sending…` / `Preparing` / `Processing…` / `Waiting for the hub to come back`) and live foreground `WorkGroup` headers on the web now share `TurnStatusCapsule` (`TurnStatusCapsuleBody`), naming the latest active unfinished work (`liveActionLabel`) without step or command counters. Agent sessions show the active tool and target while yielding both the single timer (`dockTurnClock`) and duplicate foreground verb (`hideForegroundVerb`) cleanly between stream and `RunningStatusBar`; Persona Assistant conversations display the orchestrated Agent/file/search intent with an inline timer and never expose raw shell commands (`super rules 0 and 4`). Browser-local preferences under Settings › Appearance › **Processing & working status** (`persona.turn-loading-icon` = `auto`, `persona.turn-loading-surface` = `plain`) store nothing by default and offer flat borderless/1 px container variants without bevels or drop shadows. Replaces: separate `Loading` vs `Spinner` turn states, static **Working…** / step-count summaries, and repeated foreground verbs in stream and dock bar. Rejected: step/command counter summaries (noisy on 200-command runs), beveled/shadowed pills, and exposing raw Bash commands in Persona conversations. Where: `docs/design/DESIGN_SYSTEM.md` ("Run status bar"); `docs/web/web.md` ("Chat page", "Live status and streaming", "Theme color and text size").
+
 ## 2026-11
 
 - **11-29 Routed attachments ask where to go; risky main-chat clears ask and link the archive** (#18013): the task route

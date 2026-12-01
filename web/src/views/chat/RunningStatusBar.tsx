@@ -123,6 +123,8 @@ export interface RunningStatusProps {
   subtasks?: boolean;
   /** A real background command after the turn, with its own optional start (#7341). */
   command?: WaitLine | null;
+  /** The in-stream live WorkGroup capsule currently owns the foreground status verb, so omit the duplicate left verb. */
+  hideForegroundVerb?: boolean;
   onStop?: () => void;
 }
 
@@ -134,8 +136,8 @@ export function RunningStatusBar({ mid, sid, wait, ...props }: RunningStatusProp
 }
 
 /** In front of the last state the bar knows, while the hub is out of reach. */
-function Disconnected() {
-  return <span className="shrink-0 text-ink-3" data-running-offline>{t("chat-runningstatusbar.disconnected")} ·</span>;
+function Disconnected({ sep = true }: { sep?: boolean }) {
+  return <span className="shrink-0 text-ink-3" data-running-offline>{t("chat-runningstatusbar.disconnected")}{sep ? " ·" : ""}</span>;
 }
 
 /** The bar of an agent that only waits in the background (#6045): still, timed from when it began. */
@@ -247,7 +249,7 @@ type Phase = "on" | "linger" | "fading" | "off";
 
 /** The bar for a given status line (RunningStatusBar subscribes; tests render this). `speedKey`: the conversation its
  *  speed history is kept for while the page is open. */
-export function RunningStatusView({ live, working, done: finished, startedAt, clock = true, plain, step, background, subtasks, command, onStop, offline, speedKey = "" }: RunningStatusProps & { live: SessionLive | null; offline?: boolean; speedKey?: string }) {
+export function RunningStatusView({ live, working, done: finished, startedAt, clock = true, plain, step, background, subtasks, command, hideForegroundVerb, onStop, offline, speedKey = "" }: RunningStatusProps & { live: SessionLive | null; offline?: boolean; speedKey?: string }) {
   const phase = usePhase(working);
   const [pinned, setPinned] = useState(false);
   // after the turn: what it last said, while it lingers and fades. Its status line goes a moment before the turn ends,
@@ -305,24 +307,28 @@ export function RunningStatusView({ live, working, done: finished, startedAt, cl
     </>
   ) : null;
   const time = <span data-running-elapsed>{elapsedText(elapsed)}</span>;
+  const hideLeft = Boolean(hideForegroundVerb && working && !retry && !offline && !done && !behind && !usage && !task && !compacting);
+  const offlineOnly = Boolean(hideForegroundVerb && working && offline && !retry && !done && !behind && !usage && !task && !compacting);
   return (
     <div
       data-running-status={phase}
       data-running-background={behind ? "workflow" : usage ? "subtasks" : task ? "command" : undefined}
-      className="flex select-none items-center justify-between gap-3 px-2 py-1.5 text-[13px] font-medium"
+      className={`flex select-none items-center ${hideLeft ? "justify-end" : "justify-between"} gap-3 px-2 py-1.5 text-[13px] font-medium`}
     >
-      <div
-        onAnimationEnd={done ? undefined : breath.ended}
-        aria-hidden={hidden || undefined}
-        className={`flex min-w-0 items-center gap-1.5 ${retry ? "text-orange" : "text-ink-2"} ${hidden ? "invisible" : done ? "status-done" : breath.cycle ? "status-breath" : ""}`}
-        data-running-done={done || undefined}
-        style={breath.cycle && !done && !hidden && !(breath.cycle % 2) ? { ...fade, animationName: "status-breath-again" } : fade}
-      >
-        <Icon name={icon} size={14} stroke={done ? 2.5 : undefined} className={`shrink-0 ${iconTone} ${done ? "" : "-translate-y-px"}`} />
-        {offline && <Disconnected />}
-        {behind ? <BackgroundWords line={bg} /> : task ? <BackgroundCommandWords line={task} now={now} />
-          : <span className={!retry && phase === "on" && !done ? "chat-shimmer truncate" : "truncate"} data-running-verb title={retry?.error}>{words}</span>}
-      </div>
+      {!hideLeft && (
+        <div
+          onAnimationEnd={done ? undefined : breath.ended}
+          aria-hidden={hidden || undefined}
+          className={`flex min-w-0 items-center gap-1.5 ${retry ? "text-orange" : "text-ink-2"} ${hidden ? "invisible" : done ? "status-done" : breath.cycle ? "status-breath" : ""}`}
+          data-running-done={done || undefined}
+          style={breath.cycle && !done && !hidden && !(breath.cycle % 2) ? { ...fade, animationName: "status-breath-again" } : fade}
+        >
+          <Icon name={icon} size={14} stroke={done ? 2.5 : undefined} className={`shrink-0 ${iconTone} ${done ? "" : "-translate-y-px"}`} />
+          {offline && <Disconnected sep={!offlineOnly} />}
+          {offlineOnly ? null : behind ? <BackgroundWords line={bg} /> : task ? <BackgroundCommandWords line={task} now={now} />
+            : <span className={!retry && phase === "on" && !done ? "chat-shimmer truncate" : "truncate"} data-running-verb title={retry?.error}>{words}</span>}
+        </div>
+      )}
       <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-ink-3 tabular-nums" style={pinned ? undefined : fade}>
         {usage || (task && !commandTimed) ? null : own && SpeedView ? (
           <SpeedView speedKey={speedKey} turn={startedAt} live={shown} working={working} paused={kept.step?.kind === "tool"} offline={offline} now={now} elapsed={elapsedText(elapsed)} time={time} count={count} onPinned={onPinned} />

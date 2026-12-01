@@ -5,8 +5,6 @@
   "loading_steps_other": "Loading {count} steps",
   "run_clock": "Time from the preceding message or start of work to the next message, end of work, or now.",
   "exchange_clock": "Time from the start of the exchange to its latest activity, or now while it is running.",
-  "live_steps_one": "{count} step run",
-  "live_steps_other": "{count} steps run",
   "cluster_running": "Running",
   "cluster_error": "Has errors"
 }

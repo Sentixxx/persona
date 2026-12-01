@@ -4,7 +4,6 @@
   "loading_steps_other": "正在加载 {count} 个步骤",
   "run_clock": "从上一条消息或任务开始计时，直至下一条消息、任务结束或当前时刻。",
   "exchange_clock": "从本轮对话开始计时，直至最后一次活动（若仍在运行，则计至当前时刻）。",
-  "live_steps_other": "已执行 {count} 步",
   "cluster_running": "进行中",
   "cluster_error": "包含错误"
 }

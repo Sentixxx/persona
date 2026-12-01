@@ -147,7 +147,7 @@ def agents_page(page, tag, shot):
     main = page.locator("main")
     # super rule 2: a running subagent's card is in the live summary, folded until opened
     live = main.locator('[data-work-group="live"]')
-    expect(live).to_contain_text("正在工作…")
+    expect(live).to_contain_text("正在运行 npm run build -- --filter home")
     expect(main.locator('[data-subagent-card="running"]')).to_have_count(0)
     live.locator("button").first.click()
     running = live.locator('[data-subagent-card="running"]')
@@ -158,7 +158,7 @@ def agents_page(page, tag, shot):
     expect(running.locator("[data-task-meta]")).to_contain_text("Claude Code")
     expect(running.locator("[data-task-meta]")).to_contain_text("3 次工具调用")
     expect(running.locator("[data-task-elapsed]")).to_contain_text("已运行")
-    ok(f"{tag}: the live 「正在工作…」 opens to the running subagent's card: status, model, tool uses, 已运行")
+    ok(f"{tag}: the live 「正在运行 npm run build -- --filter home」 opens to the running subagent's card: status, model, tool uses, 已运行")
     if page.locator('[role="tablist"][aria-label="子 Agent"]').count():
         fail(f"{tag}: the subagent tab strip is still there")
     ok(f"{tag}: no tab strip of subagents")

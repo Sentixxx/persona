@@ -56,6 +56,9 @@ const LEGACY_APPEARANCE_ANCHORS = new Set([
   "agent-engine-badge",
   "sidebar-icons",
   "phone-nav",
+  "turn-loading",
+  "turn-loading-icon",
+  "turn-loading-surface",
   "conversation-topics-bar",
 ]);
 
