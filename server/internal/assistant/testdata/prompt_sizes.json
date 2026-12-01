@@ -95,6 +95,7 @@
   "mcp_tools.assistant#repository_add": 1139,
   "mcp_tools.assistant#repository_get": 709,
   "mcp_tools.assistant#resource_status": 239,
+  "mcp_tools.assistant#rulebook_read": 718,
   "mcp_tools.assistant#save_place": 802,
   "mcp_tools.assistant#schedule_followup": 3996,
   "mcp_tools.assistant#schedule_routine": 3112,

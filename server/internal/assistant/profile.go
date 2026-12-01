@@ -263,6 +263,10 @@ type Settings struct {
 	// StartDefaults is the optional policy of what task Agents start with beyond what their caller named, by the kind
 	// of work (start_defaults.go). nil or expired: every task starts as without it.
 	StartDefaults *StartDefaultsPolicy `json:"start_defaults,omitempty"`
+	// Rulebooks are the managed rulebooks the owner set up (docs/assistant/rulebooks.md, rulebooks.go): named sets of
+	// rules an extension granted assistant.entries.write curates and every owner conversation reads with
+	// rulebook_read. Empty (the default): none, and the extensions' rulebook writes are refused.
+	Rulebooks []assistantwire.RulebookConfig `json:"rulebooks,omitempty"`
 	// Leaders are the side conversations the user made leaders (#3133, supervise_leader.go): a task one hands out with
 	// task_plan is supervised by it instead of the main conversation. Empty (the default): only the main one supervises.
 	Leaders []string `json:"leaders,omitempty"`

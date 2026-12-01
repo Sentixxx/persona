@@ -881,6 +881,9 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 	if out, ok, err := s.conversationsRequest(ctx, method, params); ok { // extensions' assistant.read (conversations_rpc.go)
 		return out, err
 	}
+	if out, ok, err := s.rulebooksRequest(ctx, method, params); ok { // extensions' managed rulebooks (rulebooks_rpc.go)
+		return out, err
+	}
 	if out, ok, err := s.extensionEventRequest(ctx, method, params); ok { // extensions' assistant.event (extension_event.go)
 		return out, err
 	}

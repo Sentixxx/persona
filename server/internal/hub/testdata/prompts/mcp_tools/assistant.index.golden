@@ -103,6 +103,7 @@ direction_name
 leader_progress
 decision_record
 decisions_query
+rulebook_read
 todo_split
 todo_merge
 todo_external_run

@@ -4752,6 +4752,42 @@
     "defer_loading": true
   },
   {
+    "name": "rulebook_read",
+    "description": "Read the owner's managed rulebooks (read-only). No rulebook: lists them when there is more than one. format markdown (default): the active rules as the rulebook renders them; entries: the entries themselves. group, query (words in text or key), review_due (only rules due for review), include_history (superseded, expired and wrong ones too), entry_id (one entry).\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "rulebook": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "markdown",
+            "entries"
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "include_history": {
+          "type": "boolean"
+        },
+        "entry_id": {
+          "type": "string"
+        },
+        "review_due": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
     "name": "todo_split",
     "description": "Split an open to-do atomically (todos_v2). Children inherit direction_id and project and record split_from. Use only for an explicit split.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {

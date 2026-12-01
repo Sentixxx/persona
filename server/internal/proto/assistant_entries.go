@@ -10,6 +10,26 @@ type AssistantEntrySource struct {
 	Card    string `json:"card_id,omitempty"`
 	File    string `json:"file,omitempty"`
 	Line    int    `json:"line,omitempty"`
+	// UI names the extension whose app screen the owner wrote the entry on (a managed rulebook's owner write).
+	UI string `json:"ui,omitempty"`
+}
+
+// RulebookTagPrefix is the tag every managed rulebook entry carries, "rulebook:<slug>", mirrored from Rule.Rulebook so
+// the ledger's tag filter (and its jsonb index) finds a rulebook's entries.
+const RulebookTagPrefix = "rulebook:"
+
+// AssistantEntryRule is the structured part of a managed rulebook entry (type "rule"): which rulebook, its stable key,
+// its group and how it is ordered and shown. The JSON names are the extensions' contract (assistant.schema.json).
+type AssistantEntryRule struct {
+	Rulebook       string `json:"rulebook"`
+	Key            string `json:"key"`
+	Group          string `json:"group"`
+	Priority       int    `json:"priority,omitempty"`
+	CompactText    string `json:"compact_text,omitempty"`
+	ReviewBy       string `json:"review_by,omitempty"`
+	UntilCondition string `json:"until_condition,omitempty"`
+	SupersedeNote  string `json:"supersede_note,omitempty"`
+	ProvenanceNote string `json:"provenance_note,omitempty"`
 }
 
 type AssistantEntryScope struct {
@@ -46,7 +66,8 @@ type AssistantEntry struct {
 	By          string                  `json:"by"`
 	Tag         []string                `json:"tag"`
 	Decision    *AssistantEntryDecision `json:"decision,omitempty"`
-	// ExtID is reserved for future per-publisher idempotency; H1a exposes no write RPC.
+	Rule        *AssistantEntryRule     `json:"rule,omitempty"`
+	// ExtID is the publishing extension's own id for the entry (a managed rulebook entry's stable reference).
 	ExtID string `json:"ext_id,omitempty"`
 }
 
@@ -81,4 +102,6 @@ type AssistantEntriesChanged struct {
 	ID       string `json:"id"`
 	RecordID string `json:"record_id"`
 	Status   string `json:"status"`
+	// Rulebook is the managed rulebook the changed entry belongs to; empty for any other entry.
+	Rulebook string `json:"rulebook,omitempty"`
 }

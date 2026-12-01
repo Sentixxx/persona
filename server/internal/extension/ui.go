@@ -194,8 +194,11 @@ type UIParams struct {
 	State        string            `json:"state"`
 	Action       string            `json:"action,omitempty"`
 	Values       map[string]string `json:"values,omitempty"`
-	Placement    string            `json:"placement"`
-	Size         string            `json:"size"`
+	// OwnerUIToken is set on a ui.action to an extension granted assistant.entries.write: one use, 30 seconds, it
+	// lets the managed rulebook write this action makes be stored as the owner's (extmgr/rulebook_tokens.go).
+	OwnerUIToken string `json:"owner_ui_token,omitempty"`
+	Placement    string `json:"placement"`
+	Size         string `json:"size"`
 	// UIVersion is what the app that asks draws (UIVersion at most): a plugin may draw an older app something it knows.
 	UIVersion int          `json:"ui_version"`
 	TZ        string       `json:"tz,omitempty"`     // the user's time zone ("Asia/Shanghai"); "" when unknown

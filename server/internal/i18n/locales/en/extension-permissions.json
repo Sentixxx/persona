@@ -90,6 +90,7 @@
   "scope_spaces": "Manage your spaces and SPACE.md, and list their chats (title and latest message)",
   "scope_assistant_read": "Read your Persona chats (your messages and its replies)",
   "scope_assistant_entries_read": "Read your saved facts, preferences, rules and decisions, including personal information",
+  "scope_assistant_entries_write": "Add, replace and withdraw rules in the managed rulebooks you set up (never other memory)",
   "event_assistant_entries_changed": "An entry was marked wrong (requires entries read access)",
   "scope_assistant_memory_read": "Read what Persona remembers about you (read-only, never the health space)",
   "scope_todos_read": "View to-dos",

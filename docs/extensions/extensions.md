@@ -610,6 +610,7 @@ To call the hub's HTTP API, an extension lists the scopes it uses in `permission
 | `assistant.read` | Read your Persona chats (your messages and its replies) | No HTTP route: the `assistant.conversations` / `assistant.messages` RPC (see "Assistant conversations"). `assistant.ask` does not include it |
 | `spaces` (#14574) | Manage domain-space metadata and SPACE.md, and list a space's chats (title and latest message) | List and create tracks, change a track and its `SPACE.md`, list a space's open conversations (`GET /api/v1/assistant/tracks/{slug}/conversations`, #15991: 404 for a space hidden from extensions, and each conversation the extension's information policy hides left out), read or change a visible conversation's categories, and read the latest words of one such open conversation or send the owner's message to it (`GET`/`POST /api/v1/assistant/tracks/{slug}/conversations/{id}/messages`, the same 404s); no custom-kind writes. Explicit by name only, never included in the legacy every-scope grant. Other conversation reads and starts still require `assistant.ask`; sensitive tracks remain hidden by their existing policy. |
 | `assistant.entries.read` | Read unified ledger entries | `assistant.entries.list` RPC and `GET /api/v1/assistant/entries`; see "Unified entries ledger" |
+| `assistant.entries.write` | Add, replace and withdraw rules of the managed rulebooks the owner set up | `assistant.entries.write` and `assistant.entries.withdraw` RPCs only, no route; granted by name, never by the legacy full-hub grant; see "Managed rulebooks" |
 | `assistant.memory.read` | Read what Persona remembers about you (read-only; another track's memory only as the user lets this extension read it) | No HTTP route: the `assistant.memory` RPC (see "Assistant memory"). Writing and deleting memory stay with full credentials; `assistant.read` does not include it |
 | `assistant.events` | Tell your Persona main chat what it observes (events it can pass on to you; it cannot start or change chats) | No HTTP route: the `assistant.event` RPC (see "Assistant events"). Neither `assistant.ask` nor `assistant.read` includes it |
 | `lark.messages.read` | Receive newly synced Lark message metadata events | No HTTP route: gates the `lark.messages` event (see "Lark message events"). Carries binding, chat ID, message ID, sender open ID, time and type — never message bodies. Granted by name only, not covered by the legacy `hub_api` or every-scope grant |
@@ -1207,7 +1208,7 @@ future increments; an empty result retains the incoming cursor. Source timestamp
 | `origin_space`, `category` | Source-space string (`""` means main) and content-category string array (`[]` means general); for example `health`, `finance`, `relationships`, `emotion`, `legal_id`; third-party extension reads require category grants covering both the source track's default categories and every entry category |
 | `id`, `type`, `text` | Stable ID, one of the four persisted types, one-line judgment; hot state is not stored |
 | `quote` | Source wording; model-supplied quotes stay inferred until later verification |
-| `source` | `{machine, session, msg_uuid?, card_id?, file?, line?}`; original source pointer |
+| `source` | `{machine, session, msg_uuid?, card_id?, file?, line?, ui?}`; original source pointer; `ui` names the extension whose app screen the owner wrote a managed rule on |
 | `relayed_via` | Array of relay session identifiers; direct input uses `[]` |
 | `scope` | `{executor: "system"|"assistant"|"any", machine: [], project: [], personal: false}` |
 | `at`, `expires_at` | RFC 3339 publication time and nullable expiry time |
@@ -1215,7 +1216,8 @@ future increments; an empty result retains the incoming cursor. Source timestamp
 | `trust`, `status`, `by` | Values listed above; effective lifecycle status is projected on read |
 | `tag` | Array of arbitrary tags; reserved tags include `seed`, `import`, `probe` |
 | `decision` | Required for decisions: `{options: string[], selected: string[], rejected: string[], reason: string, reversible: boolean|null}` |
-| `ext_id` | Optional reserved publisher identity for a later write protocol |
+| `ext_id` | Optional publisher identity: a managed rulebook entry's stable reference from its extension |
+| `rule` | Managed rulebook entries only (`type: "rule"`): `{rulebook, key, group, priority?, compact_text?, review_by?, until_condition?, supersede_note?, provenance_note?}`; see "Managed rulebooks" |
 
 The four provenance/lifecycle fields `relayed_via`, `supersedes`, `expires_at`, `tag` are always serialized, including
 for `by=user`. Empty values are `[]`, `""`, `null`, `[]`. Selected/rejected values must occur in options and cannot
@@ -1248,6 +1250,32 @@ question-card answers enter automatically with their card pointer. `decision_rec
 `by=agent, trust=agent`. A model cannot supersede a user's or verified entry. This is the H1a source inlet, not the
 external publisher protocol: `assistant.entries.write` / `assistant.entries.withdraw` and transcript quote verification
 are deferred. Existing source pointers and the reserved publisher identity leave room for those later steps.
+
+#### Managed rulebooks
+
+A managed rulebook is a small, named set of rules the owner sets up in the assistant setting `assistant.rulebooks`
+(`docs/assistant/rulebooks.md`); its rules are `type: "rule"` entries carrying `rule.rulebook` and the tag
+`rulebook:<slug>`. An extension granted `assistant.entries.read` lists the rulebooks with `assistant.rulebooks.list`
+(`{}` → `{rulebooks: [{slug, title, description, groups, max_lines, max_bytes, snapshot_max_bytes, scope, audience
+{roles, project, inject_snapshot}, writers {roles, app_ui}, header_notice, materialize {enabled, machine_id,
+target_slug}}]}`; never a file path). One granted `assistant.entries.write` by name curates them:
+
+| Method | Params → result |
+| --- | --- |
+| `assistant.entries.write` | `{entry, owner_ui_token?, caller_session?, replace_ids?, expected_head_id?, idempotency_key?}` → `{entry, id, head_id, replaced_ids?, deduplicated?}` |
+| `assistant.entries.withdraw` | `{id, status: "superseded"|"wrong", reason, owner_ui_token?, caller_session?, expected_head_id?, idempotency_key?}` → `{entry, id, head_id}` |
+
+The hub accepts only `type: "rule"` entries of a rulebook the owner set up, and withdraws only those; anything else is
+`permission_denied` with `{scope}`. The hub assigns the id. A write is the owner's own (`by: "user"`,
+`trust: "user_verbatim"`, `source.ui` the extension) only when it carries the `owner_ui_token` its `ui.action` was given
+(one use, 30 seconds, only to an extension granted the scope) and the rulebook's `writers.app_ui` is on; otherwise
+`caller_session` must be a conversation of the rulebook's `writers.roles` (`main`, `leader`, `leader:<slug>`) and the
+entry is stored as `by: "enkeep"`, `trust: "agent"`, whatever the request said. One write is one transaction: a stale
+`expected_head_id` or `supersedes`, or a second active entry for the same `rule.key` in the rulebook (not the one it
+supersedes or replaces), answers `conflict` with data `{current_head_id, existing_id}`; each `replace_ids` entry gets a
+`superseded` record in the same transaction; a repeated `idempotency_key` answers the first write with
+`deduplicated: true`. A withdrawal appends a record superseding `id` with the given status, the reason in
+`rule.supersede_note`.
 
 ### Question history
 
@@ -4141,7 +4169,7 @@ Extensions contribute `events` to subscribe to things happening on the hub. Thes
 | `agent.finished` | `machine_id`, `machine`, `session_id`, `title`: an Agent finished (needs `agents.attention` or `agents.read`; never of a chat it is not shown) |
 | `agent.changed` | `machine_id`, `session_id`, `ended?`: a chat's state changed, a card of it was raised or is over, or (`ended: true`) a turn of it just ended; it says nothing of what changed (needs `agents.read`; never of a chat or a card it is not shown; see "Agent changes") |
 | `todo.changed` | `id`, `title`, `thread?`, `responsible?`, `done?`, `supervisor?`, `kind?`, `what`: a to-do was created, deleted, or its title, whether it is done, its supervisor, its responsible party, or the thread it is bound to changed (needs `todos.read`, see below; never of a to-do it is not shown, "Never shown to extensions") |
-| `assistant.entries.changed` | `id`, `record_id`, `status:"wrong"`: an entry was marked wrong; needs `assistant.entries.read` (see "Unified entries ledger") |
+| `assistant.entries.changed` | `id`, `record_id`, `status`, `rulebook?`: an entry was marked wrong (`wrong`), or a managed rulebook write made one active (`active`) or retired one (`superseded`, `wrong`) with its `rulebook`; needs `assistant.entries.read` (see "Unified entries ledger", "Managed rulebooks") |
 | `todo.decision` | `id`, `title`, `thread?`, `decision`: a decision was written on a to-do (needs `todos.read`, see below; never of a to-do it is not shown) |
 | `leader.changed` | `id`, `title`, `project?`, `ended?`: a direction was made, retitled, filed under another project, ended or made current again (needs `leaders.read`, see "Leader events") |
 | `leader.report` | `id`, `leader`, `kind`, `todo`, `text`, `link?`, `at`: a direction's task reached its goal, needs the owner's decision or is stuck, or the direction reported progress (needs `leaders.read`) |

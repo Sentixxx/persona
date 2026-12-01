@@ -126,6 +126,9 @@ type Options struct {
 type Manager struct {
 	// handoffRulesMu: one change of the hand-off rules at a time (secret_handoff_rules.go).
 	handoffRulesMu sync.Mutex
+	// ownerUITokens are the one-use owner tokens ui.action hands extensions granted assistant.entries.write
+	// (rulebook_tokens.go).
+	ownerUITokens ownerUITokens
 	// inboxReads are each source's latest read by the Inbox, for the Inbox Sources pages (inbox_sources.go).
 	inboxReads sourceReads
 	// errReports: the error reports' pipeline (error_reports.go).

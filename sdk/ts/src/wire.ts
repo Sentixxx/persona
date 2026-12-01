@@ -1447,6 +1447,11 @@ export interface UIParams {
   state: string;
   action?: string;
   values?: Record<string, string>;
+  /**
+   * ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets
+   * the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
+   */
+  owner_ui_token?: string;
   placement: Placement;
   size: Size;
   ui_version: number;
@@ -7515,10 +7520,11 @@ export interface ModelChannelChangedEvent {
  * connected or not set up: try again); assistant.event only: no_main_conversation (the user has no main conversation:
  * nothing was started or changed, do not retry until they have one); rate_limited (data {retry_after} in seconds: too
  * many events from this extension); queue_full (this extension already has the most events waiting behind a running
- * turn: try again later).
+ * turn: try again later). Managed rulebook writes only: conflict (data {current_head_id, existing_id}: read again and
+ * retry against the current head).
  */
-export type AssistantErrorCode = "invalid_params" | "not_found" | "assistant_offline" | "machine_offline" | "no_main_conversation" | "rate_limited" | "queue_full" | (string & {});
-export const ASSISTANT_ERROR_CODES = ["invalid_params", "not_found", "assistant_offline", "machine_offline", "no_main_conversation", "rate_limited", "queue_full"] as const;
+export type AssistantErrorCode = "invalid_params" | "not_found" | "assistant_offline" | "machine_offline" | "no_main_conversation" | "rate_limited" | "queue_full" | "conflict" | (string & {});
+export const ASSISTANT_ERROR_CODES = ["invalid_params", "not_found", "assistant_offline", "machine_offline", "no_main_conversation", "rate_limited", "queue_full", "conflict"] as const;
 
 /**
  * assistant.conversations (assistant.read): the conversations last active at or after since, newest first.
@@ -7650,6 +7656,8 @@ export interface AssistantEntrySource {
   card_id?: string;
   file?: string;
   line?: number;
+  /** The extension whose app screen the owner wrote the entry on (a managed rulebook's owner write). */
+  ui?: string;
 }
 
 export interface AssistantEntryScope {
@@ -7693,6 +7701,7 @@ export interface AssistantLedgerEntry {
   ext_id?: string;
   origin_space: string;
   category: string[];
+  rule?: AssistantEntryRule;
 }
 
 export interface AssistantEntriesParams {
@@ -7712,10 +7721,136 @@ export interface AssistantEntriesResult {
   has_more: boolean;
 }
 
+/**
+ * The structured part of a managed rulebook entry (type rule). Its rulebook is mirrored as the tag rulebook:<slug>.
+ */
+export interface AssistantEntryRule {
+  rulebook: string;
+  /** The rule's stable key: ^[a-z0-9][a-z0-9._-]{1,79}$; one active entry per key in a rulebook. */
+  key: string;
+  group: string;
+  priority?: number;
+  compact_text?: string;
+  /** A date, YYYY-MM-DD. */
+  review_by?: string;
+  until_condition?: string;
+  supersede_note?: string;
+  provenance_note?: string;
+}
+
+/**
+ * The scope a rulebook's entries are written with.
+ */
+export interface AssistantRulebookScope {
+  executor?: string;
+  machine?: string[];
+  project?: string[];
+  personal?: boolean;
+}
+
+/**
+ * Who reads the rulebook: conversation roles (main, leader, leader:<slug>), a project, and whether its snapshot is
+ * put in their context.
+ */
+export interface AssistantRulebookAudience {
+  roles?: string[];
+  project?: string;
+  inject_snapshot?: boolean;
+}
+
+/**
+ * Who may write it: conversation roles (main, leader, leader:<slug>) and the owner on the extension's app screen.
+ */
+export interface AssistantRulebookWriters {
+  roles?: string[];
+  app_ui?: boolean;
+}
+
+/**
+ * An optional read-only copy on one computer, named by slug only (never a path).
+ */
+export interface AssistantRulebookMaterialize {
+  enabled?: boolean;
+  machine_id?: string;
+  target_slug?: string;
+}
+
+/**
+ * One managed rulebook the owner set up (assistant.rulebooks).
+ */
+export interface AssistantRulebookConfig {
+  slug: string;
+  title: string;
+  description?: string;
+  groups?: string[];
+  max_lines?: number;
+  max_bytes?: number;
+  snapshot_max_bytes?: number;
+  scope?: AssistantRulebookScope;
+  audience?: AssistantRulebookAudience;
+  writers?: AssistantRulebookWriters;
+  header_notice?: string;
+  materialize?: AssistantRulebookMaterialize;
+}
+
+/**
+ * assistant.rulebooks.list (assistant.entries.read): no parameters.
+ */
+export interface AssistantRulebooksListParams {
+}
+
+export interface AssistantRulebooksListResult {
+  rulebooks: AssistantRulebookConfig[];
+}
+
+/**
+ * assistant.entries.write (assistant.entries.write): one type rule entry of a registered rulebook. replace_ids are
+ * active entries of the same rulebook it merges (each gets a superseded record); expected_head_id must still be the
+ * newest entry of its chain; idempotency_key makes a repeat answer the first write with deduplicated true.
+ */
+export interface AssistantEntriesWriteParams {
+  entry: AssistantLedgerEntry;
+  owner_ui_token?: string;
+  caller_session?: string;
+  replace_ids?: string[];
+  expected_head_id?: string;
+  idempotency_key?: string;
+}
+
+export interface AssistantEntriesWriteResult {
+  entry: AssistantLedgerEntry;
+  id: string;
+  head_id: string;
+  replaced_ids?: string[];
+  deduplicated?: boolean;
+}
+
+/**
+ * assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark wrong one active rule of a
+ * registered rulebook, with a reason.
+ */
+export interface AssistantEntriesWithdrawParams {
+  id: string;
+  status: string;
+  reason: string;
+  owner_ui_token?: string;
+  caller_session?: string;
+  expected_head_id?: string;
+  idempotency_key?: string;
+}
+
+export interface AssistantEntriesWithdrawResult {
+  entry: AssistantLedgerEntry;
+  id: string;
+  head_id: string;
+}
+
 export interface AssistantEntriesChangedEvent {
   id: string;
   record_id: string;
-  status: "wrong";
+  status: string;
+  /** The managed rulebook of the changed entry; absent for any other entry. */
+  rulebook?: string;
 }
 
 /**
@@ -9749,6 +9884,9 @@ export const CALLS: Record<string, Call> = {
   "assistant.messages": { from: "program", params: "AssistantMessagesParams", result: "AssistantMessagesResult" },
   "assistant.memory": { from: "program", params: "AssistantMemoryParams", result: "AssistantMemoryResult" },
   "assistant.entries.list": { from: "program", params: "AssistantEntriesParams", result: "AssistantEntriesResult" },
+  "assistant.rulebooks.list": { from: "program", params: "AssistantRulebooksListParams", result: "AssistantRulebooksListResult" },
+  "assistant.entries.write": { from: "program", params: "AssistantEntriesWriteParams", result: "AssistantEntriesWriteResult" },
+  "assistant.entries.withdraw": { from: "program", params: "AssistantEntriesWithdrawParams", result: "AssistantEntriesWithdrawResult" },
   "assistant.event": { from: "program", params: "AssistantEventParams", result: "AssistantEventResult" },
   "assistant.gate_rules": { from: "hub", params: "AssistantGateRulesParams", result: "AssistantGateRulesResult" },
   "event.assistant.entries.changed": { from: "hub", params: "AssistantEntriesChangedEvent", event: true },

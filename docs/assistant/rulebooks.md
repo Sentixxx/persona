@@ -1,0 +1,75 @@
+# Managed rulebooks
+
+**Who it serves.** The owner, through the Agents side and advanced settings: a managed rulebook is a small, named set of
+rules (how replies are written, what a direction always checks) that the owner's conversations follow and a memory
+extension curates. Nothing here appears in Assistant's everyday screens; the owner edits rules on the curating
+extension's own screen, or asks the assistant to.
+
+## Where the rules live
+
+There is no table of its own. Each rule is a `type: "rule"` entry of the unified ledger (`assistant_entries.body`,
+`docs/extensions/extensions.md` "Unified entries ledger") with a structured `rule` part:
+
+| Field | Meaning |
+| --- | --- |
+| `rulebook` | The rulebook's slug; mirrored as the tag `rulebook:<slug>` so the ledger's tag filter and its jsonb index find the rulebook's entries |
+| `key` | Stable key, `^[a-z0-9][a-z0-9._-]{1,79}$`; at most one active entry per key in a rulebook |
+| `group` | The heading the rule is shown under |
+| `priority` | 0 to 100, higher first within a group |
+| `compact_text` | The short form shown instead of `text` when present |
+| `review_by` | `YYYY-MM-DD`: the rule is due for review on and after that day |
+| `until_condition`, `supersede_note`, `provenance_note` | Free notes: when it stops holding, why it was retired, where it came from |
+
+Lifecycle is the ledger's: a change appends a successor (`supersedes`), a withdrawal appends a `superseded` or `wrong`
+record, and expiry is derived from `expires_at`. Nothing is updated in place or deleted.
+
+## Setting them up
+
+The assistant setting `assistant.rulebooks` (default `[]`) is the list of rulebooks, changed through `persona_settings`
+with the usual approval card. Each is `{slug, title, description, groups, max_lines, max_bytes, snapshot_max_bytes,
+scope, audience {roles, project, inject_snapshot}, writers {roles, app_ui}, header_notice, materialize {enabled,
+machine_id, target_slug}}`. Roles are `main`, `leader` or `leader:<slug>` (a leader whose conversation id or direction
+project is the slug). `materialize` names a computer and a slug, never a file path. The hub keeps no rule of its own:
+every rulebook, group and rule comes from the owner's settings and ledger.
+
+## Who may write
+
+`assistant.entries.write` is granted by name only (the legacy full-hub grant never covers it) and reaches only rules
+of a rulebook in the setting (isolation E8): any other entry type, a rule of an unknown rulebook, or superseding or
+replacing an entry outside the rulebook is refused.
+
+- **The owner on the extension's screen.** When the owner acts on the extension's app screen (a `ui.action` from a
+  full-access device), the extension manager hands the extension a one-use `owner_ui_token`, good for 30 seconds
+  (`server/internal/extmgr/rulebook_tokens.go`). A write carrying it, to a rulebook whose `writers.app_ui` is on, is
+  stored as `by: "user"`, `trust: "user_verbatim"`, `source.ui` the extension. The assistant never reads the token: the
+  extension manager spends it and passes only "owner" on, out of band (`assistantwire.WithEntriesWriter`).
+- **A conversation of the writer roles.** Otherwise `caller_session` must be the main conversation or a leader the
+  roles name; the entry is stored as `by: "enkeep"`, `trust: "agent"`, whatever the request claimed. The session is the
+  extension's statement, so it decides who may write, never whose words the rule is.
+
+## One write, one transaction
+
+`db.WriteAssistantRuleEntry` runs under the ledger's advisory lock: the idempotent replay (the id is derived from the
+extension and its `idempotency_key`), the head checks (`expected_head_id` and `supersedes` must still be the newest
+entry of their chain), the one-active-entry-per-key rule (not counting the entry superseded or the `replace_ids`), the
+`superseded` records for `replace_ids`, and the insert. A lost race or a held key answers `conflict` with
+`{current_head_id, existing_id}`; the extension reads again and retries. Each committed change publishes
+`assistant.entries.changed` with the rulebook.
+
+## Reading and rendering
+
+`assistant.rulebooks.list` (`assistant.entries.read`) returns the setting. The built-in tool `rulebook_read` lets every
+owner conversation (main, leaders, side chats; not guests or outward-writing conversations) read a rulebook as
+Markdown or as entries, by group, words, review due, with history or one entry by id. It is the hub's own tool, so a
+memory extension's `memory_sources` does not withhold it.
+
+`assistant.RenderRulebook(cfg, entries, now)` is the one renderer: active rules (status active, not expired at `now`)
+by `cfg.Groups` order, then unlisted groups by name, then ungrouped ones under "Other"; within a group by priority
+(highest first), key, id; each rule its `compact_text` or `text` on one line. Everything else is the history, oldest
+first. It returns the Markdown, its line and byte counts and SHA-256, the active count, and the ids expiring within a
+week or due for review. The same entries render the same bytes in any order.
+
+## Not yet
+
+Injecting a rulebook's snapshot into the audience's context (`audience.inject_snapshot`), enforcing `max_lines` /
+`max_bytes`, and materializing a read-only copy belong to the follow-up; this part stores, guards and reads.

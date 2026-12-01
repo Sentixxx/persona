@@ -386,6 +386,8 @@ func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (ex
 		method := "ui.render"
 		if in.Action != "" {
 			method = "ui.action"
+			// The owner acts on a full-access device: a write this action makes may be stored as theirs.
+			params.OwnerUIToken = h.ownerUITokenFor(id)
 		}
 		cctx, cancel := context.WithTimeout(ctx, uiTimeout)
 		defer cancel()

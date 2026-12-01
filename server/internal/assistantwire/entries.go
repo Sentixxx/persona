@@ -16,11 +16,14 @@ type AssistantEntriesResult = proto.AssistantEntriesResult
 var AssistantEntriesListMethod = buswire.Method[AssistantEntriesParams, AssistantEntriesResult]{Name: MethodAssistantEntriesList}
 
 // Entry changes are invalidation hints, not entry contents. RecordID names the
-// appended correction; ID names the entry that was marked wrong.
+// appended record; ID names the entry it is about: one marked wrong, one a managed write made active, or one it
+// retired (superseded).
 type AssistantEntriesChanged struct {
 	ID       string `json:"id"`
 	RecordID string `json:"record_id"`
 	Status   string `json:"status"`
+	// Rulebook is the managed rulebook of the changed entry; empty for any other entry.
+	Rulebook string `json:"rulebook,omitempty"`
 	// Personal is internal routing metadata, omitted from plugin notifications.
 	Personal bool `json:"personal,omitempty"`
 }

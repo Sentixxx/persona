@@ -90,6 +90,7 @@
   "scope_spaces": "スペースと SPACE.md を管理し、スペース内のチャット（タイトルと最新メッセージ）を一覧表示",
   "scope_assistant_read": "Persona との会話を読み取り（あなたのメッセージとその返信）",
   "scope_assistant_entries_read": "保存した事実、好み、ルール、決定事項を読み取り（個人情報を含む）",
+  "scope_assistant_entries_write": "設定した管理ルール集のルールを追加・置き換え・取り下げ（他の記憶には触れない）",
   "event_assistant_entries_changed": "エントリが誤りとマークされた（台帳の読み取り権限が必要）",
   "scope_assistant_memory_read": "Persona があなたについて記憶している内容を読み取り（読み取り専用、ヘルス空間は除く）",
   "scope_todos_read": "To-do を表示",

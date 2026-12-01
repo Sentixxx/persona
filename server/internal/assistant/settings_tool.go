@@ -731,6 +731,16 @@ func (s *Service) allOwnSettings() []ownSetting {
 			Value: "a JSON list of launcher names from this setting's get, at most 8; [] turns it off"},
 			get: s.getLimitFallbacks,
 			set: s.setLimitFallbacks},
+		{Setting: Setting{Key: "assistant.rulebooks", Title: "Managed rulebooks", Actions: getSet,
+			About: "[] (the default): none. A JSON list of managed rulebooks (docs/assistant/rulebooks.md), each {slug, title, " +
+				"description, groups, max_lines, max_bytes, snapshot_max_bytes, scope, audience {roles, project, inject_snapshot}, " +
+				"writers {roles, app_ui}, header_notice, materialize {enabled, machine_id, target_slug}}: small sets of rules " +
+				"kept as type rule entries, curated by an extension granted assistant.entries.write and read by every owner " +
+				"conversation with rulebook_read. Roles are main, leader or leader:<slug>; writers.app_ui lets the owner's own " +
+				"edits on the extension's screen be stored as theirs. Never a file path",
+			Value: "the whole JSON list, at most 16; [] turns them off"},
+			get: s.getRulebooks,
+			set: s.setRulebooks},
 		{Setting: Setting{Key: "assistant.machine_fallbacks", Title: "Backup computers when offline", Actions: getSet,
 			About: "[] (the default): automatic cross-machine failover is off; the main chat, direction leaders and default " +
 				"scheduled routines stay on their configured computer while it is offline. An ordered list of non-work computer " +
@@ -1146,7 +1156,7 @@ var settingTitles = map[string]string{modulesKey: "title_modules", standingAutho
 	orchestrationPolicyKey:                "title_orchestration_policy",
 	maxReworkRoundsKey:                    "title_max_rework_rounds",
 	"assistant.task_workspace_preference": "title_task_workspace_preference",
-	"assistant.start_requested_tasks":     "title_start_requested_tasks", "assistant.launcher": "title_launcher", "assistant.limit_fallbacks": "title_limit_fallbacks",
+	"assistant.start_requested_tasks":     "title_start_requested_tasks", "assistant.launcher": "title_launcher", "assistant.limit_fallbacks": "title_limit_fallbacks", "assistant.rulebooks": "title_rulebooks",
 	"assistant.machine_fallbacks": "title_machine_fallbacks", "assistant.machine_fallback_minutes": "title_machine_fallback_minutes",
 	"assistant.recording_days": "title_recording_days", "assistant.recording_audio_days": "title_recording_audio_days", "assistant.recording_text_days": "title_recording_text_days", "assistant.delivery_gate": "title_delivery_gate", "assistant.done_needs_delivery": "title_done_needs_delivery",
 	"assistant.review_sample_percent": "title_review_sample_percent", "assistant.leaders": "title_leaders", "assistant.briefing_waits": "title_briefing_waits", "assistant.background_supervisor_keeps_context": "title_background_supervisor_keeps_context", "assistant.chat_reply_relay": "title_chat_reply_relay", chatReplyMutedChatsKey: "title_chat_reply_relay_muted_chats",

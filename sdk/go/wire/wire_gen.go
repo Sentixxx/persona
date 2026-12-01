@@ -1425,15 +1425,18 @@ type UIParams struct {
 	State        string            `json:"state"`
 	Action       string            `json:"action,omitempty"`
 	Values       map[string]string `json:"values,omitempty"`
-	Placement    string            `json:"placement"`
-	Size         string            `json:"size"`
-	UIVersion    int               `json:"ui_version"`
-	TZ           string            `json:"tz,omitempty"`
-	Locale       string            `json:"locale,omitempty"`
-	Platform     string            `json:"platform,omitempty"`
-	Machine      *UIMachine        `json:"machine,omitempty"`
-	Launcher     *UILauncher       `json:"launcher,omitempty"`
-	Item         *UIInboxItem      `json:"item,omitempty"`
+	// ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets
+	// the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
+	OwnerUIToken string       `json:"owner_ui_token,omitempty"`
+	Placement    string       `json:"placement"`
+	Size         string       `json:"size"`
+	UIVersion    int          `json:"ui_version"`
+	TZ           string       `json:"tz,omitempty"`
+	Locale       string       `json:"locale,omitempty"`
+	Platform     string       `json:"platform,omitempty"`
+	Machine      *UIMachine   `json:"machine,omitempty"`
+	Launcher     *UILauncher  `json:"launcher,omitempty"`
+	Item         *UIInboxItem `json:"item,omitempty"`
 }
 
 // UIImageParams: ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for
@@ -6917,7 +6920,8 @@ type ModelChannelChangedEvent struct {
 // connected or not set up: try again); assistant.event only: no_main_conversation (the user has no main conversation:
 // nothing was started or changed, do not retry until they have one); rate_limited (data {retry_after} in seconds: too
 // many events from this extension); queue_full (this extension already has the most events waiting behind a running
-// turn: try again later).
+// turn: try again later). Managed rulebook writes only: conflict (data {current_head_id, existing_id}: read again and
+// retry against the current head).
 const (
 	AssistantErrorCodeInvalidParams      = "invalid_params"
 	AssistantErrorCodeNotFound           = "not_found"
@@ -6926,10 +6930,11 @@ const (
 	AssistantErrorCodeNoMainConversation = "no_main_conversation"
 	AssistantErrorCodeRateLimited        = "rate_limited"
 	AssistantErrorCodeQueueFull          = "queue_full"
+	AssistantErrorCodeConflict           = "conflict"
 )
 
 // AssistantErrorCodes are the values of AssistantErrorCode, in order.
-var AssistantErrorCodes = []string{"invalid_params", "not_found", "assistant_offline", "machine_offline", "no_main_conversation", "rate_limited", "queue_full"}
+var AssistantErrorCodes = []string{"invalid_params", "not_found", "assistant_offline", "machine_offline", "no_main_conversation", "rate_limited", "queue_full", "conflict"}
 
 // AssistantConversationsParams: assistant.conversations (assistant.read): the conversations last active at or after
 // since, newest first.
@@ -7051,6 +7056,8 @@ type AssistantEntrySource struct {
 	CardID  string `json:"card_id,omitempty"`
 	File    string `json:"file,omitempty"`
 	Line    int    `json:"line,omitempty"`
+	// The extension whose app screen the owner wrote the entry on (a managed rulebook's owner write).
+	UI string `json:"ui,omitempty"`
 }
 
 type AssistantEntryScope struct {
@@ -7094,6 +7101,7 @@ type AssistantLedgerEntry struct {
 	ExtID       string                  `json:"ext_id,omitempty"`
 	OriginSpace string                  `json:"origin_space"`
 	Category    []string                `json:"category"`
+	Rule        *AssistantEntryRule     `json:"rule,omitempty"`
 }
 
 type AssistantEntriesParams struct {
@@ -7113,10 +7121,121 @@ type AssistantEntriesResult struct {
 	HasMore bool                   `json:"has_more"`
 }
 
+// AssistantEntryRule: the structured part of a managed rulebook entry (type rule). Its rulebook is mirrored as the
+// tag rulebook:<slug>.
+type AssistantEntryRule struct {
+	Rulebook string `json:"rulebook"`
+	// The rule's stable key: ^[a-z0-9][a-z0-9._-]{1,79}$; one active entry per key in a rulebook.
+	Key         string `json:"key"`
+	Group       string `json:"group"`
+	Priority    int    `json:"priority,omitempty"`
+	CompactText string `json:"compact_text,omitempty"`
+	// A date, YYYY-MM-DD.
+	ReviewBy       string `json:"review_by,omitempty"`
+	UntilCondition string `json:"until_condition,omitempty"`
+	SupersedeNote  string `json:"supersede_note,omitempty"`
+	ProvenanceNote string `json:"provenance_note,omitempty"`
+}
+
+// AssistantRulebookScope: the scope a rulebook's entries are written with.
+type AssistantRulebookScope struct {
+	Executor string   `json:"executor,omitempty"`
+	Machine  []string `json:"machine,omitempty"`
+	Project  []string `json:"project,omitempty"`
+	Personal bool     `json:"personal,omitempty"`
+}
+
+// AssistantRulebookAudience: who reads the rulebook: conversation roles (main, leader, leader:<slug>), a project, and
+// whether its snapshot is put in their context.
+type AssistantRulebookAudience struct {
+	Roles          []string `json:"roles,omitempty"`
+	Project        string   `json:"project,omitempty"`
+	InjectSnapshot bool     `json:"inject_snapshot,omitempty"`
+}
+
+// AssistantRulebookWriters: who may write it: conversation roles (main, leader, leader:<slug>) and the owner on the
+// extension's app screen.
+type AssistantRulebookWriters struct {
+	Roles []string `json:"roles,omitempty"`
+	AppUI bool     `json:"app_ui,omitempty"`
+}
+
+// AssistantRulebookMaterialize: an optional read-only copy on one computer, named by slug only (never a path).
+type AssistantRulebookMaterialize struct {
+	Enabled    bool   `json:"enabled,omitempty"`
+	MachineID  string `json:"machine_id,omitempty"`
+	TargetSlug string `json:"target_slug,omitempty"`
+}
+
+// AssistantRulebookConfig: one managed rulebook the owner set up (assistant.rulebooks).
+type AssistantRulebookConfig struct {
+	Slug             string                        `json:"slug"`
+	Title            string                        `json:"title"`
+	Description      string                        `json:"description,omitempty"`
+	Groups           []string                      `json:"groups,omitempty"`
+	MaxLines         int                           `json:"max_lines,omitempty"`
+	MaxBytes         int                           `json:"max_bytes,omitempty"`
+	SnapshotMaxBytes int                           `json:"snapshot_max_bytes,omitempty"`
+	Scope            *AssistantRulebookScope       `json:"scope,omitempty"`
+	Audience         *AssistantRulebookAudience    `json:"audience,omitempty"`
+	Writers          *AssistantRulebookWriters     `json:"writers,omitempty"`
+	HeaderNotice     string                        `json:"header_notice,omitempty"`
+	Materialize      *AssistantRulebookMaterialize `json:"materialize,omitempty"`
+}
+
+// AssistantRulebooksListParams: assistant.rulebooks.list (assistant.entries.read): no parameters.
+type AssistantRulebooksListParams struct {
+}
+
+type AssistantRulebooksListResult struct {
+	Rulebooks []AssistantRulebookConfig `json:"rulebooks"`
+}
+
+// AssistantEntriesWriteParams: assistant.entries.write (assistant.entries.write): one type rule entry of a registered
+// rulebook. replace_ids are active entries of the same rulebook it merges (each gets a superseded record);
+// expected_head_id must still be the newest entry of its chain; idempotency_key makes a repeat answer the first write
+// with deduplicated true.
+type AssistantEntriesWriteParams struct {
+	Entry          AssistantLedgerEntry `json:"entry"`
+	OwnerUIToken   string               `json:"owner_ui_token,omitempty"`
+	CallerSession  string               `json:"caller_session,omitempty"`
+	ReplaceIds     []string             `json:"replace_ids,omitempty"`
+	ExpectedHeadID string               `json:"expected_head_id,omitempty"`
+	IdempotencyKey string               `json:"idempotency_key,omitempty"`
+}
+
+type AssistantEntriesWriteResult struct {
+	Entry        AssistantLedgerEntry `json:"entry"`
+	ID           string               `json:"id"`
+	HeadID       string               `json:"head_id"`
+	ReplacedIds  []string             `json:"replaced_ids,omitempty"`
+	Deduplicated bool                 `json:"deduplicated,omitempty"`
+}
+
+// AssistantEntriesWithdrawParams: assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark
+// wrong one active rule of a registered rulebook, with a reason.
+type AssistantEntriesWithdrawParams struct {
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason"`
+	OwnerUIToken   string `json:"owner_ui_token,omitempty"`
+	CallerSession  string `json:"caller_session,omitempty"`
+	ExpectedHeadID string `json:"expected_head_id,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+}
+
+type AssistantEntriesWithdrawResult struct {
+	Entry  AssistantLedgerEntry `json:"entry"`
+	ID     string               `json:"id"`
+	HeadID string               `json:"head_id"`
+}
+
 type AssistantEntriesChangedEvent struct {
 	ID       string `json:"id"`
 	RecordID string `json:"record_id"`
 	Status   string `json:"status"`
+	// The managed rulebook of the changed entry; absent for any other entry.
+	Rulebook string `json:"rulebook,omitempty"`
 }
 
 // AssistantEventSeverity: how much the user should care. info: tell them only if it matters to what they are doing;
@@ -10187,6 +10306,18 @@ var newDef = map[string]func() any{
 	"AssistantLedgerEntry":           func() any { return new(AssistantLedgerEntry) },
 	"AssistantEntriesParams":         func() any { return new(AssistantEntriesParams) },
 	"AssistantEntriesResult":         func() any { return new(AssistantEntriesResult) },
+	"AssistantEntryRule":             func() any { return new(AssistantEntryRule) },
+	"AssistantRulebookScope":         func() any { return new(AssistantRulebookScope) },
+	"AssistantRulebookAudience":      func() any { return new(AssistantRulebookAudience) },
+	"AssistantRulebookWriters":       func() any { return new(AssistantRulebookWriters) },
+	"AssistantRulebookMaterialize":   func() any { return new(AssistantRulebookMaterialize) },
+	"AssistantRulebookConfig":        func() any { return new(AssistantRulebookConfig) },
+	"AssistantRulebooksListParams":   func() any { return new(AssistantRulebooksListParams) },
+	"AssistantRulebooksListResult":   func() any { return new(AssistantRulebooksListResult) },
+	"AssistantEntriesWriteParams":    func() any { return new(AssistantEntriesWriteParams) },
+	"AssistantEntriesWriteResult":    func() any { return new(AssistantEntriesWriteResult) },
+	"AssistantEntriesWithdrawParams": func() any { return new(AssistantEntriesWithdrawParams) },
+	"AssistantEntriesWithdrawResult": func() any { return new(AssistantEntriesWithdrawResult) },
 	"AssistantEntriesChangedEvent":   func() any { return new(AssistantEntriesChangedEvent) },
 	"AssistantEventParams":           func() any { return new(AssistantEventParams) },
 	"AssistantEventResult":           func() any { return new(AssistantEventResult) },
@@ -10404,6 +10535,9 @@ var Calls = map[string]Call{
 	"assistant.messages":              {Name: "assistant.messages", From: "program", Params: "AssistantMessagesParams", Result: "AssistantMessagesResult"},
 	"assistant.memory":                {Name: "assistant.memory", From: "program", Params: "AssistantMemoryParams", Result: "AssistantMemoryResult"},
 	"assistant.entries.list":          {Name: "assistant.entries.list", From: "program", Params: "AssistantEntriesParams", Result: "AssistantEntriesResult"},
+	"assistant.rulebooks.list":        {Name: "assistant.rulebooks.list", From: "program", Params: "AssistantRulebooksListParams", Result: "AssistantRulebooksListResult"},
+	"assistant.entries.write":         {Name: "assistant.entries.write", From: "program", Params: "AssistantEntriesWriteParams", Result: "AssistantEntriesWriteResult"},
+	"assistant.entries.withdraw":      {Name: "assistant.entries.withdraw", From: "program", Params: "AssistantEntriesWithdrawParams", Result: "AssistantEntriesWithdrawResult"},
 	"assistant.event":                 {Name: "assistant.event", From: "program", Params: "AssistantEventParams", Result: "AssistantEventResult"},
 	"assistant.gate_rules":            {Name: "assistant.gate_rules", From: "hub", Params: "AssistantGateRulesParams", Result: "AssistantGateRulesResult"},
 	"event.assistant.entries.changed": {Name: "event.assistant.entries.changed", From: "hub", Params: "AssistantEntriesChangedEvent", Result: "", Event: true},
