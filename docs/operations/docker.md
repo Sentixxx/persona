@@ -428,3 +428,25 @@ docker build --build-arg VERSION=dev-local -t persona-hub .
 cd deploy/docker && cp .env.example .env    # PERSONA_IMAGE=persona-hub, set PERSONA_PUBLIC_URL to this machine's address
 docker compose up -d
 ```
+
+### Building on a small machine
+
+The Dockerfile takes optional build arguments that limit how much the build runs at once; all are empty by default,
+which the toolchains treat as unset, so a plain `docker build` is unchanged:
+
+| Build argument | Stage | Effect |
+| --- | --- | --- |
+| `GOFLAGS` | Go (`go-toolchain`, `build`) | Flags for every `go` command, e.g. `-p=2` for fewer parallel compile jobs |
+| `GOMAXPROCS` | Go (`go-toolchain`, `build`) | How many CPUs each Go process uses |
+| `GOMEMLIMIT` | Go (`go-toolchain`, `build`) | Soft memory limit for each Go process, e.g. `2GiB` |
+| `NODE_OPTIONS` | `web` | Node options, e.g. `--max-old-space-size=2048` |
+| `UV_THREADPOOL_SIZE` | `web` | Size of Node's worker thread pool (file system, compression, DNS) |
+
+```sh
+docker build --build-arg VERSION=dev-local \
+  --build-arg GOFLAGS=-p=2 --build-arg GOMAXPROCS=2 --build-arg GOMEMLIMIT=2GiB \
+  --build-arg NODE_OPTIONS=--max-old-space-size=2048 --build-arg UV_THREADPOOL_SIZE=2 \
+  -t persona-hub .
+```
+
+A malformed value fails the build: Go refuses a `GOMEMLIMIT` it cannot parse.

@@ -9,13 +9,26 @@
 # No skills are inside: the assistant's come from ~/.persona/skills on its machine (docs/operations/hub-update.md "Skills out of the binary").
 
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-toolchain
+# Optional limits for small or shared build machines (docs/operations/docker.md "Building on a small machine"), e.g.
+# --build-arg GOMAXPROCS=2 --build-arg GOMEMLIMIT=2GiB --build-arg GOFLAGS=-p=2. Empty by default: the Go toolchain
+# and runtime treat an empty value as unset. The build stage starts from this one and inherits them.
+ARG GOFLAGS=
+ARG GOMAXPROCS=
+ARG GOMEMLIMIT=
+ENV GOFLAGS=${GOFLAGS} \
+    GOMAXPROCS=${GOMAXPROCS} \
+    GOMEMLIMIT=${GOMEMLIMIT}
 
 FROM --platform=$BUILDPLATFORM node:22-alpine AS web
 # The browser's OPAQUE implementation is built from the same Go sources as the hub.
 COPY --from=go-toolchain /usr/local/go/ /usr/local/go/
 ENV PATH="/usr/local/go/bin:${PATH}"
+# Optional, empty by default (Node treats an empty value as unset), e.g. --build-arg NODE_OPTIONS=--max-old-space-size=2048
+# --build-arg UV_THREADPOOL_SIZE=2.
 ARG NODE_OPTIONS=
-ENV NODE_OPTIONS=${NODE_OPTIONS}
+ARG UV_THREADPOOL_SIZE=
+ENV NODE_OPTIONS=${NODE_OPTIONS} \
+    UV_THREADPOOL_SIZE=${UV_THREADPOOL_SIZE}
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 # Packages the project keeps in web/vendor/ (SheetJS publishes its current releases only as a tarball, docs/web/web.md "Spreadsheets").
