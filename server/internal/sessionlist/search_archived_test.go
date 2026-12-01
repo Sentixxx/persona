@@ -30,9 +30,9 @@ func TestSearchIncludeArchivedAndIsArchived(t *testing.T) {
 	})
 
 	archived := []ArchivedItem{
-		{Owner: "mgr-a", Item: Item{ID: `["m1","arch"]`, Machine: "m1", Project: "/repo", State: "offline", Provider: "claude", UpdatedAt: t2, SearchText: "Deploy pipeline", Summary: "arch", Full: "arch"}},
-		{Owner: "mgr-b", Item: Item{ID: `["m2","other-mgr"]`, Machine: "m2", Project: "/repo", State: "offline", Provider: "claude", UpdatedAt: t2, SearchText: "Deploy pipeline", Summary: "other-mgr", Full: "other-mgr"}},
-		{Owner: "mgr-a", Item: Item{ID: `["m1","private"]`, Machine: "m1", Project: "/repo", State: "offline", Provider: "claude", Private: true, UpdatedAt: t2, SearchText: "Deploy pipeline", Summary: "private", Full: "private"}},
+		NewArchivedItem(Item{ID: `["m1","arch"]`, Machine: "m1", Project: "/repo", State: "offline", Provider: "claude", UpdatedAt: t2, SearchText: "Deploy pipeline", Summary: "arch", Full: "arch"}, "mgr-a"),
+		NewArchivedItem(Item{ID: `["m2","other-mgr"]`, Machine: "m2", Project: "/repo", State: "offline", Provider: "claude", UpdatedAt: t2, SearchText: "Deploy pipeline", Summary: "other-mgr", Full: "other-mgr"}, "mgr-b"),
+		NewArchivedItem(Item{ID: `["m1","private"]`, Machine: "m1", Project: "/repo", State: "offline", Provider: "claude", Private: true, UpdatedAt: t2, SearchText: "Deploy pipeline", Summary: "private", Full: "private"}, "mgr-a"),
 	}
 
 	// Parse validation for include_archived.

@@ -96,7 +96,7 @@ func (h *Hub) archivedSearchItems(manager string, allowedMachines []string) []se
 				}
 				seen[row.SessionID] = true
 				if item, ok := h.archivedListItem(mid, owner, row); ok {
-					out = append(out, sessionlist.ArchivedItem{Item: item, Owner: owner})
+					out = append(out, sessionlist.NewArchivedItem(item, owner))
 				}
 			}
 		}

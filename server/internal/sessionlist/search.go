@@ -20,10 +20,16 @@ type SearchDocument struct {
 }
 
 // ArchivedItem is an adapter-supplied archived session row outside the active index,
-// evaluated alongside indexed rows when Options.IncludeArchived is set on search.
+// evaluated alongside indexed rows when Options.IncludeArchived is set on search. NewArchivedItem makes one; only the
+// search reads it.
 type ArchivedItem struct {
-	Item  Item
-	Owner string
+	item  Item
+	owner string
+}
+
+// NewArchivedItem is the archived session item, listed for the manager owner.
+func NewArchivedItem(item Item, owner string) ArchivedItem {
+	return ArchivedItem{item: item, owner: owner}
 }
 
 // SearchContext is a search's view of the adapter. Document runs outside the index's lock, and several searches may
@@ -330,10 +336,10 @@ func decodeArchivedSearchDocuments(o Options) ([]*record, error) {
 	f, allowed := o.filters(), allowedMachines(o)
 	out := make([]*record, 0, len(ctx.ArchivedItems))
 	for _, ai := range ctx.ArchivedItems {
-		item := ai.Item
+		item := ai.item
 		item.Archived = true
 		item.UpdatedAt = item.UpdatedAt.Round(0).UTC()
-		r := &record{item: item, search: normalizeQ(item.SearchText), owner: ai.Owner}
+		r := &record{item: item, search: normalizeQ(item.SearchText), owner: ai.owner}
 		if (item.HiddenByDirectory && !f.IncludeHidden) || !f.matches(r) || (o.AllowedMachines != nil && !allowed[item.Machine]) {
 			continue
 		}
