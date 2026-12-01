@@ -1874,7 +1874,9 @@ earlier round's accepted or cancelled review stays in the ledger's history. The 
 and its rework count to 0, so no client shows the earlier acceptance on the new work (`docs/assistant/todo-status-sop.md`,
 "Accepted tasks").
 The waiting plan card leaves Agents and task completion unchanged. A refused stop fails the handoff without making
-a new to-do. Existing historical successor chains are still guarded against duplicate continuation.
+a new to-do. If the computer reports no terminal for a read-only session with no terminal or launcher control (for
+example, after its pane is lost), the session counts as stopped when idle and still blocks the handoff when busy.
+Existing historical successor chains are still guarded against duplicate continuation.
 
 ## Known limitations
 

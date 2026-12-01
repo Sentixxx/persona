@@ -365,6 +365,70 @@ func TestContinuationUnlistedRuntimeFallsBackToCloseOnNoTerminal(t *testing.T) {
 	})
 }
 
+func TestContinuationIdleReadOnlySession(t *testing.T) {
+	const todoID = "todo_readonly"
+	const sid = "11111111-2222-4333-8444-555555555555"
+	readOnly := &proto.SessionCapabilities{Read: true}
+	for _, tc := range []struct {
+		name         string
+		source       string
+		status       string
+		capabilities *proto.SessionCapabilities
+		stopCode     string
+		wantSuccess  bool
+	}{
+		{"idle_runtime", proto.SourceRuntime, proto.StatusIdle, readOnly, "no_terminal", true},
+		{"idle_external_claude", proto.SourceClaudeTerminal, proto.StatusIdle, readOnly, "no_terminal", true},
+		{"working_runtime", proto.SourceRuntime, proto.StatusWorking, readOnly, "no_terminal", false},
+		{"missing_capabilities", proto.SourceRuntime, proto.StatusIdle, nil, "no_terminal", false},
+		{"can_send", proto.SourceRuntime, proto.StatusIdle, &proto.SessionCapabilities{Read: true, Send: true}, "no_terminal", false},
+		{"can_interrupt_external_claude", proto.SourceClaudeTerminal, proto.StatusIdle, &proto.SessionCapabilities{Read: true, Interrupt: true}, "no_terminal", false},
+		{"different_stop_error", proto.SourceRuntime, proto.StatusIdle, readOnly, "not_stopped", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newThreadEnv(t, nil)
+			e.sessions("box", proto.Session{
+				SessionID:    sid,
+				Agent:        "claude",
+				SourceKind:   tc.source,
+				Status:       tc.status,
+				Capabilities: tc.capabilities,
+			})
+			putTodo(e.s, Todo{ID: todoID, Title: "Read-only predecessor", Origin: "m1",
+				Agents: []TodoAgent{{MachineID: "box", SessionID: sid, Agent: "claude"}}})
+
+			var stopCalls, closeCalls atomic.Int32
+			e.f.answerNode(deviceSessionStop, func(string, json.RawMessage) (any, error) {
+				stopCalls.Add(1)
+				return nil, &rpc.Error{Code: tc.stopCode, Message: "stop refused"}
+			})
+			e.f.answerNode("session.close", func(string, json.RawMessage) (any, error) {
+				closeCalls.Add(1)
+				return nil, &rpc.Error{Code: "no_terminal", Message: "close refused"}
+			})
+
+			res, err := runContinues(t, e, todoID, "")
+			if stopCalls.Load() != 1 {
+				t.Fatalf("session.stop calls = %d, want 1", stopCalls.Load())
+			}
+			failed := err != nil || strings.Contains(res, "dispatch failed")
+			if !tc.wantSuccess {
+				if !failed || !todoNow(e.s, todoID).Agents[0].active() || len(e.f.started()) != 0 {
+					t.Fatalf("expected refusal and active predecessor with no replacement: res=%q err=%v", res, err)
+				}
+				return
+			}
+			if failed || closeCalls.Load() != 0 {
+				t.Fatalf("expected continuation without session.close: res=%q err=%v close calls=%d", res, err, closeCalls.Load())
+			}
+			old := waitForReplacementAgent(t, e, todoID, sid)
+			if old.ReleasedAt == nil || len(e.f.started()) != 1 {
+				t.Fatalf("expected predecessor released and one replacement started: old=%+v starts=%d", old, len(e.f.started()))
+			}
+		})
+	}
+}
+
 // Terminal-backed sessions (including pi/omp inside a terminal pane and herdr-pane agy), assistant conversations, and
 // read-only runtimes must never have session.close called during continuation.
 func TestContinuationRuntimeStopGuardsTerminalsAssistantsAndReadOnly(t *testing.T) {

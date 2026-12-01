@@ -1020,7 +1020,7 @@ func runtimeCanInterruptOnly(c proto.Session) bool {
 		c.Capabilities.Interrupt
 }
 
-// runtimeSessionBusy reports whether a runtime session has active or queued work that must be interrupted before
+// runtimeSessionBusy reports whether a session has active or queued work that must be interrupted before
 // releasing its to-do link.
 func runtimeSessionBusy(c proto.Session) bool {
 	return c.Status == proto.StatusWorking ||
@@ -1033,13 +1033,21 @@ func runtimeSessionBusy(c proto.Session) bool {
 		len(c.Queued) > 0
 }
 
+// After a pane is lost, an idle read-only session has nothing to stop (#19712).
+func uncontrollableIdleSession(c proto.Session) bool {
+	caps := c.Capabilities
+	return !c.Assistant && c.PaneID == "" && caps != nil &&
+		!caps.Send && !caps.Interrupt && !caps.Terminal && !caps.Attach &&
+		(caps.Close == nil || !*caps.Close) && !runtimeSessionBusy(c)
+}
+
 // stopContinuedAgent stops one active predecessor Agent during a task_plan(continues=...) handoff (#16231).
 // Terminal-backed Agents always use session.stop so their terminal pane stays open (#4754).
 // Non-terminal runtime sessions use their declared lifecycle control: session.close when Capabilities.Close is true
 // (e.g. native Antigravity companion, Paseo, Opencode companion, Grok, Orca, T3Code, Cindy, Pi Web), or
 // session.interrupt when Close is unavailable and Interrupt is true while busy (e.g. Antigravity Desktop, DSH,
-// Managed Agents, Opencode TUI). When an unlisted non-terminal session answers no_terminal to session.stop,
-// session.close is attempted only if the live session list confirmed no terminal pane exists for it.
+// Managed Agents, Opencode TUI). The legacy close fallback requires a successful list that shows no terminal
+// for the session. A listed idle read-only session needs no fallback.
 func (s *Service) stopContinuedAgent(ctx context.Context, a TodoAgent, sess proto.Session, listed bool, listErr error) error {
 	targetID := a.SessionID
 	if listed && sess.SessionID != "" && (sess.PaneID != "" || runtimeCanClose(sess) || runtimeCanInterruptOnly(sess)) {
@@ -1060,6 +1068,7 @@ func (s *Service) stopContinuedAgent(ctx context.Context, a TodoAgent, sess prot
 		canFallbackClose := listErr == nil &&
 			!sess.Assistant &&
 			sess.PaneID == "" &&
+			!(listed && uncontrollableIdleSession(sess)) &&
 			(sess.Capabilities == nil || (!sess.Capabilities.Terminal && (sess.Capabilities.Close == nil || *sess.Capabilities.Close)))
 		if canFallbackClose && isNoTerminalStopError(err) {
 			return s.call(cctx, a.MachineID, "session.close", map[string]any{"session_id": targetID}, nil)
@@ -1180,6 +1189,10 @@ func (s *Service) stopContinuedTaskAgents(ctx context.Context, todo Todo) ([]Tod
 			err := s.stopContinuedAgent(ctx, a, target, listed, listErr)
 			switch {
 			case err == nil:
+				s.endSessionCards(a.MachineID, a.SessionID)
+			case listed && isNoTerminalStopError(err) && uncontrollableIdleSession(target):
+				s.logf("continues: agent %s/%s on to-do %s is read-only, has no terminal or launcher control, and is idle; treating it as stopped and releasing its link",
+					a.MachineID, a.SessionID, todo.ID)
 				s.endSessionCards(a.MachineID, a.SessionID)
 			case liveListed || !stopErrSaysSessionGone(err, a.SessionID):
 				// A session the list shows live, or any uncertain/refusal error, stays fail-closed: the handoff fails
