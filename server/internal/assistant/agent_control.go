@@ -148,12 +148,15 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 	// closed agent is resumed first (as agent_send does), which can take minutes.
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
-	if ownedFollowUp && working {
-		// The task or the target's privacy space can change while the stop lands.
+	// The task or the target's privacy space can change while the stop lands. The task assignment is checked first, so
+	// a task closed meanwhile is named as such; an owned follow-up then always gets its supervision and privacy recheck
+	// (#19173), and the assignment is checked again on the session that recheck read. All of it before anything is sent.
+	err = s.externalSessionRefusal(sctx, self, am, c)
+	if err == nil && ownedFollowUp && working {
 		c, err = s.ownedInterruptTarget(sctx, machine, self, am, c)
-	}
-	if err == nil {
-		err = s.externalSessionRefusal(sctx, self, am, c)
+		if err == nil {
+			err = s.externalSessionRefusal(sctx, self, am, c)
+		}
 	}
 	if err != nil {
 		if working && !over {
