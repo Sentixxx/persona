@@ -130,6 +130,7 @@ func backgroundKeepsContext(cfg Settings) bool {
 type superviseRoundReply struct {
 	holdAt          time.Time
 	SessionID       string `json:"session_id"`
+	Queued          bool   `json:"queued"`
 	Context         string `json:"context"`
 	Why             string `json:"why"`
 	TranscriptBytes int64  `json:"transcript_bytes"`

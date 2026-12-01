@@ -173,6 +173,12 @@ func (s *Service) lookForRelay(machine, to string, msg *relayMsg) bool {
 	if err != nil {
 		s.logf("relay to %s: transcript check failed: %v", short(to), err)
 	}
+	if msg.DeliveryQueued {
+		// The downstream queue owns this exact attempt. Recheck its transcript without resending or spending the
+		// unconfirmed-delivery budget while it waits for execution.
+		msg.LookAfter = time.Now().UTC().Add(relayLookGap)
+		return false
+	}
 	msg.Looks = min(msg.Looks+1, relayLookLimit)
 	msg.LookAfter = time.Now().UTC().Add(relayLookGap)
 	return false
@@ -189,7 +195,7 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 		return landed, err
 	}
 	landed, err := check()
-	if !landed && err == nil && !inDoubt {
+	if !landed && err == nil && !inDoubt && !res.Queued && !msg.DeliveryQueued {
 		for _, wait := range supervisionConfirmDelays {
 			if wait > 0 {
 				t := time.NewTimer(wait)
@@ -221,7 +227,16 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 	}
 	if err != nil {
 		s.logf("relay to %s: transcript check failed: %v", short(to), err)
-	} else if !inDoubt {
+	}
+	if res.Queued || msg.DeliveryQueued {
+		msg.DeliveryQueued = true
+		msg.LookAfter = time.Now().UTC().Add(relayLookGap)
+		if err == nil && !inDoubt {
+			s.logf("relay to %s: supervision send accepted for later delivery; waiting for its transcript item", short(to))
+		}
+		return false
+	}
+	if err == nil && !inDoubt {
 		s.logf("relay to %s: supervision send returned without a transcript item; waiting to confirm", short(to))
 	}
 	msg.Looks = min(msg.Looks+1, relayLookLimit)
@@ -270,6 +285,7 @@ func (s *Service) recordQueuedDoubt(to string, msg *relayMsg) {
 				q[i].DoubtedAt = triedAt
 			}
 			q[i].Looks, q[i].LookAfter, q[i].ConfirmFails = msg.Looks, msg.LookAfter, msg.ConfirmFails
+			q[i].DeliveryQueued = msg.DeliveryQueued
 			b.st.Queue[to] = q
 			s.saveRelayBestEffortLocked()
 			break
@@ -372,10 +388,10 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 	if s.confirmSupervisionRelay(ctx, machine, to, &msg, res, round, err != nil) {
 		return msg, 0, nil
 	}
-	if !previous.TriedAt.IsZero() || !previous.DoubtedAt.IsZero() {
+	if !msg.DeliveryQueued && (!previous.TriedAt.IsZero() || !previous.DoubtedAt.IsZero()) {
 		msg.ConfirmFails++
 	}
-	if msg.ConfirmFails >= supervisionConfirmRetryLimit {
+	if !msg.DeliveryQueued && msg.ConfirmFails >= supervisionConfirmRetryLimit {
 		s.releasePushes(context.Background(), to)
 		return msg, 0, errSupervisionConfirmExhausted
 	}

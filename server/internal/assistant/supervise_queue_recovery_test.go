@@ -157,6 +157,129 @@ func TestUnconfirmedSupervisionTriedMismatchRetiresAndUnblocksPending(t *testing
 	}
 }
 
+// A logical switch queue and a runtime busy queue use the same queued acceptance contract. Once that exact attempt is
+// accepted, later drains only recheck its transcript: waiting past the old retry limit neither retires it nor sends it
+// again, including across a manager restart. Final completion still requires the non-queued transcript item.
+func TestQueuedSupervisionAcceptanceWaitsForTranscript(t *testing.T) {
+	oldLimit, oldDelays := supervisionConfirmRetryLimit, supervisionConfirmDelays
+	supervisionConfirmRetryLimit, supervisionConfirmDelays = 2, nil
+	t.Cleanup(func() {
+		supervisionConfirmRetryLimit = oldLimit
+		supervisionConfirmDelays = oldDelays
+	})
+
+	for _, initiallyWorking := range []bool{false, true} {
+		name := "direct runtime acceptance"
+		if initiallyWorking {
+			name = "drained logical queue acceptance"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := &memStore{}
+			s, f := newQuietServiceOn(t, store)
+			t.Cleanup(func() { stopRelayTimer(s, "conv2") })
+			s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+			ctx := context.Background()
+			idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+			initial := idle
+			if initiallyWorking {
+				initial.Status = proto.StatusWorking
+			}
+			f.setSessions("server",
+				proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+				initial,
+			)
+			_, g := directSupervisionTask(t, s, f, "conv2", "Accepted supervision waits downstream")
+			tries := relayTries(f, "conv2")
+			f.mu.Lock()
+			f.omitSentItems = true
+			f.assistantAnswer = func(map[string]any) map[string]any {
+				return map[string]any{"queued": true, "delivered": "later"}
+			}
+			f.mu.Unlock()
+
+			if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
+				t.Fatal("queued supervision acceptance was not retained")
+			}
+			if initiallyWorking {
+				if got := triesOf(f, tries); len(got) != 0 {
+					t.Fatalf("working conversation sent before its drain: %q", got)
+				}
+				f.setSessions("server", idle)
+				drainRelayTest(t, s, idle)
+			}
+			stopRelayTimer(s, "conv2")
+			got := triesOf(f, tries)
+			if len(got) != 1 || got[0] == "" {
+				t.Fatalf("accepted sends = %q, want one send with once_id", got)
+			}
+			msg := savedRelay(t, store, "conv2")
+			if !msg.DeliveryQueued || msg.Looks != 0 || msg.ConfirmFails != 0 || msg.LookAfter.IsZero() {
+				t.Fatalf("accepted relay state = %+v, want durable queued acceptance with no spent checks", msg)
+			}
+
+			for cycle := 0; cycle < supervisionConfirmRetryLimit+2; cycle++ {
+				advanceRelayLook(t, s, "conv2", 0)
+				drainRelayTest(t, s, idle)
+				stopRelayTimer(s, "conv2")
+				if q := s.queuedFor("conv2"); q != 1 {
+					t.Fatalf("cycle %d retired the accepted relay: queued=%d", cycle+1, q)
+				}
+				if got := triesOf(f, tries); len(got) != 1 {
+					t.Fatalf("cycle %d resent the accepted attempt: %q", cycle+1, got)
+				}
+				if msg := savedRelay(t, store, "conv2"); msg.ConfirmFails != 0 || msg.Looks != 0 {
+					t.Fatalf("cycle %d spent confirmation budget: %+v", cycle+1, msg)
+				}
+			}
+
+			// Restore the durable relay in a new manager, then make only its transcript item visible. No second send is
+			// needed to settle it, and neither manager raises the genuine-unconfirmed alert.
+			restarted, f2 := newQuietServiceOn(t, store)
+			t.Cleanup(func() { stopRelayTimer(restarted, "conv2") })
+			restarted.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+			f2.mu.Lock()
+			f2.known["conv2"] = true
+			f2.sentItems = map[string][]proto.Item{"conv2": {{Seq: 1, Role: "user", Kind: proto.KindText, Text: sentRelayText(t, f, "conv2"), TS: time.Now()}}}
+			f2.mu.Unlock()
+			f2.setSessions("server", idle)
+			advanceRelayLook(t, restarted, "conv2", 0)
+			drainRelayTest(t, restarted, idle)
+			stopRelayTimer(restarted, "conv2")
+			if q := restarted.queuedFor("conv2"); q != 0 {
+				t.Fatalf("visible transcript did not settle the accepted relay: queued=%d", q)
+			}
+			if got := f2.sentTo("conv2"); got != 0 {
+				t.Fatalf("restarted manager resent the accepted attempt %d time(s)", got)
+			}
+			wantBody := i18n.T(s.lang(ctx), "assistant-conversations.supervision_delivery_unconfirmed")
+			for _, hub := range []*fakeHub{f, f2} {
+				hub.mu.Lock()
+				for _, p := range hub.pushes {
+					if p.Body == wantBody {
+						hub.mu.Unlock()
+						t.Fatal("accepted queued supervision raised the unconfirmed-delivery alert")
+					}
+				}
+				hub.mu.Unlock()
+			}
+		})
+	}
+}
+
+func sentRelayText(t *testing.T, f *fakeHub, to string) string {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.sends {
+		if p["session_id"] == to {
+			text, _ := p["text"].(string)
+			return text
+		}
+	}
+	t.Fatalf("no assistant.send text for %s", to)
+	return ""
+}
+
 // Repeated unconfirmed retries of an unchanged supervision relay stop after supervisionConfirmRetryLimit cycles,
 // retire the stuck head with an owner alert, and never loop indefinitely.
 func TestUnconfirmedSupervisionRetryLoopBoundsAndAlerts(t *testing.T) {

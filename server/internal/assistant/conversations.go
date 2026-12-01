@@ -297,6 +297,9 @@ type relayMsg struct {
 	Looks        int       `json:"looks,omitempty"`
 	LookAfter    time.Time `json:"look_after,omitzero"`
 	ConfirmFails int       `json:"confirm_fails,omitempty"`
+	// DeliveryQueued records that the logical input queue or runtime accepted this exact send for later execution.
+	// Only its non-queued transcript item confirms delivery; waiting downstream does not consume confirmation retries.
+	DeliveryQueued bool `json:"delivery_queued,omitempty"`
 	// Quote: the owner's message the sender carried (conversation_send / conversation_new quote), as the hub verified
 	// it (relay_quote.go, #3822). A version that does not know it drops it on its next save: the message then goes
 	// without the owner's words, as before.
