@@ -89,6 +89,8 @@ go server/internal/assistant/agentlistview/agentlistviewadapt core
 go server/internal/assistant/agentview core
 go server/internal/assistant/archiverecovery core
 go server/internal/assistant/chatsearch core
+go server/internal/assistant/conversationtopics core
+go server/internal/assistant/conversationtopics/conversationtopicsadapt core
 go server/internal/assistant/externalbinding core
 go server/internal/assistant/externalbinding/externalbindingadapt core
 go server/internal/assistant/externalsourcestore core

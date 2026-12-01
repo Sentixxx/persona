@@ -416,20 +416,23 @@ type Service struct {
 	tpush            todosPush         // todos.go: the {"type":"todos"} waiting for the rest of its write
 	directions       directionBook     // directions.go: the leaders' records and what the extensions were told of them
 
-	lreports   leaderReportBook  // leader_reports.go: what the leaders' tasks were reported as
-	outbound   outboundOnce      // outbound_once.go: one card per hand-off the owner is asked about, none again once allowed
-	dtree      directionTreeBook // direction_tree.go: the direction tree the apps were last told of
-	tview      todoViewBook      // todo_view_push.go: what the apps were told each to-do is filed under
-	trevision  todoRevisionBook  // todo_revision.go: the pushed read's cheap validator
-	offers     routeBook         // route.go: the directions offered for New chats
-	fleetUp    atomic.Bool       // the fleet has been brought up since this process started (FleetUp): the pending cards are the real ones (lark_board.go)
-	kb         kbState           // kb.go
-	inbox      inboxBook         // inbox_book.go
-	board      boardBook         // workspace_board.go: the workspace board
-	viewEvents viewNotifications // views.go: only coalesced notifications; contents are stored first
-	pages      pagesRuntime      // pages_actions.go, pages_events.go: the pages' events, taps and turns (Dashboards)
-	viewMemo   viewMemo          // views.go: encoded cards for the feed snapshot, checked against the database
-	inlineFull inlineFullBook    // views_inline.go: truncated replies whose full text was already scanned
+	lreports                 leaderReportBook  // leader_reports.go: what the leaders' tasks were reported as
+	outbound                 outboundOnce      // outbound_once.go: one card per hand-off the owner is asked about, none again once allowed
+	dtree                    directionTreeBook // direction_tree.go: the direction tree the apps were last told of
+	tview                    todoViewBook      // todo_view_push.go: what the apps were told each to-do is filed under
+	trevision                todoRevisionBook  // todo_revision.go: the pushed read's cheap validator
+	offers                   routeBook         // route.go: the directions offered for New chats
+	fleetUp                  atomic.Bool       // the fleet has been brought up since this process started (FleetUp): the pending cards are the real ones (lark_board.go)
+	kb                       kbState           // kb.go
+	inbox                    inboxBook         // inbox_book.go
+	board                    boardBook         // workspace_board.go: the workspace board
+	viewEvents               viewNotifications // views.go: only coalesced notifications; contents are stored first
+	conversationTopicEvents  conversationTopicNotifications
+	conversationTopicWorkers conversationTopicWorkerBook
+	conversationTopicJSON    conversationTopicJSONModel // nil: the configured knowledge model; tests may supply one
+	pages                    pagesRuntime               // pages_actions.go, pages_events.go: the pages' events, taps and turns (Dashboards)
+	viewMemo                 viewMemo                   // views.go: encoded cards for the feed snapshot, checked against the database
+	inlineFull               inlineFullBook             // views_inline.go: truncated replies whose full text was already scanned
 
 	devs                 Devices // the computers (devices.go); nil: no fleet
 	mcpWaitMu            sync.Mutex
@@ -537,6 +540,7 @@ func New(o Options) *Service {
 	s.models.secret = secretkey.NewWithFallback(o.SecretKey)
 	s.archiveRoutes()
 	s.conversationTagRoutes()
+	s.conversationTopicRoutes()
 	s.conversationDeleteRoutes()
 	s.logicalSwitchRoutes()
 	s.conversationBranchRoutes()
@@ -1425,6 +1429,7 @@ func (s *Service) turnEnded(ctx context.Context, r SessionRef, meeting bool) {
 		s.afterSettle(context.WithoutCancel(ctx), s.assistantTurnSettled, r.MachineID, r.SessionID)
 		// Session tree turn completion checks errors before marking done and records worktree diffs (session_tree_runtime.go).
 		s.afterSettle(context.WithoutCancel(ctx), s.sessionTreeTurnSettled, r.MachineID, r.SessionID)
+		s.afterSettle(context.WithoutCancel(ctx), s.conversationTopicsTurnSettled, r.MachineID, r.SessionID)
 		s.turnSettledHooks(context.WithoutCancel(ctx), r) // the modules' (the Inbox's Agents; seam_slots.go)
 		// What the turn said is tagged with its information categories (info_tag.go).
 		s.afterSettle(context.WithoutCancel(ctx), s.infoTagTurnSettled, r.MachineID, r.SessionID)

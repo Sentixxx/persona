@@ -1,0 +1,17 @@
+{
+  "needs_action": "待处理",
+  "handed_off": "已交出",
+  "resolved": "已了结",
+  "fresh": "已记录的事项已更新",
+  "stale": "有新内容待整理",
+  "incomplete": "本次回顾不完整",
+  "error": "上次整理失败",
+  "unknown": "回顾状态未知",
+  "unavailable": "会话议题回顾暂不可用",
+  "pending_delivery": "待送达",
+  "version_conflict": "编辑期间这份回顾已有更新。请读取最新版本后重试。",
+  "not_found": "这份会话回顾或议题已不可用。",
+  "invalid": "请检查议题内容后重试。",
+  "unverified_handoff": "转交仍在排队等待送达。请关联有效待办，或确认送达后再标为已交出。",
+  "too_many": "每段会话最多保留 30 条议题，其中包含用于防止误恢复的已删除记录。"
+}

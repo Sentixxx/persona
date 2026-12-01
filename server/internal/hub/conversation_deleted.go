@@ -110,7 +110,7 @@ func (h *Hub) conversationDeletedPush(m *Machine, id string) {
 
 func (h *Hub) deletedConversationEventLocked(kind string, raw []byte) bool {
 	switch kind {
-	case "assistant_feed", "assistant_view", "assistant_view_action", "assistant_view_block":
+	case "assistant_feed", "assistant_view", "assistant_view_action", "assistant_view_block", string(assistantwire.ConversationTopicsChanged):
 	default:
 		return false
 	}

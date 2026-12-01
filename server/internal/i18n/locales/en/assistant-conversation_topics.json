@@ -1,0 +1,17 @@
+{
+  "needs_action": "Needs action",
+  "handed_off": "Handed off",
+  "resolved": "Resolved",
+  "fresh": "Recorded topics are up to date",
+  "stale": "New content is waiting to be organized",
+  "incomplete": "This review is incomplete",
+  "error": "The last organization attempt failed",
+  "unknown": "Review status is unknown",
+  "unavailable": "Conversation Topics is unavailable",
+  "pending_delivery": "Waiting for delivery",
+  "version_conflict": "This review changed while you were editing it. Read the latest version and try again.",
+  "not_found": "This conversation review or topic is no longer available.",
+  "invalid": "Check the topic details and try again.",
+  "unverified_handoff": "A queued handoff is still waiting for delivery. Link a valid to-do or confirm delivery first.",
+  "too_many": "A conversation can have at most 30 topics, including deleted topics retained to prevent accidental restoration."
+}
