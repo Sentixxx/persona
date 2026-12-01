@@ -37,8 +37,16 @@ EVENTS = re.compile(r'[{}]|(?<![:.\w])(?:companion\s+)?(?:class|interface|object
 NAME = re.compile(r'\s*(`[^`]+`|\w+)')
 SPACE = re.compile(r'\s*')
 NEWLINE = re.compile(r'\n')
-KEEP = re.compile(r'^-(?:keep|keepnames)(?:,[\w,]+)?\s+(?:(?:public|final|abstract|!?@\S+)\s+)*(?:class|interface|enum)\s+'
-                  r'(.+?)(?:\s+(?:extends|implements)\s+(\S+))?\s*(?:\{.*)?$')
+KEEP = re.compile(
+    r'^-(?:keep|keepnames)((?:,\s*\w+)*)\s+(?:(?:public|final|abstract|!?@\S+)\s+)*(?:class|interface|enum)\s+'
+    r'(.+?)(?:\s+(?:extends|implements)\s+(\S+))?\s*(?:\{.*)?$'
+)
+
+
+def _is_where(text, i):
+    return (text[i] == 'w' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] in '_.`'))
+            and text.startswith('where', i)
+            and (i + 5 == len(text) or not (text[i + 5].isalnum() or text[i + 5] in '_`')))
 
 
 def header(code, start):
@@ -54,21 +62,26 @@ def header(code, start):
         i = name_match.end()
     if keyword == 'companion' and name is None:
         name = 'Companion'
-    supertypes, depth, colon = [], 0, None
+    supertypes, depth, colon, in_where = [], 0, None, False
     n = len(code)
     while i < n:
         ch = code[i]
-        if ch == '<' and depth == 0 and colon is None:
+        if ch == '<' and depth == 0 and colon is None and not in_where:
             i = matching(code, i, '<', '>') + 1
             continue
-        if ch == '(' and depth == 0 and colon is None:
+        if ch == '(' and depth == 0 and colon is None and not in_where:
             i = matching(code, i, '(', ')') + 1
             continue
         if ch in '([<':
             depth += 1
         elif ch in ')]>':
-            depth -= 1
-        elif depth == 0 and ch == ':' and colon is None:
+            if not (ch == '>' and i > start and code[i - 1] == '-'):
+                depth -= 1
+        elif depth == 0 and _is_where(code, i):
+            in_where = True
+            i += len('where')
+            continue
+        elif depth == 0 and ch == ':' and colon is None and not in_where:
             colon = i + 1
         elif depth == 0 and ch == '{':
             if colon is not None:
@@ -84,7 +97,7 @@ def header(code, start):
             while j > start and code[j] in ' \t\r':
                 j -= 1
             if not (rest.startswith((':', ',', 'where', '{')) or code[j] in ':,' or
-                    (colon is None and rest.startswith('constructor'))):
+                    (colon is None and not in_where and rest.startswith('constructor'))):
                 break
         i += 1
     if colon is not None:
@@ -95,18 +108,29 @@ def header(code, start):
 def split_supertypes(text):
     """Simple names of the supertypes in a declaration's `: A(), b.B<T>, C by d` list."""
     names, depth, part = [], 0, []
-    for ch in text + ',':
+
+    def add_part():
+        if not part:
+            return
+        words = re.sub(r'@\w+(\([^)]*\))?', ' ', ''.join(part)).split('(')[0].split('<')[0].split(' by ')[0].split()
+        if words and words[-1] != 'suspend':
+            names.append(words[-1].split('.')[-1])
+
+    for i, ch in enumerate(text):
         if ch in '(<[{':
             depth += 1
         elif ch in ')>]}':
-            depth -= 1
+            if not (ch == '>' and i > 0 and text[i - 1] == '-'):
+                depth -= 1
+        elif depth == 0 and _is_where(text, i):
+            break
         if ch == ',' and depth == 0:
-            words = re.sub(r'@\w+(\([^)]*\))?', ' ', ''.join(part)).split('(')[0].split('<')[0].split(' by ')[0].split()
-            if words:
-                names.append(words[-1].split('.')[-1])
-            part = []
+            add_part()
+            part.clear()
         else:
             part.append(ch)
+    if depth == 0:
+        add_part()
     return names
 
 
@@ -184,8 +208,11 @@ def keep_rules(root):
         for path in sorted(root.glob(pattern)):
             for line in path.read_text(encoding='utf-8').splitlines():
                 match = KEEP.match(line.split('#', 1)[0].strip())
-                if match:
-                    rules += [(name.strip(), match.group(2)) for name in match.group(1).split(',') if name.strip()]
+                if not match:
+                    continue
+                if 'allowobfuscation' in {mod.strip() for mod in match.group(1).split(',') if mod.strip()}:
+                    continue
+                rules += [(name.strip(), match.group(3)) for name in match.group(2).split(',') if name.strip()]
     return rules
 
 
@@ -199,16 +226,52 @@ def matches(pattern, name):
     return re.fullmatch(regex, name) is not None
 
 
+def _extends_throwable(outer, extends, classes, by_simple, thrown):
+    if outer not in classes:
+        return False
+    visited = set()
+    stack = [other for s in classes[outer][0] for other in by_simple.get(s, ()) if other != outer]
+    while stack:
+        cur = stack.pop()
+        if cur in visited:
+            continue
+        visited.add(cur)
+        for s in classes.get(cur, ([],))[0]:
+            for other in by_simple.get(s, ()):
+                if other not in visited and other != outer:
+                    stack.append(other)
+    if any(anc in thrown and matches(extends, anc) for anc in visited):
+        return True
+    platform = set()
+    for cur in visited | {outer}:
+        for s in classes.get(cur, ([],))[0]:
+            if s in by_simple:
+                continue
+            if s == 'RuntimeException':
+                platform |= {'RuntimeException', 'java.lang.RuntimeException', 'Exception', 'java.lang.Exception',
+                             'Throwable', 'java.lang.Throwable'}
+            elif s == 'Exception' or s.endswith('Exception'):
+                platform |= {s, 'Exception', 'java.lang.Exception', 'Throwable', 'java.lang.Throwable'}
+            elif s == 'Error' or s.endswith('Error'):
+                platform |= {s, 'Error', 'java.lang.Error', 'Throwable', 'java.lang.Throwable'}
+            elif s == 'Throwable':
+                platform |= {'Throwable', 'java.lang.Throwable'}
+    return any(matches(extends, root) for root in platform)
+
+
 def uncovered(classes, rules):
     """{nested Throwable: (its outer class, where)} whose outer class no rule keeps the name of."""
     thrown = throwables(classes)
+    by_simple = {}
+    for binary in classes:
+        by_simple.setdefault(re.split(r'[.$]', binary)[-1], []).append(binary)
     missing = {}
     for binary, (_, nested, where) in sorted(classes.items()):
         if not nested or binary not in thrown:
             continue
         outer = binary.rsplit('$', 1)[0]
         kept = any(matches(pattern, outer) and (extends is None or
-                                                (extends.split('.')[-1] in THROWABLE_ROOTS and outer in thrown))
+                                                _extends_throwable(outer, extends, classes, by_simple, thrown))
                    for pattern, extends in rules)
         if not kept:
             missing[binary] = (outer, where)

@@ -61,6 +61,29 @@ class DeclarationTest(unittest.TestCase):
                    'a.ErrorBody': (['Parcelable'], False, ''), 'a.Doc': ([], False, '')}
         self.assertEqual({'a.HubFailure', 'a.Client$Refused', 'a.Doc$Stop'}, throwables(classes))
 
+    def test_where_clauses_and_function_supertypes_keep_supertypes_and_body(self):
+        source = '''
+            package demo
+            object Outer {
+                open class BaseFailure : Exception()
+                class GenericFailure<T> : BaseFailure where T : Any, T : Comparable<T> {
+                    class Inner : Exception()
+                }
+                class HandlerFailure : () -> Result<Int>, Exception() {
+                    class Nested : Exception()
+                }
+            }
+        '''
+        found = {binary: (supertypes, nested) for binary, supertypes, nested, _ in declarations(source)}
+        self.assertEqual({
+            'demo.Outer': ([], False),
+            'demo.Outer$BaseFailure': (['Exception'], True),
+            'demo.Outer$GenericFailure': (['BaseFailure'], True),
+            'demo.Outer$GenericFailure$Inner': (['Exception'], True),
+            'demo.Outer$HandlerFailure': (['Exception'], True),
+            'demo.Outer$HandlerFailure$Nested': (['Exception'], True),
+        }, found)
+
 
 class RuleTest(unittest.TestCase):
     def test_wildcards_follow_proguard(self):
@@ -89,6 +112,29 @@ class RuleTest(unittest.TestCase):
         self.assertEqual({'a.Doc$Stop': ('a.Doc', 'Doc.kt:2')}, uncovered(classes, throwable_rule))
         self.assertEqual({}, uncovered(classes, throwable_rule + [('a.Doc', None)]))
         self.assertEqual({}, uncovered(classes, throwable_rule + [('a.**', None)]))
+
+    def test_allowobfuscation_does_not_count_as_keeping_names(self):
+        root = Path(tempfile.mkdtemp())
+        (root / 'android/app').mkdir(parents=True)
+        (root / RULES).write_text(
+            '-keep,allowobfuscation class a.Doc { *; }\n'
+            '-keep,allowshrinking,allowobfuscation class a.Other { *; }\n'
+            '-keep,allowshrinking class a.Kept { *; }\n'
+        )
+        self.assertEqual([('a.Kept', None)], keep_rules(root))
+
+    def test_extends_rule_for_repository_throwable_covers_matching_subclasses_only(self):
+        classes = {
+            'a.HubFailure': (['RuntimeException'], False, 'H.kt:1'),
+            'a.SubFailure': (['HubFailure'], False, 'S.kt:1'),
+            'a.SubFailure$Gap': (['SubFailure'], True, 'S.kt:2'),
+            'a.OtherFailure': (['Exception'], False, 'O.kt:1'),
+            'a.OtherFailure$Gap': (['OtherFailure'], True, 'O.kt:2'),
+        }
+        self.assertEqual(
+            {'a.OtherFailure$Gap': ('a.OtherFailure', 'O.kt:2')},
+            uncovered(classes, [('*', 'a.HubFailure')]),
+        )
 
 
 class MainTest(unittest.TestCase):
