@@ -358,7 +358,7 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 				}
 				progressNewer := !p.At.IsZero() && !resultAt.IsZero() && p.At.After(resultAt)
 				if p.Kind != upReportProgress || task.Last == "" || !resultReady || progressNewer {
-					reported(&task, p, lead, now)
+					reported(&task, p, lead, loc)
 				}
 			}
 		}
@@ -422,9 +422,9 @@ func snapshotTask(t Todo, st string, agents []proto.Session, now time.Time) prom
 
 // reported puts the agent's latest report p on task. A report newer than lead's plan says more than the plan's count:
 // it stands alone.
-func reported(task *prompts.SnapshotTask, p *TaskProgress, lead proto.Session, now time.Time) {
+func reported(task *prompts.SnapshotTask, p *TaskProgress, lead proto.Session, loc *time.Location) {
 	task.Reported = &prompts.SnapshotReport{Kind: p.Kind, Step: p.Step, Steps: p.Steps, Text: clip(oneLine(p.Text), 160),
-		Minutes: max(0, int(now.Sub(p.At).Minutes()))}
+		At: p.At.In(loc)}
 	if lead.Plan != nil && p.At.After(lead.Plan.At) {
 		task.Plan = nil
 	}

@@ -90,6 +90,8 @@ describe('antigravity transcript and tool mapping', () => {
       ['leading resource with literal context tags', label + '<persona-context><persona-context>inner</persona-context>outer</persona-context>' + user, user],
       ['leading resource with nested prose', label + '<persona-context>outer\n<persona-context>inner</persona-context>\n\nGenerated prose\n</persona-context>\n' + user, user],
       ['trailing resource', user + '\n\n' + label + context, user],
+      ['native text before resource', `<USER_REQUEST>\n${user}\n${label}${context}\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>`, user],
+      ['short export with a clipped trailing resource', `<USER_REQUEST>\n${user}\n${label}<persona-context>\nStart of snapshot\n<truncated 1800 bytes>\nEnd of snapshot\n</persona-context>\n</USER_REQUEST>`, user],
       ['trailing resource with literal context tags', user + '\n\n' + label + '<persona-context><persona-context>inner</persona-context>outer</persona-context>', user],
       ['trailing resource before user prose', user + '\n\n' + label + '<persona-context>generated</persona-context>\n\nMy example: <persona-context>user</persona-context>', user + '\n\nMy example:'],
       ['resources around user prose', user + '\n\n' + label + context + '\n\nkeep me\n\n' + label + context, user + '\n\nkeep me'],

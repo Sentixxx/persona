@@ -5,8 +5,8 @@
   - 在问用户、用户看过还没回的（用户问有什么要处理时带上；别替用户回答）：整理文档（mac-a，session_id=a9b8c7d6）；计划 2/2
 - 优先显示的开放任务详情（含个人待办；最近结束的对话任务也会列出；task_plan；问已有结果看这里，不够用 agent_read 读它的对话；要它新查、新做或改方向才用 agent_send）：
   - 修横屏崩溃（todo_1）：在做，mac-a session_id=e1f2a3b4：先复现；计划 3/5：Reproducing the crash in landscape
-  - 修横屏布局（todo_4）：在做，mac-a session_id=e1f2a3b4：先复现；计划 3/5：Reproducing the crash in landscape；它最近向你汇报（11 分钟前）：进度：在找视图
-  - 修竖屏（todo_2）：在做，mac-a session_id=e1f2a3b4：先复现；它最近向你汇报（2 分钟前）：进度，第 4/5 步：崩溃复现了，在改
+  - 修横屏布局（todo_4）：在做，mac-a session_id=e1f2a3b4：先复现；计划 3/5：Reproducing the crash in landscape；它最近向你汇报（2026-11-06 09:49:00）：进度：在找视图
+  - 修竖屏（todo_2）：在做，mac-a session_id=e1f2a3b4：先复现；它最近向你汇报（2026-11-06 09:58:00）：进度，第 4/5 步：崩溃复现了，在改
   - 没有计划（todo_3）：在做，mac-a session_id=c1：在看
 - iPhone：App 不在前台，phone_* 工具会先尝试在后台唤醒 App，失败就请用户打开 App；要手机确认的写操作可以带 queue_if_offline 先排队（phone_write_queue_list 查看）
 - 已安排的跟进：没有

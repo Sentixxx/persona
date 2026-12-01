@@ -331,12 +331,12 @@ type SnapshotOpenTodo struct {
 }
 
 // SnapshotReport is a supervised task's agent's latest report: its kind (progress, question, blocked, done), the step
-// of how many (0: not said), what it said in a line and how many minutes ago.
+// of how many (0: not said), what it said in a line, and when it was recorded in the user's zone.
 type SnapshotReport struct {
 	Kind        string
 	Step, Steps int
 	Text        string
-	Minutes     int
+	At          time.Time
 }
 
 // SnapshotWorkflow is a Claude Code workflow run still running in an agent's background (#2935): the agent's turn

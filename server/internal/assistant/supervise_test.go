@@ -698,12 +698,41 @@ func TestGoldenSupervise(t *testing.T) {
 		{ID: "todo_1", Title: "修登录崩溃", State: "已交付·待看", Health: "已交付·待看", DoneWhen: 2},
 		{ID: "todo_3", Title: "跑 UI 测试", State: "在做", Health: "卡住 35 分钟"},
 		{ID: "todo_4", Title: "迁移数据库", State: "在做", Health: "正常", DoneWhen: 1,
-			Reported: &prompts.SnapshotReport{Kind: "progress", Step: 3, Steps: 5, Text: "在跑迁移脚本", Minutes: 4}},
+			Reported: &prompts.SnapshotReport{Kind: "progress", Step: 3, Steps: 5, Text: "在跑迁移脚本", At: now.Add(-4 * time.Minute)}},
 		{ID: "todo_5", Title: "整理文档", State: "停着", Health: "正常", Reported: &prompts.SnapshotReport{Kind: "question", Text: "放 docs 还是 wiki？"}},
 		{ID: "todo_6", Title: "升级依赖", State: "被打断了", Health: "没人在做", Orphan: orphanError, Machine: "box", Session: "c3d4e5f6", Last: "API Error: 400 prompt is too long"},
 		{ID: "todo_7", Title: "清理旧分支", State: "停着", Orphan: orphanClosed},
 		{ID: "todo_8", Title: "跑回归", State: "停着", Orphan: orphanOffline},
 	}}))
+}
+
+func TestSnapshotReportTimeIsStable(t *testing.T) {
+	loc := time.FixedZone("test", 9*60*60)
+	at := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+	row := func(now, reportedAt time.Time) string {
+		t.Helper()
+		task := prompts.SnapshotTask{ID: "todo_1", Title: "Publish notes", State: "done"}
+		reported(&task, &TaskProgress{Kind: "done", Text: "Notes published", At: reportedAt}, proto.Session{}, now.Location())
+		snapshot := prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "test", Tasks: []prompts.SnapshotTask{task}})
+		for line := range strings.SplitSeq(snapshot, "\n") {
+			if strings.Contains(line, "todo_1") {
+				return line
+			}
+		}
+		t.Fatal("snapshot has no task row")
+		return ""
+	}
+	first := row(at.Add(50*time.Second).In(loc), at)
+	next := row(at.Add(70*time.Second).In(loc), at)
+	if first != next {
+		t.Errorf("the same report changed across a minute:\n%s\n%s", first, next)
+	}
+	if !strings.Contains(first, "2026-11-05 19:00:00") {
+		t.Errorf("task row lacks the report's time in the owner's zone: %s", first)
+	}
+	if later := row(at.Add(2*time.Minute).In(loc), at.Add(time.Minute)); first == later {
+		t.Errorf("the next report must change the row even with identical words: %s", later)
+	}
 }
 
 func TestStalledTimeExcludesParkedIntervals(t *testing.T) {

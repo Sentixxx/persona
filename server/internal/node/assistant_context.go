@@ -87,10 +87,11 @@ var rowIDs = map[string]func(row string) string{
 	"- 飞书未读会话":       rowLabel,
 }
 
-// rowTodoID is the id a task's row gives after its title: "（todo_1）：" or "（todo_1，链接 …）：".
-var rowTodoID = lazyre.New(`（(todo_[0-9A-Za-z_]+)(?:，链接 [^）]*)?）：`)
+// rowTodoID reads the task ID after its title. The source conversation can contain its own full-width parentheses.
+var rowTodoID = lazyre.New(`（(todo_[0-9A-Za-z_]+)(?:，链接 [^）\r\n]*)?(?:，来源对话：[^\r\n]*)?）：`)
 
 func rowTodo(row string) string {
+	row, _, _ = strings.Cut(row, "\n")
 	if m := rowTodoID.FindStringSubmatch(row); m != nil {
 		return m[1]
 	}

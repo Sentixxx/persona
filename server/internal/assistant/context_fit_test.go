@@ -258,7 +258,7 @@ func TestSnapshotSourcesClipFreeText(t *testing.T) {
 		t.Errorf("plan step kept %d characters: %q", runes(p.Current), p.Current)
 	}
 	var task prompts.SnapshotTask
-	reported(&task, &TaskProgress{Kind: "progress", Text: long, At: fitNow}, proto.Session{}, fitNow)
+	reported(&task, &TaskProgress{Kind: "progress", Text: long, At: fitNow}, proto.Session{}, fitNow.Location())
 	if runes(task.Reported.Text) > 161 || strings.Contains(task.Reported.Text, "\n") {
 		t.Errorf("report kept %d characters: %q", runes(task.Reported.Text), task.Reported.Text)
 	}

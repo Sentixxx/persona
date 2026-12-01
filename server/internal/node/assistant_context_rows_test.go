@@ -198,7 +198,7 @@ func tasksOf(rows ...string) string { return strings.Join(append([]string{tasksH
 
 const (
 	rowLogin  = "  - 修登录（todo_1）：在做，server session_id=aaaaaaaa：在跑测试"
-	rowDocs   = "  - 写文档（todo_2，链接 http://hub.example.com/todos?id=todo_2）：停着：等评审"
+	rowDocs   = "  - 写文档（todo_2，链接 http://hub.example.com/todos?id=todo_2，来源对话：「发布（准备（第一轮））：文档」（agy-origin），链接 http://hub.example.com/s/server/agy-origin）：停着：等评审"
 	rowDeploy = "  - 部署：灰度（先 10%）（todo_3）：做完了（用户还没看）"
 )
 
@@ -387,9 +387,10 @@ func TestContextDeltaSendsWholeSections(t *testing.T) {
 	now := "- 现在：2026-11-01 周日 15:04（Asia/Shanghai）"
 	kb := "- 知识库（kb_get 看详情）：\n  重点项目（知识库 projects/）：\n  - 登录改版 [P1 相关高] 在灰度（projects/login）\n  - 文档站 [P2 相关中] 在写（projects/docs）"
 	following := "- 在跟的事（2 件）：\n  - 「合同」；在哪：邮件；等谁：法务；下一步：催；再看：11-02 10:00\n  - 「报销」；在哪：没写；等谁：没写；下一步：没写；再看：没定时间"
+	withoutID := "  - 没有编号的一行：在做\n    参见另一项（todo_4）：等回复"
 	for name, c := range map[string]struct{ before, after string }{
 		"two rows with one id":              {tasksOf(rowLogin, rowDocs, rowDeploy, rowLogin+"（重复）"), tasksOf(rowLogin+"！", rowDocs, rowDeploy, rowLogin+"（重复）")},
-		"a row without an id":               {tasksOf(rowLogin, rowDocs, "  - 没有编号的一行：在做"), tasksOf(rowLogin+"！", rowDocs, "  - 没有编号的一行：在做")},
+		"a row without an id":               {tasksOf(rowLogin, rowDocs, withoutID), tasksOf(rowLogin+"！", rowDocs, withoutID)},
 		"the knowledge digest":              {kb, strings.Replace(kb, "在灰度", "全量了", 1)},
 		"inbox follow-ups":                  {following, strings.Replace(following, "下一步：催", "下一步：等回信", 1)},
 		"every row and the heading changed": {"- Agents：需要你 1 个，完成未看 1 个，工作中 1 个\n  - 需要你：修登录\n  - 完成未看：写文档", "- Agents：需要你 2 个，完成未看 2 个，工作中 2 个\n  - 需要你：修登录；查日志\n  - 完成未看：写文档；跑回归"},
@@ -434,8 +435,10 @@ func TestSnapshotRowIDs(t *testing.T) {
 		Done: []prompts.SnapshotAgent{agent("查日志", "eeeeeeee")}, Muted: []prompts.SnapshotAgent{agent("清分支", "ffffffff")},
 		Working: []prompts.SnapshotAgent{agent("升级依赖", "11111111")},
 		Tasks: []prompts.SnapshotTask{
-			{ID: "todo_0123456789abcdef", Title: "调研：登录（iOS）；方案", State: "在做", Link: "http://hub.example.com/todos?id=todo_0123456789abcdef", Last: "读完了（todo_ffff）：在写"},
-			{ID: "todo_2", Title: "写文档", State: "停着", Health: "正常", Machine: "server", Session: "bbbbbbbb"},
+			{ID: "todo_0123456789abcdef", Title: "调研：登录（iOS）；方案", State: "在做", Link: "http://hub.example.com/todos?id=todo_0123456789abcdef", Last: "读完了（todo_ffff）：在写",
+				OriginID: "agy-source", OriginTitle: "发布（准备（第一轮））：评审", OriginLink: "http://hub.example.com/s/server/agy-source", SupervisedElsewhere: true},
+			{ID: "todo_2", Title: "写文档", State: "停着", Health: "正常", Machine: "server", Session: "bbbbbbbb",
+				OriginID: "agy-offline", OriginTitle: "文档（草稿）"},
 		},
 		OpenTodosLoaded: true, OpenTodosTotal: 2,
 		Chats:            &prompts.SnapshotChats{AtMe: []prompts.SnapshotChat{{Name: "示例群", Unread: 2, Preview: "看下：这个"}}, Other: []prompts.SnapshotChat{{Name: "闲聊群", Unread: 1}}},
