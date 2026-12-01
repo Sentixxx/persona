@@ -2108,7 +2108,7 @@ state in `AppModel.readiness`, `AssistantReadinessModel`), using the same presen
 
 ## Welcome screen and post-pairing checklist (#4195, onboarding M2)
 
-- Welcome (`WelcomeView`) shows no commands: the main button is Scan to connect hub (Mac: Paste pairing link), followed by where to find the code (the screen after installing the hub, or Settings › Devices › Connect a new device on a connected device);
+- Welcome (`WelcomeView`) shows no commands: the main button is Scan to connect hub (Mac: Paste pairing link), followed by where to find the code (the screen after installing the hub, or Devices › Connect a new device in Settings on a connected device — under Advanced › Devices & Pairing on Apple, or Advanced on Web);
   No hub yet? opens the public page from build configuration `publish.getting_started_url` (Info.plist `PersonaGettingStartedURL`, hidden if absent), alongside Try it first and Other ways.
   Manual entry, SSH tunnels and command-line instructions appear only under Other ways in `PairView`. Expired or used codes (401 `invalid_token`) say "This code expired or was already used; generate another", with Scan again on iPhone; externally opened pairing links behave the same (`AppModel.showPairing`).
   On iPhone, **Choose from Photos** uses the system `PhotosPicker` without full-library access, even when `DataScannerViewController` is unsupported or unavailable. Vision accepts exactly one QR and feeds the same `PairConfirmation` path as the camera; unreadable, zero-code and multiple-code photos get localized errors without changing pairing state.
@@ -2118,7 +2118,7 @@ state in `AppModel.readiness`, `AssistantReadinessModel`), using the same presen
 
 ## Connect a new device (#3077)
 
-"Connect a new device" at the top of Settings › Devices follows the web (#2731, `docs/web/web.md` ("Settings")): request a one-time temporary pairing code from the hub (`POST /api/v1/auth/pair-codes`, with `{"web": the hub address}`,
+"Connect a new device" at the top of Settings › Advanced › Devices & Pairing › Devices follows the web (#2731, `docs/web/web.md` ("Settings")): request a one-time temporary pairing code from the hub (`POST /api/v1/auth/pair-codes`, with `{"web": the hub address}`,
 `docs/protocol/protocol.md` ("Temporary pairing")), so the new device does not need `personad hub pair` run on the hub machine. The card (`Views/Settings/ConnectDeviceView.swift`, logic in `ConnectDeviceModel`) has two modes:
 
 - Persona App: pairing QR code (hub-generated `qr.rows`, `QRCodeView`), the temporary code itself (selectable), "Copy pairing link" (paste to pair Mac and Android).
@@ -2130,7 +2130,7 @@ Screenshots: `-openDevices YES -openConnectDevice YES` (`web`: open the Browser 
 
 ## Primary device for phone calls (#12019)
 
-Settings › Devices has a **Primary Device** row below the device list, for someone who uses Persona on more than one phone or tablet
+Settings › Advanced › Devices & Pairing › Devices has a **Primary Device** row below the device list, for someone who uses Persona on more than one phone or tablet
 (`DevicesView`, `PhonePrimaryChoices`). Audience: everyday owners with an iPhone and an iPad on one Apple ID; the plain-language
 footer says what the choice does and what "Automatic" means. The hub's rule is in `docs/apple/phone-tools.md`.
 
