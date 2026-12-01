@@ -96,18 +96,21 @@ func (s *Service) changeUrgentRules(ctx context.Context, action string, raw json
 		}
 		old := urgentRuleText(set.Rules[at], language)
 		if action == "update" {
-			return &ownChange{cardText: func(l i18n.Lang) string {
-				return i18n.T(l, "assistant-urgent_call.rule_update", i18n.Args{"old": old, "text": v.Text})
-			}, apply: func(ctx context.Context) (string, error) {
-				return s.editUrgentRules(ctx, func(rules []urgentRule) ([]urgentRule, error) {
-					i := slices.IndexFunc(rules, func(r urgentRule) bool { return r.ID == v.ID })
-					if i < 0 {
-						return nil, fmt.Errorf("rule %s is gone", v.ID)
-					}
-					rules[i].Text = v.Text
-					return rules, nil
-				}, fmt.Sprintf("Rule %s now says: %s", v.ID, v.Text))
-			}}, nil
+			return &ownChange{
+				preview:        &settingChangePreview{before: old, after: v.Text},
+				proposalDigest: settingProposalDigest(urgentRulesSettingKey, action, old, v.Text),
+				cardText: func(l i18n.Lang) string {
+					return i18n.T(l, "assistant-urgent_call.rule_update", i18n.Args{"old": old, "text": v.Text})
+				}, apply: func(ctx context.Context) (string, error) {
+					return s.editUrgentRules(ctx, func(rules []urgentRule) ([]urgentRule, error) {
+						i := slices.IndexFunc(rules, func(r urgentRule) bool { return r.ID == v.ID })
+						if i < 0 {
+							return nil, fmt.Errorf("rule %s is gone", v.ID)
+						}
+						rules[i].Text = v.Text
+						return rules, nil
+					}, fmt.Sprintf("Rule %s now says: %s", v.ID, v.Text))
+				}}, nil
 		}
 		return &ownChange{cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-urgent_call.rule_remove", i18n.Args{"text": old})

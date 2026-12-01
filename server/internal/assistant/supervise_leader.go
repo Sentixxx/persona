@@ -462,9 +462,14 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 	// The approval compares the whole list the card was raised against with the current one, not the card's text
 	// (#11392): the card clips both lists to 120 characters, three ids and a bit, so with four or more leaders the
 	// owner's pin or unpin after them left the text as it was, and approving wrote the card's list over it.
-	return &ownChange{applyChecksProposal: true, cardText: func(l i18n.Lang) string {
-		return i18n.T(l, "assistant-settings_tool.change_leaders", i18n.Args{"before": shown(l, before), "after": shown(l, list)})
-	},
+	beforeLines, afterLines := strings.Join(before, "\n"), strings.Join(list, "\n")
+	return &ownChange{
+		applyChecksProposal: true,
+		preview:             &settingChangePreview{before: beforeLines, after: afterLines},
+		proposalDigest:      settingProposalDigest("assistant.leaders", "set", beforeLines, afterLines),
+		cardText: func(l i18n.Lang) string {
+			return i18n.T(l, "assistant-settings_tool.change_leaders", i18n.Args{"before": shown(l, before), "after": shown(l, list)})
+		},
 		apply: func(ctx context.Context) (string, error) {
 			if _, err := s.leaderList(ctx, s.settings(ctx), in); err != nil {
 				return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)

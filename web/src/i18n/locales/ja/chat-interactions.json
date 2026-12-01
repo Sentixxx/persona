@@ -152,5 +152,11 @@
   "secret_handoff_note": "Persona とアシスタントは値を見ません。",
   "secret_handoff_always_scope": "常に許可：{scope}。",
   "secret_handoff_card_only": "チャットのカードで承認してください。",
-  "show_card": "リクエスト全体を表示"
+  "show_card": "リクエスト全体を表示",
+  "field_before": "変更前",
+  "field_after": "変更後",
+  "show_full_change": "変更前後の全文を表示",
+  "hide_full_change": "変更前後の全文を隠す",
+  "empty_value": "（空）",
+  "diff_truncated": "長文のためプレビューは一部省略されていますが、承認時は全文を確認します。"
 }

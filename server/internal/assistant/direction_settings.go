@@ -107,29 +107,7 @@ func directionPromptEdit(before string, raw json.RawMessage) (string, error) {
 // directionPromptChanged returns the changed text with nearby context, so a late edit remains visible after the
 // card's display clip instead of showing the same unchanged prefix on both sides. Inputs are valid UTF-8.
 func directionPromptChanged(before, after string) (string, string) {
-	b, a := []rune(before), []rune(after)
-	prefix := 0
-	for prefix < len(b) && prefix < len(a) && b[prefix] == a[prefix] {
-		prefix++
-	}
-	suffix := 0
-	for suffix < len(b)-prefix && suffix < len(a)-prefix && b[len(b)-1-suffix] == a[len(a)-1-suffix] {
-		suffix++
-	}
-	const contextRunes = 40
-	start := max(0, prefix-contextRunes)
-	beforeEnd, afterEnd := min(len(b), len(b)-suffix+contextRunes), min(len(a), len(a)-suffix+contextRunes)
-	beforeText, afterText := string(b[start:beforeEnd]), string(a[start:afterEnd])
-	if start > 0 {
-		beforeText, afterText = "…"+beforeText, "…"+afterText
-	}
-	if beforeEnd < len(b) {
-		beforeText += "…"
-	}
-	if afterEnd < len(a) {
-		afterText += "…"
-	}
-	return beforeText, afterText
+	return changedExcerpt(before, after)
 }
 
 // setDirectionPromptSetting prepares a card against the exact notes_at read. Approval applies that same computed edit,
@@ -155,6 +133,8 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 	shownBefore, shownAfter := directionPromptChanged(before, after)
 	return &ownChange{
 		applyChecksProposal: true,
+		preview:             &settingChangePreview{before: before, after: after},
+		proposalDigest:      settingProposalDigest(key, "set", before, after),
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_direction_prompt", i18n.Args{
 				"name": name, "before": clipped(l, shownBefore), "after": clipped(l, shownAfter),

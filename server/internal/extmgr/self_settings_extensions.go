@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // An extension's settings in persona_settings (#2385): extension.<id> for every extension the user can configure that has
@@ -274,7 +276,23 @@ func (h *Manager) setExtensionSettings(id, title string, v json.RawMessage) (*se
 	if len(lines) == 0 {
 		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
 	}
-	return &selfChange{summary: strings.Join(lines, "\n"),
+	patchedBefore := map[string]json.RawMessage{}
+	patchedAfter := map[string]json.RawMessage{}
+	for k := range patch {
+		if v, ok := before[k]; ok {
+			patchedBefore[k] = v
+		}
+		if v, ok := next[k]; ok {
+			patchedAfter[k] = v
+		}
+	}
+	beforeRaw, _ := json.Marshal(patchedBefore)
+	afterRaw, _ := json.Marshal(patchedAfter)
+	preview := h.extensionChangePreview(l, fields, before, next)
+	return &selfChange{
+		summary:        strings.Join(lines, "\n"),
+		preview:        preview,
+		proposalDigest: settingProposalDigest(extensionSettingPrefix+id, "set", string(beforeRaw), string(afterRaw)),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
 			reg := h.extensions.reg
 			p := reg.Snapshot(id)
@@ -338,6 +356,10 @@ func settingsError(err error) error {
 // settingChanges are the card's lines, a field each in the form's order: its title, before → after; with the
 // sentence the form asks before such a switch is turned on (x-confirm) when this turns it on.
 func (h *Manager) settingChanges(l i18n.Lang, fields []extension.Field, before, after map[string]json.RawMessage, group string) []string {
+	return h.settingChangesMasked(l, fields, before, after, group, false)
+}
+
+func (h *Manager) settingChangesMasked(l i18n.Lang, fields []extension.Field, before, after map[string]json.RawMessage, group string, masked bool) []string {
 	var lines []string
 	for _, f := range fields {
 		was, now := before[f.Name], after[f.Name]
@@ -351,19 +373,99 @@ func (h *Manager) settingChanges(l i18n.Lang, fields []extension.Field, before, 
 		if group != "" {
 			label = group + " · " + label
 		}
+		fieldMasked := masked || proto.SecretKey(f.Name)
 		if f.Type == "object" {
 			b, a := map[string]json.RawMessage{}, map[string]json.RawMessage{}
 			_ = json.Unmarshal(was, &b)
 			_ = json.Unmarshal(now, &a)
-			lines = append(lines, h.settingChanges(l, f.Fields, b, a, label)...)
+			lines = append(lines, h.settingChangesMasked(l, f.Fields, b, a, label, fieldMasked)...)
 			continue
 		}
-		lines = append(lines, changeSummary(l, label, h.fieldValueText(l, f, was), h.fieldValueText(l, f, now)))
+		if fieldMasked {
+			lines = append(lines, changeSummary(l, label, proto.Redacted, proto.Redacted))
+		} else {
+			lines = append(lines, changeSummary(l, label, h.fieldValueText(l, f, was), h.fieldValueText(l, f, now)))
+		}
 		if f.Confirm != "" && turnsOn(f, was, now) {
 			lines = append(lines, f.Confirm)
 		}
 	}
 	return lines
+}
+
+// extensionChangePreview builds a redacted, non-secret before/after JSON preview of changed extension fields.
+// If every changed field is secret-named, the preview is marked redacted with empty before/after.
+func (h *Manager) extensionChangePreview(l i18n.Lang, fields []extension.Field, before, after map[string]json.RawMessage) *settingPreview {
+	beforeObj, afterObj := map[string]any{}, map[string]any{}
+	var notes []string
+	var hasVisible, hasSecret bool
+	var collect func(fields []extension.Field, b, a map[string]json.RawMessage, prefix string, masked bool)
+	collect = func(fields []extension.Field, b, a map[string]json.RawMessage, prefix string, masked bool) {
+		for _, f := range fields {
+			was, now := b[f.Name], a[f.Name]
+			if sameValue(was, now) {
+				continue
+			}
+			path := f.Name
+			if prefix != "" {
+				path = prefix + "." + f.Name
+			}
+			fieldMasked := masked || proto.SecretKey(f.Name)
+			if f.Type == "object" {
+				bSub, aSub := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+				_ = json.Unmarshal(was, &bSub)
+				_ = json.Unmarshal(now, &aSub)
+				collect(f.Fields, bSub, aSub, path, fieldMasked)
+				continue
+			}
+			if f.Confirm != "" && turnsOn(f, was, now) {
+				notes = append(notes, f.Confirm)
+			}
+			if fieldMasked {
+				hasSecret = true
+				continue
+			}
+			hasVisible = true
+			beforeObj[path] = h.fieldValueText(l, f, was)
+			afterObj[path] = h.fieldValueText(l, f, now)
+		}
+	}
+	collect(fields, before, after, "", false)
+	if !hasVisible {
+		if hasSecret {
+			return &settingPreview{redacted: true}
+		}
+		return nil
+	}
+	hasLongText := false
+	for k, bv := range beforeObj {
+		bs, _ := bv.(string)
+		as, _ := afterObj[k].(string)
+		if strings.Contains(bs, "\n") || strings.Contains(as, "\n") || utf8.RuneCountInString(bs) > 80 || utf8.RuneCountInString(as) > 80 {
+			hasLongText = true
+			break
+		}
+	}
+	if !hasLongText {
+		return nil
+	}
+	// If a single string field changed, show its plain text directly so line-level diffs compare prose cleanly.
+	if len(beforeObj) == 1 && !hasSecret {
+		for k, bv := range beforeObj {
+			if bs, okB := bv.(string); okB {
+				if as, okA := afterObj[k].(string); okA {
+					return &settingPreview{before: bs, after: as, note: strings.Join(notes, "\n")}
+				}
+			}
+		}
+	}
+	bJSON, _ := json.MarshalIndent(beforeObj, "", "  ")
+	aJSON, _ := json.MarshalIndent(afterObj, "", "  ")
+	return &settingPreview{
+		before: string(bJSON),
+		after:  string(aJSON),
+		note:   strings.Join(notes, "\n"),
+	}
 }
 
 // turnsOn: a switch going on, or a machine added to a list of them.

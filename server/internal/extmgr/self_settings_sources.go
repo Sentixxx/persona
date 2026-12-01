@@ -89,7 +89,10 @@ func (h *Manager) setExtensionTriageRules(id, title string, v json.RawMessage) (
 	if text == before {
 		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
 	}
-	return &selfChange{summary: changeSummary(l, title, before, text),
+	return &selfChange{
+		summary:        changeSummary(l, title, before, text),
+		preview:        &settingPreview{before: before, after: text},
+		proposalDigest: settingProposalDigest("inbox.rules."+id, "set", before, text),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
 			reg := h.extensions.reg
 			p := reg.Snapshot(id)

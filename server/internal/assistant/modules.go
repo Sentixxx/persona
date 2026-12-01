@@ -382,15 +382,21 @@ func (s *Service) moduleSettingSet(key, cardKey, applied string) func(ctx contex
 		if s.store() == nil {
 			return nil, errors.New("no database on this hub")
 		}
-		change := &ownChange{cardText: func(l i18n.Lang) string {
-			return i18n.T(l, "assistant-settings_tool."+cardKey, i18n.Args{"before": m.Describe(before), "after": m.Describe(after)})
-		}, apply: func(ctx context.Context) (string, error) {
-			if _, err := s.updateSettings(ctx, func(v *Settings) error { return moduleStore(v, key, next) }); err != nil {
-				return "", err
-			}
-			s.settingsChanged(ctx)
-			return applied, nil
-		}}
+		change := &ownChange{
+			preview: &settingChangePreview{
+				before: redactJSONForPreview(before),
+				after:  redactJSONForPreview(after),
+			},
+			proposalDigest: settingProposalDigest(key, "set", string(beforeRaw), string(afterRaw)),
+			cardText: func(l i18n.Lang) string {
+				return i18n.T(l, "assistant-settings_tool."+cardKey, i18n.Args{"before": m.Describe(before), "after": m.Describe(after)})
+			}, apply: func(ctx context.Context) (string, error) {
+				if _, err := s.updateSettings(ctx, func(v *Settings) error { return moduleStore(v, key, next) }); err != nil {
+					return "", err
+				}
+				s.settingsChanged(ctx)
+				return applied, nil
+			}}
 		if reversibleSettingAutoApproved(key) {
 			change.reversible = &reversibleSetting{
 				before: beforeRaw,

@@ -158,5 +158,11 @@
   "secret_handoff_note": "Persona and the assistant never see the values.",
   "secret_handoff_always_scope": "Always allow {scope}.",
   "secret_handoff_card_only": "Approve it on its card in the chat.",
-  "show_card": "Show the whole request"
+  "show_card": "Show the whole request",
+  "field_before": "Before",
+  "field_after": "After",
+  "show_full_change": "Show full before & after",
+  "hide_full_change": "Hide full before & after",
+  "empty_value": "(empty)",
+  "diff_truncated": "Preview shortened for size; the full text is still checked when approved."
 }

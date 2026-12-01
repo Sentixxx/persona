@@ -1072,7 +1072,13 @@ func (s *Service) setAdmission(ctx context.Context, v json.RawMessage) (*ownChan
 		return &ownChange{summary: "assistant.admission did not change"}, nil
 	}
 	hubMachine := s.settings(ctx).MachineID
-	return &ownChange{cardText: func(l i18n.Lang) string { return admissionChangeCard(l, was, in, hubMachine) },
+	return &ownChange{
+		preview: &settingChangePreview{
+			before: redactJSONForPreview(before),
+			after:  redactJSONForPreview(after),
+		},
+		proposalDigest: settingProposalDigest(admissionSettingsKey, "set", string(before), string(after)),
+		cardText:       func(l i18n.Lang) string { return admissionChangeCard(l, was, in, hubMachine) },
 		apply: func(ctx context.Context) (string, error) {
 			if err := s.putSetting(ctx, admissionSettingsKey, &in); err != nil {
 				return "", err

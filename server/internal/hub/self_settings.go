@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -115,7 +116,24 @@ func (h *Hub) toolPersonaSettings(ctx context.Context, from string, m *Machine, 
 	if change.apply == nil {
 		return change.summary, nil // nothing to change
 	}
-	shown, _ := json.Marshal(map[string]string{"setting": s.title, "action": a.Action})
+	sensitive := proto.SecretKey(s.key)
+	for _, f := range change.fields {
+		if f.Secret {
+			sensitive = true
+			break
+		}
+	}
+	payload := map[string]any{"setting": s.title, "key": s.key, "action": a.Action}
+	if sensitive {
+		payload["redacted"] = true
+	} else if len(bytes.TrimSpace(a.Value)) > 0 {
+		if redacted := proto.RedactArgs(a.Value); redacted != "" {
+			payload["value"] = json.RawMessage(redacted)
+		}
+	} else if a.Action == "remove" && strings.TrimSpace(a.ID) != "" {
+		payload["id"] = a.ID
+	}
+	shown, _ := json.Marshal(payload)
 	ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: m.cfg.ID, SessionID: sessionID, Kind: proto.IxPermission,
 		ToolName: "persona_settings", Summary: change.summary, ToolInput: shown, Fields: change.fields, SessionTitle: "Persona",
 		DecisionClass: proto.SettingDecisionClass(s.key, a.Action, len(change.fields) > 0),

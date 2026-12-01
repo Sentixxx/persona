@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // ownerBuiltinWrite is the closed set of built-in writes owner_action_prepare
@@ -22,6 +24,7 @@ func ownerBuiltinWrite(tool string) bool {
 
 type ownerBuiltinPreparation struct {
 	display           string
+	digest            string
 	revision          *int64
 	modelProfileWrite bool
 	profileAfter      map[string]ModelProfile
@@ -110,7 +113,19 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 		if change == nil || change.apply == nil {
 			return ownerBuiltinPreparation{}, errors.New("the built-in setting has nothing to change; no batch item was created")
 		}
-		return ownerBuiltinPreparation{display: change.card(s.lang(ctx)), revision: change.revision,
+		proposal := change.card(s.lang(ctx))
+		digest := change.effectiveDigest(a.Key, a.Action, proposal)
+		display := proposal
+		if isSensitiveSettingKey(a.Key) || (change.preview != nil && change.preview.redacted) {
+			title := setting.Title
+			if setting.cardTitle != nil {
+				title = setting.cardTitle(s.lang(ctx))
+			} else if k, ok := settingTitles[setting.Key]; ok {
+				title = i18n.T(s.lang(ctx), "assistant-settings_tool."+k)
+			}
+			display = redactSensitiveSummary(title, a.Action)
+		}
+		return ownerBuiltinPreparation{display: display, digest: digest, revision: change.revision,
 			modelProfileWrite: change.modelProfileWrite, profileAfter: change.profileAfter}, nil
 	}
 
@@ -146,8 +161,11 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 	return ownerBuiltinPreparation{display: approval.display, revision: &approval.revision, clearsProfiles: tool == "model_profile_clear"}, nil
 }
 
-func ownerChangeMatches(change *ownChange, display string, item ownerActionItem) bool {
+func ownerChangeMatches(change *ownChange, display, digest string, item ownerActionItem) bool {
 	if item.Display == "" || display != item.Display {
+		return false
+	}
+	if item.DisplayDigest != "" && digest != item.DisplayDigest {
 		return false
 	}
 	return item.Revision == nil || change.revision != nil && *change.revision == *item.Revision

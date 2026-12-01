@@ -1,13 +1,17 @@
 package extmgr
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -91,9 +95,142 @@ type selfSetting struct {
 
 // selfChange is a change waiting for the phone: what the card says, what it asks for, and how it is made.
 type selfChange struct {
-	summary string
-	fields  []proto.Field
-	apply   func(ctx context.Context, values map[string]string) (string, error)
+	summary        string
+	fields         []proto.Field
+	preview        *settingPreview
+	proposalDigest string
+	apply          func(ctx context.Context, values map[string]string) (string, error)
+}
+
+type settingPreview struct {
+	before   string
+	after    string
+	note     string
+	redacted bool
+}
+
+const maxSettingPreviewBytes = 64 * 1024
+
+func settingProposalDigest(key, action, before, after string) string {
+	h := sha256.New()
+	write := func(s string) {
+		fmt.Fprintf(h, "%d:%s\n", len(s), s)
+	}
+	write(key)
+	write(action)
+	write(before)
+	write(after)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (c *selfChange) effectiveDigest(key, action, summary string) string {
+	if c == nil {
+		return ""
+	}
+	if c.proposalDigest != "" {
+		return c.proposalDigest
+	}
+	if c.preview != nil {
+		return settingProposalDigest(key, action, c.preview.before, c.preview.after)
+	}
+	return settingProposalDigest(key, action, summary, "")
+}
+
+func hasSecretField(fields []proto.Field) bool {
+	for _, f := range fields {
+		if f.Secret {
+			return true
+		}
+	}
+	return false
+}
+
+func isSensitiveSettingKey(key string) bool {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return false
+	}
+	if key == "mail.accounts" {
+		return true
+	}
+	if proto.SecretKey(key) {
+		return true
+	}
+	for _, seg := range strings.FieldsFunc(key, func(r rune) bool { return r == '.' || r == '/' || r == ':' }) {
+		if proto.SecretKey(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func changedExcerpt(before, after string) (string, string) {
+	if before == "" || after == "" {
+		return before, after
+	}
+	b, a := []rune(before), []rune(after)
+	if len(b) <= 120 && len(a) <= 120 {
+		return before, after
+	}
+	prefix := 0
+	for prefix < len(b) && prefix < len(a) && b[prefix] == a[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(b)-prefix && suffix < len(a)-prefix && b[len(b)-1-suffix] == a[len(a)-1-suffix] {
+		suffix++
+	}
+	const contextRunes = 40
+	start := max(0, prefix-contextRunes)
+	beforeEnd, afterEnd := min(len(b), len(b)-suffix+contextRunes), min(len(a), len(a)-suffix+contextRunes)
+	beforeText, afterText := string(b[start:beforeEnd]), string(a[start:afterEnd])
+	if start > 0 {
+		beforeText, afterText = "…"+beforeText, "…"+afterText
+	}
+	if beforeEnd < len(b) {
+		beforeText += "…"
+	}
+	if afterEnd < len(a) {
+		afterText += "…"
+	}
+	return beforeText, afterText
+}
+
+func clipPreviewBytes(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end], true
+}
+
+func settingCardToolInput(key, title, action string, value json.RawMessage, preview *settingPreview, sensitive bool) json.RawMessage {
+	if sensitive {
+		shown, _ := json.Marshal(map[string]any{"setting": title, "key": key, "action": action, "redacted": true})
+		return shown
+	}
+	payload := map[string]any{"setting": title, "key": key, "action": action}
+	if preview != nil {
+		before, cutBefore := clipPreviewBytes(preview.before, maxSettingPreviewBytes)
+		after, cutAfter := clipPreviewBytes(preview.after, maxSettingPreviewBytes)
+		payload["before"] = before
+		payload["after"] = after
+		if note := strings.TrimSpace(preview.note); note != "" {
+			payload["note"] = note
+		}
+		if cutBefore || cutAfter {
+			payload["truncated"] = true
+		}
+	} else if len(bytes.TrimSpace(value)) > 0 {
+		if redacted := proto.RedactArgs(value); redacted != "" {
+			payload["value"] = json.RawMessage(redacted)
+		}
+	}
+	shown, _ := json.Marshal(payload)
+	return shown
 }
 
 func (s selfSetting) actions() []string {
@@ -132,7 +269,8 @@ func clipped(l i18n.Lang, s string) string {
 
 // changeSummary is the card's "change title: before → after" (in Chinese).
 func changeSummary(l i18n.Lang, title, before, after string) string {
-	return ss(l, "change", i18n.Args{"title": title, "before": clipped(l, before), "after": clipped(l, after)})
+	shownBefore, shownAfter := changedExcerpt(before, after)
+	return ss(l, "change", i18n.Args{"title": title, "before": clipped(l, shownBefore), "after": clipped(l, shownAfter)})
 }
 
 func (h *Manager) settingText(ctx context.Context, key, fallback string) string {
@@ -185,7 +323,10 @@ func (h *Manager) textSetting(ctx context.Context, v json.RawMessage, title stri
 	if h.store == nil {
 		return nil, errors.New("no database on this manager")
 	}
-	return &selfChange{summary: changeSummary(l, title, before, text),
+	return &selfChange{
+		summary:        changeSummary(l, title, before, text),
+		preview:        &settingPreview{before: before, after: text},
+		proposalDigest: settingProposalDigest(key, "set", before, text),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
 			if err := h.store.PutSetting(ctx, key, text); err != nil {
 				return "", err
@@ -365,12 +506,14 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 	if change.apply == nil {
 		return change.summary, nil // nothing to change
 	}
-	shown, _ := json.Marshal(map[string]string{"setting": s.title, "action": a.Action})
+	sensitive := isSensitiveSettingKey(s.key) || hasSecretField(change.fields) || (change.preview != nil && change.preview.redacted)
+	shown := settingCardToolInput(s.key, s.title, a.Action, a.Value, change.preview, sensitive)
 	ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: machineID, SessionID: sessionID, Kind: proto.IxPermission,
 		ToolName: "persona_settings", Summary: change.summary, ToolInput: shown, Fields: change.fields, SessionTitle: "Persona",
 		DecisionClass: proto.SettingDecisionClass(s.key, a.Action, len(change.fields) > 0),
 		CreatedAt:     time.Now().UTC(), ExpiresAt: time.Now().Add(15 * time.Minute).UTC()}
 	proposal := change.summary
+	expectedDigest := change.effectiveDigest(s.key, a.Action, proposal)
 	outcome, err := h.waitPrepared(ctx, ix, approval.Operation{
 		Replacement: machineID + "\x00" + sessionID + "\x00setting\x00" + s.key,
 		Denied:      "The user declined the change: nothing changed.",
@@ -411,7 +554,8 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 			if err != nil {
 				return "", err
 			}
-			if fresh == nil || fresh.apply == nil || fresh.summary != proposal {
+			if fresh == nil || fresh.apply == nil || fresh.summary != proposal ||
+				fresh.effectiveDigest(s.key, a.Action, fresh.summary) != expectedDigest {
 				return "", fmt.Errorf("%s changed since the card was shown; nothing saved: get it again (%w)", s.key, approval.ErrStale)
 			}
 			for _, f := range fresh.fields {

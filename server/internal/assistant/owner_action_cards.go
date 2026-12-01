@@ -182,6 +182,7 @@ func (s *Service) toolOwnerActionPrepare(ctx context.Context, machine, self stri
 				return "", err
 			}
 			draft.Display = prepared.display
+			draft.DisplayDigest = prepared.digest
 			if prepared.revision != nil {
 				expected := *prepared.revision
 				draft.Revision = &expected

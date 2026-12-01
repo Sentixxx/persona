@@ -83,6 +83,7 @@ type ownerActionItem struct {
 	Fingerprint   string     `json:"fingerprint"`
 	State         string     `json:"state"`
 	Display       string     `json:"display,omitempty"`
+	DisplayDigest string     `json:"display_digest,omitempty"`
 	Revision      *int64     `json:"revision,omitempty"`
 	Outcome       string     `json:"outcome,omitempty"`
 	DecisionEvent string     `json:"decision_event,omitempty"`
@@ -100,10 +101,11 @@ type ownerActionDecision struct {
 }
 
 type ownerActionDraft struct {
-	Tool     string
-	Input    json.RawMessage
-	Display  string
-	Revision *int64
+	Tool          string
+	Input         json.RawMessage
+	Display       string
+	DisplayDigest string
+	Revision      *int64
 }
 
 // ownerReplyProof contains only facts established independently by an
@@ -297,13 +299,14 @@ func (book *ownerActionBook) createPersistent(ctx context.Context, machine, sess
 			revision = &value
 		}
 		batch.Items = append(batch.Items, ownerActionItem{
-			ID:          "oai_" + randomHex(12),
-			Tool:        draft.Tool,
-			Canonical:   string(canonical),
-			Fingerprint: fingerprint,
-			State:       ownerActionPending,
-			Display:     draft.Display,
-			Revision:    revision,
+			ID:            "oai_" + randomHex(12),
+			Tool:          draft.Tool,
+			Canonical:     string(canonical),
+			Fingerprint:   fingerprint,
+			State:         ownerActionPending,
+			Display:       draft.Display,
+			DisplayDigest: draft.DisplayDigest,
+			Revision:      revision,
 		})
 	}
 	for attempt := 0; attempt < ownerActionCASRetries; attempt++ {
