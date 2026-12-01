@@ -67,16 +67,16 @@ func TestFeishuDMCardDecoratesOnlyOwnerDM(t *testing.T) {
 	w.h.opts.Hub = stub
 
 	card := botcard.NewCard("PR Update", botcard.Blue, "PR Update").
-		Markdown("See [打开会话](https://hub.example.test/persona/c1) and [GitHub](https://github.com/nwverse/persona) and [Admin](https://hub.example.test/admin).").
+		Markdown("See [Todo](https://hub.example.test/todos/t1) and [GitHub](https://github.com/nwverse/persona) and [Admin](https://hub.example.test/admin).").
 		Buttons(
-			botcard.PageBtn("打开会话", "https://hub.example.test/persona/c1"),
+			botcard.PageBtn("Open conversation", "https://hub.example.test/persona/c1"),
 			botcard.LinkBtn("External", "https://example.org/docs"),
 			botcard.Overflow(map[string]any{"a": "nop"},
-				botcard.MenuItem{Label: "Todo", URL: "https://hub.example.test/todos/t1", PC: botcard.SidebarURL("https://hub.example.test/todos/t1")},
+				botcard.MenuItem{Label: "Dismiss", Value: map[string]any{"choice": "dismiss"}},
 			),
 		)
 
-	// 1. Owner private DM post attaches #token=jv_... to Persona Web URLs (including SidebarURL & markdown), leaving external/admin untouched.
+	// The owner DM gets tokens on Persona Web buttons and Markdown links.
 	beforeDM := w.api.total()
 	res := w.feishu(t, assistantwire.FeishuPost, map[string]any{"card": card.JSON()})
 	dmMsgID, _ := res["message_id"].(string)
@@ -91,8 +91,8 @@ func TestFeishuDMCardDecoratesOnlyOwnerDM(t *testing.T) {
 	if !strings.Contains(dmCalls, wantSidebarInner) {
 		t.Fatalf("DM card missing view token inside SidebarURL: %s", dmCalls)
 	}
-	if !strings.Contains(dmCalls, "https://hub.example.test/todos/t1#token=jv_deadbeef0123456789") {
-		t.Fatalf("DM card missing view token on overflow multi_url: %s", dmCalls)
+	if !strings.Contains(dmCalls, "[Todo](https://hub.example.test/todos/t1#token=jv_deadbeef0123456789)") {
+		t.Fatalf("DM card missing view token on Markdown link: %s", dmCalls)
 	}
 	if strings.Contains(dmCalls, "github.com/nwverse/persona#token=") || strings.Contains(dmCalls, "example.org/docs#token=") {
 		t.Fatalf("external link must not receive view token: %s", dmCalls)
@@ -122,6 +122,26 @@ func TestFeishuDMCardDecoratesOnlyOwnerDM(t *testing.T) {
 	_ = w.feishu(t, assistantwire.FeishuUpdateCard, map[string]any{"message_id": "om_unknown_chat", "card": card.JSON()})
 	if updated := w.api.since(beforeUpdateUnknown); strings.Contains(updated, "jv_deadbeef") {
 		t.Fatalf("updated unknown-chat card leaked view token: %s", updated)
+	}
+}
+
+func TestRewriteCardNodeLinksLegacyMultiURL(t *testing.T) {
+	const link = "https://hub.example.test/todos/t1"
+	const token = "jv_legacy"
+	base := &url.URL{Scheme: "https", Host: "hub.example.test"}
+
+	// An option from a legacy raw card, before Overflow became callback-only.
+	links := map[string]any{"url": link, "pc_url": botcard.SidebarURL(link)}
+	option := map[string]any{"multi_url": links}
+	if !rewriteCardNodeLinks(option, base, func() string { return token }) {
+		t.Fatal("legacy multi_url was not rewritten")
+	}
+	want := link + "#token=" + token
+	if got := links["url"]; got != want {
+		t.Errorf("legacy multi_url url = %q, want %q", got, want)
+	}
+	if got, want := links["pc_url"], botcard.SidebarURL(want); got != want {
+		t.Errorf("legacy multi_url pc_url = %q, want %q", got, want)
 	}
 }
 
