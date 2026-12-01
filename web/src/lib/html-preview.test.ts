@@ -31,6 +31,10 @@ describe("HTML preview policy", () => {
 
   it("counts references to files beside the page", () => {
     expect(relativeRefs(`<img src="a.png"><link href='style.css'><a href="https://x.dev">x</a><img src="data:image/png;base64,AA"><a href="#top">t</a><script src=//cdn/x.js></script>`)).toBe(2);
+    expect(relativeRefs(`<style>@import "theme.css"; @import url("dark.css"); body{background:url('bg.png')}</style>`)).toBe(3);
+    expect(relativeRefs(`<div style="background-image: url(hero.png)"></div><video poster="cover.jpg" src="https://cdn.example.com/v.mp4"></video>`)).toBe(2);
+    expect(relativeRefs(`<a href="/about">about</a><img src="/logo.png">`)).toBe(0);
+    expect(relativeRefs(`<img src="my photo.png">`)).toBe(1);
   });
 });
 

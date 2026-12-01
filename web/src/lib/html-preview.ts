@@ -34,12 +34,29 @@ export function previewDocument(html: string, p: PreviewPolicy): string {
   return html.slice(0, m[0].length) + inject + html.slice(m[0].length);
 }
 
+const CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)/gi;
+
+function relativeCssUrls(css: string): number {
+  let n = 0;
+  for (const m of css.matchAll(CSS_URL)) {
+    if (isRelativeRef(m[1] ?? m[2] ?? m[3] ?? "")) n++;
+  }
+  return n;
+}
+
 /** How many references the page makes to files beside it (they cannot load in the frame, which has no address). */
 export function relativeRefs(html: string): number {
   let n = 0;
-  for (const m of html.matchAll(/\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/gi)) {
-    const url = m[1];
-    if (!/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(url)) n++;
+  for (const m of html.matchAll(/\s(?:src|href|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^"'\s>]+))/gi)) {
+    if (isRelativeRef(m[1] ?? m[2] ?? m[3] ?? "")) n++;
+  }
+  for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    const css = m[1];
+    n += cssImports(css).filter(isRelativeRef).length;
+    n += relativeCssUrls(css.replace(/@import\b[^;]*;?/gi, ""));
+  }
+  for (const m of html.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    n += relativeCssUrls(m[1] ?? m[2] ?? "");
   }
   return n;
 }

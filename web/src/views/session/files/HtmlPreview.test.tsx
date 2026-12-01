@@ -129,4 +129,15 @@ describe("HtmlPreview sibling files", () => {
     expect(host.textContent).toContain(t("session-files-htmlpreview.loaded", { count: 1 }));
     expect(host.textContent).not.toContain(t("session-files-htmlpreview.missing", { count: 1 }));
   });
+
+  it("inlines a <style> @import sibling when the page has no src or href attributes", async () => {
+    const css = "body { background: rgb(1, 2, 3) }";
+    const ok = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => ({ ok: true, blob: async () => ({ size: css.length, text: async () => css }) }) as unknown as Response);
+    vi.stubGlobal("fetch", ok);
+    render({ html: '<html><head><style>@import "theme.css";</style></head><body>hi</body></html>' });
+    await flush();
+    expect(ok).toHaveBeenCalledTimes(1);
+    expect(String(ok.mock.calls[0]?.[0])).toContain(encodeURIComponent("/w/theme.css"));
+    expect(frame()?.getAttribute("srcdoc")).toContain("background: rgb(1, 2, 3)");
+  });
 });
