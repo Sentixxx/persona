@@ -67,7 +67,12 @@ func TestCodexDaemonPaneJoinsAndSendsThroughTheProtocol(t *testing.T) {
 		t.Fatalf("before joining: %q %q", route, note)
 	}
 	n.joinCodexPanes(context.Background())
-	waitFor(t, "joined", func() bool { route, _ := n.codexRoute(remoteRaw); return route == codexRouteAppServer })
+	// A join marks the thread joined before its thread/resume goes out, so approvals sent during the resume are taken:
+	// the route alone can say app_server before the app-server has the call (#19483).
+	waitFor(t, "joined, its thread/resume at the app-server", func() bool {
+		route, _ := n.codexRoute(remoteRaw)
+		return route == codexRouteAppServer && f.count("thread/resume") > 0
+	})
 	resume := f.sent("thread/resume")
 	if len(resume) != 1 || resume[0]["threadId"] != remoteRaw {
 		t.Fatalf("resume %v", resume)
