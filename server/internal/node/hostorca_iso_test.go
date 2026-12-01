@@ -7,14 +7,16 @@ package node
 //	PERSONA_ORCA_ISO_SERVER=<Orca server install> go test -tags orcaiso -run OrcaIsolated ./internal/node/ -v
 //
 // PERSONA_ORCA_ISO_SERVER is an Orca server install: the directory holding orcad/orcad-server.js and
-// runtimes/node-*/bin/node (Orca 1.4.277 checked). Each test starts its own headless Orca server with a temporary HOME,
-// profile and loopback port, and drives Persona's own Orca host and client against it: a terminal opened for a start,
-// a program started in it, text typed and keys pressed, the terminal closed; a pane split and the new one closed, a tab
-// renamed, a tab closed whole, the worktree renamed; a worktree made and removed. Nothing reaches the user's Orca: the
-// client is pinned to the temporary runtime's metadata, nothing is written unless that metadata, the runtime that
-// answers and the process it names are the temporary ones, the process scan keeps only processes with the temporary
-// HOME, and at the end only processes with that HOME are stopped, each by PID after checking its environment, never by
-// name. docs/operations/testing.md, "Isolated Orca runtime (#17058)".
+// runtimes/node-*/bin/node (Orca 1.4.277 and 1.4.284 checked). Each test starts its own headless Orca server with a
+// temporary HOME, profile and loopback port, and drives Persona's own Orca host and client against it: a terminal opened
+// for a start, a program started in it, text typed and keys pressed, the terminal closed; a pane split and the new one
+// closed, a tab renamed, a tab closed whole, the worktree renamed; a worktree made and removed; an agy in a terminal
+// found with its conversation and a message for that conversation sent to it (when agy is installed). Nothing reaches
+// the user's Orca or agy: the client is pinned to the temporary runtime's metadata, nothing is written unless that
+// metadata, the runtime that answers and the process it names are the temporary ones, the process scan keeps only
+// processes with the temporary HOME (agy's data directory is under it), and at the end only processes with that HOME
+// are stopped, each by PID after checking its environment, never by name. docs/operations/testing.md, "Isolated Orca
+// runtime (#17058)".
 
 import (
 	"bytes"
@@ -36,6 +38,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/orcart"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // orcaIso is one isolated Orca server: its temporary root (HOME is root/home), the metadata the client is pinned to,
@@ -461,6 +465,224 @@ func TestOrcaIsolatedWorktreeCreateRemove(t *testing.T) {
 	}
 	if out := o.git(t, o.repo, "branch", "--list", "iso-wt"); !strings.Contains(out, "iso-wt") {
 		t.Fatalf("the branch was not kept: %q", out)
+	}
+}
+
+// isoAgyConversation is the conversation the agy test holds open: a placeholder, not one agy made.
+const isoAgyConversation = "5d0c4f3e-8a2b-4c1d-9e7f-6a5b4c3d2e1f"
+
+// node is a node whose only engine is the isolated Orca and whose home, so its Antigravity data directory, is the
+// temporary HOME, beside a stand-in for the Antigravity companion that lists the sessions given (it has no peer: a call
+// that reached it would fail).
+func (o *orcaIso) node(t *testing.T, companion ...proto.Session) *Node {
+	t.Helper()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	n, _ := testNode(t)
+	n.home, n.dir, n.bin = o.home, filepath.Join(o.root, "persona"), "/tmp/persona-test/personad"
+	if err := os.MkdirAll(n.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.hosts = host.NewRegistry(o.h)
+	n.eng.name = proto.EngineOrca
+	n.panes, n.panePIDs, n.modes, n.driving = map[string]string{}, map[string]panePID{}, map[string]sessionModes{}, map[string]bool{}
+	n.files, n.metas, n.bgScans = map[string]*transcript.File{}, map[string]quickMeta{}, map[string]*bgScan{}
+	n.runtimes = newRuntimeRegistry()
+	c := n.runtimes.add(nil)
+	c.ready, c.hello.Runtime = true, agyAgent
+	n.runtimes.setSessions(c, companion)
+	return n
+}
+
+// isoAgyRows are the agy sessions the node lists, as "session@pane (title)".
+func isoAgyRows(t *testing.T, n *Node) []string {
+	t.Helper()
+	var rows []string
+	for _, s := range listSessions(t, n) {
+		if s.Agent == agyAgent {
+			rows = append(rows, s.SessionID+"@"+s.PaneID+" ("+s.Title+")")
+		}
+	}
+	return rows
+}
+
+// An Antigravity CLI (agy) in an Orca terminal on Linux (#16531). The real agy starts fresh in the temporary HOME: it
+// is signed out, so it stops at its sign-in screen (nothing signs in, no model is called), and it holds the
+// conversation's presence/<conversation>.lock the way an agy with a conversation open does (an exclusive flock on a
+// file it keeps open; here the shell that starts it takes the lock and agy inherits it). The node's Orca host lists the
+// terminal as an agy pane, reads the conversation from the lock through /proc, merges the companion's
+// agy-<conversation> row into the pane's, and a call that drives that row goes to the pane instead of being refused as
+// agy_in_terminal; once the terminal closes the lock is free and the companion has the conversation again. A signed-out
+// agy takes no message, so the message goes to a stand-in Persona sees as agy (`exec -a agy cat`, holding the same
+// lock) in a second terminal: it is typed there and shows on the screen, and the send is confirmed once the
+// conversation records it, as agy records a message it took. Skipped when agy is not installed (PERSONA_ORCA_ISO_AGY
+// names it, else PATH).
+func TestOrcaIsolatedAgy(t *testing.T) {
+	agy := os.Getenv("PERSONA_ORCA_ISO_AGY")
+	if agy == "" {
+		agy, _ = exec.LookPath(agyAgent)
+	}
+	if agy == "" {
+		t.Skip("agy is not installed: put it on PATH or name it in PERSONA_ORCA_ISO_AGY")
+	}
+	if _, err := exec.LookPath("flock"); err != nil {
+		t.Skip("flock(1) is not installed")
+	}
+	o := startOrcaIso(t)
+	ctx := isoCtx(t)
+	conv, row := isoAgyConversation, agyAgent+"-"+isoAgyConversation
+	data := filepath.Join(o.home, ".gemini", "antigravity-cli")
+	lock := filepath.Join(data, "presence", conv+".lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := agyTestFile(t, data, conv, `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>\nFix the auth bug\n</USER_REQUEST>"}`+"\n")
+	n := o.node(t, proto.Session{SessionID: row, Agent: agyAgent, Cwd: o.repo, Status: proto.StatusIdle, Title: "Isolated agy task"})
+	holding := func(program string) string {
+		return "( exec 9>" + shellQuote(lock) + " && flock -x 9 && exec " + program + " )"
+	}
+	agyIn := func(pane host.PaneRef) []int {
+		staleScan(o.h)
+		pids, err := o.h.PaneProcesses(isoCtx(t), pane)
+		if err != nil {
+			t.Logf("the process scan: %v", err)
+		}
+		return pids
+	}
+
+	// The real agy.
+	created, err := o.h.CreateSlot(ctx, o.space, o.repo, "iso-agy")
+	if err != nil {
+		t.Fatalf("open a terminal for agy: %v", err)
+	}
+	pane, paneID := created.Pane, created.Pane.String()
+	o.inFront(t, pane, "cat", false) // the shell is up
+	// With its self-update off, so it never replaces the installed binary.
+	if err := o.h.Run(ctx, pane, holding("env AGY_CLI_DISABLE_AUTO_UPDATE=true "+shellQuote(agy))); err != nil {
+		t.Fatalf("start agy: %v", err)
+	}
+	waitWithin(t, 90*time.Second, "agy's first screen", func() bool {
+		s, err := o.h.Read(isoCtx(t), pane, host.ReadOpts{Source: "visible", Lines: 60})
+		return err == nil && strings.Contains(s, "Antigravity")
+	})
+	waitWithin(t, 20*time.Second, "agy in front in the terminal, by the process scan", func() bool { return len(agyIn(pane)) > 0 })
+	pids := agyIn(pane)
+	bin, err := filepath.EvalSymlinks(agy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range pids {
+		if exe, _ := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe")); exe != bin {
+			t.Fatalf("the scan took pid %d (%s) for the pane's agy, not the agy binary", pid, exe)
+		}
+	}
+	agents, err := o.h.Agents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(agents, func(a host.Agent) bool { return a.PaneID == paneID })
+	if i < 0 || agents[i].Agent != agyAgent {
+		t.Fatalf("Orca's agent panes %+v, want %s as agy", agents, paneID)
+	}
+	t.Logf("the pane as the Orca host lists it: agent %s, state %q, title %q (raw %q)", agents[i].Agent,
+		agents[i].AgentStatus, agents[i].Title, agents[i].RawTitle)
+	if term, err := o.h.terminal(ctx, pane.ID, true); err == nil {
+		var st json.RawMessage
+		err := o.c.Call(ctx, orcart.CallTimeout, "terminal.agentStatus", map[string]any{"terminal": term.Handle}, &st)
+		t.Logf("Orca's own reading: identity %q, terminal.agentStatus %s (%v)", term.AgentIdentity, st, err)
+	}
+	for _, pid := range pids {
+		if got := agyPresenceOf(pid); got != conv {
+			t.Fatalf("pid %d's open presence lock reads %q, want %s", pid, got, conv)
+		}
+	}
+	if st := agyPresenceLockState(lock); st != agyLockHeld {
+		t.Fatalf("the lock's state %v, want held (/proc/locks)", st)
+	}
+	paneRow := otherSession(host.Agent{Agent: agyAgent, PaneID: paneID})
+	if rows := isoAgyRows(t, n); len(rows) != 1 || !strings.HasPrefix(rows[0], paneRow+"@"+paneID+" (Isolated agy task)") {
+		t.Fatalf("agy rows %q, want the Orca pane's %s alone, titled as the companion titles it", rows, paneRow)
+	}
+	if id, a, held := n.agyOpenCall("session.send", row); !held || id != paneRow || a.PaneID != paneID {
+		t.Fatalf("a send to %s goes to %q (pane %q, held %v), want the Orca pane's row", row, id, a.PaneID, held)
+	}
+	// Signed out, agy shows a choice (its sign-in), which Orca (1.4.277 and later know agy) reads as waiting on the
+	// user: a message goes to the pane and is refused there as a dialog, with nothing typed, never as agy_in_terminal.
+	// An Orca that does not read it so would let the message in and its enter pick a sign-in: not sent then.
+	if agents[i].AgentStatus != proto.StatusBlocked {
+		t.Logf("Orca does not read agy's sign-in as waiting on the user (%q): no message sent to it", agents[i].AgentStatus)
+	} else {
+		const early = "persona-iso-agy-early"
+		if _, err := request(t, n, "session.send", map[string]any{"session_id": row, "text": early}); err == nil {
+			t.Fatalf("agy's sign-in took a message")
+		} else if code, data := refusalOf(t, err); code == codeAgyInTerminal || data["delivered"] != "none" {
+			t.Fatalf("a send while agy shows its sign-in = %v (%s, %v), want refused at the pane with nothing typed", err, code, data)
+		} else {
+			t.Logf("a send while agy shows its sign-in: refused as %s, delivered %v", code, data["delivered"])
+		}
+		if s, err := o.h.Read(ctx, pane, host.ReadOpts{Source: "visible", Lines: 60}); err != nil || strings.Contains(s, early) {
+			t.Fatalf("the refused message reached agy's screen (%v)", err)
+		}
+	}
+
+	// The terminal closes: agy exits with it, the lock is free, and the companion has the conversation again.
+	if err := o.h.Close(ctx, pane, created.SpaceID, created.SlotID); err != nil {
+		t.Fatalf("close agy's terminal: %v", err)
+	}
+	o.terminalGone(t, "agy's terminal closed", func(term orcart.Terminal) bool { return term.PaneKey() == pane.ID })
+	waitWithin(t, 20*time.Second, "the presence lock free", func() bool { return agyPresenceLockState(lock) == agyLockFree })
+	staleScan(o.h)
+	if err := n.refreshHosts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if id, _, held := n.agyOpenCall("session.send", row); held || id != "" {
+		t.Fatalf("with the terminal closed a send to %s goes to %q (held %v), want the companion", row, id, held)
+	}
+
+	// The message, to a stand-in agy holding the lock in a second terminal.
+	second, err := o.h.CreateSlot(ctx, o.space, o.repo, "iso-agy-send")
+	if err != nil {
+		t.Fatalf("open a second terminal: %v", err)
+	}
+	o.inFront(t, second.Pane, "cat", false)
+	if err := o.h.Run(ctx, second.Pane, holding("-a agy cat")); err != nil {
+		t.Fatalf("start the stand-in: %v", err)
+	}
+	waitWithin(t, 20*time.Second, "the stand-in in front, by the process scan", func() bool { return len(agyIn(second.Pane)) > 0 })
+	secondRow := otherSession(host.Agent{Agent: agyAgent, PaneID: second.Pane.String()})
+	if rows := isoAgyRows(t, n); len(rows) != 1 || !strings.HasPrefix(rows[0], secondRow+"@"+second.Pane.String()) {
+		t.Fatalf("agy rows %q, want the second terminal's %s alone", rows, secondRow)
+	}
+	const msg = "persona-iso-agy-message"
+	recorded := make(chan error, 1)
+	go func() { // plays agy: once the message is in its input, the conversation records it
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			if s, err := o.h.Read(context.Background(), second.Pane, host.ReadOpts{Source: "visible", Lines: 60}); err == nil && strings.Contains(s, msg) {
+				f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0o600)
+				if err == nil {
+					_, err = fmt.Fprintf(f, `{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":%q,"content":"<USER_REQUEST>\n%s\n</USER_REQUEST>"}`+"\n",
+						time.Now().UTC().Format(time.RFC3339Nano), msg)
+					if cerr := f.Close(); err == nil {
+						err = cerr
+					}
+				}
+				recorded <- err
+				return
+			}
+			time.Sleep(100 * time.Millisecond) // sleep-ok: polls the screen, bounded by the deadline
+		}
+		recorded <- errors.New("the message never showed on the screen")
+	}()
+	if res, err := request(t, n, "session.send", map[string]any{"session_id": row, "text": msg}); err != nil || res["ok"] != true {
+		t.Fatalf("send to %s while a terminal's agy has it open = %v, %v; want delivered to the terminal", row, res, err)
+	}
+	if err := <-recorded; err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the message was typed into the second terminal and the send confirmed")
+	if _, err := request(t, n, "session.interrupt", map[string]any{"session_id": row}); err != nil {
+		t.Fatalf("interrupt %s: %v", row, err)
 	}
 }
 

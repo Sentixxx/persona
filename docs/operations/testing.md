@@ -2060,6 +2060,16 @@ profile and loopback port, and drives Persona's own Orca host and client against
   open a second tab and close it whole, and rename the worktree.
 - **Worktree**: make a worktree through Orca (New worktree…), then remove it as an Agent's worktree is removed
   (`worktree.rm`, the branch kept).
+- **Antigravity CLI (#16531)**: start the installed `agy` in a terminal, fresh in the temporary HOME (signed out, so it
+  stops at its sign-in screen: nothing signs in, no model is called, its self-update is off), holding a conversation's
+  `presence/<conversation>.lock` as an agy with that conversation open does. Check that the process scan finds the
+  agy binary in front, the node reads the conversation from the lock (`/proc/<pid>/fd`, `/proc/locks`), the
+  companion's `agy-<conversation>` row merges into the pane's, a message for it goes to the pane (refused there as
+  `dialog_open` while Orca reads the sign-in as waiting on the user, nothing typed) instead of `agy_in_terminal`, and
+  closing the terminal frees the lock for the companion. A signed-out agy takes no message, so a stand-in Persona sees
+  as agy (`exec -a agy cat`, holding the same lock) gets one in a second terminal: it shows on the screen, and the
+  send is confirmed once the conversation records it. Skipped without `agy` (`PERSONA_ORCA_ISO_AGY`, else `PATH`) or
+  `flock`.
 - **Refusal**: metadata of another profile, a socket outside the temporary root, no local socket, or a process with
   another HOME is refused before anything is written (needs no server).
 

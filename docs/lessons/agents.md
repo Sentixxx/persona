@@ -1950,6 +1950,12 @@ a method is still routed without creating anything. The language server starts l
 HTTP` line appears only after an ACP call such as `session/list`, which still starts it when the call is refused.
 Waiting for the line after `initialize` alone timed out, so a probe has to make that call, as `nativeRequest` does.
 
+The TUI in such a `HOME` (agy 1.5.20, #16531) stops at its sign-in choice and opens no conversation, so it holds no
+`presence/<conversation>.lock` of its own; Orca reads that screen as a permission prompt. At launch it also starts a
+background self-update, which would replace the installed binary when a newer version exists: start it with
+`AGY_CLI_DISABLE_AUTO_UPDATE=true` (`1` is ignored). Never press Enter on the sign-in: the first choice starts Google
+OAuth and may open a text browser in the terminal.
+
 ## Another agy process can cancel a running turn's queued tool steps (#18233)
 
 With agy 1.5.19 every agy process start "resumes conversations interrupted by server restart", including one another
