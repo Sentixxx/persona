@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/tunnel"
 )
@@ -238,7 +240,10 @@ func (m *Machine) ping(ctx context.Context, peer *rpc.Peer) bool {
 	pctx, cancel := context.WithTimeout(ctx, min(20*time.Second, m.timings.checkEvery))
 	defer cancel()
 	answer := make(chan error, 1)
-	go func() { answer <- peer.Call(pctx, "ping", map[string]any{}, nil) }()
+	go func() {
+		_, err := buswire.Call(pctx, peer, devicewire.PingMethod, buswire.None{})
+		answer <- err
+	}()
 	select {
 	case err := <-answer:
 		var answered *rpc.Error // an old node without ping says "unknown method": it answered

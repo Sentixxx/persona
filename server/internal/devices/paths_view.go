@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -56,7 +58,7 @@ func (d *Devices) measureNodes(ctx context.Context) {
 		start := time.Now()
 		// Probe the connection whose activity and misses this round attributes the result to. m.call could wait for
 		// or select a replacement peer, mixing one connection's timeout with another's traffic.
-		err := peer.Call(cctx, "ping", map[string]any{}, nil)
+		_, err := buswire.Call(cctx, peer, devicewire.PingMethod, buswire.None{})
 		cancel()
 		m.logCall("ping", err, time.Since(start), 1)
 		m.mu.Lock()

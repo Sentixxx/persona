@@ -1441,12 +1441,8 @@
   },
   "literal-call": {
    "node.configure": 1,
-   "node.info": 2,
-   "ping": 2,
    "quota.query": 1,
    "relay": 2,
-   "session.watch": 2,
-   "sessions.list": 1,
    "stream.open": 1,
    "ui.page.event": 1,
    "ui.page.mount": 1,
