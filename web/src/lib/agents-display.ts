@@ -134,7 +134,7 @@ export function useHerdrTabName(): boolean {
   return useSyncExternalStore(subscribe, herdrTabName, herdrTabName);
 }
 
-/** How the Agents list orders its rows (#18750): `priority` the hub's rank (needs you, error, working, done, idle), then
+/** How the Agents list orders its rows (#18750): `priority` the hub's rank (error, needs you, done, working, idle), then
  *  the latest update, as the iPhone orders them, and what a browser that never chose shows (the hub keeping no choice);
  *  `updated` the latest update only; `structural` the stable order of computers, workspaces, tabs and panes (#11801). */
 export type AgentSort = "priority" | "updated" | "structural";

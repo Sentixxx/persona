@@ -16,19 +16,19 @@ const row = (id: string, view: AgentView): Session => ({
 });
 
 describe("the Agents list reads the manager's view on each row", () => {
-  const asks = row("meeting", { phase: "done", reason: { kind: "asks", question: "Does Tuesday work?" }, rank: 31 });
-  const error = row("calendar", { phase: "error", reason: { kind: "restart_interrupted", resumable: true }, rank: 10 });
-  const reviewing = row("notes", { phase: "needs_you", reason: { kind: "cards", n: 2, held: true }, rank: 1 });
-  const waiting = row("export", { phase: "needs_you", reason: { kind: "terminal_dialog" }, counted: true, rank: 0 });
+  const asks = row("meeting", { phase: "done", reason: { kind: "asks", question: "Does Tuesday work?" }, rank: 21 });
+  const error = row("calendar", { phase: "error", reason: { kind: "restart_interrupted", resumable: true }, rank: 0 });
+  const reviewing = row("notes", { phase: "needs_you", reason: { kind: "cards", n: 2, held: true }, rank: 11 });
+  const waiting = row("export", { phase: "needs_you", reason: { kind: "terminal_dialog" }, counted: true, rank: 10 });
 
   it("uses the supplied phase and rank even when the frozen host fields disagree", () => {
     expect(stateOf(error)).toBe("error");
     expect(viewOf(asks)).toBe(asks.view);
-    const working = row("sync", { phase: "working", rank: 20 });
+    const working = row("sync", { phase: "working", rank: 30 });
     const rows = [asks, working, reviewing, error, waiting];
-    expect(rows.slice().sort(byAttention)).toEqual([waiting, reviewing, error, working, asks]);
+    expect(rows.slice().sort(byAttention)).toEqual([error, waiting, reviewing, asks, working]);
     expect(buildAgentGroups(rows, [machine], "state").map(g => [g.state, g.sessions])).toEqual([
-      ["needs_you", [waiting, reviewing]], ["error", [error]], ["working", [working]], ["done", [asks]],
+      ["error", [error]], ["needs_you", [waiting, reviewing]], ["done", [asks]], ["working", [working]],
     ]);
   });
 
@@ -66,7 +66,7 @@ describe("the Agents list reads the manager's view on each row", () => {
   });
 
   it("keeps a cross-computer child's counted request visible where its manager put it", () => {
-    const parent = row("parent", { phase: "working", rank: 20 });
+    const parent = row("parent", { phase: "working", rank: 30 });
     const child = { ...waiting, machine_id: "second", is_subagent: true, folded_under: parent.session_id, folded_under_machine_id: parent.machine_id };
     const card: Interaction = { id: "question", kind: "question", machine_id: child.machine_id, session_id: child.session_id };
     for (const sessions of [[parent, child], [{ ...parent, view: undefined }, { ...child, view: undefined }]]) {

@@ -58,7 +58,7 @@ interface SortFixture {
 
 const FIXTURE_DIR = resolve(__dirname, "../../../spec/fixtures/sort");
 // These shared fixtures predate P5. Retained membership, folding and counts stay the
-// same. On Web the old completion sections are Done and Working precedes Done.
+// same. On Web the old completion sections are Done, which comes before Working (#19617).
 function loadFixture(rel: string): SortFixture[] {
   const { cases } = JSON.parse(readFileSync(resolve(FIXTURE_DIR, rel), "utf8")) as { cases: SortFixture[] };
   for (const fixture of cases) {
@@ -67,7 +67,7 @@ function loadFixture(rel: string): SortFixture[] {
       for (const group of groups) {
         if (group.id === "state/unread" || group.id === "state/just_finished") group.id = "state/done";
       }
-      const order = ["state/needs", "state/working", "state/done", "state/idle"];
+      const order = ["state/error", "state/needs", "state/done", "state/working", "state/idle"];
       groups.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
     }
     // A held, seen row keeps its section. Its rank now comes from its current

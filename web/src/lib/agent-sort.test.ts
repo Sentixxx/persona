@@ -166,8 +166,8 @@ describe("the hub's space order (#19150)", () => {
     // the hub's rule puts an unread space before a working one (the iPhone's); s4 came after its last read
     const hub = new Map([["machine-a/s2", 0], ["machine-a/s1", 1], ["machine-a/s3", 2]]);
     expect(names(priorityTrees(undefined, undefined, hub).machineTree(buildMachineTree(machines, all)))).toEqual(["未看", "工作", "空闲", "新的"]);
-    // without the hub's order the client's own ranking stands (working first by the hub's rank)
-    expect(names(priorityTrees().machineTree(buildMachineTree(machines, all)))[0]).toBe("工作");
+    // without the hub's order the client's own ranking stands (unread first by the hub's rank, #19617)
+    expect(names(priorityTrees().machineTree(buildMachineTree(machines, all)))[0]).toBe("未看");
     // a pinned space stays first whatever the hub's place for it
     const pinned = buildMachineTree(machines, all, { pins: { sessions: [], spaces: ["machine-a/空闲"] } });
     expect(names(priorityTrees(undefined, undefined, hub).machineTree(pinned))).toEqual(["空闲", "未看", "工作", "新的"]);

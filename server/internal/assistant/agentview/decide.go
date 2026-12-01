@@ -25,19 +25,19 @@ func (w View) Accept(v ViewVisitor) {
 }
 
 // The ranks, lower first (docs/protocol/agent-states.md "Rank"): each phase starts at a multiple of ten, in the order
-// needs you, error, working, done, idle, and its reasons take the places after it; a muted session in error, working
-// or done takes its phase's last place (mutedIn).
+// error, needs you, done, working, idle (#19617), and its reasons take the places after it; a muted session in error,
+// working or done takes its phase's last place (mutedIn).
 const (
-	rankNeedsYouCounted   = 0
-	rankNeedsYouUncounted = 1
-	rankError             = 10 // a model error, a refused start, an interrupted one, a usage limit nothing goes on after
-	rankErrorResuming     = 11 // a usage limit its CLI goes on after by itself
-	rankWorkingTurn       = 20
-	rankWorkingBackground = 21
-	rankWorkingWaiting    = 22
-	rankDoneUnseen        = 30 // not seen yet, asking the owner or not
-	rankDoneAsks          = 31 // seen, asking the owner
-	rankDoneJustFinished  = 32
+	rankError             = 0 // a model error, a refused start, an interrupted one, a usage limit nothing goes on after
+	rankErrorResuming     = 1 // a usage limit its CLI goes on after by itself
+	rankNeedsYouCounted   = 10
+	rankNeedsYouUncounted = 11
+	rankDoneUnseen        = 20 // not seen yet, asking the owner or not
+	rankDoneAsks          = 21 // seen, asking the owner
+	rankDoneJustFinished  = 22
+	rankWorkingTurn       = 30
+	rankWorkingBackground = 31
+	rankWorkingWaiting    = 32
 	rankIdleSeen          = 40
 	rankIdleHostUnknown   = 41
 	rankIdleNotRunning    = 42

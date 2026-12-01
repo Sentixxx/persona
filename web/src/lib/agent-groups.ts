@@ -235,6 +235,6 @@ export function buildAgentGroups(all: Session[], machines: Machine[], _grouping:
     group.sessions.sort((a, b) => viewOf(a).rank - viewOf(b).rank || compareSessions(a, b));
     if (held) group.heldSeen = group.sessions.filter((s) => isHeldSeen(s, mutes, held));
   }
-  const order: AgentPhase[] = ["needs_you", "error", "working", "done", "idle"];
+  const order: AgentPhase[] = ["error", "needs_you", "done", "working", "idle"];
   return order.flatMap((phase) => groups.get(phase) ?? []);
 }

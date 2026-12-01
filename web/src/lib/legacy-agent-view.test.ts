@@ -31,20 +31,20 @@ describe("legacy single-session views", () => {
   it("uses the supplied row before the session's turn and errors", () => {
     const s = { ...session, start_error: "Cannot start", pending_interactions: 3 };
     expect(inferAgentView(s, { cards: 0, counted: false })).toStrictEqual({
-      phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 1,
+      phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 11,
     });
     expect(inferAgentView(s, { cards: 2, counted: false })).toStrictEqual({
-      phase: "needs_you", reason: { kind: "cards", n: 2 }, rank: 1,
+      phase: "needs_you", reason: { kind: "cards", n: 2 }, rank: 11,
     });
     expect(inferAgentView(s, { cards: 1, counted: false, held: true }).reason).toEqual({ kind: "cards", n: 1, held: true });
   });
 
   it("infers waiting from the session alone and honors its badge exclusions", () => {
     const waiting = { ...session, status: "blocked" };
-    expect(inferAgentView(waiting)).toStrictEqual({ phase: "needs_you", reason: { kind: "terminal_dialog" }, counted: true, rank: 0 });
+    expect(inferAgentView(waiting)).toStrictEqual({ phase: "needs_you", reason: { kind: "terminal_dialog" }, counted: true, rank: 10 });
     expect(inferAgentView({ ...waiting, pending_interactions: 2 }).reason).toEqual({ kind: "cards", n: 2 });
     for (const excluded of [{ quiet: true }, { folded_under: "lead" }, { hidden_by_directory: true }, { assistant: true }]) {
-      expect(inferAgentView({ ...waiting, ...excluded })).toStrictEqual({ phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 1 });
+      expect(inferAgentView({ ...waiting, ...excluded })).toStrictEqual({ phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 11 });
     }
   });
 
@@ -62,15 +62,15 @@ it("keeps cross-computer folds on each computer's published list", () => {
   const card: Interaction = { machine_id: child.machine_id, session_id: child.session_id, id: "question", kind: "question" };
   const views = legacyAgentViews([session, child], [card]);
   expect(views.get(agentKey(session))?.phase).toBe("working");
-  expect(views.get(agentKey(child))).toStrictEqual({ phase: "needs_you", reason: { kind: "cards", n: 1 }, counted: true, rank: 0 });
+  expect(views.get(agentKey(child))).toStrictEqual({ phase: "needs_you", reason: { kind: "cards", n: 1 }, counted: true, rank: 10 });
 });
 
 it("counts a folded terminal dialog even when every card in its row is held", () => {
   const child: Session = { ...session, session_id: "child", folded_under: "parent", state: "needs_you" };
   const card: Interaction = { machine_id: session.machine_id, session_id: session.session_id, id: "question", kind: "question", delegating: true };
   const views = legacyAgentViews([session, child], [card]);
-  expect(views.get(agentKey(session))).toStrictEqual({ phase: "needs_you", reason: { kind: "cards", n: 1, held: true }, counted: true, rank: 0 });
-  expect(views.get(agentKey(child))).toStrictEqual({ phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 1 });
+  expect(views.get(agentKey(session))).toStrictEqual({ phase: "needs_you", reason: { kind: "cards", n: 1, held: true }, counted: true, rank: 10 });
+  expect(views.get(agentKey(child))).toStrictEqual({ phase: "needs_you", reason: { kind: "terminal_dialog" }, rank: 11 });
 });
 
 it("places muted errors and finished turns last within their phase and keeps the idle rank", () => {
@@ -80,5 +80,5 @@ it("places muted errors and finished turns last within their phase and keeps the
     { ...session, session_id: "offline", state: "offline" },
   ];
   const views = legacyAgentViews(sessions, [], () => true);
-  expect([...views.values()].map((v) => v.rank)).toEqual([19, 39, 42]);
+  expect([...views.values()].map((v) => v.rank)).toEqual([9, 29, 42]);
 });

@@ -73,7 +73,7 @@
                 "n": 3
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -112,7 +112,7 @@
                 "kind": "terminal_dialog"
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -211,7 +211,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           },
           {
@@ -222,7 +222,7 @@
                 "kind": "terminal_dialog"
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           },
           {
@@ -234,7 +234,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -344,7 +344,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -405,7 +405,7 @@
                 "kind": "cards",
                 "n": 1
               },
-              "rank": 1
+              "rank": 11
             }
           }
         ]
@@ -489,7 +489,7 @@
               "reason": {
                 "kind": "terminal_dialog"
               },
-              "rank": 1
+              "rank": 11
             }
           },
           {
@@ -499,7 +499,7 @@
               "reason": {
                 "kind": "terminal_dialog"
               },
-              "rank": 1
+              "rank": 11
             }
           },
           {
@@ -510,7 +510,7 @@
                 "kind": "terminal_dialog"
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           },
           {
@@ -520,7 +520,7 @@
               "reason": {
                 "kind": "terminal_dialog"
               },
-              "rank": 1
+              "rank": 11
             }
           },
           {
@@ -531,7 +531,7 @@
                 "kind": "terminal_dialog"
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -606,7 +606,7 @@
               "reason": {
                 "kind": "turn"
               },
-              "rank": 20
+              "rank": 30
             }
           },
           {
@@ -616,7 +616,7 @@
               "reason": {
                 "kind": "unseen"
               },
-              "rank": 30
+              "rank": 20
             }
           },
           {
@@ -627,7 +627,7 @@
                 "kind": "asks",
                 "unseen": true
               },
-              "rank": 30
+              "rank": 20
             }
           },
           {
@@ -713,7 +713,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           },
           {
@@ -724,7 +724,7 @@
                 "kind": "cards",
                 "n": 1
               },
-              "rank": 1
+              "rank": 11
             }
           }
         ]
@@ -804,7 +804,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           },
           {
@@ -815,7 +815,7 @@
                 "kind": "cards",
                 "n": 1
               },
-              "rank": 1
+              "rank": 11
             }
           }
         ]
@@ -895,7 +895,7 @@
                 "kind": "cards",
                 "n": 1
               },
-              "rank": 1
+              "rank": 11
             }
           },
           {
@@ -907,7 +907,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -986,7 +986,7 @@
                 "kind": "cards",
                 "n": 1
               },
-              "rank": 1
+              "rank": 11
             }
           },
           {
@@ -998,7 +998,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -1060,7 +1060,7 @@
                 "n": 1,
                 "held": true
               },
-              "rank": 1
+              "rank": 11
             }
           }
         ]
@@ -1131,7 +1131,7 @@
                 "n": 2
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -1199,7 +1199,7 @@
               "reason": {
                 "kind": "turn"
               },
-              "rank": 20
+              "rank": 30
             }
           }
         ]
@@ -1270,7 +1270,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -1331,7 +1331,7 @@
                 "n": 1
               },
               "counted": true,
-              "rank": 0
+              "rank": 10
             }
           }
         ]
@@ -1389,7 +1389,7 @@
                 "kind": "restart_interrupted",
                 "resumable": true
               },
-              "rank": 10
+              "rank": 0
             }
           },
           {
@@ -1399,7 +1399,7 @@
               "reason": {
                 "kind": "restart_interrupted"
               },
-              "rank": 10
+              "rank": 0
             }
           }
         ]
@@ -1514,7 +1514,7 @@
                 "kind": "asks",
                 "question": "Should I merge the PR now?"
               },
-              "rank": 31
+              "rank": 21
             }
           },
           {
@@ -1526,7 +1526,7 @@
                 "question": "Which port should the demo use?",
                 "unseen": true
               },
-              "rank": 30
+              "rank": 20
             }
           }
         ]
@@ -1616,7 +1616,7 @@
               "reason": {
                 "kind": "turn"
               },
-              "rank": 20
+              "rank": 30
             }
           },
           {
@@ -1626,7 +1626,7 @@
               "reason": {
                 "kind": "background"
               },
-              "rank": 21
+              "rank": 31
             }
           },
           {
@@ -1637,7 +1637,7 @@
                 "kind": "background",
                 "waiting": true
               },
-              "rank": 22
+              "rank": 32
             }
           },
           {
@@ -1647,7 +1647,7 @@
               "reason": {
                 "kind": "turn"
               },
-              "rank": 29
+              "rank": 39
             }
           }
         ]
@@ -1720,7 +1720,7 @@
               "reason": {
                 "kind": "unseen"
               },
-              "rank": 30
+              "rank": 20
             }
           },
           {
@@ -1730,7 +1730,7 @@
               "reason": {
                 "kind": "just_finished"
               },
-              "rank": 32
+              "rank": 22
             }
           },
           {
@@ -1848,7 +1848,7 @@
                 "kind": "model",
                 "code": "auth_failed"
               },
-              "rank": 10
+              "rank": 0
             }
           },
           {
@@ -1860,7 +1860,7 @@
                 "resets_at": "2026-11-10T13:00:00Z",
                 "resumes": true
               },
-              "rank": 11
+              "rank": 1
             }
           },
           {
@@ -1870,7 +1870,7 @@
               "reason": {
                 "kind": "usage_limit"
               },
-              "rank": 10
+              "rank": 0
             }
           },
           {
@@ -1884,7 +1884,7 @@
                   "where": "studio"
                 }
               },
-              "rank": 10
+              "rank": 0
             }
           },
           {

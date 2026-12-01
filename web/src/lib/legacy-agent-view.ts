@@ -14,7 +14,7 @@ interface WaitingRow {
 function waiting({ cards, counted, held }: WaitingRow): AgentView {
   const reason: AgentReason = cards > 0 ? { kind: "cards", n: cards } : { kind: "terminal_dialog" };
   if (reason.kind === "cards" && held) reason.held = true;
-  return counted ? { phase: "needs_you", reason, counted, rank: 0 } : { phase: "needs_you", reason, rank: 1 };
+  return counted ? { phase: "needs_you", reason, counted, rank: 10 } : { phase: "needs_you", reason, rank: 11 };
 }
 
 // The oldest hubs sent only status (spec/fixtures/sort/session_state.json).
@@ -34,42 +34,42 @@ function hostState(s: Session): string {
 function turnView(s: Session, state: string): AgentView {
   if (state === "needs_you") return waiting({ cards: 0, counted: false });
   if (state === "working") {
-    if (!s.background_working) return { phase: "working", reason: { kind: "turn" }, rank: 20 };
-    if (s.background_waiting) return { phase: "working", reason: { kind: "background", waiting: true }, rank: 22 };
-    return { phase: "working", reason: { kind: "background" }, rank: 21 };
+    if (!s.background_working) return { phase: "working", reason: { kind: "turn" }, rank: 30 };
+    if (s.background_waiting) return { phase: "working", reason: { kind: "background", waiting: true }, rank: 32 };
+    return { phase: "working", reason: { kind: "background" }, rank: 31 };
   }
   if (state !== "idle" && state !== "unread" && state !== "offline" && s.status === "interrupted") {
     const reason: AgentReason = { kind: "restart_interrupted" };
     if (!s.capabilities || s.capabilities.send || s.capabilities.terminal) reason.resumable = true;
-    return { phase: "error", reason, rank: 10 };
+    return { phase: "error", reason, rank: 0 };
   }
   if (s.start_error || s.start_error_code) {
     const reason: AgentReason = { kind: "start_refused" };
     if (s.start_error_code) reason.code = s.start_error_code;
     if (s.start_error_args && Object.keys(s.start_error_args).length) reason.args = { ...s.start_error_args };
-    return { phase: "error", reason, rank: 10 };
+    return { phase: "error", reason, rank: 0 };
   }
   if (s.turn_error && s.turn_error_kind !== "stopped") {
     if (s.turn_error_kind === "usage_limit") {
       const reason: AgentReason = { kind: "usage_limit" };
       if (s.turn_error_resets_at) reason.resets_at = s.turn_error_resets_at;
       if (s.turn_error_resumes) reason.resumes = true;
-      return { phase: "error", reason, rank: reason.resumes ? 11 : 10 };
+      return { phase: "error", reason, rank: reason.resumes ? 1 : 0 };
     }
     const reason: AgentReason = { kind: "model" };
     if (s.turn_error_code) reason.code = s.turn_error_code;
-    return { phase: "error", reason, rank: 10 };
+    return { phase: "error", reason, rank: 0 };
   }
   if ((state === "unread" || state === "idle") && s.awaits_reply) {
     const reason: AgentReason = { kind: "asks" };
     const question = s.asks?.trim();
     if (question) reason.question = question;
     if (state === "unread") reason.unseen = true;
-    return { phase: "done", reason, rank: reason.unseen ? 30 : 31 };
+    return { phase: "done", reason, rank: reason.unseen ? 20 : 21 };
   }
-  if (state === "unread") return { phase: "done", reason: { kind: "unseen" }, rank: 30 };
+  if (state === "unread") return { phase: "done", reason: { kind: "unseen" }, rank: 20 };
   if (state === "idle") {
-    if (s.work?.just_finished) return { phase: "done", reason: { kind: "just_finished" }, rank: 32 };
+    if (s.work?.just_finished) return { phase: "done", reason: { kind: "just_finished" }, rank: 22 };
     return { phase: "idle", reason: { kind: "seen" }, rank: 40 };
   }
   if (state === "offline") return { phase: "idle", reason: { kind: "not_running" }, rank: 42 };
@@ -174,7 +174,7 @@ export function legacyAgentViews(
         held: !row.hasOwnerCard,
       });
     } else if (own && own.total === own.supervised) {
-      view = { phase: "working", reason: { kind: "turn" }, rank: 20 };
+      view = { phase: "working", reason: { kind: "turn" }, rank: 30 };
     } else if (own) {
       view = waiting({ cards: own.total, counted: false, held: !own.hasOwnerCard });
     } else {

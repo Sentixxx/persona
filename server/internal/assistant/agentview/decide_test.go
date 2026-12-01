@@ -217,25 +217,25 @@ func TestZeroValues(t *testing.T) {
 	}
 }
 
-// One order for every client: needs you (counted first), then error, working, done, idle; within each, the order of
-// today's lists (docs/protocol/agent-states.md "Rank"), a muted session last in its phase.
+// One order for every client: error, then needs you (counted first), done, working, idle (#19617); within each, the
+// order of the lists before (docs/protocol/agent-states.md "Rank"), a muted session last in its phase.
 func TestRankIsOneOrder(t *testing.T) {
 	muted := func(i in) in { i.muting = agentview.MutingMuted(); return i }
 	with := func(i in, f func(*in)) in { f(&i); return i }
 	order := []in{
-		with(base(agentview.HostWaiting()), func(i *in) { i.row = agentview.RowByDialog(agentview.CountingCounted()) }),
-		with(base(agentview.HostWaiting()), func(i *in) { i.row = agentview.RowByDialog(agentview.CountingUncounted()) }),
 		base(agentview.HostInterrupted()),
 		with(base(agentview.HostSeen()), func(i *in) { i.failure = agentview.FailureUsageLimitResuming() }),
 		muted(with(base(agentview.HostSeen()), func(i *in) { i.failure = agentview.FailureModel() })),
-		base(agentview.HostWorking()),
-		with(base(agentview.HostWorking()), func(i *in) { i.background = agentview.BackgroundRunning() }),
-		with(base(agentview.HostWorking()), func(i *in) { i.background = agentview.BackgroundWaiting() }),
-		muted(base(agentview.HostWorking())),
+		with(base(agentview.HostWaiting()), func(i *in) { i.row = agentview.RowByDialog(agentview.CountingCounted()) }),
+		with(base(agentview.HostWaiting()), func(i *in) { i.row = agentview.RowByDialog(agentview.CountingUncounted()) }),
 		base(agentview.HostUnread()),
 		with(base(agentview.HostSeen()), func(i *in) { i.asking = agentview.AskingOwner() }),
 		with(base(agentview.HostSeen()), func(i *in) { i.recency = agentview.RecencyJustFinished() }),
 		muted(base(agentview.HostUnread())),
+		base(agentview.HostWorking()),
+		with(base(agentview.HostWorking()), func(i *in) { i.background = agentview.BackgroundRunning() }),
+		with(base(agentview.HostWorking()), func(i *in) { i.background = agentview.BackgroundWaiting() }),
+		muted(base(agentview.HostWorking())),
 		base(agentview.HostSeen()),
 		base(agentview.HostUnknown()),
 		base(agentview.HostOffline()),

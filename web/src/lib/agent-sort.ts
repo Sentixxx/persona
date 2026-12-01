@@ -38,7 +38,7 @@ export function useActivityDates(sessions: readonly Session[], frozen: boolean):
 }
 
 /** An agent's place in the priority order (#18750), lower first: the hub's rank as it sends it (docs/protocol/agent-states.md
- *  "Rank": needs you, error, working, done, idle, a muted one last in its phase), the order the iPhone sorts its rows by
+ *  "Rank": error, needs you, done, working, idle, a muted one last in its phase), the order the iPhone sorts its rows by
  *  (AgentListOrder.rank). Nothing is derived here: a different order is the hub's to say, so every client shows the same. */
 export type ActivityRank = (s: Session) => number;
 const rankOf: ActivityRank = (s) => viewOf(s).rank;
