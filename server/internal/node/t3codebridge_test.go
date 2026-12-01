@@ -558,6 +558,102 @@ func TestT3CodeBridgeSessionsAndOperations(t *testing.T) {
 	}
 }
 
+// A start with no first message (the apps' New Agent sends it as an ordinary message once the session is there) opens a
+// session that waits for it, and that message starts the T3 thread, which goes on under the same session id.
+func TestT3CodeStartWithoutFirstMessageWaitsForIt(t *testing.T) {
+	f := newFakeT3Code(t)
+	useFakeT3Code(t, f)
+	n, _ := runtimeNode(t)
+	if _, err := nodeCall(t, n, "engine.use", map[string]any{"engine": proto.EngineT3Code}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { n.runtimeHost.setT3CodeBridge(false) })
+	waitFor(t, "T3 Code threads listed", func() bool { return listed(t, n)["t3code-thr-1"].SessionID != "" })
+
+	raw, err := nodeCall(t, n, "session.start", map[string]any{"cwd": "/code/demo/src", "launcher": "claude"})
+	if err != nil {
+		t.Fatalf("a start with no first message: %v", err)
+	}
+	var started struct {
+		Session proto.Session `json:"session"`
+	}
+	_ = json.Unmarshal(raw, &started)
+	sid := started.Session.SessionID
+	if !strings.HasPrefix(sid, "t3code-") || started.Session.Status != proto.StatusIdle || started.Session.Cwd != "/code/demo" ||
+		started.Session.Title != "Demo App" {
+		t.Fatalf("waiting session = %+v", started.Session)
+	}
+	f.mu.Lock()
+	calls := f.listCalls
+	starts := len(f.starts)
+	f.mu.Unlock()
+	if starts != 0 {
+		t.Fatalf("a thread was started with no message: %q", f.starts)
+	}
+	waitFor(t, "two refreshes", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.listCalls >= calls+2 })
+	if s := listed(t, n)[sid]; s.SessionID != sid || s.Status != proto.StatusIdle {
+		t.Fatalf("the waiting session after a refresh = %+v, want it still listed", s)
+	}
+	raw, err = nodeCall(t, n, "session.items", map[string]any{"session_id": sid, "limit": 50})
+	if err != nil {
+		t.Fatalf("reading the waiting session: %v", err)
+	}
+	var page struct {
+		Items []proto.Item `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &page)
+	if len(page.Items) != 0 {
+		t.Fatalf("waiting items = %+v", page.Items)
+	}
+
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "Hello T3", "client_msg_id": "first-1"}); err != nil {
+		t.Fatalf("the first message: %v", err)
+	}
+	f.mu.Lock()
+	f.threads = append(t3codeFakeThreads(), map[string]any{"threadId": "thr-new", "projectId": "proj-1", "title": "Hello T3",
+		"status": "running", "providerInstanceId": "claudeAgent", "model": "claude-sonnet", "runtimeMode": "full-access",
+		"interactionMode": "default", "itemCount": 1, "updatedAt": "2026-11-20T11:00:00.000Z"})
+	f.mu.Unlock()
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "and the tests", "client_msg_id": "next-1"}); err != nil {
+		t.Fatalf("the next message: %v", err)
+	}
+	waitFor(t, "the thread under the waiting session's id", func() bool {
+		m := listed(t, n)
+		return m[sid].Title == "Hello T3" && m[sid].Agent == "claude" && m["t3code-thr-new"].SessionID == ""
+	})
+	if _, err := nodeCall(t, n, "session.items", map[string]any{"session_id": sid, "limit": 50}); err != nil {
+		t.Fatalf("reading the started thread: %v", err)
+	}
+	f.mu.Lock()
+	if len(f.starts) != 1 || f.starts[0] != "proj-1 Hello T3" {
+		t.Errorf("starts = %q", f.starts)
+	}
+	if len(f.sends) != 1 || f.sends[0] != "thr-new and the tests" {
+		t.Errorf("sends = %q", f.sends)
+	}
+	f.mu.Unlock()
+
+	if _, err := nodeCall(t, n, "session.start", map[string]any{"cwd": "/elsewhere"}); err == nil {
+		t.Fatal("a start outside every T3 project was taken")
+	}
+	raw, err = nodeCall(t, n, "session.start", map[string]any{"cwd": "/code/demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal(raw, &started)
+	if _, err := nodeCall(t, n, "session.close", map[string]any{"session_id": started.Session.SessionID}); err != nil {
+		t.Fatalf("closing a waiting session: %v", err)
+	}
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": started.Session.SessionID, "text": "too late"}); err == nil {
+		t.Fatal("a message to a closed waiting session was taken")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.starts) != 1 {
+		t.Errorf("a closed waiting session started a thread: %q", f.starts)
+	}
+}
+
 // T3 Code takes no pictures through the bridge: a send or start with them is refused, never answered ok after dropping
 // them (#11084).
 func TestT3CodeImageInputIsExplicitlyUnsupported(t *testing.T) {

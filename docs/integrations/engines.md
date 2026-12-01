@@ -553,6 +553,13 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   owner's authority as T3 Code's own clients do. A session the bridge issues has T3 Code's narrowest mode ceiling (approval-required), which
   would refuse sending to threads in T3 Code's default full-access mode. A new thread goes to the T3 project whose folder is the deepest one holding
   the chosen directory, with that project's default model and mode; a directory outside every T3 project is refused.
+- **Starting without a first message**: T3 Code starts a thread only with its first message, while the apps' New Agent starts a
+  Claude Code session with none and sends what was typed as an ordinary message once the session is there. Such a start opens a
+  waiting session of the bridge's own (`t3code-new-<uuid>`, idle and empty, in the project that holds the directory;
+  `node/t3codebridge_waiting.go`). Its first message is the `t3 thread start`, and the thread goes on under the waiting
+  session's id, so the page that opened it, the messages after it and the list keep one session. A message sent while the
+  first one is starting the thread waits for it, then goes to that thread. Closing a waiting session forgets it. The link
+  lives in the bridge's memory: after the node or the bridge restarts, the thread is listed under its own `t3code-<thread id>`.
 - **Interrupting and closing**: Stop is `t3_thread_interrupt`, which the session's ceiling allows only for threads at approval-required; a
   thread above it is refused with a line saying to stop it in T3 Code. Closing archives the thread.
 - **Not supported**: answering approvals (T3 Code's MCP tools cannot) and questions in threads above approval-required (both show as Needs

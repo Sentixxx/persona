@@ -34,6 +34,8 @@ import (
 //     documents for scripts on the host. These run with the machine owner's authority, as T3 Code's own clients do, so
 //     a thread in any mode takes them. A session issued with `t3 auth session issue` carries T3 Code's narrowest mode
 //     ceiling (approval-required), which would refuse sends to threads in the default full-access mode.
+//   - A start with no first message opens a session that waits for one: that message starts the thread, which goes on
+//     under the same session id (t3codebridge_waiting.go).
 //
 //   - It reads what a live thread waits on, so a thread that asks shows as Needs you, and raises its questions as cards
 //     where T3 Code takes the bridge's answer (t3codebridge_questions.go).
@@ -359,7 +361,10 @@ type t3codeBridge struct {
 	projects map[string]t3codeProject      // T3 project id -> project
 	threads  map[string]t3codeThreadListed // T3 thread id -> last listed
 	asks     map[string]*t3codeAsk         // "<thread id>/<request id>" -> a question's card (t3codebridge_questions.go)
+	waiting  map[string]*t3codeWaiting     // Persona session_id -> a start with no first message (t3codebridge_waiting.go)
 	pushed   string                        // last marshalled sessions list
+
+	firstMu sync.Mutex // one first message to a waiting session at a time (t3codebridge_waiting.go)
 }
 
 // t3codeProject is a project as t3_project_list answers it (the fields the bridge reads).
@@ -400,6 +405,7 @@ func newT3CodeBridge(mcp *t3codeMCP, conn net.Conn, logf func(string, ...any)) *
 		projects: map[string]t3codeProject{},
 		threads:  map[string]t3codeThreadListed{},
 		asks:     map[string]*t3codeAsk{},
+		waiting:  map[string]*t3codeWaiting{},
 	}
 }
 
@@ -464,16 +470,21 @@ func (b *t3codeBridge) refresh(ctx context.Context) error {
 	threadOf := map[string]string{}
 	byID := map[string]t3codeThreadListed{}
 	out := make([]map[string]any, 0, len(threads))
+	b.mu.Lock()
+	opened := b.openedLocked()
 	for _, th := range threads {
 		row, sid := mapT3CodeThread(th, projects[th.ProjectID])
 		if sid == "" {
 			continue
 		}
+		if own := opened[th.ThreadID]; own != "" { // its first message went to a waiting session: it goes on under that id
+			row["session_id"], sid = own, own
+		}
 		out = append(out, row)
 		threadOf[sid] = th.ThreadID
 		byID[th.ThreadID] = th
 	}
-	b.mu.Lock()
+	out = append(out, b.waitingRowsLocked(threadOf, byID)...)
 	b.threadOf, b.projects, b.threads = threadOf, projects, byID
 	b.mu.Unlock()
 	if raw, err := json.Marshal(out); err == nil && string(raw) != b.pushed {

@@ -41,12 +41,19 @@ func (b *t3codeBridge) request(ctx context.Context, method string, params json.R
 			}
 			return nil, &rpc.Error{Code: "unsupported", Message: "unsupported: 只能接着 T3 Code 里还在的线程"}
 		}
+		if strings.TrimSpace(p.Prompt) == "" {
+			return b.openWaiting(p.Cwd) // T3 Code starts a thread only with its first message: it waits for one
+		}
 		return b.startThread(ctx, p.Cwd, p.Prompt)
 	}
 
 	b.mu.Lock()
 	threadID := b.threadOf[p.SessionID]
+	_, waits := b.waiting[p.SessionID]
 	b.mu.Unlock()
+	if threadID == "" && waits {
+		return b.waitingRequest(ctx, method, p.SessionID, p.Text)
+	}
 	if threadID == "" {
 		return nil, &rpc.Error{Code: "session_gone", Message: "这个会话已经不在 T3 Code 里了"}
 	}
@@ -146,19 +153,39 @@ func (b *t3codeBridge) projectFor(cwd string) (t3codeProject, bool) {
 	return best, best.ID != ""
 }
 
-// startThread starts a thread in the T3 project that holds cwd, with T3 Code's defaults for that project (its default
-// model and mode, the project's root as its workspace).
+// startThread starts a thread in the T3 project that holds cwd, with its first message (launch).
 func (b *t3codeBridge) startThread(ctx context.Context, cwd, prompt string) (any, error) {
-	if strings.TrimSpace(prompt) == "" {
-		return nil, &rpc.Error{Code: "unsupported", Message: "unsupported: T3 Code 新开线程需要一句话"}
-	}
 	p, found := b.projectFor(cwd)
 	if !found {
-		return nil, &rpc.Error{Code: "unsupported", Message: "unsupported: 这个文件夹不在 T3 Code 的项目里，先在 T3 Code 里把它加成项目"}
+		return nil, errT3CodeOutsideProjects()
 	}
-	out, err := t3codeRun(ctx, prompt, "thread", "start", "--json", p.ID, "-")
+	th, err := b.launch(ctx, p, prompt)
 	if err != nil {
 		return nil, err
+	}
+	row, sid := mapT3CodeThread(th, p)
+	row["started_by_persona"] = true
+	b.mu.Lock()
+	b.threadOf[sid] = th.ThreadID
+	b.threads[th.ThreadID] = th
+	b.mu.Unlock()
+	b.wakeSoon()
+	return map[string]any{"session": row}, nil
+}
+
+// errT3CodeOutsideProjects refuses a start in a folder no T3 project holds: T3 Code starts a thread only in one of its
+// projects.
+func errT3CodeOutsideProjects() error {
+	return &rpc.Error{Code: "unsupported", Message: "unsupported: 这个文件夹不在 T3 Code 的项目里，先在 T3 Code 里把它加成项目"}
+}
+
+// launch starts a thread in project p with its first message, with T3 Code's defaults for that project (its default
+// model and mode, the project's root as its workspace), and answers the thread as the bridge knows it until T3 Code
+// lists it.
+func (b *t3codeBridge) launch(ctx context.Context, p t3codeProject, prompt string) (t3codeThreadListed, error) {
+	out, err := t3codeRun(ctx, prompt, "thread", "start", "--json", p.ID, "-")
+	if err != nil {
+		return t3codeThreadListed{}, err
 	}
 	var launched struct {
 		ThreadID  string  `json:"threadId"`
@@ -166,27 +193,17 @@ func (b *t3codeBridge) startThread(ctx context.Context, cwd, prompt string) (any
 		RunID     *string `json:"runId"`
 	}
 	if json.Unmarshal(out, &launched) != nil || launched.ThreadID == "" {
-		return nil, errors.New("t3 thread start 没有给出线程")
+		return t3codeThreadListed{}, errors.New("t3 thread start 没有给出线程")
 	}
-	sid := t3codeSessionID(launched.ThreadID)
-	if sid == "" {
-		return nil, errors.New("T3 Code 给出的线程 id 用不了")
+	if t3codeSessionID(launched.ThreadID) == "" {
+		return t3codeThreadListed{}, errors.New("T3 Code 给出的线程 id 用不了")
 	}
-	status := proto.StatusIdle
+	status := "idle"
 	if launched.RunID != nil {
-		status = proto.StatusWorking
+		status = "starting"
 	}
-	th := t3codeThreadListed{ThreadID: launched.ThreadID, ProjectID: p.ID, Title: t3codeTitleOf(prompt),
-		Status:    map[bool]string{true: "starting", false: "idle"}[status == proto.StatusWorking],
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	row, _ := mapT3CodeThread(th, p)
-	row["started_by_persona"] = true
-	b.mu.Lock()
-	b.threadOf[sid] = launched.ThreadID
-	b.threads[launched.ThreadID] = th
-	b.mu.Unlock()
-	b.wakeSoon()
-	return map[string]any{"session": row}, nil
+	return t3codeThreadListed{ThreadID: launched.ThreadID, ProjectID: p.ID, Title: t3codeTitleOf(prompt), Status: status,
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, nil
 }
 
 // t3codeTitleOf is the title T3 Code gives a thread started without one: its message's first line.

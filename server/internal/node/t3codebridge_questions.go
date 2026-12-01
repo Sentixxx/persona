@@ -154,7 +154,7 @@ func (b *t3codeBridge) askQuestion(ctx context.Context, threadID, requestID stri
 		retry()
 		return
 	}
-	ix := t3codeInteraction(t3codeSessionID(threadID), q.Questions)
+	ix := t3codeInteraction(b.sessionOf(threadID), q.Questions)
 	if ix == nil {
 		return // nothing a card can ask: left to T3 Code
 	}
