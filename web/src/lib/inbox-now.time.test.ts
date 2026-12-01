@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
 import type { InboxItem } from "./inbox";
 import { nowText } from "./inbox-now";
@@ -28,8 +28,16 @@ const savedTZ = process.env.TZ;
 beforeAll(() => {
   process.env.TZ = fixture.time_zone;
 });
+// The shared cases are the language's own format, the same on every machine. Dates follow the system's region when
+// its language is the interface's (formatLocale), and Node takes the system language from the machine's LANG: an
+// en_AU machine wrote "5 Jan". So the system is pinned here; the regional format has its own case below and in
+// relative-time.test.ts / format-cache.test.ts.
+beforeEach(() => {
+  vi.spyOn(navigator, "languages", "get").mockReturnValue(["en-US"]);
+});
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   await initI18n("zh-Hans");
 });
 afterAll(() => {
@@ -56,4 +64,12 @@ describe("follow-up time (shared time.json)", () => {
       }
     });
   }
+
+  it("follows the system's region when its language is the interface's (en-AU)", async () => {
+    vi.spyOn(navigator, "languages", "get").mockReturnValue(["en-AU"]);
+    await initI18n("en");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+    expect(nowText({ ...item, follow: { check_at: "2026-01-05T09:00:00Z" } })).toBe(waitingAt("en", "5 Jan 09:00"));
+  });
 });

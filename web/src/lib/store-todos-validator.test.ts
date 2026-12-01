@@ -53,13 +53,14 @@ describe("the to-do list's validator", () => {
     const source = todosV2LabsSource("assistant");
     const update = { schema_version: 1 as const, id: "assistant-todos-v2" };
 
-    answers.push({ status: 200, etag: 'W/"trial"', todos: [todo("t1", "Trial")] });
-    await source.update({ ...update, revision: "false", changes: { todos_v2: true } });
-    await vi.waitFor(() => expect(getState().todos[0]?.title).toBe("Trial"));
+    // On by default since #19542: turning it off is one direction, and the reset, which turns it back on, the other.
+    answers.push({ status: 200, etag: 'W/"off"', todos: [todo("t1", "Off")] });
+    await source.update({ ...update, revision: "true", changes: { todos_v2: false } });
+    await vi.waitFor(() => expect(getState().todos[0]?.title).toBe("Off"));
 
-    answers.push({ status: 200, etag: 'W/"rolled-back"', todos: [todo("t1", "Rolled back")] });
-    await source.update({ ...update, revision: "true", reset: ["todos_v2"] });
-    await vi.waitFor(() => expect(getState().todos[0]?.title).toBe("Rolled back"));
+    answers.push({ status: 200, etag: 'W/"back-on"', todos: [todo("t1", "Back on")] });
+    await source.update({ ...update, revision: "false", reset: ["todos_v2"] });
+    await vi.waitFor(() => expect(getState().todos[0]?.title).toBe("Back on"));
     expect(sent).toEqual([null, null, null]);
   });
 
