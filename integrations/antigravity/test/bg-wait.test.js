@@ -87,7 +87,7 @@ test('T1 positive: settled reply + live fresh background task pauses the watchdo
   }
 })
 
-test('T2 wake re-arms: a session/update resumes the watchdog and a later real stall still cancels', async () => {
+test('T2 wake re-arms: a session/update resumes the watchdog and a later real stall still ends the wait', async () => {
   const mem = memoryAcp(120)
   try {
     const outcome = mem.acp._rawCall('session/prompt', { sessionId: RAW }, 0)
@@ -100,7 +100,7 @@ test('T2 wake re-arms: a session/update resumes the watchdog and a later real st
     // Background task finishes and wakes the model: any session/update leaves backgroundWaiting and re-arms.
     mem.update()
     await delay(300) // a fresh 120 ms window elapses with no further activity
-    assert.equal(mem.cancelCount(), 1, 'the watchdog must re-arm after a session/update and cancel a real stall')
+    assert.equal(mem.cancelCount(), 0, 'the re-armed watchdog ends the wait without session/cancel (#19389)')
     const result = await Promise.race([settled, delay(500).then(() => 'still-pending')])
     assert.notEqual(result, 'still-pending', 'the re-armed watchdog must reject the prompt')
     assert.equal(result.inactive, true)
@@ -155,4 +155,60 @@ test('T5 stale ghost background task from before this turn never pauses (mutatio
   // Condition 6: an open permission / rewind / cancel block suppresses the settle even with all five signals.
   const blocked = fixture({ options: { blocked: true } })
   assert.equal(isWaitingOnlyOnBackground(blocked.rawId, blocked.turn, blocked.exported, blocked.options), false)
+})
+
+// #19389: background work registered in an EARLIER turn must keep the watchdog from ending the prompt, and the watchdog
+// never sends session/cancel (agy kills every background task, subagent and cron on cancel).
+function sessionWrites(inactivityMs, hasLiveBackground) {
+  const logs = []
+  const acp = new AgyAcpClient({ bin: 'agy', promptInactivityMs: inactivityMs, hasLiveBackground, log: (line) => logs.push(line) })
+  const writes = []
+  const stdin = new Writable({ write(chunk, _enc, cb) { writes.push(String(chunk)); cb() } })
+  acp.proc = { pid: 4321, stdin, exitCode: 0, signalCode: null }
+  const cancels = () => writes.filter((line) => line.includes('"method":"session/cancel"')).length
+  return { acp, logs, cancels }
+}
+
+test('a background task from a previous turn keeps the watchdog from ending the prompt', async () => {
+  let live = true
+  const { acp, logs, cancels } = sessionWrites(60, () => live)
+  try {
+    let settled = false
+    const outcome = acp._rawCall('session/prompt', { sessionId: RAW }, 0)
+    outcome.catch(() => {}).finally(() => { settled = true })
+    await delay(250) // several watchdog windows with no foreground output
+    assert.equal(settled, false, 'the prompt wait survives while the session has live background work')
+    assert.equal(cancels(), 0)
+    assert.equal(acp.pending.size, 1)
+    assert.ok(logs.some((line) => line.includes('live background work')))
+    live = false // the background work finished: the watchdog may now end the wait
+    await assert.rejects(outcome, /prompt inactive for 60ms/)
+    assert.equal(cancels(), 0, 'the watchdog ends only the hub-side wait, it never sends session/cancel')
+    assert.equal(acp.pending.size, 0)
+  } finally { await acp.stop() }
+})
+
+test('every session/cancel logs the path that sent it', async () => {
+  const { acp, logs, cancels } = sessionWrites(0)
+  try {
+    await acp.cancel(RAW, 'cancel_turn')
+    assert.equal(cancels(), 1)
+    assert.ok(logs.some((line) => line.includes('session/cancel') && line.includes('path=cancel_turn')))
+  } finally { await acp.stop() }
+})
+
+test('promptInactivityMs reads PERSONA_AGY_PROMPT_INACTIVITY_MS and an explicit option wins', async () => {
+  const saved = process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS
+  try {
+    process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS = '1234'
+    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 1234)
+    assert.equal(new AgyAcpClient({ bin: 'agy', promptInactivityMs: 5 }).promptInactivityMs, 5)
+    process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS = 'nope'
+    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 15 * 60_000)
+    delete process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS
+    assert.equal(new AgyAcpClient({ bin: 'agy' }).promptInactivityMs, 15 * 60_000)
+  } finally {
+    if (saved === undefined) delete process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS
+    else process.env.PERSONA_AGY_PROMPT_INACTIVITY_MS = saved
+  }
 })

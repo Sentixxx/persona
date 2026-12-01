@@ -76,8 +76,9 @@ test('prompt inactivity resets only on updates for the active session', async (t
   t.after(() => acp.stop())
   assert.deepEqual(await acp.prompt(SESSION, [{ type: 'text', text: 'updates' }]), { stopReason: 'end_turn' })
   await assert.rejects(acp.prompt(SESSION, [{ type: 'text', text: 'unrelated-updates' }]), /prompt inactive for 350ms/)
-  await until('watchdog cancels the session', () => received(record).some((m) => m.method === 'session/cancel' &&
-    m.id === undefined && m.params.sessionId === SESSION), SLOW)
+  // The watchdog only ends the hub-side wait: session/cancel would kill the session's background work (#19389).
+  await delay(150)
+  assert.equal(received(record).some((m) => m.method === 'session/cancel'), false)
   assert.equal(acp.pending.size, 0)
 })
 
