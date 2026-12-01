@@ -289,7 +289,12 @@ func codexRolloutVersion(path string) string {
 		return ""
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
+	reader, closeReader, err := codexRolloutReader(f)
+	if err != nil {
+		return ""
+	}
+	defer closeReader()
+	sc := bufio.NewScanner(reader)
 	sc.Buffer(make([]byte, 64<<10), 8<<20) // session_meta carries the base instructions
 	for lines := 0; sc.Scan() && lines < 5; lines++ {
 		if !strings.Contains(sc.Text(), `"session_meta"`) {

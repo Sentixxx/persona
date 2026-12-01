@@ -56,4 +56,13 @@ func (c *lru[K, V]) put(k K, v V) {
 	}
 }
 
+func (c *lru[K, V]) delete(k K) {
+	el, ok := c.items[k]
+	if !ok {
+		return
+	}
+	c.order.Remove(el)
+	delete(c.items, k)
+}
+
 func (c *lru[K, V]) len() int { return c.order.Len() }

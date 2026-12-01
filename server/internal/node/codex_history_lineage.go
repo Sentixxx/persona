@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,9 +18,16 @@ type codexHistorySegment struct {
 	end *int64
 }
 
+func stripCodexRolloutExt(base string) (string, bool) {
+	if stem, ok := strings.CutSuffix(base, ".jsonl.zst"); ok {
+		return stem, true
+	}
+	return strings.CutSuffix(base, ".jsonl")
+}
+
 func codexContinuationPath(path string) bool {
-	name := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	return len(name) > 37 && name[len(name)-37] == '_' && rolloutUUID(name[len(name)-36:])
+	name, ok := stripCodexRolloutExt(filepath.Base(path))
+	return ok && len(name) > 37 && name[len(name)-37] == '_' && rolloutUUID(name[len(name)-36:])
 }
 
 func codexHistorySegments(home string, t codexAppThread) ([]codexHistorySegment, error) {
@@ -31,8 +39,8 @@ func codexHistorySegments(home string, t codexAppThread) ([]codexHistorySegment,
 	seen := map[string]bool{}
 	var end *int64
 	for {
-		name := strings.TrimSuffix(filepath.Base(p), ".jsonl")
-		if len(name) < 36 {
+		name, ok := stripCodexRolloutExt(filepath.Base(p))
+		if !ok || len(name) < 36 {
 			return nil, fmt.Errorf("invalid Codex history segment")
 		}
 		id := name[len(name)-36:]
@@ -42,6 +50,9 @@ func codexHistorySegments(home string, t codexAppThread) ([]codexHistorySegment,
 		seen[id] = true
 		out = append(out, codexHistorySegment{id: id, end: end})
 		f, err := os.Open(p)
+		if err != nil && os.IsNotExist(err) && strings.HasSuffix(p, ".jsonl") {
+			f, err = os.Open(p + ".zst")
+		}
 		if err != nil {
 			// App-only histories may have already discarded the rollout.
 			if len(out) == 1 && os.IsNotExist(err) {
@@ -49,9 +60,15 @@ func codexHistorySegments(home string, t codexAppThread) ([]codexHistorySegment,
 			}
 			return nil, err
 		}
-		line, err := bufio.NewReader(f).ReadBytes('\n')
+		reader, closeReader, rerr := codexRolloutReader(f)
+		if rerr != nil {
+			f.Close()
+			return nil, rerr
+		}
+		line, err := bufio.NewReader(io.LimitReader(reader, codexHeaderLineMax)).ReadBytes('\n')
+		closeReader()
 		f.Close()
-		if err != nil {
+		if err != nil && len(line) == 0 {
 			return nil, err
 		}
 		var header struct {
@@ -73,9 +90,10 @@ func codexHistorySegments(home string, t codexAppThread) ([]codexHistorySegment,
 		if !validID(base.Thread) || base.End < 0 {
 			return nil, fmt.Errorf("invalid Codex history base")
 		}
-		paths, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*"+base.Thread+".jsonl"))
-		archived, _ := filepath.Glob(filepath.Join(home, "archived_sessions", "rollout-*"+base.Thread+".jsonl"))
-		paths = newestFirst(append(paths, archived...))
+		paths, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*"+base.Thread+".jsonl*"))
+		archived, _ := filepath.Glob(filepath.Join(home, "archived_sessions", "rollout-*"+base.Thread+".jsonl*"))
+		paths = slices.DeleteFunc(append(paths, archived...), func(candidate string) bool { return rolloutID(candidate) == "" })
+		paths = newestFirst(paths)
 		if len(paths) == 0 {
 			// A removed base rollout has no further lineage to follow. Its indexed rows still supply the prefix.
 			out = append(out, codexHistorySegment{id: base.Thread, end: &base.End})

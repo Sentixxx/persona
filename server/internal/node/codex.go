@@ -43,8 +43,11 @@ type codexRollout struct {
 type rolloutMeta struct {
 	threadID string
 	cwd      string
-	sub      bool   // a subagent: thread_source "subagent", or a source of {"subagent": …}
-	root     string // the conversation a subagent belongs to (session_id, else parent_thread_id); "" when not given
+	sub      bool      // a subagent: thread_source "subagent", or a source of {"subagent": …}
+	root     string    // the conversation a subagent belongs to (session_id, else parent_thread_id); "" when not given
+	valid    bool      // true once a complete session_meta line was parsed (never changes after)
+	negSize  int64     // file size when last negative parse occurred (valid == false)
+	negMtime time.Time // file mtime when last negative parse occurred (valid == false)
 }
 
 // rolloutCache is one rollout home's scan (Codex: ~/.codex, a compatible CLI: the CLI-specific data directory — the same layout).
@@ -52,8 +55,9 @@ type rolloutCache struct {
 	mu       sync.Mutex // protects this home while its filesystem may be waiting for access
 	at       time.Time
 	rollouts []codexRollout
-	segments []codexRollout // every file of rollouts', a continued thread's older segments too (rolloutSegments)
-	older    []rolloutFile  // rollouts in day directories before the window and archived ones, listed once a minute
+	byID     map[string]string // thread id → newest path in rollouts (immutable once assigned)
+	segments []codexRollout    // every file of rollouts', a continued thread's older segments too (rolloutSegments)
+	older    []rolloutFile     // rollouts in day directories before the window and archived ones, listed once a minute
 	olderAt  time.Time
 	// misses are the ids rolloutPath globbed for and found nowhere: a thread with no rollout (an app-server thread that
 	// never wrote one, an App chat whose rollout Codex deleted) was globbed across all of
@@ -203,14 +207,19 @@ func rollouts(home string) []codexRollout {
 }
 
 func rolloutsIn(home string, pass *codexListPass) ([]codexRollout, bool) {
+	list, _, ok := rolloutsWithIndexIn(home, pass)
+	return list, ok
+}
+
+func rolloutsWithIndexIn(home string, pass *codexListPass) ([]codexRollout, map[string]string, bool) {
 	c, ok := tryLockRolloutCache(home, pass)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	defer c.mu.Unlock()
 	now := time.Now()
 	if now.Sub(c.at) < rolloutScanInterval {
-		return c.rollouts, true
+		return c.rollouts, c.byID, true
 	}
 	var files []rolloutFile
 	recent := map[string]bool{}
@@ -249,14 +258,18 @@ func rolloutsIn(home string, pass *codexListPass) ([]codexRollout, bool) {
 			continue
 		}
 		meta, ok := c.metas[f.path]
-		if !ok || meta.threadID == "" { // a first line still being written must not stay cached as missing
+		if !ok || (!meta.valid && (meta.negSize != st.Size() || !meta.negMtime.Equal(st.ModTime()))) {
 			var whole bool
-			if meta, whole = readRolloutMeta(f.path); whole {
+			if meta, whole = readRolloutMeta(f.path); whole && meta.valid {
 				c.metas[f.path] = meta
+			} else {
+				// Negative-cache by (size, mtime) so unchanged empty/malformed files are not re-opened every scan,
+				// while a brand-new rollout still being written re-reads as soon as bytes arrive.
+				c.metas[f.path] = rolloutMeta{negSize: st.Size(), negMtime: st.ModTime()}
 			}
 		}
 		id := firstNonEmpty(meta.threadID, f.id)
-		if meta.threadID == "" && !strings.HasSuffix(f.path, f.id+".jsonl") {
+		if meta.threadID == "" && !strings.HasSuffix(strings.TrimSuffix(f.path, ".zst"), f.id+".jsonl") {
 			continue // an ambiguous continuation header is still being written
 		}
 		out = append(out, codexRollout{id: id, path: f.path, mtime: st.ModTime(), rolloutMeta: meta})
@@ -272,15 +285,17 @@ func rolloutsIn(home string, pass *codexListPass) ([]codexRollout, bool) {
 	c.segments = slices.Clone(out)
 	seen := map[string]bool{}
 	unique := out[:0]
+	byID := make(map[string]string, len(out))
 	for _, r := range out {
 		if !seen[r.id] {
 			seen[r.id] = true
+			byID[r.id] = r.path
 			unique = append(unique, r)
 		}
 	}
 	out = unique
-	c.rollouts, c.at = out, now
-	return out, true
+	c.rollouts, c.byID, c.at = out, byID, now
+	return out, byID, true
 }
 
 // rolloutSegments is every rollout file rollouts lists (written in the last two weeks), each segment of a continued
@@ -316,15 +331,52 @@ func (c *rolloutCache) pruneMetas(recent []rolloutFile) {
 	c.metas = metas
 }
 
+// codexZstdDecoders pools single-threaded zstd stream decoders (WithDecoderConcurrency(1)) so
+// decompressing rollout headers spawns no background goroutines and reuses decoder state.
+var codexZstdDecoders sync.Pool
+
+const (
+	codexHeaderLineMax = 8 << 20
+	codexZstdMaxWindow = 32 << 20
+	codexZstdMaxMemory = 64 << 20
+)
+
+var codexLineReaders = sync.Pool{
+	New: func() any { return bufio.NewReaderSize(nil, 32<<10) },
+}
+
 func codexRolloutReader(f *os.File) (io.Reader, func(), error) {
 	if !strings.HasSuffix(f.Name(), ".zst") {
 		return f, func() {}, nil
 	}
-	decoder, err := zstd.NewReader(f)
-	if err != nil {
-		return nil, func() {}, err
+	var decoder *zstd.Decoder
+	if v := codexZstdDecoders.Get(); v != nil {
+		decoder = v.(*zstd.Decoder)
+		if err := decoder.Reset(f); err != nil {
+			decoder.Close()
+			return nil, func() {}, err
+		}
+	} else {
+		var err error
+		decoder, err = zstd.NewReader(f,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxWindow(codexZstdMaxWindow),
+			zstd.WithDecoderMaxMemory(codexZstdMaxMemory),
+		)
+		if err != nil {
+			return nil, func() {}, err
+		}
 	}
-	return decoder, decoder.Close, nil
+	var once sync.Once
+	return decoder, func() {
+		once.Do(func() {
+			if decoder.Reset(nil) == nil {
+				codexZstdDecoders.Put(decoder)
+			} else {
+				decoder.Close()
+			}
+		})
+	}, nil
 }
 
 // readRolloutMeta reads a rollout's first line (session_meta, tens of KB of instructions); whole says that line was all
@@ -342,8 +394,11 @@ func readRolloutMeta(path string) (m rolloutMeta, whole bool) {
 		return rolloutMeta{}, false
 	}
 	defer closeReader()
-	r := bufio.NewReaderSize(reader, 256<<10)
+	r := codexLineReaders.Get().(*bufio.Reader)
+	r.Reset(io.LimitReader(reader, codexHeaderLineMax))
 	line, err := r.ReadBytes('\n')
+	r.Reset(nil)
+	codexLineReaders.Put(r)
 	whole = err == nil
 	var l struct {
 		Type    string `json:"type"`
@@ -359,8 +414,11 @@ func readRolloutMeta(path string) (m rolloutMeta, whole bool) {
 	if json.Unmarshal(line, &l) != nil || l.Type != "session_meta" {
 		return rolloutMeta{}, whole
 	}
+	if err == io.EOF {
+		whole = true // complete JSON session_meta at EOF without trailing newline (consistent with readCodexOriginIn)
+	}
 	p := l.Payload
-	m = rolloutMeta{cwd: p.Cwd}
+	m = rolloutMeta{cwd: p.Cwd, valid: whole}
 	if rolloutUUID(p.ID) {
 		m.threadID = p.ID
 	}
@@ -391,13 +449,27 @@ func metaOfIn(home, path string, pass *codexListPass) (rolloutMeta, bool) {
 	}
 	m, cached := c.metas[path]
 	c.mu.Unlock()
-	if cached && m.threadID != "" {
+	if cached && m.valid {
 		return m, true
 	}
+	st, statErr := pass.stat(path)
+	if statErr != nil {
+		return rolloutMeta{}, true
+	}
+	if cached && m.negSize == st.Size() && m.negMtime.Equal(st.ModTime()) {
+		return rolloutMeta{}, true
+	}
 	m, whole := readRolloutMeta(path)
-	if whole {
+	if whole && m.valid {
 		if c, ok := tryLockRolloutCache(home, pass); ok {
 			c.metas[path] = m
+			c.mu.Unlock()
+		}
+	} else {
+		if c, ok := tryLockRolloutCache(home, pass); ok {
+			if cur, exists := c.metas[path]; !exists || !cur.valid {
+				c.metas[path] = rolloutMeta{negSize: st.Size(), negMtime: st.ModTime()}
+			}
 			c.mu.Unlock()
 		}
 	}
@@ -417,7 +489,7 @@ func rolloutThreadIDIn(home, path string, pass *codexListPass) string {
 	if m.threadID != "" {
 		return m.threadID
 	}
-	if id := rolloutID(path); id != "" && strings.HasSuffix(path, id+".jsonl") {
+	if id := rolloutID(path); id != "" && strings.HasSuffix(strings.TrimSuffix(path, ".zst"), id+".jsonl") {
 		return id
 	}
 	return ""
@@ -451,14 +523,12 @@ func rolloutPath(home, id string) string { return rolloutPathIn(home, id, nil) }
 // rolloutPathIn is rolloutPath with the look at the directories a miss depends on (missLook) taken once per home in a
 // list pass (codexListPass): the list asks for every thread with no rollout each second, most of them twice.
 func rolloutPathIn(home, id string, pass *codexListPass) string {
-	list, ok := rolloutsIn(home, pass)
+	_, byID, ok := rolloutsWithIndexIn(home, pass)
 	if !ok {
 		return ""
 	}
-	for _, r := range list {
-		if r.id == id && fileExists(r.path) {
-			return r.path
-		}
+	if p := byID[id]; p != "" && fileExistsIn(p, pass) {
+		return p
 	}
 	if !validID(id) {
 		return ""
@@ -480,7 +550,7 @@ func rolloutPathIn(home, id string, pass *codexListPass) string {
 	c.mu.Unlock()
 	if hitOK {
 		var matches []string
-		if slices.Equal(dirStamps(hit.dirs), hit.dirStamp) {
+		if slices.Equal(dirStampsIn(hit.dirs, pass), hit.dirStamp) {
 			matches = rolloutMatchesIn(home, id, hit.paths, pass)
 			if pass.homeUnavailable(home) {
 				return ""
@@ -556,7 +626,7 @@ func rolloutMatchesIn(home, id string, paths []string, pass *codexListPass) []st
 		if pass.homeUnavailable(home) {
 			return nil
 		}
-		if fileExists(path) && rolloutThreadIDIn(home, path, pass) == id {
+		if fileExistsIn(path, pass) && rolloutThreadIDIn(home, path, pass) == id {
 			matches = append(matches, path)
 		}
 	}
@@ -800,19 +870,23 @@ func missDirs(home string, now time.Time) []string {
 func missStamp(home string) []int64 { return dirStamps(missDirs(home, time.Now())) }
 
 func dirStamps(dirs []string) []int64 {
+	return dirStampsIn(dirs, nil)
+}
+
+func dirStampsIn(dirs []string, pass *codexListPass) []int64 {
 	out := make([]int64, len(dirs))
 	for i, dir := range dirs {
-		out[i] = dirStamp(dir)
+		st, err := pass.stat(dir)
+		if err == nil {
+			out[i] = st.ModTime().UnixNano()
+		}
 	}
 	return out
 }
 
-func dirStamp(dir string) int64 {
-	st, err := os.Stat(dir)
-	if err != nil {
-		return 0
-	}
-	return st.ModTime().UnixNano()
+func fileExistsIn(path string, pass *codexListPass) bool {
+	_, err := pass.stat(path)
+	return err == nil
 }
 
 // codexSession is the last fallback for other hosts: the newest unclaimed conversation in the pane's directory.
@@ -895,12 +969,24 @@ func threadTitle(home, id string) string {
 }
 
 func threadTitleIn(home, id string, pass *codexListPass) (string, bool) {
+	if pass != nil {
+		if titles, ok := pass.titles[home]; ok {
+			return titles[id], true
+		}
+	}
 	c, ok := tryLockRolloutCache(home, pass)
 	if !ok {
 		return "", false
 	}
-	defer c.mu.Unlock()
-	return c.threadTitles(home)[id], true
+	titles := c.threadTitles(home)
+	c.mu.Unlock()
+	if pass != nil {
+		if pass.titles == nil {
+			pass.titles = map[string]map[string]string{}
+		}
+		pass.titles[home] = titles
+	}
+	return titles[id], true
 }
 
 // threadFormerlyNamed says whether session_index.jsonl gave thread id a name that passes match before its latest one:

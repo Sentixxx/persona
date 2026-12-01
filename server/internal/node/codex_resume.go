@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -71,7 +70,7 @@ func (n *Node) codexResumableIn(ctx context.Context, id string, pass *codexListP
 	if n.codexRemoteConnecting(src.home) { // its app-server may own the thread once it is back
 		return false
 	}
-	o := readCodexOrigin(src.path)
+	o := readCodexOriginIn(src.path, pass)
 	if o.exec || o.sub || o.parent != "" || o.guardian {
 		return false
 	}
@@ -101,7 +100,7 @@ func (n *Node) codexResumableIn(ctx context.Context, id string, pass *codexListP
 	}
 	// The turn state is the session scan's (quickMeta), not the rollout header's.
 	var turn quickMeta
-	if st, err := os.Stat(src.path); err == nil {
+	if st, err := pass.stat(src.path); err == nil {
 		turn = n.meta(src.path, st)
 	}
 	if n.codexEncryptedFailed(id, turn) || desktop && n.codexTurnRunning(src, turn) {

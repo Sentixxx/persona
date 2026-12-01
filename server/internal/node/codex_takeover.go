@@ -239,7 +239,7 @@ func (n *Node) codexTakeoverRow(id string, src codexSource, m quickMeta, running
 }
 
 func (n *Node) codexTakeoverRowIn(id string, src codexSource, m quickMeta, running bool, pass *codexListPass) *proto.CodexTakeover {
-	o := codexThreadOrigin(src)
+	o := codexThreadOriginIn(src, pass)
 	if (!o.cli && !o.desktop && !o.interactive()) || o.exec || o.sub || o.parent != "" || o.guardian {
 		return nil
 	}
@@ -256,8 +256,10 @@ func (n *Node) codexTakeoverRowIn(id string, src codexSource, m quickMeta, runni
 			if !ok || t.Cwd == "" || n.codexAppHistoryPath(src, pass) == "" {
 				return nil
 			}
-		} else if m.cwd == "" && metaOf(src.home, src.path).cwd == "" {
-			return nil
+		} else if m.cwd == "" {
+			if rm, ok := metaOfIn(src.home, src.path, pass); !ok || rm.cwd == "" {
+				return nil
+			}
 		}
 	}
 	_, hostErr := n.takeoverHost(context.Background())

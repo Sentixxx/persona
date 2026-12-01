@@ -2,8 +2,10 @@ package node
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -254,6 +256,24 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 		return m
 	}
 	defer f.Close()
+	if strings.HasSuffix(path, ".zst") {
+		head, start := transcriptHeadZst(f)
+		m.codex = head.Codex
+		m.cwd, m.start = head.Cwd, start
+		if identity.IsAssistantDir(start) || identity.InSpace(start) || start != "" && identity.IsAssistantDir(m.cwd) {
+			m.cwd = start
+		}
+		m.first = head.FirstUser
+		m.surface = head.Surface
+		m.model, m.modelAt = head.Model, head.ModelAt
+		m.serviceTier, m.serviceTierAt = head.ServiceTier, head.ServiceTierAt
+		m.effort, m.effortAt = head.Effort, head.EffortAt
+		m.version, m.versionAt = head.Version, head.VersionAt
+		m.lastPromptAt = head.LastPromptAt
+		m.mode, m.modeAt, m.sandbox = head.PermissionMode, head.ModeAt, head.CodexSandbox
+		m.modeFromHead = m.mode != ""
+		return m
+	}
 	head, start := transcriptHead(f)
 	// What the tail may not repeat: a rollout names its directory, version and client on its first line only, its model
 	// and effort once a turn. Nothing of the head's exchange, turn or mode.
@@ -539,24 +559,57 @@ func transcriptHead(f *os.File) (head transcript.Meta, start string) {
 	buf := make([]byte, 32*1024)
 	nr, _ := f.ReadAt(buf, 0)
 	for {
-		for _, line := range bytes.Split(buf[:nr], []byte("\n")) {
-			if bytes.Contains(line, []byte(`"cwd"`)) || bytes.Contains(line, []byte(`"type":"user"`)) ||
-				bytes.Contains(line, []byte(`"type":"permission-mode"`)) ||
-				bytes.Contains(line, []byte(`"type":"UserMessage"`)) { // Codex rollouts: session_meta, then the first prompt
-				transcript.ParseLine(0, line, &head)
-				if start == "" {
-					start = head.Cwd
-				}
-				if head.Cwd != "" && head.FirstUser != "" {
-					break
-				}
-			}
-		}
+		head, start = parseTranscriptHeadBytes(buf[:nr])
 		if head.FirstUser != "" || nr < len(buf) || len(buf) >= 256*1024 {
 			break
 		}
 		buf = make([]byte, len(buf)*2)
 		nr, _ = f.ReadAt(buf, 0)
+	}
+	return head, start
+}
+
+func transcriptHeadZst(f *os.File) (head transcript.Meta, start string) {
+	reader, closeReader, err := codexRolloutReader(f)
+	if err != nil {
+		return transcript.Meta{}, ""
+	}
+	defer closeReader()
+	const maxHead = 256 * 1024
+	var buf []byte
+	for target := 32 * 1024; ; target *= 2 {
+		if target > maxHead {
+			target = maxHead
+		}
+		chunk := make([]byte, target-len(buf))
+		n, rerr := io.ReadFull(reader, chunk)
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			head, start = parseTranscriptHeadBytes(buf)
+			if head.Cwd != "" && head.FirstUser != "" {
+				break
+			}
+		}
+		if rerr != nil || len(buf) >= maxHead {
+			break
+		}
+	}
+	return head, start
+}
+
+func parseTranscriptHeadBytes(b []byte) (head transcript.Meta, start string) {
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if bytes.Contains(line, []byte(`"cwd"`)) || bytes.Contains(line, []byte(`"type":"user"`)) ||
+			bytes.Contains(line, []byte(`"type":"permission-mode"`)) ||
+			bytes.Contains(line, []byte(`"type":"UserMessage"`)) { // Codex rollouts: session_meta, then the first prompt
+			transcript.ParseLine(0, line, &head)
+			if start == "" {
+				start = head.Cwd
+			}
+			if head.Cwd != "" && head.FirstUser != "" {
+				break
+			}
+		}
 	}
 	return head, start
 }

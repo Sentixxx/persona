@@ -489,6 +489,63 @@ type codexTurnMark struct {
 	mtime  time.Time
 }
 
+const codexDesktopTurnLineMax = 1 << 20
+
+// codexDesktopTurnZstMax caps total decompressed bytes scanned from a .jsonl.zst rollout (var so tests can shorten it).
+var codexDesktopTurnZstMax int64 = 64 << 20
+
+// readBoundedTurnLine reads one newline-delimited line up to maxLen bytes. Lines exceeding maxLen (e.g. large tool
+// outputs or base64 blobs) are drained to the next newline in O(1) memory and reported as skipped without losing the
+// exact byte count or following lines.
+func readBoundedTurnLine(r *bufio.Reader, maxLen int, buf *[]byte) (line []byte, n int64, skipped, eof bool, err error) {
+	var multi bool
+	for {
+		frag, rerr := r.ReadSlice('\n')
+		n += int64(len(frag))
+		switch {
+		case skipped:
+			// Already draining an overlong line; discard bytes until newline or EOF.
+		case rerr == nil && !multi:
+			if len(frag) > maxLen {
+				return nil, n, true, false, nil
+			}
+			return frag, n, false, false, nil
+		case rerr == io.EOF && !multi:
+			if len(frag) > maxLen {
+				return nil, n, true, true, nil
+			}
+			return frag, n, false, true, nil
+		default:
+			if !multi {
+				*buf = (*buf)[:0]
+				multi = true
+			}
+			if len(*buf)+len(frag) > maxLen {
+				*buf = (*buf)[:0]
+				skipped = true
+			} else {
+				*buf = append(*buf, frag...)
+			}
+		}
+		if rerr == nil {
+			if skipped {
+				return nil, n, true, false, nil
+			}
+			return *buf, n, false, false, nil
+		}
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			continue
+		}
+		if rerr == io.EOF {
+			if skipped {
+				return nil, n, true, true, nil
+			}
+			return *buf, n, false, true, nil
+		}
+		return nil, n, false, false, rerr
+	}
+}
+
 // codexDesktopTurn follows turn boundaries across the entire rollout. After the first read, only appended
 // complete lines are read: a long running turn must not lose its start when it leaves a bounded tail window.
 func (n *Node) codexDesktopTurn(path string) string {
@@ -498,12 +555,13 @@ func (n *Node) codexDesktopTurn(path string) string {
 	}
 	status := proto.StatusDone
 	var off int64
+	compressed := strings.HasSuffix(path, ".zst")
 	if v, ok := codexTurnMarks.Load(path); ok {
 		c := v.(codexTurnMark)
 		if c.size == st.Size() && c.mtime.Equal(st.ModTime()) {
 			return c.status
 		}
-		if st.Size() > c.size {
+		if !compressed && st.Size() > c.size {
 			status, off = c.status, c.offset
 		}
 	}
@@ -512,34 +570,62 @@ func (n *Node) codexDesktopTurn(path string) string {
 		return proto.StatusUnknown
 	}
 	defer f.Close()
-	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		return proto.StatusUnknown
-	}
-	reader := bufio.NewReader(io.LimitReader(f, st.Size()-off))
-	for {
-		line, err := reader.ReadBytes('\n')
+	var reader *bufio.Reader
+	var zstLimit *io.LimitedReader
+	if compressed {
+		r, closeReader, err := codexRolloutReader(f)
 		if err != nil {
-			if err != io.EOF {
-				return proto.StatusUnknown
+			codexTurnMarks.Store(path, codexTurnMark{size: st.Size(), status: proto.StatusUnknown, mtime: st.ModTime()})
+			return proto.StatusUnknown
+		}
+		defer closeReader()
+		zstLimit = &io.LimitedReader{R: r, N: codexDesktopTurnZstMax + 1}
+		reader = bufio.NewReaderSize(zstLimit, 32<<10)
+	} else {
+		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			return proto.StatusUnknown
+		}
+		reader = bufio.NewReaderSize(io.LimitReader(f, st.Size()-off), 32<<10)
+	}
+	var lineBuf []byte
+	for {
+		line, nBytes, skipped, eof, err := readBoundedTurnLine(reader, codexDesktopTurnLineMax, &lineBuf)
+		if err != nil {
+			if compressed {
+				codexTurnMarks.Store(path, codexTurnMark{size: st.Size(), status: proto.StatusUnknown, mtime: st.ModTime()})
 			}
+			return proto.StatusUnknown
+		}
+		if eof && (!compressed || nBytes == 0) {
 			break // Retry an unfinished line at the same offset when the rollout grows.
 		}
-		off += int64(len(line))
-		var e struct {
-			Type    string `json:"type"`
-			Payload struct {
-				Type string `json:"type"`
-			} `json:"payload"`
+		if !compressed {
+			off += nBytes
 		}
-		if !bytes.Contains(line, []byte(`"event_msg"`)) || json.Unmarshal(line, &e) != nil || e.Type != "event_msg" {
-			continue
+		if !skipped {
+			var e struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Type string `json:"type"`
+				} `json:"payload"`
+			}
+			if bytes.Contains(line, []byte(`"event_msg"`)) && json.Unmarshal(line, &e) == nil && e.Type == "event_msg" {
+				switch e.Payload.Type {
+				case "task_started":
+					status = proto.StatusWorking
+				case "task_complete", "turn_aborted":
+					status = proto.StatusDone
+				}
+			}
 		}
-		switch e.Payload.Type {
-		case "task_started":
-			status = proto.StatusWorking
-		case "task_complete", "turn_aborted":
-			status = proto.StatusDone
+		if eof {
+			break
 		}
+	}
+	if compressed && zstLimit.N == 0 {
+		// Truncated at codexDesktopTurnZstMax before EOF: never report a partial Working/Done state.
+		codexTurnMarks.Store(path, codexTurnMark{size: st.Size(), status: proto.StatusUnknown, mtime: st.ModTime()})
+		return proto.StatusUnknown
 	}
 	codexTurnMarks.Store(path, codexTurnMark{size: st.Size(), status: status, offset: off, mtime: st.ModTime()})
 	return status
@@ -583,20 +669,86 @@ func (o codexOrigin) interactive() bool {
 	return o.cli || o.desktop || o.originator != "" || o.source == "cli" || o.source == "vscode"
 }
 
-var codexOrigins sync.Map // path → codexOrigin (the first line never changes)
+const codexOriginsMax = 32768
+
+type codexOriginEntry struct {
+	origin codexOrigin
+	valid  bool // true once session_meta parsed; the first line never changes
+	size   int64
+	mtime  time.Time
+}
+
+var codexOrigins = struct {
+	sync.Mutex
+	m *lru[string, codexOriginEntry]
+}{m: newLRU[string, codexOriginEntry](codexOriginsMax)}
+
+// codexOriginOpen is how readCodexOrigin opens a rollout (tests wrap it to count opens).
+var codexOriginOpen = os.Open
 
 func readCodexOrigin(path string) codexOrigin {
-	if v, ok := codexOrigins.Load(path); ok {
-		return v.(codexOrigin)
+	return readCodexOriginIn(path, nil)
+}
+
+func readCodexOriginIn(path string, pass *codexListPass) codexOrigin {
+	if path == "" {
+		return codexOrigin{}
 	}
-	f, err := os.Open(path)
+	codexOrigins.Lock()
+	entry, ok := codexOrigins.m.get(path)
+	codexOrigins.Unlock()
+	if ok && entry.valid {
+		return entry.origin
+	}
+	var st os.FileInfo
+	if ok {
+		var err error
+		st, err = pass.stat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				codexOrigins.Lock()
+				if cur, exists := codexOrigins.m.peek(path); exists && !cur.valid {
+					codexOrigins.m.delete(path)
+				}
+				codexOrigins.Unlock()
+			}
+			return codexOrigin{}
+		}
+		if st.Size() == entry.size && st.ModTime().Equal(entry.mtime) {
+			return codexOrigin{}
+		}
+	}
+	f, err := codexOriginOpen(path)
 	if err != nil {
 		return codexOrigin{}
 	}
 	defer f.Close()
-	line, err := bufio.NewReaderSize(f, 64<<10).ReadBytes('\n')
-	if err != nil && len(line) == 0 {
+	// Stat before reading so a write that lands after a partial/empty read cannot be negative-cached.
+	if info, statErr := f.Stat(); statErr == nil {
+		st = info
+	}
+	storeNegative := func() codexOrigin {
+		if st != nil {
+			codexOrigins.Lock()
+			if cur, exists := codexOrigins.m.peek(path); !exists || !cur.valid {
+				codexOrigins.m.put(path, codexOriginEntry{size: st.Size(), mtime: st.ModTime()})
+			}
+			codexOrigins.Unlock()
+		}
 		return codexOrigin{}
+	}
+	reader, closeReader, err := codexRolloutReader(f)
+	if err != nil {
+		return storeNegative()
+	}
+	defer closeReader()
+	br := codexLineReaders.Get().(*bufio.Reader)
+	br.Reset(io.LimitReader(reader, codexHeaderLineMax))
+	line, readErr := br.ReadBytes('\n')
+	br.Reset(nil)
+	codexLineReaders.Put(br)
+	if readErr != nil && len(line) == 0 {
+		return storeNegative()
 	}
 	var m struct {
 		Timestamp string `json:"timestamp"`
@@ -610,7 +762,7 @@ func readCodexOrigin(path string) codexOrigin {
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &m) != nil || m.Type != "session_meta" {
-		return codexOrigin{} // not written yet: read again next time
+		return storeNegative()
 	}
 	o := codexOrigin{desktop: m.Payload.Originator == "Codex Desktop" || m.Payload.Originator == "codex_work_desktop" || m.Payload.Originator == codexAppClient,
 		persona: m.Payload.Originator == codexAppClient, cli: m.Payload.Originator == "codex-tui" || m.Payload.Originator == "codex_cli_rs",
@@ -632,7 +784,9 @@ func readCodexOrigin(path string) codexOrigin {
 	if o.sub {
 		o.root = m.Payload.SessionID
 	}
-	codexOrigins.Store(path, o)
+	codexOrigins.Lock()
+	codexOrigins.m.put(path, codexOriginEntry{origin: o, valid: true})
+	codexOrigins.Unlock()
 	return o
 }
 
@@ -661,15 +815,23 @@ func codexSourceObject(raw json.RawMessage) (parent string, guardian, sub bool) 
 // codexThreadOrigin is where src's thread came from: its rollout's first line, or, once the App moved the rollout into
 // its database and deleted it, the database row (codexAppThread.origin, #8191). Without either it says nothing.
 func codexThreadOrigin(src codexSource) codexOrigin {
+	return codexThreadOriginIn(src, nil)
+}
+
+func codexThreadOriginIn(src codexSource, pass *codexListPass) codexOrigin {
 	if t, ok := codexAppThreadOf(src); ok {
 		return t.origin()
 	}
-	return readCodexOrigin(src.path)
+	return readCodexOriginIn(src.path, pass)
 }
 
 // codexAppOrigin reports whether src is a user-facing Codex App thread (not exec, subagent, or guardian review).
 func codexAppOrigin(src codexSource) bool {
-	o := codexThreadOrigin(src)
+	return codexAppOriginIn(src, nil)
+}
+
+func codexAppOriginIn(src codexSource, pass *codexListPass) bool {
+	o := codexThreadOriginIn(src, pass)
 	return o.desktop && !o.exec && !o.sub && o.parent == "" && !o.guardian
 }
 
@@ -744,7 +906,7 @@ func codexDesktopChatIn(src codexSource, pass *codexListPass) bool {
 		t, ok := codexAppThreadOf(src)
 		return ok && !t.origin().sub
 	}
-	o := readCodexOrigin(src.path)
+	o := readCodexOriginIn(src.path, pass)
 	return !o.exec && !o.sub && o.parent == "" &&
 		(o.persona || o.userChat || (o.desktop || o.sharedAppStamp()) && pass.appState(src.home).listed(src.thread))
 }

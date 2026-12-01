@@ -131,6 +131,30 @@ func headCwd(path string) string {
 		return ""
 	}
 	defer f.Close()
+	if strings.HasSuffix(path, ".zst") {
+		reader, closeReader, err := codexRolloutReader(f)
+		if err != nil {
+			return ""
+		}
+		defer closeReader()
+		var buf []byte
+		for target := 16 << 10; ; target *= 4 {
+			if target > usageDirHeadMost {
+				target = usageDirHeadMost
+			}
+			chunk := make([]byte, target-len(buf))
+			n, rerr := io.ReadFull(reader, chunk)
+			if n > 0 {
+				buf = append(buf, chunk[:n]...)
+				if cwd := firstCwd(buf); cwd != "" {
+					return cwd
+				}
+			}
+			if rerr != nil || len(buf) >= usageDirHeadMost {
+				return ""
+			}
+		}
+	}
 	// Usually in the first few kilobytes (a Claude Code transcript's first lines are short records, a rollout's
 	// session_meta names it early): read more only while it has not turned up.
 	for size := 16 << 10; ; size *= 4 {

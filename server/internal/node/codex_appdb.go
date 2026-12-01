@@ -75,9 +75,15 @@ type codexAppDB struct {
 	at    time.Time // when the database was last looked at
 	stamp string    // the database's files and the sidebar's ids when last read
 	byID  map[string]codexAppThread
+	gen   uint64 // incremented whenever byID is updated from SQLite
 	// sqliteMissingUntil backs off database reads (and their path Globs) after the system sqlite3 CLI was found absent.
 	// Unlike at, this also bounds fresh callers, which otherwise bypass the refresh TTL on every high-frequency re-entry.
 	sqliteMissingUntil time.Time
+}
+
+type codexAppThreadsCursor struct {
+	db  *codexAppDB
+	gen uint64
 }
 
 var codexAppDBs = struct {
@@ -105,6 +111,11 @@ func codexAppDBPath(home string) string {
 // the App's state or its database. The list is rebuilt every second and asks for each row: within codexAppDBRefresh the
 // last answer is given without touching a file. A read that fails keeps the last rows read.
 func codexAppThreads(home string) map[string]codexAppThread {
+	rows, _ := codexAppThreadsWithCursor(home)
+	return rows
+}
+
+func codexAppThreadsWithCursor(home string) (map[string]codexAppThread, codexAppThreadsCursor) {
 	codexAppDBs.Lock()
 	c := codexAppDBs.byHome[home]
 	if c == nil {
@@ -113,11 +124,12 @@ func codexAppThreads(home string) map[string]codexAppThread {
 	}
 	now := time.Now()
 	if now.Sub(c.at) < codexAppDBRefresh {
-		defer codexAppDBs.Unlock()
-		return c.byID
+		rows, cur := c.byID, codexAppThreadsCursor{db: c, gen: c.gen}
+		codexAppDBs.Unlock()
+		return rows, cur
 	}
 	c.at = now // one caller looks; the others keep the last answer meanwhile
-	last, lastStamp := c.byID, c.stamp
+	last, lastStamp, lastGen := c.byID, c.stamp, c.gen
 	codexAppDBs.Unlock()
 
 	app := loadCodexAppState(home)
@@ -130,19 +142,20 @@ func codexAppThreads(home string) map[string]codexAppThread {
 		stamp = fileStamp(db) + fileStamp(db+"-wal") + strings.Join(app.sidebar, ",")
 	}
 	if stamp == lastStamp {
-		return last
+		return last, codexAppThreadsCursor{db: c, gen: lastGen}
 	}
 	var rows map[string]codexAppThread
 	if db != "" {
 		var err error
 		if rows, err = readCodexAppThreads(context.Background(), db, app.sidebar); err != nil {
-			return last
+			return last, codexAppThreadsCursor{db: c, gen: lastGen}
 		}
 	}
 	codexAppDBs.Lock()
 	defer codexAppDBs.Unlock()
+	c.gen++
 	c.byID, c.stamp = rows, stamp
-	return rows
+	return rows, codexAppThreadsCursor{db: c, gen: c.gen}
 }
 
 // codexDBTarget is what sqlite3 -readonly is given to open the App's database at db. The App keeps its databases in WAL
@@ -325,19 +338,67 @@ func codexAppThreadOf(src codexSource) (codexAppThread, bool) {
 	return t, ok
 }
 
+func sameOrCompressedRolloutPath(existingPath, rawPath, home, canonical string) bool {
+	if existingPath == "" || rawPath == "" {
+		return false
+	}
+	if existingPath == rawPath || (strings.HasSuffix(rawPath, ".jsonl") && existingPath == rawPath+".zst") {
+		return true
+	}
+	cleanHome := filepath.Clean(home)
+	cleanRaw := filepath.Clean(rawPath)
+	if home != "" && canonical != "" && cleanHome != canonical && pathWithin(cleanRaw, cleanHome) && len(cleanRaw) >= len(cleanHome) {
+		canon := canonical + cleanRaw[len(cleanHome):]
+		if existingPath == canon || (strings.HasSuffix(canon, ".jsonl") && existingPath == canon+".zst") {
+			return true
+		}
+	}
+	return false
+}
+
 // registerCodexAppThreads registers the chats the Codex App's sidebar lists, which rollouts misses when their rollout is
-// older than its two weeks or gone: with the rollout the App's database names while it exists, else with none.
+// older than its two weeks or gone: with the rollout the App's database names while it exists (including .jsonl.zst
+// when Codex compressed a rollout whose SQLite row still points to .jsonl), else with none.
 func (n *Node) registerCodexAppThreads(home string, pass *codexListPass) {
-	threads := codexAppThreads(home)
-	if len(threads) == 0 {
+	threads, cursor := codexAppThreadsWithCursor(home)
+	if len(threads) == 0 || n.codices == nil {
 		return
 	}
 	canonical := canonicalCodexHome(home, n.home)
+	if canonical == "" || (n.sessionScope != nil && !sameScopePath(canonical, n.sessionScope.codex)) {
+		return
+	}
+	r := n.codices
+	r.mu.Lock()
+	if cursor.gen > 0 && len(r.threads) > 0 && r.appThreadsGen[home] == cursor {
+		r.mu.Unlock()
+		return
+	}
+	legacy := r.config.LegacyHome
+	existing := make(map[string]codexSource, len(threads))
 	for _, t := range threads {
+		if !validID(t.ID) {
+			continue
+		}
+		id := codexSourceID(canonical, t.ID, legacy)
+		if cur, ok := r.threads[id]; ok {
+			existing[t.ID] = cur
+		}
+	}
+	r.mu.Unlock()
+	for _, t := range threads {
+		if !validID(t.ID) {
+			continue
+		}
+		if cur, known := existing[t.ID]; known {
+			if t.RolloutPath == "" || sameOrCompressedRolloutPath(cur.path, t.RolloutPath, home, canonical) {
+				continue
+			}
+		}
 		path := ""
 		if t.RolloutPath != "" {
-			if _, err := pass.stat(t.RolloutPath); err == nil {
-				path = t.RolloutPath
+			if resolved, err := resolveCodexRolloutPath(t.RolloutPath, pass); err == nil {
+				path = resolved
 				if !pathWithin(path, canonical) {
 					// The App names the rollout as it reached its home, which may be through a link (macOS's /var, a
 					// linked ~/.codex). The rollout scan registers the same file under the resolved home, so register
@@ -347,5 +408,15 @@ func (n *Node) registerCodexAppThreads(home string, pass *codexListPass) {
 			}
 		}
 		n.registerCanonicalCodex(canonical, t.ID, path)
+	}
+	if cursor.gen > 0 {
+		r.mu.Lock()
+		if r.config.LegacyHome == legacy {
+			if r.appThreadsGen == nil {
+				r.appThreadsGen = map[string]codexAppThreadsCursor{}
+			}
+			r.appThreadsGen[home] = cursor
+		}
+		r.mu.Unlock()
 	}
 }
