@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { type ModulePageProps } from "../../core/module-host";
 import { exactTime, relativeTime } from "../../lib/relative-time";
 import { navigate } from "../../lib/router";
@@ -12,6 +12,7 @@ import { SessionConfigTab } from "./SessionConfigTab";
 import {
   cleanSingleLine,
   compactModelName,
+  extractWorkerName,
   filterEnrichedSessions,
   groupEnrichedSessions,
   mergeAndEnrichRootSessions,
@@ -125,7 +126,7 @@ function SessionStatusDot({ item }: { item: EnrichedSessionItem }) {
 
 interface DenseSessionRowProps {
   item: EnrichedSessionItem;
-  nested?: boolean;
+  depth?: number;
   expanded?: boolean;
   todo?: Todo | null;
   machineName: string;
@@ -135,7 +136,7 @@ interface DenseSessionRowProps {
 
 function DenseSessionRow({
   item,
-  nested = false,
+  depth = 0,
   expanded = false,
   todo,
   machineName,
@@ -149,12 +150,15 @@ function DenseSessionRow({
   const dirtyCount = item.tree.rollup.dirty_worktrees ?? 0;
   const relTime = relativeTime(item.updatedISO);
   const absTime = exactTime(item.updatedISO);
-  const hasFolded = item.foldedChildren.length > 0;
+  const hasChildren = item.children.length > 0;
+  const nested = depth > 0;
+  const padLeft = depth === 0 ? undefined : { paddingLeft: `${12 + Math.min(depth, 4) * 20}px` };
 
   return (
     <div
       role="button"
       tabIndex={0}
+      style={padLeft}
       onClick={() => onDrillDown(item.tree)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -164,11 +168,11 @@ function DenseSessionRow({
       }}
       className={cx(
         "group flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors hover:bg-field/70",
-        nested && "bg-field/35 pl-8",
+        nested && "bg-field/35",
         item.isOffline && !nested && "opacity-85 hover:opacity-100",
       )}
     >
-      {/* Status indicator + optional fold chevron */}
+      {/* Status indicator + optional nested branch marker */}
       <div className="flex shrink-0 items-center gap-1.5">
         {nested ? (
           <Icon name="cornerDownRight" size={12} className="text-ink-3" />
@@ -179,6 +183,14 @@ function DenseSessionRow({
       {/* Main readable identity & single-line preview */}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
+          {item.workerName && (
+            <span
+              className="shrink-0 rounded border border-line bg-field px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-2"
+              title={item.isHerdr ? `herdr 派发子会话：${item.workerName}` : item.workerName}
+            >
+              {item.workerName}
+            </span>
+          )}
           <span
             className={cx(
               "truncate text-[13px] leading-snug",
@@ -224,7 +236,7 @@ function DenseSessionRow({
             </span>
           )}
 
-          {hasFolded && onToggleExpand ? (
+          {hasChildren && onToggleExpand ? (
             <button
               type="button"
               onClick={(e) => {
@@ -232,12 +244,15 @@ function DenseSessionRow({
                 onToggleExpand();
               }}
               className="inline-flex shrink-0 items-center gap-0.5 rounded border border-line bg-field px-1.5 py-0.5 text-[10px] font-medium text-ink-2 transition-colors hover:border-accent hover:text-ink"
-              title="展开/收起挂载子会话"
+              title="展开/收起子会话树（点击整行进入子会话看板）"
             >
               <Icon name={expanded ? "chevron" : "chevronRight"} size={10} />
-              <span>{item.foldedChildren.length} 子会话</span>
+              <span>
+                {item.childCount} 子会话
+                {item.descendantCount > item.childCount ? ` · 共 ${item.descendantCount}` : ""}
+              </span>
             </button>
-          ) : item.childCount > 0 ? (
+          ) : hasChildren ? (
             <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-field px-1.5 py-0.5 text-[10px] text-ink-2">
               <Icon name="layers" size={10} />
               <span>
@@ -372,6 +387,7 @@ function SessionCard({ view, live, directories, todo, onDrillDown, onMoveState }
   const ownDirCount = n.directories?.length ?? 0;
   const preview = cleanSingleLine(live?.asks || live?.last_text || n.artifact_summary || n.description, 120);
   const modelTag = compactModelName(live?.model || live?.requested_model);
+  const workerTag = extractWorkerName(live);
   const relTime = relativeTime(live?.updated_at || n.updated_at);
 
   return (
@@ -390,6 +406,11 @@ function SessionCard({ view, live, directories, todo, onDrillDown, onMoveState }
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           <StatePill state={toStatusMark(n.state)} waiting={n.state === "waiting"} dot={n.state === "active" || n.state === "needs_you"} />
+          {workerTag && (
+            <span className="rounded border border-line bg-field px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-2">
+              {workerTag}
+            </span>
+          )}
           {n.kind !== "session" && (
             <span className="rounded border border-line bg-field px-1.5 py-0.5 text-[10px] font-medium text-ink-3">
               {KIND_LABELS[n.kind]}
@@ -719,8 +740,43 @@ export function SessionTreeWorkspace({
 
   const drillInto = (target: SessionTreeView, preferTab?: NodeTabId) => {
     setPendingTab(preferTab ?? null);
+    const full = routePathForNode(allTrees, nodeKey(target.node));
+    if (full.length > 0) {
+      goTreeRoute(full);
+      return;
+    }
     const seg = encodeNodeSegment(target.node);
     goTreeRoute(currentView ? [...canonicalPath, seg] : [seg]);
+  };
+
+  const renderEnrichedBranch = (item: EnrichedSessionItem, depth = 0): ReactNode => {
+    const isExpanded = Boolean(expandedParents[item.key]);
+    return (
+      <div key={item.key}>
+        <DenseSessionRow
+          item={item}
+          depth={depth}
+          expanded={isExpanded}
+          todo={item.tree.node.todo_id ? todoById.get(item.tree.node.todo_id) ?? null : null}
+          machineName={machineLabel(item.tree.node.machine_id)}
+          onToggleExpand={
+            item.children.length > 0
+              ? () =>
+                  setExpandedParents((prev) => ({
+                    ...prev,
+                    [item.key]: !prev[item.key],
+                  }))
+              : undefined
+          }
+          onDrillDown={drillInto}
+        />
+        {isExpanded && item.children.length > 0 && (
+          <div className="divide-y divide-line border-t border-line/70">
+            {item.children.map((child) => renderEnrichedBranch(child, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
   };
 
   const goUp = () => {
@@ -1281,43 +1337,7 @@ export function SessionTreeWorkspace({
 
                       {!collapsed && (
                         <div className="divide-y divide-line">
-                          {visibleItems.map((item) => {
-                            const isExpanded = Boolean(expandedParents[item.key]);
-                            return (
-                              <div key={item.key}>
-                                <DenseSessionRow
-                                  item={item}
-                                  expanded={isExpanded}
-                                  todo={item.tree.node.todo_id ? todoById.get(item.tree.node.todo_id) ?? null : null}
-                                  machineName={machineLabel(item.tree.node.machine_id)}
-                                  onToggleExpand={
-                                    item.foldedChildren.length > 0
-                                      ? () =>
-                                          setExpandedParents((prev) => ({
-                                            ...prev,
-                                            [item.key]: !prev[item.key],
-                                          }))
-                                      : undefined
-                                  }
-                                  onDrillDown={drillInto}
-                                />
-                                {isExpanded && item.foldedChildren.length > 0 && (
-                                  <div className="divide-y divide-line border-t border-line/70">
-                                    {item.foldedChildren.map((child) => (
-                                      <DenseSessionRow
-                                        key={child.key}
-                                        item={child}
-                                        nested
-                                        todo={child.tree.node.todo_id ? todoById.get(child.tree.node.todo_id) ?? null : null}
-                                        machineName={machineLabel(child.tree.node.machine_id)}
-                                        onDrillDown={drillInto}
-                                      />
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
+                          {visibleItems.map((item) => renderEnrichedBranch(item, 0))}
 
                           {remainingCount > 0 && (
                             <div className="flex items-center justify-center gap-3 bg-field/30 px-3 py-2 text-xs">

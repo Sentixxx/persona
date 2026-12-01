@@ -225,14 +225,33 @@ describe("session-tree module", () => {
         machine_id: "devbox",
         session_id: "child-working",
         title: "Worker side session",
+        agent_name: "build-gw-config",
+        host: "herdr-core",
         cwd: "/data00/home/dev/aiden-kit",
         space_name: "aiden-kit",
         status: "working",
         state: "working",
         activity: "Searching files",
         agent: "claude",
+        parent_agent_id: "parent-idle",
         folded_under: "parent-idle",
         updated_at: "2026-12-01T07:30:00Z",
+      },
+      {
+        machine_id: "devbox",
+        session_id: "grandchild-review",
+        title: "Review gateway config",
+        agent_name: "review-gwconfig",
+        host: "herdr-core",
+        cwd: "/data00/home/dev/aiden-kit",
+        space_name: "aiden-kit",
+        status: "idle",
+        state: "idle",
+        agent: "codex",
+        // Mirrors live herdr-core: parent_agent_id is direct L1 worker, while folded_under is flattened to L0 root.
+        parent_agent_id: "child-working",
+        folded_under: "parent-idle",
+        updated_at: "2026-12-01T07:25:00Z",
       },
       {
         machine_id: "local",
@@ -249,14 +268,29 @@ describe("session-tree module", () => {
       },
     ];
 
-    const { roots } = mergeAndEnrichRootSessions([], live);
-    // child-working folded into parent-idle => 3 root rows total
+    const { roots, allMergedTrees } = mergeAndEnrichRootSessions([], live);
+    // child-working & grandchild-review nested under parent-idle => 3 root rows total
     expect(roots.map((r) => r.tree.node.session_id)).toEqual(["parent-idle", "unread-1", "old-offline"]);
     const parent = roots[0];
-    expect(parent.foldedChildren).toHaveLength(1);
-    expect(parent.bucket).toBe("running"); // bubbled up from active folded child
+    expect(parent.children).toHaveLength(1);
+    expect(parent.children[0].tree.node.session_id).toBe("child-working");
+    expect(parent.children[0].workerName).toBe("build-gw-config");
+    expect(parent.children[0].children).toHaveLength(1);
+    expect(parent.children[0].children[0].tree.node.session_id).toBe("grandchild-review");
+    expect(parent.children[0].children[0].workerName).toBe("review-gwconfig");
+    expect(parent.descendantCount).toBe(2);
+    expect(parent.bucket).toBe("running"); // bubbled up from active herdr worker
     expect(parent.contextPct).toBe(80);
     expect(parent.shortModel).toBe("claude-opus-5-5");
+
+    // True 3-level SessionTreeView is navigable via resolveRoutePath (Kanban + breadcrumbs!)
+    const navGrandchild = resolveRoutePath(allMergedTrees, ["devbox", "grandchild-review"]);
+    expect(navGrandchild?.ancestors.map((a) => a.session_id)).toEqual([
+      "parent-idle",
+      "child-working",
+      "grandchild-review",
+    ]);
+    expect(navGrandchild?.view.node.depth).toBe(2);
 
     const unread = roots[1];
     expect(unread.bucket).toBe("attention");
@@ -267,8 +301,8 @@ describe("session-tree module", () => {
     expect(statusSections.map((s) => s.id)).toEqual(["status:attention", "status:running", "status:history"]);
     expect(statusSections[2].defaultCollapsed).toBe(true);
 
-    const searchFiltered = filterEnrichedSessions(roots, { view: "active", machine: "all", query: "confirmation" });
-    expect(searchFiltered.map((r) => r.tree.node.session_id)).toEqual(["unread-1"]);
+    const searchFiltered = filterEnrichedSessions(roots, { view: "active", machine: "all", query: "review-gwconfig" });
+    expect(searchFiltered.map((r) => r.tree.node.session_id)).toEqual(["parent-idle"]);
 
     const projectSections = groupEnrichedSessions(roots, "project", "active", false, (id) => id);
     expect(projectSections.map((s) => s.label)).toEqual(["aiden-kit", "wksp", "历史与离线"]);

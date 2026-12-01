@@ -182,3 +182,95 @@ func TestSessionTreeHTTPThreeTierAndGates(t *testing.T) {
 		t.Fatalf("expected 2 preserved isolated worktrees, got %+v", canceled.PreservedWorktrees)
 	}
 }
+
+func TestSessionTreeProjectsHerdrMultiLevelHierarchy(t *testing.T) {
+	s, _ := newTaskService(t)
+
+	lead := proto.Session{
+		MachineID: "devbox",
+		SessionID: "lead-1",
+		Title:     "Lead refactor plan",
+		State:     "unread",
+		Host:      "herdr-core",
+		Cwd:       "/repo/app",
+	}
+	worker := proto.Session{
+		MachineID: "devbox",
+		SessionID: "worker-1",
+		Title:     "Build gateway config",
+		AgentName: "build-gw-config",
+		State:     "working",
+		Host:      "herdr-core",
+		Cwd:       "/wt/gw-config",
+	}
+	worker.SetParentAgentID("lead-1")
+	worker.SetFold("lead-1", "", "side", nil)
+
+	reviewer := proto.Session{
+		MachineID: "devbox",
+		SessionID: "review-1",
+		Title:     "Review gateway config",
+		AgentName: "review-gwconfig",
+		State:     "idle",
+		Host:      "herdr-core",
+		Cwd:       "/wt/gw-config",
+	}
+	// Mirrors live herdr-core behavior: ParentAgentID is direct parent (worker-1),
+	// while FoldedUnder is flattened to root (lead-1).
+	reviewer.SetParentAgentID("worker-1")
+	reviewer.SetFold("lead-1", "", "side", nil)
+
+	standalone := proto.Session{
+		MachineID: "devbox",
+		SessionID: "solo-1",
+		Title:     "Standalone chat",
+		State:     "idle",
+	}
+
+	s.fleet.shownMu.Lock()
+	s.fleet.shown = map[string][]proto.Session{
+		"devbox": {lead, worker, reviewer, standalone},
+	}
+	s.fleet.shownMu.Unlock()
+
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list trees status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Trees []proto.SessionTreeView `json:"trees"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	// Only lead-1 has children; standalone solo-1 is not included as a multi-node tree.
+	if len(listResp.Trees) != 1 {
+		t.Fatalf("expected 1 projected herdr tree, got %d: %+v", len(listResp.Trees), listResp.Trees)
+	}
+	root := listResp.Trees[0]
+	if root.Node.SessionID != "lead-1" || root.Rollup.Total != 3 || root.Rollup.MaxDepth != 2 {
+		t.Fatalf("unexpected root tree: %+v", root)
+	}
+	if len(root.Children) != 1 || root.Children[0].Node.SessionID != "worker-1" || root.Children[0].Node.Depth != 1 {
+		t.Fatalf("expected worker-1 at depth 1, got %+v", root.Children)
+	}
+	grandkids := root.Children[0].Children
+	if len(grandkids) != 1 || grandkids[0].Node.SessionID != "review-1" || grandkids[0].Node.Depth != 2 {
+		t.Fatalf("expected review-1 at depth 2 under worker-1, got %+v", grandkids)
+	}
+
+	// Subtree query on mid-level herdr worker returns worker-1 -> review-1.
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree?machine_id=devbox&session_id=worker-1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get worker subtree status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var sub proto.SessionTreeView
+	if err := json.Unmarshal(rec.Body.Bytes(), &sub); err != nil {
+		t.Fatal(err)
+	}
+	if sub.Node.SessionID != "worker-1" || len(sub.Children) != 1 || sub.Children[0].Node.SessionID != "review-1" {
+		t.Fatalf("unexpected worker subtree: %+v", sub)
+	}
+}
