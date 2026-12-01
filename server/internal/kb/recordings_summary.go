@@ -79,8 +79,8 @@ func (e *Engine) SummarizeRecordings(ctx context.Context, max int) int {
 	due := map[string]bool{}
 	for _, r := range e.Store.Recordings() {
 		if summaryDue(r) {
-			due[r.ID] = true
-			if e.retries().recordings.waits(r.ID, recordingAbout(r), now) {
+			due[string(r.ID)] = true
+			if e.retries().recordings.waits(string(r.ID), recordingAbout(r), now) {
 				continue
 			}
 			todo = append(todo, r)
@@ -101,11 +101,11 @@ func (e *Engine) SummarizeRecordings(ctx context.Context, max int) int {
 			if deferred(ctx, err) { // the connection is held, no model, or the run ended: they stay due
 				break
 			}
-			f := e.retries().recordings.fail(r.ID, recordingAbout(r))
+			f := e.retries().recordings.fail(string(r.ID), recordingAbout(r))
 			e.logf("recording %s: %v (failed %d time(s) in a row, next try in %s)", r.ID, err, f.failures, retryWait(f.failures))
 			continue
 		}
-		e.retries().recordings.clear(r.ID)
+		e.retries().recordings.clear(string(r.ID))
 		if called {
 			n++
 		}
@@ -143,7 +143,7 @@ func hubFinalIn(r *Recording) bool {
 // summarizeRecording writes r's summary; called: the model was asked (not when r changed meanwhile so that it needs
 // none, or could not be read).
 func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called bool, err error) {
-	files, meeting, hub, err := e.Store.recordSnapshot(r.ID)
+	files, meeting, hub, err := e.Store.recordSnapshot(string(r.ID))
 	if err != nil {
 		return false, err
 	}
@@ -179,13 +179,13 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 	st := e.Store
 	st.recMu.Lock()
 	defer st.recMu.Unlock()
-	cur, ok := st.Recording(r.ID)
+	cur, ok := st.Recording(string(r.ID))
 	if !ok || cur.Trimmed() {
 		return true, nil // deleted or trimmed meanwhile: no summary of a transcript that is gone
 	}
 	now := time.Now().UTC()
 	if s := strings.TrimSpace(out.Summary); s != "" && !taggingFieldLocked(&cur.Tagging, "summary") {
-		if err := st.putSummary(KindRecording, cur.ID, s+"\n", false); err != nil {
+		if err := st.putSummary(KindRecording, string(cur.ID), s+"\n", false); err != nil {
 			return true, err
 		}
 	}
@@ -207,7 +207,7 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 			continue
 		}
 		cur.Projects = addUnique(cur.Projects, pr.Slug)
-		pr.Items = addUnique(pr.Items, KindRecording+"/"+cur.ID)
+		pr.Items = addUnique(pr.Items, KindRecording+"/"+string(cur.ID))
 		if u := oneLine(p.Update); u != "" {
 			if err := st.AppendLog(pr.Slug, now, "录音 · "+cur.Name, u); err != nil {
 				e.logf("project %s: %v", pr.Slug, err)
@@ -217,10 +217,10 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 		}
 		_ = st.putEntity(KindProject, pr.Slug, pr, &pr.Tagging, false)
 	}
-	if err := st.putEntity(KindRecording, cur.ID, cur, &cur.Tagging, false); err != nil {
+	if err := st.putEntity(KindRecording, string(cur.ID), cur, &cur.Tagging, false); err != nil {
 		return true, err
 	}
-	e.index(KindRecording, cur.ID, cur.Name, cur.Tagging, cur.OneLine, cur.StartedAt)
+	e.index(KindRecording, string(cur.ID), cur.Name, cur.Tagging, cur.OneLine, cur.StartedAt)
 	return true, nil
 }
 

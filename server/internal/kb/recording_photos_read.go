@@ -53,11 +53,11 @@ func (e *Engine) PhotosRead(rawID string) ([]Photo, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	b, err := e.Store.readPhotos(r.ID)
+	b, err := e.Store.readPhotos(string(r.ID))
 	if err != nil {
 		return nil, 0, err
 	}
-	cited := e.Store.citedPhotos(r.ID)
+	cited := e.Store.citedPhotos(string(r.ID))
 	out := make([]Photo, 0, len(b.Photos))
 	for _, p := range b.Photos {
 		out = append(out, p.Photo(cited))
@@ -75,7 +75,7 @@ func (e *Engine) PhotoImage(rawID string, n int) (string, []byte, error) {
 	st := e.Store
 	st.recFilesMu.RLock()
 	defer st.recFilesMu.RUnlock()
-	b, _, err := st.readPhotosLocked(r.ID)
+	b, _, err := st.readPhotosLocked(string(r.ID))
 	if err != nil {
 		return "", nil, err
 	}
@@ -84,7 +84,7 @@ func (e *Engine) PhotoImage(rawID string, n int) (string, []byte, error) {
 		return "", nil, ErrPhotoNotFound
 	}
 	p := b.Photos[i]
-	data, err := os.ReadFile(st.path(KindRecording, r.ID, photosDir, p.FileName()))
+	data, err := os.ReadFile(st.path(KindRecording, string(r.ID), photosDir, p.FileName()))
 	if os.IsNotExist(err) {
 		return "", nil, ErrPhotoNotFound
 	}

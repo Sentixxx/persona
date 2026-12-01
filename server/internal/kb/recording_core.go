@@ -142,7 +142,7 @@ func (c recordingCore) CommitRecording(r *Recording, segs []RecordingSegment) er
 	return c.e.Store.commitRecording(r, segs)
 }
 func (c recordingCore) PutMeta(r *Recording) error {
-	return c.e.Store.putEntity(KindRecording, r.ID, r, &r.Tagging, false)
+	return c.e.Store.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 }
 func (c recordingCore) PutSummary(id recordingwire.ID, text string) error {
 	return c.e.Store.putSummary(KindRecording, string(id), text, false)

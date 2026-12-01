@@ -105,7 +105,7 @@ func (e *Engine) SpeakerDetail(rawID string) (*kbwire.DetailSpeakers, error) {
 		return nil, err
 	}
 	if r.ID == "" {
-		r.ID = id
+		r.ID = recordingwire.ID(id)
 	}
 	segs := nonNilSegments(recordOf(files, meeting, hub))
 	minutesRaw, _ := os.ReadFile(e.Store.path(KindRecording, id, "minutes.json"))
@@ -240,7 +240,7 @@ func (e *Engine) speakerCandidates(r *Recording, minutesRaw []byte) []string {
 			if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
 				return c
 			}
-			return strings.Compare(b.ID, a.ID)
+			return strings.Compare(string(b.ID), string(a.ID))
 		})
 		scanned := 0
 		for _, other := range all {

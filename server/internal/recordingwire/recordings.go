@@ -22,33 +22,49 @@ type RecordingCalendar struct {
 	Location  string   `json:"location,omitempty"`
 }
 
-// MeetingRef is the knowledge base's calendar item (meetings or events) a recording overlaps.
+// MeetingRefKind is the knowledge base item kind in a MeetingRef: a calendar event or imported meeting, or another
+// recording in a day recap's timeline. CalendarKind deliberately stays calendar-only.
+type MeetingRefKind string
+
+const (
+	MeetingRefEvents     MeetingRefKind = KindEvent
+	MeetingRefMeetings   MeetingRefKind = KindMeeting
+	MeetingRefRecordings MeetingRefKind = KindRecording
+)
+
+// Valid reports whether k is one of the reference kinds above.
+func (k MeetingRefKind) Valid() bool {
+	return k == MeetingRefEvents || k == MeetingRefMeetings || k == MeetingRefRecordings
+}
+
+// MeetingRef is the knowledge base's calendar item (meetings or events) a recording overlaps, or another recording a
+// day recap's timeline references.
 type MeetingRef struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Kind MeetingRefKind `json:"kind"`
+	ID   ItemID         `json:"id"`
+	Name string         `json:"name"`
 }
 
 // RecordingState is a recording as the phone reconciles against it (GET /api/v1/recordings).
 type RecordingState struct {
-	ID           string    `json:"id"`
-	Revision     int64     `json:"revision"`
-	Complete     bool      `json:"complete"`
-	StartedAt    time.Time `json:"started_at"`
-	MinutesState string    `json:"minutes_state,omitempty"`
+	ID           ID           `json:"id"`
+	Revision     int64        `json:"revision"`
+	Complete     bool         `json:"complete"`
+	StartedAt    time.Time    `json:"started_at"`
+	MinutesState MinutesState `json:"minutes_state,omitempty"`
 	// TrimmedAt: only its minutes are kept (Recording.TrimmedAt). Listed all the same, at the revision it had, so a phone
 	// that still holds it sees the hub has it and sends nothing (an upload of it would be expired).
 	TrimmedAt *time.Time `json:"trimmed_at,omitempty"`
 	// An all-day recording's only (recording_day.go): Next and Base always, 0 when lost (an older manager rewrote its
 	// meta.json; the phone sends a PUT), so an entry of kind day without base is an older manager's.
-	Kind         string     `json:"kind,omitempty"`
-	Day          string     `json:"day,omitempty"`
-	Part         int        `json:"part,omitempty"`
-	Next         *int       `json:"next,omitempty"`
-	Base         *int64     `json:"base,omitempty"`
-	RecapState   string     `json:"recap_state,omitempty"`
-	RecapFinal   bool       `json:"recap_final,omitempty"`
-	RecapFinalAt *time.Time `json:"recap_final_at,omitempty"`
+	Kind         RecordingKind `json:"kind,omitempty"`
+	Day          string        `json:"day,omitempty"`
+	Part         int           `json:"part,omitempty"`
+	Next         *int          `json:"next,omitempty"`
+	Base         *int64        `json:"base,omitempty"`
+	RecapState   MinutesState  `json:"recap_state,omitempty"`
+	RecapFinal   bool          `json:"recap_final,omitempty"`
+	RecapFinalAt *time.Time    `json:"recap_final_at,omitempty"`
 	// Name is what the hub calls it and NameSource where that came from (#8873, NameSource); both absent while it is
 	// called only by when it started.
 	Name       string `json:"name,omitempty"`
@@ -58,27 +74,51 @@ type RecordingState struct {
 	Space string `json:"space,omitempty"`
 }
 
-// Recording kinds: a meeting gets minutes (minutes.go); a note (or none) only the summary; an all-day recording
-// (recording_day.go) a recap of its day and never minutes nor a summary.
+// RecordingKind says which written outputs a recording gets: a meeting gets minutes (minutes.go); a note (or none)
+// only the summary; an all-day recording (recording_day.go) a recap of its day and never minutes nor a summary.
+// JSON decoding keeps unknown values so a newer peer's kind is not mistaken for a known one.
+type RecordingKind string
+
 const (
-	RecordingNote    = "note"
-	RecordingMeeting = "meeting"
-	RecordingDay     = "day"
+	RecordingNote    RecordingKind = "note"
+	RecordingMeeting RecordingKind = "meeting"
+	RecordingDay     RecordingKind = "day"
 )
 
-// Minutes states (meta.json's minutes_state; "" when the recording is not a meeting).
+// Valid reports whether k is one of the recording kinds above.
+func (k RecordingKind) Valid() bool {
+	return k == RecordingNote || k == RecordingMeeting || k == RecordingDay
+}
+
+// MinutesState is the lifecycle of a recording's minutes or day recap (meta.json's minutes_state and recap_state;
+// "" when that output does not apply). Recaps deliberately use the same pending/ready/failed lifecycle as minutes.
+// JSON decoding keeps unknown values for forward compatibility.
+type MinutesState string
+
 const (
-	MinutesPending = "pending"
-	MinutesReady   = "ready"
-	MinutesFailed  = "failed"
+	MinutesPending MinutesState = "pending"
+	MinutesReady   MinutesState = "ready"
+	MinutesFailed  MinutesState = "failed"
 )
 
-// What PutRecording did.
+// Valid reports whether s is one of the non-empty states above.
+func (s MinutesState) Valid() bool {
+	return s == MinutesPending || s == MinutesReady || s == MinutesFailed
+}
+
+// RecordingPutStatus is what PutRecording did.
+type RecordingPutStatus string
+
 const (
-	RecordingStored  = "stored"
-	RecordingStale   = "stale"
-	RecordingExpired = "expired"
+	RecordingStored  RecordingPutStatus = "stored"
+	RecordingStale   RecordingPutStatus = "stale"
+	RecordingExpired RecordingPutStatus = "expired"
 )
+
+// Valid reports whether s is one of the statuses above.
+func (s RecordingPutStatus) Valid() bool {
+	return s == RecordingStored || s == RecordingStale || s == RecordingExpired
+}
 
 // Where a recording's name comes from (RecordingState.NameSource, #8873): an open set, "" when it is named only by
 // when it started (or, an all-day recording, by its day).
@@ -101,7 +141,7 @@ type RecordingUpload struct {
 	Bookmarks []RecordingBookmark       `json:"bookmarks"`
 	Segments  []kbwire.RecordingSegment `json:"segments"`
 	Complete  bool                      `json:"complete"`
-	Kind      string                    `json:"kind"`
+	Kind      RecordingKind             `json:"kind"`
 	Calendar  *RecordingCalendar        `json:"calendar,omitempty"`
 	// Spoken is where Persona spoke in the meeting and what it said (#5905, echo.go): clean marks the segments that are
 	// its echo by it, beside the phone's own marks. Read leniently (UnmarshalJSON, readSpoken); never stored.
@@ -143,7 +183,7 @@ type RecordingUpload struct {
 
 // Recording is a recording's meta.json.
 type Recording struct {
-	ID        string              `json:"id"`
+	ID        ID                  `json:"id"`
 	Name      string              `json:"name"`            // the user's title, else the model's, else the start time
 	Title     string              `json:"title,omitempty"` // the user's
 	Revision  int64               `json:"revision"`
@@ -178,7 +218,7 @@ type Recording struct {
 	SummarizedFinal bool      `json:"summarized_final,omitempty"`
 	Updated         time.Time `json:"updated"`
 	// Meeting minutes (minutes.go). Kind and Calendar are the phone's, replaced by every upload; the rest is the hub's.
-	Kind     string             `json:"kind,omitempty"`
+	Kind     RecordingKind      `json:"kind,omitempty"`
 	Calendar *RecordingCalendar `json:"calendar,omitempty"`
 	// Attending the meeting (live.go): the phone's too, replaced by every upload. Attendance is "" when off (never
 	// AttendanceOff on disk); AttendingSession is nil for the main chat, and always when attendance is off.
@@ -190,11 +230,11 @@ type Recording struct {
 	// among meetings only (#8872): Meeting's event wins for the minutes, while the lists show this recording and that
 	// meeting as one row. Matched with Meeting, and looked for again until minutesImportWait after the end, as an
 	// imported meeting comes after the call. Items links it too.
-	ImportedMeeting *MeetingRef `json:"imported_meeting,omitempty"`
-	Items           []string    `json:"items,omitempty"`
-	MatchedRev      int64       `json:"matched_rev,omitempty"`
-	MinutesState    string      `json:"minutes_state,omitempty"`
-	MinutesAsked    bool        `json:"minutes_asked,omitempty"` // the user asked for minutes: a meeting whatever its kind
+	ImportedMeeting *MeetingRef  `json:"imported_meeting,omitempty"`
+	Items           []string     `json:"items,omitempty"`
+	MatchedRev      int64        `json:"matched_rev,omitempty"`
+	MinutesState    MinutesState `json:"minutes_state,omitempty"`
+	MinutesAsked    bool         `json:"minutes_asked,omitempty"` // the user asked for minutes: a meeting whatever its kind
 	// MinutesRev is the revision minutes.json was made from (0: none, or asked to be made again); MinutesVersion counts
 	// the minutes written; MinutesFails the unusable answers for MinutesFailRev (failed after minutesTries), and
 	// MinutesTimeouts its tries that ran out of time, the next not before MinutesRetryAt (minutes_timeout.go).
@@ -229,7 +269,7 @@ type Recording struct {
 	// the due recap not written yet or failed (nil without one), RecapTargets how many became due so far (each one's
 	// number), RecapAsks the user's requests; RecapText the TextRev the newest recap read all of (0: it left some out
 	// for want of time), so newer text is what it did not read.
-	RecapState   string       `json:"recap_state,omitempty"`
+	RecapState   MinutesState `json:"recap_state,omitempty"`
 	RecapFinal   bool         `json:"recap_final,omitempty"`
 	RecapFinalAt *time.Time   `json:"recap_final_at,omitempty"`
 	RecapRev     int64        `json:"recap_rev,omitempty"`
@@ -287,7 +327,7 @@ func (r *Recording) Trimmed() bool { return r.TrimmedAt != nil }
 // one already there for a stale upload and off for an expired one), and AttendanceProblem what was wrong with this
 // upload's attendance fields ("" or an Attendance* problem), whatever Status is.
 type RecordingPut struct {
-	Status            string
+	Status            RecordingPutStatus
 	Attendance        string
 	AttendanceProblem string
 	// Revision is the stored revision after it (this upload's when there is none); for an all-day recording Base and

@@ -359,8 +359,8 @@ func (p briefDayRecapPort) TodaysRecordings(ctx context.Context, now time.Time, 
 		rec := &recs[i]
 		start, end := e.DaySpan(rec, now)
 		row := modapi.BriefDayRecording{
-			ID: rec.ID, Part: rec.Part, StartedAt: rec.StartedAt, Duration: rec.Duration,
-			Chars: rec.Chars, RecapState: rec.RecapState, SpanStart: start, SpanEnd: end,
+			ID: string(rec.ID), Part: rec.Part, StartedAt: rec.StartedAt, Duration: rec.Duration,
+			Chars: rec.Chars, RecapState: string(rec.RecapState), SpanStart: start, SpanEnd: end,
 		}
 		if rec.Coverage != nil {
 			row.HasCoverage = true
@@ -370,7 +370,7 @@ func (p briefDayRecapPort) TodaysRecordings(ctx context.Context, now time.Time, 
 				row.Gaps[j] = modapi.BriefDayCoverageGap{From: g.From, To: g.To, Reason: g.Reason}
 			}
 		}
-		if rc, err := e.ReadDayRecap(rec.ID); err == nil {
+		if rc, err := e.ReadDayRecap(string(rec.ID)); err == nil {
 			dr := &modapi.BriefDayRecap{
 				GeneratedAt: rc.GeneratedAt, CoversTo: rc.Covers.To,
 				Final: rc.Final, Partial: rc.Partial, Summary: rc.Summary,

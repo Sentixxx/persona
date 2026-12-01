@@ -53,7 +53,7 @@ func (e *Engine) PutRecording(rawID string, u RecordingUpload, now time.Time) (R
 	}
 	sort.SliceStable(segs, func(i, j int) bool { return segs[i].Start < segs[j].Start })
 	u.Segments, u.Title, u.Language = segs, oneLine(u.Title), strings.TrimSpace(u.Language)
-	if u.Kind = strings.ToLower(strings.TrimSpace(u.Kind)); u.Kind == "" {
+	if u.Kind = recordingwire.RecordingKind(strings.ToLower(strings.TrimSpace(string(u.Kind)))); u.Kind == "" {
 		u.Kind = RecordingNote
 	}
 	put.Segments, put.Revision = u.Segments, u.Revision
@@ -77,7 +77,7 @@ func (e *Engine) PutRecording(rawID string, u RecordingUpload, now time.Time) (R
 	}
 	advanced := !exists || u.Revision > r.Revision
 	if !exists {
-		r = &Recording{ID: id}
+		r = &Recording{ID: recordingwire.ID(id)}
 	}
 	r.Revision, r.StartedAt, r.EndedAt, r.Duration = u.Revision, u.StartedAt.UTC(), u.EndedAt, u.Duration
 	if r.EndedAt != nil {

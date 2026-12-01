@@ -48,7 +48,7 @@ func (s *Store) trimRecording(r *Recording, now time.Time) (changed, photos bool
 	zone := s.Zone()
 	s.recFilesMu.Lock()
 	defer s.recFilesMu.Unlock()
-	if err := s.recoverRecordingLocked(r.ID); err != nil {
+	if err := s.recoverRecordingLocked(string(r.ID)); err != nil {
 		return false, false, err
 	}
 	if !r.Trimmed() {
@@ -65,7 +65,7 @@ func (s *Store) trimRecording(r *Recording, now time.Time) (changed, photos bool
 	if err != nil {
 		return changed, photos, err
 	}
-	dir := s.path(KindRecording, r.ID)
+	dir := s.path(KindRecording, string(r.ID))
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return changed, photos, err
@@ -74,7 +74,7 @@ func (s *Store) trimRecording(r *Recording, now time.Time) (changed, photos bool
 		if slices.Contains(trimKept, f.Name()) {
 			continue
 		}
-		if err := os.RemoveAll(s.path(KindRecording, r.ID, f.Name())); err != nil {
+		if err := os.RemoveAll(s.path(KindRecording, string(r.ID), f.Name())); err != nil {
 			return changed, photos, err
 		}
 		changed = true
@@ -90,7 +90,7 @@ func (s *Store) trimRecording(r *Recording, now time.Time) (changed, photos bool
 func (s *Store) putTrimmedMeta(r *Recording, now time.Time) error {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
-	path := s.entityPath(KindRecording, r.ID)
+	path := s.entityPath(KindRecording, string(r.ID))
 	current := map[string]json.RawMessage{}
 	if exists, err := readJSON(path, &current); err != nil {
 		return err

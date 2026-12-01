@@ -79,10 +79,10 @@ func (s *Store) commitRecording(r *Recording, segs []RecordingSegment) (err erro
 	s.recFilesMu.Lock()
 	s.metaMu.Lock()
 	defer func() { s.metaMu.Unlock(); s.recFilesMu.Unlock() }()
-	if err := s.recoverRecordingLocked(r.ID); err != nil {
+	if err := s.recoverRecordingLocked(string(r.ID)); err != nil {
 		return err
 	}
-	before, err := s.recordingDiskSnapshot(r.ID)
+	before, err := s.recordingDiskSnapshot(string(r.ID))
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (s *Store) commitRecording(r *Recording, segs []RecordingSegment) (err erro
 		)
 	}
 	files = append(files, commitFile{"meta.json", append(meta, '\n')})
-	undo, err := json.Marshal(recordingUndo{Version: 1, ID: r.ID, Files: before})
+	undo, err := json.Marshal(recordingUndo{Version: 1, ID: string(r.ID), Files: before})
 	if err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func (s *Store) commitRecording(r *Recording, segs []RecordingSegment) (err erro
 		write = writeRecordingFile
 	}
 	// Journal writes use the same seam, with the production durable implementation.
-	journal := s.path(KindRecording, r.ID, recordingJournal)
+	journal := s.path(KindRecording, string(r.ID), recordingJournal)
 	if s.recordingWrite == nil {
 		err = archiveWrite(journal, undo)
 	} else {
@@ -136,11 +136,11 @@ func (s *Store) commitRecording(r *Recording, segs []RecordingSegment) (err erro
 	}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, s.recoverRecordingLocked(r.ID))
+			err = errors.Join(err, s.recoverRecordingLocked(string(r.ID)))
 		}
 	}()
 	for _, file := range files {
-		if err = write(s.path(KindRecording, r.ID, file.name), file.raw); err != nil {
+		if err = write(s.path(KindRecording, string(r.ID), file.name), file.raw); err != nil {
 			return err
 		}
 	}
@@ -151,7 +151,7 @@ func (s *Store) commitRecording(r *Recording, segs []RecordingSegment) (err erro
 	if err = remove(journal); err != nil {
 		return err
 	}
-	syncRecordingDir(s.path(KindRecording, r.ID))
+	syncRecordingDir(s.path(KindRecording, string(r.ID)))
 	conv := r.Conv // meeting.json's, never in meta.json
 	*r = Recording{}
 	_ = json.Unmarshal(meta, r)

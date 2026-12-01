@@ -68,7 +68,7 @@ func TestRecordingPartialThenComplete(t *testing.T) {
 	if err != nil || len(d.Segments) != 2 || !strings.Contains(d.Summary, "周会") || !strings.Contains(d.Recent, "[书签] 灰度时间") {
 		t.Fatalf("get %+v %v", d, err)
 	}
-	if l := e.List(KindRecording, ""); len(l) != 1 || l[0].Name != "周会" || l[0].Extra != "phone" || l[0].RecordingKind != RecordingNote {
+	if l := e.List(KindRecording, ""); len(l) != 1 || l[0].Name != "周会" || l[0].Extra != "phone" || l[0].RecordingKind != string(RecordingNote) {
 		t.Fatalf("list %+v", l)
 	}
 	// Re-transcribed (another language): summarized again.
@@ -153,7 +153,7 @@ func TestRecordingRetention(t *testing.T) {
 	if n := e.PruneRecordings(now); n != 1 {
 		t.Fatalf("pruned %d, want 1", n)
 	}
-	if left := e.Store.Recordings(); len(left) != 1 || left[0].ID != recent {
+	if left := e.Store.Recordings(); len(left) != 1 || string(left[0].ID) != recent {
 		t.Fatalf("left %v", left)
 	}
 	if len(unindexed) != 1 || unindexed[0] != old {
@@ -243,7 +243,7 @@ func TestRecordingListKind(t *testing.T) {
 	for _, x := range e.List(KindRecording, "") {
 		kinds[x.ID] = x.RecordingKind
 	}
-	if kinds[recID] != RecordingMeeting || kinds[recID2] != RecordingNote || len(kinds) != 2 {
+	if kinds[recID] != string(RecordingMeeting) || kinds[recID2] != string(RecordingNote) || len(kinds) != 2 {
 		t.Fatalf("kinds %v", kinds)
 	}
 }

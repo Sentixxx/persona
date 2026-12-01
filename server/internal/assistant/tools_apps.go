@@ -198,8 +198,8 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 			b.WriteString(s.recordingsAt(ctx, e, a.Kind, d.ID))
 		}
 		var trimmed struct {
-			At   *time.Time `json:"trimmed_at"`
-			Kind string     `json:"kind"`
+			At   *time.Time                  `json:"trimmed_at"`
+			Kind recordingwire.RecordingKind `json:"kind"`
 		}
 		switch {
 		case a.Kind != kb.KindRecording || json.Unmarshal(d.Meta, &trimmed) != nil || trimmed.At == nil:
@@ -961,7 +961,7 @@ func (s *Service) recordingsAt(ctx context.Context, e *kb.Engine, kind, id strin
 	var at []kb.Entry
 	for _, r := range e.Store.Recordings() {
 		if matchedAt(r.Meeting, kind, id) || matchedAt(r.ImportedMeeting, kind, id) {
-			at = append(at, kb.Entry{Kind: kb.KindRecording, ID: r.ID, Name: r.Name, Updated: r.StartedAt})
+			at = append(at, kb.Entry{Kind: kb.KindRecording, ID: string(r.ID), Name: r.Name, Updated: r.StartedAt})
 		}
 	}
 	if len(at) == 0 {
@@ -977,7 +977,7 @@ func (s *Service) recordingsAt(ctx context.Context, e *kb.Engine, kind, id strin
 
 // matchedAt says whether ref names calendar item kind/id (id as stored).
 func matchedAt(ref *recordingwire.MeetingRef, kind, id string) bool {
-	return ref != nil && ref.Kind == kind && kb.SafeID(ref.ID) == id
+	return ref != nil && ref.Kind == recordingwire.MeetingRefKind(kind) && kb.SafeID(string(ref.ID)) == id
 }
 
 // recordingLines is kb_list's first limit recordings newest first (what "the meeting just now" asks for), each saying
@@ -1003,7 +1003,7 @@ func (s *Service) recordingLines(ctx context.Context, e *kb.Engine, items []kb.E
 		if r.Kind == kb.RecordingDay { // an all-day recording (kb_day.go): its recap, not minutes
 			extra += " all-day"
 			if r.RecapState != "" {
-				extra += " recap-" + r.RecapState
+				extra += " recap-" + string(r.RecapState)
 			}
 		}
 		if r.Trimmed() {

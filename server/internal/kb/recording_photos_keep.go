@@ -145,14 +145,14 @@ func (s *Store) citedPhotos(id string) map[int]bool {
 // photos.json and photos.md is finished by the next. Idempotent: changed when it removed or rewrote anything, rev when
 // PartPhotos' revision moved. The caller holds recFilesMu.
 func (s *Store) trimPhotosLocked(r *Recording, zone *time.Location) (changed, rev bool, err error) {
-	b, exists, readErr := s.readPhotosLocked(r.ID)
+	b, exists, readErr := s.readPhotosLocked(string(r.ID))
 	if readErr != nil {
 		// Unreadable: no photo can be told cited, so none stays (nothing of the meeting outlives its transcript
 		// unless the minutes need it).
 		b, exists, rev = photoBook{Next: 1, Rev: 1}, true, true
 	}
 	if exists {
-		cited := s.citedPhotos(r.ID)
+		cited := s.citedPhotos(string(r.ID))
 		kept := []storedPhoto{}
 		dirty := readErr != nil || len(b.Withdraw) > 0
 		for _, p := range b.Photos {
@@ -169,14 +169,14 @@ func (s *Store) trimPhotosLocked(r *Recording, zone *time.Location) (changed, re
 		}
 		if dirty {
 			b.Photos, b.Withdraw = kept, nil
-			if err := s.putPhotosLocked(r.ID, &b, r.StartedAt, zone); err != nil {
+			if err := s.putPhotosLocked(string(r.ID), &b, r.StartedAt, zone); err != nil {
 				return false, false, err
 			}
 			changed = true
 		}
 	}
 	if !changed {
-		md, err := s.putPhotosTextLocked(r.ID, &b, r.StartedAt, zone)
+		md, err := s.putPhotosTextLocked(string(r.ID), &b, r.StartedAt, zone)
 		if err != nil {
 			return false, rev, err
 		}
@@ -186,7 +186,7 @@ func (s *Store) trimPhotosLocked(r *Recording, zone *time.Location) (changed, re
 	for _, p := range b.Photos {
 		keep[p.FileName()] = true
 	}
-	dir := s.path(KindRecording, r.ID, photosDir)
+	dir := s.path(KindRecording, string(r.ID), photosDir)
 	info, err := os.Lstat(dir)
 	switch {
 	case os.IsNotExist(err):
@@ -205,7 +205,7 @@ func (s *Store) trimPhotosLocked(r *Recording, zone *time.Location) (changed, re
 		if keep[f.Name()] && f.Type().IsRegular() {
 			continue
 		}
-		if err := os.RemoveAll(s.path(KindRecording, r.ID, photosDir, f.Name())); err != nil {
+		if err := os.RemoveAll(s.path(KindRecording, string(r.ID), photosDir, f.Name())); err != nil {
 			return changed, rev, err
 		}
 		changed = true

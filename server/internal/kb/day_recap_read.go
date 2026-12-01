@@ -59,9 +59,9 @@ func (e *Engine) ReadDayRecap(rawID string) (*DayRecap, error) {
 // recording.
 func (e *Engine) dayDetail(id string, meta []byte) ([]byte, []byte) {
 	var head struct {
-		Kind string           `json:"kind"`
-		Next *json.RawMessage `json:"next"`
-		Base *json.RawMessage `json:"base"`
+		Kind recordingwire.RecordingKind `json:"kind"`
+		Next *json.RawMessage            `json:"next"`
+		Base *json.RawMessage            `json:"base"`
 	}
 	if json.Unmarshal(meta, &head) != nil || head.Kind != RecordingDay {
 		return meta, nil

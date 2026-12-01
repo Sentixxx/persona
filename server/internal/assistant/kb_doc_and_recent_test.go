@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -36,11 +37,11 @@ func TestKBRPCRecentByModifiedAndBackwardCompat(t *testing.T) {
 	recentRecID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	legacyRecID := "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 	for _, r := range []*kb.Recording{
-		{ID: histRecID, Name: "Historical Kickoff", Kind: kb.RecordingMeeting, StartedAt: histStart, Updated: histRedone, Revision: 3, MinutesVersion: 2, Complete: true},
-		{ID: recentRecID, Name: "Today Sync", Kind: kb.RecordingMeeting, StartedAt: recentStart, Updated: recentStart, Revision: 1, MinutesVersion: 1, Complete: true},
-		{ID: legacyRecID, Name: "Legacy Recent", Kind: kb.RecordingNote, StartedAt: now.Add(-4 * time.Hour), Complete: true}, // zero Updated -> fallback
+		{ID: recordingwire.ID(histRecID), Name: "Historical Kickoff", Kind: kb.RecordingMeeting, StartedAt: histStart, Updated: histRedone, Revision: 3, MinutesVersion: 2, Complete: true},
+		{ID: recordingwire.ID(recentRecID), Name: "Today Sync", Kind: kb.RecordingMeeting, StartedAt: recentStart, Updated: recentStart, Revision: 1, MinutesVersion: 1, Complete: true},
+		{ID: recordingwire.ID(legacyRecID), Name: "Legacy Recent", Kind: kb.RecordingNote, StartedAt: now.Add(-4 * time.Hour), Complete: true}, // zero Updated -> fallback
 	} {
-		p := e.Store.Path(kb.KindRecording, r.ID, "meta.json")
+		p := e.Store.Path(kb.KindRecording, string(r.ID), "meta.json")
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}

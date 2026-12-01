@@ -374,7 +374,7 @@ func (e *Engine) SearchKindFiltered(query, kind string, messages bool, limit int
 	if kind == KindRecording { // kb_list's order for recordings, newest first (List ranks them by the model's importance)
 		start := map[string]time.Time{}
 		for _, r := range e.Store.Recordings() {
-			start[SafeID(r.ID)] = r.StartedAt
+			start[SafeID(string(r.ID))] = r.StartedAt
 		}
 		sort.SliceStable(list, func(i, j int) bool { return start[SafeID(list[i].ID)].After(start[SafeID(list[j].ID)]) })
 	}
@@ -652,7 +652,7 @@ func itemEntry(kind string, it *Item) Entry {
 func recordingEntry(r *Recording) Entry {
 	e := Entry{
 		Kind:           KindRecording,
-		ID:             r.ID,
+		ID:             string(r.ID),
 		Name:           r.Name,
 		OneLine:        r.OneLine,
 		Importance:     r.Importance,
@@ -663,10 +663,10 @@ func recordingEntry(r *Recording) Entry {
 		Revision:       r.Revision,
 		MinutesVersion: r.MinutesVersion,
 		Extra:          r.Device,
-		RecordingKind:  cmp.Or(r.Kind, RecordingNote),
+		RecordingKind:  string(cmp.Or(r.Kind, RecordingNote)),
 	}
 	if r.ImportedMeeting != nil {
-		e.MeetingID = r.ImportedMeeting.ID
+		e.MeetingID = string(r.ImportedMeeting.ID)
 	}
 	return e
 }

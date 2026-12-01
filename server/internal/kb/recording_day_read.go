@@ -56,7 +56,7 @@ func (e *Engine) dayRecordings(keep func(r *Recording) bool) []Recording {
 		}
 	}
 	slices.SortFunc(out, func(a, b Recording) int {
-		return cmp.Or(cmp.Compare(a.Part, b.Part), a.StartedAt.Compare(b.StartedAt), strings.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.Part, b.Part), a.StartedAt.Compare(b.StartedAt), strings.Compare(string(a.ID), string(b.ID)))
 	})
 	return out
 }

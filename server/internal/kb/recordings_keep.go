@@ -127,23 +127,23 @@ func (e *Engine) pruneRecordings(now time.Time) int {
 			// Within recording_days only a trimmed one has anything to do: the files an interrupted trim left (a crash
 			// after its meta.json, a failed removal) go even once recording_days made longer lets it back in the window.
 			if r.Trimmed() {
-				tell(r.ID, e.trimPruned(r, now))
+				tell(string(r.ID), e.trimPruned(r, now))
 			}
 			continue
 		}
-		if (minutesDays == 0 || !r.StartedAt.Before(minutesCut)) && (r.Trimmed() || st.hasMinutes(r.ID) || st.hasRecap(r.ID)) {
-			tell(r.ID, e.trimPruned(r, now))
+		if (minutesDays == 0 || !r.StartedAt.Before(minutesCut)) && (r.Trimmed() || st.hasMinutes(string(r.ID)) || st.hasRecap(string(r.ID))) {
+			tell(string(r.ID), e.trimPruned(r, now))
 			continue
 		}
 		st.recFilesMu.Lock()
 		st.recordingAudio().AudioDropped(recordingwire.ID(r.ID), ErrNotFound)
-		err := os.RemoveAll(st.path(KindRecording, r.ID))
+		err := os.RemoveAll(st.path(KindRecording, string(r.ID)))
 		st.recFilesMu.Unlock()
 		st.recordingAudio().AudioClosed(recordingwire.ID(r.ID))
 		if err == nil {
-			e.unlinkRecording(r.ID, r.Projects)
-			st.notify(KindRecording, r.ID, "metadata")
-			gone = append(gone, r.ID)
+			e.unlinkRecording(string(r.ID), r.Projects)
+			st.notify(KindRecording, string(r.ID), "metadata")
+			gone = append(gone, string(r.ID))
 		}
 	}
 	e.unindex(KindRecording, gone)
@@ -176,16 +176,16 @@ func (e *Engine) trimPruned(r *Recording, now time.Time) (parts []string) {
 	if err != nil {
 		e.logf("recording %s: trim: %v", r.ID, err)
 	} else if trimmed {
-		st.notify(KindRecording, r.ID, "metadata")
-		st.notify(KindRecording, r.ID, "messages")
-		st.notify(KindRecording, r.ID, "summary")
-		e.index(KindRecording, r.ID, r.Name, r.Tagging, r.OneLine, r.StartedAt)
+		st.notify(KindRecording, string(r.ID), "metadata")
+		st.notify(KindRecording, string(r.ID), "messages")
+		st.notify(KindRecording, string(r.ID), "summary")
+		e.index(KindRecording, string(r.ID), r.Name, r.Tagging, r.OneLine, r.StartedAt)
 	}
 	if photos {
 		parts = append(parts, PartPhotos)
 	}
 	if err == nil {
-		parts = append(parts, e.trimTranscription(r.ID, now)...)
+		parts = append(parts, e.trimTranscription(string(r.ID), now)...)
 	}
 	return parts
 }

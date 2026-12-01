@@ -540,7 +540,7 @@ func (e *Engine) relinkRefs(p *Project, manual bool, f func(ref string, projects
 			if r, ok := e.Store.Recording(id); ok {
 				if l, changed := f(ref, r.Projects); changed {
 					r.Projects = l
-					err = e.Store.putEntity(KindRecording, r.ID, r, &r.Tagging, manual)
+					err = e.Store.putEntity(KindRecording, string(r.ID), r, &r.Tagging, manual)
 				}
 			}
 			e.Store.recMu.Unlock()

@@ -9,6 +9,6 @@ func (s *Store) recordLocked(r *Recording, device []RecordingSegment) []Recordin
 	if !r.HubTranscribed() {
 		return device
 	}
-	h, _ := s.readHubLocked(r.ID)
+	h, _ := s.readHubLocked(string(r.ID))
 	return TranscriptOfRecord(true, device, h.Segments)
 }
