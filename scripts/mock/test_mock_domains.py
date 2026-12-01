@@ -456,6 +456,7 @@ MOVED = {
     "viewer_shapes_mock": ("#18546", ("_viewer_shape",)),
     "guard_switches_mock": ("#19405", ("SPACE_CLOSE_DIRTY", "SPACE_CLOSE_PLANS", "SPACE_CLOSE_UNDOS",
                                        "space_close_route")),
+    "everyday_screens_mock": ("#19554", ("_follow_todo",)),
 }
 
 
