@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"testing"
@@ -108,5 +110,66 @@ func TestEventsStream(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("events = %+v, want %+v", got, want)
+	}
+}
+
+func TestRexStreamHelperProcess(t *testing.T) {
+	if !slices.Contains(os.Args, "rexcli-stream-helper") {
+		return
+	}
+	_, _ = os.Stdout.WriteString("{\"type\":\"session_created\",\"payload\":{\"session_id\":\"session:1\"}}\n")
+	_, _ = os.Stdout.WriteString(strings.Repeat("x", (1<<20)+64) + "\n")
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	<-sigCtx.Done()
+}
+
+func TestEventsScannerErrorAndNilLive(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{
+		Bin: func() string { return exe },
+		Stream: func(ctx context.Context, bin string, _ ...string) (stream, error) {
+			return startStream(ctx, bin, "-test.run=^TestRexStreamHelperProcess$", "--", "rexcli-stream-helper")
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	var got []Event
+	err = c.Events(ctx, func() {}, func(ev Event) { got = append(got, ev) })
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("Events error = %v, want %v", err, bufio.ErrTooLong)
+	}
+	if want := []Event{{Type: "session_created"}}; !slices.Equal(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+
+	cleanExit := &Client{
+		Bin: func() string { return "/bin/rex" },
+		Stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
+			return stream{
+				out:  bufio.NewScanner(strings.NewReader(strings.Repeat("x", (1<<16)+64) + "\n")),
+				wait: func() error { return nil },
+			}, nil
+		},
+	}
+	if err := cleanExit.Events(context.Background(), func() {}, func(Event) {}); !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("clean exit scanner error = %v, want %v", err, bufio.ErrTooLong)
+	}
+
+	nilLive := &Client{
+		Bin: func() string { return "/bin/rex" },
+		Stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
+			return stream{
+				out:  bufio.NewScanner(strings.NewReader("{\"type\":\"session_created\"}\n")),
+				wait: func() error { return nil },
+			}, nil
+		},
+	}
+	if err := nilLive.Events(context.Background(), nil, func(Event) {}); err != nil {
+		t.Errorf("nil live callback: %v", err)
 	}
 }

@@ -618,23 +618,28 @@ func parseEvent(line []byte) (Event, bool) {
 // stream is a running `rex events`: its output scanner, and the wait for its end.
 type stream struct {
 	out  *bufio.Scanner
+	stop func()
 	wait func() error
 }
 
 func startStream(ctx context.Context, bin string, args ...string) (stream, error) {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	sctx, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(sctx, bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
+		cancel()
 		return stream{}, err
 	}
 	if err := cmd.Start(); err != nil {
+		cancel()
 		return stream{}, err
 	}
 	sc := bufio.NewScanner(out)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	return stream{out: sc, wait: func() error {
+	return stream{out: sc, stop: cancel, wait: func() error {
+		defer cancel()
 		err := cmd.Wait()
 		if msg := strings.TrimSpace(stderr.String()); err != nil && msg != "" {
 			return fmt.Errorf("%w: %s", err, msg)
@@ -654,7 +659,11 @@ func (c *Client) Events(ctx context.Context, live func(), fn func(Event)) error 
 		return err
 	}
 	var once sync.Once
-	goLive := func() { once.Do(live) }
+	goLive := func() {
+		if live != nil {
+			once.Do(live)
+		}
+	}
 	timer := time.AfterFunc(streamLiveAfter, goLive)
 	defer timer.Stop()
 	for s.out.Scan() {
@@ -663,9 +672,17 @@ func (c *Client) Events(ctx context.Context, live func(), fn func(Event)) error 
 			fn(ev)
 		}
 	}
+	timer.Stop()
+	scanErr := s.out.Err()
+	if scanErr != nil && s.stop != nil {
+		s.stop()
+	}
 	err = s.wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if scanErr != nil {
+		return scanErr
 	}
 	return classify(err)
 }
