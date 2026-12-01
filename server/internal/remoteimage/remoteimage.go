@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -382,8 +383,21 @@ func (f *Fetcher) given(ctx context.Context, get func(context.Context) ([]byte, 
 	return data, nil
 }
 
-// Drop forgets everything kept in sub (a source uninstalled, or its data deleted).
-func (f *Fetcher) Drop(sub string) { f.cache.drop(sub) }
+// Drop forgets everything kept in sub (a source uninstalled, or its data deleted), including remembered Make failures.
+func (f *Fetcher) Drop(sub string) {
+	if sub == "" || !validSub(sub) {
+		return
+	}
+	f.cache.drop(sub)
+	prefix := "\x00" + sub + "\x00"
+	f.mu.Lock()
+	for id := range f.failed {
+		if strings.HasPrefix(id, prefix) {
+			delete(f.failed, id)
+		}
+	}
+	f.mu.Unlock()
+}
 
 // failedLately is the error an address failed with in the last failedFor, if any.
 func (f *Fetcher) failedLately(addr string) *Error {

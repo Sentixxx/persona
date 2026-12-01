@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -124,7 +125,7 @@ type cached struct {
 	used time.Time
 }
 
-// list is every kept file, those one directory down too (named "<sub>/<file>").
+// list is every kept file, those one directory down too (named "<sub>/<file>"), skipping dot-prefixed staging files.
 func (c *diskCache) list() []cached {
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
@@ -132,12 +133,18 @@ func (c *diskCache) list() []cached {
 	}
 	out := make([]cached, 0, len(entries))
 	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
 		if e.IsDir() {
 			sub, err := os.ReadDir(filepath.Join(c.dir, e.Name()))
 			if err != nil {
 				continue
 			}
 			for _, f := range sub {
+				if strings.HasPrefix(f.Name(), ".") {
+					continue
+				}
 				if info, err := f.Info(); err == nil && info.Mode().IsRegular() {
 					out = append(out, cached{e.Name() + "/" + f.Name(), info.Size(), info.ModTime()})
 				}
@@ -156,12 +163,12 @@ func (c *diskCache) drop(sub string) {
 	if c == nil || sub == "" || !validSub(sub) {
 		return
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if err := os.RemoveAll(filepath.Join(c.dir, sub)); err != nil {
 		c.logf("remote images: cache: %v", err)
 	}
-	c.mu.Lock()
 	c.counted = false // counted again from the directory by the next put
-	c.mu.Unlock()
 }
 
 func (c *diskCache) size() int64 {
@@ -193,8 +200,13 @@ func (c *diskCache) trim() {
 	c.total = total
 }
 
+const (
+	limiterSweepAbove = 256
+	limiterMaxBuckets = 4096
+)
+
 // limiter allows each caller n events per window, as a bucket that refills evenly; callers not seen for a window are
-// forgotten.
+// forgotten, and tracked caller keys are bounded by limiterMaxBuckets.
 type limiter struct {
 	n      float64
 	window time.Duration
@@ -202,6 +214,7 @@ type limiter struct {
 
 	mu      sync.Mutex
 	buckets map[string]*bucket
+	swept   time.Time
 }
 
 type bucket struct {
@@ -219,20 +232,35 @@ func (l *limiter) take(caller string) (time.Duration, bool) {
 	defer l.mu.Unlock()
 	now := l.now()
 	rate := l.n / l.window.Seconds() // per second
-	if len(l.buckets) > 256 {
-		for k, b := range l.buckets {
-			if now.Sub(b.at) > l.window {
-				delete(l.buckets, k)
-			}
-		}
-	}
 	b := l.buckets[caller]
 	if b == nil {
+		if len(l.buckets) > limiterSweepAbove || len(l.buckets) >= limiterMaxBuckets {
+			if !l.swept.IsZero() && now.Before(l.swept) {
+				l.swept = now
+			}
+			if l.swept.IsZero() || now.Sub(l.swept) >= l.window {
+				l.swept = now
+				for k, v := range l.buckets {
+					if now.Sub(v.at) > l.window {
+						delete(l.buckets, k)
+					} else if now.Before(v.at) {
+						v.at = now
+					}
+				}
+			}
+		}
+		if len(l.buckets) >= limiterMaxBuckets {
+			return max(time.Second, time.Duration(float64(time.Second)/rate)), false
+		}
 		b = &bucket{tokens: l.n, at: now}
 		l.buckets[caller] = b
 	}
-	b.tokens = min(l.n, b.tokens+now.Sub(b.at).Seconds()*rate)
-	b.at = now
+	if elapsed := now.Sub(b.at); elapsed > 0 {
+		b.tokens = min(l.n, b.tokens+elapsed.Seconds()*rate)
+		b.at = now
+	} else if elapsed < 0 {
+		b.at = now
+	}
 	if b.tokens < 1 {
 		return time.Duration((1 - b.tokens) / rate * float64(time.Second)), false
 	}

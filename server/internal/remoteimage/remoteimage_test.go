@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -568,5 +569,122 @@ func TestTruncatedBodyReportsReadError(t *testing.T) {
 	}
 	if strings.Contains(e.Detail, "<nil>") || !strings.Contains(e.Detail, "unexpected EOF") {
 		t.Fatalf("Error.Detail = %q, want unexpected EOF without <nil>", e.Detail)
+	}
+}
+
+func TestDiskCacheTrimPreservesInFlightStagingFiles(t *testing.T) {
+	dir := t.TempDir()
+	c := &diskCache{dir: dir, max: 6000, logf: t.Logf}
+	if err := os.MkdirAll(filepath.Join(dir, "telegram"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staging := []string{
+		filepath.Join(dir, ".put-inflight-root"),
+		filepath.Join(dir, "telegram", ".put-inflight-sub"),
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	for _, p := range staging {
+		if err := os.WriteFile(p, bytes.Repeat([]byte("s"), 4000), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := bytes.Repeat([]byte("x"), 3500)
+	c.put("k0", &Image{Type: "image/png", Data: payload})
+	_ = os.Chtimes(c.path("k0"), time.Now().Add(-time.Hour), time.Now().Add(-time.Hour))
+	c.put("k1", &Image{Type: "image/png", Data: payload})
+
+	for _, p := range staging {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("in-flight staging file %s was removed by cache trim: %v", p, err)
+		}
+	}
+	for _, f := range c.list() {
+		if strings.HasPrefix(filepath.Base(f.name), ".") {
+			t.Fatalf("diskCache.list() returned hidden staging file %q", f.name)
+		}
+	}
+}
+
+func TestDropForgetsSubdirectoryFailuresAndSynchronizesCache(t *testing.T) {
+	f := New(Options{Profile: Avatars, CacheDir: t.TempDir()})
+	bad := func(context.Context) ([]byte, error) { return nil, errors.New("not signed in") }
+	good := func(context.Context) ([]byte, error) { return pngBytes(t, 128, 128, false), nil }
+
+	if _, err := f.Make(t.Context(), "phone", "telegram", "a.u1", 128, bad); code(err) != CodeFetchFailed {
+		t.Fatalf("initial telegram Make = %v, want %s", err, CodeFetchFailed)
+	}
+	if _, err := f.Make(t.Context(), "phone", "github", "a.u1", 128, bad); code(err) != CodeFetchFailed {
+		t.Fatalf("initial github Make = %v, want %s", err, CodeFetchFailed)
+	}
+
+	f.Drop("telegram")
+
+	if _, err := f.Make(t.Context(), "phone", "telegram", "a.u1", 128, good); err != nil {
+		t.Fatalf("telegram Make after Drop(telegram) = %v, want cached failure cleared", err)
+	}
+	if _, err := f.Make(t.Context(), "phone", "github", "a.u1", 128, good); code(err) != CodeFetchFailed {
+		t.Fatalf("github Make after Drop(telegram) = %v, want %s", err, CodeFetchFailed)
+	}
+
+	var wg sync.WaitGroup
+	data := pngBytes(t, 64, 64, false)
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range 20 {
+				f.cache.put(inSub("telegram", fmt.Sprintf("k-%d-%d", i, j)), &Image{Type: "image/png", Data: data})
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			f.Drop("telegram")
+		}
+	}()
+	wg.Wait()
+}
+
+func TestPerCallerLimiterBoundsBucketsAndBackwardClock(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	l := newLimiter(3, time.Minute, func() time.Time { return now })
+
+	if _, ok := l.take("phone"); !ok {
+		t.Fatal("first take refused")
+	}
+	// A backward wall-clock jump must not drain remaining tokens into negative territory.
+	now = now.Add(-10 * time.Minute)
+	if wait, ok := l.take("phone"); !ok {
+		t.Fatalf("take after backward clock jump refused (wait=%v), want allowed", wait)
+	}
+
+	// A flood of distinct caller keys within one window must hit a hard ceiling.
+	refused := false
+	for i := range 5000 {
+		wait, ok := l.take(fmt.Sprintf("caller-%d", i))
+		if !ok {
+			if wait <= 0 {
+				t.Fatalf("refused caller-%d returned non-positive Retry-After %v", i, wait)
+			}
+			refused = true
+			break
+		}
+	}
+	if !refused {
+		t.Fatalf("5000 distinct callers were all accepted; len(buckets)=%d, want bounded ceiling", len(l.buckets))
+	}
+	if len(l.buckets) > 4096 {
+		t.Fatalf("len(buckets) = %d, want <= 4096", len(l.buckets))
+	}
+
+	// Once the window passes, expired buckets are swept and new callers succeed again.
+	now = now.Add(2 * time.Minute)
+	if _, ok := l.take("after-sweep"); !ok {
+		t.Fatal("new caller refused after window elapsed and sweep should have reclaimed buckets")
 	}
 }
