@@ -61,3 +61,43 @@ test('discovers only CLI sessions and reads new records without moving old IDs',
   assert.equal(store.rows().length, 0)
   await assert.rejects(store.items(params), { code: 'not_found' })
 })
+
+test('read reflects appended and deleted transcripts between inventory refreshes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-live-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = cursorStore(root)
+
+  const chat = join(root, 'chats', 'workspace', cli)
+  await mkdir(chat, { recursive: true })
+  await writeFile(join(chat, 'store.db'), '')
+  await writeFile(join(chat, 'meta.json'), JSON.stringify({ cwd: root, hasConversation: true, createdAtMs: 1000 }))
+
+  const transcripts = join(root, 'projects', 'project', 'agent-transcripts')
+  await mkdir(join(transcripts, cli), { recursive: true })
+  const file = join(transcripts, cli, cli + '.jsonl')
+  await writeFile(file, line('user', 'first prompt') + '\n')
+  assert.equal(await store.refresh(), true)
+
+  const [row] = store.rows()
+  const params = { session_id: row.session_id, limit: 10 }
+  const first = await store.items(params)
+  assert.equal(first.to_seq, 1)
+  assert.deepEqual(first.items.map(item => item.text), ['first prompt'])
+
+  // Append a committed record without running store.refresh().
+  await appendFile(file, line('assistant', 'live reply') + '\n')
+  const second = await store.items(params)
+  assert.equal(second.history, first.history)
+  assert.equal(second.to_seq, 2)
+  assert.deepEqual(second.items.map(item => item.text), ['first prompt', 'live reply'])
+  // Subsequent read at the same live revision reuses the cached snapshot object.
+  assert.equal(await store.read(row.session_id), await store.read(row.session_id))
+  // Background refresh still observes the catalog fileRev change for row metadata.
+  assert.equal(await store.refresh(), true)
+
+  // Deleting the transcript before the next refresh immediately rejects with not_found.
+  await rm(file)
+  await assert.rejects(store.items(params), { code: 'not_found' })
+  assert.equal(await store.refresh(), true)
+  assert.equal(store.rows().length, 0)
+})

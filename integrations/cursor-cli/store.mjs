@@ -221,8 +221,16 @@ export function cursorStore(root) {
       entry = catalog.get(id)
     }
     if (!entry) throw new RpcError('Cursor CLI session not found', 'not_found')
+    const stats = await regularFile(entry.path)
+    if (!stats) {
+      cache.delete(id)
+      throw new RpcError('Cursor CLI transcript not found', 'not_found')
+    }
+    if (stats.size > maxTranscriptBytes) {
+      throw new RpcError('Cursor CLI transcript exceeds the supported read size', 'transcript_too_large')
+    }
     const last = cache.get(id)
-    if (last?.rev === entry.fileRev) return last
+    if (last?.rev === revision(stats)) return last
     const value = await snapshot(entry, last)
     cache.delete(id)
     cache.set(id, value)
