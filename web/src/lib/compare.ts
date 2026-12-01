@@ -155,27 +155,44 @@ export async function docxUnits(zip: JSZip, parse: ParseXML): Promise<Unit[]> {
         }
       } else if (e.localName === "p") {
         let text = "";
-        let pageBreak = false;
+        let brokeEmpty = false;
+        const flush = () => {
+          units[units.length - 1].lines.push(...linesOf(text));
+          text = "";
+        };
+        const breakPage = () => {
+          if (brokeEmpty && !text.trim()) return;
+          flush();
+          units.push({ label: t("lib-compare.page", { n: units.length + 1 }), lines: [] });
+          brokeEmpty = true;
+        };
         const collect = (n: Element) => {
           for (let k = n.firstChild; k; k = k.nextSibling) {
             if (k.nodeType !== 1) continue;
             const ke = k as Element;
-            if (ke.localName === "t") text += ke.textContent ?? "";
-            else if (ke.localName === "tab") text += "\t";
-            else if (ke.localName === "br" && ke.getAttribute("w:type") === "page") pageBreak = true;
-            else if (ke.localName === "lastRenderedPageBreak") pageBreak = true;
+            if (ke.localName === "t") {
+              const run = ke.textContent ?? "";
+              if (run.trim()) brokeEmpty = false;
+              text += run;
+            } else if (ke.localName === "tab") text += "\t";
+            else if (ke.localName === "br") {
+              const brType = ke.getAttribute("w:type") ?? ke.getAttribute("type");
+              if (brType === "page") breakPage();
+              else text += "\n";
+            } else if (ke.localName === "lastRenderedPageBreak") breakPage();
             else if (ke.localName !== "del" && ke.localName !== "instrText") collect(ke);
           }
         };
         collect(e);
-        if (pageBreak) units.push({ label: t("lib-compare.page", { n: units.length + 1 }), lines: [] });
-        if (text.trim()) units[units.length - 1].lines.push(text.replace(/\s+$/, ""));
+        flush();
       } else walk(e);
     }
   };
   const body = doc.getElementsByTagName("w:body")[0] ?? doc.documentElement;
   walk(body);
-  return units.filter((u, i) => u.lines.length || i === 0);
+  return units
+    .filter((u, i) => u.lines.length || i === 0)
+    .map((u, i) => ({ ...u, label: t("lib-compare.page", { n: i + 1 }) }));
 }
 
 /** A deck's text, slide by slide (notes after a marker). */

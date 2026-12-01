@@ -100,6 +100,23 @@ describe("readers", () => {
     ]);
   });
 
+  it("keeps text before a mid- or end-of-paragraph page break on the current page and splits soft line breaks", async () => {
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const z = new JSZip();
+    z.file(
+      "word/document.xml",
+      `<w:document ${W}><w:body>` +
+        `<w:p><w:r><w:t>第一页首行</w:t><w:br/><w:t>第一页次行</w:t><w:br w:type="page"/></w:r></w:p>` +
+        `<w:p><w:r><w:t>第二页上半</w:t><w:lastRenderedPageBreak/><w:br w:type="page"/><w:t>第三页正文</w:t></w:r></w:p>` +
+        `</w:body></w:document>`,
+    );
+    expect(await docxUnits(z, parse)).toEqual([
+      { label: "第 1 页", lines: ["第一页首行", "第一页次行"] },
+      { label: "第 2 页", lines: ["第二页上半"] },
+      { label: "第 3 页", lines: ["第三页正文"] },
+    ]);
+  });
+
   it("reads a workbook's sheets as tab-separated rows", () => {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["区域", "金额"], ["华东", 12]]), "汇总");
