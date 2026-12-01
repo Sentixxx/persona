@@ -899,6 +899,56 @@ class TagReleaseTests(unittest.TestCase):
         self.assertIn("<owner>/<name>", prompt)
         self.assertIn("frozen native Mac", prompt)
 
+    def test_drop_missing_helpers_accepts_empty_helpers_dict(self):
+        assets = self.release_receipt()
+        latest_path = Path(next(item["path"] for item in assets if item["name"] == "latest.json"))
+        manifest = json.loads(latest_path.read_text())
+        manifest["helpers"] = {}
+        latest_path.write_text(json.dumps(manifest))
+        self.assertEqual(tag_release.drop_missing_helpers(assets, self.root / "state"), assets)
+
+    def test_drop_missing_helpers_prunes_dropped_helper_from_sha256sums(self):
+        assets = self.release_receipt()
+        directory = Path(assets[0]["path"]).parent
+        helper_name = "persona-iphone-bridge-linux-arm64.gz"
+        helper_sha = "b" * 64
+        latest_path = directory / "latest.json"
+        manifest = json.loads(latest_path.read_text())
+        manifest["helpers"] = {"persona-iphone-bridge": {"linux-arm64": {
+            "name": helper_name, "size": 12, "sha256": helper_sha, "binary_sha256": "c" * 64}}}
+        latest_path.write_text(json.dumps(manifest))
+        sums_lines = ["%s  %s\n" % (item["sha256"], item["name"])
+                      for item in tag_release.manifest_descriptors(manifest)]
+        sums_path = directory / "SHA256SUMS"
+        original_sums = "".join(sorted(sums_lines, key=lambda line: line.split(" ", 1)[1]))
+        sums_path.write_text(original_sums)
+        assets = assets + [{"path": str(sums_path), "name": "SHA256SUMS"}]
+        with patch.object(tag_release.sys, "stderr", new_callable=io.StringIO):
+            kept = tag_release.drop_missing_helpers(assets, self.root / "state")
+        kept_sums = Path(next(item["path"] for item in kept if item["name"] == "SHA256SUMS"))
+        self.assertEqual(kept_sums.parent, self.root / "state")
+        self.assertNotIn(helper_name, kept_sums.read_text())
+        self.assertEqual(sums_path.read_text(), original_sums)
+        for item in assets:
+            if item["name"].endswith(".gz"):
+                self.assertIn("  " + item["name"] + "\n", kept_sums.read_text())
+
+    def test_complete_checkpoint_skips_the_optional_agent(self):
+        data = json.loads(self.config_path.read_text())
+        data.update(platform="hub", agent=["/usr/bin/true", "{prompt_file}", "{log_file}"])
+        self.config_path.write_text(json.dumps(data))
+        config = self.config()
+        tag_release.write_state(config["state_dir"] / "state.json", {
+            "tag": "v0.2.1", "commit": self.commit, "platform": "hub", "phase": "complete",
+        })
+        with patch.object(tag_release, "prepare_worktree") as prepare, \
+                patch.object(tag_release.subprocess, "run") as run, \
+                patch.object(tag_release, "publish_once") as publish:
+            self.assertEqual(tag_release.invoke_agent(config, "v0.2.1", self.commit), 0)
+        prepare.assert_not_called()
+        run.assert_not_called()
+        publish.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

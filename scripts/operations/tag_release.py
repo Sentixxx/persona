@@ -239,29 +239,41 @@ def drop_missing_helpers(assets, state_dir):
     except (OSError, ValueError):
         return assets  # check_release_manifest says why
     helpers = manifest.get("helpers")
-    if not isinstance(helpers, dict):
+    if not isinstance(helpers, dict) or not helpers:
         return assets
-    if helpers:
-        kept, dropped = {}, []
-        for program, platforms in helpers.items():
-            for plat, item in (platforms or {}).items():
-                name = item.get("name") if isinstance(item, dict) else None
-                if name in by_name:
-                    kept.setdefault(program, {})[plat] = item
-                else:
-                    dropped.append(str(name))
-        if not dropped:
-            return assets
+    kept, dropped = {}, []
+    for program, platforms in helpers.items():
+        for plat, item in (platforms or {}).items():
+            name = item.get("name") if isinstance(item, dict) else None
+            if name in by_name:
+                kept.setdefault(program, {})[plat] = item
+            else:
+                dropped.append(str(name))
+    if not dropped:
+        return assets
     print("warning: latest.json lists helper builds this receipt does not carry; uploading it without them: "
           + ", ".join(sorted(dropped)), file=sys.stderr, flush=True)
     if kept:
         manifest["helpers"] = kept
     else:
         manifest.pop("helpers", None)
-    path = Path(state_dir) / "latest.json"
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    state_path = Path(state_dir)
+    state_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = state_path / "latest.json"
     path.write_text(json.dumps(manifest, indent=2) + "\n")
-    return [dict(item, path=str(path)) if item["name"] == "latest.json" else item for item in assets]
+    replacements = {"latest.json": str(path)}
+    if "SHA256SUMS" in by_name:
+        dropped_names = set(dropped)
+        sums_lines = []
+        for line in Path(by_name["SHA256SUMS"]["path"]).read_text().splitlines(keepends=True):
+            parts = line.rstrip("\r\n").split(None, 1)
+            entry_name = parts[1].lstrip("*") if len(parts) == 2 else None
+            if entry_name not in dropped_names:
+                sums_lines.append(line)
+        sums_path = state_path / "SHA256SUMS"
+        sums_path.write_text("".join(sums_lines))
+        replacements["SHA256SUMS"] = str(sums_path)
+    return [dict(item, path=replacements[item["name"]]) if item["name"] in replacements else item for item in assets]
 
 
 def check_release_manifest(assets, repository=None, expected_version=None):
@@ -745,6 +757,9 @@ def invoke_agent(config, tag, commit):
     state = config["state_dir"] / "state.json"
     if state.exists():
         previous = json.loads(state.read_text())
+        if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "complete":
+            print("Already published " + config["platform"] + " " + tag, flush=True)
+            return 0
         if previous.get("tag") == tag and previous.get("commit") == commit and previous.get("phase") == "uploaded":
             assets = read_receipt(state, commit)
             return finish_publication(config, tag, commit, config["platform"], assets)
