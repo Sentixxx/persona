@@ -503,6 +503,8 @@ func linksOn(p string) []string {
 	return links
 }
 
+var verifyResources = VerifyResources
+
 // Run is RunCommand: carry the sandbox's loopback port to the proxy's socket, run the program with this process's
 // stdin, stdout and stderr, pass on the signals the hub sends, and exit as it does.
 func Run(args []string, stderr io.Writer) int {
@@ -521,17 +523,11 @@ func Run(args []string, stderr io.Writer) int {
 		if mErr != nil || cErr != nil {
 			return 2
 		}
-		if err := VerifyResources(memory, cpu, args[3]); err != nil {
+		if err := verifyResources(memory, cpu, args[3]); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		cmd := exec.Command(args[5], args[6:]...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, stderr
-		if err := cmd.Run(); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		return 0
+		return runSupervised(args[5], args[6:], stderr, stderr)
 	}
 	var sock, listen string
 	var dev []string
@@ -572,20 +568,38 @@ func Run(args []string, stderr io.Writer) int {
 	if dev != nil {
 		return runDevelopmentChild(append(dev, args...), SelfPath, stderr)
 	}
-	cmd := exec.Command(args[1], args[2:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(stderr, "sandbox: %v\n", err)
-		return 127
-	}
+	return runSupervised(args[1], args[2:], os.Stderr, stderr)
+}
+
+func runSupervised(name string, args []string, childStderr, errOut io.Writer) int {
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	cmd := exec.Command(name, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, childStderr
+	if err := cmd.Start(); err != nil {
+		signal.Stop(sigs)
+		fmt.Fprintf(errOut, "sandbox: %v\n", err)
+		return 127
+	}
+	proc := cmd.Process
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
-		for s := range sigs {
-			_ = cmd.Process.Signal(s)
+		defer wg.Done()
+		for {
+			select {
+			case s := <-sigs:
+				_ = proc.Signal(s)
+			case <-done:
+				return
+			}
 		}
 	}()
-	err = cmd.Wait()
+	err := cmd.Wait()
+	signal.Stop(sigs)
+	close(done)
+	wg.Wait()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		if st, ok := exit.Sys().(syscall.WaitStatus); ok && st.Signaled() {
@@ -594,6 +608,7 @@ func Run(args []string, stderr io.Writer) int {
 		return exit.ExitCode()
 	}
 	if err != nil {
+		fmt.Fprintf(errOut, "sandbox: %v\n", err)
 		return 1
 	}
 	return 0
