@@ -1,28 +1,55 @@
 import { isAuthenticationRequired, nativeAuthError } from "./errors.js";
 import { NativeOAuthRecovery, isNativeOAuthChannel } from "./pool.js";
 import{RpcError}from"../../runtime-sdk/index.js";
-import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativePortOf}from"./probe.js";import{spawn}from"node:child_process";import{EventEmitter}from"node:events";import{createInterface}from"node:readline";import{existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync}from"node:fs";import{tmpdir}from"node:os";import{join,delimiter,isAbsolute,sep}from"node:path";import{request}from"node:http";const launchPath=(value,cwd)=>value.split(delimiter).map(entry=>isAbsolute(entry)?entry:cwd+sep+entry).join(delimiter),sessionPath=(value,cwd)=>value&&!isAbsolute(value)?cwd+sep+value:value,INBOX_ATTESTED_METHODS=new Set(["session/resume","session/load","session/prompt","session/set_model","session/set_mode","session/set_config_option"]);class AgyAcpClient extends EventEmitter{constructor(options={}){super(),this.beforeStart=options.beforeStart,this.onStartError=options.onStartError,this.startAbort=new AbortController,this.startFlight=null,this.bin=options.bin||"agy",/[/\\]/.test(this.bin)&&!isAbsolute(this.bin)&&(this.bin=process.cwd()+sep+this.bin),this.proxy=options.proxy,this.env={...options.env||{}},this.unsetEnv=Array.isArray(options.unsetEnv)?[...options.unsetEnv]:[],this.authMethod=options.authMethod||"",this.channelSpec=options.channelSpec,this.authRecovery=options.authRecovery||new NativeOAuthRecovery,this.authMethods=[],this.promptAttempts=new Set,this.args=options.args||["acp"],this.log=options.log||(()=>{}),this.onPermissionRequest=options.onPermissionRequest||null,this.onElicitationRequest=options.onElicitationRequest||null,this.inbox=options.inbox===!0,this.attestedProc=null,this.attestedPid=0,this.proc=null,this.readyPromise=null,this.nextId=1,this.pending=new Map,this.permissionRequests=0,this.loadedSessions=new Map,this.availableModels=null,this.agentVersion="",this.supportsAdditionalDirectories=!1,this.closed=!1,this.initTimeoutMs=options.initTimeoutMs??6e4,this.promptInactivityMs=options.promptInactivityMs??15*6e4,this.killGraceMs=options.killGraceMs??3e3,this.dying=new Set,this.nativeLogs=new Map,this.launchCwd=process.cwd()}async ensureStarted(){if(this.proxy&&!this.closed)await this.proxy.check();if(this.closed)throw stoppedError();if(this.startFlight)return this.startFlight;
-if(this.proc&&this.readyPromise)return this.readyPromise;
-const flight=(async()=>{
-  try {
-    if(this.beforeStart)await this.beforeStart(this.startAbort.signal);
-    if(this.closed)throw stoppedError();
-    return await (this.readyPromise=this._start());
-  } catch (error) {
-    // All callers share this flight; release a failed start's pool reservation exactly once.
-    this.onStartError?.(error);
-    throw error;
-  }
-})();
-this.startFlight=flight;
-try{return await flight}finally{if(this.startFlight===flight)this.startFlight=null}}async _start(){const home=process.env.HOME||"/root",parent=this.launchCwd,extraPath=assistantSearchPaths(home).join(delimiter),launchPATH=launchPath(this.env.PATH??`${extraPath}${delimiter}${process.env.PATH||""}`,parent),directory=mkdtempSync(join(tmpdir(),"persona-agy-")),launchDirectory=isAbsolute(directory)?directory:parent+sep+directory,nativeLog=join(launchDirectory,"native.log"),childEnv={...process.env};for(const k of this.unsetEnv)delete childEnv[k];Object.assign(childEnv,this.env,{PATH:launchPATH});childEnv.ANTIGRAVITY_CLI_CONFIG_DIR&&!isAbsolute(childEnv.ANTIGRAVITY_CLI_CONFIG_DIR)&&(childEnv.ANTIGRAVITY_CLI_CONFIG_DIR=parent+sep+childEnv.ANTIGRAVITY_CLI_CONFIG_DIR);writeFileSync(nativeLog,"",{mode:384});
+import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativePortOf}from"./probe.js";import{spawn}from"node:child_process";import{EventEmitter}from"node:events";import{createInterface}from"node:readline";import{existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync}from"node:fs";import{tmpdir}from"node:os";import{join,delimiter,isAbsolute,sep}from"node:path";import{request}from"node:http";const launchPath=(value,cwd)=>value.split(delimiter).map(entry=>isAbsolute(entry)?entry:cwd+sep+entry).join(delimiter),sessionPath=(value,cwd)=>value&&!isAbsolute(value)?cwd+sep+value:value,INBOX_ATTESTED_METHODS=new Set(["session/resume","session/load","session/prompt","session/set_model","session/set_mode","session/set_config_option"]);class AgyAcpClient extends EventEmitter{constructor(options={}){super(),this.beforeStart=options.beforeStart,this.onStartError=options.onStartError,this.startAbort=new AbortController,this.startFlight=null,this.bin=options.bin||"agy",/[/\\]/.test(this.bin)&&!isAbsolute(this.bin)&&(this.bin=process.cwd()+sep+this.bin),this.proxy=options.proxy,this.env={...options.env||{}},this.unsetEnv=Array.isArray(options.unsetEnv)?[...options.unsetEnv]:[],this.authMethod=options.authMethod||"",this.channelSpec=options.channelSpec,this.authRecovery=options.authRecovery||new NativeOAuthRecovery,this.authMethods=[],this.promptAttempts=new Set,this.args=options.args||["acp"],this.log=options.log||(()=>{}),this.onPermissionRequest=options.onPermissionRequest||null,this.onElicitationRequest=options.onElicitationRequest||null,this.inbox=options.inbox===!0,this.attestedProc=null,this.attestedPid=0,this.proc=null,this.readyPromise=null,this.nextId=1,this.pending=new Map,this.permissionRequests=0,this.loadedSessions=new Map,this.availableModels=null,this.agentVersion="",this.supportsAdditionalDirectories=!1,this.closed=!1,this.initTimeoutMs=options.initTimeoutMs??6e4,this.promptInactivityMs=options.promptInactivityMs??15*6e4,this.killGraceMs=options.killGraceMs??3e3,this.dying=new Set,this.nativeLogs=new Map,this.launchCwd=process.cwd()}async ensureStarted(timeoutMs = 0) {
+  if(this.proxy&&!this.closed)await this.proxy.check();
+  if(this.closed)throw stoppedError();
+  const waitForStart=(flight,onTimeout)=>{
+    if(!(timeoutMs>0))return flight;
+    let timer;
+    const timeout=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{
+        const error=Object.assign(new Error(`agy acp startup timed out after ${timeoutMs}ms`),{acpTimeout:true});
+        onTimeout?.(error);
+        reject(error);
+      },timeoutMs);
+    });
+    return Promise.race([flight,timeout]).finally(()=>clearTimeout(timer));
+  };
+  if(this.startFlight)return waitForStart(this.startFlight);
+  if(this.proc&&this.readyPromise)return this.readyPromise;
+  const startupAbort=new AbortController;
+  const stopped=()=>startupAbort.abort(this.startAbort.signal.reason);
+  if(this.startAbort.signal.aborted)stopped();
+  else this.startAbort.signal.addEventListener("abort",stopped,{once:true});
+  const flight=(async()=>{
+    try {
+      // A caller that owns this startup may bound its pre-spawn admission wait. Joining callers only bound their own
+      // wait and never cancel a startup owned by somebody else.
+      if(this.beforeStart)await this.beforeStart(startupAbort.signal);
+      if(this.closed)throw stoppedError();
+      return await (this.readyPromise=this._start());
+    } catch (error) {
+      // All callers share this flight; release a failed start's pool reservation exactly once.
+      this.onStartError?.(error);
+      throw error;
+    }
+  })();
+  this.startFlight=flight;
+  const cleanup=()=>{
+    this.startAbort.signal.removeEventListener("abort",stopped);
+    if(this.startFlight===flight)this.startFlight=null;
+  };
+  flight.then(cleanup,cleanup);
+  return waitForStart(flight,error=>startupAbort.abort(error));
+}async _start(){const home=process.env.HOME||"/root",parent=this.launchCwd,extraPath=assistantSearchPaths(home).join(delimiter),launchPATH=launchPath(this.env.PATH??`${extraPath}${delimiter}${process.env.PATH||""}`,parent),directory=mkdtempSync(join(tmpdir(),"persona-agy-")),launchDirectory=isAbsolute(directory)?directory:parent+sep+directory,nativeLog=join(launchDirectory,"native.log"),childEnv={...process.env};for(const k of this.unsetEnv)delete childEnv[k];Object.assign(childEnv,this.env,{PATH:launchPATH});childEnv.ANTIGRAVITY_CLI_CONFIG_DIR&&!isAbsolute(childEnv.ANTIGRAVITY_CLI_CONFIG_DIR)&&(childEnv.ANTIGRAVITY_CLI_CONFIG_DIR=parent+sep+childEnv.ANTIGRAVITY_CLI_CONFIG_DIR);writeFileSync(nativeLog,"",{mode:384});
 const args = [...this.args, "--log-file", nativeLog];
 const launch = this.proxy ? this.proxy.command(this.bin, args, childEnv) : {bin: this.bin, args, env: childEnv};
 const child=spawn(launch.bin,launch.args,{cwd:launchDirectory,stdio:["pipe","pipe","pipe"],env:launch.env});this.proc=child,this.nativeLogs.set(child,{directory:launchDirectory,file:nativeLog}),this.loadedSessions.clear(),child.on("error",err=>{this.log(`agy acp process error: ${err.message}`),this._forget(child,err),child.pid||this._removeNativeLog(child)}),createInterface({input:child.stdout,crlfDelay:1/0}).on("line",line=>{const trimmed=line.trim();if(!trimmed)return;let msg;try{msg=JSON.parse(trimmed)}catch{return}this._onMessage(msg,child)}),child.stderr.on("data",chunk=>{if(this.oauthAuthChildren?.has(child))return;const s=String(chunk).trim();s&&this.log(`agy acp stderr: ${s}`)}),child.stdin.on("error",err=>{this.log(`agy acp stdin error: ${err.message}`),this._forget(child,err)&&this._kill(child)}),child.on("exit",(code,sig)=>{this.log(`agy acp exited (code=${code}, sig=${sig})`),this._forget(child,new Error(`agy acp exited (${code??sig})`)),this._removeNativeLog(child)}),child.pid&&this.emit("process",child.pid);const stale=()=>{if(this.closed)throw stoppedError();if(this.proc!==child)throw new Error("agy acp process changed during startup")};let init;try{init=await this._rawCall("initialize",{protocolVersion:1,clientCapabilities:this.onElicitationRequest?{elicitation:{form:{}}}:{},clientInfo:{name:"persona",version:"0.1.0"}},this.initTimeoutMs)}catch(err){throw this._forget(child,err)&&this._kill(child),err}if(stale(),this.authMethods=Array.isArray(init?.authMethods)?init.authMethods.filter(m=>typeof m?.id==="string").map(m=>({id:m.id})):[],this.authMethod&&Array.isArray(init?.authMethods)&&init.authMethods.some(m=>m?.id===this.authMethod))try{await this._rawCall("authenticate",{methodId:this.authMethod},this.initTimeoutMs)}catch(err){throw this._forget(child,err)&&this._kill(child),err}return stale(),this.agentVersion=init?.agentInfo?.version||"",this.supportsAdditionalDirectories=!!(init?.agentCapabilities?.sessionCapabilities?.additionalDirectories||init?.agentCapabilities?.session_capabilities?.additionalDirectories),init}_assertInboxAttested(){if(!this.inbox)return;if(!this.proc||!this.proc.pid||this.proc!==this.attestedProc||this.proc.pid!==this.attestedPid)throw new RpcError("Inbox worker must be attested before loading or resuming a session","inbox_policy_error")}_forget(child,err){if(this.proc!==child)return!1;this.proc=null,this.readyPromise=null,this.attestedProc=null,this.attestedPid=0,this.loadedSessions.clear(),this.availableModels=null,this.authMethods=[],this.agentVersion="",this.supportsAdditionalDirectories=!1;const pending=[...this.pending.values()];this.pending.clear();for(const p of pending)p.reject(err);return this.emit("process",0),!0}_kill(child){try{child.stdin?.end()}catch{}if(!child.pid||child.exitCode!==null||child.signalCode!==null)return Promise.resolve();const gone=new Promise(resolve=>{const timer=setTimeout(()=>{if(!(child.exitCode!==null||child.signalCode!==null)){this.log(`agy acp did not exit ${this.killGraceMs}ms after SIGTERM, killing it`);try{child.kill("SIGKILL")}catch{}}},this.killGraceMs);timer.unref?.(),child.once("exit",()=>{clearTimeout(timer),resolve()});try{child.kill("SIGTERM")}catch{}});return this.dying.add(gone),gone.then(()=>this.dying.delete(gone)),gone}_send(obj){if(this.closed)throw stoppedError();if(!this.proc||!this.proc.stdin.writable)throw new Error("agy acp process is not writable");this.proc.stdin.write(`${JSON.stringify(obj)}
 `)}_reply(child,obj){try{if(child&&child===this.proc&&child.stdin.writable){child.stdin.write(`${JSON.stringify(obj)}
 `);return}this.log(`agy acp: dropped the answer to request ${obj.id}, the agy process that asked is gone`)}catch(err){this.log(`agy acp: could not answer request ${obj.id}: ${err?.message||err}`)}}_rawCall(method,params,timeoutMs=6e4){const id=this.nextId++;return new Promise((resolve,reject)=>{const inactivityMs=method==="session/prompt"&&timeoutMs===0?this.promptInactivityMs:0;let timer=timeoutMs>0?setTimeout(()=>{this.pending.delete(id),reject(Object.assign(new Error(`agy acp ${method} timed out after ${timeoutMs}ms`),{acpTimeout:true}))},timeoutMs):null,permissions=0,backgroundWaiting=!1;const activity=(permissionDelta=0)=>{clearTimeout(timer),permissions+=permissionDelta,!(permissions>0||backgroundWaiting||!this.pending.has(id))&&(timer=setTimeout(()=>{this.pending.delete(id),this.notify("session/cancel",{sessionId:params.sessionId}),reject(Object.assign(new Error(`Antigravity prompt inactive for ${inactivityMs}ms`),{promptInactive:!0}))},inactivityMs))};this.pending.set(id,{resolve:res=>{clearTimeout(timer),resolve(res)},reject:err=>{clearTimeout(timer),reject(err)},...inactivityMs>0?{sessionId:params.sessionId,activity,setBackgroundWaiting:paused=>{backgroundWaiting=!!paused,activity()}}:{}}),inactivityMs>0&&activity();try{this._send({jsonrpc:"2.0",id,method,params})}catch(err){clearTimeout(timer),this.pending.delete(id),reject(err)}})}notify(method,params){if(method==="session/cancel")for(const attempt of this.promptAttempts)attempt.sessionId===params?.sessionId&&(attempt.cancelled=true);if(!this.proc||!this.proc.stdin.writable)return!1;try{return this._send({jsonrpc:"2.0",method,params}),!0}catch(err){return this.log(`agy acp: could not send ${method}: ${err.message}`),!1}}async call(method, params, timeoutMs = 6e4) {
   if (this.inbox && INBOX_ATTESTED_METHODS.has(method)) this._assertInboxAttested();
-  await this.ensureStarted();
+  await this.ensureStarted(timeoutMs);
   if (this.inbox && INBOX_ATTESTED_METHODS.has(method)) this._assertInboxAttested();
   const child = this.proc, recovery = this.authRecovery, generation = recovery.generation;
   const attempt = method === "session/prompt" ? { sessionId: params?.sessionId, started: false, cancelled: false } : null;

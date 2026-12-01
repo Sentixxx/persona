@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 func TestStalledStartKeepsTaskAndLauncherHealth(t *testing.T) {
@@ -63,6 +64,34 @@ func TestStalledStartReportsDoNotChangeExistingHealth(t *testing.T) {
 		}
 		if len(f.checked) != 0 {
 			t.Fatalf("stalled start checked: %v", f.checked)
+		}
+	})
+}
+
+func TestWorkspaceStartUnknownSaysNothingOfTheLauncher(t *testing.T) {
+	s, f := launcherHealthHubOn(t, newStorelessService)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		before := s.recordHealth(ctx, "l4", "work", healthResult{ok: true, source: healthSourceCheck})
+		err := taskworkspace.Failure("operation_unknown", "start", "op-workspace", "", "/work/project")
+		if !startResultUnknown(err) {
+			t.Fatal("an uncertain workspace operation must not authorize a blind retry")
+		}
+		s.recordStartFailure(ctx, "l4", "work", err)
+		synctest.Wait()
+		if got := healthState(s, "l4", "work"); !reflect.DeepEqual(got, before) {
+			t.Fatalf("an uncertain workspace operation changed launcher health: before %+v, after %+v", before, got)
+		}
+		if len(f.checked) != 0 {
+			t.Fatalf("an uncertain workspace operation was probed as a launcher failure: %v", f.checked)
+		}
+		if _, ok := s.launcherHealth(ctx, "box", "work"); ok {
+			t.Fatal("test setup unexpectedly created another health record")
+		}
+		s.recordStartFailure(ctx, "box", "work", err)
+		synctest.Wait()
+		if r, ok := s.launcherHealth(ctx, "box", "work"); ok {
+			t.Fatalf("an uncertain workspace operation created a failure: %+v", r)
 		}
 	})
 }

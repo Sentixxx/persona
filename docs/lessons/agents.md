@@ -1982,3 +1982,15 @@ worker; active turns, permissions, exports and native background work pin their 
 of interrupting work or exceeding the cap. Count pre-spawn reservations and processes still exiting as resident, and
 abort queued starts on runtime shutdown. A failed start must release its reservation. Assistant workers retain their
 separate per-conversation lifecycle and limits.
+
+## Availability checks include ACP startup admission in their timeout (#19291)
+
+A typed task-workspace `operation_unknown` describes an unresolved workspace/session receipt, not a broken launcher;
+recording it as launcher health both refuses fixed-machine work and triggers an irrelevant probe. Keep it in the
+unknown-start reconciliation path without changing launcher health.
+
+An Antigravity availability check uses a temporary directory and can therefore need a new directory-isolated ACP
+worker. Its check budget must cover the pre-spawn shared-capacity admission wait as well as individual ACP calls, and
+timing out must remove that queued admission so it cannot start late. A caller joining someone else's startup bounds
+only its own wait and must not cancel the owner. Test both no late start after capacity is released and a later check
+passing once capacity is available.

@@ -176,6 +176,7 @@ async function poolFixture(t, options = {}) {
     sharedAcpIdleMs: options.sharedAcpIdleMs ?? 300_000,
     sharedAcpMax: options.sharedAcpMax,
     coldStartGateMs: options.coldStartGateMs,
+    checkTimeoutMs: options.checkTimeoutMs,
     assistantAcpIdleMs: options.assistantAcpIdleMs ?? 300_000,
     exportPollMs: options.exportPollMs ?? 20,
     env: options.env ?? { ...process.env },
@@ -791,4 +792,40 @@ test('worker cap never evicts an active turn and admits a queued start only afte
   const waitingSpawn = all.findIndex(event => event.kind === 'spawn' && event.pid === waitingNew.pid)
   assert.ok(activeExit >= 0, `active worker was not retired after its turn completed: ${JSON.stringify(all)}`)
   assert.ok(activeExit < waitingSpawn, `replacement overlapped the active worker above the configured cap: ${JSON.stringify(all)}`)
+})
+
+test('availability check bounds startup admission and recovers after capacity is released', { timeout: 10_000 }, async t => {
+  const { home, node, events } = await poolFixture(t, {
+    sharedAcpIdleMs: 0,
+    sharedAcpMax: 1,
+    coldStartGateMs: 0,
+    checkTimeoutMs: 1_000,
+  })
+  const activeCwd = join(home, 'active-check-project')
+  const checkCwd = join(home, 'temporary-check-project')
+  mkdirSync(activeCwd)
+  mkdirSync(checkCwd)
+  const gate = join(home, 'release-check-capacity')
+  await node.peer.call('session.start', { cwd: activeCwd, prompt: `hold:${gate}` })
+  await until('the only worker slot is pinned by an active turn', () => events().some(event => event.kind === 'holding'))
+
+  const started = Date.now()
+  const pendingCheck = node.peer.call('launchers.check', { cwd: checkCwd, prompt: 'Reply with OK' })
+  const outcome = await Promise.race([
+    pendingCheck.then(() => 'answered', error => error),
+    delay(2_500).then(() => 'unbounded'),
+  ])
+  assert.notEqual(outcome, 'unbounded', 'check startup outlived its own budget and reached the caller timeout')
+  assert.ok(outcome instanceof Error, `a check without worker capacity should fail, got ${JSON.stringify(outcome)}`)
+  assert.match(outcome.message, /agy acp startup timed out after \d+ms/)
+  assert.ok(Date.now() - started < 2_000, 'startup admission did not honor checkTimeoutMs')
+
+  // Releasing capacity must not launch the timed-out check later. A fresh check can then use that capacity and pass.
+  writeFileSync(gate, 'go')
+  await delay(250)
+  assert.equal(events().some(event => event.kind === 'rpc' && event.method === 'session/new' && event.params.cwd === checkCwd), false,
+    'timed-out startup admission remained queued')
+  const recovered = await node.peer.call('launchers.check', { cwd: checkCwd, prompt: 'Reply with OK' })
+  assert.equal(recovered.ok, true)
+  assert.match(recovered.answer, /Reply with OK/)
 })
