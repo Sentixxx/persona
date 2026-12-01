@@ -60,9 +60,57 @@ func TestAskOfClips(t *testing.T) {
 // are gated too: most replies hold neither, and a gated replacement gives such a text back without copying it.
 func TestAskPatternsGated(t *testing.T) {
 	for name, re := range map[string]interface{ Gated() bool }{"askPhrases": askPhrases, "askNone": askNone, "askInline": askInline, "askFence": askFence,
-		"askParticle": askParticle} {
+		"askParticle": askParticle, "askCourtesy": askCourtesy} {
 		if !re.Gated() {
 			t.Errorf("%s lost its gate: every match must start with a literal", name)
+		}
+	}
+}
+
+// A finished turn that closes on a courtesy line, or whose only question mark sits in quoted, heading, table or code text,
+// waits on nobody; a closing question or hand-over that names a step or a choice still waits, courtesy or not (#4110).
+func TestAskOfCourtesyAndMarkup(t *testing.T) {
+	for _, c := range []struct{ name, text, want string }{
+		// Courtesy closers: not a question to the user.
+		{"lmk questions", "Fixed the flaky test and pushed the branch. Let me know if you have any questions.", ""},
+		{"lmk anything else", "The migration is in place.\n\nLet me know if you need anything else!", ""},
+		{"lmk comes up", "Docs are updated. Please let me know if anything else comes up 🙂", ""},
+		{"lmk helps", "Here is the summary of the three logs. Let me know if this helps.", ""},
+		{"feel free", "All checks are green. Feel free to ask if anything is unclear.", ""},
+		{"anything else", "Deployed to beta, all checks green. Anything else?", ""},
+		{"anything else you'd like", "Done! Is there anything else you'd like me to look at?", ""},
+		{"any questions", "That covers the three options. Any questions?", ""},
+		{"explain more offer", "The cache was keyed on the wrong field. Would you like me to explain further?", ""},
+		{"zh anything else", "已经修好，测试都过了。还有什么需要帮忙的吗？", ""},
+		{"zh any issue", "PR 已经提了。有问题随时告诉我。", ""},
+		{"zh if other needs", "文档已更新。如有其他需要，欢迎随时提出。", ""},
+		{"zh questions?", "以上就是三个方案的对比。还有问题吗？", ""},
+		{"zh explain offer", "原因是缓存键用错了字段。需要我详细解释一下吗？", ""},
+		{"ja anything", "修正してテストも通りました。他に何かあれば教えてください。", ""},
+		{"ja anything?", "デプロイしました。他に何かありますか？", ""},
+		// Markup: its question marks are not the agent asking.
+		{"quote", "You asked:\n\n> Why does the build fail on arm64?\n\nIt was a missing flag; fixed and pushed.", ""},
+		{"quote last", "Summary of the thread is above, closing with the reviewer's words:\n\n> Is this safe to merge?", ""},
+		{"heading", "## Why did it fail?\n\nThe cache was stale.\n\nCleared it.", ""},
+		{"table", "Status:\n\n| Step | Done? |\n| --- | --- |\n| Build | yes |\n| Deployed? | yes |", ""},
+		{"tilde fence", "Fixed.\n\n~~~sh\nread -p \"Continue? \" x\n~~~", ""},
+		{"open fence", "Here is the patch:\n\n```js\nconst y = x ? a : b;\nif (ok) { ask(\"retry? \") }", ""},
+		{"issue number line", "#12 合了吗？", "12 合了吗？"},
+		// Real waits stay, with a courtesy line or markup around them.
+		{"real then courtesy", "Two fixes are ready.\n\nShould I merge them now? Let me know if you have any questions.", "Should I merge them now?"},
+		{"lmk names a step", "The branch is ready. Let me know if you want me to merge it.", "Let me know if you want me to merge it."},
+		{"lmk which", "Both drafts are in the doc. Let me know which one you prefer.", "Let me know which one you prefer."},
+		{"would you like an action", "Tests pass. Would you like me to deploy it to beta?", "Would you like me to deploy it to beta?"},
+		{"anything else with a choice", "Anything else, or should I tag the release?", "Anything else, or should I tag the release?"},
+		{"zh real then courtesy", "两个方案都写好了。你选哪个？有问题随时告诉我。", "你选哪个？"},
+		{"zh deploy offer", "改好了。要不要我推到 beta？", "要不要我推到 beta？"},
+		{"zh conditional step", "如果需要部署到 beta，请告诉我。", "如果需要部署到 beta，请告诉我。"},
+		{"question after quote", "> Can we drop the old flag?\n\nYes, nothing reads it. Should I remove it in this PR?", "Should I remove it in this PR?"},
+		{"question after table", "| Step | State |\n| --- | --- |\n| Build | ok |\n\nShip it to production?", "Ship it to production?"},
+		{"question after closed fence", "```sh\nmake ship\n```\n\nRun it now?", "Run it now?"},
+	} {
+		if got := AskOf(c.text); got != c.want {
+			t.Errorf("%s: AskOf = %q, want %q", c.name, got, c.want)
 		}
 	}
 }

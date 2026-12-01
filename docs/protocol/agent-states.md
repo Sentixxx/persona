@@ -58,7 +58,12 @@ forgotten. So a stopped session carries `awaits_reply` (`state` is unchanged; ol
   phrase when the close says there is nothing to decide (没有需要你拍板的问题; a real question mark before it still counts), nor a reply a newer message came after (the user already
   answered; a host's answer such as botmux's counts the same way when the host gives its time). Marks inside inline code and links end no sentence (`user?.name`,
   `…?w=1` ask nothing; the question keeps their words), an ASCII `?` only ends a sentence before a space or the line's end, and a Chinese sentence ending in
-  吗 asks even without its question mark (not 么 / 呢: "…为什么。" is a statement). A reply whose closeout
+  吗 asks even without its question mark (not 么 / 呢: "…为什么。" is a statement). Quoted lines (`> …`), Markdown
+  headings, table rows, `~~~` blocks and a code block left open to the reply's end are not the Agent's own question
+  either, and a courtesy closer that offers more but names no step or choice ("Let me know if you have any questions.",
+  "Anything else?", "有问题随时告诉我。", "还有什么需要帮忙的吗？", "他に何かあれば教えてください。", "Would you like me to explain
+  further?") asks nothing (#4110, `askCourtesy`, matched on the whole sentence): "Let me know if you want me to merge it.",
+  "Would you like me to deploy it?" and a question before the courtesy line still ask. A reply whose closeout
   (`../assistant/agent-work.md` "Closeout") says `status="done"` with no `missing` and no `waiting` line asks nothing,
   wherever its question stands (#4110, `closeout.WaitsOnNobody`): it is the Agent's own word that the turn waits on
   nobody, so a closing question is conversation or an offer, as triage reads the same closeout. `not_done`, `blocked`,
