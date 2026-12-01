@@ -331,9 +331,9 @@ type Node struct {
 	agyIdlePolicy       *assistantwire.AgyIdleCompaction
 	agyIdlePolicyLoaded bool
 	agyIdleSessions     map[string]*agyIdleState
-	agyIdleInFlight   int
-	agyAttemptSeq     uint64
-	pendingIxSessions map[string]bool
+	agyIdleInFlight     int
+	agyAttemptSeq       uint64
+	pendingIxSessions   map[string]bool
 	// recoveries: a conversation's bounded model-failure recovery, surviving the process replaced by a model switch.
 	// recoveryClosed stops the ended connection's Node from starting another attempt while its processes hand over.
 	recoveries     map[string]*assistantTurnRecovery
