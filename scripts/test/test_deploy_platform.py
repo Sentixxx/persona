@@ -4,6 +4,7 @@ Runs the function as it is in scripts/deploy/deploy.sh with `field` and `is_here
 stub `uname` / `ssh` commands, so it behaves the same on macOS and Linux.
 """
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -172,6 +173,161 @@ class DeployBuildsEveryPlatformTests(unittest.TestCase):
         self.assertIn('plat=$(machine_platform "$t"); then', text)
         # An unreachable machine is still skipped without failing the run; only a platform without a build fails it.
         self.assertIn('echo "$t: unreachable, skipped" >&2', text)
+
+    def test_deploy_prepares_owned_build_outputs_before_building(self):
+        text = DEPLOY.read_text()
+        prepare = text.index('\nprepare_build_outputs\n')
+        build = text.index('for plat in "${PLATFORMS[@]}"; do\n  for p in ')
+        self.assertLess(prepare, build)
+        install = text[text.index('install_program() {'):text.index('\n}\n', text.index('install_program() {'))]
+        self.assertIn('prepare_build_output "$bin"', install)
+
+
+def prepare_build_outputs_source():
+    text = DEPLOY.read_text()
+    one = re.search(r'^prepare_build_output\(\) \{\n.*?^\}\n', text, re.S | re.M)
+    many = re.search(r'^prepare_build_outputs\(\) \{\n.*?^\}\n', text, re.S | re.M)
+    assert one and many, 'prepare_build_output(s) not found in deploy.sh'
+    return one.group(0) + '\n' + many.group(0)
+
+
+class DeployStaleBuildOutputTests(unittest.TestCase):
+    def run_helper(self, cwd, body):
+        script = (
+            'set -euo pipefail\n'
+            'PLATFORMS=(linux-amd64 linux-arm64 darwin-amd64 darwin-arm64)\n'
+            'WINDOWS_PLATFORMS=(windows-amd64 windows-arm64)\n'
+            + prepare_build_outputs_source()
+            + '\n'
+            + body
+            + '\n'
+        )
+        return subprocess.run(
+            [BASH, '--noprofile', '--norc', '-c', script],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+        )
+
+    def init_repo(self, root):
+        env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME='Test',
+            GIT_AUTHOR_EMAIL='test@example.com',
+            GIT_COMMITTER_NAME='Test',
+            GIT_COMMITTER_EMAIL='test@example.com',
+            GIT_CONFIG_GLOBAL='/dev/null',
+            GIT_CONFIG_NOSYSTEM='1',
+        )
+        subprocess.run(['git', 'init', '-q'], cwd=root, env=env, check=True)
+        return env
+
+    def test_recovers_stale_non_object_windows_output_and_preserves_unowned_files(self):
+        go = shutil.which('go')
+        self.assertIsNotNone(go, 'go toolchain required to verify stale output recovery')
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            self.init_repo(repo)
+            server = repo / 'server'
+            (server / 'bin').mkdir(parents=True)
+            (server / 'go.mod').write_text('module example.test/stalebin\n\ngo 1.24\n')
+            (server / 'main.go').write_text('package main\nfunc main() {}\n')
+
+            stale = server / 'bin/personad-windows-amd64.exe'
+            stale.write_bytes(b'corrupted or non-object leftover executable bytes')
+            unowned = server / 'bin/unrelated-note.txt'
+            unowned.write_text('keep me\n')
+
+            # Confirm Go itself refuses to overwrite the stale non-object file before recovery.
+            build_env = dict(os.environ, GOOS='windows', GOARCH='amd64', CGO_ENABLED='0')
+            before = subprocess.run(
+                [go, 'build', '-o', 'bin/personad-windows-amd64.exe', '.'],
+                cwd=server,
+                env=build_env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(before.returncode, 0)
+            self.assertIn('already exists and is not an object file', before.stderr)
+
+            # Preparing owned outputs removes the stale file without touching unrelated files.
+            res = self.run_helper(server, 'prepare_build_outputs')
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(stale.exists())
+            self.assertEqual(unowned.read_text(), 'keep me\n')
+
+            # Rebuilding now succeeds cleanly.
+            after = subprocess.run(
+                [go, 'build', '-o', 'bin/personad-windows-amd64.exe', '.'],
+                cwd=server,
+                env=build_env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(after.returncode, 0, after.stderr)
+            self.assertTrue(stale.is_file())
+            self.assertEqual(stale.read_bytes()[:2], b'MZ')
+
+    def test_refuses_symlinks_directories_unexpected_paths_and_tracked_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            env = self.init_repo(repo)
+            server = repo / 'server'
+            bin_dir = server / 'bin'
+            bin_dir.mkdir(parents=True)
+
+            # Valid and dangling symlinks are refused without deleting their target.
+            target = repo / 'live-artifact'
+            target.write_text('live')
+            link = bin_dir / 'personad-windows-amd64.exe'
+            link.symlink_to(target)
+            res = self.run_helper(server, 'prepare_build_outputs')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('symlink', res.stderr)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(target.read_text(), 'live')
+            link.unlink()
+
+            link.symlink_to(repo / 'missing-target')
+            res = self.run_helper(server, 'prepare_build_outputs')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('symlink', res.stderr)
+            link.unlink()
+
+            # A directory at an output path is refused.
+            link.mkdir()
+            res = self.run_helper(server, 'prepare_build_outputs')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('non-regular', res.stderr)
+            link.rmdir()
+
+            # A git-tracked file at an output path is refused.
+            link.write_text('tracked')
+            subprocess.run(['git', 'add', '-f', 'server/bin/personad-windows-amd64.exe'], cwd=repo, env=env, check=True)
+            res = self.run_helper(server, 'prepare_build_outputs')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('git-tracked', res.stderr)
+            self.assertEqual(link.read_text(), 'tracked')
+            subprocess.run(['git', 'rm', '-q', '--cached', 'server/bin/personad-windows-amd64.exe'], cwd=repo, env=env, check=True)
+            link.unlink()
+
+            # Unexpected paths outside bin/ or with traversal/dotfile names are refused.
+            for bad in ('../outside', 'bin/', 'bin/.hidden', 'bin/sub/file', 'other/personad-linux-amd64'):
+                res = self.run_helper(server, f'prepare_build_output {quote(bad)}')
+                self.assertNotEqual(res.returncode, 0, bad)
+
+            # A symlinked bin directory itself is refused.
+            real_bin = repo / 'real-bin'
+            real_bin.mkdir()
+            bin_dir.rmdir()
+            bin_dir.symlink_to(real_bin)
+            res = self.run_helper(server, 'prepare_build_outputs')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('symlink build output directory', res.stderr)
 
 
 if __name__ == '__main__':
