@@ -40,18 +40,68 @@ func searchWorkTools(ctx context.Context, args json.RawMessage) map[string]any {
 		return toolResult(proto.TextResult("Supply a tool name or name fragment.", true))
 	}
 	terms := strings.Fields(strings.ToLower(input.Query))
-	var matches []string
+	matchesTerm := func(name string) bool {
+		return slices.ContainsFunc(terms, func(term string) bool {
+			return strings.Contains(name, term)
+		})
+	}
+	alwaysLoaded := map[string]bool{}
+	for _, tool := range snapshot.Tools {
+		alwaysLoaded[tool["name"].(string)] = toolAlwaysLoaded(tool)
+	}
+	var guideLoaded, guideDeferred []string
 	for name := range snapshot.WorkGuide {
-		for _, term := range terms {
-			if strings.Contains(name, term) {
-				matches = append(matches, name)
-				break
-			}
+		if !matchesTerm(name) {
+			continue
+		}
+		if alwaysLoaded[name] {
+			guideLoaded = append(guideLoaded, name)
+		} else {
+			guideDeferred = append(guideDeferred, name)
 		}
 	}
-	if len(matches) == 0 {
-		return toolResult(proto.TextResult("No matching work tool in this conversation.", false))
+	if len(guideLoaded) > 0 || len(guideDeferred) > 0 {
+		return formatSearchResult(guideLoaded, guideDeferred)
 	}
-	slices.Sort(matches)
-	return toolResult(proto.TextResult("Matches: "+strings.Join(matches, ", ")+". Use the runtime's tool search for deferred tools, then call the original tool.", false))
+	var loaded, deferred []string
+	for _, tool := range snapshot.Tools {
+		name := tool["name"].(string)
+		if name == workSearchName || !matchesTerm(strings.ToLower(name)) {
+			continue
+		}
+		if toolAlwaysLoaded(tool) {
+			loaded = append(loaded, name)
+		} else {
+			deferred = append(deferred, name)
+		}
+	}
+	return formatSearchResult(loaded, deferred)
+}
+
+func formatSearchResult(loaded, deferred []string) map[string]any {
+	slices.Sort(loaded)
+	slices.Sort(deferred)
+	if len(loaded) > 0 {
+		message := "Already loaded in this conversation: " + strings.Join(loaded, ", ") + ". Call directly."
+		if len(deferred) > 0 {
+			message += " Deferred matches: " + strings.Join(deferred, ", ") + ". Use the runtime's tool search to open them, then call the original tool."
+		}
+		return toolResult(proto.TextResult(message, false))
+	}
+	if len(deferred) > 0 {
+		return toolResult(proto.TextResult("Matches: "+strings.Join(deferred, ", ")+". Use the runtime's tool search for deferred tools, then call the original tool.", false))
+	}
+	return toolResult(proto.TextResult("No matching work tool in this conversation.", false))
+}
+
+func toolAlwaysLoaded(tool map[string]any) bool {
+	switch meta := tool["_meta"].(type) {
+	case map[string]any:
+		alwaysLoad, _ := meta["anthropic/alwaysLoad"].(bool)
+		return alwaysLoad
+	case map[string]bool:
+		return meta["anthropic/alwaysLoad"]
+	default:
+		return false
+	}
 }

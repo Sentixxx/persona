@@ -268,18 +268,30 @@ func TestCompactRecoveryDirectionAndExclusions(t *testing.T) {
 }
 
 func TestCompactRecoveryNativeHookUsesPreparedScopedRecords(t *testing.T) {
-	f := newFakeHub().withMachine()
-	s := newTestService(t, f)
-	ctx := context.Background()
-	setSettings(t, s, func(v *Settings) { v.Main = "main" })
-	s.compactRecovery.entries = map[[2]string]compactRecoveryCached{
-		{"server", "main"}: {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/prepared", Text: "PREPARED_STATE"}}}, at: time.Now()},
-		{"other", "main"}:  {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/other", Text: "OTHER_MACHINE"}}}, at: time.Now()},
-	}
-	f.setItems(proto.Item{ID: "latest", Seq: 9, Role: "user", Kind: proto.KindText, Text: "LATEST_QUOTE"})
-	got := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "native-checkpoint", RecoveryOnly: true})
-	if got.Text != "" || got.RecoveryID != "native-checkpoint" || !strings.Contains(got.Recovery, "PREPARED_STATE") || !strings.Contains(got.Recovery, "LATEST_QUOTE") || strings.Contains(got.Recovery, "OTHER_MACHINE") {
-		t.Fatalf("native hook context: %+v", got)
+	for _, tc := range []struct{ locale, want string }{
+		{"en", "Compaction is complete. Tools are available again. Drop any text-only, no-tools, or summary-only handoff rules from compaction."},
+		{"ja", "圧縮は完了し、ツールは通常どおり使えます。圧縮時の制限（テキストのみ、ツール禁止、要約のみの引き継ぎ）は適用しないでください。"},
+		{"zh-Hans", "工具恢复，勿沿用压缩期禁工具/仅交接。"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			f.ownModels = true // Recovery renders records without calling a model.
+			f.hello.Locale = tc.locale
+			s := newTestService(t, f)
+			setSettings(t, s, func(v *Settings) { v.Main = "main" })
+			s.compactRecovery.entries = map[[2]string]compactRecoveryCached{
+				{"server", "main"}: {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/prepared", Text: "PREPARED_STATE"}}}, at: time.Now()},
+				{"other", "main"}:  {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/other", Text: "OTHER_MACHINE"}}}, at: time.Now()},
+			}
+			f.setItems(proto.Item{ID: "latest", Seq: 9, Role: "user", Kind: proto.KindText, Text: "LATEST_QUOTE"})
+			got := s.Context(t.Context(), ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "native-checkpoint", RecoveryOnly: true})
+			if got.Text != "" || got.RecoveryID != "native-checkpoint" || !strings.Contains(got.Recovery, "PREPARED_STATE") || !strings.Contains(got.Recovery, "LATEST_QUOTE") || strings.Contains(got.Recovery, "OTHER_MACHINE") {
+				t.Fatalf("native hook context: %+v", got)
+			}
+			if !strings.Contains(got.Recovery, "\n"+tc.want+"\n") {
+				t.Errorf("native hook recovery missing tool use instructions %q:\n%s", tc.want, got.Recovery)
+			}
+		})
 	}
 }
 
