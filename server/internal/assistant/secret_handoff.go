@@ -203,6 +203,7 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 		CreatedAt:   now, ExpiresAt: expires, SeenTTLSeconds: secondsCeil(handoffCardWait)}
 	r, err := s.ask(withCard(ctx, cardSecretForm), ix)
 	claim, vouched := s.takeHandoffClaim(ix.ID)
+	push, pushed := s.takeHandoffPush(ix.ID)
 	if err != nil {
 		return "", "", err
 	}
@@ -218,7 +219,7 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 	switch {
 	case vouched:
 	case r.Dismiss && (r.Outcome() == proto.OutcomeExpired || !time.Now().Before(expires.Add(-time.Second))):
-		return "", handoffAnswer(results(handoffExpired), "The hand-off card expired unanswered."), nil
+		return "", handoffAnswer(results(handoffExpired), handoffExpiredMessage(time.Since(now), push, pushed)), nil
 	case proto.SecretHandoffApproves(r): // not through the hub's gate: refused, as the hub would
 		return "", handoffAnswer(results(handoffDeclined), "The hand-off was not approved on iPhone or the web."), nil
 	default:
@@ -578,6 +579,84 @@ func (s *Service) takeHandoffClaim(id string) (handoffClaim, bool) {
 	c, ok := s.fleet.handoffBy[id]
 	delete(s.fleet.handoffBy, id)
 	return c, ok
+}
+
+// handoffPushOutcome is what the hub answered to a hand-off card's push (notify.request), kept until the hand-off
+// ends so an expired card can say whether any device could have alerted the user.
+type handoffPushOutcome struct {
+	res NotifyResult
+	err error
+	at  time.Time
+}
+
+// noteHandoffPush records the hub's answer to hand-off card id's push. Answers left behind by a hand-off that never
+// took its own go after an hour.
+func (s *Service) noteHandoffPush(id string, res NotifyResult, err error) {
+	if id == "" {
+		return
+	}
+	now := time.Now()
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	if s.fleet.handoffPush == nil {
+		s.fleet.handoffPush = map[string]handoffPushOutcome{}
+	}
+	for k, o := range s.fleet.handoffPush {
+		if now.Sub(o.at) > time.Hour {
+			delete(s.fleet.handoffPush, k)
+		}
+	}
+	s.fleet.handoffPush[id] = handoffPushOutcome{res: res, err: err, at: now}
+}
+
+// takeHandoffPush is the hub's answer to hand-off card id's push, and forgets it; false when none came.
+func (s *Service) takeHandoffPush(id string) (handoffPushOutcome, bool) {
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	o, ok := s.fleet.handoffPush[id]
+	delete(s.fleet.handoffPush, id)
+	return o, ok
+}
+
+// handoffWaitText is how long a hand-off card waited, rounded for the model: whole seconds from a second on ("10m",
+// "1h2m3s"), milliseconds below it.
+func handoffWaitText(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Second {
+		return d.Round(time.Millisecond).String()
+	}
+	r := d.Round(time.Second)
+	if r >= time.Minute && r%time.Minute == 0 {
+		return strings.TrimSuffix(r.String(), "0s")
+	}
+	return r.String()
+}
+
+// handoffExpiredMessage is agent_start's message for a hand-off card that expired unanswered after waited: how long
+// it waited and, from the hub's answer to its push (pushed: one came), whether any device could have alerted the user.
+// It goes to the model, not the user (handoffAnswer), so it stays in English like the hand-off's other messages.
+func handoffExpiredMessage(waited time.Duration, push handoffPushOutcome, pushed bool) string {
+	head := fmt.Sprintf("The hand-off card expired unanswered after %s.", handoffWaitText(waited))
+	const pending = "; the card stayed pending in the app until it expired."
+	switch {
+	case !pushed:
+		return head + " The user did not respond on iPhone or the web before it expired."
+	case push.err != nil:
+		return head + " Its push notification could not be delivered" + pending
+	case push.res.Held && push.res.Reason != "":
+		return head + fmt.Sprintf(" Its push notification was held back (%s)", push.res.Reason) + pending
+	case push.res.Held:
+		return head + " Its push notification was held back" + pending
+	case push.res.Devices != nil && *push.res.Devices == 0 && push.res.Reason == "no_device":
+		return head + " No device could receive its push notification, so the user was not alerted while the app was closed."
+	case push.res.Devices != nil && *push.res.Devices == 0 && push.res.Reason == "filtered":
+		return head + " The user's notification settings filtered out its push notification, so the user was not alerted while the app was closed."
+	case push.res.Devices != nil && *push.res.Devices == 0:
+		return head + " No device took its push notification, so the user may not have been alerted while the app was closed."
+	}
+	return head + " The user did not respond on iPhone or the web before it expired."
 }
 
 // handoffValues are a hand-off's resolved values, in memory until the start is sent: stage seals them for one start,

@@ -69,7 +69,8 @@ func must[T any](v T, err error) T {
 }
 
 // NotifyInput, NotifyDecide, and NotifyReply return &pushOutcome{held} when suppressed so notify.request reports
-// held/reason consistently across all notification kinds, while returning nil (no devices key) when not held.
+// held/reason consistently across all notification kinds. A decision or reply that was not held returns nil (no
+// devices key); a card that was not held reports where its push went (#14736).
 func TestNotifyInputAndDecideReturnHeldOutcome(t *testing.T) {
 	h, f := gradingHub(t)
 	if err := h.push.setPushGrading(context.Background(), true); err != nil {
@@ -103,7 +104,7 @@ func TestNotifyInputAndDecideReturnHeldOutcome(t *testing.T) {
 		t.Fatalf("held NotifyInput alerted %d times, want 0", *attempts)
 	}
 
-	// NotifyInput allowed (P0 card) -> deliverPushFrom returns nil so notifyAnswer keeps devices unset.
+	// NotifyInput allowed (P0 card) -> deliverPushFrom reports the devices the card's push was handed to.
 	ixAllowed := proto.Interaction{ID: "ix_allowed_p0", MachineID: "m1", SessionID: "s1", Kind: proto.IxPermission, Summary: "rm"}
 	addPending(ixAllowed)
 	outInputAllowed, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{
@@ -115,11 +116,11 @@ func TestNotifyInputAndDecideReturnHeldOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outInputAllowed != nil {
-		t.Fatalf("allowed NotifyInput outcome = %+v, want nil (preserve devices==nil)", outInputAllowed)
+	if outInputAllowed == nil || outInputAllowed.held != "" || outInputAllowed.devices != 1 {
+		t.Fatalf("allowed NotifyInput outcome = %+v, want one device and not held", outInputAllowed)
 	}
-	if got := string(must(json.Marshal(notifyAnswer(outInputAllowed)))); got != `{"ok":true}` {
-		t.Fatalf("allowed NotifyInput answer = %s, want {\"ok\":true}", got)
+	if res := notifyAnswer(outInputAllowed); !res.OK || res.Held || res.Reason != "" || res.Devices == nil || *res.Devices != 1 {
+		t.Fatalf("allowed NotifyInput answer = %s, want ok with one device", must(json.Marshal(res)))
 	}
 	if *attempts != 1 {
 		t.Fatalf("allowed NotifyInput attempts = %d, want 1", *attempts)

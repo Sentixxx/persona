@@ -405,6 +405,85 @@ func TestHandoffNotApprovedStartsNothing(t *testing.T) {
 	}
 }
 
+// A hand-off card that expired unanswered says how long it waited and, from the hub's answer to its push, why the user
+// may not have seen it: no device could take the push, the settings filtered it, grading held it, or it failed (#14736).
+func TestHandoffExpiredExplainsWaitAndPushOutcome(t *testing.T) {
+	zero, one := 0, 1
+	for _, c := range []struct {
+		name string
+		res  NotifyResult
+		err  error
+		want []string
+	}{
+		{"no reachable device", NotifyResult{OK: true, Devices: &zero, Reason: "no_device"}, nil,
+			[]string{"No device could receive its push notification"}},
+		{"filtered by the device settings", NotifyResult{OK: true, Devices: &zero, Reason: "filtered"}, nil,
+			[]string{"notification settings filtered out its push notification"}},
+		{"held by grading", NotifyResult{OK: true, Held: true, Reason: "quiet_mode"}, nil,
+			[]string{"held back (quiet_mode)", "stayed pending in the app"}},
+		{"the push failed", NotifyResult{}, errors.New("hub push unavailable"),
+			[]string{"could not be delivered", "stayed pending in the app"}},
+		{"delivered and unanswered", NotifyResult{OK: true, Devices: &one}, nil,
+			[]string{"did not respond on iPhone or the web"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newHandoffRig(t)
+			old := handoffCardWait
+			handoffCardWait = 300 * time.Millisecond
+			t.Cleanup(func() { handoffCardWait = old })
+			r.f.mu.Lock()
+			r.f.notifyResult, r.f.refuseNotify = c.res, c.err
+			r.f.mu.Unlock()
+			done := r.start(handoffArgs)
+			ix := r.card()
+			waitFor(t, "the hub's answer to the card's push", func() bool {
+				r.s.fleet.mu.Lock()
+				defer r.s.fleet.mu.Unlock()
+				_, ok := r.s.fleet.handoffPush[ix.ID]
+				return ok
+			})
+			// Unseen hand-off cards do not expire until viewed in the app (owner_card_expiry.go).
+			if !r.s.markInteractionSeen(context.Background(), ix.ID) {
+				t.Fatal("markInteractionSeen returned false")
+			}
+			answer, errText := r.answer(done)
+			if errText != "" || !strings.Contains(answer, `"status":"expired"`) || !strings.Contains(answer, "expired unanswered after ") {
+				t.Fatalf("answer %q, error %q", answer, errText)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(answer, want) {
+					t.Errorf("answer %q missing %q", answer, want)
+				}
+			}
+			r.s.fleet.mu.Lock()
+			_, kept := r.s.fleet.handoffPush[ix.ID]
+			r.s.fleet.mu.Unlock()
+			if kept {
+				t.Error("the push outcome outlived its hand-off")
+			}
+		})
+	}
+}
+
+// Without the hub's answer to its push (none came before the card expired), the message still says how long it waited.
+func TestHandoffExpiredMessageWithoutPushOutcome(t *testing.T) {
+	for _, c := range []struct {
+		waited time.Duration
+		want   string
+	}{
+		{10 * time.Minute, "after 10m."},
+		{time.Hour + 2*time.Minute + 3*time.Second, "after 1h2m3s."},
+		{45 * time.Second, "after 45s."},
+		{300 * time.Millisecond, "after 300ms."},
+		{-time.Second, "after 0s."},
+	} {
+		got := handoffExpiredMessage(c.waited, handoffPushOutcome{}, false)
+		if !strings.Contains(got, c.want) || !strings.Contains(got, "did not respond on iPhone or the web") {
+			t.Errorf("handoffExpiredMessage(%v) = %q, want %q", c.waited, got, c.want)
+		}
+	}
+}
+
 // What cannot take the values is refused before the card: no card, nothing resolved, nothing started.
 func TestHandoffRefusedBeforeTheCard(t *testing.T) {
 	for _, c := range []struct {

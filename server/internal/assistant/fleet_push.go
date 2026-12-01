@@ -633,6 +633,9 @@ func (s *Service) deliverCard(source string, n Notification) {
 		defer cancel()
 		s.capTrackPush(ctx, &n) // a track's push_cap (track_attention.go); never a card's
 		res, err := s.hub.NotifyRequest(ctx, NotifyRequest{Notification: n})
+		if n.Interaction != nil && n.Interaction.ToolName == proto.SecretHandoffTool {
+			s.noteHandoffPush(n.Interaction.ID, res, err) // what an expired hand-off says (secret_handoff.go)
+		}
 		if err != nil {
 			s.logf("assistant: push: %v", err)
 			return

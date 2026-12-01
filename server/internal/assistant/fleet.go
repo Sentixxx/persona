@@ -79,6 +79,9 @@ type fleetBook struct {
 	// handoffBy: hand-off card id -> the approval that claimed it, with the device the hub vouched for (secret_handoff.go:
 	// only such an approval counts).
 	handoffBy map[string]handoffClaim
+	// handoffPush: hand-off card id -> where the hub said its push went (secret_handoff.go), so an expired hand-off
+	// can say whether the user's devices could have been alerted.
+	handoffPush map[string]handoffPushOutcome
 	// upgradeEvery / upgradeFor override screenUpgradeEvery / screenUpgradeFor (0: those; upgradeScreenCard). Tests
 	// shorten them on their own Service before any session list comes, so an upgrade loop another test left running
 	// never reads what this one writes (#4554).

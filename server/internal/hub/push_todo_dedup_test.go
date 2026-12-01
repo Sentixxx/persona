@@ -349,7 +349,7 @@ func TestConcernStateDedupAcrossP0(t *testing.T) {
 	outIx1, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{
 		ID: "ntf_ix_c1", Kind: assistantwire.NotifyInput, Interaction: &ix1, Level: assistantwire.LevelP0, RelatedKey: "concern:c3:waiting",
 	})
-	if err != nil || outIx1 != nil || *attempts != 7 {
+	if err != nil || heldOf(outIx1) != "" || *attempts != 7 {
 		t.Fatalf("first concern NotifyInput: out=%+v err=%v attempts=%d", outIx1, err, *attempts)
 	}
 	outIx2, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{
@@ -362,7 +362,7 @@ func TestConcernStateDedupAcrossP0(t *testing.T) {
 	outIx2After, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{
 		ID: "ntf_ix_c2_after", Kind: assistantwire.NotifyInput, Interaction: &ix2, Level: assistantwire.LevelP0, RelatedKey: "concern:c3:waiting",
 	})
-	if err != nil || outIx2After != nil || *attempts != 8 {
+	if err != nil || heldOf(outIx2After) != "" || *attempts != 8 {
 		t.Fatalf("concern NotifyInput after card resolve: out=%+v err=%v attempts=%d", outIx2After, err, *attempts)
 	}
 
@@ -371,7 +371,7 @@ func TestConcernStateDedupAcrossP0(t *testing.T) {
 	todoKey := assistantwire.TodoPushKey("t9", assistantwire.TodoPushNeedsUser)
 	if out, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{
 		ID: "ntf_ix_t1", Kind: assistantwire.NotifyInput, Interaction: &ixT1, Level: assistantwire.LevelP0, RelatedKey: todoKey,
-	}); err != nil || out != nil || *attempts != 9 {
+	}); err != nil || heldOf(out) != "" || *attempts != 9 {
 		t.Fatalf("first todo NotifyInput: out=%+v err=%v attempts=%d", out, err, *attempts)
 	}
 	if out, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{

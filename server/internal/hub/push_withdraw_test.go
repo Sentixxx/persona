@@ -261,3 +261,48 @@ func TestADecisionsPushIsTakenBackOnceItIsOver(t *testing.T) {
 		t.Fatalf("withdrawal %+v %v", got[1], p)
 	}
 }
+
+// A card's push reports where it went, as an assistant push does (#14736): the manager tells from it whether any device
+// could take the push of a hand-off card that expired unanswered.
+func TestNotifyInputReportsPushOutcome(t *testing.T) {
+	ix := proto.Interaction{ID: "ix_handoff_outcome", MachineID: "m1", SessionID: "s1", Kind: proto.IxPermission,
+		ToolName: proto.SecretHandoffTool, Summary: "needs approval"}
+	n := assistantwire.Notification{Kind: assistantwire.NotifyInput, DeviceID: "m1", SessionID: "s1", Subtitle: "Mac", Interaction: &ix}
+
+	pend := func(h *Hub) {
+		c := ix
+		c.Manager = assistantwire.AssistantID
+		h.reported.mu.Lock()
+		if h.reported.interactions == nil {
+			h.reported.interactions = map[string]proto.Interaction{}
+		}
+		h.reported.interactions[c.ID] = c
+		h.reported.mu.Unlock()
+	}
+
+	h := newTestHub(t)
+	pend(h)
+	out, err := h.deliverPushFrom(assistantwire.AssistantID, n)
+	if err != nil {
+		t.Fatalf("deliverPushFrom: %v", err)
+	}
+	if out == nil || out.devices != 0 || out.held != "" || out.reason() != "no_device" {
+		t.Fatalf("outcome with no devices = %+v, want devices=0 reason=no_device", out)
+	}
+	if res := notifyAnswer(out); res.Devices == nil || *res.Devices != 0 || res.Reason != "no_device" || res.Held {
+		t.Fatalf("answer with no devices = %+v", res)
+	}
+
+	h2, _, _ := withdrawHub(t, "withdraw")
+	pend(h2)
+	out2, err := h2.deliverPushFrom(assistantwire.AssistantID, n)
+	if err != nil {
+		t.Fatalf("deliverPushFrom with a device: %v", err)
+	}
+	if out2 == nil || out2.devices != 1 || out2.reason() != "" {
+		t.Fatalf("outcome with one device = %+v, want devices=1 and no reason", out2)
+	}
+	if res := notifyAnswer(out2); res.Devices == nil || *res.Devices != 1 || res.Reason != "" || res.Held {
+		t.Fatalf("answer with one device = %+v", res)
+	}
+}
