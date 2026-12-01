@@ -195,7 +195,9 @@ type Node struct {
 	agyCompactions map[string]*agyCompactionCursor
 	// projectGlobs counts globProjects calls, each a read of every projects directory: one per row looked up again
 	// was a few hundred a list on a computer with many parked sessions, past the half minute a found path is trusted for.
-	projectGlobs   atomic.Int64
+	projectGlobs atomic.Int64
+	// liveClaudeScans counts liveClaudes calls, each a glob+stat+proc scan of every sessions/*.json directory.
+	liveClaudeScans atomic.Int64
 	listPush       listPush // the list pushes sends ask for, one build at a time (notifySessionsSoon)
 	watches        map[string]*watch
 	agyWatchHashes *lru[string, agyWatchBaseline] // session id -> last observed watch/page stepHashes across watch rebuilds (agypane.go)

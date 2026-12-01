@@ -342,7 +342,7 @@ func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript str
 	if tell != nil && tell.peer != nil {
 		_ = tell.peer.Notify("runtime.driven", map[string]any{"session_id": s.SessionID})
 	}
-	n.publish(n.sessionList(context.Background(), false))
+	awaitList(n.publishSessionsSoon())
 	return &s, nil
 }
 

@@ -529,7 +529,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			seen[s.SessionID] = true
 		}
 	}
-	for _, s := range n.claudeSessions(n.liveClaudes(), seen, livePanes) { // claudes outside Persona's panes (claudebg.go)
+	for _, s := range n.claudeSessions(n.liveClaudesIn(pass), seen, livePanes) { // claudes outside Persona's panes (claudebg.go)
 		out = append(out, s)
 		seen[s.SessionID] = true
 	}
@@ -697,7 +697,11 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	if s.Title == "" && s.HerdrTabName() == "" {
 		s.Title = filepath.Base(s.Cwd)
 	}
-	s.BypassAvailable, _ = n.canBypassKnown(nil, s.SessionID) // modes.go claudeCanBypass
+	if (s.Agent == "" || s.Agent == "claude") && s.Status != proto.StatusOffline && s.Status != proto.StatusInterrupted {
+		s.BypassAvailable, _ = n.canBypassKnownIn(nil, s.SessionID, pass) // modes.go claudeCanBypass
+	} else {
+		s.BypassAvailable = n.hooks.canBypass(s.SessionID)
+	}
 	n.modeRestartRow(s)                                       // mode_restart.go
 	n.ultracodeRow(s, pass)
 	n.wakeEffortChange(s)

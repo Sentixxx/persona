@@ -90,6 +90,7 @@ var (
 // liveClaudes reads the sessions/<pid>.json of every claude still running, in every config directory, once per pid.
 // The list calls it on every rebuild (once a second): a file is read again only once it changed (claudefiles.go).
 func (n *Node) liveClaudes() []claudeProc {
+	n.liveClaudeScans.Add(1)
 	var out []claudeProc
 	seen := map[int]bool{}
 	var dirs []string
@@ -123,6 +124,41 @@ func (n *Node) liveClaudes() []claudeProc {
 	}
 	n.cfiles.keep(dirs, listed)
 	return out
+}
+
+// liveClaudesIn returns liveClaudes() at most once per list pass when pass is non-nil.
+func (n *Node) liveClaudesIn(pass *codexListPass) []claudeProc {
+	if pass == nil {
+		return n.liveClaudes()
+	}
+	if !pass.liveClaudesSet {
+		pass.liveClaudes = n.liveClaudes()
+		pass.liveClaudesSet = true
+	}
+	return pass.liveClaudes
+}
+
+// liveClaudeByIDIn looks up session id in the pass's cached liveClaudes() scan, indexing by session id on first lookup.
+func (n *Node) liveClaudeByIDIn(id string, pass *codexListPass) (claudeProc, bool) {
+	if pass == nil {
+		for _, c := range n.liveClaudes() {
+			if c.SessionID == id {
+				return c, true
+			}
+		}
+		return claudeProc{}, false
+	}
+	live := n.liveClaudesIn(pass)
+	if pass.liveClaudeByID == nil && len(live) > 0 {
+		pass.liveClaudeByID = make(map[string]claudeProc, len(live))
+		for _, c := range live {
+			if _, exists := pass.liveClaudeByID[c.SessionID]; !exists {
+				pass.liveClaudeByID[c.SessionID] = c
+			}
+		}
+	}
+	c, ok := pass.liveClaudeByID[id]
+	return c, ok
 }
 
 // liveClaudeForPID locates and verifies a single live Claude process's sessions/<pid>.json,
