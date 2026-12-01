@@ -225,3 +225,60 @@ func TestPortableLeavesInvalidJSONUnchanged(t *testing.T) {
 		t.Fatalf("invalid JSON was accepted: %s", out)
 	}
 }
+
+func TestPortableDropsTautologicalAnyOfAndBrokenConditionals(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "anyOf unconstrained branch after pruning",
+			in:   `{"type":"object","anyOf":[{"required":["goal"]},{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}]}`,
+			want: `{"type":"object"}`,
+		},
+		{
+			name: "if with undefined required drops entire conditional",
+			in: `{"type":"object","properties":{"mode":{"type":"string"},"target":{"type":"string"}},` +
+				`"if":{"required":["mode"]},` +
+				`"then":{"properties":{"target":{"type":"string","enum":["prod"]}},"required":["target"]},` +
+				`"else":{"properties":{"target":{"type":"string","enum":["dev"]}}}}`,
+			want: `{"properties":{"mode":{"type":"string"},"target":{"type":"string"}},"type":"object"}`,
+		},
+		{
+			name: "valid if with broken then and no else drops both",
+			in: `{"type":"object","properties":{"mode":{"type":"string"},"target":{"type":"string"}},` +
+				`"if":{"properties":{"mode":{"const":"strict"}},"required":["mode"]},` +
+				`"then":{"required":["target"]}}`,
+			want: `{"properties":{"mode":{"type":"string"},"target":{"type":"string"}},"type":"object"}`,
+		},
+		{
+			name: "valid if with broken then and valid else keeps if and else",
+			in: `{"type":"object","properties":{"mode":{"type":"string"},"target":{"type":"string"}},` +
+				`"if":{"properties":{"mode":{"const":"strict"}},"required":["mode"]},` +
+				`"then":{"required":["target"]},` +
+				`"else":{"properties":{"target":{"type":"string"}}}}`,
+			want: `{"else":{"properties":{"target":{"type":"string"}}},"if":{"properties":{"mode":{"const":"strict"}},"required":["mode"]},` +
+				`"properties":{"mode":{"type":"string"},"target":{"type":"string"}},"type":"object"}`,
+		},
+		{
+			name: "dependentSchemas drops broken entries and omits empty map",
+			in: `{"type":"object","properties":{"mode":{"type":"string"},"target":{"type":"string"}},` +
+				`"dependentSchemas":{"mode":{"required":["target"]}},` +
+				`"dependencies":{"mode":{"required":["target"]},"valid":{"properties":{"mode":{"type":"string"}},"required":["mode"]}}}`,
+			want: `{"dependencies":{"valid":{"properties":{"mode":{"type":"string"}},"required":["mode"]}},` +
+				`"properties":{"mode":{"type":"string"},"target":{"type":"string"}},"type":"object"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := Portable(json.RawMessage(tc.in))
+			if p := Problems(out); len(p) != 0 {
+				t.Fatalf("Problems(out) = %q (out = %s)", p, out)
+			}
+			if string(out) != tc.want {
+				t.Fatalf("Portable =\n  %s\nwant\n  %s", out, tc.want)
+			}
+		})
+	}
+}

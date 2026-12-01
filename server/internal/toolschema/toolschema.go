@@ -176,9 +176,46 @@ func fixSchema(v any) {
 					delete(n, comb)
 				}
 			}
+		} else if list, ok := n["anyOf"].([]any); ok && slices.ContainsFunc(list, hasUndefinedRequired) {
+			delete(n, "anyOf")
+			inclusive = list
 		}
 		if notSub, ok := n["not"]; ok && hasUndefinedRequired(notSub) {
 			delete(n, "not")
+		}
+		if ifSub, ok := n["if"]; ok && hasUndefinedRequired(ifSub) {
+			delete(n, "if")
+			delete(n, "then")
+			delete(n, "else")
+		} else {
+			droppedOutcome := false
+			if thenSub, ok := n["then"]; ok && hasUndefinedRequired(thenSub) {
+				delete(n, "then")
+				droppedOutcome = true
+			}
+			if elseSub, ok := n["else"]; ok && hasUndefinedRequired(elseSub) {
+				delete(n, "else")
+				droppedOutcome = true
+			}
+			if droppedOutcome {
+				_, hasThen := n["then"]
+				_, hasElse := n["else"]
+				if !hasThen && !hasElse {
+					delete(n, "if")
+				}
+			}
+		}
+		for _, depKey := range []string{"dependentSchemas", "dependencies"} {
+			if deps, ok := n[depKey].(map[string]any); ok {
+				for propName, sub := range deps {
+					if hasUndefinedRequired(sub) {
+						delete(deps, propName)
+					}
+				}
+				if len(deps) == 0 {
+					delete(n, depKey)
+				}
+			}
 		}
 		if list, ok := n["enum"].([]any); ok {
 			kept := slices.DeleteFunc(slices.Clone(list), func(e any) bool { s, ok := e.(string); return ok && s == "" })
