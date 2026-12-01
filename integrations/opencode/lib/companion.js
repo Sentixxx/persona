@@ -780,48 +780,22 @@ export function createOpencodeCompanion(options = {}) {
         break
       }
       case 'tool_call': {
-        rt.streamEnd(id)
-        flushLiveText(s)
-        const callId = upd.toolCallId || `call_${now()}`
-        const rawName = acpToolRawName(upd)
-        const item = appendLiveItem(s, {
-          role: 'assistant',
-          kind: 'tool_use',
-          tool_name: toolName(rawName),
-          tool_use_id: callId,
-          tool_input: toolInput(rawName, upd.rawInput),
-        })
-        s.activeTools.set(callId, { item, rawName })
-        pushLiveSnapshot(s)
-        break
+        rt.streamEnd(id); flushLiveText(s)
+        const cid = upd.toolCallId || `call_${now()}`, name = acpToolRawName(upd)
+        const item = appendLiveItem(s, { role: 'assistant', kind: 'tool_use', tool_name: toolName(name), tool_use_id: cid, tool_input: toolInput(name, upd.rawInput) })
+        s.activeTools.set(cid, { item, name, c: Array.isArray(upd.content) ? upd.content : [], r: upd.rawOutput })
+        pushLiveSnapshot(s); break
       }
       case 'tool_call_update': {
-        const callId = upd.toolCallId
-        const tracked = callId ? s.activeTools.get(callId) : undefined
-        if (tracked && upd.rawInput && typeof upd.rawInput === 'object') {
-          tracked.item.tool_input = toolInput(tracked.rawName, upd.rawInput)
-          pushLiveUpdate(s, tracked.item)
-        }
-        if (upd.status === 'completed' || upd.status === 'failed' || upd.status === 'error') {
-          let resultStr = ''
-          if (Array.isArray(upd.content)) {
-            resultStr = upd.content
-              .map((c) => c?.content?.text ?? c?.text ?? '')
-              .filter(Boolean)
-              .join('\n')
-          } else if (typeof upd.rawOutput?.output === 'string') {
-            resultStr = upd.rawOutput.output
-          } else if (typeof upd.rawOutput === 'string') {
-            resultStr = upd.rawOutput
-          }
-          appendLiveItem(s, {
-            role: 'user',
-            kind: 'tool_result',
-            tool_use_id: callId || `call_${now()}`,
-            is_error: upd.status === 'failed' || upd.status === 'error',
-            text: resultStr,
-          })
-          if (callId) s.activeTools.delete(callId)
+        const cid = upd.toolCallId, t = (cid && s.activeTools.get(cid)) || { c: [] }
+        if (t.item && upd.rawInput && typeof upd.rawInput === 'object') { t.item.tool_input = toolInput(t.name, upd.rawInput); pushLiveUpdate(s, t.item) }
+        if (Array.isArray(upd.content) && upd.content.length) t.c = upd.content
+        if (upd.rawOutput != null) t.r = upd.rawOutput
+        const err = upd.status === 'failed' || upd.status === 'error'
+        if (upd.status === 'completed' || err) {
+          const r = t.r?.output ?? t.r, text = t.c.map((c) => c?.content?.text ?? c?.text ?? '').filter(Boolean).join('\n') || (typeof r === 'string' ? r : '')
+          appendLiveItem(s, { role: 'user', kind: 'tool_result', tool_use_id: cid || `call_${now()}`, is_error: err, text })
+          if (cid) s.activeTools.delete(cid)
           pushLiveSnapshot(s)
         }
         break

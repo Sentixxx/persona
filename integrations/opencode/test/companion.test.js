@@ -1898,3 +1898,44 @@ test('companion assistant isMemoryWrite blocks symlink escapes, namei divergence
   if (promptErr) throw promptErr
   assert.equal(s.turnError, '')
 })
+
+test('live ACP tool_call_update falls back to rawOutput on empty content and retains in_progress output', async (t) => {
+  const n = await startFakeNode(t)
+  const acp = new FakeAcpClient()
+  const companion = createTestCompanion({ socketPath: n.path, openDb: fakeV1Db().openDb, acp, pushDelayMs: 5 })
+  t.after(() => companion.stop())
+
+  acp.onPrompt = async (sessionId, _blocks, client) => {
+    const update = (event) => client.emit('update', { sessionId, update: event })
+    update({ sessionUpdate: 'tool_call', toolCallId: 'tc_empty_content', kind: 'execute', title: 'bash', rawInput: { command: 'false' } })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_empty_content', status: 'failed', content: [], rawOutput: { output: 'exit 1: permission denied' } })
+
+    update({ sessionUpdate: 'tool_call', toolCallId: 'tc_streamed', kind: 'execute', title: 'bash', rawInput: { command: 'make test' } })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_streamed', status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: 'line 1\nline 2' } }] })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_streamed', status: 'completed', content: [] })
+
+    update({ sessionUpdate: 'tool_call', toolCallId: 'tc_streamed_raw', kind: 'execute', title: 'bash', rawInput: { command: 'uname' } })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_streamed_raw', status: 'in_progress', rawOutput: { output: 'Darwin' } })
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc_streamed_raw', status: 'completed' })
+
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } })
+    return { stopReason: 'end_turn' }
+  }
+
+  await companion.start()
+  await n.ready
+  const { session } = await n.peer.call('session.start', { cwd: '/w/app', prompt: 'run checks' })
+  const sid = session.session_id
+  await until('turn finished', () => n.last('runtime.sessions')?.sessions?.find((s) => s.session_id === sid)?.status === 'done')
+
+  const pg = await n.peer.call('session.items', { session_id: sid, limit: 20 })
+  const results = pg.items.filter((i) => i.kind === 'tool_result')
+  assert.deepEqual(
+    results.map((r) => ({ id: r.tool_use_id, is_error: r.is_error, text: r.text })),
+    [
+      { id: 'tc_empty_content', is_error: true, text: 'exit 1: permission denied' },
+      { id: 'tc_streamed', is_error: false, text: 'line 1\nline 2' },
+      { id: 'tc_streamed_raw', is_error: false, text: 'Darwin' },
+    ],
+  )
+})
