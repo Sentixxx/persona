@@ -2,14 +2,17 @@ package node
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 type runtimeCompaction struct {
@@ -256,6 +259,53 @@ func (n *Node) finishRuntimeCompaction(id string, compaction *runtimeCompaction,
 	n.publishSessionsSoon()
 }
 
+const handoffSummaryMaxBytes = 12000
+
+func clipHandoffUTF8Bytes(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "…"
+	if maxBytes <= len(ellipsis) {
+		return ""
+	}
+	n := maxBytes - len(ellipsis)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return strings.TrimSpace(s[:n]) + ellipsis
+}
+
+func (n *Node) agyRuntimeHandoffSummary(host *runtimeConn, id string, items []proto.Item) (string, int) {
+	if !localAgyCompactionRuntime(host) {
+		return "", 0
+	}
+	conversation, ok := strings.CutPrefix(id, agyAgent+"-")
+	if !ok || !validID(conversation) {
+		return "", 0
+	}
+	dir := n.agyRootFor(conversation)
+	root, err := agyBrain(dir, conversation)
+	if err != nil {
+		return "", 0
+	}
+	defer root.Close()
+	h, _, err := n.agyRead(root, filepath.Join(dir, conversation), conversation, nil)
+	if err != nil || h.checkpointSummary == "" {
+		return "", 0
+	}
+	after := h.checkpointSeq
+	if h.checkpointSeqLatest {
+		for _, it := range items {
+			if it.Compact != nil || (it.Kind == proto.KindNotice && it.Text == transcript.CompactedNotice) {
+				after = max(after, it.Seq)
+			}
+		}
+	}
+	return clipHandoffUTF8Bytes(h.checkpointSummary, handoffSummaryMaxBytes), after
+}
+
 func (n *Node) assistantHandoffRuntime(ctx context.Context, id string) (Handoff, error) {
 	ctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
@@ -273,5 +323,6 @@ func (n *Node) assistantHandoffRuntime(ctx context.Context, id string) (Handoff,
 	if err := host.peer.Call(ctx, "session.items", params, &page); err != nil {
 		return Handoff{}, err
 	}
-	return Handoff{Recent: recentTurns(page.Items, 0)}, nil
+	summary, after := n.agyRuntimeHandoffSummary(host, id, page.Items)
+	return Handoff{Summary: summary, Recent: recentTurns(page.Items, after)}, nil
 }

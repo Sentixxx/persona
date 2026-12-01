@@ -41,7 +41,7 @@ func (s *agyStep) truncatedText(field string) *string {
 
 func agyNeedsFullText(step agyStep) bool {
 	switch step.Type {
-	case "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE":
+	case "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE", "CHECKPOINT":
 	default:
 		return false
 	}
@@ -49,7 +49,7 @@ func agyNeedsFullText(step agyStep) bool {
 		if field == "tool_calls" && len(step.ToolCalls) > 0 {
 			return true
 		}
-		if text := step.truncatedText(field); text != nil && agyTruncation.MatchString(*text) {
+		if text := step.truncatedText(field); text != nil && (agyTruncation.MatchString(*text) || agyTailTruncation.MatchString(*text)) {
 			return true
 		}
 	}
@@ -224,7 +224,7 @@ func restoreAgyFullText(steps, full []agyStep, memos []agyStepMemo) bool {
 				return true
 			}
 			preview, text := step.truncatedText(field), record.truncatedText(field)
-			if preview == nil || !agyMatchingFullText(*preview, *text) {
+			if preview == nil || !(agyMatchingFullText(*preview, *text) || agyMatchingTailTruncation(*preview, *text)) {
 				return false
 			}
 			*preview = *text

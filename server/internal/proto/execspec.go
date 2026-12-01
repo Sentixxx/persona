@@ -701,3 +701,19 @@ const SwitchResume SwitchLevel = "resume"
 
 // SwitchHandoff: another computer or runtime: a summary goes to a new segment.
 const SwitchHandoff SwitchLevel = "handoff"
+
+// HandoffSummarySource identifies where a logical-segment switch obtained its handoff summary.
+type HandoffSummarySource string
+
+const (
+	// HandoffSummaryRuntime: read directly from the active source engine's own compaction checkpoint.
+	HandoffSummaryRuntime HandoffSummarySource = "runtime"
+	// HandoffSummaryPersisted: read from the active segment's persisted source compaction summary.
+	HandoffSummaryPersisted HandoffSummarySource = "persisted"
+	// HandoffSummaryModel: freshly synthesized by the fallback knowledge-processing model.
+	HandoffSummaryModel HandoffSummarySource = "model"
+	// HandoffSummaryPrevious: kept an earlier segment's summary after fallback synthesis did not produce one.
+	HandoffSummaryPrevious HandoffSummarySource = "previous"
+	// HandoffSummaryNone: no handoff summary was available or synthesized.
+	HandoffSummaryNone HandoffSummarySource = "none"
+)

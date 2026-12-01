@@ -106,9 +106,12 @@ type agyHistory struct {
 	items                []proto.Item
 	usage                agyTranscriptUsage
 	// A compact export can leave full tool output in its step directory.
-	outputs    map[string]int
-	media      map[string]agyMedia
-	stepHashes map[int][32]byte
+	outputs             map[string]int
+	media               map[string]agyMedia
+	stepHashes          map[int][32]byte
+	checkpointSummary   string
+	checkpointSeq       int
+	checkpointSeqLatest bool
 }
 
 type agyRevision struct {
@@ -856,6 +859,13 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 				pre = stepCtx
 			}
 			history.usage.observeCheckpoint()
+			if summary := strings.TrimSpace(step.Content); summary != "" {
+				history.checkpointSummary = summary
+				history.checkpointSeq = step.seq
+				history.checkpointSeqLatest = true
+			} else {
+				history.checkpointSeqLatest = false
+			}
 			it := add("0", "system", proto.KindNotice, transcript.CompactedNotice)
 			if pre > 0 {
 				it.Compact = &proto.Compact{PreTokens: pre}

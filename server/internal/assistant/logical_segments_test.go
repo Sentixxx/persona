@@ -417,8 +417,8 @@ func TestLogicalHandoffSummaryFallsBackAtOnce(t *testing.T) {
 			if time.Since(began) > 5*time.Second {
 				t.Fatalf("the fallback waited %s", time.Since(began))
 			}
-			if out.Summary != "fake earlier summary" || !out.Partial || len(out.Recent) != 1 || out.Recent[0].Text != "fake recent turn" {
-				t.Fatalf("fallback handoff lost the recent turns or earlier summary: %+v", out)
+			if out.Summary != "fake earlier summary" || out.SummarySource != proto.HandoffSummaryPrevious || !strings.Contains(out.SummaryFallback, tt.want) || !out.Partial || len(out.Recent) != 1 || out.Recent[0].Text != "fake recent turn" {
+				t.Fatalf("fallback handoff lost the recent turns, earlier summary, or source metadata: %+v", out)
 			}
 			if text := renderLogicalHandoff("en", out, "next message"); !strings.Contains(text, "fake recent turn") || !strings.Contains(text, "Some history is unavailable.") {
 				t.Fatalf("fallback handoff renders without the recent turns or the partial note: %q", text)
@@ -428,7 +428,7 @@ func TestLogicalHandoffSummaryFallsBackAtOnce(t *testing.T) {
 	out, fallback, err := summarizeLogicalHandoff(t.Context(), logicalSummaryTestHandoff(), "fake earlier summary", func(context.Context) (assistantwire.ModelCompleteResult, error) {
 		return assistantwire.ModelCompleteResult{Text: "fake new summary"}, nil
 	})
-	if err != nil || fallback != "" || out.Summary != "fake new summary" || out.Partial {
+	if err != nil || fallback != "" || out.Summary != "fake new summary" || out.SummarySource != proto.HandoffSummaryModel || out.SummaryFallback != "" || out.Partial {
 		t.Fatalf("a summary in time is used: %+v %q %v", out, fallback, err)
 	}
 	// Only the end of the sweep's own context is an error.

@@ -67,6 +67,10 @@ type conversationSwitchItem struct {
 	// Level is how it switched (classifySwitch), once it started: a live switch or a resume keeps the epoch, a
 	// handoff (and an item saved before levels) begins the next one.
 	Level proto.SwitchLevel `json:"level,omitempty"`
+	// SummarySource and SummaryFallback report how a handoff switch obtained its continuation summary once the
+	// handoff has been built (omitted on live/resume switches, previews, and items before handoff preparation).
+	SummarySource   proto.HandoffSummarySource `json:"summary_source,omitempty"`
+	SummaryFallback string                     `json:"summary_fallback,omitempty"`
 
 	// Cancel marks a restore of an item whose switch has not activated: it cancels the original operation
 	// OperationID instead of starting a switch back. It is saved with its batch before the cancel runs, so a restart
@@ -456,6 +460,52 @@ func conversationSwitchSummary(items []conversationSwitchItem, a conversationsSw
 	return "Switch Assistant conversations\n\n" + strings.Join(lines, "\n")
 }
 
+func handoffSummaryMeta(raw json.RawMessage) (proto.HandoffSummarySource, string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var meta struct {
+		SummarySource   proto.HandoffSummarySource `json:"summary_source,omitempty"`
+		SummaryFallback string                     `json:"summary_fallback,omitempty"`
+	}
+	if json.Unmarshal(raw, &meta) != nil {
+		return "", ""
+	}
+	return meta.SummarySource, meta.SummaryFallback
+}
+
+func (s *Service) recordConversationSwitchSummary(ctx context.Context, machine, id, operationID string, source proto.HandoffSummarySource, fallback string) {
+	if operationID == "" || (source == "" && fallback == "") || s.store() == nil {
+		return
+	}
+	s.conversationSwitches.mu.Lock()
+	defer s.conversationSwitches.mu.Unlock()
+	if s.conversationSwitches.idle {
+		return
+	}
+	state, found, err := s.loadConversationSwitches(ctx)
+	if err != nil || !found {
+		return
+	}
+	changed := false
+	for bi := range state.Batches {
+		for ii := range state.Batches[bi].Items {
+			item := &state.Batches[bi].Items[ii]
+			if item.Machine == machine && item.ConversationID == id && item.OperationID == operationID {
+				if item.SummarySource != source || item.SummaryFallback != fallback {
+					item.SummarySource, item.SummaryFallback = source, fallback
+					changed = true
+				}
+			}
+		}
+	}
+	if changed {
+		if err := s.saveConversationSwitches(ctx, state); err != nil {
+			s.logf("conversations_switch %s: record summary metadata: %v", operationID, err)
+		}
+	}
+}
+
 func (s *Service) reconcileConversationSwitchItem(ctx context.Context, st logicalSwitchStore, firstTurn bool, item *conversationSwitchItem) (bool, error) {
 	op, err := st.ConversationSwitch(ctx, item.Machine, item.ConversationID, item.OperationID)
 	if err != nil {
@@ -467,6 +517,15 @@ func (s *Service) reconcileConversationSwitchItem(ctx context.Context, st logica
 			return true, nil
 		}
 		return false, nil
+	}
+	changed := false
+	if item.SummarySource == "" && item.SummaryFallback == "" {
+		if handoff, _, herr := st.ConversationPreparation(ctx, item.Machine, item.ConversationID, item.OperationID); herr == nil && len(handoff) > 0 {
+			if source, fallback := handoffSummaryMeta(handoff); source != "" || fallback != "" {
+				item.SummarySource, item.SummaryFallback = source, fallback
+				changed = true
+			}
+		}
 	}
 	switch op.Phase {
 	case "accepted":
@@ -483,7 +542,7 @@ func (s *Service) reconcileConversationSwitchItem(ctx context.Context, st logica
 	case "active":
 		c, err := st.LogicalConversation(ctx, item.Machine, item.ConversationID)
 		if err != nil {
-			return false, err
+			return changed, err
 		}
 		blocked := s.logicalBlockedInput(ctx, st, c)
 		if blocked != nil {
@@ -497,7 +556,7 @@ func (s *Service) reconcileConversationSwitchItem(ctx context.Context, st logica
 		}
 		if firstTurn {
 			// Its first input carries the summary (drainLogicalInput) and settles it as accepted or rejected.
-			return false, nil
+			return changed, nil
 		}
 		// The no-input check and acceptance share one database lock. A real
 		// input arriving concurrently therefore either keeps the original
@@ -505,7 +564,7 @@ func (s *Service) reconcileConversationSwitchItem(ctx context.Context, st logica
 		// between two separate checks.
 		accepted, err := st.AcceptIdleConversationSwitch(ctx, item.Machine, item.ConversationID, item.OperationID, item.ExpectedEpoch)
 		if err != nil {
-			return false, err
+			return changed, err
 		}
 		if accepted {
 			item.Outcome, item.Reason = conversationSwitchSwitched, ""
@@ -513,7 +572,7 @@ func (s *Service) reconcileConversationSwitchItem(ctx context.Context, st logica
 			return true, nil
 		}
 	}
-	return false, nil
+	return changed, nil
 }
 
 func conversationSwitchBusyError(err error) bool {

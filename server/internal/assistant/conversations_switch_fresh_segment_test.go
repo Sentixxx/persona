@@ -7,23 +7,27 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type freshSegmentSwitchTestItem struct {
-	ConversationID string                          `json:"conversation_id"`
-	OperationID    string                          `json:"operation_id"`
-	Outcome        string                          `json:"outcome"`
-	Code           string                          `json:"code"`
-	Reason         string                          `json:"reason"`
-	FreshSegment   bool                            `json:"fresh_segment"`
-	Level          proto.SwitchLevel               `json:"level"`
-	Before         conversationSwitchTestExecution `json:"before"`
-	Target         conversationSwitchTestExecution `json:"target"`
+	ConversationID  string                          `json:"conversation_id"`
+	OperationID     string                          `json:"operation_id"`
+	Outcome         string                          `json:"outcome"`
+	Code            string                          `json:"code"`
+	Reason          string                          `json:"reason"`
+	FreshSegment    bool                            `json:"fresh_segment"`
+	Level           proto.SwitchLevel               `json:"level"`
+	SummarySource   proto.HandoffSummarySource      `json:"summary_source"`
+	SummaryFallback string                          `json:"summary_fallback"`
+	Before          conversationSwitchTestExecution `json:"before"`
+	Target          conversationSwitchTestExecution `json:"target"`
 }
 
 type freshSegmentSwitchTestReport struct {
@@ -91,6 +95,10 @@ func TestConversationSwitchFreshSegmentSameAgyExecution(t *testing.T) {
 		t.Fatalf("fresh same-execution switch was not durably planned: %+v", started)
 	}
 	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"agy-chat": conversationSwitchSwitched})
+	settled := freshSegmentSwitchToolCall(t, r.s, `{"batch_id":"`+started.BatchID+`"}`)
+	if settled.Items[0].SummarySource != proto.HandoffSummaryRuntime || settled.Items[0].SummaryFallback != "" {
+		t.Fatalf("agy fresh switch did not report runtime summary provenance: %+v", settled.Items[0])
+	}
 	logical, err := r.d.LogicalConversation(ctx, "server", "agy-chat")
 	if err != nil || logical == nil || logical.Epoch != 2 || len(logical.Segments) != 2 || len(visibleSegments(logical)) != 2 {
 		t.Fatalf("same-execution rotation did not retain two segments at epoch 2: %+v, %v", logical, err)
@@ -248,4 +256,111 @@ func TestSegmentSummaryPromptNamesContinuityState(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
+	t.Run("live runtime summary bypasses stale empty persisted summary", func(t *testing.T) {
+		r := newConversationSwitchTestRig(t)
+		ctx := context.Background()
+		model := "test-model"
+		r.f.mu.Lock()
+		r.f.known["agy-chat"] = true
+		r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{
+			SessionID: "agy-chat", MachineID: "server", Assistant: true, Agent: "agy", Launcher: "gem-agy",
+			Model: model, RequestedModel: &model, Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100,
+		})
+		r.f.mu.Unlock()
+		putLaunchers(t, r.s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{
+			Name: "gem-agy", Agent: "agy", BaseURL: "https://provider.example", Model: model,
+			Models: []proto.ProviderModel{{ID: model}},
+		}})
+		// Seed Postgres conversation_histories with SummaryKnown=true and empty summary (as recorded before agy checkpoint extraction).
+		if err := r.d.PutConversationPage(ctx, db.ConversationPage{
+			MachineID: "server", SessionID: "agy-chat", History: "h1", Revision: 100,
+			FromSeq: 0, ThroughSeq: 2, Tail: true,
+			Items: []proto.Item{
+				{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "earlier question"},
+				{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "earlier answer"},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.d.PutConversationSummary(ctx, "server", "agy-chat", "h1", 100, ""); err != nil {
+			t.Fatal(err)
+		}
+		r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
+			return segmentTarget{Registered: true, Engine: "agy", SupervisionPolicy: true, Prepare: true}, nil
+		})
+		const checkpointSummary = "Live agy CHECKPOINT summary"
+		r.f.answerNode(DeviceAssistantHandoff, func(string, json.RawMessage) (any, error) {
+			return map[string]any{"summary": checkpointSummary}, nil
+		})
+
+		started := freshSegmentSwitchToolCall(t, r.s, `{"conversation_ids":["agy-chat"],"launcher":"gem-agy","model":"test-model","fresh_segment":true}`)
+		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"agy-chat": conversationSwitchSwitched})
+		status := freshSegmentSwitchToolCall(t, r.s, `{"batch_id":"`+started.BatchID+`"}`)
+		if status.Items[0].SummarySource != proto.HandoffSummaryRuntime || status.Items[0].SummaryFallback != "" {
+			t.Fatalf("expected runtime summary without fallback, got %+v", status.Items[0])
+		}
+		logical, err := r.d.LogicalConversation(ctx, "server", "agy-chat")
+		if err != nil || logical == nil {
+			t.Fatalf("logical conversation: %+v %v", logical, err)
+		}
+		active, ok := logical.Active()
+		if !ok {
+			t.Fatalf("no active segment: %+v", logical)
+		}
+		rawHandoff, err := r.d.ConversationPendingHandoff(ctx, "server", "agy-chat", active.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved mainHandoff
+		if err := json.Unmarshal(rawHandoff, &saved); err != nil || saved.Summary != checkpointSummary || saved.SummarySource != proto.HandoffSummaryRuntime {
+			t.Fatalf("saved handoff did not keep live checkpoint summary: %+v (err=%v)", saved, err)
+		}
+	})
+
+	t.Run("fallback degradation exposes summary_source and summary_fallback on batch receipt", func(t *testing.T) {
+		r := newConversationSwitchTestRig(t)
+		logicalSummaryTestTimeout(t, 50*time.Millisecond)
+		model := "test-model"
+		r.f.mu.Lock()
+		r.f.known["agy-chat"] = true
+		r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{
+			SessionID: "agy-chat", MachineID: "server", Assistant: true, Agent: "agy", Launcher: "gem-agy",
+			Model: model, RequestedModel: &model, Status: proto.StatusIdle, State: proto.StateIdle, Rev: 100,
+		})
+		r.f.mu.Unlock()
+		putLaunchers(t, r.s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{
+			Name: "gem-agy", Agent: "agy", BaseURL: "https://provider.example", Model: model,
+			Models: []proto.ProviderModel{{ID: model}},
+		}})
+		r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
+			return segmentTarget{Registered: true, Engine: "agy", SupervisionPolicy: true, Prepare: true}, nil
+		})
+		// Empty runtime summary forces kb model synthesis, which returns no summary in this test fixture.
+		r.f.answerNode(DeviceAssistantHandoff, func(string, json.RawMessage) (any, error) {
+			return map[string]any{"summary": ""}, nil
+		})
+
+		started := freshSegmentSwitchToolCall(t, r.s, `{"conversation_ids":["agy-chat"],"launcher":"gem-agy","model":"test-model","fresh_segment":true}`)
+		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"agy-chat": conversationSwitchSwitched})
+		status := freshSegmentSwitchToolCall(t, r.s, `{"batch_id":"`+started.BatchID+`"}`)
+		if status.Items[0].SummarySource != proto.HandoffSummaryNone || strings.TrimSpace(status.Items[0].SummaryFallback) == "" {
+			t.Fatalf("expected non-silent fallback receipt metadata, got %+v", status.Items[0])
+		}
+	})
+
+	t.Run("in-place switch omits summary_source and summary_fallback for backward compatibility", func(t *testing.T) {
+		r := newConversationSwitchTestRig(t)
+		r.setTurn(proto.StatusIdle)
+		text, err := r.s.runTool(ownerConfirmed(context.Background()), "server", "main-chat", "conversations_switch",
+			json.RawMessage(`{"conversation_ids":["fresh-chat"],"launcher":"sub","model":"old-model","effort":"high"}`))
+		if err != nil {
+			t.Fatalf("conversations_switch: %v", err)
+		}
+		if strings.Contains(text, `"summary_source"`) || strings.Contains(text, `"summary_fallback"`) {
+			t.Fatalf("in-place switch must omit handoff summary fields: %s", text)
+		}
+	})
 }
