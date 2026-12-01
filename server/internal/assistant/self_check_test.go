@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -155,9 +156,9 @@ func makeSentRow(at time.Time, connector, action, chat, identity, throughKind, s
 	}
 }
 
-func answerOutboundPrepare(f *fakeHub, scopes map[string]selfCheckOutboundOption, errTargets map[string]error) {
-	f.answerApp(AppInbox, selfCheckOutboundPrepareMethod, func(raw json.RawMessage) (any, error) {
-		var p selfCheckOutboundPrepareParams
+func answerOutboundPrepare(f *fakeHub, scopes map[string]assistantwire.InboxOutboundOption, errTargets map[string]error) {
+	f.answerApp(AppInbox, assistantwire.InboxOutboundPrepare, func(raw json.RawMessage) (any, error) {
+		var p assistantwire.InboxOutboundPrepareParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
@@ -166,10 +167,10 @@ func answerOutboundPrepare(f *fakeHub, scopes map[string]selfCheckOutboundOption
 		}
 		opt, ok := scopes[p.Target]
 		if !ok {
-			return selfCheckOutboundPrepareResult{}, nil
+			return assistantwire.InboxOutboundPrepareResult{}, nil
 		}
-		return selfCheckOutboundPrepareResult{
-			Options: []selfCheckOutboundOption{opt},
+		return assistantwire.InboxOutboundPrepareResult{
+			Options: []assistantwire.InboxOutboundOption{opt},
 		}, nil
 	})
 }
@@ -242,16 +243,16 @@ func TestSelfCheckSummaryAnswersAllThreeQuestionsAndLocales(t *testing.T) {
 	}
 
 	f := newFakeHub().withMachine()
-	answerOutboundPrepare(f, map[string]selfCheckOutboundOption{
+	answerOutboundPrepare(f, map[string]assistantwire.InboxOutboundOption{
 		"oc_synthetic_bot_group": {
 			Connector: "larkcli",
-			Identity:  "bot",
-			ChatScope: "group",
+			Identity:  connectorwire.OutboundIdentityBot,
+			ChatScope: connectorwire.OutboundChatScopeGroup,
 		},
 		"oc_already_granted": {
 			Connector: "larkcli",
-			Identity:  "bot",
-			ChatScope: "group",
+			Identity:  connectorwire.OutboundIdentityBot,
+			ChatScope: connectorwire.OutboundChatScopeGroup,
 		},
 	}, nil)
 	s := newServiceOn(t, f, st)
@@ -400,24 +401,24 @@ func TestSelfCheckBotCandidateFailClosedChecksAndScenarioDifferentiation(t *test
 	}
 
 	f := newFakeHub().withMachine()
-	answerOutboundPrepare(f, map[string]selfCheckOutboundOption{
+	answerOutboundPrepare(f, map[string]assistantwire.InboxOutboundOption{
 		"oc_bot_dm_chat": {
-			Connector: "larkcli", Identity: "bot", ChatScope: "bot_dm",
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeBotDM,
 		},
 		"oc_owner_dm_chat": {
-			Connector: "larkcli", Identity: "bot", ChatScope: "owner_dm",
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeOwnerDM,
 		},
 		"oc_disabled_group": {
-			Connector: "larkcli", Identity: "bot", ChatScope: "group", Disabled: true,
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup, Disabled: true,
 		},
 		"oc_failed_group": {
-			Connector: "larkcli", Identity: "bot", ChatScope: "group",
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
 		},
 		"oc_recalled_group": {
-			Connector: "larkcli", Identity: "bot", ChatScope: "group",
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
 		},
 		"oc_dual_group": {
-			Connector: "larkcli", Identity: "bot", ChatScope: "group",
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
 		},
 	}, map[string]error{
 		"oc_prepare_err_group": errors.New("inbox unavailable"),
@@ -522,9 +523,9 @@ func TestSelfCheckHalfOpenWindowOver200ArchiveRowsAndProbeDirConsistency(t *test
 		sentAsUser: sentRows,
 	}
 	f := newFakeHub().withMachine()
-	answerOutboundPrepare(f, map[string]selfCheckOutboundOption{
+	answerOutboundPrepare(f, map[string]assistantwire.InboxOutboundOption{
 		"oc_tail_group": {
-			Connector: "larkcli", Identity: "bot", ChatScope: "group",
+			Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup,
 		},
 	}, nil)
 	s := newServiceOn(t, f, st)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -425,46 +426,15 @@ func (s *Service) collectSelfCheckStalled(ctx context.Context, now time.Time) as
 	return summary
 }
 
-const (
-	selfCheckOutboundPrepareMethod = "inbox.outbound_prepare"
-	selfCheckOutboundPrepareWait   = 5 * time.Second
-)
-
-type selfCheckOutboundPrepareParams struct {
-	Channel         string `json:"channel"`
-	Target          string `json:"target"`
-	DefaultIdentity string `json:"default_identity,omitempty"`
-}
-
-type selfCheckOutboundOption struct {
-	Connector string `json:"connector"`
-	Identity  string `json:"identity"`
-	ChatScope string `json:"chat_scope,omitempty"`
-	Disabled  bool   `json:"disabled,omitempty"`
-}
-
-type selfCheckOutboundPrepareResult struct {
-	Options []selfCheckOutboundOption `json:"options,omitempty"`
-}
-
 // verifyBotGroupCandidate performs a fail-closed read-only check via AppInbox to ensure target is an active,
 // visibility-permitted group chat (never a 1:1 bot_dm/owner_dm, disabled, or excluded chat) for bot-identity sends.
 func (s *Service) verifyBotGroupCandidate(ctx context.Context, channel, target string) bool {
-	prepCtx, cancel := context.WithTimeout(ctx, selfCheckOutboundPrepareWait)
-	defer cancel()
-	var res selfCheckOutboundPrepareResult
-	if err := s.appCall(prepCtx, AppInbox, selfCheckOutboundPrepareMethod, selfCheckOutboundPrepareParams{
-		Channel:         channel,
-		Target:          target,
-		DefaultIdentity: "bot",
-	}, &res); err != nil {
-		return false
-	}
-	for _, opt := range res.Options {
+	options := s.prepareOutboundOptions(ctx, channel, target, parsedOutboundMessage{}, "bot")
+	for _, opt := range options {
 		if opt.Connector == channel &&
-			opt.Identity == "bot" &&
+			opt.Identity == connectorwire.OutboundIdentityBot &&
 			!opt.Disabled &&
-			opt.ChatScope == "group" {
+			opt.ChatScope == connectorwire.OutboundChatScopeGroup {
 			return true
 		}
 	}
