@@ -123,6 +123,19 @@ describe("searchChat", () => {
     expect(hit.snippet).toContain("😀");
   });
 
+  it("matches case-insensitively and keeps exact UTF-16 ranges when case folding changes string length", () => {
+    expect(searchChat([item("only#0", 1, "text", { text: "İstanbul region: Deploy Succeeded" })], "deploy").hits).toHaveLength(1);
+
+    const items = [item("tr#0", 1, "text", { text: "İstanbul region: Deploy Succeeded (deploy)" })];
+    const [deployHit] = searchChat(items, "deploy").hits;
+    expect(deployHit).toBeDefined();
+    expect(deployHit.ranges.map(([a, b]) => deployHit.snippet.slice(a, b))).toEqual(["Deploy", "deploy"]);
+
+    const [cityHit] = searchChat(items, "İSTANBUL").hits;
+    expect(cityHit).toBeDefined();
+    expect(cityHit.ranges.map(([a, b]) => cityHit.snippet.slice(a, b))).toEqual(["İstanbul"]);
+  });
+
   it("stops at the limit and says there were more", () => {
     const many = Array.from({ length: SEARCH_LIMIT + 5 }, (_, i) => item(`m${i}#0`, i, "text", { text: "same word" }));
     const r = searchChat(many, "word");

@@ -94,13 +94,54 @@ export function searchFields(item: Item): [SearchCategory, string][] {
   return out;
 }
 
-/** Case-insensitive indexOf that keeps the text's own offsets (a lowercase form of another length matches exactly). */
-function finder(needle: string) {
-  const low = needle.toLowerCase();
-  return (text: string, from = 0): number => {
-    const t = text.toLowerCase();
-    return t.length === text.length && low.length === needle.length ? t.indexOf(low, from) : text.indexOf(needle, from);
-  };
+/** Case-insensitive matches of `lowNeedle` in `text`, returned as `[start, end]` UTF-16 spans in `text`. */
+function matchRanges(text: string, lowNeedle: string, firstOnly = false): [number, number][] {
+  const folded = text.toLowerCase();
+  if (folded.length === text.length) {
+    const at0 = folded.indexOf(lowNeedle);
+    if (at0 < 0) return [];
+    if (firstOnly) return [[at0, at0 + lowNeedle.length]];
+    const out: [number, number][] = [];
+    for (let at = at0; at >= 0; at = folded.indexOf(lowNeedle, at + lowNeedle.length)) out.push([at, at + lowNeedle.length]);
+    return out;
+  }
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let hay = "";
+  const Segmenter = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
+  if (Segmenter) {
+    for (const { segment, index } of new Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+      const low = segment.toLowerCase();
+      hay += low;
+      for (let i = 0; i < low.length; i++) {
+        starts.push(index);
+        ends.push(index + segment.length);
+      }
+    }
+  } else {
+    for (let i = 0; i < text.length; ) {
+      const part = String.fromCodePoint(text.codePointAt(i)!);
+      const low = part.toLowerCase();
+      hay += low;
+      for (let j = 0; j < low.length; j++) {
+        starts.push(i);
+        ends.push(i + part.length);
+      }
+      i += part.length;
+    }
+  }
+  const out: [number, number][] = [];
+  let prevEnd = 0;
+  for (let at = hay.indexOf(lowNeedle); at >= 0; at = hay.indexOf(lowNeedle, at + lowNeedle.length)) {
+    const a = Math.max(prevEnd, starts[at]);
+    const b = ends[at + lowNeedle.length - 1];
+    if (b > a) {
+      out.push([a, b]);
+      if (firstOnly) return out;
+      prevEnd = b;
+    }
+  }
+  return out;
 }
 
 const isLow = (s: string, i: number) => {
@@ -111,7 +152,7 @@ const isLow = (s: string, i: number) => {
 export function searchChat(items: Item[], query: string): ChatSearchResults {
   const needle = query.trim();
   if (!needle) return { hits: [], truncated: false };
-  const find = finder(needle);
+  const lowNeedle = needle.toLowerCase();
   const seen = new Set<string>();
   const hits: ChatSearchHit[] = [];
   const unique = new Map<string, Item>();
@@ -124,16 +165,15 @@ export function searchChat(items: Item[], query: string): ChatSearchResults {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
     for (const [category, text] of searchFields(item)) {
-      const first = find(text);
-      if (first < 0) continue;
+      const [first] = matchRanges(text, lowNeedle, true);
+      if (!first) continue;
       if (hits.length === SEARCH_LIMIT) return { hits, truncated: true };
-      let start = Math.max(0, first - BEFORE);
-      let end = Math.min(text.length, first + needle.length + AFTER);
+      let start = Math.max(0, first[0] - BEFORE);
+      let end = Math.min(text.length, first[1] + AFTER);
       if (start > 0 && isLow(text, start)) start--;
       if (end < text.length && isLow(text, end)) end++;
       const snippet = (start > 0 ? "…" : "") + text.slice(start, end).replace(/\s*\n\s*/g, " ") + (end < text.length ? "…" : "");
-      const ranges: [number, number][] = [];
-      for (let at = find(snippet); at >= 0; at = find(snippet, at + needle.length)) ranges.push([at, at + needle.length]);
+      const ranges = matchRanges(snippet, lowNeedle);
       hits.push({ itemId: item.id, category, snippet, ranges });
     }
   }
