@@ -1790,6 +1790,7 @@ func (s *Service) Run(ctx context.Context) {
 	s.recoverManagerApprovalJournals()
 	s.recoverIdleArchiveAudit(recoverCtx)
 	s.reconcileSessionTreeHibernations(recoverCtx)
+	s.recoverHeldTodoWork(recoverCtx)
 	cancel()
 	go s.sessionTreeRuntimeLoop(ctx)       // session tree hibernation, retries, brief delivery, and parent handover
 	go s.delayedWaitsRecoveryLoop(ctx)     // usage-limit retries and task receipt rechecks left by the previous manager

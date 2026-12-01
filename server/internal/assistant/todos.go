@@ -342,12 +342,17 @@ func (s *Service) loadTodoInventory(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.loaded {
+		b.mu.Unlock()
 		return false, nil
 	}
 	err := s.loadTodosLocked(ctx)
-	return b.loaded, err
+	ok := b.loaded
+	b.mu.Unlock()
+	if ok {
+		s.armRecoveredTodoChanged()
+	}
+	return ok, err
 }
 
 func (s *Service) loadTodosLocked(ctx context.Context) error {
@@ -617,6 +622,7 @@ func (s *Service) removeTodo(ctx context.Context, id string) error {
 		}
 	}
 
+	var goneSnap *Todo
 	s.todos.mu.Lock()
 	if cur, ok := s.todos.todos[id]; ok {
 		if cur.RequireAcceptedAfter {
@@ -633,6 +639,8 @@ func (s *Service) removeTodo(ctx context.Context, id string) error {
 		for _, sp := range cur.Spaces {
 			delete(s.todos.spacesByKey, sp.MachineID+"/"+sp.Space)
 		}
+		snap := copyTodoLocked(cur)
+		goneSnap = &snap
 		s.todoGone(cur)
 		s.todos.indexTodoLocked(cur, false)
 		delete(s.todos.todos, id)
@@ -640,6 +648,9 @@ func (s *Service) removeTodo(ctx context.Context, id string) error {
 	s.todos.mu.Unlock()
 	s.todos.writing.Unlock()
 
+	if goneSnap != nil {
+		s.todoGonePersist(goneSnap)
+	}
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)
 	return nil

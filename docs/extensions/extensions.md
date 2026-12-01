@@ -1367,8 +1367,8 @@ and the extensions' `agent.needs_you` / `agent.finished` / `agent.changed` event
   not exist (its item, timeline, decisions and repositories, and every write: `PATCH`, its runs, spaces, decisions and
   repositories), and `todo.changed` and
   `todo.decision` are not sent of it; one that only cannot be told yet waits rather than being dropped, and is sent once
-  it can be told (judged again after 30 seconds, then less often, up to every 10 minutes; at most 512 wait; a manager
-  restart in between drops what waits). Nor is such a to-do answered as one that does not exist, which an extension
+  it can be told (judged again after 30 seconds, then less often, up to every 10 minutes; at most 512 wait; kept in the
+  manager's settings across restarts, #12216). Nor is such a to-do answered as one that does not exist, which an extension
   that mirrors the to-dos would take as a deletion (#12216): every route of it answers 503 `todo_not_told_yet` with
   `Retry-After`, `GET /api/v1/todos` leaves it out but says `"partial": true`, so keep your copy and read again later,
   and a store that cannot tell the to-dos' history answers 503 on the list and on their routes. Nor can a token take onto a to-do of its own a run of the space, one of such a
@@ -1380,8 +1380,8 @@ and the extensions' `agent.needs_you` / `agent.finished` / `agent.changed` event
   space when the run's shell leaves it, and a space's unlink, move or void releases such a link rather than delete it.
   Such a task's outcome is not written into a knowledge-base project's timeline or worker memory (`memory.jsonl`) either, where `kb.read` would read it:
   one that only cannot be told yet waits, is written once the task is told outside the space and is
-  dropped once it is told in it (judged again as the events are; a manager restart in between drops it, and a closed task's
-  outcome stays in the to-do's decisions).
+  dropped once it is told in it (judged again as the events are; kept in the manager's settings across restarts, #12216,
+  and a closed task's outcome stays in the to-do's decisions).
   A chat's feed (`assistant.ask`) leaves out the same: the items, plans and task cards of such a to-do, a plan with a task in
   the space, every answered card, and the digests that gather many to-dos and cards at once (a routine's `brief`, the
   Today card).

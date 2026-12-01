@@ -484,6 +484,9 @@ func (s *Service) todoDecisionVerdict(n todoNotice) todoVerdict {
 		}
 		ctx, cancel := context.WithTimeout(s.runCtx(), todoNoticeTimeout)
 		defer cancel()
+		if err := s.ensureTodosLoaded(ctx); err != nil {
+			return todoUntold
+		}
 		id := p.ID.String()
 		return s.todoVerdicts(ctx, []string{id}, nil, nil)[id]
 	case assistantwire.LeaderReportEvent:
@@ -514,6 +517,9 @@ func (s *Service) leaderReportVerdict(r assistantwire.LeaderReportEvent) todoVer
 	defer cancel()
 	verdict := todoShown
 	if r.Todo != "" {
+		if err := s.ensureTodosLoaded(ctx); err != nil {
+			return todoUntold
+		}
 		verdict = max(verdict, s.todoVerdicts(ctx, []string{r.Todo}, nil, nil)[r.Todo])
 		if verdict == todoHidden {
 			return todoHidden
