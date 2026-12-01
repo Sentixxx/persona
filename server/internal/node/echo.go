@@ -429,7 +429,7 @@ func echoClip(s string) string {
 
 // echoWords is the comparable form of a text: the notes Persona and the agents add removed, no whitespace, without
 // the line the page adds where it cut a long one.
-func echoWords(s string) []rune {
+func stripEchoDecorations(s string) string {
 	s = transcript.StripSnapshot(transcript.StripInterject(s))
 	if i := strings.LastIndex(s, "\n…（已截断"); i >= 0 {
 		s = s[:i]
@@ -437,7 +437,11 @@ func echoWords(s string) []rune {
 	for _, re := range echoDropped {
 		s = re.ReplaceAllString(s, "")
 	}
-	return []rune(strings.Join(strings.Fields(s), ""))
+	return s
+}
+
+func echoWords(s string) []rune {
+	return []rune(strings.Join(strings.Fields(stripEchoDecorations(s)), ""))
 }
 
 // echoRawWords is echoWords without echoDropped: the literal was the user's text, not injected context.
