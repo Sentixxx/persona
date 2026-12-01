@@ -142,16 +142,19 @@ export function KeyField({ label, value, onChange, hint, error, placeholder, byR
 
 /** "Advanced": folded by default. */
 export function Disclosure({ title, open, onToggle, children, badge }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode; badge?: string }) {
+  const panelId = useId();
   return (
     <div className="rounded-card bg-inset shadow-hairline">
-      <button type="button" onClick={onToggle} aria-expanded={open} className="touch-hit flex w-full items-center gap-2 px-3 py-2.5 text-left text-[12.5px] font-medium text-ink-2 hover:text-ink">
+      <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={panelId} className="touch-hit flex w-full items-center gap-2 px-3 py-2.5 text-left text-[12.5px] font-medium text-ink-2 hover:text-ink">
         <Icon name="chevron" size={10} stroke={2.4} className="transition-transform duration-150" style={{ transform: open ? "none" : "rotate(-90deg)" }} />
         <span className="whitespace-nowrap">{title}</span>
         {badge && <span className="truncate text-[11px] font-normal text-ink-3">{badge}</span>}
       </button>
-      <Collapse open={open} lazy>
-        <div className="flex flex-col gap-3 px-3 pt-1 pb-3">{children}</div>
-      </Collapse>
+      <div id={panelId}>
+        <Collapse open={open} lazy>
+          <div className="flex flex-col gap-3 px-3 pt-1 pb-3">{children}</div>
+        </Collapse>
+      </div>
     </div>
   );
 }

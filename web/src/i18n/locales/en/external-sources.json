@@ -1,5 +1,10 @@
 {
   "section": "External sources",
+  "advanced": "Advanced settings",
+  "advanced_source": "Advanced settings: source",
+  "advanced_filters": "Advanced settings: filters",
+  "advanced_configured": "Configured",
+  "initial_sync_subscription": "The first sync requests the last 24 hours when the source supports a time window. Persona doesn't automatically backfill earlier history, but a source can still return older items.",
   "no_bindings": "No source connections yet",
   "add_binding": "Connect external source",
   "edit_binding": "Edit source connection",
@@ -106,7 +111,6 @@
   "flows_count_total_one": "{count} item",
   "flows_count_total_other": "{count} items",
   "repository_link": "Repository link",
-  "source_details": "Source details",
   "summary_inherit_default": "Follows Persona default",
   "summary_digest_interval": "Send a digest (every {minutes} min)",
   "summary_custom_filter": "Custom filters",

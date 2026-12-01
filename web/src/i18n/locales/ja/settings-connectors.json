@@ -13,6 +13,7 @@
   "delete_account": "{email} を削除",
   "mail_added": "{email} を追加しました",
   "add_mail_title": "メールアカウントを追加",
+  "mail_initial_sync": "初回同期では、同期対象の各フォルダーから最新の1ページ（最大40通）を読み込みます。受信トレイに追加されるのは過去7日以内のメールだけで、それより古い履歴は自動で取り込まれません。",
   "connecting": "接続中",
   "connect": "接続",
   "mail_kind": "アカウントの種類",

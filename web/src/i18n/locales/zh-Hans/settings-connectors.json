@@ -13,6 +13,7 @@
   "delete_account": "删除 {email}",
   "mail_added": "已添加 {email}",
   "add_mail_title": "添加邮箱",
+  "mail_initial_sync": "首次同步会读取每个参与同步的邮箱文件夹中最新的一页（最多 40 封邮件）。只有最近 7 天内的邮件会进入收件箱，更早的历史记录不会自动导入。",
   "connecting": "正在连接",
   "connect": "连接",
   "mail_kind": "邮箱类型",

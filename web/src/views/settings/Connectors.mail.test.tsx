@@ -115,6 +115,14 @@ describe("legacy integration destinations", () => {
     }
   });
 
+  it.skipIf(!installedMailbox)("explains the initial mail sync boundary in the account form", async () => {
+    await openMail("465");
+    const note = document.querySelector('[data-initial-sync-scope="mail"]');
+    expect(note?.textContent).toBe(t("settings-connectors.mail_initial_sync"));
+    expect(note?.textContent).toContain("40");
+    expect(note?.textContent).toContain("7");
+  });
+
   it("keeps legacy Connectors Mail and Lark Gateway views 100% unchanged when v2 props are omitted", async () => {
     if (installedMailbox) {
       await preloadMailbox("Settings");

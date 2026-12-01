@@ -1,5 +1,10 @@
 {
   "section": "外部ソース",
+  "advanced": "詳細設定",
+  "advanced_source": "詳細設定：ソース",
+  "advanced_filters": "詳細設定：フィルター",
+  "advanced_configured": "設定あり",
+  "initial_sync_subscription": "初回同期では、ソースが時間範囲をサポートしている場合、過去24時間の項目をリクエストします。Persona が古い履歴を自動で遡って取得することはありませんが、ソースの応答には古い項目が含まれる場合があります。",
   "no_bindings": "接続済みのソースはありません",
   "add_binding": "外部ソースを接続",
   "edit_binding": "ソースの接続を編集",
@@ -105,7 +110,6 @@
   "flows_count_active": "進行中 {count} 件",
   "flows_count_total_other": "{count} 件",
   "repository_link": "リポジトリのリンク",
-  "source_details": "ソースの詳細",
   "summary_inherit_default": "Persona の既定値に従う",
   "summary_digest_interval": "まとめて転送（{minutes} 分ごと）",
   "summary_custom_filter": "独自フィルター",

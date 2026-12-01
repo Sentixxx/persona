@@ -11,6 +11,7 @@ const hub = vi.hoisted(() => ({
   summary: [] as unknown[],
   features: [] as string[],
   listeners: new Map<string, Set<(m: Record<string, unknown>) => void>>(),
+  view: null as Record<string, unknown> | null,
 }));
 
 vi.mock("../../lib/api", async (original) => ({
@@ -18,6 +19,7 @@ vi.mock("../../lib/api", async (original) => ({
   api: async (path: string, init: { json?: Record<string, unknown> } = {}) => {
     hub.calls.push({ path, body: init.json });
     if (path === "/subscriptions/summary") return { connectors: hub.summary };
+    if (hub.view) return { view: hub.view };
     return { view: { title: "Subscriptions", sections: [{ items: [{ type: "text", text: `drawn ${hub.calls.length}` }] }] } };
   },
 }));
@@ -38,6 +40,7 @@ import { parse, href } from "../../lib/router";
 import { countsOf, subscriptionsHref, SUBSCRIPTIONS_FEATURE, SUBSCRIPTIONS_UI } from "../../lib/subscriptions";
 import { LegacyExtensionUI } from "../settings/ExtensionView";
 import { countsText, SubscriptionsEntry } from "./SubscriptionsEntry";
+import { SubscriptionSections } from "./SubscriptionSections";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -56,6 +59,7 @@ beforeEach(() => {
   hub.summary = [];
   hub.listeners.clear();
   hub.features = [];
+  hub.view = null;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -76,6 +80,67 @@ describe("the pages", () => {
     await act(async () => hub.listeners.get("subscription")?.forEach((l) => l({ type: "subscription", id: "sub_1", state: "ok" })));
     await settle();
     expect(hub.calls.filter((c) => c.path === "/subscriptions/-/ui").length).toBe(2);
+  });
+
+  it("folds JSONPath mappings, explains first sync, and submits edited and untouched advanced values after collapsing", async () => {
+    hub.view = {
+      title: "Set up source",
+      sections: [
+        { key: "args", title: "Source", items: [
+          { type: "field", key: "a.query", name: "arg.query", label: "Search", kind: "text", value: "release" },
+        ] },
+        { key: "map", title: "Field mapping", items: [
+          { type: "field", key: "m.items", name: "items_path", label: "JSONPath", kind: "text", value: "$.items" },
+          { type: "field", key: "m.title", name: "f.title", label: "Title path", kind: "text", value: "$.title" },
+        ] },
+        { key: "kind", title: "What to do", items: [
+          { type: "field", key: "k.kind", name: "kind", label: "Update kind", kind: "choice", value: "updates", choices: [{ value: "updates", title: "Updates" }] },
+        ] },
+        { key: "save", items: [{ type: "button", key: "save", title: "Save", action: { id: "save", submit: true } }] },
+      ],
+    };
+    act(() => root.render(<LegacyExtensionUI extension={SUBSCRIPTIONS_UI} ui="pages" renderSections={SubscriptionSections} />));
+    await settle();
+    const named = (label: string) => [...host.querySelectorAll<HTMLLabelElement>("label")].find((l) => l.textContent === label)?.control as HTMLInputElement | undefined;
+    const toggle = () => host.querySelector<HTMLButtonElement>('[data-advanced-settings="mapping"] button[aria-expanded]')!;
+    expect(host.querySelector('[data-initial-sync-scope="subscription"]')?.textContent).toContain("24");
+    expect(named("Search")?.value).toBe("release");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(named("JSONPath")).toBeUndefined();
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(named("JSONPath")?.value).toBe("$.items");
+    const input = named("JSONPath")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "$.records");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    const save = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!;
+    await act(async () => save.click());
+    await settle();
+    const submitted = hub.calls.find((call) => call.body?.action === "save");
+    expect(submitted?.body).toMatchObject({ action: "save", values: {
+      "arg.query": "release", items_path: "$.records", "f.title": "$.title", kind: "updates",
+    } });
+  });
+
+  it("does not treat a read-only recipe's mapping table as setup", async () => {
+    hub.view = {
+      title: "Existing recipe",
+      sections: [
+        { key: "what", items: [{ type: "text", text: "Current source" }] },
+        { key: "map", title: "Mapped fields", items: [{ type: "table", columns: [{ title: "Field" }, { title: "Path" }], rows: [["Title", "$.title"]] }] },
+        { key: "edit", items: [{ type: "text", text: "Edit recipe" }] },
+      ],
+    };
+    act(() => root.render(<LegacyExtensionUI extension={SUBSCRIPTIONS_UI} ui="pages" renderSections={SubscriptionSections} />));
+    await settle();
+    expect(host.textContent).toContain("Current source");
+    expect(host.textContent).toContain("$.title");
+    expect(host.querySelector('[data-initial-sync-scope="subscription"]')).toBeNull();
+    expect(host.querySelector('[data-advanced-settings="mapping"]')).toBeNull();
   });
 
   it("an extension's page does not redraw on subscription events", async () => {

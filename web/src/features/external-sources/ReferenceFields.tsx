@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { t } from "../../i18n";
-import { Button } from "../../ui/atoms";
+import { Disclosure } from "../../views/settings/ProviderFields";
 import { ExternalField, externalFieldClass } from "./PolicyFields";
 import type { ExternalNode, ExternalRef } from "./api";
 import { containerKinds, itemKinds, PROVIDERS, providerOf, referenceDraft, refKey, type ReferenceDraft, type ReferenceScope } from "./draft";
@@ -117,11 +117,14 @@ export function ReferenceFields({ value, onChange, sources, disabled }: {
   disabled?: boolean;
 }) {
   const [showDetails, setShowDetails] = useState(false);
-  const detailsId = useId();
   const provider = providerOf(value.provider);
   const current = sources.find(({ ref }) => refKey(ref) === refKey({
     provider, channel: value.channel, container: value.container.id ? value.container : undefined, item: value.item.id ? value.item : undefined,
   }));
+  const changeChannel = (next: string, channel: string) => {
+    if (providerOf(next) === provider) onChange({ ...value, provider: next, channel });
+    else onChange({ ...referenceDraft({ provider: providerOf(next) }), provider: next, scope: value.scope });
+  };
   const scopes = [
     { key: "channel", label: t("external-sources.scope_channel") },
     { key: "container", label: containerScope(value) },
@@ -134,6 +137,7 @@ export function ReferenceFields({ value, onChange, sources, disabled }: {
         <ExternalField label={t("external-sources.inbox_source")}>
           <select className={externalFieldClass} value={current ? refKey(current.ref) : ""} onChange={(e) => {
             const selected = sources.find(({ ref }) => refKey(ref) === e.target.value);
+            setShowDetails(false);
             onChange(referenceDraft(selected?.ref));
           }}>
             <option value="">{t("external-sources.manual_source")}</option>
@@ -141,27 +145,33 @@ export function ReferenceFields({ value, onChange, sources, disabled }: {
           </select>
         </ExternalField>
         <ExternalField label={t("external-sources.scope")}>
-          <select className={externalFieldClass} value={value.scope} onChange={(e) => onChange({ ...value, scope: e.target.value as ReferenceScope })}>
+          <select className={externalFieldClass} value={value.scope} onChange={(e) => {
+            const scope = e.target.value as ReferenceScope;
+            if (scope !== "channel") setShowDetails(true);
+            onChange({ ...value, scope });
+          }}>
             {scopes.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
           </select>
         </ExternalField>
       </div>
-      {current && (
-        <Button tone="quiet" className="min-h-11" expanded={showDetails} aria-controls={detailsId} onClick={() => setShowDetails(!showDetails)}>
-          {t("external-sources.source_details")}
-        </Button>
+      {!current && <ChannelRefFields provider={value.provider} channel={value.channel} onChange={changeChannel} />}
+      {(current || value.scope !== "channel") && (
+        <div data-advanced-settings="reference">
+          <Disclosure
+            title={t("external-sources.advanced_source")}
+            open={showDetails}
+            onToggle={() => setShowDetails((open) => !open)}
+            badge={current || value.container.id || value.item.id ? t("external-sources.advanced_configured") : undefined}
+          >
+            {current && <ChannelRefFields provider={value.provider} channel={value.channel} onChange={changeChannel} />}
+            {value.scope !== "channel" && (
+              <NodeFields scope="container" node={value.container} kinds={containerKinds(provider)} optional={provider === "mail" && value.scope === "item"}
+                onChange={(container) => onChange({ ...value, container })} />
+            )}
+            {value.scope === "item" && <NodeFields scope="item" node={value.item} kinds={itemKinds(provider)} onChange={(item) => onChange({ ...value, item })} />}
+          </Disclosure>
+        </div>
       )}
-      <div className="space-y-3" id={detailsId} hidden={Boolean(current && !showDetails)}>
-        <ChannelRefFields provider={value.provider} channel={value.channel} onChange={(next, channel) => {
-          if (providerOf(next) === provider) onChange({ ...value, provider: next, channel });
-          else onChange({ ...referenceDraft({ provider: providerOf(next) }), provider: next, scope: value.scope });
-        }} />
-        {value.scope !== "channel" && (
-          <NodeFields scope="container" node={value.container} kinds={containerKinds(provider)} optional={provider === "mail" && value.scope === "item"}
-            onChange={(container) => onChange({ ...value, container })} />
-        )}
-        {value.scope === "item" && <NodeFields scope="item" node={value.item} kinds={itemKinds(provider)} onChange={(item) => onChange({ ...value, item })} />}
-      </div>
     </fieldset>
   );
 }

@@ -1,6 +1,7 @@
-import { cloneElement, useId, type ReactElement, type ReactNode } from "react";
+import { cloneElement, useId, useState, type ReactElement, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { cx } from "../../ui/atoms";
+import { Disclosure } from "../../views/settings/ProviderFields";
 import { settingsInputClass } from "../../views/settings/SettingsParts";
 import type { ExternalPolicy, PolicyBaseline, PolicySource, PreFilter } from "./api";
 import {
@@ -82,8 +83,10 @@ export function PolicyFields({ value, onChange, baseline, overrideSource, disabl
   const origin = (field: keyof ExternalPolicy, overridden: boolean) => (
     <Origin baseline={baseline} field={field} overridden={overridden} overrideSource={overrideSource} />
   );
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const set = <K extends keyof PolicyDraft,>(key: K, next: PolicyDraft[K]) => onChange({ ...value, [key]: next });
   const useInterval = allowsInterval(value.mode);
+  const hasInheritedFilter = value.filter === "inherit" && FILTER_FIELDS.some((field) => (baseline?.policy.pre_filter?.[field]?.length ?? 0) > 0);
   return (
     <fieldset className="min-w-0 space-y-3" disabled={disabled}>
       <legend className="mb-2 text-card-title font-semibold text-ink">{t("external-sources.policy")}</legend>
@@ -105,28 +108,37 @@ export function PolicyFields({ value, onChange, baseline, overrideSource, disabl
         <PolicyChoice label={t("external-sources.new_item")} value={value.newItem} options={NEW_ITEM_POLICIES}
           inherited={baseline?.policy.new_item_policy} origin={origin("new_item_policy", Boolean(value.newItem))} onChange={(newItem) => set("newItem", newItem)} />
       </div>
-      <ExternalField label={t("external-sources.filter")} hint={
-        <div className="space-y-1">
-          {origin("pre_filter", value.filter === "replace")}
-          {value.filter === "inherit" && <InheritedFilter filter={baseline?.policy.pre_filter} />}
-          {value.filter === "replace" && <p>{t("external-sources.filter_hint")}</p>}
-        </div>
-      }>
-        <select className={externalFieldClass} value={value.filter} onChange={(e) => set("filter", e.target.value === "replace" ? "replace" : "inherit")}>
-          <option value="inherit">{t("external-sources.inherit")}</option>
-          <option value="replace">{t("external-sources.filter_custom")}</option>
-        </select>
-      </ExternalField>
-      {value.filter === "replace" && (
-        <div className="grid gap-3 sm:grid-cols-3">
-          {FILTER_FIELDS.map((field) => (
-            <ExternalField key={field} label={t(`external-sources.${field}`)}>
-              <textarea className={cx(externalFieldClass, "h-auto resize-y py-2")}
-                rows={2} value={value[field]} onChange={(e) => set(field, e.target.value)} />
-            </ExternalField>
-          ))}
-        </div>
-      )}
+      <div data-advanced-settings="policy">
+        <Disclosure
+          title={t("external-sources.advanced_filters")}
+          open={showAdvanced}
+          onToggle={() => setShowAdvanced((open) => !open)}
+          badge={value.filter === "replace" || hasInheritedFilter ? t("external-sources.advanced_configured") : undefined}
+        >
+          <ExternalField label={t("external-sources.filter")} hint={
+            <div className="space-y-1">
+              {origin("pre_filter", value.filter === "replace")}
+              {value.filter === "inherit" && <InheritedFilter filter={baseline?.policy.pre_filter} />}
+              {value.filter === "replace" && <p>{t("external-sources.filter_hint")}</p>}
+            </div>
+          }>
+            <select className={externalFieldClass} value={value.filter} onChange={(e) => set("filter", e.target.value === "replace" ? "replace" : "inherit")}>
+              <option value="inherit">{t("external-sources.inherit")}</option>
+              <option value="replace">{t("external-sources.filter_custom")}</option>
+            </select>
+          </ExternalField>
+          {value.filter === "replace" && (
+            <div className="grid gap-3 sm:grid-cols-3">
+              {FILTER_FIELDS.map((field) => (
+                <ExternalField key={field} label={t(`external-sources.${field}`)}>
+                  <textarea className={cx(externalFieldClass, "h-auto resize-y py-2")}
+                    rows={2} value={value[field]} onChange={(e) => set(field, e.target.value)} />
+                </ExternalField>
+              ))}
+            </div>
+          )}
+        </Disclosure>
+      </div>
     </fieldset>
   );
 }

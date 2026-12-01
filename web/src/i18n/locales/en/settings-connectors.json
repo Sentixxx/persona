@@ -13,6 +13,7 @@
   "delete_account": "Delete {email}",
   "mail_added": "Added {email}",
   "add_mail_title": "Add mail account",
+  "mail_initial_sync": "The first sync reads up to the newest 40 messages in each synced folder. Only mail from the last 7 days is added to the Inbox; older history isn't imported automatically.",
   "connecting": "Connecting",
   "connect": "Connect",
   "mail_kind": "Account type",

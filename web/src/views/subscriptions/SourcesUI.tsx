@@ -20,6 +20,7 @@ import { Segmented } from "../assistant/parts";
 import { askAssistant, ExtensionUI } from "../settings/ExtensionView";
 import { InboxForwardSetting } from "../settings/InboxForwardSetting";
 import { useScopedAssistant } from "../settings/integrations/useScopedAssistant";
+import { SubscriptionSections } from "./SubscriptionSections";
 
 // The relationship view and its layout are a chunk of their own, loaded when it is first shown.
 const SourcesGraphView = lazyPage(() => import("./SourcesGraph").then((m) => m.SourcesGraphView));
@@ -83,7 +84,8 @@ function ScopedSourcesUI({
   // pan, zoom and folds, apart from any extension's page that shares a key.
   const pages = (first?: string) => (
     <ExtensionOwnerScope owner={SUBSCRIPTIONS_UI}>
-      <ExtensionUI key={first ?? ""} extension={SUBSCRIPTIONS_UI} ui="pages" title={title} bare manager={manager} client={client} state={first} context={context} onDepth={setDepth} />
+      <ExtensionUI key={first ?? ""} extension={SUBSCRIPTIONS_UI} ui="pages" title={title} bare manager={manager} client={client} state={first} context={context} onDepth={setDepth}
+        renderSections={SubscriptionSections} />
     </ExtensionOwnerScope>
   );
   const connectedWork = !state && <ExternalSourceSettingsEntry manager={manager} />;
