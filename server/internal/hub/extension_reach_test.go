@@ -411,6 +411,22 @@ func TestExtensionSelfMarketRefreshStaysOnTokenManager(t *testing.T) {
 // "manager": it goes to the extension's own manager (requestManager, byConversation, byTodo, mergeList), which is held to its
 // own machines like any manager; "own": the hub's own answer, limited to the manager's things; "body": the route
 // checks what its body or query names itself.
+func TestSessionTreeRoutesStayOnTokenManager(t *testing.T) {
+	_, url, _, _ := reachHub(t)
+	for _, route := range assistantwire.Routes {
+		method, path, _ := strings.Cut(route, " ")
+		if !strings.HasPrefix(path, "/api/v1/sessions/tree") {
+			continue
+		}
+		t.Run(route, func(t *testing.T) {
+			status, body := extDo(t, url, method, path, `{"machine_id":"ma","session_id":"s3"}`, nil)
+			if status != http.StatusOK || !strings.Contains(body, `"who":"b"`) {
+				t.Fatalf("route got %d %s, want the token's manager", status, body)
+			}
+		})
+	}
+}
+
 func TestEveryExtensionRouteIsBounded(t *testing.T) {
 	bounded := map[string]string{
 		"GET /api/v1/kb/{kind}": "manager", "GET /api/v1/kb/{kind}/{id}": "manager", "GET /api/v1/kb/chats/{id}/context": "manager",
@@ -524,7 +540,19 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"POST /api/v1/assistant/placement/{todo_id}/assign":                "manager",
 		"POST /api/v1/assistant/placement/{todo_id}/defer":                 "manager",
 		"GET /api/v1/todos":                                                "manager", "GET /api/v1/todos/{id}/decisions": "manager",
-		"GET /api/v1/todos/{id}": "manager", "GET /api/v1/todos/places": "manager", // TestTodoViewRoutesStayOnTheirManager
+		"GET /api/v1/sessions/tree":           "manager", // TestSessionTreeRoutesStayOnTokenManager
+		"GET /api/v1/sessions/tree/events":    "manager",
+		"GET /api/v1/sessions/tree/settings":  "manager",
+		"PUT /api/v1/sessions/tree/config":    "manager",
+		"PUT /api/v1/sessions/tree/settings":  "manager",
+		"POST /api/v1/sessions/tree/roots":    "manager",
+		"POST /api/v1/sessions/tree/spawn":    "manager",
+		"POST /api/v1/sessions/tree/state":    "manager",
+		"POST /api/v1/sessions/tree/reparent": "manager",
+		"POST /api/v1/sessions/tree/cancel":   "manager",
+		"POST /api/v1/sessions/tree/resume":   "manager",
+		"POST /api/v1/sessions/tree/handover": "manager",
+		"GET /api/v1/todos/{id}":              "manager", "GET /api/v1/todos/places": "manager", // TestTodoViewRoutesStayOnTheirManager
 		"GET /api/v1/todos/{id}/timeline":                     "manager", // TestTodoViewRoutesStayOnTheirManager
 		assistantwire.RouteTaskList:                           "manager", // TestCoreTaskReadsRouteAndMergeByManager
 		assistantwire.RouteTaskDetail:                         "manager",

@@ -58,19 +58,50 @@ func SummarizeDiffFiles(files []proto.SessionTreeDiffFile) proto.SessionTreeDiff
 	return out
 }
 
-// FormatArtifactSummaryWithDiff combines an optional report summary with a computed diff summary
-// without duplicating the diff line if it is already present.
+// UntrackedDiffStats counts lines in a full diff against an empty file.
+func UntrackedDiffStats(diff string) (int, bool) {
+	added := 0
+	inHunk := false
+	for line := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "Binary files "), line == "GIT binary patch":
+			return 0, true
+		case strings.HasPrefix(line, "@@ "):
+			inHunk = true
+		case inHunk && strings.HasPrefix(line, "+"):
+			added++
+		}
+	}
+	return added, false
+}
+
+// FormatArtifactSummaryWithDiff replaces the previous generated diff summary, if present.
 func FormatArtifactSummaryWithDiff(existing string, diff proto.SessionTreeDiffSummary) string {
 	base := strings.TrimSpace(existing)
 	diffText := strings.TrimSpace(diff.Summary)
 	if diffText == "" {
 		return base
 	}
+	parts := strings.Split(base, " | ")
+	for len(parts) > 0 && isGeneratedDiffSummary(parts[len(parts)-1]) {
+		parts = parts[:len(parts)-1]
+	}
+	base = strings.Join(parts, " | ")
 	if base == "" {
 		return diffText
 	}
-	if strings.Contains(base, diffText) {
-		return base
-	}
 	return base + " | " + diffText
+}
+
+func isGeneratedDiffSummary(text string) bool {
+	if text == "clean (0 files changed)" {
+		return true
+	}
+	var files, added, deleted int
+	format := "%d files changed (+%d/-%d)"
+	if strings.Contains(text, " file changed ") {
+		format = "%d file changed (+%d/-%d)"
+	}
+	n, _ := fmt.Sscanf(text, format, &files, &added, &deleted)
+	return n == 3
 }

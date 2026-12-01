@@ -11,7 +11,7 @@ import (
 )
 
 func TestSessionTreeHTTPThreeTierAndGates(t *testing.T) {
-	s, f := newTaskService(t)
+	s, f := newSessionTreeTestService(t)
 
 	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -86,11 +86,11 @@ func TestSessionTreeHTTPThreeTierAndGates(t *testing.T) {
 	if spawned.Node.Depth != 2 || spawned.Node.Workspace.Path == "" || spawned.Node.Workspace.AutoCommit {
 		t.Fatalf("unexpected spawned worker: %+v", spawned.Node)
 	}
-	if len(f.worktrees) != 2 || f.worktrees[0]["method"] != DeviceWorktreePrepare || f.worktrees[1]["method"] != DeviceWorktreeCreate {
+	if len(f.worktrees) != 4 || f.worktrees[2]["method"] != DeviceWorktreePrepare || f.worktrees[3]["method"] != DeviceWorktreeCreate {
 		t.Fatalf("expected prepare+create worktree RPCs, got %v", f.worktrees)
 	}
-	if openWS, ok := f.worktrees[1]["open_workspace"].(bool); !ok || openWS {
-		t.Fatalf("expected checkout-only worktree (open_workspace=false), got %v", f.worktrees[1])
+	if openWS, ok := f.worktrees[3]["open_workspace"].(bool); !ok || openWS {
+		t.Fatalf("expected checkout-only worktree (open_workspace=false), got %v", f.worktrees[3])
 	}
 
 	// 4. Spawn Depth-2 read-only Reviewer (shares worktree path without allocating a new worktree).
@@ -105,7 +105,7 @@ func TestSessionTreeHTTPThreeTierAndGates(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("spawn reviewer status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if len(f.worktrees) != 2 {
+	if len(f.worktrees) != 4 {
 		t.Fatalf("read-only reviewer must not allocate a worktree, calls=%v", f.worktrees)
 	}
 
@@ -131,7 +131,7 @@ func TestSessionTreeHTTPThreeTierAndGates(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for auto_commit=true, got %d body=%s", rec.Code, rec.Body.String())
 	}
-	if len(f.worktrees) != 2 {
+	if len(f.worktrees) != 4 {
 		t.Fatalf("rejected spawn must not allocate a worktree, calls=%v", f.worktrees)
 	}
 
@@ -184,7 +184,7 @@ func TestSessionTreeHTTPThreeTierAndGates(t *testing.T) {
 }
 
 func TestSessionTreeProjectsHerdrMultiLevelHierarchy(t *testing.T) {
-	s, _ := newTaskService(t)
+	s, _ := newSessionTreeTestService(t)
 
 	lead := proto.Session{
 		MachineID: "devbox",
@@ -318,7 +318,7 @@ func TestSessionTreeProjectsHerdrMultiLevelHierarchy(t *testing.T) {
 }
 
 func TestSessionTreeSpawnPoolTodoMatchesAndChangeBroadcast(t *testing.T) {
-	s, hub := newTaskService(t)
+	s, hub := newSessionTreeTestService(t)
 
 	// 1. Register root with directories and default_pool.
 	rootBody, _ := json.Marshal(proto.SessionTreeRootRequest{

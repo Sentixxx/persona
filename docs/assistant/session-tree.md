@@ -1,30 +1,30 @@
 # Session Tree Runtime
 
-The session tree organizes arbitrary-depth parent/child agent sessions in the assistant manager (`server/internal/assistant/session_tree.go`, `server/internal/assistant/session_tree_runtime.go`, `server/internal/assistant/session_tree_tools.go`) backed by pure domain state machines in `server/internal/sessiontree/` and contract types in `server/internal/proto/session_tree.go`. The Hub remains communication-only and carries no session-tree state or business logic.
+For people coordinating several Agents, the session tree organizes parent and child sessions in the assistant manager (`server/internal/assistant/session_tree.go`, `server/internal/assistant/session_tree_runtime.go`, `server/internal/assistant/session_tree_tools.go`) backed by pure domain state machines in `server/internal/sessiontree/` and contract types in `server/internal/proto/session_tree.go`. The Hub remains communication-only and carries no session-tree state or business logic.
 
 ## 1. Spawn Launch, Brief Queueing, and MCP Tools
 
 `SessionTreeSpawnChild` enforces every `sessiontree.ValidateSpawn` gate before allocating side effects:
 
 - **Depth ceiling**: child depth must not exceed parent `max_depth` or `sessiontree.HardMaxDepth`.
-- **Concurrency budgets**: active direct children (`max_active_children`) and tree-wide active nodes (`max_tree_active`) exclude terminal and hibernated nodes; a separate per-machine live child cap (`max_live_children_per_machine`, default `6`) bounds live processes on each host.
+- **Concurrency budgets**: The manager reserves a direct child slot, a tree-wide slot, and a machine slot before dispatching a launch. Terminal nodes release their tree slots. A launched child holds its machine slot until the node confirms its process stopped, including after a completion report.
 - **Monotonic capability attenuation**: a child can tighten depth/concurrency ceilings or drop `allow_write` / `allow_outbound`, but can never widen them beyond its parent.
-- **Workspace isolation**: write-enabled children must run in `isolated_worktree` with `auto_commit: false` (auto-commit is strictly rejected by `ErrAutoCommitForbidden`). Read-only children run in `shared_ro`.
+- **Workspace isolation**: The manager starts a write-enabled child in a linked, Persona-managed checkout verified by the node, with `auto_commit: false`. The manager rechecks that checkout before a writer resumes or continues. The supplied directory identifies the source checkout. The child starts in the runtime’s `default` permission mode. Filesystem restrictions beyond that checkout depend on the runtime. Read-only children use `shared_ro` with `plan` mode, including when their pool specifies another mode.
 
-Execution pool resolution (`sessiontree.ResolveEffectivePool`) picks the node's requested `default_pool` (or legacy `pool` alias) and falls back up the parent-to-root ancestor chain. When the pool is configured in `server/internal/assistant/execution_pools_resolve.go`, spawn resolves the target machine, launcher, model, effort, permission mode, and speed, rejecting saturated or blocked pools before launch.
+Execution pool resolution (`sessiontree.ResolveEffectivePool`) picks the node's requested `default_pool` (or legacy `pool` alias) and falls back up the parent-to-root ancestor chain. When the pool is configured in `server/internal/assistant/execution_pools_resolve.go`, spawn resolves the target machine, launcher, model, effort, and speed, rejecting saturated or blocked pools before launch.
 
-Once validated and (when needed) allocated an engine-managed worktree via `server/internal/assistant/agent_worktree.go`, spawn launches the child agent through `DeviceSessionStart` (`session.start`), records the launched session ID on the node, and queues the child's brief in `sessionTreeRuntimeBook`. If the launched agent is still starting or blocked on a startup prompt (`Starting`, `PendingInteractions > 0`, or `StateNeedsYou`), the brief remains queued and is delivered automatically via `DeviceSessionSend` once `SessionsChanged` reports the session ready.
+The manager persists the launch operation and the startup brief before calling `session.start`. A repeated `tree_spawn` with the same caller and arguments returns the existing launch result. When the start reply is lost, the manager asks the node for the receipt associated with the operation ID. A pending receipt continues to hold capacity. Startup text stays in PostgreSQL until the node accepts it. A starting session or a session paused at a startup prompt receives the brief after it becomes ready.
 
 ### Agent-Callable MCP Tools
 
 Registered in `assistantwire.AgentToolNames` (`server/internal/assistantwire/agents.go`) and dispatched alongside `report_to_supervisor` in `server/internal/assistant/agent_control.go`:
 
-- `tree_spawn` (`server/internal/prompts/mcp/supervisor/tree_spawn.md`): allows a session to spawn a governed child beneath itself. All `ValidateSpawn` gates, monotonic policy checks, per-machine live cap checks, isolated worktree allocation for writers, and brief queueing are enforced in code.
-- `tree_report` (`server/internal/prompts/mcp/supervisor/tree_report.md`): allows a child session to report `progress`, `question`, `blocked`, or `done` with optional `evidence` to its parent. The report is delivered as a structured `proto.SessionTreeEvent` (`GET /api/v1/sessions/tree/events`, broadcast via `session_tree`, and recorded on assistant conversation feeds when applicable) — never injected as a fake user message.
+- `tree_spawn` requires the launch permissions applied to `agent_start` and a live permission observation tied to the call. Writing also requires the calling process’s `bypass` attestation. The manager inserts an implicit root only if absent, with authority limited by the caller’s attestation. Nodes that omit `tree_spawn` permission observations receive a refusal.
+- `tree_report` records `progress`, `question`, `blocked`, and `done` with optional evidence. PostgreSQL commits the report alongside its state change. A parent can read the report and evidence through `GET /api/v1/sessions/tree/events`, including after manager restart. Assistant parents also receive the report on their conversation feed. Terminal children cannot change state through a late report.
 
 ## 2. Diff Summary on Completion
 
-When an `isolated_worktree` child completes a turn cleanly (`sessionTreeTurnSettled`) or submits `tree_report(kind="done")`, the manager queries the node's read-only `git.status` RPC (`server/internal/node/git.go`, `server/internal/node/handle_git.go`) to compute files changed and `+N/-M` line stats via `sessiontree.SummarizeDiffFiles` (`server/internal/sessiontree/diff.go`).
+When an `isolated_worktree` child completes a turn cleanly (`sessionTreeTurnSettled`) or submits `tree_report(kind="done")`, the manager queries the node's read-only `git.status` RPC (`server/internal/node/git.go`, `server/internal/node/handle_git.go`) to compute files changed and `+N/-M` line stats via `sessiontree.SummarizeDiffFiles` (`server/internal/sessiontree/diff.go`). For an untracked file, the manager uses an available complete `git.diff` response to count added lines. Each new summary replaces the previous generated summary.
 
 - Never auto-commits (`auto_commit` remains `false`).
 - Writes the formatted diff summary into `ArtifactSummary` and sets `Workspace.Dirty`.
@@ -38,9 +38,9 @@ The runtime distinguishes logically active nodes (`state` non-terminal) from liv
   1. `startup_no_output`: started children that never produced output for `>= startup_no_output_minutes` (default `30` min).
   2. `idle_timeout`: idle children inactive for `> idle_hibernate_minutes` (default `120` min).
   3. `machine_live_cap_lru`: when live children on the machine exceed `max_live_children_per_machine` (default `6`), the least recently used idle children inactive for `> lru_hibernate_idle_minutes` (default `15` min).
-- **Activity re-sampling**: right before closing a candidate, `resampleSessionTreeActive` checks live status, `session.screen`, and `session.items`; any observed activity skips hibernation.
-- **Two-phase protocol & restart reconciliation**: the manager persists `hibernated = true, hibernating = true` FIRST (`SessionTreePatchRuntime`), then closes the live process via `nodeproto.StopIfIdle` / `session.close` while preserving the worktree and transcript, then clears `hibernating = false`. On manager restart, `reconcileSessionTreeHibernations` in `Service.Run` (`server/internal/assistant/schedule.go`) finishes any half-done hibernations.
-- **Resume**: `POST /api/v1/sessions/tree/resume` (`SessionTreeResume`) checks the per-machine live child cap and relaunches the node through `DeviceSessionStart` with `resume_session_id` set to the saved `resume_handle`, keeping its worktree and transcript intact.
+- **Activity checks** use the node’s screen `status`, transcript `to_seq`, and session activity. The manager sends the terminal stop through `StopIfIdle`, which refreshes activity and guards the stop on the node. Runtimes without a guarded stop keep running.
+- **Stop confirmation** is recorded in two steps. The manager saves the in-progress transition, waits for the node’s confirmation and then releases the machine slot. An offline node or a missing session publication leaves the transition pending. Reconciliation runs at startup, on session publications, and periodically.
+- **Resume** checks for an unfinished stop or handover and reserves capacity under the current parent, tree and machine budgets. It uses the saved `resume_handle`, workspace and transcript. A resume with an uncertain reply stays reserved until a live session confirms it.
 
 ## 4. Structured Turn Errors Back to the Tree
 
@@ -50,15 +50,15 @@ The runtime distinguishes logically active nodes (`state` non-terminal) from liv
   - Retryable (`429`, `5xx`, `overloaded`, `TurnErrorTransient`, `modelretry.Temporary` / `UpstreamServerError`): transitions to `retrying` with bounded backoff (`15s`, `45s`, max `2` retries), then transitions to terminal `error`.
   - Non-retryable (auth `401`/`403`, quota / `TurnErrorUsageLimit`, invalid model, other client `4xx`, `modelretry.Permanent`): transitions immediately to terminal `error`.
 - **Retry anchor deduplication**: each error observation computes a transcript anchor (`rev`, timestamp, error kind/code/text). Re-observing the same `RetryAnchor` is a no-op so old transcript errors never re-trigger.
-- **Single parent failure event**: upon reaching terminal `error`, the manager emits at most one structured `error_final` event (`FinalFailureNotified`) to the parent suggesting another execution pool or runtime.
+- A due retry claims the observed row version and clears its due time before sending. Cancellation and retry dispatch use the same manager lock. A node refusal ends the retry, and a failed attempt records a single durable `error_final` event for the parent.
 
 ## 5. Handover for Long-Lived Parents
 
 `RunSessionTreeHandoverPass` evaluates parent nodes (`sessiontree.ShouldHandover` in `server/internal/sessiontree/handover.go`):
 
 - Triggers when context usage reaches `handover_context_pct` (default `60%`) while the parent is idle with nothing queued (`len(Queued) == 0` and no pending briefs).
-- Marks `handover_pending = true` and asks the parent to write a structured handover snapshot covering **State**, **Decisions**, **Open Children**, and **Next Steps**.
-- `SessionTreeCompleteHandover` (`POST /api/v1/sessions/tree/handover`) formats the snapshot within the hard `handover_budget_bytes` ceiling (default `10240` bytes / 10 KB, UTF-8 safe), optionally appends bound recovery notes via `compactRecoverySource` / `assembleCompactRecovery` (`server/internal/assistant/compact_recovery.go`) within the remaining budget, stores the artifact on the node, starts a continuation session on the same workspace and pool with the snapshot queued as its first context, and atomically links `old -> new` (`PredecessorRef` / `SuccessorRef`) via `SessionTreeContinueNode` while keeping existing children attached.
+- Requests a snapshot covering **State**, **Decisions**, **Open Children**, and **Next Steps**. Automatic completion requires the reply to identify the current snapshot request. The prompt uses a stable message ID across retries.
+- `SessionTreeCompleteHandover` saves the snapshot and reserves the predecessor for handover. The snapshot and any recovery notes fit within `handover_budget_bytes` (default `10240`). After the node confirms the predecessor has stopped, one transaction claims the continuation, links lineage, moves existing children, and stores the startup text. A repeated handover returns the same continuation. The continuation starts through the same receipt-tracked launch path.
 
 ## Configuration and HTTP Endpoints
 
@@ -76,4 +76,4 @@ All thresholds are configurable via `Settings.SessionTreeRuntime` (`server/inter
 | `handover_context_pct` | `60` | Context percentage threshold for idle parent handover |
 | `handover_budget_bytes` | `10240` | Hard UTF-8 byte ceiling (10 KB) for handover startup snapshot |
 
-Persistence columns are added in `server/internal/db/migrations/manager/20261202000000_session_tree_runtime.sql` and queried in `server/internal/db/session_tree.go` with an in-memory fallback (`sessionTreeBook`) when running without PostgreSQL.
+The hub forwards resume, handover, events and settings to the owning manager. When an extension calls these routes, event and settings reads require `agents.read`. Resume, handover and settings writes require `agents.control`. The manager stores launch receipts, startup briefs and parent events in PostgreSQL. Services running without PostgreSQL use the in-memory session tree store.

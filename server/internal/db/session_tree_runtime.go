@@ -1,0 +1,209 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
+)
+
+type sessionTreeExecutor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func lockSessionTreeMachine(ctx context.Context, tx pgx.Tx, machine string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "session-tree-machine:"+machine)
+	return err
+}
+
+func countSessionTreeLiveChildren(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, machine string) (int, error) {
+	var count int
+	err := q.QueryRow(ctx, `SELECT count(*) FROM session_tree_nodes
+		WHERE machine_id=$1 AND depth>0 AND resume_handle<>'' AND (NOT hibernated OR hibernating)`, machine).Scan(&count)
+	return count, err
+}
+
+func (d *DB) SessionTreeGetByHandle(ctx context.Context, machine, handle string) (*proto.SessionTreeNode, error) {
+	n, found, err := scanSessionTreeNode(d.pool.QueryRow(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
+		WHERE machine_id=$1 AND resume_handle=$2 AND resume_handle<>'' ORDER BY updated_at DESC LIMIT 1`, machine, handle))
+	if err != nil || !found {
+		return nil, err
+	}
+	return &n, nil
+}
+
+func (d *DB) SessionTreeClaimResume(ctx context.Context, node proto.SessionTreeNode, cap int) (proto.SessionTreeNode, error) {
+	var result proto.SessionTreeNode
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := lockSessionTreeMachine(ctx, tx, node.MachineID); err != nil {
+			return err
+		}
+		cur, err := lockSessionTreeNode(ctx, tx, node.MachineID, node.SessionID)
+		if err != nil {
+			return err
+		}
+		if err := sessiontree.CheckResume(cur, node.UpdatedAt); err != nil {
+			return err
+		}
+		if cur.Depth > 0 {
+			count, err := countSessionTreeLiveChildren(ctx, tx, node.MachineID)
+			if err != nil {
+				return err
+			}
+			if count >= cap {
+				return sessiontree.ErrMachineLiveCapExceeded
+			}
+		}
+		nodes, err := listTreeNodesTx(ctx, tx, cur.RootMachineID, cur.RootSessionID)
+		if err != nil {
+			return err
+		}
+		if err := sessiontree.CheckResumeBudget(nodes, cur); err != nil {
+			return err
+		}
+		result, _, err = scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
+			SET hibernated=false, hibernating=true, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, cur.MachineID, cur.SessionID))
+		return err
+	})
+	return result, err
+}
+
+func (d *DB) SessionTreeLaunches(ctx context.Context, operationID assistantwire.SessionTreeOperationID) ([]assistantwire.SessionTreeLaunchOperation, error) {
+	rows, err := d.pool.Query(ctx, `SELECT operation_id, machine_id, session_id, target_session, phase, created_at
+		FROM session_tree_launches WHERE ($1 <> '' AND operation_id=$1)
+		OR ($1 = '' AND phase IN ('reserved', 'dispatched')) ORDER BY created_at`, operationID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (assistantwire.SessionTreeLaunchOperation, error) {
+		var op assistantwire.SessionTreeLaunchOperation
+		err := row.Scan(&op.OperationID, &op.MachineID, &op.SessionID, &op.Target, &op.Phase, &op.CreatedAt)
+		return op, err
+	})
+}
+
+func (d *DB) SessionTreeDispatchLaunch(ctx context.Context, op assistantwire.SessionTreeLaunchOperation, expected time.Time, ws proto.SessionWorkspaceBinding) error {
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		n, err := lockSessionTreeNode(ctx, tx, op.MachineID.String(), op.SessionID.String())
+		if err != nil {
+			return err
+		}
+		if err := sessiontree.CheckRuntimeVersion(n, expected); err != nil || n.State.Terminal() {
+			return sessiontree.ErrInvalidState
+		}
+		mark, err := tx.Exec(ctx, `UPDATE session_tree_launches SET phase='dispatched' WHERE operation_id=$1 AND phase='reserved'`, op.OperationID)
+		if err != nil {
+			return err
+		}
+		if mark.RowsAffected() != 1 {
+			return sessiontree.ErrInvalidState
+		}
+		_, err = tx.Exec(ctx, `UPDATE session_tree_nodes SET workspace_path=$3, workspace_branch=$4, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2`, n.MachineID, n.SessionID, ws.Path, ws.Branch)
+		return err
+	})
+}
+
+// SessionTreeFinishLaunch stores the receipt and startup brief before spawn can be acknowledged.
+func (d *DB) SessionTreeFinishLaunch(ctx context.Context, op assistantwire.SessionTreeLaunchOperation, handle, failure string) (proto.SessionTreeNode, error) {
+	var result proto.SessionTreeNode
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		n, err := lockSessionTreeNode(ctx, tx, op.MachineID.String(), op.SessionID.String())
+		if err != nil {
+			return err
+		}
+		var phase, brief string
+		err = tx.QueryRow(ctx, `SELECT phase, brief FROM session_tree_launches WHERE operation_id=$1`, op.OperationID).Scan(&phase, &brief)
+		if err != nil {
+			return err
+		}
+		if phase == assistantwire.SessionTreeLaunchStarted || phase == assistantwire.SessionTreeLaunchFailed {
+			result = n
+			return nil
+		}
+		if phase != op.Phase || (handle != "" && phase != assistantwire.SessionTreeLaunchDispatched) {
+			return sessiontree.ErrInvalidState
+		}
+		state := n.State
+		phase = assistantwire.SessionTreeLaunchStarted
+		if handle == "" {
+			phase = assistantwire.SessionTreeLaunchFailed
+			if !state.Terminal() {
+				state = proto.SessionTreeStateFailed
+			}
+		} else if !state.Terminal() {
+			if err := insertSessionTreeBrief(ctx, tx, n.MachineID, handle, n.SessionID, brief); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE session_tree_launches SET phase=$2, brief='' WHERE operation_id=$1`, op.OperationID, phase); err != nil {
+			return err
+		}
+		result, _, err = scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
+			SET state=$3, resume_handle=$4, last_error=$5, updated_at=clock_timestamp()
+			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols, n.MachineID, n.SessionID, state, handle, failure))
+		return err
+	})
+	return result, err
+}
+
+func insertSessionTreeBrief(ctx context.Context, exec sessionTreeExecutor, machine, target, node, text string) error {
+	if text == "" {
+		return nil
+	}
+	_, err := exec.Exec(ctx, `INSERT INTO session_tree_briefs (machine_id,target_session,node_session,text) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (machine_id,target_session) DO NOTHING`, machine, target, node, text)
+	return err
+}
+
+func (d *DB) SessionTreeBriefs(ctx context.Context, machine string) ([]assistantwire.SessionTreeBrief, error) {
+	rows, err := d.pool.Query(ctx, `SELECT machine_id,target_session,node_session,text FROM session_tree_briefs WHERE machine_id=$1`, machine)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (assistantwire.SessionTreeBrief, error) {
+		var b assistantwire.SessionTreeBrief
+		err := row.Scan(&b.Machine, &b.Target, &b.Node, &b.Text)
+		return b, err
+	})
+}
+
+func (d *DB) SessionTreeDeleteBrief(ctx context.Context, machine, target string) error {
+	_, err := d.pool.Exec(ctx, `DELETE FROM session_tree_briefs WHERE machine_id=$1 AND target_session=$2`, machine, target)
+	return err
+}
+
+func insertSessionTreeEvent(ctx context.Context, exec sessionTreeExecutor, event proto.SessionTreeEvent) error {
+	body, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	_, err = exec.Exec(ctx, `INSERT INTO session_tree_events (parent_ref,node_ref,event) VALUES ($1,$2,$3)`, event.ParentRef, event.NodeRef, body)
+	return err
+}
+
+func (d *DB) SessionTreeAddEvent(ctx context.Context, event proto.SessionTreeEvent) error {
+	return insertSessionTreeEvent(ctx, d.pool, event)
+}
+
+func (d *DB) SessionTreeReadEvents(ctx context.Context, parent, node proto.EntityRef) ([]proto.SessionTreeEvent, error) {
+	rows, err := d.pool.Query(ctx, `SELECT event FROM session_tree_events
+		WHERE ($1='' OR parent_ref=$1) AND ($2='' OR node_ref=$2) ORDER BY id`, parent, node)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (proto.SessionTreeEvent, error) {
+		var event proto.SessionTreeEvent
+		err := row.Scan(&event)
+		return event, err
+	})
+}

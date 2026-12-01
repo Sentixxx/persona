@@ -1,6 +1,7 @@
 package db
 
 import (
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"slices"
 	"testing"
 
@@ -59,7 +60,13 @@ func TestSessionTreeTodoBindingUsesTaskLinks(t *testing.T) {
 		t.Fatalf("untouched binding = %+v, %v", n, err)
 	}
 
-	next, err := d.SessionTreeContinueNode(ctx, "box", "root", "root-2", "handover")
+	cur, err := d.SessionTreeGet(ctx, "box", "root")
+	if err != nil || cur == nil {
+		t.Fatalf("root before continuation = %+v, %v", cur, err)
+	}
+	next, err := d.SessionTreeContinueNode(ctx, "box", "root", cur.UpdatedAt, assistantwire.SessionTreeLaunchReservation{
+		OperationID: "op-handover", Target: "root-2", Brief: "handover", MachineCap: 8,
+	})
 	if err != nil || next.TodoID != "todo-b" {
 		t.Fatalf("continuation = %+v, %v", next, err)
 	}

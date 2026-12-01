@@ -131,7 +131,7 @@ func SelectHibernateCandidates(candidates []proto.SessionTreeHibernateCandidate,
 	liveChildren := 0
 	for _, c := range candidates {
 		n := c.Node
-		if n.Depth <= 0 || n.State.Terminal() || n.Hibernated || !c.Live {
+		if n.Depth <= 0 || n.Hibernated || n.Hibernating || !c.Live {
 			continue
 		}
 		liveChildren++

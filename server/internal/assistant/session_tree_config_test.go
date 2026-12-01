@@ -158,8 +158,8 @@ func TestSessionTreeWorkspaceGroupAndReparent(t *testing.T) {
 }
 
 func TestSessionTreeTodoBidirectionalBinding(t *testing.T) {
-	f := newFakeHub().withMachine()
-	svc := newServiceOn(t, f, nil)
+	svc, f := newSessionTreeTestService(t)
+	f.withMachine()
 
 	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
