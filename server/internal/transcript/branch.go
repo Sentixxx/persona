@@ -84,6 +84,7 @@ type treeRec struct {
 	hasOutcome   bool
 	round        bool
 	preview      string
+	itemID       string
 	ts           time.Time
 }
 
@@ -396,12 +397,36 @@ func trackLine(t *branchTree, meta *Meta, items []proto.Item, kept, sent *[]prot
 	return drop
 }
 
+// primaryPromptItemID returns the item ID of the primary visible user text block on a parsed line,
+// skipping leading stripped or context-only blocks (such as <persona-context> snapshots, selected-skill
+// instructions, or images) when a visible user text block follows.
+func primaryPromptItemID(items []proto.Item) string {
+	var fallback string
+	for _, it := range items {
+		if userMessage(it) {
+			if fallback == "" {
+				fallback = it.ID
+			}
+			if strings.TrimSpace(StripInjected(it.Text)) != "" {
+				return it.ID
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	if len(items) > 0 {
+		return items[0].ID
+	}
+	return ""
+}
+
 func (tl treeLine) rec(items []proto.Item) treeRec {
 	prompt := isMessage(items)
 	var preview string
 	if prompt {
 		for _, it := range items {
-			if it.Role == "user" && it.Kind == proto.KindText && !it.Queued && !it.Wake && it.From == "" {
+			if userMessage(it) {
 				if clean := strings.TrimSpace(StripInjected(it.Text)); clean != "" {
 					preview = clipRunes(clean, 160)
 					break
@@ -420,6 +445,7 @@ func (tl treeLine) rec(items []proto.Item) treeRec {
 		compact: tl.compact,
 		round:   prompt && isSuperviseRound(items),
 		preview: preview,
+		itemID:  primaryPromptItemID(items),
 		ts:      tl.ts,
 	}
 }
@@ -855,11 +881,15 @@ func (f *File) BranchPoints() []proto.BranchPoint {
 		}
 		anchor := f.tree.conversationAnchor(r.uuid)
 		superseded := f.tree.activeSiblingPrompt(r.parent, anchor, r.uuid)
+		replacedID := r.itemID
+		if replacedID == "" {
+			replacedID = r.uuid + "#0"
+		}
 		out = append(out, proto.BranchPoint{
 			RootUUID:       proto.LineUUID(r.uuid),
 			AnchorUUID:     proto.LineUUID(anchor),
 			SupersededUUID: proto.LineUUID(superseded),
-			ReplacedItemID: proto.ItemID(r.uuid + "#0"),
+			ReplacedItemID: proto.ItemID(replacedID),
 			Preview:        r.preview,
 			ItemCount:      len(f.tree.subtree(r.uuid)),
 			Manual:         f.tree.manual[r.uuid],
@@ -1087,7 +1117,10 @@ func (f *File) PlanRewind(targetItemID, prompt string, occurrence int, promptsAf
 		raw, authored, _ := authoredUserLine(g.items)
 		plan.found = true
 		plan.targetUUID = g.uuid
-		plan.targetItemID = g.firstID
+		plan.targetItemID = primaryPromptItemID(g.items)
+		if plan.targetItemID == "" {
+			plan.targetItemID = g.firstID
+		}
 		if !authored {
 			plan.nonUser = true
 			return plan
@@ -1126,7 +1159,10 @@ func (f *File) PlanRewind(targetItemID, prompt string, occurrence int, promptsAf
 			chosen, chosenRaw = promptsList[i].g, raw
 			plan.found = true
 			plan.targetUUID = chosen.uuid
-			plan.targetItemID = chosen.firstID
+			plan.targetItemID = primaryPromptItemID(chosen.items)
+			if plan.targetItemID == "" {
+				plan.targetItemID = chosen.firstID
+			}
 			break
 		}
 		if chosen == nil {

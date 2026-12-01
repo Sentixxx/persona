@@ -594,14 +594,16 @@ func TestConversationBranchesNodeMergeDeduplicationAndSubtree(t *testing.T) {
 		t.Fatalf("expected merged node branch_group, got %+v", bg)
 	}
 
-	// Fetching node:<root_uuid> proxies to session.branch_subtree.
+	// Fetching node:<root_uuid> proxies to session.branch_subtree with real GroupID, AnchorItemID, VersionIndex, and SupersededByItemID.
 	rec := getBranchHTTP(t, s, "/api/v1/assistant/conversations/server/main-chat/branches/node:u2_manual")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET node branch failed: %d %s", rec.Code, rec.Body.String())
 	}
 	var resp assistantwire.ConversationBranchResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-	if !resp.ReadOnly || resp.Source != proto.BranchSourceNode || len(resp.Items) != 2 || resp.Items[0].ID != "u2_manual#0" {
+	if !resp.ReadOnly || resp.Source != proto.BranchSourceNode || len(resp.Items) != 2 || resp.Items[0].ID != "u2_manual#0" ||
+		resp.GroupID != bg.GroupID || resp.AnchorItemID != "a1#0" || resp.ReplacedItemID != "u2_manual#0" ||
+		resp.SupersededByItemID != "u2_new#0" || resp.VersionIndex != 1 {
 		t.Fatalf("unexpected node branch response: %+v", resp)
 	}
 
@@ -880,6 +882,32 @@ func TestConversationBranchesLogicalRetiredSegmentAndBusyGuardsPostgres(t *testi
 	if err != nil || br == nil || br.AnchorItemID != "a1#0" || br.ReplacedItemID != proto.ItemID(wantActiveID) || len(stored) != 2 {
 		t.Fatalf("unexpected logical branch snapshot: br=%+v len=%d err=%v", br, len(stored), err)
 	}
+
+	// Segment-2 replacement turn with a different block suffix (#1 vs #0) still deduplicates Hub br_* against node:u2.
+	node.items["seg-two"] = []proto.Item{
+		{ID: "u2_v2#1", Seq: 3, Role: "user", Kind: proto.KindText, Text: "Edited after switch"},
+		{ID: "a2_v2#0", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Edited reply"},
+	}
+	node.history["seg-two"] = "h-seg2.r1"
+	node.nodeBranches["seg-two"] = []proto.BranchPoint{{
+		RootUUID:       "u2",
+		AnchorUUID:     "",
+		SupersededUUID: "u2_v2",
+		ReplacedItemID: "u2#1",
+		Preview:        "After switch",
+		ItemCount:      2,
+	}}
+	node.bumpRev("server/seg-two")
+	itemsRaw, err = busNodeCall(t, bh, "server", DeviceSessionItems, map[string]any{"session_id": "main-chat", "limit": 80})
+	if err != nil {
+		t.Fatalf("logical session.items after edit: %v", err)
+	}
+	page.Items = nil
+	_ = json.Unmarshal(itemsRaw, &page)
+	if len(page.Items) != 4 || page.Items[2].BranchGroup == nil || page.Items[2].BranchGroup.Total != 2 ||
+		page.Items[2].BranchGroup.Versions[0].BranchID != rewRes.BranchID {
+		t.Fatalf("expected deduplicated 2/2 branch_group on logical segment 2, got %+v", page.Items)
+	}
 }
 
 // Consumes spec/fixtures/rewind-edit/branch_view.json (PR A0 shared contract) to verify nested branch_group
@@ -952,5 +980,235 @@ func TestConversationBranchesMatchesSharedBranchViewFixtures(t *testing.T) {
 	}
 	if len(resp.Items) != 3 || resp.Items[2].BranchGroup == nil || resp.Items[2].BranchGroup.GroupID != "bg_inner" || resp.Items[2].BranchGroup.Total != 2 {
 		t.Fatalf("expected nested inner branch_group preserved on u2_v2#0 inside outer branch, got %+v", resp.Items)
+	}
+}
+
+func TestConversationBranchesPersonaContextDedupAndNodeSubtreeMetaPostgres(t *testing.T) {
+	database := todoTestDB(t)
+	s, _, bh, node := newBranchTestHarness(t, database)
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+
+	// Claude Assistant conversation where block #0 is <persona-context> so user text lands at #1,
+	// and assistant reply a1 has multi-block items (thinking #0 + text #1).
+	node.items["main-chat"] = []proto.Item{
+		{ID: "u1#1", Seq: 1, TS: base, Role: "user", Kind: proto.KindText, Text: "First ask"},
+		{ID: "a1#0", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindThinking, Text: "Thinking..."},
+		{ID: "a1#1", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "First reply"},
+		{ID: "u2_v1#1", Seq: 3, TS: base.Add(2 * time.Second), Role: "user", Kind: proto.KindText, Text: "Original prompt"},
+		{ID: "a2_v1#0", Seq: 4, TS: base.Add(3 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "Original answer"},
+	}
+	node.history["main-chat"] = "h1"
+
+	// 1. Edit u2_v1#1 via Hub: Hub snapshots ReplacedItemID="u2_v1#1", AnchorItemID="a1#1".
+	rewRaw, err := busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewind, map[string]any{
+		"session_id":     "main-chat",
+		"target_item_id": "u2_v1#1",
+		"restore":        "conversation",
+		"reason":         "edit",
+	})
+	if err != nil {
+		t.Fatalf("rewind u2_v1#1 failed: %v", err)
+	}
+	var rewRes struct {
+		BranchID      proto.BranchID      `json:"branch_id"`
+		BranchGroupID proto.BranchGroupID `json:"branch_group_id"`
+	}
+	_ = json.Unmarshal(rewRaw, &rewRes)
+	if rewRes.BranchID == "" || rewRes.BranchGroupID == "" {
+		t.Fatalf("expected branch_id and branch_group_id, got %s", rewRaw)
+	}
+
+	// Replacement turn lands at u2_v2#1; history gains .r1.
+	node.items["main-chat"] = []proto.Item{
+		{ID: "u1#1", Seq: 1, TS: base, Role: "user", Kind: proto.KindText, Text: "First ask"},
+		{ID: "a1#0", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindThinking, Text: "Thinking..."},
+		{ID: "a1#1", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "First reply"},
+		{ID: "u2_v2#1", Seq: 5, TS: base.Add(10 * time.Second), Role: "user", Kind: proto.KindText, Text: "Edited prompt"},
+		{ID: "a2_v2#0", Seq: 6, TS: base.Add(11 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "Edited answer"},
+	}
+	node.history["main-chat"] = "h1.r1"
+	node.bumpRev("server/main-chat")
+
+	// 1a. Even if an older node still reports ReplacedItemID="u2_v1#0", deduplication by entry UUID ("u2_v1")
+	// prevents duplicating Hub br_* + node:u2_v1, keeping ‹ 2/2 › (NOT ‹ 3/3 ›).
+	node.nodeBranches["main-chat"] = []proto.BranchPoint{{
+		RootUUID:       "u2_v1",
+		AnchorUUID:     "a1",
+		SupersededUUID: "u2_v2",
+		ReplacedItemID: "u2_v1#0",
+		Preview:        "Original prompt",
+		ItemCount:      2,
+		CreatedAt:      base.Add(2 * time.Second),
+	}}
+	itemsRaw, err := busNodeCall(t, bh, "server", DeviceSessionItems, map[string]any{"session_id": "main-chat", "limit": 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page struct {
+		Items []proto.Item `json:"items"`
+	}
+	_ = json.Unmarshal(itemsRaw, &page)
+	bg := page.Items[3].BranchGroup
+	if bg == nil || bg.Total != 2 || bg.CurrentIndex != 2 || len(bg.Versions) != 2 ||
+		bg.Versions[0].BranchID != rewRes.BranchID || bg.Versions[0].Source != proto.BranchSourceHub ||
+		bg.Versions[1].ItemID != "u2_v2#1" || !bg.Versions[1].Current {
+		t.Fatalf("expected deduplicated ‹ 2/2 › branch_group when node reports #0 vs Hub #1, got %+v", bg)
+	}
+
+	// 1b. Updated node reporting ReplacedItemID="u2_v1#1" also deduplicates cleanly to ‹ 2/2 ›.
+	node.nodeBranches["main-chat"][0].ReplacedItemID = "u2_v1#1"
+	itemsRaw, err = busNodeCall(t, bh, "server", DeviceSessionItems, map[string]any{"session_id": "main-chat", "limit": 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Items = nil
+	_ = json.Unmarshal(itemsRaw, &page)
+	bg = page.Items[3].BranchGroup
+	if bg == nil || bg.Total != 2 || bg.CurrentIndex != 2 || len(bg.Versions) != 2 || bg.Versions[0].BranchID != rewRes.BranchID {
+		t.Fatalf("expected deduplicated ‹ 2/2 › branch_group when node reports #1, got %+v", bg)
+	}
+
+	// 2. Manual terminal /rewind adds a second historical branch (u2_v2 -> u2_v3#1) in the same group:
+	// Hub br_* (v1) + node:u2_v2 (v2) + current u2_v3#1 (v3).
+	node.items["main-chat"] = []proto.Item{
+		{ID: "u1#1", Seq: 1, TS: base, Role: "user", Kind: proto.KindText, Text: "First ask"},
+		{ID: "a1#0", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindThinking, Text: "Thinking..."},
+		{ID: "a1#1", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "First reply"},
+		{ID: "u2_v3#1", Seq: 7, TS: base.Add(20 * time.Second), Role: "user", Kind: proto.KindText, Text: "Third version"},
+		{ID: "a2_v3#0", Seq: 8, TS: base.Add(21 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "Third answer"},
+	}
+	node.history["main-chat"] = "h1.r2"
+	node.bumpRev("server/main-chat")
+	node.nodeBranches["main-chat"] = []proto.BranchPoint{
+		{
+			RootUUID:       "u2_v1",
+			AnchorUUID:     "a1",
+			SupersededUUID: "u2_v3",
+			ReplacedItemID: "u2_v1#1",
+			Preview:        "Original prompt",
+			ItemCount:      2,
+			CreatedAt:      base.Add(2 * time.Second),
+		},
+		{
+			RootUUID:       "u2_v2",
+			AnchorUUID:     "a1",
+			SupersededUUID: "u2_v3",
+			ReplacedItemID: "u2_v2#1",
+			Preview:        "Edited prompt",
+			ItemCount:      2,
+			Manual:         true,
+			CreatedAt:      base.Add(10 * time.Second),
+		},
+	}
+	node.nodeSubtrees["u2_v2"] = []proto.Item{
+		{ID: "u2_v2#1", Seq: 5, TS: base.Add(10 * time.Second), Role: "user", Kind: proto.KindText, Text: "Edited prompt"},
+		{ID: "a2_v2#0", Seq: 6, TS: base.Add(11 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "Edited answer"},
+	}
+
+	itemsRaw, err = busNodeCall(t, bh, "server", DeviceSessionItems, map[string]any{"session_id": "main-chat", "limit": 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Items = nil
+	_ = json.Unmarshal(itemsRaw, &page)
+	bg = page.Items[3].BranchGroup
+	if bg == nil || bg.GroupID != rewRes.BranchGroupID || bg.AnchorItemID != "a1#1" || bg.Total != 3 || bg.CurrentIndex != 3 ||
+		len(bg.Versions) != 3 || bg.Versions[0].BranchID != rewRes.BranchID || bg.Versions[1].BranchID != "node:u2_v2" ||
+		bg.Versions[1].VersionIndex != 2 {
+		t.Fatalf("expected mixed 3-version branch_group [hub v1, node v2, current v3], got %+v", bg)
+	}
+
+	// GET /branches/node:u2_v2 returns real VersionIndex=2, AnchorItemID="a1#1", GroupID=rewRes.BranchGroupID,
+	// ReplacedItemID="u2_v2#1", SupersededByItemID="u2_v3#1", and CreatedAt.
+	rec := getBranchHTTP(t, s, "/api/v1/assistant/conversations/server/main-chat/branches/node:u2_v2")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET node:u2_v2 failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp assistantwire.ConversationBranchResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.BranchID != "node:u2_v2" || resp.GroupID != rewRes.BranchGroupID || resp.AnchorItemID != "a1#1" ||
+		resp.ReplacedItemID != "u2_v2#1" || resp.SupersededByItemID != "u2_v3#1" || resp.VersionIndex != 2 ||
+		!resp.CreatedAt.Equal(base.Add(10*time.Second)) || resp.Source != proto.BranchSourceNode || !resp.ReadOnly {
+		t.Fatalf("unexpected node:u2_v2 metadata: %+v", resp)
+	}
+
+	// 3. Multi-block user message (attributed skill-instructions #1 + user text #2):
+	// handleSessionRewind anchors to a1#1 (not u2_v3#1) and snapshots both blocks of u2_v3.
+	node.items["main-chat"] = []proto.Item{
+		{ID: "u1#1", Seq: 1, TS: base, Role: "user", Kind: proto.KindText, Text: "First ask"},
+		{ID: "a1#0", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindThinking, Text: "Thinking..."},
+		{ID: "a1#1", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "First reply"},
+		{ID: "u2_v4#1", Seq: 9, TS: base.Add(30 * time.Second), Role: "user", Kind: proto.KindText, Text: `<persona-context kind="skill-instructions">Use review</persona-context>`},
+		{ID: "u2_v4#2", Seq: 9, TS: base.Add(30 * time.Second), Role: "user", Kind: proto.KindText, Text: "Review the diff"},
+		{ID: "a2_v4#0", Seq: 10, TS: base.Add(31 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "Looks good"},
+	}
+	rewMultiRaw, err := busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewind, map[string]any{
+		"session_id":     "main-chat",
+		"target_item_id": "u2_v4#2",
+		"restore":        "conversation",
+		"reason":         "edit",
+	})
+	if err != nil {
+		t.Fatalf("rewind u2_v4#2 failed: %v", err)
+	}
+	var rewMulti struct {
+		BranchID proto.BranchID `json:"branch_id"`
+	}
+	_ = json.Unmarshal(rewMultiRaw, &rewMulti)
+	br, stored, err := database.GetCommittedBranch(context.Background(), "server", "main-chat", rewMulti.BranchID)
+	if err != nil || br == nil || br.AnchorItemID != "a1#1" || br.ReplacedItemID != "u2_v4#2" || len(stored) != 3 || stored[0].ID != "u2_v4#1" {
+		t.Fatalf("expected multi-block rewind anchor=a1#1 replaced=u2_v4#2 with all 3 tail items, got br=%+v stored=%+v err=%v", br, stored, err)
+	}
+
+	// 4. Pure node-only multi-version group on a separate session (no Hub rows):
+	// two manual terminal /rewinds at anchor a10#1 produce VersionIndex 1 and 2 with real AnchorItemID and GroupID.
+	node.items["agent-term"] = []proto.Item{
+		{ID: "u10#1", Seq: 1, TS: base, Role: "user", Kind: proto.KindText, Text: "Start"},
+		{ID: "a10#0", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindThinking, Text: "Plan"},
+		{ID: "a10#1", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "Ready"},
+		{ID: "u11_v3#1", Seq: 7, TS: base.Add(20 * time.Second), Role: "user", Kind: proto.KindText, Text: "Third try"},
+	}
+	node.history["agent-term"] = "h10.r2"
+	node.nodeBranches["agent-term"] = []proto.BranchPoint{
+		{
+			RootUUID: "u11_v1", AnchorUUID: "a10", SupersededUUID: "u11_v3", ReplacedItemID: "u11_v1#1",
+			Preview: "First try", ItemCount: 2, Manual: true, CreatedAt: base.Add(5 * time.Second),
+		},
+		{
+			RootUUID: "u11_v2", AnchorUUID: "a10", SupersededUUID: "u11_v3", ReplacedItemID: "u11_v2#1",
+			Preview: "Second try", ItemCount: 2, Manual: true, CreatedAt: base.Add(10 * time.Second),
+		},
+	}
+	node.nodeSubtrees["u11_v1"] = []proto.Item{
+		{ID: "u11_v1#1", Seq: 3, Role: "user", Kind: proto.KindText, Text: "First try"},
+		{ID: "a11_v1#0", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "First answer"},
+	}
+	node.nodeSubtrees["u11_v2"] = []proto.Item{
+		{ID: "u11_v2#1", Seq: 5, Role: "user", Kind: proto.KindText, Text: "Second try"},
+		{ID: "a11_v2#0", Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "Second answer"},
+	}
+	termRaw, err := busNodeCall(t, bh, "server", DeviceSessionItems, map[string]any{"session_id": "agent-term", "limit": 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Items = nil
+	_ = json.Unmarshal(termRaw, &page)
+	termBG := page.Items[3].BranchGroup
+	if termBG == nil || termBG.GroupID != "bg_node_a10" || termBG.AnchorItemID != "a10#1" || termBG.Total != 3 || termBG.CurrentIndex != 3 {
+		t.Fatalf("expected 3-version pure node branch_group anchored at a10#1, got %+v", termBG)
+	}
+	rec2 := getBranchHTTP(t, s, "/api/v1/assistant/conversations/server/agent-term/branches/node:u11_v2")
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("GET node:u11_v2 failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+	var resp2 assistantwire.ConversationBranchResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if resp2.GroupID != "bg_node_a10" || resp2.AnchorItemID != "a10#1" || resp2.ReplacedItemID != "u11_v2#1" ||
+		resp2.SupersededByItemID != "u11_v3#1" || resp2.VersionIndex != 2 {
+		t.Fatalf("unexpected pure node v2 response: %+v", resp2)
 	}
 }

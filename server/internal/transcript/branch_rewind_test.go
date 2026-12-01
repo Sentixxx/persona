@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -17,6 +18,12 @@ func (l *tline) compactBoundary(uuid, logicalParent string, preTokens int, n int
 func (l *tline) compactSummary(uuid, parent, text string, n int) {
 	l.add(fmt.Sprintf(`{"type":"user","isCompactSummary":true,"uuid":%q,"parentUuid":%s,"timestamp":%q,"message":{"role":"user","content":%q}}`,
 		uuid, parentJSON(parent), ts(n), text))
+}
+
+func (l *tline) userBlocks(uuid, parent string, blocks []map[string]any, n int) {
+	b, _ := json.Marshal(blocks)
+	l.add(fmt.Sprintf(`{"type":"user","uuid":%q,"parentUuid":%s,"timestamp":%q,"message":{"role":"user","content":%s}}`,
+		uuid, parentJSON(parent), ts(n), b))
 }
 
 func TestResumeSessionAtAcrossTurnDurationAbandonsOldBranch(t *testing.T) {
@@ -196,5 +203,61 @@ func TestPlanRewindBeforeCompactAndFirstMessage(t *testing.T) {
 	pf := fFirst.PlanRewind("u1#0", "", 0, nil)
 	if !pf.Found() || !pf.FirstMessage() || pf.AnchorUUID() != "" || pf.BeforeCompact() {
 		t.Fatalf("expected FirstMessage=true for u1, got %+v", pf)
+	}
+}
+
+func TestBranchPointsPersonaContextReplacedItemID(t *testing.T) {
+	liveBlock := map[string]any{"type": "text", "text": "<persona-context>\nLive snapshot\n</persona-context>"}
+	skillBlock := map[string]any{"type": "text", "text": prompts.RenderAssistantSelectedSkills([]prompts.AssistantSelectedSkill{{Name: "review", Path: "/skills/review/SKILL.md", Ref: "skill-1"}})}
+
+	l := &tline{}
+	l.userBlocks("u1", "", []map[string]any{liveBlock, {"type": "text", "text": "first assistant prompt"}}, 1)
+	l.reply("a1", "u1", "first assistant reply", 2)
+	l.turnEnd("t1", "a1", 3)
+	// Block 0 is <persona-context> (stripped), so user prose lands at block #1 (u2#1).
+	l.userBlocks("u2", "t1", []map[string]any{liveBlock, {"type": "text", "text": "old second prompt"}}, 4)
+	l.reply("a2", "u2", "old second reply", 5)
+	l.turnEnd("t2", "a2", 6)
+	// Edited replacement resumed at a1, also with <persona-context> at block 0 -> u3#1.
+	l.userBlocks("u3", "a1", []map[string]any{liveBlock, {"type": "text", "text": "edited second prompt"}}, 7)
+	l.reply("a3", "u3", "edited second reply", 8)
+	l.turnEnd("t3", "a3", 9)
+	// Turn 3 carries live snapshot (#0, stripped) + attributed skill instructions (#1) + user text (#2).
+	l.userBlocks("u4", "t3", []map[string]any{liveBlock, skillBlock, {"type": "text", "text": "old skill prompt"}}, 10)
+	l.reply("a4", "u4", "old skill reply", 11)
+	l.turnEnd("t4", "a4", 12)
+	l.userBlocks("u5", "a3", []map[string]any{liveBlock, skillBlock, {"type": "text", "text": "edited skill prompt"}}, 13)
+	l.reply("a5", "u5", "edited skill reply", 14)
+	l.turnEnd("t5", "a5", 15)
+
+	f := NewFile(writeLines(t, l))
+	if _, _, err := f.RefreshSpan(); err != nil {
+		t.Fatal(err)
+	}
+
+	points := f.BranchPoints()
+	if len(points) != 2 {
+		t.Fatalf("expected 2 branch points, got %+v", points)
+	}
+	if bp := points[0]; bp.RootUUID != "u2" || bp.AnchorUUID != "a1" || bp.SupersededUUID != "u3" || bp.ReplacedItemID != "u2#1" || bp.Preview != "old second prompt" {
+		t.Fatalf("expected u2#1 for <persona-context> branch point, got %+v", bp)
+	}
+	if bp := points[1]; bp.RootUUID != "u4" || bp.AnchorUUID != "a3" || bp.SupersededUUID != "u5" || bp.ReplacedItemID != "u4#2" || bp.Preview != "old skill prompt" {
+		t.Fatalf("expected u4#2 for <persona-context> + skill-instructions branch point, got %+v", bp)
+	}
+
+	sub, partial, err := f.BranchSubtree("u2", false)
+	if err != nil || partial {
+		t.Fatalf("BranchSubtree u2: err=%v partial=%v", err, partial)
+	}
+	if len(sub) < 2 || sub[0].ID != "u2#1" || sub[0].Text != "old second prompt" {
+		t.Fatalf("expected subtree starting at u2#1, got %+v", sub)
+	}
+
+	if plan := f.PlanRewind("u3#1", "", 0, nil); !plan.Found() || plan.TargetUUID() != "u3" || plan.TargetItemID() != "u3#1" || plan.AnchorUUID() != "a1" {
+		t.Fatalf("unexpected PlanRewind for u3#1: %+v", plan)
+	}
+	if plan := f.PlanRewind("u5#2", "", 0, nil); !plan.Found() || plan.TargetUUID() != "u5" || plan.TargetItemID() != "u5#2" || plan.AnchorUUID() != "a3" {
+		t.Fatalf("unexpected PlanRewind for u5#2: %+v", plan)
 	}
 }

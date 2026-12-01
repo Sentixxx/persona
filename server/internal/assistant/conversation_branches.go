@@ -89,6 +89,19 @@ type branchOverlayEntry struct {
 	source proto.BranchSource
 }
 
+type mergedBranchGroup struct {
+	groupID proto.BranchGroupID
+	entries []branchOverlayEntry
+}
+
+type branchItemsPageParams struct {
+	SessionID  wireids.SessionID `json:"session_id"`
+	Limit      int               `json:"limit"`
+	FoldWork   bool              `json:"fold_work"`
+	LazyImages bool              `json:"lazy_images"`
+	BeforeSeq  int               `json:"before_seq,omitempty"`
+}
+
 // assistantRewindEnabled reports whether Assistant conversation rewind and in-place editing is active.
 // Defaults to true; operators may turn it off via manager.json ("assistant.assistant_rewind_enabled": false)
 // without affecting read-only viewing of already saved historical branches (#18238).
@@ -248,11 +261,17 @@ func (s *Service) handleSessionRewind(ctx context.Context, machine string, call 
 	if snapOK {
 		if targetIdx := locateRewindTargetIndex(snapItems, req); targetIdx >= 0 {
 			targetItem := snapItems[targetIdx]
-			var anchorID proto.ItemID
-			if targetIdx > 0 {
-				anchorID = proto.ItemID(snapItems[targetIdx-1].ID)
+			tailStart := targetIdx
+			if targetLine := itemLineKey(proto.ItemID(targetItem.ID)); targetLine != "" {
+				for tailStart > 0 && itemLineKey(proto.ItemID(snapItems[tailStart-1].ID)) == targetLine {
+					tailStart--
+				}
 			}
-			tailItems := snapItems[targetIdx:]
+			var anchorID proto.ItemID
+			if tailStart > 0 {
+				anchorID = proto.ItemID(snapItems[tailStart-1].ID)
+			}
+			tailItems := snapItems[tailStart:]
 			truncatedIDs = make([]string, 0, len(tailItems))
 			for _, it := range tailItems {
 				if it.ID != "" {
@@ -261,7 +280,7 @@ func (s *Service) handleSessionRewind(ctx context.Context, machine string, call 
 			}
 			var feedIDs []proto.FeedID
 			if isAssistant {
-				feedIDs = s.collectSupersededFeedIDs(ctx, sid, targetItem.TS, targetIdx == 0)
+				feedIDs = s.collectSupersededFeedIDs(ctx, sid, targetItem.TS, tailStart == 0)
 			}
 			groupID := s.chooseBranchGroupID(ctx, machine, sid, anchorID, proto.ItemID(targetItem.ID))
 			branchID := proto.BranchID("br_" + randomHex(6))
@@ -551,8 +570,9 @@ func (s *Service) overlayConversationBranches(ctx context.Context, machine strin
 	}
 	wantNodeBranches := len(hubBranches) > 0 || hasRewindHistorySuffix(history)
 	var nodePoints []proto.BranchPoint
+	var logicalSegID string
 	if wantNodeBranches {
-		nodePoints = s.fetchNodeBranchPoints(ctx, machine, hp.SessionID)
+		nodePoints, logicalSegID = s.fetchNodeBranchPoints(ctx, machine, hp.SessionID)
 	}
 	if len(hubBranches) == 0 && len(nodePoints) == 0 {
 		return respRaw
@@ -601,65 +621,7 @@ func (s *Service) overlayConversationBranches(ctx context.Context, machine strin
 		}
 	}
 
-	groups := map[proto.BranchGroupID][]branchOverlayEntry{}
-	var groupOrder []proto.BranchGroupID
-	hubReplaced := map[proto.ItemID]bool{}
-	for _, b := range hubBranches {
-		if _, seen := groups[b.GroupID]; !seen {
-			groupOrder = append(groupOrder, b.GroupID)
-		}
-		groups[b.GroupID] = append(groups[b.GroupID], branchOverlayEntry{branch: b, source: proto.BranchSourceHub})
-		hubReplaced[b.ReplacedItemID] = true
-		if _, rawID, prefixed := proto.ParseSegmentItemID(string(b.ReplacedItemID)); prefixed && rawID != "" {
-			hubReplaced[proto.ItemID(rawID)] = true
-		}
-	}
-
-	// Merge Node Claude JSONL siblings not already represented in Hub snapshots (e.g. manual terminal /rewind).
-	for _, bp := range nodePoints {
-		if bp.RootUUID == "" || hubReplaced[bp.ReplacedItemID] {
-			continue
-		}
-		anchorID := matchItemByLineUUID(items, bp.AnchorUUID)
-		if anchorID == "" && bp.AnchorUUID != "" {
-			anchorID = proto.ItemID(string(bp.AnchorUUID) + "#0")
-		}
-		supersededID := matchItemByLineUUID(items, bp.SupersededUUID)
-		gid := proto.BranchGroupID("bg_node_" + string(cmp.Or(bp.AnchorUUID, bp.RootUUID)))
-		for _, existingGID := range groupOrder {
-			list := groups[existingGID]
-			if len(list) == 0 {
-				continue
-			}
-			last := list[len(list)-1].branch
-			if (supersededID != "" && last.SupersededByItemID == supersededID) ||
-				(supersededID == "" && last.AnchorItemID == anchorID && last.SupersededByItemID == "") {
-				gid = existingGID
-				break
-			}
-		}
-		if _, seen := groups[gid]; !seen {
-			groupOrder = append(groupOrder, gid)
-		}
-		entry := branchOverlayEntry{
-			branch: db.ConversationBranch{
-				ID:                 proto.BranchID(nodeBranchPrefix + string(bp.RootUUID)),
-				GroupID:            gid,
-				MachineID:          wireids.MachineID(machine),
-				SessionID:          wireids.SessionID(hp.SessionID),
-				AnchorItemID:       anchorID,
-				ReplacedItemID:     bp.ReplacedItemID,
-				SupersededByItemID: supersededID,
-				VersionIndex:       len(groups[gid]) + 1,
-				Kind:               proto.BranchKindRewind,
-				Preview:            bp.Preview,
-				ItemCount:          bp.ItemCount,
-				CreatedAt:          bp.CreatedAt,
-			},
-			source: proto.BranchSourceNode,
-		}
-		groups[gid] = append(groups[gid], entry)
-	}
+	merged := mergeConversationBranchGroups(machine, hp.SessionID, items, hubBranches, nodePoints, logicalSegID)
 
 	itemIdxByID := make(map[proto.ItemID]int, len(items))
 	for i, it := range items {
@@ -670,22 +632,15 @@ func (s *Service) overlayConversationBranches(ctx context.Context, machine strin
 
 	changed := false
 	var tailBranches []proto.BranchSummary
-	for _, gid := range groupOrder {
-		entries := groups[gid]
+	for _, g := range merged {
+		entries := g.entries
 		if len(entries) == 0 {
 			continue
 		}
-		slices.SortFunc(entries, func(a, b branchOverlayEntry) int {
-			return cmp.Or(
-				cmp.Compare(a.branch.VersionIndex, b.branch.VersionIndex),
-				a.branch.CreatedAt.Compare(b.branch.CreatedAt),
-				cmp.Compare(a.branch.ID, b.branch.ID),
-			)
-		})
 		latest := entries[len(entries)-1].branch
 		if latest.SupersededByItemID != "" {
 			if idx, ok := itemIdxByID[latest.SupersededByItemID]; ok {
-				items[idx].BranchGroup = buildBranchGroup(gid, entries, items[idx])
+				items[idx].BranchGroup = buildBranchGroup(g.groupID, entries, items[idx])
 				changed = true
 			}
 			continue
@@ -697,7 +652,7 @@ func (s *Service) overlayConversationBranches(ctx context.Context, machine strin
 				}
 				tailBranches = append(tailBranches, proto.BranchSummary{
 					BranchID:     e.branch.ID,
-					GroupID:      gid,
+					GroupID:      g.groupID,
 					AnchorItemID: e.branch.AnchorItemID,
 					Kind:         e.branch.Kind,
 					Preview:      e.branch.Preview,
@@ -758,6 +713,159 @@ func buildBranchGroup(gid proto.BranchGroupID, entries []branchOverlayEntry, act
 	}
 }
 
+// itemLineKey strips a trailing "#<block>" suffix from an item ID while preserving
+// any "segment:<seg>:" prefix so line-level deduplication stays scoped to its segment.
+func itemLineKey(id proto.ItemID) string {
+	s := string(id)
+	if i := strings.LastIndexByte(s, '#'); i > 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// itemEntryUUID returns the underlying transcript entry UUID for an item ID,
+// stripping both any "segment:<seg>:" prefix and any trailing "#<block>" suffix.
+func itemEntryUUID(id proto.ItemID) string {
+	raw := string(id)
+	if _, inner, ok := proto.ParseSegmentItemID(raw); ok && inner != "" {
+		raw = inner
+	}
+	if i := strings.LastIndexByte(raw, '#'); i > 0 {
+		return raw[:i]
+	}
+	return raw
+}
+
+func nodeBranchLineKey(bp proto.BranchPoint, logicalSegID string) string {
+	if key := itemLineKey(bp.ReplacedItemID); key != "" {
+		return key
+	}
+	if bp.RootUUID == "" {
+		return ""
+	}
+	if logicalSegID != "" {
+		return proto.SegmentItemID(logicalSegID, string(bp.RootUUID))
+	}
+	return string(bp.RootUUID)
+}
+
+// mergeConversationBranchGroups combines committed Hub branch snapshots with Node Claude JSONL
+// siblings (e.g. manual terminal /rewind), deduplicating by transcript entry UUID so Hub snapshots
+// win even when the user text block sits at a non-#0 index (such as #1 after <persona-context>).
+// Both session.items overlay and GET /branches/node:<root_uuid> share this grouping and ordering
+// so GroupID, AnchorItemID, SupersededByItemID, and VersionIndex always agree.
+func mergeConversationBranchGroups(
+	machine, sid string,
+	items []proto.Item,
+	hubBranches []db.ConversationBranch,
+	nodePoints []proto.BranchPoint,
+	logicalSegID string,
+) []mergedBranchGroup {
+	groups := map[proto.BranchGroupID][]branchOverlayEntry{}
+	var groupOrder []proto.BranchGroupID
+	hubReplacedLines := map[string]bool{}
+	for _, b := range hubBranches {
+		if _, seen := groups[b.GroupID]; !seen {
+			groupOrder = append(groupOrder, b.GroupID)
+		}
+		groups[b.GroupID] = append(groups[b.GroupID], branchOverlayEntry{branch: b, source: proto.BranchSourceHub})
+		if key := itemLineKey(b.ReplacedItemID); key != "" {
+			hubReplacedLines[key] = true
+		}
+	}
+
+	for _, bp := range nodePoints {
+		if bp.RootUUID == "" {
+			continue
+		}
+		nodeLineKey := nodeBranchLineKey(bp, logicalSegID)
+		if hubReplacedLines[nodeLineKey] {
+			continue
+		}
+		anchorID := matchAnchorItemByLineUUID(items, bp.AnchorUUID, logicalSegID)
+		anchorMatchedInItems := anchorID != ""
+		if anchorID == "" && bp.AnchorUUID != "" {
+			rawAnchor := string(bp.AnchorUUID) + "#0"
+			if logicalSegID != "" {
+				anchorID = proto.ItemID(proto.SegmentItemID(logicalSegID, rawAnchor))
+			} else {
+				anchorID = proto.ItemID(rawAnchor)
+			}
+		}
+		supersededID := matchUserItemByLineUUID(items, bp.SupersededUUID, logicalSegID)
+		gid := proto.BranchGroupID("bg_node_" + string(cmp.Or(bp.AnchorUUID, bp.RootUUID)))
+		for _, existingGID := range groupOrder {
+			list := groups[existingGID]
+			if len(list) == 0 {
+				continue
+			}
+			last := list[len(list)-1].branch
+			sameSuperseded := supersededID != "" && last.SupersededByItemID == supersededID
+			chainedReplacement := last.SupersededByItemID != "" && itemLineKey(last.SupersededByItemID) == nodeLineKey
+			sameUnboundAnchor := supersededID == "" && last.SupersededByItemID == "" &&
+				(last.AnchorItemID == anchorID ||
+					(anchorID != "" && last.AnchorItemID != "" && itemLineKey(last.AnchorItemID) == itemLineKey(anchorID)))
+			if sameSuperseded || chainedReplacement || sameUnboundAnchor {
+				gid = existingGID
+				if !anchorMatchedInItems && last.AnchorItemID != "" {
+					anchorID = last.AnchorItemID
+				}
+				break
+			}
+		}
+		if _, seen := groups[gid]; !seen {
+			groupOrder = append(groupOrder, gid)
+		}
+		replacedID := bp.ReplacedItemID
+		if replacedID == "" {
+			rawReplaced := string(bp.RootUUID) + "#0"
+			if logicalSegID != "" {
+				replacedID = proto.ItemID(proto.SegmentItemID(logicalSegID, rawReplaced))
+			} else {
+				replacedID = proto.ItemID(rawReplaced)
+			}
+		}
+		entry := branchOverlayEntry{
+			branch: db.ConversationBranch{
+				ID:                 proto.BranchID(nodeBranchPrefix + string(bp.RootUUID)),
+				GroupID:            gid,
+				MachineID:          wireids.MachineID(machine),
+				SessionID:          wireids.SessionID(sid),
+				AnchorItemID:       anchorID,
+				ReplacedItemID:     replacedID,
+				SupersededByItemID: supersededID,
+				VersionIndex:       len(groups[gid]) + 1,
+				Kind:               proto.BranchKindRewind,
+				Preview:            bp.Preview,
+				ItemCount:          bp.ItemCount,
+				CreatedAt:          bp.CreatedAt,
+			},
+			source: proto.BranchSourceNode,
+		}
+		groups[gid] = append(groups[gid], entry)
+	}
+
+	out := make([]mergedBranchGroup, 0, len(groupOrder))
+	for _, gid := range groupOrder {
+		entries := groups[gid]
+		if len(entries) == 0 {
+			continue
+		}
+		slices.SortFunc(entries, func(a, b branchOverlayEntry) int {
+			return cmp.Or(
+				cmp.Compare(a.branch.VersionIndex, b.branch.VersionIndex),
+				a.branch.CreatedAt.Compare(b.branch.CreatedAt),
+				cmp.Compare(a.branch.ID, b.branch.ID),
+			)
+		})
+		for i := range entries {
+			entries[i].branch.VersionIndex = i + 1
+		}
+		out = append(out, mergedBranchGroup{groupID: gid, entries: entries})
+	}
+	return out
+}
+
 func findReplacementUserItem(items []proto.Item, anchorID, replacedID proto.ItemID) proto.ItemID {
 	start := 0
 	if anchorID != "" {
@@ -773,15 +881,25 @@ func findReplacementUserItem(items []proto.Item, anchorID, replacedID proto.Item
 		}
 		start = found + 1
 	}
+	replacedLine := itemLineKey(replacedID)
 	for i := start; i < len(items); i++ {
 		if !isRewindSnapshotUserItem(items[i]) {
 			continue
 		}
 		id := proto.ItemID(items[i].ID)
-		if id != "" && id != replacedID {
+		if id == "" || id == replacedID || (replacedLine != "" && itemLineKey(id) == replacedLine) {
+			return ""
+		}
+		if strings.TrimSpace(transcript.StripInjected(items[i].Text)) != "" {
 			return id
 		}
-		return ""
+		lineKey := itemLineKey(id)
+		for j := i + 1; j < len(items) && itemLineKey(proto.ItemID(items[j].ID)) == lineKey; j++ {
+			if isRewindSnapshotUserItem(items[j]) && strings.TrimSpace(transcript.StripInjected(items[j].Text)) != "" {
+				return proto.ItemID(items[j].ID)
+			}
+		}
+		return id
 	}
 	return ""
 }
@@ -809,18 +927,124 @@ func anchorMatchesActiveTail(items []proto.Item, anchorID proto.ItemID) bool {
 	return true
 }
 
-func matchItemByLineUUID(items []proto.Item, lineUUID proto.LineUUID) proto.ItemID {
-	if lineUUID == "" {
-		return ""
+func itemMatchesLineUUID(id string, lineUUID proto.LineUUID, logicalSegID string) (matched bool, segMatch bool) {
+	if id == "" || lineUUID == "" {
+		return false, false
 	}
 	prefix := string(lineUUID) + "#"
+	if seg, raw, prefixed := proto.ParseSegmentItemID(id); prefixed {
+		if strings.HasPrefix(raw, prefix) {
+			return true, logicalSegID != "" && seg == logicalSegID
+		}
+		return false, false
+	}
+	if strings.HasPrefix(id, prefix) {
+		return true, logicalSegID == ""
+	}
+	return false, false
+}
+
+// matchAnchorItemByLineUUID returns the last item belonging to lineUUID so multi-block anchor turns
+// (for example thinking #0 followed by text #1) keep the entire anchor turn in the branch prefix.
+func matchAnchorItemByLineUUID(items []proto.Item, lineUUID proto.LineUUID, logicalSegID string) proto.ItemID {
+	var best, fallback proto.ItemID
 	for _, it := range items {
-		if strings.HasPrefix(it.ID, prefix) {
-			return proto.ItemID(it.ID)
+		matched, segMatch := itemMatchesLineUUID(it.ID, lineUUID, logicalSegID)
+		if !matched {
+			continue
 		}
-		if _, raw, prefixed := proto.ParseSegmentItemID(it.ID); prefixed && strings.HasPrefix(raw, prefix) {
-			return proto.ItemID(it.ID)
+		if segMatch {
+			best = proto.ItemID(it.ID)
+		} else {
+			fallback = proto.ItemID(it.ID)
 		}
+	}
+	if best != "" {
+		return best
+	}
+	return fallback
+}
+
+// matchUserItemByLineUUID resolves the primary editable user text item belonging to lineUUID,
+// preferring visible user text blocks over leading context-only or image blocks on the same line.
+func matchUserItemByLineUUID(items []proto.Item, lineUUID proto.LineUUID, logicalSegID string) proto.ItemID {
+	var bestVisible, bestUser, bestAny proto.ItemID
+	var fbVisible, fbUser, fbAny proto.ItemID
+	for _, it := range items {
+		matched, segMatch := itemMatchesLineUUID(it.ID, lineUUID, logicalSegID)
+		if !matched {
+			continue
+		}
+		id := proto.ItemID(it.ID)
+		isUser := isRewindSnapshotUserItem(it)
+		isVisible := isUser && strings.TrimSpace(transcript.StripInjected(it.Text)) != ""
+		if segMatch {
+			if bestAny == "" {
+				bestAny = id
+			}
+			if isUser && bestUser == "" {
+				bestUser = id
+			}
+			if isVisible && bestVisible == "" {
+				bestVisible = id
+			}
+		} else {
+			if fbAny == "" {
+				fbAny = id
+			}
+			if isUser && fbUser == "" {
+				fbUser = id
+			}
+			if isVisible && fbVisible == "" {
+				fbVisible = id
+			}
+		}
+	}
+	return cmp.Or(bestVisible, bestUser, bestAny, fbVisible, fbUser, fbAny)
+}
+
+func primaryBranchItemID(items []proto.Item, rootUUID string, fallback proto.ItemID) proto.ItemID {
+	var userVisible, userAny, rootAny proto.ItemID
+	fallbackPresent := false
+	for _, it := range items {
+		if it.ID == "" {
+			continue
+		}
+		id := proto.ItemID(it.ID)
+		if fallback != "" && id == fallback {
+			fallbackPresent = true
+		}
+		if rootUUID != "" && itemEntryUUID(id) == rootUUID {
+			if rootAny == "" {
+				rootAny = id
+			}
+			if isRewindSnapshotUserItem(it) {
+				if userAny == "" {
+					userAny = id
+				}
+				if userVisible == "" && strings.TrimSpace(transcript.StripInjected(it.Text)) != "" {
+					userVisible = id
+				}
+			}
+		}
+	}
+	if userVisible != "" {
+		return userVisible
+	}
+	if userAny != "" {
+		return userAny
+	}
+	if fallbackPresent {
+		return fallback
+	}
+	if rootAny != "" {
+		return rootAny
+	}
+	if fallback != "" {
+		return fallback
+	}
+	if len(items) > 0 {
+		return proto.ItemID(items[0].ID)
 	}
 	return ""
 }
@@ -838,7 +1062,7 @@ func hasRewindHistorySuffix(history string) bool {
 	return true
 }
 
-func (s *Service) fetchNodeBranchPoints(ctx context.Context, machine, sid string) []proto.BranchPoint {
+func (s *Service) fetchNodeBranchPoints(ctx context.Context, machine, sid string) ([]proto.BranchPoint, string) {
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	targetMachine, targetSID := machine, sid
@@ -847,7 +1071,7 @@ func (s *Service) fetchNodeBranchPoints(ctx context.Context, machine, sid string
 		if c, err := s.physicalLogicalConversation(cctx, st, machine, sid); err == nil && c != nil {
 			active, ok := c.Active()
 			if !ok {
-				return nil
+				return nil, ""
 			}
 			targetMachine, targetSID = active.MachineID, active.SessionID
 			if active.Ordinal > 1 {
@@ -857,7 +1081,7 @@ func (s *Service) fetchNodeBranchPoints(ctx context.Context, machine, sid string
 	}
 	params, err := json.Marshal(map[string]any{"session_id": targetSID})
 	if err != nil {
-		return nil
+		return nil, logicalSegID
 	}
 	var raw json.RawMessage
 	if logicalSegID != "" || targetMachine != machine || targetSID != sid {
@@ -868,22 +1092,24 @@ func (s *Service) fetchNodeBranchPoints(ctx context.Context, machine, sid string
 		raw, err = s.hub.DeviceCall(cctx, DeviceCall{Device: targetMachine, Method: assistantwire.DeviceSessionBranches, Params: params})
 	}
 	if err != nil || len(raw) == 0 {
-		return nil
+		return nil, logicalSegID
 	}
 	var res struct {
 		Branches []proto.BranchPoint `json:"branches"`
 	}
 	if json.Unmarshal(raw, &res) != nil {
-		return nil
+		return nil, logicalSegID
 	}
 	if logicalSegID != "" {
 		for i := range res.Branches {
-			if res.Branches[i].ReplacedItemID != "" {
-				res.Branches[i].ReplacedItemID = proto.ItemID(proto.SegmentItemID(logicalSegID, string(res.Branches[i].ReplacedItemID)))
+			if rawID := string(res.Branches[i].ReplacedItemID); rawID != "" {
+				if _, _, prefixed := proto.ParseSegmentItemID(rawID); !prefixed {
+					res.Branches[i].ReplacedItemID = proto.ItemID(proto.SegmentItemID(logicalSegID, rawID))
+				}
 			}
 		}
 	}
-	return res.Branches
+	return res.Branches, logicalSegID
 }
 
 // fallbackArchivedBranchItem serves session.item from conversation_branch_items when the requested item
@@ -1091,6 +1317,76 @@ func (s *Service) overlayNestedBranchGroups(items []proto.Item, all []db.Convers
 	}
 }
 
+func (s *Service) readActiveItemsForBranchMeta(ctx context.Context, machine, sid string, logicalConv *db.LogicalConversation, wantUUIDs map[proto.LineUUID]bool, logicalSegID string) []proto.Item {
+	if len(wantUUIDs) == 0 {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	snapCtx := withLiveHistoryRead(context.WithValue(cctx, branchSnapshotReadKey{}, true))
+	var combined []proto.Item
+	beforeSeq := 0
+	for pageNum := 0; pageNum < branchSnapshotMaxPages; pageNum++ {
+		rawParams, err := json.Marshal(branchItemsPageParams{
+			SessionID:  wireids.SessionID(sid),
+			Limit:      branchSnapshotPageLimit,
+			FoldWork:   false,
+			LazyImages: true,
+			BeforeSeq:  beforeSeq,
+		})
+		if err != nil {
+			return combined
+		}
+		var pageData json.RawMessage
+		if logicalConv != nil {
+			st, ok := s.store().(logicalConversationStore)
+			if !ok {
+				return combined
+			}
+			pageData, err = s.logicalHistoryCall(snapCtx, st, logicalConv, DeviceSessionItems, rawParams)
+		} else if d := s.physicalDevices(); d != nil {
+			pageData, err = d.CallNode(snapCtx, machine, DeviceSessionItems, rawParams)
+		} else if s.hub != nil {
+			pageData, err = s.hub.DeviceCall(snapCtx, DeviceCall{Device: machine, Method: DeviceSessionItems, Params: rawParams})
+		} else {
+			return combined
+		}
+		if err != nil {
+			return combined
+		}
+		var page historyPage
+		if json.Unmarshal(pageData, &page) != nil {
+			return combined
+		}
+		if len(page.Items) > 0 {
+			combined = append(slices.Clone(page.Items), combined...)
+		}
+		allFound := true
+		for u := range wantUUIDs {
+			if matchAnchorItemByLineUUID(combined, u, logicalSegID) == "" {
+				allFound = false
+				break
+			}
+		}
+		if allFound {
+			return combined
+		}
+		hasMore := page.HasMore != nil && *page.HasMore
+		if !hasMore || len(page.Items) == 0 {
+			break
+		}
+		firstSeq := page.Items[0].Seq
+		if page.FromSeq != nil && *page.FromSeq > 0 {
+			firstSeq = *page.FromSeq
+		}
+		if firstSeq <= 1 || (beforeSeq > 0 && firstSeq >= beforeSeq) {
+			break
+		}
+		beforeSeq = firstSeq
+	}
+	return combined
+}
+
 func (s *Service) serveNodeBranchSubtree(w http.ResponseWriter, ctx context.Context, mid, sid string, branchID proto.BranchID, rootUUID string, foldWork, lazyImages bool) {
 	if rootUUID == "" {
 		apierr.Write(w, http.StatusBadRequest, errors.New("branch root_uuid is required"))
@@ -1098,6 +1394,7 @@ func (s *Service) serveNodeBranchSubtree(w http.ResponseWriter, ctx context.Cont
 	}
 	targetMachine, targetSID := mid, sid
 	var logicalSeg *db.LogicalConversation
+	var logicalSegID string
 	if st, ok := s.store().(logicalConversationStore); ok {
 		if c, err := s.physicalLogicalConversation(ctx, st, mid, sid); err == nil && c != nil {
 			active, ok := c.Active()
@@ -1107,6 +1404,9 @@ func (s *Service) serveNodeBranchSubtree(w http.ResponseWriter, ctx context.Cont
 			}
 			targetMachine, targetSID = active.MachineID, active.SessionID
 			logicalSeg = c
+			if active.Ordinal > 1 {
+				logicalSegID = active.ID
+			}
 		}
 	}
 	params, err := json.Marshal(map[string]any{
@@ -1143,28 +1443,120 @@ func (s *Service) serveNodeBranchSubtree(w http.ResponseWriter, ctx context.Cont
 		return
 	}
 	items := res.Items
+	if logicalSegID != "" {
+		for i := range items {
+			if items[i].ID != "" {
+				if _, _, prefixed := proto.ParseSegmentItemID(items[i].ID); !prefixed {
+					items[i].ID = proto.SegmentItemID(logicalSegID, items[i].ID)
+				}
+			}
+		}
+	}
 	if lazyImages {
 		items = proto.WithoutImageData(items)
 	}
 	if items == nil {
 		items = []proto.Item{}
 	}
-	var replacedID proto.ItemID
-	if len(items) > 0 {
-		replacedID = proto.ItemID(items[0].ID)
+
+	groupID := proto.BranchGroupID("bg_node_" + rootUUID)
+	var anchorID, supersededID, bpReplacedID proto.ItemID
+	versionIndex := 1
+	var createdAt time.Time
+
+	hubBranches, err := s.listCommittedBranches(ctx, mid, sid)
+	if err != nil {
+		s.logf("list conversation branches for node subtree %s/%s: %v", mid, short(sid), err)
+		hubBranches = nil
 	}
+	nodePoints, nodeSegID := s.fetchNodeBranchPoints(ctx, mid, sid)
+	segID := cmp.Or(logicalSegID, nodeSegID)
+	wantUUIDs := map[proto.LineUUID]bool{}
+	for _, bp := range nodePoints {
+		if bp.AnchorUUID != "" {
+			wantUUIDs[bp.AnchorUUID] = true
+		}
+		if bp.SupersededUUID != "" {
+			wantUUIDs[bp.SupersededUUID] = true
+		}
+	}
+	activeItems := s.readActiveItemsForBranchMeta(ctx, mid, sid, logicalSeg, wantUUIDs, segID)
+	// Resolve unbound committed Hub branches in memory against activeItems so grouping matches session.items.
+	if len(activeItems) > 0 && len(hubBranches) > 0 {
+		boundGroups := map[proto.BranchGroupID]proto.ItemID{}
+		for i := range hubBranches {
+			if hubBranches[i].SupersededByItemID != "" {
+				continue
+			}
+			if existing, ok := boundGroups[hubBranches[i].GroupID]; ok {
+				hubBranches[i].SupersededByItemID = existing
+				continue
+			}
+			if repl := findReplacementUserItem(activeItems, hubBranches[i].AnchorItemID, hubBranches[i].ReplacedItemID); repl != "" {
+				hubBranches[i].SupersededByItemID = repl
+				boundGroups[hubBranches[i].GroupID] = repl
+			}
+		}
+	}
+	merged := mergeConversationBranchGroups(mid, sid, activeItems, hubBranches, nodePoints, segID)
+	targetLineKey := rootUUID
+	if segID != "" {
+		targetLineKey = proto.SegmentItemID(segID, rootUUID)
+	}
+	matched := false
+	for _, g := range merged {
+		for _, e := range g.entries {
+			if e.branch.ID == branchID {
+				groupID = g.groupID
+				anchorID = cmp.Or(e.branch.AnchorItemID, g.entries[0].branch.AnchorItemID)
+				supersededID = cmp.Or(e.branch.SupersededByItemID, g.entries[len(g.entries)-1].branch.SupersededByItemID)
+				bpReplacedID = e.branch.ReplacedItemID
+				versionIndex = e.branch.VersionIndex
+				createdAt = e.branch.CreatedAt
+				matched = true
+				break
+			}
+		}
+		if matched {
+			break
+		}
+	}
+	if !matched {
+		for _, g := range merged {
+			for _, e := range g.entries {
+				if itemLineKey(e.branch.ReplacedItemID) == targetLineKey {
+					groupID = g.groupID
+					anchorID = cmp.Or(e.branch.AnchorItemID, g.entries[0].branch.AnchorItemID)
+					supersededID = cmp.Or(e.branch.SupersededByItemID, g.entries[len(g.entries)-1].branch.SupersededByItemID)
+					bpReplacedID = e.branch.ReplacedItemID
+					versionIndex = e.branch.VersionIndex
+					createdAt = e.branch.CreatedAt
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+	}
+
+	replacedID := primaryBranchItemID(items, rootUUID, bpReplacedID)
 	apierr.WriteJSON(w, assistantwire.ConversationBranchResponse{
-		BranchID:       branchID,
-		GroupID:        proto.BranchGroupID("bg_node_" + rootUUID),
-		ReplacedItemID: replacedID,
-		VersionIndex:   1,
-		Kind:           proto.BranchKindRewind,
-		Source:         proto.BranchSourceNode,
-		ReadOnly:       true,
-		Partial:        res.Partial,
-		ItemCount:      len(items),
-		Items:          items,
-		Feed:           []FeedItem{},
+		BranchID:           branchID,
+		GroupID:            groupID,
+		AnchorItemID:       anchorID,
+		ReplacedItemID:     replacedID,
+		SupersededByItemID: supersededID,
+		VersionIndex:       versionIndex,
+		Kind:               proto.BranchKindRewind,
+		Source:             proto.BranchSourceNode,
+		ReadOnly:           true,
+		Partial:            res.Partial,
+		ItemCount:          len(items),
+		CreatedAt:          createdAt,
+		Items:              items,
+		Feed:               []FeedItem{},
 	})
 }
 
