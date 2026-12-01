@@ -1191,10 +1191,10 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	return res, round, nil
 }
 
-// relayDeliveryText is what a relayed message says in the conversation: a notice, a supervision message and an answer
-// are their own text; a message from another conversation says where it comes from.
+// relayDeliveryText sends cards, notices, supervision messages and answers as written.
+// A message from another conversation says where it comes from.
 func relayDeliveryText(msg relayMsg) string {
-	if msg.CardRetried || msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == prFollowupTool ||
+	if msg.CardRetried || msg.standalonePermission() || msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == prFollowupTool ||
 		msg.Tool == chatReplyTool || msg.Tool == relayRefusedTool || msg.Tool == extensionEventTool {
 		return msg.Text
 	}

@@ -146,6 +146,85 @@ func TestScheduledTodoUnknownEvidenceDoesNotCount(t *testing.T) {
 	}
 }
 
+func TestScheduledTodoNewAgentAdvancesWithUnreadableHistory(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.setSessions("box")
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	todo := Todo{ID: "backfill", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"},
+		Agents: []TodoAgent{{MachineID: "box", SessionID: "historical"}}}
+	putTodo(s, todo)
+	f.answerNode(DeviceSessionItems, func(machine string, _ json.RawMessage) (any, error) {
+		switch machine {
+		case "box":
+			return nil, errors.New("unreachable")
+		case "other-box":
+			return map[string]any{"items": []proto.Item{{Kind: proto.KindText, Role: "assistant", Text: "Produced a new backfill artifact."}}}, nil
+		default:
+			return map[string]any{"items": []proto.Item{}}, nil
+		}
+	})
+	task := todoProgressTask(todo.ID)
+	setTasks(s, task)
+	assessTodoBaseline(t, s, task.ID)
+	_, unchanged := assessTodoRun(t, s, task.ID, nil)
+	if unchanged.State != "unknown" || unchanged.NoProgress != 0 {
+		t.Fatalf("unreadable history without new evidence: %+v", unchanged)
+	}
+	previous, _ := taskByID(s, task.ID)
+	run, result := assessTodoRun(t, s, task.ID, func() {
+		f.setSessions("other-box", proto.Session{MachineID: "other-box", SessionID: "replacement", Status: proto.StatusIdle})
+		todo.Agents = append(todo.Agents, TodoAgent{MachineID: "other-box", SessionID: "replacement"})
+		putTodo(s, todo)
+	})
+	after, _ := s.scheduledTodoSnapshot(t.Context(), task, run)
+	if !after.Unknown || len(after.Answers) != 1 {
+		t.Fatalf("expected a new answer alongside unreadable history: %+v", after)
+	}
+	if result.State != "progress" || result.NoProgress != 0 {
+		t.Fatalf("the new Agent's answer did not count as progress: %+v", result)
+	}
+	if !scheduledTodoAdvanced(previous.TodoProgress.Snapshot, after) {
+		t.Fatal("the unreadable Agent masked progress from the new Agent")
+	}
+}
+
+func TestScheduledTodoAdvancedWithIncompleteBaseline(t *testing.T) {
+	store := &memStore{}
+	store.failKey(originsKey, errors.New("conversation origins unavailable"))
+	s := New(Options{Hub: newFakeHub(), Store: func() Store { return store }, Logf: testLogf(t)})
+	worker := TodoAgent{MachineID: "box", SessionID: "worker"}
+	todo := Todo{ID: "backfill", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"}, Agents: []TodoAgent{worker}}
+	putTodo(s, todo)
+	global, active := s.scheduledTodoSnapshot(t.Context(), todoProgressTask(todo.ID), ScheduleRun{})
+	key := evidenceHash([2]string{worker.MachineID, worker.SessionID})
+	if !active || !global.Unknown || !global.Unreadable[key] {
+		t.Fatalf("expected an unreadable origins baseline: %+v", global)
+	}
+
+	partial := scheduleTodoSnapshot{Unknown: true, Unreadable: map[string]bool{key: true}}
+	recovered := scheduleTodoSnapshot{Answers: map[string]string{key: "pre-existing answer"}}
+	other := scheduleTodoSnapshot{Answers: map[string]string{"another-agent": "answer"}}
+	report := scheduleTodoSnapshot{Report: "reported progress"}
+	for _, tc := range []struct {
+		name          string
+		before, after scheduleTodoSnapshot
+		advanced      bool
+	}{
+		{"recovered Agent's old answer", partial, recovered, false},
+		{"unseen Agent after origins read failure", global, other, false},
+		{"unseen Agent after legacy global failure", scheduleTodoSnapshot{Unknown: true}, other, false},
+		{"unseen Agent after retaining a readable baseline", retainTodoEvidence(scheduleTodoSnapshot{}, global), other, true},
+		{"first report with unreadable Agent", partial, report, true},
+		{"first report after origins read failure", global, report, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := scheduledTodoAdvanced(tc.before, tc.after); got != tc.advanced {
+				t.Fatalf("scheduledTodoAdvanced = %v, want %v", got, tc.advanced)
+			}
+		})
+	}
+}
+
 func TestScheduledTodoProgressAfterUnknownReadResetsKnownStreak(t *testing.T) {
 	s, f, todo := scheduledTodoFixture(t)
 	todo.Agents = []TodoAgent{{MachineID: "box", SessionID: "worker"}}

@@ -27,8 +27,7 @@ type cardWake struct {
 }
 
 func (m relayMsg) watchesCardWake() bool {
-	return m.Tool == askAnswerTool && m.Owner ||
-		m.standalonePermission() && (m.Tool == cardAgentPermission || m.Tool == cardAgentQuestion || m.Tool == cardAskUser)
+	return m.Tool == askAnswerTool && m.Owner || m.standalonePermission()
 }
 
 // cardWakesForRelay also takes the exact cards included in a supervision
@@ -61,7 +60,7 @@ func (s *Service) cardWakesForRelay(to, delivery string, msg relayMsg) map[strin
 			if p.ix.Kind == proto.IxPermission {
 				src = cardAgentPermission
 			}
-			cardMsg := routedCardRelay(p.ix, src, p.route.held, true)
+			cardMsg := routedCardRelay(p.ix, src, p.route.held, prompts.RoutedCard{Supervisory: true})
 			wakes[delivery+"-"+card.ID] = cardWake{Delivery: delivery, To: to, Msg: cardMsg}
 		}
 	}

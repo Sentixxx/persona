@@ -3,12 +3,12 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -167,7 +167,8 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	// Agent's, it becomes answerable in the app once its reviewer has let the hold pass, never parked until it
 	// expires (#18719).
 	ownPermission := cfg.supervisorConversation(ix.SessionID) && src == cardAgentPermission && ix.Kind == proto.IxPermission
-	if ownPermission || standalone && src == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) && !unattended {
+	if ownPermission || src == cardConfirmOutbound ||
+		standalone && src == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) && !unattended {
 		remaining := ix.ExpiresAt.Sub(now)
 		if remaining <= 2*superviseTick {
 			p.ix.Delegating = false
@@ -192,7 +193,11 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	s.fleet.mu.Unlock()
 	s.show(shown)
 
-	msg := routedCardRelay(ix, src, now, false)
+	data := prompts.RoutedCard{Language: string(s.lang(ctx))}
+	if src == cardConfirmOutbound {
+		data.Target = s.outboundCardTarget(ctx, ix, cfg.Main)
+	}
+	msg := routedCardRelay(ix, src, now, data)
 	if _, err := s.queueRelayDurable(to, msg); err == nil {
 		s.drainAfter(home, to, 0)
 		s.publish(ctx)
@@ -209,36 +214,50 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	return true
 }
 
-func routedCardRelay(ix proto.Interaction, src string, now time.Time, supervisory bool) relayMsg {
-	var b strings.Builder
-	if supervisory {
-		fmt.Fprintf(&b, "Card (%s) routed to you for a decision.\n", src)
-	} else {
-		fmt.Fprintf(&b, "Non-owner card (%s) routed to you instead of pushing to the user.\n", src)
+// outboundCardTarget reads the bound address and open to-do metadata for an internal review.
+func (s *Service) outboundCardTarget(ctx context.Context, ix proto.Interaction, main string) prompts.OutboundCardTarget {
+	var address struct {
+		Machine   string `json:"machine"`
+		SessionID string `json:"session_id"`
 	}
-	fmt.Fprintf(&b, "interaction_id=%s kind=%s", ix.ID, ix.Kind)
-	if ix.MachineID != "" {
-		fmt.Fprintf(&b, " machine=%s", ix.MachineID)
+	if err := json.Unmarshal(ix.ToolInput, &address); err != nil || address.Machine == "" || address.SessionID == "" {
+		return prompts.OutboundCardTarget{}
 	}
-	if ix.SessionID != "" {
-		fmt.Fprintf(&b, " session_id=%s", ix.SessionID)
+	target := prompts.OutboundCardTarget{Machine: address.Machine, SessionID: address.SessionID}
+	todo, open := s.openTodoOfAgent(s.canonical(address.Machine), address.SessionID)
+	if !open {
+		return target
 	}
-	if ix.ToolName != "" {
-		fmt.Fprintf(&b, " tool=%s", ix.ToolName)
+	if space, known := s.selfSpace(ctx, todo.Origin); !known || s.trackPolicy(ctx, space).ConfirmOutbound {
+		return target
 	}
-	if ask := clip(oneLine(noticeAsk(ix)), 300); ask != "" {
-		fmt.Fprintf(&b, "\n%s", ask)
-	}
-	return relayMsg{
+	supervisor := supervisorOf(todo)
+	target.TodoID = todo.ID
+	target.CallerOwnsOrSupervises = ix.SessionID != "" && (todo.Origin == ix.SessionID || supervisor == ix.SessionID)
+	target.MainOwnsOrSupervises = main != "" && (todo.Origin == main || supervisor == main)
+	return target
+}
+
+func routedCardRelay(ix proto.Interaction, src string, now time.Time, data prompts.RoutedCard) relayMsg {
+	msg := relayMsg{
 		From:       src,
 		FromTitle:  cmp.Or(ix.SessionTitle, ix.ToolName, src),
 		Tool:       src,
-		Text:       b.String(),
 		At:         now.UTC(),
 		Internal:   true,
 		Card:       ix.ID,
-		CardRouted: supervisory,
+		CardRouted: data.Supervisory,
 	}
+	data.Source, data.Kind, data.Tool = src, ix.Kind, ix.ToolName
+	data.InteractionID, data.Machine, data.SessionID = ix.ID, ix.MachineID, ix.SessionID
+	data.ConfirmOutbound = src == cardConfirmOutbound
+	if !data.ConfirmOutbound {
+		data.Ask = clip(oneLine(noticeAsk(ix)), 300)
+	}
+	data.Answer = !data.Supervisory && msg.standalonePermission()
+	data.Approval = ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan
+	msg.Text = prompts.RenderRoutedCard(data)
+	return msg
 }
 
 var errStandalonePermissionStale = errors.New("the main conversation no longer holds this permission")

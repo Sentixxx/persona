@@ -1,0 +1,26 @@
+この内部カード（confirm_outbound）を審査してください。
+interaction_id=ix_outbound kind=permission machine=server session_id=side-chat tool=agent_send
+発信元の会話に、担当する対象Agentへ作業を委任する権限があるか確認してください。プライバシー保護のため、メッセージ本文は伏せられています。
+対象Agent machine="node" session_id="owned-agent"
+進行中のTo-do todo_id="todo_example" caller_owns_or_supervises=false main_owns_or_supervises=true
+
+以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。allow は承認なら true、拒否なら false です。テキストだけの返信ではカードは保留のままです。
+{"interaction_id":"ix_outbound","machine":"server","session_id":"side-chat","allow":true,"reason":"<reason>"}
+
+---
+
+この内部カード（extension_approval）を審査してください。
+interaction_id=ix_permission kind=permission machine=server tool=enkeep_rerun
+Rerun extraction
+
+以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。allow は承認なら true、拒否なら false です。テキストだけの返信ではカードは保留のままです。
+{"interaction_id":"ix_permission","machine":"server","session_id":"","allow":true,"reason":"<reason>"}
+
+---
+
+この内部カード（ask_user）を審査してください。
+interaction_id=ix_question kind=question machine=server session_id=worker tool=ask_user
+- Which branch?（选项：main）
+
+以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。answers には質問ごとに選んだ選択肢を指定してください。テキストだけの返信ではカードは保留のままです。
+{"interaction_id":"ix_question","machine":"server","session_id":"worker","answers":{"<question>":"<option>"},"reason":"<reason>"}

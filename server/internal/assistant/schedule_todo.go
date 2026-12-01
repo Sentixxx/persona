@@ -26,11 +26,12 @@ type ScheduleTodoAssessment struct {
 }
 
 type scheduleTodoSnapshot struct {
-	Answers    map[string]string `json:"answers,omitempty"`
-	Criteria   map[string]string `json:"criteria,omitempty"`
-	Report     string            `json:"report,omitempty"`
-	Unknown    bool              `json:"unknown,omitempty"`
-	Unreadable map[string]bool   `json:"unreadable,omitempty"` // Agent identities whose evidence could not be read
+	Answers       map[string]string `json:"answers,omitempty"`
+	Criteria      map[string]string `json:"criteria,omitempty"`
+	Report        string            `json:"report,omitempty"`
+	Unknown       bool              `json:"unknown,omitempty"`
+	GlobalUnknown bool              `json:"global_unknown,omitempty"`
+	Unreadable    map[string]bool   `json:"unreadable,omitempty"` // Agent identities whose evidence could not be read
 	// Calls: each Agent's distinct tool calls in its latest turn, hashed (scheduleCallKeys); At: when it was read. The
 	// next check tells new work from waits and repeats by them (scheduledTodoWork).
 	Calls map[string][]string           `json:"calls,omitempty"`
@@ -133,7 +134,7 @@ func (s *Service) scheduledTodoSnapshot(ctx context.Context, task Task, run Sche
 	// Read before the turns are: a call made while they are read is in them, or comes after this time.
 	out := scheduleTodoSnapshot{Answers: map[string]string{}, Criteria: map[string]string{}, At: time.Now().UTC()}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
-		out.Unknown = true
+		out.Unknown, out.GlobalUnknown = true, true
 		return out, true
 	}
 	t, ok := s.todoNow(task.TodoID)
@@ -154,7 +155,7 @@ func (s *Service) scheduledTodoSnapshot(ctx context.Context, task Task, run Sche
 		var read bool
 		origins, read = s.conversationOrigins()
 		if !read {
-			out.Unknown = true
+			out.Unknown, out.GlobalUnknown = true, true
 			out.Unreadable = map[string]bool{}
 			for _, a := range t.Agents {
 				out.Unreadable[evidenceHash([2]string{a.MachineID, a.SessionID})] = true
@@ -198,9 +199,10 @@ func (s *Service) scheduledTodoSnapshot(ctx context.Context, task Task, run Sche
 }
 
 func scheduledTodoAdvanced(before, after scheduleTodoSnapshot) bool {
+	globalUnknown := before.GlobalUnknown || (before.Unknown && len(before.Unreadable) == 0)
 	for agent, answer := range after.Answers {
 		old, known := before.Answers[agent]
-		if answer != "" && old != answer && (known || !before.Unknown && !before.Unreadable[agent]) {
+		if answer != "" && old != answer && (known || !globalUnknown && !before.Unreadable[agent]) {
 			return true
 		}
 	}
@@ -209,13 +211,14 @@ func scheduledTodoAdvanced(before, after scheduleTodoSnapshot) bool {
 			return true
 		}
 	}
-	return after.Report != "" && after.Report != before.Report && (before.Report != "" || !before.Unknown)
+	return after.Report != "" && after.Report != before.Report && (before.Report != "" || !globalUnknown)
 }
 
 func retainTodoEvidence(before, after scheduleTodoSnapshot) scheduleTodoSnapshot {
 	out := after
 	// A failed read must not replace a previously readable baseline with an unknown one.
 	out.Unknown = before.Unknown && after.Unknown
+	out.GlobalUnknown = before.GlobalUnknown && after.GlobalUnknown
 	if after.Unknown && len(after.Criteria) == 0 {
 		out.Criteria = maps.Clone(before.Criteria)
 	}

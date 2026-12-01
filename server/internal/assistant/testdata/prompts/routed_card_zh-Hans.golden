@@ -1,0 +1,26 @@
+请审核这张内部卡片（confirm_outbound）。
+interaction_id=ix_outbound kind=permission machine=server session_id=side-chat tool=agent_send
+请核实发起请求的对话是否已获授权向其负责的目标 Agent 委派任务。为保护隐私，消息正文不对审核方显示。
+目标 Agent machine="node" session_id="owned-agent"
+进行中的待办 todo_id="todo_example" caller_owns_or_supervises=false main_owns_or_supervises=true
+
+调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。allow 为 true 表示允许，为 false 表示拒绝。仅用文字回复会让卡片继续等待。
+{"interaction_id":"ix_outbound","machine":"server","session_id":"side-chat","allow":true,"reason":"<reason>"}
+
+---
+
+请审核这张内部卡片（extension_approval）。
+interaction_id=ix_permission kind=permission machine=server tool=enkeep_rerun
+Rerun extraction
+
+调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。allow 为 true 表示允许，为 false 表示拒绝。仅用文字回复会让卡片继续等待。
+{"interaction_id":"ix_permission","machine":"server","session_id":"","allow":true,"reason":"<reason>"}
+
+---
+
+请审核这张内部卡片（ask_user）。
+interaction_id=ix_question kind=question machine=server session_id=worker tool=ask_user
+- Which branch?（选项：main）
+
+调用 interaction_answer，使用下方卡片发起方的 machine 和 session_id，并在 reason 中简要说明理由。在 answers 中将每个问题映射到选中的选项。仅用文字回复会让卡片继续等待。
+{"interaction_id":"ix_question","machine":"server","session_id":"worker","answers":{"<question>":"<option>"},"reason":"<reason>"}
