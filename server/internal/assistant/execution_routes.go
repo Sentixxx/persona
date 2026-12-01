@@ -176,7 +176,7 @@ func (s *Service) executionRoutes() {
 		changed(w, r, err, map[string]any{})
 	}))
 	s.handle("POST /api/v1/execution/channels/{name}/adopt-extension", full(func(w http.ResponseWriter, r *http.Request) {
-		var in AdoptExtensionChannelRequest
+		var in assistantwire.AdoptExtensionChannelRequest
 		if err := decodeBody(w, r, &in, 1<<16); err != nil {
 			writeBodyErr(w, err, err)
 			return

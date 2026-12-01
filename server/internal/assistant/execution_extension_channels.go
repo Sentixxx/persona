@@ -24,24 +24,6 @@ var (
 	errExtensionChannel    = errors.New("extension channel unavailable")
 )
 
-// AdoptExtensionChannelRequest activates or adopts an extension-backed live model channel, optionally folding existing
-// managed launchers (including legacy kind=null launchers via replace_slots) and inheriting their sealed credentials.
-type AdoptExtensionChannelRequest struct {
-	ExtensionID      wireids.ExtensionID                 `json:"extension_id"`
-	ContributionID   proto.ChannelContributionID         `json:"contribution_id"`
-	Revision         *int64                              `json:"revision,omitempty"`
-	APIKey           string                              `json:"api_key,omitempty"`
-	APIKeyReference  string                              `json:"api_key_reference,omitempty"`
-	Headers          string                              `json:"headers,omitempty"`
-	Share            string                              `json:"share,omitempty"`
-	ScopeMachines    []string                            `json:"scope_machines,omitempty"`
-	Delivery         string                              `json:"delivery,omitempty"`
-	Proxy            string                              `json:"proxy,omitempty"`
-	NoProxy          string                              `json:"no_proxy,omitempty"`
-	ReplaceLaunchers []string                            `json:"replace_launchers,omitempty"`
-	ReplaceSlots     map[string]proto.ChannelReplaceSlot `json:"replace_slots,omitempty"`
-}
-
 func (s *Service) listExtensionModelChannels(ctx context.Context, params assistantwire.PluginsModelChannelsParams) (assistantwire.PluginsModelChannelsResult, error) {
 	var res assistantwire.PluginsModelChannelsResult
 	if err := s.appCall(ctx, AppPlugins, assistantwire.PluginsModelChannels, params, &res); err != nil {
@@ -297,7 +279,7 @@ func (s *Service) persistChannelCatalogMetadata(ctx context.Context, catalog []s
 }
 
 // adoptExtensionChannel activates or adopts an extension-backed live channel, optionally folding legacy launchers.
-func (s *Service) adoptExtensionChannel(ctx context.Context, name string, req AdoptExtensionChannelRequest) error {
+func (s *Service) adoptExtensionChannel(ctx context.Context, name string, req assistantwire.AdoptExtensionChannelRequest) error {
 	name = strings.TrimSpace(name)
 	extID := wireids.ExtensionID(strings.TrimSpace(req.ExtensionID.String()))
 	contribID := proto.ChannelContributionID(strings.TrimSpace(req.ContributionID.String()))
