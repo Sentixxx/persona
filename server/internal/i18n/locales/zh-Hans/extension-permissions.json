@@ -79,7 +79,7 @@
   "scope_inbox_write": "处理收件箱（标为已处理、起草和发送回复、静音）",
   "scope_agents_read": "看各台电脑上的 Agent 和对话",
   "scope_agents_attention": "Agent 提醒：知道有 Agent 在等你或做完了（只有哪台电脑、哪个会话、标题或问的什么；打不开对话）",
-  "scope_agents_control": "驱动 Agent（新建、发消息、打断、回答提问和批准）",
+  "scope_agents_control": "驱动 Agent（新建、发消息、打断、回答提问和批准），只能由你决定的卡片（付款、删除、以你的名义发送、表单和密码）除外，这些它只能拒绝",
   "scope_agents_permission_mode": "更改它自己开的对话的权限模式",
   "scope_machines_read": "看你的各台电脑（在不在线、负载）",
   "scope_machines_pair": "配对新电脑（仍需你确认后生效）",

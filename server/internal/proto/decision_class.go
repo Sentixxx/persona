@@ -17,6 +17,13 @@ const (
 	DecisionInPerson     DecisionClass = "in_person"    // 6: only the owner in person
 )
 
+// CodeOwnerOnlyCard is the 403 an extension's token gets for an answer that would allow, approve or submit a card
+// only the owner decides (#19438): a form or secret card, an owner action proposal, an extension page's own
+// confirmation, a money, irreversible or in-person decision, or an approval the assistant may not give either. The
+// body's reason says which (form_or_secret, owner_action, extension_page, decision_class, owner_approval); the card
+// stays pending, and declining or dismissing it is still allowed.
+const CodeOwnerOnlyCard = "owner_only_card"
+
 // Valid reports whether c names one of the owner's six decision classes.
 func (c DecisionClass) Valid() bool {
 	switch c {

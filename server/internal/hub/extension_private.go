@@ -113,7 +113,8 @@ func (h *Hub) hiddenFromExtensions(ix proto.Interaction) bool {
 // too when the id is not pending (answered, withdrawn or unknown), which the action routes handle with their own rules.
 // Unlike hiddenFromExtensions it does not fail closed on an unlisted session with no directory: that rule protects
 // reads and notifications, where hiding is the safe answer, but actions on such a card keep going to its manager,
-// which enforces its own scoping. The action routes answer a hidden card 404 as if it did not exist, the same answer
+// which enforces its own scoping (an extension page's confirmation, for one, takes only a decline or dismiss from an
+// extension: assistant/owner_only_cards.go). The action routes answer a hidden card 404 as if it did not exist, the same answer
 // the read routes give (#12216).
 func (h *Hub) pendingCardHiddenFromExtensions(id string) (proto.Interaction, bool) {
 	ix, pending := h.pendingInteraction(id)

@@ -303,7 +303,7 @@ func TestHubScopes(t *testing.T) {
 		m["permissions"] = map[string]any{"network": []any{"notes.example.com"}, "hub": []any{"inbox.read", "kb.read", "agents.control"}}
 	}))
 	added := Added(s, more)
-	if len(added) != 1 || added[0].Key != "hub" || added[0].Detail != "驱动 Agent（新建、发消息、打断、回答提问和批准）" {
+	if len(added) != 1 || added[0].Key != "hub" || added[0].Detail != "驱动 Agent（新建、发消息、打断、回答提问和批准），只能由你决定的卡片（付款、删除、以你的名义发送、表单和密码）除外，这些它只能拒绝" {
 		t.Fatalf("%+v", added)
 	}
 	if s.Permissions.Covers(more.Permissions) || !more.Permissions.Covers(a.Permissions) {

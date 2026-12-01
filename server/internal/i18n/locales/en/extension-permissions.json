@@ -79,7 +79,7 @@
   "scope_inbox_write": "Handle inbox items (mark done, draft and send replies, mute)",
   "scope_agents_read": "View agents and chats on your computers",
   "scope_agents_attention": "Agent alerts: know when an agent needs you or finishes (computer, session, and its title or question only; cannot open chats)",
-  "scope_agents_control": "Control agents (create, message, interrupt, answer questions, approve)",
+  "scope_agents_control": "Control agents (create, message, interrupt, answer questions, approve), except cards only you decide (payments, deletions, sending as you, forms and passwords), which it can only decline",
   "scope_agents_permission_mode": "Change the permission mode of the chats it started itself",
   "scope_machines_read": "View your computers (connectivity and load)",
   "scope_machines_pair": "Pair new computers (pending your confirmation)",

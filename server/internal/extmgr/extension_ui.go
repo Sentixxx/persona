@@ -34,6 +34,10 @@ import (
 
 const uiTimeout = 20 * time.Second
 
+// UIConfirmTool is the tool name of an extension page's own confirmation card (`confirm` on an action): a card with no
+// computer or directory, which only the owner answers (assistant/owner_only_cards.go, #19438).
+const UIConfirmTool = "extension.ui"
+
 const (
 	settingsPrefillMost    = 2 << 10
 	settingsPrefillURLMost = 32 << 10

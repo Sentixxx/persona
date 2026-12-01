@@ -77,3 +77,19 @@
 
 - Guest traffic gets its own bounded list; never share a ring with the owner's entries (#16848). A teammate's question, its refusal and its rate-limit note live in the guest's own book and its own short memory, counted and capped on their own, so a busy group cannot push the owner's dedup, thread bindings or pending cards out of their ring. The guest's reply and its chain of thought are posted through their own calls, never through the owner's progress card.
 - Call `pass()` before anything a stranger can slow down (#16848). The owner's messages and a guest's message share one intake, so the guest path releases the next message before it reads settings, parses content, checks the mention or starts a conversation. Anything that waits on the network or the store happens after that, or one slow stranger stalls the owner's chat.
+
+## Answers on the owner's behalf
+
+- A route an extension's token shares with the apps inherits the apps' authority unless the decision is checked against the
+  answerer (#19438). `POST /api/v1/interactions/{id}/resolve` cleared `answered_by` for every caller, so an extension's allow
+  counted as the owner's own (`Resolution.UserAllowed`) on cards the assistant itself may not allow. When a card class is the
+  owner's alone, refuse it where the card's class is known, in the manager, for every route that reaches the same answer
+  (`resolve`, `/choose` forwarded as a resolve, `/reanswer`), and keep the "no" (decline, dismiss) open so the extension can still
+  stop work. Check the answer's shape by what it would do, not by one flag: a deny that also carries field values, keys or an
+  "Always" is not only a deny (`answerOnlyDeclines` in `server/internal/assistant/owner_only_cards.go`). Say it on the install
+  page too: consent covers the scope's wording, so a scope that cannot do something must say so.
+- Checking the card being answered is not enough: look for what the answer leaves behind and who else holds the scope. An
+  "Always allow in this session" on an ordinary card becomes a standing grant that later allows the conversation's owner-only
+  cards of the same tool with no owner involved, so a non-owner's `always` is taken as a one-time allow. And every principal
+  that can hold the scope (an extension's token and a scoped device credential both hold `agents.control`) goes through the
+  same rule; key it on "not the owner", not on one role.
