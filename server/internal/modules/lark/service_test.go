@@ -705,19 +705,20 @@ func (s *Service) AnswerDefinitelyRejected(err error) bool {
 
 // wbData is what the fake core gives the workbench (tests set it).
 type wbData struct {
-	web     string
-	counts  assistantwire.WorkbenchCounts
-	agents  []assistantwire.WorkbenchAgent
-	inbox   []assistantwire.WorkbenchItem
-	board   []assistantwire.WorkbenchBoardRow
-	today   json.RawMessage
-	target  string
-	main    *bool
-	done    []string
-	mutes   []string
-	drafts  []string
-	replies []string
-	draft   string
+	web           string
+	counts        assistantwire.WorkbenchCounts
+	agents        []assistantwire.WorkbenchAgent
+	inbox         []assistantwire.WorkbenchItem
+	board         []assistantwire.WorkbenchBoardRow
+	today         json.RawMessage
+	target        string
+	main          *bool
+	done          []string
+	mutes         []string
+	drafts        []string
+	replies       []string
+	draft         string
+	decisionCards func(context.Context) ([]*botcard.Card, []string)
 }
 
 func (s *Service) wb() *wbData {
@@ -758,6 +759,13 @@ func (s *Service) NextMeeting(context.Context, time.Time) *assistantwire.Workben
 func (s *Service) TodayBody(context.Context) json.RawMessage { return s.wb().today }
 
 func (s *Service) TasksOverview(context.Context) ([]*botcard.Card, []string) { return nil, nil }
+
+func (s *Service) DecisionGroupsCards(ctx context.Context) ([]*botcard.Card, []string) {
+	if f := s.wb().decisionCards; f != nil {
+		return f(ctx)
+	}
+	return nil, nil
+}
 
 func (s *Service) BoardCard(context.Context, time.Time) (*botcard.Card, string, string) {
 	return botcard.NewCard("Board", botcard.Blue, "Board"), "board", "board"

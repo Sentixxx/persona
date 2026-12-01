@@ -132,6 +132,11 @@ func (s core) botCommand(ctx context.Context, f FeishuFeatures, messageID, text,
 		for i, c := range cards {
 			reply(c, fallbacks[i])
 		}
+	case "/decisions", "/decision", "/拍板", "/待拍板": // i18n-ignore: command aliases typed by the user; the catalogs describe them in /help
+		cards, fallbacks := s.h.DecisionGroupsCards(ctx)
+		for i, c := range cards {
+			reply(c, fallbacks[i])
+		}
 	default:
 		if s.workbenchCommand(ctx, f, cmd) { // /home, /today, /inbox with the workbench on (workbench.go)
 			return true, ""
@@ -270,7 +275,7 @@ func (s core) statusCard(ctx context.Context, t botTarget) (*botcard.Card, strin
 }
 
 // botCommandNames are the bot's own commands a typo is matched against (the Chinese ones are too short to mistype).
-var botCommandNames = []string{"/help", "/main", "/persona", "/new", "/list", "/agents", "/start", "/stop", "/status", "/tasks", "/modellist", "/modelchange"}
+var botCommandNames = []string{"/help", "/main", "/persona", "/new", "/list", "/agents", "/start", "/stop", "/status", "/tasks", "/decisions", "/modellist", "/modelchange"}
 
 // agentCommandNames are Claude Code's and Codex's own commands, and plain words, a slip off one of the bot's: they go
 // on as they are.

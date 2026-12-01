@@ -401,6 +401,10 @@ func (h larkHost) TasksOverview(ctx context.Context) ([]*botcard.Card, []string)
 	return cards, fallbacks
 }
 
+func (h larkHost) DecisionGroupsCards(ctx context.Context) ([]*botcard.Card, []string) {
+	return h.s.decisionGroupsCards(ctx)
+}
+
 func (h larkHost) InboxDone(ctx context.Context, id string, dismissed bool) error {
 	_, err := h.s.setInboxDone(ctx, id, true, dismissed)
 	return err

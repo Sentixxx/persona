@@ -448,6 +448,11 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 	return "info", i18n.T(l, "assistant-feishu_cards.already_handled")
 }
 
+// BatchDecisionAction answers a press of a grouped batch decision card's confirm button ({a: batch_decide}).
+func (h larkHost) BatchDecisionAction(ctx context.Context, a *botcard.CardAction) *botcard.CardResponse {
+	return h.s.batchDecisionAction(ctx, a)
+}
+
 func (h larkHost) LaterHandled(ctx context.Context, id string) (bool, error) {
 	return h.s.laterHandled(ctx, id, time.Now())
 }

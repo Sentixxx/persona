@@ -44,6 +44,11 @@ type turns struct {
 	board standingBoard
 	wb    workbenchState
 	comp  companionState
+	// batchInFlight deduplicates concurrent batch_decide presses on the same card message,
+	// and batchDone remembers recently completed (messageID, payloadDigest) presses so rapid
+	// double-clicks or Feishu 3s retries do not overwrite the redrawn success card (card_actions.go).
+	batchInFlight map[string]bool
+	batchDone     map[string]time.Time
 }
 
 // wait waits for the workers, or ctx.

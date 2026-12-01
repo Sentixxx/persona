@@ -94,7 +94,7 @@ func (s core) workbenchNav(ctx context.Context, a *botcard.CardAction) *botcard.
 			s.workbenchBringCard(cctx, id)
 		}()
 		return toast("info", wbT(l, "opening"))
-	case "today", "inbox", "tasks", "home", "list":
+	case "today", "inbox", "tasks", "decisions", "home", "list":
 	default:
 		return toast("info", i18n.T(l, "assistant-feishu_cards.card_expired"))
 	}
@@ -115,6 +115,11 @@ func (s core) workbenchNav(ctx context.Context, a *botcard.CardAction) *botcard.
 			post(s.conversationsCard(cctx))
 		case "tasks":
 			cards, fallbacks := s.h.TasksOverview(cctx)
+			for i, c := range cards {
+				post(c, fallbacks[i])
+			}
+		case "decisions":
+			cards, fallbacks := s.h.DecisionGroupsCards(cctx)
 			for i, c := range cards {
 				post(c, fallbacks[i])
 			}
@@ -235,7 +240,7 @@ func (s core) homeCard(ctx context.Context, f assistantwire.FeishuFeatures) (car
 	nav := func(key, to string) botcard.MenuItem {
 		return botcard.MenuItem{Label: wbT(l, key), Value: map[string]any{"to": to}}
 	}
-	menu := []botcard.MenuItem{nav("btn_today", "today")}
+	menu := []botcard.MenuItem{nav("btn_today", "today"), nav("btn_decisions", "decisions")}
 	if f.Agents {
 		menu = append(menu, nav("btn_agents", "agents"), nav("btn_start", "start"))
 	}

@@ -55,6 +55,7 @@ type chatData struct {
 	decision    func(todoID, text, messageID string) string
 	openTodo    func(t assistantwire.ChatOpenTodo) (string, error)
 	acceptReply func(messageID, text string) bool
+	batchDecide func(ctx context.Context, a *botcard.CardAction) *botcard.CardResponse
 
 	guest *guestFake
 }
@@ -432,6 +433,13 @@ func (s *Service) ClarifyInteractionAt(context.Context, string, string, string, 
 
 func (s *Service) AcceptAction(context.Context, *botcard.CardAction) (string, string) {
 	return "info", "accepted"
+}
+
+func (s *Service) BatchDecisionAction(ctx context.Context, a *botcard.CardAction) *botcard.CardResponse {
+	if f := s.ch().batchDecide; f != nil {
+		return f(ctx, a)
+	}
+	return toast("info", "batch decided")
 }
 func (s *Service) LaterHandled(context.Context, string) (bool, error)       { return true, nil }
 func (s *Service) TabName(context.Context, string) string                   { return "" }
