@@ -117,6 +117,7 @@ func (s *Service) liveLoop(ctx context.Context) {
 		}
 		l := s.lang(context.Background())
 		agents, ixs, told := s.fleetInputsForRound(lists, &quiet)
+		round.hideAgentIntroducedUnread = s.hideAgentIntroducedUnread(context.Background())
 		s.tellLive(round.buildFleet(l, agents, ixs))
 		attention, counts := round.linkAndCounts(l, agents, ixs, told, quiet, s.fleet.live.counts.todos.kept())
 		clear(quiet)
@@ -296,12 +297,13 @@ func liveCounted(a fleetInput) bool {
 // when set, says when the number of sessions and cards fleetcount refused changes: they are left out of the rows,
 // never filled in.
 type fleetRound struct {
-	live, link fleetcountadapt.Fleet
-	waiting    []*proto.Session
-	cards      []proto.Interaction
-	onLive     []bool // by place in the last agents filled: fleetcount counts the agent on the Live Activity at all
-	logf       func(string, ...any)
-	refused    int
+	live, link                fleetcountadapt.Fleet
+	waiting                   []*proto.Session
+	cards                     []proto.Interaction
+	onLive                    []bool // by place in the last agents filled: fleetcount counts the agent on the Live Activity at all
+	logf                      func(string, ...any)
+	refused                   int
+	hideAgentIntroducedUnread bool
 }
 
 // fill puts a round's agents and cards into f; told says which cards the owner was told of (nil: none). onLive
@@ -493,7 +495,7 @@ func (r *fleetRound) buildFleet(l i18n.Lang, agents []fleetInput, ixs []proto.In
 			}
 			working = append(working, shownAgent{a, fleetview.UnixSeconds(workingSince(a))})
 		case proto.StateUnread:
-			if sess.Assistant || sess.Loop != nil {
+			if sess.Assistant || sess.Loop != nil || (r.hideAgentIntroducedUnread && sess.IsAgentIntroduced()) {
 				continue
 			}
 			unread = append(unread, shownAgent{a, fleetview.UnixSeconds(sess.UpdatedAt)})

@@ -97,6 +97,12 @@ func (n *Node) decorateCodexSessionIn(s *proto.Session, src codexSource, legacy 
 	origin := codexThreadOriginIn(src, pass) // a rollout's first line, else the App's database row (#8191)
 	s.ParentThreadID = firstNonEmpty(s.ParentThreadID, origin.parent)
 	s.IsSubagent = origin.sub || s.ParentThreadID != ""
+	if origin.started != nil && s.Hierarchy == nil {
+		s.Hierarchy = origin.started // shares immutable cached StartedAt + AgentIntroduced (#5120, #19545)
+	}
+	if (s.IsSubagent || origin.agentCreated || origin.exec) && !s.AgentIntroduced() {
+		s.SetAgentIntroduced(true)
+	}
 	if s.ParentThreadID != "" {
 		s.ParentSessionID = codexSourceID(src.home, s.ParentThreadID, legacy)
 	}
@@ -107,9 +113,6 @@ func (n *Node) decorateCodexSessionIn(s *proto.Session, src codexSource, legacy 
 		s.Capabilities.Send, s.Capabilities.Attach, s.Capabilities.Interrupt = false, false, false
 		s.Capabilities.Rewind = proto.CanModes(false)
 		s.Capabilities.EditInPlace = false
-	}
-	if origin.started != nil && s.Hierarchy == nil {
-		s.Hierarchy = origin.started // when the thread began, read with its origin: no read of its own (#5120)
 	}
 	if !origin.desktopThread(src, pass) {
 		// An App chat whose rollout is gone is grouped as one with a rollout (codex_appdb.go).

@@ -147,6 +147,8 @@ type SessionHierarchy struct {
 	// Stored here so ordinary rows stay inside Session's 1,536-byte allocation size class; encoded as the top-level
 	// "archive_source" key only when set. Use Session.ArchiveSource / SetArchiveSource.
 	ArchiveSource *ArchiveSource `json:"archive_source,omitempty"`
+	// AgentIntroduced marks Agent-introduced sessions (#19545); encoded as top-level "agent_introduced" when true.
+	AgentIntroduced bool `json:"agent_introduced,omitempty"`
 }
 
 // View is the session's five-phase view, nil from a hub that does not send one (FeatureAgentView) and on a row the
@@ -262,7 +264,7 @@ func (h *SessionHierarchy) empty() bool {
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
 		len(h.BackgroundEnded) == 0 && h.ContextBreakdown == nil && h.OutputTokens == 0 && !h.Deleted && h.View == nil && !h.BotmuxExternalTrigger &&
-		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && h.ArchiveSource == nil
+		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && h.ArchiveSource == nil && !h.AgentIntroduced
 }
 
 // OutputTokensValue is the cumulative generated output recorded for the row.
@@ -671,4 +673,22 @@ func (s *Session) FoldedState() string {
 		return StateUnread
 	}
 	return s.State
+}
+
+func (s *Session) AgentIntroduced() bool { return s.Hierarchy != nil && s.Hierarchy.AgentIntroduced }
+
+func (s *Session) SetAgentIntroduced(introduced bool) {
+	if s.AgentIntroduced() == introduced {
+		return
+	}
+	h := s.hierarchy()
+	h.AgentIntroduced = introduced
+	s.setHierarchy(h)
+}
+
+// IsAgentIntroduced reports explicit agent_introduced or subagent/child ancestry (#19545).
+func (s *Session) IsAgentIntroduced() bool {
+	return s != nil && (s.AgentIntroduced() || s.IsSubagent || s.IsCodexSubagent() ||
+		s.ParentSessionID != "" || s.AskingParentSessionID() != "" ||
+		s.SubagentOrigin() != "" || (s.RootSessionID != "" && s.RootSessionID != s.SessionID))
 }

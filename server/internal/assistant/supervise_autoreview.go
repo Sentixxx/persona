@@ -287,6 +287,7 @@ func (s *Service) linkReviewer(ctx context.Context, todoID, mid, sid, cwd, agent
 		if !found {
 			t.Agents = append(t.Agents, TodoAgent{MachineID: mid, SessionID: sid, LinkedAt: now, ReleasedAt: &now, Title: title, Cwd: cwd,
 				Agent: agent, Source: sourceReview, Via: via})
+			s.recordAgentIntroduced(mid, sid)
 		}
 	}
 	s.todos.mu.Unlock()

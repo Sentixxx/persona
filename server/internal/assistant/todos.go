@@ -2298,6 +2298,9 @@ func (s *Service) writeTodoAgentLink(ctx context.Context, todoID, mid, sid, titl
 			target.Agents = append(target.Agents, TodoAgent{MachineID: mid, SessionID: sid, LinkedAt: now, Title: title, Cwd: cwd,
 				Agent: agent, StartError: startError, Source: source, Via: via})
 		}
+		if source == "assistant_start" || source == sourceSpawned || source == sourceReview || source == "dispatched" {
+			s.recordAgentIntroduced(mid, sid)
+		}
 		target.UpdatedAt = now
 		if target.Supervision != nil && target.Supervision.Progress != nil && target.Supervision.Progress.Kind == upReportDone &&
 			(target.Supervision.Progress.machine != mid || target.Supervision.Progress.session != sid) {

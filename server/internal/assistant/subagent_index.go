@@ -48,7 +48,13 @@ func (s *Service) ensureLegacySubagentsLoaded(ctx context.Context) {
 			Origin:        proto.SubagentOriginDispatch,
 		}})
 	}
+	noteAgentSource := func(machine, session, source string) {
+		if machine != "" && session != "" && (source == "assistant_start" || source == sourceSpawned || source == sourceReview || source == "dispatched") {
+			legacy = append(legacy, legacySubagent{machine, session, subagentLink{Origin: source}})
+		}
+	}
 	addSpawned := func(machine, session, source, via string) {
+		noteAgentSource(machine, session, source)
 		if source != sourceSpawned || via == "" || machine == "" || session == "" {
 			return
 		}
@@ -126,7 +132,7 @@ func (s *Service) ensureLegacySubagentsLoaded(ctx context.Context) {
 	for _, item := range legacy {
 		key := [2]string{item.machine, item.session}
 		if f.subagents != nil {
-			if _, exists := f.subagents[key]; exists {
+			if cur, exists := f.subagents[key]; exists && (cur.ParentSession != "" || item.link.ParentSession == "") {
 				continue
 			}
 		}
@@ -348,6 +354,11 @@ func (s *Service) decorateSubagents(ctx context.Context, machine string, list []
 	f.subagentsMu.RLock()
 	if len(f.subagents) == 0 {
 		f.subagentsMu.RUnlock()
+		for i := range list {
+			if !list[i].Assistant && list[i].SessionID != "" {
+				stampImplicitAgentIntroduced(&list[i])
+			}
+		}
 		return
 	}
 	for i := range list {
@@ -357,6 +368,11 @@ func (s *Service) decorateSubagents(ctx context.Context, machine string, list []
 		}
 		link, ok := f.subagents[[2]string{machine, row.SessionID}]
 		if !ok {
+			stampImplicitAgentIntroduced(row)
+			continue
+		}
+		row.SetAgentIntroduced(true)
+		if link.ParentSession == "" {
 			continue
 		}
 		row.IsSubagent = true
@@ -383,7 +399,7 @@ func (s *Service) decorateSubagents(ctx context.Context, machine string, list []
 func (s *Service) pruneSubagentChecked(machine string, list []proto.Session, archived archivedPart) {
 	f := &s.fleet
 	f.subagentsMu.RLock()
-	n := len(f.subagentsChecked[machine])
+	n := len(f.subagentsChecked[machine]) + len(f.subagents)
 	f.subagentsMu.RUnlock()
 	if n == 0 {
 		return
@@ -421,5 +437,37 @@ func (s *Service) pruneSubagentChecked(machine string, list []proto.Session, arc
 			delete(f.subagentsChecked, machine)
 		}
 	}
+	for key, link := range f.subagents {
+		if key[0] != machine || link.ParentSession != "" {
+			continue
+		}
+		if _, live := listed[key[1]]; live {
+			continue
+		}
+		if rec, ok := lookupRuntimeListID(archived.records, machine, key[1]); checkArchiveRecords && ok && rec.Archived && rec.Session.MachineID == machine && rec.Session.SessionID == key[1] {
+			continue
+		}
+		delete(f.subagents, key)
+	}
 	f.subagentsMu.Unlock()
+}
+
+func stampImplicitAgentIntroduced(row *proto.Session) {
+	if (row.Quiet || row.IsSubagent || row.ParentSessionID != "" || row.RootSessionID != "" || row.Hierarchy != nil) && !row.AgentIntroduced() && (row.Quiet || strings.HasPrefix(row.CreationID(), "todo_") || row.IsAgentIntroduced()) {
+		row.SetAgentIntroduced(true)
+	}
+}
+
+func (s *Service) recordAgentIntroduced(machine, session string) {
+	if machine == "" || session == "" {
+		return
+	}
+	s.fleet.subagentsMu.Lock()
+	if s.fleet.subagents == nil {
+		s.fleet.subagents = map[[2]string]subagentLink{}
+	}
+	if key := [2]string{machine, session}; s.fleet.subagents[key] == (subagentLink{}) {
+		s.fleet.subagents[key] = subagentLink{Origin: "assistant_start"}
+	}
+	s.fleet.subagentsMu.Unlock()
 }

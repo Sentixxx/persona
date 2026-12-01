@@ -392,6 +392,7 @@ func (s *Service) linkPreparedAgentTask(ctx context.Context, todo Todo, m Device
 	if sid == "" {
 		return fmt.Errorf("empty session id")
 	}
+	s.recordAgentIntroduced(m.ID, sid)
 	if err := s.linkTodoAgent(ctx, todo.ID, m.ID, sid, todo.Title, cwd, agent, runs...); err != nil {
 		s.logf("agent_start %s: link %s: %v", short(sid), todo.ID, err)
 		return err

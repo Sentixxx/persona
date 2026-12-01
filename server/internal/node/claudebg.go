@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Claude sessions that run where Persona has no terminal pane: a background session Claude's own daemon runs (/fork,
@@ -277,8 +278,18 @@ func (n *Node) claudeSessions(procs []claudeProc, seen map[string]bool, livePane
 			s.Title = c.Name
 		}
 		n.setSessionContext(&s, m)
-		if s.ContextTokens > 0 && c.pid > 0 && paneEnvOfPID != nil {
-			setClaudeProcessWindow(&s, paneEnvOfPID(c.pid))
+		if m.agentIntroduced || (desktop != nil && desktop.scheduled[id]) ||
+			(transcript.ClaudeOneShot(c.Entrypoint) && source != proto.SourceClaudeDesktop) {
+			s.SetAgentIntroduced(true)
+		}
+		if c.pid > 0 && paneEnvOfPID != nil && (s.ContextTokens > 0 || !s.AgentIntroduced()) {
+			env := paneEnvOfPID(c.pid)
+			if s.ContextTokens > 0 {
+				setClaudeProcessWindow(&s, env)
+			}
+			if !s.AgentIntroduced() && agentIntroducedByEnv(env, "claude", id) {
+				s.SetAgentIntroduced(true)
+			}
 		}
 		s.ModelFallback = m.modelFallback
 		s.Activity, s.ActivityAt = m.activityOf()

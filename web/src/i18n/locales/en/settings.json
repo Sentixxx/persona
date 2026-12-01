@@ -219,5 +219,8 @@
   "botmux_owner_details": "Message as the bot owner",
   "keep_seen_unread": "Keep read Agents in Unread",
   "keep_seen_unread_hint": "Keep Agents you open or mark as seen from Unread or Just finished in place, marked as seen, across page switches until you reload, click Clear seen, or choose a filter. Syncs across devices on this hub.",
-  "keep_seen_unread_saving": "Saving Unread list preference…"
+  "keep_seen_unread_saving": "Saving Unread list preference…",
+  "hide_agent_introduced_unread": "Quiet Agent-introduced sessions",
+  "hide_agent_introduced_unread_hint": "Skip finished notifications and hide sessions introduced by Agents (Codex, Antigravity, Claude, or Persona) from Unread by default. Approvals and questions always stay visible. Syncs across your devices.",
+  "hide_agent_introduced_unread_saving": "Saving Unread noise setting…"
 }

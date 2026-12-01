@@ -211,6 +211,7 @@ func (f filters) matches(r *record) bool {
 		(f.ExcludePaneSource == "" || f.ExcludePaneSource != paneSource) &&
 		(f.Waiting == "" || (f.Waiting == "1") == waitingOf(v, f.Roots, f.CrossMachineHierarchy)) &&
 		(f.JustFinished == "" || (f.JustFinished == "1") == justFinishedOf(v, f.Roots, f.CrossMachineHierarchy)) &&
+		(f.AgentIntroduced == "" || (f.AgentIntroduced == "1") == v.AgentIntroduced) &&
 		(f.Manager == "" || f.Manager == r.owner) &&
 		(f.Provider == "" || f.Provider == v.Provider) &&
 		(f.Providers == "" || inProviders(f.Providers, v.Provider)) &&
@@ -323,6 +324,9 @@ func addCount(c *Counts, v Item, f filters, delta int) {
 	}
 	if justFinishedOf(v, f.Roots, f.CrossMachineHierarchy) {
 		c.JustFinished += delta
+	}
+	if state == "unread" && v.AgentIntroduced {
+		c.AgentIntroducedUnread += delta
 	}
 	for _, pair := range []struct {
 		m   map[string]int

@@ -42,6 +42,8 @@ type codexAppThread struct {
 	Originator  string `json:"originator"`
 	UpdatedAtMs int64  `json:"updatedAtMs"`
 	Paginated   bool   `json:"-"`
+
+	ThreadSource string `json:"threadSource"`
 	// Model and Effort are what the App runs the chat with (its model and reasoning_effort columns, #6501): its
 	// history in the App's database says neither. Empty in a schema without them.
 	Model  string `json:"model"`
@@ -61,13 +63,21 @@ func (t codexAppThread) updated() time.Time {
 // its source is the rollout's session_meta source, a plain string ("vscode", "exec") or a subagent's object
 // (codexSourceObject), and every row read is the App's (readCodexAppThreads). It names no root and no start time.
 func (t codexAppThread) origin() codexOrigin {
-	o := codexOrigin{desktop: true}
+	ts := strings.TrimSpace(t.ThreadSource)
 	source := strings.TrimSpace(t.Source)
+	o := codexOrigin{
+		desktop:      true,
+		agentCreated: ts == "agent_created_thread",
+		exec:         source == "exec" || t.Originator == "codex_exec" || strings.HasPrefix(t.Originator, "codex_sdk"),
+		sub:          ts == "subagent",
+	}
 	if !strings.HasPrefix(source, "{") {
-		o.exec, o.sub = source == "exec", source == "subagent"
+		o.sub = o.sub || source == "subagent"
 		return o
 	}
-	o.parent, o.guardian, o.sub = codexSourceObject(json.RawMessage(source))
+	var sub bool
+	o.parent, o.guardian, sub = codexSourceObject(json.RawMessage(source))
+	o.sub = o.sub || sub
 	return o
 }
 
@@ -85,6 +95,8 @@ type codexAppThreadsCursor struct {
 	db  *codexAppDB
 	gen uint64
 }
+
+var codexDBColsCache sync.Map // db path -> working SELECT variant index
 
 var codexAppDBs = struct {
 	sync.Mutex
@@ -246,10 +258,16 @@ func readCodexThreads(ctx context.Context, db, where string) (map[string]codexAp
 	}
 	settings := `, COALESCE(model, '') AS model, COALESCE(reasoning_effort, '') AS effort`
 	origin := `, COALESCE(originator, '') AS originator`
+	variants := [...]string{settings + origin + `, COALESCE(thread_source, '') AS threadSource`, settings + origin, origin, settings, ""}
+	start, _ := codexDBColsCache.Load(db)
+	s0, _ := start.(int)
 	var out []byte
-	for _, columns := range []string{settings + origin, origin, settings, ""} {
-		out, err = query(columns) // older schemas may lack settings, originator, or both
-		if err == nil {
+	for i := range variants {
+		idx := (s0 + i) % len(variants)
+		if out, err = query(variants[idx]); err == nil {
+			if idx != s0 {
+				codexDBColsCache.Store(db, idx)
+			}
 			break
 		}
 	}

@@ -24,6 +24,10 @@ The Web, iOS / Mac and Android Agents lists use `Session.view.rank` ("Five phase
 Sort priority of a folded row or tab (which agent it speaks for and which pane it opens on; web `lib/herdr-tree.ts`, Android `tabUrgency`): Needs you → Working → Unread → Seen → Unknown → Not running, with Awaiting reply and then Just finished right after Unread on Android.
 iOS / Mac tab rows (`TabPanes.swift`) go by `AgentState.priority` instead: Needs you → Unread → Working → Seen → Unknown → Not running.
 
+### Quiet Agent-introduced Unread (#19545)
+
+Sessions started by another agent or Persona Manager carry `Session.agent_introduced: true` (distinct from sessions opened directly by the user). The hub-synced preference `hide_agent_introduced_unread` (`GET`/`PUT /api/v1/agents/display-settings`) defaults to `false`, leaving fresh and upgraded installs unchanged while clients surface a dismissible discovery tip when agent-introduced sessions appear in Unread. When opted in (`true`), normal finished-turn push notifications and Live Activity Unread counts skip agent-introduced sessions and Unread views hide them by default with an inline Show/Hide filter toggle; `Needs you` approvals, unanswered questions (`awaits_reply`), and turn errors are never suppressed.
+
 ### Needs you that is not counted
 
 D6 and D11 of `docs/plans/plan-derived-counts.md` ("6. Decisions") decided this; `spec/fixtures/needs-you` pins the

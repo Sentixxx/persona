@@ -152,9 +152,10 @@ import (
 // Mapping Antigravity update_steps tool calls (live ACP stream and transcript replay with incremental summary-state caching) to Session.plan (#19626) adds 1,068 B (348,844 B -> 349,912 B).
 // Main's DSH opt-in provider-launcher guard (#19897) brought generated packages to 349,969 B (+57 B);
 // emitting bounded PlanInfo.items (<= 12 active-window steps with 120-rune single-line clipping and list-summary byte accounting; #19903) adds 427 B (349,969 B -> 350,396 B).
+// Antigravity agent_introduced classification (summary-db optional parent/depth columns, opening subagent step detection, and runtime/desktop agent_introduced row flagging, #19545), combined with main's agy file sign-in env (#19916), brings the generated total to 351,421 B (350,396 B -> 351,421 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 350_396
+	const budget = 351_421
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

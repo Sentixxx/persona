@@ -5,6 +5,7 @@
 import { useMemo } from "react";
 import { useChosenManager, useShownManager } from "./manager-choice";
 import { installedManagers, managerOf, multiManager, ownerIn, useRoster, type Manager, type ManagerList } from "./managers";
+import { useHideAgentIntroducedUnread } from "./agents-display";
 import { directoryVisibleCards, stateCounts, useAgentListStatus, useAgentSessions, useCounts, useFullAgentSessions, type AgentList } from "./sessions";
 import { useStore } from "./store";
 import { userCards } from "./supervisor-held";
@@ -91,10 +92,11 @@ export function useScopedCounts(): ReturnType<typeof useCounts> {
   const { sessions } = useFullAgentSessions(scope.several);
   const allInteractions = useStore((s) => s.interactions);
   const grading = useStore((s) => s.pushGrading);
+  const hideAgentIntroducedUnread = useHideAgentIntroducedUnread();
   const interactions = userCards(useScopedInteractions()).length;
   return useMemo(
-    () => (scope.several ? { ...stateCounts(scoped(sessions, scope), allInteractions, grading), interactions, quietCounted: false } : whole),
-    [scope, sessions, allInteractions, grading, interactions, whole],
+    () => (scope.several ? { ...stateCounts(scoped(sessions, scope), allInteractions, grading, hideAgentIntroducedUnread), interactions, quietCounted: false } : whole),
+    [scope, sessions, allInteractions, grading, hideAgentIntroducedUnread, interactions, whole],
   );
 }
 

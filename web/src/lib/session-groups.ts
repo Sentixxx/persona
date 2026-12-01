@@ -18,6 +18,8 @@ export const SESSIONS_QUICK_FILTERS_FEATURE = "sessions_quick_filters";
 /** The hub lists the Just finished rows apart: `just_finished=0|1` and the counts' `just_finished`
  *  (docs/protocol/protocol.md "Just finished rows", #9751). */
 export const SESSIONS_JUST_FINISHED_FEATURE = "sessions_just_finished";
+/** The hub marks agent-introduced sessions, filters with `agent_introduced=0|1`, and reports `agent_introduced_unread`. */
+export const SESSIONS_AGENT_INTRODUCED_FEATURE = "sessions_agent_introduced";
 
 export type GroupDimension = "machine" | "project" | "group" | "state" | "todo";
 

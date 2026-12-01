@@ -49,7 +49,8 @@ func listKeySized(list []proto.Session, size int) string {
 		if h := s.Hierarchy; h != nil { // the node's of it: when it began, the parent a blocked runtime child asks for
 			w.b.WriteString("lineage:")
 			w.quote(h.AskingParentSessionID, '/')
-			w.int(unixOf(&h.StartedAt), '\n')
+			w.int(unixOf(&h.StartedAt), '/')
+			w.str(strconv.FormatBool(h.AgentIntroduced), '\n')
 		}
 		if a := s.Aliases(); len(a) > 0 { // the ids its conversation went by, which the manager finds it by (agyaliases.go)
 			w.b.WriteString("aliases:")

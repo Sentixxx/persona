@@ -43,6 +43,7 @@ func linkHostChildren(list []proto.Session, agents map[string]host.Agent) {
 			seen[p] = true
 			if j, ok := byPane[p]; ok && j != i {
 				s.SetParentAgentID(list[j].SessionID)
+				s.SetAgentIntroduced(true)
 				break
 			}
 		}

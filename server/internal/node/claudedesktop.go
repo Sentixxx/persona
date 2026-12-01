@@ -211,6 +211,8 @@ type claudeDesktopIndex struct {
 	// before: an unarchived session's current transcript → the transcripts it ran before that none runs now, newest
 	// first (at most maxDesktopAssociationTranscripts): its row's aliases (foldDesktopEarlier, #14394).
 	before map[string][]string
+	// scheduled: an unarchived session's current transcript -> true when it is a Claude Desktop scheduled task run (#19545).
+	scheduled map[string]bool
 }
 
 type claudeDesktopAbout struct{ title, cwd, originCwd, local, environment string }
@@ -227,7 +229,7 @@ func readClaudeDesktopIndex(home string) claudeDesktopIndex {
 	deleted, markerPaths := deletedMarkers(home)
 	x := claudeDesktopIndex{visible: map[string]bool{}, earlier: map[string][]claudeDesktopNow{}, about: map[string]claudeDesktopAbout{},
 		environments: map[string]claudeDesktopEnvironment{}, parents: map[string]string{}, origins: map[string]string{}, seen: map[string]claudeDesktopSeen{}, named: map[string]bool{},
-		deleted: deleted, deletedFromEntry: map[string]bool{}, before: map[string][]string{}}
+		deleted: deleted, deletedFromEntry: map[string]bool{}, before: map[string][]string{}, scheduled: map[string]bool{}}
 	dirs := claudeDesktopDirs(home)
 	for _, dir := range dirs {
 		found, _ := filepath.Glob(filepath.Join(dir, "claude-code-sessions", "*", "*", "local_*.json"))
@@ -316,6 +318,9 @@ func readClaudeDesktopIndex(home string) claudeDesktopIndex {
 			}
 			x.seen[e.transcript] = claudeDesktopSeen{focused: e.focused, turnEdge: e.turnEdge}
 			x.lastShown = max(x.lastShown, e.focused)
+			if e.task != "" {
+				x.scheduled[e.transcript] = true
+			}
 			if e.parent != "" {
 				started = append(started, e)
 			} else if e.task != "" {

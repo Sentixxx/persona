@@ -31,6 +31,8 @@ export function agentFilter(value: string | null): AgentFilter {
 
 export const isBotmux = (s: Session) => sessionHost(s) === "botmux";
 
+export const isAgentIntroduced = (s: Pick<Session, "agent_introduced" | "is_subagent">): boolean => s.agent_introduced === true || s.is_subagent === true;
+
 /** The sessions the list shows: all of them, or all but botmux's while it is hidden. */
 export function withoutBotmux(sessions: Session[], hidden: boolean): Session[] {
   return hidden ? sessions.filter((s) => !isBotmux(s)) : sessions;
@@ -42,23 +44,45 @@ export function filterState(f: AgentFilter): AgentState | undefined {
 
 /** A muted agent that is working or finished unread is not counted or listed under "Unread" / "Working" (it sits under "Muted");
  * one that needs you still is, the same as the list's order. */
-export function matchesFilter(s: Session, f: AgentFilter, mutes: AgentMutes): boolean {
+export function matchesFilter(s: Session, f: AgentFilter, mutes: AgentMutes, hideAgentIntroducedUnread = false): boolean {
   if (f === "terminal") return sessionSource(s) === "terminal" && activityOf(s) !== "offline";
   if (f === "feishu") return sessionSource(s) === "feishu";
   const state = filterState(f);
   if (!state) return true;
   if (state === "working" && backgroundWaiting(s) !== (f === "bg_waiting")) return false;
   if (f === "needs" && s.view) return s.view.counted === true;
+  if (f === "unread" && hideAgentIntroducedUnread && isAgentIntroduced(s)) return false;
   return activityOf(s) === state && (state === "needs_you" || !isMuted(s, mutes));
 }
 
-export type FilterCounts = Record<Exclude<AgentFilter, "all">, number>;
+export type FilterCounts = Record<Exclude<AgentFilter, "all">, number> & { agent_introduced_unread?: number };
 
-export function filterCounts(sessions: Session[], mutes: AgentMutes): FilterCounts {
-  const out: FilterCounts = { needs: 0, unread: 0, working: 0, bg_waiting: 0, feishu: 0, terminal: 0 };
-  for (const s of sessions) for (const f of ["needs", "unread", "working", "bg_waiting", "feishu", "terminal"] as const) if (matchesFilter(s, f, mutes)) out[f]++;
+function muteLookup(m: AgentMutes) {
+  const sess = m.sessions.length ? new Set(m.sessions) : null, spaces = m.spaces.length ? new Set(m.spaces) : null, allowed = m.allowed?.length ? new Set(m.allowed) : null;
+  if (!sess && !spaces) return () => false;
+  return (s: Session): boolean => {
+    const k = `${s.machine_id}/${s.session_id}`;
+    return sess?.has(k) ? true : allowed?.has(k) ? false : Boolean(s.space_name && spaces?.has(`${s.machine_id}/${s.space_name}`));
+  };
+}
+
+export function filterCounts(sessions: readonly Session[], mutes: AgentMutes, hideAgentIntroducedUnread = false): FilterCounts {
+  const out: FilterCounts = { needs: 0, unread: 0, working: 0, bg_waiting: 0, feishu: 0, terminal: 0, agent_introduced_unread: 0 };
+  const mutedOf = muteLookup(mutes);
+  for (const s of sessions) {
+    const act = activityOf(s), src = sessionSource(s);
+    if (src === "feishu") out.feishu++; else if (src === "terminal" && act !== "offline") out.terminal++;
+    if (s.view ? s.view.counted === true : act === "needs_you") out.needs++;
+    if (act === "unread" && !mutedOf(s)) {
+      const ai = isAgentIntroduced(s);
+      if (ai) out.agent_introduced_unread!++;
+      if (!hideAgentIntroducedUnread || !ai) out.unread++;
+    } else if (act === "working" && !mutedOf(s)) out[backgroundWaiting(s) ? "bg_waiting" : "working"]++;
+  }
   return out;
 }
+
+export const agentIntroducedUnreadCount = (sessions: readonly Session[], mutes: AgentMutes): number => filterCounts(sessions, mutes).agent_introduced_unread ?? 0;
 
 /** "All", and the states that have agents right now; the chosen one stays while it empties, so it can be left. */
 export function shownFilters(selection: AgentFilter, counts: FilterCounts): AgentFilter[] {
@@ -66,14 +90,21 @@ export function shownFilters(selection: AgentFilter, counts: FilterCounts): Agen
 }
 
 /** The tab filter tracks current membership. Other filters can also retain rows shown earlier in the visit. */
-export function applyFilter(sessions: Session[], f: AgentFilter, mutes: AgentMutes, kept: ReadonlySet<string>): Session[] {
+export function applyFilter(sessions: Session[], f: AgentFilter, mutes: AgentMutes, kept: ReadonlySet<string>, hideAgentIntroducedUnread = false): Session[] {
   if (f === "all") return sessions;
-  return sessions.filter((s) => matchesFilter(s, f, mutes) || (f !== "terminal" && kept.has(agentKey(s))));
+  return sessions.filter((s) => matchesFilter(s, f, mutes, hideAgentIntroducedUnread) || (f !== "terminal" && kept.has(agentKey(s))));
 }
 
 /** What a filter matches now, by key (what `kept` starts from when it is chosen). */
-export function matchingKeys(sessions: Session[], f: AgentFilter, mutes: AgentMutes): Set<string> {
-  return new Set(f === "all" ? [] : sessions.filter((s) => matchesFilter(s, f, mutes)).map(agentKey));
+export function matchingKeys(sessions: Session[], f: AgentFilter, mutes: AgentMutes, hideAgentIntroducedUnread = false): Set<string> {
+  const keys = new Set<string>();
+  if (f === "all") return keys;
+  const mutedOf = muteLookup(mutes), st = filterState(f);
+  for (const s of sessions) {
+    const ok = f === "terminal" ? sessionSource(s) === "terminal" && activityOf(s) !== "offline" : f === "feishu" ? sessionSource(s) === "feishu" : f === "bg_waiting" ? backgroundWaiting(s) && !mutedOf(s) : f === "working" ? activityOf(s) === "working" && !backgroundWaiting(s) && !mutedOf(s) : f === "needs" && s.view ? s.view.counted === true : !(f === "unread" && hideAgentIntroducedUnread && isAgentIntroduced(s)) && activityOf(s) === st && (st === "needs_you" || !mutedOf(s));
+    if (ok) keys.add(agentKey(s));
+  }
+  return keys;
 }
 
 /** Takes in newly matching keys while the filter stays chosen (#12585, iOS onChange(of: matching)); same set when unchanged. */

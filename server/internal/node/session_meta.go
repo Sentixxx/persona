@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -38,6 +39,8 @@ type quickMeta struct {
 	bgWait       bool                   // bg and loop are not known yet (a big first read is running)
 	wf           []proto.Workflow       // workflow runs, as the transcript tells them (bgWorkflows)
 	wfScript     map[string]string      // their script files by run id
+
+	agentIntroduced bool // Claude opening isSidechain or Agent Teams teamName/agentName (#19545)
 	// cwd: where the session runs. An agent's latest directory (Claude Code writes the shell's directory after each
 	// Bash `cd` into every line), but where it started when that latest one is an assistant or health directory; for
 	// a session started in an assistant directory or inside a health space, the starting directory (#2368).
@@ -257,7 +260,8 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 	}
 	defer f.Close()
 	if strings.HasSuffix(path, ".zst") {
-		head, start := transcriptHeadZst(f)
+		head, start, agentIntro := transcriptHeadZst(f)
+		m.agentIntroduced = agentIntro
 		m.codex = head.Codex
 		m.cwd, m.start = head.Cwd, start
 		if identity.IsAssistantDir(start) || identity.InSpace(start) || start != "" && identity.IsAssistantDir(m.cwd) {
@@ -274,7 +278,14 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 		m.modeFromHead = m.mode != ""
 		return m
 	}
-	head, start := transcriptHead(f)
+	var head transcript.Meta
+	var start string
+	if prev.size > 0 && prev.size <= st.Size() && prev.first != "" {
+		head = transcript.Meta{Codex: prev.codex, Cwd: prev.cwd, FirstUser: prev.first, Surface: prev.surface, Version: prev.version, VersionAt: prev.versionAt, Model: prev.model, ModelAt: prev.modelAt, ServiceTier: prev.serviceTier, ServiceTierAt: prev.serviceTierAt, Effort: prev.effort, EffortAt: prev.effortAt, LastPromptAt: prev.lastPromptAt, PermissionMode: prev.mode, ModeAt: prev.modeAt, CodexSandbox: prev.sandbox}
+		start, m.agentIntroduced = prev.start, prev.agentIntroduced
+	} else {
+		head, start, m.agentIntroduced = transcriptHead(f)
+	}
 	// What the tail may not repeat: a rollout names its directory, version and client on its first line only, its model
 	// and effort once a turn. Nothing of the head's exchange, turn or mode.
 	tm := transcript.Meta{Codex: head.Codex, Cwd: head.Cwd, Version: head.Version, VersionAt: head.VersionAt, Surface: head.Surface,
@@ -553,26 +564,33 @@ func (n *Node) mergeNamingMetadata(path string, m *quickMeta) {
 
 // transcriptHead reads a transcript's head up to its first prompt, for what belongs to the session's start: the first
 // prompt, and start, the first directory its lines name (head.Cwd moves with every `cd` they record).
-func transcriptHead(f *os.File) (head transcript.Meta, start string) {
+func transcriptHead(f *os.File) (head transcript.Meta, start string, agentIntroduced bool) {
 	// The first prompt is usually in the first 32 KB. A Codex rollout puts its instructions first (the assistant's
 	// AGENTS.md and snapshot: 74 KB in), so up to 256 KB is read while it has not turned up.
 	buf := make([]byte, 32*1024)
 	nr, _ := f.ReadAt(buf, 0)
 	for {
-		head, start = parseTranscriptHeadBytes(buf[:nr])
+		head, start, agentIntroduced = parseTranscriptHeadBytes(buf[:nr])
 		if head.FirstUser != "" || nr < len(buf) || len(buf) >= 256*1024 {
+			if !head.Codex && !agentIntroduced && nr == len(buf) && bytes.IndexByte(buf[:nr], '\n') < 0 {
+				big := make([]byte, 2<<20)
+				if bn, _ := f.ReadAt(big, 0); bn > nr {
+					line, _, _ := bytes.Cut(big[:bn], byteNewline)
+					agentIntroduced = claudeLineAgentIntroduced(line)
+				}
+			}
 			break
 		}
 		buf = make([]byte, len(buf)*2)
 		nr, _ = f.ReadAt(buf, 0)
 	}
-	return head, start
+	return head, start, agentIntroduced
 }
 
-func transcriptHeadZst(f *os.File) (head transcript.Meta, start string) {
+func transcriptHeadZst(f *os.File) (head transcript.Meta, start string, agentIntroduced bool) {
 	reader, closeReader, err := codexRolloutReader(f)
 	if err != nil {
-		return transcript.Meta{}, ""
+		return transcript.Meta{}, "", false
 	}
 	defer closeReader()
 	const maxHead = 256 * 1024
@@ -585,7 +603,7 @@ func transcriptHeadZst(f *os.File) (head transcript.Meta, start string) {
 		n, rerr := io.ReadFull(reader, chunk)
 		if n > 0 {
 			buf = append(buf, chunk[:n]...)
-			head, start = parseTranscriptHeadBytes(buf)
+			head, start, agentIntroduced = parseTranscriptHeadBytes(buf)
 			if head.Cwd != "" && head.FirstUser != "" {
 				break
 			}
@@ -594,24 +612,47 @@ func transcriptHeadZst(f *os.File) (head transcript.Meta, start string) {
 			break
 		}
 	}
-	return head, start
+	return head, start, agentIntroduced
 }
 
-func parseTranscriptHeadBytes(b []byte) (head transcript.Meta, start string) {
-	for _, line := range bytes.Split(b, []byte("\n")) {
-		if bytes.Contains(line, []byte(`"cwd"`)) || bytes.Contains(line, []byte(`"type":"user"`)) ||
-			bytes.Contains(line, []byte(`"type":"permission-mode"`)) ||
-			bytes.Contains(line, []byte(`"type":"UserMessage"`)) { // Codex rollouts: session_meta, then the first prompt
+var (
+	byteNewline, byteCwdKey, byteTypeUser, byteTypePerm, byteTypeUserMsg = []byte{'\n'}, []byte(`"cwd"`), []byte(`"type":"user"`), []byte(`"type":"permission-mode"`), []byte(`"type":"UserMessage"`)
+	byteIsSidechain, byteTeamName, byteAgentName                         = []byte(`"isSidechain"`), []byte(`"teamName"`), []byte(`"agentName"`)
+)
+
+func claudeLineAgentIntroduced(line []byte) bool {
+	if !bytes.Contains(line, byteIsSidechain) && !bytes.Contains(line, byteTeamName) && !bytes.Contains(line, byteAgentName) {
+		return false
+	}
+	var h struct {
+		IsSidechain         bool
+		TeamName, AgentName string
+	}
+	return json.Unmarshal(line, &h) == nil && (h.IsSidechain || h.TeamName != "" || h.AgentName != "")
+}
+
+func parseTranscriptHeadBytes(b []byte) (head transcript.Meta, start string, agentIntroduced bool) {
+	for len(b) > 0 {
+		var line []byte
+		line, b, _ = bytes.Cut(b, byteNewline)
+		if len(line) == 0 {
+			continue
+		}
+		if bytes.Contains(line, byteCwdKey) || bytes.Contains(line, byteTypeUser) ||
+			bytes.Contains(line, byteTypePerm) || bytes.Contains(line, byteTypeUserMsg) {
+			if !head.Codex && !agentIntroduced && claudeLineAgentIntroduced(line) {
+				agentIntroduced = true
+			}
 			transcript.ParseLine(0, line, &head)
 			if start == "" {
 				start = head.Cwd
 			}
-			if head.Cwd != "" && head.FirstUser != "" {
+			if head.FirstUser != "" {
 				break
 			}
 		}
 	}
-	return head, start
+	return head, start, agentIntroduced
 }
 
 // quickLine reads one line of a transcript's end into tm, as the quick read does: tail is the tree the line takes its

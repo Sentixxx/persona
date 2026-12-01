@@ -315,6 +315,13 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	if report || sess.Assistant && strings.TrimSpace(sess.TurnError) != "" {
 		long = 0 // a failed assistant turn is pushed however quick it was, as other failures are (#4669)
 	}
+	// Opt-in quiet mode for Agent-introduced sessions (#19545): silence normal finished pushes while keeping Needs you
+	// cards, unanswered questions and failures visible.
+	if sess.IsAgentIntroduced() && s.hideAgentIntroducedUnread(context.Background()) {
+		if failed, blocked := doneAlertState(sess); !failed && !blocked && !sess.AwaitsReply {
+			return
+		}
+	}
 	// The own conversation of a scheduled task that pushes only what its runs send, finished normally (#2396): its
 	// news, if any, went out with notify_user. Decided after settle, not as a push: a turn held for its background
 	// work stays followed, and the wake that ends it is judged on its own (an error there is pushed).

@@ -25,7 +25,7 @@ const validCounts = (counts: ListCounts | undefined): counts is ListCounts => !!
 // todo: `sessions_todo` (#6662), a to-do's id or "none"; waiting, pane_source and exclude_pane_source: the sidebar's
 // quick filters (`sessions_quick_filters`, #6662); just_finished: the Just finished rows or the other seen ones
 // (`sessions_just_finished`, #9751)
-const FILTER_KEYS = ["state", "machine_id", "project", "group", "source", "provider", "q", "parent_session_id", "parent_machine_id", "todo", "waiting", "pane_source", "exclude_pane_source", "just_finished"] as const;
+const FILTER_KEYS = ["state", "machine_id", "project", "group", "source", "provider", "q", "parent_session_id", "parent_machine_id", "todo", "waiting", "pane_source", "exclude_pane_source", "just_finished", "agent_introduced"] as const;
 /** The filters that take several values, each a machine and value pair spelled as a JSON array (`sessions_catalog`,
  * docs/protocol/protocol.md "Projects and spaces"): the rows at any of the places, in any of the spaces. */
 const PAIR_KEYS = ["place", "space"] as const;
@@ -67,6 +67,8 @@ export interface ListCounts {
   /** How many of `state.needs_you` only wait on cards a task's supervisor holds (lib/supervisor-held.ts), apart from
    *  `held_needs`: the lists count them Working, in neither Needs you nor the badge. Absent from an older hub. */
   supervisor_held?: number;
+  /** How many of `state.unread` were introduced by an agent (`sessions_agent_introduced`); absent when none. */
+  agent_introduced_unread?: number;
   revision: string;
 }
 export interface ListPage<T> {

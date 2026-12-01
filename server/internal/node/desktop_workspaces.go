@@ -195,6 +195,9 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index claudeDesktopIndex,
 		return
 	}
 	s.AgentName, s.AgentSurface, s.SourceKind = "Claude Desktop", transcript.SurfaceDesktop, proto.SourceClaudeDesktop
+	if index.scheduled[s.SessionID] {
+		s.SetAgentIntroduced(true)
+	}
 	root := claudeDesktopProjectRoot(firstNonEmpty(about.originCwd, about.cwd, s.Cwd), projects)
 	if environment, saved := index.environments[about.environment]; saved {
 		if root == "" {

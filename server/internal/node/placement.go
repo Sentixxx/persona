@@ -495,6 +495,9 @@ func (n *Node) placeIn(s *proto.Session, a host.Agent) {
 	}
 	if a.Tokens != nil && a.Tokens["persona_from"] != "" {
 		s.SpawnFrom = a.Tokens["persona_from"]
+		if s.SpawnFrom != "" {
+			s.SetAgentIntroduced(true)
+		}
 	}
 }
 

@@ -84,6 +84,9 @@ const (
 	// "Just finished rows" (#9751). An older hub ignores the key and lists every seen row, so an app sends it only to a
 	// hub that says this.
 	featureSessionsJustFinished = "sessions_just_finished"
+	// featureSessionsAgentIntroduced: a paged GET /api/v1/sessions takes agent_introduced=0|1 and counts
+	// agent_introduced_unread (#19545). An older hub ignores the key.
+	featureSessionsAgentIntroduced = "sessions_agent_introduced"
 )
 
 // sessionsManagerFeatures are the list features the managers make, each while every manager that carries Agents (the
@@ -380,7 +383,7 @@ func indexedRow(mid, id string, row *proto.Session, stamp bool, manager, root, r
 		State: row.State, BackgroundWaiting: row.BackgroundWaiting, JustFinished: row.Work != nil && row.Work.JustFinished,
 		Source: row.SourceKind, Provider: row.Agent, UpdatedAt: row.UpdatedAt,
 		Fold: indexedFold(mid, row, root, rootMachine, todo, localKids, indexed.Fold), Private: spaceSession(row), Assistant: row.Assistant,
-		Subagent: row.IsSubagent || row.IsCodexSubagent(),
+		Subagent: row.IsSubagent || row.IsCodexSubagent(), AgentIntroduced: row.IsAgentIntroduced(),
 	}
 	// What q finds a row by: the fields the apps' own searches read, the branch too (#4770).
 	text := [...]string{row.Title, row.Cwd, row.RepoRoot, row.Branch, row.SpaceName, row.SlotName, row.AgentName, row.LastText}

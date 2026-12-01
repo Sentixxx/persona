@@ -1,0 +1,12 @@
+{
+  "agent_introduced_unread_hidden_one": "{count} agent-introduced hidden",
+  "agent_introduced_unread_hidden_other": "{count} agent-introduced hidden",
+  "agent_introduced_unread_shown_one": "Showing {count} agent-introduced",
+  "agent_introduced_unread_shown_other": "Showing {count} agent-introduced",
+  "agent_introduced_unread_show": "Show",
+  "agent_introduced_unread_hide": "Hide",
+  "agent_introduced_unread_hint_one": "{count} unread session was started by an Agent.",
+  "agent_introduced_unread_hint_other": "{count} unread sessions were started by Agents.",
+  "agent_introduced_unread_enable": "Quiet in Unread",
+  "agent_introduced_unread_dismiss": "Dismiss tip"
+}

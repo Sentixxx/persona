@@ -1,0 +1,12 @@
+{
+  "agent_introduced_unread_hidden_one": "已隐藏 {count} 个 Agent 引入会话",
+  "agent_introduced_unread_hidden_other": "已隐藏 {count} 个 Agent 引入会话",
+  "agent_introduced_unread_shown_one": "已显示 {count} 个 Agent 引入会话",
+  "agent_introduced_unread_shown_other": "已显示 {count} 个 Agent 引入会话",
+  "agent_introduced_unread_show": "显示",
+  "agent_introduced_unread_hide": "隐藏",
+  "agent_introduced_unread_hint_one": "有 {count} 个完成未看会话由 Agent 自行引入。",
+  "agent_introduced_unread_hint_other": "有 {count} 个完成未看会话由 Agent 自行引入。",
+  "agent_introduced_unread_enable": "开启降噪",
+  "agent_introduced_unread_dismiss": "关闭提示"
+}

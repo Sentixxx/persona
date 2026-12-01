@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
@@ -143,6 +144,9 @@ type fleetBook struct {
 	subagents             map[[2]string]subagentLink
 	subagentsChecked      map[string]map[string]struct{} // machine -> checked sessionIDs
 	subagentsByTask       map[string][2]string
+	// hideAgentIntro packs (generation << 2) | state (0=unloaded, 1=off, 2=on) for lock-free reads (#19545).
+	hideAgentIntro   atomic.Uint64
+	hideAgentIntroAt atomic.Int64
 
 	// rep is the last snapshot's parts the session lists show (fleetTakeSnapshot).
 	rep fleetReport

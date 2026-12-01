@@ -622,8 +622,9 @@ type codexOrigin struct {
 	cli     bool
 	// exec: a one-shot run a program started (`codex exec`, an SDK, the App's background runs) or a subagent of one:
 	// nobody's conversation, not listed in Agents (programRun).
-	exec bool
-	sub  bool
+	exec         bool
+	sub          bool
+	agentCreated bool // thread_source == "agent_created_thread" (#19545)
 	// guardian: an approval review, a subagent of source {"subagent": {"other": "guardian"}} that Codex runs on a tool
 	// call before the call runs. Its rollout holds only the review's request and assessment: not listed (#5486).
 	guardian   bool
@@ -753,12 +754,20 @@ func readCodexOriginIn(path string, pass *codexListPass) codexOrigin {
 	o.source = source
 	o.exec = source == "exec" || m.Payload.Originator == "codex_exec" || strings.HasPrefix(m.Payload.Originator, "codex_sdk")
 	o.userChat = o.desktop && source == "vscode" && m.Payload.ThreadSource == "user"
+	o.agentCreated = m.Payload.ThreadSource == "agent_created_thread"
 	var spawned string
 	spawned, o.guardian, o.sub = codexSourceObject(m.Payload.Source)
 	o.parent = firstNonEmpty(m.Payload.Parent, spawned)
 	o.sub = o.sub || o.parent != "" || source == "subagent" || m.Payload.ThreadSource == "subagent"
 	if o.sub {
 		o.root = m.Payload.SessionID
+	}
+	if o.sub || o.agentCreated || o.exec {
+		if o.started != nil {
+			o.started.AgentIntroduced = true
+		} else {
+			o.started = &proto.SessionHierarchy{AgentIntroduced: true}
+		}
 	}
 	codexOrigins.Lock()
 	codexOrigins.m.put(path, codexOriginEntry{origin: o, valid: true})
@@ -770,22 +779,22 @@ func readCodexOriginIn(path string, pass *codexListPass) codexOrigin {
 // spawned it (thread_spawn's parent_thread_id), or an approval review ({"other": "guardian"}). A rollout's session_meta
 // and the App's database row hold the same object.
 func codexSourceObject(raw json.RawMessage) (parent string, guardian, sub bool) {
+	var top struct {
+		Subagent json.RawMessage `json:"subagent"`
+	}
+	if json.Unmarshal(raw, &top) != nil || len(top.Subagent) == 0 || bytes.Equal(top.Subagent, []byte("null")) {
+		return "", false, false
+	}
 	var spawn struct {
-		Subagent struct {
-			ThreadSpawn struct {
-				Parent string `json:"parent_thread_id"`
-			} `json:"thread_spawn"`
-			Other string `json:"other"`
-		} `json:"subagent"`
+		ThreadSpawn struct {
+			Parent string `json:"parent_thread_id"`
+		} `json:"thread_spawn"`
+		Other string `json:"other"`
 	}
-	if json.Unmarshal(raw, &spawn) == nil {
-		parent, guardian = spawn.Subagent.ThreadSpawn.Parent, spawn.Subagent.Other == "guardian"
+	if top.Subagent[0] == '{' && json.Unmarshal(top.Subagent, &spawn) == nil {
+		parent, guardian = spawn.ThreadSpawn.Parent, spawn.Other == "guardian"
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil {
-		_, sub = fields["subagent"]
-	}
-	return parent, guardian, sub || parent != ""
+	return parent, guardian, true
 }
 
 // codexThreadOrigin is where src's thread came from: its rollout's first line, or, once the App moved the rollout into

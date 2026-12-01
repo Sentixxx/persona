@@ -330,3 +330,22 @@ func TestBackgroundStalledSinceWire(t *testing.T) {
 		t.Fatalf("an unset one is omitted: %s", b)
 	}
 }
+
+func TestSessionAgentIntroducedRoundTrip(t *testing.T) {
+	base := Session{SessionID: "s1"}
+	copyRow := base
+	copyRow.SetAgentIntroduced(true)
+	if base.AgentIntroduced() || base.IsAgentIntroduced() || !copyRow.AgentIntroduced() || !copyRow.IsAgentIntroduced() {
+		t.Fatal("copy-on-write SetAgentIntroduced failed")
+	}
+	checkWire(t, "agent_introduced session", copyRow)
+	b, err := json.Marshal(copyRow)
+	var decoded Session
+	if err != nil || json.Unmarshal(b, &decoded) != nil || !decoded.AgentIntroduced() {
+		t.Fatalf("round-trip failed: err=%v body=%s", err, b)
+	}
+	decoded.SetAgentIntroduced(false)
+	if decoded.Hierarchy != nil || !(&Session{IsSubagent: true}).IsAgentIntroduced() || !(&Session{ParentSessionID: "p1"}).IsAgentIntroduced() {
+		t.Fatal("clear/ancestry check failed")
+	}
+}

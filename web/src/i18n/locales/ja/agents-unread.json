@@ -1,0 +1,12 @@
+{
+  "agent_introduced_unread_hidden_one": "エージェント開始 {count} 件を非表示",
+  "agent_introduced_unread_hidden_other": "エージェント開始 {count} 件を非表示",
+  "agent_introduced_unread_shown_one": "エージェント開始 {count} 件を表示中",
+  "agent_introduced_unread_shown_other": "エージェント開始 {count} 件を表示中",
+  "agent_introduced_unread_show": "表示",
+  "agent_introduced_unread_hide": "非表示",
+  "agent_introduced_unread_hint_one": "未読セッション {count} 件はエージェントが開始しました。",
+  "agent_introduced_unread_hint_other": "未読セッション {count} 件はエージェントが開始しました。",
+  "agent_introduced_unread_enable": "未読から隠す",
+  "agent_introduced_unread_dismiss": "ヒントを閉じる"
+}

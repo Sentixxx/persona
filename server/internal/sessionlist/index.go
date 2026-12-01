@@ -51,6 +51,8 @@ type Item struct {
 	// Archived marks a manager-archived Agent session supplied outside the active index (SearchContext.ArchivedItems
 	// or exact archived lookup). Packed alongside the other bools without growing Item.
 	Archived bool
+	// AgentIntroduced: row was introduced by an Agent rather than opened directly by the user (#19545).
+	AgentIntroduced bool
 	// Fold is the item's optional per-row metadata: its place in the session hierarchy (#5120) and its open to-do
 	// (#6662). Nil for an item with neither, which shows its own State and BackgroundWaiting. It sits behind a pointer
 	// to keep Item in its allocation size class: an adapter builds a whole batch as one []Item, as the hub does on every
@@ -218,6 +220,9 @@ type Options struct {
 	// Roots: idle), just_finished=0 the others: with state=idle, the web's Just finished and Seen sections (#9751). It
 	// binds a cursor as the other filters do.
 	JustFinished string
+	// AgentIntroduced (agent_introduced=0|1) selects items by Item.AgentIntroduced (#19545): agent_introduced=0 leaves
+	// out Agent-introduced rows (e.g. in Unread when quiet mode is on), and agent_introduced=1 selects only them.
+	AgentIntroduced string
 }
 
 // TodoNone is the todo value that selects the items on no to-do: no to-do id is spelled so ("todo_<hex>").
@@ -260,6 +265,9 @@ type Counts struct {
 	// JustFinished: how many of State["idle"] are Just finished (#9751): a client that shows them apart takes them out
 	// of its Seen count.
 	JustFinished int `json:"just_finished,omitempty"`
+	// AgentIntroducedUnread: how many of State["unread"] were introduced by an Agent (#19545): clients hiding them in
+	// Unread subtract this from State["unread"] and show the hidden count; when off, a non-zero count powers the hint.
+	AgentIntroducedUnread int `json:"agent_introduced_unread,omitempty"`
 	// HeldNeeds: how many of State["needs_you"] only wait on held non-interrupting cards (P1/P2) for push grading.
 	HeldNeeds int `json:"held_needs,omitempty"`
 	// SupervisorHeld: how many of State["needs_you"] only wait on cards their task's supervisor holds (a non-question
@@ -303,11 +311,11 @@ type journalEntry struct {
 }
 
 type filters struct {
-	ID, State, Machine, Project, Group, Source, Provider, Q, PaneSource, Manager, Under, UnderMachine, Todo, Waiting, ExcludePaneSource, JustFinished string
+	ID, State, Machine, Project, Group, Source, Provider, Q, PaneSource, Manager, Under, UnderMachine, Todo, Waiting, ExcludePaneSource, JustFinished, AgentIntroduced string
 	// Places and Spaces are Options' as placesKey spells them, Providers as
 	// providersKey spells the set, and AllowedMachines as allowedMachineKey
 	// spells the authorization allowlist: filters stay comparable.
-	Places, Spaces, Providers, AllowedMachines                         string
+	Places, Spaces, Providers, AllowedMachines                                          string
 	Roots, CrossMachineHierarchy, NoPrivate, IncludeHidden, IncludeArchived, AgentsOnly bool
 }
 

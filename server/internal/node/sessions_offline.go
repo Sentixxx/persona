@@ -272,6 +272,9 @@ func (n *Node) scanOffline() []proto.Session {
 		n.setModelRestore(&s, c.path, m)
 		n.terminalModesRow(&s, m)
 		untitled(&s, m)
+		if m.agentIntroduced {
+			s.SetAgentIntroduced(true)
+		}
 		n.decorateClaudeDesktop(&s, desktop, desktopProjects)
 		out = append(out, s)
 		shown[id] = true

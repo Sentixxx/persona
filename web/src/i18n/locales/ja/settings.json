@@ -216,5 +216,8 @@
   "botmux_owner_details": "ボットの所有者としてメッセージを送る",
   "keep_seen_unread": "確認済みのエージェントを未確認に残す",
   "keep_seen_unread_hint": "「未確認」や「完了したばかり」から開いたり確認済みにしたりしたエージェントを、ページを切り替えても消さず確認済みとしてその場に残します。再読み込み、「確認済みを片付ける」、またはフィルター再選択で片付きます。このハブのデバイス間で同期します。",
-  "keep_seen_unread_saving": "未確認リストの設定を保存中…"
+  "keep_seen_unread_saving": "未確認リストの設定を保存中…",
+  "hide_agent_introduced_unread": "エージェント開始セッションの未読通知を抑える",
+  "hide_agent_introduced_unread_hint": "エージェント（Codex、Antigravity、Claude、Persona）が開始したセッションの完了通知を省略し、既定で「未読」から非表示にします。承認や質問、エラーはそのまま通知されます。デバイス間で同期されます。",
+  "hide_agent_introduced_unread_saving": "未読フィルター設定を保存中…"
 }

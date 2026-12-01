@@ -72,18 +72,58 @@ func runtimeEnvSessionID(env map[string]string) string {
 // pickedEnv takes the pane variables (paneEnvKeys: the engines', and tmux's) out of an environment listing (NAME=value,
 // NUL- or space-separated: /proc/<pid>/environ, ps -E).
 var observedClaudeEnvKeys = append(append(append([]string(nil), paneEnvKeys...),
-	"CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", agyConversationEnv),
+	"CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", agyConversationEnv,
+	"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "PERSONA_AGENT_INTRODUCED"),
 	personaSessionEnvNames...)
 
+var observedClaudeEnvSet = func() map[string]bool {
+	m := make(map[string]bool, len(observedClaudeEnvKeys))
+	for _, k := range observedClaudeEnvKeys {
+		m[k] = true
+	}
+	return m
+}()
+
+var agentEnvMarkers = [...]struct {
+	key, own string
+	truthy   bool
+}{
+	{"PERSONA_AGENT_INTRODUCED", "", true}, {"CLAUDE_CODE_CHILD_SESSION", "", true}, {"CLAUDECODE", "claude", true},
+	{"CLAUDE_CODE_SESSION_ID", "claude", false}, {"CODEX_THREAD_ID", "codex", false}, {agyConversationEnv, agyAgent, false},
+}
+
+func agentIntroducedByEnv(env map[string]string, agent, ownID string) bool {
+	for _, m := range agentEnvMarkers {
+		if v := strings.TrimSpace(env[m.key]); v != "" {
+			if m.truthy {
+				if lv := strings.ToLower(v); m.own != agent && lv != "0" && lv != "false" && lv != "no" {
+					return true
+				}
+			} else if m.own != agent || v != ownID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isEnvSep(c byte) bool { return c == 0 || c == ' ' || (c >= '\t' && c <= '\r') }
+
+// pickedEnv scans NUL- or whitespace-separated NAME=VALUE listings in one zero-regex pass.
 func pickedEnv(listing string) map[string]string {
 	out := map[string]string{}
-	for _, name := range observedClaudeEnvKeys {
-		re, ok := paneEnvRes.Load(name)
-		if !ok {
-			re, _ = paneEnvRes.LoadOrStore(name, paneEnvRe(name))
+	for i, n := 0, len(listing); i < n; {
+		for i < n && isEnvSep(listing[i]) {
+			i++
 		}
-		if m := re.(interface{ FindStringSubmatch(string) []string }).FindStringSubmatch(listing); m != nil {
-			out[name] = m[1]
+		start := i
+		for i < n && !isEnvSep(listing[i]) {
+			i++
+		}
+		if eq := strings.IndexByte(listing[start:i], '='); eq > 0 && start+eq+1 < i {
+			if k := listing[start : start+eq]; observedClaudeEnvSet[k] && out[k] == "" {
+				out[k] = listing[start+eq+1 : i]
+			}
 		}
 	}
 	return out

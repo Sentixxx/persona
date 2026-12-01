@@ -29,6 +29,9 @@ const agentsSortKey = "agents.sort"
 // The Agents list's row style (#18851), the same words as the iPhone's.
 const agentsRowStyleKey = "agents.row_style"
 
+// Quiet mode for Agent-introduced sessions in Unread (#19545): off by default until the user opts in.
+const agentsHideAgentIntroducedUnreadKey = "agents.hide_agent_introduced_unread"
+
 // agentsDisplay is the answer of GET / PUT display-settings. SortByActivity and ShowFilter are the effective values: the
 // saved choice, else manager.json's agents.sort_by_activity / agents.show_filter, else off.
 // BotmuxOwnerUnionID is the BotMux Owner Union ID, "" for none (agents_botmux_owner.go); always sent, so a client knows
@@ -46,6 +49,8 @@ type agentsDisplay struct {
 	Grouping           assistantwire.AgentsGrouping `json:"grouping"`
 	Sort               assistantwire.AgentsSort     `json:"sort"`
 	RowStyle           assistantwire.AgentsRowStyle `json:"row_style"`
+
+	HideAgentIntroducedUnread bool `json:"hide_agent_introduced_unread"`
 }
 
 func (s *Service) readAgentsDisplay(ctx context.Context) (agentsDisplay, error) {
@@ -75,6 +80,10 @@ func (s *Service) readAgentsDisplay(ctx context.Context) (agentsDisplay, error) 
 		out.BotmuxOwnerUnionID, err = s.readBotmuxOwner(ctx)
 	}
 	if err == nil {
+		_, err = st.Setting(ctx, agentsHideAgentIntroducedUnreadKey, &out.HideAgentIntroducedUnread)
+	}
+	if err == nil {
+		s.setHideAgentIntroducedUnreadCached(out.HideAgentIntroducedUnread)
 		err = readAgentsListView(ctx, st, &out, activitySaved || agents.SortByActivity != nil)
 	}
 	return out, err
@@ -149,11 +158,12 @@ func (s *Service) agentsDisplayRoutes() {
 			return
 		}
 		var in struct {
-			ShowBotmux      *bool `json:"show_botmux"`
-			UseHerdrTabName *bool `json:"use_herdr_tab_name"`
-			SortByActivity  *bool `json:"sort_by_activity"`
-			ShowFilter      *bool `json:"show_filter"`
-			KeepSeenUnread  *bool `json:"keep_seen_unread"`
+			ShowBotmux                *bool `json:"show_botmux"`
+			UseHerdrTabName           *bool `json:"use_herdr_tab_name"`
+			SortByActivity            *bool `json:"sort_by_activity"`
+			ShowFilter                *bool `json:"show_filter"`
+			KeepSeenUnread            *bool `json:"keep_seen_unread"`
+			HideAgentIntroducedUnread *bool `json:"hide_agent_introduced_unread"`
 			// BotmuxOwnerUnionID: a union_id (on_…, trimmed) or "" to clear it.
 			BotmuxOwnerUnionID *string `json:"botmux_owner_union_id"`
 			// Grouping and Sort: one of the words agentlistviewadapt knows (#18750); any other is a 400.
@@ -164,7 +174,7 @@ func (s *Service) agentsDisplayRoutes() {
 		}
 		err := decodeBody(w, r, &in, 1<<16)
 		sent := 0
-		for _, p := range []*bool{in.ShowBotmux, in.UseHerdrTabName, in.SortByActivity, in.ShowFilter, in.KeepSeenUnread} {
+		for _, p := range []*bool{in.ShowBotmux, in.UseHerdrTabName, in.SortByActivity, in.ShowFilter, in.KeepSeenUnread, in.HideAgentIntroducedUnread} {
 			if p != nil {
 				sent++
 			}
@@ -175,7 +185,7 @@ func (s *Service) agentsDisplayRoutes() {
 			}
 		}
 		if err != nil || sent != 1 || in.OnlyIfUnset && in.ShowBotmux == nil {
-			writeBodyErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, keep_seen_unread, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed for show_botmux"))
+			writeBodyErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, keep_seen_unread, hide_agent_introduced_unread, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed for show_botmux"))
 			return
 		}
 		var grouping assistantwire.AgentsGrouping
@@ -240,6 +250,8 @@ func (s *Service) agentsDisplayRoutes() {
 			err = st.PutSetting(r.Context(), agentsBotmuxOwnerKey, string(owner))
 		} else if in.KeepSeenUnread != nil {
 			err = st.PutSetting(r.Context(), agentsKeepSeenUnreadKey, *in.KeepSeenUnread)
+		} else if in.HideAgentIntroducedUnread != nil {
+			err = st.PutSetting(r.Context(), agentsHideAgentIntroducedUnreadKey, *in.HideAgentIntroducedUnread)
 		} else {
 			err = st.PutSetting(r.Context(), agentsShowFilterKey, *in.ShowFilter)
 		}
@@ -250,6 +262,10 @@ func (s *Service) agentsDisplayRoutes() {
 		if in.BotmuxOwnerUnionID != nil {
 			s.syncBotmuxOwnerToNodes(r.Context())
 		}
+		if in.HideAgentIntroducedUnread != nil {
+			s.setHideAgentIntroducedUnreadCached(*in.HideAgentIntroducedUnread)
+			s.liveChanged(false)
+		}
 		out, err := s.readAgentsDisplay(r.Context())
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
@@ -257,4 +273,53 @@ func (s *Service) agentsDisplayRoutes() {
 		}
 		apierr.WriteJSON(w, out)
 	})
+}
+
+const hideAgentIntroSharedTTL = 30 * time.Second
+
+func (s *Service) updateHideAgentIntro(cur uint64, force, on bool) bool {
+	code := uint64(1)
+	if on {
+		code = 2
+	}
+	for {
+		if force {
+			cur = s.fleet.hideAgentIntro.Load()
+		}
+		if s.fleet.hideAgentIntro.CompareAndSwap(cur, ((cur>>2)+1)<<2|code) {
+			s.fleet.hideAgentIntroAt.Store(time.Now().UnixNano())
+			return on
+		}
+		if !force {
+			return on
+		}
+	}
+}
+
+func (s *Service) setHideAgentIntroducedUnreadCached(on bool) { s.updateHideAgentIntro(0, true, on) }
+
+// hideAgentIntroducedUnread reports whether quiet mode for Agent-introduced Unread is enabled (#19545).
+func (s *Service) hideAgentIntroducedUnread(ctx context.Context) bool {
+	cur := s.fleet.hideAgentIntro.Load()
+	if state := cur & 3; state != 0 && (!s.fleetOn() || s.store() != nil || time.Since(time.Unix(0, s.fleet.hideAgentIntroAt.Load())) < hideAgentIntroSharedTTL) {
+		return state == 2
+	}
+	if s.fleetOn() {
+		var shared struct {
+			HideAgentIntroducedUnread *bool `json:"hide_agent_introduced_unread"`
+		}
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := s.appCall(readCtx, assistantwire.AppSettings, assistantwire.AgentsDisplayGet, nil, &shared)
+		cancel()
+		if err == nil && shared.HideAgentIntroducedUnread != nil {
+			return s.updateHideAgentIntro(cur, false, *shared.HideAgentIntroducedUnread)
+		}
+	}
+	if st := s.store(); st != nil {
+		var on bool
+		if _, err := st.Setting(ctx, agentsHideAgentIntroducedUnreadKey, &on); err == nil {
+			return s.updateHideAgentIntro(cur, false, on)
+		}
+	}
+	return cur&3 == 2
 }

@@ -216,5 +216,8 @@
   "botmux_owner_details": "以机器人所有者身份发消息",
   "keep_seen_unread": "点击「完成未看」后保留原位",
   "keep_seen_unread_hint": "从「完成未看」或「刚做完待看」点开或标为已看的 Agent，会以「已看」状态留在原位置，切换会话或页面后也不会立刻消失，直到你刷新页面、点击「清理已看」或重新选择筛选条件。此设置会在连接此 hub 的设备间同步。",
-  "keep_seen_unread_saving": "正在保存完成未看保留设置…"
+  "keep_seen_unread_saving": "正在保存完成未看保留设置…",
+  "hide_agent_introduced_unread": "减少 Agent 引入会话的未读提示",
+  "hide_agent_introduced_unread_hint": "默认跳过由 Agent（Codex、Antigravity、Claude 或 Persona）自行引入会话的完成推送，并在「完成未看」中将其隐藏；需要你确认的审批、提问与报错仍会正常提醒。此设置会在你的设备间同步。",
+  "hide_agent_introduced_unread_saving": "正在保存未读降噪设置…"
 }
