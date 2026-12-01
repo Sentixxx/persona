@@ -1,49 +1,48 @@
 # Proposal: a continuous improvement loop, Opus verifying cheaper execution models
 
-Status: proposal (#3630), waiting for the owner's approval. The loop does not run until then. Facts about the relay gateway
-below come from its model list, its own setup page and a few small test calls on 2026-11-10; nothing in routing or default
-models was changed.
+Status: proposal (#3630), waiting for the owner's approval. The loop does not run until then. Routing options below
+describe a hybrid relay setup; nothing in repository defaults or default models was changed.
 
 ## 1. Layers
 
 - **Opus is the brain**: splits the work, decides direction, writes the logic, verifies every result and owns quality.
-- **Execution models do scoped work** by task type: frontend and motion go to Kimi K3.1 Pro; batch, mechanical edits go to a
-  flash-class model. Every execution result is verified by Opus before it merges; nothing an execution model wrote merges
-  on its own say-so.
-- **"Always Day One"** is `auto_model/alwaysday1` (and `auto_model/alwaysday1_max`) in the relay's catalog: a relay-side
-  automatic model that picks among candidates. A test call was answered by a Seed model
-  (`doubao-seed-evolving-latest-version`). It is not used in the table below until we know which models it picks and when.
+- **Execution models do scoped work** by task type: frontend and motion go to a configured frontend execution model;
+  batch, mechanical edits go to a flash-class model. Every execution result is verified by Opus before it merges; nothing
+  an execution model wrote merges on its own say-so.
+- **Relay-side automatic models** (catalog routes that dynamically pick among candidate models) are not used in the
+  routing table below until model selection is predictable and auditable.
 
 ## 2. The relay's "hybrid mode"
 
 What it is: a client setup in which Claude Code keeps the caller's own Anthropic credential, and the relay switches **per
 request by model name**: bare Claude names pass through to Anthropic on the caller's credential; catalog names
-(`provider/model`, for example `ark/kimi-k3.1-pro`) go to the relay's managed routes. Codex has the same mode (bare names on
-the ChatGPT login, catalog names managed).
+(`<provider>/<model>`, configured locally for the operator's relay) go to the relay's managed routes. Codex has the same
+mode (bare names on the ChatGPT login, catalog names managed).
 
 - **Not a planner/executor router.** The relay does not split a task into planning and execution or pick a weaker model
   for parts of it; it only routes each request by the name the client sends. The planning split stays in Claude Code:
-  the main session plus sub-agents whose definitions name their model.
+  the main session plus sub-agents routed to their configured model.
 - **Could it carry our dispatch?** In principle yes, and it is the preferred way: one base URL, Opus by bare name, each
   sub-agent by catalog name, nothing of our own to run. Today it cannot: passthrough needs a caller-owned Anthropic
   credential, our Opus comes through another gateway, and the owner's own subscription is out of bounds. Using it needs
   the owner's decision on which credential passes through.
-- **Until then**: the execution agent runs as its own Claude Code session on a per-run settings file kept outside the
-  repository (`.claude/agents/frontend-motion.md`, "Running this agent"). Defaults and routing stay as they are. Note
-  that `CLAUDE_CODE_SUBAGENT_MODEL` overrides every agent's `model`, so the Agent tool alone does not reach K3.1 here.
+- **Until then**: the execution agent runs as its own session using the shared skill
+  (`.claude/skills/frontend-motion/SKILL.md`, also exposed at `.agents/skills/frontend-motion/SKILL.md`) or the Claude
+  Code subagent wrapper (`.claude/agents/frontend-motion.md`), with any model override and relay credentials supplied
+  from local, untracked configuration (for example `.claude/settings.local.json`, CLI `--model` / `--settings`, or
+  `CLAUDE_CODE_SUBAGENT_MODEL`). Tracked repository definitions stay provider-neutral (`model: inherit`).
 
 ## 3. Routing table
 
 | Task type | Model (relay name) | Example | Opus verifies |
 | --- | --- | --- | --- |
 | Planning, logic, server, protocol, counts, review | Opus (main session) | change how "Not done" is counted | it is the author; a second Opus pass reviews the diff |
-| Frontend and motion on web, iOS, Android | Kimi K3.1 Pro (`ark/kimi-k3.1-pro`), agent `frontend-motion` | web sidebar folds in the iOS timing (#3629) | diff against the checklist in section 5, screenshots and key frames, `npm test` / build |
-| Batch, mechanical edits | flash class: DeepSeek V4.1 Flash (`opensource/deepseek_v4_1_flash`) | rename a token across 40 files, fill a missing translation key | full diff read, tests, privacy scan |
+| Frontend and motion on web, iOS, Android | Configured frontend execution model (local override), skill/agent `frontend-motion` | web sidebar folds in the iOS timing (#3629) | diff against the checklist in section 5, screenshots and key frames, `npm test` / build |
+| Batch, mechanical edits | Configured flash-class execution model (local override) | rename a token across 40 files, fill a missing translation key | full diff read, tests, privacy scan |
 | Unknown or mixed | Opus | anything that does not fit a row | n/a |
 
-Availability on 2026-11-10: K3.1 Pro answered through the relay and in `claude -p`; DeepSeek V4.1 Flash timed out twice
-(90 s, no bytes) and GLM 5.3 Flash returned 503 `upstream_unavailable`. The batch row is on hold until one of them answers;
-until then batch work stays with Opus.
+Availability rule: an execution tier stays on hold (falling back to the main planning model) unless the operator's locally
+configured model responds reliably under non-interactive execution.
 
 ## 4. Cadence
 
@@ -61,7 +60,7 @@ until then batch work stays with Opus.
 - **Injected before work**: `docs/design/PRINCIPLES.md`, `docs/design/DESIGN_SYSTEM.md`, `docs/design/HIG_AUDIT.md`,
   `CLAUDE.md`, `docs/operations/collaboration.md`, `.github/pull_request_template.md`, plus the platform doc and the iOS code
   the brief names. The agent definition requires reading them; the brief quotes the sections that matter.
-- **Opus checklist**, item by item, written into the PR as "Opus verification": PRINCIPLES.md 1 to 6; the DESIGN_SYSTEM.md
+- **Opus checklist**, item by item, written into the PR as "Opus verification": PRINCIPLES.md 1 to 7; the DESIGN_SYSTEM.md
   "UI change self-check"; no new kind of finding from HIG_AUDIT.md; repository conventions (folder, naming, component and
   test style of the neighbouring code, English, privacy scan, tokens instead of literals, docs updated with new tokens);
   reduced motion; counts and states unchanged; screenshots light and dark.

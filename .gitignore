@@ -26,6 +26,9 @@ florak/
 /apple/PersonaCarPlay.entitlements
 # Personal notes for coding agents working in this checkout (machines, accounts); see CLAUDE.md.
 /CLAUDE.local.md
+# Machine-local Claude Code overrides (local model/relay routing, permissions) and worktrees stay out of the repo.
+/.claude/settings.local.json
+/.claude/worktrees/
 /apple/PersonaLink/.build/
 /apple/PersonaLink/Input/.build/
 /apple/PersonaLink/App/.build/
