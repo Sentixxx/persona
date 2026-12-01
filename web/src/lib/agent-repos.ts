@@ -1,7 +1,7 @@
 import { baseName, byAttention, stateOf } from "./format";
 import { summaryState, type ChildStates } from "./herdr-tree";
 import type { Machine, Session } from "./types";
-import { byWorkspacePin, workspaceKey, workspacePinTime, workspaceTarget, type HostWorkspace } from "./workspace-catalog";
+import { byWorkspacePin, workspaceKey, workspacePin, workspaceTarget, type HostWorkspace } from "./workspace-catalog";
 import { sessionHost } from "./agent-groups";
 import { directoryKey } from "./workspace-directory";
 import {
@@ -294,7 +294,7 @@ function directoryWorkspace(paths: readonly (string | undefined)[], workspaces: 
 /** A saved Agent remains in its host-pinned workspace even after its process stops. Never infer that pin from cwd. */
 export function hasWorkspacePin(s: Session, catalog: readonly HostWorkspace[], manager?: string): boolean {
   if (s.archived || !s.workspace_id || !(s.space_kind || s.host || s.pane_id)) return false;
-  return workspacePinTime(sessionWorkspace(s, catalog, manager)) !== undefined;
+  return workspacePin(sessionWorkspace(s, catalog, manager)) !== undefined;
 }
 const catalogPath = (value?: string) => directoryKey(value ?? "") ?? pathKey(value);
 /** Whether `path` is `dir` or below it, both already normalized by catalogPath. */
@@ -419,8 +419,8 @@ function catalogRepos(sessions: Session[], machineId: string, options: RepoCatal
       node.directSessions = node.directSessions!.filter((s) => `${s.title} ${s.cwd} ${s.branch ?? ""}`.toLocaleLowerCase().includes(query!));
     }
     node.children = node.children.filter(fill).sort(order);
-    const pinned = Math.max(workspacePinTime(w) ?? -Infinity, node.children[0]?.latestPinTime ?? -Infinity);
-    if (Number.isFinite(pinned)) node.latestPinTime = pinned;
+    const pinned = Math.max(workspacePin(w) ?? -Infinity, node.children[0]?.leadingPin ?? -Infinity);
+    if (Number.isFinite(pinned)) node.leadingPin = pinned;
     node.tree = [...node.sessions, ...node.children.flatMap((c) => c.tree)];
     node.navigationTree = [...node.directSessions!, ...node.children.flatMap((c) => c.navigationTree ?? [])];
     for (const c of node.children) {
@@ -429,7 +429,7 @@ function catalogRepos(sessions: Session[], machineId: string, options: RepoCatal
       if (state === "needs_you" || state === "working") node.childStates[state]++;
       else if (state === "unread" || state === "idle") node.childStates.done++;
     }
-    const pinnedEmpty = workspacePinTime(w) !== undefined;
+    const pinnedEmpty = workspacePin(w) !== undefined;
     const liveEmpty = Boolean(options.showEmptyWorkspaces) && machineOnline && w.available !== false && w.online !== false;
     const keepEmpty = !options.hideEmpty && !w.hidden_by_directory && matches && (pinnedEmpty || liveEmpty);
     return node.children.length > 0 || node.directSessions!.length > 0 || keepEmpty;
@@ -457,8 +457,8 @@ function catalogRepos(sessions: Session[], machineId: string, options: RepoCatal
     let repo = repos.get(key);
     if (!repo) {
       repo = { key, machineId, name: w.project_name || baseName(path || w.project_path || "") || root.name, repo: path || w.project_path || `${w.source}:${project}`, count: 0, worktrees: [], ...(apart && { apart: true }) };
-      // Roots are already ordered by pin, so the first member holds this repository's newest one.
-      if (root.latestPinTime !== undefined) repo.latestPinTime = root.latestPinTime;
+      // Roots are already ordered by pin, so the first member holds this repository's leading one.
+      if (root.leadingPin !== undefined) repo.leadingPin = root.leadingPin;
       repos.set(key, repo);
       if (path) byPath.set(path, repo);
     }
@@ -533,7 +533,7 @@ function joinApart(repos: RepoTree[], sessions: readonly Session[], home?: strin
     into.worktrees.push(...r.worktrees);
     into.worktrees.sort((a, b) => byWorkspacePin(a, b) || Number(b.main) - Number(a.main) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
     into.count += r.count;
-    if (r.latestPinTime !== undefined && r.latestPinTime > (into.latestPinTime ?? -Infinity)) into.latestPinTime = r.latestPinTime;
+    if (r.leadingPin !== undefined && r.leadingPin > (into.leadingPin ?? -Infinity)) into.leadingPin = r.leadingPin;
   }
   return out.sort((a, b) => byWorkspacePin(a, b) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 }
@@ -554,7 +554,7 @@ export function buildRepoMachineTree(all: Session[], machines: Machine[], option
   const out: RepoMachine[] = [];
   for (const m of machines) {
     const sessions = byMachine.get(m.id);
-    const workspaces = options?.workspaces.some((w) => w.machine_id === m.id && w.source !== "session-directory" && (m.online || workspacePinTime(w) !== undefined));
+    const workspaces = options?.workspaces.some((w) => w.machine_id === m.id && w.source !== "session-directory" && (m.online || workspacePin(w) !== undefined));
     const navigation = m.online && options?.navigationSessions?.some((s) => !s.assistant && s.machine_id === m.id);
     if ((!sessions || sessions.length === 0) && !workspaces && !navigation) continue;
     const known = [...(sessions ?? []), ...(options?.navigationSessions ?? []).filter((s) => s.machine_id === m.id)];

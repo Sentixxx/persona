@@ -194,6 +194,9 @@ type Worktree struct {
 	Unread        *bool  `json:"unread"`
 	SidebarStatus string `json:"sidebarStatus"`
 	WorkspaceKind string `json:"workspaceKind"`
+	// IsPinned: pinned in Orca's sidebar (Orca's Pin, worktree.set {isPinned}). Orca keeps no pin time: worktree.ps lists
+	// its pinned worktrees first, in its own order. Absent from an older Orca: unpinned.
+	IsPinned bool `json:"isPinned"`
 	// Active: the worktree Orca's window is showing. Orca's UI adopts a new terminal only there; one made in another
 	// worktree becomes an orphaned background terminal under a new pane key (#5547).
 	Active bool `json:"isActive"`

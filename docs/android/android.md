@@ -443,7 +443,9 @@ Android yet.
   heading and the space page) offers **New worktree…**, as the web's space menu. A line or space is an Orca worktree when
   every Orca session in it runs in the same one (`Session.orcaWorktreeId`: the terminal's `workspace_id`, a chat's
   `space_id`) and the hub's workspace catalog lists it (`AgentsWorkspaceCatalog.orcaRows`, read with the repository rows
-  every 60 s while the page is shown, also for Orca computers without Paseo; they never join the repository grouping).
+  every 60 s while the page is shown, also for Orca computers without Paseo; they never join the repository grouping, but
+  a worktree pinned in Orca lends its pin to the line at its folder and stays listed while empty, in the hub's `pin_order`,
+  #19323; `AgentsWorkspaceCatalog.listed`).
 - **The menu** (`OrcaWorktreeUi.kt`): New child worktree…, Rename worktree…, Copy worktree name, Copy folder path, and
   Delete worktree… (Check status once a deletion was sent and not confirmed). `WorktreeGates.resolve` gates them as the
   web's `resolveWorktreeAction`: the catalog row found exactly once at the same folder, the computer online, Orca enabled

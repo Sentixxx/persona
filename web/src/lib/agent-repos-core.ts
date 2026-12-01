@@ -26,8 +26,9 @@ export type RepoWorktree = {
   navigationTree?: Session[];
   workspace?: HostWorkspace;
   target?: WorkspaceTarget;
-  /** Newest host pin in this visible subtree; ordering only, ancestors do not acquire a pin. */
-  latestPinTime?: number;
+  /** The first host pin in this visible subtree, as `workspacePin` sorts it (larger first); ordering only, ancestors do
+   *  not acquire a pin. */
+  leadingPin?: number;
   /** Orca child worktrees, sorted by name. */
   children: RepoWorktree[];
   /** This worktree's own sessions, followed by every descendant's sessions. */
@@ -44,8 +45,8 @@ export type RepoTree = {
   repo: string;
   count: number;
   worktrees: RepoWorktree[];
-  /** Newest host pin among this repository's visible workspaces. */
-  latestPinTime?: number;
+  /** The first host pin among this repository's visible workspaces (`workspacePin`, larger first). */
+  leadingPin?: number;
   /** Keyed by a folder of trees kept apart from the repository at the computer's home (`Repo.apart`, joinApart), not by
    *  the repository itself. */
   apart?: boolean;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildRepoMachineTree, hasWorkspacePin, sessionWorkspace, showsWorktreeLevel, type RepoCatalogOptions, type RepoWorktree } from "./agent-repos";
-import type { HostWorkspace } from "./workspace-catalog";
+import { workspacePin, type HostWorkspace } from "./workspace-catalog";
 import type { Machine, Session } from "./types";
 
 const machines: Machine[] = [{ id: "machine-a", name: "Computer A", online: true }, { id: "machine-b", name: "Computer B", online: true }];
@@ -28,6 +28,41 @@ describe("catalog-backed By repo projection", () => {
     expect(catalog.map((w) => w.source_id)).toEqual(["main", "older", "newer-b", "newer-a", "invalid"]);
     // Default (showEmptyWorkspaces off): only valid host-pinned empty workspaces stay visible.
     expect(rows([], options(catalog)).map((w) => w.workspace?.source_id)).toEqual(["newer-a", "newer-b", "older"]);
+  });
+
+  it("orders Orca's pinned worktrees and their repositories by the server's pin order, which beats an older pin time (#19323)", () => {
+    const catalog = [
+      workspace("main", { is_main: true }),
+      workspace("orca-second", { pin_order: 3 }),
+      workspace("orca-first", { pin_order: 1, title: "Zulu" }),
+      workspace("plain", {}),
+      workspace("paseo", { source: "paseo", pin_order: 2, pinned_at: "2026-11-16T10:00:00Z", project_id: "paseo-project", project_name: "Alpha" }),
+      workspace("other-repo", { project_id: "project-b", project_name: "Beta" }),
+      workspace("invalid", { pin_order: 0, project_id: "project-b", project_name: "Beta" }),
+    ];
+    const tree = buildRepoMachineTree([], machines, options(catalog, { showEmptyWorkspaces: true }));
+    // Repositories follow their leading pin (Orca's project A holds pin 1, Paseo's Alpha pin 2), then the unpinned by name.
+    expect(tree[0].repos.map((r) => r.name)).toEqual(["Project A", "Alpha", "Beta"]);
+    expect(tree[0].repos[0].worktrees.map((w) => w.workspace?.source_id)).toEqual(["orca-first", "orca-second", "main", "plain"]);
+    // Default (showEmptyWorkspaces off): the pinned empty worktrees stay, in the server's order.
+    expect(rows([], options(catalog)).map((w) => w.workspace?.source_id)).toEqual(["orca-first", "orca-second", "paseo"]);
+    // Unpinned in Orca: back to the ordinary order at the next catalog read.
+    const unpinned = catalog.map((w) => ({ ...w, pin_order: undefined, pinned_at: undefined }));
+    const plainTree = buildRepoMachineTree([], machines, options(unpinned, { showEmptyWorkspaces: true }))[0];
+    expect(plainTree.repos.map((r) => r.name)).toEqual(["Alpha", "Beta", "Project A"]);
+    expect(plainTree.repos[2].worktrees
+      .map((w) => w.workspace?.source_id)).toEqual(["main", "orca-second", "plain", "orca-first"]);
+  });
+
+  it("falls back to Paseo's pin time against an older hub that sends no pin order", () => {
+    const catalog = [workspace("main", { source: "paseo", is_main: true }),
+      workspace("old", { source: "paseo", pinned_at: "2026-11-15T10:00:00Z" }),
+      workspace("new", { source: "paseo", pinned_at: "2026-11-16T10:00:00Z" }),
+      workspace("orca-unknown", { pin_order: Number.NaN })];
+    expect(rows([], options(catalog, { showEmptyWorkspaces: true })).map((w) => w.workspace?.source_id))
+      .toEqual(["new", "old", "main", "orca-unknown"]);
+    expect(workspacePin(catalog[3])).toBeUndefined();
+    expect(workspacePin({ pin_order: 2, pinned_at: "2026-11-16T10:00:00Z" })).toBeGreaterThan(workspacePin({ pin_order: 3 })!);
   });
 
   it("lifts pinned descendants and their repository without changing parentage or pinning ancestors", () => {

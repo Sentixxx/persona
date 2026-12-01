@@ -30,7 +30,7 @@ import { neverConnected } from "../lib/add-computer";
 import { type GoFn, GroupCount, holdsRow, type NodeMenuFn, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup } from "./SidebarParts";
 import { SessionRow, ShellRow } from "./SidebarRows";
 import { WindowedRows } from "./WindowedRows";
-import { workspacePinTime, type WorkspaceTarget } from "../lib/workspace-catalog";
+import { workspacePin, type WorkspaceTarget } from "../lib/workspace-catalog";
 import { selectWorkspace, useWorkspaceSelection } from "../lib/workspace-selection";
 import { DirectionCountsText, DirectionStateText } from "./DirectionMarks";
 
@@ -330,7 +330,7 @@ function RepoSection({ tree, reg, hover, activeKey, go, onRowMenu, selected, ...
         <span className="flex min-w-0 items-center gap-1.5">
           <Icon name="folder" size={12} stroke={2} className="shrink-0 text-ink-3" />
           <span className="truncate">{tree.name}</span>
-          {lone?.workspace && <SpaceMarks pinned={workspacePinTime(lone.workspace) !== undefined} muted={false} />}
+          {lone?.workspace && <SpaceMarks pinned={workspacePin(lone.workspace) !== undefined} muted={false} />}
           {lone?.workspace?.available === false && <span title={t("workspace-tree.unavailable")} className="shrink-0 text-ink-3"><Icon name="warning" size={11} /><span className="sr-only">{t("workspace-tree.unavailable")}</span></span>}
         </span>
       }
@@ -375,7 +375,7 @@ function RepoWorktreeRows({ w, repo, row, activeKey, go, selected, ...actions }:
             <span>{t("workspace-tree.worktree_kind")}</span>
           </span>
         ) : null}
-        <SpaceMarks pinned={workspacePinTime(w.workspace) !== undefined} muted={false} />
+        <SpaceMarks pinned={workspacePin(w.workspace) !== undefined} muted={false} />
         <button type="button" title={title} aria-pressed={selected === w.key} aria-expanded={!folded} onClick={() => { if (w.target) actions.onSelectWorkspace?.(w.target); toggle(); }} className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 text-left hover:text-ink [@media(pointer:coarse)]:min-h-11">{label}</button>
         {w.workspace?.available === false && <Icon name="warning" size={11} className="shrink-0 text-ink-3" aria-label={t("workspace-tree.unavailable")} />}
         <span className="ml-auto shrink-0 text-[10.5px] text-ink-3 tabular-nums">{running > 0 ? t("sidebar.worktree_agents", { count: w.sessions.length }) : t("sidebar.idle")}</span>

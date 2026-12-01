@@ -481,6 +481,9 @@ type Space struct {
 	Unread                              *bool
 	SidebarStatus, WorkspaceKind        string
 	Head                                string
+	// Pinned: pinned in the host itself, which keeps no pin time (Orca's Pin); its place among the host's pins is its
+	// place in the host's list. Listing it never changes it.
+	Pinned bool
 }
 
 // Slot holds panes inside a space (herdr: a tab).

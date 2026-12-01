@@ -42,6 +42,12 @@ The bridge carries Paseo's `pinnedAt` as optional `pinned_at` (an RFC3339 timest
 omitting it means unpinned. The existing catalog snapshot preserves it while its computer is unreachable; a successful
 refresh replaces it, including removals. There is no new setting or model dependency.
 
+Orca's pinned worktrees follow the same rule (#19323, `docs/integrations/orca.md`, "Mapping"). Orca keeps no pin time, so
+the server decides one order for every client: each native pin's `pin_order` (`docs/protocol/protocol.md`, "Workspace
+catalog lineage (#1399)"). Paseo's pins keep their order among themselves, newest first. On a computer that runs both
+engines, the default engine's pins come first. A client that does not read `pin_order` yet still orders Paseo's pins by
+`pinned_at`.
+
 ## Which sessions appear
 
 - **Listed Agents**: all unarchived Paseo Agents, up to 300. Running Agents, those waiting for you, and Agents in natively pinned workspaces are always included.

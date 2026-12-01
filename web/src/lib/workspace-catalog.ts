@@ -12,21 +12,27 @@ export interface HostWorkspace {
   head?: string; index?: number; branch?: string; online?: boolean; available?: boolean; last_seen?: string;
   /** An engine runtime's worktree that the runtime made and removes with it (Paseo's, #6297): the ones it deletes. */
   owned?: boolean;
-  /** The host's workspace pin, synchronized independently of Persona's own session and project pins. */
+  /** The host's workspace pin time (Paseo's), synchronized independently of Persona's own session and project pins. */
   pinned_at?: string;
+  /** A native pin's place among its computer's native pins, 1 first, as the server orders them (#19323): Paseo's pins
+   *  and Orca's, which keep no time, alike. */
+  pin_order?: number;
   /** Manager-owned visibility from hidden_agent_dirs rules; sidebars drop hidden empty workspaces. */
   hidden_by_directory?: boolean;
 }
 
-/** A valid host pin's time; an old hub or an unpinned workspace has no timestamp. */
-export function workspacePinTime(workspace?: Pick<HostWorkspace, "pinned_at">): number | undefined {
+/** Where a workspace's native pin sorts, larger first; undefined when the host has not pinned it. The server's order
+ *  (`pin_order`) when it gives one; an older hub gives only Paseo's pin time, newest first. */
+export function workspacePin(workspace?: Pick<HostWorkspace, "pinned_at" | "pin_order">): number | undefined {
+  const order = workspace?.pin_order;
+  if (typeof order === "number" && Number.isInteger(order) && order > 0) return -order;
   const time = Date.parse(workspace?.pinned_at ?? "");
   return Number.isFinite(time) ? time : undefined;
 }
 
-/** A workspace branch or repository follows its newest visible host pin before its ordinary sort order. */
-export const byWorkspacePin = (a: { latestPinTime?: number }, b: { latestPinTime?: number }) =>
-  (b.latestPinTime ?? -Infinity) - (a.latestPinTime ?? -Infinity);
+/** A workspace branch or repository follows its leading visible host pin before its ordinary sort order. */
+export const byWorkspacePin = (a: { leadingPin?: number }, b: { leadingPin?: number }) =>
+  (b.leadingPin ?? -Infinity) - (a.leadingPin ?? -Infinity);
 /** Discovered targets always carry their credential/manager partition and human label. */
 export interface WorkspaceTarget extends RuntimeWorkspaceTarget {
   owner: string;

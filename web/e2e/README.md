@@ -12,6 +12,17 @@ refreshes an unpin, and verifies that selection, disclosure and Persona's separa
 and phone widths, light and dark, and standard and large text. No preference or Agent writes are allowed. Screenshots
 and `results.json` are written outside the repository; a 180-second watchdog bounds the run.
 
+## Orca worktree pins (#19323)
+
+```sh
+node web/e2e/orca-worktree-pins.mjs <loopback-web-origin> <artifact-directory> [Chromium-executable]
+```
+
+The same harness for worktrees pinned in Orca: two pinned Orca worktrees (one of them empty) come first in the server's
+`pin_order` with the pin mark, ahead of the main checkout, while an empty unpinned worktree stays hidden; an unpin is
+refreshed and restores the ordinary order. Desktop and phone widths, light and dark. Without an executable it uses
+Playwright's own Chromium. No preference or Agent writes are allowed; a 180-second watchdog bounds the run.
+
 ## Direct completion of a decision task
 
 ```sh

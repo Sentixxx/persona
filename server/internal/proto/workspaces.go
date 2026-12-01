@@ -17,7 +17,12 @@ type Workspace struct {
 	Unread         *bool  `json:"unread,omitempty"`
 	// PinnedAt is the host's native workspace pin time (RFC3339), absent when unpinned or unsupported. It belongs to
 	// this exact workspace, independently of Persona's session/project pins and Assistant directions.
-	PinnedAt      string `json:"pinned_at,omitempty"`
+	PinnedAt string `json:"pinned_at,omitempty"`
+	// PinOrder is a native pin's place among its computer's native pins, 1 first, as the server orders them for the
+	// Agents workspace tree (docs/protocol/protocol.md "Workspace catalog lineage (#1399)"); 0 (absent) when it is not
+	// natively pinned. Every native pin has it, Paseo's (which keep their time in PinnedAt too) and Orca's (which have no
+	// time) alike.
+	PinOrder      int    `json:"pin_order,omitempty"`
 	SidebarStatus string `json:"sidebar_status,omitempty"`
 	WorkspaceKind string `json:"workspace_kind,omitempty"`
 	Head          string `json:"head,omitempty"`

@@ -392,7 +392,9 @@ and calls `rt.workspacesChanged(list)` with the whole list whenever it changes (
   `space_id` / `space_name` are the space its sessions are grouped in; `repo_root` is the repository's main checkout;
   `owned` says the runtime made the checkout and removes it with the workspace. Optional `pinned_at` is the host's native
   workspace pin time (RFC3339), separate from Persona's session/project pins; absent, cleared or invalid means unpinned.
-  A changed timestamp or an unpin is part of the next full push. At most 2000 rows; invalid ones are dropped.
+  A changed timestamp or an unpin is part of the next full push. The node numbers the catalog's native pins into
+  `pin_order` (`docs/protocol/protocol.md`, "Workspace catalog lineage (#1399)"), a runtime's newest first. At most 2000
+  rows; invalid ones are dropped.
 - **Only an engine's count**: the node uses the list while the runtime is one of the computer's enabled engines (Paseo) on
   its own socket; a runtime that is connected but not enabled makes, lists and deletes no workspaces. Its rows are then `workspaces.list` rows whose `source` is the runtime id (`project_id` its `space_id`, `is_main`
   true for a checkout, `workspace_kind` `git` or `folder`), and its session rows keep their `workspace_id`. Any other

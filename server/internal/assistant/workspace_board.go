@@ -377,6 +377,52 @@ func qualifyWorkspace(machine string, w proto.Workspace) proto.Workspace {
 	return w
 }
 
+// numberNativePins keeps one computer's native pins (proto.Workspace.PinOrder) numbered 1, 2, … in one order, whatever
+// mix of rows the catalog was merged from: the order its node decided (node's rankNativePins), the pins an older node
+// gave only a time (pinned_at) after those, newest first, and the rows of a source that failed this time (kept, from the
+// snapshot) after the rows listed now, each in its own order. Numbering a catalog that is already consistent changes
+// nothing, so a snapshot read back while its computer is unreachable keeps its order.
+func numberNativePins(rows []proto.Workspace, kept map[string]bool) {
+	type pin struct {
+		row   int
+		kept  bool
+		order int
+		at    time.Time
+	}
+	var pins []pin
+	for i := range rows {
+		at, err := time.Parse(time.RFC3339Nano, rows[i].PinnedAt)
+		if err != nil {
+			at = time.Time{}
+		}
+		if rows[i].PinOrder <= 0 && at.IsZero() {
+			rows[i].PinOrder = 0
+			continue
+		}
+		pins = append(pins, pin{row: i, kept: kept[rows[i].ID], order: max(rows[i].PinOrder, 0), at: at})
+	}
+	slices.SortStableFunc(pins, func(a, b pin) int {
+		switch {
+		case a.kept != b.kept:
+			if b.kept {
+				return -1
+			}
+			return 1
+		case (a.order > 0) != (b.order > 0):
+			if a.order > 0 {
+				return -1
+			}
+			return 1
+		case a.order > 0:
+			return cmp.Compare(a.order, b.order)
+		}
+		return b.at.Compare(a.at)
+	})
+	for i, p := range pins {
+		rows[p.row].PinOrder = i + 1
+	}
+}
+
 type sessionDirectory struct {
 	cwd   string
 	title string
@@ -534,6 +580,7 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		kept := map[string]bool{} // the rows of a source that failed this time, kept from the snapshot
 		if len(result.sourceErrors) > 0 {
 			failed := map[string]bool{}
 			present := map[string]bool{}
@@ -552,6 +599,7 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 						if failed[item.Source] && !present[item.ID] {
 							item.Available = false
 							entries = append(entries, item)
+							kept[item.ID] = true
 						}
 					}
 				}
@@ -612,6 +660,7 @@ func (s *Service) getWorkspaces(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		numberNativePins(entries, kept)
 		// Persist the merged directory catalog, not only spaces that still have a host terminal.
 		if online && (result.err == nil || result.listed > 0) {
 			raw, _ := json.Marshal(entries)
