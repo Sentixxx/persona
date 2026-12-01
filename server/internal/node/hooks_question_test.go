@@ -88,7 +88,10 @@ func TestClaudeQuestionTerminalAnswerWithdrawsPhoneCard(t *testing.T) {
 		"tool_input": map[string]any{"questions": questions},
 	})
 	waitFor(t, "the phone card", func() bool { asked, _ := h.counts(); return asked == 1 })
-	postInput, _ := json.Marshal(map[string]any{"questions": questions, "answers": map[string]string{"Which?": "A"}})
+	postInput, _ := json.Marshal(map[string]any{
+		"questions": questions, "answers": map[string]string{"Which?": "A"},
+		"annotations": map[string]any{}, "metadata": map[string]any{"source": "terminal"},
+	})
 	post, err := json.Marshal(hookInput{HookEventName: "PostToolUse", SessionID: decidedSession, ToolName: "AskUserQuestion",
 		ToolUseID: "toolu_q1", ToolInput: postInput})
 	if err != nil {
@@ -123,7 +126,7 @@ func TestClaudeQuestionTerminalCompletionBeforePermissionRequest(t *testing.T) {
 	if _, err := n.handleHook(context.Background(), sockRequest{Input: pre}); err != nil {
 		t.Fatal(err)
 	}
-	postInput, _ := json.Marshal(map[string]any{"questions": questions, "answers": map[string]string{"Which?": "A"}})
+	postInput := json.RawMessage(`{"answers":{"Which?":"A"},"annotations":{},"metadata":{"source":"terminal"}}`)
 	post, _ := json.Marshal(hookInput{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "AskUserQuestion",
 		ToolUseID: "toolu_early", ToolInput: postInput})
 	if _, err := n.handleHook(context.Background(), sockRequest{Input: post}); err != nil {
@@ -260,8 +263,9 @@ func TestClaudeQuestionStandbyReplayKeepsTerminalAnswer(t *testing.T) {
 	input, _ := json.Marshal(map[string]any{"questions": questions})
 	pre, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", SessionID: "s1", ToolName: "AskUserQuestion",
 		ToolUseID: "toolu_spooled", ToolInput: input})
-	permission, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "AskUserQuestion", ToolInput: input})
-	postInput, _ := json.Marshal(map[string]any{"questions": questions, "answers": map[string]string{"Which?": "A"}})
+	permissionInput, _ := json.Marshal(map[string]any{"questions": questions, "metadata": map[string]any{}})
+	permission, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", SessionID: "s1", ToolName: "AskUserQuestion", ToolInput: permissionInput})
+	postInput, _ := json.Marshal(map[string]any{"questions": questions, "answers": map[string]string{"Which?": "A"}, "annotations": map[string]any{}})
 	post, _ := json.Marshal(hookInput{HookEventName: "PostToolUse", SessionID: "s1", ToolName: "AskUserQuestion",
 		ToolUseID: "toolu_spooled", ToolInput: postInput})
 	at := time.Now().Add(-5 * time.Minute) // standby may hold a reconnecting hook for ten minutes

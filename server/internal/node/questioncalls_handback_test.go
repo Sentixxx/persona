@@ -47,6 +47,7 @@ func TestQuestionHandBackDoesNotLeakPendingIntoNextQuestion(t *testing.T) {
 	for _, id := range []string{"toolu_first", "toolu_second"} {
 		post := in
 		post.HookEventName, post.ToolUseID = "PostToolUse", id
+		post.ToolInput = nil
 		q.complete(post, now)
 	}
 	pre := in

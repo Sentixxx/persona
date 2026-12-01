@@ -310,7 +310,6 @@ func (n *Node) replayQuestion(e spoolEntry) {
 	case "PermissionRequest":
 		n.questions.pair(in, e.Request.Attempt, false, e.At)
 	case "PostToolUse":
-		in.ToolInput = questionInputWithoutAnswers(in.ToolInput)
 		n.questions.complete(in, e.At)
 	}
 }

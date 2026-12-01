@@ -38,12 +38,23 @@ type decisionWaiter struct {
 	answered bool
 }
 
-// permissionKey names one tool call: its session, its subagent, the tool and its input (decoded and encoded again,
-// so a hook that passes it on re-encoded, with other spacing or escapes, names the same call).
+func permissionScope(in hookInput) string {
+	return in.SessionID + "\x00" + in.AgentID + "\x00" + in.ToolName + "\x00"
+}
+
+// permissionKey groups tool calls by scope and canonical input. For AskUserQuestion, only the questions identify
+// the original input. Claude can add answers, annotations and other fields when it reports the result.
 func permissionKey(in hookInput) string {
 	input := string(in.ToolInput)
 	var v any
 	if json.Unmarshal(in.ToolInput, &v) == nil {
+		if fields, ok := v.(map[string]any); ok && in.ToolName == askTool {
+			questions, hasQuestions := fields["questions"]
+			clear(fields)
+			if hasQuestions {
+				fields["questions"] = questions
+			}
+		}
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
 		enc.SetEscapeHTML(false)
@@ -51,7 +62,7 @@ func permissionKey(in hookInput) string {
 			input = b.String()
 		}
 	}
-	return in.SessionID + "\x00" + in.AgentID + "\x00" + in.ToolName + "\x00" + input
+	return permissionScope(in) + input
 }
 
 // decide records that another hook answered one call in: the earliest card waiting for it is withdrawn, or, with

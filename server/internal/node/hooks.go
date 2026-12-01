@@ -479,20 +479,6 @@ func questionInteraction(in hookInput, ix *proto.Interaction) bool {
 	return true
 }
 
-// questionInputWithoutAnswers matches PostToolUse's answered input to PermissionRequest's original input.
-func questionInputWithoutAnswers(raw json.RawMessage) json.RawMessage {
-	var input map[string]any
-	if json.Unmarshal(raw, &input) != nil {
-		return raw
-	}
-	delete(input, "answers")
-	normalized, err := json.Marshal(input)
-	if err != nil {
-		return raw
-	}
-	return normalized
-}
-
 // handleHook returns the JSON Claude Code should read from the hook's stdout, or nil to let the TUI decide;
 // errNodeGone when this node lost the hub before the phone answered.
 func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
@@ -653,9 +639,6 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		return n.larkGateWithEdit(ctx, in, ix)
 
 	case in.HookEventName == "PostToolUse" && in.ToolName == "AskUserQuestion":
-		// A terminal answer includes answers; PermissionRequest's original input did not. Complete only the same
-		// tool_use_id, whether its waiter is already present or its completion arrives first (#2382).
-		in.ToolInput = questionInputWithoutAnswers(in.ToolInput)
 		n.questions.complete(in, time.Now())
 		return nil, nil
 

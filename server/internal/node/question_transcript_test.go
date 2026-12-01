@@ -97,7 +97,8 @@ func TestClaudeQuestionResumeAfterNodeReplacementSeesTerminalResult(t *testing.T
 	questions := []map[string]any{{"question": "Which?", "options": []map[string]any{{"label": "A"}, {"label": "B"}}}}
 	input, _ := json.Marshal(map[string]any{"questions": questions})
 	path := writeQuestionTranscript(t, input, "toolu_finished", true)
-	permission := questionHookInput("PermissionRequest", input, "", path)
+	permissionInput, _ := json.Marshal(map[string]any{"questions": questions, "annotations": map[string]any{}})
+	permission := questionHookInput("PermissionRequest", permissionInput, "", path)
 	out, err := n.handleHook(context.Background(), sockRequest{Input: permission, Attempt: "a1", Resume: true})
 	waitFor(t, "the restored card to be withdrawn", func() bool { _, cancelled := h.counts(); return cancelled == 1 })
 	asked, cancelled := h.counts()
