@@ -1,6 +1,7 @@
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api } from "../lib/api";
 import { href, navigate } from "../lib/router";
-import { useStore } from "../lib/store";
+import { onHubEvent, useStore } from "../lib/store";
 import { timeOrNaN } from "../lib/times";
 import type { Session } from "../lib/types";
 import { useFolded } from "../lib/use-folded";
@@ -27,7 +28,10 @@ export interface SidebarLiveNode {
   hasError: boolean;
   needsYou: boolean;
   children: SidebarLiveNode[];
+  /** Known descendant count (max of loaded descendants and paging-hub `session.children.total` rollup). */
   descendantCount: number;
+  /** True when the paging hub reports active/attention children in `session.children`. */
+  hasHotChildren: boolean;
 }
 
 const DEFAULT_IDLE_CAP = 6;
@@ -162,9 +166,10 @@ function bestTimestamp(s: Session): { iso: string; ms: number } {
 
 /**
  * Build the live observable sidebar session forest:
- * - Deduplicates full + summary session rows
+ * - Deduplicates full + summary + fetched child session rows
  * - Reconstructs multi-level herdr (`parent_agent_id`) and subagent hierarchies
- * - Filters out purely offline/historical branches so the sidebar stays focused on live work
+ * - Honors paging-hub `session.children` rollup counts even before child rows are fetched
+ * - Filters out purely offline/historical root branches so the sidebar stays focused on live work
  * - Bubbles urgency and recency from active children up to their parent
  */
 export function buildSidebarLiveForest(rawSessions: readonly Session[]): {
@@ -178,7 +183,12 @@ export function buildSidebarLiveForest(rawSessions: readonly Session[]): {
     if (!s.machine_id || !s.session_id || s.deleted || s.assistant) continue;
     const k = `${s.machine_id}/${s.session_id}`;
     const existing = byKey.get(k);
-    if (!existing || (!existing.last_text && s.last_text) || (!existing.activity && s.activity)) {
+    if (
+      !existing ||
+      (!existing.last_text && s.last_text) ||
+      (!existing.activity && s.activity) ||
+      (!existing.children && s.children)
+    ) {
       byKey.set(k, s);
     }
   }
@@ -222,7 +232,7 @@ export function buildSidebarLiveForest(rawSessions: readonly Session[]): {
   let attentionCount = 0;
   const visited = new Set<string>();
 
-  const buildNode = (k: string): SidebarLiveNode | null => {
+  const buildNode = (k: string, isRoot: boolean): SidebarLiveNode | null => {
     if (visited.has(k)) return null;
     visited.add(k);
     const s = byKey.get(k);
@@ -233,13 +243,25 @@ export function buildSidebarLiveForest(rawSessions: readonly Session[]): {
     const rawKids = childrenByParent.get(k) ?? [];
     const kids: SidebarLiveNode[] = [];
     for (const ck of rawKids) {
-      const built = buildNode(ck);
+      const built = buildNode(ck, false);
       if (built) kids.push(built);
     }
     kids.sort(compareNodes);
 
-    // Keep only branches that are live themselves OR have a live descendant.
-    if (cls.bucket === "offline" && kids.length === 0) {
+    // Paging-hub `session.children` rollup reports folded descendants even before their rows are fetched.
+    const rollup = s.children;
+    const rollupTotal = rollup?.total ?? 0;
+    const rollupNeeds = (rollup?.needs_you ?? 0) + (rollup?.sides_needs_you ?? 0);
+    const rollupWorking = (rollup?.working ?? 0) + (rollup?.sides_working ?? 0);
+    const rollupUnread = rollup?.sides_unread ?? 0;
+    const hasHotChildren =
+      rollupNeeds > 0 ||
+      rollupWorking > 0 ||
+      rollupUnread > 0 ||
+      kids.some((c) => c.bucket === "running" || c.bucket === "attention" || c.hasHotChildren);
+
+    // At root level, drop purely offline branches that have neither live children nor hot child rollups.
+    if (isRoot && cls.bucket === "offline" && kids.length === 0 && !hasHotChildren) {
       return null;
     }
 
@@ -250,10 +272,10 @@ export function buildSidebarLiveForest(rawSessions: readonly Session[]): {
     let bucket = cls.bucket;
     let bestMs = updatedMs;
     let bestISO = updatedISO;
-    let descendantCount = 0;
+    let loadedDescendants = 0;
 
     for (const ch of kids) {
-      descendantCount += 1 + ch.descendantCount;
+      loadedDescendants += 1 + ch.descendantCount;
       if (ch.priority < priority) {
         priority = ch.priority;
         bucket = ch.bucket;
@@ -264,6 +286,21 @@ export function buildSidebarLiveForest(rawSessions: readonly Session[]): {
       }
     }
 
+    // If child rows are not fetched yet on a paging hub, bubble urgency from the rollup counts too.
+    if (loadedDescendants === 0 && rollupTotal > 0) {
+      if (rollupNeeds > 0 && priority > 0) {
+        priority = 0;
+        bucket = "attention";
+      } else if (rollupWorking > 0 && priority > 2) {
+        priority = 2;
+        bucket = "running";
+      } else if (rollupUnread > 0 && priority > 3) {
+        priority = 3;
+        bucket = "attention";
+      }
+    }
+
+    const descendantCount = Math.max(loadedDescendants, rollupTotal);
     const title = cleanText(s.title || s.agent_name || s.cwd || s.session_id, 72) || s.session_id;
     const activity = cls.bucket === "running" ? cleanText(s.activity, 40) : "";
     const preview = cleanText(
@@ -288,12 +325,13 @@ export function buildSidebarLiveForest(rawSessions: readonly Session[]): {
       needsYou: cls.needsYou,
       children: kids,
       descendantCount,
+      hasHotChildren,
     };
   };
 
   const roots: SidebarLiveNode[] = [];
   for (const rk of rootKeys) {
-    const built = buildNode(rk);
+    const built = buildNode(rk, true);
     if (built) roots.push(built);
   }
   roots.sort(compareNodes);
@@ -324,6 +362,9 @@ function LiveDot({ node }: { node: SidebarLiveNode }) {
   if (node.unread) {
     return <span className="size-1.5 shrink-0 rounded-full bg-accent" title="未读回复" />;
   }
+  if (node.bucket === "offline") {
+    return <span className="size-1.5 shrink-0 rounded-full border border-ink-3/50 bg-transparent" title="已结束 / 离线" />;
+  }
   return <span className="size-1.5 shrink-0 rounded-full bg-ink-3/55" title="在线空闲" />;
 }
 
@@ -351,6 +392,26 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
   const [showAllIdle, setShowAllIdle] = useState(false);
   const [expandOverrides, setExpandOverrides] = useState<Record<string, boolean>>({});
 
+  // On paging hubs (`roots=1`), folded children are omitted from `sessionSummaries` and only
+  // announced via `session.children.total`. Fetch them on demand (for expanded or active-child parents)
+  // and keep them refreshed on `sessions_list` hub invalidations.
+  const [fetchedByParent, setFetchedByParent] = useState<Record<string, Session[]>>({});
+  const [loadingParents, setLoadingParents] = useState<Record<string, boolean>>({});
+  const [refreshTick, setRefreshTick] = useState(0);
+  const inflight = useRef(new Set<string>());
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = onHubEvent("sessions_list", () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setRefreshTick((n) => n + 1), 400);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      off();
+    };
+  }, []);
+
   const machineName = useMemo(() => {
     const map = new Map<string, string>();
     for (const m of machines) map.set(m.id, m.name || m.id);
@@ -358,12 +419,14 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
   }, [machines]);
 
   const forest = useMemo(() => {
+    const fetchedFlat = Object.values(fetchedByParent).flat();
     const combined: Session[] = [
       ...Object.values(sessionsByMachine).flat(),
       ...sessionSummaries,
+      ...fetchedFlat,
     ];
     return buildSidebarLiveForest(combined);
-  }, [sessionsByMachine, sessionSummaries]);
+  }, [sessionsByMachine, sessionSummaries, fetchedByParent]);
 
   const filteredRoots = useMemo(() => {
     if (!attentionOnly) return forest.roots;
@@ -381,7 +444,6 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
       else primary.push(n);
     }
     const keptIdle = idle.slice(0, DEFAULT_IDLE_CAP);
-    // Keep any currently open idle session visible even when beyond the default cap.
     const keptKeys = new Set(keptIdle.map((x) => `s:${x.key}`));
     for (const extra of idle.slice(DEFAULT_IDLE_CAP)) {
       if (`s:${extra.key}` === activeKey && !keptKeys.has(activeKey)) {
@@ -393,6 +455,68 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
       hiddenIdleCount: Math.max(0, idle.length - keptIdle.length),
     };
   }, [filteredRoots, attentionOnly, showAllIdle, activeKey]);
+
+  const isNodeExpanded = (node: SidebarLiveNode): boolean => {
+    if (node.key in expandOverrides) return expandOverrides[node.key];
+    return (
+      node.descendantCount > 0 &&
+      (node.hasHotChildren || node.children.some((c) => `s:${c.key}` === activeKey))
+    );
+  };
+
+  // Identify every visible root that is expanded and reports folded children on the paging hub.
+  const expandedParentsToFetch = useMemo(() => {
+    const out: Array<{ key: string; mid: string; sid: string }> = [];
+    if (folded) return out;
+    for (const node of visibleRoots) {
+      if ((node.session.children?.total ?? 0) <= 0) continue;
+      if (!isNodeExpanded(node)) continue;
+      out.push({ key: node.key, mid: node.session.machine_id, sid: node.session.session_id });
+    }
+    return out;
+  }, [visibleRoots, folded, expandOverrides, activeKey]);
+
+  const fetchSignature = useMemo(
+    () => expandedParentsToFetch.map((p) => p.key).join(","),
+    [expandedParentsToFetch],
+  );
+
+  useEffect(() => {
+    if (expandedParentsToFetch.length === 0) return;
+    let canceled = false;
+    for (const target of expandedParentsToFetch) {
+      if (inflight.current.has(target.key)) continue;
+      inflight.current.add(target.key);
+      setLoadingParents((prev) => (prev[target.key] ? prev : { ...prev, [target.key]: true }));
+      const qs = new URLSearchParams({
+        parent_machine_id: target.mid,
+        parent_session_id: target.sid,
+        summary: "1",
+        limit: "50",
+      });
+      void api<{ sessions?: Session[] }>(`/api/v1/sessions?${qs.toString()}`)
+        .then((res) => {
+          if (canceled) return;
+          const rows = Array.isArray(res?.sessions) ? res.sessions : [];
+          setFetchedByParent((prev) => ({ ...prev, [target.key]: rows }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          inflight.current.delete(target.key);
+          if (!canceled) {
+            setLoadingParents((prev) => {
+              if (!prev[target.key]) return prev;
+              const next = { ...prev };
+              delete next[target.key];
+              return next;
+            });
+          }
+        });
+    }
+    return () => {
+      canceled = true;
+    };
+  }, [fetchSignature, refreshTick]);
 
   const openWorkbench = () => {
     navigate({ name: "module", module: "session-tree", base: "session-tree", path: [] });
@@ -407,13 +531,9 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
     const s = node.session;
     const rowK = `s:${node.key}`;
     const isActive = activeKey === rowK;
-    const hasKids = node.children.length > 0;
-    // Auto-expand parents whose children are running or need attention so herdr trees are immediately observable.
-    const defaultExpanded =
-      hasKids &&
-      (node.children.some((c) => c.bucket === "running" || c.bucket === "attention") ||
-        node.children.some((c) => `s:${c.key}` === activeKey));
-    const isExpanded = node.key in expandOverrides ? expandOverrides[node.key] : defaultExpanded;
+    const hasExpandable = node.descendantCount > 0 || node.children.length > 0;
+    const isExpanded = isNodeExpanded(node);
+    const isLoadingKids = Boolean(loadingParents[node.key]) && node.children.length === 0;
     const rel = compactAgo(node.updatedMs);
     const to = { name: "session" as const, mid: s.machine_id, sid: s.session_id };
     const subMeta = [
@@ -466,7 +586,9 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                 <span
                   className={cx(
                     "min-w-0 flex-1 truncate text-[12.5px] leading-tight",
-                    node.bucket === "idle" ? "text-ink-2" : "font-medium text-ink",
+                    node.bucket === "idle" || node.bucket === "offline"
+                      ? "text-ink-2"
+                      : "font-medium text-ink",
                   )}
                 >
                   {node.title}
@@ -489,7 +611,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
 
           {/* Trailing controls: child tree expand + relative time / board jump */}
           <div className="mt-px flex shrink-0 items-center gap-1">
-            {hasKids && (
+            {hasExpandable && (
               <>
                 <button
                   type="button"
@@ -508,9 +630,10 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                     e.stopPropagation();
                     setExpandOverrides((prev) => ({ ...prev, [node.key]: !isExpanded }));
                   }}
+                  aria-expanded={isExpanded}
                   aria-label={isExpanded ? "收起子会话" : "展开子会话"}
-                  title={`${node.descendantCount} 个派发子会话`}
-                  className="inline-flex items-center gap-0.5 rounded bg-field px-1 py-px font-mono text-[10px] text-ink-2 hover:text-ink"
+                  title={`${node.descendantCount} 个派发子会话（点击展开/收起）`}
+                  className="inline-flex items-center gap-0.5 rounded border border-line/70 bg-field px-1.5 py-0.5 font-mono text-[10px] text-ink-2 transition-colors hover:border-accent hover:text-ink"
                 >
                   <Icon name={isExpanded ? "chevron" : "chevronRight"} size={9} />
                   <span>{node.descendantCount}</span>
@@ -525,9 +648,18 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
           </div>
         </div>
 
-        {hasKids && isExpanded && (
+        {hasExpandable && isExpanded && (
           <div className="mt-px space-y-px">
-            {node.children.map((ch) => renderNode(ch, depth + 1))}
+            {isLoadingKids ? (
+              <div
+                style={{ paddingLeft: `${8 + Math.min(depth + 1, 3) * 14}px` }}
+                className="py-1 text-[11px] text-ink-3"
+              >
+                正在加载子会话…
+              </div>
+            ) : (
+              node.children.map((ch) => renderNode(ch, depth + 1))
+            )}
           </div>
         )}
       </div>

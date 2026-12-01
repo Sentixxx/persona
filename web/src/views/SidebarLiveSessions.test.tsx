@@ -84,4 +84,25 @@ describe("SidebarLiveSessions", () => {
     expect(lead.children[0].children).toHaveLength(1);
     expect(lead.children[0].children[0].workerName).toBe("review-gwconfig");
   });
+
+  it("recognizes paging-hub session.children rollup before child rows are fetched", () => {
+    const pagingRoots: Session[] = [
+      {
+        machine_id: "devbox",
+        session_id: "lead-paged",
+        title: "Paged herdr lead",
+        cwd: "/repo/aiden-kit",
+        status: "idle",
+        state: "idle",
+        children: { total: 4, working: 1, sides: 4, sides_working: 1, sides_unread: 2 },
+        updated_at: "2026-12-01T07:00:00Z",
+      },
+    ];
+    const forest = buildSidebarLiveForest(pagingRoots);
+    expect(forest.roots).toHaveLength(1);
+    const lead = forest.roots[0];
+    expect(lead.descendantCount).toBe(4);
+    expect(lead.hasHotChildren).toBe(true);
+    expect(lead.bucket).toBe("running");
+  });
 });
