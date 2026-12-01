@@ -287,6 +287,9 @@ type readAnswer struct {
 }
 
 func (c *Connector) read(ctx context.Context, repo string, number, comments int) (readAnswer, error) {
+	if number <= 0 {
+		return readAnswer{}, fmt.Errorf("number must be positive")
+	}
 	a := readAnswer{repo: repo, number: number, comments: comments}
 	base := fmt.Sprintf("/repos/%s/issues/%d", repo, number)
 	if _, err := c.Get(ctx, base, &a.it); err != nil {
@@ -299,8 +302,23 @@ func (c *Connector) read(ctx context.Context, repo string, number, comments int)
 			return readAnswer{}, err
 		}
 		if comments > 0 {
-			if _, err := c.Get(ctx, fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100", repo, number), &reviews); err != nil {
+			h, err := c.Get(ctx, fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100", repo, number), &reviews)
+			if err != nil {
 				return readAnswer{}, err
+			}
+			last, err := listLastPage(strings.Join(h.Values("Link"), ", "))
+			if err != nil {
+				return readAnswer{}, err
+			}
+			for page := max(2, last-28); page <= last; page++ {
+				var batch []remark
+				if _, err := c.Get(ctx, fmt.Sprintf("/repos/%s/pulls/%d/reviews?per_page=100&page=%d", repo, number, page), &batch); err != nil {
+					return readAnswer{}, err
+				}
+				reviews = append(reviews, batch...)
+				if len(batch) == 0 {
+					break
+				}
 			}
 		}
 	}
@@ -309,19 +327,29 @@ func (c *Connector) read(ctx context.Context, repo string, number, comments int)
 		return a, nil
 	}
 
-	// The newest comments: ask for the last page's worth.
+	// The newest comments: ask for the last page's worth, and the page before it when the last page is short.
 	var cs []remark
 	page := max(1, (a.it.Comments+99)/100)
 	if _, err := c.Get(ctx, fmt.Sprintf("%s/comments?per_page=100&page=%d", base, page), &cs); err != nil {
 		return readAnswer{}, err
 	}
-	all := cs
+	if page > 1 && len(cs) < comments {
+		var prev []remark
+		if _, err := c.Get(ctx, fmt.Sprintf("%s/comments?per_page=100&page=%d", base, page-1), &prev); err != nil {
+			return readAnswer{}, err
+		}
+		cs = append(prev, cs...)
+	}
+	all := make([]remark, len(cs))
+	copy(all, cs)
+	keptReviews := 0
 	for _, r := range reviews {
 		if reviewVerbs[r.State] == "" || (r.State == "COMMENTED" && strings.TrimSpace(r.Body) == "") {
 			continue
 		}
 		r.review = true
 		all = append(all, r)
+		keptReviews++
 	}
 	// newest first
 	for i := 1; i < len(all); i++ {
@@ -329,7 +357,7 @@ func (c *Connector) read(ctx context.Context, repo string, number, comments int)
 			all[j], all[j-1] = all[j-1], all[j]
 		}
 	}
-	a.total = a.it.Comments + len(all) - len(cs)
+	a.total = max(a.it.Comments, len(cs)) + keptReviews
 	if len(all) > comments {
 		all = all[:comments]
 	}
@@ -413,8 +441,11 @@ type diffAnswer struct {
 }
 
 func (c *Connector) diff(ctx context.Context, repo string, number int, path string) (diffAnswer, error) {
+	if number <= 0 {
+		return diffAnswer{}, fmt.Errorf("number must be positive")
+	}
 	var files []diffFile
-	for page := 1; page <= 10; page++ { // GitHub lists at most 3000 files
+	for page := 1; page <= 30; page++ { // GitHub lists at most 3000 files
 		var batch []diffFile
 		if _, err := c.Get(ctx, fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=100&page=%d", repo, number, page), &batch); err != nil {
 			return diffAnswer{}, err
@@ -495,7 +526,13 @@ func (r checkRun) state() string {
 	return r.Status
 }
 
-func (r checkRun) failed() bool { return r.Conclusion == "failure" || r.Conclusion == "timed_out" }
+func (r checkRun) failed() bool {
+	switch r.Conclusion {
+	case "failure", "timed_out", "startup_failure", "action_required":
+		return true
+	}
+	return false
+}
 
 // jobLog is the end of a failed Actions job's log, or why it could not be read.
 type jobLog struct {
@@ -513,6 +550,9 @@ type checksAnswer struct {
 }
 
 func (c *Connector) checks(ctx context.Context, repo string, number int, ref string) (checksAnswer, error) {
+	if number < 0 {
+		return checksAnswer{}, fmt.Errorf("number must be positive")
+	}
 	if ref == "" {
 		if number == 0 {
 			return checksAnswer{}, fmt.Errorf("number or ref is required")

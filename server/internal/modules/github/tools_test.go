@@ -181,3 +181,92 @@ func TestBadArguments(t *testing.T) {
 		t.Errorf("a missing issue: %v", err)
 	}
 }
+
+func TestReadToolsPaginationConclusionsAndNumbers(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.RequestURI())
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/repos/example-org/example-repo/issues/20":
+			_, _ = w.Write([]byte(`{"number":20,"title":"Many comments and reviews","state":"open","user":{"login":"alice"},
+				"body":"desc","html_url":"https://github.com/example-org/example-repo/pull/20","created_at":"2026-01-01T00:00:00Z",
+				"updated_at":"2026-01-03T00:00:00Z","comments":101,"pull_request":{"merged_at":null}}`))
+		case "/repos/example-org/example-repo/pulls/20":
+			_, _ = w.Write([]byte(`{"head":{"ref":"feat/many","sha":"abcdef0123456789abcdef0123456789abcdef01"},"base":{"ref":"main"},
+				"changed_files":1001,"additions":1001,"deletions":0}`))
+		case "/repos/example-org/example-repo/issues/20/comments":
+			if q.Get("page") == "2" {
+				_, _ = w.Write([]byte(`[{"id":2101,"user":{"login":"alice"},"body":"comment-101","created_at":"2026-01-02T10:01:00Z"}]`))
+				return
+			}
+			var items []string
+			for i := 1; i <= 100; i++ {
+				items = append(items, fmt.Sprintf(`{"id":%d,"user":{"login":"bob"},"body":"comment-%d","created_at":"2026-01-02T09:%02d:%02dZ"}`,
+					2000+i, i, i/60, i%60))
+			}
+			_, _ = w.Write([]byte("[" + strings.Join(items, ",") + "]"))
+		case "/repos/example-org/example-repo/pulls/20/reviews":
+			if q.Get("page") == "2" {
+				_, _ = w.Write([]byte(`[{"id":3201,"user":{"login":"carol"},"state":"APPROVED","body":"latest review","submitted_at":"2026-01-02T11:00:00Z"}]`))
+				return
+			}
+			w.Header().Set("Link", `<https://api.github.com/repos/example-org/example-repo/pulls/20/reviews?per_page=100&page=2>; rel="next", <https://api.github.com/repos/example-org/example-repo/pulls/20/reviews?per_page=100&page=2>; rel="last"`)
+			var items []string
+			for i := 1; i <= 100; i++ {
+				items = append(items, fmt.Sprintf(`{"id":%d,"user":{"login":"dave"},"state":"COMMENTED","body":"old-review-%d","submitted_at":"2026-01-01T01:%02d:%02dZ"}`,
+					3000+i, i, i/60, i%60))
+			}
+			_, _ = w.Write([]byte("[" + strings.Join(items, ",") + "]"))
+		case "/repos/example-org/example-repo/pulls/20/files":
+			page := 1
+			_, _ = fmt.Sscanf(q.Get("page"), "%d", &page)
+			if page <= 10 {
+				var items []string
+				for i := 1; i <= 100; i++ {
+					items = append(items, fmt.Sprintf(`{"filename":"dir/file-%d-%d.go","status":"added","additions":1,"deletions":0}`, page, i))
+				}
+				_, _ = w.Write([]byte("[" + strings.Join(items, ",") + "]"))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"filename":"dir/file-1001.go","status":"modified","additions":1,"deletions":0,"patch":"@@ -1 +1 @@\n-a\n+b"}]`))
+		case "/repos/example-org/example-repo/commits/abcdef0123456789abcdef0123456789abcdef01/check-runs":
+			_, _ = w.Write([]byte(`{"total_count":1,"check_runs":[{"id":501,"name":"workflow","status":"completed","conclusion":"startup_failure",
+				"html_url":"https://github.com/example-org/example-repo/actions/runs/5/job/501","app":{"slug":"github-actions"},
+				"output":{"title":"Invalid workflow file."}}]}`))
+		case "/repos/example-org/example-repo/actions/jobs/501/logs":
+			_, _ = w.Write([]byte("yaml error on line 4\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		}
+	}))
+	defer srv.Close()
+
+	m := &machine{tokens: []string{oldToken}}
+	c := New(Config{Auth: AuthConfig{FromMachine: "mac"}}, "Mac", m.fetch)
+	c.api = srv.URL
+
+	for _, bad := range []struct{ tool, args string }{
+		{"github_read", `{"repo":"example-org/example-repo","number":0}`},
+		{"github_read", `{"repo":"example-org/example-repo","number":-2}`},
+		{"github_diff", `{"repo":"example-org/example-repo","number":0}`},
+		{"github_checks", `{"repo":"example-org/example-repo","number":-1}`},
+	} {
+		if _, err := c.Call(context.Background(), bad.tool, json.RawMessage(bad.args)); err == nil {
+			t.Errorf("%s %s succeeded, want error", bad.tool, bad.args)
+		}
+	}
+	if len(seen) != 0 {
+		t.Errorf("invalid numbers sent requests: %v", seen)
+	}
+
+	readOut := call(t, c, "github_read", `{"repo":"example-org/example-repo","number":20,"comments":3}`)
+	mustContain(t, readOut, "carol approved:\nlatest review", "comment-101", "comment-100")
+
+	diffOut := call(t, c, "github_diff", `{"repo":"example-org/example-repo","number":20,"path":"dir/file-1001.go"}`)
+	mustContain(t, diffOut, "dir/file-1001.go (modified, +1 −0)", "+b")
+
+	checksOut := call(t, c, "github_checks", `{"repo":"example-org/example-repo","number":20}`)
+	mustContain(t, checksOut, "workflow: startup_failure", "Invalid workflow file.", "yaml error on line 4")
+}
