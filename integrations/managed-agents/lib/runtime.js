@@ -544,6 +544,7 @@ export function createManagedAgentsRuntime(o = {}) {
     },
     async image(params) {
       const s = sessionByKey(params.session_id)
+      if (!s.loaded) await sync(s)
       const img = s.images.get(params.item_id)
       if (!img) throw new RpcError(`no image ${params.item_id}`, 'not_found')
       return img
