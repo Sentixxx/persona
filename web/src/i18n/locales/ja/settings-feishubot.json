@@ -7,6 +7,8 @@
   "feature_all_cards_detail": "お使いのコンピューター上のすべてのエージェントの質問と承認を Lark に送ります",
   "feature_pushes_title": "通知も Lark に送信",
   "feature_pushes_detail": "Persona の通知や定期タスクの結果も Lark に送ります",
+  "feature_agent_done_title": "通常のエージェント完了も Lark に送信",
+  "feature_agent_done_detail": "バックグラウンドのエージェントが通常どおりひと区切り終えたときもまとめカードを個別チャットに送ります。既定ではオフで、失敗・行き詰まり・返信待ちのターンや明示的な通知だけが届きます",
   "feature_sync_title": "メインチャットを同期",
   "feature_sync_detail": "アプリや定期タスクによるメインチャットの返信も Lark に送ります",
   "feature_reports_title": "タスクの進捗を Lark に送信",

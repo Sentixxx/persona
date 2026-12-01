@@ -658,17 +658,38 @@ describe("Feishu bot dialog", () => {
     expect(document.body.querySelector(`[role="switch"][aria-label="${t("settings-feishubot.feature_report_steps_title")}"]`)).toBeNull();
   });
 
-  it("execution steps: off by default, and only conclusions waits for it", async () => {
+  it("execution steps: off by default, while only conclusions stays toggleable with report_steps off", async () => {
     const named = (key: string) => document.body.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t(key)}"]`);
     const steps = () => named("settings-feishubot.feature_report_steps_title");
     const onlyConclusions = () => named("settings-feishubot.feature_only_conclusions_title")!;
     await open(saved({ features: { ...saved().features, report_steps: false, only_conclusions: false } }));
     expect(steps()!.getAttribute("aria-checked")).toBe("false");
-    expect(onlyConclusions().disabled).toBe(true);
-    await act(async () => steps()!.click());
-    expect(calls.update[0].body).toEqual({ features: { report_steps: true } });
-    await act(async () => calls.update[0].resolve(saved({ features: { ...saved().features, report_steps: true, only_conclusions: false } })));
     expect(onlyConclusions().disabled).toBe(false);
+    await act(async () => onlyConclusions().click());
+    expect(calls.update[0].body).toEqual({ features: { only_conclusions: true } });
+    await act(async () => calls.update[0].resolve(saved({ features: { ...saved().features, report_steps: false, only_conclusions: true } })));
+    await act(async () => steps()!.click());
+    expect(calls.update[1].body).toEqual({ features: { report_steps: true } });
+  });
+
+  it("hides routine agent completions for a hub from before it", async () => {
+    await open(saved());
+    expect(document.body.querySelector(`[role="switch"][aria-label="${t("settings-feishubot.feature_agent_done_title")}"]`)).toBeNull();
+  });
+
+  it("routine agent completions: off by default, waits for pushes, and toggles on its own", async () => {
+    const named = (key: string) => document.body.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t(key)}"]`)!;
+    const pushes = () => named("settings-feishubot.feature_pushes_title");
+    const agentDone = () => named("settings-feishubot.feature_agent_done_title");
+    await open(saved({ features: { ...saved().features, pushes: false, agent_done: false } }));
+    expect(agentDone().getAttribute("aria-checked")).toBe("false");
+    expect(agentDone().disabled).toBe(true);
+    await act(async () => pushes().click());
+    expect(calls.update[0].body).toEqual({ features: { pushes: true } });
+    await act(async () => calls.update[0].resolve(saved({ features: { ...saved().features, pushes: true, agent_done: false } })));
+    expect(agentDone().disabled).toBe(false);
+    await act(async () => agentDone().click());
+    expect(calls.update[1].body).toEqual({ features: { agent_done: true } });
   });
 
   it("hides answer as a new card for a hub from before it", async () => {

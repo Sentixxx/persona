@@ -159,3 +159,52 @@ func TestGoalReportsStuckSurvivesQuickCuts(t *testing.T) {
 		t.Fatalf("card:\n%s", card)
 	}
 }
+
+// With report_steps off and only_conclusions on, non-conclusion items (including 3x cut-off
+// interruptions that goal mode would normally send as a stuck card) are filtered out instead of
+// falling into a dead else-if branch, while failed-to-start conclusions and waiting decisions still deliver.
+func TestGoalReportsOnlyConclusionsFiltersNonConclusions(t *testing.T) {
+	needsLarkLayer(t)
+	feats := goalFeatures
+	feats.ReportSteps = false
+	feats.OnlyConclusions = true
+	s, f, posts := reportServiceWith(t, feats)
+	todo := startedTask(t, s, f)
+
+	// Consecutive interruptions reaching reportStuckAfter are NOT conclusions -> filtered out.
+	for range reportStuckAfter {
+		s.taskReport(todo, reportInterrupted, "box", [2]string{"box", "s1"}, "模型服务断开", nil)
+	}
+	waitReportQueue(t, s)
+	// Intermediate finished turn is also filtered out.
+	s.taskReport(todo, reportDone, "box", [2]string{"box", "s1"}, "这一轮做完了", nil)
+	waitReportQueue(t, s)
+	if got := posts(); len(got) != 0 {
+		t.Fatalf("non-conclusion items posted with report_steps=false & only_conclusions=true:\n%s", strings.Join(got, "\n---\n"))
+	}
+
+	// A task that failed to start IS a conclusion (reportFailed) -> goal card still delivers.
+	s.taskReport(todo, reportFailed, "box", [2]string{}, "那台电脑离线", nil)
+	waitFor(t, "the failed conclusion goal card", func() bool { return len(posts()) == 1 })
+	waitReportQueue(t, s)
+	if card := posts()[0]; !strings.Contains(card, "那台电脑离线") {
+		t.Fatalf("failed conclusion goal card unexpected:\n%s", card)
+	}
+
+	// A waiting decision still gets its own answerable card (and is posted once, not duplicated).
+	agentTurn(s, f, proto.StatusBlocked, "", 1)
+	ix := proto.Interaction{
+		ID: "ix-oc-1", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
+		Questions: []proto.Question{{Question: "用哪个分支？", Options: []proto.QuestionOption{{Label: "main"}, {Label: "dev"}}}},
+	}
+	f.answerApp(AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) {
+		return map[string]any{"ok": true, "interaction": ix}, nil
+	})
+	s.taskReport(todo, reportNeeds, "box", [2]string{"box", "s1"}, noticeAsk(ix), &ix)
+	waitFor(t, "the decision card", func() bool { return len(posts()) == 2 })
+	waitReportQueue(t, s)
+	got := posts()
+	if len(got) != 2 || !strings.Contains(got[1], `"a":"ix"`) {
+		t.Fatalf("decision card unexpected (count=%d):\n%s", len(got), strings.Join(got, "\n---\n"))
+	}
+}

@@ -491,13 +491,18 @@ func turnError(sess proto.Session) (text, kind string) {
 	return latestTurnError(sess)
 }
 
-// latestTurnError is turnError whatever sess's state now: the node's word, else its last words when they are the error.
+// latestTurnError is turnError whatever sess's state now: the node's word (including a structured kind even without
+// error prose), else its last words when they are the error.
 func latestTurnError(sess proto.Session) (text, kind string) {
+	kind = strings.TrimSpace(sess.TurnErrorKind)
 	if text := strings.TrimSpace(sess.TurnError); text != "" {
-		return text, sess.TurnErrorKind
+		return text, kind
 	}
 	if text := strings.TrimSpace(sess.LastText); assistantwire.CutOff(text) {
-		return text, ""
+		return text, kind
+	}
+	if kind != "" {
+		return "", kind
 	}
 	return "", ""
 }

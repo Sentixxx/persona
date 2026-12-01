@@ -456,32 +456,65 @@ func FinishedText(s proto.Session) string {
 	return s.LastText
 }
 
-// NormalFinish: s's turn ended normally, as the finished push would tell it: no model error, no cut-off answer, not
-// stuck on something. A quiet task's conversation (PushAsked) pushes nothing then; an error, a cut-off or a stuck
-// turn is told as ever.
+// RuntimeCapabilities describes the turn-finish reporting capabilities that the manager and hub rely on
+// for an agent runtime (proto.Session.Agent). Runtimes not listed here conservatively report zero
+// capabilities so quiet-finish and chat-bridge suppression paths stay fail-open (pushing as ever).
+type RuntimeCapabilities struct {
+	// ReportsTurnErrors is true when the agent or its runtime reliably reports failed turns on the
+	// session (via TurnError or a CutOff answer), so NormalFinish can tell "nothing new" from an error.
+	ReportsTurnErrors bool
+	// ChatBridgeFinish is true when a chat-bridge-hosted session on this agent reports its turn
+	// failures on the session and may suppress duplicate completion pushes on a normal finish.
+	ChatBridgeFinish bool
+}
+
+// RuntimeCapabilitiesOf returns the known turn-finish capabilities for agent (proto.Session.Agent;
+// "" is Claude Code). Unknown runtimes return zero capabilities.
+func RuntimeCapabilitiesOf(agent string) RuntimeCapabilities {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "", "claude", "codex", "traex", "agy":
+		return RuntimeCapabilities{
+			ReportsTurnErrors: true,
+			ChatBridgeFinish:  true,
+		}
+	default:
+		return RuntimeCapabilities{}
+	}
+}
+
+// ReportsTurnErrors reports whether agent tells a failed turn on the session (TurnError or CutOff),
+// allowing QuietTaskFinish and SupervisedFinish to suppress normal completions safely.
+func ReportsTurnErrors(agent string) bool {
+	return RuntimeCapabilitiesOf(agent).ReportsTurnErrors
+}
+
+// SupportsChatBridgeFinish reports whether agent supports suppressing duplicate completion pushes
+// for a chat-bridge-hosted session that ended normally.
+func SupportsChatBridgeFinish(agent string) bool {
+	return RuntimeCapabilitiesOf(agent).ChatBridgeFinish
+}
+
+// NormalFinish: s's turn ended normally, as the finished push would tell it: no model error, no host failure,
+// no cut-off answer, not stuck on something. A quiet task's conversation (PushAsked) pushes nothing then; an
+// error, a cut-off or a stuck turn is told as ever.
 func NormalFinish(s proto.Session) bool {
-	return strings.TrimSpace(s.TurnError) == "" && !CutOff(FinishedText(s)) && !(s.Work != nil && s.Work.Phase == proto.WorkBlocked)
+	return strings.TrimSpace(s.TurnError) == "" && strings.TrimSpace(s.TurnErrorKind) == "" &&
+		strings.TrimSpace(s.FailureReason) == "" && !CutOff(FinishedText(s)) &&
+		!(s.Work != nil && s.Work.Phase == proto.WorkBlocked)
 }
 
 // QuietTaskFinish: s, the own conversation of a task that pushes only what its runs send, may go unpushed now. Only
-// when it runs on an agent whose failed turn is told on the session (reportsFailures), so that NormalFinish can tell
+// when it runs on an agent whose failed turn is told on the session (ReportsTurnErrors), so that NormalFinish can tell
 // "nothing new" from an error. Never the main conversation (main: its session id), which the user may have made of
 // the task's. And only a normal finish (NormalFinish).
 func QuietTaskFinish(s proto.Session, main string) bool {
-	return reportsFailures(s) && (main == "" || s.SessionID != main) && NormalFinish(s)
+	return ReportsTurnErrors(s.Agent) && (main == "" || s.SessionID != main) && NormalFinish(s)
 }
 
 // SupervisedFinish: s, a conversation whose current turn a supervision message started (SessionView.Supervising), may go
 // unpushed now: a normal finish (NormalFinish); an error, a cut-off or a stuck turn is pushed as ever.
 func SupervisedFinish(s proto.Session, supervising bool) bool {
-	return supervising && reportsFailures(s) && NormalFinish(s)
-}
-
-// reportsFailures: s's agent tells a turn that failed on the model service. Claude Code (Agent "") writes the error
-// in its last words (CutOff); a headless Codex's node reports the failed turn/completed as TurnError (#2571). A
-// runtime's (Agent: its id, DSH…) is not known to, so its quiet task is pushed as ever.
-func reportsFailures(s proto.Session) bool {
-	return s.Agent == "" || s.Agent == "codex"
+	return supervising && ReportsTurnErrors(s.Agent) && NormalFinish(s)
 }
 
 // SessionView is what the assistant reports about one of its conversations, put on the session lists the apps get.

@@ -7,6 +7,8 @@
   "feature_all_cards_detail": "将各台电脑上所有 Agent 的提问与批准请求统一发送至飞书",
   "feature_pushes_title": "将通知同步至飞书",
   "feature_pushes_detail": "将 Persona 的通知与定时任务结果同步发送一份至飞书",
+  "feature_agent_done_title": "常规 Agent 完成也发到飞书",
+  "feature_agent_done_detail": "后台 Agent 正常完成一轮时也向飞书私聊发送汇总卡片；默认关闭，仅在出错、受阻、需要你回复或主动通知时打断你",
   "feature_sync_title": "同步主对话",
   "feature_sync_detail": "来自 App 或定时任务在主对话中生成的回复，也会同步发送至飞书",
   "feature_reports_title": "将任务进展发送至飞书",

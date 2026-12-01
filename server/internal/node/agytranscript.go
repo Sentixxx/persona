@@ -41,17 +41,27 @@ type agyToolCall struct {
 	Args json.RawMessage `json:"args"`
 }
 
+type agyStepTurnError struct {
+	TurnError          string `json:"turn_error"`
+	TurnErrorKind      string `json:"turn_error_kind"`
+	TurnErrorCode      string `json:"turn_error_code"`
+	TurnErrorResetsAt  string `json:"turn_error_resets_at"`
+	TurnErrorAfterWork bool   `json:"turn_error_after_work"`
+	TurnErrorResumes   bool   `json:"turn_error_resumes"`
+}
+
 type agyStep struct {
-	Index                    *int            `json:"step_index"`
-	Type                     string          `json:"type"`
-	Source                   string          `json:"source"`
-	Status                   string          `json:"status"`
-	CreatedAt                string          `json:"created_at"`
-	UpdatedAt                string          `json:"updated_at"`
-	Content                  string          `json:"content"`
-	ClientMsgID              string          `json:"client_msg_id"`
-	Thinking                 string          `json:"thinking"`
-	Error                    string          `json:"error"`
+	Index                    *int              `json:"step_index"`
+	Type                     string            `json:"type"`
+	Source                   string            `json:"source"`
+	Status                   string            `json:"status"`
+	CreatedAt                string            `json:"created_at"`
+	UpdatedAt                string            `json:"updated_at"`
+	Content                  string            `json:"content"`
+	ClientMsgID              string            `json:"client_msg_id"`
+	Thinking                 string            `json:"thinking"`
+	Error                    string            `json:"error"`
+	TurnError                *agyStepTurnError `json:"turn_error,omitempty"`
 	Model                    string          `json:"model"`
 	InputTokens              int64           `json:"input_tokens"`
 	OutputTokens             int64           `json:"output_tokens"`
@@ -407,6 +417,18 @@ func isAgyInterruptedStep(step agyStep) bool {
 		text = step.Content
 	}
 	return agyInterruptedError.MatchString(strings.TrimSpace(text))
+}
+
+func isAgyCancelledErrorStep(step agyStep) bool {
+	if step.Type != "ERROR_MESSAGE" {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(step.Status)) {
+	case "CANCELLED", "CANCELED", "CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED":
+		return true
+	default:
+		return false
+	}
 }
 
 func isAgyCompactCommand(text string) bool {

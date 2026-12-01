@@ -441,8 +441,8 @@ func (s *Service) channelTurnEnded(ctx context.Context, machine, session string)
 	// An old held wait can end during these checks. Reconsider the new turn only for that confirmed unrelated end;
 	// a remaining run or an answer actually sent still suppresses its mirrors through channelAnswered.
 	if (len(ids) == 0 || unrelated) && !s.quietTaskTurn(ctx, machine, session) && !s.channelAnswered(ctx, machine, session) {
-		s.feishuMirror(ctx, machine, session)
-		s.extensionMirror(ctx, machine, session)
+		s.feishuMirrorChecked(ctx, machine, session, true)
+		s.extensionMirrorChecked(ctx, machine, session, true)
 	}
 }
 

@@ -40,7 +40,7 @@ func TestAgentDoneCardSanitizesSingleLineHeadingAndQuote(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			card, fallback := agentDoneCard(i18n.En, "Task", tc.text, "Mac", "", false, nil)
+			card, fallback := agentDoneCard(i18n.En, assistantwire.LarkAgentDone{Head: "Task", Text: tc.text, Place: "Mac"}, nil)
 			raw := card.JSON()
 			if !strings.Contains(raw, tc.want) {
 				t.Fatalf("card missing %q:\n%s", tc.want, raw)

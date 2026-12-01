@@ -842,6 +842,12 @@ func (s *Service) sendReports() {
 			}
 			continue
 		}
+		if f.OnlyConclusions && !reportConclusion(it.state) {
+			if it.state == reportNeeds && it.ix != nil {
+				asks = append(asks, it) // the decision itself still reaches the owner
+			}
+			continue
+		}
 		if !f.ReportSteps {
 			if it.state == reportNeeds && it.ix != nil {
 				asks = append(asks, it) // the decision is the push: its own answerable card
@@ -849,11 +855,6 @@ func (s *Service) sendReports() {
 			if !it.stuck() {
 				continue // an execution step: a turn ended, was cut off once, or the judge closed it (#3218)
 			}
-		} else if f.OnlyConclusions && !reportConclusion(it.state) {
-			if it.state == reportNeeds && it.ix != nil {
-				asks = append(asks, it) // the decision itself still reaches the owner
-			}
-			continue
 		}
 		keep = append(keep, it)
 	}

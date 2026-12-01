@@ -139,6 +139,11 @@ type BotFeatures struct {
 	// Off by default, and for settings saved before it (they have no such key): the answer goes to the owner's private
 	// chat first, and into the group only when the owner presses its button (the lark module's read_held.go).
 	ReadGroupDirect bool `json:"read_group_direct"`
+	// AgentDone: ordinary background-agent completions (not failed, blocked, or awaiting reply) are also pushed to
+	// the Feishu bot DM (coalesced into a digest card). Off by default, and for settings saved before it: then
+	// pushes still deliver notify_user, reminders, failed/blocked/needs-reply agent cards, and scheduled mirrors,
+	// without flooding the chat with routine completion cards.
+	AgentDone bool `json:"agent_done"`
 }
 
 var defaultBotFeatures = BotFeatures{Main: true, Cards: true, Reports: true, TopicCot: true}

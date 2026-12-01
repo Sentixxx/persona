@@ -113,6 +113,7 @@ function makeFeishuBot(over: Partial<FeishuBotStatus> = {}): FeishuBotStatus {
       cards: true,
       all_cards: false,
       pushes: true,
+      agent_done: false,
       sync: true,
       reports: true,
       board: false,

@@ -981,6 +981,10 @@ func (s *Service) channelPushTold(parent context.Context, machine, session, titl
 // extensionMirror sends a turn that ended without being asked for in a channel: the main conversation's to those
 // with sync on, a scheduled task's own conversation's to those with pushes on.
 func (s *Service) extensionMirror(ctx context.Context, machine, session string) {
+	s.extensionMirrorChecked(ctx, machine, session, false)
+}
+
+func (s *Service) extensionMirrorChecked(ctx context.Context, machine, session string, quietCleared bool) {
 	parent := ctx // what each channel's send gets its own time from (eachChannel)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -996,6 +1000,9 @@ func (s *Service) extensionMirror(ctx context.Context, machine, session string) 
 	main := s.isMainOn(ctx, machine, session)
 	task := s.taskOfConversation(ctx, machine, session)
 	if !main && task == "" {
+		return
+	}
+	if !quietCleared && s.quietTaskTurn(ctx, machine, session) {
 		return
 	}
 	sess, ok := s.session(ctx, machine, session)

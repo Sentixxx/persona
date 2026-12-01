@@ -66,5 +66,7 @@
   "feature_dm_cot": "私聊里显示智能体过程",
   "feature_dm_cot_description": "在飞书原生的可折叠智能体消息里显示私聊这一轮的思考和工具调用，同时保留进度卡；关闭后过程仍放在卡片的折叠面板里",
   "feature_cot_answer": "回答写进智能体消息",
-  "feature_cot_answer_description": "这一轮有原生智能体消息时，把回答直接写进去，不再另发进度卡和回答卡；回答较长、被停止或出错、以及没有智能体消息的轮次仍用卡片"
+  "feature_cot_answer_description": "这一轮有原生智能体消息时，把回答直接写进去，不再另发进度卡和回答卡；回答较长、被停止或出错、以及没有智能体消息的轮次仍用卡片",
+  "feature_agent_done": "常规 Agent 完成也发到飞书",
+  "feature_agent_done_description": "后台 Agent 正常完成一轮时也向飞书私聊发送汇总卡；默认关闭，仅在出错、受阻、需要你回复或主动通知时打断你"
 }

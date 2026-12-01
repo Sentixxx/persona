@@ -7,6 +7,8 @@
   "feature_all_cards_detail": "Questions and approvals from every agent on all your computers go to Lark",
   "feature_pushes_title": "Send notifications to Lark",
   "feature_pushes_detail": "Persona's notifications and scheduled task results also go to Lark",
+  "feature_agent_done_title": "Routine agent completions to Lark",
+  "feature_agent_done_detail": "Also send a summary card when a background agent finishes a turn normally; off by default so only failed, blocked or needs-reply turns and explicit notifications interrupt you in Lark",
   "feature_sync_title": "Sync the main chat",
   "feature_sync_detail": "Replies in the main chat from the app or scheduled tasks also go to Lark",
   "feature_reports_title": "Task progress to Lark",

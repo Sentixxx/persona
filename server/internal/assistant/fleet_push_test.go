@@ -456,22 +456,34 @@ func TestQuietTaskFinish(t *testing.T) {
 	if !s.quietTaskFinish(codex) {
 		t.Fatal("a quiet task's normal finish on a headless Codex is not pushed (#2571 reports its failures)")
 	}
+	agy := done
+	agy.Agent = "agy"
+	if !s.quietTaskFinish(agy) {
+		t.Fatal("a quiet task's normal finish on agy is not pushed (agy reports TurnError)")
+	}
 	codexFailed := codex
 	codexFailed.TurnError, codexFailed.TurnErrorKind = "unexpected status 503 Service Unavailable", proto.TurnErrorTransient
+	agyFailed := agy
+	agyFailed.TurnError, agyFailed.TurnErrorKind = "quota exhausted", proto.TurnErrorUsageLimit
 	runtime := done
 	runtime.Agent = "dsh"
 	cut := done
 	cut.LastText = "API Error: 529 overloaded"
 	other := done
 	other.SessionID = "main-1"
-	for name, sess := range map[string]proto.Session{"headless codex, failed turn": codexFailed, "a runtime": runtime, "cut off": cut,
-		"another conversation": other} {
+	for name, sess := range map[string]proto.Session{
+		"headless codex, failed turn": codexFailed,
+		"agy, failed turn":            agyFailed,
+		"a runtime":                   runtime,
+		"cut off":                     cut,
+		"another conversation":        other,
+	} {
 		if s.quietTaskFinish(sess) {
 			t.Errorf("%s is pushed as ever", name)
 		}
 	}
 	s.fleetTakeSnapshot(Snapshot{Tasks: tasks, Profile: &Profile{MachineID: "server", Main: "own-q"}})
-	if s.quietTaskFinish(done) {
+	if s.quietTaskFinish(done) || s.quietTaskFinish(agy) {
 		t.Fatal("the main conversation is never quiet, even when it was the task's")
 	}
 }

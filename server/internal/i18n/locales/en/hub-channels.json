@@ -66,5 +66,7 @@
   "feature_dm_cot": "Native process in the private chat",
   "feature_dm_cot_description": "Show a private-chat turn's thinking and tool calls in Lark's collapsible agent message, alongside the progress card; off: keep the process in the card's folded panel",
   "feature_cot_answer": "Answer inside the agent message",
-  "feature_cot_answer_description": "When a turn has a native agent message, write the answer into it and send no progress or answer card; long answers, stopped or failed turns and turns without one still use cards"
+  "feature_cot_answer_description": "When a turn has a native agent message, write the answer into it and send no progress or answer card; long answers, stopped or failed turns and turns without one still use cards",
+  "feature_agent_done": "Routine agent completions to Lark",
+  "feature_agent_done_description": "Also send a summary card when a background agent finishes a turn normally; off by default so only failed, blocked or needs-reply turns and explicit notifications interrupt you in Lark"
 }

@@ -298,6 +298,9 @@ func TestQuietTaskTurn(t *testing.T) {
 		{"headless codex", proto.Session{SessionID: "own-q", Status: proto.StatusDone, LastText: "没有新邮件。", Agent: "codex"}, true},
 		{"headless codex, failed turn", proto.Session{SessionID: "own-q", Status: proto.StatusDone, LastText: "我先查一下收件箱。", Agent: "codex",
 			TurnError: "unexpected status 503 Service Unavailable", TurnErrorKind: proto.TurnErrorTransient}, false},
+		{"agy normal finish", proto.Session{SessionID: "own-q", Status: proto.StatusDone, LastText: "本轮无新增，保持静默结束。", Agent: "agy"}, true},
+		{"agy failed turn", proto.Session{SessionID: "own-q", Status: proto.StatusDone, LastText: "扫描中断。", Agent: "agy",
+			TurnError: "quota exhausted", TurnErrorKind: proto.TurnErrorUsageLimit}, false},
 		{"a runtime", proto.Session{SessionID: "own-q", Status: proto.StatusDone, LastText: "没有新邮件。", Agent: "dsh"}, false},
 	} {
 		n.setSessions("server", c.s)
@@ -541,4 +544,164 @@ func TestQuietFollowupKeepsItsConversationThroughTheApp(t *testing.T) {
 	if body := list.Body.String(); !strings.Contains(body, `"session_id":"lead1"`) || !strings.Contains(body, `"push":"asked"`) {
 		t.Fatalf("read back: %s", body)
 	}
+}
+
+// End-to-end verification of the native Routine push: "asked" zero-noise contract on agy:
+//   - Normal completion without notify_user keeps closing prose in conversation history only (0 Feishu mirrors, 0 NotifyDone pushes).
+//   - Calling notify_user delivers the explicit Feishu card and phone push once without mirroring the closing prose.
+//   - A TurnError failure is NOT suppressed and still reaches Feishu.
+//   - A push: "" (every-run) agy routine still mirrors to Feishu as before.
+//   - In a shared leader conversation with an agy push: "asked" patrol, the patrol's normal finish is quiet while a user-initiated turn is not.
+func TestAgyRoutinePushAskedZeroNoiseContract(t *testing.T) {
+	needsLarkLayer(t)
+	newAgyMirrorService := func(t *testing.T, task Task, sess proto.Session, items ...proto.Item) (*Service, *fakeHub) {
+		t.Helper()
+		f := newFakeHub().withMachine()
+		f.ownModels = true
+		f.settings = &Settings{MachineID: "server", Main: "main-1"}
+		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+			return FeishuStatus{
+				Ready: true, Enabled: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0),
+				Features: FeishuFeatures{Main: true, Cards: true, Pushes: true, Sync: true},
+			}, nil
+		})
+		f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
+			return map[string]any{"message_id": "om_mirror"}, nil
+		})
+		f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
+			return map[string]any{"channels": []any{}}, nil
+		})
+		f.setSessions("server", sess)
+		f.setItems(items...)
+		s := newTestService(t, f)
+		setTasks(s, task)
+		return s, f
+	}
+
+	t.Run("normal finish without notify_user produces zero Feishu mirrors", func(t *testing.T) {
+		task := Task{
+			ID: "rt_scan", Title: "Hourly scan", Prompt: "Scan sources", Repeat: repeatInterval,
+			EveryMinutes: 60, Enabled: true, Push: pushAsked, RunMachineID: "server", RunSessionID: "agy-own-q",
+		}
+		sess := proto.Session{
+			SessionID: "agy-own-q", Agent: "agy", Assistant: true, Status: proto.StatusDone,
+			LastText: "Scan finished; nothing new to report, staying quiet.",
+		}
+		s, f := newAgyMirrorService(t, task, sess,
+			proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Scan sources"},
+			proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: sess.LastText},
+		)
+
+		s.channelTurnEnded(context.Background(), "server", "agy-own-q")
+		s.feishuMirror(context.Background(), "server", "agy-own-q")
+		if posts := f.appParams(AppFeishu, FeishuPost); len(posts) != 0 {
+			t.Fatalf("normal agy push:asked routine mirrored %d Feishu cards, want 0: %+v", len(posts), posts)
+		}
+		if !s.quietTaskOwnFinish(context.Background(), sess) {
+			t.Fatal("quietTaskOwnFinish = false for normal agy push:asked routine, want true")
+		}
+	})
+
+	t.Run("explicit notify_user delivers once and turn-end prose is not mirrored", func(t *testing.T) {
+		task := Task{
+			ID: "rt_scan", Title: "Hourly scan", Prompt: "Scan sources", Repeat: repeatInterval,
+			EveryMinutes: 60, Enabled: true, Push: pushAsked, RunMachineID: "server", RunSessionID: "agy-own-q",
+		}
+		sess := proto.Session{
+			SessionID: "agy-own-q", Agent: "agy", Assistant: true, Status: proto.StatusDone,
+			LastText: "Notified user about the new item.",
+		}
+		s, f := newAgyMirrorService(t, task, sess,
+			proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Scan sources"},
+			proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: sess.LastText},
+		)
+
+		out, err := runToolOn(s, "server", "agy-own-q", "notify_user", map[string]any{
+			"title": "New action item", "body": "One item requires attention.",
+		})
+		if err != nil {
+			t.Fatalf("notify_user failed: %v (out=%q)", err, out)
+		}
+		waitFor(t, "notify_user Feishu copy", func() bool { return len(f.appParams(AppFeishu, FeishuPost)) == 1 })
+
+		s.channelTurnEnded(context.Background(), "server", "agy-own-q")
+		s.feishuMirror(context.Background(), "server", "agy-own-q")
+		posts := f.appParams(AppFeishu, FeishuPost)
+		if len(posts) != 1 {
+			t.Fatalf("expected only the 1 explicit notify_user Feishu card, got %d: %+v", len(posts), posts)
+		}
+		if card, _ := posts[0]["card"].(string); !strings.Contains(card, "New action item") {
+			t.Fatalf("Feishu card missing notify_user title: %s", card)
+		}
+	})
+
+	t.Run("TurnError on agy push:asked routine is still mirrored", func(t *testing.T) {
+		task := Task{
+			ID: "rt_scan", Title: "Hourly scan", Prompt: "Scan sources", Repeat: repeatInterval,
+			EveryMinutes: 60, Enabled: true, Push: pushAsked, RunMachineID: "server", RunSessionID: "agy-own-q",
+		}
+		sess := proto.Session{
+			SessionID: "agy-own-q", Agent: "agy", Assistant: true, Status: proto.StatusDone,
+			LastText: "Partial scan output", TurnError: "authentication failed", TurnErrorKind: proto.TurnErrorUser,
+		}
+		s, f := newAgyMirrorService(t, task, sess,
+			proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Scan sources"},
+			proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "Partial scan output"},
+		)
+		if s.quietTaskTurn(context.Background(), "server", "agy-own-q") {
+			t.Fatal("failed agy push:asked turn must not be marked quiet")
+		}
+
+		s.channelTurnEnded(context.Background(), "server", "agy-own-q")
+		posts := f.appParams(AppFeishu, FeishuPost)
+		if len(posts) != 1 {
+			t.Fatalf("failed agy push:asked routine posted %d cards, want 1", len(posts))
+		}
+	})
+
+	t.Run("every-run agy routine still mirrors to Feishu", func(t *testing.T) {
+		task := Task{
+			ID: "rt_daily", Title: "Daily briefing", Prompt: "Summarize day", Repeat: repeatDaily,
+			Time: "09:00", Enabled: true, Push: pushEvery, RunMachineID: "server", RunSessionID: "agy-daily",
+		}
+		sess := proto.Session{
+			SessionID: "agy-daily", Agent: "agy", Assistant: true, Status: proto.StatusDone,
+			LastText: "Morning summary ready.",
+		}
+		s, f := newAgyMirrorService(t, task, sess,
+			proto.Item{ID: "u1", Role: "user", Kind: proto.KindText, Text: "Summarize day"},
+			proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "Morning summary ready."},
+		)
+
+		s.channelTurnEnded(context.Background(), "server", "agy-daily")
+		posts := f.appParams(AppFeishu, FeishuPost)
+		if len(posts) != 1 {
+			t.Fatalf("push:every agy routine posted %d cards, want 1", len(posts))
+		}
+	})
+
+	t.Run("agy leader patrol stays quiet while interactive user turn in same session is not quiet", func(t *testing.T) {
+		task := Task{
+			ID: "fu_patrol", Title: "Leader patrol", Prompt: "Check backlog", Repeat: repeatInterval,
+			EveryMinutes: 30, Enabled: true, MachineID: "server", SessionID: "agy-lead1", Push: pushAsked,
+		}
+		sess := proto.Session{
+			SessionID: "agy-lead1", Agent: "agy", Assistant: true, Status: proto.StatusDone,
+			LastText: "No updates in backlog.", Rev: 3, UpdatedAt: time.Now(),
+		}
+		s, f := newAgyMirrorService(t, task, sess,
+			proto.Item{Role: "user", Kind: proto.KindText, Text: "Check backlog", Source: taskMessageSource(task)},
+			proto.Item{Role: "assistant", Kind: proto.KindText, Text: "No updates in backlog."},
+		)
+		if !s.quietTaskTurn(context.Background(), "server", "agy-lead1") {
+			t.Fatal("agy patrol turn in leader session should be quiet")
+		}
+		f.setItems(
+			proto.Item{Role: "user", Kind: proto.KindText, Text: "What is the release status?"},
+			proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Release is ready."},
+		)
+		if s.quietTaskTurn(context.Background(), "server", "agy-lead1") {
+			t.Fatal("interactive user turn in leader session must not be suppressed")
+		}
+	})
 }

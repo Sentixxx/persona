@@ -67,6 +67,7 @@ export const FEATURES: { key: keyof BotFeatures; icon: IconName; title: string; 
   { key: "cards", icon: "hand", title: t("settings-feishubot.feature_cards_title"), detail: t("settings-feishubot.feature_cards_detail") },
   { key: "all_cards", icon: "bell", title: t("settings-feishubot.feature_all_cards_title"), detail: t("settings-feishubot.feature_all_cards_detail") },
   { key: "pushes", icon: "send", title: t("settings-feishubot.feature_pushes_title"), detail: t("settings-feishubot.feature_pushes_detail") },
+  { key: "agent_done", icon: "check", title: t("settings-feishubot.feature_agent_done_title"), detail: t("settings-feishubot.feature_agent_done_detail") },
   { key: "answer_new_card", icon: "bell", title: t("settings-feishubot.feature_answer_new_card_title"), detail: t("settings-feishubot.feature_answer_new_card_detail") },
   { key: "read_group", icon: "search", title: t("settings-feishubot.feature_read_group_title"), detail: t("settings-feishubot.feature_read_group_detail") },
   { key: "read_group_direct", icon: "chat", title: t("settings-feishubot.feature_read_group_direct_title"), detail: t("settings-feishubot.feature_read_group_direct_detail") },
@@ -423,16 +424,17 @@ function FeishuBotDialog({ bot, manager, client, larkcli, onClose, onOpen }: { m
           {status.owner && <TopicGroups status={status} saving={saving} save={(topic_chats) => run(t("settings-feishubot.save_failed"), () => updateBot({ topic_chats }, client))} />}
 
           <Group title={t("settings-feishubot.features")} footer={t("settings-feishubot.features_footer")}>
-            {FEATURES.filter((f) => (f.key !== "report_steps" && f.key !== "answer_new_card" && f.key !== "topic_cot" && f.key !== "dm_cot" && f.key !== "cot_answer" && f.key !== "read_group" && f.key !== "read_group_direct") || features[f.key] !== undefined).map((f) => {
-              // "All cards" needs "cards"; "only conclusions" needs task progress, without which the hub sends no conclusions either,
-              // and trims only the execution steps, which a current hub pushes only with "report_steps" on (#3218).
-              // "report_steps" needs task progress too; a hub from before it leaves the key out and the switch is hidden,
-              // as are "answer_new_card", "topic_cot", "dm_cot", "cot_answer", "read_group" and "read_group_direct" on hubs from before them.
+            {FEATURES.filter((f) => (f.key !== "agent_done" && f.key !== "report_steps" && f.key !== "answer_new_card" && f.key !== "topic_cot" && f.key !== "dm_cot" && f.key !== "cot_answer" && f.key !== "read_group" && f.key !== "read_group_direct") || features[f.key] !== undefined).map((f) => {
+              // "All cards" needs "cards"; "agent_done" needs "pushes"; "only conclusions" and "report_steps" need
+              // task progress ("reports"), without which the hub sends no task reports or conclusions at all.
+              // Hubs from before "agent_done", "report_steps", "answer_new_card", "topic_cot", "dm_cot", "cot_answer",
+              // "read_group" or "read_group_direct" omit those keys and the switches stay hidden.
               // "read_group_direct" only says where a /read's answer goes, so it waits dimmed while /read is off (#14437).
               // "cot_answer" only applies to a turn that gets a native agent message, so it waits dimmed while neither dm_cot nor topic_cot is on.
               const off =
                 (f.key === "all_cards" && !features.cards) ||
-                (f.key === "only_conclusions" && (features.reports === false || (features.report_steps === false && !features.only_conclusions))) ||
+                (f.key === "agent_done" && !features.pushes) ||
+                (f.key === "only_conclusions" && features.reports === false) ||
                 (f.key === "report_steps" && features.reports === false) ||
                 (f.key === "read_group_direct" && !features.read_group) ||
                 (f.key === "cot_answer" && !features.dm_cot && features.topic_cot === false);

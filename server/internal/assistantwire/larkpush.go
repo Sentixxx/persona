@@ -87,4 +87,6 @@ type LarkMirrorTurn struct {
 type LarkAgentDone struct {
 	Head, Text, Place, Secondary, ThreadTitle string
 	AwaitsReply                               bool
+	Failed                                    bool `json:"failed,omitempty"`
+	Blocked                                   bool `json:"blocked,omitempty"`
 }
