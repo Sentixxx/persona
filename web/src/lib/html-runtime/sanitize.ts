@@ -228,12 +228,13 @@ export class Sanitizer {
         const parent = Number(op[1]);
         const p = this.nodes.get(parent);
         if (!p || !Array.isArray(op[3])) return;
-        const tree = this.build(op[3] as unknown[], parent, p);
+        const rawBefore = Number(op[2]) || 0;
+        const before = rawBefore && this.nodes.get(rawBefore)?.parent === parent ? rawBefore : 0;
+        const tree = this.build(op[3] as unknown[], parent, p, before);
         // text added to a style element: its sheet, checked again (the text itself is never drawn)
         if (p.tag === "style") return this.restyle(parent, out);
         if (!tree) return;
-        const before = Number(op[2]) || 0;
-        out.push(["t", parent, before && this.nodes.get(before)?.parent === parent ? before : 0, tree]);
+        out.push(["t", parent, before, tree]);
         return;
       }
       case "r": {
@@ -295,7 +296,7 @@ export class Sanitizer {
   }
 
   /** A subtree as the frame will draw it, or null when its root is one it doesn't draw. */
-  private build(tree: unknown[], parent: number, p: Known): unknown[] | null {
+  private build(tree: unknown[], parent: number, p: Known, before = 0): unknown[] | null {
     const id = Number(tree[0]);
     if (!Number.isSafeInteger(id) || id <= BODY_ID || this.nodes.has(id)) return null;
     if (tree[1] === "#text") {
@@ -304,7 +305,11 @@ export class Sanitizer {
       this.countText("", text);
       this.adopt(id, { tag: "#text", ns: "", parent, kids: new Set(), text }, p);
       if (p.tag === "style") {
-        this.sheets.set(parent, [...(this.sheets.get(parent) ?? []), id]);
+        const list = [...(this.sheets.get(parent) ?? [])];
+        const at = before ? list.indexOf(before) : -1;
+        if (at >= 0) list.splice(at, 0, id);
+        else list.push(id);
+        this.sheets.set(parent, list);
         return null;
       }
       return [id, "#text", text];

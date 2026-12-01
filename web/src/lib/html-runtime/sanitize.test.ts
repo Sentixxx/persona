@@ -217,6 +217,25 @@ describe("the sanitizer", () => {
     expect(s.clean([["d", 11, "b{background:url(https://example.com/x)}"]])).toEqual([["s", 10, "b{background:none}"]]);
   });
 
+  it("preserves insertBefore and replaceChild order for text nodes inside a style element", () => {
+    const s = new Sanitizer();
+    s.clean([insert(el(10, "style", [], [text(11, "a{color:blue}")]), HEAD_ID), insert(el(90, "div"))]);
+    // insertBefore(newText, firstChild) puts the new rule ahead of the existing one
+    expect(s.clean([["t", 10, 11, text(12, "a{color:red}")]])).toEqual([["s", 10, "a{color:red}a{color:blue}"]]);
+    // replaceChild(replacement, firstChild) emits insertBefore + removeChild and keeps the replacement first
+    expect(s.clean([["t", 10, 12, text(13, "a{color:green}")], ["r", 12]])).toEqual([
+      ["s", 10, "a{color:green}a{color:red}a{color:blue}"],
+      ["s", 10, "a{color:green}a{color:blue}"],
+    ]);
+    // a reference id outside this style element appends at the end
+    expect(s.clean([["t", 10, 90, text(14, "p{margin:0}")]])).toEqual([["s", 10, "a{color:green}a{color:blue}p{margin:0}"]]);
+
+    // split url() completed via insertBefore in front of an existing text node is sanitized in DOM order
+    const split = new Sanitizer();
+    split.clean([insert(el(20, "style", [], [text(21, "rl(https://example.com/x)}")]), HEAD_ID)]);
+    expect(split.clean([["t", 20, 21, text(22, "a{background:u")]])).toEqual([["s", 20, "a{background:none}"]]);
+  });
+
   it("sets only the controls' own state, and only on the elements that have it", () => {
     const s = new Sanitizer();
     s.clean([insert(el(10, "input", [["type", "checkbox"]])), insert(el(11, "div"))]);
