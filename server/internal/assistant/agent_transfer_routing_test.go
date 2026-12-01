@@ -33,7 +33,10 @@ func TestAgentTransferPlanSignalsAndReload(t *testing.T) {
 	transferPlannedTask(t, s, f, task, "lead1")
 	transferPlannedTask(t, s, f, task, "lead1") // same assignment also persists its provenance
 	kinds := append(slices.Clone(backgroundSignals), sigEstimateDue, sigStarted, sigFailed, sigTodoReady, sigParentCloseout, sigHandoffResult, sigLeaderStuck)
-	kinds = slices.DeleteFunc(kinds, func(kind string) bool { return kind == sigAsk })
+	// Like escalated, stuck_escalated goes to the main conversation.
+	kinds = slices.DeleteFunc(kinds, func(kind string) bool {
+		return kind == sigAsk || kind == sigStuckEscalated
+	})
 	check := func(s *Service) {
 		t.Helper()
 		for _, state := range []string{"", reviewNeedsUser, reviewPending} {
@@ -56,7 +59,7 @@ func TestAgentTransferPlanSignalsAndReload(t *testing.T) {
 				}
 			}
 		}
-		for _, kind := range []string{sigEscalated} {
+		for _, kind := range []string{sigEscalated, sigStuckEscalated} {
 			if got := s.digestTo(t.Context(), s.settings(t.Context()), superviseSignal{Todo: task.ID, Kind: kind}); got != "conv1" {
 				t.Errorf("explicit escalation %s went to %s", kind, got)
 			}
