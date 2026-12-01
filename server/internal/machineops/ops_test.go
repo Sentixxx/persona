@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -407,4 +408,106 @@ func TestCLIProviderErrorReturnsExitFailed(t *testing.T) {
 	if code != exitFailed || !strings.Contains(stderr.String(), "boom") {
 		t.Fatalf("expected exit 1 with boom, got code=%d stderr=%q", code, stderr.String())
 	}
+}
+
+type reusedIDProvider struct {
+	*fakeProvider
+	firstStarted    chan struct{}
+	firstCancelled  chan struct{}
+	releaseFirst    chan struct{}
+	secondStarted   chan struct{}
+	secondCancelled chan struct{}
+	releaseSecond   chan struct{}
+}
+
+func (p *reusedIDProvider) Storage(ctx context.Context) (proto.MachineStorageReport, error) {
+	close(p.firstStarted)
+	<-ctx.Done()
+	close(p.firstCancelled)
+	<-p.releaseFirst
+	return proto.MachineStorageReport{}, ctx.Err()
+}
+
+func (p *reusedIDProvider) Network(ctx context.Context) (proto.MachineNetworkReport, error) {
+	close(p.secondStarted)
+	select {
+	case <-ctx.Done():
+		close(p.secondCancelled)
+		return proto.MachineNetworkReport{}, ctx.Err()
+	case <-p.releaseSecond:
+		return proto.MachineNetworkReport{CheckedAt: 1700000002}, nil
+	}
+}
+
+func TestMCPCancellationPreservesReusedRequestID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &reusedIDProvider{
+			fakeProvider:    &fakeProvider{},
+			firstStarted:    make(chan struct{}),
+			firstCancelled:  make(chan struct{}),
+			releaseFirst:    make(chan struct{}),
+			secondStarted:   make(chan struct{}),
+			secondCancelled: make(chan struct{}),
+			releaseSecond:   make(chan struct{}),
+		}
+		var releaseFirstOnce, releaseSecondOnce sync.Once
+		unblockFirst := func() { releaseFirstOnce.Do(func() { close(p.releaseFirst) }) }
+		unblockSecond := func() { releaseSecondOnce.Do(func() { close(p.releaseSecond) }) }
+
+		pr, pw := io.Pipe()
+		var out bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			done <- ServeMCP(context.Background(), "dev", p, pr, &out)
+		}()
+		var (
+			waitOnce sync.Once
+			serveErr error
+		)
+		waitServe := func() error {
+			waitOnce.Do(func() { serveErr = <-done })
+			return serveErr
+		}
+		t.Cleanup(func() {
+			unblockFirst()
+			unblockSecond()
+			_ = pw.Close()
+			_ = waitServe()
+		})
+
+		_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"machine_ops_storage","arguments":{}}}`+"\n")
+		<-p.firstStarted
+		_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`+"\n")
+		<-p.firstCancelled
+
+		// Reuse request ID 1 while the cancelled first call is still unwinding.
+		_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"machine_ops_network","arguments":{}}}`+"\n")
+		<-p.secondStarted
+
+		// Let the first call finish its inflight cleanup deterministically, then cancel the second call.
+		unblockFirst()
+		synctest.Wait()
+
+		_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`+"\n")
+		synctest.Wait()
+		select {
+		case <-p.secondCancelled:
+		default:
+			unblockSecond()
+			t.Fatal("second request with reused id 1 was not cancelled after older cancelled call unwound")
+		}
+
+		_, _ = io.WriteString(pw, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n")
+		_ = pw.Close()
+		if err := waitServe(); err != nil {
+			t.Fatalf("ServeMCP: %v", err)
+		}
+		text := out.String()
+		if strings.Contains(text, `"id":1`) {
+			t.Fatalf("cancelled request 1 produced a response: %s", text)
+		}
+		if !strings.Contains(text, `"id":2`) {
+			t.Fatalf("ping 2 missing from output: %s", text)
+		}
+	})
 }

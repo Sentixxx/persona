@@ -53,9 +53,12 @@ func ServeMCP(ctx context.Context, version string, provider Provider, in io.Read
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	enc := json.NewEncoder(out)
 
+	type inflightCall struct {
+		cancel context.CancelFunc
+	}
 	var (
 		mu       sync.Mutex
-		inflight = map[string]context.CancelFunc{}
+		inflight = map[string][]*inflightCall{}
 		wg       sync.WaitGroup
 		werr     error
 	)
@@ -79,9 +82,12 @@ func ServeMCP(ctx context.Context, version string, provider Provider, in io.Read
 					RequestID json.RawMessage `json:"requestId"`
 				}
 				_ = json.Unmarshal(req.Params, &p)
+				key := mcpIDKey(p.RequestID)
 				mu.Lock()
-				if cancel := inflight[mcpIDKey(p.RequestID)]; cancel != nil {
-					cancel()
+				calls := inflight[key]
+				delete(inflight, key)
+				for _, c := range calls {
+					c.cancel()
 				}
 				mu.Unlock()
 			}
@@ -90,26 +96,40 @@ func ServeMCP(ctx context.Context, version string, provider Provider, in io.Read
 
 		rctx, cancel := context.WithCancel(ctx)
 		key := mcpIDKey(req.ID)
+		call := &inflightCall{cancel: cancel}
 		mu.Lock()
-		inflight[key] = cancel
+		inflight[key] = append(inflight[key], call)
 		mu.Unlock()
 
 		wg.Add(1)
-		go func(req mcpRequest, key string, rctx context.Context, cancel context.CancelFunc) {
+		go func(req mcpRequest, key string, rctx context.Context, call *inflightCall) {
 			defer wg.Done()
 			res, rerr := handleMCP(rctx, version, provider, req)
 			mu.Lock()
 			defer mu.Unlock()
 			cancelled := rctx.Err() != nil
-			delete(inflight, key)
-			cancel()
+			if list := inflight[key]; len(list) > 0 {
+				kept := list[:0]
+				for _, c := range list {
+					if c != call {
+						kept = append(kept, c)
+					}
+				}
+				if len(kept) == 0 {
+					delete(inflight, key)
+				} else {
+					clear(list[len(kept):])
+					inflight[key] = kept
+				}
+			}
+			call.cancel()
 			if cancelled {
 				return
 			}
 			if err := enc.Encode(mcpResponse{JSONRPC: "2.0", ID: req.ID, Result: res, Error: rerr}); err != nil && werr == nil {
 				werr = err
 			}
-		}(req, key, rctx, cancel)
+		}(req, key, rctx, call)
 	}
 
 	wg.Wait()
