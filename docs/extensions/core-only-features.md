@@ -253,5 +253,3 @@ Each of these needs a Core change today; none is worked around by the sample (#1
    the SDK prints `no PERSONA_EXTENSION_SOCKET: runtime.http is not set in the manifest` to stderr and exits with
    code 2 (`os.Exit(2)`) before the protocol checks run. Serve HTTP only when `ext.Env().Socket != ""`, attaching
    `Program.HTTP` in that branch, as `sdk/examples/quicknotes/main.go` does.
-6. **The bounded `storage.*` store from Go**: only the TypeScript SDK has its client; a Go extension keeps a file in
-   its data directory.

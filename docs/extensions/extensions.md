@@ -494,7 +494,7 @@ The manager derives the persisted installation, grant revision and opaque proces
 
 #### Typed RPC and SDK
 
-`schema/extension/storage.schema.json` defines the plugin-side methods; generated wire DTOs and the official TypeScript `ExtensionStorage` client share them. The client forwards calls without automatic retries. Values and chunks use canonical standard base64; `storageBytes` / `storageValue` encode and decode bounded bytes, not files.
+`schema/extension/storage.schema.json` defines the plugin-side methods; generated wire DTOs, the official TypeScript `ExtensionStorage` client, and the Go SDK's `Hub.Storage*` methods share them. Both clients forward calls without automatic retries. Values and chunks use canonical standard base64; `storageBytes` / `storageValue` (TypeScript) and `ext.StorageBytes` / `ext.StorageValue` (Go) encode and decode bounded bytes, not files.
 
 | Method | Purpose |
 | --- | --- |
