@@ -5,6 +5,7 @@ import { useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { Button, cx } from "../../ui/atoms";
 import { pageToken } from "../../ui/extension-theme";
+import { DARK_TONES, darkToneCanvas, setDarkTone, useDarkTone } from "../../ui/dark-tone";
 import { useActiveExtensionTheme } from "../../ui/ExtensionThemePicker";
 import { Icon } from "../../ui/icons";
 import {
@@ -46,6 +47,7 @@ const darkNow = () => document.documentElement.classList.contains("dark");
  */
 export function ThemeColorPicker() {
   const choice = useAccentChoice();
+  const darkTone = useDarkTone();
   const personaAccent = usePersonaAccent();
   const persona = usePersona();
   const extension = useActiveExtensionTheme();
@@ -53,9 +55,9 @@ export function ThemeColorPicker() {
   const options: AccentChoice[] = ["default", ...(personaAccent || choice === "persona" ? (["persona"] as const) : []), ...ACCENT_PRESETS];
   // The disc is the color the page gets: the same contrast floor as accentTokens; "Default"'s is styles.css's own.
   const disc = (c: AccentChoice): string => {
-    if (c === "default") return pageToken("accent", scheme);
+    if (c === "default") return pageToken("accent", scheme, darkTone);
     const pair = c === "persona" ? personaAccent : PRESET_COLORS[c].accent;
-    return pair ? accentTokens(pair)[scheme]["--accent"] : pageToken("accent", scheme);
+    return pair ? accentTokens(pair, undefined, darkTone)[scheme]["--accent"] : pageToken("accent", scheme, darkTone);
   };
   const sub = (c: AccentChoice) => (c === "persona" ? (personaAccent ? persona.name : t("ui-look.persona_none")) : t(`ui-look.${c}_sub`));
   return (
@@ -270,6 +272,20 @@ export function PhoneNavRow() {
     <Row label={t("ui-look.phone_nav")} hint={t("ui-look.phone_nav_hint")} wrapHint stackOnNarrow anchor="phone-nav">
       <Segmented<PhoneNavMode> label={t("ui-look.phone_nav")} value={mode} options={PHONE_NAV_MODES.map((v) => ({ v, label: t(`ui-look.phone_nav_${v}`) }))} onChange={setPhoneNavMode} />
     </Row>
+  );
+}
+
+export function DarkToneRow() {
+  const tone = useDarkTone();
+  const label = t("ui-look.dark_tone");
+  return (
+    <div className="hidden dark:block">
+      <Row label={label} stackOnNarrow anchor="dark-tone">
+        <Segmented label={label} value={tone} options={DARK_TONES.map((v) => ({
+          v, label: t(`ui-look.dark_tone_${v}`), swatch: darkToneCanvas(v),
+        }))} onChange={setDarkTone} compact wrap />
+      </Row>
+    </div>
   );
 }
 

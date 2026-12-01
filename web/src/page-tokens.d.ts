@@ -1,5 +1,5 @@
 // A stylesheet's page color tokens, built by page-tokens.ts (the Vite plugin beside vite.config.ts).
 declare module "*.css?page-tokens" {
-  const tokens: { light: Record<string, string>; dark: Record<string, string> };
+  const tokens: import("../page-tokens").PageTokens;
   export default tokens;
 }

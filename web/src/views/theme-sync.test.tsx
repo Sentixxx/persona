@@ -4,6 +4,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import html from "../../index.html?raw";
+import { DARK_TONES, darkToneCanvas, setDarkTone, useDarkTone } from "../ui/dark-tone";
 
 const { mediaListeners } = vi.hoisted(() => {
   const mediaListeners = new Set<() => void>();
@@ -25,10 +27,13 @@ import { setTheme, useTheme } from "./theme";
 
 let host: HTMLDivElement;
 let root: Root;
+const darkMeta = () => document.querySelector<HTMLMetaElement>('meta[data-scheme="dark"]')!;
 
 beforeEach(() => {
   localStorage.clear();
   document.documentElement.classList.remove("dark");
+  delete document.documentElement.dataset.darkTheme;
+  document.head.insertAdjacentHTML("beforeend", '<meta name="theme-color" content="#0b0b0c" data-scheme="dark">');
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -37,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  darkMeta().remove();
   localStorage.clear();
 });
 
@@ -48,7 +54,7 @@ const elsewhere = (key: string | null, value?: string) =>
   });
 
 function Picked() {
-  return <span data-theme={useTheme()} />;
+  return <span data-theme={useTheme()} data-dark-theme={useDarkTone()} />;
 }
 
 describe("a theme picked in another tab", () => {
@@ -101,5 +107,74 @@ describe("a theme picked in another tab", () => {
 
     delete (window as { personaDesktop?: unknown }).personaDesktop;
     expect(() => act(() => setTheme("dark"))).not.toThrow();
+  });
+});
+
+describe("dark tone preference", () => {
+  it("persists independently of the scheme and desktop theme source", () => {
+    const setThemeSource = vi.fn();
+    vi.stubGlobal("personaDesktop", { setThemeSource });
+    try {
+      act(() => root.render(<Picked />));
+      act(() => setTheme("light"));
+      setThemeSource.mockClear();
+      act(() => setDarkTone("warm"));
+      expect(localStorage.getItem("persona.darkTheme")).toBe("warm");
+      expect(localStorage.getItem("persona.theme")).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+      expect(setThemeSource).not.toHaveBeenCalled();
+      act(() => setTheme("dark"));
+      expect(document.documentElement.dataset.darkTheme).toBe("warm");
+      expect(darkMeta().content).toBe(darkToneCanvas("warm"));
+      expect(darkMeta().media).toBe("all");
+      expect(setThemeSource).toHaveBeenCalledExactlyOnceWith("dark");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("follows another tab and falls back when its stored choice is invalid or removed", () => {
+    act(() => root.render(<Picked />));
+    const picked = host.querySelector("span")!;
+    expect(picked.dataset.darkTheme).toBe("default");
+    elsewhere("persona.darkTheme", "graphite");
+    expect(picked.dataset.darkTheme).toBe("graphite");
+    expect(document.documentElement.dataset.darkTheme).toBe("graphite");
+    expect(darkMeta().content).toBe(darkToneCanvas("graphite"));
+    elsewhere("persona.darkTheme", "unknown");
+    expect(picked.dataset.darkTheme).toBe("default");
+    expect(document.documentElement.dataset.darkTheme).toBeUndefined();
+    expect(darkMeta().content).toBe(darkToneCanvas("default"));
+    elsewhere("persona.darkTheme", "dimmed");
+    localStorage.clear();
+    elsewhere(null);
+    expect(picked.dataset.darkTheme).toBe("default");
+    expect(document.documentElement.dataset.darkTheme).toBeUndefined();
+  });
+});
+
+describe("dark tone before first paint", () => {
+  const bootstrap = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(([, script]) => script.includes('"persona.darkTheme"'))![1];
+
+  it.each(DARK_TONES)("applies %s and its browser chrome color before a system-dark app renders", (tone) => {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    localStorage.setItem("persona.darkTheme", tone);
+    new Function("document", "localStorage", "matchMedia", bootstrap)(doc, localStorage, () => ({ matches: true }));
+    expect(doc.documentElement.classList.contains("dark")).toBe(true);
+    expect(doc.documentElement.dataset.darkTheme).toBe(tone === "default" ? undefined : tone);
+    const meta = doc.querySelector<HTMLMetaElement>('meta[data-scheme="dark"]')!;
+    expect(meta.content).toBe(darkToneCanvas(tone));
+    expect(meta.getAttribute("media")).toBe("(prefers-color-scheme: dark)");
+    if (tone !== "default") expect(doc.documentElement.style.getPropertyValue("--startup-dark-canvas")).toBe(meta.content);
+  });
+
+  it("ignores invalid stored tones, including keys inherited by the palette map", () => {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    localStorage.setItem("persona.theme", "dark");
+    localStorage.setItem("persona.darkTheme", "constructor");
+    new Function("document", "localStorage", bootstrap)(doc, localStorage);
+    expect(doc.documentElement.classList.contains("dark")).toBe(true);
+    expect(doc.documentElement.dataset.darkTheme).toBeUndefined();
+    expect(doc.querySelector<HTMLMetaElement>('meta[data-scheme="dark"]')!.content).toBe(darkToneCanvas("default"));
   });
 });

@@ -24,6 +24,9 @@ import nodeActionMessages from "./locales/en/lib-node-actions.json";
 import dictationMessages from "./locales/en/chat-dictation.json";
 import launcherHealthMessages from "./locales/en/lib-launcher-health.json";
 import rewindEditMessages from "./locales/en/chat-rewind-edit.json";
+import darkToneLabelsEn from "./locales/en/ui-look.json";
+import darkToneLabelsJa from "./locales/ja/ui-look.json";
+import darkToneLabelsZh from "./locales/zh-Hans/ui-look.json";
 
 describe("startupMatcher", () => {
   const inStartup = startupMatcher(["common", "settings.avatar", "todos.stage_"]);
@@ -40,6 +43,16 @@ describe("startupMatcher", () => {
 
   it("takes nothing from an empty list", () => {
     expect(startupMatcher([])("common.ok")).toBe(false);
+  });
+
+  it("ships all Dark tone labels with Appearance in every locale", () => {
+    const configured = startupMatcher(startup);
+    for (const key of ["dark_tone", "dark_tone_default", "dark_tone_graphite", "dark_tone_dimmed", "dark_tone_warm"] as const) {
+      expect(configured(`ui-look.${key}`), key).toBe(false);
+      for (const messages of [darkToneLabelsEn, darkToneLabelsJa, darkToneLabelsZh]) {
+        expect(messages[key], key).toMatch(/\S/);
+      }
+    }
   });
 
   it("loads model ID hints and validation messages with the model editors", () => {

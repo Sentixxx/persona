@@ -20,7 +20,7 @@ import { applyFonts, fontPreference } from "../../ui/font-preference";
 import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
 import { applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
-import { AgentIconStyleRows, FontRows, SurfaceStyleRow, ThemeColorPicker } from "./LookSettings";
+import { AgentIconStyleRows, DarkToneRow, FontRows, SurfaceStyleRow, ThemeColorPicker } from "./LookSettings";
 import { setAgentEngineBadgeShown, setAgentIconBackdrop } from "../../lib/agent-avatar-style";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -38,6 +38,36 @@ const pack = (rev: string, accent?: string): PersonaInfo => ({
   },
 });
 const list = (...p: PersonaInfo[]) => ({ personas: p });
+
+it("selects a dark tone through the labeled Appearance controls and can return to Deep Black", () => {
+  localStorage.clear();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<DarkToneRow />));
+    const group = host.querySelector('[role="radiogroup"]')!;
+    const radios = group.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    expect(group.getAttribute("aria-label")).toBe(t("ui-look.dark_tone"));
+    expect([...radios].map((radio) => radio.textContent)).toEqual(
+      ["default", "graphite", "dimmed", "warm"].map((tone) => t(`ui-look.dark_tone_${tone}`)),
+    );
+    expect(radios[0].getAttribute("aria-checked")).toBe("true");
+    act(() => radios[1].click());
+    expect(radios[1].getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("persona.darkTheme")).toBe("graphite");
+    expect(document.documentElement.dataset.darkTheme).toBe("graphite");
+    act(() => radios[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    expect(radios[0].getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(radios[0]);
+    expect(document.documentElement.dataset.darkTheme).toBeUndefined();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    delete document.documentElement.dataset.darkTheme;
+  }
+});
 
 describe("the persona store keeps 跟随形象's accent", () => {
   beforeEach(() => {

@@ -387,6 +387,81 @@ body {
 /* ── Persona additions ──────────────────────────────────── */
 [data-terminal-scheme="light"], :root { --status-needs: var(--attention); --status-working: var(--orange); --status-waiting: color-mix(in srgb, var(--status-working) 55%, var(--ink-3)); --status-unread: var(--green); --status-idle: var(--ink-3); --user-bubble: #dceaff; --neutral-bubble: #e8e8ed; --term-magenta: #a347ba; --term-cyan: #0f8a9c; --term-bg: #1b1c1f; --term-fg: #e6e7e9; }
 [data-terminal-scheme="dark"], .dark { --user-bubble: #1d3557; --neutral-bubble: #222226; --term-magenta: #c678dd; --term-cyan: #4fb6c4; --term-bg: #141517; --term-fg: #e6e7e9; }
+
+/* Dark tones apply to the page. Terminals with their own scheme keep the base palettes above. */
+:root.dark[data-dark-theme="graphite"] {
+  --dark-tone-canvas: #171719;
+  --dark-tone-page: #202023;
+  --canvas: var(--dark-tone-canvas);
+  --page: var(--dark-tone-page);
+  --surface: #27272b;
+  --inset: #1b1b1e;
+  --hover: #2c2c31;
+  --hover-2: #34343a;
+  --field: #2a2a2f;
+  --line: #323238;
+  --line-strong: #42424a;
+  --ink: #ececf0;
+  --ink-2: #a8a8b2;
+  --ink-3: #a0a0aa;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a0a0aa' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --stripe-bg: #242427;
+  --accent-tint: #34343a;
+  --red-tint: #1b1b1e;
+  --neutral-bubble: #2b2b30;
+  --tooltip-bg: #202023;
+  --tooltip-border: #42424a;
+}
+
+:root.dark[data-dark-theme="dimmed"] {
+  --dark-tone-canvas: #1c2128;
+  --dark-tone-page: #22272e;
+  --canvas: var(--dark-tone-canvas);
+  --page: var(--dark-tone-page);
+  --surface: #293038;
+  --inset: #1f242c;
+  --hover: #2d343e;
+  --hover-2: #363e49;
+  --field: #2d333b;
+  --line: #373e47;
+  --line-strong: #47505c;
+  --ink: #d6e0ea;
+  --ink-2: #b0bccb;
+  --ink-3: #a1aebd;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1aebd' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --stripe-bg: #262c34;
+  --accent-tint: #363e49;
+  --red-tint: #1f242c;
+  --ai: #b4aaff;
+  --neutral-bubble: #2c343e;
+  --tooltip-bg: #22272e;
+  --tooltip-border: #47505c;
+}
+
+:root.dark[data-dark-theme="warm"] {
+  --dark-tone-canvas: #1d1c1a;
+  --dark-tone-page: #252422;
+  --canvas: var(--dark-tone-canvas);
+  --page: var(--dark-tone-page);
+  --surface: #2d2c29;
+  --inset: #21201e;
+  --hover: #32312d;
+  --hover-2: #3b3935;
+  --field: #302f2b;
+  --line: #3a3834;
+  --line-strong: #4a4742;
+  --ink: #edeae3;
+  --ink-2: #b4afa6;
+  --ink-3: #aca79e;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aca79e' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --stripe-bg: #292825;
+  --accent-tint: #3b3935;
+  --red-tint: #21201e;
+  --ai: #afa5ff;
+  --neutral-bubble: #312f2c;
+  --tooltip-bg: #252422;
+  --tooltip-border: #4a4742;
+}
 ::highlight(persona-comment) { background-color: color-mix(in srgb, var(--accent) 20%, transparent); }
 ::highlight(persona-comment-flash) { background-color: color-mix(in srgb, var(--accent) 36%, transparent); }
 /* The chat's trace (aligned with cindy's defaults, #1963): tool rows and their chevrons, the work group's rail, thought
@@ -863,6 +938,10 @@ select:not([multiple], [size], .appearance-none) {
   --glass-main-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
   --glass-sidebar-shadow: 0 1px 2px rgba(0, 0, 0, calc(var(--glass-t) * 0.48));
 }
+:root.dark[data-surface-style="liquid-glass"][data-dark-theme] {
+  --canvas: color-mix(in srgb, var(--dark-tone-canvas) calc(100% - var(--glass-t) * 62%), transparent);
+  --page: color-mix(in srgb, var(--dark-tone-page) calc(100% - var(--glass-t) * 6%), transparent);
+}
 :root[data-surface-style="liquid-glass"][data-desktop-glass="1"],
 :root[data-surface-style="liquid-glass"][data-desktop-glass="1"] body {
   background: transparent;
@@ -1007,6 +1086,11 @@ select:not([multiple], [size], .appearance-none) {
     --glass-main-border: var(--line);
     --glass-main-shadow: none;
     --glass-sidebar-shadow: none;
+  }
+  :root.dark[data-surface-style="liquid-glass"][data-dark-theme] {
+    background: var(--dark-tone-canvas);
+    --canvas: var(--dark-tone-canvas);
+    --page: var(--dark-tone-page);
   }
   :root[data-surface-style="liquid-glass"] body,
   :root[data-surface-style="liquid-glass"][data-desktop-glass="1"] body,

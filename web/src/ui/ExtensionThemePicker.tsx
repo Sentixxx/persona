@@ -3,6 +3,7 @@ import { useDeclaredResult } from "../lib/extension-declared";
 import { t } from "../i18n";
 import { allowedTheme, extensionThemeTokens, scopedThemeCSS, themeKey, type ExtensionTheme } from "./extension-theme";
 import { setExtensionThemeActive } from "./look";
+import { darkTone } from "./dark-tone";
 
 const KEY = "persona.extension-theme";
 const AVAILABILITY_CHECK_MS = 30_000;
@@ -31,7 +32,9 @@ export function ExtensionThemeProvider({ children }: { children: ReactNode }) {
     const restore = () => before.forEach(({ key, value, priority }) => value ? root.style.setProperty(key, value, priority) : root.style.removeProperty(key));
     const apply = () => {
       restore();
-      Object.entries(tokens[root.classList.contains("dark") ? "dark" : "light"]).forEach(([key, value]) => root.style.setProperty(key, value));
+      const tone = darkTone();
+      const page = !root.classList.contains("dark") ? tokens.light : tone === "default" ? tokens.dark : extensionThemeTokens(current, "dark", tone);
+      Object.entries(page).forEach(([key, value]) => root.style.setProperty(key, value));
       root.dataset.extensionTheme = themeKey(current);
     };
     apply();
@@ -41,7 +44,7 @@ export function ExtensionThemeProvider({ children }: { children: ReactNode }) {
     document.head.appendChild(scoped);
     setExtensionThemeActive(true);
     const observer = new MutationObserver(apply);
-    observer.observe(root, { attributes: true, attributeFilter: ["class"] });
+    observer.observe(root, { attributes: true, attributeFilter: ["class", "data-dark-theme"] });
     return () => { observer.disconnect(); restore(); scoped.remove(); delete root.dataset.extensionTheme; setExtensionThemeActive(false); };
   }, [current]);
   return <PaletteContext.Provider value={{ available, selected, select }}>{children}</PaletteContext.Provider>;

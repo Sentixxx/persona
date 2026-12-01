@@ -1,5 +1,5 @@
 // `import tokens from "./styles.css?page-tokens"` gives the stylesheet's page color tokens without shipping the
-// stylesheet: { light, dark }, the `--name: #hex` pairs of its first `:root {}` and first `.dark {}` block. The look
+// stylesheet: the hex colors of its first `:root {}` and `.dark {}` blocks, plus each dark tone's overrides. The look
 // code (src/ui/extension-theme.ts pageToken) runs before the first paint, so its chunk is preloaded; inlining the
 // whole stylesheet as a string there cost about 7 KiB gzipped, and the same CSS already ships as a .css file.
 import { readFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import type { Plugin } from "vite";
 export interface PageTokens {
   light: Record<string, string>;
   dark: Record<string, string>;
+  darkTones: Record<string, Record<string, string>>;
 }
 
 // Only hex values count: a token set from another one (var(--x)) or a non-color is left out, and the first
@@ -20,9 +21,16 @@ function hexTokens(block: string): Record<string, string> {
 }
 
 export function pageTokens(css: string): PageTokens {
+  const darkTones = Object.fromEntries([...css.matchAll(/:root\.dark\[data-dark-theme="([\w-]+)"\]\s*\{([^}]+)\}/g)]
+    .map(([, tone, block]) => {
+      const colors = hexTokens(block);
+      for (const [, name, base] of block.matchAll(/--(canvas|page):\s*var\(--([\w-]+)\);/g)) colors[name] = colors[base];
+      return [tone, colors];
+    }));
   return {
     light: hexTokens(/:root\s*\{([^}]+)\}/.exec(css)?.[1] ?? ""),
     dark: hexTokens(/\.dark\s*\{([^}]+)\}/.exec(css)?.[1] ?? ""),
+    darkTones,
   };
 }
 

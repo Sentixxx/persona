@@ -7,6 +7,8 @@ import { ACCENT_PRESETS, accentTokens, PRESET_COLORS } from "./look";
 import { COLORS } from "../lib/extension-ui-v6";
 import { BUILTIN_PAGE_COLORS } from "../lib/sidebar-icons";
 import { MODULES } from "../modules";
+import { pageTokens } from "../../page-tokens";
+import { DARK_TONES } from "./dark-tone";
 
 // The default palette's text tokens must stay readable as small text (WCAG AA 4.5:1) on every background token
 // (#2804); the same backgrounds extension themes are checked against (extension-theme.ts).
@@ -200,4 +202,49 @@ describe("default palette contrast", () => {
       if (scheme === "dark") expect(lum(t.canvas)).toBeLessThan(lum(t.inset));
     });
   }
+});
+
+describe.each(DARK_TONES)("%s dark tone contrast", (tone) => {
+  const { dark, darkTones } = pageTokens(css);
+  const overrides = darkTones[tone];
+  const neutralBubble = [...css.matchAll(/--neutral-bubble:\s*(#[0-9a-f]{6})/gi)][1][1];
+  const t: Record<string, string> = { "neutral-bubble": neutralBubble, ...dark, ...overrides };
+  const backgrounds = [...BACKGROUNDS, "stripe-bg", "accent-tint", "red-tint", "tooltip-bg", "neutral-bubble"];
+
+  it("defines the neutral palette and keeps every text role at 4.5:1 on each neutral fill", () => {
+    if (tone !== "default") {
+      for (const role of [...backgrounds, "line", "line-strong", "ink", "ink-2", "ink-3", "tooltip-border"]) {
+        expect(overrides[role], `--${role}`).toMatch(/^#[0-9a-f]{6}$/);
+      }
+    }
+    for (const bg of backgrounds) {
+      for (const fg of TEXT) expect(contrast(t[fg], t[bg]), `--${fg} on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+    for (const fg of ["tooltip-fg", "tooltip-muted"]) {
+      expect(contrast(t[fg], t["tooltip-bg"]), fg).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+    expect(t["red-tint"]).toBe(t.inset);
+    expect(t["accent-tint"]).toBe(t["hover-2"]);
+    expect(contrast(t["ink-2"], t.surface)).toBeGreaterThan(contrast(t["ink-3"], t.surface));
+  });
+
+  it("keeps semantic text readable on its own composited tint", () => {
+    for (const role of ["green", "orange", "ai"]) {
+      expect(contrast(t[role], over(t[`${role}-tint`], t.surface)), `--${role} on --${role}-tint`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+  });
+
+  it("adjusts theme-color and extension-theme accents to the page palette", () => {
+    const extension = { extension: "example-theme", extension_name: "Example Theme", id: "sea", name: "Sea", light: { accent: "#1d4ed8" }, dark: { accent: "#5279a5", ai: "#7f8fdd" } };
+    const extensionTokens = extensionThemeTokens(extension, "dark", tone);
+    expect(extensionTokens).toHaveProperty("--accent");
+    const colors = [...ACCENT_PRESETS.map((preset) => accentTokens(PRESET_COLORS[preset].accent, undefined, tone).dark), extensionTokens];
+    for (const bg of backgrounds) {
+      for (const tokens of colors) {
+        expect(contrast(tokens["--accent"], t[bg]), `--accent on --${bg}`).toBeGreaterThanOrEqual(MIN_ROLE_CONTRAST);
+        expect(contrast(tokens["--accent-ink"], t[bg]), `--accent-ink on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      }
+      expect(contrast(extensionTokens["--ai"], t[bg]), `extension --ai on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+  });
 });

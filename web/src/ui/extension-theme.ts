@@ -1,5 +1,6 @@
 import tokens from "../styles.css?page-tokens";
 import { SCHEME_ATTR } from "../lib/terminal-appearance";
+import type { DarkTone } from "./dark-tone";
 
 export interface ExtensionTheme {
   extension: string;
@@ -16,12 +17,13 @@ export const MIN_ROLE_CONTRAST = 3;
 export const MIN_TEXT_CONTRAST = 4.5;
 const TINT = { light: 10, dark: 16 };
 
-/** A color token's value in styles.css's first :root / .dark block ("" when it is not a hex there; page-tokens.ts). */
-export function pageToken(role: string, scheme: "light" | "dark"): string {
+/** A hex color from the page palette, including any active dark tone override. */
+export function pageToken(role: string, scheme: "light" | "dark", tone: DarkTone = "default"): string {
+  if (scheme === "dark" && tone !== "default") return tokens.darkTones[tone]?.[role] ?? tokens.dark[role] ?? "";
   return tokens[scheme][role] ?? "";
 }
-function backgroundColors(scheme: "light" | "dark"): string[] {
-  return BACKGROUNDS.map((role) => pageToken(role, scheme));
+function backgroundColors(scheme: "light" | "dark", tone?: DarkTone): string[] {
+  return BACKGROUNDS.map((role) => pageToken(role, scheme, tone));
 }
 function rgb(hex: string): number[] {
   const s = hex.length === 4 ? hex.slice(1).split("").map((x) => x + x).join("") : hex.slice(1);
@@ -46,8 +48,8 @@ export function allowedTheme(t: ExtensionTheme): boolean {
   });
 }
 /** The color moved toward black (light) or white (dark) until it reads at `min`:1 on every page background. */
-export function meetContrast(color: string, scheme: "light" | "dark", min: number): string {
-  const backgrounds = backgroundColors(scheme);
+export function meetContrast(color: string, scheme: "light" | "dark", min: number, tone?: DarkTone): string {
+  const backgrounds = backgroundColors(scheme, tone);
   const base = rgb(color), end = scheme === "light" ? 0 : 255;
   for (let step = 0; step <= 100; step++) {
     const hex = "#" + base.map((c) => Math.round(c + (end - c) * step / 100).toString(16).padStart(2, "0")).join("");
@@ -55,18 +57,18 @@ export function meetContrast(color: string, scheme: "light" | "dark", min: numbe
   }
   return color;
 }
-const readableAccent = (color: string, scheme: "light" | "dark") => meetContrast(color, scheme, MIN_TEXT_CONTRAST);
-
 // Only role tokens are overridden; page/background/layout tokens remain untouched.
-export function extensionThemeTokens(t: ExtensionTheme, scheme: "light" | "dark"): Record<string, string> {
+export function extensionThemeTokens(t: ExtensionTheme, scheme: "light" | "dark", tone: DarkTone = "default"): Record<string, string> {
   if (!allowedTheme(t)) return {};
   const out: Record<string, string> = {};
-  for (const [role, color] of Object.entries(t[scheme])) {
+  for (const [role, declared] of Object.entries(t[scheme])) {
     const token = ROLES[role as keyof typeof ROLES];
+    const min = role === "accent" ? MIN_ROLE_CONTRAST : MIN_TEXT_CONTRAST;
+    const color = scheme === "dark" && tone !== "default" ? meetContrast(declared, scheme, min, tone) : declared;
     out[`--${token}`] = color;
     // Success, caution and AI keep pale role fills; selection and danger remain neutral.
     out[`--${token}-tint`] = role === "accent" ? "var(--hover-2)" : role === "danger" ? "var(--inset)" : `color-mix(in srgb, ${color} ${TINT[scheme]}%, var(--surface))`;
-    if (role === "accent") out["--accent-ink"] = readableAccent(color, scheme);
+    if (role === "accent") out["--accent-ink"] = meetContrast(color, scheme, MIN_TEXT_CONTRAST, tone);
     if (role === "ai") out["--thinking-ink"] = color;
   }
   return out;

@@ -214,6 +214,11 @@ Readability floors (`apple/Shared/Design/PersonaPalette.swift:27`): white on acc
 
 Every role color is a light/dark pair (`Color(light:dark:)`, `apple/Shared/StatusPalette.swift:40-46`). The watch takes the dark value only. The user choice (System, Light, Dark) is applied to windows, not with `preferredColorScheme` (`apple/Persona/DesignSystem/ColorSchemeChoice.swift`). Web uses a class on the root element set before first paint (`web/index.html:31`). See section 6.1.
 
+Web Settings › Appearance offers Dark tone while dark mode is active. Deep Black is the default. Graphite, Dimmed and
+Warm use the same role tokens with their own neutral palettes and 4.5:1 text contrast floor. The selector uses the same
+segmented row as Window style, with labeled palette swatches. The tone is a browser preference independent of the
+Light, Dark or System choice and of the terminal's own appearance.
+
 ### 2.2 Typography
 
 Apple levels (`apple/Shared/Design/Theme.swift:286-376`). On iOS each is a Dynamic Type text style.

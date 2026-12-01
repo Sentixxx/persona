@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { SCHEME_ATTR } from "../lib/terminal-appearance";
 import { meetContrast, MIN_ROLE_CONTRAST, MIN_TEXT_CONTRAST } from "./extension-theme";
+import { DARK_TONES, type DarkTone } from "./dark-tone";
 
 type Scheme = "light" | "dark";
 export interface Pair { light: string; dark: string }
@@ -34,12 +35,12 @@ const BUBBLE = { light: 14, dark: 24 };
  * The page tokens an accent sets: the accent itself (moved until it reads as a control on every background, as the
  * app's PersonaPalette.meeting does), the darker or lighter one for words, the tint of selected things, and my bubble.
  */
-export function accentTokens(accent: Pair, bubble?: Pair): Record<Scheme, Record<string, string>> {
+export function accentTokens(accent: Pair, bubble?: Pair, tone?: DarkTone): Record<Scheme, Record<string, string>> {
   const one = (scheme: Scheme) => {
-    const a = meetContrast(accent[scheme], scheme, MIN_ROLE_CONTRAST);
+    const a = meetContrast(accent[scheme], scheme, MIN_ROLE_CONTRAST, tone);
     return {
       "--accent": a,
-      "--accent-ink": meetContrast(a, scheme, MIN_TEXT_CONTRAST),
+      "--accent-ink": meetContrast(a, scheme, MIN_TEXT_CONTRAST, tone),
       "--accent-tint": `color-mix(in srgb, ${a} ${TINT[scheme]}%, var(--surface))`,
       "--user-bubble": bubble?.[scheme] ?? `color-mix(in srgb, ${a} ${BUBBLE[scheme]}%, var(--surface))`,
     };
@@ -66,11 +67,19 @@ export function personaAccent(colors: { light?: Record<string, string>; dark?: R
 export function accentCSS(choice: AccentChoice, persona: Pair | null, extension = false): string {
   const pair = choice === "persona" ? persona : choice === "default" ? null : PRESET_COLORS[choice]?.accent;
   if (!pair) return "";
-  const t = accentTokens(pair, choice === "persona" || choice === "default" ? undefined : PRESET_COLORS[choice].bubble);
+  const bubble = choice === "persona" || choice === "default" ? undefined : PRESET_COLORS[choice].bubble;
+  const t = accentTokens(pair, bubble);
   if (extension) for (const scheme of ["light", "dark"] as const) delete t[scheme]["--user-bubble"];
   const block = (sel: string, tokens: Record<string, string>) => `${sel} { ${Object.entries(tokens).map(([k, v]) => `${k}: ${v};`).join(" ")} }`;
   const scoped = (scheme: Scheme) => `[data-accent] [${SCHEME_ATTR}="${scheme}"]`;
-  return [block(":root[data-accent]", t.light), block(":root.dark[data-accent]", t.dark), block(scoped("light"), t.light), block(scoped("dark"), t.dark)].join("\n");
+  const rules = [block(":root[data-accent]", t.light), block(":root.dark[data-accent]", t.dark), block(scoped("light"), t.light), block(scoped("dark"), t.dark)];
+  for (const tone of DARK_TONES) {
+    if (tone === "default") continue;
+    const { dark } = accentTokens(pair, bubble, tone);
+    if (extension) delete dark["--user-bubble"];
+    rules.push(block(`:root.dark[data-accent][data-dark-theme="${tone}"]`, dark));
+  }
+  return rules.join("\n");
 }
 
 // ── Text size ─────────────────────────────────────────────
