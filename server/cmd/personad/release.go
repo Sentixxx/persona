@@ -115,7 +115,7 @@ func runRelease(args []string) error {
 		if len(args) >= 2 && (args[1] == "-h" || args[1] == "-help" || args[1] == "--help") {
 			return fs.Parse(args[1:]) // prints the help; main exits 0 on flag.ErrHelp
 		}
-		if len(args) < 2 {
+		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
 			return usageError("usage: " + commandName() + " release check-next <served latest.json> --build N --commit C")
 		}
 		served := args[1]
@@ -124,6 +124,9 @@ func runRelease(args []string) error {
 		}
 		if err := noReleaseArgs("release check-next", fs.Args()); err != nil {
 			return err
+		}
+		if strings.TrimSpace(*num) == "" || strings.TrimSpace(*commit) == "" {
+			return usageError("release check-next needs --build and --commit\n" + releaseUsage())
 		}
 		n, err := update.ParseNumber(*num)
 		if err != nil {

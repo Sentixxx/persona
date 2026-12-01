@@ -50,6 +50,24 @@ func TestReleaseCheckNextNothingServed(t *testing.T) {
 	}
 }
 
+func TestReleaseCheckNextRequiresServedPathAndFlags(t *testing.T) {
+	served := filepath.Join(t.TempDir(), "missing.json")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"check-next", "--manifest=served.json", "--build", "202001010000", "--commit", "abc"}, "usage: personad release check-next <served latest.json> --build N --commit C"},
+		{[]string{"check-next", "--commit=abc", "--build", "202001010000"}, "usage: personad release check-next <served latest.json> --build N --commit C"},
+		{[]string{"check-next", served, "--commit", "abc"}, "--build"},
+		{[]string{"check-next", served, "--build", "209901010000"}, "--commit"},
+	} {
+		var ue usageError
+		if err := runRelease(tc.args); !errors.As(err, &ue) || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v: want usageError containing %q, got %v", tc.args, tc.want, err)
+		}
+	}
+}
+
 // An argument left after the flags is a usage mistake: flag parsing stops there and would drop the flags after it.
 func TestReleaseRefusesStrayArguments(t *testing.T) {
 	served := filepath.Join(t.TempDir(), "missing.json")
