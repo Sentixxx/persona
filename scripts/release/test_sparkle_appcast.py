@@ -222,6 +222,37 @@ class SparkleAppcastTests(unittest.TestCase):
                 beta1.replace("<sparkle:channel>beta</sparkle:channel>", "<sparkle:channel>nightly</sparkle:channel>"),
             )
 
+    def test_build_appcast_enforces_max_items_and_prerelease_semver(self):
+        existing = self._make_item_xml("1.2.0", "202611301200", channel="release")
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "Persona-Link-1.3.0-mac-universal.zip"
+            archive.write_bytes(self.KNOWN_VECTOR_PAYLOAD)
+            url = "https://github.com/nwverse/persona/releases/download/v1.3.0/Persona-Link-1.3.0-mac-universal.zip"
+            single = sparkle_appcast.build_appcast_xml(
+                archive,
+                url,
+                "202612011200",
+                "1.3.0",
+                self.PRIV_B64,
+                merge_existing_xml=existing,
+                max_items=1,
+            )
+            self.assertEqual(self._items_summary(single), [("1.3.0", "202612011200", None)])
+
+            for bad_max in (0, -1, False):
+                with self.subTest(max_items=bad_max):
+                    with self.assertRaisesRegex(ValueError, "max_items"):
+                        sparkle_appcast.build_appcast_xml(
+                            archive, url, "202612011200", "1.3.0", self.PRIV_B64, max_items=bad_max
+                        )
+
+            for bad_short in ("1.2.0-beta..1", "1.2.0-beta.", "1.2.0-.beta"):
+                with self.subTest(short_version=bad_short):
+                    with self.assertRaisesRegex(ValueError, "shortVersionString"):
+                        sparkle_appcast.build_appcast_xml(
+                            archive, url, "202612011200", bad_short, self.PRIV_B64, channel="beta"
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()

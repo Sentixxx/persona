@@ -218,10 +218,9 @@ def build_appcast_xml(
         raise ValueError(f"archive file not found: {archive_path}")
     if not str(url).startswith("https://"):
         raise ValueError("appcast enclosure url must use https://")
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", str(version)):
-        raise ValueError("appcast sparkle:version must be numeric")
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", str(short_version)):
-        raise ValueError("appcast shortVersionString must be semantic version")
+    if isinstance(max_items, bool) or not isinstance(max_items, int) or max_items < 1:
+        raise ValueError("appcast max_items must be a positive integer")
+    _version_sort_key(str(short_version), str(version))
     norm_channel = "beta" if channel in ("beta",) else "release"
     if channel not in ("release", "stable", "beta"):
         raise ValueError(f"unsupported appcast channel: {channel}")
@@ -261,7 +260,7 @@ def build_appcast_xml(
     ch_el.append(new_item)
     seen = {(str(version), str(short_version))}
 
-    if merge_existing_xml:
+    if merge_existing_xml and len(seen) < max_items:
         existing_root = ET.fromstring(merge_existing_xml)
         for old_item in existing_root.findall("./channel/item"):
             v_el = old_item.find(_tag("version"))
