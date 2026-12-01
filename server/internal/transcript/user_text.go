@@ -104,7 +104,7 @@ func userText(mk func(int, string, string) proto.Item, s string, meta *Meta) []p
 	}
 	if from, body, ok := CrossSession(trimmed); ok {
 		it := mk(0, "user", proto.KindText)
-		it.Text, it.From = clip(body), from
+		it.Text, it.From, it.FromSession = clip(body), from, CrossSessionID(trimmed)
 		return []proto.Item{it}
 	}
 	if m := teammateRe.FindStringSubmatch(trimmed); m != nil { // agent teams: a teammate reporting to the lead

@@ -1,0 +1,8 @@
+{
+  "pending": "待处理（{count}）",
+  "pinned": "已置顶（{count}）",
+  "pending_heading": "待处理",
+  "pinned_heading": "已置顶",
+  "jump": "前往卡片：{line}",
+  "open_pin": "打开 {name}"
+}

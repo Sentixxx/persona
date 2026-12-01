@@ -834,6 +834,9 @@ export interface Item {
   visualization?: { path: string; mode?: string; title?: string };
   /** Sent by another Claude session (cross-session messaging), not typed by you: its name. */
   from?: string;
+  /** That session's id, when its envelope says (proto.Item.FromSession): on the same computer as this chat. Absent from
+   *  older nodes and senders. */
+  from_session?: string;
   /** What a BotMux-wrapped message or `botmux send` call says without BotMux's blocks (docs/protocol/protocol.md
    *  "BotMux messages"); `text` stays the original. Absent from older nodes. */
   botmux?: Botmux;
@@ -1122,6 +1125,9 @@ export interface SenderOption {
 export interface Interaction {
   id: string;
   can_queue_answer?: boolean;
+  /** No call waits on this card's answer (proto.Interaction.NoWait: an ask_user with wait false, a Codex async ask), so
+   *  its agent is not blocked on it. Absent: a call may be waiting. */
+  no_wait?: boolean;
   answer_delivery?: "queued" | "unconfirmed" | "input_draft" | "dialog_open";
   /** Authoritative interaction for a display-only copy; aggregates count only cards without this field. */
   mirror_of?: string;

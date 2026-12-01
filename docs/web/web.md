@@ -1576,6 +1576,77 @@ Browser regression: run an isolated mock hub and Vite, then
 fold toggles, one genuine user bubble, console errors and wide/narrow light/dark screenshots. `--cdp <CDP URL>` leaves the
 inspection pages in an existing browser. All transcript content is synthetic; this check does not test live delivery.
 
+### Inline options and soft recede
+
+A **suggestion** is a waiting question card with options to pick (`lib/suggestion-cards.ts` `isSuggestionCard`): one
+single-choice question with two or more plain options, nothing secret, and no approval batch, owner proposal or outward
+write. Permission, plan, terminal and form cards, session reviews, the tool-loop check and the triage card are never
+suggestions. Besides its card in the dock, a suggestion's options are drawn as one-tap buttons right before the last
+words of the exchange that asked (`views/chat/InlineChoices.tsx`, placed by `ReplyExtras.tsx` in `SegmentView`), on
+desktop and phone alike. The recommended option comes first and filled, the others outlined (`choiceOptions`: the
+question's or the delegate's `recommend`, or Claude's "(Recommended)" suffix). A tap answers through the card's own
+path (`lib/card-answer.ts` `answerCard`, `{answers: {<question>: <label>}}`), so the pick is recorded where it always
+was: the question call's result. The row then shows the pick with a check and the other options muted, instead of a new
+user bubble. It reads the pick from this page's answer, the store's answered cards, or the call's result in the
+transcript (`questionCalls`, `askUserAnswers`), so it is the same after a reload and on another device. A card with no
+question call in the transcript is drawn under the chat's last exchange. The row is a labelled `group` of native
+buttons: Tab reaches each option, and its accessible name says which option is recommended and which was picked.
+
+**Soft recede.** A suggestion the user moves past is one where, with no pick, either a direct, unquoted message came
+within five minutes after it (`RECEDE_WINDOW_MS`), or a newer suggestion of the same session offers the same options
+(superseded; `recededCards`). What happens next depends on whether an agent is blocked on the card's call:
+
+- **Nothing blocked** (the card carries `no_wait`, an `ask_user` with `wait: false` or a Codex async ask, or the
+  transcript already has its call's result): the card recedes. It leaves the dock, the Assistant's action bar and the
+  pending strip's count, and its inline row is drawn muted with "You moved on. These options still work." Its buttons
+  keep working.
+- **Possibly blocked** (any other card): the card is held. It stays in the dock and every pending count at full
+  strength, and its inline row adds "The agent is still waiting on this. It can't go on until you pick." A plain
+  message never answers a question card. For the assistant's waiting `ask_user`, the manager withdraws the card itself
+  when the owner writes (`withdrawAskUser`, reason `replied_in_chat`), so it is gone from the store. A terminal's
+  AskUserQuestion refuses the send (`dialog_open`, the message stays a failed bubble) and Codex's app-server queues the
+  message behind the question; in both the agent stays blocked and the card stays. A blocking card still in the store
+  is therefore still waiting, and hiding it would hide the only way on.
+
+Only suggestions recede; permission, plan and approval cards and must-do checks never do, not even held. A send that
+failed (refused or not delivered) moves past nothing.
+
+Recede is derived on the client, not stored. It reads data the hub already syncs to every device (the card with its
+`created_at` and `no_wait`, the transcript's user messages and tool results) plus this page's own sends on their way or
+sent, so the card recedes the moment the message goes and every client reaches the same answer.
+`session.pending_interactions` and push badges, which the hub counts, still include a receded card.
+
+### Source line on replies
+
+In a lead's chat and the Assistant's, a reply to a report from one of the chat's own child sessions has a muted quote
+line over its last words: `<child> · <first line of the report>`, which opens the child (`views/chat/ReplySourceLine.tsx`,
+`lib/reply-source.ts`). Sessions follow a folder model, so only the reply owner's own children and their descendants in
+the session tree count (`isDescendant`, which walks the parent fields in the hub's order: `parent_agent_id`,
+`parent_session_id`, `parent_thread_id`, `folded_under`). A report from any other session, a sibling or a peer
+elsewhere, keeps today's display: its own message block, with no source line and no new link. Bringing another
+conversation in stays the user's explicit @ session pill.
+
+It reads what the report already carries into the parent's transcript. A peer message carries `Item.from` (the name)
+and `Item.from_session`, which the node reads from Claude Code's envelope (`transcript/peer.go`): the sender's session on
+this chat's computer. It links only when that session is a descendant the store knows. An older sender without the id is
+matched by name among the descendants: exactly one links, two are drawn without a link, none gets no line. A relayed
+conversation (`Item.source`) links only when it is a descendant. A task notice (`Item.injected`) opens its task only
+when this conversation opened that task. The line is drawn only when the exchange did work between the report and the
+reply; right under the report it would repeat the report's own block.
+
+### Message groups
+
+In a lead's chat and the Assistant's, the messages other agents send in each have a header saying who sent them: a
+peer's "From <name>" (`PeerMessage`) and a source block's `@<source>` (`SourceMessage`). Consecutive messages from the
+same agent within three minutes (`GROUP_WINDOW_MS`) share the first one's header (`lib/message-groups.ts`
+`messageGroups`). A peer is told apart by `from_session` when its envelope gives one, else by its name; a source by its
+kind, conversation and title. Where one agent's run is followed straight by another's, a subtle hairline separates them
+(`GroupSeparator`). The owner's own message, a notice, a compaction, an error or a folded round ends a run. Every
+message stays drawn; a continued one keeps its sender in its accessible name. ChatView computes the marks over the lines
+it renders and hands them down by context (`views/chat/message-group-context.tsx`), so the row loops and `SegmentView`
+are unchanged. Messages drawn elsewhere (an earlier engine's stretch, a panel) keep every header. The agent's own replies
+in a chat have no per-reply header to share.
+
 ### Forwarding a message (#3899)
 
 The web's side of iPhone's Forward (#3807; [the protocol](../protocol/protocol.md), "Forwarded messages"):

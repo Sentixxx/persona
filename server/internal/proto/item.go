@@ -266,6 +266,10 @@ type Item struct {
 	Narration bool `json:"narration,omitempty"`
 	// From names the Claude session that sent this message (cross-session messaging), not the user.
 	From string `json:"from,omitempty"`
+	// FromSession is the id of the session that sent it, when its envelope says (Claude Code's
+	// <cross-session-message from-session=…>, transcript/peer.go). A peer inbox is a local socket, so that session is on
+	// the receiver's computer. The apps link a child's report to its chat by it; From stays the name shown.
+	FromSession string `json:"from_session,omitempty"`
 	// Injected: this user line is a message Persona put into the conversation for the model (a task's notice, a
 	// scheduled run, a wake-up…), not something the user wrote. Set by the hub from the line's text
 	// (prompts.ParseInjected) on its way to the apps; docs/protocol/protocol.md "Messages injected by Persona".

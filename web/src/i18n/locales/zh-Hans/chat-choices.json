@@ -1,0 +1,8 @@
+{
+  "options_for": "选项：{question}",
+  "recommended": "推荐",
+  "picked": "已选",
+  "receded": "你已继续对话，这些选项仍可点选。",
+  "blocked": "这里无法回答。",
+  "held": "智能体仍在等你选择，选好之前无法继续。"
+}

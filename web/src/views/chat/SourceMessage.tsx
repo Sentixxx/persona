@@ -14,6 +14,7 @@ import { AttachedPhotos } from "./AttachedPhotos";
 import { LazyFileCards } from "./LazyFileCards";
 import { Thumb } from "./Steps";
 import { ContextGroup } from "./ContextGroup";
+import { GroupSeparator, useMessageGroup } from "./message-group-context";
 
 export type SourceProps = { msg: UserMessage; mid: string; sid: string };
 
@@ -22,13 +23,15 @@ const ScheduledTaskMessage = lazy(() => import("./ScheduledTaskMessage"));
 
 /** Relayed words and automatic inputs are sources in one chat, never participants or user bubbles. */
 export function SourceMessage(props: SourceProps) {
-  if (props.msg.source?.kind === "scheduled_task") {
-    return <Suspense fallback={<div className="h-24" aria-hidden="true" />}><ScheduledTaskMessage {...props} /></Suspense>;
-  }
-  return <RelayedSourceMessage {...props} />;
+  const group = useMessageGroup(props.msg.id);
+  const body = props.msg.source?.kind === "scheduled_task"
+    ? <Suspense fallback={<div className="h-24" aria-hidden="true" />}><ScheduledTaskMessage {...props} /></Suspense>
+    : <RelayedSourceMessage {...props} continued={group?.continued} />;
+  return group?.separator ? <><GroupSeparator />{body}</> : body;
 }
 
-function RelayedSourceMessage({ msg, mid, sid }: SourceProps) {
+/** `continued`: the same source's message within the group window is just above (lib/message-groups.ts): no label. */
+function RelayedSourceMessage({ msg, mid, sid, continued }: SourceProps & { continued?: boolean }) {
   const { scope } = useChatContext();
   const [open, setOpen] = useExpanded(`${scope}source:${msg.id}`);
   const [measuredLong, setMeasuredLong] = useState(false);
@@ -47,7 +50,7 @@ function RelayedSourceMessage({ msg, mid, sid }: SourceProps) {
   const collapsed = promoted && !open;
   return (
     <div className="chat-source" data-message-source={msg.source!.kind} data-source-conversation={msg.source!.conversation_id} data-items={[msg.id, ...msg.images.map((item) => item.id)].join(" ")}>
-      {(!msg.continuedSource || promoted) && <span className="chat-source-label" title={label}>@{label}</span>}
+      {((!msg.continuedSource && !continued) || promoted) && <span className="chat-source-label" title={label}>@{label}</span>}
       {!collapsed && <div className={cx("chat-source-body", long && !open && "chat-source-folded")} data-source-folded={long && !open || undefined} ref={(el) => {
         if (!el || open) return;
         const line = parseFloat(getComputedStyle(el).lineHeight);

@@ -278,6 +278,7 @@ func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 			waiting = waiting || !ask.Async
 			ix := askCard(id, a, title, ask)
 			ix.CanQueueAnswer = ask.Async && a.kind == "codex"
+			ix.NoWait = ask.Async // the async call returned when it was asked: nothing waits on the card
 			out = append(out, codexCard{ix: ix, pane: a.pane, ask: &ask})
 		}
 		if waiting || a.joined || a.status != proto.StatusBlocked {

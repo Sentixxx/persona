@@ -22,6 +22,9 @@ export const PLAN_MAX = visibleShare(0.4);
 
 /** The answered line's list, opened (card-stack.ts): it scrolls inside past a third of what is visible. */
 export const ANSWERED_LIST_MAX = visibleShare(0.3, 220);
+/** The pending and pinned strip's list, opened (PendingPinnedStrip.tsx): it scrolls inside past about a third of what
+ *  is visible; taller than the answered list's, since a suggestion there carries its row of options. */
+export const STRIP_LIST_MAX = visibleShare(0.35, 320);
 
 export interface CardFold {
   /** Shown in full: the first `full` cards. */

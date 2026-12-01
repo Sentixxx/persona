@@ -100,6 +100,10 @@ const (
 type Interaction struct {
 	// CanQueueAnswer is advertised by a node that can defer a terminal question without typing.
 	CanQueueAnswer bool `json:"can_queue_answer,omitempty"`
+	// NoWait: no call waits on this card's answer, so its agent is not blocked on it (an ask_user asked with wait false,
+	// assistant/ask_later.go; a Codex request_user_input_async, node/codexask.go). Absent means a call may be waiting,
+	// and the apps keep such a card in every pending place until it is answered or withdrawn.
+	NoWait bool `json:"no_wait,omitempty"`
 	// AnswerDelivery is set by the manager while an accepted answer is queued or its delivery is unconfirmed.
 	AnswerDelivery string `json:"answer_delivery,omitempty"`
 	// Manager is the manager it belongs to (docs/assistant/managers.md, "Ownership"); the hub stamps it on what it sends the apps.

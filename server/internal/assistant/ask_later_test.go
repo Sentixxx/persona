@@ -67,7 +67,7 @@ func TestAskUserNoWaitReturnsAtOnceAndTheAnswerComesAsAMessage(t *testing.T) {
 			t.Errorf("tool result lacks %q: %q", want, text)
 		}
 	}
-	if ix.ToolName != "ask_user" || ix.Kind != proto.IxQuestion || !ix.CanCancel || !ix.Resumable || len(ix.Questions) != 1 ||
+	if ix.ToolName != "ask_user" || ix.Kind != proto.IxQuestion || !ix.CanCancel || !ix.Resumable || !ix.NoWait || len(ix.Questions) != 1 ||
 		ix.SessionID != "c1x1x1" || ix.SessionTitle != "Release chat" {
 		t.Fatalf("card %+v", ix)
 	}
@@ -128,6 +128,9 @@ func TestAskUserWaitTrueStillHoldsTheTurn(t *testing.T) {
 	}
 	if ix.Resumable {
 		t.Error("a waiting question's card is resumable")
+	}
+	if ix.NoWait {
+		t.Error("a waiting question's card says nothing waits on it")
 	}
 	e.mustEnd(ix.ID, `{"answers":{"Merge the release PR now?":"Wait"}}`)
 	if text := <-done; !strings.Contains(text, "The user answered") {

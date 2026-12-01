@@ -83,6 +83,7 @@ func Bound(it proto.Item) (Item, error) {
 		IsError: it.IsError, Queued: it.Queued, Wake: it.Wake,
 		FullSize: max(it.FullSize, len(it.Text))}
 	row.Item.From = prefix(it.From, 512)
+	row.Item.FromSession = prefix(it.FromSession, 128)
 	if it.Source != nil {
 		row.Item.Source = &proto.MessageSource{Kind: prefix(it.Source.Kind, 64),
 			ConversationID: prefix(it.Source.ConversationID, 512), Title: prefix(it.Source.Title, 512)}

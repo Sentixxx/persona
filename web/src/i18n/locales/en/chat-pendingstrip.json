@@ -1,0 +1,8 @@
+{
+  "pending": "Pending ({count})",
+  "pinned": "Pinned ({count})",
+  "pending_heading": "Pending",
+  "pinned_heading": "Pinned",
+  "jump": "Go to card: {line}",
+  "open_pin": "Open {name}"
+}

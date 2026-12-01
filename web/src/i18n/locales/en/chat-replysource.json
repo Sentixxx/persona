@@ -1,0 +1,4 @@
+{
+  "open": "Open {name}: {line}",
+  "replying_to": "Replying to {name}: {line}"
+}
