@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // What the extensions are told of the todos (todo_events.go, #5279): todo.changed for a created, deleted or changed
@@ -113,7 +114,7 @@ func TestTodoChangedEventsAreCoalescedAndOnlyForWhatMatters(t *testing.T) {
 			t.Fatalf("told inside the second: %+v", got)
 		}
 		got := e.settle()
-		if len(got) != 1 || changedOf(t, got[0]) != (assistantwire.TodoChangedEvent{ID: a.ID, Title: "发版", What: "created"}) {
+		if len(got) != 1 || changedOf(t, got[0]) != (assistantwire.TodoChangedEvent{ID: wireids.TodoID(a.ID), Title: "发版", What: "created"}) {
 			t.Fatalf("created: %+v", got)
 		}
 		var fields map[string]any
@@ -135,7 +136,7 @@ func TestTodoChangedEventsAreCoalescedAndOnlyForWhatMatters(t *testing.T) {
 		if first.ID > second.ID {
 			first, second = second, first
 		}
-		byID := map[string]assistantwire.TodoChangedEvent{first.ID: first, second.ID: second}
+		byID := map[string]assistantwire.TodoChangedEvent{first.ID.String(): first, second.ID.String(): second}
 		if c := byID[a.ID]; c.Title != "发版 1.3.1" || c.What != "updated" || !c.Done {
 			t.Fatalf("the changed todo: %+v", c)
 		}
@@ -153,7 +154,7 @@ func TestTodoChangedEventsAreCoalescedAndOnlyForWhatMatters(t *testing.T) {
 
 		// Reopened: a change (it is done no more).
 		e.must("PATCH", "/api/v1/todos/"+a.ID, `{"done":false}`)
-		if got = e.settle(); len(got) != 1 || changedOf(t, got[0]).ID != a.ID || changedOf(t, got[0]).Done {
+		if got = e.settle(); len(got) != 1 || changedOf(t, got[0]).ID != wireids.TodoID(a.ID) || changedOf(t, got[0]).Done {
 			t.Fatalf("reopened (done is left out): %+v", got)
 		}
 		if strings.Contains(string(got[0].raw), `"done"`) {
@@ -180,7 +181,7 @@ func TestTodoChangedEventsTellTheThreadAndTheDeletion(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("bound: %+v", got)
 		}
-		if c := changedOf(t, got[0]); c.ID != a || c.What != "updated" || c.Title != "发版" || c.Thread == nil || *c.Thread != th {
+		if c := changedOf(t, got[0]); c.ID != wireids.TodoID(a) || c.What != "updated" || c.Title != "发版" || c.Thread == nil || *c.Thread != th {
 			t.Fatalf("bound: %+v", c)
 		}
 
@@ -210,7 +211,7 @@ func TestTodoChangedEventsTellTheThreadAndTheDeletion(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("deleted: %+v", got)
 		}
-		if c := changedOf(t, got[0]); c.ID != a || c.What != "deleted" || c.Title != "发版 1.3" || c.Thread == nil || *c.Thread != th {
+		if c := changedOf(t, got[0]); c.ID != wireids.TodoID(a) || c.What != "deleted" || c.Title != "发版 1.3" || c.Thread == nil || *c.Thread != th {
 			t.Fatalf("deleted: %+v", c)
 		}
 	})
@@ -236,7 +237,7 @@ func TestTodoChangedEventsStartFromTheLoadedTodos(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("after loading: %+v", got)
 	}
-	if c := changedOf(t, got[0]); c.ID != old || c.What != "updated" || c.ID == other {
+	if c := changedOf(t, got[0]); c.ID != wireids.TodoID(old) || c.What != "updated" || c.ID == wireids.TodoID(other) {
 		t.Fatalf("after loading: %+v", c)
 	}
 }
@@ -266,8 +267,8 @@ func TestTodoDecisionEventsFollowEveryDecisionWritten(t *testing.T) {
 		t.Fatalf("a decision by hand: %+v", got)
 	}
 	d := decisionOf(t, got[0])
-	want := assistantwire.TodoEventDecision{ID: res.Decision.ID, Question: "从哪个分支切", Choice: "release-1.3", Reason: "补丁已经在里面", Source: "manual"}
-	if d.ID != a || d.Title != "发版" || d.Thread != nil || d.Decision != want {
+	want := assistantwire.TodoEventDecision{ID: assistantwire.TodoEventDecisionID(res.Decision.ID), Question: "从哪个分支切", Choice: "release-1.3", Reason: "补丁已经在里面", Source: "manual"}
+	if d.ID != wireids.TodoID(a) || d.Title != "发版" || d.Thread != nil || d.Decision != want {
 		t.Fatalf("decision: %+v (want %+v)", d, want)
 	}
 	var fields map[string]any
@@ -296,7 +297,7 @@ func TestTodoDecisionEventsFollowEveryDecisionWritten(t *testing.T) {
 			t.Fatalf("decision %d: %+v", i, d)
 		}
 	}
-	if decisionOf(t, got[2]).Decision.SupersedesID != res.Decision.ID {
+	if decisionOf(t, got[2]).Decision.SupersedesID != assistantwire.TodoEventDecisionID(res.Decision.ID) {
 		t.Fatalf("supersedes: %s", got[2].raw)
 	}
 
@@ -368,10 +369,10 @@ func TestTodoEventBacklogIsMergedAndBounded(t *testing.T) {
 	for i := range todos {
 		id := fmt.Sprintf("todo_example_%d", i)
 		for _, what := range []string{assistantwire.TodoCreated, assistantwire.TodoUpdated, assistantwire.TodoUpdated} {
-			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{ID: id, Title: "t", What: what, Done: what == "updated"}})
+			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{ID: wireids.TodoID(id), Title: "t", What: what, Done: what == "updated"}})
 		}
 		if i%2 == 1 {
-			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{ID: id, Title: "t", What: assistantwire.TodoDeleted}})
+			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{ID: wireids.TodoID(id), Title: "t", What: assistantwire.TodoDeleted}})
 		}
 	}
 	q := &s.tevents
@@ -392,7 +393,7 @@ func TestTodoEventBacklogIsMergedAndBounded(t *testing.T) {
 
 	for i := range todoEventLimit + 5 {
 		s.todoQueue(todoNotice{assistantwire.EventTodoDecision, assistantwire.TodoDecisionEvent{ID: "todo_example_1", Title: "t",
-			Decision: assistantwire.TodoEventDecision{ID: fmt.Sprintf("dec_example_%d", i), Source: "manual"}}})
+			Decision: assistantwire.TodoEventDecision{ID: assistantwire.TodoEventDecisionID(fmt.Sprintf("dec_example_%d", i)), Source: "manual"}}})
 	}
 	q.qmu.Lock()
 	n, dropped = len(q.pending), q.dropped

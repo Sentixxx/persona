@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Concerns (concerns.go, #3561): the owner's concern is a to-do of kind concern that closes only once the main
@@ -42,7 +43,7 @@ func TestConcernClosesOnlyAfterItsReport(t *testing.T) {
 	if c.Kind != db.KindConcern || c.Origin != "conv1" || c.DoneAt != nil {
 		t.Fatalf("recorded: %+v (%s)", c, out)
 	}
-	if got := e.settle(); len(got) != 1 || changedOf(t, got[0]) != (assistantwire.TodoChangedEvent{ID: c.ID, Title: "发版会不会拖到下周",
+	if got := e.settle(); len(got) != 1 || changedOf(t, got[0]) != (assistantwire.TodoChangedEvent{ID: wireids.TodoID(c.ID), Title: "发版会不会拖到下周",
 		Kind: "concern", What: "created"}) {
 		t.Fatalf("todo.changed on recording: %+v", got)
 	}
@@ -107,17 +108,17 @@ func TestConcernClosesOnlyAfterItsReport(t *testing.T) {
 	}
 	// Extensions: the report as todo.decision at once, then the close in todo.changed with its kind.
 	told := e.told()
-	if len(told) != 1 || decisionOf(t, told[0]).Decision.Source != "reported" || decisionOf(t, told[0]).ID != c.ID {
+	if len(told) != 1 || decisionOf(t, told[0]).Decision.Source != "reported" || decisionOf(t, told[0]).ID != wireids.TodoID(c.ID) {
 		t.Fatalf("todo.decision of the report: %+v", told)
 	}
-	if told = e.settle(); len(told) != 1 || changedOf(t, told[0]) != (assistantwire.TodoChangedEvent{ID: c.ID, Title: "发版会不会拖到下周",
+	if told = e.settle(); len(told) != 1 || changedOf(t, told[0]) != (assistantwire.TodoChangedEvent{ID: wireids.TodoID(c.ID), Title: "发版会不会拖到下周",
 		Done: true, Kind: "concern", What: "updated"}) {
 		t.Fatalf("todo.changed on the report: %+v", told)
 	}
 
 	// Reopened, it needs another report: by hand it still does not close; a report by hand (a device) does.
 	e.must("PATCH", "/api/v1/todos/"+c.ID, `{"done":false}`)
-	if told = e.settle(); len(told) != 1 || changedOf(t, told[0]) != (assistantwire.TodoChangedEvent{ID: c.ID, Title: "发版会不会拖到下周",
+	if told = e.settle(); len(told) != 1 || changedOf(t, told[0]) != (assistantwire.TodoChangedEvent{ID: wireids.TodoID(c.ID), Title: "发版会不会拖到下周",
 		Kind: "concern", What: "updated"}) {
 		t.Fatalf("todo.changed on the reopen: %+v", told)
 	}
@@ -144,7 +145,7 @@ func TestConcernClosesOnlyAfterItsReport(t *testing.T) {
 	if told = e.told(); len(told) != 1 || decisionOf(t, told[0]).Decision.Source != "reported" {
 		t.Fatalf("todo.decision of the second report: %+v", told)
 	}
-	if told = e.settle(); len(told) != 1 || changedOf(t, told[0]) != (assistantwire.TodoChangedEvent{ID: c.ID, Title: "发版会不会拖到下周",
+	if told = e.settle(); len(told) != 1 || changedOf(t, told[0]) != (assistantwire.TodoChangedEvent{ID: wireids.TodoID(c.ID), Title: "发版会不会拖到下周",
 		Done: true, Kind: "concern", What: "updated"}) {
 		t.Fatalf("todo.changed on the second report: %+v", told)
 	}

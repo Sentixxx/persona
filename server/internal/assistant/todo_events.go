@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // What the extensions are told of the todos (#5279, docs/extensions/extensions.md "Events"): todo.changed when a todo is created,
@@ -87,7 +88,12 @@ func (m todoMark) eventThread() *assistantwire.TodoEventThread {
 	if !m.bound {
 		return nil
 	}
-	return &assistantwire.TodoEventThread{Channel: m.thread.Channel, ChatID: m.thread.ChatID, ThreadID: m.thread.ThreadID, Title: m.thread.Title}
+	return &assistantwire.TodoEventThread{
+		Channel:  m.thread.Channel,
+		ChatID:   assistantwire.TodoEventChatID(m.thread.ChatID),
+		ThreadID: assistantwire.TodoEventThreadID(m.thread.ThreadID),
+		Title:    m.thread.Title,
+	}
 }
 
 func (m todoMark) eventResponsible() *assistantwire.TodoEventResponsible {
@@ -95,10 +101,10 @@ func (m todoMark) eventResponsible() *assistantwire.TodoEventResponsible {
 		return nil
 	}
 	return &assistantwire.TodoEventResponsible{
-		Kind:      m.responsible.Kind,
+		Kind:      assistantwire.TodoEventResponsibleKind(m.responsible.Kind),
 		Name:      m.responsible.Name,
-		MachineID: m.responsible.MachineID,
-		SessionID: m.responsible.SessionID,
+		MachineID: wireids.MachineID(m.responsible.MachineID),
+		SessionID: wireids.SessionID(m.responsible.SessionID),
 	}
 }
 
@@ -293,15 +299,15 @@ func (s *Service) todoFlush() {
 		switch {
 		case there && !known:
 			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{
-				ID: id, Title: now.title, Thread: now.eventThread(), Done: now.done, Supervisor: now.supervisor, Kind: now.kind,
+				ID: wireids.TodoID(id), Title: now.title, Thread: now.eventThread(), Done: now.done, Supervisor: now.supervisor, Kind: assistantwire.TodoChangedEventKind(now.kind),
 				Responsible: now.eventResponsible(), ExternalRun: now.eventExternalRun(), What: assistantwire.TodoCreated}})
 		case there && now != was:
 			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{
-				ID: id, Title: now.title, Thread: now.eventThread(), Done: now.done, Supervisor: now.supervisor, Kind: now.kind,
+				ID: wireids.TodoID(id), Title: now.title, Thread: now.eventThread(), Done: now.done, Supervisor: now.supervisor, Kind: assistantwire.TodoChangedEventKind(now.kind),
 				Responsible: now.eventResponsible(), ExternalRun: now.eventExternalRun(), What: assistantwire.TodoUpdated}})
 		case !there:
 			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{
-				ID: id, Title: was.title, Thread: was.eventThread(), Done: was.done, Supervisor: was.supervisor, Kind: was.kind,
+				ID: wireids.TodoID(id), Title: was.title, Thread: was.eventThread(), Done: was.done, Supervisor: was.supervisor, Kind: assistantwire.TodoChangedEventKind(was.kind),
 				Responsible: was.eventResponsible(), ExternalRun: was.eventExternalRun(), What: assistantwire.TodoDeleted}})
 		}
 	}
@@ -356,9 +362,11 @@ func (s *Service) todoDecisionEvent(row db.TodoDecisionRow) {
 		return
 	}
 	s.todoQueue(todoNotice{assistantwire.EventTodoDecision, assistantwire.TodoDecisionEvent{
-		ID: row.TodoID, Title: m.title, Thread: m.eventThread(),
-		Decision: assistantwire.TodoEventDecision{ID: row.ID, Question: row.Question, Choice: row.Choice, Reason: row.Reason,
-			Source: row.Source, SupersedesID: row.SupersedesID}}})
+		ID: wireids.TodoID(row.TodoID), Title: m.title, Thread: m.eventThread(),
+		Decision: assistantwire.TodoEventDecision{
+			ID: assistantwire.TodoEventDecisionID(row.ID), Question: row.Question, Choice: row.Choice, Reason: row.Reason,
+			Source: row.Source, SupersedesID: assistantwire.TodoEventDecisionID(row.SupersedesID),
+		}}})
 }
 
 // todoQueue keeps the todos' writes independent of a slow or disconnected bus: one worker hands the hub what waits, in

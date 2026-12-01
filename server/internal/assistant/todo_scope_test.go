@@ -436,7 +436,7 @@ func TestTodoEventsLeaveOutHiddenTodos(t *testing.T) {
 			}
 			return got
 		}
-		if got := told("created", 1); len(got) == 1 && changedOf(t, got[0]).ID != plain {
+		if got := told("created", 1); len(got) == 1 && changedOf(t, got[0]).ID.String() != plain {
 			t.Errorf("created: %s", got[0].raw)
 		}
 		e.must("PATCH", "/api/v1/todos/"+hidden, `{"title":"Renamed in the space"}`)
@@ -475,7 +475,7 @@ func TestTodoEventsLeaveOutHiddenTodos(t *testing.T) {
 		e.must("DELETE", "/api/v1/todos/"+hidden, "")
 		e.must("DELETE", "/api/v1/todos/"+plain, "")
 		if got := told("deleted", 1); len(got) == 1 {
-			if c := changedOf(t, got[0]); c.ID != plain || c.What != "deleted" || c.Title != "Renew it" {
+			if c := changedOf(t, got[0]); c.ID.String() != plain || c.What != "deleted" || c.Title != "Renew it" {
 				t.Errorf("deleted: %s", got[0].raw)
 			}
 		}

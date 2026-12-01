@@ -484,7 +484,8 @@ func (s *Service) todoDecisionVerdict(n todoNotice) todoVerdict {
 		}
 		ctx, cancel := context.WithTimeout(s.runCtx(), todoNoticeTimeout)
 		defer cancel()
-		return s.todoVerdicts(ctx, []string{p.ID}, nil, nil)[p.ID]
+		id := p.ID.String()
+		return s.todoVerdicts(ctx, []string{id}, nil, nil)[id]
 	case assistantwire.LeaderReportEvent:
 		return s.leaderReportVerdict(p)
 	default:

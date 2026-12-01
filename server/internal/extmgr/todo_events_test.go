@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The to-do events (#5279) reach a running extension only when it subscribed to the topic and was granted todos.read
@@ -186,7 +187,7 @@ func TestTodoEventFloodLeavesTheKnowledgeBaseAlone(t *testing.T) {
 	holdEvents(&h.extensions.todoEvents)
 	h.AssistantSaid(assistantwire.EventKBChanged, json.RawMessage(`{"kind":"chats","id":"example-chat","what":"messages"}`))
 	say := func(id, what string) {
-		raw, _ := json.Marshal(assistantwire.TodoChangedEvent{ID: id, Title: "t " + what, What: what})
+		raw, _ := json.Marshal(assistantwire.TodoChangedEvent{ID: wireids.TodoID(id), Title: "t " + what, What: what})
 		h.AssistantSaid(assistantwire.EventTodoChanged, raw)
 	}
 	const todos = 600
@@ -213,7 +214,7 @@ func TestTodoEventFloodLeavesTheKnowledgeBaseAlone(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, n := range q.pending {
-		id := n.changed.ID
+		id := n.changed.ID.String()
 		if seen[id] || n.changed.What != assistantwire.TodoCreated || n.payload["what"] != assistantwire.TodoCreated {
 			t.Fatalf("a to-do not merged into one created event: %+v", n.changed)
 		}
@@ -225,7 +226,7 @@ func TestTodoEventFloodLeavesTheKnowledgeBaseAlone(t *testing.T) {
 	q.mu.Unlock()
 	for i := range extensionEventLimit + 10 {
 		raw, _ := json.Marshal(assistantwire.TodoDecisionEvent{ID: "todo_example_1", Title: "t",
-			Decision: assistantwire.TodoEventDecision{ID: fmt.Sprintf("dec_example_%d", i), Question: "q", Choice: "c", Source: "manual"}})
+			Decision: assistantwire.TodoEventDecision{ID: assistantwire.TodoEventDecisionID(fmt.Sprintf("dec_example_%d", i)), Question: "q", Choice: "c", Source: "manual"}})
 		h.AssistantSaid(assistantwire.EventTodoDecision, raw)
 	}
 	q.mu.Lock()
