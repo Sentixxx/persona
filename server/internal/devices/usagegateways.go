@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -527,3 +528,40 @@ func uniqueSorted(list []string) []string {
 
 // UsageGatewayAccounts returns the last-read gateway account lists for the bus and the local extension manager.
 func (d *Devices) UsageGatewayAccounts() proto.GatewayAccounts { return d.usageGW.gatewayAccounts() }
+
+// UsageGatewaySourceForURL returns the unique enabled usage source id whose configured gateway URL matches baseURL
+// (ignoring scheme/host case, trailing slashes, and trailing /v1, /v1/messages or /v1/responses suffixes). Returns
+// false when no enabled source matches or when multiple distinct sources share the URL. Never exposes URLs or keys.
+func (d *Devices) UsageGatewaySourceForURL(baseURL string) (string, bool) {
+	return d.usageGW.sourceForURL(baseURL)
+}
+
+func normalGatewayEndpoint(raw string) string {
+	return strings.ToLower(proto.MessagesBaseURL(proto.APIBaseURL(raw, "responses")))
+}
+
+func (g *usageGateways) sourceForURL(baseURL string) (string, bool) {
+	want := normalGatewayEndpoint(baseURL)
+	if want == "" {
+		return "", false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.cfg.on() {
+		return "", false
+	}
+	matched := ""
+	for _, s := range g.cfg.Sources {
+		if !s.on() || strings.TrimSpace(s.URL) == "" {
+			continue
+		}
+		if normalGatewayEndpoint(s.URL) != want {
+			continue
+		}
+		if matched != "" && matched != s.ID {
+			return "", false
+		}
+		matched = s.ID
+	}
+	return matched, matched != ""
+}

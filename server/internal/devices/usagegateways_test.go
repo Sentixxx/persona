@@ -632,3 +632,43 @@ func TestDirectUsageDiscoveryNeedsNoSavedSource(t *testing.T) {
 		t.Fatal("removed contribution retained usage or was polled")
 	}
 }
+
+func TestUsageGatewaySourceForURL(t *testing.T) {
+	off := false
+	var g usageGateways
+	g.init(UsageConfig{Sources: []UsageSourceConfig{
+		{ID: "gateway-a", Name: "Gateway A", Type: "relay", URL: "https://gateway-a.example.com/v1"},
+		{ID: "gateway-b", Name: "Gateway B", Type: "relay", URL: "https://gateway-b.example.com/prefix"},
+		{ID: "gateway-off", Name: "Disabled", Type: "relay", URL: "https://gateway-off.example.com", Enabled: &off},
+		{ID: "dup-1", Name: "Dup 1", Type: "relay", URL: "https://shared.example.com"},
+		{ID: "dup-2", Name: "Dup 2", Type: "relay", URL: "https://shared.example.com/v1/"},
+	}}, func() {}, nil)
+
+	for _, tc := range []struct {
+		url    string
+		wantID string
+		wantOK bool
+	}{
+		{"https://gateway-a.example.com", "gateway-a", true},
+		{"HTTPS://GATEWAY-A.EXAMPLE.COM/v1/", "gateway-a", true},
+		{"https://gateway-a.example.com/v1/messages", "gateway-a", true},
+		{"https://gateway-a.example.com/v1/responses", "gateway-a", true},
+		{"https://gateway-b.example.com/prefix/v1", "gateway-b", true},
+		{"https://gateway-b.example.com/other", "", false},
+		{"https://gateway-off.example.com", "", false},
+		{"https://shared.example.com", "", false}, // ambiguous across dup-1 and dup-2
+		{"", "", false},
+	} {
+		gotID, gotOK := g.sourceForURL(tc.url)
+		if gotID != tc.wantID || gotOK != tc.wantOK {
+			t.Errorf("sourceForURL(%q) = (%q, %v), want (%q, %v)", tc.url, gotID, gotOK, tc.wantID, tc.wantOK)
+		}
+	}
+
+	g.setConfig(UsageConfig{Enabled: &off, Sources: []UsageSourceConfig{
+		{ID: "gateway-a", Name: "Gateway A", Type: "relay", URL: "https://gateway-a.example.com"},
+	}})
+	if gotID, gotOK := g.sourceForURL("https://gateway-a.example.com"); gotOK || gotID != "" {
+		t.Fatalf("disabled usage config must not match: (%q, %v)", gotID, gotOK)
+	}
+}

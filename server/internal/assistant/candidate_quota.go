@@ -129,7 +129,7 @@ func (s *Service) recordAccountQuota(ctx context.Context, machine string, sessio
 // explicit gateway pool routing and the existing score for unscoped launchers.
 func (s *Service) dispatchHeadroom(ctx context.Context, c TierCandidate, scope string, accounts []proto.UsageAccount, machine string, now time.Time, policy string) candidateHeadroom {
 	if scope != "" {
-		if _, pooled := s.gatewayPool(ctx, c.Launcher); !pooled {
+		if _, pooled := s.gatewayPoolFor(ctx, machine, c.Launcher); !pooled {
 			return candidateHeadroom{}
 		}
 	}

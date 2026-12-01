@@ -89,7 +89,7 @@ func windowHeadroomFor(w proto.UsageWindow, now time.Time, policy string) (pp fl
 	p := paceFor(minutes)
 	allowed := (1 - p.reserve) * 100
 	ordered := policy == candidatePolicyOrdered
-	if w.ResetsAt == nil {
+	if w.ResetsAt == nil || w.ResetsAt.IsZero() || w.ResetsAt.Unix() <= 0 {
 		if w.UsedPercent != 0 {
 			return 0, time.Time{}, false
 		}
@@ -302,17 +302,21 @@ func (s *Service) candidateHeadroomAt(ctx context.Context, accounts []proto.Usag
 
 // candidateHeadroomAtFor is candidateHeadroomAt under policy.
 func (s *Service) candidateHeadroomAtFor(ctx context.Context, accounts []proto.UsageAccount, machine, launcher, model string, now time.Time, policy string) candidateHeadroom {
-	pool, pooled := s.gatewayPool(ctx, launcher)
-	provider := canonicalHeadroomProvider(pool.Provider)
-	if !pooled {
+	pool, pooled := s.gatewayPoolFor(ctx, machine, launcher)
+	var provider string
+	if pooled {
+		var ok bool
+		pool, model, ok = s.resolvePoolProvider(ctx, machine, launcher, model, pool)
+		if !ok {
+			return candidateHeadroom{}
+		}
+		provider = pool.Provider
+		accounts = poolAccounts(accounts, pool.Source)
+	} else {
 		provider = canonicalHeadroomProvider(s.launcherProvider(ctx, machine, launcher))
 	}
 	if provider == "" {
 		return candidateHeadroom{}
-	}
-	if pooled {
-		accounts = poolAccounts(accounts, pool.Source)
-		model = s.channelPoolModel(ctx, launcher, model)
 	}
 	h := headroomOfFor(accounts, provider, model, now, policy)
 	if h.Known || h.Stale || s.devs == nil {
@@ -322,6 +326,137 @@ func (s *Service) candidateHeadroomAtFor(ctx context.Context, accounts []proto.U
 		return inventoryHeadroom(s.devs.UsageGatewayAccounts(), pool, now)
 	}
 	return capacityHeadroom(s.capacitySnapshot(ctx), provider)
+}
+
+func isQuotaProvider(p string) bool {
+	return p == "claude" || p == "codex" || p == "antigravity"
+}
+
+// gatewayPoolFor resolves launcher's gateway quota pool on machine: an explicit admission-group or channel-alias
+// binding first (gatewayPool), else an unambiguous gateway match by the launcher's custom BaseURL (such as
+// ANTHROPIC_BASE_URL in launchers.zshrc or a managed launcher) against configured channels, admission-group
+// launchers, or enabled usage gateway sources. Official Anthropic endpoints never match a third-party gateway pool.
+func (s *Service) gatewayPoolFor(ctx context.Context, machine, launcher string) (GatewayQuotaPool, bool) {
+	if pool, ok := s.gatewayPool(ctx, launcher); ok {
+		return pool, true
+	}
+	baseURL := s.launcherBaseURL(ctx, machine, launcher)
+	if baseURL == "" || proto.AnthropicAPI(baseURL) {
+		return GatewayQuotaPool{}, false
+	}
+	want := normalGatewayEndpoint(baseURL)
+	if want == "" {
+		return GatewayQuotaPool{}, false
+	}
+	var (
+		matched  GatewayQuotaPool
+		found    bool
+		conflict bool
+	)
+	record := func(p GatewayQuotaPool) {
+		if !p.valid() || conflict {
+			return
+		}
+		if !found {
+			matched, found = p, true
+			return
+		}
+		if matched.Source != p.Source {
+			conflict = true
+			return
+		}
+		if canonicalHeadroomProvider(matched.Provider) != canonicalHeadroomProvider(p.Provider) {
+			matched.Provider = "auto"
+		}
+	}
+	catalog, _ := s.channelCatalog(ctx)
+	for _, c := range catalog {
+		if c.Quota == nil {
+			continue
+		}
+		pool := GatewayQuotaPool{Source: c.Quota.Source, Provider: c.Quota.Provider}
+		if !pool.valid() {
+			continue
+		}
+		urlMatch := normalGatewayEndpoint(c.BaseURL) == want
+		for _, ep := range c.Endpoints {
+			if !urlMatch && ep.BaseURL != "" && normalGatewayEndpoint(ep.BaseURL) == want {
+				urlMatch = true
+			}
+		}
+		if urlMatch {
+			record(pool)
+		}
+	}
+	cfg := s.admissionSettings(ctx)
+	if cfg.Enabled == nil || *cfg.Enabled {
+		for _, g := range cfg.LauncherGroups {
+			if g.QuotaPool == nil || !g.QuotaPool.valid() {
+				continue
+			}
+			for _, member := range g.Launchers {
+				if u := s.launcherBaseURL(ctx, machine, member); u != "" && normalGatewayEndpoint(u) == want {
+					record(*g.QuotaPool)
+					break
+				}
+			}
+		}
+	}
+	if conflict {
+		return GatewayQuotaPool{}, false
+	}
+	if found {
+		return matched, true
+	}
+	if s.devs != nil {
+		if src, ok := s.devs.UsageGatewaySourceForURL(baseURL); ok {
+			pool := GatewayQuotaPool{Source: src, Provider: "auto"}
+			if pool.valid() {
+				return pool, true
+			}
+		}
+	}
+	return GatewayQuotaPool{}, false
+}
+
+// resolvePoolProvider splits multi-provider gateway readings (Claude vs Codex vs Antigravity) by resolving
+// Provider == "auto" to the model's explicit provider pool or the launcher's own provider, and refusing to mix
+// readings when a launcher's known provider conflicts with an explicit pool provider (matching deferGatewayStart).
+func (s *Service) resolvePoolProvider(ctx context.Context, machine, launcher, model string, pool GatewayQuotaPool) (GatewayQuotaPool, string, bool) {
+	poolModel := s.channelPoolModel(ctx, launcher, model)
+	launcherProv := canonicalHeadroomProvider(s.launcherProvider(ctx, machine, launcher))
+	poolProv := canonicalHeadroomProvider(pool.Provider)
+	modelPoolProv := ""
+	if poolModel != model {
+		if p := canonicalHeadroomProvider(poolModel); isQuotaProvider(p) {
+			modelPoolProv = p
+		}
+	}
+	if poolProv == "auto" {
+		if modelPoolProv != "" {
+			pool.Provider = modelPoolProv
+			return pool, model, true
+		}
+		if launcherProv == "" {
+			return GatewayQuotaPool{}, "", false
+		}
+		pool.Provider = launcherProv
+		return pool, poolModel, true
+	}
+	if !isQuotaProvider(poolProv) {
+		return GatewayQuotaPool{}, "", false
+	}
+	pool.Provider = poolProv
+	if modelPoolProv != "" {
+		if modelPoolProv != poolProv {
+			return GatewayQuotaPool{}, "", false
+		}
+		return pool, model, true
+	}
+	if launcherProv != "" && launcherProv != poolProv {
+		return GatewayQuotaPool{}, "", false
+	}
+	return pool, poolModel, true
 }
 
 // poolAccounts keeps the usage rows gateway source reported: their gateway reference or origin is scoped by the
@@ -349,7 +484,7 @@ func inventoryHeadroom(inv proto.GatewayAccounts, pool GatewayQuotaPool, now tim
 	matched, stale := 0, 0
 	var recovers *time.Time
 	for _, a := range inv.Accounts {
-		if a.Source != pool.Source || a.Provider != pool.Provider || a.Status == "disabled" {
+		if a.Source != pool.Source || canonicalHeadroomProvider(a.Provider) != canonicalHeadroomProvider(pool.Provider) || a.Status == "disabled" {
 			continue
 		}
 		matched++
