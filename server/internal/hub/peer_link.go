@@ -333,15 +333,13 @@ func (h *Hub) peerRequest(ctx context.Context, l *peerLink, method string, param
 	switch method {
 	case peerMethodHello:
 		return h.peerHello(), nil
-	case "stream.open":
-		var p struct {
-			ID string `json:"id"`
-		}
+	case peerMethodStream:
+		var p peerStreamOpen
 		if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
 			return nil, errors.New("stream.open needs an id")
 		}
-		return map[string]any{}, h.acceptPeerStream(l, p.ID)
-	case "relay":
+		return buswire.None{}, h.acceptPeerStream(l, p.ID)
+	case peerMethodRelay:
 		var req meshRelayReq
 		if err := json.Unmarshal(params, &req); err != nil {
 			return nil, err

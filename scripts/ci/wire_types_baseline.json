@@ -1435,8 +1435,6 @@
   },
   "literal-call": {
    "quota.query": 1,
-   "relay": 2,
-   "stream.open": 1,
    "ui.page.event": 1,
    "ui.page.mount": 1,
    "ui.page.resume": 1,

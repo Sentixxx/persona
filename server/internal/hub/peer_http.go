@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"github.com/nwverse/persona/server/internal/compat"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -13,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
 )
@@ -135,7 +136,7 @@ func (l *peerLink) dialStream(ctx context.Context) (net.Conn, error) {
 	if err := l.mux.Open(id); err != nil {
 		return nil, err
 	}
-	if err := l.rpc.Call(ctx, "stream.open", map[string]any{"id": id}, nil); err != nil {
+	if _, err := buswire.Call(ctx, l.rpc, peerStreamMethod, peerStreamOpen{ID: id}); err != nil {
 		l.mux.Abort(id, err)
 		return nil, err
 	}

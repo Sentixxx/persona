@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -47,7 +48,17 @@ func (h *Hub) meshCall(ctx context.Context, to, method string, params any, out a
 	if l == nil {
 		return errHubUnreachable
 	}
-	return l.rpc.Call(ctx, "relay", meshRelayReq{To: to, From: self, TTL: meshTTL, Method: method, Params: raw}, out)
+	return relayCall(ctx, l.rpc, meshRelayReq{To: to, From: self, TTL: meshTTL, Method: method, Params: raw}, out)
+}
+
+// relayCall sends a relay over one link and decodes the reply into out (if non-nil), as an untyped call did: an empty
+// reply leaves out as it was.
+func relayCall(ctx context.Context, c buswire.Caller, req meshRelayReq, out any) error {
+	res, err := buswire.Call(ctx, c, peerRelayMethod, req)
+	if err != nil || out == nil || len(res) == 0 {
+		return err
+	}
+	return json.Unmarshal(res, out)
 }
 
 // meshRelay answers a relayed call for this hub, or passes it on.
@@ -65,8 +76,7 @@ func (h *Hub) meshRelay(ctx context.Context, from *peerLink, req meshRelayReq) (
 		return nil, errHubUnreachable
 	}
 	req.TTL--
-	var out json.RawMessage
-	err := l.rpc.Call(ctx, "relay", req, &out)
+	out, err := buswire.Call(ctx, l.rpc, peerRelayMethod, req)
 	return out, err
 }
 
