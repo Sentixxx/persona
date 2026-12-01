@@ -19,6 +19,9 @@ const agentsUseHerdrTabNameKey = "agents.use_herdr_tab_name"
 const agentsSortByActivityKey = "agents.sort_by_activity"
 const agentsShowFilterKey = "agents.show_filter"
 
+// Opt-in retention for read Unread / Just finished rows across Web page navigations (#19618): off by default.
+const agentsKeepSeenUnreadKey = "agents.keep_seen_unread"
+
 // The Agents list's grouping and sort (#18750): one choice every client follows, the words agentlistviewadapt knows.
 const agentsGroupingKey = "agents.grouping"
 const agentsSortKey = "agents.sort"
@@ -38,6 +41,7 @@ type agentsDisplay struct {
 	UseHerdrTabName    bool                         `json:"use_herdr_tab_name"`
 	SortByActivity     bool                         `json:"sort_by_activity"`
 	ShowFilter         bool                         `json:"show_filter"`
+	KeepSeenUnread     bool                         `json:"keep_seen_unread"`
 	BotmuxOwnerUnionID proto.BotmuxOwnerUnionID     `json:"botmux_owner_union_id"`
 	Grouping           assistantwire.AgentsGrouping `json:"grouping"`
 	Sort               assistantwire.AgentsSort     `json:"sort"`
@@ -63,6 +67,9 @@ func (s *Service) readAgentsDisplay(ctx context.Context) (agentsDisplay, error) 
 	}
 	if err == nil {
 		_, err = st.Setting(ctx, agentsShowFilterKey, &out.ShowFilter)
+	}
+	if err == nil {
+		_, err = st.Setting(ctx, agentsKeepSeenUnreadKey, &out.KeepSeenUnread)
 	}
 	if err == nil {
 		out.BotmuxOwnerUnionID, err = s.readBotmuxOwner(ctx)
@@ -146,6 +153,7 @@ func (s *Service) agentsDisplayRoutes() {
 			UseHerdrTabName *bool `json:"use_herdr_tab_name"`
 			SortByActivity  *bool `json:"sort_by_activity"`
 			ShowFilter      *bool `json:"show_filter"`
+			KeepSeenUnread  *bool `json:"keep_seen_unread"`
 			// BotmuxOwnerUnionID: a union_id (on_…, trimmed) or "" to clear it.
 			BotmuxOwnerUnionID *string `json:"botmux_owner_union_id"`
 			// Grouping and Sort: one of the words agentlistviewadapt knows (#18750); any other is a 400.
@@ -156,7 +164,7 @@ func (s *Service) agentsDisplayRoutes() {
 		}
 		err := decodeBody(w, r, &in, 1<<16)
 		sent := 0
-		for _, p := range []*bool{in.ShowBotmux, in.UseHerdrTabName, in.SortByActivity, in.ShowFilter} {
+		for _, p := range []*bool{in.ShowBotmux, in.UseHerdrTabName, in.SortByActivity, in.ShowFilter, in.KeepSeenUnread} {
 			if p != nil {
 				sent++
 			}
@@ -167,7 +175,7 @@ func (s *Service) agentsDisplayRoutes() {
 			}
 		}
 		if err != nil || sent != 1 || in.OnlyIfUnset && in.ShowBotmux == nil {
-			writeBodyErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed for show_botmux"))
+			writeBodyErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, keep_seen_unread, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed for show_botmux"))
 			return
 		}
 		var grouping assistantwire.AgentsGrouping
@@ -230,6 +238,8 @@ func (s *Service) agentsDisplayRoutes() {
 			err = st.PutSetting(r.Context(), agentsRowStyleKey, style)
 		} else if in.BotmuxOwnerUnionID != nil {
 			err = st.PutSetting(r.Context(), agentsBotmuxOwnerKey, string(owner))
+		} else if in.KeepSeenUnread != nil {
+			err = st.PutSetting(r.Context(), agentsKeepSeenUnreadKey, *in.KeepSeenUnread)
 		} else {
 			err = st.PutSetting(r.Context(), agentsShowFilterKey, *in.ShowFilter)
 		}

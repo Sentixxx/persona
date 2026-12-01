@@ -79,7 +79,7 @@ import type { HeldSeenGroups } from "./agents/GroupedSessions";
 import { ListError } from "../ui/ListError";
 import { SESSION_LIST_STYLE } from "../ui/list-metrics";
 import { RUNTIME_AGENTS_PATH, supportsPagedAgents, runtimeActiveAt, runtimeAgents, runtimeIdentity, runtimeNeedsYou, runtimeOrder, runtimeParentIdentity, runtimePlace, runtimeRemoval } from "../lib/runtime-list";
-import { JUST_FINISHED_KEY, SESSIONS_CATALOG_FEATURE, SESSIONS_JUST_FINISHED_FEATURE, SESSIONS_QUICK_FILTERS_FEATURE, SESSIONS_TODO_FEATURE, type GroupDimension, type TodoNames } from "../lib/session-groups";
+import { heldGroupForSession, JUST_FINISHED_KEY, SESSIONS_CATALOG_FEATURE, SESSIONS_JUST_FINISHED_FEATURE, SESSIONS_QUICK_FILTERS_FEATURE, SESSIONS_TODO_FEATURE, type GroupDimension, type TodoNames } from "../lib/session-groups";
 import { filterQuery, SESSIONS_LIST_FEATURE, type ListCounts, type ListFilters } from "../lib/session-list";
 import { followHinted } from "../lib/hinted-read";
 import { heldCounts } from "../lib/seen-outbox";
@@ -1014,9 +1014,14 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
       const place = heldPlace(s, heldOrder);
       return place === "just_finished" ? JUST_FINISHED_KEY : place;
     },
+    groupOf: (s, dim) => heldGroupForSession(dim, runtimePlace(s), {
+      spaceName: s.space_name,
+      todoTitle: s.todo?.id ? (todoNames.title(s.todo.id) || s.todo.title) : undefined,
+      catalog,
+    }),
     onClear: (rows) => { releaseSeen(rows.map(agentKey)); hover(null); },
     onRows: onPagedSectionRows,
-  }), [pagedHeldRows, heldOrder, hover, onPagedSectionRows]);
+  }), [pagedHeldRows, heldOrder, todoNames, catalog, hover, onPagedSectionRows]);
   const pagedGrouping = useMemo(() => ({
     dimension: PAGED_DIMENSION[grouping],
     label: AGENT_GROUPINGS.find((g) => g.key === grouping)?.label ?? "",

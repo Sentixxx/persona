@@ -217,5 +217,8 @@
   "sort_by_activity_hint": "Off keeps the stable order. On orders by latest activity, moving only while the pointer is off the sidebar.",
   "show_agents_filter": "Show the Filter on the Agents list",
   "show_agents_filter_hint": "Adds a Filter button and chips to the Agents list. Off hides them and clears any filter.",
-  "botmux_owner_details": "Message as the bot owner"
+  "botmux_owner_details": "Message as the bot owner",
+  "keep_seen_unread": "Keep read Agents in Unread",
+  "keep_seen_unread_hint": "Keep Agents you open or mark as seen from Unread or Just finished in place, marked as seen, across page switches until you reload, click Clear seen, or choose a filter. Syncs across devices on this hub.",
+  "keep_seen_unread_saving": "Saving Unread list preference…"
 }

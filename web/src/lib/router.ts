@@ -7,7 +7,7 @@ import { BASE, stripBase } from "./base";
 import { decodeURIComponentSafe } from "./uri";
 import { moduleExtensionAt, moduleKBKindAt, modulePath, moduleRouteAt } from "../core/module-host";
 import { healthReadOnlyRoute } from "./health-archive";
-import { resetSeenVisit } from "./seen-rows";
+import { resetSeenVisitOnNavigation } from "./seen-rows";
 
 // Persona's main conversation is the front door (like the app, which opens on the assistant): `/` and `/persona` open it, `/persona/<id>` is
 // one conversation, `/persona/new` starts a one-off one, and "Overview" lives at `/overview`. `/extension/<id>/<ui>` is an extension's page
@@ -337,7 +337,7 @@ function routeChanged() {
   const page = visitPage();
   if (page !== lastVisitPage) {
     lastVisitPage = page;
-    resetSeenVisit(true);
+    resetSeenVisitOnNavigation();
   }
   revision++;
   listeners.forEach((l) => l());

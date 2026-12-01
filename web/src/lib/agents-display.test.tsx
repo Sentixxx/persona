@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
-import { refreshAgentsDisplay, resetAgentsDisplay, retryAgentsDisplay, saveAgentsDisplay, useAgentsDisplay, useBotmuxHidden, useHerdrTabName, useShowFilter, useSortByActivity } from "./agents-display";
+import { refreshAgentsDisplay, resetAgentsDisplay, retryAgentsDisplay, saveAgentsDisplay, useAgentsDisplay, useBotmuxHidden, useHerdrTabName, useKeepSeenUnread, useShowFilter, useSortByActivity } from "./agents-display";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { setToken } from "./api";
@@ -201,4 +201,32 @@ it("bounds automatic activity reads while explicit refreshes stay immediate", as
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("saves the Settings › Agents keep_seen_unread switch and hides it on older hubs (#19618)", async () => {
+  let keep: boolean | undefined = false;
+  vi.mocked(fetch).mockImplementation(async (_url, init) => {
+    const body = init?.body ? JSON.parse(init.body as string) : undefined;
+    requests.push({ method: init?.method ?? "GET", body });
+    if (typeof body?.keep_seen_unread === "boolean") keep = body.keep_seen_unread;
+    return json({ show_botmux: true, configured: false, use_herdr_tab_name: false, ...(keep === undefined ? {} : { keep_seen_unread: keep }) });
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const sw = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find((b) => b.getAttribute("aria-label") === label);
+  function Probe() { return <span data-probe>{String(useKeepSeenUnread())}</span>; }
+  await act(async () => { root.render(<><AgentsDisplayRow /><Probe /></>); });
+  expect(sw(t("settings.keep_seen_unread"))!.getAttribute("aria-checked")).toBe("false");
+  expect(host.querySelector("[data-probe]")!.textContent).toBe("false");
+  await act(async () => { sw(t("settings.keep_seen_unread"))!.click(); });
+  expect(requests.at(-1)).toEqual({ method: "PUT", body: { keep_seen_unread: true } });
+  expect(sw(t("settings.keep_seen_unread"))!.getAttribute("aria-checked")).toBe("true");
+  expect(host.querySelector("[data-probe]")!.textContent).toBe("true");
+  // Older hubs omit keep_seen_unread: switch stays hidden and off.
+  keep = undefined;
+  resetAgentsDisplay();
+  await act(refreshAgentsDisplay);
+  expect(sw(t("settings.keep_seen_unread"))).toBeUndefined();
+  expect(host.querySelector("[data-probe]")!.textContent).toBe("false");
+  await act(async () => { root.unmount(); });
 });

@@ -222,3 +222,71 @@ export function holdsPlace(group: SessionGroup, dimension: GroupDimension, where
 export function groupMachines(groups: readonly SessionGroup[]): number {
   return new Set(groups.flatMap((g) => g.places.map((p) => p.machine)).filter(Boolean)).size;
 }
+
+/** Synthesize a zero-count group for a held seen row whose section left the hub's Unread groups (#19618). */
+export function heldGroupForSession(
+  dimension: GroupDimension,
+  place: SessionPlace,
+  names: { spaceName?: string; todoTitle?: string; catalog?: boolean } = {},
+): SessionGroup | undefined {
+  if (dimension === "machine") {
+    if (!place.machine) return undefined;
+    return { key: place.machine, name: place.machine, count: 0, needs: 0, places: [], filters: { machine_id: place.machine } };
+  }
+  if (dimension === "todo") {
+    if (place.todo) {
+      return { key: place.todo, name: names.todoTitle || t("lib-agent-groups.seg_todo"), count: 0, needs: 0, places: [], filters: { todo: place.todo } };
+    }
+    return { key: REST_KEY, name: t("lib-todos.unassigned"), count: 0, needs: 0, places: [], rest: true, filters: { todo: "none" } };
+  }
+  if (dimension === "group") {
+    if (names.catalog) {
+      const pair = listPair(place.machine, place.group);
+      return {
+        key: pair,
+        name: place.group ? (names.spaceName || place.group) : t("paged-agents.no_space"),
+        count: 0,
+        needs: 0,
+        rest: !place.group || undefined,
+        spaceId: place.group || undefined,
+        members: [pair],
+        filters: { space: [pair] },
+        places: [{ machine: place.machine, path: place.group ? place.project : "", count: 0 }],
+      };
+    }
+    if (!place.group) return undefined;
+    return {
+      key: place.group,
+      name: names.spaceName || place.group,
+      count: 0,
+      needs: 0,
+      places: place.machine ? [{ machine: place.machine, path: place.project, count: 0 }] : [],
+      filters: { group: place.group, ...(place.machine ? { machine_id: place.machine } : {}) },
+    };
+  }
+  if (dimension === "project") {
+    if (names.catalog) {
+      const pair = listPair(place.machine, place.project);
+      return {
+        key: place.project ? pair : REST_KEY,
+        name: place.project ? (baseName(place.project) || place.project) : t("paged-agents.no_folder"),
+        count: 0,
+        needs: 0,
+        rest: !place.project || undefined,
+        members: [pair],
+        filters: { place: [pair] },
+        places: place.project ? [{ machine: place.machine, path: place.project, count: 0 }] : [],
+      };
+    }
+    if (!place.project) return undefined;
+    return {
+      key: place.project,
+      name: baseName(place.project) || place.project,
+      count: 0,
+      needs: 0,
+      places: baseName(place.project) !== place.project ? [{ machine: place.machine, path: place.project, count: 0 }] : [],
+      filters: { project: place.project },
+    };
+  }
+  return undefined;
+}

@@ -1,4 +1,5 @@
-// Keep read Agent rows in their previous section for the current Web page visit (#18021).
+// Keep read Agent rows in their previous section for the current Web page visit (#18021), or across page
+// navigations until refresh / Clear seen when the hub opt-in keep_seen_unread setting is on (#19618).
 // Read receipts are independent of this in-memory presentation state.
 import { useMemo, useSyncExternalStore } from "react";
 import type { HeldOrderOptions, HeldPlace, HeldSeenMap } from "./agent-groups";
@@ -16,6 +17,7 @@ export interface SeenVisitSnapshot {
 }
 
 let shownThisVisit = new Map<string, HeldPlace>();
+let keepAcrossNav = false;
 let visit: SeenVisitSnapshot = { generation: 0, seen: {}, open: {}, snapshots: {} };
 const visitListeners = new Set<() => void>();
 const EMPTY_HELD: HeldOrderOptions = {};
@@ -122,6 +124,22 @@ export function releaseAllSeen(keeping?: Readonly<Record<string, HeldPlace>>): v
   if (Object.keys(visit.seen).length || Object.keys(visit.open).length || Object.keys(visit.snapshots).length) {
     emitVisit({ generation: visit.generation, seen: {}, open: {}, snapshots: {} });
   }
+}
+
+export function keepSeenAcrossNavigation(): boolean {
+  return keepAcrossNav;
+}
+
+export function setKeepSeenAcrossNavigation(on: boolean): void {
+  const prev = keepAcrossNav;
+  keepAcrossNav = on;
+  if (prev && !on) resetSeenVisit(true);
+}
+
+/** Collapse read rows at a page boundary unless the opt-in keep_seen_unread setting is on (#18021, #19618). */
+export function resetSeenVisitOnNavigation(): void {
+  if (keepAcrossNav) return;
+  resetSeenVisit(true);
 }
 
 /** The sidebar can keep showing the same unread rows across pages. A different assistant starts with no candidates. */

@@ -263,3 +263,46 @@ func TestAgentsDisplaySortAndFilterSwitches(t *testing.T) {
 		t.Fatalf("explicit off after reload: %d %+v", code, got)
 	}
 }
+
+func TestAgentsDisplayKeepSeenUnread(t *testing.T) {
+	st := &agentsDisplayStore{settingsBoardStore: newSettingsBoardStore()}
+	s, _ := navigationService(t, st)
+	call := func(s *Service, method, body, role string) (int, agentsDisplay) {
+		t.Helper()
+		w := boardCall(s, method, "/api/v1/agents/display-settings", body, role)
+		var got agentsDisplay
+		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		return w.Code, got
+	}
+	// Default off for fresh hubs and answer-only readers.
+	if code, got := call(s, "GET", "", roleAnswer); code != 200 || got.KeepSeenUnread {
+		t.Fatalf("default: %d %+v", code, got)
+	}
+	// Only full access may change it.
+	if code, _ := call(s, "PUT", `{"keep_seen_unread":true}`, roleAnswer); code != http.StatusForbidden {
+		t.Fatalf("answer role PUT: %d", code)
+	}
+	// Invalid payloads and multi-field writes are rejected.
+	for _, body := range []string{
+		`{"keep_seen_unread":"yes"}`,
+		`{"keep_seen_unread":null}`,
+		`{"keep_seen_unread":true,"show_botmux":true}`,
+		`{"keep_seen_unread":true,"only_if_unset":true}`,
+	} {
+		if code, _ := call(s, "PUT", body, roleFull); code != http.StatusBadRequest {
+			t.Fatalf("%s: %d", body, code)
+		}
+	}
+	// Turning on persists across services without mutating unrelated fields.
+	if code, got := call(s, "PUT", `{"keep_seen_unread":true}`, roleFull); code != 200 || !got.KeepSeenUnread || got.Configured || !got.ShowBotmux {
+		t.Fatalf("enable: %d %+v", code, got)
+	}
+	other, _ := navigationService(t, st)
+	if got, err := other.readAgentsDisplay(context.Background()); err != nil || !got.KeepSeenUnread {
+		t.Fatalf("other service read: %+v %v", got, err)
+	}
+	// Turning back off persists cleanly.
+	if code, got := call(s, "PUT", `{"keep_seen_unread":false}`, roleFull); code != 200 || got.KeepSeenUnread {
+		t.Fatalf("disable: %d %+v", code, got)
+	}
+}

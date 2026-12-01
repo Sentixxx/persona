@@ -21,7 +21,6 @@ import { nestUnderParents, type StableRowOrder } from "../../lib/side-sessions";
 import { useHeldOrder } from "../../lib/sidebar-engaged";
 import { Button, Collapse, cx, sidebarFoldMotion } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { STATE_LABEL, stateName } from "../../lib/state-labels";
 import { SESSION_LIST_METRICS, SESSION_LIST_STYLE } from "../../ui/list-metrics";
 import { SectionAdd } from "../SectionAdd";
 import { GroupCount, NeedsCount, Section, ShowMoreRow, SidebarGroup } from "../SidebarSection";
@@ -31,6 +30,7 @@ import ClearSeenButton from "./ClearSeenButton";
 export interface HeldSeenGroups<T> {
   rows: readonly T[];
   sectionOf: (row: T) => string | undefined;
+  groupOf?: (row: T, dimension: GroupDimension) => SessionGroup | undefined;
   onClear: (rows: readonly T[]) => void;
   onRows?: (rows: readonly T[]) => void;
 }
@@ -174,32 +174,10 @@ function startIn(group: SessionGroup, kind: string, dimension: GroupDimension, m
 }
 
 /** A run of sections, a bounded number of them at first (a computer's spaces, or the whole list). */
-function GroupList<T>({ groups, onExcluded, dimension, kind, scope, source, renderRow, groupName, groupLead, groupTip, machineName, open, foldScope, heldSeen, placeOf, justFinished = false, chipless = false, nested = false }: SectionProps<T> & { groups: readonly SessionGroup[]; onExcluded?: (key: string, n: number) => void; nested?: boolean }) {
+function GroupList<T>({ groups, onExcluded, dimension, kind, scope, source, renderRow, groupName, groupLead, groupTip, machineName, open, foldScope, heldSeen, placeOf, nested = false }: SectionProps<T> & { groups: readonly SessionGroup[]; onExcluded?: (key: string, n: number) => void; nested?: boolean }) {
   const machines = useStore(selectSidebarMachines);
   const [all, setAll] = useState(false);
-  const adjusted = useMemo(() => {
-    if (dimension !== "state" || !heldSeen?.rows.length || (!chipless && scope.state !== "unread")) return groups;
-    const unreadHeld = heldSeen.rows.filter((r) => heldSeen.sectionOf(r) === "unread").length;
-    const finishedHeld = justFinished && chipless ? heldSeen.rows.filter((r) => heldSeen.sectionOf(r) === JUST_FINISHED_KEY).length : 0;
-    const heldTotal = unreadHeld + finishedHeld;
-    if (!heldTotal) return groups;
-    const next = groups.flatMap((g) => {
-      if (g.key !== "idle") return [g];
-      const count = Math.max(0, g.count - heldTotal);
-      return count > 0 ? [{ ...g, count }] : [];
-    });
-    if (unreadHeld > 0 && !next.some((g) => g.key === "unread")) {
-      const at = next.findIndex((g) => g.key !== "needs_you" && g.key !== "working");
-      const item: SessionGroup = { key: "unread", name: STATE_LABEL.unread, count: 0, needs: 0, places: [], filters: { state: "unread" } };
-      if (at < 0) next.push(item); else next.splice(at, 0, item);
-    }
-    if (finishedHeld > 0 && !next.some((g) => g.key === JUST_FINISHED_KEY)) {
-      const at = next.findIndex((g) => g.key === "idle" || g.key === "offline" || g.key === "unknown");
-      const item: SessionGroup = { key: JUST_FINISHED_KEY, name: stateName("just_finished"), count: 0, needs: 0, places: [], filters: { state: "idle", just_finished: "1" } };
-      if (at < 0) next.push(item); else next.splice(at, 0, item);
-    }
-    return next;
-  }, [groups, dimension, heldSeen, chipless, scope.state, justFinished]);
+  const adjusted = groups;
   const shown = all ? adjusted : adjusted.slice(0, SESSION_LIST_METRICS.groupOptions);
   const opens = (group: SessionGroup, i: number) => dimension === "todo" ? !group.rest && (i < SESSION_LIST_METRICS.groupsOpen || group.needs > 0) : i < SESSION_LIST_METRICS.groupsOpen || (dimension === "state" && group.key === JUST_FINISHED_KEY);
   const hideIdleIds = useMemo(() => (dimension === "state" && heldSeen?.rows.length ? new Set(heldSeen.rows.map(source.identity)) : undefined), [dimension, heldSeen, source.identity]);

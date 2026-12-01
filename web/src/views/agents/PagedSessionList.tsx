@@ -10,7 +10,7 @@ import { boundedCounts } from "../../lib/sessions";
 import { groupMachines, holdsPlace, JUST_FINISHED_KEY, type GroupDimension, type SessionGroup, type SessionPlace, type TodoNames } from "../../lib/session-groups";
 import { SESSION_LIST_METRICS, SESSION_LIST_STYLE } from "../../ui/list-metrics";
 import { SearchField } from "../../ui/SearchField";
-import { STATE_LABEL } from "../../lib/state-labels";
+import { STATE_LABEL, stateName } from "../../lib/state-labels";
 import type { AgentState } from "../../lib/types";
 import type { FilterCounts } from "../../lib/agent-filter";
 import { cx, Menu, sidebarFoldMotion, useMenu, useNow, type MenuItem } from "../../ui/atoms";
@@ -320,6 +320,46 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   }, [byUpdate, countedGroups, placeOf, rootPage.rows, dimension]);
   const heldGroups = useHeldOrder(rankedGroups ?? [], (g) => g.key, Boolean(grouping?.hold) && byUpdate);
   const allGroups = rankedGroups ? (heldGroups as SessionGroup[]) : rankedGroups;
+  // Merge any held seen rows' sections once before byComputer grouping and the empty-state check so switching
+  // groupings or remounting never strands rows or hides the empty-state fallback (#12585, #19618).
+  const displayGroups = useMemo(() => {
+    if (!allGroups || !dimension || !heldSeen?.rows.length) return allGroups;
+    if (dimension === "state") {
+      if (!chipless && chip.state !== "unread") return allGroups;
+      const unreadHeld = heldSeen.rows.filter((r) => heldSeen.sectionOf(r) === "unread").length;
+      const finishedHeld = justFinished && chipless ? heldSeen.rows.filter((r) => heldSeen.sectionOf(r) === JUST_FINISHED_KEY).length : 0;
+      const heldTotal = unreadHeld + finishedHeld;
+      if (!heldTotal) return allGroups;
+      const next = allGroups.flatMap((g) => {
+        if (g.key !== "idle") return [g];
+        const count = Math.max(0, g.count - heldTotal);
+        return count > 0 ? [{ ...g, count }] : [];
+      });
+      if (unreadHeld > 0 && !next.some((g) => g.key === "unread")) {
+        const at = next.findIndex((g) => g.key !== "needs_you" && g.key !== "working");
+        const item: SessionGroup = { key: "unread", name: STATE_LABEL.unread, count: 0, needs: 0, places: [], filters: { state: "unread" } };
+        if (at < 0) next.push(item); else next.splice(at, 0, item);
+      }
+      if (finishedHeld > 0 && !next.some((g) => g.key === JUST_FINISHED_KEY)) {
+        const at = next.findIndex((g) => g.key === "idle" || g.key === "offline" || g.key === "unknown");
+        const item: SessionGroup = { key: JUST_FINISHED_KEY, name: stateName("just_finished"), count: 0, needs: 0, places: [], filters: { state: "idle", just_finished: "1" } };
+        if (at < 0) next.push(item); else next.splice(at, 0, item);
+      }
+      return next;
+    }
+    if (chip.state !== "unread" || !placeOf || !heldSeen.groupOf) return allGroups;
+    let next: SessionGroup[] | undefined;
+    for (const row of heldSeen.rows) {
+      const place = placeOf(row);
+      const current = next ?? allGroups;
+      if (current.some((g) => holdsPlace(g, dimension as GroupDimension, place))) continue;
+      const synth = heldSeen.groupOf(row, dimension as GroupDimension);
+      if (!synth) continue;
+      next ??= [...allGroups];
+      next.push(synth);
+    }
+    return next ?? allGroups;
+  }, [allGroups, dimension, heldSeen, placeOf, chipless, chip.state, justFinished]);
   // the picked group follows what the hub says of it now (a project gains a directory); gone from the scope, it stays picked
   useEffect(() => {
     if (!picked || !allGroups) return;
@@ -459,7 +499,7 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   const machines = useMemo(() => Object.entries(rootPage.counts?.machine ?? {}).filter(([id]) => id).sort(([a], [b]) => a.localeCompare(b)), [rootPage.counts]);
   // By space with sessions on more than one computer: each computer's spaces under its heading (#13522, as iOS's By
   // Project). The whole list's computers decide it, so a chip that leaves one computer's sessions moves no level.
-  const computers = rootPage.counts ? machines.filter(([, n]) => n > 0).length : groupMachines(allGroups ?? []);
+  const computers = rootPage.counts ? machines.filter(([, n]) => n > 0).length : groupMachines(displayGroups ?? []);
   const byComputer = cataloged && dimension === "group" && computers > 1;
   const dimensions: { key: typeof dimension; label: string }[] = personal
     ? [{ key: "", label: t("paged-agents.recent") }, { key: "group", label: t("paged-agents.account") }]
@@ -567,13 +607,13 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
       {/* not twice: the list's own error with its Retry says it (its groups', or its rows') */}
       {(facetError || scopeError) && !(sections ? grouped.error : page.error) && <p role="alert" className="px-2 text-xs text-red">{facetError || scopeError}</p>}
       {sections && <>
-        {allGroups && (allGroups.length > 0 || (dimension === "state" && Boolean(heldSeen?.rows.length) && (chipless || chip.state === "unread"))) && <Suspense fallback={loadingLine}>
-          <GroupedSessions groups={allGroups} dimension={dimension as GroupDimension} kind={personal ? "personal" : "runtime"} scope={groupScope} source={source}
+        {displayGroups && displayGroups.length > 0 && <Suspense fallback={loadingLine}>
+          <GroupedSessions groups={displayGroups} dimension={dimension as GroupDimension} kind={personal ? "personal" : "runtime"} scope={groupScope} source={source}
             renderRow={renderRow} groupName={groupName} groupLead={groupLead} groupTip={groupTip} machineName={machineName} open={openPlace} foldScope={grouping?.foldScope} heldSeen={heldSeen} placeOf={placeOf} justFinished={justFinished} chipless={chipless} byComputer={byComputer} machineOrder={machineOrder} />
         </Suspense>}
-        {!allGroups && !grouped.error && loadingLine}
+        {!displayGroups && !grouped.error && loadingLine}
         {grouped.error && <ListError text={failureText(grouped.error)} onRetry={grouped.retry} />}
-        {allGroups && !allGroups.length && !(dimension === "state" && Boolean(heldSeen?.rows.length) && (chipless || chip.state === "unread")) && !grouped.error && <p className="px-2 py-2 text-xs text-ink-3">{t("sidebar.no_match")}</p>}
+        {displayGroups && !displayGroups.length && !grouped.error && <p className="px-2 py-2 text-xs text-ink-3">{t("sidebar.no_match")}</p>}
       </>}
       {!sections && <><div ref={container} data-virtual-sessions className="relative" style={{ height: totalSize }}>
         {virtual.getVirtualItems().map((item) => {
