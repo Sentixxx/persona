@@ -45,6 +45,11 @@ export function showImageRoomError(why: ImageOverflow, limits: ImageLimits) {
   toast(why === "count" ? t("chat-composeroverlays.too_many_images", { max: limits.per_message }) : t("chat-composeroverlays.images_too_large"), "error");
 }
 
+function showImageAttachmentError(file: File) {
+  const key = file.type === "image/gif" ? "chat-composeroverlays.gif_needs_file" : "chat-composeroverlays.image_unreadable";
+  toast(t(key, { name: file.name }), "error");
+}
+
 // Pictures past the message limits (#12973) can ride as files on the session's computer.
 function spillImageFiles({ draftKey, machineId, uploadDest, limits }: ImageTarget, files: File[], why: ImageOverflow) {
   if (!files.length) return;
@@ -108,7 +113,7 @@ export async function addPickedFiles(picked: File[], target: ImageTarget, {
     }
     if (!image) {
       if (machineId) others.push(file);
-      else toast(t("chat-composeroverlays.image_unreadable", { name: file.name }), "error");
+      else showImageAttachmentError(file);
       continue;
     }
     const room = roomForImage(image.data.length);
@@ -186,7 +191,7 @@ export async function runCommentImagePicker({
     }
     if (!current(id)) return;
     if (!image) {
-      toast(t("chat-composeroverlays.image_unreadable", { name: file.name }), "error");
+      showImageAttachmentError(file);
       continue;
     }
     const fittedRoom = roomForImage(image.data.length);

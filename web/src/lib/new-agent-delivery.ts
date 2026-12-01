@@ -44,7 +44,9 @@ export async function deliverLaunch(id: string, clearDraft?: string) {
   const hasFirstTurn = launchHasFirstTurn(launch);
   update({ phase: launch.session ? "uploading" : "creating", error: undefined, uncertain: false, clearable: undefined, draft: undefined });
   try {
-    const imageBytes = launch.attachments.filter((a) => a.mime.startsWith("image/")).reduce((total, a) => total + Math.ceil(a.file.size / 3) * 4, 0);
+    // Check GIFs against the actual inline limits below, so ones that need file upload can start.
+    const imageBytes = launch.attachments.filter((a) => a.mime.startsWith("image/") && a.mime !== "image/gif")
+      .reduce((total, a) => total + Math.ceil(a.file.size / 3) * 4, 0);
     if (imageBytes + new TextEncoder().encode(launch.text).byteLength > 31 * 1024 * 1024) throw new Error(t("lib-new-agent.attachments_too_large_start"));
     const pool = launch.pool || undefined;
     const stickyMachine = launch.stickyMachine || (pool ? launch.machineId || undefined : undefined);

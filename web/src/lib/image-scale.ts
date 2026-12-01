@@ -31,6 +31,8 @@ export async function fitPicture(file: Blob, l: Pick<ImageLimits, "image_bytes" 
   }
   try {
     if (Math.max(bitmap.width, bitmap.height) <= l.max_side && file.size <= l.image_bytes && AS_IS.has(file.type)) return await imagePayload(file);
+    // Drawing a GIF on canvas would discard its animation. Send the original as a file instead.
+    if (file.type === "image/gif") return null;
     for (const step of steps) {
       const blob = await draw(bitmap, step);
       if (blob && blob.size <= l.image_bytes) return await imagePayload(blob);

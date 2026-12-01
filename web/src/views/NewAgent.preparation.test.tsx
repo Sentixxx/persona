@@ -13,14 +13,13 @@ import { resetModelListsForTests } from "../lib/session-models";
 import type { LauncherModels, PickerTier } from "../lib/launcher-models";
 import { Toasts } from "../ui/atoms";
 import { t } from "../i18n";
-
-// no decoder in jsdom: a picture within the limits goes as it is, as lib/image-scale.ts sends one (#12973)
-vi.mock("../lib/image-scale", () => ({ fitPicture: async (b: Blob) => ({ mime: b.type, data: "AQID" }) }));
+import { MAX_FILE } from "../lib/attachments";
+import { DEFAULT_IMAGE_LIMITS } from "../lib/image-limits";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const before = { ...getState() };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
-type Call = { url: string; body?: Record<string, unknown>; headers: Headers; signal?: AbortSignal | null };
+type Call = { url: string; body?: Record<string, unknown>; file?: File; headers: Headers; signal?: AbortSignal | null };
 type Pending = Call & { answer: (value: unknown, status?: number) => void; reject: (error: unknown) => void };
 let calls: Call[];
 let pending: Pending[];
@@ -83,20 +82,24 @@ async function answer(request: Pending, value: unknown = worktree, status = 200)
   await flush();
   await tick();
 }
-async function attach(name: string, image = false) {
+async function pickFile(file: File) {
   const el = document.querySelector<HTMLInputElement>('input[type="file"]')!;
   await act(async () => {
-    const file = new File(["Synthetic attachment"], name, { type: image ? "image/png" : "text/plain" });
-    Object.defineProperty(file, "arrayBuffer", { value: async () => new TextEncoder().encode("Synthetic attachment").buffer });
     Object.defineProperty(el, "files", { configurable: true, value: [file] });
     el.dispatchEvent(new Event("change", { bubbles: true }));
   });
+}
+async function attach(name: string, image = false) {
+  const file = new File(["Synthetic attachment"], name, { type: image ? "image/png" : "text/plain" });
+  Object.defineProperty(file, "arrayBuffer", { value: async () => new TextEncoder().encode("Synthetic attachment").buffer });
+  await pickFile(file);
 }
 
 beforeEach(async () => {
   resetModelListsForTests();
   vi.useFakeTimers();
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 800, height: 600, close: vi.fn() })));
   calls = []; pending = []; closes = 0; configured = false; configuredProvider = "claude"; launcherRows = [{ name: "claude", agent: "claude" }]; catalogRows = [];
   launcherTiers = [];
   launcherModels = {};
@@ -119,7 +122,8 @@ beforeEach(async () => {
   ], sessions: {}, launches: {}, features: [], interactions: [], answered: {} });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
-    const call: Call = { url, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined, headers: new Headers(init.headers), signal: init.signal };
+    const call: Call = { url, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
+      file: init.body instanceof File ? init.body : undefined, headers: new Headers(init.headers), signal: init.signal };
     calls.push(call);
     if (url.includes("/model-config/purposes/")) return configured
       ? json({ purpose: { id: "agent.new", name: "New agent", effective: { provider: `launcher.${configuredProvider}`, model: "synthetic-model", effort: "high" } }, providers: [] })
@@ -139,7 +143,7 @@ beforeEach(async () => {
       pending.push({ ...call, answer: (value, status = 200) => resolve(json(value, status)), reject });
     });
     if (url.endsWith("/sessions")) return json({ session: { machine_id: call.body!.machine_id, session_id: "synthetic-started", title: "Synthetic started", status: "idle" } });
-    if (url.includes("/files?")) return json({ path: "/uploads/submitted.txt" });
+    if (url.includes("/files?")) return json({ path: call.file?.type === "image/gif" ? "/uploads/recording.gif" : "/uploads/submitted.txt" });
     if (url.endsWith("/workspaces")) return json({ workspaces: catalogRows });
     return json({});
   }));
@@ -156,8 +160,37 @@ afterEach(async () => {
   handleUnauthorized(() => {});
   resetManagerChoice();
   localStorage.clear();
-  vi.unstubAllGlobals(); vi.useRealTimers();
+  vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
   history.replaceState({}, "", "/");
+});
+
+it.each([
+  { entry: "picker", width: DEFAULT_IMAGE_LIMITS.max_side + 1, size: 2000 },
+  { entry: "paste", width: 800, size: 32 * 1024 * 1024 },
+  { entry: "drop", width: 800, size: MAX_FILE },
+])("delivers the original oversized GIF from $entry as a file", async ({ entry, width, size }) => {
+  vi.mocked(createImageBitmap).mockResolvedValue({ width, height: 600, close: vi.fn() });
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const file = new File(["Synthetic GIF"], "recording.gif", { type: "image/gif" });
+  Object.defineProperty(file, "size", { value: size });
+  if (entry === "picker") {
+    await pickFile(file);
+  } else {
+    const event = new Event(entry, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, entry === "paste" ? "clipboardData" : "dataTransfer", { value: { files: [file] } });
+    await act(async () => textarea().dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+  }
+  expect(document.querySelector('[data-attachment-id][title="recording.gif"]')).not.toBeNull();
+  await click(t("newagent.start"));
+  await tick();
+
+  const uploads = calls.filter((call) => call.url.includes("/files?"));
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0].url).toContain("/machines/computer/files?name=recording.gif");
+  expect(uploads[0].file).toBe(file);
+  expect(messages()[0]?.body).toMatchObject({ text: "Submitted task\n/uploads/recording.gif", images: [] });
+  expect(canvas).not.toHaveBeenCalled();
 });
 
 describe("New Agent preparation ownership", () => {

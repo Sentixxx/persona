@@ -31,6 +31,24 @@ describe("fitPicture", () => {
     expect(drawn).toEqual([]);
   });
 
+  it("passes a GIF at the dimension and byte limits through as image/gif", async () => {
+    const { max_side, image_bytes } = DEFAULT_IMAGE_LIMITS;
+    globalThis.createImageBitmap = bitmap(max_side, 800) as unknown as typeof createImageBitmap;
+    const gif = new Blob([new Uint8Array(image_bytes)], { type: "image/gif" });
+    expect(await fitPicture(gif, DEFAULT_IMAGE_LIMITS)).toEqual({ mime: "image/gif", data: String(image_bytes) });
+    expect(HTMLCanvasElement.prototype.toBlob).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { limit: "dimensions", height: DEFAULT_IMAGE_LIMITS.max_side + 1, size: 2000 },
+    { limit: "bytes", height: 1200, size: DEFAULT_IMAGE_LIMITS.image_bytes + 1 },
+  ])("returns null for a GIF over the $limit limit without encoding it on canvas", async ({ height, size }) => {
+    globalThis.createImageBitmap = bitmap(800, height) as unknown as typeof createImageBitmap;
+    const gif = new Blob([new Uint8Array(size)], { type: "image/gif" });
+    expect(await fitPicture(gif, DEFAULT_IMAGE_LIMITS)).toBeNull();
+    expect(HTMLCanvasElement.prototype.toBlob).not.toHaveBeenCalled();
+  });
+
   it("scales a camera photo to 1600 on its long side as a JPEG at 0.75", async () => {
     globalThis.createImageBitmap = bitmap(4032, 3024) as unknown as typeof createImageBitmap;
     const fit = await fitPicture(new Blob([new Uint8Array(5_000_000)], { type: "image/heic" }), DEFAULT_IMAGE_LIMITS);

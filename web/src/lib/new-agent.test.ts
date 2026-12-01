@@ -15,8 +15,10 @@ import { acknowledgeLaunch, deliverLaunch, launchAgent, onOpenNewAgent, openNewA
 import { getState, upsertSession } from "./store";
 import { navigate } from "./router";
 import { pickAttachment } from "./attachments";
+import { MAX_PICTURE_SOURCE } from "./image-limits";
 import { OP_RETRY_MS } from "./ops";
 import { platformOf } from "./shortcuts";
+import { t } from "../i18n";
 
 const session = { machine_id: "desktop", session_id: "remote-id", title: "示例", cwd: "/workspace/project", status: "idle" };
 const input = { machineId: "desktop", cwd: "/workspace/project", launcher: "", text: "看一下附件", attachments: [] };
@@ -89,6 +91,21 @@ describe("本地优先启动", () => {
     expect(fetcher.mock.calls[1][0]).toBe("/api/v1/machines/desktop/files?name=report.txt");
     expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({ text: "看一下附件\n'/uploads/my report.txt'", images: [{ mime: "image/png", data: "AQID" }], client_msg_id: getState().launches[id].messageId });
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+  });
+
+  it("keeps an oversized GIF for retry if the computer refuses file uploads", async () => {
+    const gif = new File(["Synthetic GIF"], "recording.gif", { type: "image/gif" });
+    Object.defineProperty(gif, "size", { value: MAX_PICTURE_SOURCE + 1 });
+    const error = "File uploads are unavailable on this computer";
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ session })).mockResolvedValueOnce(response({ error }, 403));
+    vi.stubGlobal("fetch", fetcher);
+    const id = launchAgent({ ...input, attachments: [pickAttachment(gif)] });
+    await advanceDelivery(0);
+
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1][1].body).toBe(gif);
+    expect(getState().launches[id]).toMatchObject({ phase: "failed", session, error: t("lib-new-agent.attachments_failed", { error }) });
+    expect(getState().launches[id].attachments[0].file).toBe(gif);
   });
 
   it("keeps the real session and attachments on a refused send, and retries under a new id", async () => {

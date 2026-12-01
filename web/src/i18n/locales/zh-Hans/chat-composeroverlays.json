@@ -23,6 +23,7 @@
   "images_bytes_as_files_other": "所选图片总大小超出限制，其中 {count} 张将作为文件发送。",
   "images_too_large": "所选图片总大小超出限制，无法一起发送。",
   "image_unreadable": "无法读取 {name}",
+  "gif_needs_file": "无法将 {name} 作为图片添加。此处不支持文件附件。",
   "too_many_files": "单条消息最多包含 {max} 个文件",
   "drop_here": "拖放图片或文件到此处",
   "file_waiting": "等待中",

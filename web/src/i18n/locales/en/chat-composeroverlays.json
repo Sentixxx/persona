@@ -24,6 +24,7 @@
   "images_bytes_as_files_other": "These pictures are too large together. {count} of them will go as files.",
   "images_too_large": "These pictures are too large to send together",
   "image_unreadable": "Couldn't read {name}",
+  "gif_needs_file": "Couldn't attach {name} as an image. File attachments are unavailable here.",
   "too_many_files": "Up to {max} files in one message",
   "drop_here": "Drop images or files here",
   "file_waiting": "Waiting",

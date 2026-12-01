@@ -13,14 +13,15 @@ export interface LocalAttachment {
   url?: string;
 }
 
-/** `file` as an attachment, refused over MAX_IMAGE for a picture (`imageLimit`: New Agent scales them down, lib/image-scale.ts)
- *  or MAX_FILE for anything else. */
+/** Pictures use the caller's image limit, which defaults to MAX_IMAGE. GIFs can use the full file limit to preserve animation. */
 export function pickAttachment(file: File, imageLimit = MAX_IMAGE): LocalAttachment {
   const image = file.type.startsWith("image/");
-  if (file.size > (image ? imageLimit : MAX_FILE)) {
-    throw new Error(t(image ? "lib-attachments.too_big_image" : "lib-attachments.too_big_file", { name: file.name }));
+  const useImageLimit = image && file.type !== "image/gif";
+  if (file.size > (useImageLimit ? imageLimit : MAX_FILE)) {
+    throw new Error(t(useImageLimit ? "lib-attachments.too_big_image" : "lib-attachments.too_big_file", { name: file.name }));
   }
-  return { id: uuid(), name: file.name || "image.png", mime: file.type || "application/octet-stream", file, url: image ? URL.createObjectURL(file) : undefined };
+  return { id: uuid(), name: file.name || "image.png", mime: file.type || "application/octet-stream", file,
+    url: image && file.size <= imageLimit ? URL.createObjectURL(file) : undefined };
 }
 
 /** A picture held as base64 (a forwarded or a draft one, lib/drafts.ts DraftImage) as a file, to send as a file. */
