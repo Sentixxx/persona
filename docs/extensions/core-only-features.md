@@ -247,9 +247,3 @@ Each of these needs a Core change today; none is worked around by the sample (#1
    static Web/Desktop frontend shell served by the hub, and native mobile clients ignore it, so it is not native
    client code.
 4. **Have Core show your own stored data while you are off** (above).
-5. **`personad extension test` for a program that always serves HTTP**: the command starts the program without
-   injecting `PERSONA_EXTENSION_SOCKET` (`server/internal/extmgr/extension_build.go` sets only the id, dir, and data
-   variables). A Go extension that declares `Program.HTTP` then hits the empty-socket branch of `sdk/go/ext/ext.go`:
-   the SDK prints `no PERSONA_EXTENSION_SOCKET: runtime.http is not set in the manifest` to stderr and exits with
-   code 2 (`os.Exit(2)`) before the protocol checks run. Serve HTTP only when `ext.Env().Socket != ""`, attaching
-   `Program.HTTP` in that branch, as `sdk/examples/quicknotes/main.go` does.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // new → test → pack, on each template: what `personad extension …` does for someone writing an extension.
@@ -255,5 +257,316 @@ func TestPackExtensionRejectsInvalidWebShellBundle(t *testing.T) {
 	}
 	if _, err := p.tarball(nil); err == nil {
 		t.Fatal("expected tarball to fail when declared web_shell dir is missing")
+	}
+}
+
+func TestTestExtensionHTTPHealthPasses(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go here")
+	}
+	t.Setenv("PERSONA_LANG", "en")
+
+	t.Run("rpc_and_http", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "demo-http")
+		var out, errs bytes.Buffer
+		if err := newExtension("demo-http", "go", "Demo HTTP", dir, &out); err != nil {
+			t.Fatal(err)
+		}
+		manifestPath := filepath.Join(dir, "persona-extension.json")
+		raw, err := os.ReadFile(manifestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := strings.Replace(string(raw), `"runtime": {`, `"runtime": {"http": true,`, 1)
+		if updated == string(raw) {
+			t.Fatal("failed to enable runtime.http in template manifest")
+		}
+		if err := os.WriteFile(manifestPath, []byte(updated), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mainSrc := `package main
+
+import (
+	_ "embed"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/nwverse/persona/sdk/go/ext"
+)
+
+//go:embed persona-extension.json
+var manifest []byte
+
+func main() {
+	_ = os.WriteFile(filepath.Join(os.Getenv("PERSONA_EXTENSION_DIR"), "socket.txt"), []byte(os.Getenv("PERSONA_EXTENSION_SOCKET")), 0o644)
+	ext.Main(program())
+}
+
+func program() ext.Program {
+	var m struct{ ID, Name, Version string }
+	_ = json.Unmarshal(manifest, &m)
+	a := &app{name: m.Name, greeting: "Hello"}
+	return ext.Program{
+		ID: m.ID, Version: m.Version, Manifest: manifest,
+		Init: a.init,
+		UI:   map[string]ext.Page{"demo-http": {Render: a.home, Action: a.homeAction}, "demo-http-today": {Render: a.today}},
+		HTTP: http.NotFoundHandler(),
+	}
+}
+`
+		if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := testExtension(context.Background(), dir, &out, &errs); err != nil {
+			t.Fatalf("testExtension failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
+		}
+		if !strings.Contains(out.String(), "✓ HTTP: GET /health") || !strings.Contains(out.String(), "✓ Protocol: handshake") {
+			t.Fatalf("unexpected output:\n%s", out.String())
+		}
+		sock := readRecordedSocket(t, dir)
+		if sock == "" || len(sock) > maxSocketPath {
+			t.Fatalf("invalid injected PERSONA_EXTENSION_SOCKET: %q (len=%d, max=%d)", sock, len(sock), maxSocketPath)
+		}
+		assertSocketCleanedUp(t, sock)
+	})
+
+	t.Run("http_only", func(t *testing.T) {
+		dir := writeHTTPOnlyExtension(t, "http-only", `
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		os.Exit(3)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	_ = http.Serve(ln, mux)
+`)
+		var out, errs bytes.Buffer
+		if err := testExtension(context.Background(), dir, &out, &errs); err != nil {
+			t.Fatalf("testExtension failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
+		}
+		if !strings.Contains(out.String(), "✓ HTTP: GET /health") {
+			t.Fatalf("missing HTTP health line in output:\n%s", out.String())
+		}
+		sock := readRecordedSocket(t, dir)
+		if sock == "" || len(sock) > maxSocketPath {
+			t.Fatalf("invalid injected PERSONA_EXTENSION_SOCKET: %q", sock)
+		}
+		assertSocketCleanedUp(t, sock)
+	})
+}
+
+func TestTestExtensionHTTPHealthFailures(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go here")
+	}
+	t.Setenv("PERSONA_LANG", "en")
+
+	withShortHealthTimeout := func(t *testing.T) {
+		t.Helper()
+		origTimeout, origPoll := testHealthTimeout, testHealthPoll
+		testHealthTimeout = 250 * time.Millisecond
+		testHealthPoll = 20 * time.Millisecond
+		t.Cleanup(func() {
+			testHealthTimeout = origTimeout
+			testHealthPoll = origPoll
+		})
+	}
+
+	t.Run("not_listening", func(t *testing.T) {
+		withShortHealthTimeout(t)
+		dir := writeHTTPOnlyExtension(t, "http-silent", `
+	time.Sleep(time.Minute)
+`)
+		var out, errs bytes.Buffer
+		err := testExtension(context.Background(), dir, &out, &errs)
+		if err == nil {
+			t.Fatalf("expected error when HTTP extension never listens; stdout:\n%s", out.String())
+		}
+		if !strings.Contains(err.Error(), "HTTP /health") || !strings.Contains(err.Error(), "did not return 200") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertSocketCleanedUp(t, readRecordedSocket(t, dir))
+	})
+
+	t.Run("non_200_status", func(t *testing.T) {
+		withShortHealthTimeout(t)
+		dir := writeHTTPOnlyExtension(t, "http-503", `
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		os.Exit(3)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	_ = http.Serve(ln, mux)
+`)
+		var out, errs bytes.Buffer
+		err := testExtension(context.Background(), dir, &out, &errs)
+		if err == nil {
+			t.Fatalf("expected error when /health returns 503; stdout:\n%s", out.String())
+		}
+		if !strings.Contains(err.Error(), "HTTP /health") || !strings.Contains(err.Error(), "HTTP 503") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		assertSocketCleanedUp(t, readRecordedSocket(t, dir))
+	})
+
+	t.Run("exits_early", func(t *testing.T) {
+		dir := writeHTTPOnlyExtension(t, "http-exit", `
+	os.Exit(2)
+`)
+		var out, errs bytes.Buffer
+		started := time.Now()
+		err := testExtension(context.Background(), dir, &out, &errs)
+		elapsed := time.Since(started)
+		if err == nil {
+			t.Fatalf("expected error when HTTP extension exits early; stdout:\n%s", out.String())
+		}
+		if !strings.Contains(err.Error(), "process exited before ready") || !strings.Contains(err.Error(), "exit status 2") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if elapsed >= 3*time.Second {
+			t.Fatalf("early exit took %s (expected fast fail well before %s timeout)", elapsed, testHealthTimeout)
+		}
+		assertSocketCleanedUp(t, readRecordedSocket(t, dir))
+	})
+}
+
+func TestTestExtensionNonHTTPPreservesBehavior(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go here")
+	}
+	t.Setenv("PERSONA_LANG", "en")
+	t.Setenv("PERSONA_EXTENSION_SOCKET", "")
+
+	dir := filepath.Join(t.TempDir(), "demo-rpc")
+	var out, errs bytes.Buffer
+	if err := newExtension("demo-rpc", "go", "Demo RPC", dir, &out); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := `package main
+
+import (
+	_ "embed"
+	"encoding/json"
+	"os"
+	"path/filepath"
+
+	"github.com/nwverse/persona/sdk/go/ext"
+)
+
+//go:embed persona-extension.json
+var manifest []byte
+
+func main() {
+	_ = os.WriteFile(filepath.Join(os.Getenv("PERSONA_EXTENSION_DIR"), "socket.txt"), []byte(os.Getenv("PERSONA_EXTENSION_SOCKET")), 0o644)
+	ext.Main(program())
+}
+
+func program() ext.Program {
+	var m struct{ ID, Name, Version string }
+	_ = json.Unmarshal(manifest, &m)
+	a := &app{name: m.Name, greeting: "Hello"}
+	return ext.Program{
+		ID: m.ID, Version: m.Version, Manifest: manifest,
+		Init: a.init,
+		UI:   map[string]ext.Page{"demo-rpc": {Render: a.home, Action: a.homeAction}, "demo-rpc-today": {Render: a.today}},
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := testExtension(context.Background(), dir, &out, &errs); err != nil {
+		t.Fatalf("testExtension failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
+	}
+	if sock := readRecordedSocket(t, dir); sock != "" {
+		t.Fatalf("non-HTTP extension received PERSONA_EXTENSION_SOCKET=%q, want empty", sock)
+	}
+	if strings.Contains(out.String(), "HTTP: GET /health") {
+		t.Fatalf("non-HTTP extension should not probe /health:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "✓ Protocol: handshake") {
+		t.Fatalf("missing protocol pass line:\n%s", out.String())
+	}
+}
+
+func writeHTTPOnlyExtension(t *testing.T, id, body string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := fmt.Sprintf(`{
+  "manifest_version": 1,
+  "id": %q,
+  "name": %q,
+  "version": "0.1.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "bin/%s", "rpc": "none", "http": true},
+  "activation_events": ["on_startup"],
+  "contributes": {"api": [{"id": %q, "prefix": %q}]}
+}`, id, id, id, id, id)
+	if err := os.WriteFile(filepath.Join(dir, "persona-extension.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module "+id+"\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := fmt.Sprintf(`package main
+
+import (
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+var (
+	_ = net.Listen
+	_ = http.Serve
+	_ = time.Sleep
+)
+
+func main() {
+	sock := os.Getenv("PERSONA_EXTENSION_SOCKET")
+	_ = os.WriteFile(filepath.Join(os.Getenv("PERSONA_EXTENSION_DIR"), "socket.txt"), []byte(sock), 0o644)
+%s
+}
+`, body)
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func readRecordedSocket(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "socket.txt"))
+	if err != nil {
+		t.Fatalf("read recorded socket.txt: %v", err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func assertSocketCleanedUp(t *testing.T, sock string) {
+	t.Helper()
+	if sock == "" {
+		t.Fatal("recorded PERSONA_EXTENSION_SOCKET was empty")
+	}
+	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("socket %q was not removed: %v", sock, err)
+	}
+	if _, err := os.Stat(filepath.Dir(sock)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("socket directory %q was not removed: %v", filepath.Dir(sock), err)
 	}
 }
