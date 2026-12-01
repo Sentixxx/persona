@@ -563,6 +563,7 @@ end to end in `integrations/dsh/e2e/assistant.mjs`.
 | Hermes Agent (`hermes`) | `integrations/hermes/companion.mjs` provides an opt-in workspace launcher via the official `hermes acp` transport | `integrations/hermes/README.md` |
 | Antigravity CLI (`antigravity`) | `integrations/antigravity/companion.mjs`: companion process; reads CLI transcripts and runs terminal-less Agent and assistant sessions through `agy acp` | "Antigravity CLI" below |
 | Managed Agents (`managed-agents`, configurable) | `integrations/managed-agents/companion.mjs`: standalone companion for Volcengine Ark Managed Agents and compatible endpoints (cloud or self-hosted, the user's own key); reads sessions over the REST API, sends, interrupts, starts, and answers tool confirmations and question / plan tools on the phone; `--listen` makes it a daemon | `docs/integrations/managed-agents.md` |
+| Cursor CLI (`cursor-cli`) | `integrations/cursor-cli/companion.mjs`: opt-in companion for reading existing Cursor CLI conversations in Agents | [Cursor CLI history](#cursor-cli-history) |
 | echo (example) | `integrations/runtime-sdk/examples/echo-runtime.mjs` (with `--listen <port>` it's a daemon) | "Minimal example" in this doc, `docs/integrations/daemons.md` |
 
 ### Separate task follow-up instructions
@@ -591,6 +592,26 @@ says that none was detected. `assistant_supervision_account` distinguishes an en
 system instructions are supported but not enabled for the current account; runtimes must use
 that code only after an authoritative account rejection, never infer it from a generic failure.
 Its translated explanation asks the owner to enable the account feature with the engine provider.
+
+### Cursor CLI history
+
+With Node.js 22 or later and the Persona node running, start the companion from the checkout on the computer where Cursor CLI runs, under the same OS user:
+
+```sh
+node integrations/cursor-cli/companion.mjs
+```
+
+The companion reads the CLI's local chat metadata and matching JSONL transcripts under
+`~/.cursor`. Agents can show recent conversations and committed user and assistant text,
+including new records while a conversation is open. A transcript needs matching CLI chat
+metadata to appear, so editor-only chats are skipped. The companion lists up to 80 recent
+conversations by default and skips transcripts over 16 MiB. Session status is unknown. The companion
+advertises read-only history, and terminal interaction remains available through the existing
+Herdr launcher. Start the companion only where you want to make the local CLI history available
+through the connected Persona node.
+
+Set `PERSONA_CURSOR_HOME` to use a different Cursor data directory or
+`PERSONA_RUNTIME_SOCKET` to use a different local Persona runtime socket.
 
 ### Antigravity Desktop (macOS, experimental)
 
