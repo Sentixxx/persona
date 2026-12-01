@@ -24,22 +24,39 @@ func codexDesktopProjects(home string) (map[string]codexAppProject, []string, er
 	return snapshot.Projects, snapshot.Order, err
 }
 
-type codexProjectSnapshot struct {
-	Projects         map[string]codexAppProject
-	Order            []string
-	ThreadProjects   map[string]string // active native thread id -> canonical project id; empty means confirmed projectless
-	NativeProjectIDs map[string]string // native project id -> canonical project id
-	Stamp            string            // source stamp of the last complete successful refresh
-	Revision         uint64            // also changes when a previously unavailable reader becomes usable
+const (
+	codexGlobalStateSQLiteName           = ".codex-global-state.sqlite"
+	codexGlobalStateJSONName             = ".codex-global-state.json"
+	codexGlobalStateOwnerMigrationPrefix = "electron-owner-value:app-server-projects-migration-by-host:"
+)
+
+func codexGlobalStateExists(home string) bool {
+	if _, err := os.Stat(filepath.Join(home, codexGlobalStateSQLiteName)); err == nil {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(home, codexGlobalStateJSONName))
+	return err == nil
 }
 
-// Nothing writes to either source. A failed refresh preserves the entire last successful snapshot and its stamp.
+type codexProjectSnapshot struct {
+	Projects          map[string]codexAppProject
+	Order             []string
+	ThreadProjects    map[string]string // active native thread id -> canonical project id; empty means confirmed projectless
+	NativeProjectIDs  map[string]string // native project id -> canonical project id
+	LegacyAssignments map[string]string // thread id -> project id from global state
+	Projectless       []string          // thread ids explicitly in projectless-thread-ids
+	Unread            []string          // local unread thread ids from electron-thread-read-state-v1
+	Stamp             string            // source stamp of the last complete successful refresh
+	Revision          uint64            // also changes when a previously unavailable reader becomes usable
+}
+
+// Nothing writes to any source. A failed refresh preserves the entire last successful snapshot and its stamp.
 //
-// The sources are read again only when one of them changed (the state file, the database or its WAL, by size and
-// time) or the sqlite3 that reads the database did (installed, removed, another one on PATH), and a failed read is
-// tried again after codexAppDBRefresh. Unchanged sources were read again every codexAppDBRefresh before #19124:
-// four sqlite3 runs and the state file parsed every ~5 s on every Mac with the Codex App, though in practice the
-// files go minutes without a change.
+// The sources are read again only when one of them changed (the SQLite or JSON global state file, the state database
+// or their WALs, by size and time) or the sqlite3 that reads the databases did (installed, removed, another one on
+// PATH), and a failed read is tried again after codexAppDBRefresh. Unchanged sources were read again every
+// codexAppDBRefresh before #19124: four sqlite3 runs and the state file parsed every ~5 s on every Mac with the
+// Codex App, though in practice the files go minutes without a change.
 func codexDesktopProjectSnapshot(home string) (codexProjectSnapshot, error) {
 	if !filepath.IsAbs(home) {
 		return codexProjectSnapshot{}, nil
@@ -54,14 +71,15 @@ func codexDesktopProjectSnapshot(home string) (codexProjectSnapshot, error) {
 	c.Lock()
 	defer c.Unlock()
 
-	state := filepath.Join(home, ".codex-global-state.json")
+	stateDB := filepath.Join(home, codexGlobalStateSQLiteName)
+	stateJSON := filepath.Join(home, codexGlobalStateJSONName)
 	db := codexAppDBPath(home)
-	stamp := fileStamp(state) + db + fileStamp(db) + fileStamp(db+"-wal") + codexSQLiteStamp()
+	stamp := fileStamp(stateDB) + fileStamp(stateDB+"-wal") + fileStamp(stateJSON) + db + fileStamp(db) + fileStamp(db+"-wal") + codexSQLiteStamp()
 	if stamp == c.stamp && (c.err == nil || time.Since(c.at) < codexAppDBRefresh) {
 		return c.snapshot, c.err
 	}
 	c.at, c.stamp = time.Now(), stamp
-	snapshot, err := readCodexDesktopProjectSnapshot(home, state, db)
+	snapshot, err := readCodexDesktopProjectSnapshot(home, stateDB, stateJSON, db)
 	c.err = err
 	if err == nil {
 		snapshot.Stamp = stamp
@@ -84,13 +102,16 @@ var codexProjectCatalogs = struct {
 	byHome map[string]*codexProjectCatalog
 }{byHome: map[string]*codexProjectCatalog{}}
 
-type codexLegacyProjectState struct {
-	Projects    map[string]codexAppProject   `json:"local-projects"`
-	Order       []string                     `json:"project-order"`
-	Mapped      map[string]map[string]string `json:"app-server-project-id-by-legacy-project-id-by-host"`
-	Migration   map[string]json.RawMessage   `json:"app-server-projects-migration-by-host"`
-	Assignments map[string]json.RawMessage   `json:"thread-project-assignments"`
-	Projectless []string                     `json:"projectless-thread-ids"`
+type codexGlobalState struct {
+	Projects    map[string]codexAppProject
+	Order       []string
+	Mapped      map[string]map[string]string
+	Migrations  []map[string]json.RawMessage
+	Assignments map[string]json.RawMessage
+	Projectless []string
+	ReadState   struct {
+		UnreadByIdentity map[string]map[string][]string `json:"unreadByIdentity"`
+	}
 }
 
 type codexProjectMigration struct {
@@ -104,22 +125,121 @@ func codexProjectHomeMatches(host, home string) bool {
 	return ok && filepath.IsAbs(mappedHome) && folderKey(filepath.Clean(mappedHome)) == folderKey(filepath.Clean(home))
 }
 
-func readCodexDesktopProjectSnapshot(home, state, db string) (codexProjectSnapshot, error) {
-	var raw codexLegacyProjectState
-	found := false
-	if b, err := os.ReadFile(state); err == nil {
-		if err := json.Unmarshal(b, &raw); err != nil {
-			return codexProjectSnapshot{}, fmt.Errorf("read Codex project state: %w", err)
+func decodeCodexGlobalStateEntry(raw *codexGlobalState, key string, value json.RawMessage) error {
+	switch {
+	case key == "local-projects":
+		return json.Unmarshal(value, &raw.Projects)
+	case key == "project-order":
+		return json.Unmarshal(value, &raw.Order)
+	case key == "app-server-project-id-by-legacy-project-id-by-host":
+		return json.Unmarshal(value, &raw.Mapped)
+	case key == "app-server-projects-migration-by-host" || strings.HasPrefix(key, codexGlobalStateOwnerMigrationPrefix):
+		var markers map[string]json.RawMessage
+		if err := json.Unmarshal(value, &markers); err != nil {
+			return err
 		}
-		found = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return codexProjectSnapshot{}, fmt.Errorf("read Codex project state: %w", err)
+		if len(markers) > 0 {
+			raw.Migrations = append(raw.Migrations, markers)
+		}
+		return nil
+	case key == "thread-project-assignments":
+		return json.Unmarshal(value, &raw.Assignments)
+	case key == "projectless-thread-ids":
+		return json.Unmarshal(value, &raw.Projectless)
+	case key == "electron-thread-read-state-v1":
+		return json.Unmarshal(value, &raw.ReadState)
+	default:
+		return nil
+	}
+}
+
+func readCodexGlobalStateSQLite(ctx context.Context, stateDB string) (codexGlobalState, bool, error) {
+	if _, err := os.Stat(stateDB); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return codexGlobalState{}, false, nil
+		}
+		return codexGlobalState{}, false, fmt.Errorf("read Codex global state: %w", err)
+	}
+	sqlite, err := codexSQLiteProgram()
+	if errors.Is(err, exec.ErrNotFound) {
+		return codexGlobalState{}, false, nil
+	}
+	if err != nil {
+		return codexGlobalState{}, false, err
+	}
+	q := `SELECT key, value FROM settings WHERE scope = 'global' AND (` +
+		`key IN ('local-projects', 'project-order', 'app-server-project-id-by-legacy-project-id-by-host', ` +
+		`'app-server-projects-migration-by-host', 'thread-project-assignments', 'projectless-thread-ids', ` +
+		`'electron-thread-read-state-v1') ` +
+		`OR key LIKE '` + codexGlobalStateOwnerMigrationPrefix + `%') ORDER BY key`
+	out, err := codexProjectQuery(ctx, sqlite, stateDB, q)
+	if err != nil {
+		// Distinguish an unrelated database without a settings table from a locked, malformed, or incompatible one.
+		if colsOut, colErr := codexProjectQuery(ctx, sqlite, stateDB, `SELECT name FROM pragma_table_info('settings')`); colErr == nil {
+			var cols []struct {
+				Name string `json:"name"`
+			}
+			if len(bytes.TrimSpace(colsOut)) == 0 || (json.Unmarshal(colsOut, &cols) == nil && len(cols) == 0) {
+				return codexGlobalState{}, false, nil
+			}
+		}
+		return codexGlobalState{}, false, fmt.Errorf("read Codex global state: %w", err)
+	}
+	var rows []struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	if len(bytes.TrimSpace(out)) != 0 {
+		if err := json.Unmarshal(out, &rows); err != nil {
+			return codexGlobalState{}, false, fmt.Errorf("decode Codex global state: %w", err)
+		}
+	}
+	var raw codexGlobalState
+	for _, row := range rows {
+		if err := decodeCodexGlobalStateEntry(&raw, row.Key, json.RawMessage(row.Value)); err != nil {
+			return codexGlobalState{}, false, fmt.Errorf("decode Codex global state %s: %w", row.Key, err)
+		}
+	}
+	return raw, true, nil
+}
+
+func readCodexGlobalStateJSON(stateJSON string) (codexGlobalState, bool, error) {
+	b, err := os.ReadFile(stateJSON)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return codexGlobalState{}, false, nil
+		}
+		return codexGlobalState{}, false, fmt.Errorf("read Codex project state: %w", err)
+	}
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(b, &entries); err != nil {
+		return codexGlobalState{}, false, fmt.Errorf("read Codex project state: %w", err)
+	}
+	var raw codexGlobalState
+	for _, key := range slices.Sorted(maps.Keys(entries)) {
+		if err := decodeCodexGlobalStateEntry(&raw, key, entries[key]); err != nil {
+			return codexGlobalState{}, false, fmt.Errorf("read Codex project state: %w", err)
+		}
+	}
+	return raw, true, nil
+}
+
+func readCodexDesktopProjectSnapshot(home, stateDB, stateJSON, db string) (codexProjectSnapshot, error) {
+	ctx := context.Background()
+	raw, found, err := readCodexGlobalStateSQLite(ctx, stateDB)
+	if err != nil {
+		return codexProjectSnapshot{}, err
+	}
+	if !found {
+		raw, found, err = readCodexGlobalStateJSON(stateJSON)
+		if err != nil {
+			return codexProjectSnapshot{}, err
+		}
 	}
 	projects := maps.Clone(raw.Projects)
 	if projects == nil {
 		projects = map[string]codexAppProject{}
 	}
-	ctx := context.Background()
 	native, nativeOrder, supported, err := readCodexNativeProjects(ctx, db)
 	if err != nil {
 		return codexProjectSnapshot{}, err
@@ -180,31 +300,51 @@ func readCodexDesktopProjectSnapshot(home, state, db string) (codexProjectSnapsh
 	// membership migration can override the legacy record, and pending or previously unknown chats stay untouched.
 	authoritative, foundMigration := false, false
 	pending := map[string]bool{}
-	for host, marker := range raw.Migration {
-		if !codexProjectHomeMatches(host, home) {
-			continue
-		}
-		// Older clients used numeric markers, and unrelated hosts may still do so.
-		// Only a complete, understood marker for this home can remove a legacy assignment.
-		var migration codexProjectMigration
-		complete := json.Unmarshal(marker, &migration) == nil && migration.ThreadAssignmentsMigrated && migration.ThreadAssignmentsReadMigrated
-		if !foundMigration {
-			authoritative = complete
-			foundMigration = true
-		} else {
-			authoritative = authoritative && complete
-		}
-		for _, thread := range migration.PendingThreadAssignmentIDs {
-			pending[thread] = true
+	for _, markers := range raw.Migrations {
+		for host, marker := range markers {
+			if !codexProjectHomeMatches(host, home) {
+				continue
+			}
+			// Older clients used numeric markers, and unrelated hosts may still do so.
+			// Only a complete, understood marker for this home can remove a legacy assignment.
+			var migration codexProjectMigration
+			complete := json.Unmarshal(marker, &migration) == nil && migration.ThreadAssignmentsMigrated && migration.ThreadAssignmentsReadMigrated
+			if !foundMigration {
+				authoritative = complete
+				foundMigration = true
+			} else {
+				authoritative = authoritative && complete
+			}
+			for _, thread := range migration.PendingThreadAssignmentIDs {
+				pending[thread] = true
+			}
 		}
 	}
 	known := map[string]bool{}
-	for thread := range raw.Assignments {
+	legacyAssignments := map[string]string{}
+	for thread, entry := range raw.Assignments {
 		known[thread] = true
+		var parsed struct {
+			ProjectID string `json:"projectId"`
+		}
+		if json.Unmarshal(entry, &parsed) == nil {
+			legacyAssignments[thread] = parsed.ProjectID
+		}
 	}
 	for _, thread := range raw.Projectless {
 		known[thread] = true
 	}
+	var unread []string
+	for _, hosts := range raw.ReadState.UnreadByIdentity {
+		for host, ids := range hosts {
+			if !strings.HasPrefix(host, "local:") {
+				continue
+			}
+			unread = append(unread, ids...)
+		}
+	}
+	slices.Sort(unread)
+	unread = slices.Compact(unread)
 	assigned := map[string]string{}
 	for thread, id := range threads {
 		if id == "" {
@@ -215,7 +355,15 @@ func readCodexDesktopProjectSnapshot(home, state, db string) (codexProjectSnapsh
 			assigned[thread] = key
 		}
 	}
-	return codexProjectSnapshot{Projects: projects, Order: order, ThreadProjects: assigned, NativeProjectIDs: nativeIDs}, nil
+	return codexProjectSnapshot{
+		Projects:          projects,
+		Order:             order,
+		ThreadProjects:    assigned,
+		NativeProjectIDs:  nativeIDs,
+		LegacyAssignments: legacyAssignments,
+		Projectless:       raw.Projectless,
+		Unread:            unread,
+	}, nil
 }
 
 // readCodexNativeProjects recognizes an older Codex database with no project tables as an absent source. A schema

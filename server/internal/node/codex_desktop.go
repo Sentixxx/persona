@@ -278,38 +278,14 @@ func loadCodexAppState(home string) *codexAppState {
 	if snapshot.Projects == nil {
 		return nil
 	}
-	var raw struct {
-		ReadState struct {
-			UnreadByIdentity map[string]map[string][]string `json:"unreadByIdentity"`
-		} `json:"electron-thread-read-state-v1"`
-		Projectless []string `json:"projectless-thread-ids"`
-		Assignments map[string]struct {
-			ProjectID string `json:"projectId"`
-		} `json:"thread-project-assignments"`
-	}
-	b, err := os.ReadFile(filepath.Join(home, ".codex-global-state.json"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err == nil && json.Unmarshal(b, &raw) != nil {
-		return nil
-	}
 	s := &codexAppState{unread: map[string]bool{}, projectless: map[string]bool{}, assigned: map[string]string{}, projects: snapshot.Projects, order: snapshot.Order}
-	for _, hosts := range raw.ReadState.UnreadByIdentity {
-		for host, ids := range hosts {
-			if len(host) < 6 || host[:6] != "local:" {
-				continue
-			}
-			for _, id := range ids {
-				s.unread[id] = true
-			}
-		}
+	for _, id := range snapshot.Unread {
+		s.unread[id] = true
 	}
-	for _, id := range raw.Projectless {
+	for _, id := range snapshot.Projectless {
 		s.projectless[id] = true
 	}
-	for id, a := range raw.Assignments {
-		pid := a.ProjectID
+	for id, pid := range snapshot.LegacyAssignments {
 		if canonical := snapshot.NativeProjectIDs[pid]; canonical != "" {
 			pid = canonical
 		}
@@ -907,8 +883,24 @@ func codexDesktopChatIn(src codexSource, pass *codexListPass) bool {
 		return ok && !t.origin().sub
 	}
 	o := readCodexOriginIn(src.path, pass)
-	return !o.exec && !o.sub && o.parent == "" &&
-		(o.persona || o.userChat || (o.desktop || o.sharedAppStamp()) && pass.appState(src.home).listed(src.thread))
+	if o.exec || o.sub || o.parent != "" {
+		return false
+	}
+	if o.persona || o.userChat {
+		return true
+	}
+	if (o.desktop || o.sharedAppStamp()) && pass.appState(src.home).listed(src.thread) {
+		return true
+	}
+	// An unarchived Codex Desktop thread in state_<n>.sqlite (history_mode=paginated, project_id=NULL) can still
+	// have its rollout on disk without thread_source and without an entry in thread-project-assignments or
+	// projectless-thread-ids. Corroborate it with the active state-DB row, just as the rollout-deleted branch does.
+	if o.desktop && o.source == "vscode" {
+		t, ok := codexAppThreads(src.home)[src.thread]
+		return ok && !t.origin().sub && !t.origin().exec && strings.TrimSpace(t.Source) == "vscode" &&
+			(t.Originator == "" || t.Originator == "Codex Desktop" || t.Originator == "codex_work_desktop")
+	}
+	return false
 }
 
 // loadedOwner is the App window that owns the thread, the App asked to open it when none does: it loads a thread it is
