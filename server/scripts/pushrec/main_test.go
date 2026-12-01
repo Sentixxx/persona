@@ -103,6 +103,49 @@ func TestRecordRefusesAnExistingRecordingBeforeConnecting(t *testing.T) {
 	}
 }
 
+func TestRecordRemovesEmptyFileOnFailedCaptureAndAllowsRetry(t *testing.T) {
+	wsURL := hub(t, []string{`{"a":1}`}, false)
+	dir := t.TempDir()
+	t.Setenv("PERSONA_HOME", dir)
+	t.Setenv("PERSONA_LISTEN", strings.TrimPrefix(wsURL, "ws://"))
+	cfgPath := filepath.Join(dir, "hub.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"token":"stale-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, "capture.jsonl")
+	err := record(200*time.Millisecond, path)
+	if err == nil || !strings.Contains(err.Error(), "refused the token (HTTP 401)") {
+		t.Fatalf("expected HTTP 401 error, got %v", err)
+	}
+	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("failed capture left empty file at %s (stat err = %v)", path, statErr)
+	}
+
+	if err := os.WriteFile(cfgPath, []byte(`{"token":"secret-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := record(200*time.Millisecond, path); err != nil {
+		t.Fatalf("retry on same path after fixing token failed: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(got), `"msg":{"a":1}`) {
+		t.Fatalf("recorded output = %q (%v)", got, err)
+	}
+
+	partialURL := hub(t, []string{`{"b":2}`}, true)
+	t.Setenv("PERSONA_LISTEN", strings.TrimPrefix(partialURL, "ws://"))
+	partialPath := filepath.Join(dir, "partial.jsonl")
+	err = record(5*time.Second, partialPath)
+	if err == nil || !strings.Contains(err.Error(), "has only that part") {
+		t.Fatalf("expected partial capture error, got %v", err)
+	}
+	partial, err := os.ReadFile(partialPath)
+	if err != nil || !strings.Contains(string(partial), `"msg":{"b":2}`) {
+		t.Fatalf("partial capture removed non-empty recording: %q (%v)", partial, err)
+	}
+}
+
 // hub serves a WebSocket that checks the token, sends msgs, then closes if hangUp or else waits for the client.
 func hub(t *testing.T, msgs []string, hangUp bool) string {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

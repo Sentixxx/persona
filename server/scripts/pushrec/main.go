@@ -119,12 +119,17 @@ func record(dur time.Duration, path string) error {
 	if cerr := out.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("write %s: %v", path, cerr)
 	}
+	if err != nil && n == 0 {
+		_ = os.Remove(path)
+	}
 	var cut *cutShort
 	switch {
-	case errors.As(err, &cut):
+	case errors.As(err, &cut) && n > 0:
 		fmt.Printf("recorded %d messages, %d KB\n", n, size/1024)
 		return fmt.Errorf("the hub closed the connection after %s of %s (%v): %s has only that part, record again to a new file for a full run",
 			time.Since(start).Round(time.Second), dur, cut.err, path)
+	case errors.As(err, &cut):
+		return fmt.Errorf("the hub closed the connection after %s of %s (%v)", time.Since(start).Round(time.Second), dur, cut.err)
 	case err != nil:
 		return err
 	}
