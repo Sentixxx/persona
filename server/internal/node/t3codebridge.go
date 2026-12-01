@@ -2,6 +2,8 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -36,6 +40,8 @@ import (
 //     ceiling (approval-required), which would refuse sends to threads in the default full-access mode.
 //   - A start with no first message opens a session that waits for one: that message starts the thread, which goes on
 //     under the same session id (t3codebridge_waiting.go).
+//   - A message with pictures goes through T3 Code's MCP attachment tools instead, sent with a full-access session the
+//     bridge signs in for that message and revokes after (t3codebridge_pictures.go).
 //
 //   - It reads what a live thread waits on, so a thread that asks shows as Needs you, and raises its questions as cards
 //     where T3 Code takes the bridge's answer (t3codebridge_questions.go).
@@ -541,13 +547,27 @@ func (b *t3codeBridge) listThreads(ctx context.Context) ([]t3codeThreadListed, e
 	return out, nil
 }
 
-// t3codeSessionID is the Persona session id of a T3 thread: "t3code-" and its id, "" when that is no valid id.
+// t3codeSessionID is the Persona session id of a T3 thread: "t3code-" and its id, "" when that is no valid id. A thread
+// T3 Code launches for an MCP caller, every `t3 thread start` among them, has the id "mcp:" and a UUID, and ":" is not
+// a session id's: each character a session id does not take becomes "_", and the first 8 hex digits of the id's
+// SHA-256 follow, so two thread ids never share a session id ("t3code-mcp_<uuid>-<hash>").
 func t3codeSessionID(threadID string) string {
 	id := strings.TrimSpace(threadID)
 	if id == "" {
 		return ""
 	}
 	sid := "t3code-" + id
+	if runtimeIDRe.MatchString(sid) {
+		return sid
+	}
+	safe := strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf && (r == '_' || r == '.' || r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return r
+		}
+		return '_'
+	}, id)
+	sum := sha256.Sum256([]byte(id))
+	sid = "t3code-" + safe + "-" + hex.EncodeToString(sum[:4])
 	if !runtimeIDRe.MatchString(sid) {
 		return ""
 	}

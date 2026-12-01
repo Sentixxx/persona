@@ -536,7 +536,9 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   (`t3 auth session issue --subject mcp-client`, labelled Persona, so it shows in T3 Code's settings), keeps the token in memory only and revokes
   the session when the bridge stops. A session T3 Code no longer takes ends the bridge, which issues a new one.
 - **Reading**: projects, threads and timelines through the server's `/mcp` endpoint (`t3_project_list`, `t3_thread_list`, `t3_thread_read`),
-  every 2 seconds. A thread is session `t3code-<thread id>`; its project's folder is its space. Messages, reasoning and tool calls are shown;
+  every 2 seconds. A thread is session `t3code-<thread id>`; its project's folder is its space. A thread T3 Code launched for an MCP caller,
+  every `t3 thread start` among them, has the id `mcp:<uuid>`: a character a session id does not take becomes `_`, and the first 8 hex
+  digits of the id's SHA-256 follow (`t3code-mcp_<uuid>-<hash>`), so two thread ids never share a session id. Messages, reasoning and tool calls are shown;
   checkpoints and other bookkeeping items are not. A call T3 Code records as a dynamic tool shows under its own tool's name with its input (an
   AskUserQuestion as the questions it asked), and a question as its text, options and, once answered, its answer, not as raw JSON.
 - **Waiting on the user**: a run that asks a question or wants an approval keeps running in T3 Code, and its thread's status says only
@@ -549,7 +551,7 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   them, a multi-select as a list, typed text where the question takes it). A question answered in T3 Code takes its card back; a card handed
   back to the computer leaves the question to T3 Code. In a thread above the ceiling, full access among them, the question is shown in the
   chat and answered in T3 Code.
-- **Writing**: a message is `t3 thread send` and a new thread `t3 thread start` (the message on standard input), which run with the machine
+- **Writing**: a message is `t3 thread send` and a new thread `t3 thread start` (the message on standard input; pictures below), which run with the machine
   owner's authority as T3 Code's own clients do. A session the bridge issues has T3 Code's narrowest mode ceiling (approval-required), which
   would refuse sending to threads in T3 Code's default full-access mode. A new thread goes to the T3 project whose folder is the deepest one holding
   the chosen directory, with that project's default model and mode; a directory outside every T3 project is refused.
@@ -560,11 +562,24 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   session's id, so the page that opened it, the messages after it and the list keep one session. A message sent while the
   first one is starting the thread waits for it, then goes to that thread. Closing a waiting session forgets it. The link
   lives in the bridge's memory: after the node or the bridge restarts, the thread is listed under its own `t3code-<thread id>`.
+- **Pictures**: `t3 thread send` and `t3 thread start` take text only, so a message with pictures goes through T3 Code's MCP tools for
+  outside clients (`node/t3codebridge_pictures.go`): each picture is announced with `t3_attachment_prepare_upload`, its bytes are POSTed to
+  the upload address on the server's own origin, and `t3_thread_send_attachments` sends the message with them to its thread, or
+  `t3_thread_launch` starts a thread with them as `t3 thread start` does (a start, or a waiting session's first message). Those tools refuse a
+  thread above the caller's mode ceiling, so each such message is sent with a session of its own at full access, as the t3 command line signs
+  in for each of its commands: the bridge registers an MCP client named `Persona pictures <id>` with T3 Code's sign-in for MCP clients
+  (`/oauth/mcp/register`), approves it at full access with a one-time pairing code from `t3 auth pairing create` (two minutes, the scopes a
+  full-access session holds), exchanges the approval's code for the token (`/oauth/mcp/token`, PKCE), and revokes the session once the
+  message is sent (`t3 auth session revoke`, found by its name in `t3 auth session list`). Uploads a refused send leaves are discarded. T3
+  Code takes PNG, JPEG, GIF and WebP pictures, at most 10 MB each and 8 in a message; a message with any other is refused whole
+  (`image_input_unsupported`), never sent without them. A start through the node still carries its pictures as saved files named in its
+  prompt, as for every runtime but Antigravity's. T3 Code's MCP timeline leaves a message's attachments out, so the session's history in
+  Persona shows the message's text and T3 Code shows its pictures.
 - **Interrupting and closing**: Stop is `t3_thread_interrupt`, which the session's ceiling allows only for threads at approval-required; a
   thread above it is refused with a line saying to stop it in T3 Code. Closing archives the thread.
 - **Not supported**: answering approvals (T3 Code's MCP tools cannot) and questions in threads above approval-required (both show as Needs
-  you and are answered in T3 Code), pictures (refused, never dropped), changing modes, choosing the model, worktrees, rewinding. Not yet
-  tested against a live T3 Code install; the tests run a synthetic MCP server and command line.
+  you and are answered in T3 Code), changing modes, choosing the model, worktrees, rewinding. The tests run a synthetic MCP server and
+  command line; starts and pictures were also checked against a throwaway T3 Code 0.1.11 server.
 
 ## tmux (approvals only)
 
