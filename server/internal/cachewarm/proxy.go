@@ -580,7 +580,18 @@ type responseTap struct {
 	p                   *Proxy
 	c                   *captured
 	valid, stream, done bool
+	scanned             int
 	buf                 []byte
+}
+
+type tapEvent struct {
+	Type    string     `json:"type"`
+	ID      string     `json:"id"`
+	Usage   cacheUsage `json:"usage"`
+	Message struct {
+		Usage cacheUsage `json:"usage"`
+		ID    string     `json:"id"`
+	} `json:"message"`
 }
 
 func (t *responseTap) Write(v []byte) (int, error) {
@@ -588,22 +599,15 @@ func (t *responseTap) Write(v []byte) (int, error) {
 	if !t.valid || t.done {
 		return n, nil
 	}
-	if len(t.buf)+n > 64<<10 {
-		t.done = true
-		t.buf = nil
-		return n, nil
-	}
-	t.buf = append(t.buf, v...)
-	var event struct {
-		Type    string     `json:"type"`
-		ID      string     `json:"id"`
-		Usage   cacheUsage `json:"usage"`
-		Message struct {
-			Usage cacheUsage `json:"usage"`
-			ID    string     `json:"id"`
-		} `json:"message"`
-	}
+	const maxTapBuf = 64 << 10
 	if !t.stream {
+		if len(t.buf)+n > maxTapBuf {
+			t.done = true
+			t.buf = nil
+			return n, nil
+		}
+		t.buf = append(t.buf, v...)
+		var event tapEvent
 		if json.Unmarshal(t.buf, &event) == nil && event.ID != "" && event.Usage.cached() {
 			t.p.candidate(event.ID, t.c)
 			t.done = true
@@ -611,6 +615,14 @@ func (t *responseTap) Write(v []byte) (int, error) {
 		}
 		return n, nil
 	}
+	rem := maxTapBuf - t.scanned
+	capped := n >= rem
+	chunk := v
+	if n > rem {
+		chunk = v[:rem]
+	}
+	t.scanned += len(chunk)
+	t.buf = append(t.buf, chunk...)
 	for {
 		i := bytes.IndexByte(t.buf, '\n')
 		if i < 0 {
@@ -621,12 +633,17 @@ func (t *responseTap) Write(v []byte) (int, error) {
 		if !bytes.HasPrefix(line, []byte("data:")) {
 			continue
 		}
+		var event tapEvent
 		if json.Unmarshal(bytes.TrimSpace(line[5:]), &event) == nil && event.Type == "message_start" && event.Message.ID != "" && event.Message.Usage.cached() {
 			t.p.candidate(event.Message.ID, t.c)
 			t.done = true
 			t.buf = nil
 			break
 		}
+	}
+	if !t.done && capped {
+		t.done = true
+		t.buf = nil
 	}
 	return n, nil
 }
