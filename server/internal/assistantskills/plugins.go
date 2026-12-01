@@ -337,7 +337,7 @@ func installPlugins(dir, plugins string, mine []string) error {
 	wantKeys := make(map[string]bool)
 	for _, n := range pluginNames(plugins) {
 		key := foldPathKey(n)
-		if containsFolded(mine, n) || (n != workGuideName && containsFolded(builtins, n)) {
+		if containsFolded(mine, n) || (!yieldsToExtension(n) && containsFolded(builtins, n)) {
 			continue
 		}
 		if wantKeys[key] {
@@ -367,7 +367,7 @@ func installPlugins(dir, plugins string, mine []string) error {
 			continue
 		}
 		key := foldPathKey(n)
-		if wantNames[n] || key == viewsGuideKey || (n != workGuideName && containsFolded(builtins, n)) {
+		if wantNames[n] || key == viewsGuideKey || (!yieldsToExtension(n) && containsFolded(builtins, n)) {
 			continue
 		}
 		at := filepath.Join(dir, n)

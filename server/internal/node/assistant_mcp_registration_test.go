@@ -99,7 +99,7 @@ func TestAssistantMCPRegistrationAtStart(t *testing.T) {
 					if want := compat.MCPAllowedToolNames([]string{"lark_agent_reply"}, legacy); !slices.Equal(allowed, want) {
 						t.Fatalf("guest allowed %v, want %v", allowed, want)
 					}
-				} else if !slices.Contains(allowed, "mcp__persona") || slices.Contains(allowed, "mcp__"+compat.MCPServer) != legacy || !slices.Contains(allowed, officeRule(n.assistantOfficeScript())) {
+				} else if !slices.Contains(allowed, "mcp__persona") || slices.Contains(allowed, "mcp__"+compat.MCPServer) != legacy || !slices.Contains(allowed, noAskRule(filepath.Join(n.assistantSkillsDir(), "persona-office", "scripts", "office.sh"))) {
 					t.Fatalf("allowed = %v, legacy = %v", allowed, legacy)
 				}
 				wantBuiltin := []string{"Bash", "Read", "Write", "Edit", "Monitor", "Skill", "Agent", "ListAgents", "SendMessage", "TaskStop", "WebFetch", "WebSearch", "ToolSearch"}

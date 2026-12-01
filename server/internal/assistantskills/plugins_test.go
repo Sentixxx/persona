@@ -106,19 +106,20 @@ func TestPluginSkillAfterTheUsersGoes(t *testing.T) {
 	}
 }
 
-// PluginIssues says what WritePlugin would change, without writing; WritePlugin repairs a plugin whose stamp is
-// current but whose files are not.
+// PluginIssues says what WritePlugin would change, without writing; WritePlugin repairs a current version whose stamp
+// is right but whose files are not.
 func TestPluginIssuesAndRepair(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "agent-plugin")
-	if got := PluginIssues(dir); len(got) != 1 || got[0] != "missing" {
+	root := filepath.Join(t.TempDir(), "agent-plugin")
+	if got := PluginIssues(root); len(got) != 1 || got[0] != "missing" {
 		t.Fatalf("no plugin: %v", got)
 	}
-	if err := WritePlugin(dir); err != nil {
+	if err := WritePlugin(root); err != nil {
 		t.Fatal(err)
 	}
-	if got := PluginIssues(dir); len(got) != 0 {
+	if got := PluginIssues(root); len(got) != 0 {
 		t.Fatalf("fresh plugin: %v", got)
 	}
+	dir, v := PluginPath(root), builtinVersion()
 	script := filepath.Join(dir, "skills", "persona-office", "scripts", "office.sh")
 	if err := os.Remove(script); err != nil {
 		t.Fatal(err)
@@ -126,14 +127,14 @@ func TestPluginIssuesAndRepair(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := PluginIssues(dir)
-	if len(got) != 2 || got[0] != "differs .claude-plugin/plugin.json" || got[1] != "missing skills/persona-office/scripts/office.sh" {
+	got := PluginIssues(root)
+	if len(got) != 2 || got[0] != "differs "+v+"/.claude-plugin/plugin.json" || got[1] != "missing "+v+"/skills/persona-office/scripts/office.sh" {
 		t.Fatalf("damaged plugin: %v", got)
 	}
-	if err := WritePlugin(dir); err != nil { // the stamp is still current: it used to be skipped
+	if err := WritePlugin(root); err != nil { // the stamp is still current: it used to be skipped
 		t.Fatal(err)
 	}
-	if got := PluginIssues(dir); len(got) != 0 {
+	if got := PluginIssues(root); len(got) != 0 {
 		t.Fatalf("after WritePlugin: %v", got)
 	}
 }

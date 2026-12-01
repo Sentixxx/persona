@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/nodeclient"
@@ -164,6 +165,39 @@ func TestDoctorStaleAndMissingFiles(t *testing.T) {
 		t.Errorf("items %v", c.Items)
 	}
 	wantStatus(t, rep, agentPluginGroup, DoctorWarn, "missing") // only the office skill is lost: not a failure
+}
+
+// A node upgrading from before #16265 has the skills plugin in agent-plugin itself: the doctor names that layout as
+// stale (the skills still load for the sessions that started on it), and --fix writes the current version beside it,
+// keeping the old one for those sessions.
+func TestDoctorKnowsTheUnversionedAgentPlugin(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.healthy(t)
+	root := filepath.Join(e.opts.Dir, agentPluginGroup)
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(root, "skills", "persona-office", "scripts", "office.sh")
+	writeFile(t, filepath.Join(root, ".claude-plugin", "plugin.json"), `{"name":"persona","version":"0123456789ab"}`)
+	writeFile(t, old, "#!/bin/sh\n")
+	writeFile(t, filepath.Join(root, ".persona-builtin"), "0123456789ab\n")
+	rep := RunDoctor(context.Background(), e.opts)
+	c := wantStatus(t, rep, agentPluginGroup, DoctorWarn, "stale")
+	if !slices.Equal(c.Items, []string{"unversioned"}) {
+		t.Errorf("items %v", c.Items)
+	}
+	e.opts.Fix = true
+	rep = RunDoctor(context.Background(), e.opts)
+	wantStatus(t, rep, agentPluginGroup, DoctorOK, "current")
+	if !slices.Contains(rep.Fixed, agentPluginGroup) {
+		t.Errorf("fixed %v", rep.Fixed)
+	}
+	if _, err := os.Stat(filepath.Join(assistantskills.PluginPath(root), "skills", "persona-office", "SKILL.md")); err != nil {
+		t.Fatalf("the current version: %v", err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("the unversioned plugin, still a running session's, went: %v", err)
+	}
 }
 
 func TestDoctorFixRewritesOnlyGeneratedFiles(t *testing.T) {

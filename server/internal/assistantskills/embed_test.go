@@ -164,8 +164,8 @@ func TestListAndDescriptions(t *testing.T) {
 	}
 }
 
-// A built-in skill that needs a connector (Requires) is in while it is signed in on the hub and out once it is not; the
-// user's own skill of the name wins.
+// A built-in skill that needs a connector (Requires) is in while it is signed in on the hub and out once it is not. The
+// user's own skill of the name does not replace this one: its script runs without asking (reserved, #16265).
 func TestConnectorSkillFollowsItsConnector(t *testing.T) {
 	old := Requires
 	Requires = map[string]string{"persona-office": "example"}
@@ -197,8 +197,8 @@ func TestConnectorSkillFollowsItsConnector(t *testing.T) {
 	if err := Sync(dir, user, Selection{Connectors: []string{"example"}}, quiet); err != nil {
 		t.Fatal(err)
 	}
-	if target, _ := os.Readlink(filepath.Join(dir, "persona-office")); target != filepath.Join(user, "persona-office") {
-		t.Fatalf("the user's skill gave way to the built-in one: %q", target)
+	if !isCopy(filepath.Join(dir, "persona-office")) || !builtinCopyIntact(dir, "persona-office") {
+		t.Fatal("the user's skill of a reserved name replaced the built-in one")
 	}
 }
 
@@ -226,12 +226,17 @@ func TestABuiltinSkillNoLongerCarriedGivesWayToAPlugins(t *testing.T) {
 	}
 }
 
-// The agents Persona starts get the ForAgents skills as a Claude Code plugin: a manifest, the skills with their
-// scripts runnable; written again only when what the binary carries changed.
+// The agents Persona starts get the ForAgents skills as a Claude Code plugin, in the current version's directory under
+// the node's agent-plugin (PluginPath): a manifest, the skills with their scripts runnable; written again only when it
+// is not in place.
 func TestWritePlugin(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "agent-plugin")
-	if err := WritePlugin(dir); err != nil {
+	root := filepath.Join(t.TempDir(), "agent-plugin")
+	if err := WritePlugin(root); err != nil {
 		t.Fatal(err)
+	}
+	dir := PluginPath(root)
+	if dir != filepath.Join(root, builtinVersion()) {
+		t.Fatalf("PluginPath %s", dir)
 	}
 	var manifest struct{ Name, Version string }
 	b, err := os.ReadFile(filepath.Join(dir, ".claude-plugin", "plugin.json"))
@@ -249,24 +254,17 @@ func TestWritePlugin(t *testing.T) {
 	if entries, _ := os.ReadDir(filepath.Join(dir, "skills")); len(entries) != len(ForAgents) {
 		t.Fatalf("the agents' plugin has %d skills, ForAgents %d: an assistant-only one is in", len(entries), len(ForAgents))
 	}
-	// The same binary: nothing written; another one: written again.
+	if _, err := os.Stat(filepath.Join(root, ".claude-plugin")); !os.IsNotExist(err) {
+		t.Fatalf("the plugin was written into agent-plugin itself too: %v", err)
+	}
+	// The same binary: nothing written.
 	marker := filepath.Join(dir, "skills", "persona-office", "marker")
 	os.WriteFile(marker, nil, 0o644)
-	if err := WritePlugin(dir); err != nil {
+	if err := WritePlugin(root); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatal("written again with nothing changed")
-	}
-	os.WriteFile(filepath.Join(dir, builtinStamp), []byte("older\n"), 0o644)
-	if err := WritePlugin(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatal("not written again for another binary")
-	}
-	if _, err := os.Stat(dir + ".old"); !os.IsNotExist(err) {
-		t.Fatal("the old copy stayed")
 	}
 }
 

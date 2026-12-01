@@ -8,13 +8,11 @@ package assistantskills
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,14 +32,14 @@ var builtin, _ = fs.Sub(embedded, "builtin")
 var Redistributable = map[string]string{
 	workGuideName:       "Persona’s own Assistant work management guide",
 	MachineOpsSkillName: "Persona's opt-in read-only machine diagnostics guide (docs/server/machines.md)",
-	"persona-office":    "Persona's own (personad office's skill, docs/assistant/office.md)",
+	officeSkillName:     "Persona's own (personad office's skill, docs/assistant/office.md)",
 	viewsGuideName:      "Persona's own rich-view construction guide (docs/assistant/assistant-views.md)",
 }
 
 // ForAgents are the built-in skills the agents Persona starts get too, as the plugin WritePlugin makes (the
 // assistant gets the selected built-ins in its directory). Only for the agents Persona starts: nothing goes into a
 // machine's own Claude or Codex skills, so sessions the user starts themselves are left as they are (#1300).
-var ForAgents = []string{"persona-office"}
+var ForAgents = []string{officeSkillName}
 
 // Requires are the built-in skills that need a connector of the hub signed in (its id): put in while it is, taken
 // out once it is not (the hub says which are with assistant.prepare). None now: Telegram's skill, the one that did,
@@ -55,13 +53,49 @@ type Selection struct {
 	MachineOps bool
 }
 
+// builtinRule is how one built-in skill shares its name with an extension's skill and the user's (#16265). A built-in
+// with no row takes the defaults: the user's skill of its name wins, an extension's skill of its name is not copied in.
+type builtinRule struct {
+	// selected, when set, makes the built-in opt-in: it goes in only while the Selection asks for it, and a directory
+	// or link already at its name is never replaced by a link to the user's skill (its copy has its own marker).
+	selected func(Selection) bool
+	// yields: while this machine keeps an extension's skill of the same name (PluginDir), the assistant gets that one
+	// and not the built-in (yieldsToExtension).
+	yields bool
+	// noAsk are the skill's scripts (slash paths inside it) that run without a card on the phone, at the exact path
+	// the node wrote them to and only while that copy is still the node's (NoAskScripts). Such a built-in keeps its
+	// name: a user's skill of that name is never linked over it, so it cannot inherit the rule (reserved).
+	noAsk []string
+}
+
+// officeSkillName is personad office's skill (docs/assistant/office.md).
+const officeSkillName = "persona-office"
+
+// builtinRules are the built-ins that do not take the defaults. Read through the predicates below, never by name.
+var builtinRules = map[string]builtinRule{
+	workGuideName:       {selected: func(s Selection) bool { return s.WorkGuide }, yields: true},
+	MachineOpsSkillName: {selected: func(s Selection) bool { return s.MachineOps }, yields: true},
+	officeSkillName:     {noAsk: []string{"scripts/office.sh"}},
+}
+
+// yieldsToExtension says whether the built-in skill name gives way to an extension's skill of exactly that name: the
+// built-in is not put in while one is kept here, and the extension's is copied in instead. Any other built-in name is
+// the built-in's alone, an extension's skill of that name (or of a case variant) is never copied in.
+func yieldsToExtension(name string) bool { return builtinRules[name].yields }
+
+// optIn says whether the built-in skill name goes in only when the Selection asks for it.
+func optIn(name string) bool { return builtinRules[name].selected != nil }
+
+// reserved says whether the user's skill of the name is kept from replacing the built-in (it has no-ask scripts).
+func reserved(name string) bool { return len(builtinRules[name].noAsk) > 0 }
+
 // wanted says whether the built-in skill name goes in with the connectors signed in.
 func (s Selection) wanted(name string) bool {
-	if name == workGuideName {
-		return s.WorkGuide && !slices.Contains(pluginNames(PluginDir()), name)
+	if yieldsToExtension(name) && slices.Contains(pluginNames(PluginDir()), name) {
+		return false
 	}
-	if name == MachineOpsSkillName {
-		return s.MachineOps && !slices.Contains(pluginNames(PluginDir()), name)
+	if rule := builtinRules[name]; rule.selected != nil {
+		return rule.selected(s)
 	}
 	need, ok := Requires[name]
 	return !ok || slices.Contains(s.Connectors, need)
@@ -146,13 +180,22 @@ func Sync(dir, user string, selection Selection, logf func(string, ...any)) erro
 	for _, name := range mine {
 		target := filepath.Join(user, name)
 		at := filepath.Join(dir, name)
+		if reserved(name) {
+			// Its scripts run without asking at this path (NoAskScripts): the user's skill of the name would take the
+			// rule over with it (#16265). The built-in copy stays (installBuiltins); theirs is not linked in.
+			if cur, err := os.Readlink(at); err == nil && cur == target {
+				_ = os.Remove(at) // linked by an older personad while the built-in was not wanted
+			}
+			logf("assistant skills: %s is Persona's built-in skill; %s is not linked over it", name, target)
+			continue
+		}
 		if cur, err := os.Readlink(at); err == nil {
-			if cur == target || name == workGuideName || name == MachineOpsSkillName {
+			if cur == target || optIn(name) {
 				continue
 			}
 			_ = os.Remove(at)
 		} else if st, err := os.Lstat(at); err == nil && st.IsDir() {
-			if name == workGuideName || name == MachineOpsSkillName || (name == viewsGuideName && !ownsViewsGuide(dir)) || !slices.Contains(builtinNames(), name) {
+			if optIn(name) || (name == viewsGuideName && !ownsViewsGuide(dir)) || !slices.Contains(builtinNames(), name) {
 				logf("assistant skills: %s is a directory of its own in %s; %s is not linked over it", name, dir, target)
 				continue
 			}
@@ -184,7 +227,7 @@ func migrate(dir, user string, logf func(string, ...any)) {
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || strings.HasPrefix(name, ".") || (name != workGuideName && name != MachineOpsSkillName && slices.Contains(builtinNames(), name)) {
+		if !e.IsDir() || strings.HasPrefix(name, ".") || (!optIn(name) && slices.Contains(builtinNames(), name)) {
 			continue // a link (the user's), a stamp, or what installBuiltins puts in
 		}
 		if _, err := os.Stat(filepath.Join(dir, name, pluginStamp)); err == nil {
@@ -397,7 +440,7 @@ func installBuiltins(dir string, mine []string, selection Selection) error {
 				return err
 			}
 		}
-		if !slices.Contains(mine, n) && selection.wanted(n) {
+		if (!slices.Contains(mine, n) || reserved(n)) && selection.wanted(n) {
 			names = append(names, n)
 		}
 	}
@@ -413,7 +456,9 @@ func installBuiltins(dir string, mine []string, selection Selection) error {
 		}
 		opsOK := !slices.Contains(names, MachineOpsSkillName) || (ownsManagedMachineOps(dir) && filePresent(filepath.Join(dir, MachineOpsSkillName, "SKILL.md")))
 		viewsOK := !slices.Contains(names, viewsGuideName) || viewsGuideInstalled(dir)
-		if workOK && opsOK && viewsOK {
+		// A no-ask built-in is written again when its copy is no longer the node's (a link, an edited script).
+		grantsOK := !slices.ContainsFunc(names, func(n string) bool { return reserved(n) && !(wroteBuiltin(dir, n) && builtinCopyIntact(dir, n)) })
+		if workOK && opsOK && viewsOK && grantsOK {
 			return nil
 		}
 	}
@@ -492,7 +537,7 @@ func installBuiltins(dir string, mine []string, selection Selection) error {
 			return err
 		}
 	}
-	return os.WriteFile(stamp, []byte(want+"\n"), 0o644)
+	return writeFileAtomic(stamp, []byte(want+"\n"), 0o644) // replaces a link there instead of writing through it
 }
 
 // copyBuiltin writes the built-in skill name into dir, its scripts (*.sh) runnable.
@@ -517,88 +562,11 @@ func copyBuiltin(name, dir string) error {
 	})
 }
 
-// pluginManifest is the plugin's .claude-plugin/plugin.json.
-const pluginManifest = `{
-  "name": "persona",
-  "description": "Persona's skills for the agents it starts (docs/assistant/office.md)",
-  "version": "%s"
-}
-`
-
-// PluginIssues says what differs between dir and the plugin WritePlugin would make there, as slash-separated paths
-// under dir ("missing", alone, when dir is not there): nil when it is current. It reads, never writes.
-func PluginIssues(dir string) []string {
-	if _, err := os.Stat(dir); err != nil {
-		return []string{"missing"}
-	}
-	want := builtinVersion()
-	expected := map[string][]byte{
-		builtinStamp:                 []byte(want + "\n"),
-		".claude-plugin/plugin.json": []byte(fmt.Sprintf(pluginManifest, want)),
-	}
-	for _, name := range ForAgents {
-		_ = fs.WalkDir(builtin, name, func(p string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() {
-				b, _ := fs.ReadFile(builtin, p)
-				expected["skills/"+p] = b
-			}
-			return err
-		})
-	}
-	var issues []string
-	for rel, b := range expected {
-		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
-		switch {
-		case err != nil:
-			issues = append(issues, "missing "+rel)
-		case !bytes.Equal(got, b):
-			issues = append(issues, "differs "+rel)
-		}
-	}
-	slices.Sort(issues)
-	return issues
-}
-
-// WritePlugin makes dir the Claude Code plugin the agents Persona starts load (claude --plugin-dir dir): the
-// ForAgents built-in skills under skills/. Written again only when what this binary carries changed (the stamp), and
-// swapped in whole, so a session reading it never sees half of one.
-func WritePlugin(dir string) error {
-	want := builtinVersion()
-	if len(PluginIssues(dir)) == 0 {
-		return nil
-	}
-	tmp := dir + ".new"
-	_ = os.RemoveAll(tmp)
-	if err := os.MkdirAll(filepath.Join(tmp, ".claude-plugin"), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(tmp, ".claude-plugin", "plugin.json"), []byte(fmt.Sprintf(pluginManifest, want)), 0o644); err != nil {
-		return err
-	}
-	for _, name := range ForAgents {
-		if err := copyBuiltin(name, filepath.Join(tmp, "skills", name)); err != nil {
-			return err
-		}
-	}
-	if err := os.WriteFile(filepath.Join(tmp, builtinStamp), []byte(want+"\n"), 0o644); err != nil {
-		return err
-	}
-	old := dir + ".old"
-	_ = os.RemoveAll(old)
-	if err := os.Rename(dir, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.Rename(tmp, dir); err != nil {
-		return err
-	}
-	return os.RemoveAll(old)
-}
-
 // List is the skills the assistant gets on this machine: the user's, then the built-in ones they have none of whose
 // connector, if they need one, is signed in.
 func List(user string, selection Selection) []Skill {
 	out := []Skill{}
-	mine := userNames(user)
+	mine := slices.DeleteFunc(userNames(user), reserved) // Sync does not link those in
 	for _, n := range mine {
 		b, _ := os.ReadFile(filepath.Join(user, n, "SKILL.md"))
 		out = append(out, Skill{Name: n, Description: description(string(b)), Source: "user"})
@@ -610,7 +578,7 @@ func List(user string, selection Selection) []Skill {
 		}
 	}
 	for _, n := range pluginNames(PluginDir()) {
-		if !slices.Contains(mine, n) && (n == workGuideName || n == MachineOpsSkillName || !slices.Contains(builtinNames(), n)) {
+		if !slices.Contains(mine, n) && (yieldsToExtension(n) || !slices.Contains(builtinNames(), n)) {
 			b, _ := os.ReadFile(filepath.Join(PluginDir(), n, "SKILL.md"))
 			out = append(out, Skill{Name: n, Description: description(string(b)), Source: "plugin"})
 		}

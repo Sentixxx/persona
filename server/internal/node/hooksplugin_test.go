@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -273,7 +274,7 @@ func TestHerdrStartManagedWithHooksPlugin(t *testing.T) {
 		" --mcp-config "+shellQuote(filepath.Join(dir, "mcp.json"))+
 		" --allowedTools "+shellQuote(pluginToolsRule(dir))+
 		" --model m"+
-		" --plugin-dir "+shellQuote(filepath.Join(dir, "agent-plugin"))+
+		" --plugin-dir "+shellQuote(assistantskills.PluginPath(filepath.Join(dir, "agent-plugin")))+
 		" --plugin-dir "+shellQuote(filepath.Join(dir, "claude-hooks"))+
 		" --plugin-dir "+shellQuote(filepath.Join(dir, "claude-live-replies")), shellQuote)
 	if typed := f.trace("pane.send_input"); !slices.Contains(typed, call("pane.send_input", map[string]any{"pane_id": "w1:p2", "keys": []string{"Enter"}, "text": want})) {

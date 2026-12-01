@@ -19,17 +19,20 @@ The skill's own `office.sh` finds the local personad (first `PERSONA_BIN`, then 
 Who gets it (decided by the user 2026-11-04): **only the assistant and Agents started by Persona**. It is not written into the machine's user-level Claude / Codex skills directories, so sessions the user opens themselves are unaffected.
 
 - Assistant: installed into its directory like the other built-in skills (`assistantskills.Sync`: `.claude/skills`, `.agents/skills`; the Codex assistant via extraRoots).
-- Claude Agents started by Persona: when node starts, it writes the skills as a plugin (`<node dir>/agent-plugin`, `assistantskills.WritePlugin`; `ForAgents` lists the ones for Agents),
-  and the launch command adds `--plugin-dir`. Like `--mcp-config` and Persona's hooks plugin, it applies only to that one session. Inside the session it is called `persona:persona-office`.
+- Claude Agents started by Persona: when node starts, it writes the skills as a plugin (`<node dir>/agent-plugin/<version>`, `assistantskills.WritePlugin`; `ForAgents` lists the ones for Agents),
+  and the launch command adds `--plugin-dir` with that version's directory. Like `--mcp-config` and Persona's hooks plugin, it applies only to that one session. Inside the session it is called `persona:persona-office`.
   - Added only for Claude Code 2.1 and later (`pluginMinVersion`): older versions reject unknown flags and the whole launch fails. If the version cannot be queried, it is not added either and the launch proceeds as before.
   - The version is queried once on every hello; at launch it is queried again only if more than 10 minutes have passed (each query starts a login shell).
+  - Versioned since #16265: `<version>` is the hash of the built-in skills. A version directory is written once and never changed in place, so a running session keeps the skills and the script path it started with while a newer node writes the next version beside it; new starts and resumes take the current one. The current and the previous version are kept (`.persona-plugin-versions` lists them); older ones, and the unversioned plugin older nodes wrote into `agent-plugin` itself, are removed best-effort. `personad node doctor` reports that old layout as stale (`unversioned`) until the node restarts or `--fix` runs.
 - Codex Agents started by Persona: not included yet. We have not found a way to add a skills directory per session for Codex without writing `CODEX_HOME/skills`.
 
 ### No approval every time
 
 The generate command does not pop an approval card on the user's phone: when Persona starts claude, it allows this one command with `--allowedTools`, matching only the absolute path and valid only for that session.
-- Agents started by Persona: `Bash(sh <node dir>/agent-plugin/skills/persona-office/scripts/office.sh *)`, added together with the `--plugin-dir` that loads the plugin (Claude Code 2.1 and later).
+- Agents started by Persona: `Bash(sh <node dir>/agent-plugin/<version>/skills/persona-office/scripts/office.sh *)`, added together with the `--plugin-dir` that loads the plugin (Claude Code 2.1 and later).
 - Assistant: the same rule for `.claude/skills/persona-office/scripts/office.sh` in its directory, appended after its existing `--allowedTools mcp__persona`.
+- Which scripts get the rule is one table in `assistantskills` (`builtinRules`, the `noAsk` field; `office.sh` is the only one). The node issues a rule only for its own intact copy (`assistantskills.NoAskScripts`): the skill and the script are a real directory and file, reached through no link, with the bytes this binary carries, in a directory whose stamp says the node wrote it. Otherwise the command asks like any other; the next sync puts the node's copy back.
+- The name is reserved (#16265): a skill called `persona-office` in the user's space (`~/.persona/skills`, imported ZIPs included) is not linked over the built-in copy, so it cannot inherit the rule. Before, it was, in Inbox conversations too. The node logs that it was skipped.
 - Not written into any settings file. Sessions the user opens themselves are unaffected, and the launcher's own `--settings` still applies (since #1462 Persona only passes `--settings` to managed launchers).
 
 Why it works this way (tried on real claude on 2026-11-04):

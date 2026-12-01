@@ -175,5 +175,7 @@ func writeGeneratedConfig(dir, bin string) error {
 	if err := ensureOpGuard(dir); err != nil {
 		return err
 	}
-	return assistantskills.WritePlugin(filepath.Join(dir, agentPluginGroup)) // the skills the agents Persona starts load (agentplugin.go)
+	// The skills the agents Persona starts load, by version (agentplugin.go): the current one is written beside the
+	// previous, which sessions started before keep using.
+	return assistantskills.WritePlugin(filepath.Join(dir, agentPluginGroup))
 }
