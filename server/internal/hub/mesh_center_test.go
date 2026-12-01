@@ -1172,3 +1172,105 @@ func TestCenterMemberPairingViaAndTokenExchange(t *testing.T) {
 		t.Fatalf("offline member remained in pair_url: %q", offCode.PairURL)
 	}
 }
+
+// Replaying an already-redeemed temporary pairing token (jp_) within its grace window through a mesh member
+// reaches RedeemPairToken on the center and returns 401. The member counts that public failure once in
+// memberForward; the center must not count the forwarded failure again, while direct public failures at
+// the center still count normally and remain rate-limited.
+func TestCenterMemberPairTokenFailureNotDoubleCounted(t *testing.T) {
+	center := startTestHub(t, hubB, "Office", nil, nil)
+	member := startTestHub(t, hubA, "Cloud", []MachineConfig{{ID: "lap", Name: "Laptop", Kind: kindLink}}, nil)
+	joinHubs(t, member, center)
+	member.waitCenter(t, hubB)
+	center.waitCenter(t, hubB)
+	member.waitReachable(t, hubB)
+
+	// Issue an app pairing token on center and redeem it once through member so it enters its grace window.
+	st, body := center.do(t, http.MethodPost, "/api/v1/auth/pair-codes", center.h.cfg.Token, "")
+	if st != http.StatusOK {
+		t.Fatalf("center pair-codes: %d %s", st, body)
+	}
+	var code pairCode
+	if err := json.Unmarshal(body, &code); err != nil {
+		t.Fatal(err)
+	}
+	if exSt, exBody := member.do(t, http.MethodPost, "/api/v1/auth/tokens", code.Token, `{"name":"Phone","kind":"phone"}`); exSt != http.StatusOK {
+		t.Fatalf("initial exchange through member: %d %s", exSt, exBody)
+	}
+	pt, err := center.store.PairTokenByHash(context.Background(), hashToken(code.Token))
+	if err != nil || pt == nil || pt.UsedAt == nil || !time.Now().Before(pairExpires(pt)) {
+		t.Fatalf("expected redeemed pair token within grace window: %+v %v", pt, err)
+	}
+
+	bucketOf := func(h *Hub, key string) (authBucket, bool, int) {
+		h.devtok.failures.mu.Lock()
+		defer h.devtok.failures.mu.Unlock()
+		b, ok := h.devtok.failures.buckets[key]
+		return b, ok, len(h.devtok.failures.buckets)
+	}
+
+	// 1. One public IPv4 replay forwarded via member: counted once at member, center bucket stays empty.
+	const ipv4Key = "198.51.100.42"
+	w := securityRequest(member.srv.Config.Handler, http.MethodPost, "/api/v1/auth/tokens", code.Token, `{"name":"Replay","kind":"phone"}`, ipv4Key+":54321", true)
+	requireCode(t, w, http.StatusUnauthorized, "")
+	if mb, ok, _ := bucketOf(member.h, ipv4Key); !ok || mb.failures != 1 {
+		t.Fatalf("member ipv4 bucket = %+v (exists=%v), want failures=1", mb, ok)
+	}
+	if cb, ok, n := bucketOf(center.h, ipv4Key); ok || n != 0 {
+		t.Fatalf("center ipv4 bucket = %+v (exists=%v, total=%d), want empty", cb, ok, n)
+	}
+
+	// 2. One public IPv6 replay forwarded via member: counted once under /64 at member, center bucket stays empty.
+	const ipv6Key = "2001:db8:abcd::/64"
+	w = securityRequest(member.srv.Config.Handler, http.MethodPost, "/api/v1/auth/tokens", code.Token, `{"name":"Replay6","kind":"phone"}`, "[2001:db8:abcd::1]:54321", true)
+	requireCode(t, w, http.StatusUnauthorized, "")
+	if mb, ok, _ := bucketOf(member.h, ipv6Key); !ok || mb.failures != 1 {
+		t.Fatalf("member ipv6 bucket = %+v (exists=%v), want failures=1", mb, ok)
+	}
+	if cb, ok, n := bucketOf(center.h, ipv6Key); ok || n != 0 {
+		t.Fatalf("center ipv6 bucket = %+v (exists=%v, total=%d), want empty", cb, ok, n)
+	}
+
+	// 3. Direct public replay to center from the same IPv4 source counts once on center (not twice) and preserves rate limiting.
+	w = securityRequest(center.srv.Config.Handler, http.MethodPost, "/api/v1/auth/tokens", code.Token, `{"name":"Direct","kind":"phone"}`, ipv4Key+":54322", true)
+	requireCode(t, w, http.StatusUnauthorized, "")
+	if cb, ok, _ := bucketOf(center.h, ipv4Key); !ok || cb.failures != 1 {
+		t.Fatalf("center ipv4 bucket after 1 direct failure = %+v (exists=%v), want failures=1", cb, ok)
+	}
+	if mb, ok, _ := bucketOf(member.h, ipv4Key); !ok || mb.failures != 1 {
+		t.Fatalf("member ipv4 bucket changed after direct center failure = %+v (exists=%v), want failures=1", mb, ok)
+	}
+
+	limit := center.h.cfg.Security.failures()
+	for i := 1; i < limit; i++ {
+		w = securityRequest(center.srv.Config.Handler, http.MethodPost, "/api/v1/auth/tokens", code.Token, `{"name":"Direct","kind":"phone"}`, ipv4Key+":54323", true)
+		requireCode(t, w, http.StatusUnauthorized, "")
+	}
+	if cb, ok, _ := bucketOf(center.h, ipv4Key); !ok || cb.failures != limit || !cb.blocked {
+		t.Fatalf("center ipv4 bucket at limit = %+v (exists=%v), want failures=%d blocked=true", cb, ok, limit)
+	}
+	w = securityRequest(center.srv.Config.Handler, http.MethodPost, "/api/v1/auth/tokens", code.Token, `{"name":"Blocked","kind":"phone"}`, ipv4Key+":54324", true)
+	requireCode(t, w, http.StatusTooManyRequests, "rate_limited")
+
+	// 4. Member's own link-computer pairing token is served locally (not forwarded), so a public replay counts once on member.
+	linkSt, linkBody := member.do(t, http.MethodPost, "/api/v1/auth/pair-codes", member.h.cfg.Token, `{"machine":"lap"}`)
+	if linkSt != http.StatusOK {
+		t.Fatalf("member link pair-code: %d %s", linkSt, linkBody)
+	}
+	var linkCode pairCode
+	if err := json.Unmarshal(linkBody, &linkCode); err != nil {
+		t.Fatal(err)
+	}
+	if exSt, exBody := member.do(t, http.MethodPost, "/api/v1/auth/tokens", linkCode.Token, `{"kind":"link","machine":"lap"}`); exSt != http.StatusOK {
+		t.Fatalf("member link exchange: %d %s", exSt, exBody)
+	}
+	const linkIPv4Key = "198.51.100.99"
+	w = securityRequest(member.srv.Config.Handler, http.MethodPost, "/api/v1/auth/tokens", linkCode.Token, `{"kind":"link","machine":"lap"}`, linkIPv4Key+":54321", true)
+	requireCode(t, w, http.StatusUnauthorized, "")
+	if mb, ok, _ := bucketOf(member.h, linkIPv4Key); !ok || mb.failures != 1 {
+		t.Fatalf("member local link-pair bucket = %+v (exists=%v), want failures=1", mb, ok)
+	}
+	if cb, ok, _ := bucketOf(center.h, linkIPv4Key); ok {
+		t.Fatalf("center unexpectedly counted member-local link-pair failure: %+v", cb)
+	}
+}

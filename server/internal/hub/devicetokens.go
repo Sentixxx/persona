@@ -489,7 +489,8 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 			ok, err = h.store.RedeemPairToken(r.Context(), p.PairHash, dt, hashToken(tok))
 			if err == nil && !ok {
 				failures := 0
-				if h.sourceOf(r) == sourcePublic {
+				// A member that forwarded the request already counts the 401 against the source (peer_http.go memberForward).
+				if _, fwd := forwardedOf(r); !fwd && h.sourceOf(r) == sourcePublic {
 					failures = h.devtok.failures.fail(authSourceKey(r), time.Now(), h.cfg.Security)
 				}
 				h.securityError(w, r, http.StatusUnauthorized, "", failures)
