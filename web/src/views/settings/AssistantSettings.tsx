@@ -1,21 +1,18 @@
-// Settings › Assistant (docs/assistant/assistant.md "Profile and avatar", the iOS app's AssistantProfileView / AssistantNotesView /
-// AssistantMemoryView, Android's assistant settings): what Persona does on its own (a line into "Scheduled tasks"), what it knows about you
-// ("About me" = `notes`, saved on "Save" or when leaving; "Memory" = the memories you can read, edit or delete), and where
-// it runs (read-only here). Its model is Settings › Models › Main chat, not here (#1291).
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+// Settings › Assistant: tiered assistant profile aligned with Execution Pools & unified Session-Tree projects.
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { BASE } from "../../lib/base";
 import { integrationHref, integrationScope } from "./integrations-route";
 import { SUPERVISE_PURPOSE } from "../../lib/background-supervisor";
 import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
-import type { ModelConfigurationBody } from "../../lib/model-config";
-import { applyAssistantDictationConfig, type DictationMode } from "../../lib/dictation-config";
-import type { HubExtension } from "../../lib/extensions";
-import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
+import { executionCatalog, type ExecutionCatalog } from "../../lib/execution";
+import { executionPools, type ExecutionPoolCandidate, type ExecutionPoolView } from "../../lib/execution-pools";
+import type { ModelConfigurationBody, ModelProvider, ModelPurpose } from "../../lib/model-config";
+import { modelPatch, saveModelPurpose } from "../../lib/model-config-execution";
+import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { mainRuntimeDetails, type MainExecution } from "../../lib/main-runtime";
 import { PERMISSION_MODES } from "../../lib/session-actions";
-import { ASSISTANT_PAGES_FEATURE } from "../../lib/extension-ui";
 import { ConfigurationManager } from "./ConfigurationManager";
 import { AgentAutoNaming, supportsAgentAutoNaming, type AgentAutoNamingState } from "./AgentAutoNaming";
 import { aboutMeSaves } from "./about-me-saves";
@@ -33,208 +30,348 @@ import { textareaClass } from "../assistant/parts";
 import { MemoryDialog, MemoryRow } from "./AssistantMemory";
 import { PersonaAvatar, usePersona } from "../assistant/Persona";
 import { TaskTrust } from "./TaskTrust";
-import { DirectionNotes, directionNotesDeps } from "./DirectionNotes";
 import { CacheKeepaliveSettings, type CacheKeepaliveState } from "./CacheKeepaliveSettings";
+import { TriageSettings } from "./TriageSettings";
 import { PageBoundary } from "../PageBoundary";
 
-function AssistantModelPoolBindings({ manager, showSupervise }: { manager?: string; showSupervise: boolean }) {
-  const [config, setConfig] = useState<ModelConfigurationBody | null>(null);
+const StandingAuthorizations = lazyPage(() => import("./StandingAuthorizations").then((m) => m.StandingAuthorizations));
+const OutboundMessages = lazyPage(() => import("./OutboundMessages").then((m) => m.OutboundMessages));
+const WorkspaceNaming = lazyPage(() => import("../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
 
-  useEffect(() => {
-    let dead = false;
-    api<ModelConfigurationBody>("/model-config", manager ? { headers: { [MANAGER_HEADER]: manager } } : undefined)
-      .then((res) => !dead && setConfig(res))
-      .catch(() => !dead && setConfig(null));
-    return () => {
-      dead = true;
-    };
+// ── Execution Pool Binding Helpers ────────────────────────────────────────
+
+interface PoolSlotSpec {
+  key: "chat" | "supervise" | "agent" | "triage";
+  label: string;
+  hint: string;
+  purposeIds: readonly string[];
+  allowApiPools: boolean;
+}
+
+const POOL_SLOTS: readonly PoolSlotSpec[] = [
+  { key: "chat", label: "主对话", hint: "与助理日常对话及主会话执行", purposeIds: ["assistant.main", "assistant"], allowApiPools: false },
+  { key: "supervise", label: "后台督办", hint: "自动巡检任务进度与交付验收", purposeIds: [SUPERVISE_PURPOSE, "kb"], allowApiPools: true },
+  { key: "agent", label: "默认 Agent", hint: "派发编码或研发 Agent 时的默认模型", purposeIds: ["agent.new"], allowApiPools: false },
+  { key: "triage", label: "收件箱与飞书分拣", hint: "飞书消息、收件箱分类与轻量代理", purposeIds: ["inbox.triage", "agent.delegate", "lark.agent"], allowApiPools: true },
+];
+
+function poolCandidates(pool: ExecutionPoolView): ExecutionPoolCandidate[] {
+  if (pool.candidates?.length) return pool.candidates;
+  if (pool.spec || pool.launcher) return [{ spec: pool.spec, launcher: pool.launcher }];
+  return [];
+}
+
+function isNativeChannelId(ch?: string): boolean {
+  return Boolean(ch && ch.startsWith("native."));
+}
+
+function nativeRuntimeName(ch?: string): string {
+  return ch && ch.startsWith("native.") ? ch.slice("native.".length) : "";
+}
+
+function resolvePoolTarget(
+  pool: ExecutionPoolView,
+  purpose: ModelPurpose,
+  providers: readonly ModelProvider[],
+  execCatalog: ExecutionCatalog | null,
+): { providerId: string; model: string; effort: string; permissionMode: string } | null {
+  const first = poolCandidates(pool)[0];
+  if (!first) return null;
+  const ch = first.spec?.channel || "";
+  const rt = first.spec?.runtime || nativeRuntimeName(ch) || first.launcher || "";
+  const model = first.spec?.model || "";
+  const effort = first.spec?.effort || "";
+  const permissionMode = first.permission_mode || "";
+
+  if (isNativeChannelId(ch) || (!ch && rt)) {
+    const launcherId = `launcher.${rt || "claude"}`;
+    const matched = providers.find((p) => p.id === launcherId) ?? providers.find((p) => p.agent === rt);
+    if (matched) return { providerId: matched.id, model, effort, permissionMode };
+  }
+  if (ch) {
+    const alias = execCatalog?.aliases?.find(
+      (a) => a.spec.channel === ch && (!rt || !a.spec.runtime || a.spec.runtime === rt),
+    );
+    if (alias) {
+      const byAlias = providers.find(
+        (p) => p.id === `launcher.${alias.launcher}` || p.id === alias.launcher || p.name === alias.launcher,
+      );
+      if (byAlias) return { providerId: byAlias.id, model, effort, permissionMode };
+    }
+    const wantKind = purpose.kind === "api" ? "api" : "launcher";
+    const byName =
+      providers.find((p) => p.kind === wantKind && (p.id === ch || p.id.endsWith(`.${ch}`) || p.id.includes(ch) || p.name === ch)) ??
+      providers.find((p) => p.id === ch || p.id.endsWith(`.${ch}`) || p.name === ch);
+    if (byName) return { providerId: byName.id, model, effort, permissionMode };
+  }
+  if (first.launcher) {
+    const byLauncher = providers.find((p) => p.id === `launcher.${first.launcher}` || p.id === first.launcher);
+    if (byLauncher) return { providerId: byLauncher.id, model, effort, permissionMode };
+  }
+  return null;
+}
+
+function matchPoolForPurpose(
+  purpose: ModelPurpose | undefined,
+  pools: readonly ExecutionPoolView[],
+  providers: readonly ModelProvider[],
+  execCatalog: ExecutionCatalog | null,
+): ExecutionPoolView | null {
+  if (!purpose) return null;
+  const effProvider = purpose.override?.provider || purpose.effective?.provider || "";
+  const effModel = purpose.override?.model || purpose.effective?.model || "";
+  if (!effProvider && !effModel) return null;
+  for (const pool of pools) {
+    const target = resolvePoolTarget(pool, purpose, providers, execCatalog);
+    if (!target) continue;
+    if (target.providerId === effProvider && (!target.model || !effModel || target.model === effModel)) {
+      return pool;
+    }
+  }
+  return null;
+}
+
+function formatReadableBinding(
+  purpose: ModelPurpose | undefined,
+  matchedPool: ExecutionPoolView | null,
+  providers: readonly ModelProvider[],
+): string {
+  if (!purpose) return "未绑定（跟随默认）";
+  const model = purpose.override?.model || purpose.effective?.model || "";
+  if (matchedPool) {
+    const poolModel = model || poolCandidates(matchedPool)[0]?.spec?.model || "";
+    return [matchedPool.name || matchedPool.id, poolModel].filter(Boolean).join(" · ");
+  }
+  const rawProvider = purpose.override?.provider || purpose.effective?.provider || "";
+  if (!rawProvider || rawProvider.startsWith("legacy.")) {
+    return model || "跟随默认";
+  }
+  const providerObj = providers.find((p) => p.id === rawProvider);
+  const label = providerObj?.name || rawProvider.replace(/^launcher\./, "");
+  return [label, model].filter(Boolean).join(" · ");
+}
+
+function AssistantModelPoolBindings({ manager }: { manager?: string }) {
+  const [config, setConfig] = useState<ModelConfigurationBody | null>(null);
+  const [pools, setPools] = useState<ExecutionPoolView[]>([]);
+  const [execCatalog, setExecCatalog] = useState<ExecutionCatalog | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [cfg, poolRes, cat] = await Promise.all([
+        api<ModelConfigurationBody>("/model-config", manager ? { headers: { [MANAGER_HEADER]: manager } } : undefined).catch(() => null),
+        executionPools().catch(() => null),
+        executionCatalog().catch(() => null),
+      ]);
+      setConfig(cfg);
+      setPools(poolRes?.pools ?? []);
+      setExecCatalog(cat);
+    } finally {
+      setLoading(false);
+    }
   }, [manager]);
 
-  const summaryFor = (ids: readonly string[]) => {
-    const p = ids
-      .map((id) => config?.purposes?.find((x) => x.id === id))
-      .find((x) => x?.effective?.provider || x?.effective?.model);
-    if (!p) return "未绑定（使用默认）";
-    return [p.effective?.provider, p.effective?.model].filter(Boolean).join(" · ");
-  };
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
 
-  const rows = [
-    { key: "main", label: t("settings-assistantsettings.main_chat_model"), value: summaryFor(["assistant.main", "assistant"]) },
-    ...(showSupervise
-      ? [{ key: "supervise", label: t("settings-assistantsettings.background_supervisor_model"), value: summaryFor([SUPERVISE_PURPOSE]) }]
-      : []),
-    { key: "agent", label: t("settings-assistantsettings.task_models"), value: summaryFor(["agent.new"]) },
-    { key: "triage", label: "收件箱与飞书分拣模型", value: summaryFor(["inbox.triage", "agent.delegate", "lark.agent"]) },
-  ];
+  const providers = config?.providers ?? [];
+  const purposes = config?.purposes ?? [];
+
+  const findPrimaryPurpose = (slot: PoolSlotSpec) =>
+    slot.purposeIds.map((id) => purposes.find((p) => p.id === id)).find(Boolean);
+
+  const handleBind = async (slot: PoolSlotSpec, value: string) => {
+    const primary = findPrimaryPurpose(slot);
+    if (!primary) {
+      toast("当前后端未暴露该用途的模型配置", "error");
+      return;
+    }
+    setSavingKey(slot.key);
+    try {
+      let target: { providerId: string; model: string; effort: string; permissionMode: string } = {
+        providerId: "",
+        model: "",
+        effort: "",
+        permissionMode: "",
+      };
+      if (value.startsWith("pool:")) {
+        const poolId = value.slice("pool:".length);
+        const pool = pools.find((p) => p.id === poolId);
+        if (!pool) return;
+        const resolved = resolvePoolTarget(pool, primary, providers, execCatalog);
+        if (!resolved) {
+          toast(`算力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先在供应商页检查配置`, "error");
+          return;
+        }
+        target = resolved;
+      }
+      const patch = modelPatch(primary, {
+        provider: target.providerId,
+        model: target.model,
+        effort: target.effort,
+        permission_mode: target.permissionMode,
+        runtime: primary.override?.runtime || primary.effective?.runtime || "",
+        config_dir: primary.override?.config_dir || primary.effective?.config_dir,
+      });
+      await saveModelPurpose(primary, patch, manager);
+      toast(`已更新「${slot.label}」算力池`, "ok");
+      await loadAll();
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      setSavingKey(null);
+    }
+  };
 
   return (
     <Group
-      title="模型与算力池配置"
-      footer="助理各用途的模型统一在「算力池」按能力池绑定，网关与自动发现模型在「供应商」统一管理。"
+      anchor="assistant-model-pools"
+      title="模型与算力池"
+      footer="在此直接为助理各角色绑定算力池；新增能力池或配置 API 网关可前往「算力池」与「供应商」。"
+      right={
+        <div className="flex items-center gap-1">
+          <Button tone="quiet" size="sm" onClick={() => navigate("/pools")}>管理算力池</Button>
+          <Button tone="quiet" size="sm" onClick={() => navigate("/providers")}>供应商</Button>
+        </div>
+      }
     >
-      {rows.map((r) => (
-        <button
-          key={r.key}
-          type="button"
-          onClick={() => navigate("/pools")}
-          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-[13px] text-ink hover:bg-hover"
-        >
-          <span className="shrink-0">{r.label}</span>
-          <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-mono text-[12px] text-ink-3">{r.value}</span>
-            <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" />
-          </span>
-        </button>
-      ))}
-      <button
-        type="button"
-        onClick={() => navigate("/providers")}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-[13px] text-ink hover:bg-hover"
-      >
-        <span>管理网关与模型列表（供应商）</span>
-        <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" />
-      </button>
+      {loading ? (
+        <div className="px-4 py-4"><Loading /></div>
+      ) : (
+        POOL_SLOTS.map((slot) => {
+          const purpose = findPrimaryPurpose(slot);
+          const matchedPool = matchPoolForPurpose(purpose, pools, providers, execCatalog);
+          const allowedPools = pools.filter((p) => (slot.allowApiPools ? true : (p.kind || "node") === "node"));
+          const currentValue = matchedPool ? `pool:${matchedPool.id}` : "";
+          const summary = formatReadableBinding(purpose, matchedPool, providers);
+          return (
+            <Row
+              key={slot.key}
+              label={slot.label}
+              hint={`${slot.hint} · 当前：${summary}`}
+              wrapHint
+              stackOnNarrow
+            >
+              <select
+                aria-label={slot.label}
+                value={currentValue}
+                disabled={savingKey === slot.key || !purpose}
+                onChange={(e) => void handleBind(slot, e.target.value)}
+                className="w-full min-w-0 max-w-[240px] rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
+              >
+                <option value="">{matchedPool ? "重置为跟随默认" : `跟随默认（${summary}）`}</option>
+                {allowedPools.map((p) => {
+                  const specModel = poolCandidates(p)[0]?.spec?.model;
+                  return (
+                    <option key={p.id} value={`pool:${p.id}`}>
+                      {p.name || p.id}{specModel ? ` · ${specModel}` : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            </Row>
+          );
+        })
+      )}
     </Group>
   );
 }
 
-const StandingAuthorizations = lazyPage(() => import("./StandingAuthorizations").then((m) => m.StandingAuthorizations));
-const OutboundMessages = lazyPage(() => import("./OutboundMessages").then((m) => m.OutboundMessages));
-const Repositories = lazyPage(() => import("./Repositories").then((m) => m.Repositories));
-const WorkspaceNaming = lazyPage(() => import("../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
+// ── Collapsible Tier Section ──────────────────────────────────────────────
+
+function TierAccordion({
+  title,
+  summary,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  summary: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="mb-4 overflow-hidden rounded-card bg-surface shadow-card">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="text-[13.5px] font-medium text-ink">{title}</div>
+          <div className="mt-0.5 truncate text-[11.5px] text-ink-3">{summary}</div>
+        </div>
+        <Icon
+          name="chevronRight"
+          size={14}
+          className={cx("shrink-0 text-ink-3 transition-transform duration-150", open && "rotate-90")}
+        />
+      </button>
+      {open && <div className="border-t border-line px-3 pt-4 pb-1">{children}</div>}
+    </div>
+  );
+}
+
+// ── Assistant State ───────────────────────────────────────────────────────
 
 interface AssistantState extends AgentAutoNamingState, CacheKeepaliveState {
-  dictation_transcription_mode?: DictationMode;
-  dictation_transcription_extension?: string;
-  dictation_transcription_ready?: boolean;
   manager?: string;
   default_permission_mode?: string;
   readonly_mode?: "sandbox" | "prompt";
   machine_id?: string;
-  /** The main chat and the node it is routed through (not where it runs: `MainExecution`'s location). */
   main?: string;
   main_machine_id?: string;
   launcher?: string;
   cwd?: string;
   timezone?: string;
-  /** Only once saved here (or in the app); `notes_effective` is what Persona is told (hub.json's otherwise). */
   notes?: string;
   notes_effective?: string;
-  /** "Notify main chat tasks in the main chat only" (#1731): on by default; tasks opened from now on follow it. */
   main_tasks_quiet?: boolean;
-  /** Show non-private approvals from other Assistant chats in the main chat too; on by default for new cards. */
   approval_mirror_main?: boolean;
-  /** "Start what I asked for in the chat right away" (#2559): on by default; tasks the user asked for start without the plan card's "Start". */
   start_requested_tasks?: boolean;
   workspace_naming_version?: string;
   task_workspace_preference?: "prefer-existing" | "prefer-new";
-  /** "Fold background rounds" (#4314, docs/assistant/assistant.md "Background rounds"): on by default; unset from a hub before it (on). */
   main_background_folded?: boolean;
   fold_routine_relay_replies?: boolean;
-  /** "Show scheduled task chats" in the sidebar's Recent (#8324): off by default, one value for all of the user's
-   *  devices; unset from a hub before it (no switch). All chats' ⋯ menu has the same switch (lib/recent-task-chats.ts). */
   recent_task_chats?: boolean;
-  /** The role a meeting recording pre-selects (#2981, docs/assistant/meeting-minutes.md "Attendance fields"); only from a hub
-   *  that attends meetings. */
-  meeting_attendance_default?: string;
-  /** How many days recordings stay (#3235), in effect; the phone drops its own older ones too. From a hub with
-   *  `recording_audio_days` it is that value's old name. */
-  recording_days?: number;
-  /** How many days recording audio is kept (#16412), in effect: 0 means forever; the phone drops its own older recordings. */
-  recording_audio_days?: number;
-  /** How many days a recording's text stays in the knowledge base (#16412), in effect: 0 means forever (the default).
-   *  Unset from a hub before it, whose `recording_days` cuts the text too. */
-  recording_text_days?: number;
-  /** How many days a meeting's minutes stay once its transcript went (#3780), in effect: 0 means forever; finite windows
-   *  never below the text's days (`recording_days` from a hub before #16412). */
-  minutes_days?: number;
-  /** "Follow up every agent Persona starts" (#3617, docs/assistant/unified-entry.md "Agent tasks"): off by default; unset
-   *  from a hub before it. */
   agent_tasks?: boolean;
-  /** "Learn from finished tasks" (#12295, docs/assistant/todos.md "Lessons from accepted tasks"): off by default;
-   *  unset from a hub before it. */
-  task_lessons?: boolean;
   close_ended_terminals?: boolean;
-  /** "Tell supervisors about new messages" (#4293, docs/assistant/unified-entry.md "Supervision (#3124)"): off
-   *  by default; unset from a hub before it. */
   inbox_signals?: boolean;
-  /** Deterministic opt-in auto-forwarding of PR/Issue Inbox events to the bound open to-do's Agent (#12492): off by
-   *  default; unset from a hub before it. */
   inbox_todo_forward?: boolean;
-  /** Unified Integrations & Extensions Labs trial (#14802): off by default; unset from a hub before it. */
   integrations_v2?: boolean;
-  /** "The main chat supervises its own tasks" (#4927, #5082, docs/assistant/unified-entry.md "Background supervisor"):
-   *  off by default, which means the built-in background supervisor follows up the tasks no leader supervises; unset
-   *  from a hub before it. */
   main_supervises_own_tasks?: boolean;
-  /** "Automatic supervision messages" as the older on/off switch (true unless the mode is off); a hub before
-   *  `auto_supervision_mode` sends only this one, a hub before both neither. */
   auto_supervision_messages?: boolean;
-  /** Which automatic supervision messages are sent (#16417, docs/assistant/unified-entry.md): "all" (default),
-   *  "outcomes" (results and decisions, no routine check-ins) or "off"; unset from a hub before it. */
   auto_supervision_mode?: string;
   supervision_triage?: boolean;
-  /** Three-tier PR/Issue delivery closeout gate (#12034): "off", "merged" (default), or "live"; unset from a hub before it. */
   delivery_gate?: string;
-  /** Days a closed session stays listed before it archives itself (#3618, docs/assistant/todos.md "Closed sessions
-   *  archive themselves"): 0 is never, at most 3650; unset from a hub before it. */
   archive_closed_days?: number;
-  /** "Suggest the next message" (#4644, docs/assistant/assistant.md "Next-message suggestions"): off by default; unset
-   *  from a hub before it. */
   next_suggestions?: boolean;
-  /** "Let Persona make dashboards" (#15017): off by default (absent is off); the switch is shown only when the hub
-   *  announces `assistant_pages`, and only for the default manager, which alone has Dashboards. */
-  dashboards?: boolean;
-  /** "Run Claude chats in interactive Claude Code" (#10058, docs/assistant/assistant.md "Interactive Claude Code"): off
-   *  by default; unset from a hub before it. */
   claude_interactive?: boolean;
-  /** Exact owner-reply approval and reconstructable proposal retention: both off by default; absent from an older hub. */
   owner_reply_approval?: boolean;
   persistent_owner_action_cards?: boolean;
   owner_reply_approval_phrases?: string[];
-  /** Hours an idle Agent Persona started runs before Persona stops it (#4754, docs/integrations/engines.md "Agents run
-   *  in a terminal"); its terminal stays. 0 is never, at most 8760; unset from a hub before it. */
   idle_close_hours?: number;
-  /** How many bytes of a memory extension's always-in-context entries every chat carries (docs/assistant/health.md
-   *  "Budgets"): 4096 (4 KB, the default), 8192 (8 KB) or 16384 (16 KB); unset from a hub before it. */
   memory_extension_standing_bytes?: number;
-  /** Consolidate durable preferences and explicit corrections from the idle main chat into dreaming.md (#18472):
-   *  off by default (or follows manager.json); unset from a hub before it. */
   memory_dreaming?: boolean;
 }
 
-/** `archive_closed_days`' upper bound, the hub's (assistant/profile_write.go). */
 const MAX_ARCHIVE_DAYS = 3650;
-/** `idle_close_hours`' upper bound, the hub's (assistant/tasks_idle.go). */
 const MAX_IDLE_HOURS = 8760;
-
-/** `memory_extension_standing_bytes`' values (bytes), in the picker's order; the hub refuses any other. */
 const STANDING_MEMORY_BYTES = [4096, 8192, 16384] as const;
-
-/** `meeting_attendance_default`'s values, in the picker's order. */
-const MEETING_ROLES = ["off", "listener", "participant"] as const;
-/** `delivery_gate`'s values, in the picker's order. */
 const DELIVERY_GATES = ["off", "merged", "live"] as const;
-/** `auto_supervision_mode`'s values, in the picker's order; a hub that has only the older switch offers the first and last. */
 const SUPERVISION_MODES = ["all", "outcomes", "off"] as const;
 const LEGACY_SUPERVISION_MODES = ["all", "off"] as const;
 
-/** The automatic supervision mode a hub answered: its mode, else its older switch read as all / off, else none. */
 function supervisionModeOf(info: Pick<AssistantState, "auto_supervision_mode" | "auto_supervision_messages"> | null | undefined): string | undefined {
   if (typeof info?.auto_supervision_mode === "string") return info.auto_supervision_mode;
   if (typeof info?.auto_supervision_messages === "boolean") return info.auto_supervision_messages ? "all" : "off";
   return undefined;
 }
-
-/** Finite day bounds (docs/protocol/protocol.md). All but the old `recording_days` also accept 0, selected as Forever
- *  rather than typed. */
-const RETENTION = {
-  recording_days: { min: 1, max: 365 },
-  recording_audio_days: { min: 1, max: 3650 },
-  recording_text_days: { min: 1, max: 3650 },
-  minutes_days: { min: 1, max: 3650 },
-} as const;
-type Retention = keyof typeof RETENTION;
 
 export function AssistantSettings({ bare, manager }: { /** Without its header (the profile page has its own). */ bare?: boolean; manager?: string } = {}) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
@@ -243,45 +380,20 @@ export function AssistantSettings({ bare, manager }: { /** Without its header (t
 
 function AssistantSettingsForManager({ manager, owner, bare }: { manager: string; owner: string; bare?: boolean }) {
   const [outboundRevision, setOutboundRevision] = useState(0);
-  const outboundChanged = useCallback(() => setOutboundRevision(n => n + 1), []);
+  const outboundChanged = useCallback(() => setOutboundRevision((n) => n + 1), []);
   const [notesSaves] = useState(() => aboutMeSaves(manager, owner));
   const scopedApi: typeof api = (path, init) => api(path, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), [MANAGER_HEADER]: manager } });
-  const [directionNotes] = useState(() => directionNotesDeps(scopedApi));
   const persona = usePersona();
-  const defaultId = useKnownDefault();
   const hasInboxSources = useInboxSourcesShown() === true;
   const machines = useStore((s) => s.machines);
   const [info, setInfo] = useState<AssistantState | null>(null);
-  const [dictationBusy, setDictationBusy] = useState(false);
-  const [speechServices, setSpeechServices] = useState<HubExtension[]>([]);
-  useEffect(() => {
-    if (info && info.manager === manager && manager === defaultId && owner === credentialOwner()) applyAssistantDictationConfig(info);
-  }, [info?.manager, info?.dictation_transcription_mode, info?.dictation_transcription_extension, info?.dictation_transcription_ready, manager, defaultId, owner]);
-  useEffect(() => {
-    if (typeof info?.dictation_transcription_mode !== "string") return;
-    let live = true;
-    void scopedApi<{ extensions?: HubExtension[] }>("/extensions").then(r => { if (live) setSpeechServices(r.extensions ?? []); }, () => { if (live) setSpeechServices([]); });
-    return () => { live = false; };
-  // The page remounts when its manager changes.
-  }, [info?.dictation_transcription_mode !== undefined]);
-  const setDictation = async (field: "dictation_transcription_mode" | "dictation_transcription_extension", value: string) => {
-    setDictationBusy(true);
-    try {
-      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { [field]: value } });
-      if (r.manager !== manager || r[field] !== value) throw new Error(t("settings-assistantsettings.dictation_unconfirmed"));
-      setInfo(i => i ? { ...i, dictation_transcription_mode: r.dictation_transcription_mode, dictation_transcription_extension: r.dictation_transcription_extension, dictation_transcription_ready: r.dictation_transcription_ready } : i);
-      if (manager === defaultId && owner === credentialOwner()) applyAssistantDictationConfig(r);
-    } catch (e) { toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error"); }
-    finally { setDictationBusy(false); }
-  };
-  // where and with what the main chat runs (docs/assistant/assistant.md "Main conversation execution on the web"): kept
-  // here, out of the Assistant screen's line (audit item 80); nothing when the hub does not report it
   const [execution, setExecution] = useState<MainExecution | null>(null);
   const [error, setError] = useState("");
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [files, setFiles] = useState<MemoryFile[] | null>(null);
   const [memoryError, setMemoryError] = useState("");
   const [open, setOpen] = useState<MemoryEntry | null>(null);
+
   const [quietBusy, setQuietBusy] = useState(false);
   const [foldBusy, setFoldBusy] = useState(false);
   const [relayBusy, setRelayBusy] = useState(false);
@@ -290,120 +402,97 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [readonlyBusy, setReadonlyBusy] = useState(false);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const [deliveryBusy, setDeliveryBusy] = useState(false);
+  const [supervisionBusy, setSupervisionBusy] = useState(false);
+  const [supervisionTriageBusy, setSupervisionTriageBusy] = useState(false);
+  const [standingBusy, setStandingBusy] = useState(false);
+  const [suggestBusy, setSuggestBusy] = useState(false);
+  const [interactiveBusy, setInteractiveBusy] = useState(false);
+  const [ownerApprovalBusy, setOwnerApprovalBusy] = useState(false);
+  const [mirrorBusy, setMirrorBusy] = useState(false);
+  const [dreamingBusy, setDreamingBusy] = useState(false);
+  const [agentsBusy, setAgentsBusy] = useState(false);
+
   const setWorkspacePreference = async (value: "prefer-existing" | "prefer-new") => {
     setWorkspaceBusy(true);
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { task_workspace_preference: value } });
       if (r.manager !== manager || r.task_workspace_preference !== value) throw new Error(t("settings-assistantsettings.workspace_unconfirmed"));
-      setInfo((i) => i ? { ...i, task_workspace_preference: r.task_workspace_preference } : i);
+      setInfo((i) => (i ? { ...i, task_workspace_preference: r.task_workspace_preference } : i));
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setWorkspaceBusy(false); }
   };
+
   const setPermission = async (mode: string) => {
     setPermissionBusy(true);
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { default_permission_mode: mode } });
       if (r.manager !== manager || r.default_permission_mode !== mode) throw new Error(t("settings-assistantsettings.default_permissions_unconfirmed"));
-      setInfo((i) => i ? { ...i, default_permission_mode: r.default_permission_mode } : i);
+      setInfo((i) => (i ? { ...i, default_permission_mode: r.default_permission_mode } : i));
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setPermissionBusy(false); }
   };
+
   const setReadonlyMode = async (mode: "sandbox" | "prompt") => {
     setReadonlyBusy(true);
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { readonly_mode: mode } });
       if (r.manager !== manager || r.readonly_mode !== mode) throw new Error(t("settings-assistantsettings.readonly_mode_unconfirmed"));
-      setInfo((i) => i ? { ...i, readonly_mode: r.readonly_mode } : i);
+      setInfo((i) => (i ? { ...i, readonly_mode: r.readonly_mode } : i));
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setReadonlyBusy(false); }
   };
-  const [deliveryBusy, setDeliveryBusy] = useState(false);
+
   const setDeliveryGate = async (gate: string) => {
     setDeliveryBusy(true);
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { delivery_gate: gate } });
       if (r.manager !== manager || r.delivery_gate !== gate) throw new Error(t("settings-assistantsettings.delivery_gate_unconfirmed"));
-      setInfo((i) => i ? { ...i, delivery_gate: r.delivery_gate } : i);
+      setInfo((i) => (i ? { ...i, delivery_gate: r.delivery_gate } : i));
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setDeliveryBusy(false); }
   };
 
-  const [supervisionBusy, setSupervisionBusy] = useState(false);
   const supervisionMode = supervisionModeOf(info);
   const supervisionChoices: readonly string[] = typeof info?.auto_supervision_mode === "string" ? SUPERVISION_MODES : LEGACY_SUPERVISION_MODES;
-  // A hub with the mode takes the mode; one with only the older switch takes the switch (all / off).
   const setSupervisionMode = async (mode: string) => {
     setSupervisionBusy(true);
     try {
       const body = typeof info?.auto_supervision_mode === "string" ? { auto_supervision_mode: mode } : { auto_supervision_messages: mode !== "off" };
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: body });
       if (r.manager !== manager || supervisionModeOf(r) !== mode) throw new Error(t("settings-assistantsettings.auto_supervision_mode_unconfirmed"));
-      setInfo((i) => i ? { ...i, auto_supervision_mode: r.auto_supervision_mode, auto_supervision_messages: r.auto_supervision_messages } : i);
+      setInfo((i) => (i ? { ...i, auto_supervision_mode: r.auto_supervision_mode, auto_supervision_messages: r.auto_supervision_messages } : i));
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setSupervisionBusy(false); }
   };
 
-  const [supervisionTriageBusy, setSupervisionTriageBusy] = useState(false);
   const setSupervisionTriage = async (on: boolean) => {
     setSupervisionTriageBusy(true);
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { supervision_triage: on } });
       if (r.manager !== manager || r.supervision_triage !== on) throw new Error(t("settings-assistantsettings.supervision_triage_unconfirmed"));
-      setInfo((i) => i ? { ...i, supervision_triage: r.supervision_triage } : i);
+      setInfo((i) => (i ? { ...i, supervision_triage: r.supervision_triage } : i));
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setSupervisionTriageBusy(false); }
   };
 
-  const [meetingBusy, setMeetingBusy] = useState(false);
-  const setMeetingRole = async (role: string) => {
-    setMeetingBusy(true);
-    try {
-      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { meeting_attendance_default: role } });
-      if (r.manager !== manager || r.meeting_attendance_default !== role) throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
-      setInfo((i) => i ? { ...i, meeting_attendance_default: r.meeting_attendance_default } : i);
-    } catch (e) {
-      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally { setMeetingBusy(false); }
-  };
-
-  const [standingBusy, setStandingBusy] = useState(false);
-  // Confirmed by the echo, like the meeting role: the picker shows the hub's value until it answers.
   const setStandingBytes = async (bytes: number) => {
     setStandingBusy(true);
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { memory_extension_standing_bytes: bytes } });
       if (r.manager !== manager || r.memory_extension_standing_bytes !== bytes) throw new Error(t("settings-assistantsettings.standing_memory_unconfirmed"));
-      setInfo((i) => i ? { ...i, memory_extension_standing_bytes: r.memory_extension_standing_bytes } : i);
+      setInfo((i) => (i ? { ...i, memory_extension_standing_bytes: r.memory_extension_standing_bytes } : i));
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setStandingBusy(false); }
   };
 
-  const [retentionBusy, setRetentionBusy] = useState(false);
-  const [retentionTries, setRetentionTries] = useState(0);
-  // Confirmed by the echo: the hub answers the days in effect (minutes never fewer than the recordings' own).
-  const setRetention = async (field: Retention, days: number) => {
-    setRetentionBusy(true);
-    try {
-      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { [field]: days } });
-      // Minutes never go before the text: forever while it is kept forever, else at least its days.
-      const text = r.recording_text_days ?? r.recording_days;
-      const want = field === "minutes_days" && days !== 0 ? (text === 0 ? 0 : Math.max(days, text ?? days)) : days;
-      if (r.manager !== manager || r[field] !== want) throw new Error(t("settings-assistantsettings.retention_unconfirmed"));
-      setInfo((i) => i ? { ...i, recording_days: r.recording_days, recording_audio_days: r.recording_audio_days,
-        recording_text_days: r.recording_text_days, minutes_days: r.minutes_days } : i);
-    } catch (e) {
-      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally { setRetentionBusy(false); setRetentionTries((n) => n + 1); }
-  };
-
-  const [suggestBusy, setSuggestBusy] = useState(false);
   const setSuggestions = async (on: boolean) => {
     setSuggestBusy(true);
     setInfo((i) => (i ? { ...i, next_suggestions: on } : i));
@@ -413,29 +502,9 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     } catch (e) {
       setInfo((i) => (i ? { ...i, next_suggestions: !on } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setSuggestBusy(false);
-    }
+    } finally { setSuggestBusy(false); }
   };
 
-  // Dashboards (#15017): only the owner changes it, the hub confirms the value shown
-  const pagesAnnounced = useStore((s) => s.features.includes(ASSISTANT_PAGES_FEATURE));
-  const [dashboardsBusy, setDashboardsBusy] = useState(false);
-  const setDashboards = async (on: boolean) => {
-    setDashboardsBusy(true);
-    setInfo((i) => (i ? { ...i, dashboards: on } : i));
-    try {
-      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { dashboards: on } });
-      setInfo((i) => (i ? { ...i, dashboards: r.dashboards === true } : i));
-    } catch (e) {
-      setInfo((i) => (i ? { ...i, dashboards: !on } : i));
-      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setDashboardsBusy(false);
-    }
-  };
-
-  const [interactiveBusy, setInteractiveBusy] = useState(false);
   const setInteractive = async (on: boolean) => {
     setInteractiveBusy(true);
     setInfo((i) => (i ? { ...i, claude_interactive: on } : i));
@@ -445,25 +514,23 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     } catch (e) {
       setInfo((i) => (i ? { ...i, claude_interactive: !on } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setInteractiveBusy(false);
-    }
+    } finally { setInteractiveBusy(false); }
   };
 
-  const [ownerApprovalBusy, setOwnerApprovalBusy] = useState(false);
   const setOwnerApproval = async (field: "owner_reply_approval" | "persistent_owner_action_cards", on: boolean) => {
     const before = info;
     setOwnerApprovalBusy(true);
-    setInfo((i) => i ? { ...i, [field]: on } : i);
+    setInfo((i) => (i ? { ...i, [field]: on } : i));
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { [field]: on } });
       if (r.manager !== manager || r[field] !== on) throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
-      setInfo((i) => i ? { ...i, [field]: r[field] } : i);
+      setInfo((i) => (i ? { ...i, [field]: r[field] } : i));
     } catch (e) {
-      setInfo((i) => i && before ? { ...i, [field]: before[field] } : i);
+      setInfo((i) => (i && before ? { ...i, [field]: before[field] } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setOwnerApprovalBusy(false); }
   };
+
   const setOwnerApprovalPhrases = async (phrases: string[]) => {
     setOwnerApprovalBusy(true);
     try {
@@ -471,7 +538,7 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
       if (r.manager !== manager || JSON.stringify(r.owner_reply_approval_phrases) !== JSON.stringify(phrases)) {
         throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
       }
-      setInfo((i) => i ? { ...i, owner_reply_approval_phrases: r.owner_reply_approval_phrases } : i);
+      setInfo((i) => (i ? { ...i, owner_reply_approval_phrases: r.owner_reply_approval_phrases } : i));
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
       throw e;
@@ -484,14 +551,11 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { main_background_folded: on } });
       setInfo((i) => (i ? { ...i, main_background_folded: r.main_background_folded ?? on } : i));
-      // the main conversation reads it from the store's /assistant answer
       void refreshAssistant().catch(() => {});
     } catch (e) {
       setInfo((i) => (i ? { ...i, main_background_folded: !on } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setFoldBusy(false);
-    }
+    } finally { setFoldBusy(false); }
   };
 
   const setRelayReplies = async (on: boolean) => {
@@ -499,7 +563,7 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { fold_routine_relay_replies: on } });
       if (r.manager !== manager || r.fold_routine_relay_replies !== on) throw new Error(t("settings-assistantsettings.relay_unconfirmed"));
-      setInfo((i) => i ? { ...i, fold_routine_relay_replies: on } : i);
+      setInfo((i) => (i ? { ...i, fold_routine_relay_replies: on } : i));
       void refreshAssistant().catch(() => {});
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
@@ -512,14 +576,11 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { recent_task_chats: on } });
       setInfo((i) => (i ? { ...i, recent_task_chats: r.recent_task_chats ?? on } : i));
-      // the sidebar reads it from the store's /assistant answer
       void refreshAssistant().catch(() => {});
     } catch (e) {
       setInfo((i) => (i ? { ...i, recent_task_chats: !on } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setRecentBusy(false);
-    }
+    } finally { setRecentBusy(false); }
   };
 
   const setQuiet = async (on: boolean) => {
@@ -531,12 +592,9 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     } catch (e) {
       setInfo((i) => (i ? { ...i, main_tasks_quiet: !on } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setQuietBusy(false);
-    }
+    } finally { setQuietBusy(false); }
   };
 
-  const [mirrorBusy, setMirrorBusy] = useState(false);
   const setApprovalMirror = async (on: boolean) => {
     setMirrorBusy(true);
     setInfo((i) => (i ? { ...i, approval_mirror_main: on } : i));
@@ -546,28 +604,9 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     } catch (e) {
       setInfo((i) => (i ? { ...i, approval_mirror_main: !on } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setMirrorBusy(false);
-    }
+    } finally { setMirrorBusy(false); }
   };
 
-  const [lessonsBusy, setLessonsBusy] = useState(false);
-  // "Learn from finished tasks" (#12295): shown as chosen at once, taken back with the reason when the hub refuses.
-  const setTaskLessons = async (on: boolean) => {
-    setLessonsBusy(true);
-    setInfo((i) => (i ? { ...i, task_lessons: on } : i));
-    try {
-      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { task_lessons: on } });
-      setInfo((i) => (i ? { ...i, task_lessons: r.task_lessons ?? on } : i));
-    } catch (e) {
-      setInfo((i) => (i ? { ...i, task_lessons: !on } : i));
-      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setLessonsBusy(false);
-    }
-  };
-
-  const [dreamingBusy, setDreamingBusy] = useState(false);
   const setMemoryDreaming = async (on: boolean) => {
     const before = info?.memory_dreaming;
     setDreamingBusy(true);
@@ -579,27 +618,38 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     } catch (e) {
       setInfo((i) => (i && typeof before === "boolean" ? { ...i, memory_dreaming: before } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setDreamingBusy(false);
-    }
+    } finally { setDreamingBusy(false); }
   };
 
-  const [agentsBusy, setAgentsBusy] = useState(false);
-  // One field of the Agents group (#3617, #3618, #4293, #5082, #12492): shown as chosen at once, taken back with the reason when the hub refuses.
   const setAgents = async (patch: { agent_tasks: boolean } | { close_ended_terminals: boolean } | { inbox_signals: boolean } | { inbox_todo_forward: boolean } | { main_supervises_own_tasks: boolean } | { archive_closed_days: number } | { idle_close_hours: number }) => {
     const before = info;
     setAgentsBusy(true);
     setInfo((i) => (i ? { ...i, ...patch } : i));
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: patch });
-      // what the hub saved, when it says
-      setInfo((i) => (i ? { ...i, agent_tasks: r.agent_tasks ?? i.agent_tasks, close_ended_terminals: r.close_ended_terminals ?? i.close_ended_terminals, inbox_signals: r.inbox_signals ?? i.inbox_signals, inbox_todo_forward: r.inbox_todo_forward ?? i.inbox_todo_forward, main_supervises_own_tasks: r.main_supervises_own_tasks ?? i.main_supervises_own_tasks, archive_closed_days: r.archive_closed_days ?? i.archive_closed_days, idle_close_hours: r.idle_close_hours ?? i.idle_close_hours } : i));
+      setInfo((i) => (i ? {
+        ...i,
+        agent_tasks: r.agent_tasks ?? i.agent_tasks,
+        close_ended_terminals: r.close_ended_terminals ?? i.close_ended_terminals,
+        inbox_signals: r.inbox_signals ?? i.inbox_signals,
+        inbox_todo_forward: r.inbox_todo_forward ?? i.inbox_todo_forward,
+        main_supervises_own_tasks: r.main_supervises_own_tasks ?? i.main_supervises_own_tasks,
+        archive_closed_days: r.archive_closed_days ?? i.archive_closed_days,
+        idle_close_hours: r.idle_close_hours ?? i.idle_close_hours,
+      } : i));
     } catch (e) {
-      setInfo((i) => (i && before ? { ...i, agent_tasks: before.agent_tasks, close_ended_terminals: before.close_ended_terminals, inbox_signals: before.inbox_signals, inbox_todo_forward: before.inbox_todo_forward, main_supervises_own_tasks: before.main_supervises_own_tasks, archive_closed_days: before.archive_closed_days, idle_close_hours: before.idle_close_hours } : i));
+      setInfo((i) => (i && before ? {
+        ...i,
+        agent_tasks: before.agent_tasks,
+        close_ended_terminals: before.close_ended_terminals,
+        inbox_signals: before.inbox_signals,
+        inbox_todo_forward: before.inbox_todo_forward,
+        main_supervises_own_tasks: before.main_supervises_own_tasks,
+        archive_closed_days: before.archive_closed_days,
+        idle_close_hours: before.idle_close_hours,
+      } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setAgentsBusy(false);
-    }
+    } finally { setAgentsBusy(false); }
   };
 
   const setStartRequested = async (on: boolean) => {
@@ -611,9 +661,7 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
     } catch (e) {
       setInfo((i) => (i ? { ...i, start_requested_tasks: !on } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      setStartBusy(false);
-    }
+    } finally { setStartBusy(false); }
   };
 
   const loadMemory = async () => {
@@ -629,7 +677,7 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
 
   const load = () => {
     setError("");
-    scopedApi<AssistantState>("/assistant").then(r => { setInfo(r); if (r.manager === manager && manager === defaultId && owner === credentialOwner()) applyAssistantDictationConfig(r); }, (e) => setError(errorText(e)));
+    scopedApi<AssistantState>("/assistant").then((r) => setInfo(r), (e) => setError(errorText(e)));
     scopedApi<MainExecution>("/assistant?view=main-runtime").then(setExecution, () => setExecution(null));
     scopedApi<{ tasks: Task[] }>("/assistant/tasks").then((r) => setTasks(r.tasks ?? []), () => setTasks([]));
     void loadMemory();
@@ -638,7 +686,6 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
 
   const machine = machines.find((m) => m.id === info?.machine_id);
   const machineName = machine?.name || info?.machine_id || "";
-  // a report routed through another node than the main chat's is not this main chat's (MainRuntimeBadge's rule)
   const routed = info?.main_machine_id && execution?.machine_id && execution.machine_id !== info.main_machine_id;
   const runtime = routed ? {} : mainRuntimeDetails(info?.main, execution ?? undefined);
   const entries = useMemo(() => memoryEntries(files ?? []), [files]);
@@ -647,176 +694,118 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
   const deduplicateInboxForward = info?.integrations_v2 === true && hasInboxSources;
   const inboxForwardSourcesHref = `${integrationHref({ scope: integrationScope(manager), view: { kind: "data-flow", tab: "rules" }, filter: "all" })}#inbox-todo-forward`;
 
-  const hasMeetingsOrRecordings =
-    typeof info?.dictation_transcription_mode === "string" || typeof info?.meeting_attendance_default === "string" ||
-    (typeof info?.recording_text_days === "number" && typeof info.recording_audio_days === "number") ||
-    typeof info?.recording_days === "number";
-
   if (!info && !error) return <Loading />;
 
   return (
     <>
-      {!bare && <div className="mb-6 flex items-center gap-3 px-1">
-        <PersonaAvatar
-          size={44}
-          fallback={
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-ink text-surface">
-              <Icon name="spark" size={18} />
-            </span>
-          }
-        />
-        <div className="min-w-0 flex-1">
-          <div className="text-[15px] font-semibold text-ink">{persona.name}</div>
-          <div className="truncate text-[12px] text-ink-3">{machineName ? t("settings-assistantsettings.subtitle_on", { machine: machineName }) : t("settings-assistantsettings.subtitle")}</div>
+      {!bare && (
+        <div className="mb-6 flex items-center gap-3 px-1">
+          <PersonaAvatar
+            size={44}
+            fallback={
+              <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-ink text-surface">
+                <Icon name="spark" size={18} />
+              </span>
+            }
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-[15px] font-semibold text-ink">{persona.name}</div>
+            <div className="truncate text-[12px] text-ink-3">{machineName ? t("settings-assistantsettings.subtitle_on", { machine: machineName }) : t("settings-assistantsettings.subtitle")}</div>
+          </div>
+          {machine && <Pill tone={machine.online ? "green" : undefined}>{machine.online ? t("settings-assistantsettings.online") : t("settings-assistantsettings.offline")}</Pill>}
         </div>
-        {machine && <Pill tone={machine.online ? "green" : undefined}>{machine.online ? t("settings-assistantsettings.online") : t("settings-assistantsettings.offline")}</Pill>}
-      </div>}
-      {error && <div className="mb-4 flex items-center gap-3">
-        <p role="alert" className="min-w-0 flex-1 text-[13px] break-words text-red">{error}</p>
-        <Button icon="retry" onClick={load}>{t("settings-assistantsettings.retry")}</Button>
-      </div>}
-
-      <SettingsChapter id="proactive" title={t("settings-toc.assistant_proactive")}>
-      <Group title={t("settings-assistantsettings.proactive_title")} footer={t("settings-assistantsettings.proactive_footer")}>
-        <Row
-          anchor="routines"
-          label={t("settings-assistantsettings.routines")}
-          hint={tasks === null ? undefined : next ? t("settings-assistantsettings.next_task", { when: momentLabel(next.at, new Date()), title: next.title }) : t("settings-assistantsettings.nothing_scheduled")}
-          onClick={() => navigate({ name: "routines" })}
-        >
-          {tasks !== null && <span>{on === 0 ? t("settings-assistantsettings.routines_off") : t("settings-assistantsettings.routines_on", { count: on })}</span>}
-        </Row>
-      </Group>
-
-      <Group title={t("settings-assistantsettings.notifications_title")} footer={t("settings-assistantsettings.notifications_footer")}>
-        <Row label={t("settings-assistantsettings.quiet_tasks")} anchor="quiet-tasks">
-          <Switch on={info?.main_tasks_quiet ?? true} onChange={(on) => void setQuiet(on)} disabled={!info || quietBusy} label={t("settings-assistantsettings.quiet_tasks")} />
-        </Row>
-      </Group>
-
-      <Group footer={t("settings-assistantsettings.background_folded_footer")} anchor="background-folded">
-        <Row label={t("settings-assistantsettings.background_folded")}>
-          <Switch on={info?.main_background_folded ?? true} onChange={(on) => void setFolded(on)} disabled={!info || foldBusy} label={t("settings-assistantsettings.background_folded")} />
-        </Row>
-      </Group>
-
-      {typeof info?.fold_routine_relay_replies === "boolean" && (
-        <Group footer={t("settings-assistantsettings.relay_replies_footer")} anchor="relay-replies">
-          <Row label={t("settings-assistantsettings.relay_replies")}>
-            <Switch on={info.fold_routine_relay_replies} onChange={(on) => void setRelayReplies(on)} disabled={relayBusy} label={t("settings-assistantsettings.relay_replies")} />
-          </Row>
-        </Group>
       )}
 
-      {/* Show scheduled task chats in the sidebar's Recent (#8324): only from a hub that has the setting */}
-      {typeof info?.recent_task_chats === "boolean" && (
-        <Group title={t("settings-assistantsettings.recent_task_chats_title")} footer={t("settings-assistantsettings.recent_task_chats_footer")} anchor="recent-task-chats">
-          <Row label={t("settings-assistantsettings.recent_task_chats")}>
-            <Switch on={info.recent_task_chats} onChange={(on) => void setRecentTaskChats(on)} disabled={recentBusy} label={t("settings-assistantsettings.recent_task_chats")} />
-          </Row>
-        </Group>
+      {error && (
+        <div className="mb-4 flex items-center gap-3">
+          <p role="alert" className="min-w-0 flex-1 text-[13px] break-words text-red">{error}</p>
+          <Button icon="retry" onClick={load}>{t("settings-assistantsettings.retry")}</Button>
+        </div>
       )}
 
-      {/* The next-message suggestion for chats without one of their own (#4644): only from a hub that has the setting */}
-      {typeof info?.next_suggestions === "boolean" && (
-        <Group anchor="next-suggestions" footer={t("settings-assistantsettings.next_suggestions_footer")}>
-          <Row label={t("settings-assistantsettings.next_suggestions")}>
-            <Switch on={info.next_suggestions} onChange={(on) => void setSuggestions(on)} disabled={suggestBusy} label={t("settings-assistantsettings.next_suggestions")} />
-          </Row>
-        </Group>
-      )}
-
-      {/* Dashboards (#15017): only from a hub whose default manager has them, and only for that manager */}
-      {pagesAnnounced && info && manager === defaultId && (
-        <Group anchor="dashboards" footer={t("settings-assistantsettings.dashboards_footer")}>
-          <Row label={t("settings-assistantsettings.dashboards")}>
-            <Switch on={info.dashboards === true} onChange={(on) => void setDashboards(on)} disabled={dashboardsBusy} label={t("settings-assistantsettings.dashboards")} />
-          </Row>
-        </Group>
-      )}
+      {/* ── L1 · 核心：模型与算力池 ────────────────────────────────────── */}
+      <SettingsChapter id="models-pools" title="模型与算力池">
+        <AssistantModelPoolBindings manager={manager} />
       </SettingsChapter>
 
-      <SettingsChapter id="tasks-agents" title={t("settings-toc.assistant_tasks_agents")}>
-      <Group anchor="dispatch-tasks" title={t("settings-assistantsettings.start_title")} footer={t("settings-assistantsettings.start_footer")}>
-        <Row label={t("settings-assistantsettings.start_requested")} anchor="start-requested">
-          <Switch on={info?.start_requested_tasks ?? true} onChange={(on) => void setStartRequested(on)} disabled={!info || startBusy} label={t("settings-assistantsettings.start_requested")} />
-        </Row>
-        <Row label={t("settings-assistantsettings.workspace_preference")} hint={t("settings-assistantsettings.workspace_hint")} wrapHint stackOnNarrow anchor="workspace-preference">
-          <select aria-label={t("settings-assistantsettings.workspace_preference")} value={info?.task_workspace_preference ?? "prefer-existing"}
-            disabled={!info || info.manager !== manager || workspaceBusy}
-            className="w-full min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
-            onChange={(e) => void setWorkspacePreference(e.target.value as "prefer-existing" | "prefer-new")}>
-            <option value="prefer-existing">{t("settings-assistantsettings.workspace_prefer_existing")}</option>
-            <option value="prefer-new">{t("settings-assistantsettings.workspace_prefer_new")}</option>
-          </select>
-        </Row>
-        <TaskTrust manager={manager} machineName={(id) => machines.find((machine) => machine.id === id)?.name || id} />
-      </Group>
-
-      {info?.manager === manager && info.workspace_naming_version && (
-        <div data-settings-group="workspace-naming">
-          <PageBoundary page="workspace-naming">
-            <Suspense fallback={<Loading />}>
-              <WorkspaceNaming manager={manager} owner={owner} version={info.workspace_naming_version} />
-            </Suspense>
-          </PageBoundary>
-        </div>
-      )}
-
-      {/* Who follows up the main chat's tasks (#5082), delivery closeout gate (#12034), following up agents, their tasks' new messages, stopping idle ones and tidying closed ones (#3617, #4293, #4754, #3618): each row only from a hub that has its setting */}
-      {(supportsAgentAutoNaming(info) || typeof info?.main_supervises_own_tasks === "boolean" || typeof info?.delivery_gate === "string" || typeof info?.agent_tasks === "boolean" || typeof info?.close_ended_terminals === "boolean" || typeof info?.inbox_signals === "boolean" || supervisionMode !== undefined || typeof info?.supervision_triage === "boolean" || typeof info?.inbox_todo_forward === "boolean" || typeof info?.idle_close_hours === "number" || typeof info?.archive_closed_days === "number") && info && (
-        <Group anchor="agents" title={t("settings-assistantsettings.agents_title")}>
-          {supportsAgentAutoNaming(info) && <AgentAutoNaming info={info} manager={manager} owner={owner}
-            onSaved={(patch) => setInfo((current) => current ? { ...current, ...patch } : current)} />}
-          {typeof info.main_supervises_own_tasks === "boolean" && (
-            <Row label={t("settings-assistantsettings.main_supervises")} hint={t("settings-assistantsettings.main_supervises_hint")} wrapHint>
-              <Switch on={info.main_supervises_own_tasks} onChange={(on) => void setAgents({ main_supervises_own_tasks: on })} disabled={agentsBusy} label={t("settings-assistantsettings.main_supervises")} />
-            </Row>
+      {/* ── L1 · 核心：人格、记忆与技能 ────────────────────────────────── */}
+      <SettingsChapter id="memory-skills" title="人格与记忆">
+        <Group anchor="knows" title={t("settings-assistantsettings.knows_title")} footer={t("settings-assistantsettings.knows_footer")}>
+          {info && <AboutMe notesSaves={notesSaves} info={info} onSaved={(notes) => setInfo((i) => (i ? { ...i, notes, notes_effective: notes.trim() } : i))} />}
+          <div className="flex items-center gap-2 px-4 pt-3 pb-1.5">
+            <span className="flex-1 text-[13px] font-medium text-ink">{t("settings-assistantsettings.memory")}</span>
+            {files && entries.length > 0 && <span className="text-[11.5px] text-ink-3 tabular-nums">{t("settings-assistantsettings.memory_count", { count: entries.length })}</span>}
+          </div>
+          {files === null ? (
+            <div className="px-4 py-4"><Loading /></div>
+          ) : entries.length === 0 ? (
+            <p className="px-4 py-4 text-[12.5px] leading-relaxed text-ink-3">{memoryError ? t("settings-assistantsettings.memory_load_failed", { error: memoryError }) : t("settings-assistantsettings.memory_empty")}</p>
+          ) : (
+            entries.map((e) => <MemoryRow key={e.file.name} e={e} onOpen={() => setOpen(e)} />)
           )}
-          {supervisionMode !== undefined && (
+        </Group>
+
+        <SkillsGroup manager={manager} />
+
+        <Group title="项目目录与说明" footer="项目仓库、跨机器目录绑定、默认算力池与项目指令现已统一在「项目会话树」内管理。">
+          <Row
+            label="管理项目目录、仓库与说明"
+            hint="在项目会话树的「目录与配置」标签中维护"
+            onClick={() => navigate("/session-tree")}
+          >
+            <span className="text-[12px] text-ink-3">前往会话树</span>
+          </Row>
+        </Group>
+      </SettingsChapter>
+
+      {/* ── L2 · 工作流：主动督办与任务 ────────────────────────────────── */}
+      <SettingsChapter id="supervision" title="督办与任务">
+        <Group title="定时与督办" footer="配置助理定时巡检、自动督办任务及收件箱流转规则。">
+          <Row
+            anchor="routines"
+            label={t("settings-assistantsettings.routines")}
+            hint={tasks === null ? undefined : next ? t("settings-assistantsettings.next_task", { when: momentLabel(next.at, new Date()), title: next.title }) : t("settings-assistantsettings.nothing_scheduled")}
+            onClick={() => navigate({ name: "routines" })}
+          >
+            {tasks !== null && <span>{on === 0 ? t("settings-assistantsettings.routines_off") : t("settings-assistantsettings.routines_on", { count: on })}</span>}
+          </Row>
+          <Row label={t("settings-assistantsettings.start_requested")} hint={t("settings-assistantsettings.start_footer")} wrapHint anchor="start-requested">
+            <Switch on={info?.start_requested_tasks ?? true} onChange={(v) => void setStartRequested(v)} disabled={!info || startBusy} label={t("settings-assistantsettings.start_requested")} />
+          </Row>
+          {supervisionMode !== undefined && info && (
             <Row label={t("settings-assistantsettings.auto_supervision_mode")} hint={t("settings-assistantsettings.auto_supervision_mode_hint")} wrapHint stackOnNarrow anchor="auto-supervision-mode">
-              <select aria-label={t("settings-assistantsettings.auto_supervision_mode")} value={supervisionMode}
+              <select
+                aria-label={t("settings-assistantsettings.auto_supervision_mode")}
+                value={supervisionMode}
                 disabled={info.manager !== manager || supervisionBusy}
                 className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-meta text-ink shadow-inset-field pointer-coarse:min-h-11"
-                onChange={(e) => void setSupervisionMode(e.target.value)}>
+                onChange={(e) => void setSupervisionMode(e.target.value)}
+              >
                 {!supervisionChoices.includes(supervisionMode) && <option value={supervisionMode} disabled>{supervisionMode}</option>}
                 {supervisionChoices.map((m) => <option key={m} value={m}>{t(`settings-assistantsettings.auto_supervision_mode_${m}`)}</option>)}
               </select>
             </Row>
           )}
-          {typeof info.supervision_triage === "boolean" && (
-            <Row label={t("settings-assistantsettings.supervision_triage")} hint={t("settings-assistantsettings.supervision_triage_hint")} wrapHint anchor="supervision-triage">
-              <Switch on={info.supervision_triage} onChange={(on) => void setSupervisionTriage(on)} disabled={info.manager !== manager || supervisionTriageBusy} label={t("settings-assistantsettings.supervision_triage")} />
+          {typeof info?.main_supervises_own_tasks === "boolean" && (
+            <Row label={t("settings-assistantsettings.main_supervises")} hint={t("settings-assistantsettings.main_supervises_hint")} wrapHint>
+              <Switch on={info.main_supervises_own_tasks} onChange={(v) => void setAgents({ main_supervises_own_tasks: v })} disabled={agentsBusy} label={t("settings-assistantsettings.main_supervises")} />
             </Row>
           )}
-          {typeof info.delivery_gate === "string" && (
+          {typeof info?.delivery_gate === "string" && (
             <Row label={t("settings-assistantsettings.delivery_gate")} hint={t("settings-assistantsettings.delivery_gate_hint")} wrapHint stackOnNarrow anchor="delivery-gate">
-              <select aria-label={t("settings-assistantsettings.delivery_gate")} value={info.delivery_gate}
+              <select
+                aria-label={t("settings-assistantsettings.delivery_gate")}
+                value={info.delivery_gate}
                 disabled={info.manager !== manager || deliveryBusy}
                 className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-meta text-ink shadow-inset-field pointer-coarse:min-h-11"
-                onChange={(e) => void setDeliveryGate(e.target.value)}>
+                onChange={(e) => void setDeliveryGate(e.target.value)}
+              >
                 {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>}
                 {DELIVERY_GATES.map((gate) => <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>)}
               </select>
             </Row>
           )}
-          {typeof info.agent_tasks === "boolean" && (
-            <Row label={t("settings-assistantsettings.agent_tasks")} hint={t("settings-assistantsettings.agent_tasks_hint")} wrapHint>
-              <Switch on={info.agent_tasks} onChange={(on) => void setAgents({ agent_tasks: on })} disabled={agentsBusy} label={t("settings-assistantsettings.agent_tasks")} />
-            </Row>
-          )}
-          {/* closing an Agent's terminal when its session ends (#10355): off by default, only from a hub that has it */}
-          {typeof info.close_ended_terminals === "boolean" && (
-            <Row label={t("settings-assistantsettings.close_ended_terminals")} hint={t("settings-assistantsettings.close_ended_terminals_hint")} wrapHint>
-              <Switch on={info.close_ended_terminals} onChange={(on) => void setAgents({ close_ended_terminals: on })} disabled={agentsBusy} label={t("settings-assistantsettings.close_ended_terminals")} />
-            </Row>
-          )}
-          {typeof info.inbox_signals === "boolean" && (
-            <Row label={t("settings-assistantsettings.inbox_signals")} hint={t("settings-assistantsettings.inbox_signals_hint")} wrapHint>
-              <Switch on={info.inbox_signals} onChange={(on) => void setAgents({ inbox_signals: on })} disabled={agentsBusy} label={t("settings-assistantsettings.inbox_signals")} />
-            </Row>
-          )}
-          {typeof info.inbox_todo_forward === "boolean" && (
+          {typeof info?.inbox_todo_forward === "boolean" && (
             deduplicateInboxForward ? (
               <a
                 data-settings-row="inbox-todo-forward"
@@ -839,247 +828,278 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
               </a>
             ) : (
               <Row anchor="inbox-todo-forward" label={t("settings-assistantsettings.inbox_todo_forward")} hint={t("settings-assistantsettings.inbox_todo_forward_hint")} wrapHint>
-                <Switch on={info.inbox_todo_forward} onChange={(on) => void setAgents({ inbox_todo_forward: on })} disabled={agentsBusy} label={t("settings-assistantsettings.inbox_todo_forward")} />
+                <Switch on={info.inbox_todo_forward} onChange={(v) => void setAgents({ inbox_todo_forward: v })} disabled={agentsBusy} label={t("settings-assistantsettings.inbox_todo_forward")} />
               </Row>
             )
           )}
-          {typeof info.idle_close_hours === "number" && (
-            <Row label={t("settings-assistantsettings.idle_close")} hint={t("settings-assistantsettings.idle_close_hint")} wrapHint>
-              <DaysField value={info.idle_close_hours} max={MAX_IDLE_HOURS} disabled={agentsBusy} label={t("settings-assistantsettings.idle_close")} onCommit={(hours) => void setAgents({ idle_close_hours: hours })} />
-              <span className="whitespace-nowrap">{t("settings-assistantsettings.idle_close_unit")}</span>
+          <Row label={t("settings-assistantsettings.quiet_tasks")} anchor="quiet-tasks">
+            <Switch on={info?.main_tasks_quiet ?? true} onChange={(v) => void setQuiet(v)} disabled={!info || quietBusy} label={t("settings-assistantsettings.quiet_tasks")} />
+          </Row>
+          <Row label={t("settings-assistantsettings.background_folded")} anchor="background-folded">
+            <Switch on={info?.main_background_folded ?? true} onChange={(v) => void setFolded(v)} disabled={!info || foldBusy} label={t("settings-assistantsettings.background_folded")} />
+          </Row>
+        </Group>
+      </SettingsChapter>
+
+      {/* ── L2 · 安全：权限与对外授权 ──────────────────────────────────── */}
+      <SettingsChapter id="security" title="权限与授权">
+        <Group title={t("settings-assistantsettings.default_permissions")} footer={t("settings-assistantsettings.default_permissions_hint")}>
+          <Row label={t("settings-assistantsettings.default_permissions")} anchor="default-permissions">
+            <select
+              aria-label={t("settings-assistantsettings.default_permissions")}
+              value={info?.default_permission_mode ?? ""}
+              disabled={!info || info.manager !== manager || permissionBusy}
+              className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field"
+              onChange={(e) => void setPermission(e.target.value)}
+            >
+              <option value="" disabled>{t("settings-assistantsettings.default_permissions_unset")}</option>
+              {PERMISSION_MODES.map((mode) => <option key={mode.id} value={mode.id}>{mode.title}</option>)}
+            </select>
+          </Row>
+          <Row label={t("settings-assistantsettings.readonly_mode")} hint={t("settings-assistantsettings.readonly_mode_hint")} wrapHint stackOnNarrow anchor="readonly-mode">
+            <select
+              aria-label={t("settings-assistantsettings.readonly_mode")}
+              value={info?.readonly_mode ?? "sandbox"}
+              disabled={!info || info.manager !== manager || readonlyBusy}
+              className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-meta text-ink shadow-inset-field pointer-coarse:min-h-11"
+              onChange={(e) => void setReadonlyMode(e.target.value as "sandbox" | "prompt")}
+            >
+              <option value="sandbox">{t("settings-assistantsettings.readonly_mode_sandbox")}</option>
+              <option value="prompt">{t("settings-assistantsettings.readonly_mode_prompt")}</option>
+            </select>
+          </Row>
+          {typeof info?.approval_mirror_main === "boolean" && (
+            <Row label={t("settings-assistantsettings.approval_mirror_main")} hint={t("settings-assistantsettings.approval_mirror_main_hint")} wrapHint stackOnNarrow anchor="approval-mirror-main">
+              <Switch on={info.approval_mirror_main} onChange={(v) => void setApprovalMirror(v)} disabled={mirrorBusy || info.manager !== manager} label={t("settings-assistantsettings.approval_mirror_main")} />
             </Row>
           )}
-          {typeof info.archive_closed_days === "number" && (
-            <Row label={t("settings-assistantsettings.archive_closed")} hint={t("settings-assistantsettings.archive_closed_hint")} wrapHint>
-              <DaysField value={info.archive_closed_days} disabled={agentsBusy} label={t("settings-assistantsettings.archive_closed")} onCommit={(days) => void setAgents({ archive_closed_days: days })} />
-              <span className="whitespace-nowrap">{t("settings-assistantsettings.archive_closed_unit")}</span>
+        </Group>
+
+        <PageBoundary page="outbound-messages">
+          <Suspense fallback={<Loading />}>
+            <OutboundMessages manager={manager} changed={outboundChanged} />
+          </Suspense>
+        </PageBoundary>
+
+        <PageBoundary page="standing-authorizations">
+          <Suspense fallback={<Group anchor="standing-authorizations" title={t("settings-standing.title")}><Loading /></Group>}>
+            <StandingAuthorizations key={outboundRevision} manager={manager} />
+          </Suspense>
+        </PageBoundary>
+
+        {typeof info?.owner_reply_approval === "boolean" && typeof info.persistent_owner_action_cards === "boolean" && Array.isArray(info.owner_reply_approval_phrases) && (
+          <TierAccordion
+            title={t("settings-assistantsettings.owner_approval_title")}
+            summary={info.owner_reply_approval ? "已开启机主口令回复审批" : "默认关闭 · 点击配置口令审批与动作卡片留存"}
+            defaultOpen={info.owner_reply_approval}
+          >
+            <Group anchor="owner-reply-approval" footer={t("settings-assistantsettings.owner_approval_footer")}>
+              <Row label={t("settings-assistantsettings.owner_approval_switch")} hint={t("settings-assistantsettings.owner_approval_switch_hint")} wrapHint>
+                <Switch on={info.owner_reply_approval} onChange={(v) => void setOwnerApproval("owner_reply_approval", v)} disabled={ownerApprovalBusy} label={t("settings-assistantsettings.owner_approval_switch")} />
+              </Row>
+              <Row label={t("settings-assistantsettings.owner_approval_persistent")} hint={t("settings-assistantsettings.owner_approval_persistent_hint")} wrapHint>
+                <Switch on={info.persistent_owner_action_cards} onChange={(v) => void setOwnerApproval("persistent_owner_action_cards", v)} disabled={ownerApprovalBusy} label={t("settings-assistantsettings.owner_approval_persistent")} />
+              </Row>
+              <OwnerApprovalPhrasesField value={info.owner_reply_approval_phrases} disabled={ownerApprovalBusy} onSave={setOwnerApprovalPhrases} />
+            </Group>
+          </TierAccordion>
+        )}
+      </SettingsChapter>
+
+      {/* ── L3 · 高级设置（全部默认折叠）────────────────────────────────── */}
+      <SettingsChapter id="advanced" title="高级设置">
+        <TierAccordion
+          title="会话分拣与自动续跑"
+          summary="Agent 停止后的自动判别、自动继续、定时唤醒与未回复提醒"
+        >
+          <TriageSettings onModel={() => navigate("/pools")} />
+        </TierAccordion>
+
+        <TierAccordion
+          title="工作区与 Agent 运行细节"
+          summary="工作区偏好、可信目录、自动命名、空闲关闭与归档周期"
+        >
+          <Group title="工作区与信任">
+            <Row label={t("settings-assistantsettings.workspace_preference")} hint={t("settings-assistantsettings.workspace_hint")} wrapHint stackOnNarrow anchor="workspace-preference">
+              <select
+                aria-label={t("settings-assistantsettings.workspace_preference")}
+                value={info?.task_workspace_preference ?? "prefer-existing"}
+                disabled={!info || info.manager !== manager || workspaceBusy}
+                className="w-full min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
+                onChange={(e) => void setWorkspacePreference(e.target.value as "prefer-existing" | "prefer-new")}
+              >
+                <option value="prefer-existing">{t("settings-assistantsettings.workspace_prefer_existing")}</option>
+                <option value="prefer-new">{t("settings-assistantsettings.workspace_prefer_new")}</option>
+              </select>
             </Row>
+            <TaskTrust manager={manager} machineName={(id) => machines.find((m) => m.id === id)?.name || id} />
+          </Group>
+
+          {info?.manager === manager && info.workspace_naming_version && (
+            <div data-settings-group="workspace-naming">
+              <PageBoundary page="workspace-naming">
+                <Suspense fallback={<Loading />}>
+                  <WorkspaceNaming manager={manager} owner={owner} version={info.workspace_naming_version} />
+                </Suspense>
+              </PageBoundary>
+            </div>
           )}
-        </Group>
-      )}
-      </SettingsChapter>
 
-      <SettingsChapter id="models-permissions" title={t("settings-toc.assistant_models_permissions")}>
-      <AssistantModelPoolBindings manager={manager} showSupervise={typeof info?.main_supervises_own_tasks === "boolean"} />
+          {info && (
+            <Group anchor="agents" title="Agent 生命周期与信号">
+              {supportsAgentAutoNaming(info) && (
+                <AgentAutoNaming
+                  info={info}
+                  manager={manager}
+                  owner={owner}
+                  onSaved={(patch) => setInfo((current) => (current ? { ...current, ...patch } : current))}
+                />
+              )}
+              {typeof info.supervision_triage === "boolean" && (
+                <Row label={t("settings-assistantsettings.supervision_triage")} hint={t("settings-assistantsettings.supervision_triage_hint")} wrapHint anchor="supervision-triage">
+                  <Switch on={info.supervision_triage} onChange={(v) => void setSupervisionTriage(v)} disabled={info.manager !== manager || supervisionTriageBusy} label={t("settings-assistantsettings.supervision_triage")} />
+                </Row>
+              )}
+              {typeof info.agent_tasks === "boolean" && (
+                <Row label={t("settings-assistantsettings.agent_tasks")} hint={t("settings-assistantsettings.agent_tasks_hint")} wrapHint>
+                  <Switch on={info.agent_tasks} onChange={(v) => void setAgents({ agent_tasks: v })} disabled={agentsBusy} label={t("settings-assistantsettings.agent_tasks")} />
+                </Row>
+              )}
+              {typeof info.close_ended_terminals === "boolean" && (
+                <Row label={t("settings-assistantsettings.close_ended_terminals")} hint={t("settings-assistantsettings.close_ended_terminals_hint")} wrapHint>
+                  <Switch on={info.close_ended_terminals} onChange={(v) => void setAgents({ close_ended_terminals: v })} disabled={agentsBusy} label={t("settings-assistantsettings.close_ended_terminals")} />
+                </Row>
+              )}
+              {typeof info.inbox_signals === "boolean" && (
+                <Row label={t("settings-assistantsettings.inbox_signals")} hint={t("settings-assistantsettings.inbox_signals_hint")} wrapHint>
+                  <Switch on={info.inbox_signals} onChange={(v) => void setAgents({ inbox_signals: v })} disabled={agentsBusy} label={t("settings-assistantsettings.inbox_signals")} />
+                </Row>
+              )}
+              {typeof info.idle_close_hours === "number" && (
+                <Row label={t("settings-assistantsettings.idle_close")} hint={t("settings-assistantsettings.idle_close_hint")} wrapHint>
+                  <DaysField value={info.idle_close_hours} max={MAX_IDLE_HOURS} disabled={agentsBusy} label={t("settings-assistantsettings.idle_close")} onCommit={(hours) => void setAgents({ idle_close_hours: hours })} />
+                  <span className="whitespace-nowrap">{t("settings-assistantsettings.idle_close_unit")}</span>
+                </Row>
+              )}
+              {typeof info.archive_closed_days === "number" && (
+                <Row label={t("settings-assistantsettings.archive_closed")} hint={t("settings-assistantsettings.archive_closed_hint")} wrapHint>
+                  <DaysField value={info.archive_closed_days} disabled={agentsBusy} label={t("settings-assistantsettings.archive_closed")} onCommit={(days) => void setAgents({ archive_closed_days: days })} />
+                  <span className="whitespace-nowrap">{t("settings-assistantsettings.archive_closed_unit")}</span>
+                </Row>
+              )}
+            </Group>
+          )}
+        </TierAccordion>
 
-      <Group title={t("settings-assistantsettings.default_permissions")} footer={t("settings-assistantsettings.default_permissions_hint")}>
-        <Row label={t("settings-assistantsettings.default_permissions")} anchor="default-permissions">
-          <select aria-label={t("settings-assistantsettings.default_permissions")} value={info?.default_permission_mode ?? ""} disabled={!info || info.manager !== manager || permissionBusy}
-            className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field"
-            onChange={(e) => void setPermission(e.target.value)}>
-            <option value="" disabled>{t("settings-assistantsettings.default_permissions_unset")}</option>
-            {PERMISSION_MODES.map((mode) => <option key={mode.id} value={mode.id}>{mode.title}</option>)}
-          </select>
-        </Row>
-        <Row label={t("settings-assistantsettings.readonly_mode")} hint={t("settings-assistantsettings.readonly_mode_hint")} wrapHint stackOnNarrow anchor="readonly-mode">
-          <select aria-label={t("settings-assistantsettings.readonly_mode")} value={info?.readonly_mode ?? "sandbox"}
-            disabled={!info || info.manager !== manager || readonlyBusy}
-            className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-meta text-ink shadow-inset-field pointer-coarse:min-h-11"
-            onChange={(e) => void setReadonlyMode(e.target.value as "sandbox" | "prompt")}>
-            <option value="sandbox">{t("settings-assistantsettings.readonly_mode_sandbox")}</option>
-            <option value="prompt">{t("settings-assistantsettings.readonly_mode_prompt")}</option>
-          </select>
-        </Row>
-      </Group>
+        <TierAccordion
+          title="对话展示与记忆微调"
+          summary="定时任务对话展示、下一条建议、记忆整理与常驻记忆预算"
+        >
+          <Group title="对话展示">
+            {typeof info?.fold_routine_relay_replies === "boolean" && (
+              <Row label={t("settings-assistantsettings.relay_replies")} hint={t("settings-assistantsettings.relay_replies_footer")} wrapHint anchor="relay-replies">
+                <Switch on={info.fold_routine_relay_replies} onChange={(v) => void setRelayReplies(v)} disabled={relayBusy} label={t("settings-assistantsettings.relay_replies")} />
+              </Row>
+            )}
+            {typeof info?.recent_task_chats === "boolean" && (
+              <Row label={t("settings-assistantsettings.recent_task_chats")} hint={t("settings-assistantsettings.recent_task_chats_footer")} wrapHint anchor="recent-task-chats">
+                <Switch on={info.recent_task_chats} onChange={(v) => void setRecentTaskChats(v)} disabled={recentBusy} label={t("settings-assistantsettings.recent_task_chats")} />
+              </Row>
+            )}
+            {typeof info?.next_suggestions === "boolean" && (
+              <Row label={t("settings-assistantsettings.next_suggestions")} hint={t("settings-assistantsettings.next_suggestions_footer")} wrapHint anchor="next-suggestions">
+                <Switch on={info.next_suggestions} onChange={(v) => void setSuggestions(v)} disabled={suggestBusy} label={t("settings-assistantsettings.next_suggestions")} />
+              </Row>
+            )}
+          </Group>
 
-      {typeof info?.approval_mirror_main === "boolean" && (
-        <Group anchor="approval-routing">
-          <Row label={t("settings-assistantsettings.approval_mirror_main")} hint={t("settings-assistantsettings.approval_mirror_main_hint")} wrapHint stackOnNarrow anchor="approval-mirror-main">
-            <Switch on={info.approval_mirror_main} onChange={(on) => void setApprovalMirror(on)} disabled={mirrorBusy || info.manager !== manager} label={t("settings-assistantsettings.approval_mirror_main")} />
-          </Row>
-        </Group>
-      )}
-      </SettingsChapter>
-
-      <SettingsChapter id="outbound-auth" title={t("settings-toc.assistant_outbound_auth")}>
-      <PageBoundary page="outbound-messages">
-        <Suspense fallback={<Loading />}>
-          <OutboundMessages manager={manager} changed={outboundChanged} />
-        </Suspense>
-      </PageBoundary>
-      {typeof info?.owner_reply_approval === "boolean" && typeof info.persistent_owner_action_cards === "boolean" && Array.isArray(info.owner_reply_approval_phrases) && (
-        <Group anchor="owner-reply-approval" title={t("settings-assistantsettings.owner_approval_title")} footer={t("settings-assistantsettings.owner_approval_footer")}>
-          <Row label={t("settings-assistantsettings.owner_approval_switch")} hint={t("settings-assistantsettings.owner_approval_switch_hint")} wrapHint>
-            <Switch on={info.owner_reply_approval} onChange={(on) => void setOwnerApproval("owner_reply_approval", on)} disabled={ownerApprovalBusy} label={t("settings-assistantsettings.owner_approval_switch")} />
-          </Row>
-          <Row label={t("settings-assistantsettings.owner_approval_persistent")} hint={t("settings-assistantsettings.owner_approval_persistent_hint")} wrapHint>
-            <Switch on={info.persistent_owner_action_cards} onChange={(on) => void setOwnerApproval("persistent_owner_action_cards", on)} disabled={ownerApprovalBusy} label={t("settings-assistantsettings.owner_approval_persistent")} />
-          </Row>
-          <OwnerApprovalPhrasesField value={info.owner_reply_approval_phrases} disabled={ownerApprovalBusy} onSave={setOwnerApprovalPhrases} />
-        </Group>
-      )}
-
-      <PageBoundary page="standing-authorizations">
-        <Suspense fallback={<Group anchor="standing-authorizations" title={t("settings-standing.title")}><Loading /></Group>}>
-          <StandingAuthorizations key={outboundRevision} manager={manager} />
-        </Suspense>
-      </PageBoundary>
-      </SettingsChapter>
-
-      {hasMeetingsOrRecordings && (
-        <SettingsChapter id="meetings-recordings" title={t("settings-toc.assistant_meetings_recordings")}>
-          {typeof info?.dictation_transcription_mode === "string" && <Group anchor="voice-dictation" title={t("settings-assistantsettings.dictation_title")}
-            footer={info.dictation_transcription_mode === "device" ? undefined : t(info.dictation_transcription_ready ? "settings-assistantsettings.dictation_ready" : info.dictation_transcription_mode === "hub" ? "settings-assistantsettings.dictation_not_ready_hub" : "settings-assistantsettings.dictation_not_ready")}>
-            <Row label={t("settings-assistantsettings.dictation_engine")}>
-              <select aria-label={t("settings-assistantsettings.dictation_engine")} className={settingsInputClass} disabled={info.manager !== manager || dictationBusy} value={info.dictation_transcription_mode} onChange={e => void setDictation("dictation_transcription_mode", e.target.value)}>
-                {(["auto", "hub", "device"] as const).map(mode => <option key={mode} value={mode}>{t(`settings-assistantsettings.dictation_${mode}`)}</option>)}
-              </select>
-            </Row>
-            {info.dictation_transcription_mode !== "device" && <Row label={t("settings-assistantsettings.dictation_service")}>
-              <select aria-label={t("settings-assistantsettings.dictation_service")} className={settingsInputClass} disabled={info.manager !== manager || dictationBusy} value={info.dictation_transcription_extension ?? ""} onChange={e => void setDictation("dictation_transcription_extension", e.target.value)}>
-                <option value="">{t("settings-assistantsettings.dictation_default")}</option>
-                {speechServices.filter(ext => !ext.manager || ext.manager === manager).flatMap(ext => (ext.contributes?.transcription ?? []).map(id => <option key={`${ext.id}/${id}`} value={`${ext.id}/${id}`}>{ext.name}{(ext.contributes?.transcription?.length ?? 0) > 1 ? ` · ${id}` : ""}</option>))}
-                {!!info.dictation_transcription_extension && !speechServices.some(ext => `${ext.id}/` === info.dictation_transcription_extension?.split("/")[0] + "/" && ext.contributes?.transcription?.includes(info.dictation_transcription_extension?.split("/")[1] ?? "")) && <option value={info.dictation_transcription_extension}>{t("settings-assistantsettings.dictation_service_missing")}</option>}
-              </select>
-            </Row>}
-          </Group>}
-          {typeof info?.meeting_attendance_default === "string" && (
-            <Group anchor="meetings" title={t("settings-assistantsettings.meetings_title")} footer={t("settings-assistantsettings.meeting_attendance_footer")}>
-              <Row label={t("settings-assistantsettings.meeting_attendance")}>
-                <select aria-label={t("settings-assistantsettings.meeting_attendance")} value={info.meeting_attendance_default} disabled={info.manager !== manager || meetingBusy}
-                  className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field"
-                  onChange={(e) => void setMeetingRole(e.target.value)}>
-                  {/* A role this page does not know yet stays shown as it is, not as the first option. */}
-                  {!(MEETING_ROLES as readonly string[]).includes(info.meeting_attendance_default) && <option value={info.meeting_attendance_default} disabled>{info.meeting_attendance_default}</option>}
-                  {MEETING_ROLES.map((role) => <option key={role} value={role}>{t(`settings-assistantsettings.meeting_attendance_${role}`)}</option>)}
+          <Group title="记忆微调">
+            {typeof info?.memory_dreaming === "boolean" && (
+              <Row label={t("settings-assistantsettings.memory_dreaming")} hint={t("settings-assistantsettings.memory_dreaming_hint")} wrapHint anchor="memory-dreaming">
+                <Switch
+                  on={info.memory_dreaming}
+                  onChange={(v) => void setMemoryDreaming(v)}
+                  disabled={dreamingBusy || info.manager !== manager}
+                  label={t("settings-assistantsettings.memory_dreaming")}
+                />
+              </Row>
+            )}
+            {typeof info?.memory_extension_standing_bytes === "number" && (
+              <Row label={t("settings-assistantsettings.standing_memory")} hint={t("settings-assistantsettings.standing_memory_hint")} wrapHint anchor="standing-memory">
+                <select
+                  aria-label={t("settings-assistantsettings.standing_memory")}
+                  value={String(info.memory_extension_standing_bytes)}
+                  disabled={info.manager !== manager || standingBusy}
+                  className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-meta text-ink shadow-inset-field"
+                  onChange={(e) => void setStandingBytes(Number(e.target.value))}
+                >
+                  {!(STANDING_MEMORY_BYTES as readonly number[]).includes(info.memory_extension_standing_bytes) && (
+                    <option value={String(info.memory_extension_standing_bytes)} disabled>{info.memory_extension_standing_bytes}</option>
+                  )}
+                  {STANDING_MEMORY_BYTES.map((bytes) => (
+                    <option key={bytes} value={String(bytes)}>{t(`settings-assistantsettings.standing_memory_${bytes / 1024}kb`)}</option>
+                  ))}
                 </select>
+              </Row>
+            )}
+          </Group>
+        </TierAccordion>
+
+        <TierAccordion
+          title="运行环境与性能"
+          summary={`${machineName || "未指定机器"} · ${info?.timezone || "默认时区"} · 缓存保活与 CLI 模式`}
+        >
+          <Group
+            anchor="runs-on"
+            title={t("settings-assistantsettings.runs_on_title")}
+            footer={machineName ? t("settings-assistantsettings.runs_on_footer", { machine: machineName }) : t("settings-assistantsettings.runs_on_none")}
+            right={<Button tone="quiet" size="sm" onClick={() => navigate("/topology")}>机器拓扑</Button>}
+          >
+            <Row label={t("settings-assistantsettings.machine")} anchor="runs-on-machine">
+              <span className="max-w-[220px] truncate">{machineName || t("settings-assistantsettings.machine_none")}</span>
+            </Row>
+            {runtime.place && (
+              <Row label={t("settings-assistantsettings.main_place")}>
+                <span data-main-runtime-place className="max-w-[220px] truncate" title={runtime.place}>{runtime.place}</span>
+              </Row>
+            )}
+            {runtime.runtime && (
+              <Row label={t("settings-assistantsettings.main_runtime")} hint={runtime.note} wrapHint>
+                <span data-main-runtime-tool className="max-w-[220px] truncate" title={runtime.runtime}>{runtime.runtime}</span>
+              </Row>
+            )}
+            <Row label={t("settings-assistantsettings.cwd")} mono anchor="runs-on-cwd">
+              <span className="max-w-[300px] truncate" title={info?.cwd}>{info?.cwd || "~/.persona/assistant"}</span>
+            </Row>
+            {info?.timezone && <Row label={t("settings-assistantsettings.timezone")}>{info.timezone}</Row>}
+          </Group>
+
+          {info && (
+            <CacheKeepaliveSettings
+              value={info}
+              save={async (patch) => {
+                const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: patch });
+                if (r.manager !== manager || Object.entries(patch).some(([key, v]) => r[key as keyof CacheKeepaliveState] !== v)) {
+                  throw new Error(t("settings-cachekeepalive.unconfirmed"));
+                }
+                setInfo((current) => (current ? {
+                  ...current,
+                  cache_keepalive: r.cache_keepalive,
+                  cache_keepalive_minutes: r.cache_keepalive_minutes,
+                  cache_keepalive_max: r.cache_keepalive_max,
+                } : current));
+              }}
+            />
+          )}
+
+          {typeof info?.claude_interactive === "boolean" && (
+            <Group anchor="claude-interactive" footer={t("settings-assistantsettings.claude_interactive_footer")}>
+              <Row label={t("settings-assistantsettings.claude_interactive")}>
+                <Switch on={info.claude_interactive} onChange={(v) => void setInteractive(v)} disabled={interactiveBusy} label={t("settings-assistantsettings.claude_interactive")} />
               </Row>
             </Group>
           )}
-
-          {typeof info?.recording_text_days === "number" && typeof info.recording_audio_days === "number" ? (
-            // A hub with separate audio and text retentions (#16412).
-            <Group anchor="recordings" title={t("settings-assistantsettings.recordings_title")} footer={t("settings-assistantsettings.recordings_footer_split")}>
-              <DaysRow field="recording_audio_days" label={t("settings-assistantsettings.recording_audio_days")} value={info.recording_audio_days} tries={retentionTries}
-                disabled={info.manager !== manager || retentionBusy} onSave={(days) => void setRetention("recording_audio_days", days)} />
-              <DaysRow field="recording_text_days" label={t("settings-assistantsettings.recording_text_days")} value={info.recording_text_days} tries={retentionTries}
-                disabled={info.manager !== manager || retentionBusy} onSave={(days) => void setRetention("recording_text_days", days)} />
-              {typeof info.minutes_days === "number" && <DaysRow field="minutes_days" label={t("settings-assistantsettings.minutes_days")} value={info.minutes_days} tries={retentionTries}
-                disabled={info.manager !== manager || retentionBusy} onSave={(days) => void setRetention("minutes_days", days)} />}
-            </Group>
-          ) : typeof info?.recording_days === "number" && (
-            // A manager from before minutes_days (#3780) deletes a recording's minutes with it: only one that says the minutes'
-            // days promises they stay longer.
-            <Group anchor="recordings" title={t("settings-assistantsettings.recordings_title")}
-              footer={t(typeof info.minutes_days === "number" ? "settings-assistantsettings.recordings_footer" : "settings-assistantsettings.recordings_footer_with_minutes")}>
-              <DaysRow field="recording_days" label={t("settings-assistantsettings.recording_days")} value={info.recording_days} tries={retentionTries}
-                disabled={info.manager !== manager || retentionBusy} onSave={(days) => void setRetention("recording_days", days)} />
-              {typeof info.minutes_days === "number" && <DaysRow field="minutes_days" label={t("settings-assistantsettings.minutes_days")} value={info.minutes_days} tries={retentionTries}
-                disabled={info.manager !== manager || retentionBusy} onSave={(days) => void setRetention("minutes_days", days)} />}
-            </Group>
-          )}
-        </SettingsChapter>
-      )}
-
-      <SettingsChapter id="memory-repos" title={t("settings-toc.assistant_memory_repos")}>
-      <Group anchor="knows" title={t("settings-assistantsettings.knows_title")} footer={t("settings-assistantsettings.knows_footer")}>
-        {info && <AboutMe notesSaves={notesSaves} info={info} onSaved={(notes) => setInfo((i) => (i ? { ...i, notes, notes_effective: notes.trim() } : i))} />}
-        <div className="flex items-center gap-2 px-4 pt-3 pb-1.5">
-          <span className="flex-1 text-[13px] font-medium text-ink">{t("settings-assistantsettings.memory")}</span>
-          {files && entries.length > 0 && <span className="text-[11.5px] text-ink-3 tabular-nums">{t("settings-assistantsettings.memory_count", { count: entries.length })}</span>}
-        </div>
-        {files === null ? (
-          <div className="px-4 py-4">
-            <Loading />
-          </div>
-        ) : entries.length === 0 ? (
-          <p className="px-4 py-4 text-[12.5px] leading-relaxed text-ink-3">{memoryError ? t("settings-assistantsettings.memory_load_failed", { error: memoryError }) : t("settings-assistantsettings.memory_empty")}</p>
-        ) : (
-          entries.map((e) => <MemoryRow key={e.file.name} e={e} onOpen={() => setOpen(e)} />)
-        )}
-      </Group>
-
-      {typeof info?.memory_dreaming === "boolean" && (
-        <Group anchor="memory-dreaming" footer={t("settings-assistantsettings.memory_dreaming_footer")}>
-          <Row label={t("settings-assistantsettings.memory_dreaming")} hint={t("settings-assistantsettings.memory_dreaming_hint")} wrapHint>
-            <Switch
-              on={info.memory_dreaming}
-              onChange={(on) => void setMemoryDreaming(on)}
-              disabled={dreamingBusy || info.manager !== manager}
-              label={t("settings-assistantsettings.memory_dreaming")}
-            />
-          </Row>
-        </Group>
-      )}
-
-      {/* The memory extension's always-included memory (docs/assistant/health.md "Budgets"): only from a hub that has the choice. */}
-      {typeof info?.memory_extension_standing_bytes === "number" && (
-        <Group anchor="standing-memory" footer={t("settings-assistantsettings.standing_memory_footer")}>
-          <Row label={t("settings-assistantsettings.standing_memory")} hint={t("settings-assistantsettings.standing_memory_hint")} wrapHint>
-            <select aria-label={t("settings-assistantsettings.standing_memory")} value={String(info.memory_extension_standing_bytes)} disabled={info.manager !== manager || standingBusy}
-              className="min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-meta text-ink shadow-inset-field"
-              onChange={(e) => void setStandingBytes(Number(e.target.value))}>
-              {/* A value this page does not know stays shown as it is, not as the first option. */}
-              {!(STANDING_MEMORY_BYTES as readonly number[]).includes(info.memory_extension_standing_bytes) && <option value={String(info.memory_extension_standing_bytes)} disabled>{info.memory_extension_standing_bytes}</option>}
-              {STANDING_MEMORY_BYTES.map((bytes) => <option key={bytes} value={String(bytes)}>{t(`settings-assistantsettings.standing_memory_${bytes / 1024}kb`)}</option>)}
-            </select>
-          </Row>
-        </Group>
-      )}
-
-      <DirectionNotes deps={directionNotes} onOpenPermissions={() => {
-        const select = document.querySelector<HTMLSelectElement>('[data-settings-row="default-permissions"] select');
-        select?.scrollIntoView?.({ block: "center" });
-        select?.focus({ preventScroll: true });
-      }} />
-
-      {/* Learning from finished tasks (#12295): off by default, only from a hub that has it; the lessons are on each
-          project's page in Knowledge */}
-      {typeof info?.task_lessons === "boolean" && (
-        <Group anchor="task-lessons" footer={t("settings-assistantsettings.task_lessons_footer")}>
-          <Row label={t("settings-assistantsettings.task_lessons")} hint={t("settings-assistantsettings.task_lessons_hint")} wrapHint>
-            <Switch on={info.task_lessons} onChange={(on) => void setTaskLessons(on)} disabled={lessonsBusy || info.manager !== manager} label={t("settings-assistantsettings.task_lessons")} />
-          </Row>
-        </Group>
-      )}
-
-      <PageBoundary page="repositories">
-        <Suspense fallback={<Group title={t("settings-repositories.title")}><Loading /></Group>}>
-          <Repositories manager={manager} owner={owner} />
-        </Suspense>
-      </PageBoundary>
-
-
-      <SkillsGroup manager={manager} />
-
-      <Group
-        anchor="runs-on"
-        title={t("settings-assistantsettings.runs_on_title")}
-        footer={machineName ? t("settings-assistantsettings.runs_on_footer", { machine: machineName }) : t("settings-assistantsettings.runs_on_none")}
-      >
-        <Row label={t("settings-assistantsettings.machine")} anchor="runs-on-machine">
-          <span className="max-w-[220px] truncate">{machineName || t("settings-assistantsettings.machine_none")}</span>
-        </Row>
-        {runtime.place && (
-          <Row label={t("settings-assistantsettings.main_place")}>
-            <span data-main-runtime-place className="max-w-[220px] truncate" title={runtime.place}>{runtime.place}</span>
-          </Row>
-        )}
-        {runtime.runtime && (
-          <Row label={t("settings-assistantsettings.main_runtime")} hint={runtime.note} wrapHint>
-            <span data-main-runtime-tool className="max-w-[220px] truncate" title={runtime.runtime}>{runtime.runtime}</span>
-          </Row>
-        )}
-        <Row label={t("settings-assistantsettings.cwd")} mono anchor="runs-on-cwd">
-          <span className="max-w-[300px] truncate" title={info?.cwd}>{info?.cwd || "~/.persona/assistant"}</span>
-        </Row>
-        {info?.timezone && <Row label={t("settings-assistantsettings.timezone")}>{info.timezone}</Row>}
-      </Group>
-
-      {info && <CacheKeepaliveSettings value={info} save={async (patch) => {
-        const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: patch });
-        if (r.manager !== manager || Object.entries(patch).some(([key, v]) => r[key as keyof CacheKeepaliveState] !== v)) throw new Error(t("settings-cachekeepalive.unconfirmed"));
-        setInfo((current) => current ? { ...current, cache_keepalive: r.cache_keepalive, cache_keepalive_minutes: r.cache_keepalive_minutes, cache_keepalive_max: r.cache_keepalive_max } : current);
-      }} />}
-
-      {/* Interactive Claude Code instead of claude -p (#10058): an advanced, off-by-default switch, only from a hub that has it */}
-      {typeof info?.claude_interactive === "boolean" && (
-        <Group anchor="claude-interactive" footer={t("settings-assistantsettings.claude_interactive_footer")}>
-          <Row label={t("settings-assistantsettings.claude_interactive")}>
-            <Switch on={info.claude_interactive} onChange={(on) => void setInteractive(on)} disabled={interactiveBusy} label={t("settings-assistantsettings.claude_interactive")} />
-          </Row>
-        </Group>
-      )}
+        </TierAccordion>
       </SettingsChapter>
 
       {open && (
@@ -1095,8 +1115,8 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
   );
 }
 
-/** A whole number (days, or hours), 0 to `max` (`MAX_ARCHIVE_DAYS` by default): saved when the field is left or Enter is
- *  pressed, and only when it changed; anything else goes back to the saved value. */
+// ── Field Helpers ─────────────────────────────────────────────────────────
+
 function OwnerApprovalPhrasesField({ value, disabled, onSave }: { value: string[]; disabled: boolean; onSave: (phrases: string[]) => Promise<void> }) {
   const [draft, setDraft] = useState(value.join("\n"));
   const [saving, setSaving] = useState(false);
@@ -1105,24 +1125,31 @@ function OwnerApprovalPhrasesField({ value, disabled, onSave }: { value: string[
   const changed = JSON.stringify(phrases) !== JSON.stringify(value);
   const save = async () => {
     setSaving(true);
-    try { await onSave(phrases); } catch { /* the parent shows the confirmed value and the error */ } finally { setSaving(false); }
+    try { await onSave(phrases); } catch { /* handled by parent */ } finally { setSaving(false); }
   };
-  return <div className="px-4 py-3">
-    <label className="mb-2 block text-meta font-medium text-ink" htmlFor="owner-approval-phrases">{t("settings-assistantsettings.owner_approval_phrases")}</label>
-    <textarea id="owner-approval-phrases" aria-label={t("settings-assistantsettings.owner_approval_phrases")} className={cx(textareaClass, "min-h-24 font-mono")}
-      value={draft} disabled={disabled || saving} onChange={(e) => setDraft(e.target.value)} />
-    <div className="mt-2 flex items-center gap-3">
-      <p className="min-w-0 flex-1 text-label leading-relaxed text-ink-3">{t("settings-assistantsettings.owner_approval_phrases_hint")}</p>
-      <Button disabled={disabled || saving || !changed || phrases.length === 0} onClick={() => void save()}>{t("settings-assistantsettings.owner_approval_save_phrases")}</Button>
+  return (
+    <div className="px-4 py-3">
+      <label className="mb-2 block text-meta font-medium text-ink" htmlFor="owner-approval-phrases">{t("settings-assistantsettings.owner_approval_phrases")}</label>
+      <textarea
+        id="owner-approval-phrases"
+        aria-label={t("settings-assistantsettings.owner_approval_phrases")}
+        className={cx(textareaClass, "min-h-24 font-mono")}
+        value={draft}
+        disabled={disabled || saving}
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      <div className="mt-2 flex items-center gap-3">
+        <p className="min-w-0 flex-1 text-label leading-relaxed text-ink-3">{t("settings-assistantsettings.owner_approval_phrases_hint")}</p>
+        <Button disabled={disabled || saving || !changed || phrases.length === 0} onClick={() => void save()}>{t("settings-assistantsettings.owner_approval_save_phrases")}</Button>
+      </div>
     </div>
-  </div>;
+  );
 }
 
 function DaysField({ value, max = MAX_ARCHIVE_DAYS, disabled, label, onCommit }: { value: number; max?: number; disabled?: boolean; label: string; onCommit: (days: number) => void }) {
   const [draft, setDraft] = useState(String(value));
   const [was, setWas] = useState(value);
   if (was !== value) {
-    // the hub's answer (or a refused change taken back) replaces what is typed
     setWas(value);
     setDraft(String(value));
   }
@@ -1151,8 +1178,6 @@ function DaysField({ value, max = MAX_ARCHIVE_DAYS, disabled, label, onCommit }:
   );
 }
 
-/** "About me": what Persona is told about you. Until saved here it shows hub.json's text; saving (even empty) makes this the
- *  one. Saved with "Save", and when leaving the page with changes. */
 function AboutMe({ notesSaves, info, onSaved }: { notesSaves: ReturnType<typeof aboutMeSaves>; info: AssistantState; onSaved: (notes: string) => void }) {
   const original = info.notes ?? info.notes_effective ?? "";
   const [text, setText] = useState(() => notesSaves.pending?.value ?? notesSaves.saved ?? original);
@@ -1170,7 +1195,6 @@ function AboutMe({ notesSaves, info, onSaved }: { notesSaves: ReturnType<typeof 
     try {
       if (!await promise || !current()) return;
       if (editor.current.mounted) {
-        // Acknowledging A advances the baseline only; a newer edited B stays dirty.
         setBase(value);
         onSaved(value);
         void refreshAssistant().catch(() => {});
@@ -1186,7 +1210,6 @@ function AboutMe({ notesSaves, info, onSaved }: { notesSaves: ReturnType<typeof 
 
   useEffect(() => {
     editor.current = { generation: notesSaves.attach(), mounted: true };
-    // A remount may have read the hub before its predecessor's queued write committed.
     const pending = notesSaves.pending;
     if (pending) void acknowledge(pending.value, pending.promise, true, false);
     else if (notesSaves.saved !== undefined) { setBase(notesSaves.saved); onSaved(notesSaves.saved); }
@@ -1221,48 +1244,5 @@ function AboutMe({ notesSaves, info, onSaved }: { notesSaves: ReturnType<typeof 
         <Button tone="primary" busy={busy} disabled={!changed} onClick={() => void save()}>{t("common.save")}</Button>
       </div>
     </div>
-  );
-}
-
-/** One retention in days (#3780): saved on Enter or on leaving the field, and only as a whole number within the hub's
- *  bounds (said under it otherwise). The field shows the hub's value again after every try (`tries`), so a refused,
- *  unconfirmed or raised one (minutes never below the recordings' days) shows what is in effect. */
-function DaysRow({ field, label, value, tries, disabled, onSave }: { field: Retention; label: string; value: number; tries: number; disabled: boolean; onSave: (days: number) => void }) {
-  const { min, max } = RETENTION[field];
-  const canForever = field !== "recording_days";
-  const savedForever = canForever && value === 0;
-  const [forever, setForever] = useState(savedForever);
-  const [draft, setDraft] = useState(String(value));
-  useEffect(() => { setDraft(String(value)); setForever(savedForever); }, [value, tries, savedForever]);
-  const reset = () => { setDraft(String(value)); setForever(savedForever); };
-  const days = Number(draft.trim());
-  const valid = forever || /^\d+$/.test(draft.trim()) && days >= min && days <= max;
-  const commit = () => {
-    if (forever || !valid || disabled) return;
-    if (days !== value) onSave(days);
-    else setDraft(String(value));
-  };
-  return (
-    <Row label={label} hint={valid ? undefined : t("settings-assistantsettings.days_range", { min, max })}>
-      {canForever && <select aria-label={label} value={forever ? "forever" : "days"} disabled={disabled}
-        className={settingsInputClass} onChange={(e) => {
-          if (e.target.value === "forever") {
-            if (!savedForever) onSave(0);
-            else reset();
-          } else {
-            // Exposing the editor must not shorten retention before the user commits their intended days.
-            setDraft(String(value || 365));
-            setForever(false);
-          }
-        }}>
-        <option value="forever">{t("settings-assistantsettings.forever")}</option>
-        <option value="days">{t("settings-assistantsettings.days_unit")}</option>
-      </select>}
-      {!forever && <input type="number" inputMode="numeric" min={min} max={max} step={1} aria-label={label} aria-invalid={!valid || undefined}
-        value={draft} disabled={disabled} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
-        onKeyDown={(e) => { if (e.key === "Enter") commit(); else if (e.key === "Escape") reset(); }}
-        className={`${settingsInputClass} max-w-20 text-right tabular-nums`} />}
-      {field === "recording_days" && <span>{t("settings-assistantsettings.days_unit")}</span>}
-    </Row>
   );
 }

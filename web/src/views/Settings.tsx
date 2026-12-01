@@ -28,7 +28,6 @@ import { setReplyMotionEnabled, useReplyMotionSetting } from "../ui/stream/motio
 import { setConfirmationEnabled, useApprovalConfirmation } from "../lib/approval-confirmation";
 import { HubList } from "./Hubs";
 import { useDisconnect } from "./DisconnectBrowser";
-import { SavedPrompts } from "./settings/SavedPrompts";
 import { useInboxSourcesShown } from "../lib/subscriptions";
 import { ASSISTANT_PREFIXES } from "./settings/assistant-prefixes";
 import { MODELS_VIEW_PARAM, requestedModelsPage, type ModelsPage } from "./settings/models-pages";
@@ -37,7 +36,6 @@ import { SidebarPagesGroup } from "./settings/SidebarPages";
 import { StartPageGroup } from "./settings/StartPage";
 import { AssistantSettings } from "./settings/AssistantSettings";
 import { PersonaPicker } from "./assistant/PersonaPicker";
-import { TriageSettings } from "./settings/TriageSettings";
 import { ShortcutSettings } from "./settings/ShortcutSettings";
 import { NotificationSettings } from "./settings/NotificationSettings";
 import { DevModeRows } from "./settings/DevModeSettings";
@@ -546,7 +544,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     (tab === "sources" && sourcesGraph);
   const useTocLayout = !listed && !integrationsSplit && !widePage && tab !== "sources";
   const pageAnimation = { animation: `fade-up 320ms ${EASE} both` };
-  // Retire legacy /settings?tab=models and /settings?tab=agents bookmarks into unified Execution Pools studio.
+  // Retire legacy /settings?tab=models, /settings?tab=agents, and /settings?tab=prompts bookmarks.
   useEffect(() => {
     if (tab === "models") {
       const q = new URLSearchParams(canonical.search);
@@ -559,6 +557,8 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       navigate(isProviders ? "/providers" : "/pools", true);
     } else if (tab === "agents") {
       navigate("/topology", true);
+    } else if (tab === "prompts") {
+      navigate("/settings?tab=persona", true);
     }
   }, [tab, modelsPage, at.section, canonical.search, canonical.hash]);
 
@@ -571,14 +571,13 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               {advancedChild && !phone && (
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
-              {tab === "persona" && <AssistantProfile manager={linkedManager} onTriageModel={() => navigate("/pools")} />}
+              {tab === "persona" && <AssistantProfile manager={linkedManager} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
                   <PersonaPicker onExtensions={() => pick("extensions")} />
                 </Group>
               )}
               {tab === "notifications" && <NotificationSettings />}
-              {tab === "prompts" && <SavedPrompts />}
               {tab === "sources" && canShowIntegration && (
                 <Suspense fallback={<Loading />}>
                   {sub && !phone && (
@@ -590,7 +589,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                     state={integration?.view.kind === "source" ? integration.view.state : undefined} onGraph={setSourcesGraph} />
                 </Suspense>
               )}
-              {(tab === "models" || tab === "agents") && <Loading />}
+              {(tab === "models" || tab === "agents" || tab === "prompts") && <Loading />}
               {unavailable && (
                 <Group>
                   <div className="px-4 py-3" data-integrations-unavailable>
@@ -1001,14 +1000,9 @@ function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
   );
 }
 
-/** The assistant's profile (About me, memory, skills, supervision rules, and session triage). */
-function AssistantProfile({ onTriageModel, manager }: { onTriageModel: () => void; manager?: string }) {
-  return (
-    <>
-      <AssistantSettings bare manager={manager} />
-      <TriageSettings onModel={onTriageModel} />
-    </>
-  );
+/** The assistant's profile (tiered settings: pools, memory/skills, supervision, permissions, advanced). */
+function AssistantProfile({ manager }: { manager?: string }) {
+  return <AssistantSettings bare manager={manager} />;
 }
 
 /** Settings › General's line under "Runs on": the computer by name; none yet ("" from the hub) says so; nothing before it is read. */

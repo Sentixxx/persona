@@ -72,10 +72,10 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
           {tRich("settings-triagesettings.footer", {
             model: onModel ? (
               <button type="button" onClick={onModel} className="mx-0.5 text-accent hover:underline">
-                {t("settings-triagesettings.model_path")}
+                算力池
               </button>
             ) : (
-              t("settings-triagesettings.model_path_quoted")
+              "算力池"
             ),
           })}
         </>
