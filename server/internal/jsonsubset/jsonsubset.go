@@ -5,6 +5,7 @@ package jsonsubset
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -159,19 +160,25 @@ func ValidateAt(root, schema map[string]any, v any, at string, depth int) string
 			continue
 		}
 		var problems []string
+		matched := false
+		evaluated := 0
 		for _, sub := range list {
-			m, _ := sub.(map[string]any)
-			if m == nil {
+			switch sub.(type) {
+			case bool, map[string]any:
+			default:
 				continue
 			}
-			if p := ValidateAt(root, m, v, at, depth+1); p != "" {
+			evaluated++
+			if p := validateSub(root, sub, v, at, depth+1); p != "" {
 				problems = append(problems, p)
 				if key == "allOf" {
 					return p
 				}
+			} else {
+				matched = true
 			}
 		}
-		if key != "allOf" && len(problems) == len(list) { // oneOf is taken as anyOf: a model's answer matching two is fine
+		if key != "allOf" && evaluated > 0 && !matched { // oneOf is taken as anyOf: a model's answer matching two is fine
 			return fmt.Sprintf("%s: matches none of %s (%s)", at, key, problems[0])
 		}
 	}
@@ -188,8 +195,11 @@ func ValidateAt(root, schema map[string]any, v any, at string, depth int) string
 			}
 		}
 		for name, val := range x {
-			if sub, ok := props[name].(map[string]any); ok {
-				if p := ValidateAt(root, sub, val, at+"."+name, depth+1); p != "" {
+			if sub, has := props[name]; has {
+				if b, isBool := sub.(bool); isBool && !b {
+					return fmt.Sprintf("%s: unexpected property %q", at, name)
+				}
+				if p := validateSub(root, sub, val, at+"."+name, depth+1); p != "" {
 					return p
 				}
 				continue
@@ -214,14 +224,14 @@ func ValidateAt(root, schema map[string]any, v any, at string, depth int) string
 		}
 		prefix, _ := schema["prefixItems"].([]any)
 		for i, item := range x {
-			sub, _ := schema["items"].(map[string]any)
+			sub := schema["items"]
 			if i < len(prefix) {
-				sub, _ = prefix[i].(map[string]any)
+				sub = prefix[i]
 			}
-			if sub == nil {
-				continue
+			if b, isBool := sub.(bool); isBool && !b {
+				return fmt.Sprintf("%s[%d]: unexpected item", at, i)
 			}
-			if p := ValidateAt(root, sub, item, fmt.Sprintf("%s[%d]", at, i), depth+1); p != "" {
+			if p := validateSub(root, sub, item, fmt.Sprintf("%s[%d]", at, i), depth+1); p != "" {
 				return p
 			}
 		}
@@ -234,22 +244,34 @@ func ValidateAt(root, schema map[string]any, v any, at string, depth int) string
 			return fmt.Sprintf("%s: should be at most %v characters", at, m)
 		}
 	case json.Number:
-		f, ok := number(x)
-		if !ok {
+		if _, ok := number(x); !ok {
 			return at + ": number is out of range"
 		}
-		if m, ok := number(schema["minimum"]); ok && f < m {
-			return fmt.Sprintf("%s: should be at least %v", at, m)
+		if m, c, ok := compareBound(x, schema["minimum"]); ok && c < 0 {
+			return fmt.Sprintf("%s: should be at least %s", at, m)
 		}
-		if m, ok := number(schema["maximum"]); ok && f > m {
-			return fmt.Sprintf("%s: should be at most %v", at, m)
+		if m, c, ok := compareBound(x, schema["maximum"]); ok && c > 0 {
+			return fmt.Sprintf("%s: should be at most %s", at, m)
 		}
-		if m, ok := number(schema["exclusiveMinimum"]); ok && f <= m {
-			return fmt.Sprintf("%s: should be more than %v", at, m)
+		if m, c, ok := compareBound(x, schema["exclusiveMinimum"]); ok && c <= 0 {
+			return fmt.Sprintf("%s: should be more than %s", at, m)
 		}
-		if m, ok := number(schema["exclusiveMaximum"]); ok && f >= m {
-			return fmt.Sprintf("%s: should be less than %v", at, m)
+		if m, c, ok := compareBound(x, schema["exclusiveMaximum"]); ok && c >= 0 {
+			return fmt.Sprintf("%s: should be less than %s", at, m)
 		}
+	}
+	return ""
+}
+
+func validateSub(root map[string]any, sub, v any, at string, depth int) string {
+	switch s := sub.(type) {
+	case bool:
+		if !s {
+			return fmt.Sprintf("%s: disallowed by schema", at)
+		}
+		return ""
+	case map[string]any:
+		return ValidateAt(root, s, v, at, depth)
 	}
 	return ""
 }
@@ -282,7 +304,7 @@ func anyType(v any, types []string) bool {
 				return true
 			}
 		case "integer":
-			if f, ok := number(v); ok && f == math.Trunc(f) {
+			if isInteger(v) {
 				return true
 			}
 		}
@@ -318,6 +340,43 @@ func number(v any) (float64, bool) {
 	}
 	f, err := n.Float64()
 	return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func isInteger(v any) bool {
+	n, ok := v.(json.Number)
+	if !ok {
+		return false
+	}
+	f, ok := number(n)
+	if !ok {
+		return false
+	}
+	if len(n) <= 512 {
+		if r, ok := new(big.Rat).SetString(string(n)); ok {
+			return r.IsInt()
+		}
+	}
+	return f == math.Trunc(f)
+}
+
+func compareBound(x json.Number, bound any) (string, int, bool) {
+	m, ok := bound.(json.Number)
+	if !ok {
+		return "", 0, false
+	}
+	fx, ok1 := number(x)
+	fm, ok2 := number(m)
+	if !ok1 || !ok2 {
+		return "", 0, false
+	}
+	if len(x) <= 512 && len(m) <= 512 {
+		rx, ok1 := new(big.Rat).SetString(string(x))
+		rm, ok2 := new(big.Rat).SetString(string(m))
+		if ok1 && ok2 {
+			return string(m), rx.Cmp(rm), true
+		}
+	}
+	return string(m), cmp.Compare(fx, fm), true
 }
 
 func numberEqual(x, y json.Number) bool {

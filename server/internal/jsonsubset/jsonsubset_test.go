@@ -113,3 +113,83 @@ func TestValidateRejectsOverflowingJSONNumbers(t *testing.T) {
 		t.Fatalf("Validate(Inf against {type:number, minimum:0}) = empty, want error")
 	}
 }
+
+func TestValidateBooleanSubschemas(t *testing.T) {
+	check := func(rawSchema, rawVal string, wantValid bool) {
+		t.Helper()
+		root, err := Compile(json.RawMessage(rawSchema))
+		if err != nil {
+			t.Fatalf("Compile(%s): %v", rawSchema, err)
+		}
+		val, err := Decode([]byte(rawVal))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", rawVal, err)
+		}
+		got := Validate(root, val)
+		if wantValid && got != "" {
+			t.Errorf("Validate(%s against %s) = %q, want valid", rawVal, rawSchema, got)
+		}
+		if !wantValid && got == "" {
+			t.Errorf("Validate(%s against %s) = empty, want rejection", rawVal, rawSchema)
+		}
+	}
+
+	tupleSchema := `{"type":"array","prefixItems":[{"type":"string"},{"type":"integer"}],"items":false}`
+	check(tupleSchema, `["ok", 42]`, true)
+	check(tupleSchema, `["ok", 42, true]`, false)
+
+	emptyArraySchema := `{"type":"array","items":false}`
+	check(emptyArraySchema, `[]`, true)
+	check(emptyArraySchema, `[1]`, false)
+
+	prefixFalseSchema := `{"type":"array","prefixItems":[false]}`
+	check(prefixFalseSchema, `[]`, true)
+	check(prefixFalseSchema, `[1]`, false)
+
+	propBoolSchema := `{"type":"object","properties":{"allowed":true,"forbidden":false}}`
+	check(propBoolSchema, `{"allowed":{"x":1}}`, true)
+	check(propBoolSchema, `{"forbidden":1}`, false)
+
+	check(`{"allOf":[false]}`, `123`, false)
+	check(`{"allOf":[true,{"type":"string"}]}`, `"ok"`, true)
+	check(`{"allOf":[true,{"type":"string"}]}`, `123`, false)
+	check(`{"anyOf":[false,{"type":"string"}]}`, `"ok"`, true)
+	check(`{"anyOf":[false,{"type":"string"}]}`, `123`, false)
+	check(`{"oneOf":[false]}`, `123`, false)
+}
+
+func TestValidateExactIntegerAnd64BitBounds(t *testing.T) {
+	check := func(rawSchema, rawVal string, wantValid bool) {
+		t.Helper()
+		root, err := Compile(json.RawMessage(rawSchema))
+		if err != nil {
+			t.Fatalf("Compile(%s): %v", rawSchema, err)
+		}
+		val, err := Decode([]byte(rawVal))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", rawVal, err)
+		}
+		got := Validate(root, val)
+		if wantValid && got != "" {
+			t.Errorf("Validate(%s against %s) = %q, want valid", rawVal, rawSchema, got)
+		}
+		if !wantValid && got == "" {
+			t.Errorf("Validate(%s against %s) = empty, want rejection", rawVal, rawSchema)
+		}
+	}
+
+	check(`{"type":"integer"}`, `4503599627370496.5`, false)
+	check(`{"type":"integer"}`, `9007199254740992.5`, false)
+	check(`{"type":"integer"}`, `9007199254740993`, true)
+	check(`{"type":"integer"}`, `1e2`, true)
+	check(`{"type":"integer"}`, `2.0`, true)
+
+	check(`{"minimum":9007199254740993}`, `9007199254740992`, false)
+	check(`{"minimum":9007199254740993}`, `9007199254740993`, true)
+	check(`{"maximum":9007199254740992}`, `9007199254740993`, false)
+	check(`{"maximum":9007199254740992}`, `9007199254740992`, true)
+	check(`{"exclusiveMinimum":9007199254740992}`, `9007199254740992`, false)
+	check(`{"exclusiveMinimum":9007199254740992}`, `9007199254740993`, true)
+	check(`{"exclusiveMaximum":9007199254740993}`, `9007199254740993`, false)
+	check(`{"exclusiveMaximum":9007199254740993}`, `9007199254740992`, true)
+}
