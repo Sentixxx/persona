@@ -1063,6 +1063,8 @@ func TestDirectionNotesSendThatNeverReachedTheComputerIsNotTaken(t *testing.T) {
 	}{
 		{"offline", fmt.Errorf("server: %w", apierr.ErrOffline), false},
 		{"offline, from the bus", fromBus(CodeMachineOffline), false},
+		{"reconnecting, as the devices layer answers it", &rpc.Error{Code: devicewire.CodeNodeReconnecting, Message: "reconnecting", Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}, false},
+		{"reconnecting, from the bus without its data", fromBus(devicewire.CodeNodeReconnecting), false},
 		{"not one of the hub's", fmt.Errorf("%w %q", ErrNoDevice, "server"), false},
 		{"not one of the hub's, from the bus", fromBus(CodeNoDevice), false},
 		{"cancelled before it left", rpc.NotSent(context.Canceled), false},

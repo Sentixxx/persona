@@ -48,6 +48,8 @@ func TestRelayFailureClassification(t *testing.T) {
 		{"not sent before link closed", rpc.NotSent(rpc.ErrClosed), relayFailedNotNow},
 		{"not written before deadline", errors.Join(rpc.ErrNotWritten, context.DeadlineExceeded), relayFailedNotNow},
 		{"node_closed", coded(CodeNodeClosed), relayFailedNotNow},
+		{"node_reconnecting", coded(devicewire.CodeNodeReconnecting), relayFailedNotNow},
+		{"node_reconnecting from the bus", busError(coded(devicewire.CodeNodeReconnecting)), relayFailedNotNow},
 
 		{"no_device from the bus", busError(coded(assistantwire.CodeNoDevice)), relayFailedSetup},
 
@@ -791,13 +793,14 @@ func TestRefusedChatReplyPushesOncePerConversation(t *testing.T) {
 // that the owner's update or setup would let in. A new code there fails this until it is placed.
 func TestEveryDevicesLayerRefusalWaits(t *testing.T) {
 	known := map[string]string{
-		"proto.CodeNodeOutdated":         proto.CodeNodeOutdated,
-		"proto.CodeStartGoalUnsupported": proto.CodeStartGoalUnsupported,
-		"nodeproto.CodeRestarting":       nodeproto.CodeRestarting,
-		"devicewire.CodeNoDevice":        devicewire.CodeNoDevice,
-		"devicewire.CodeDeadline":        devicewire.CodeDeadline,
-		"devicewire.CodeMachineOffline":  devicewire.CodeMachineOffline,
-		"devicewire.CodeNodeClosed":      devicewire.CodeNodeClosed,
+		"proto.CodeNodeOutdated":          proto.CodeNodeOutdated,
+		"proto.CodeStartGoalUnsupported":  proto.CodeStartGoalUnsupported,
+		"nodeproto.CodeRestarting":        nodeproto.CodeRestarting,
+		"devicewire.CodeNoDevice":         devicewire.CodeNoDevice,
+		"devicewire.CodeDeadline":         devicewire.CodeDeadline,
+		"devicewire.CodeMachineOffline":   devicewire.CodeMachineOffline,
+		"devicewire.CodeNodeClosed":       devicewire.CodeNodeClosed,
+		"devicewire.CodeNodeReconnecting": devicewire.CodeNodeReconnecting,
 	}
 	notOnSend := map[string]string{ // the methods they answer; assistant.send is none of them
 		proto.CodeStartGoalUnsupported: "session.start with a goal",
