@@ -346,13 +346,18 @@ class Ctl:
         time.sleep(0.4)
         return self.call("type", text=text)
 
+    def _control_port(self, control=None):
+        if control:
+            return control
+        hub_port = urllib.parse.urlparse(self.hub).port if self.hub else None
+        return hub_port - 1 if hub_port and hub_port > 1 else None
+
     def scenario(self, name=None, env=None, control=None, wait=20):
         """Switches the data set of the hub scripts/mock/mock_scenarios.py runs (its control port: `control`, else the hub's
         port - 1), then waits for the app's live connection (none for "offline"). Without name / env: what runs."""
+        control = self._control_port(control)
         if not control:
-            if not self.hub:
-                raise CtlError("scenario needs the mock hub (launch --hub) or --control")
-            control = urllib.parse.urlparse(self.hub).port - 1
+            raise CtlError("scenario needs the mock hub (launch --hub) or --control")
         q = {"name": name} if name else {"env": env} if env else {}
         url = f"http://127.0.0.1:{control}/scenario" + ("?" + urllib.parse.urlencode(q) if q else "")
         try:
@@ -371,8 +376,8 @@ class Ctl:
         start the hub again since it began (`mockRestarts`: when, exit code, scenario): what a long run shot while the
         hub was down shows "Connecting...", so the script can take those again."""
         r = self.call("online", timeout=timeout)
-        if self.hub or control:
-            port = control or urllib.parse.urlparse(self.hub).port - 1
+        port = self._control_port(control)
+        if port:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/scenario", timeout=2) as resp:
                     r["mockRestarts"] = json.load(resp).get("restarts", [])
@@ -554,8 +559,9 @@ def main(argv):
     elif a.cmd == "snapshot":
         if not a.rest:
             p.error("snapshot needs a path")
-        r = {"path": c.screenshot(os.path.abspath(a.rest[0]), settle=False)} if c.via_hub else \
-            c.call("snapshot", path=os.path.abspath(a.rest[0]))
+        out = os.path.abspath(a.rest[0])
+        r = {"path": c.screenshot(out, settle=False)} if c.via_hub else \
+            c.call("snapshot", path=out, format="jpeg" if out.lower().endswith((".jpg", ".jpeg")) else None)
     elif a.cmd == "alert":
         r = c.call("alert", button=a.button)
     elif a.cmd in ("perf", "refresh", "dismiss-keyboard"):

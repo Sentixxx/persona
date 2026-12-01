@@ -1,8 +1,13 @@
 """personactl.py tap acts only on a match a touch reaches: the app's `activate` answers "not visible" for the shell's
 page behind, and the real-touch fallback asks `find` for a reachable match. Run: python3 scripts/test/test_personactl_tap.py"""
+import contextlib
 import importlib.util
+import io
+import os
 from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("personactl_under_test", ROOT / "scripts/app/personactl.py")
@@ -62,6 +67,34 @@ class TapTests(unittest.TestCase):
             c = FakeCtl({"find": [{"ok": True, "element": ROW}]})
             c.tap(hid=True, **f)
             self.assertEqual(c.calls[-1], ("find", f))
+
+    def test_online_with_portless_hub_url_skips_mock_scenario_probe(self):
+        c = FakeCtl({"online": [{"ok": True, "online": True}]})
+        c.hub = "https://hub.example.com"
+        self.assertEqual(c.online(timeout=5), {"ok": True, "online": True})
+        self.assertEqual(c.calls, [("online", {"timeout": 5})])
+
+    def test_scenario_with_portless_hub_url_raises_ctl_error(self):
+        c = FakeCtl({})
+        c.hub = "https://hub.example.com"
+        with self.assertRaisesRegex(ctl.CtlError, "scenario"):
+            c.scenario("inbox")
+
+    def test_simulator_snapshot_sets_jpeg_format_from_extension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jpg = os.path.abspath(os.path.join(tmp, "shot.jpg"))
+            jpeg = os.path.abspath(os.path.join(tmp, "shot.JPEG"))
+            png = os.path.abspath(os.path.join(tmp, "shot.png"))
+            c = FakeCtl({})
+            with mock.patch.object(ctl, "Ctl", return_value=c), contextlib.redirect_stdout(io.StringIO()):
+                ctl.main(["snapshot", jpg])
+                ctl.main(["snapshot", jpeg])
+                ctl.main(["snapshot", png])
+        self.assertEqual(c.calls, [
+            ("snapshot", {"path": jpg, "format": "jpeg"}),
+            ("snapshot", {"path": jpeg, "format": "jpeg"}),
+            ("snapshot", {"path": png, "format": None}),
+        ])
 
 
 if __name__ == "__main__":
