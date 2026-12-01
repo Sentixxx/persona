@@ -88,6 +88,10 @@ that statement whenever the cookie behavior changes.
   fallback to an older release while one is uploading, same address check). Without the data each tile links to its
   card on `/releases/`; the visitor's device is marked, and the web app tile says how to open it instead. Demo-only
   selectors are scoped to `.chat`, so the marked tile keeps the same grid-cell width and row height as its neighbours.
+- **Getting started** (`#start`): a card (`.path`) is a column without a gap, made for one button at its foot. A card
+  that ends in more than one puts them in a `.path-actions` row, spaced like the hero's `.cta` and wrapping when the
+  card is narrow; placed straight under the card they touch, and one's hover shadow covers the next (#19621).
+  `site/home-layout.test.mjs` checks both languages.
 - **Light only.** The previous page also had a dark variant; this one follows the app icon's paper in both schemes.
 
 ## Legal pages and support
