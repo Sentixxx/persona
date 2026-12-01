@@ -358,7 +358,8 @@ func (r *reading) stoppedUnfinished() (placement, bool) {
 		return placement{}, false
 	}
 	rn, since, ok := r.stoppedTurn()
-	if !ok || rn.kind == runWaits || rn.reportStatus() == proto.CloseoutDone || since.IsZero() || r.now.Sub(since) <= stoppedFollowupAfter {
+	if !ok || rn.kind == runWaits || rn.s.Work.Deferred || rn.reportStatus() == proto.CloseoutDone ||
+		since.IsZero() || r.now.Sub(since) <= stoppedFollowupAfter {
 		return placement{}, false
 	}
 	text := rn.s.Work.Wait
@@ -1021,7 +1022,8 @@ func moments(f *Facts, now time.Time) []time.Time {
 			out = append(out, t)
 		}
 	}
-	if rn, since, ok := read(f, now).stoppedTurn(); ok && rn.reportStatus() != proto.CloseoutDone && !since.IsZero() {
+	if rn, since, ok := read(f, now).stoppedTurn(); ok && rn.kind != runWaits && !rn.s.Work.Deferred &&
+		rn.reportStatus() != proto.CloseoutDone && !since.IsZero() {
 		add(since.Add(stoppedFollowupAfter).Add(time.Nanosecond))
 	}
 	add(f.UpdatedAt.Add(failedStartFor))

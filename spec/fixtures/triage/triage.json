@@ -2697,6 +2697,54 @@
       "derived": true
     },
     {
+      "name": "deferred_work_card_after_turn_error",
+      "description": "A model error whose work card the owner deferred leaves the to-do in Other open.",
+      "source": [
+        "docs/assistant/todo-status-sop.md \"Decision table\"",
+        "server/internal/assistant/todo_triage.go triageInterrupted",
+        "web/src/lib/todos.ts interruptedAgent"
+      ],
+      "input": {
+        "now": "2026-11-10T12:00:00Z",
+        "sessions": [
+          {
+            "machine_id": "m",
+            "session_id": "cut",
+            "state": "idle",
+            "status": "done",
+            "updated_at": "2026-11-10T11:00:00.000Z",
+            "turn_error": "The selected model is unavailable.",
+            "turn_error_code": "model_route",
+            "work": {
+              "phase": "blocked",
+              "on": "user",
+              "deferred": true
+            }
+          }
+        ],
+        "todo": {
+          "id": "t",
+          "title": "t",
+          "created_at": "2026-10-29T00:00:00.000Z",
+          "updated_at": "2026-11-10T11:00:00.000Z",
+          "done_at": null,
+          "agents": [
+            {
+              "machine_id": "m",
+              "session_id": "cut",
+              "linked_at": "2026-11-02T04:00:00.000Z"
+            }
+          ],
+          "origin": "conv"
+        }
+      },
+      "expected": {
+        "section": "other",
+        "rule": "rest"
+      },
+      "derived": true
+    },
+    {
       "name": "usage_limit_waits",
       "description": "订阅额度用完、重置还没到：不算打断，不是等你。",
       "source": [

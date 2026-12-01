@@ -229,6 +229,8 @@ export interface WorkState {
    *  (the closeout says merged and it is not) carries it with an empty `phase`. */
   closeout?: Closeout;
   interaction_id?: string;
+  /** The owner deferred the work-card decision (wire state in server/internal/hub/sessions_list.go). */
+  deferred?: boolean;
   /** The hub's triage found the turn done before anybody looked at it, less than three hours ago: listed as Just
    *  finished (lib/agent-groups.ts justFinished, docs/protocol/agent-states.md "Just finished", #9751). Older hubs
    *  never send it. */

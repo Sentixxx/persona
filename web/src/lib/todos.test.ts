@@ -17,6 +17,7 @@ import {
   buildTodoAgentGroups,
   dockAgents,
   findTodoForSpace,
+  interruptedAgent,
   interruption,
   isOverdue,
   isSpacesSupported,
@@ -971,6 +972,25 @@ describe("模型服务出错中断的任务 (#1516)", () => {
       expect(interruption(s)).toEqual({ reason: "随对话一起停下了，这一轮还没有任何输出", canContinue: true });
       expect(todoStatus(todo, makeSessionLookup([s]))).toBe("interrupted");
     }
+  });
+
+  it("用户在工作卡点先不管后，旧的 turn_error 不再让任务停留在已中断", () => {
+    const active = mockSession("mac-1", "s1", "idle", {
+      turn_error: cut,
+      turn_error_code: "model_route",
+      work: { phase: "blocked", on: "user", deferred: false },
+    });
+    expect(interruptedAgent(active)).toBe(true);
+    expect(todoStatus(todo, makeSessionLookup([active]))).toBe("interrupted");
+
+    const deferred = mockSession("mac-1", "s1", "idle", {
+      turn_error: cut,
+      turn_error_code: "model_route",
+      work: { phase: "blocked", on: "user", deferred: true },
+    });
+    expect(interruptedAgent(deferred)).toBe(false);
+    expect(interruption(deferred)).toBeUndefined();
+    expect(todoStatus(todo, makeSessionLookup([deferred]))).not.toBe("interrupted");
   });
 });
 
