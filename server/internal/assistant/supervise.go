@@ -39,8 +39,8 @@ const (
 	reviewCancelled = "cancelled"
 )
 
-// maxReworkRounds is the strict circuit breaker for consecutive stalled/low-ROI rework rounds
-// (repeated_error, low_roi_edge, or legacy unspecified rework).
+// maxReworkRounds is the default strict circuit breaker for consecutive stalled/low-ROI rework rounds
+// (repeated_error, low_roi_edge, or legacy unspecified rework) when assistant.max_rework_rounds is unset.
 const maxReworkRounds = 2
 
 // maxTotalReworkRounds is the overall safety valve across all rework kinds (including external_input
@@ -441,14 +441,19 @@ func (v *Supervision) reworkBlocked(kind string) (blocked, safetyCap bool, count
 }
 
 func (v *Supervision) reworkBlockedForPolicy(kind string, modelLed bool) (blocked, safetyCap bool, count int) {
+	return v.reworkBlockedWithLimit(kind, modelLed, maxReworkRounds)
+}
+
+func (v *Supervision) reworkBlockedWithLimit(kind string, modelLed bool, stalledCap int) (blocked, safetyCap bool, count int) {
 	if v == nil {
 		return false, false, 0
 	}
 	if v.Round >= maxTotalReworkRounds {
 		return true, true, v.Round
 	}
+	limit := effectiveMaxReworkRounds(stalledCap)
 	if !modelLed && isStalledReworkKind(kind) {
-		if stalled := v.stalledReworkRounds(); stalled >= maxReworkRounds {
+		if stalled := v.stalledReworkRounds(); stalled >= limit {
 			return true, false, stalled
 		}
 	}

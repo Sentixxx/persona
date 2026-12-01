@@ -102,6 +102,15 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.MaxReworkRounds != nil || jsonHasKey(raw, "max_rework_rounds") {
+		if in.MaxReworkRounds == nil || !validMaxReworkRounds(*in.MaxReworkRounds) {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.bad_max_rework_rounds", i18n.Args{"max": maxTotalReworkRounds}))
+			return
+		}
+		if !s.explicitSettingsTarget(w, r) {
+			return
+		}
+	}
 	if in.TaskWorkspacePreference != "" && !validWorkspacePreference(in.TaskWorkspacePreference) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("task_workspace_preference must be prefer-existing or prefer-new"))
 		return
@@ -440,6 +449,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.OrchestrationPolicyRaw != nil {
 			v.OrchestrationPolicy = in.OrchestrationPolicy
+		}
+		if in.MaxReworkRounds != nil {
+			n := *in.MaxReworkRounds
+			v.MaxReworkRounds = &n
 		}
 		if in.RecordingDays != nil { // the old name: a client from before #16412 sets the audio's days
 			v.RecordingAudioDays = in.RecordingDays

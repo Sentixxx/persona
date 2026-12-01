@@ -193,7 +193,9 @@ func (r *investigationFindings) review(t Todo, v *Supervision, in findingReview,
 	if r == nil || r.Version == 0 || r.Version != in.Version || (!r.current(t, v) && !allowStale) {
 		return errors.New("the investigation findings changed or have not been reported for this round. Review the current version")
 	}
+	wasStale := !r.current(t, v)
 	seen := make(map[string]bool, len(in.Dispositions))
+	explicitDisposed := make(map[string]bool, len(in.Dispositions))
 	for _, d := range in.Dispositions {
 		i := slices.IndexFunc(r.Items, func(f recordedFinding) bool { return f.ID == d.ID })
 		if i < 0 || seen[d.ID] {
@@ -235,9 +237,35 @@ func (r *investigationFindings) review(t Todo, v *Supervision, in findingReview,
 		if count > 1 {
 			return fmt.Errorf("give only one disposition for finding %q", d.ID)
 		}
+		if count == 1 {
+			explicitDisposed[d.ID] = true
+		}
 		r.Items[i].Disposition = d
 	}
-	if !r.current(t, v) {
+	var waitIDs []string
+	for _, f := range r.Items {
+		if f.Disposition.WaitTarget != "" {
+			waitIDs = append(waitIDs, f.ID)
+		}
+	}
+	if len(waitIDs) > 1 {
+		return fmt.Errorf("at most one investigation finding may use wait_target at a time (got %s); give follow_up_todo_id, done_evidence, owner_drop_decision_id, or needs_user_todo_id for the others",
+			strings.Join(waitIDs, ", "))
+	}
+	if wasStale {
+		if len(r.Items) > 0 {
+			var missing []string
+			for _, f := range r.Items {
+				if !explicitDisposed[f.ID] {
+					missing = append(missing, f.ID)
+				}
+			}
+			if len(missing) > 0 {
+				return fmt.Errorf("stale investigation findings require fresh verification via rework or an explicit disposition "+
+					"(follow_up_todo_id, done_evidence, owner_drop_decision_id, needs_user_todo_id, or wait_target) for every finding: missing %s",
+					strings.Join(missing, ", "))
+			}
+		}
 		r.Stale = false
 		r.Round = v.Round
 		if t.ReopenedAt != nil && r.ReportedAt.Before(*t.ReopenedAt) {

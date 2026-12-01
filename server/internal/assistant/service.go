@@ -245,6 +245,9 @@ type Service struct {
 	failureNoticeNow func() time.Time
 	// machineNow is the clock collectMachineSnapshots checks sample freshness and silent-node age against (nil: time.Now, tests set it).
 	machineNow func() time.Time
+	// backlogHintNow is the clock wait-state backlog hint dedup reads (orchestration_policy.go; nil: time.Now, tests set it).
+	backlogHintNow func() time.Time
+	backlogHints   backlogHintBook
 
 	mux            *http.ServeMux
 	routes         []string

@@ -126,12 +126,13 @@ func (s *Service) ownerStepRoute(ctx context.Context, by string) string {
 // scopeChange changes the fields it supplies. Approval is the owner's message that started the turn making the change.
 type scopeChange struct {
 	taskContract
-	By, Change, Why string
-	DoneWhen        []string
-	Expect          int
-	Approval        *BriefRequest
-	eventID         string // in-memory identity of an aborted continuation's own event
-	afterCommit     func() // test synchronization after the brief commit and before ledger propagation; nil in production
+	By, Change, Why       string
+	DoneWhen              []string
+	Expect                int
+	Approval              *BriefRequest
+	preservePendingAnchor bool   // anchor legacy pending_review tasks with PendingSince==nil to their prior UpdatedAt (#12648)
+	eventID               string // in-memory identity of an aborted continuation's own event
+	afterCommit           func() // test synchronization after the brief commit and before ledger propagation; nil in production
 }
 
 // errScopeNothing: the change changes nothing (the same criteria and time, no words).
@@ -256,6 +257,12 @@ func (s *Service) applyScope(ctx context.Context, t Todo, c scopeChange) (TaskBr
 			continue
 		}
 		if _, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool {
+			if c.preservePendingAnchor && v.State == reviewPending && v.PendingSince == nil && !v.UpdatedAt.IsZero() {
+				// Anchor legacy pending_review ledgers before updateSupervision refreshes UpdatedAt so
+				// a done_when-only exemption cannot reset the 10-minute #12648 settle clock.
+				prior := v.UpdatedAt
+				v.PendingSince = &prior
+			}
 			v.DoneWhen, v.ExpectMinutes = slices.Clone(brief.Criteria), brief.ExpectNow
 			if criteriaChanged {
 				v.recordAssignments(o.Agents, ev.At)
@@ -358,17 +365,42 @@ func (s *Service) toolTaskScope(ctx context.Context, machine, self string, args 
 		return "", fmt.Errorf("task %s is supervised by another conversation: only its supervisor changes its scope", t.ID)
 	}
 	// A card-less owner wait must not be pushed further out by an estimate extension or scope change (#12648); the
-	// refusal happens before the brief is written.
-	if err := s.cardlessOwnerWaitGuard(ctx, t); err != nil {
+	// refusal happens before the brief is written. Only a done_when-only update on a task blocked by stale or pending
+	// investigation findings is exempted, and estimate_due / expect_minutes remains strictly immutable.
+	var nextDoneWhen []string
+	if a.DoneWhen != nil {
+		nextDoneWhen = cleanDoneWhen(*a.DoneWhen)
+	}
+	var currentCriteria []string
+	if curBrief, ok := s.briefOfTodo(t.ID); ok {
+		currentCriteria = curBrief.Criteria
+	} else if t.Supervision != nil {
+		currentCriteria = t.Supervision.DoneWhen
+	}
+	guardReq := taskScopeGuardRequest{
+		hasDoneWhen:        a.DoneWhen != nil && len(nextDoneWhen) > 0,
+		doneWhenChanged:    a.DoneWhen != nil && len(nextDoneWhen) > 0 && criteriaSetDiffers(currentCriteria, nextDoneWhen),
+		changesEstimate:    a.ExpectMinutes != 0 || jsonHasKey(args, "expect_minutes") || jsonHasKey(args, "estimate_due"),
+		changesOtherFields: a.WorkMode != nil || a.CompletionMode != nil || strings.TrimSpace(a.InboxItem) != "",
+	}
+	findingsExempt, err := s.cardlessOwnerWaitGuard(ctx, t, guardReq)
+	if err != nil {
 		return "", err
 	}
 	source := PlanTask{InboxItem: a.InboxItem}
 	if err := s.planExistingTaskInbox(ctx, machine, self, &source, t); err != nil {
 		return "", err
 	}
-	c := scopeChange{taskContract: contract, By: self, Change: a.Change, Why: a.Why, Expect: a.ExpectMinutes}
+	c := scopeChange{
+		taskContract:          contract,
+		By:                    self,
+		Change:                a.Change,
+		Why:                   a.Why,
+		Expect:                a.ExpectMinutes,
+		preservePendingAnchor: findingsExempt,
+	}
 	if a.DoneWhen != nil {
-		c.DoneWhen = cleanDoneWhen(*a.DoneWhen)
+		c.DoneWhen = nextDoneWhen
 		if len(c.DoneWhen) == 0 {
 			return "", errors.New("done_when: give the criteria as they are after the change (the whole list); a task is never left with none")
 		}
@@ -394,7 +426,12 @@ func (s *Service) toolTaskScope(ctx context.Context, machine, self string, args 
 			return "", fmt.Errorf("scope updated on task %s, but its Inbox link was not saved: %w", t.ID, err)
 		}
 	}
-	s.clearOverdue(t.ID)
+	// On the findingsExempt path Expect is strictly 0, so applyScope leaves EstimateClockAt,
+	// EstimateDueAt, EstimateDueToldAt, and ExpectNow untouched; skipping clearOverdue also
+	// preserves any pending estimate_due/overdue signals instead of snoozing them.
+	if !findingsExempt {
+		s.clearOverdue(t.ID)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Logged on task %s's brief (the owner sees it in the next digest). Scope revision: %s. "+
 		"Original brief goal: %q. Original criteria: %s. Effective criteria: %s. Dropped criteria: ",
@@ -409,8 +446,12 @@ func (s *Service) toolTaskScope(ctx context.Context, machine, self string, args 
 	if len(dropped) == 0 {
 		b.WriteString("none")
 	}
-	fmt.Fprintf(&b, ". expect_minutes %d; the clock restarts and runs to %s.", brief.ExpectNow,
-		brief.DueAt.In(s.location(ctx)).Format("2006-01-02 15:04"))
+	if findingsExempt {
+		fmt.Fprintf(&b, ". expect_minutes %d (unchanged; estimate_due preserved while pending_review investigation findings are resolved).", brief.ExpectNow)
+	} else {
+		fmt.Fprintf(&b, ". expect_minutes %d; the clock restarts and runs to %s.", brief.ExpectNow,
+			brief.DueAt.In(s.location(ctx)).Format("2006-01-02 15:04"))
+	}
 	if contract.WorkMode != "" {
 		fmt.Fprintf(&b, " Effective work_mode is %s.", brief.WorkModeNow)
 	}

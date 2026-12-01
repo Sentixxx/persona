@@ -217,5 +217,7 @@
   "title_memory_dreaming": "Consolidate preferences into memory",
   "change_memory_dreaming": "“Consolidate preferences into memory”: {before} → {after}",
   "title_orchestration_policy": "Task orchestration",
-  "change_orchestration_policy": "Task orchestration: {before} -> {after}. guided keeps step-by-step workflow rules and strict ceremony checks. model_led keeps all safety, approval, ownership, delivery-gate, and anti-runaway guardrails while replacing tactical scripts with concise principles and surfacing unstarted backlog after closeout. Switch back to guided to restore the default."
+  "change_orchestration_policy": "Task orchestration: {before} -> {after}. guided keeps step-by-step workflow rules and strict ceremony checks. model_led keeps all safety, approval, ownership, delivery-gate, and anti-runaway guardrails while replacing tactical scripts with concise principles and surfacing unstarted backlog after closeout. Switch back to guided to restore the default.",
+  "title_max_rework_rounds": "Maximum rework rounds",
+  "change_max_rework_rounds": "Maximum rework rounds: {before} -> {after} (overall safety cap remains {max}). Applies to subsequent task reviews."
 }
