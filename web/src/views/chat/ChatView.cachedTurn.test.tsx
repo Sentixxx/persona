@@ -42,7 +42,7 @@ vi.mock("../assistant/Tasks", () => ({
 
 const store = await import("../../lib/store");
 const { setToken } = await import("../../lib/api");
-const { clearFeedCache, feedCacheScope, writeFeedCache } = await import("../../lib/feed-cache");
+const { clearFeedCache, feedCacheScope, writeFeedCache, writeMemoryPage } = await import("../../lib/feed-cache");
 const { t } = await import("../../i18n");
 const { ChatView } = await import("./ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
@@ -85,6 +85,7 @@ afterEach(async () => {
   store.reset();
   resetStalePullsForTests();
   FakeSocket.hub = null;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   localStorage.clear();
@@ -98,13 +99,17 @@ async function settle(ms = 0) {
   }
 }
 
-/** Opens the main chat on a reload: the cached page holds the question and its work, not the reply. */
-async function reload(lines: Item[]) {
+async function connectHub(lines: Item[]) {
   hub = new SyncHub(chat(lines), "a");
   FakeSocket.hub = hub;
   vi.stubGlobal("fetch", hub.fetch);
   store.connect();
   await settle();
+}
+
+/** Opens the main chat on a reload: the cached page holds the question and its work, not the reply. */
+async function reload(lines: Item[]) {
+  await connectHub(lines);
   const scope = feedCacheScope()!;
   expect(writeFeedCache(scope, { machineID: MID, sessionID: SID, items: [question, search, found], hasMore: false, history: "h1" })).toBe(true);
   hub.hold("/items"); // the hub answers the newest page only at the release
@@ -161,5 +166,92 @@ describe("a cached page before the hub's newest page", () => {
     await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant mainCache={{ scope }} />));
     expect(store.getState().assistant).toBeNull();
     expect(shown()).toEqual([{ from: "user", text: question.text, state: "shown" }, { from: "agent", text: reply.text }]);
+  });
+});
+
+describe("reading a cached tail while the newest page arrives", () => {
+  const olderQuestion: Item = { ...question, id: "older-q#0", seq: 8, text: "An earlier question" };
+  const olderReply: Item = { ...reply, id: "older-a#0", seq: 9, text: "An earlier reply" };
+  const updatedReply = { ...reply, text: "You get a monthly credit. Here are the details." };
+  const rows = (el: Element) => [...el.querySelectorAll("[data-line]")].map((line) => line.firstElementChild!);
+
+  async function openCachedTail(assistant: boolean) {
+    await connectHub([olderQuestion, olderReply, question, updatedReply]);
+    const scope = feedCacheScope()!;
+    const cached = { machineID: MID, sessionID: SID, items: [question, reply], hasMore: true, history: "h1" };
+    if (assistant) expect(writeFeedCache(scope, cached)).toBe(true);
+    else writeMemoryPage(scope, cached);
+    hub.hold("/items");
+    const fetch = vi.fn(hub.fetch);
+    vi.stubGlobal("fetch", fetch);
+    const earlierReads = () => fetch.mock.calls.filter(([input]) => String(input).includes("before_seq="));
+
+    // A tall exchange is scrollable on its own. The refresh also grows the reply at the bottom of it.
+    const rowHeight = (row: Element) => row.textContent?.includes(updatedReply.text) ? 1620 : 1600;
+    const height = (lines: Element[]) => lines.reduce((sum, row) => sum + rowHeight(row), 0);
+    const viewport = 480;
+    let top = 0;
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return height(rows(this));
+    });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(viewport);
+    vi.spyOn(HTMLElement.prototype, "scrollTop", "get").mockImplementation(() => top);
+    vi.spyOn(HTMLElement.prototype, "scrollTop", "set").mockImplementation(function (this: HTMLElement, value) {
+      top = Math.max(0, Math.min(value, height(rows(this)) - viewport));
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const scroller = this.closest("[data-chat-scroll]");
+      if (scroller === this) return new DOMRect(0, 0, 800, viewport);
+      const lines = scroller && rows(scroller);
+      const index = lines?.indexOf(this) ?? -1;
+      return lines && index >= 0 ? new DOMRect(0, height(lines.slice(0, index)) - top, 800, rowHeight(this)) : new DOMRect();
+    });
+
+    root = createRoot(host);
+    await act(async () => root.render(<ChatView mid={MID} sid={SID} assistant={assistant} mainCache={assistant ? { scope } : undefined} inPage />));
+    const scroller = host.querySelector<HTMLElement>("[data-chat-scroll]")!;
+    expect(shown().map((m) => m.text)).toEqual([question.text, reply.text]);
+    return { scroller, earlierReads };
+  }
+
+  it.each(["HTTP page", "WebSocket replay"])("keeps the reading row and offset when the %s prepends an overlapping page", async (source) => {
+    const assistant = source === "HTTP page";
+    const { scroller, earlierReads } = await openCachedTail(assistant);
+    expect(scroller.scrollTop).toBe(1120);
+    // Also exercise a first upward scroll before the initial pin's scroll event has been dispatched.
+    if (assistant) act(() => scroller.dispatchEvent(new Event("scroll")));
+
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true }));
+      scroller.scrollTop -= 60;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const offset = rows(scroller)[0].getBoundingClientRect().top;
+    expect(offset).toBe(-1060);
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+    expect(earlierReads()).toEqual([]);
+
+    await act(async () => {
+      if (assistant) hub.release("/items");
+      else hub.push({ type: "items", machine_id: MID, session_id: SID, backlog: true, ...hub.truth.latest(2) });
+    });
+    await settle();
+
+    expect(shown().map((m) => m.text)).toEqual([olderQuestion.text, olderReply.text, question.text, updatedReply.text]);
+    expect(scroller.scrollTop).toBe(2660);
+    expect(rows(scroller)[1].getBoundingClientRect().top).toBe(offset);
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    expect(host.querySelector("[data-jump-pill]")).not.toBeNull();
+    expect(earlierReads()).toEqual([]);
+  });
+
+  it("lands on a kept handoff row when the overlapping page brings it in", async () => {
+    history.replaceState({ chatPlace: { end: false, line: `seg:${olderQuestion.id}`, offset: -450 } }, "");
+    const { scroller } = await openCachedTail(true);
+    await act(async () => hub.release("/items"));
+    await settle();
+
+    expect(rows(scroller)[0].textContent).toContain(olderQuestion.text);
+    expect(rows(scroller)[0].getBoundingClientRect().top).toBe(-450);
   });
 });

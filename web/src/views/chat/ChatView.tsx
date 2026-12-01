@@ -257,8 +257,8 @@ const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()
 
 // An earlier A page in A → B → A does not change the live stretch. Read the rendered stretch
 // rather than the raw session or the parent's last report, which can trail the child DOM.
-function visibleHistoryFront(scroller: HTMLElement, live: number) {
-  const oldest = scroller.querySelector<HTMLElement>("[data-stretch-index]");
+function visibleHistoryFront(scroller: HTMLElement, live: number, hasStretches: boolean) {
+  const oldest = hasStretches ? scroller.querySelector<HTMLElement>("[data-stretch-index]") : null;
   return {
     live,
     stretch: oldest ? Number(oldest.dataset.stretchIndex) : Infinity,
@@ -1089,49 +1089,43 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const lastTop = useRef(0);
   const dragging = useRef(false);
   const firstLiveSeq = earlier.liveItems[0]?.seq ?? Infinity;
-  const liveFront = useRef(firstLiveSeq);
-  liveFront.current = firstLiveSeq;
+  const hasStretches = Boolean(earlier.host);
   const historyScope = `${sessionKey}/${windowKey ?? 0}`;
   const historyNow = tr.history ?? "";
   const scopeNow = useRef({ scope: historyScope, history: historyNow });
   scopeNow.current = { scope: historyScope, history: historyNow };
-  const settledHistory = useRef<{ session: string; history: string; replaceEpoch: number }>({
-    session: sessionKey,
-    history: historyNow,
-    replaceEpoch: tr.replaceEpoch ?? 0,
-  });
+  const settledHistory = useRef<{
+    el: HTMLDivElement; session: string; scope: string; history: string; replaceEpoch: number;
+    front: ReturnType<typeof visibleHistoryFront>; height: number;
+  } | null>(null);
   const suppressAutoEarlier = useRef(false);
-  type HistoryScrollAnchor = {
-    el: HTMLDivElement; scope: string; history: string; front: ReturnType<typeof visibleHistoryFront>;
-    h: number; top: number; readers: number; pages: Set<symbol>;
+  type EarlierRead = {
+    el: HTMLDivElement; scope: string; history: string; readers: number; pages: Set<symbol>;
   };
-  const matchAnchor = (el: HTMLDivElement, { scope, history }: { scope: string; history: string }) => {
-    const a = before.current;
+  const earlierRead = useRef<EarlierRead | null>(null);
+  const matchEarlierRead = (el: HTMLDivElement, { scope, history }: { scope: string; history: string }) => {
+    const a = earlierRead.current;
     if (!a || a.el !== el || a.scope !== scope || (a.history && history && a.history !== history)) return null;
     if (!a.history && history) a.history = history;
     return a;
   };
   const fitsViewport = (el: HTMLDivElement) => el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 1;
-  const before = useRef<HistoryScrollAnchor | null>(null);
   const projectedPages = useRef<(symbol | undefined)[]>([]);
   const loadWithScrollAnchor = useCallback(async (load: () => Promise<symbol | undefined>) => {
     const el = scroller.current;
     if (!el) { await load(); return; }
-    // Scroll, search and the rail may all wait for the same page. A join can establish the anchor
-    // if the read had none, and a caller returning early must not clear it for the others.
+    // Scroll, search and the rail may all wait for the same page. Track it through projection even
+    // when one caller finishes early.
     const cur = scopeNow.current;
-    const saved = matchAnchor(el, cur) ?? (before.current = {
-      el, ...cur, front: visibleHistoryFront(el, liveFront.current),
-      h: el.scrollHeight, top: el.scrollTop, readers: 0, pages: new Set(),
-    });
+    const saved = matchEarlierRead(el, cur) ?? (earlierRead.current = { el, ...cur, readers: 0, pages: new Set() });
     saved.readers++;
     try {
       const page = await load();
       if (page && !projectedPages.current.includes(page)) saved.pages.add(page);
     } finally {
       saved.readers--;
-      // A successful read can finish before its rows are visible. Only a no-op can release the anchor here.
-      if (!saved.readers && !saved.pages.size && before.current === saved) before.current = null;
+      // A successful read can finish before its rows are visible.
+      if (!saved.readers && !saved.pages.size && earlierRead.current === saved) earlierRead.current = null;
     }
   }, []);
   const first = useRef(true);
@@ -1149,8 +1143,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [assistant, mid, sid]);
 
   useEffect(() => {
-    lastTop.current = 0;
-    before.current = null;
+    lastTop.current = scroller.current?.scrollTop ?? 0;
+    earlierRead.current = null;
     readingAnchor.current = null;
     suppressAutoEarlier.current = false;
     if (kept.current.back) {
@@ -1184,19 +1178,28 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const { projectedLivePage, projectedOtherPage } = earlier;
     projectedPages.current = [projectedLivePage, projectedOtherPage];
     const prevHistory = settledHistory.current;
-    const nextHistory = historyNow;
     const nextReplaceEpoch = tr.replaceEpoch ?? 0;
-    const historyRewritten = prevHistory.session === sessionKey && (
-      (prevHistory.history !== "" && nextHistory !== "" && prevHistory.history !== nextHistory) ||
+    const historyRewritten = prevHistory?.session === sessionKey && (
+      (prevHistory.history !== "" && historyNow !== "" && prevHistory.history !== historyNow) ||
       nextReplaceEpoch !== prevHistory.replaceEpoch
     );
-    settledHistory.current = { session: sessionKey, history: nextHistory, replaceEpoch: nextReplaceEpoch };
-    let saved = matchAnchor(el, scopeNow.current);
-    if (!saved) before.current = null;
+    // Paging and the first HTTP or socket page can all insert history above the reader.
+    const front = visibleHistoryFront(el, firstLiveSeq, hasStretches);
+    const height = el.scrollHeight;
+    const prepended = prevHistory?.el === el && prevHistory.scope === historyScope && (
+      front.live < prevHistory.front.live || front.stretch < prevHistory.front.stretch ||
+      (front.stretch === prevHistory.front.stretch && front.stretchSeq < prevHistory.front.stretchSeq)
+    );
+    settledHistory.current = { el, session: sessionKey, scope: historyScope, history: historyNow, replaceEpoch: nextReplaceEpoch, front, height };
+    const saved = matchEarlierRead(el, scopeNow.current);
     const liveCommitted = Boolean(saved && projectedLivePage !== undefined && saved.pages.delete(projectedLivePage));
     const otherCommitted = Boolean(saved && projectedOtherPage !== undefined && saved.pages.delete(projectedOtherPage));
+    if (!saved || historyRewritten || ((liveCommitted || otherCommitted) && !saved.readers && !saved.pages.size)) earlierRead.current = null;
+    if (historyRewritten) suppressAutoEarlier.current = true;
+
     const pinEnd = () => {
-      el.scrollTop = el.scrollHeight;
+      el.scrollTop = height;
+      lastTop.current = el.scrollTop;
       if (tr.items.length) first.current = false;
     };
     const findLine = (line: string) =>
@@ -1204,59 +1207,35 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const alignRow = (row: Element, offset: number) => {
       el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - offset;
     };
-    const front = saved && visibleHistoryFront(el, firstLiveSeq);
-    const prepended = saved && front && (front.live < saved.front.live || front.stretch < saved.front.stretch ||
-      (front.stretch === saved.front.stretch && front.stretchSeq < saved.front.stretchSeq));
-    if (historyRewritten || prepended) {
-      if (historyRewritten || (!saved!.readers && !saved!.pages.size)) before.current = null;
-      if (historyRewritten) suppressAutoEarlier.current = true;
-      if (atEnd.current || first.current) {
-        pinEnd();
-      } else {
-        const savedAnchor = readingAnchor.current?.session === sessionKey ? readingAnchor.current : null;
-        const anchorRow = savedAnchor && findLine(savedAnchor.line);
-        if (savedAnchor && anchorRow) {
-          alignRow(anchorRow, savedAnchor.offset);
-          if (historyRewritten) land(anchorRow, savedAnchor.offset);
-        } else if (saved && !historyRewritten) {
-          el.scrollTop = saved.top + (el.scrollHeight - saved.h);
-        } else {
-          follow(true);
-          pinEnd();
-        }
-      }
-      lastTop.current = el.scrollTop;
-      if (!historyRewritten && saved && front && before.current === saved) {
-        saved.front = front;
-        saved.h = el.scrollHeight;
-        saved.top = el.scrollTop;
-      }
-      return;
-    }
-    if (saved && (liveCommitted || otherCommitted) && !saved.readers && !saved.pages.size) before.current = saved = null;
     const place = kept.current.place;
     const row = place && findLine(place.line!);
     if (place && row) {
-      before.current = null;
+      earlierRead.current = null;
       kept.current.place = undefined;
       alignRow(row, place.offset);
+      lastTop.current = el.scrollTop;
       first.current = false;
       follow(false);
       land(row, place.offset);
-      return;
-    }
-    if (atEnd.current || first.current) {
+    } else if (atEnd.current || first.current) {
       pinEnd();
-    } else if (!saved && (!readingAnchor.current || readingAnchor.current.session !== sessionKey)) {
+    } else if (historyRewritten || prepended) {
+      const savedAnchor = readingAnchor.current?.session === sessionKey ? readingAnchor.current : null;
+      const anchorRow = savedAnchor && findLine(savedAnchor.line);
+      if (savedAnchor && anchorRow) {
+        alignRow(anchorRow, savedAnchor.offset);
+        if (historyRewritten) land(anchorRow, savedAnchor.offset);
+      } else if (!historyRewritten && prepended) {
+        el.scrollTop += height - prevHistory.height;
+      } else {
+        follow(true);
+        pinEnd();
+      }
+      lastTop.current = el.scrollTop;
+    } else if (!readingAnchor.current || readingAnchor.current.session !== sessionKey) {
       captureReadingAnchor(el);
     }
-    // Live updates below the viewport can change the height while a history page is held.
-    // Record that change without spending the anchor needed for the eventual prepend.
-    if (saved) {
-      saved.h = el.scrollHeight;
-      saved.top = el.scrollTop;
-    }
-  }, [tr.items, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, pending, outbox, tr.streaming, interactions.length, historyScope, historyNow, firstLiveSeq, sessionKey, tr.replaceEpoch, follow, land, captureReadingAnchor]);
+  }, [scrollEl, tr.items, earlier.stretches, earlier.projectedLivePage, earlier.projectedOtherPage, pending, outbox, tr.streaming, interactions.length, historyScope, historyNow, firstLiveSeq, hasStretches, sessionKey, tr.replaceEpoch, follow, land, captureReadingAnchor]);
 
   // A card that unfolds (#1124): following holds off for UNFOLD_PAUSE while the clicked row stays where it was on
   // screen (anchoredScroll), then picks up again if the end is still near; a long card opened at the end stays put to
@@ -1321,6 +1300,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const sc = scroller.current;
     if (!sc) return;
     if (gliding.current) return;
+    const height = sc.scrollHeight;
+    const settled = settledHistory.current;
+    if (settled?.el === sc) settled.height = height;
     const viewTop = sc.getBoundingClientRect().top;
     const l = landing.current;
     if (l && (l.row instanceof Range ? l.row.startContainer : l.row).isConnected) {
@@ -1335,7 +1317,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (a && a.el.isConnected) {
       const r = a.el.getBoundingClientRect();
       const next = anchoredScroll(a, {
-        scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, clientHeight: sc.clientHeight,
+        scrollTop: sc.scrollTop, scrollHeight: height, clientHeight: sc.clientHeight,
         viewTop: sc.getBoundingClientRect().top, edgeAt: r.top, elTop: r.top,
       });
       if (Math.abs(next.scrollTop - sc.scrollTop) >= 0.5) sc.scrollTop = next.scrollTop;
@@ -1343,7 +1325,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       a.quiet = window.setTimeout(() => (anchor.current = null), 600);
       return;
     }
-    if (atEnd.current) sc.scrollTop = sc.scrollHeight;
+    if (atEnd.current) sc.scrollTop = height;
     else {
       const shift = shiftAbove(changes, viewTop);
       if (shift) sc.scrollTop += shift;
@@ -1439,7 +1421,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const loadEarlierNearTop = () => {
     const el = scroller.current;
     if (!el || detached || el.scrollTop >= 300 || !earlier.hasMore || earlier.loadingEarlier || tr.loading || tr.replacing || first.current || suppressAutoEarlier.current || anchor.current) return;
-    const saved = matchAnchor(el, scopeNow.current);
+    const saved = matchEarlierRead(el, scopeNow.current);
     if (saved && (saved.readers > 0 || saved.pages.size > 0)) return;
     if (!atEnd.current && !jumping.current && fitsViewport(el)) follow(true);
     void loadWithScrollAnchor(earlier.loadEarlier);
@@ -1448,9 +1430,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
-    const saved = matchAnchor(el, scopeNow.current);
-    if (saved) saved.top = el.scrollTop;
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const height = el.scrollHeight;
+    const settled = settledHistory.current;
+    if (settled?.el === el) settled.height = height;
+    const gap = height - el.scrollTop - el.clientHeight;
     const delta = el.scrollTop - lastTop.current;
     lastTop.current = el.scrollTop;
     const nonScrollable = fitsViewport(el);
@@ -2130,7 +2113,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (indexed && !containsInput(trNow.current.items, indexed.input)) {
         const switchView = () => {
           follow(false);
-          before.current = null;
+          earlierRead.current = null;
           readingAnchor.current = null;
           first.current = false;
           suppressAutoEarlier.current = true;
