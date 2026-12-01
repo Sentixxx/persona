@@ -832,6 +832,10 @@ var engineMissingKeys = map[string]string{
 	"start_failed":       "rpc-errors.engine_start_failed",
 	"resume_unavailable": "rpc-errors.engine_resume_unavailable",
 	"not_enabled":        "rpc-errors.engine_not_enabled",
+	// the classic herdr server answered but its pane layout was stale (pane_not_found on the start path) and the
+	// node's one-shot resync+recycle recovery could not restore it (#19711); the words tell the owner to restart
+	// herdr on the computer.
+	"herdr_degraded": "rpc-errors.engine_herdr_degraded",
 }
 
 // engineNoneReason is engine_missing's reason on a computer that turns on no engine at all (node/engine.go

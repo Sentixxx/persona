@@ -40,7 +40,9 @@ func newUUID() string {
 // newID is the id a new session gets (startAsync picked it already); empty: a fresh one.
 // agentType is the agent the user picked for the launcher (claude, codex, traex, omp, pi, cursor, agy); empty: what
 // the launcher runs.
-func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType string, options ...modelExecution) (_ *proto.Session, startErr error) {
+// startOnce is the single start implementation. Callers go through n.start, which wraps it with the #19711
+// herdr pane_not_found resync+recycle recovery and may invoke startOnce a second time on a recovered server.
+func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType string, options ...modelExecution) (_ *proto.Session, startErr error) {
 	if id := cmp.Or(resume, newID); id != "" {
 		// Until its process is listed, a read of it is an empty page (startingSession): a Resume keeps the record's
 		// first start time, and its transcript may be gone (healClaudeRefusalTranscript) or never written (#11450).

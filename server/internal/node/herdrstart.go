@@ -40,6 +40,9 @@ type herdrStarter struct {
 	init sync.Once
 	// started is the socket of a server this node process started itself (startHerdr); n.hstart.mu.
 	started string
+	// lastRecycle is when the #19711 pane_not_found recovery last stopped/restarted the classic server; n.hstart.mu.
+	// It rate-limits recycling so a burst of concurrent failed starts shares one recycle.
+	lastRecycle time.Time
 }
 
 func (s *herdrStarter) saidCh() chan struct{} {
