@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -192,6 +194,119 @@ func TestAskCardIsLaidOutFromTheView(t *testing.T) {
 	v.OpenLabel, v.OpenURL = "", ""
 	if js := interactionCard(i18n.Lang("en"), ix, v).JSON(); strings.Contains(js, "hub.example") || openPage(v) != nil {
 		t.Errorf("a card without a page has a link: %s", js)
+	}
+}
+
+// Every interaction card variant must render its conversation link as a real open_url PageBtn (never inside a callback
+// overflow with multi_url/"_open"), keep Dismiss in a callback-only overflow on question cards, and omit invalid URLs.
+func TestInteractionCardsNeverPutURLsInOverflow(t *testing.T) {
+	const pageURL = "https://example.invalid/s/box/s1"
+	validView := assistantwire.AskView{
+		Agent: "worker", Machine: "Box", Tool: "Shell",
+		OpenLabel: "Open the conversation", OpenURL: pageURL, OpenInline: true,
+	}
+	manyQs := make([]proto.Question, maxFormQuestions+1)
+	for i := range manyQs {
+		manyQs[i] = proto.Question{Question: "Q"}
+	}
+	cases := []struct {
+		name         string
+		ix           proto.Interaction
+		wantOverflow bool
+	}{
+		{
+			name:         "question_single_short",
+			ix:           proto.Interaction{ID: "ix_q1", Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "Ship?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}},
+			wantOverflow: true,
+		},
+		{
+			name:         "question_many_in_app",
+			ix:           proto.Interaction{ID: "ix_q2", Kind: proto.IxQuestion, Questions: manyQs},
+			wantOverflow: true,
+		},
+		{
+			name:         "question_multi_form",
+			ix:           proto.Interaction{ID: "ix_q3", Kind: proto.IxQuestion, Questions: []proto.Question{{Question: "A?"}, {Question: "B?"}}},
+			wantOverflow: true,
+		},
+		{
+			name:         "plan",
+			ix:           proto.Interaction{ID: "ix_plan", Kind: proto.IxPlan, Plan: "1. Edit\n2. Test"},
+			wantOverflow: false,
+		},
+		{
+			name:         "permission",
+			ix:           proto.Interaction{ID: "ix_perm", Kind: proto.IxPermission, ToolName: "Bash", Summary: "ls"},
+			wantOverflow: false,
+		},
+		{
+			name:         "permission_with_fields",
+			ix:           proto.Interaction{ID: "ix_perm_f", Kind: proto.IxPermission, ToolName: "Auth", Fields: []proto.Field{{Key: "tok", Label: "Token"}}},
+			wantOverflow: false,
+		},
+		{
+			name:         "screen_dialog",
+			ix:           proto.Interaction{ID: "ix_scr_d", Kind: proto.IxScreen, Dialog: &dialogwire.Dialog{Question: "Run?", Options: []dialogwire.Option{{Key: "1", Label: "Yes"}}}},
+			wantOverflow: false,
+		},
+		{
+			name:         "screen_raw",
+			ix:           proto.Interaction{ID: "ix_scr_r", Kind: proto.IxScreen, Screen: "$ prompt"},
+			wantOverflow: false,
+		},
+		{
+			name:         "elicitation_url",
+			ix:           proto.Interaction{ID: "ix_el_u", Kind: proto.IxElicitation, Elicitation: &proto.Elicitation{Message: "Sign in", URL: "https://auth.example.invalid/oauth"}},
+			wantOverflow: false,
+		},
+		{
+			name:         "elicitation_form",
+			ix:           proto.Interaction{ID: "ix_el_f", Kind: proto.IxElicitation, Elicitation: &proto.Elicitation{Message: "Enter key", RequestedSchema: json.RawMessage(`{"properties":{"key":{"title":"API Key"}}}`)}},
+			wantOverflow: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			js := interactionCard(i18n.En, tc.ix, validView).JSON()
+			if err := botcard.ValidateOverflowActions(js); err != nil {
+				t.Fatalf("card failed overflow invariant: %v\n%s", err, js)
+			}
+			if strings.Contains(js, `"multi_url"`) || strings.Contains(js, `"_open"`) {
+				t.Fatalf("card emitted dead overflow URL payload:\n%s", js)
+			}
+			if got := strings.Contains(js, `"tag":"overflow"`); got != tc.wantOverflow {
+				t.Errorf("has overflow = %v, want %v:\n%s", got, tc.wantOverflow, js)
+			}
+			if !strings.Contains(js, `"type":"open_url"`) || !strings.Contains(js, `"default_url":"`+pageURL+`"`) {
+				t.Errorf("card missing open_url PageBtn for %s:\n%s", pageURL, js)
+			}
+			if !strings.Contains(js, `"pc_url":"`+botcard.SidebarURL(pageURL)+`"`) {
+				t.Errorf("card missing SidebarURL pc_url for %s:\n%s", pageURL, js)
+			}
+		})
+	}
+
+	// Non-http(s), port-only empty-hostname, and whitespace OpenURLs are rejected cleanly by openPage.
+	for _, bad := range []string{
+		"",
+		"persona://open/s/box/s1",
+		"javascript:alert(1)",
+		"example.invalid/no-scheme",
+		"https://:443/s/box/s1",
+		"https://example.invalid/s/box/s 1",
+		" https://example.invalid/s/box/s1 ",
+		"https://example.invalid/s/box/s1\n",
+	} {
+		badView := validView
+		badView.OpenURL = bad
+		if openPage(badView) != nil {
+			t.Errorf("openPage accepted invalid URL %q", bad)
+		}
+		js := interactionCard(i18n.En, proto.Interaction{ID: "ix_p", Kind: proto.IxPermission, ToolName: "Bash"}, badView).JSON()
+		if strings.Contains(js, `"type":"open_url"`) {
+			t.Errorf("invalid URL %q leaked open_url button:\n%s", bad, js)
+		}
 	}
 }
 

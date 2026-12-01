@@ -56,10 +56,10 @@ const (
 	answerMaxBytes    = 24000 // JSON bytes of a card's answer (Feishu takes about 30 KB)
 	answerMaxCell     = 300   // runes per table cell
 	answerMaxTitle    = 50    // runes of the header's title
-	answerMaxLinks    = 6     // links (linkRow shows the first as buttons, the rest in a "more" menu)
+	answerMaxLinks    = 6     // links (linkRow lays all of them out as flowing open_url buttons)
 	answerMaxLabel    = 20    // runes of a link button's label
 
-	answerMaxComponents = 180 // per card; margin for the panel, notes and buttons added after packing
+	answerMaxComponents = 170 // per card; leaves 30-component margin for CoT panel, notes, and up to 6 answer links + open + workbench (1 + 2*8 = 17)
 )
 
 type answerBlock struct {

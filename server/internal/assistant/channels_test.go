@@ -925,12 +925,18 @@ func TestFeishuOpenButtonNeedsAWebAddress(t *testing.T) {
 		if !strings.Contains(card, `"甲"`) || !strings.Contains(card, `"乙"`) {
 			t.Fatalf("%q: answer buttons gone: %s", web, card)
 		}
-		// The conversation's page is in the card's "more" menu (a multi_url entry), or a button.
-		hasLink := strings.Contains(card, "open_url") || strings.Contains(card, `"multi_url"`)
+		// The conversation's page is a real open_url button (never a dead multi_url entry inside a callback overflow).
+		if err := botcard.ValidateOverflowActions(card); err != nil {
+			t.Fatalf("%q: overflow invariant violated: %v\n%s", web, err, card)
+		}
+		if strings.Contains(card, `"multi_url"`) || strings.Contains(card, `"_open"`) {
+			t.Fatalf("%q: dead overflow link in %s", web, card)
+		}
+		hasLink := strings.Contains(card, `"type":"open_url"`)
 		if strings.Contains(card, `"default_url":""`) || strings.Contains(card, `"url":""`) || hasLink != strings.HasPrefix(web, "https://") {
 			t.Fatalf("%q: link %v in %s", web, hasLink, card)
 		}
-		if hasLink && !strings.Contains(card, "https://hub.example.com/persona/a1") {
+		if hasLink && !strings.Contains(card, `"default_url":"https://hub.example.com/persona/a1"`) {
 			t.Fatalf("link %s", card)
 		}
 	}

@@ -24,12 +24,15 @@ func (s *Service) openButton(ctx context.Context, machine, session string) botca
 // a link to it says; "" when the hub has no http(s) address for it.
 func (s *Service) openLink(ctx context.Context, machine, session string) (label, web string) {
 	st, _ := s.larkModule().StatusKept(ctx)
-	web = strings.TrimRight(st.PublicURL, "/")
+	web = strings.TrimRight(strings.TrimSpace(st.PublicURL), "/")
 	if session != "" {
 		web = sessionLink(web, machine, session, s.isAssistantConversation(ctx, machine, session))
 	}
+	if web == "" || strings.ContainsAny(web, " \t\r\n") {
+		return "", ""
+	}
 	u, err := url.Parse(web)
-	if web == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return "", ""
 	}
 	return s.linkNamer(ctx)(u), web
@@ -39,20 +42,67 @@ func (s *Service) openLink(ctx context.Context, machine, session string) (label,
 // it opens and opened in Feishu's sidebar on the desktop; nil for an empty or non-http(s) one, so a card never
 // carries a dead empty link (#4073).
 func (s *Service) openLinkButton(ctx context.Context, web string) botcard.Button {
+	if web == "" || strings.ContainsAny(web, " \t\r\n") {
+		return nil
+	}
 	u, err := url.Parse(web)
-	if web == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return nil
 	}
 	return botcard.PageBtn(s.linkNamer(ctx)(u), web)
 }
 
-// safeLinkButton is a labeled open_url button for web, nil when web is empty or not http(s) with a host: card links
-// are documented for http(s) only, so a dirty address (no scheme, empty host) never becomes a dead button.
+// safeLinkButton is a labeled open_url button for web, nil when web is empty, contains whitespace, or is not http(s)
+// with a non-empty hostname: card links are documented for http(s) only, so a dirty address never becomes a dead button.
 func safeLinkButton(label, web string) botcard.Button {
-	if u, err := url.Parse(web); web == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if web == "" || strings.ContainsAny(web, " \t\r\n") {
+		return nil
+	}
+	if u, err := url.Parse(web); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return nil
 	}
 	return botcard.LinkBtn(label, web)
+}
+
+// todoPageButton builds a labeled open_url button for task id's page in the hub's web app (/todos/<id>, opening in
+// Feishu's sidebar on desktop and directly on mobile) along with its canonical URL. Returns (nil, "") when id is empty
+// or the hub has no valid http(s) public_url.
+func (s *Service) todoPageButton(ctx context.Context, id string) (botcard.Button, string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, ""
+	}
+	u := todoLink(s.webBase(ctx), id)
+	if safeLinkButton("x", u) == nil {
+		return nil, ""
+	}
+	return botcard.PageBtn(i18n.T(s.botLang(ctx), "assistant-feishu_cards.link_todo"), u), u
+}
+
+// sameWebURL reports whether a and b refer to the same http(s) target after lowercasing scheme and host and ignoring
+// a trailing slash on the path (used to deduplicate external evidence links against the Persona to-do button).
+func sameWebURL(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	norm := func(u *url.URL) string {
+		cp := *u
+		cp.Scheme = strings.ToLower(cp.Scheme)
+		cp.Host = strings.ToLower(cp.Host)
+		cp.Path = strings.TrimRight(cp.Path, "/")
+		cp.RawPath = strings.TrimRight(cp.RawPath, "/")
+		return cp.String()
+	}
+	return norm(ua) == norm(ub)
 }
 
 // linkNamer names a link's button by what it opens (botcard.RenderAnswerWith): a page of the hub's web app by the
@@ -83,7 +133,7 @@ func (s *Service) webBase(ctx context.Context) string {
 	if err := s.appCall(ctx, AppFeishu, FeishuStatusGet, map[string]any{}, &st); err != nil {
 		return ""
 	}
-	return strings.TrimRight(st.PublicURL, "/")
+	return strings.TrimRight(strings.TrimSpace(st.PublicURL), "/")
 }
 
 // sessionLink is a conversation's page in the web app at web; "" when web is.

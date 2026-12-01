@@ -61,52 +61,38 @@ func TextBtn(label string, value map[string]any) Button {
 	return b
 }
 
-// MenuItem is one entry of a card's "more" menu: picked, it calls back with the menu's value and its own Value, or it
-// opens URL (http(s) only).
+// MenuItem is one callback entry of a card's "more" menu: picked, it calls back with the menu's base value merged with
+// its own Value. URL actions must NOT be placed in Overflow: in Feishu Card JSON 2.0, component-level callback
+// behaviors on an overflow cause Feishu to ignore option-level multi_url and emit dead "_open" callbacks. Use LinkBtn
+// or PageBtn (open_url behavior) or Markdown links instead.
 type MenuItem struct {
 	Label string
 	Value map[string]any
-	URL   string
-	PC    string // where URL goes on the desktop, when not URL itself (SidebarURL)
 }
 
 const (
 	// menuKey marks the value of a "more" menu, whose picked entry comes back as action.option and is merged into it
 	// when the press is read (CardAction.UnmarshalJSON).
 	menuKey = "_menu"
-	// menuOpen is the option of an entry that opens a link: there is nothing to do when its press calls back.
+	// menuOpen is the legacy option value from cards sent before URL options were removed from Overflow; kept only so
+	// CardAction.UnmarshalJSON still maps presses on already-sent cards to {"a": "nop"}.
 	menuOpen = "_open"
 )
 
-// Overflow is a "more" menu, the last column of a row of buttons: base is what every entry calls back with, and an
-// entry adds its own Value (sent as the option, Feishu's overflow carrying one string). Nil when no entry is left
-// (Buttons leaves it out).
+// Overflow is a callback-only "more" menu, the last column of a row of buttons: base is what every entry calls back
+// with, and each entry adds its own Value (sent as the option, Feishu's overflow carrying one string). Nil when no
+// entry is left (Buttons leaves it out).
 func Overflow(base map[string]any, items ...MenuItem) Button {
 	var opts []any
 	for _, it := range items {
 		if strings.TrimSpace(it.Label) == "" {
 			continue
 		}
-		o := map[string]any{"text": text(clipRunes(it.Label, 20))}
-		switch {
-		case it.URL != "":
-			if !linkOK(it.URL) {
-				continue
-			}
-			pc := it.PC
-			if pc == "" {
-				pc = it.URL
-			}
-			o["value"] = menuOpen
-			o["multi_url"] = map[string]any{"url": it.URL, "pc_url": pc, "android_url": it.URL, "ios_url": it.URL}
-		default:
-			q := url.Values{}
-			for k, v := range it.Value {
-				q.Set(k, anyString(v))
-			}
-			o["value"] = q.Encode()
+		q := url.Values{}
+		for k, v := range it.Value {
+			q.Set(k, anyString(v))
 		}
-		opts = append(opts, o)
+		opts = append(opts, map[string]any{"text": text(clipRunes(it.Label, 20)), "value": q.Encode()})
 	}
 	if len(opts) == 0 {
 		return nil
@@ -118,9 +104,71 @@ func Overflow(base map[string]any, items ...MenuItem) Button {
 	return Button{"tag": "overflow", "width": "default", "options": opts, "behaviors": []any{map[string]any{"type": "callback", "value": value}}}
 }
 
+// ValidateOverflowActions checks a rendered Feishu Card JSON 2.0 document and returns an error if any overflow element
+// carries option-level url/multi_url, legacy "_open" values, or an open_url behavior (especially alongside
+// component-level callback behaviors, which Feishu Card JSON 2.0 renders as dead buttons).
+func ValidateOverflowActions(cardJSON string) error {
+	var root any
+	if err := json.Unmarshal([]byte(cardJSON), &root); err != nil {
+		return fmt.Errorf("invalid card JSON: %w", err)
+	}
+	return walkOverflowActions(root)
+}
+
+func walkOverflowActions(node any) error {
+	switch v := node.(type) {
+	case map[string]any:
+		if v["tag"] == "overflow" {
+			hasCallback := false
+			if behs, ok := v["behaviors"].([]any); ok {
+				for _, raw := range behs {
+					m, ok := raw.(map[string]any)
+					if !ok {
+						continue
+					}
+					switch m["type"] {
+					case "callback":
+						hasCallback = true
+					case "open_url":
+						return fmt.Errorf("overflow uses open_url behavior; use LinkBtn/PageBtn open_url instead")
+					}
+				}
+			}
+			opts, _ := v["options"].([]any)
+			for _, raw := range opts {
+				o, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				_, hasMultiURL := o["multi_url"]
+				_, hasURL := o["url"]
+				val, _ := o["value"].(string)
+				if hasMultiURL || hasURL || val == menuOpen {
+					if hasCallback {
+						return fmt.Errorf("overflow combines component-level callback behavior with option url/multi_url/%q", menuOpen)
+					}
+					return fmt.Errorf("overflow uses option url/multi_url/%q; use LinkBtn/PageBtn open_url instead", menuOpen)
+				}
+			}
+		}
+		for _, child := range v {
+			if err := walkOverflowActions(child); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if err := walkOverflowActions(child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // UnmarshalJSON reads a press, a "more" menu's picked entry merged into its value: the hub and the assistant read the
-// same event, so both see the press as if it were a button of its own. A link entry's press (its link opened) is
-// {"a": "nop"}, which nothing acts on.
+// same event, so both see the press as if it were a button of its own. For backwards-compatibility with already-sent
+// legacy cards that put URLs in Overflow, a "_open" option maps to {"a": "nop"}, which nothing acts on.
 func (a *CardAction) UnmarshalJSON(b []byte) error {
 	type plainAction CardAction
 	var p plainAction
@@ -152,10 +200,13 @@ func (a *CardAction) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// linkOK: u is an http(s) address with a host (what card links are documented to take).
+// linkOK: u is a whitespace-free http(s) address with a non-empty hostname (what card links are documented to take).
 func linkOK(u string) bool {
+	if u == "" || strings.ContainsAny(u, " \t\r\n") {
+		return false
+	}
 	p, err := url.Parse(u)
-	return err == nil && (p.Scheme == "http" || p.Scheme == "https") && p.Host != ""
+	return err == nil && (p.Scheme == "http" || p.Scheme == "https") && p.Hostname() != ""
 }
 
 // rowContainer is a list row pressed whole: an interactive container around md.

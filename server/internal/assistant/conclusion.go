@@ -177,8 +177,8 @@ func (s *Service) conclusionCard(ctx context.Context, t Todo, a acceptAsk) *botc
 		return c.Note(acceptedNote(l, &a))
 	}
 	bs := []botcard.Button{botcard.Btn(i18n.T(l, "assistant-reports.verdict_ack"), botcard.Primary, map[string]any{"a": "accept", "id": t.ID})}
-	if a.Link != "" {
-		bs = append(bs, botcard.LinkBtn(i18n.T(l, "assistant-reports.accept_open"), a.Link))
+	if b := safeLinkButton(i18n.T(l, "assistant-reports.accept_open"), strings.TrimSpace(a.Link)); b != nil {
+		bs = append(bs, b)
 	}
 	c.Buttons(bs...)
 	return c.Note(i18n.T(l, "assistant-reports.verdict_reply_hint"))
@@ -317,16 +317,25 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 		detailSections = append(detailSections,
 			i18n.T(l, "assistant-reports.decision_detail_context_heading")+"\n"+botcard.EscapeMarkdown(bg))
 	}
-	if a.Link != "" {
+	if u := validWebURL(a.Link); u != "" {
 		detailSections = append(detailSections,
-			i18n.T(l, "assistant-reports.verdict_link", i18n.Args{"link": "[" + botcard.EscapeMarkdown(clip(a.Link, 80)) + "](" + a.Link + ")"}))
+			i18n.T(l, "assistant-reports.verdict_link", i18n.Args{"link": "[" + botcard.EscapeMarkdown(clip(u, 80)) + "](" + u + ")"}))
+	}
+	appendLinks := func() {
+		todoBtn, todoURL := s.todoPageButton(ctx, t.ID)
+		c.AppendToLinks(todoBtn)
+		if ext := strings.TrimSpace(a.Link); ext != "" && !sameWebURL(ext, todoURL) {
+			c.AppendToLinks(safeLinkButton(i18n.T(l, "assistant-reports.accept_open"), ext))
+		}
 	}
 
 	if !a.AcceptedAt.IsZero() {
 		if len(detailSections) > 0 {
 			c.Collapsible(i18n.T(l, "assistant-reports.decision_details_title"), strings.Join(detailSections, "\n\n"))
 		}
-		return c.Note(acceptedNote(l, &a))
+		c.Note(acceptedNote(l, &a))
+		appendLinks()
+		return c
 	}
 
 	var bs []botcard.Button
@@ -349,9 +358,6 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	for _, r := range ownerResponses {
 		menu = append(menu, botcard.MenuItem{Label: i18n.T(l, "assistant-reports.decision_response_"+r), Value: map[string]any{"resp": r}})
 	}
-	if a.Link != "" {
-		menu = append(menu, botcard.MenuItem{Label: i18n.T(l, "assistant-reports.accept_open"), URL: a.Link})
-	}
 	c.Buttons(append(bs, botcard.Overflow(map[string]any{"a": "accept", "id": t.ID}, menu...))...)
 	if deadlineLine != "" && !deadlineShownInMeta {
 		c.Note(deadlineLine)
@@ -359,7 +365,9 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	if len(detailSections) > 0 {
 		c.Collapsible(i18n.T(l, "assistant-reports.decision_details_title"), strings.Join(detailSections, "\n\n"))
 	}
-	return c.Note(i18n.T(l, hint))
+	c.Note(i18n.T(l, hint))
+	appendLinks()
+	return c
 }
 
 func formatDecisionOptionLine(l i18n.Lang, idx int, label, leadsTo string, recommended bool) string {

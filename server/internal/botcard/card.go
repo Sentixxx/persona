@@ -165,14 +165,11 @@ func (c *Card) AppendToLinks(b Button) *Card {
 	return c.Buttons(b)
 }
 
-// linkRowMost is how many links a row shows as buttons; past that it shows one less and a "more" menu with the rest.
-const linkRowMost = 3
-
 // linkItem is one link of a row of links: what it says, where it goes, and where it goes on the desktop (pc).
 type linkItem struct{ label, url, pc string }
 
-// Link adds a link to the card's row of links, the last element when it is one, else a new one at the end: at most
-// linkRowMost buttons, the rest in the row's "more" menu, each address once. A link a card cannot open is left out.
+// Link adds a link to the card's row of links, the last element when it is one, else a new one at the end: every link
+// renders as a real open_url button in a flowing column_set, each address once. A link a card cannot open is left out.
 func (c *Card) Link(label, u string) *Card { return c.addLink(linkItem{label, u, u}) }
 
 // PageLink is Link for a page of Persona's web app, opened in Feishu's sidebar on the desktop (PageBtn).
@@ -226,33 +223,22 @@ func smallPrint(el any) bool {
 	return false
 }
 
-// linkRow lays links out as a row: all as buttons up to linkRowMost, else one less and a "more" menu.
+// linkRow lays links out as a flowing row of open_url buttons (column_set flex_mode="flow" wraps across lines on
+// narrow screens). Links are never placed inside an overflow menu because Feishu Card JSON 2.0 ignores option-level
+// multi_url when an overflow carries callback behaviors; LinkBtn open_url opens reliably on desktop and mobile.
 func linkRow(items []linkItem) map[string]any {
-	shown := items
-	var rest []linkItem
-	if len(items) > linkRowMost {
-		shown, rest = items[:linkRowMost-1], items[linkRowMost-1:]
-	}
-	var bs []Button
-	for _, it := range shown {
+	bs := make([]Button, 0, len(items))
+	for _, it := range items {
 		b := LinkBtn(it.label, it.url)
 		if it.pc != "" {
 			b["behaviors"].([]any)[0].(map[string]any)["pc_url"] = it.pc
 		}
 		bs = append(bs, b)
 	}
-	if len(rest) > 0 {
-		var menu []MenuItem
-		for _, it := range rest {
-			menu = append(menu, MenuItem{Label: it.label, URL: it.url, PC: it.pc})
-		}
-		bs = append(bs, Overflow(map[string]any{"a": "nop"}, menu...))
-	}
 	return buttonRow(bs)
 }
 
-// linkRowItems are the links of a row of links (link buttons, then a "more" menu of links); ok is false for any
-// other element.
+// linkRowItems are the links of a row of links (all open_url link buttons); ok is false for any other element.
 func linkRowItems(el any) (items []linkItem, ok bool) {
 	row, isMap := el.(map[string]any)
 	if !isMap || row["tag"] != "column_set" || row["flex_mode"] != "flow" {
@@ -281,15 +267,11 @@ func linkRowItems(el any) (items []linkItem, ok bool) {
 			default:
 				return nil, false
 			}
-			if it, isLink := linkButton(b); isLink {
-				items = append(items, it)
-				continue
-			}
-			menu, isMenu := linkMenu(b)
-			if !isMenu {
+			it, isLink := linkButton(b)
+			if !isLink {
 				return nil, false
 			}
-			items = append(items, menu...)
+			items = append(items, it)
 		}
 	}
 	return items, true
@@ -325,29 +307,6 @@ func plainContent(v any) string {
 		return s
 	}
 	return ""
-}
-
-// linkMenu is the links of b when it is a "more" menu of links only.
-func linkMenu(b Button) ([]linkItem, bool) {
-	if b["tag"] != "overflow" {
-		return nil, false
-	}
-	opts, _ := b["options"].([]any)
-	var items []linkItem
-	for _, raw := range opts {
-		o, isMap := raw.(map[string]any)
-		if !isMap {
-			return nil, false
-		}
-		mu, _ := o["multi_url"].(map[string]any)
-		u, _ := mu["url"].(string)
-		if u == "" {
-			return nil, false
-		}
-		pc, _ := mu["pc_url"].(string)
-		items = append(items, linkItem{plainContent(o["text"]), u, pc})
-	}
-	return items, len(items) > 0
 }
 
 // Form adds a form: its fields (Input, Select, MarkdownBlock) and the submit buttons under them.

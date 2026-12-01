@@ -587,8 +587,8 @@ func TestFeishuPlanCardClipClosesItsCodeBlock(t *testing.T) {
 }
 
 // The cards that ask the owner: who asks in the header (the conversation, the computer under it), orange, the kind as
-// a tag; one row of actions ending in a "more" menu with dismissing and the conversation's page; an approval that
-// lets the agent go on by itself asks first.
+// a tag; callback actions on their own row (plus callback-only Dismiss overflow on questions) and a real open_url
+// button for the conversation's page; an approval that lets the agent go on by itself asks first.
 func TestInteractionCardsLook(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	f, _ := feishuHub("ou_a", time.Unix(100, 0))
@@ -596,22 +596,32 @@ func TestInteractionCardsLook(t *testing.T) {
 	s := newTestService(t, f)
 	ctx := context.Background()
 	for _, c := range []struct {
-		ix      proto.Interaction
-		tag     string
-		confirm int
+		ix           proto.Interaction
+		tag          string
+		confirm      int
+		wantOverflow bool
 	}{
 		{proto.Interaction{ID: "ix_q", MachineID: "server", SessionID: "g1", SessionTitle: "修登录", Kind: proto.IxQuestion,
-			Questions: []proto.Question{{Question: "用哪个库？", Options: []proto.QuestionOption{{Label: "A"}, {Label: "B"}}, Recommend: "B"}}}, "提问", 0},
-		{proto.Interaction{ID: "ix_plan", MachineID: "server", SessionID: "g1", SessionTitle: "修登录", Kind: proto.IxPlan, Plan: "1. 改\n2. 测"}, "计划", 1},
-		{proto.Interaction{ID: "ix_p", MachineID: "server", SessionID: "g1", SessionTitle: "修登录", Kind: proto.IxPermission, ToolName: "Bash"}, "审批", 1},
-		{proto.Interaction{ID: "ix_s", MachineID: "server", SessionID: "g1", SessionTitle: "修登录", Kind: proto.IxScreen, Screen: "$ "}, "终端", 0},
+			Questions: []proto.Question{{Question: "用哪个库？", Options: []proto.QuestionOption{{Label: "A"}, {Label: "B"}}, Recommend: "B"}}}, "提问", 0, true},
+		{proto.Interaction{ID: "ix_plan", MachineID: "server", SessionID: "g1", SessionTitle: "修登录", Kind: proto.IxPlan, Plan: "1. 改\n2. 测"}, "计划", 1, false},
+		{proto.Interaction{ID: "ix_p", MachineID: "server", SessionID: "g1", SessionTitle: "修登录", Kind: proto.IxPermission, ToolName: "Bash"}, "审批", 1, false},
+		{proto.Interaction{ID: "ix_s", MachineID: "server", SessionID: "g1", SessionTitle: "修登录", Kind: proto.IxScreen, Screen: "$ "}, "终端", 0, false},
 	} {
 		js := s.interactionCard(ctx, c.ix).JSON()
-		for _, want := range []string{`"template":"orange"`, `"content":"修登录"}`, `"content":"` + c.tag + `"}`, `"tag":"overflow"`,
-			`"url":"https://hub.example.com/s/server/g1"`} {
+		if err := botcard.ValidateOverflowActions(js); err != nil {
+			t.Errorf("%s card failed overflow invariant: %v\n%s", c.ix.Kind, err, js)
+		}
+		for _, want := range []string{`"template":"orange"`, `"content":"修登录"}`, `"content":"` + c.tag + `"}`,
+			`"type":"open_url"`, `"default_url":"https://hub.example.com/s/server/g1"`} {
 			if !strings.Contains(js, want) {
 				t.Errorf("%s card lacks %s: %s", c.ix.Kind, want, js)
 			}
+		}
+		if got := strings.Contains(js, `"tag":"overflow"`); got != c.wantOverflow {
+			t.Errorf("%s card overflow=%v, want %v: %s", c.ix.Kind, got, c.wantOverflow, js)
+		}
+		if strings.Contains(js, `"multi_url"`) || strings.Contains(js, `"_open"`) {
+			t.Errorf("%s card has dead overflow URL: %s", c.ix.Kind, js)
 		}
 		for _, bad := range []string{"❓", "📋", "🔐", "🖥"} {
 			if strings.Contains(js, bad) {

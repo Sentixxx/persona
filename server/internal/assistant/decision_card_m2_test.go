@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -244,11 +245,15 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 
 			// 2. Inspect element layout: visible body <= 200 runes before buttons, buttons reachable,
 			// collapsible_panel collapsed by default holding metrics + raw URL + historical request.
+			if err := botcard.ValidateOverflowActions(after[0]); err != nil {
+				t.Fatalf("decision card violated overflow invariant: %v\n%s", err, after[0])
+			}
 			btnIdx, panelIdx := -1, -1
 			visibleRunes := 0
 			var visibleTexts []string
 			var panelContent string
-			var buttonLabels []string
+			var actionButtonLabels []string
+			linkButtons := map[string]string{}
 			hasOverflow := false
 
 			for i, el := range card.Body.Elements {
@@ -273,7 +278,13 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 							switch b["tag"] {
 							case "button":
 								txt, _ := b["text"].(map[string]any)
-								buttonLabels = append(buttonLabels, txt["content"].(string))
+								label := txt["content"].(string)
+								behType, defURL := firstBehavior(b)
+								if behType == "open_url" {
+									linkButtons[label] = defURL
+								} else {
+									actionButtonLabels = append(actionButtonLabels, label)
+								}
 							case "overflow":
 								hasOverflow = true
 							}
@@ -314,7 +325,7 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 			for _, vt := range visibleTexts {
 				assertNoMidWordCut(t, "visible body", vt, allSource)
 			}
-			for _, bl := range buttonLabels {
+			for _, bl := range actionButtonLabels {
 				assertNoMidWordCut(t, "button label", bl, allSource)
 			}
 
@@ -335,9 +346,19 @@ func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
 				t.Errorf("collapsible_panel request quote suffered mid-word truncation:\n%s", panelContent)
 			}
 
-			// Verify primary recommended button, secondary option buttons, and overflow menu are all present.
-			if len(buttonLabels) != 3 || buttonLabels[0] != tc.wantTakeBtn || !hasOverflow {
-				t.Errorf("buttons=%v overflow=%v, want 3 buttons starting with %q plus overflow menu", buttonLabels, hasOverflow, tc.wantTakeBtn)
+			// Verify primary recommended button, secondary option buttons, and callback-only overflow menu are all present.
+			if len(actionButtonLabels) != 3 || actionButtonLabels[0] != tc.wantTakeBtn || !hasOverflow {
+				t.Errorf("action buttons=%v overflow=%v, want 3 callback buttons starting with %q plus overflow menu", actionButtonLabels, hasOverflow, tc.wantTakeBtn)
+			}
+			// Verify real clickable open_url buttons for both the Persona to-do and the external evidence link.
+			wantTodoLabel := i18n.T(tc.lang, "assistant-feishu_cards.link_todo")
+			wantExtLabel := i18n.T(tc.lang, "assistant-reports.accept_open")
+			wantTodoURL := "https://hub.example.com/todos/" + todo.ID
+			if linkButtons[wantTodoLabel] != wantTodoURL {
+				t.Errorf("todo open_url button = %q -> %q, want %q; got %v", wantTodoLabel, linkButtons[wantTodoLabel], wantTodoURL, linkButtons)
+			}
+			if linkButtons[wantExtLabel] != mrURL {
+				t.Errorf("evidence open_url button = %q -> %q, want %q; got %v", wantExtLabel, linkButtons[wantExtLabel], mrURL, linkButtons)
 			}
 		})
 	}
@@ -634,7 +655,8 @@ func TestNonDecisionConclusionCardsUnchanged(t *testing.T) {
 }
 
 // TestDecisionCardEndedStateHidesButtonsKeepsCollapsible ensures answered decisions turn grey,
-// remove action buttons, keep their collapsed detail panel, and show the resolution note.
+// remove callback action buttons and overflow menus, keep their collapsed detail panel, retain
+// direct open_url navigation links (including the Persona to-do page), and show the resolution note.
 func TestDecisionCardEndedStateHidesButtonsKeepsCollapsible(t *testing.T) {
 	needsLarkLayer(t)
 	s, _, todo, _, _ := conclusionService(t, false)
@@ -659,6 +681,9 @@ func TestDecisionCardEndedStateHidesButtonsKeepsCollapsible(t *testing.T) {
 		OptionTaken:   true,
 	}
 	js := s.conclusionCard(context.Background(), todo, ask).JSON()
+	if err := botcard.ValidateOverflowActions(js); err != nil {
+		t.Fatalf("ended decision card violated overflow invariant: %v\n%s", err, js)
+	}
 	var card renderedCard
 	if err := json.Unmarshal([]byte(js), &card); err != nil {
 		t.Fatal(err)
@@ -666,8 +691,12 @@ func TestDecisionCardEndedStateHidesButtonsKeepsCollapsible(t *testing.T) {
 	if card.Header == nil || card.Header.Template != "grey" || card.Header.TextTagList[0].Color != "neutral" {
 		t.Fatalf("ended decision header = %+v, want grey header + neutral tag", card.Header)
 	}
-	if strings.Contains(js, `"tag":"button"`) || strings.Contains(js, `"tag":"overflow"`) {
-		t.Errorf("ended decision card should not render action buttons:\n%s", js)
+	if strings.Contains(js, `"type":"callback"`) || strings.Contains(js, `"tag":"overflow"`) {
+		t.Errorf("ended decision card should not render callback action buttons or overflow:\n%s", js)
+	}
+	wantTodoURL := "https://hub.example.com/todos/" + todo.ID
+	if !strings.Contains(js, `"type":"open_url"`) || !strings.Contains(js, `"default_url":"`+wantTodoURL+`"`) {
+		t.Errorf("ended decision card missing direct Persona to-do open_url button %q:\n%s", wantTodoURL, js)
 	}
 	if !strings.Contains(js, `"tag":"collapsible_panel"`) || !strings.Contains(js, `"expanded":false`) {
 		t.Errorf("ended decision card should retain collapsed detail panel:\n%s", js)
@@ -1339,4 +1368,279 @@ func dbWorkBlocked(machine, session, did string) db.SessionWork {
 			Closeout: &proto.Closeout{Status: proto.CloseoutBlocked, Did: []string{did}},
 		},
 	}
+}
+
+func firstBehavior(btn map[string]any) (kind, defaultURL string) {
+	behs, _ := btn["behaviors"].([]any)
+	if len(behs) == 0 {
+		return "", ""
+	}
+	b, _ := behs[0].(map[string]any)
+	kind, _ = b["type"].(string)
+	defaultURL, _ = b["default_url"].(string)
+	return kind, defaultURL
+}
+
+// TestDecisionCardDirectTodoLinkAndNoDeadOverflow verifies:
+//   - Direct clickable Persona to-do PageBtn (open_url + desktop SidebarURL) appears on decision cards in BOTH pending
+//     and resolved states across en/zh-Hans/ja when the hub has a valid http(s) public_url (including sub-paths);
+//   - The Persona to-do button is omitted when public_url is unset or non-http(s);
+//   - External evidence a.Link renders as a distinct open_url LinkBtn (deduplicated when equal to the to-do URL, omitted
+//     when non-http(s)) and NEVER appears inside a callback overflow with multi_url/"_open";
+//   - Pre-button visible runes remain <= decisionCardFirstScreenMaxRunes and 4+ options overflow remains callback-only.
+func TestDecisionCardDirectTodoLinkAndNoDeadOverflow(t *testing.T) {
+	needsLarkLayer(t)
+	const extURL = "https://example.invalid/team/service-alpha/merge_requests/42"
+
+	collectOpenURLButtons := func(t *testing.T, js string) map[string]map[string]any {
+		t.Helper()
+		var card renderedCard
+		if err := json.Unmarshal([]byte(js), &card); err != nil {
+			t.Fatalf("unmarshal card: %v", err)
+		}
+		out := map[string]map[string]any{}
+		for _, el := range card.Body.Elements {
+			if el["tag"] != "column_set" {
+				continue
+			}
+			cols, _ := el["columns"].([]any)
+			for _, rawCol := range cols {
+				col, _ := rawCol.(map[string]any)
+				els, _ := col["elements"].([]any)
+				for _, rawBtn := range els {
+					b, _ := rawBtn.(map[string]any)
+					if b["tag"] != "button" {
+						continue
+					}
+					behs, _ := b["behaviors"].([]any)
+					if len(behs) == 0 {
+						continue
+					}
+					beh, _ := behs[0].(map[string]any)
+					if beh["type"] != "open_url" {
+						continue
+					}
+					txt, _ := b["text"].(map[string]any)
+					label, _ := txt["content"].(string)
+					out[label] = beh
+				}
+			}
+		}
+		return out
+	}
+
+	t.Run("pending and resolved states across locales with hub URL and external link", func(t *testing.T) {
+		for _, tc := range []struct {
+			lang          i18n.Lang
+			wantTodoLabel string
+			wantExtLabel  string
+		}{
+			{i18n.En, "Open the to-do", "Take a look"},
+			{i18n.ZhHans, "打开待办", "去看看"},
+			{i18n.Ja, "ToDo を開く", "見てみる"},
+		} {
+			for _, resolved := range []bool{false, true} {
+				stateName := "pending"
+				if resolved {
+					stateName = "resolved"
+				}
+				t.Run(string(tc.lang)+"/"+stateName, func(t *testing.T) {
+					s, f, todo, _, _ := conclusionService(t, false)
+					withWebBot(f, "https://hub.example.invalid/persona/")
+					f.mu.Lock()
+					f.hello.Locale = string(tc.lang)
+					f.mu.Unlock()
+					now := time.Now().UTC()
+					ask := acceptAsk{
+						Conclusion: true,
+						Outcome:    outcomeDecide,
+						Headline:   "Enable daily schedule on cluster-b?",
+						Reason:     "Enable daily schedule on cluster-b?",
+						Recommend:  "Enable all",
+						WhyOwner:   whyPriority,
+						Options: []DecisionOption{
+							{Label: "Enable all", LeadsTo: "Starts daily run and audit request."},
+							{Label: "Schedule only", LeadsTo: "Starts daily run only."},
+							{Label: "Dry run", LeadsTo: "Runs shadow check only."},
+							{Label: "Hold both", LeadsTo: "Keeps everything paused."},
+						},
+						CostOfWaiting: "Delays next run.",
+						Link:          extURL,
+						AskedAt:       now.Add(-time.Minute),
+					}
+					if resolved {
+						ask.AcceptedAt = now
+						ask.Superseded = true
+						ask.SupersededReason = "Updated after latest check"
+					}
+					js := s.conclusionCard(context.Background(), todo, ask).JSON()
+					if err := botcard.ValidateOverflowActions(js); err != nil {
+						t.Fatalf("overflow invariant failed: %v\n%s", err, js)
+					}
+					if strings.Contains(js, `"multi_url"`) || strings.Contains(js, `"_open"`) {
+						t.Fatalf("card emitted dead overflow URL payload:\n%s", js)
+					}
+					if resolved && (strings.Contains(js, `"type":"callback"`) || strings.Contains(js, `"tag":"overflow"`)) {
+						t.Fatalf("resolved card retained callback/overflow actions:\n%s", js)
+					}
+					if !resolved {
+						if !strings.Contains(js, `"tag":"overflow"`) {
+							t.Fatalf("pending 4-option card missing callback overflow menu:\n%s", js)
+						}
+						// Enforce M2's pre-button first-screen visible rune budget (<= decisionCardFirstScreenMaxRunes).
+						var card renderedCard
+						if err := json.Unmarshal([]byte(js), &card); err != nil {
+							t.Fatalf("unmarshal card: %v", err)
+						}
+						visibleRunes := 0
+						for _, el := range card.Body.Elements {
+							tag, _ := el["tag"].(string)
+							if tag == "column_set" {
+								break
+							}
+							if tag == "markdown" {
+								content, _ := el["content"].(string)
+								visibleRunes += visibleCardMarkdownRunes(content)
+							}
+						}
+						if visibleRunes > decisionCardFirstScreenMaxRunes {
+							t.Errorf("pending card visible runes before buttons = %d, want <= %d", visibleRunes, decisionCardFirstScreenMaxRunes)
+						}
+					}
+					wantTodoURL := "https://hub.example.invalid/persona/todos/" + todo.ID
+					links := collectOpenURLButtons(t, js)
+					todoBeh, ok := links[tc.wantTodoLabel]
+					if !ok || todoBeh["default_url"] != wantTodoURL || todoBeh["pc_url"] != botcard.SidebarURL(wantTodoURL) {
+						t.Fatalf("todo button = %v (present=%v), want default_url=%q pc_url=%q; all links=%v",
+							todoBeh, ok, wantTodoURL, botcard.SidebarURL(wantTodoURL), links)
+					}
+					extBeh, ok := links[tc.wantExtLabel]
+					if !ok || extBeh["default_url"] != extURL {
+						t.Fatalf("external link button = %v (present=%v), want %q; all links=%v", extBeh, ok, extURL, links)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("omits todo link when hub public_url is unset, empty-host, has whitespace, or non-http(s), keeps valid external link", func(t *testing.T) {
+		for _, badWeb := range []string{
+			"",
+			"persona://open",
+			"javascript:alert(1)",
+			"hub.example.invalid",
+			"https://",
+			"https://:443",
+			"https://:443/persona",
+			"https://hub.example.invalid/has space",
+			"https://hub.example.invalid/has\ttab",
+		} {
+			t.Run("web="+badWeb, func(t *testing.T) {
+				s, f, todo, _, _ := conclusionService(t, false)
+				withWebBot(f, badWeb)
+				f.mu.Lock()
+				f.hello.Locale = string(i18n.En)
+				f.mu.Unlock()
+				ask := acceptAsk{
+					Conclusion: true,
+					Outcome:    outcomeDecide,
+					Headline:   "Approve rollout?",
+					Reason:     "Approve rollout?",
+					Recommend:  "Approve",
+					WhyOwner:   whyPriority,
+					Options:    []DecisionOption{{Label: "Approve", LeadsTo: "Ships."}, {Label: "Hold", LeadsTo: "Waits."}},
+					Link:       extURL,
+					AskedAt:    time.Now().UTC(),
+				}
+				js := s.conclusionCard(context.Background(), todo, ask).JSON()
+				if err := botcard.ValidateOverflowActions(js); err != nil {
+					t.Fatalf("overflow invariant failed: %v", err)
+				}
+				links := collectOpenURLButtons(t, js)
+				if _, hasTodo := links["Open the to-do"]; hasTodo {
+					t.Errorf("invalid public_url %q emitted todo button: %v", badWeb, links)
+				}
+				if links["Take a look"]["default_url"] != extURL {
+					t.Errorf("external link missing when public_url=%q: %v", badWeb, links)
+				}
+			})
+		}
+	})
+
+	t.Run("deduplicates normalized todo URLs, trims todo id and external links, and omits invalid external links", func(t *testing.T) {
+		s, f, todo, _, _ := conclusionService(t, false)
+		withWebBot(f, "https://hub.example.invalid")
+		f.mu.Lock()
+		f.hello.Locale = string(i18n.En)
+		f.mu.Unlock()
+		todoURL := "https://hub.example.invalid/todos/" + todo.ID
+
+		// Equivalent URLs (exact, trailing slash, uppercase scheme/host, surrounding whitespace) must never duplicate.
+		for _, equiv := range []string{
+			todoURL,
+			todoURL + "/",
+			"HTTPS://HUB.EXAMPLE.INVALID/todos/" + todo.ID,
+			"  HTTPS://HUB.EXAMPLE.INVALID/todos/" + todo.ID + "/  ",
+		} {
+			sameAsk := acceptAsk{
+				Conclusion: true,
+				Outcome:    outcomeDecide,
+				Headline:   "Approve rollout?",
+				Reason:     "Approve rollout?",
+				Recommend:  "Approve",
+				WhyOwner:   whyPriority,
+				Link:       equiv,
+				AskedAt:    time.Now().UTC(),
+			}
+			sameJS := s.conclusionCard(context.Background(), todo, sameAsk).JSON()
+			sameLinks := collectOpenURLButtons(t, sameJS)
+			if len(sameLinks) != 1 || sameLinks["Open the to-do"]["default_url"] != todoURL {
+				t.Fatalf("equiv=%q: expected single deduplicated todo button, got %v", equiv, sameLinks)
+			}
+		}
+
+		// Whitespace around todo.ID is trimmed before building /todos/<id>.
+		paddedTodo := todo
+		paddedTodo.ID = "  " + todo.ID + "  "
+		paddedAsk := acceptAsk{
+			Conclusion: true,
+			Outcome:    outcomeDecide,
+			Headline:   "Approve rollout?",
+			Reason:     "Approve rollout?",
+			Recommend:  "Approve",
+			WhyOwner:   whyPriority,
+			AskedAt:    time.Now().UTC(),
+		}
+		paddedLinks := collectOpenURLButtons(t, s.conclusionCard(context.Background(), paddedTodo, paddedAsk).JSON())
+		if len(paddedLinks) != 1 || paddedLinks["Open the to-do"]["default_url"] != todoURL {
+			t.Fatalf("padded todo.ID produced %v, want %q", paddedLinks, todoURL)
+		}
+
+		// Empty, non-http(s), port-only empty-hostname, or embedded-whitespace external links are omitted.
+		for _, link := range []string{"", "javascript:alert(1)", "https://:443/mr/1", "https://example.invalid/mr/1 2"} {
+			ask := paddedAsk
+			ask.Link = link
+			js := s.conclusionCard(context.Background(), todo, ask).JSON()
+			links := collectOpenURLButtons(t, js)
+			if len(links) != 1 || links["Open the to-do"]["default_url"] != todoURL {
+				t.Fatalf("a.Link=%q: expected only todo button, got %v", link, links)
+			}
+			if strings.Contains(js, "javascript:alert") {
+				t.Fatalf("javascript link leaked into card: %s", js)
+			}
+		}
+
+		// Non-decision conclusionCard trims surrounding whitespace on a.Link before building the LinkBtn.
+		doneAsk := acceptAsk{
+			Conclusion: true,
+			Outcome:    outcomeDone,
+			Reason:     "Verified end-to-end.",
+			Link:       "  " + extURL + "  ",
+			AskedAt:    time.Now().UTC(),
+		}
+		doneLinks := collectOpenURLButtons(t, s.conclusionCard(context.Background(), todo, doneAsk).JSON())
+		if doneLinks["Take a look"]["default_url"] != extURL {
+			t.Fatalf("non-decision conclusionCard did not trim a.Link: got %v, want %q", doneLinks, extURL)
+		}
+	})
 }

@@ -64,11 +64,12 @@ func TestTextBtn(t *testing.T) {
 }
 
 // The "more" menu: each entry calls back with the menu's value and its own (sent as the option and merged back when
-// the press is read), or opens its link; no entries, no menu.
+// the press is read); no entries, no menu. Legacy "_open" callbacks from already-sent cards still map to nop.
 func TestOverflowMergesTheOption(t *testing.T) {
 	menu := Overflow(map[string]any{"a": "ix", "id": "q1"},
 		MenuItem{Label: "Dismiss", Value: map[string]any{"dismiss": "1"}},
-		MenuItem{Label: "Open on web", URL: "https://persona.example/s/m/1"})
+		MenuItem{Label: "Snooze", Value: map[string]any{"snooze": "10m"}},
+		MenuItem{Label: "   ", Value: map[string]any{"ignored": "1"}})
 	if menu["tag"] != "overflow" {
 		t.Fatalf("menu = %v", menu)
 	}
@@ -76,15 +77,22 @@ func TestOverflowMergesTheOption(t *testing.T) {
 	if len(opts) != 2 {
 		t.Fatalf("options = %v", opts)
 	}
-	link := opts[1].(map[string]any)
-	if link["multi_url"].(map[string]any)["url"] != "https://persona.example/s/m/1" {
-		t.Errorf("link entry = %v", link)
+	for _, raw := range opts {
+		o := raw.(map[string]any)
+		if _, has := o["multi_url"]; has || o["value"] == menuOpen {
+			t.Fatalf("overflow option must never carry multi_url or %q: %v", menuOpen, o)
+		}
 	}
 	if Overflow(map[string]any{"a": "x"}) != nil {
 		t.Error("a menu with no entries")
 	}
-	if Overflow(map[string]any{"a": "x"}, MenuItem{Label: "Bad", URL: "javascript:alert(1)"}) != nil {
-		t.Error("an entry with a non-http link was kept")
+	if Overflow(map[string]any{"a": "x"}, MenuItem{Label: "   ", Value: map[string]any{"k": "v"}}) != nil {
+		t.Error("a menu with only blank-label entries")
+	}
+
+	c := NewCard("t", Blue, "").Buttons(menu)
+	if err := ValidateOverflowActions(c.JSON()); err != nil {
+		t.Fatalf("callback-only overflow failed invariant check: %v", err)
 	}
 
 	// The press as Feishu sends it: the menu's value, and the picked entry's value as the option.
@@ -104,8 +112,9 @@ func TestOverflowMergesTheOption(t *testing.T) {
 	if _, left := a.Action.Value[menuKey]; left {
 		t.Errorf("the menu's marker was left in %v", a.Action.Value)
 	}
-	if got := press(opts[1].(map[string]any)["value"].(string)); got.Str("a") != "nop" {
-		t.Errorf("a link entry's press = %v, want nothing to do", got.Action.Value)
+	// Legacy cards sent before URL options were removed from Overflow still map "_open" to nop safely.
+	if got := press(menuOpen); got.Str("a") != "nop" {
+		t.Errorf("legacy %q press = %v, want nop", menuOpen, got.Action.Value)
 	}
 	// An option that is not a menu's (a select outside a form) is left as it came.
 	raw := []byte(`{"action":{"tag":"select_static","value":{"a":"pick"},"option":"x=1"}}`)
@@ -115,6 +124,119 @@ func TestOverflowMergesTheOption(t *testing.T) {
 	}
 	if sel.Str("x") != "" || sel.Action.Option != "x=1" {
 		t.Errorf("a select's option was merged: %v", sel.Action.Value)
+	}
+}
+
+// Structural invariant: Card JSON 2.0 must never emit an overflow element carrying option-level url/multi_url,
+// legacy "_open" values, or open_url behaviors (especially alongside component-level callback behaviors, where Feishu
+// ignores multi_url and renders dead buttons).
+func TestValidateOverflowActionsStructuralInvariant(t *testing.T) {
+	badCases := []struct {
+		name      string
+		payload   string
+		wantSubsc string
+	}{
+		{
+			name:      "callback plus multi_url and _open",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"column_set","columns":[{"tag":"column","elements":[{"tag":"overflow","behaviors":[{"type":"callback","value":{"_menu":"1","a":"accept"}}],"options":[{"text":{"tag":"plain_text","content":"Open"},"value":"_open","multi_url":{"url":"https://example.invalid/mr/1"}}]}]}]}]}}`,
+			wantSubsc: "callback",
+		},
+		{
+			name:      "callback plus multi_url without _open",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"overflow","behaviors":[{"type":"callback","value":{"_menu":"1","a":"accept"}}],"options":[{"text":{"tag":"plain_text","content":"Open"},"value":"opt1","multi_url":{"url":"https://example.invalid/mr/2"}}]}]}}`,
+			wantSubsc: "callback",
+		},
+		{
+			name:      "callback plus _open only",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"overflow","behaviors":[{"type":"callback","value":{"_menu":"1"}}],"options":[{"text":{"tag":"plain_text","content":"Open"},"value":"_open"}]}]}}`,
+			wantSubsc: "callback",
+		},
+		{
+			name:      "pure multi_url overflow without callback",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"overflow","options":[{"text":{"tag":"plain_text","content":"Open"},"value":"_open","multi_url":{"url":"https://example.invalid/doc"}}]}]}}`,
+			wantSubsc: "open_url",
+		},
+		{
+			name:      "option-level url field on overflow",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"overflow","behaviors":[{"type":"callback","value":{"_menu":"1"}}],"options":[{"text":{"tag":"plain_text","content":"Open"},"value":"opt1","url":"https://example.invalid/doc"}]}]}}`,
+			wantSubsc: "callback",
+		},
+		{
+			name:      "component-level open_url behavior on overflow",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"overflow","behaviors":[{"type":"open_url","default_url":"https://example.invalid/doc"}],"options":[{"text":{"tag":"plain_text","content":"Open"},"value":"opt1"}]}]}}`,
+			wantSubsc: "open_url",
+		},
+		{
+			name:      "nested inside collapsible_panel",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"collapsible_panel","expanded":false,"elements":[{"tag":"overflow","behaviors":[{"type":"callback","value":{"_menu":"1"}}],"options":[{"text":{"tag":"plain_text","content":"Open"},"value":"opt1","multi_url":{"url":"https://example.invalid/nested"}}]}]}]}}`,
+			wantSubsc: "callback",
+		},
+		{
+			name:      "nested inside form",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"form","name":"f1","elements":[{"tag":"overflow","behaviors":[{"type":"callback","value":{"_menu":"1"}}],"options":[{"text":{"tag":"plain_text","content":"Open"},"value":"_open"}]}]}]}}`,
+			wantSubsc: "callback",
+		},
+		{
+			name:      "nested inside interactive_container",
+			payload:   `{"schema":"2.0","body":{"elements":[{"tag":"interactive_container","elements":[{"tag":"overflow","options":[{"text":{"tag":"plain_text","content":"Open"},"value":"opt1","url":"https://example.invalid/container"}]}]}]}}`,
+			wantSubsc: "open_url",
+		},
+		{
+			name:      "malformed JSON",
+			payload:   `{bad`,
+			wantSubsc: "invalid card JSON",
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateOverflowActions(tc.payload)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubsc) {
+				t.Fatalf("ValidateOverflowActions(%s) = %v, want error containing %q", tc.name, err, tc.wantSubsc)
+			}
+		})
+	}
+
+	// Valid card: callback-only overflow + open_url LinkBtn/PageBtn.
+	good := NewCard("Decision", Orange, "Decision").
+		Buttons(
+			Btn("Approve", Primary, map[string]any{"a": "accept", "id": "t1"}),
+			Overflow(map[string]any{"a": "accept", "id": "t1"}, MenuItem{Label: "You decide", Value: map[string]any{"resp": "decide_yourself"}}),
+		).
+		PageLink("Open the to-do", "https://example.invalid/todos/t1").
+		Link("Take a look", "https://example.invalid/mr/42").
+		Link("Doc 2", "https://example.invalid/doc/2").
+		Link("Doc 3", "https://example.invalid/doc/3")
+	if err := ValidateOverflowActions(good.JSON()); err != nil {
+		t.Fatalf("valid card rejected: %v\n%s", err, good.JSON())
+	}
+}
+
+// linkOK rejects empty hostnames (such as port-only https://:443/...) and any whitespace.
+func TestLinkOKRejectsEmptyHostnameAndWhitespace(t *testing.T) {
+	for _, bad := range []string{
+		"",
+		"ftp://example.invalid/file",
+		"javascript:alert(1)",
+		"https://:443/path",
+		"http://:80/path",
+		"https://example.invalid/a b",
+		" https://example.invalid/leading",
+		"https://example.invalid/trailing ",
+		"https://example.invalid/tab\tchar",
+		"https://example.invalid/new\nline",
+	} {
+		if linkOK(bad) {
+			t.Errorf("linkOK(%q) = true, want false", bad)
+		}
+		c := NewCard("t", Blue, "").Link("Open", bad).LinkRow(bad, "Row")
+		if len(c.Body.Elements) != 0 {
+			t.Errorf("invalid URL %q was added to card: %s", bad, c.JSON())
+		}
+	}
+	for _, okURL := range []string{"https://example.invalid/ok", "http://[::1]:8080/ok", "HTTPS://EXAMPLE.INVALID/ok"} {
+		if !linkOK(okURL) {
+			t.Errorf("linkOK(%q) = false, want true", okURL)
+		}
 	}
 }
 
@@ -237,7 +359,7 @@ func TestClone(t *testing.T) {
 	}
 }
 
-// rowLinks is a row's links as a reader sees them: the buttons' labels and addresses, then the "more" menu's.
+// rowLinks is a row's links as a reader sees them: every link must be an open_url button (never an overflow menu).
 func rowLinks(t *testing.T, row any) (buttons, menu []string) {
 	t.Helper()
 	m, _ := json.Marshal(row)
@@ -268,6 +390,9 @@ func rowLinks(t *testing.T, row any) (buttons, menu []string) {
 		for _, e := range col.Elements {
 			switch e.Tag {
 			case "button":
+				if len(e.Behaviors) != 1 || e.Behaviors[0].Type != "open_url" {
+					t.Fatalf("link button missing open_url behavior: %s", m)
+				}
 				buttons = append(buttons, e.Text.Content+"="+e.Behaviors[0].URL)
 			case "overflow":
 				for _, o := range e.Options {
@@ -279,50 +404,59 @@ func rowLinks(t *testing.T, row any) (buttons, menu []string) {
 	return buttons, menu
 }
 
-// A card's links are one row: three as buttons, past that two and a "more" menu with the rest; the same address once.
+// A card's links are one flowing row of open_url buttons (never moved into a broken overflow menu), each address once.
 func TestLinkRow(t *testing.T) {
 	c := NewCard("t", Blue, "").Markdown("x")
 	for _, l := range []string{"a", "b", "c"} {
-		c.Link("Open "+l, "https://"+l+".example/")
+		c.Link("Open "+l, "https://"+l+".example.invalid/")
 	}
-	c.Link("Again", "https://a.example/").Link("Bad", "ftp://x")
+	c.Link("Again", "https://a.example.invalid/").Link("Bad", "ftp://x")
 	if len(c.Body.Elements) != 2 {
 		t.Fatalf("elements = %d", len(c.Body.Elements))
 	}
 	bs, menu := rowLinks(t, c.Body.Elements[1])
-	if strings.Join(bs, " ") != "Open a=https://a.example/ Open b=https://b.example/ Open c=https://c.example/" || menu != nil {
+	if strings.Join(bs, " ") != "Open a=https://a.example.invalid/ Open b=https://b.example.invalid/ Open c=https://c.example.invalid/" || menu != nil {
 		t.Fatalf("buttons %v menu %v", bs, menu)
 	}
-	c.Link("Open d", "https://d.example/")
+	c.Link("Open d", "https://d.example.invalid/")
 	bs, menu = rowLinks(t, c.Body.Elements[1])
-	if len(bs) != 2 || strings.Join(menu, " ") != "Open c=https://c.example/ Open d=https://d.example/" {
-		t.Fatalf("buttons %v menu %v", bs, menu)
+	if len(bs) != 4 || menu != nil || bs[3] != "Open d=https://d.example.invalid/" {
+		t.Fatalf("buttons %v menu %v, want 4 open_url buttons and no overflow", bs, menu)
 	}
-	// A link button added to the links joins them, as any link.
-	c.AppendToLinks(LinkBtn("Open e", "https://e.example/"))
-	if _, menu = rowLinks(t, c.Body.Elements[1]); len(menu) != 3 || len(c.Body.Elements) != 2 {
-		t.Fatalf("menu %v, elements %d", menu, len(c.Body.Elements))
+	// A link button added to the links joins them as an open_url button, never an overflow.
+	c.AppendToLinks(LinkBtn("Open e", "https://e.example.invalid/"))
+	if bs, menu = rowLinks(t, c.Body.Elements[1]); len(bs) != 5 || menu != nil || len(c.Body.Elements) != 2 {
+		t.Fatalf("buttons %v menu %v, elements %d", bs, menu, len(c.Body.Elements))
+	}
+	if err := ValidateOverflowActions(c.JSON()); err != nil {
+		t.Fatalf("link row failed invariant check: %v", err)
 	}
 	// After something else, a link starts a row of its own.
-	c.Markdown("more").Link("Open f", "https://f.example/")
+	c.Markdown("more").Link("Open f", "https://f.example.invalid/")
 	if bs, _ = rowLinks(t, c.Body.Elements[3]); len(bs) != 1 {
 		t.Fatalf("buttons %v", bs)
 	}
 }
 
-// A page of Persona's web app opens in Feishu's sidebar on the desktop, as a button or in the "more" menu.
+// A page of Persona's web app opens in Feishu's sidebar on the desktop, even as the 4th+ link in a row.
 func TestPageLinks(t *testing.T) {
-	b := PageBtn("Open the chat", "http://persona.example/persona/c1")
+	b := PageBtn("Open the chat", "http://persona.example.invalid/persona/c1")
 	beh := b["behaviors"].([]any)[0].(map[string]any)
-	if beh["default_url"] != "http://persona.example/persona/c1" ||
-		beh["pc_url"] != "https://applink.feishu.cn/client/web_url/open?mode=sidebar-semi&url=http%3A%2F%2Fpersona.example%2Fpersona%2Fc1" {
+	if beh["default_url"] != "http://persona.example.invalid/persona/c1" ||
+		beh["pc_url"] != "https://applink.feishu.cn/client/web_url/open?mode=sidebar-semi&url=http%3A%2F%2Fpersona.example.invalid%2Fpersona%2Fc1" {
 		t.Fatalf("page button %v", beh)
 	}
-	c := NewCard("t", Blue, "").Link("a", "https://a.example/").Link("b", "https://b.example/").Link("c", "https://c.example/")
+	c := NewCard("t", Blue, "").Link("a", "https://a.example.invalid/").Link("b", "https://b.example.invalid/").Link("c", "https://c.example.invalid/")
 	c.AppendToLinks(b)
 	js := c.JSON()
 	if !strings.Contains(js, `"pc_url":"https://applink.feishu.cn/client/web_url/open?mode=sidebar-semi`) {
-		t.Fatalf("the page lost its sidebar in the menu: %s", js)
+		t.Fatalf("the page lost its sidebar url: %s", js)
+	}
+	if strings.Contains(js, `"tag":"overflow"`) || strings.Contains(js, `"multi_url"`) {
+		t.Fatalf("page link fell back to broken overflow: %s", js)
+	}
+	if err := ValidateOverflowActions(js); err != nil {
+		t.Fatalf("page links failed invariant check: %v", err)
 	}
 }
 

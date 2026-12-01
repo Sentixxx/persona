@@ -97,19 +97,14 @@ func byTag(els []map[string]any, tag string) []map[string]any {
 	return out
 }
 
-// buttonURLs is the open_url addresses of the column_set buttons, then of their "more" menu's entries.
+// buttonURLs is the open_url addresses of the column_set buttons.
 func buttonURLs(els []map[string]any) (urls, labels []string) {
 	for _, cs := range byTag(els, "column_set") {
 		for _, col := range cs["columns"].([]any) {
 			for _, b := range col.(map[string]any)["elements"].([]any) {
 				btn := b.(map[string]any)
 				if btn["tag"] == "overflow" {
-					for _, o := range btn["options"].([]any) {
-						opt := o.(map[string]any)
-						labels = append(labels, opt["text"].(map[string]any)["content"].(string))
-						urls = append(urls, opt["multi_url"].(map[string]any)["url"].(string))
-					}
-					continue
+					panic("unexpected overflow in link row")
 				}
 				labels = append(labels, btn["text"].(map[string]any)["content"].(string))
 				beh := btn["behaviors"].([]any)[0].(map[string]any)
@@ -439,9 +434,16 @@ func TestAnswerLinks(t *testing.T) {
 	if labels[0] != "设计文档" || labels[1] != "b.example" {
 		t.Fatalf("labels %v", labels)
 	}
-	// Past three, two show and the rest are in the row's "more" menu.
-	if row := els[len(els)-1]["columns"].([]any); len(row) != 3 || row[2].(map[string]any)["elements"].([]any)[0].(map[string]any)["tag"] != "overflow" {
-		t.Fatalf("row %v", row)
+	// All links render as real open_url buttons in the flowing column_set (never moved into an overflow menu).
+	row := els[len(els)-1]["columns"].([]any)
+	if len(row) != 6 {
+		t.Fatalf("row columns = %d, want 6: %v", len(row), row)
+	}
+	for i, col := range row {
+		el := col.(map[string]any)["elements"].([]any)[0].(map[string]any)
+		if el["tag"] != "button" {
+			t.Fatalf("column %d tag = %v, want button", i, el["tag"])
+		}
 	}
 }
 
@@ -687,7 +689,7 @@ func pipeTable(cols, nrows int) string {
 // Tables split by the component budget: no card passes it, no element holds more rows than its columns allow, every
 // real cell survives, and the overflow indicator gets its own element instead of overfilling a full batch.
 func TestAnswerTableComponentBudget(t *testing.T) {
-	for ncol := 2; ncol < 90; ncol++ {
+	for ncol := 2; 1+2*ncol <= answerMaxComponents; ncol++ {
 		if r := answerTableRowCap(ncol); 1+(r+1)*ncol > answerMaxComponents {
 			t.Fatalf("%d cols: cap %d over budget", ncol, r)
 		}
@@ -753,23 +755,98 @@ func TestAnswerTableMixedBudget(t *testing.T) {
 	if a.Clipped || len(cards) != 1 || cardComponents(cards[0]) != 5+1+(20+1)*3 {
 		t.Fatalf("notes+table: %d cards, clipped %v, %d comps", len(cards), a.Clipped, cardComponents(cards[0]))
 	}
-	a, cards = renderCards(t, pipeTable(7, 24)+"引言\n"+pipeTable(3, 20), 1_000_000, 10) // 176, then 1, then 64
-	if a.Clipped || len(cards) != 2 || cardComponents(cards[0]) != 177 || cardComponents(cards[1]) != 64 {
-		t.Fatalf("table+prose+table: %d cards, clipped %v", len(cards), a.Clipped)
+	a, cards = renderCards(t, pipeTable(7, 23)+"引言\n"+pipeTable(3, 20), 1_000_000, 10) // 169, then 1, then 64
+	if a.Clipped || len(cards) != 2 || cardComponents(cards[0]) != 170 || cardComponents(cards[1]) != 64 {
+		t.Fatalf("table+prose+table: %d cards, clipped %v, comps %d/%d", len(cards), a.Clipped, cardComponents(cards[0]), cardComponents(cards[1]))
 	}
 	if !strings.Contains(allContent(cards[0].elements()), "引言") {
 		t.Fatal("lead-in lost")
 	}
-	_, cards = renderCards(t, strings.Repeat("备注：x\n", 3)+"## 节\n"+pipeTable(7, 24), 1_000_000, 10) // 3+hr+heading+176 > budget
-	if len(cards) != 2 || cardComponents(cards[0]) != 3 || cardComponents(cards[1]) != 177 {
+	_, cards = renderCards(t, strings.Repeat("备注：x\n", 3)+"## 节\n"+pipeTable(7, 23), 1_000_000, 10) // 3+hr+heading+169 > budget
+	if len(cards) != 2 || cardComponents(cards[0]) != 3 || cardComponents(cards[1]) != 170 {
 		t.Fatalf("section+table: %d cards, %d/%d comps", len(cards), cardComponents(cards[0]), cardComponents(cards[1]))
 	}
 	if cards[1].elements()[0]["text_size"] != "heading" {
 		t.Fatal("section did not move with its table")
 	}
-	a, cards = renderCards(t, "引言\n## 节\n"+pipeTable(7, 24)+"\n"+pipeTable(7, 24), 1_000_000, 10)
-	if a.Clipped || len(cards) != 3 || cardComponents(cards[0]) != 1 || cardComponents(cards[1]) != 177 || cardComponents(cards[2]) != 176 {
+	a, cards = renderCards(t, "引言\n## 节\n"+pipeTable(7, 23)+"\n"+pipeTable(7, 23), 1_000_000, 10)
+	if a.Clipped || len(cards) != 3 || cardComponents(cards[0]) != 1 || cardComponents(cards[1]) != 170 || cardComponents(cards[2]) != 169 {
 		t.Fatalf("carry+table: %d cards, clipped %v", len(cards), a.Clipped)
+	}
+}
+
+// countAllFeishuComponents counts every Feishu Card JSON 2.0 component inside a card body, including nested
+// column_set columns/buttons, collapsible_panel headers/elements, and table headers/cells.
+func countAllFeishuComponents(els []any) int {
+	n := 0
+	for _, raw := range els {
+		el, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		n++
+		switch el["tag"] {
+		case "table":
+			rows, _ := el["rows"].([]any)
+			cols, _ := el["columns"].([]any)
+			n += (len(rows) + 1) * len(cols)
+		case "column_set":
+			cols, _ := el["columns"].([]any)
+			for _, rawCol := range cols {
+				col, _ := rawCol.(map[string]any)
+				n++ // column container
+				inner, _ := col["elements"].([]any)
+				n += countAllFeishuComponents(inner)
+			}
+		case "collapsible_panel":
+			if hdr, ok := el["header"].(map[string]any); ok {
+				if hdr["title"] != nil {
+					n++
+				}
+				if hdr["icon"] != nil {
+					n++
+				}
+			}
+			inner, _ := el["elements"].([]any)
+			n += countAllFeishuComponents(inner)
+		case "form", "interactive_container":
+			inner, _ := el["elements"].([]any)
+			n += countAllFeishuComponents(inner)
+		}
+	}
+	return n
+}
+
+// A full-budget table on the last card combined with 6 flowing open_url answer links, a CoT panel, a footer note,
+// an openButton, and a Workbench button must stay strictly within Feishu's 200-component card limit.
+func TestAnswerFullBudgetTableWithSixLinksStaysUnder200Components(t *testing.T) {
+	in := pipeTable(7, 23) +
+		"\n[a](https://a.example.invalid/1) [b](https://b.example.invalid/2) [c](https://c.example.invalid/3) " +
+		"[d](https://d.example.invalid/4) [e](https://e.example.invalid/5) [f](https://f.example.invalid/6)\n"
+	a := RenderAnswer(in, 1_000_000, 10)
+	if len(a.Parts) == 0 {
+		t.Fatal("no parts")
+	}
+	last := a.Parts[len(a.Parts)-1]
+	c := last.Card("summary")
+	c.Panel("Process", false, "Checked metrics")
+	last.Fill(c)
+	c.Note("Main chat")
+	c.AppendToLinks(PageBtn("Open the conversation", "https://hub.example.invalid/persona/c1"))
+	c.AppendToLinks(TextBtn("Workbench", map[string]any{"a": "nav", "to": "home"}))
+
+	js := c.JSON()
+	if err := ValidateOverflowActions(js); err != nil {
+		t.Fatalf("overflow invariant violated: %v\n%s", err, js)
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(js), &root); err != nil {
+		t.Fatalf("bad JSON: %v", err)
+	}
+	bodyEls := root["body"].(map[string]any)["elements"].([]any)
+	total := countAllFeishuComponents(bodyEls)
+	if total > 200 {
+		t.Fatalf("total card components = %d, want <= 200:\n%s", total, js)
 	}
 }
 
