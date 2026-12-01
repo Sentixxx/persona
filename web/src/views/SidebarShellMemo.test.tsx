@@ -96,8 +96,24 @@ const clearCounts = () => {
   vi.mocked(buildTodoAgentGroups).mockClear();
 };
 const shellReads = () => ["sidebar.grouping_header", "sidebar.quick_filters", "sidebar.theme_system", "link", "seen", "usage"].map((key) => [key, renders.get(key) ?? 0]);
+// The probes the first sidebar paint itself must read. The appearance labels (sidebar.theme_system) moved into the
+// assistant switcher's click-loaded menu chunk in #19094, so that key is exercised through openSwitcherMenu().
+const paintReads = () => ["sidebar.grouping_header", "sidebar.quick_filters", "seen", "usage"].map((key) => [key, renders.get(key) ?? 0]);
 const row = () => host.querySelector<HTMLAnchorElement>('a[href="/s/laptop/build"]');
 const filterBar = () => host.querySelector('[role="radiogroup"][aria-label="' + t("sidebar.quick_filters") + '"]')!;
+const switcherHead = () => host.querySelector<HTMLButtonElement>("[data-assistant-switcher]")!;
+// Open the sidebar head's assistant menu the way a click does and wait for its lazy chunk (#19094): the appearance
+// rows then read sidebar.theme_system / theme_light / theme_dark through the counting i18n probe.
+const openSwitcherMenu = async () => {
+  const head = switcherHead();
+  await act(async () => {
+    head.focus(); // HTMLElement.click() does not focus in jsdom; a real pointer click does.
+    head.click();
+    await import("./AssistantSwitcherMenu"); // wait for the same chunk the click requested
+  });
+  await flush();
+  return document.querySelector<HTMLElement>('[role="menu"]');
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -151,10 +167,14 @@ async function mount() {
   expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("15");
   expect(buildTodoTree).toHaveBeenCalled();
   expect(buildTodoAgentGroups).toHaveBeenCalled();
-  for (const [name, count] of shellReads()) {
-    if (name === "link") expect(count).toBe(0); // closed dialog code now loads only on intent
-    else expect(count).toBeGreaterThan(0);
+  // The first paint reads the grouping bar, filter bar, mark-seen dialog host and usage meter. The link dialog stays
+  // closed (its chunk loads only on intent), and the assistant switcher's appearance labels moved into its
+  // click-loaded menu chunk in #19094 (covered by the switcher-menu test below).
+  for (const [, count] of paintReads()) {
+    expect(count).toBeGreaterThan(0);
   }
+  expect(renders.get("link") ?? 0).toBe(0); // closed dialog code now loads only on intent
+  expect(renders.get("sidebar.theme_system") ?? 0).toBe(0); // read only once the switcher menu opens
   clearCounts();
 }
 
@@ -278,7 +298,9 @@ describe("the sidebar shell across store pushes", () => {
     await push({ type: "machines", machines: getState().machines.map((m) => m.id === "laptop" ? { ...m, online: false } : m) });
     expect(buildTodoTree).toHaveBeenCalled();
     expect(buildTodoAgentGroups).toHaveBeenCalled();
-    expect(renders.get("sidebar.theme_system")).toBeGreaterThan(0);
+    // The head's connection line (the eager SwitcherRow, not the click-loaded appearance menu) re-reads the online
+    // count when the machine totals change.
+    expect(renders.get("sidebar.computers_online")).toBeGreaterThan(0);
     expect(host.textContent).toContain("1/2");
     // the agent moves into the folded Recent section, which mounts no rows: it is there once Recent opens
     const recent = () => host.querySelector<HTMLButtonElement>('[data-tree-branch="recent"] button[aria-expanded]');
@@ -300,5 +322,27 @@ describe("the sidebar shell across store pushes", () => {
     expect(renders.get("usage")).toBeGreaterThan(0);
     expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("10"); // 90% used, 10% left
     expect(buildTodoTree).not.toHaveBeenCalled();
+  });
+
+  it("reads the appearance labels through the assistant switcher's lazy menu boundary", async () => {
+    await mount();
+    // #19094 moved the roster/appearance/hub rows into AssistantSwitcherMenu, loaded on the head's first click;
+    // the first paint must not read sidebar.theme_system, and opening the menu must read all three theme labels.
+    expect(renders.get("sidebar.theme_system") ?? 0).toBe(0);
+    const menu = await openSwitcherMenu();
+    expect(menu).toBeTruthy();
+    expect(menu?.textContent).toContain(t("sidebar.theme_system"));
+    expect(menu?.textContent).toContain(t("sidebar.theme_light"));
+    expect(menu?.textContent).toContain(t("sidebar.theme_dark"));
+    expect(renders.get("sidebar.theme_system")).toBeGreaterThan(0);
+    expect(renders.get("sidebar.theme_light")).toBeGreaterThan(0);
+    expect(renders.get("sidebar.theme_dark")).toBeGreaterThan(0);
+    // Closing the menu and pushing an unchanged shell must not re-run the lazy menu's reads (it stays unmounted).
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await flush();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    const themeReadsAfterClose = renders.get("sidebar.theme_system") ?? 0;
+    await push({ type: "machines", machines: machines.map((m) => ({ ...m, load: [1, 1, 1] })) });
+    expect(renders.get("sidebar.theme_system") ?? 0).toBe(themeReadsAfterClose);
   });
 });
