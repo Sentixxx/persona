@@ -158,6 +158,7 @@ import { decisionKey, taskDecisionCards, type DecisionCard } from "../../lib/dec
 import { t } from "../../i18n";
 import { lazyDialog, lazyOverlay } from "../LazyOverlay";
 import { AssistantUpdateSlot } from "./AssistantUpdateSlot";
+import { ConversationTopicsSlot } from "./ConversationTopicsSlot";
 import { askChoice } from "../../lib/node-ask";
 import type { RewindEditIntent, RewindEditSnapshot } from "./RewindEditController";
 
@@ -2455,6 +2456,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const current = beginNavigation();
     landTarget(anchor.item, true, () => current() && active(), { anchor, flash });
   }, [beginNavigation, landTarget]);
+  const jumpToTopicItem = useCallback((itemId: string) => {
+    landTarget(itemId, true, beginNavigation());
+  }, [beginNavigation, landTarget]);
   // a message to open the chat at: a search hit's (`?at=`, #6283) or a forward card's original (#3899, lib/forward.ts
   // jumpWhenOpen). Brought into view once the transcript is in and holds it; one further up is paged back for, as "Load
   // earlier and keep searching" does (at most SEARCH_PAGES pages, the reader scrolling away or another landing stops
@@ -2947,6 +2951,17 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       />}
       {isMain && !embedded && <MainRuntimeSlot sid={sid} />}
       {isAssistant && !embedded && <AssistantUpdateSlot mid={mid} manager={session?.manager ?? assistantManager} />}
+      {isAssistant && !embedded && !notFound && (
+        <ConversationTopicsSlot
+          key={`${mid}/${sid}`}
+          sid={sid}
+          mid={mid}
+          manager={session?.manager ?? assistantManager}
+          persistentFallback={isMain || directionName !== undefined}
+          onJumpToItem={jumpToTopicItem}
+          onOpenTodo={openTask}
+        />
+      )}
       {!embedded && banner}
       {backPage && (cameFrom ? <Suspense fallback={null}><HandoffBack onDismiss={() => setCameFrom(null)} /></Suspense> : cameFrom === undefined ? <Suspense fallback={null}><InboxBack key={`${mid}/${sid}`} mid={mid} sid={sid} session={session} /></Suspense> : null)}
       {/* a known session keeps its chat: a failed background read is retried quietly (runtime-session.ts) */}

@@ -1,0 +1,436 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initI18n } from "../../i18n";
+import { ApiError } from "../../lib/api";
+import type { ConversationTopicBoard, ConversationTopicsRead } from "../../lib/conversation-topics";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mocks = vi.hoisted(() => {
+  const hubListeners = new Map<string, Set<(msg: Record<string, unknown>) => void>>();
+  return {
+    fetchConversationTopics: vi.fn(),
+    refreshConversationTopics: vi.fn(),
+    addConversationTopic: vi.fn(),
+    patchConversationTopic: vi.fn(),
+    navigate: vi.fn(),
+    toast: vi.fn(),
+    hubListeners,
+    emitHub(type: string, msg: Record<string, unknown>) {
+      hubListeners.get(type)?.forEach((fn) => fn(msg));
+    },
+  };
+});
+
+vi.mock("../../lib/conversation-topics", async (orig) => {
+  const actual = await orig<typeof import("../../lib/conversation-topics")>();
+  return {
+    ...actual,
+    fetchConversationTopics: mocks.fetchConversationTopics,
+    refreshConversationTopics: mocks.refreshConversationTopics,
+    addConversationTopic: mocks.addConversationTopic,
+    patchConversationTopic: mocks.patchConversationTopic,
+  };
+});
+
+vi.mock("../../lib/store", () => ({
+  onHubEvent: (type: string, fn: (msg: Record<string, unknown>) => void) => {
+    if (!mocks.hubListeners.has(type)) mocks.hubListeners.set(type, new Set());
+    mocks.hubListeners.get(type)!.add(fn);
+    return () => {
+      mocks.hubListeners.get(type)?.delete(fn);
+    };
+  },
+}));
+
+vi.mock("../../lib/router", () => ({
+  navigate: mocks.navigate,
+}));
+
+vi.mock("../../ui/atoms", async (orig) => {
+  const actual = await orig<typeof import("../../ui/atoms")>();
+  return {
+    ...actual,
+    toast: mocks.toast,
+  };
+});
+
+import ConversationTopicsBar from "./ConversationTopicsBar";
+
+const AT = "2026-11-30T10:00:00Z";
+
+function makeBoard(over: Partial<ConversationTopicBoard> = {}): ConversationTopicBoard {
+  return {
+    logical_conversation_id: "chat-1",
+    goal: "Coordinate the autumn trip",
+    version: 3,
+    freshness: "fresh",
+    persistent: false,
+    updated_at: AT,
+    counts: { needs_action: 1, handed_off: 1, resolved: 1, total: 3 },
+    topics: [
+      {
+        id: "t-need",
+        title: "Choose hotel neighborhood",
+        status: "needs_action",
+        source_item_id: "item-1",
+        source_path: "/persona/chat-1?at=item-1",
+        source_state: "available",
+        user_override: false,
+        updated_at: AT,
+      },
+      {
+        id: "t-hand",
+        title: "Compare train passes",
+        status: "handed_off",
+        todo_id: "todo-42",
+        source_item_id: "item-2",
+        source_path: "/persona/chat-1?at=item-2",
+        source_state: "available",
+        user_override: false,
+        todo: {
+          state: "available",
+          summary: { phase: "working", section: "working", reason: "agent_running", rank: 0 },
+        },
+        updated_at: AT,
+      },
+      {
+        id: "t-done",
+        title: "Pick departure weekend",
+        status: "resolved",
+        resolution: "Confirmed October 16–19.",
+        source_item_id: "item-3",
+        source_path: "/persona/chat-1?at=item-3",
+        source_state: "available",
+        user_override: false,
+        updated_at: AT,
+      },
+    ],
+    ...over,
+  };
+}
+
+function makeRead(board: ConversationTopicBoard | null, capability: "available" | "unavailable" = "available"): ConversationTopicsRead {
+  return { capability, board };
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(async () => {
+  await initI18n("en");
+  mocks.fetchConversationTopics.mockReset();
+  mocks.refreshConversationTopics.mockReset();
+  mocks.addConversationTopic.mockReset();
+  mocks.patchConversationTopic.mockReset();
+  mocks.navigate.mockReset();
+  mocks.toast.mockReset();
+  mocks.hubListeners.clear();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  });
+}
+
+async function renderBar(props: Partial<Parameters<typeof ConversationTopicsBar>[0]> = {}) {
+  const onJumpToItem = props.onJumpToItem ?? vi.fn();
+  const onOpenTodo = props.onOpenTodo ?? vi.fn();
+  await act(async () => {
+    root.render(
+      <ConversationTopicsBar
+        sid="chat-1"
+        mid="m1"
+        featureAvailable={true}
+        onJumpToItem={onJumpToItem}
+        onOpenTodo={onOpenTodo}
+        {...props}
+      />,
+    );
+  });
+  await flush();
+  return { onJumpToItem, onOpenTodo };
+}
+
+describe("ConversationTopicsBar", () => {
+  it("renders nothing (zero presence) when the board has no substantive topics", async () => {
+    mocks.fetchConversationTopics.mockResolvedValue(
+      makeRead({
+        logical_conversation_id: "chat-1",
+        goal: "",
+        version: 0,
+        freshness: "unknown",
+        persistent: false,
+        updated_at: AT,
+        counts: { needs_action: 0, handed_off: 0, resolved: 0, total: 0 },
+        topics: [],
+      }),
+    );
+    await renderBar();
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("shows explicit unavailable state without ever displaying 0 pending on capability unavailable or API failure", async () => {
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(null, "unavailable"));
+    await renderBar();
+    const bar = host.querySelector('[data-conversation-topics-bar="unavailable"]');
+    expect(bar).not.toBeNull();
+    expect(bar?.textContent).toContain("Conversation Topics is unavailable");
+    expect(bar?.textContent).not.toMatch(/\b0\b/);
+
+    // Retry recovers when manager becomes available
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(makeBoard()));
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-unavailable-retry"]')?.click();
+    });
+    await flush();
+    expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
+  });
+
+  it("shows unavailable state when the request fails with 503", async () => {
+    mocks.fetchConversationTopics.mockRejectedValue(new ApiError(503, "unavailable", { code: "conversation_topics_unavailable" }));
+    await renderBar();
+    const bar = host.querySelector('[data-conversation-topics-bar="unavailable"]');
+    expect(bar).not.toBeNull();
+    expect(bar?.textContent).not.toMatch(/0 needs action/i);
+  });
+
+  it("renders 1-line bar, grouped drawer, ?at= jump, and linked to-do badge", async () => {
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(makeBoard({ freshness: "stale" })));
+    const { onJumpToItem, onOpenTodo } = await renderBar();
+
+    expect(host.querySelector('[data-testid="topics-bar-mainline"]')?.textContent).toBe("Coordinate the autumn trip");
+    expect(host.querySelector('[data-testid="topics-bar-summary"]')?.textContent).toContain("1 needs action");
+    expect(host.querySelector('[data-testid="topics-bar-summary"]')?.textContent).toContain("1 resolved");
+    expect(host.querySelector('[data-testid="topics-bar-freshness"]')?.textContent).toContain("New content to organize");
+    expect(host.querySelector('[data-testid="topics-drawer"]')).toBeNull();
+
+    // Expand drawer
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
+    });
+    const drawer = host.querySelector('[data-testid="topics-drawer"]');
+    expect(drawer).not.toBeNull();
+
+    // Groups are ordered needs_action -> handed_off -> resolved
+    const groupIds = [...drawer!.querySelectorAll('[data-testid^="topics-group-"]')].map((el) => el.getAttribute("data-testid"));
+    expect(groupIds).toEqual(["topics-group-needs_action", "topics-group-handed_off", "topics-group-resolved"]);
+
+    // Resolved topic displays one-sentence conclusion
+    expect(host.querySelector('[data-testid="topic-resolution-t-done"]')?.textContent).toBe("Confirmed October 16–19.");
+
+    // Handed-off topic renders independent live to-do badge and opens the to-do
+    const todoBadge = host.querySelector<HTMLButtonElement>('[data-testid="topic-todo-badge-t-hand"]');
+    expect(todoBadge?.textContent).toContain("In progress");
+    await act(async () => { todoBadge?.click(); });
+    expect(onOpenTodo).toHaveBeenCalledWith("todo-42");
+
+    // Source link carries ?at= and jumps in-place
+    const jump = host.querySelector<HTMLAnchorElement>('[data-testid="topic-jump-t-need"]');
+    expect(jump?.getAttribute("href")).toBe("/persona/chat-1?at=item-1");
+    await act(async () => { jump?.click(); });
+    expect(onJumpToItem).toHaveBeenCalledWith("item-1");
+  });
+
+  it("shows 'All recorded topics handled' only when fresh and non-persistent, and never shows wrap-up copy on persistent conversations", async () => {
+    const allResolved = makeBoard({
+      persistent: false,
+      freshness: "fresh",
+      counts: { needs_action: 0, handed_off: 0, resolved: 1, total: 1 },
+      topics: [makeBoard().topics[2]!],
+    });
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(allResolved));
+    await renderBar();
+    expect(host.querySelector('[data-testid="topics-bar-summary"]')?.textContent).toBe("All recorded topics handled");
+
+    // Now render a persistent conversation (main / direction) with all resolved
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead({ ...allResolved, persistent: true }));
+    await renderBar({ persistentFallback: true });
+    const persistentSummary = host.querySelector('[data-testid="topics-bar-summary"]')?.textContent ?? "";
+    expect(persistentSummary).not.toContain("All recorded topics handled");
+    expect(persistentSummary).not.toMatch(/archive|wrap up/i);
+    expect(persistentSummary).toContain("1 resolved");
+  });
+
+  it("supports resolve, reopen, delete with Undo restore, add missed topic, and manual reorganize", async () => {
+    const initial = makeBoard();
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(initial));
+    await renderBar();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
+    });
+
+    // 1. One-click resolve
+    const afterResolve = makeBoard({
+      version: 4,
+      counts: { needs_action: 0, handed_off: 1, resolved: 2, total: 3 },
+      topics: initial.topics.map((item) => (item.id === "t-need" ? { ...item, status: "resolved" as const, user_override: true } : item)),
+    });
+    mocks.patchConversationTopic.mockResolvedValueOnce(makeRead(afterResolve));
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-need"]')?.click();
+    });
+    await flush();
+    expect(mocks.patchConversationTopic).toHaveBeenCalledWith("chat-1", "t-need", { expected_version: 3, status: "resolved" }, { manager: undefined });
+    expect(host.querySelector('[data-testid="topics-group-needs_action"]')).toBeNull();
+
+    // 2. One-click reopen
+    const afterReopen = makeBoard({ version: 5 });
+    mocks.patchConversationTopic.mockResolvedValueOnce(makeRead(afterReopen));
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topic-reopen-t-need"]')?.click();
+    });
+    await flush();
+    expect(mocks.patchConversationTopic).toHaveBeenCalledWith("chat-1", "t-need", { expected_version: 4, status: "needs_action" }, { manager: undefined });
+
+    // 3. Delete + Undo restore
+    const afterDelete = makeBoard({
+      version: 6,
+      counts: { needs_action: 0, handed_off: 1, resolved: 1, total: 2 },
+      topics: initial.topics.filter((item) => item.id !== "t-need"),
+    });
+    mocks.patchConversationTopic.mockResolvedValueOnce(makeRead(afterDelete));
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topic-delete-t-need"]')?.click();
+    });
+    await flush();
+    expect(mocks.patchConversationTopic).toHaveBeenCalledWith("chat-1", "t-need", { expected_version: 5, deleted: true }, { manager: undefined });
+    const undoAction = mocks.toast.mock.calls.at(-1)?.[2] as { run: () => void } | undefined;
+    expect(undoAction).toBeDefined();
+
+    mocks.patchConversationTopic.mockResolvedValueOnce(makeRead(makeBoard({ version: 7 })));
+    await act(async () => { undoAction!.run(); });
+    await flush();
+    expect(mocks.patchConversationTopic).toHaveBeenCalledWith("chat-1", "t-need", { expected_version: 6, deleted: false }, { manager: undefined });
+
+    // 4. Add missed topic
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-add-toggle"]')?.click();
+    });
+    const input = host.querySelector<HTMLInputElement>('[data-testid="topics-add-title"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input, "Book airport shuttle");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const afterAdd = makeBoard({
+      version: 8,
+      counts: { needs_action: 2, handed_off: 1, resolved: 1, total: 4 },
+      topics: [
+        ...initial.topics,
+        { id: "t-added", title: "Book airport shuttle", status: "needs_action", source_state: "unknown", user_override: true, updated_at: AT },
+      ],
+    });
+    mocks.addConversationTopic.mockResolvedValueOnce(makeRead(afterAdd));
+    await act(async () => {
+      host.querySelector<HTMLFormElement>('[data-testid="topics-add-form"]')?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(mocks.addConversationTopic).toHaveBeenCalledWith(
+      "chat-1",
+      { expected_version: 7, title: "Book airport shuttle", status: "needs_action", resolution: undefined },
+      { manager: undefined },
+    );
+    expect(host.querySelector('[data-testid="topic-row-t-added"]')?.textContent).toContain("Book airport shuttle");
+
+    // 5. Manual reorganize
+    mocks.refreshConversationTopics.mockResolvedValueOnce({});
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-reorganize-btn"]')?.click();
+    });
+    await flush();
+    expect(mocks.refreshConversationTopics).toHaveBeenCalledWith("chat-1", { manager: undefined });
+  });
+
+  it("refreshes in real time on WebSocket conversation_topics events with newer versions", async () => {
+    mocks.fetchConversationTopics.mockResolvedValueOnce(makeRead(makeBoard({ version: 3, goal: "Initial goal" })));
+    await renderBar();
+    expect(host.querySelector('[data-testid="topics-bar-mainline"]')?.textContent).toBe("Initial goal");
+
+    // Older/same version event is ignored (no redundant fetch)
+    mocks.emitHub("conversation_topics", { type: "conversation_topics", conversation: "chat-1", version: 3 });
+    await flush();
+    expect(mocks.fetchConversationTopics).toHaveBeenCalledTimes(1);
+
+    // Newer version triggers re-read and updates UI
+    mocks.fetchConversationTopics.mockResolvedValueOnce(makeRead(makeBoard({ version: 4, goal: "Updated via WebSocket", freshness: "stale" })));
+    mocks.emitHub("conversation_topics", { type: "conversation_topics", conversation: "chat-1", version: 4 });
+    await flush();
+    expect(mocks.fetchConversationTopics).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-testid="topics-bar-mainline"]')?.textContent).toBe("Updated via WebSocket");
+  });
+
+  it("renders Chinese and Japanese localizations cleanly", async () => {
+    await initI18n("zh-Hans");
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(makeBoard({ freshness: "stale" })));
+    await renderBar();
+    expect(host.querySelector('[data-testid="topics-bar-summary"]')?.textContent).toContain("1 待处理");
+    expect(host.querySelector('[data-testid="topics-bar-summary"]')?.textContent).toContain("1 已了结");
+    expect(host.querySelector('[data-testid="topics-bar-freshness"]')?.textContent).toContain("有新内容待整理");
+
+    await initI18n("ja");
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(makeBoard({ logical_conversation_id: "chat-ja", freshness: "incomplete" })));
+    await renderBar({ sid: "chat-ja" });
+    expect(host.querySelector('[data-testid="topics-bar-summary"]')?.textContent).toContain("対応が必要 1");
+    expect(host.querySelector('[data-testid="topics-bar-freshness"]')?.textContent).toContain("振り返りが不完全です");
+  });
+
+  it("shows pending delivery badge for queued handoffs in needs_action, recovers from 409 conflicts, handles rolling-upgrade drops, and closes drawer on Escape", async () => {
+    const queuedBoard = makeBoard({
+      topics: [
+        {
+          id: "t-queued",
+          title: "Ask design team for banner copy",
+          status: "needs_action",
+          target_conversation_id: "design-chat",
+          source_state: "missing",
+          user_override: false,
+          updated_at: AT,
+        },
+      ],
+      counts: { needs_action: 1, handed_off: 0, resolved: 0, total: 1 },
+    });
+    mocks.fetchConversationTopics.mockResolvedValueOnce(makeRead(queuedBoard));
+    await renderBar();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
+    });
+
+    expect(host.querySelector('[data-testid="topic-pending-delivery-t-queued"]')?.textContent).toBe("Waiting for delivery");
+    expect(host.querySelector('[data-testid="topic-source-missing-t-queued"]')?.textContent).toBe("Original message unavailable");
+
+    // 409 conflict reloads latest board
+    mocks.patchConversationTopic.mockRejectedValueOnce(new ApiError(409, "conflict", { code: "conversation_topics_conflict" }));
+    mocks.fetchConversationTopics.mockResolvedValueOnce(makeRead({ ...queuedBoard, version: 9 }));
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-queued"]')?.click();
+    });
+    await flush();
+    expect(mocks.fetchConversationTopics).toHaveBeenCalledTimes(2);
+    expect(mocks.toast).toHaveBeenCalledWith("This review updated elsewhere. Loaded the latest version.", "info");
+
+    // Escape closes drawer and returns focus to toggle button
+    const section = host.querySelector<HTMLElement>('[data-conversation-topics-bar="ready"]')!;
+    await act(async () => {
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="topics-drawer"]')).toBeNull();
+
+    // Rolling-upgrade feature drop transitions to unavailable (never 0 pending)
+    await renderBar({ featureAvailable: false });
+    const unavailable = host.querySelector('[data-conversation-topics-bar="unavailable"]');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable?.textContent).not.toMatch(/\b0\b/);
+  });
+});
