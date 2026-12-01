@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -534,5 +536,101 @@ func TestAssistantRuntimeHandoffRestoresTruncatedAgyCheckpointFromFullExport(t *
 	}
 	if got.Summary != fullSummary {
 		t.Fatalf("truncated checkpoint was not restored from transcript_full.jsonl: got len=%d want len=%d", len(got.Summary), len(fullSummary))
+	}
+}
+
+// Only a silent (node-initiated) compaction keeps the published status at its pre-compaction idle/done value while the
+// runtime reports working (#14686). Silent gating follows main (#16628): an explicit assistant.compact, including the
+// manager's automatic main-conversation trigger, publishes the runtime's working status.
+func TestAssistantRuntimeCompactionKeepsSilentStatus(t *testing.T) {
+	n, _, push := runtimeCompactFixture(t)
+	id := runtimeCompactTestID
+	push(proto.StatusDone, 5, "")
+	_, host, ok := n.runtimes.rowOf(id)
+	if !ok {
+		t.Fatal("missing runtime owner")
+	}
+	unlock := n.typing.lock(id)
+	compaction, err := n.startRuntimeCompactionLocked(t.Context(), host, id, true, true, false)
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(proto.StatusWorking, 5, "")
+	during := listed(t, n)[id]
+	if during.Compaction == nil || during.Compaction.State != proto.CompactionRunning {
+		t.Fatalf("expected running compaction: %+v", during.Compaction)
+	}
+	if during.Status != proto.StatusDone {
+		t.Fatalf("silent runtime compaction leaked working status %q, want %q", during.Status, proto.StatusDone)
+	}
+	push(proto.StatusDone, 6, "")
+	select {
+	case <-compaction.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("silent compaction did not settle after the runtime finished")
+	}
+	waitFor(t, "silent compaction settled", func() bool {
+		got := listed(t, n)[id].Compaction
+		return got != nil && got.State == proto.CompactionDone && got.FinishedAt != nil
+	})
+}
+
+func TestAssistantRuntimeExplicitCompactionShowsWorking(t *testing.T) {
+	n, _, push := runtimeCompactFixture(t)
+	id := runtimeCompactTestID
+	push(proto.StatusDone, 5, "")
+	if _, err := nodeCall(t, n, "assistant.compact", map[string]any{"session_id": id}); err != nil {
+		t.Fatal(err)
+	}
+	push(proto.StatusWorking, 5, "")
+	during := listed(t, n)[id]
+	if during.Compaction == nil || during.Compaction.State != proto.CompactionRunning {
+		t.Fatalf("expected running compaction: %+v", during.Compaction)
+	}
+	if during.Status != proto.StatusWorking {
+		t.Fatalf("explicit compaction status = %q, want %q", during.Status, proto.StatusWorking)
+	}
+	push(proto.StatusDone, 6, "")
+	waitFor(t, "explicit compaction settled", func() bool {
+		got := listed(t, n)[id].Compaction
+		return got != nil && got.State == proto.CompactionDone && got.FinishedAt != nil
+	})
+}
+
+func TestAssistantRuntimeCompactionForwardsEnvironment(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	cwd := prepareRuntimeAssistantEnvironment(t, n, false)
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["name"], hello["launcher"] = "agy", "Antigravity", "agy"
+	hello["caps"].(map[string]any)["assistant_environment"] = true
+	host := dialRuntime(t, n, hello)
+	id := runtimeCompactTestID
+	row := proto.Session{SessionID: id, Cwd: cwd, Status: proto.StatusDone, Rev: 3}
+	if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{row}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "runtime row listed", func() bool {
+		got, _, ok := n.runtimes.rowOf(id)
+		return ok && got.Rev == 3
+	})
+	if _, err := nodeCall(t, n, "assistant.compact", map[string]any{"session_id": id}); err != nil {
+		t.Fatal(err)
+	}
+	sends := host.got("session.send")
+	if len(sends) != 1 {
+		t.Fatalf("runtime sends: %d", len(sends))
+	}
+	env := runtimeAssistantEnvironment(t, sends[0])
+	wantEnv := n.assistantEnvForRuntime(n.runtimes.ownerOf(id), cwd, id)
+	if len(env) == 0 || !maps.Equal(env, wantEnv) {
+		t.Fatalf("compact env = %v, want %v", env, wantEnv)
+	}
+	if env["PERSONA_ASSISTANT_BIN"] != n.assistantBin(cwd) || env["PERSONA_SPACE"] != "main" {
+		t.Fatalf("compact env missing assistant paths/space: %v", env)
+	}
+	if runtime.GOOS != "windows" && (env["EXAMPLE_ACCOUNT"] != "2" || env["EXAMPLE_TOKEN"] != "fake-credential-handle=with-equals") {
+		t.Fatalf("compact env missing assistant credentials: %v", env)
 	}
 }
