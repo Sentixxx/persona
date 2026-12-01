@@ -1737,3 +1737,14 @@ read (`sync/fake-hub.ts` `hold`), not with a mocked transcript.
 A translated reply replaces the source DOM and can change all offsets. Give both renderings the same transcript item
 identity, keep the selection's displayed version and quote, and resolve deferred rows through transcript navigation
 before matching words. When the current rendering has no reliable match, highlight the reply itself.
+
+## A pending next prompt does not own the previous reply (#19309)
+
+Keep the busy segment aligned with the transcript's outgoing guard. A locally pending prompt belongs to the next
+exchange, not the completed answer still at the end of the transcript. Hiding that answer's reply bar also hides
+its translation and toggle, even though the translation hook retains its result. Regress the real ChatView from
+idle through a pending send and the next streamed answer, including a translation requested before sending.
+A stream and its end marker can both arrive before the new prompt's transcript echo. Render that preview after
+its pending bubble, never in the previous persisted answer's slot, and retain it until the echo takes ownership.
+Cover both the active stream and the end-marker / saved-item gap; a test that echoes the prompt before streaming
+misses this ordering and can pass while the deployed page still replaces the previous translation.

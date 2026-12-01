@@ -237,10 +237,9 @@ describe("ChatView message context availability", () => {
   });
 });
 
-// #5314: a message of yours on its way draws the turn it answers finished for a moment (the live line steps aside):
-// its last words get no reply bar until the chat's work is over, so the bar does not come and go.
+// A pending prompt starts the next exchange; the previous completed answer keeps its actions (#19309).
 describe("the reply bar while a message is sent", () => {
-  it("is held back on the last exchange while the chat is at work, and there once it is idle", () => {
+  it("stays available on the completed exchange while the next prompt is sending", () => {
     captured.items = [
       { id: "u1#0", seq: 1, kind: "text", role: "user", text: "Look at it" },
       { id: "a2#0", seq: 2, kind: "text", role: "assistant", text: "It is fine." },
@@ -249,7 +248,7 @@ describe("the reply bar while a message is sent", () => {
     captured.outbox = { [outboxKey("hub", "c1")]: [{ id: "m1", text: "And the tests?", images: [], at: Date.now(), state: "sending" }] };
     const html = renderToStaticMarkup(<ChatView mid="hub" sid="c1" />);
     expect(html).toContain("It is fine.");
-    expect(html).not.toContain("data-reply-bar");
+    expect(html).toContain("data-reply-bar");
   });
 });
 

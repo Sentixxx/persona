@@ -435,9 +435,8 @@ export const SegmentView = memo(function SegmentView({
   /** A finished exchange before the last two: off screen it is not drawn (the `seg-cv` class), and the chat watches its
    *  height through this (ChatView `watchSegment`, returning the unwatch) to keep the view still when it changes. */
   offscreen?: (section: HTMLElement) => () => void;
-  /** The chat's last exchange while the chat is still at work (working, a message of yours on its way or being
-   *  answered): drawn finished for a moment when a send drops the live line, its words get no reply bar yet, so the
-   *  bar does not come and go (#5314). */
+  /** The chat's last exchange while its turn is still running. A pending next prompt does not make the
+   *  completed previous exchange busy: its reply actions and displayed translation remain usable. */
   busy?: boolean;
   /** The dock owns the live turn's elapsed clock; finished exchanges never receive this state. */
   dockTurnClock?: boolean;
