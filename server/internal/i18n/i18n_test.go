@@ -280,6 +280,11 @@ func TestCallSitesUseKnownKeys(t *testing.T) {
 	}
 }
 
+type scannedFile struct {
+	f   *ast.File
+	pkg string // name this file uses for package i18n; "" when it does not import it
+}
+
 // Every catalog key is reached from server code, so a rewrite that drops a key's last caller also drops the key
 // (TestCallSitesUseKnownKeys is the other direction). A key counts as used when a string literal is the key or its
 // plural base, when it starts with the literal left side of a concatenation (string constants resolved, ns+"x"+n)
@@ -287,11 +292,7 @@ func TestCallSitesUseKnownKeys(t *testing.T) {
 // one of this package's catalog template filters (makeCatalogTemplates) names its prefix.
 func TestEveryKeyIsUsed(t *testing.T) {
 	root := filepath.Join("..", "..")
-	type file struct {
-		f   *ast.File
-		pkg string // name this file uses for package i18n; "" when it does not import it
-	}
-	dirs := map[string][]file{}
+	dirs := map[string][]scannedFile{}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -309,156 +310,13 @@ func TestEveryKeyIsUsed(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		dirs[filepath.Dir(p)] = append(dirs[filepath.Dir(p)], file{f, importName(f)})
+		dirs[filepath.Dir(p)] = append(dirs[filepath.Dir(p)], scannedFile{f, importName(f)})
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	exact, prefixes := map[string]bool{}, map[string]bool{}
-	addPrefix := func(s string) {
-		if strings.Contains(s, ".") { // a namespace at least, so a short literal cannot cover a whole catalog
-			prefixes[s] = true
-		}
-	}
-	for _, files := range dirs {
-		// String constants of the package and of its functions, by name; a name bound to two values is dropped.
-		consts := map[string]string{}
-		for _, fl := range files {
-			ast.Inspect(fl.f, func(n ast.Node) bool {
-				if g, ok := n.(*ast.GenDecl); ok && g.Tok == token.CONST {
-					for _, spec := range g.Specs {
-						vs := spec.(*ast.ValueSpec)
-						for i, name := range vs.Names {
-							if i >= len(vs.Values) {
-								continue
-							}
-							if s, ok := stringLit(vs.Values[i]); ok {
-								if old, seen := consts[name.Name]; seen && old != s {
-									s = "\x00"
-								}
-								consts[name.Name] = s
-							}
-						}
-					}
-				}
-				return true
-			})
-		}
-		// eval is e's constant string prefix; whole reports that all of e is constant.
-		var eval func(ast.Expr) (s string, whole bool)
-		eval = func(e ast.Expr) (string, bool) {
-			switch e := e.(type) {
-			case *ast.BasicLit:
-				return stringLit(e)
-			case *ast.Ident:
-				s, ok := consts[e.Name]
-				return s, ok && s != "\x00"
-			case *ast.ParenExpr:
-				return eval(e.X)
-			case *ast.BinaryExpr:
-				if e.Op != token.ADD {
-					return "", false
-				}
-				x, whole := eval(e.X)
-				if !whole {
-					return x, false
-				}
-				y, whole := eval(e.Y)
-				return x + y, whole
-			}
-			return "", false
-		}
-		// Wrappers: func f(..., name string, ...) whose body calls i18n.T(l, "prefix."+name, ...).
-		type wrapper struct {
-			prefix string
-			arg    int
-		}
-		wrappers := map[string]wrapper{}
-		for _, fl := range files {
-			if fl.pkg == "" {
-				continue
-			}
-			for _, decl := range fl.f.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Recv != nil || fn.Body == nil {
-					continue
-				}
-				params := map[string]int{}
-				for _, field := range fn.Type.Params.List {
-					for _, name := range field.Names {
-						params[name.Name] = len(params)
-					}
-				}
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
-					if !ok || len(call.Args) < 2 {
-						return true
-					}
-					if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "T" || !isIdent(sel.X, fl.pkg) {
-						return true
-					}
-					bin, ok := call.Args[1].(*ast.BinaryExpr)
-					if !ok || bin.Op != token.ADD {
-						return true
-					}
-					id, ok := bin.Y.(*ast.Ident)
-					if !ok {
-						return true
-					}
-					if i, ok := params[id.Name]; ok {
-						if p, whole := eval(bin.X); whole {
-							wrappers[fn.Name.Name] = wrapper{p, i}
-						}
-					}
-					return true
-				})
-			}
-		}
-		for _, fl := range files {
-			ast.Inspect(fl.f, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.BasicLit:
-					if s, ok := stringLit(n); ok {
-						exact[s] = true
-					}
-				case *ast.BinaryExpr:
-					if s, whole := eval(n); whole {
-						exact[s] = true
-					} else {
-						addPrefix(s)
-					}
-				case *ast.CallExpr:
-					switch fun := n.Fun.(type) {
-					case *ast.Ident:
-						if w, ok := wrappers[fun.Name]; ok && w.arg < len(n.Args) {
-							if s, whole := eval(n.Args[w.arg]); whole {
-								exact[w.prefix+s] = true
-							}
-						}
-						// The catalog template filters of this package translate every key they accept.
-						if fun.Name == "makeCatalogTemplates" && fl.f.Name.Name == "i18n" {
-							ast.Inspect(n, func(m ast.Node) bool {
-								if lit, ok := m.(*ast.BasicLit); ok {
-									if s, ok := stringLit(lit); ok {
-										addPrefix(s)
-									}
-								}
-								return true
-							})
-						}
-					case *ast.SelectorExpr:
-						if isIdent(fun.X, "fmt") && fun.Sel.Name == "Sprintf" && len(n.Args) > 0 {
-							if s, _ := eval(n.Args[0]); strings.Contains(s, "%") {
-								addPrefix(s[:strings.Index(s, "%")])
-							}
-						}
-					}
-				}
-				return true
-			})
-		}
-	}
+	exact, prefixes := scanUsedKeys(dirs)
 	plural := regexp.MustCompile(`_(zero|one|two|few|many|other)$`)
 	starts := slices.Collect(maps.Keys(prefixes))
 	var unused []string
@@ -477,6 +335,756 @@ func TestEveryKeyIsUsed(t *testing.T) {
 	if len(exact) < 1000 {
 		t.Fatalf("found only %d string literals under %s; is the walk looking in the right place?", len(exact), root)
 	}
+}
+
+type constBindKind uint8
+
+const (
+	bindNonConst constBindKind = iota
+	bindConst
+	bindParam
+	bindFunc
+)
+
+type constBinding struct {
+	kind     constBindKind
+	val      string
+	paramIdx int
+}
+
+type constScope struct {
+	parent   *constScope
+	bindings map[string]constBinding
+}
+
+func newConstScope(parent *constScope) *constScope {
+	return &constScope{parent: parent, bindings: map[string]constBinding{}}
+}
+
+func (s *constScope) set(name string, b constBinding) {
+	if name == "" || name == "_" {
+		return
+	}
+	s.bindings[name] = b
+}
+
+func (s *constScope) lookup(name string) (constBinding, bool) {
+	for cur := s; cur != nil; cur = cur.parent {
+		if b, ok := cur.bindings[name]; ok {
+			return b, true
+		}
+	}
+	return constBinding{}, false
+}
+
+// evalScoped returns e's constant string prefix in sc; whole reports that all of e is constant.
+func evalScoped(e ast.Expr, sc *constScope) (string, bool) {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		return stringLit(e)
+	case *ast.Ident:
+		if b, ok := sc.lookup(e.Name); ok && b.kind == bindConst {
+			return b.val, true
+		}
+		return "", false
+	case *ast.ParenExpr:
+		return evalScoped(e.X, sc)
+	case *ast.BinaryExpr:
+		if e.Op != token.ADD {
+			return "", false
+		}
+		x, whole := evalScoped(e.X, sc)
+		if !whole {
+			return x, false
+		}
+		y, whole := evalScoped(e.Y, sc)
+		return x + y, whole
+	}
+	return "", false
+}
+
+func bindFieldList(sc *constScope, fl *ast.FieldList, kind constBindKind) {
+	if fl == nil {
+		return
+	}
+	idx := 0
+	for _, field := range fl.List {
+		if len(field.Names) == 0 {
+			idx++
+			continue
+		}
+		for _, name := range field.Names {
+			sc.set(name.Name, constBinding{kind: kind, paramIdx: idx})
+			idx++
+		}
+	}
+}
+
+// walkScoped walks n while maintaining Go lexical scopes for constants and shadowing bindings.
+func walkScoped(n ast.Node, sc *constScope, visit func(ast.Node, *constScope)) {
+	if n == nil {
+		return
+	}
+	ast.Inspect(n, func(cur ast.Node) bool {
+		if cur == nil {
+			return false
+		}
+		switch node := cur.(type) {
+		case *ast.FuncDecl:
+			fnScope := newConstScope(sc)
+			bindFieldList(fnScope, node.Recv, bindNonConst)
+			bindFieldList(fnScope, node.Type.TypeParams, bindNonConst)
+			bindFieldList(fnScope, node.Type.Params, bindParam)
+			bindFieldList(fnScope, node.Type.Results, bindNonConst)
+			visit(node, fnScope)
+			if node.Body != nil {
+				walkStmts(node.Body.List, fnScope, visit)
+			}
+			return false
+		case *ast.FuncLit:
+			litScope := newConstScope(sc)
+			bindFieldList(litScope, node.Type.Params, bindNonConst)
+			bindFieldList(litScope, node.Type.Results, bindNonConst)
+			visit(node, litScope)
+			if node.Body != nil {
+				walkStmts(node.Body.List, litScope, visit)
+			}
+			return false
+		case *ast.BlockStmt:
+			blkScope := newConstScope(sc)
+			walkStmts(node.List, blkScope, visit)
+			return false
+		case *ast.IfStmt:
+			ifScope := newConstScope(sc)
+			walkScoped(node.Init, ifScope, visit)
+			walkScoped(node.Cond, ifScope, visit)
+			walkScoped(node.Body, ifScope, visit)
+			walkScoped(node.Else, ifScope, visit)
+			return false
+		case *ast.ForStmt:
+			forScope := newConstScope(sc)
+			walkScoped(node.Init, forScope, visit)
+			walkScoped(node.Cond, forScope, visit)
+			walkScoped(node.Post, forScope, visit)
+			walkScoped(node.Body, forScope, visit)
+			return false
+		case *ast.RangeStmt:
+			rangeScope := newConstScope(sc)
+			walkScoped(node.X, rangeScope, visit)
+			if node.Tok == token.DEFINE {
+				if id, ok := node.Key.(*ast.Ident); ok {
+					rangeScope.set(id.Name, constBinding{kind: bindNonConst})
+				}
+				if id, ok := node.Value.(*ast.Ident); ok {
+					rangeScope.set(id.Name, constBinding{kind: bindNonConst})
+				}
+			} else {
+				walkScoped(node.Key, rangeScope, visit)
+				walkScoped(node.Value, rangeScope, visit)
+			}
+			walkScoped(node.Body, rangeScope, visit)
+			return false
+		case *ast.SwitchStmt:
+			swScope := newConstScope(sc)
+			walkScoped(node.Init, swScope, visit)
+			walkScoped(node.Tag, swScope, visit)
+			if node.Body != nil {
+				for _, stmt := range node.Body.List {
+					if cc, ok := stmt.(*ast.CaseClause); ok {
+						for _, expr := range cc.List {
+							walkScoped(expr, swScope, visit)
+						}
+						walkStmts(cc.Body, newConstScope(swScope), visit)
+					}
+				}
+			}
+			return false
+		case *ast.TypeSwitchStmt:
+			tsScope := newConstScope(sc)
+			walkScoped(node.Init, tsScope, visit)
+			walkScoped(node.Assign, tsScope, visit)
+			if node.Body != nil {
+				for _, stmt := range node.Body.List {
+					if cc, ok := stmt.(*ast.CaseClause); ok {
+						walkStmts(cc.Body, newConstScope(tsScope), visit)
+					}
+				}
+			}
+			return false
+		case *ast.SelectStmt:
+			if node.Body != nil {
+				for _, stmt := range node.Body.List {
+					if cc, ok := stmt.(*ast.CommClause); ok {
+						ccScope := newConstScope(sc)
+						walkScoped(cc.Comm, ccScope, visit)
+						walkStmts(cc.Body, ccScope, visit)
+					}
+				}
+			}
+			return false
+		case *ast.DeclStmt:
+			if gd, ok := node.Decl.(*ast.GenDecl); ok {
+				switch gd.Tok {
+				case token.CONST:
+					var lastVals []ast.Expr
+					for _, spec := range gd.Specs {
+						vs := spec.(*ast.ValueSpec)
+						vals := vs.Values
+						if len(vals) > 0 {
+							lastVals = vals
+						} else {
+							vals = lastVals
+						}
+						for _, v := range vs.Values {
+							walkScoped(v, sc, visit)
+						}
+						next := make([]constBinding, len(vs.Names))
+						for i := range vs.Names {
+							if i < len(vals) {
+								if s, whole := evalScoped(vals[i], sc); whole {
+									next[i] = constBinding{kind: bindConst, val: s}
+									continue
+								}
+							}
+							next[i] = constBinding{kind: bindNonConst}
+						}
+						for i, name := range vs.Names {
+							sc.set(name.Name, next[i])
+						}
+					}
+				case token.VAR:
+					for _, spec := range gd.Specs {
+						vs := spec.(*ast.ValueSpec)
+						for _, v := range vs.Values {
+							walkScoped(v, sc, visit)
+						}
+						for _, name := range vs.Names {
+							sc.set(name.Name, constBinding{kind: bindNonConst})
+						}
+					}
+				case token.TYPE:
+					for _, spec := range gd.Specs {
+						ts := spec.(*ast.TypeSpec)
+						sc.set(ts.Name.Name, constBinding{kind: bindNonConst})
+					}
+				}
+			}
+			return false
+		case *ast.AssignStmt:
+			for _, rhs := range node.Rhs {
+				walkScoped(rhs, sc, visit)
+			}
+			if node.Tok == token.DEFINE {
+				for _, lhs := range node.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok {
+						sc.set(id.Name, constBinding{kind: bindNonConst})
+					} else {
+						walkScoped(lhs, sc, visit)
+					}
+				}
+			} else {
+				for _, lhs := range node.Lhs {
+					walkScoped(lhs, sc, visit)
+				}
+			}
+			return false
+		}
+		visit(cur, sc)
+		return true
+	})
+}
+
+func walkStmts(stmts []ast.Stmt, sc *constScope, visit func(ast.Node, *constScope)) {
+	for _, stmt := range stmts {
+		walkScoped(stmt, sc, visit)
+	}
+}
+
+func buildPackageScopes(files []scannedFile) []*constScope {
+	type pkgConstSpec struct {
+		fileIdx int
+		name    string
+		expr    ast.Expr
+	}
+	var specs []pkgConstSpec
+	for fi, fl := range files {
+		for _, decl := range fl.f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			var lastVals []ast.Expr
+			for _, spec := range gd.Specs {
+				vs := spec.(*ast.ValueSpec)
+				vals := vs.Values
+				if len(vals) > 0 {
+					lastVals = vals
+				} else {
+					vals = lastVals
+				}
+				for i, name := range vs.Names {
+					if name.Name == "_" {
+						continue
+					}
+					var expr ast.Expr
+					if i < len(vals) {
+						expr = vals[i]
+					}
+					specs = append(specs, pkgConstSpec{fileIdx: fi, name: name.Name, expr: expr})
+				}
+			}
+		}
+	}
+
+	pkgScope := newConstScope(nil)
+	resolved := map[string]string{}
+	ambiguous := map[string]bool{}
+	for range len(specs) + 1 {
+		progress := false
+		for _, sp := range specs {
+			if ambiguous[sp.name] || sp.expr == nil {
+				continue
+			}
+			s, whole := evalScoped(sp.expr, pkgScope)
+			if !whole {
+				continue
+			}
+			if prev, seen := resolved[sp.name]; seen {
+				if prev != s {
+					ambiguous[sp.name] = true
+					pkgScope.set(sp.name, constBinding{kind: bindNonConst})
+					progress = true
+				}
+				continue
+			}
+			resolved[sp.name] = s
+			pkgScope.set(sp.name, constBinding{kind: bindConst, val: s})
+			progress = true
+		}
+		if !progress {
+			break
+		}
+	}
+
+	// Each file gets a thin child scope so file-local top-level vars/funcs/types or build-tag-specific
+	// constants do not collide with package constants declared in another file.
+	fileScopes := make([]*constScope, len(files))
+	for fi, fl := range files {
+		fs := newConstScope(pkgScope)
+		var fileConsts []pkgConstSpec
+		for _, decl := range fl.f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					fs.set(d.Name.Name, constBinding{kind: bindFunc})
+				}
+			case *ast.GenDecl:
+				switch d.Tok {
+				case token.VAR:
+					for _, spec := range d.Specs {
+						for _, name := range spec.(*ast.ValueSpec).Names {
+							fs.set(name.Name, constBinding{kind: bindNonConst})
+						}
+					}
+				case token.TYPE:
+					for _, spec := range d.Specs {
+						fs.set(spec.(*ast.TypeSpec).Name.Name, constBinding{kind: bindNonConst})
+					}
+				case token.CONST:
+					var lastVals []ast.Expr
+					for _, spec := range d.Specs {
+						vs := spec.(*ast.ValueSpec)
+						vals := vs.Values
+						if len(vals) > 0 {
+							lastVals = vals
+						} else {
+							vals = lastVals
+						}
+						for i, name := range vs.Names {
+							if name.Name == "_" {
+								continue
+							}
+							var expr ast.Expr
+							if i < len(vals) {
+								expr = vals[i]
+							}
+							fileConsts = append(fileConsts, pkgConstSpec{fileIdx: fi, name: name.Name, expr: expr})
+						}
+					}
+				}
+			}
+		}
+		// Resolve this file's own top-level constants in fs (handles build-tag-specific values and
+		// non-string constants that would otherwise inherit a string const from another build-tagged file).
+		fileResolved := map[string]bool{}
+		for range len(fileConsts) + 1 {
+			progress := false
+			for _, sp := range fileConsts {
+				if fileResolved[sp.name] || sp.expr == nil {
+					continue
+				}
+				if s, whole := evalScoped(sp.expr, fs); whole {
+					fs.set(sp.name, constBinding{kind: bindConst, val: s})
+					fileResolved[sp.name] = true
+					progress = true
+				}
+			}
+			if !progress {
+				break
+			}
+		}
+		for _, sp := range fileConsts {
+			if !fileResolved[sp.name] {
+				fs.set(sp.name, constBinding{kind: bindNonConst})
+			}
+		}
+		fileScopes[fi] = fs
+	}
+	return fileScopes
+}
+
+func scanUsedKeys(dirs map[string][]scannedFile) (exact, prefixes map[string]bool) {
+	exact, prefixes = map[string]bool{}, map[string]bool{}
+	addPrefix := func(s string) {
+		if strings.Contains(s, ".") { // a namespace at least, so a short literal cannot cover a whole catalog
+			prefixes[s] = true
+		}
+	}
+	for _, files := range dirs {
+		fileScopes := buildPackageScopes(files)
+		// Wrappers: func f(..., name string, ...) whose body calls i18n.T(l, "prefix."+name, ...).
+		type wrapper struct {
+			prefix string
+			arg    int
+		}
+		wrappers := map[string]wrapper{}
+		for fi, fl := range files {
+			if fl.pkg == "" {
+				continue
+			}
+			for _, decl := range fl.f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Recv != nil || fn.Body == nil {
+					continue
+				}
+				walkScoped(fn, fileScopes[fi], func(n ast.Node, sc *constScope) {
+					call, ok := n.(*ast.CallExpr)
+					if !ok || len(call.Args) < 2 {
+						return
+					}
+					if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "T" || !isIdent(sel.X, fl.pkg) {
+						return
+					}
+					bin, ok := call.Args[1].(*ast.BinaryExpr)
+					if !ok || bin.Op != token.ADD {
+						return
+					}
+					id, ok := bin.Y.(*ast.Ident)
+					if !ok {
+						return
+					}
+					if b, ok := sc.lookup(id.Name); ok && b.kind == bindParam {
+						if p, whole := evalScoped(bin.X, sc); whole {
+							wrappers[fn.Name.Name] = wrapper{p, b.paramIdx}
+						}
+					}
+				})
+			}
+		}
+		for fi, fl := range files {
+			for _, decl := range fl.f.Decls {
+				walkScoped(decl, fileScopes[fi], func(n ast.Node, sc *constScope) {
+					switch n := n.(type) {
+					case *ast.BasicLit:
+						if s, ok := stringLit(n); ok {
+							exact[s] = true
+						}
+					case *ast.BinaryExpr:
+						if s, whole := evalScoped(n, sc); whole {
+							exact[s] = true
+						} else {
+							addPrefix(s)
+						}
+					case *ast.CallExpr:
+						switch fun := n.Fun.(type) {
+						case *ast.Ident:
+							if w, ok := wrappers[fun.Name]; ok && w.arg < len(n.Args) {
+								// Only treat fun as the package wrapper when not shadowed by a local or non-func binding.
+								if b, bound := sc.lookup(fun.Name); !bound || b.kind == bindFunc {
+									if s, whole := evalScoped(n.Args[w.arg], sc); whole {
+										exact[w.prefix+s] = true
+									}
+								}
+							}
+							// The catalog template filters of this package translate every key they accept.
+							if fun.Name == "makeCatalogTemplates" && fl.f.Name.Name == "i18n" {
+								ast.Inspect(n, func(m ast.Node) bool {
+									if lit, ok := m.(*ast.BasicLit); ok {
+										if s, ok := stringLit(lit); ok {
+											addPrefix(s)
+										}
+									}
+									return true
+								})
+							}
+						case *ast.SelectorExpr:
+							if isIdent(fun.X, "fmt") && fun.Sel.Name == "Sprintf" && len(n.Args) > 0 {
+								if s, _ := evalScoped(n.Args[0], sc); strings.Contains(s, "%") {
+									addPrefix(s[:strings.Index(s, "%")])
+								}
+							}
+						}
+					}
+				})
+			}
+		}
+	}
+	return exact, prefixes
+}
+
+func scanSyntheticPackages(t *testing.T, pkgs map[string]map[string]string) (exact, prefixes map[string]bool) {
+	t.Helper()
+	dirs := map[string][]scannedFile{}
+	for dir, files := range pkgs {
+		for name, src := range files {
+			f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("parse %s/%s: %v", dir, name, err)
+			}
+			dirs[dir] = append(dirs[dir], scannedFile{f, importName(f)})
+		}
+	}
+	return scanUsedKeys(dirs)
+}
+
+func TestScanUsedKeysScope(t *testing.T) {
+	t.Run("unrelated_function_local_const_does_not_leak_to_other_function", func(t *testing.T) {
+		exact, prefixes := scanSyntheticPackages(t, map[string]map[string]string{
+			"assistant": {
+				"modules.go": `package assistant
+func keepSavedPoolsOn() string {
+	const id = "execution-pools"
+	return id
+}
+`,
+				"setup_suggest.go": `package assistant
+import "github.com/nwverse/persona/server/internal/i18n"
+func setupWord(l i18n.Lang, id string) string {
+	return i18n.T(l, "assistant-setup_suggest."+id)
+}
+`,
+			},
+		})
+		if !prefixes["assistant-setup_suggest."] {
+			t.Errorf("expected prefix %q, got prefixes=%v exact=%v", "assistant-setup_suggest.", prefixes, exact)
+		}
+		if exact["assistant-setup_suggest.execution-pools"] {
+			t.Errorf("unrelated local const leaked into exact key %q", "assistant-setup_suggest.execution-pools")
+		}
+	})
+
+	t.Run("parameter_receiver_result_and_locals_shadow_package_const", func(t *testing.T) {
+		exact, prefixes := scanSyntheticPackages(t, map[string]map[string]string{
+			"demo": {
+				"a.go": `package demo
+import "github.com/nwverse/persona/server/internal/i18n"
+const key = "real"
+type recvStr string
+func (key recvStr) byReceiver(l i18n.Lang) string {
+	return i18n.T(l, "recv."+string(key))
+}
+func (key recvStr) byReceiverConcat(l i18n.Lang) string {
+	return i18n.T(l, "recvcat."+key)
+}
+func byParam(l i18n.Lang, key string) string {
+	return i18n.T(l, "param."+key)
+}
+func byResult(l i18n.Lang) (key string) {
+	return i18n.T(l, "result."+key)
+}
+func byShortDecl(l i18n.Lang, v string) string {
+	key := v
+	return i18n.T(l, "short."+key)
+}
+func byVarDecl(l i18n.Lang, v string) string {
+	var key = v
+	return i18n.T(l, "var."+key)
+}
+func byRange(l i18n.Lang, items []string) {
+	for _, key := range items {
+		_ = i18n.T(l, "range."+key)
+	}
+}
+func byTypeSwitch(l i18n.Lang, x any) {
+	switch key := x.(type) {
+	case string:
+		_ = i18n.T(l, "typesw."+key)
+	}
+}
+func bySelect(l i18n.Lang, ch <-chan string) {
+	select {
+	case key := <-ch:
+		_ = i18n.T(l, "select."+key)
+	}
+}
+func byClosure(l i18n.Lang) {
+	fn := func(key string) string { return i18n.T(l, "closure."+key) }
+	_ = fn("x")
+}
+`,
+			},
+		})
+		for _, ns := range []string{"recv.", "recvcat.", "param.", "result.", "short.", "var.", "range.", "typesw.", "select.", "closure."} {
+			if !prefixes[ns] {
+				t.Errorf("expected prefix %q when %q is shadowed", ns, "key")
+			}
+			if exact[ns+"real"] {
+				t.Errorf("shadowed identifier falsely resolved to package const as exact key %q", ns+"real")
+			}
+		}
+	})
+
+	t.Run("function_local_const_applies_only_in_own_function", func(t *testing.T) {
+		exact, prefixes := scanSyntheticPackages(t, map[string]map[string]string{
+			"demo": {
+				"a.go": `package demo
+import "github.com/nwverse/persona/server/internal/i18n"
+func ownA(l i18n.Lang) string {
+	const sub = "first"
+	return i18n.T(l, "ownA."+sub)
+}
+func ownB(l i18n.Lang) string {
+	const sub = "second"
+	return i18n.T(l, "ownB."+sub)
+}
+func other(l i18n.Lang, sub string) string {
+	return i18n.T(l, "other."+sub)
+}
+`,
+			},
+		})
+		for _, want := range []string{"ownA.first", "ownB.second"} {
+			if !exact[want] {
+				t.Errorf("expected own local const to resolve to exact key %q", want)
+			}
+		}
+		if !prefixes["other."] {
+			t.Errorf("expected prefix %q in other function", "other.")
+		}
+		for _, leaked := range []string{"other.first", "other.second", "ownA.second", "ownB.first"} {
+			if exact[leaked] {
+				t.Errorf("local const leaked across functions as %q", leaked)
+			}
+		}
+	})
+
+	t.Run("block_scope_and_rhs_before_lhs", func(t *testing.T) {
+		exact, prefixes := scanSyntheticPackages(t, map[string]map[string]string{
+			"demo": {
+				"a.go": `package demo
+import "github.com/nwverse/persona/server/internal/i18n"
+const tag = "pkg"
+func blocks(l i18n.Lang, dyn string) {
+	_ = i18n.T(l, "before."+tag)
+	if tag := dyn; tag != "" {
+		_ = i18n.T(l, "inif."+tag)
+	}
+	_ = i18n.T(l, "afterif."+tag)
+	tag := "rhs." + tag
+	_ = i18n.T(l, "afterdef."+tag)
+}
+`,
+			},
+		})
+		for _, want := range []string{"before.pkg", "afterif.pkg", "rhs.pkg"} {
+			if !exact[want] {
+				t.Errorf("expected exact key %q, got exact=%v", want, exact)
+			}
+		}
+		for _, ns := range []string{"inif.", "afterdef."} {
+			if !prefixes[ns] {
+				t.Errorf("expected prefix %q", ns)
+			}
+			if exact[ns+"pkg"] {
+				t.Errorf("block-shadowed const leaked as %q", ns+"pkg")
+			}
+		}
+	})
+
+	t.Run("package_const_used_across_files", func(t *testing.T) {
+		exact, _ := scanSyntheticPackages(t, map[string]map[string]string{
+			"demo": {
+				"consts.go": `package demo
+const sharedPrefix = "cross."
+const sharedKey = sharedPrefix + "exact"
+`,
+				"use.go": `package demo
+import "github.com/nwverse/persona/server/internal/i18n"
+func use(l i18n.Lang) {
+	_ = i18n.T(l, sharedPrefix+"from_other")
+	_ = i18n.T(l, sharedKey)
+}
+`,
+			},
+		})
+		for _, want := range []string{"cross.from_other", "cross.exact"} {
+			if !exact[want] {
+				t.Errorf("expected cross-file package const to resolve %q, got exact=%v", want, exact)
+			}
+		}
+	})
+
+	t.Run("wrapper_and_sprintf_respect_scope", func(t *testing.T) {
+		exact, prefixes := scanSyntheticPackages(t, map[string]map[string]string{
+			"demo": {
+				"a.go": `package demo
+import (
+	"fmt"
+	"github.com/nwverse/persona/server/internal/i18n"
+)
+const suffix = "pkg"
+func wrap(l i18n.Lang, name string) string {
+	return i18n.T(l, "wrap."+name)
+}
+func callShadowed(l i18n.Lang, suffix string) {
+	_ = wrap(l, suffix)
+	_ = fmt.Sprintf("fmt."+suffix+"%s", "x")
+}
+func callLocalConst(l i18n.Lang) {
+	const local = "ok"
+	_ = wrap(l, local)
+}
+func callShadowedWrapper(l i18n.Lang) {
+	wrap := func(_ i18n.Lang, s string) string { return s }
+	_ = wrap(l, "shadowed_fn")
+}
+`,
+				"b.go": `package demo
+import "github.com/nwverse/persona/server/internal/i18n"
+func callCrossFile(l i18n.Lang) {
+	_ = wrap(l, "from_other_file")
+}
+`,
+			},
+		})
+		if exact["wrap.pkg"] {
+			t.Errorf("shadowed arg in wrapper call falsely resolved to %q", "wrap.pkg")
+		}
+		if exact["wrap.shadowed_fn"] {
+			t.Errorf("locally shadowed wrapper falsely resolved to %q", "wrap.shadowed_fn")
+		}
+		for _, want := range []string{"wrap.ok", "wrap.from_other_file"} {
+			if !exact[want] {
+				t.Errorf("wrapper call did not resolve to %q", want)
+			}
+		}
+		if !prefixes["fmt."] {
+			t.Errorf("expected prefix %q from shadowed Sprintf format", "fmt.")
+		}
+		if prefixes["fmt.pkg"] {
+			t.Errorf("shadowed identifier in Sprintf format falsely resolved to prefix %q", "fmt.pkg")
+		}
+	})
 }
 
 func isIdent(e ast.Expr, name string) bool {
