@@ -32,6 +32,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
 const tr = (key: string, index = 1) => t(`settings-modelconfiguration.candidate_${key}`, { index });
 const control = <T extends HTMLElement,>(label: string): T => Array.from(dialog().querySelectorAll<T>("[aria-label]")).find((e) => e.getAttribute("aria-label") === label)!;
+const bindingModel = () => [...dialog().querySelectorAll("input")].find((input) =>
+  input.labels?.[0]?.textContent?.includes(t("settings-modelconfiguration.api_model_id")))!;
 const mode = () => control<HTMLSelectElement>(tr("title"));
 const provider = (i: number) => control<HTMLSelectElement>(tr("provider", i));
 const model = (i: number) => control<HTMLInputElement>(tr("model", i));
@@ -58,6 +60,7 @@ beforeEach(async () => {
   writes = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split("?")[0];
+    if (path.endsWith("/launchers/discover")) return json({ models: [] });
     if (path.endsWith("/model-config")) return json({ purposes: [current], providers });
     if (path.endsWith("/purposes/assistant.supervise")) return json({}, 404);
     if (path.endsWith(`/purposes/${current.id}`)) {
@@ -105,7 +108,7 @@ describe("extension candidate settings", () => {
     current.candidates!.mode = "custom";
     current.candidates!.custom = [{ provider: "launcher.primary", model: "default-a", configured_model: "", available: true }];
     await render(); expect(model(1).value).toBe("");
-    await type(control<HTMLInputElement>(t("settings-modelconfiguration.specific_model")), "binding-only");
+    await type(bindingModel(), "binding-only");
     await click(action(t("common.save"))); expect(writes[0].body).toMatchObject({ revision: 7, model: "binding-only" });
     expect(writes[0].body).not.toHaveProperty("candidates");
   });
@@ -150,7 +153,7 @@ describe("extension candidate settings", () => {
   });
 
   it("saves off and a changed ordinary binding atomically", async () => {
-    await render(); await choose(mode(), "off"); await type(control<HTMLInputElement>(t("settings-modelconfiguration.specific_model")), "shared-draft");
+    await render(); await choose(mode(), "off"); await type(bindingModel(), "shared-draft");
     await click(action(t("common.save")));
     expect(writes).toHaveLength(1); expect(writes[0].body).toMatchObject({ revision: 7, model: "shared-draft", candidates: { mode: "off" } });
   });

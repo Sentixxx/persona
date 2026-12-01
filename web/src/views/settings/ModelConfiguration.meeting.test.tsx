@@ -68,7 +68,8 @@ const catalog = (): ModelPurpose[] => {
   if (meeting) {
     hubs.push(
       use("meeting.room", main, {
-        name: name("room"), description: ROOM_DESCRIPTION, group: "Main chat's other uses", ...stored["meeting.room"], provider_ids: ["launcher.claude", "api.messages"],
+        name: name("room"), description: ROOM_DESCRIPTION, group: "Main chat's other uses", ...stored["meeting.room"],
+        provider_ids: providers.filter((p) => p.id === "launcher.claude" || p.api === "messages").map((p) => p.id),
       }),
       use("meeting.minutes", kb, { name: name("minutes"), description: "Writes a recorded meeting's minutes.", group: "Information processing's other uses", ...stored["meeting.minutes"] }),
     );
@@ -148,6 +149,10 @@ const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
 const button = (label: string, scope: ParentNode = document) => [...scope.querySelectorAll("button")].find((b) => b.textContent === label);
 const effortSelect = () => [...dialog().querySelectorAll<HTMLSelectElement>("select")]
   .find((node) => node.closest("label")?.querySelector("span")?.textContent === t("settings-modelconfiguration.effort"));
+const apiModelSelect = () => [...dialog().querySelectorAll("select")].find((select) =>
+  select.labels?.[0]?.textContent?.includes(t("settings-modelconfiguration.api_models")))!;
+const apiModelInput = () => [...dialog().querySelectorAll("input")].find((input) =>
+  input.labels?.[0]?.textContent?.includes(t("settings-modelconfiguration.api_model_id")))!;
 const modelField = () => dialog().querySelector<HTMLInputElement>(`input[aria-label="${t("settings-modelconfiguration.specific_model")}"]`);
 /** The launcher list's picker (its trigger), and one of its rows. */
 const picker = () => dialog().querySelector<HTMLButtonElement>("button[aria-expanded]");
@@ -165,9 +170,8 @@ async function open(id: string) {
   await act(async () => row(id).querySelector("button")!.click());
   await flush();
 }
-async function choose(value: string) {
+async function choose(value: string, select = dialog().querySelector("select")!) {
   await act(async () => {
-    const select = dialog().querySelector("select")!;
     select.value = value;
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
@@ -270,7 +274,7 @@ describe("the meeting uses' models (#7980)", () => {
     expect(dialog().querySelector('[role="radiogroup"]')).toBeNull();
     expect(effortSelect()).toBeDefined();
     await choose("api.messages");
-    type(modelField()!, "api-model");
+    type(apiModelInput(), "api-model");
     await act(async () => {
       effortSelect()!.value = "high";
       effortSelect()!.dispatchEvent(new Event("change", { bubbles: true }));
@@ -296,6 +300,89 @@ describe("the meeting uses' models (#7980)", () => {
     expect(effortSelect()).toBeDefined();
   });
 
+  describe("custom API provider models", () => {
+    const gateway = { id: "launcher.gateway", name: "Gateway", kind: "api", api: "messages",
+      models: [{ id: "saved-model", name: "Saved model" }] } satisfies ModelProvider;
+    const discover = vi.fn<() => Promise<Response>>();
+    beforeEach(() => {
+      providers.push(gateway);
+      discover.mockReset().mockImplementation(async () => json({ models: [{ id: "live-model", name: "Live model" }] }));
+      vi.mocked(fetch).mockImplementation((input, init) => {
+        if (!String(input).endsWith("/launchers/discover")) return hub(input, init);
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(String(init?.body))).toEqual({ name: "gateway" });
+        return discover();
+      });
+    });
+
+    it("saves a discovered model for the room and can reopen it and restore the provider default", async () => {
+      await render("meeting.room");
+      await choose(gateway.id);
+      expect([...apiModelSelect().options].map((option) => option.text)).toEqual(["Provider default", "Live model (live-model)"]);
+      expect(apiModelInput()).toBeUndefined();
+      await choose("live-model", apiModelSelect());
+      await act(async () => button("Save", dialog())!.click());
+      expect(patches).toEqual([{ path: "/api/v1/model-config/purposes/meeting.room",
+        body: { revision: 0, provider: gateway.id, model: "live-model", effort: null } }]);
+      await open("meeting.room");
+      expect(apiModelSelect().value).toBe("live-model");
+      await choose("", apiModelSelect());
+      await act(async () => button("Save", dialog())!.click());
+      expect(patches[1]).toEqual({ path: "/api/v1/model-config/purposes/meeting.room",
+        body: { revision: 1, provider: gateway.id, model: null, effort: null } });
+      await open("meeting.room");
+      expect(apiModelSelect().value).toBe("");
+    });
+
+    it("validates a manual model ID and disables both model controls while saving it", async () => {
+      await render("meeting.room");
+      await choose(gateway.id);
+      await act(async () => button(t("settings-modelconfiguration.api_model_other"), dialog())!.click());
+      type(apiModelInput(), "Live model");
+      expect(dialog().querySelector('[data-testid="model-id-validation"]')?.textContent).toContain("live-model");
+      expect(button("Save", dialog())!.disabled).toBe(true);
+      type(apiModelInput(), "custom/model-v2");
+      expect(dialog().querySelector('[data-testid="model-id-validation"]')).toBeNull();
+      let release!: () => void;
+      patchGate = new Promise((resolve) => { release = resolve; });
+      await act(async () => button("Save", dialog())!.click());
+      expect(patches).toEqual([{ path: "/api/v1/model-config/purposes/meeting.room",
+        body: { revision: 0, provider: gateway.id, model: "custom/model-v2", effort: null } }]);
+      expect(apiModelSelect().disabled).toBe(true);
+      expect(apiModelInput().disabled).toBe(true);
+      await act(async () => release());
+      await open("meeting.room");
+      expect(apiModelInput().value).toBe("custom/model-v2");
+    });
+
+    it("lets minutes use saved models after failed discovery and discards a late retry when switching providers", async () => {
+      discover.mockResolvedValueOnce(json({ error: "Gateway offline" }, 503));
+      providers[3].models = [{ id: "chat-model" }];
+      await render("meeting.minutes");
+      await choose(gateway.id);
+      expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("Gateway offline");
+      expect([...apiModelSelect().options].map((option) => option.value)).toEqual(["", "saved-model"]);
+      await choose("saved-model", apiModelSelect());
+      await act(async () => button("Save", dialog())!.click());
+      expect(patches).toEqual([{ path: "/api/v1/model-config/purposes/meeting.minutes",
+        body: { revision: 0, provider: gateway.id, model: "saved-model", effort: null } }]);
+      discover.mockResolvedValueOnce(json({ models: [], error: "Try again" }));
+      await open("meeting.minutes");
+      expect(apiModelSelect().value).toBe("saved-model");
+      await act(async () => button(t("settings-modelconfiguration.api_model_other"), dialog())!.click());
+      let finish!: (response: Response) => void;
+      discover.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      await act(async () => button("Retry", dialog())!.click());
+      expect(dialog().querySelector('[role="status"]')?.textContent).toBe(t("settings-modelconfiguration.api_models_loading"));
+      await choose("api.chat");
+      await act(async () => finish(json({ models: [{ id: "late-model" }] })));
+      expect([...apiModelSelect().options].map((option) => option.value)).toEqual(["", "chat-model"]);
+      expect(apiModelSelect().value).toBe("");
+      expect(apiModelInput()).toBeUndefined();
+      expect(dialog().querySelector('[role="alert"]')).toBeNull();
+    });
+  });
+
   it("uses the selected Chat model's exact capabilities and saves only a supported effort", async () => {
     providers[3].models = [
       { id: "chat-exact", efforts: ["low"], all_efforts: ["none", "low"] },
@@ -306,12 +393,10 @@ describe("the meeting uses' models (#7980)", () => {
     await open("meeting.minutes");
     expect([...effortSelect()!.options].map((option) => option.value)).toEqual(["", "off", "low"]);
     expect(effortSelect()!.disabled).toBe(false);
-    type(modelField()!, "chat-none");
-    await flush();
+    await choose("chat-none", apiModelSelect());
     expect(effortSelect()!.disabled).toBe(true);
     expect([...effortSelect()!.options].map((option) => option.value)).toEqual([""]);
-    type(modelField()!, "chat-exact");
-    await flush();
+    await choose("chat-exact", apiModelSelect());
     await act(async () => {
       effortSelect()!.value = "low";
       effortSelect()!.dispatchEvent(new Event("change", { bubbles: true }));
@@ -377,8 +462,8 @@ describe("the meeting uses' models (#7980)", () => {
     setApart("meeting.minutes", { model: "child-model" }, 4);
     await render("meeting.minutes");
     expect(requested()).toContain("/api/v1/model-config/purposes/kb");
-    type(modelField()!, "");
-    await flush();
+    expect(apiModelSelect().options[0].textContent).toBe(t("settings-modelconfiguration.follow_inherited_default"));
+    await choose("", apiModelSelect());
     expect([...effortSelect()!.options].map((option) => option.value)).toEqual(["", "off", "low"]);
     await act(async () => {
       effortSelect()!.value = "low";
@@ -414,8 +499,7 @@ describe("the meeting uses' models (#7980)", () => {
     await flush();
     await act(async () => parentReleases[0]());
     await flush();
-    type(modelField()!, "");
-    await flush();
+    await choose("", apiModelSelect());
     expect([...effortSelect()!.options].map((option) => option.value)).toEqual(["", "off", "medium"]);
     await act(async () => {
       effortSelect()!.value = "medium";
@@ -454,7 +538,7 @@ describe("the meeting uses' models (#7980)", () => {
     expect(effortSelect()).toBeDefined();
     await choose("api.chat");
     expect(effortSelect()).toBeUndefined();
-    type(modelField()!, "chat-model");
+    type(apiModelInput(), "chat-model");
     await act(async () => button("Save", dialog())!.click());
     await flush();
     expect(patches).toEqual([{ path: "/api/v1/model-config/purposes/meeting.minutes", body: { revision: 4, provider: "api.chat", model: "chat-model" } }]);
@@ -510,9 +594,10 @@ describe("the meeting uses' models (#7980)", () => {
     setApart("meeting.room", { provider: "api.messages", model: "api-model" }, 2);
     await render();
     await open("meeting.room");
-    // on its own Messages connection: the plain field, and no launcher's list asked for
+    // The API picker retains an unlisted model without requesting a launcher model list.
     expect(picker()).toBeNull();
-    expect(modelField()!.value).toBe("api-model");
+    expect(apiModelSelect().value).toBe("api-model");
+    expect(apiModelInput().value).toBe("api-model");
     expect(requested().filter((p) => p.endsWith("/models"))).toEqual([]);
     await choose("");
     // what it runs on once saved: Main chat's launcher, not the connection it is leaving
@@ -554,7 +639,7 @@ describe("the meeting uses' models (#7980)", () => {
     await choose("");
     expect(dialog().querySelector("[data-execution-preview]")!.textContent).toBe("Direct API · Messages");
     expect(effortSelect()).toBeDefined();
-    expect(modelField()!.placeholder).toBe("kb-model"); // its model, not the connection's default (api-default)
+    expect(apiModelInput().placeholder).toBe("kb-model"); // its model, not the connection's default (api-default)
     await choose("api.chat");
     expect(effortSelect()).toBeUndefined();
     await choose("api.messages");

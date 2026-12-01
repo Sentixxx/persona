@@ -255,14 +255,21 @@ describe.each([
     expect(agents.revision).toBe(99);
   });
 
-  it("allows an agent-capable Messages provider with a model and effort", async () => {
+  it("saves a discovered model and effort for an agent-capable Messages provider", async () => {
     await render();
     await open();
     await choose("launcher.messages");
-    type(dialog().querySelector<HTMLInputElement>(`input[aria-label="${t("settings-modelconfiguration.specific_model")}"]`)!, "api-model");
+    const models = [...dialog().querySelectorAll("select")].find((node) =>
+      node.labels?.[0].textContent?.includes(t("settings-modelconfiguration.api_models")))!;
+    expect([...models.options].map((option) => option.value)).toEqual(["", "api-model"]);
+    await act(async () => {
+      models.value = "api-model";
+      models.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     changeEffort("low");
     await act(async () => button(t("common.save"), dialog()).click());
-    expect(writes[0].body).toEqual({ revision: 7, provider: "launcher.messages", model: "api-model", effort: "low" });
+    expect(writes).toEqual([{ path: `/api/v1/model-config/purposes/${use.id}`, method: "PATCH",
+      body: { revision: 7, provider: "launcher.messages", model: "api-model", effort: "low" } }]);
   });
 
   it("allows setting effort on a Messages direct-API purpose", async () => {

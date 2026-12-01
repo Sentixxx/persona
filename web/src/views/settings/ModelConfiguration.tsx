@@ -27,9 +27,9 @@ import { LauncherEffortSelect } from "../../ui/LauncherEffortSelect";
 import { Group, Pill, Row } from "./SettingsParts";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { ConfigurationManager } from "./ConfigurationManager";
-import { ModelIdValidation } from "./ApiModelSelect";
+import { ApiModelSelect, ModelIdValidation } from "./ApiModelSelect";
 import { DirectAPIEditor, DirectEffortSelect, directEffortState } from "./DirectAPIEditor";
-import { ModelPicker, useLauncherModels } from "./ModelBindingPickers";
+import { ModelPicker, useDiscoveredApiModels, useLauncherModels } from "./ModelBindingPickers";
 import { ModelProfiles } from "./ModelProfiles";
 import { OrchestratorPickers } from "./OrchestratorPickers";
 import { isOrchestratorModelId, resolveOrchestratorRoleDefaults, roleDisplayName, validateRoleModelInput } from "../../lib/orchestrator-models";
@@ -325,6 +325,15 @@ function PurposeRow({ purpose: p, providers, sourceName, category, onOpen, onRes
 
 const inputClass = "h-9 w-full rounded-control bg-field px-3 text-[13px] text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)] disabled:opacity-60";
 
+function PurposeApiModelSelect({ manager, provider, ...props }: {
+  manager: string; provider: ModelProvider; value: string; emptyLabel: string; placeholder?: string;
+  disabled: boolean; onChange: (model: string) => void;
+}) {
+  const { models, listing, error, reload } = useDiscoveredApiModels(provider, manager);
+  return <ApiModelSelect {...props} models={models} listing={listing} error={error} onReload={reload}
+    hint={t("settings-modelconfiguration.api_model_hint")} />;
+}
+
 function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, onJump, onClose, onSaved }: {
   manager: string; id: string | null; sourceName: (id?: string) => string | undefined;
   /** The page's catalog, when it loaded: the category a use follows, its name and its binding. */
@@ -444,7 +453,9 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
         })
         : "";
   const blockIncompatibleSave = unavailableHeadlessProvider && !clearingOverride;
-  const listProvider = p?.kind !== "plugin" && chosen?.kind === "launcher" && !unavailableHeadlessProvider && supportsField(p!, "model") ? chosen.id : "";
+  const editableModel = !!p && !directAPI && !unavailableHeadlessProvider && supportsField(p, "model");
+  const apiModelProvider = p?.kind !== "plugin" && chosen?.kind === "api" ? chosen : undefined;
+  const listProvider = editableModel && p.kind !== "plugin" && chosen?.kind === "launcher" ? chosen.id : "";
   const { list: launcherList, reload: reloadList, hasPicker: picker } = useLauncherModels(listProvider, {
     manager,
     machine: p?.machine_id,
@@ -465,6 +476,10 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
   const inheritedModel = following
     ? sameParentProvider ? parent?.effective?.model : undefined
     : sameEffectiveProvider && !p?.override?.model ? p?.effective?.model : undefined;
+  const changeModel = (model: string) => {
+    const nextIsOrch = isOrchestratorModelId(model || (!draft.provider ? inheritedModel : ""));
+    setDraft((d) => ({ ...d, model, ...(nextIsOrch ? { effort: "" } : { orchestrator: undefined }) }));
+  };
   const effortModel = draft.model.trim() || inheritedModel || chosen?.model || p?.effective?.model || "";
   const inheritedEffort = following
     ? sameParentProvider ? parent?.effective?.effort : undefined
@@ -681,7 +696,10 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
         {previewForm && <div data-execution-preview><Pill wrap>{previewForm.label} · {previewForm.backend}</Pill></div>}
         {directAPI && <DirectAPIEditor key={`${manager}:${chosen.id}:${draft.provider}`} manager={manager} purpose={p} provider={chosen} draft={draft}
           disabled={busy} effortAllowed={effortAllowed} onChange={(patch) => setDraft((value) => ({ ...value, ...patch }))} />}
-        {!directAPI && !unavailableHeadlessProvider && supportsField(p, "model") && <div className="block">
+        {editableModel && apiModelProvider && <PurposeApiModelSelect key={apiModelProvider.id} manager={manager} provider={apiModelProvider}
+          value={draft.model} disabled={busy} emptyLabel={inheritsModelFromParent ? modelDefaultLabel : t("settings-modelconfiguration.provider_default")}
+          placeholder={inheritedModel || apiModelProvider.model} onChange={changeModel} />}
+        {editableModel && !apiModelProvider && <div className="block">
           <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("settings-modelconfiguration.specific_model")}</span>
           {p.kind === "plugin" ? <select aria-label={t("settings-modelconfiguration.specific_model")} className={inputClass} value={draft.model} disabled={busy || (!!modelsError && models.length === 0)} onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}>
             <option value="">{t("settings-modelconfiguration.follow_extension_default")}</option>
@@ -716,23 +734,8 @@ function PurposeEditor({ manager, id, sourceName, catalog, onOpen, onProviders, 
           /></Suspense></div> : <>
             <input aria-label={t("settings-modelconfiguration.specific_model")} className={`${inputClass} font-mono`} value={draft.model} disabled={busy}
               placeholder={(!draft.provider && resolvedModelDisplay(resolved)) || (following && inherited.model) || chosen?.model || p.effective?.model || modelDefaultLabel}
-              spellCheck={false} autoComplete="off" onChange={(e) => {
-                const next = e.target.value;
-                const nextIsOrch = isOrchestratorModelId(next || (!draft.provider ? inheritedModel : ""));
-                setDraft((d) => ({
-                  ...d,
-                  model: next,
-                  ...(nextIsOrch ? { effort: "" } : { orchestrator: undefined }),
-                }));
-              }} />
-            <ModelIdValidation value={draft.model} disabled={busy} onFix={(model) => {
-              const nextIsOrch = isOrchestratorModelId(model || (!draft.provider ? inheritedModel : ""));
-              setDraft((d) => ({
-                ...d,
-                model,
-                ...(nextIsOrch ? { effort: "" } : { orchestrator: undefined }),
-              }));
-            }} />
+              spellCheck={false} autoComplete="off" onChange={(e) => changeModel(e.target.value)} />
+            <ModelIdValidation value={draft.model} disabled={busy} onFix={changeModel} />
           </>}
           <span className="mt-1 block text-[11px] text-ink-3">
             {!picker ? t("settings-modelconfiguration.field_hint")
