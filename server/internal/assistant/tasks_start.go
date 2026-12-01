@@ -431,6 +431,7 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 				s.failPlanSupervision(ctx, todo, t, err)
 				continue
 			}
+			todo = s.applyPlanTaskDue(ctx, todo, t, time.Now()) // every supervised task has a deadline (plan_due.go)
 		}
 		if err := s.queuePlanTodo(ctx, t); err != nil {
 			t.Error = err.Error()

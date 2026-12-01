@@ -43,6 +43,7 @@ const (
 	stuckNotStarted = "not_started" // handed out, and no Agent ever came
 	stuckStopped    = "stopped"     // its Agents stopped (or were closed), with nothing to wake them
 	stuckNoProgress = "no_progress" // its Agent is open but nothing moved
+	stuckOverdue    = "overdue"     // open past its deadline (plan_due.go)
 )
 
 // stuckIncident is one stuck stretch of one to-do: what was told, to whom and when.
@@ -238,6 +239,9 @@ func stuckDetail(t Todo, c stuckCase, retries *startAutoRetries) string {
 		return fmt.Sprintf("handed out %d minutes ago and no Agent has started on it", c.minutes)
 	case stuckStopped:
 		return fmt.Sprintf("its Agents stopped %d minutes ago with nothing scheduled to wake them", c.minutes)
+	case stuckOverdue:
+		return fmt.Sprintf("it is %d minutes past its due time and still open; finish or close it, or move its due "+
+			"with todo_update if more time is right", c.minutes)
 	}
 	return fmt.Sprintf("its Agent is open but showed no progress (no reply, tool call or report) for %d minutes", c.minutes)
 }
@@ -278,7 +282,7 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, lists machineSe
 	if lists == nil {
 		lists = machineSessions{}
 	}
-	cfg := s.settings(ctx)
+	cfg, loc := s.settings(ctx), s.location(ctx)
 	tasks := s.todosWhere(ctx, "*", func(t *Todo) bool {
 		return t.Supervision != nil && (t.DoneAt == nil || t.failedStart())
 	})
@@ -314,6 +318,9 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, lists machineSe
 			}
 		}
 		c, ok := stuckOf(t, agents, starting, s.realProgressAt(agents), now)
+		if due, has := t.dueBy(loc); !ok && has {
+			c, ok = overdueStuckOf(t, due, starting, now) // past its deadline and still open (plan_due.go)
+		}
 		if ok {
 			cases = append(cases, found{t: t, c: c, sup: s.effectiveSupervisor(ctx, cfg, t)})
 		}
