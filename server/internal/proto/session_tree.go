@@ -196,6 +196,105 @@ func (n SessionTreeNode) Machines() []string {
 	return out
 }
 
+// SessionProjectionStatus is the closed server-classified live status of a node in a Session tree.
+type SessionProjectionStatus string
+
+const (
+	SessionStatusNeedsYou SessionProjectionStatus = "needs_you"
+	SessionStatusError    SessionProjectionStatus = "error"
+	SessionStatusWorking  SessionProjectionStatus = "working"
+	SessionStatusUnread   SessionProjectionStatus = "unread"
+	SessionStatusIdle     SessionProjectionStatus = "idle"
+	SessionStatusOffline  SessionProjectionStatus = "offline"
+)
+
+// Valid reports whether st is a recognized closed projection status.
+func (st SessionProjectionStatus) Valid() bool {
+	switch st {
+	case SessionStatusNeedsYou, SessionStatusError, SessionStatusWorking,
+		SessionStatusUnread, SessionStatusIdle, SessionStatusOffline:
+		return true
+	}
+	return false
+}
+
+// SessionViewBucket is the closed server-computed section bucket for grouping and filtering sessions.
+type SessionViewBucket string
+
+const (
+	SessionBucketAttention SessionViewBucket = "attention"
+	SessionBucketRunning   SessionViewBucket = "running"
+	SessionBucketIdle      SessionViewBucket = "idle"
+	SessionBucketHistory   SessionViewBucket = "history"
+)
+
+// Valid reports whether b is a recognized view bucket.
+func (b SessionViewBucket) Valid() bool {
+	switch b {
+	case SessionBucketAttention, SessionBucketRunning, SessionBucketIdle, SessionBucketHistory:
+		return true
+	}
+	return false
+}
+
+// SessionTreeProjection holds server-computed live status, sort order, display telemetry,
+// and UI hints for one node in a SessionTreeView so Web, iOS, and Android render identically
+// without deriving status, urgency, depth, or expand rules locally.
+type SessionTreeProjection struct {
+	OwnStatus    SessionProjectionStatus `json:"own_status"`
+	Status       SessionProjectionStatus `json:"status"`
+	Bucket       SessionViewBucket       `json:"bucket"`
+	SortRank     int                     `json:"sort_rank"`
+	SortAt       time.Time               `json:"sort_at,omitzero"`
+	AutoExpand   bool                    `json:"auto_expand,omitempty"`
+	Live         bool                    `json:"live,omitempty"`
+	Persisted    bool                    `json:"persisted,omitempty"`
+	Views        []string                `json:"views,omitempty"`
+	Title        string                  `json:"title,omitempty"`
+	Preview      string                  `json:"preview,omitempty"`
+	Activity     string                  `json:"activity,omitempty"`
+	WorkerName   string                  `json:"worker_name,omitempty"`
+	ProjectLabel string                  `json:"project_label,omitempty"`
+	FullPath     string                  `json:"full_path,omitempty"`
+	Branch       string                  `json:"branch,omitempty"`
+	Agent        string                  `json:"agent,omitempty"`
+	Model        string                  `json:"model,omitempty"`
+	RawModel     string                  `json:"raw_model,omitempty"`
+	ContextPct   *int                    `json:"context_pct,omitempty"`
+	Host         string                  `json:"host,omitempty"`
+	Unread       bool                    `json:"unread,omitempty"`
+	NeedsYou     bool                    `json:"needs_you,omitempty"`
+	HasError     bool                    `json:"has_error,omitempty"`
+}
+
+// SessionTreeListCounts summarizes forest-wide view and pulse counts for GET /api/v1/sessions/tree.
+type SessionTreeListCounts struct {
+	Total     int `json:"total"`
+	Active    int `json:"active"`
+	Running   int `json:"running"`
+	Attention int `json:"attention"`
+	NeedsYou  int `json:"needs_you"`
+	Unread    int `json:"unread"`
+	Trees     int `json:"trees"`
+	History   int `json:"history"`
+}
+
+// SessionTreeQuery holds the wire query parameters for GET /api/v1/sessions/tree.
+type SessionTreeQuery struct {
+	Scope          string `json:"scope,omitempty"`
+	View           string `json:"view,omitempty"`
+	Machine        string `json:"machine,omitempty"`
+	Query          string `json:"q,omitempty"`
+	HasDirectories bool   `json:"has_directories,omitempty"`
+	Limit          int    `json:"limit,omitempty"`
+}
+
+// SessionTreeListResponse is the wire response for GET /api/v1/sessions/tree.
+type SessionTreeListResponse struct {
+	Trees  []SessionTreeView     `json:"trees"`
+	Counts SessionTreeListCounts `json:"counts"`
+}
+
 // SessionTreeRollup aggregates counts across a node and all of its descendants.
 type SessionTreeRollup struct {
 	Total             int `json:"total"`
@@ -206,6 +305,12 @@ type SessionTreeRollup struct {
 	Completed         int `json:"completed,omitempty"`
 	Failed            int `json:"failed,omitempty"`
 	Canceled          int `json:"canceled,omitempty"`
+	Working           int `json:"working,omitempty"`
+	Unread            int `json:"unread,omitempty"`
+	Error             int `json:"error,omitempty"`
+	Idle              int `json:"idle,omitempty"`
+	Offline           int `json:"offline,omitempty"`
+	Attention         int `json:"attention,omitempty"`
 	IsolatedWorktrees int `json:"isolated_worktrees,omitempty"`
 	DirtyWorktrees    int `json:"dirty_worktrees,omitempty"`
 	MaxDepth          int `json:"max_depth,omitempty"`
@@ -215,9 +320,10 @@ type SessionTreeRollup struct {
 
 // SessionTreeView is the recursive arbitrary-depth tree projection returned by the API.
 type SessionTreeView struct {
-	Node     SessionTreeNode   `json:"node"`
-	Rollup   SessionTreeRollup `json:"rollup"`
-	Children []SessionTreeView `json:"children,omitempty"`
+	Node       SessionTreeNode        `json:"node"`
+	Rollup     SessionTreeRollup      `json:"rollup"`
+	Projection *SessionTreeProjection `json:"projection,omitempty"`
+	Children   []SessionTreeView      `json:"children,omitempty"`
 }
 
 // SessionTreeRootRequest registers a root Session node with initial workspace, optional directory group, and policy budgets.

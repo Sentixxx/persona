@@ -15,13 +15,12 @@ import {
 } from "./contracts";
 import { sessionTree } from "./module";
 import {
-  cleanSingleLine,
-  compactModelName,
-  filterEnrichedSessions,
-  groupEnrichedSessions,
-  mergeAndEnrichRootSessions,
+  collectPersistedKeys,
+  countsFromProjectedTrees,
+  filterProjectedTrees,
+  groupProjectedTrees,
+  projectionOf,
 } from "./session-list-helpers";
-import type { Session } from "../../lib/types";
 
 const SAMPLE_TREE: SessionTreeView = {
   node: {
@@ -188,123 +187,198 @@ describe("session-tree module", () => {
     ).toBe("custom");
   });
 
-  it("enriches live sessions, folds side children, sorts by urgency and groups cleanly", () => {
-    expect(cleanSingleLine("**Hello** [world](https://example.com) `code`")).toBe("Hello world code");
-    expect(compactModelName("group/auto-claude-opus-5-5")).toBe("claude-opus-5-5");
-    expect(compactModelName("codex/gpt-6.2-astra")).toBe("gpt-6.2-astra");
-
-    const live: Session[] = [
+  it("renders server-projected trees thinly without local classification, sorting, or tree rebuilding", () => {
+    const projected: SessionTreeView[] = [
       {
-        machine_id: "devbox",
-        session_id: "old-offline",
-        title: "Old offline codex log",
-        cwd: "/data00/home/dev/repo-old",
-        status: "offline",
-        state: "offline",
-        agent: "codex",
-        model: "codex/gpt-6.2-astra",
-        updated_at: "2026-11-28T10:00:00Z",
-        last_text: "Finished old investigation",
+        node: {
+          machine_id: "local",
+          session_id: "unread-1",
+          root_machine_id: "local",
+          root_session_id: "unread-1",
+          depth: 0,
+          kind: "session",
+          title: "Needs review reply",
+          state: "active",
+          workspace: { mode: "shared_ro", path: "/repo/wksp", auto_commit: false },
+          policy: { max_depth: 0, max_active_children: 0, max_tree_active: 0, allow_write: true, allow_outbound: false },
+        },
+        rollup: { total: 1, unread: 1, attention: 1 },
+        projection: {
+          own_status: "unread",
+          status: "unread",
+          bucket: "attention",
+          sort_rank: 3,
+          sort_at: "2026-12-01T07:20:00Z",
+          live: true,
+          views: ["active", "attention", "all"],
+          title: "Needs review reply",
+          preview: "Done: ready for your confirmation",
+          project_label: "wksp",
+          agent: "agy",
+          model: "gemini-4-neon-high",
+          unread: true,
+        },
       },
       {
-        machine_id: "devbox",
-        session_id: "parent-idle",
-        title: "Parent Lead Session",
-        cwd: "/data00/home/dev/aiden-kit",
-        space_name: "aiden-kit",
-        branch: "main",
-        status: "idle",
-        state: "idle",
-        agent: "claude",
-        model: "group/auto-claude-opus-5-5",
-        context_tokens: 160000,
-        context_window: 200000,
-        updated_at: "2026-12-01T06:00:00Z",
+        node: {
+          machine_id: "devbox",
+          session_id: "parent-idle",
+          root_machine_id: "devbox",
+          root_session_id: "parent-idle",
+          depth: 0,
+          kind: "session",
+          title: "Parent Lead Session",
+          state: "active",
+          workspace: { mode: "shared_ro", path: "/repo/aiden-kit", branch: "main", auto_commit: false },
+          policy: { max_depth: 0, max_active_children: 0, max_tree_active: 0, allow_write: true, allow_outbound: false },
+        },
+        rollup: { total: 3, working: 1, idle: 2, max_depth: 2 },
+        projection: {
+          own_status: "idle",
+          status: "working",
+          bucket: "running",
+          sort_rank: 2,
+          sort_at: "2026-12-01T07:30:00Z",
+          auto_expand: true,
+          live: true,
+          persisted: true,
+          views: ["active", "trees", "all"],
+          title: "Parent Lead Session",
+          project_label: "aiden-kit",
+          branch: "main",
+          agent: "claude",
+          model: "claude-opus-5-5",
+          context_pct: 80,
+        },
+        children: [
+          {
+            node: {
+              machine_id: "devbox",
+              session_id: "child-working",
+              parent_machine_id: "devbox",
+              parent_session_id: "parent-idle",
+              root_machine_id: "devbox",
+              root_session_id: "parent-idle",
+              depth: 1,
+              kind: "session",
+              title: "Worker side session",
+              state: "active",
+              workspace: { mode: "shared_ro", path: "/repo/aiden-kit", auto_commit: false },
+              policy: { max_depth: 0, max_active_children: 0, max_tree_active: 0, allow_write: true, allow_outbound: false },
+            },
+            rollup: { total: 2, working: 1, idle: 1, max_depth: 2 },
+            projection: {
+              own_status: "working",
+              status: "working",
+              bucket: "running",
+              sort_rank: 2,
+              sort_at: "2026-12-01T07:30:00Z",
+              live: true,
+              views: ["active", "trees", "all"],
+              title: "Worker side session",
+              worker_name: "build-gw-config",
+              activity: "Searching files",
+              project_label: "aiden-kit",
+              agent: "claude",
+              host: "herdr-core",
+            },
+            children: [
+              {
+                node: {
+                  machine_id: "devbox",
+                  session_id: "grandchild-review",
+                  parent_machine_id: "devbox",
+                  parent_session_id: "child-working",
+                  root_machine_id: "devbox",
+                  root_session_id: "parent-idle",
+                  depth: 2,
+                  kind: "session",
+                  title: "Review gateway config",
+                  state: "active",
+                  workspace: { mode: "shared_ro", path: "/repo/aiden-kit", auto_commit: false },
+                  policy: { max_depth: 0, max_active_children: 0, max_tree_active: 0, allow_write: true, allow_outbound: false },
+                },
+                rollup: { total: 1, idle: 1, max_depth: 2 },
+                projection: {
+                  own_status: "idle",
+                  status: "idle",
+                  bucket: "idle",
+                  sort_rank: 4,
+                  sort_at: "2026-12-01T07:25:00Z",
+                  live: true,
+                  views: ["active", "all"],
+                  title: "Review gateway config",
+                  worker_name: "review-gwconfig",
+                  project_label: "aiden-kit",
+                  agent: "codex",
+                  host: "herdr-core",
+                },
+              },
+            ],
+          },
+        ],
       },
       {
-        machine_id: "devbox",
-        session_id: "child-working",
-        title: "Worker side session",
-        agent_name: "build-gw-config",
-        host: "herdr-core",
-        cwd: "/data00/home/dev/aiden-kit",
-        space_name: "aiden-kit",
-        status: "working",
-        state: "working",
-        activity: "Searching files",
-        agent: "claude",
-        parent_agent_id: "parent-idle",
-        folded_under: "parent-idle",
-        updated_at: "2026-12-01T07:30:00Z",
-      },
-      {
-        machine_id: "devbox",
-        session_id: "grandchild-review",
-        title: "Review gateway config",
-        agent_name: "review-gwconfig",
-        host: "herdr-core",
-        cwd: "/data00/home/dev/aiden-kit",
-        space_name: "aiden-kit",
-        status: "idle",
-        state: "idle",
-        agent: "codex",
-        // Mirrors live herdr-core: parent_agent_id is direct L1 worker, while folded_under is flattened to L0 root.
-        parent_agent_id: "child-working",
-        folded_under: "parent-idle",
-        updated_at: "2026-12-01T07:25:00Z",
-      },
-      {
-        machine_id: "local",
-        session_id: "unread-1",
-        title: "Needs review reply",
-        cwd: "/data00/home/dev/wksp",
-        space_name: "wksp",
-        status: "unread",
-        state: "unread",
-        agent: "agy",
-        model: "gemini-4-neon-high",
-        updated_at: "2026-12-01T07:20:00Z",
-        last_text: "**Done**: ready for your confirmation",
+        node: {
+          machine_id: "devbox",
+          session_id: "old-offline",
+          root_machine_id: "devbox",
+          root_session_id: "old-offline",
+          depth: 0,
+          kind: "session",
+          title: "Old offline codex log",
+          state: "completed",
+          workspace: { mode: "shared_ro", path: "/repo/old", auto_commit: false },
+          policy: { max_depth: 0, max_active_children: 0, max_tree_active: 0, allow_write: true, allow_outbound: false },
+        },
+        rollup: { total: 1, offline: 1 },
+        projection: {
+          own_status: "offline",
+          status: "offline",
+          bucket: "history",
+          sort_rank: 5,
+          sort_at: "2026-11-28T10:00:00Z",
+          live: false,
+          views: ["all"],
+          title: "Old offline codex log",
+          preview: "Finished old investigation",
+          project_label: "old",
+          agent: "codex",
+          model: "gpt-6.2-astra",
+        },
       },
     ];
 
-    const { roots, allMergedTrees } = mergeAndEnrichRootSessions([], live);
-    // child-working & grandchild-review nested under parent-idle => 3 root rows total
-    expect(roots.map((r) => r.tree.node.session_id)).toEqual(["parent-idle", "unread-1", "old-offline"]);
-    const parent = roots[0];
-    expect(parent.children).toHaveLength(1);
-    expect(parent.children[0].tree.node.session_id).toBe("child-working");
-    expect(parent.children[0].workerName).toBe("build-gw-config");
-    expect(parent.children[0].children).toHaveLength(1);
-    expect(parent.children[0].children[0].tree.node.session_id).toBe("grandchild-review");
-    expect(parent.children[0].children[0].workerName).toBe("review-gwconfig");
-    expect(parent.descendantCount).toBe(2);
-    expect(parent.bucket).toBe("running"); // bubbled up from active herdr worker
-    expect(parent.contextPct).toBe(80);
-    expect(parent.shortModel).toBe("claude-opus-5-5");
-
-    // True 3-level SessionTreeView is navigable via resolveRoutePath (Kanban + breadcrumbs!)
-    const navGrandchild = resolveRoutePath(allMergedTrees, ["devbox", "grandchild-review"]);
+    // True 3-level server-projected SessionTreeView is navigable via resolveRoutePath (Kanban + breadcrumbs).
+    const navGrandchild = resolveRoutePath(projected, ["devbox", "grandchild-review"]);
     expect(navGrandchild?.ancestors.map((a) => a.session_id)).toEqual([
       "parent-idle",
       "child-working",
       "grandchild-review",
     ]);
     expect(navGrandchild?.view.node.depth).toBe(2);
+    expect(projectionOf(projected[1]).auto_expand).toBe(true);
+    expect(collectPersistedKeys(projected)).toEqual(new Set(["devbox/parent-idle"]));
 
-    const unread = roots[1];
-    expect(unread.bucket).toBe("attention");
-    expect(unread.unread).toBe(true);
-    expect(unread.preview).toBe("Done: ready for your confirmation");
+    expect(countsFromProjectedTrees(projected, "all")).toEqual({
+      total: 3,
+      active: 2,
+      running: 1,
+      attention: 1,
+      needs_you: 0,
+      unread: 1,
+      trees: 1,
+      history: 1,
+    });
 
-    const statusSections = groupEnrichedSessions(roots, "status", "active", false, (id) => id);
+    const statusSections = groupProjectedTrees(projected, "status", "active", false, (id) => id);
     expect(statusSections.map((s) => s.id)).toEqual(["status:attention", "status:running", "status:history"]);
     expect(statusSections[2].defaultCollapsed).toBe(true);
 
-    const searchFiltered = filterEnrichedSessions(roots, { view: "active", machine: "all", query: "review-gwconfig" });
-    expect(searchFiltered.map((r) => r.tree.node.session_id)).toEqual(["parent-idle"]);
+    const searchFiltered = filterProjectedTrees(projected, { view: "active", machine: "all", query: "review-gwconfig" });
+    expect(searchFiltered.map((r) => r.node.session_id)).toEqual(["parent-idle"]);
 
-    const projectSections = groupEnrichedSessions(roots, "project", "active", false, (id) => id);
-    expect(projectSections.map((s) => s.label)).toEqual(["aiden-kit", "wksp", "历史与离线"]);
+    const projectSections = groupProjectedTrees(projected, "project", "active", false, (id) => id);
+    expect(projectSections.map((s) => s.label)).toEqual(["wksp", "aiden-kit", "历史与离线"]);
   });
 });

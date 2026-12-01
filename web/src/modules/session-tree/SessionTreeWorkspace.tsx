@@ -2,21 +2,19 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { type ModulePageProps } from "../../core/module-host";
 import { exactTime, relativeTime } from "../../lib/relative-time";
 import { navigate } from "../../lib/router";
-import { refreshTodos, useStore } from "../../lib/store";
+import { onHubEvent, refreshTodos, useStore } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
-import type { Session, StatusMarkState } from "../../lib/types";
+import type { StatusMarkState } from "../../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ChatView } from "../../views/chat/ChatView";
 import { SessionConfigTab } from "./SessionConfigTab";
 import {
-  cleanSingleLine,
-  compactModelName,
-  extractWorkerName,
-  filterEnrichedSessions,
-  groupEnrichedSessions,
-  mergeAndEnrichRootSessions,
-  type EnrichedSessionItem,
+  collectPersistedKeys,
+  countsFromProjectedTrees,
+  filterProjectedTrees,
+  groupProjectedTrees,
+  projectionOf,
   type SessionGroupBy,
   type SessionViewFilter,
 } from "./session-list-helpers";
@@ -40,6 +38,7 @@ import {
   type SessionDirectory,
   type SessionTreeCancelResult,
   type SessionTreeConfigRequest,
+  type SessionTreeListCounts,
   type SessionTreeNode,
   type SessionTreeNodeKind,
   type SessionTreeReparentRequest,
@@ -91,15 +90,15 @@ type NodeTabId = "board" | "chat" | "config";
 
 interface SessionCardProps {
   view: SessionTreeView;
-  live?: Session;
   directories?: readonly SessionDirectory[];
   todo?: Todo | null;
   onDrillDown: (view: SessionTreeView, preferTab?: NodeTabId) => void;
   onMoveState: (node: SessionTreeNode, state: SessionTreeState, dirty?: boolean, summary?: string) => void;
 }
 
-function SessionStatusDot({ item }: { item: EnrichedSessionItem }) {
-  if (item.bucket === "running") {
+function SessionStatusDot({ view }: { view: SessionTreeView }) {
+  const p = projectionOf(view);
+  if (p.bucket === "running") {
     return (
       <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center" title="运行中">
         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green opacity-40" />
@@ -107,25 +106,25 @@ function SessionStatusDot({ item }: { item: EnrichedSessionItem }) {
       </span>
     );
   }
-  if (item.hasError) {
+  if (p.status === "error" || p.has_error) {
     return <span className="h-2 w-2 shrink-0 rounded-full bg-red" title="执行出错" />;
   }
-  if (item.bucket === "attention") {
+  if (p.bucket === "attention") {
     return (
       <span
-        className={cx("h-2 w-2 shrink-0 rounded-full", item.unread && !item.tree.rollup.in_review ? "bg-accent" : "bg-orange")}
-        title={item.unread ? "有未读回复" : "待处理 / 待审查"}
+        className={cx("h-2 w-2 shrink-0 rounded-full", p.status === "unread" && !view.rollup.in_review ? "bg-accent" : "bg-orange")}
+        title={p.status === "unread" ? "有未读回复" : "待处理 / 待审查"}
       />
     );
   }
-  if (item.bucket === "idle") {
+  if (p.bucket === "idle") {
     return <span className="h-2 w-2 shrink-0 rounded-full bg-ink-3/60" title="在线空闲" />;
   }
   return <span className="h-2 w-2 shrink-0 rounded-full border border-ink-3/50 bg-transparent" title="历史 / 离线" />;
 }
 
 interface DenseSessionRowProps {
-  item: EnrichedSessionItem;
+  view: SessionTreeView;
   depth?: number;
   expanded?: boolean;
   todo?: Todo | null;
@@ -135,7 +134,7 @@ interface DenseSessionRowProps {
 }
 
 function DenseSessionRow({
-  item,
+  view,
   depth = 0,
   expanded = false,
   todo,
@@ -143,14 +142,21 @@ function DenseSessionRow({
   onToggleExpand,
   onDrillDown,
 }: DenseSessionRowProps) {
-  const n = item.tree.node;
+  const n = view.node;
+  const p = projectionOf(view);
   const dirCount = n.directories?.length ?? 0;
   const dirMachineCount = dirCount > 0 ? nodeMachines(n).length : 0;
-  const reviewCount = item.tree.rollup.in_review ?? 0;
-  const dirtyCount = item.tree.rollup.dirty_worktrees ?? 0;
-  const relTime = relativeTime(item.updatedISO);
-  const absTime = exactTime(item.updatedISO);
-  const hasChildren = item.children.length > 0;
+  const reviewCount = view.rollup.in_review ?? 0;
+  const dirtyCount = view.rollup.dirty_worktrees ?? 0;
+  const sortISO = p.sort_at || n.updated_at;
+  const relTime = relativeTime(sortISO);
+  const absTime = exactTime(sortISO);
+  const childCount = view.children?.length ?? 0;
+  const descendantCount = Math.max(0, (view.rollup.total ?? 1) - 1);
+  const hasChildren = childCount > 0;
+  const isOffline = !p.live;
+  const isHerdr = p.host === "herdr-core" || p.host === "herdr";
+  const title = p.title || n.title || n.session_id;
   const nested = depth > 0;
   const padLeft = depth === 0 ? undefined : { paddingLeft: `${12 + Math.min(depth, 4) * 20}px` };
 
@@ -159,17 +165,17 @@ function DenseSessionRow({
       role="button"
       tabIndex={0}
       style={padLeft}
-      onClick={() => onDrillDown(item.tree)}
+      onClick={() => onDrillDown(view)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          onDrillDown(item.tree);
+          onDrillDown(view);
         }
       }}
       className={cx(
         "group flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors hover:bg-field/70",
         nested && "bg-field/35",
-        item.isOffline && !nested && "opacity-85 hover:opacity-100",
+        isOffline && !nested && "opacity-85 hover:opacity-100",
       )}
     >
       {/* Status indicator + optional nested branch marker */}
@@ -177,51 +183,51 @@ function DenseSessionRow({
         {nested ? (
           <Icon name="cornerDownRight" size={12} className="text-ink-3" />
         ) : null}
-        <SessionStatusDot item={item} />
+        <SessionStatusDot view={view} />
       </div>
 
       {/* Main readable identity & single-line preview */}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
-          {item.workerName && (
+          {p.worker_name && (
             <span
               className="shrink-0 rounded border border-line bg-field px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-2"
-              title={item.isHerdr ? `herdr 派发子会话：${item.workerName}` : item.workerName}
+              title={isHerdr ? `herdr 派发子会话：${p.worker_name}` : p.worker_name}
             >
-              {item.workerName}
+              {p.worker_name}
             </span>
           )}
           <span
             className={cx(
               "truncate text-[13px] leading-snug",
-              item.isOffline ? "font-normal text-ink-2" : "font-medium text-ink",
+              isOffline ? "font-normal text-ink-2" : "font-medium text-ink",
             )}
-            title={item.title}
+            title={title}
           >
-            {item.title}
+            {title}
           </span>
 
-          {item.activity && (
+          {p.activity && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded bg-green/10 px-1.5 py-0.5 text-[10.5px] font-medium text-green">
               <Icon name="bolt" size={10} />
-              <span className="max-w-[120px] truncate">{item.activity}</span>
+              <span className="max-w-[120px] truncate">{p.activity}</span>
             </span>
           )}
 
-          {item.hasError && (
+          {p.has_error && (
             <span className="shrink-0 rounded bg-red/10 px-1.5 py-0.5 text-[10px] font-medium text-red">出错</span>
           )}
-          {!item.hasError && (n.state === "in_review" || reviewCount > 0) && (
+          {!p.has_error && (n.state === "in_review" || reviewCount > 0) && (
             <span className="shrink-0 rounded bg-orange/12 px-1.5 py-0.5 text-[10px] font-medium text-orange">
               {reviewCount > 1 ? `${reviewCount} 待审查` : "待审查"}
             </span>
           )}
-          {!item.hasError && n.state !== "in_review" && reviewCount === 0 && item.unread && (
+          {!p.has_error && n.state !== "in_review" && reviewCount === 0 && p.unread && (
             <span className="shrink-0 rounded bg-accent/12 px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">
               未读
             </span>
           )}
-          {!item.hasError && !item.unread && n.state === "needs_you" && (
+          {!p.has_error && !p.unread && p.needs_you && (
             <span className="shrink-0 rounded bg-orange/12 px-1.5 py-0.5 text-[10px] font-medium text-orange">
               等你处理
             </span>
@@ -248,16 +254,16 @@ function DenseSessionRow({
             >
               <Icon name={expanded ? "chevron" : "chevronRight"} size={10} />
               <span>
-                {item.childCount} 子会话
-                {item.descendantCount > item.childCount ? ` · 共 ${item.descendantCount}` : ""}
+                {childCount} 子会话
+                {descendantCount > childCount ? ` · 共 ${descendantCount}` : ""}
               </span>
             </button>
           ) : hasChildren ? (
             <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-field px-1.5 py-0.5 text-[10px] text-ink-2">
               <Icon name="layers" size={10} />
               <span>
-                {item.childCount}
-                {item.descendantCount > item.childCount ? `/${item.descendantCount}` : ""}
+                {childCount}
+                {descendantCount > childCount ? `/${descendantCount}` : ""}
               </span>
             </span>
           ) : null}
@@ -267,7 +273,7 @@ function DenseSessionRow({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onDrillDown(item.tree, "config");
+                onDrillDown(view, "config");
               }}
               className="hidden shrink-0 items-center gap-0.5 rounded border border-line bg-field px-1.5 py-0.5 text-[10px] text-ink-2 hover:border-accent hover:text-ink sm:inline-flex"
               title="配置跨机器目录组"
@@ -295,11 +301,11 @@ function DenseSessionRow({
           )}
         </div>
 
-        {/* Second line: latest readable message / error / summary (or path fallback) */}
-        {(item.preview || item.fullPath) && (
+        {/* Second line: server-projected preview (or full path fallback) */}
+        {(p.preview || p.full_path) && (
           <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[11.5px] leading-snug text-ink-3">
-            <span className={cx("truncate", item.hasError && "text-red/85")}>
-              {item.preview || item.fullPath}
+            <span className={cx("truncate", p.has_error && "text-red/85")}>
+              {p.preview || p.full_path}
             </span>
           </div>
         )}
@@ -308,19 +314,19 @@ function DenseSessionRow({
       {/* Column: Project / Branch */}
       <div
         className="hidden w-[168px] shrink-0 items-center gap-1.5 overflow-hidden md:flex"
-        title={item.fullPath || item.projectLabel || undefined}
+        title={p.full_path || p.project_label || undefined}
       >
-        {item.projectLabel ? (
+        {p.project_label ? (
           <span className="max-w-[96px] truncate rounded bg-field px-1.5 py-0.5 text-[11px] text-ink-2">
-            {item.projectLabel}
+            {p.project_label}
           </span>
         ) : (
           <span className="text-[11px] text-ink-3/50">-</span>
         )}
-        {item.branch && (
+        {p.branch && (
           <span className="inline-flex min-w-0 items-center gap-0.5 truncate font-mono text-[10.5px] text-ink-3">
             <Icon name="branch" size={10} className="shrink-0" />
-            <span className="truncate">{item.branch}</span>
+            <span className="truncate">{p.branch}</span>
           </span>
         )}
       </div>
@@ -328,24 +334,24 @@ function DenseSessionRow({
       {/* Column: Agent + Model + Context % */}
       <div
         className="hidden w-[184px] shrink-0 items-center justify-end gap-1.5 overflow-hidden lg:flex"
-        title={[item.agentLabel, item.live?.model || item.shortModel, item.contextPct !== null ? `上下文 ${item.contextPct}%` : ""].filter(Boolean).join(" · ") || undefined}
+        title={[p.agent, p.raw_model || p.model, p.context_pct !== undefined ? `上下文 ${p.context_pct}%` : ""].filter(Boolean).join(" · ") || undefined}
       >
-        {item.agentLabel && (
+        {p.agent && (
           <span className="shrink-0 rounded bg-field px-1.5 py-0.5 font-mono text-[10.5px] text-ink-2">
-            {item.agentLabel}
+            {p.agent}
           </span>
         )}
-        {item.shortModel && (
-          <span className="truncate font-mono text-[10.5px] text-ink-3">{item.shortModel}</span>
+        {p.model && (
+          <span className="truncate font-mono text-[10.5px] text-ink-3">{p.model}</span>
         )}
-        {item.contextPct !== null && item.contextPct >= 50 && (
+        {p.context_pct !== undefined && p.context_pct >= 50 && (
           <span
             className={cx(
               "shrink-0 rounded px-1 py-0.5 font-mono text-[10px] tabular-nums",
-              item.contextPct >= 80 ? "bg-orange/12 text-orange" : "bg-field text-ink-3",
+              p.context_pct >= 80 ? "bg-orange/12 text-orange" : "bg-field text-ink-3",
             )}
           >
-            {item.contextPct}%
+            {p.context_pct}%
           </span>
         )}
       </div>
@@ -371,24 +377,22 @@ function DenseSessionRow({
         className="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100"
         onClick={(e) => e.stopPropagation()}
       >
-        <IconButton icon="folder" size={14} label="目录与配置" onClick={() => onDrillDown(item.tree, "config")} />
-        <IconButton icon="chat" size={14} label="进入对话" onClick={() => onDrillDown(item.tree, "chat")} />
+        <IconButton icon="folder" size={14} label="目录与配置" onClick={() => onDrillDown(view, "config")} />
+        <IconButton icon="chat" size={14} label="进入对话" onClick={() => onDrillDown(view, "chat")} />
       </div>
     </div>
   );
 }
 
-function SessionCard({ view, live, directories, todo, onDrillDown, onMoveState }: SessionCardProps) {
+function SessionCard({ view, directories, todo, onDrillDown, onMoveState }: SessionCardProps) {
   const n = view.node;
+  const p = projectionOf(view);
   const childCount = view.children?.length ?? 0;
   const descendantCount = Math.max(0, (view.rollup.total ?? 1) - 1);
   const col = columnForState(n.state);
   const workLoc = directories && directories.length > 0 ? describeWorkLocation(n, directories) : null;
   const ownDirCount = n.directories?.length ?? 0;
-  const preview = cleanSingleLine(live?.asks || live?.last_text || n.artifact_summary || n.description, 120);
-  const modelTag = compactModelName(live?.model || live?.requested_model);
-  const workerTag = extractWorkerName(live);
-  const relTime = relativeTime(live?.updated_at || n.updated_at);
+  const relTime = relativeTime(p.sort_at || n.updated_at);
 
   return (
     <div
@@ -406,9 +410,9 @@ function SessionCard({ view, live, directories, todo, onDrillDown, onMoveState }
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           <StatePill state={toStatusMark(n.state)} waiting={n.state === "waiting"} dot={n.state === "active" || n.state === "needs_you"} />
-          {workerTag && (
+          {p.worker_name && (
             <span className="rounded border border-line bg-field px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-2">
-              {workerTag}
+              {p.worker_name}
             </span>
           )}
           {n.kind !== "session" && (
@@ -416,8 +420,8 @@ function SessionCard({ view, live, directories, todo, onDrillDown, onMoveState }
               {KIND_LABELS[n.kind]}
             </span>
           )}
-          {live?.activity && (
-            <span className="rounded bg-green/10 px-1.5 py-0.5 text-[10px] text-green">{live.activity}</span>
+          {p.activity && (
+            <span className="rounded bg-green/10 px-1.5 py-0.5 text-[10px] text-green">{p.activity}</span>
           )}
           {n.todo_id && (
             <button
@@ -440,9 +444,9 @@ function SessionCard({ view, live, directories, todo, onDrillDown, onMoveState }
         </div>
       </div>
 
-      <div className="mt-1.5 text-[13px] font-medium leading-snug text-ink">{n.title || n.session_id}</div>
+      <div className="mt-1.5 text-[13px] font-medium leading-snug text-ink">{p.title || n.title || n.session_id}</div>
 
-      {preview && <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-ink-3">{preview}</p>}
+      {p.preview && <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-ink-3">{p.preview}</p>}
 
       <div className="mt-2 flex flex-wrap items-center gap-1 text-[10.5px] text-ink-3">
         <span className="rounded bg-field px-1.5 py-0.5 font-mono">
@@ -461,8 +465,8 @@ function SessionCard({ view, live, directories, todo, onDrillDown, onMoveState }
             目录:{ownDirCount}
           </span>
         )}
-        {live?.agent && <span className="rounded bg-field px-1.5 py-0.5 font-mono text-ink-2">{live.agent}</span>}
-        {modelTag && <span className="max-w-[110px] truncate font-mono">{modelTag}</span>}
+        {p.agent && <span className="rounded bg-field px-1.5 py-0.5 font-mono text-ink-2">{p.agent}</span>}
+        {p.model && <span className="max-w-[110px] truncate font-mono">{p.model}</span>}
         {n.workspace.dirty && <span className="rounded bg-field px-1.5 py-0.5 text-orange">未提交</span>}
         {!n.policy.allow_write && <span className="rounded bg-field px-1.5 py-0.5">只读</span>}
         <span className="ml-auto">
@@ -515,8 +519,6 @@ export function SessionTreeWorkspace({
   const assistantState = useStore((s) => s.assistant);
   const machines = useStore((s) => s.machines);
   const todos = useStore((s) => s.todos);
-  const sessionsByMachine = useStore((s) => s.sessions);
-  const sessionSummaries = useStore((s) => s.sessionSummaries);
 
   const todoById = useMemo(() => new Map(todos.map((td) => [td.id, td])), [todos]);
   const openTodos = useMemo(() => todos.filter((td) => !td.done_at), [todos]);
@@ -527,6 +529,7 @@ export function SessionTreeWorkspace({
   );
 
   const [trees, setTrees] = useState<SessionTreeView[]>([]);
+  const [serverCounts, setServerCounts] = useState<SessionTreeListCounts | undefined>(undefined);
   const [pools, setPools] = useState<ExecutionPoolSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -566,51 +569,53 @@ export function SessionTreeWorkspace({
 
   const [lastCancel, setLastCancel] = useState<SessionTreeCancelResult | null>(null);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const refresh = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
-      const [list, poolList] = await Promise.all([
-        adapter.listTrees(),
+      const [treeResp, poolList] = await Promise.all([
+        adapter.listProjectedTrees
+          ? adapter.listProjectedTrees({ scope: "all", limit: 500 })
+          : adapter.listTrees().then((list) => ({ trees: list, counts: undefined })),
         adapter.listPools ? adapter.listPools() : Promise.resolve([]),
       ]);
-      setTrees(list);
+      setTrees(treeResp.trees);
+      setServerCounts(treeResp.counts);
       setPools(poolList);
-      return list;
+      return treeResp.trees;
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!silent) setError(err instanceof Error ? err.message : String(err));
       return null;
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [adapter]);
 
   useEffect(() => {
-    void refresh();
+    void refresh(false);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void refresh(true), 450);
+    };
+    const offs = [
+      onHubEvent("sessions_list", schedule),
+      onHubEvent("sessions", schedule),
+      onHubEvent("sessions_delta", schedule),
+      onHubEvent("hello", schedule),
+    ];
+    return () => {
+      if (timer) clearTimeout(timer);
+      for (const off of offs) off();
+    };
   }, [refresh]);
 
-  // Merge persisted hierarchical trees with live Hub standalone sessions, enriching every
-  // entry with live telemetry (last_text, activity, agent/model, branch, updated_at) and
-  // folding side/worker children under their parent.
-  const persistedKeys = useMemo(() => {
-    const set = new Set<string>();
-    for (const t of trees) {
-      for (const n of flattenTree(t)) set.add(nodeKey(n));
-    }
-    return set;
-  }, [trees]);
-
-  const {
-    roots: enrichedRoots,
-    liveByKey,
-    allMergedTrees: allTrees,
-  } = useMemo(() => {
-    const liveList: Session[] = [
-      ...Object.values(sessionsByMachine).flat(),
-      ...sessionSummaries,
-    ];
-    return mergeAndEnrichRootSessions(trees, liveList);
-  }, [trees, sessionsByMachine, sessionSummaries]);
+  // All classification, urgency sorting, multi-level herdr/subagent hierarchy, rollups,
+  // and auto-expand flags are computed by the Go server and carried in `trees`.
+  const allTrees = trees;
+  const persistedKeys = useMemo(() => collectPersistedKeys(allTrees), [allTrees]);
 
   const machineNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -625,49 +630,33 @@ export function SessionTreeWorkspace({
 
   const machineOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const item of enrichedRoots) {
-      const mid = item.tree.node.machine_id;
+    for (const tv of allTrees) {
+      const mid = tv.node.machine_id;
       counts.set(mid, (counts.get(mid) ?? 0) + 1);
     }
     return [...counts.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([id, count]) => ({ id, name: machineLabel(id), count }));
-  }, [enrichedRoots, machineLabel]);
+  }, [allTrees, machineLabel]);
 
-  const rootCounts = useMemo(() => {
-    let active = 0;
-    let attention = 0;
-    let running = 0;
-    let treesCount = 0;
-    for (const item of enrichedRoots) {
-      if (machineFilter !== "all" && item.tree.node.machine_id !== machineFilter) continue;
-      if (item.bucket !== "history") active++;
-      if (item.bucket === "attention") attention++;
-      if (item.bucket === "running") running++;
-      if ((item.tree.node.directories?.length ?? 0) > 0 || item.childCount > 0 || item.persisted) treesCount++;
-    }
-    return {
-      total: enrichedRoots.filter((it) => machineFilter === "all" || it.tree.node.machine_id === machineFilter).length,
-      active,
-      attention,
-      running,
-      trees: treesCount,
-    };
-  }, [enrichedRoots, machineFilter]);
+  const rootCounts = useMemo(
+    () => countsFromProjectedTrees(allTrees, machineFilter, serverCounts),
+    [allTrees, machineFilter, serverCounts],
+  );
 
   const filteredRootItems = useMemo(
     () =>
-      filterEnrichedSessions(enrichedRoots, {
+      filterProjectedTrees(allTrees, {
         view: viewFilter,
         machine: machineFilter,
         query: searchQuery,
       }),
-    [enrichedRoots, viewFilter, machineFilter, searchQuery],
+    [allTrees, viewFilter, machineFilter, searchQuery],
   );
 
   const rootSections = useMemo(
     () =>
-      groupEnrichedSessions(
+      groupProjectedTrees(
         filteredRootItems,
         groupBy,
         viewFilter,
@@ -749,30 +738,33 @@ export function SessionTreeWorkspace({
     goTreeRoute(currentView ? [...canonicalPath, seg] : [seg]);
   };
 
-  const renderEnrichedBranch = (item: EnrichedSessionItem, depth = 0): ReactNode => {
-    const isExpanded = Boolean(expandedParents[item.key]);
+  const renderProjectedBranch = (tv: SessionTreeView, depth = 0): ReactNode => {
+    const k = nodeKey(tv.node);
+    const kids = tv.children ?? [];
+    const defaultExpanded = kids.length > 0 && Boolean(tv.projection?.auto_expand);
+    const isExpanded = k in expandedParents ? expandedParents[k] : defaultExpanded;
     return (
-      <div key={item.key}>
+      <div key={k}>
         <DenseSessionRow
-          item={item}
+          view={tv}
           depth={depth}
           expanded={isExpanded}
-          todo={item.tree.node.todo_id ? todoById.get(item.tree.node.todo_id) ?? null : null}
-          machineName={machineLabel(item.tree.node.machine_id)}
+          todo={tv.node.todo_id ? todoById.get(tv.node.todo_id) ?? null : null}
+          machineName={machineLabel(tv.node.machine_id)}
           onToggleExpand={
-            item.children.length > 0
+            kids.length > 0
               ? () =>
                   setExpandedParents((prev) => ({
                     ...prev,
-                    [item.key]: !prev[item.key],
+                    [k]: !isExpanded,
                   }))
               : undefined
           }
           onDrillDown={drillInto}
         />
-        {isExpanded && item.children.length > 0 && (
+        {isExpanded && kids.length > 0 && (
           <div className="divide-y divide-line border-t border-line/70">
-            {item.children.map((child) => renderEnrichedBranch(child, depth + 1))}
+            {kids.map((child) => renderProjectedBranch(child, depth + 1))}
           </div>
         )}
       </div>
@@ -1337,7 +1329,7 @@ export function SessionTreeWorkspace({
 
                       {!collapsed && (
                         <div className="divide-y divide-line">
-                          {visibleItems.map((item) => renderEnrichedBranch(item, 0))}
+                          {visibleItems.map((tv) => renderProjectedBranch(tv, 0))}
 
                           {remainingCount > 0 && (
                             <div className="flex items-center justify-center gap-3 bg-field/30 px-3 py-2 text-xs">
@@ -1481,7 +1473,6 @@ export function SessionTreeWorkspace({
                               <SessionCard
                                 key={nodeKey(item.node)}
                                 view={item}
-                                live={liveByKey.get(nodeKey(item.node))}
                                 directories={dirContext.directories}
                                 todo={item.node.todo_id ? todoById.get(item.node.todo_id) ?? null : null}
                                 onDrillDown={drillInto}
@@ -1498,12 +1489,10 @@ export function SessionTreeWorkspace({
                 <div className="mx-auto max-w-5xl overflow-hidden rounded-card border border-line bg-surface divide-y divide-line">
                   {currentChildren.map((item) => {
                     const n = item.node;
-                    const live = liveByKey.get(nodeKey(n));
+                    const p = projectionOf(item);
                     const childCount = item.children?.length ?? 0;
                     const workLoc = dirContext.directories.length > 0 ? describeWorkLocation(n, dirContext.directories) : null;
-                    const preview = cleanSingleLine(live?.asks || live?.last_text || n.artifact_summary || n.description, 120);
-                    const modelTag = compactModelName(live?.model || live?.requested_model);
-                    const relTime = relativeTime(live?.updated_at || n.updated_at);
+                    const relTime = relativeTime(p.sort_at || n.updated_at);
                     return (
                       <div
                         key={nodeKey(n)}
@@ -1520,9 +1509,14 @@ export function SessionTreeWorkspace({
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-medium text-ink">{n.title || n.session_id}</span>
-                            {live?.activity && (
-                              <span className="shrink-0 rounded bg-green/10 px-1.5 py-0.5 text-[10px] text-green">{live.activity}</span>
+                            {p.worker_name && (
+                              <span className="shrink-0 rounded border border-line bg-field px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-2">
+                                {p.worker_name}
+                              </span>
+                            )}
+                            <span className="truncate text-[13px] font-medium text-ink">{p.title || n.title || n.session_id}</span>
+                            {p.activity && (
+                              <span className="shrink-0 rounded bg-green/10 px-1.5 py-0.5 text-[10px] text-green">{p.activity}</span>
                             )}
                             {workLoc && (
                               <span className="hidden shrink-0 rounded bg-field px-1.5 py-0.5 text-[10.5px] text-ink-2 sm:inline" title={workLoc.path || ""}>
@@ -1532,8 +1526,8 @@ export function SessionTreeWorkspace({
                             {n.workspace.dirty && <span className="shrink-0 text-[10.5px] text-orange">未提交</span>}
                           </div>
                           <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-3">
-                            {preview ? (
-                              <span className="truncate">{preview}</span>
+                            {p.preview ? (
+                              <span className="truncate">{p.preview}</span>
                             ) : (
                               <span className="font-mono">
                                 {n.workspace.mode === "isolated_worktree" ? `工作树:${n.workspace.branch || "隔离"}` : "只读共享"}
@@ -1543,8 +1537,8 @@ export function SessionTreeWorkspace({
                           </div>
                         </div>
                         <div className="hidden shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-ink-3 lg:flex">
-                          {live?.agent && <span className="rounded bg-field px-1.5 py-0.5 text-ink-2">{live.agent}</span>}
-                          {modelTag && <span className="max-w-[120px] truncate">{modelTag}</span>}
+                          {p.agent && <span className="rounded bg-field px-1.5 py-0.5 text-ink-2">{p.agent}</span>}
+                          {p.model && <span className="max-w-[120px] truncate">{p.model}</span>}
                         </div>
                         <span className="hidden w-[54px] shrink-0 text-right font-mono text-[11px] tabular-nums text-ink-3 sm:block">
                           {relTime || "-"}

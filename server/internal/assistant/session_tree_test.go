@@ -239,25 +239,64 @@ func TestSessionTreeProjectsHerdrMultiLevelHierarchy(t *testing.T) {
 		t.Fatalf("list trees status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var listResp struct {
-		Trees []proto.SessionTreeView `json:"trees"`
+		Trees  []proto.SessionTreeView     `json:"trees"`
+		Counts proto.SessionTreeListCounts `json:"counts"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	// Only lead-1 has children; standalone solo-1 is not included as a multi-node tree.
+	// Default scope=trees returns only lead-1 (multi-node herdr tree); counts reflect full forest.
 	if len(listResp.Trees) != 1 {
 		t.Fatalf("expected 1 projected herdr tree, got %d: %+v", len(listResp.Trees), listResp.Trees)
+	}
+	if listResp.Counts.Total != 2 || listResp.Counts.Active != 2 || listResp.Counts.Trees != 1 {
+		t.Fatalf("unexpected counts: %+v", listResp.Counts)
 	}
 	root := listResp.Trees[0]
 	if root.Node.SessionID != "lead-1" || root.Rollup.Total != 3 || root.Rollup.MaxDepth != 2 {
 		t.Fatalf("unexpected root tree: %+v", root)
 	}
+	if root.Projection == nil || root.Projection.Status != proto.SessionStatusWorking || root.Projection.OwnStatus != proto.SessionStatusUnread || !root.Projection.AutoExpand {
+		t.Fatalf("unexpected root projection: %+v", root.Projection)
+	}
 	if len(root.Children) != 1 || root.Children[0].Node.SessionID != "worker-1" || root.Children[0].Node.Depth != 1 {
 		t.Fatalf("expected worker-1 at depth 1, got %+v", root.Children)
+	}
+	if root.Children[0].Projection == nil || root.Children[0].Projection.WorkerName != "build-gw-config" {
+		t.Fatalf("unexpected worker projection: %+v", root.Children[0].Projection)
 	}
 	grandkids := root.Children[0].Children
 	if len(grandkids) != 1 || grandkids[0].Node.SessionID != "review-1" || grandkids[0].Node.Depth != 2 {
 		t.Fatalf("expected review-1 at depth 2 under worker-1, got %+v", grandkids)
+	}
+	if grandkids[0].Projection == nil || grandkids[0].Projection.WorkerName != "review-gwconfig" {
+		t.Fatalf("unexpected reviewer projection: %+v", grandkids[0].Projection)
+	}
+
+	// scope=live returns both live roots (lead-1 + solo-1) in urgency order with server counts.
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree?scope=live", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scope=live status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Trees) != 2 || listResp.Trees[0].Node.SessionID != "lead-1" || listResp.Trees[1].Node.SessionID != "solo-1" {
+		t.Fatalf("unexpected scope=live order: %+v", listResp.Trees)
+	}
+
+	// Query by descendant worker_name returns only lead-1.
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree?scope=all&q=review-gwconfig", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("query status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Trees) != 1 || listResp.Trees[0].Node.SessionID != "lead-1" {
+		t.Fatalf("unexpected query result: %+v", listResp.Trees)
 	}
 
 	// Subtree query on mid-level herdr worker returns worker-1 -> review-1.

@@ -4090,6 +4090,34 @@ GET /api/v1/sessions?summary=1&limit=50&parent_machine_id=demo&parent_session_id
 
 Older hubs ignore these keys and answer with every row, so clients send `roots` / `parent_session_id` only when `sessions_hierarchy` is advertised, and `cross_machine_hierarchy=1` / `parent_machine_id` only when `sessions_cross_machine_hierarchy` is advertised.
 
+#### Session tree projection (`GET /api/v1/sessions/tree`)
+
+For session-tree workspaces, sidebars, and mobile session-tree lists that want a server-assembled multi-level hierarchy without per-parent fetches or client-side derivation (`docs/architecture/server-first-logic.md`), the assistant manager exposes a typed projection on `GET /api/v1/sessions/tree`. All new fields are strictly additive (`omitempty`) and leave existing `Session.children` rollups and `SessionTreeNode` fields intact for rolling upgrades.
+
+```http
+GET /api/v1/sessions/tree?scope=trees|live|all&view=active|attention|trees|all&machine=<mid>&q=<text>&has_directories=1&limit=200
+GET /api/v1/sessions/tree?machine_id=<mid>&session_id=<sid>
+```
+
+- **Query parameters (list mode):**
+  - `scope`: `trees` (default, backward compatible: persisted tree roots plus live multi-node trees), `live` (all non-history root trees for live sidebars and mobile lists), or `all` (all persisted and live roots including offline history).
+  - `view`: optional view bucket filter (`active`, `attention`, `trees`, `all`).
+  - `machine`: optional machine filter (matches the root or any configured directory on that machine).
+  - `q`: optional case-insensitive search matched across each root and all its descendants (`title`, `worker_name`, `preview`, `activity`, `project_label`, `full_path`, `branch`, `agent`, `model`, `session_id`, `machine_id`).
+  - `has_directories=1`: keep only roots carrying configured workspace directories.
+  - `limit`: positive integer (default `50` for `trees`, `500` for `live`/`all`; clamped to `500`).
+- **List response (`SessionTreeListResponse`):** `{"trees": [SessionTreeView], "counts": SessionTreeListCounts}` where `trees` is always an array (never `null`), sorted server-side by `(projection.sort_rank ASC, projection.sort_at DESC, machine_id ASC, session_id ASC)` at every level, and `counts` summarizes the full forest before `scope`/`view`/`q` filtering (`total`, `active`, `running`, `attention`, `needs_you`, `unread`, `trees`, `history`).
+- **Multi-level parent resolution:** The manager merges persisted `SessionTreeNode` records with live fleet `proto.Session` rows and prefers the direct parent over flattened `folded_under` (`persisted parent` > `parent_agent_id` > `parent_session_id` > `parent_thread_id` > `folded_under`, cycle-safe, supporting cross-machine `parent_machine_id` / `folded_under_machine_id`). Each `node` carries exact `depth`, `parent_machine_id`, `parent_session_id`, `root_machine_id`, and `root_session_id`.
+- **Additive `SessionTreeView.projection` (`SessionTreeProjection`):**
+  - Closed `own_status` and bubbled `status` (`SessionProjectionStatus`): `"needs_you" | "error" | "working" | "unread" | "idle" | "offline"` (urgency rank `0..5`).
+  - Closed `bucket` (`SessionViewBucket`): `"attention" | "running" | "idle" | "history"`.
+  - `sort_rank` (`int`) and `sort_at` (RFC 3339 timestamp, bubbled to the freshest descendant timestamp).
+  - `auto_expand` (`bool`): true when any descendant is `needs_you`, `error`, `working`, or `unread`.
+  - `live` (`bool`), `persisted` (`bool`), and `views` (`[]string`: membership subset of `"active"`, `"attention"`, `"trees"`, `"all"`).
+  - Pre-formatted display telemetry: `title`, `preview`, `activity`, `worker_name`, `project_label`, `full_path`, `branch`, `agent`, `model` (compact), `raw_model`, `context_pct` (optional `0..100`), `host`, `unread`, `needs_you`, `has_error`.
+- **Additive `SessionTreeRollup` fields:** `working`, `unread`, `error`, `idle`, `offline`, and `attention` (each `omitempty`), alongside existing `total`, `active`, `waiting`, `in_review`, `completed`, `failed`, `canceled`, `isolated_worktrees`, `dirty_worktrees`, `max_depth`, and `total_tokens`.
+- **Live refresh:** Clients treat WebSocket `sessions_list`, `sessions`, `sessions_delta`, and `hello` events as invalidation triggers to re-fetch `GET /api/v1/sessions/tree` rather than re-deriving hierarchy or status locally.
+
 #### Projects and spaces (`sessions_catalog`, #994)
 
 The `project` filter and the `project` count map go by a directory's path, so one repository checked out on two computers is two projects, and a path means nothing without its computer. The `group` map has the same limit: space ids are machine-local and say nothing a person reads. When `hello.features` advertises **`sessions_catalog`**, the runtime collection answers both:

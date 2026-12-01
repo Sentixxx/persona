@@ -507,184 +507,7 @@ func (s *Service) liveFleetSessions() []proto.Session {
 	return out
 }
 
-func liveSessionToTreeState(ls proto.Session) proto.SessionTreeState {
-	st := strings.ToLower(strings.TrimSpace(cmp.Or(ls.State, ls.Status)))
-	if ls.PendingInteractions > 0 || st == "needs_you" || st == "waiting_approval" {
-		return proto.SessionTreeStateNeedsYou
-	}
-	if st == "error" || st == "failed" || strings.TrimSpace(ls.TurnError) != "" {
-		return proto.SessionTreeStateFailed
-	}
-	if st == "working" || st == "active" {
-		return proto.SessionTreeStateActive
-	}
-	if st == "unread" || ls.AwaitsReply {
-		return proto.SessionTreeStateNeedsYou
-	}
-	if st == "idle" || st == "waiting" {
-		return proto.SessionTreeStateWaiting
-	}
-	if st == "done" || st == "completed" || st == "offline" {
-		return proto.SessionTreeStateCompleted
-	}
-	return proto.SessionTreeStateWaiting
-}
-
-func liveSessionToTreeNode(ls proto.Session) proto.SessionTreeNode {
-	path := cmp.Or(strings.TrimSpace(ls.WorkspaceCwd), strings.TrimSpace(ls.Cwd))
-	wsMode := proto.WorkspaceModeSharedRO
-	if ls.Worktree != "" && ls.RepoRoot != "" && ls.Worktree != ls.RepoRoot {
-		wsMode = proto.WorkspaceModeIsolatedWorktree
-	}
-	ts := ls.UpdatedAt
-	if ts.IsZero() {
-		ts = ls.StateSince
-	}
-	title := strings.TrimSpace(ls.Title)
-	if title == "" {
-		title = cmp.Or(strings.TrimSpace(ls.AgentName), path, ls.SessionID)
-	}
-	return proto.SessionTreeNode{
-		MachineID:     ls.MachineID,
-		SessionID:     ls.SessionID,
-		RootMachineID: ls.MachineID,
-		RootSessionID: ls.SessionID,
-		Depth:         0,
-		Kind:          proto.SessionTreeKindSession,
-		Title:         title,
-		State:         liveSessionToTreeState(ls),
-		Workspace: proto.SessionWorkspaceBinding{
-			Mode:   wsMode,
-			Path:   path,
-			Branch: strings.TrimSpace(ls.Branch),
-		},
-		Policy:    sessiontree.DefaultRootPolicy(),
-		CreatedAt: ts,
-		UpdatedAt: ts,
-	}
-}
-
-func directLiveParentKey(ls proto.Session, exists func(sessiontree.NodeKey) bool) (sessiontree.NodeKey, bool) {
-	self := sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}
-	try := func(mid, sid string) (sessiontree.NodeKey, bool) {
-		mid, sid = strings.TrimSpace(mid), strings.TrimSpace(sid)
-		if mid == "" || sid == "" {
-			return sessiontree.NodeKey{}, false
-		}
-		k := sessiontree.NodeKey{MachineID: mid, SessionID: sid}
-		if k == self || !exists(k) {
-			return sessiontree.NodeKey{}, false
-		}
-		return k, true
-	}
-	// Prefer direct herdr/side parent (ParentAgentID) before root-flattened FoldedUnder so
-	// multi-level herdr dispatch trees (Lead -> Worker -> Reviewer) retain true depth.
-	if k, ok := try(ls.MachineID, ls.ParentAgentID()); ok {
-		return k, true
-	}
-	if k, ok := try(cmp.Or(ls.ParentMachineID(), ls.MachineID), ls.ParentSessionID); ok {
-		return k, true
-	}
-	if k, ok := try(ls.MachineID, ls.ParentThreadID); ok {
-		return k, true
-	}
-	if k, ok := try(cmp.Or(ls.FoldedUnderMachineID(), ls.MachineID), ls.FoldedUnder()); ok {
-		return k, true
-	}
-	return sessiontree.NodeKey{}, false
-}
-
-// mergeLiveSessionTrees combines persisted tree nodes with live fleet sessions (including
-// multi-level herdr parent_agent_id and subagent hierarchies) into a unified cycle-safe forest.
-func mergeLiveSessionTrees(persisted []proto.SessionTreeNode, live []proto.Session) ([]proto.SessionTreeNode, map[sessiontree.NodeKey]bool) {
-	byKey := make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(persisted)+len(live))
-	persistedKeys := make(map[sessiontree.NodeKey]bool, len(persisted))
-	for _, n := range persisted {
-		k := sessiontree.KeyOf(n)
-		byKey[k] = n
-		persistedKeys[k] = true
-	}
-	liveByKey := make(map[sessiontree.NodeKey]proto.Session, len(live))
-	for _, ls := range live {
-		if ls.MachineID == "" || ls.SessionID == "" {
-			continue
-		}
-		k := sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}
-		liveByKey[k] = ls
-		if _, ok := byKey[k]; !ok {
-			byKey[k] = liveSessionToTreeNode(ls)
-		}
-	}
-
-	exists := func(k sessiontree.NodeKey) bool {
-		_, ok := byKey[k]
-		return ok
-	}
-
-	// Assign live parent links for any node without an explicit persisted parent.
-	parentOf := make(map[sessiontree.NodeKey]sessiontree.NodeKey, len(byKey))
-	for k, n := range byKey {
-		if n.ParentMachineID != "" && n.ParentSessionID != "" {
-			pk := sessiontree.NodeKey{MachineID: n.ParentMachineID, SessionID: n.ParentSessionID}
-			if exists(pk) && pk != k {
-				parentOf[k] = pk
-			}
-			continue
-		}
-		if ls, ok := liveByKey[k]; ok {
-			if pk, found := directLiveParentKey(ls, exists); found {
-				parentOf[k] = pk
-			}
-		}
-	}
-
-	// Break cycles defensively and compute exact depth + root for each node.
-	out := make([]proto.SessionTreeNode, 0, len(byKey))
-	for k, n := range byKey {
-		seen := map[sessiontree.NodeKey]bool{k: true}
-		cur := k
-		depth := 0
-		validParent := false
-		if pk, ok := parentOf[k]; ok {
-			// Walk up to verify no cycle and find root + depth.
-			step := pk
-			cyclic := false
-			for {
-				if seen[step] {
-					cyclic = true
-					break
-				}
-				seen[step] = true
-				depth++
-				cur = step
-				next, hasNext := parentOf[step]
-				if !hasNext {
-					break
-				}
-				step = next
-			}
-			if !cyclic {
-				validParent = true
-				n.ParentMachineID = pk.MachineID
-				n.ParentSessionID = pk.SessionID
-				n.RootMachineID = cur.MachineID
-				n.RootSessionID = cur.SessionID
-				n.Depth = depth
-			}
-		}
-		if !validParent {
-			n.ParentMachineID = ""
-			n.ParentSessionID = ""
-			n.RootMachineID = k.MachineID
-			n.RootSessionID = k.SessionID
-			n.Depth = 0
-		}
-		out = append(out, n)
-	}
-	return out, persistedKeys
-}
-
-// SessionTreeGet returns the recursive SessionTreeView rooted at (machine, session),
+// SessionTreeGet returns the server-projected SessionTreeView rooted at (machine, session),
 // including both persisted tree nodes and live herdr/subagent children.
 func (s *Service) SessionTreeGet(ctx context.Context, machine, session string) (proto.SessionTreeView, error) {
 	st := s.sessionTreeStore()
@@ -700,85 +523,42 @@ func (s *Service) SessionTreeGet(ctx context.Context, machine, session string) (
 			return proto.SessionTreeView{}, err
 		}
 	}
-	merged, _ := mergeLiveSessionTrees(persisted, s.liveFleetSessions())
-	return sessiontree.BuildSubtree(merged, targetKey)
+	return sessiontree.ProjectSubtree(persisted, s.liveFleetSessions(), targetKey)
 }
 
-// SessionTreeListRoots returns recent root trees with their full recursive views and rollups,
-// combining persisted trees with live multi-level herdr/subagent dispatch trees.
-func (s *Service) SessionTreeListRoots(ctx context.Context, limit int) ([]proto.SessionTreeView, error) {
+// SessionTreeProject returns the server-projected forest (sorted trees + counts) for the given query options.
+func (s *Service) SessionTreeProject(ctx context.Context, opts proto.SessionTreeQuery) (proto.SessionTreeListResponse, error) {
 	st := s.sessionTreeStore()
-	roots, err := st.SessionTreeListRoots(ctx, limit)
+	rootLimit := opts.Limit
+	if rootLimit <= 0 || rootLimit > 200 {
+		rootLimit = 200
+	}
+	roots, err := st.SessionTreeListRoots(ctx, rootLimit)
 	if err != nil {
-		return nil, err
+		return proto.SessionTreeListResponse{}, err
 	}
 	var persisted []proto.SessionTreeNode
-	persistedRootKeys := make(map[sessiontree.NodeKey]bool, len(roots))
 	for _, r := range roots {
-		persistedRootKeys[sessiontree.KeyOf(r)] = true
 		nodes, err := st.SessionTreeListByRoot(ctx, r.RootMachineID, r.RootSessionID)
 		if err != nil {
-			return nil, err
+			return proto.SessionTreeListResponse{}, err
 		}
 		persisted = append(persisted, nodes...)
 	}
-	merged, _ := mergeLiveSessionTrees(persisted, s.liveFleetSessions())
+	return sessiontree.ProjectForest(persisted, s.liveFleetSessions(), opts), nil
+}
 
-	// Collect all depth-0 roots that are either persisted or have live children (herdr/subagent trees).
-	rootKeys := make([]sessiontree.NodeKey, 0, len(roots))
-	seenRoot := make(map[sessiontree.NodeKey]bool, len(roots))
-	for _, r := range roots {
-		k := sessiontree.KeyOf(r)
-		if !seenRoot[k] {
-			seenRoot[k] = true
-			rootKeys = append(rootKeys, k)
-		}
-	}
-	for _, n := range merged {
-		if n.Depth != 0 {
-			continue
-		}
-		k := sessiontree.KeyOf(n)
-		if seenRoot[k] {
-			continue
-		}
-		seenRoot[k] = true
-		rootKeys = append(rootKeys, k)
-	}
-
-	views := make([]proto.SessionTreeView, 0, len(rootKeys))
-	for _, rk := range rootKeys {
-		v, err := sessiontree.BuildSubtree(merged, rk)
-		if err != nil {
-			continue
-		}
-		// Omit standalone live sessions without children unless they are persisted tree roots.
-		if !persistedRootKeys[rk] && v.Rollup.Total <= 1 {
-			continue
-		}
-		views = append(views, v)
-	}
-	slices.SortFunc(views, func(a, b proto.SessionTreeView) int {
-		aPersisted := persistedRootKeys[sessiontree.KeyOf(a.Node)]
-		bPersisted := persistedRootKeys[sessiontree.KeyOf(b.Node)]
-		if aPersisted != bPersisted {
-			if aPersisted {
-				return -1
-			}
-			return 1
-		}
-		if c := cmp.Compare(b.Rollup.Active+b.Rollup.NeedsYou+b.Rollup.InReview, a.Rollup.Active+a.Rollup.NeedsYou+a.Rollup.InReview); c != 0 {
-			return c
-		}
-		if c := b.Node.UpdatedAt.Compare(a.Node.UpdatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Node.SessionID, b.Node.SessionID)
+// SessionTreeListRoots returns recent root trees with their full recursive views, rollups, and projections,
+// combining persisted trees with live multi-level herdr/subagent dispatch trees.
+func (s *Service) SessionTreeListRoots(ctx context.Context, limit int) ([]proto.SessionTreeView, error) {
+	res, err := s.SessionTreeProject(ctx, proto.SessionTreeQuery{
+		Scope: sessiontree.ScopeTrees,
+		Limit: limit,
 	})
-	if limit > 0 && len(views) > limit {
-		views = views[:limit]
+	if err != nil {
+		return nil, err
 	}
-	return views, nil
+	return res.Trees, nil
 }
 
 // SessionTreeUpdateState updates a node's state, worktree dirty flag, and artifact summary,
@@ -994,30 +774,39 @@ func (s *Service) sessionTreeRoutes() {
 			apierr.WriteJSON(w, map[string]any{"nodes": nodes})
 			return
 		}
+		scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
+		if scope != "" && scope != sessiontree.ScopeTrees && scope != sessiontree.ScopeLive && scope != sessiontree.ScopeAll {
+			apierr.Write(w, http.StatusBadRequest, errors.New("scope must be trees, live, or all"))
+			return
+		}
 		limit := 50
+		if scope == sessiontree.ScopeLive || scope == sessiontree.ScopeAll {
+			limit = 500
+		}
 		if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 			n, err := strconv.Atoi(raw)
 			if err != nil || n <= 0 {
 				apierr.Write(w, http.StatusBadRequest, errors.New("limit must be a positive integer"))
 				return
 			}
+			if n > 500 {
+				n = 500
+			}
 			limit = n
 		}
-		trees, err := s.SessionTreeListRoots(r.Context(), limit)
+		forest, err := s.SessionTreeProject(r.Context(), proto.SessionTreeQuery{
+			Scope:          scope,
+			View:           strings.TrimSpace(q.Get("view")),
+			Machine:        strings.TrimSpace(q.Get("machine")),
+			Query:          strings.TrimSpace(q.Get("q")),
+			HasDirectories: strings.TrimSpace(q.Get("has_directories")) == "1",
+			Limit:          limit,
+		})
 		if err != nil {
 			apierr.Write(w, sessionTreeHTTPStatus(err), err)
 			return
 		}
-		if strings.TrimSpace(q.Get("has_directories")) == "1" {
-			filtered := make([]proto.SessionTreeView, 0, len(trees))
-			for _, tree := range trees {
-				if len(tree.Node.Directories) > 0 {
-					filtered = append(filtered, tree)
-				}
-			}
-			trees = filtered
-		}
-		apierr.WriteJSON(w, map[string]any{"trees": trees})
+		apierr.WriteJSON(w, forest)
 	})
 
 	s.handle("PUT /api/v1/sessions/tree/config", func(w http.ResponseWriter, r *http.Request) {

@@ -70,6 +70,67 @@ export interface SessionTreeNode {
   updated_at?: string;
 }
 
+export type SessionProjectionStatus =
+  | "needs_you"
+  | "error"
+  | "working"
+  | "unread"
+  | "idle"
+  | "offline";
+
+export type SessionViewBucket = "attention" | "running" | "idle" | "history";
+
+export interface SessionTreeProjection {
+  own_status: SessionProjectionStatus;
+  status: SessionProjectionStatus;
+  bucket: SessionViewBucket;
+  sort_rank: number;
+  sort_at?: string;
+  auto_expand?: boolean;
+  live?: boolean;
+  persisted?: boolean;
+  views?: string[];
+  title?: string;
+  preview?: string;
+  activity?: string;
+  worker_name?: string;
+  project_label?: string;
+  full_path?: string;
+  branch?: string;
+  agent?: string;
+  model?: string;
+  raw_model?: string;
+  context_pct?: number;
+  host?: string;
+  unread?: boolean;
+  needs_you?: boolean;
+  has_error?: boolean;
+}
+
+export interface SessionTreeListCounts {
+  total: number;
+  active: number;
+  running: number;
+  attention: number;
+  needs_you: number;
+  unread: number;
+  trees: number;
+  history: number;
+}
+
+export interface SessionTreeListQuery {
+  scope?: "trees" | "live" | "all";
+  view?: "active" | "attention" | "trees" | "all";
+  machine?: string;
+  q?: string;
+  limit?: number;
+}
+
+export interface SessionTreeListResponse {
+  trees: SessionTreeView[];
+  counts?: SessionTreeListCounts;
+}
+
 export interface SessionTreeRollup {
   total: number;
   active?: number;
@@ -79,6 +140,12 @@ export interface SessionTreeRollup {
   completed?: number;
   failed?: number;
   canceled?: number;
+  working?: number;
+  unread?: number;
+  error?: number;
+  idle?: number;
+  offline?: number;
+  attention?: number;
   isolated_worktrees?: number;
   dirty_worktrees?: number;
   max_depth?: number;
@@ -89,6 +156,7 @@ export interface SessionTreeRollup {
 export interface SessionTreeView {
   node: SessionTreeNode;
   rollup: SessionTreeRollup;
+  projection?: SessionTreeProjection;
   children?: SessionTreeView[];
 }
 
@@ -191,6 +259,7 @@ export interface AssistantSessionAdapter {
   readonly id: string;
   readonly label: string;
   listTrees(): Promise<SessionTreeView[]>;
+  listProjectedTrees?(query?: SessionTreeListQuery): Promise<SessionTreeListResponse>;
   getTree(machineId: string, sessionId: string): Promise<SessionTreeView>;
   listPools?(): Promise<ExecutionPoolSummary[]>;
   registerRoot(req: SessionTreeRootRequest): Promise<SessionTreeNode>;
@@ -457,6 +526,17 @@ export function createHubSessionTreeAdapter(): AssistantSessionAdapter {
     async listTrees() {
       const res = await api<{ trees?: SessionTreeView[] }>("/sessions/tree");
       return res.trees ?? [];
+    },
+    async listProjectedTrees(query) {
+      const q = new URLSearchParams();
+      if (query?.scope) q.set("scope", query.scope);
+      if (query?.view) q.set("view", query.view);
+      if (query?.machine && query.machine !== "all") q.set("machine", query.machine);
+      if (query?.q?.trim()) q.set("q", query.q.trim());
+      if (query?.limit && query.limit > 0) q.set("limit", String(query.limit));
+      const suffix = q.toString() ? `?${q.toString()}` : "";
+      const res = await api<{ trees?: SessionTreeView[]; counts?: SessionTreeListCounts }>(`/sessions/tree${suffix}`);
+      return { trees: res.trees ?? [], counts: res.counts };
     },
     async getTree(machineId, sessionId) {
       const q = new URLSearchParams({ machine_id: machineId, session_id: sessionId });
