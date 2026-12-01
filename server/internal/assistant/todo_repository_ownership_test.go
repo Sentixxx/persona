@@ -399,3 +399,159 @@ func TestTaskRepositoryOwnershipRechecksAgentAfterNodeRead(t *testing.T) {
 		t.Fatal("a released Agent's late verification still changed associations", links)
 	}
 }
+
+func TestReportedRuntimeDeliveryPRPassesExplicitForkURL(t *testing.T) {
+	ctx := t.Context()
+	st := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceOn(t, st)
+	todo := artifactTask(t, s, f)
+	f.answerNode("git.pr", func(_ string, args json.RawMessage) (any, error) {
+		var in struct {
+			URL string `json:"pr_url"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return nil, err
+		}
+		if in.URL != artifactPR {
+			return nil, fmt.Errorf("no pull requests found for branch fix/parser")
+		}
+		return map[string]any{"branch": "fix/parser", "head_oid": "abc", "viewer": "contributor", "pr": map[string]string{"url": artifactPR, "author": "contributor", "head": "fix/parser", "head_oid": "abc"}}, nil
+	})
+	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "Fork PR ready", "delivery_pr": artifactPR})
+	receipt, err := s.reportToSupervisor(ctx, todo.Agents[0].MachineID, todo.Agents[0].SessionID, raw, time.Now())
+	if err != nil || !strings.Contains(receipt, `"delivery_pr":"`+artifactPR+`"`) || !strings.Contains(receipt, `"revision":1`) {
+		t.Fatalf("receipt=%q err=%v", receipt, err)
+	}
+	_, urls := savedArtifactURLs(t, st, todo.ID)
+	if !slices.Contains(urls, artifactPR) {
+		t.Fatal(urls)
+	}
+}
+
+func TestRejectedDeliveryPRIsVisibleToSupervisor(t *testing.T) {
+	s, f, todo := newSupervisedServiceOn(t, repositorystore.New(todoTestDB(t)))
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	a := todo.Agents[0]
+	f.answerNode("git.pr", func(string, json.RawMessage) (any, error) {
+		return nil, errors.New("no pull requests found for branch fix/parser")
+	})
+	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "Ready for review", "delivery_pr": artifactPR})
+	if res := s.agentTool(t.Context(), a.MachineID, a.SessionID, "report_to_supervisor", raw); !res.IsError {
+		t.Fatal("expected refusal")
+	}
+	current := todoNow(s, todo.ID)
+	if current.Supervision.Progress == nil || current.Supervision.Progress.Kind != upReportBlocked || !strings.Contains(current.Supervision.Progress.Detail, artifactPR) {
+		t.Fatalf("rejected delivery not visible on task: %+v", current.Supervision.Progress)
+	}
+	s.supervise.mu.Lock()
+	found := false
+	for _, g := range s.supervise.pending {
+		if g.Todo == todo.ID && g.Kind == sigReport && g.Report == upReportBlocked && strings.Contains(g.Detail, artifactPR) {
+			found = true
+		}
+	}
+	s.supervise.mu.Unlock()
+	if !found {
+		t.Fatal("supervisor did not receive rejected delivery URL")
+	}
+
+	durable := storedSupervisePending(t, s)
+	found = false
+	for _, g := range durable {
+		if g.Todo == todo.ID && g.Report == upReportBlocked && strings.Contains(g.Detail, artifactPR) && strings.Contains(g.Detail, "todo_repository_links_add") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("rejected delivery did not survive in durable supervisor outbox")
+	}
+
+	s.superviseTimes = superviseTimings{gather: time.Nanosecond, every: time.Nanosecond, urgent: time.Nanosecond}
+	s.sendDigest(t.Context())
+	if notice := strings.Join(f.noticesTo("conv1"), "\n"); !strings.Contains(notice, artifactPR) || !strings.Contains(notice, "todo_repository_links_add") {
+		t.Fatalf("supervisor did not receive repair notice: %s", notice)
+	}
+}
+
+func TestMissingDeliveryPRSignalsReviewAndDeploy(t *testing.T) {
+	for _, stage := range []string{"review", "deploy", "develop"} {
+		t.Run(stage, func(t *testing.T) {
+			s, _, todo := newSupervisedService(t)
+			todo.StageKind, todo.Stage = "code", stage
+			s.watchMissingDeliveryPR(t.Context(), todo, time.Now())
+			s.supervise.mu.Lock()
+			defer s.supervise.mu.Unlock()
+			found := false
+			for _, g := range s.supervise.pending {
+				if g.Todo == todo.ID && g.Key == "missing-delivery-pr:"+stage {
+					found = true
+				}
+			}
+			if found != (stage != "develop") {
+				t.Fatalf("stage=%s signalled=%v", stage, found)
+			}
+		})
+	}
+}
+
+func TestTaskRepositoryOwnershipContinuesAfterCandidateFailure(t *testing.T) {
+	const rejected = "https://github.com/example/other/pull/91"
+	const secondRejected = "https://github.com/example/other/pull/92"
+	for _, name := range []string{"rejected first", "owned first", "all rejected", "incomplete second proof"} {
+		t.Run(name, func(t *testing.T) {
+			st := repositorystore.New(todoTestDB(t))
+			s, f := newQuietServiceOn(t, st)
+			todo := artifactTask(t, s, f)
+			urls := []string{rejected, artifactPR}
+			if name == "owned first" {
+				urls = []string{artifactPR, rejected}
+			}
+			if name == "all rejected" {
+				urls = []string{rejected, secondRejected}
+			}
+			var called []string
+			f.answerNode("git.pr", func(_ string, args json.RawMessage) (any, error) {
+				var in struct {
+					URL string `json:"pr_url"`
+				}
+				if err := json.Unmarshal(args, &in); err != nil {
+					return nil, err
+				}
+				called = append(called, in.URL)
+				if name == "incomplete second proof" {
+					if in.URL == rejected {
+						return map[string]any{"branch": "fix/parser", "head_oid": "abc", "viewer": "contributor", "pr": map[string]string{"url": rejected, "author": "someone-else", "head": "fix/parser", "head_oid": "abc"}}, nil
+					}
+					return map[string]any{"pr": map[string]string{"url": artifactPR, "author": "contributor", "head": "fix/parser", "head_oid": "abc"}}, nil
+				}
+				if in.URL != artifactPR {
+					return nil, errors.New("head repository does not match checkout remote: " + in.URL)
+				}
+				return map[string]any{"branch": "fix/parser", "head_oid": "abc", "viewer": "contributor", "pr": map[string]string{"url": artifactPR, "author": "contributor", "head": "fix/parser", "head_oid": "abc"}}, nil
+			})
+			inputs := make([]repository.LinkInput, 0, len(urls))
+			for _, u := range urls {
+				inputs = append(inputs, repository.LinkInput{URL: u})
+			}
+			a := todo.Agents[0]
+			owned, err := s.ownedTaskRepositoryLinkInputs(t.Context(), todo, a.MachineID, a.SessionID, inputs, "", time.Time{})
+			if !slices.Equal(called, urls) {
+				t.Fatalf("did not inspect every candidate: called=%v want=%v err=%v", called, urls, err)
+			}
+			switch name {
+			case "all rejected":
+				if err == nil || !strings.Contains(err.Error(), rejected) || len(owned) != 0 {
+					t.Fatalf("first error not retained: owned=%v err=%v", owned, err)
+				}
+			case "incomplete second proof":
+				if err != nil || len(owned) != 0 {
+					t.Fatalf("incomplete proof borrowed prior candidate fields: owned=%v err=%v", owned, err)
+				}
+			default:
+				if err != nil || len(owned) != 1 || owned[0].URL != artifactPR {
+					t.Fatalf("verifiable delivery was lost: owned=%v err=%v", owned, err)
+				}
+			}
+		})
+	}
+}

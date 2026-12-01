@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -119,7 +120,7 @@ func (n *Node) gitPR(ctx context.Context, cwd string) (map[string]any, error) {
 		return nil, &rpc.Error{Code: gitCodeDetached, Message: "HEAD is detached: no branch"}
 	}
 	branch = strings.TrimSpace(branch)
-	out, err := ghRun(ctx, dir, 30*time.Second, "pr", "view", branch, "--json",
+	out, err := ghBranchPR(ctx, dir, branch,
 		"number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,mergeStateStatus,reviewDecision,reviews,autoMergeRequest,statusCheckRollup")
 	if e, ok := err.(*rpc.Error); ok && e.Code == gitCodeNoPR {
 		return map[string]any{"pr": nil, "branch": branch}, nil
@@ -357,4 +358,47 @@ func (n *Node) gitPRMerge(ctx context.Context, cwd string, number int, method st
 		return nil, err
 	}
 	return n.gitPR(ctx, root)
+}
+
+// ghBranchPR includes each configured GitHub remote's owner when resolving a
+// branch. A fork head is owner:branch even when gh chooses the upstream base.
+func ghBranchPR(ctx context.Context, dir, branch, fields string) ([]byte, error) {
+	names, err := git(ctx, dir, "remote")
+	if err != nil {
+		return nil, err
+	}
+	tracked, _ := git(ctx, dir, "config", "--get", "branch."+branch+".remote")
+	remotes := append([]string{strings.TrimSpace(tracked)}, strings.Fields(names)...)
+	seen := map[string]bool{}
+	selectors := []string{}
+	for _, name := range remotes {
+		if name == "" || name == "." {
+			continue
+		}
+		raw, e := git(ctx, dir, "remote", "get-url", name)
+		if e != nil {
+			continue
+		}
+		id, e := repositorywire.Parse(strings.TrimSpace(raw), "github")
+		if e != nil {
+			continue
+		}
+		selector := strings.Split(id.Path, "/")[0] + ":" + branch
+		if !seen[selector] {
+			seen[selector] = true
+			selectors = append(selectors, selector)
+		}
+	}
+	selectors = append(selectors, branch)
+	for _, selector := range selectors {
+		raw, e := ghRun(ctx, dir, 15*time.Second, "pr", "view", selector, "--json", fields)
+		if e == nil {
+			return raw, nil
+		}
+		err = e
+		if failure, ok := e.(*rpc.Error); !ok || failure.Code != gitCodeNoPR {
+			return nil, e
+		}
+	}
+	return nil, err
 }

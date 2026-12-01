@@ -1,4 +1,6 @@
 {
+  "delivery_pr_unlinked": "交付 PR 未关联",
+  "delivery_pr_missing": "任务已进入评审或部署阶段，但没有交付 PR。请关联交付 PR，或确认本任务不需要 PR。",
   "quota_preview": "按当前额度预计。{route}",
   "quota_detour": "改用 {selected}。{preferred} 预计约 {wait}后恢复。",
   "quota_no_account": "当前没有可用账号，最早预计约 {wait}后恢复。",

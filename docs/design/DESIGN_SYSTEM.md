@@ -5408,3 +5408,13 @@ by default without any user-facing Labs toggle (Principles 1, 2, 3, 4, 6, and 7;
     `spec/fixtures/rewind-edit/eligibility.json` and `spec/fixtures/rewind-edit/branch_view.json`.
   - On Web, the inline edit bubble, branch history viewer, and new localization strings load lazily off the first screen
     so `FIRST_SCREEN_BUDGET` adds zero bytes.
+
+## Delivery PR association feedback (#19603)
+
+Audience: people supervising coding Agents in Agents. A rejected `delivery_pr` report leaves the task's existing
+progress row in the blocked report state with **Delivery PR not linked**, the candidate URL and the refusal reason.
+The same report enters the durable supervisor outbox and feed; it includes the existing repository-link add action
+so the supervisor can explicitly bind the delivery in one tool call after checking it. No new panel or control is
+introduced. Successful reports return the stored canonical delivery URL and repository revision to the Agent.
+Supervision also flags code tasks in review or deployment with no delivery PR. Reuse report deduplication, suppress
+the reminder once a delivery link is present, and do not flag general tasks or tasks still in development.

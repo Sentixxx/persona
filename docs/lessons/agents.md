@@ -2004,3 +2004,15 @@ worker. Its check budget must cover the pre-spawn shared-capacity admission wait
 timing out must remove that queued admission so it cannot start late. A caller joining someone else's startup bounds
 only its own wait and must not cancel the owner. Test both no late start after capacity is released and a later check
 passing once capacity is available.
+
+## Fork delivery association (#19603)
+
+An explicit delivery PR URL must reach the node ownership lookup unchanged. Resolving the local branch again with
+`gh pr view <branch>` can miss a fork head even when reading the full PR URL succeeds. For branch discovery, qualify
+heads with each configured remote owner. Verify the returned PR head repository against the checkout remotes and
+retain author or observed-push, branch, exact commit and active-task checks. A rejected association must leave a
+supervisor-visible report with the candidate URL and a repair action; the tool error alone is not a handoff.
+
+- In a report with several candidate PR URLs, inspect every candidate before returning an ownership read error.
+  Keep independently verified deliveries even if another candidate fails, and decode each candidate into a fresh
+  result so a partial response cannot borrow a previous candidate's viewer, branch or head SHA (#19603).

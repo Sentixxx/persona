@@ -1055,6 +1055,9 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if !triedQueued && routineSupervisionSuppressed(t, g, time.Now()) {
 		return prompts.SuperviseEntry{}, false
 	}
+	if g.Kind == sigReport && strings.HasPrefix(g.Key, "missing-delivery-pr:") && !s.taskMissingDeliveryPR(ctx, t) {
+		return prompts.SuperviseEntry{}, false
+	}
 	st := v.state(t)
 	var replyAsk acceptAsk
 	var draft *TodoPRStatus

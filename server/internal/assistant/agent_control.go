@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1174,7 +1175,33 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 	}
 	if err := s.recordTaskRuntimeReport(ctx, t, machine, session, a.Kind, phase, a.Wait, a.PR, block, now); err != nil {
+		if a.PR != "" {
+			repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
+			detail := i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\ntodo_repository_links_add " + string(repair)
+			_, signalErr := s.reportNow(ctx, t, machine, session, upReportBlocked, detail, []string{clip(a.PR, 2048)}, 0, 0, now, true)
+			if signalErr != nil {
+				return "", errors.Join(err, signalErr)
+			}
+		}
 		return "", err
+	}
+	receipt := ""
+	if a.PR != "" {
+		if store, ok := s.store().(todoRepositoryStore); ok {
+			set, readErr := store.TodoRepositories(ctx, t.ID)
+			if readErr != nil {
+				return "", readErr
+			}
+			for _, row := range set.Repositories {
+				for _, link := range row.Links {
+					role, _ := repository.NormalizeLinkRole(link.Role)
+					if link.Kind == "pull_request" && role == repository.LinkRoleDelivery && sameReplyPR(link.CanonicalURL, a.PR) {
+						raw, _ := json.Marshal(map[string]any{"todo_id": t.ID, "revision": set.Revision, "delivery_pr": link.CanonicalURL, "role": role})
+						receipt = "\ndelivery_pr_binding: " + string(raw)
+					}
+				}
+			}
+		}
 	}
 	evidence := make([]string, 0, len(a.Evidence))
 	for _, e := range a.Evidence {
@@ -1197,14 +1224,14 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		answer, queued := s.reportLater(ctx, t, machine, session, text, evidence, byMode, now)
 		if queued {
 			s.clearSpawnedDone(machine, session)
-			return answer, nil
+			return answer + receipt, nil
 		}
 		prefix := answer // it goes as an urgent one: the answer says so first
 		res, err := s.reportNow(ctx, t, machine, session, a.Kind, text, evidence, step, steps, now, false)
 		if err == nil {
 			s.clearSpawnedDone(machine, session)
 		}
-		return prefix + res, err
+		return prefix + res + receipt, err
 	}
 	res, err := s.reportNow(ctx, t, machine, session, a.Kind, text, evidence, step, steps, now, immediate)
 	if err == nil {
@@ -1217,7 +1244,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if notUrgent {
 		res = "urgent only applies to a question (kind question); this was sent as usual. " + res
 	}
-	return res, err
+	return res + receipt, err
 }
 
 // reportLater keeps a question the agent said can wait without waking its supervisor. An active reporting conversation

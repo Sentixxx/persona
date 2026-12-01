@@ -1,4 +1,6 @@
 {
+  "delivery_pr_unlinked": "納品 PR が未関連付け",
+  "delivery_pr_missing": "レビューまたはデプロイ段階ですが、納品 PR がありません。納品 PR を関連付けるか、PR が不要であることを確認してください。",
   "quota_preview": "現在の利用枠に基づく見込みです。{route}",
   "quota_detour": "代わりに {selected} を使用します。{preferred} は約 {wait}後に復旧する見込みです。",
   "quota_no_account": "現在利用できるアカウントがありません。判明している最も早い復旧は約 {wait}後です。",

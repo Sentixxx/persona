@@ -126,7 +126,7 @@ func keyIsNews(kind string) bool {
 func keptUntilChange(g superviseSignal) bool {
 	switch g.Kind {
 	case sigReport:
-		return g.Report != upReportQuestion && g.Report != upReportBlocked
+		return strings.HasPrefix(g.Key, "missing-delivery-pr:") || g.Report != upReportQuestion && g.Report != upReportBlocked
 	case sigIdle, sigUnjudged, sigStalled, sigNoProgress, sigLoopNoop, sigReview, sigOrphaned, sigInterrupted, sigOverdue, sigTimedOut:
 		return true
 	}

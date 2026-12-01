@@ -353,6 +353,7 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 			}
 		}
 	}
+	var proofErr error
 	if slices.ContainsFunc(urls, func(raw string) bool {
 		return !proven[canonicalReplyPR(raw)] && githubPROwnershipCandidate(raw)
 	}) {
@@ -361,26 +362,35 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 			if pushCwd != "" {
 				cwd = pushCwd // a successful native push may run in another worktree
 			}
-			var result struct {
-				Branch  string `json:"branch"`
-				HeadOID string `json:"head_oid"`
-				Viewer  string `json:"viewer"`
-				PR      *struct {
-					URL     string `json:"url"`
-					Author  string `json:"author"`
-					Head    string `json:"head"`
+			for _, candidate := range urls {
+				if proven[canonicalReplyPR(candidate)] || !githubPROwnershipCandidate(candidate) {
+					continue
+				}
+				var result struct {
+					Branch  string `json:"branch"`
 					HeadOID string `json:"head_oid"`
-				} `json:"pr"`
-			}
-			err := s.call(ctx, machine, "git.pr", map[string]any{"cwd": cwd, "ownership": true}, &result)
-			if err != nil && len(proven) == 0 {
-				return nil, err
-			} else if pr := result.PR; err == nil && pr != nil {
-				pushPath, pushSeen := pushed[pr.Head]
-				ownPush := pushSeen && (pushPath == cwd || pushPath == "" && cwd == sess.Cwd)
-				if result.Viewer != "" && (strings.EqualFold(pr.Author, result.Viewer) || ownPush) &&
-					result.Branch != "" && pr.Head == result.Branch && result.HeadOID != "" && pr.HeadOID == result.HeadOID {
-					markNativePR(pr.URL)
+					Viewer  string `json:"viewer"`
+					PR      *struct {
+						URL     string `json:"url"`
+						Author  string `json:"author"`
+						Head    string `json:"head"`
+						HeadOID string `json:"head_oid"`
+					} `json:"pr"`
+				}
+				err := s.call(ctx, machine, "git.pr", map[string]any{"cwd": cwd, "ownership": true, "pr_url": candidate}, &result)
+				if err != nil {
+					if proofErr == nil {
+						proofErr = err
+					}
+					continue
+				}
+				if pr := result.PR; pr != nil {
+					pushPath, pushSeen := pushed[pr.Head]
+					ownPush := pushSeen && (pushPath == cwd || pushPath == "" && cwd == sess.Cwd)
+					if result.Viewer != "" && (strings.EqualFold(pr.Author, result.Viewer) || ownPush) &&
+						result.Branch != "" && pr.Head == result.Branch && result.HeadOID != "" && pr.HeadOID == result.HeadOID {
+						markNativePR(pr.URL)
+					}
 				}
 			}
 		}
@@ -394,7 +404,7 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 		}
 	}
 	if len(owned) == 0 {
-		return nil, nil
+		return nil, proofErr
 	}
 	current, active := s.openTodoOfAgent(machine, session)
 	if !active || current.ID != todo.ID || !taskRepositoryAgentLinkedAt(current, machine, session).Equal(linked) {

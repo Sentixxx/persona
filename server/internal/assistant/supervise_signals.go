@@ -1563,6 +1563,7 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 		if t.Supervision == nil || t.DoneAt != nil {
 			continue
 		}
+		s.watchMissingDeliveryPR(ctx, t, now)
 		s.remedyWatch(ctx, t, now, history) // a failed start's kept tab expired (start_remedy.go)
 		t = s.checkTaskHandoff(ctx, t, now)
 		agents := s.taskAgentsIn(ctx, t, lists)
