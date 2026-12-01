@@ -480,8 +480,14 @@ func writePackage(dir string, pkg *runtimepkg.Package) (string, error) {
 	return writePackageWithReservation(dir, pkg, false)
 }
 
+// packageStoreMu serializes concurrent in-process unpack/reservation writes (e.g. built-in CLI and Desktop
+// Antigravity companions starting at once from the same built-in store) so they do not contend on .install.lock.
+var packageStoreMu sync.Mutex
+
 // writePackageWithReservation is writePackage plus a node-owned lease for a companion that registers itself after exec.
 func writePackageWithReservation(dir string, pkg *runtimepkg.Package, reserve bool) (string, error) {
+	packageStoreMu.Lock()
+	defer packageStoreMu.Unlock()
 	unlock, err := lockPackageStore(dir)
 	if err != nil {
 		return "", err

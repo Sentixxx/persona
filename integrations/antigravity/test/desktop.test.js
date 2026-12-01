@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { PACKAGES, packageHash, readShipped, storeVersion } from '../../runtime-sdk/index.js'
 import { startFakeNode, until as waitUntil } from '../../runtime-sdk/testing/fake-node.js'
 import { conversationRpc, createDesktopRuntime, extractModelEntries, resolveModel, rpc } from '../lib/desktop.js'
 import { cleanUserText } from '../lib/map.js'
@@ -903,4 +904,60 @@ test('desktop backfills missing cwd and untitled stand-in titles from transcript
   assert.equal(titled.cwd, '/workspace/home')
   assert.equal(titled.title, 'Keep Explicit Summary')
   assert.equal(titled.title_source, undefined)
+})
+
+test('desktop.mjs supports --instance, --parent-stdin shutdown, ANTIGRAVITY_APP_DATA_DIR, and built-in store active leases', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-builtin-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // 1. Pack the real persona-antigravity-runtime files into a simulated built-in store.
+  const integrationsRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const files = readShipped(integrationsRoot, PACKAGES['persona-antigravity-runtime'])
+  const hash = packageHash(files)
+  const store = join(dir, 'runtime-packages', 'persona-antigravity-runtime-builtin')
+  const unpacked = storeVersion(store, hash, files)
+  const activeDir = join(store, '.active', hash)
+  mkdirSync(activeDir, { recursive: true, mode: 0o700 })
+  const reservation = join(activeDir, `${process.pid}-0000000000000000`)
+  writeFileSync(reservation, 'test-reservation', { mode: 0o600 })
+
+  // Also check ANTIGRAVITY_APP_DATA_DIR fallback when --desktop-dir is omitted.
+  const appDataDir = join(dir, 'desktop-data')
+  mkdirSync(appDataDir, { recursive: true })
+  writeFileSync(join(appDataDir, 'settings.json'), JSON.stringify({ model: 'gemini-4-neon-high' }))
+
+  const node = await startFakeNode(t)
+  const child = spawn(process.execPath, [
+    join(unpacked, 'antigravity', 'desktop.mjs'),
+    '--socket', node.path,
+    '--parent-stdin',
+    '--instance', 'builtin-agydesktop-test-1',
+  ], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: appDataDir },
+  })
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM')
+      await new Promise(resolve => child.once('exit', resolve))
+    }
+  })
+
+  await node.ready
+  assert.equal(node.hello.runtime, 'antigravity-desktop')
+  assert.equal(node.hello.agent, 'antigravity-desktop')
+  assert.equal(node.hello.instance, 'builtin-agydesktop-test-1')
+  assert.equal(node.hello.launcher_model, 'gemini-4-neon-high')
+
+  // Built-in desktop.mjs registers its own active lease and clears the parent's startup reservation.
+  assert.equal(existsSync(reservation), false)
+  const leases = readdirSync(activeDir)
+  assert.ok(leases.some(name => name.startsWith(`${child.pid}-`)), `expected child lease in ${JSON.stringify(leases)}`)
+
+  // Closing parent stdin shuts down desktop.mjs cleanly and releases its active lease.
+  child.stdin.end()
+  const [code] = await new Promise(resolve => child.once('exit', (...args) => resolve(args)))
+  assert.equal(code, 0)
+  const remaining = existsSync(activeDir) ? readdirSync(activeDir) : []
+  assert.equal(remaining.some(name => name.startsWith(`${child.pid}-`)), false)
 })

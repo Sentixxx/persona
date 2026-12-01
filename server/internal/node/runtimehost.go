@@ -77,6 +77,8 @@ type RuntimeHost struct {
 	t3code t3codeBridgeState
 	// agy runs the Antigravity CLI companion when agy is installed and autoCompanions is enabled (agybridge.go).
 	agy agyBridge
+	// agyDesktop runs the Antigravity Desktop companion on macOS while Antigravity Desktop is running and autoCompanions is enabled (agydesktopbridge.go).
+	agyDesktop agyDesktopBridge
 	// opencode runs the opencode ACP companion when opencode is installed and autoCompanions is enabled (opencodebridge.go).
 	opencode       opencodeBridge
 	autoCompanions bool
@@ -420,6 +422,7 @@ func (rh *RuntimeHost) Listen(ctx context.Context) error {
 	if rh.autoCompanions {
 		rh.setAgyBridge(true)
 		rh.setOpencodeBridge(true)
+		rh.setAgyDesktopBridge(true)
 	}
 	go func() {
 		t := time.NewTicker(15 * time.Second)
@@ -529,6 +532,9 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 		if id == agyRuntimeID {
 			rh.wakeAgyBridge()
 		}
+		if h.isAgyDesktopRuntime() {
+			rh.wakeAgyDesktopBridge()
+		}
 		if h.isOpencodeRuntime() {
 			rh.wakeOpencodeBridge()
 		}
@@ -582,6 +588,48 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 			}
 		}
 	}
+	var yieldedAgyDesktop *runtimeConn
+	isBuiltinAgyDesktop := false
+	if !h.isDaemon() && isAgyDesktopRuntimeHello(hello) {
+		instance := rh.builtinAgyDesktopInstance()
+		isBuiltinAgyDesktop = hello.Runtime == agyDesktopRuntimeID && instance != "" && hello.Instance == instance
+		if isBuiltinAgyDesktop {
+			h.mu.Lock()
+			peer := h.pid
+			h.mu.Unlock()
+			if spawned := rh.builtinAgyDesktopPID(); spawned > 0 && peer > 0 && peer != spawned && !strictDescendant(peer, spawned, parentPID) {
+				isBuiltinAgyDesktop = false
+			}
+		}
+		if instance != "" && !isBuiltinAgyDesktop {
+			if !rh.agyDesktop.takeover.TryLock() {
+				return &rpc.Error{Code: "runtime_conflict", Message: "another antigravity-desktop runtime is taking over"}
+			}
+			defer rh.agyDesktop.takeover.Unlock()
+			if builtin, external := rh.agyDesktopPeers(instance); builtin != nil && !external {
+				builtin.peer.SuspendCalls()
+				defer builtin.peer.ResumeCalls()
+				grace := rh.agyDesktop.yieldGrace
+				if grace == 0 {
+					grace = agyDesktopYieldGrace
+				}
+				drain, cancel := context.WithTimeout(ctx, grace)
+				_ = builtin.peer.WaitPending(drain)
+				cancel()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				yieldedAgyDesktop = builtin
+			}
+			if hello.Runtime == agyDesktopRuntimeID {
+				preempt = func(old *runtimeConn, _ runtimeHello) bool {
+					old.mu.Lock()
+					defer old.mu.Unlock()
+					return old.hello.Instance == instance
+				}
+			}
+		}
+	}
 	var yieldedOpencode *runtimeConn
 	if !h.isDaemon() && isOpencodeRuntimeHello(hello) {
 		instance := rh.builtinOpencodeInstance()
@@ -620,6 +668,9 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 		return err
 	}
 	rh.onRuntimeHello(hello.Runtime, hello.Instance, replacedSessions)
+	if yieldedAgyDesktop != nil && !slices.Contains(stale, yieldedAgyDesktop) {
+		stale = append(stale, yieldedAgyDesktop)
+	}
 	if yieldedOpencode != nil && !slices.Contains(stale, yieldedOpencode) {
 		stale = append(stale, yieldedOpencode)
 	}
@@ -640,6 +691,12 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 	}
 	if hello.Runtime == agyRuntimeID {
 		rh.wakeAgyBridge()
+	}
+	if !h.isDaemon() && isAgyDesktopRuntimeHello(hello) {
+		if isBuiltinAgyDesktop {
+			rh.noteAgyDesktopHello(hello)
+		}
+		rh.wakeAgyDesktopBridge()
 	}
 	if !h.isDaemon() && isOpencodeRuntimeHello(hello) {
 		rh.noteOpencodeHello(hello)

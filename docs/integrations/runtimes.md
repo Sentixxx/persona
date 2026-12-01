@@ -562,6 +562,7 @@ end to end in `integrations/dsh/e2e/assistant.mjs`.
 | Grok CLI (`grok-chat`) | `integrations/grok/companion.mjs`: optional standalone ACP companion with assistant tools, permission hooks, native renaming and restart recovery; also lists conversations started in a terminal (read-only while the terminal holds them) | `integrations/grok/README.md` |
 | Hermes Agent (`hermes`) | `integrations/hermes/companion.mjs` provides an opt-in workspace launcher via the official `hermes acp` transport | `integrations/hermes/README.md` |
 | Antigravity CLI (`antigravity`) | `integrations/antigravity/companion.mjs`: companion process; reads CLI transcripts and runs terminal-less Agent and assistant sessions through `agy acp` | "Antigravity CLI" below |
+| Antigravity Desktop (`antigravity-desktop`) | `integrations/antigravity/desktop.mjs`: embedded `persona-antigravity-runtime` desktop companion, auto-supervised on macOS by `personad` via `server/internal/node/agydesktopbridge.go` while Antigravity Desktop is running and no external desktop companion is connected | "Antigravity Desktop (macOS)" below |
 | Managed Agents (`managed-agents`, configurable) | `integrations/managed-agents/companion.mjs`: standalone companion for Volcengine Ark Managed Agents and compatible endpoints (cloud or self-hosted, the user's own key); reads sessions over the REST API, sends, interrupts, starts, and answers tool confirmations and question / plan tools on the phone; `--listen` makes it a daemon | `docs/integrations/managed-agents.md` |
 | Cursor CLI (`cursor-cli`) | `integrations/cursor-cli/companion.mjs`: opt-in companion for reading existing Cursor CLI conversations in Agents | [Cursor CLI history](#cursor-cli-history) |
 | echo (example) | `integrations/runtime-sdk/examples/echo-runtime.mjs` (with `--listen <port>` it's a daemon) | "Minimal example" in this doc, `docs/integrations/daemons.md` |
@@ -613,16 +614,33 @@ through the connected Persona node.
 Set `PERSONA_CURSOR_HOME` to use a different Cursor data directory or
 `PERSONA_RUNTIME_SOCKET` to use a different local Persona runtime socket.
 
-### Antigravity Desktop (macOS, experimental)
+### Antigravity Desktop (macOS)
 
-With Antigravity Desktop open and the Persona node running, start the desktop companion from the checkout:
+On macOS, when `personad node` runs (`--attach` or `--stdio`), Node.js 22.5+ (`node:sqlite`) is available,
+Antigravity Desktop is running (a live current-user `0600` hub descriptor under
+`~/.gemini/antigravity/daemon/hub_<port>.json`, or `$ANTIGRAVITY_APP_DATA_DIR/daemon/`), and no external
+`antigravity-desktop` runtime is connected on `runtime.sock`, the node automatically unpacks the embedded
+`persona-antigravity-runtime` package into `runtime-packages/persona-antigravity-runtime-builtin/<hash>/`
+and supervises `integrations/antigravity/desktop.mjs` (`--desktop-dir`, `--parent-stdin`, `--instance`;
+`server/internal/node/agydesktopbridge.go`). When Antigravity Desktop exits (two consecutive missing probes),
+the node stops the built-in companion cleanly; when Antigravity Desktop restarts on a new process or port,
+the node restarts the companion; and unexpected companion exits back off exponentially (capped at 1 minute
+after connecting, or 1 hour when exiting without connecting). On Linux, Windows, and macOS hosts without
+Antigravity Desktop running, the node does not start the desktop companion.
+
+To run the desktop companion manually from a checkout (for development or custom options), start it directly:
 
 ```sh
 node integrations/antigravity/desktop.mjs
 ```
 
-It discovers the local desktop hub through the current user's private descriptor under
-`~/.gemini/antigravity/daemon/`, advertises an opt-in `antigravity-desktop` launcher, lists active
+The built-in supervisor yields cleanly whenever an external `antigravity-desktop` companion is already
+connected or connects later (draining pending calls before handing over, with no duplicate processes or
+sessions), and resumes automatically if the manual companion disconnects while Antigravity Desktop is still
+running.
+
+The companion discovers the local desktop hub through the current user's private descriptor under
+`~/.gemini/antigravity/daemon/`, advertises an `antigravity-desktop` launcher, lists active
 conversations, watches exported transcript items, starts new conversations through
 `ConversationService/CreateConversation` (with model and effort selection via `launchers.models`
 and `session.start`), forwards text replies and settled interrupts, and supports native `rename`,
@@ -630,8 +648,9 @@ and `session.start`), forwards text replies and settled interrupts, and supports
 Desktop-UI-created conversations without an initialized configuration still require an initial turn
 in the desktop app so replies can reuse their model and tool configuration, and approvals stay in
 Antigravity Desktop. The desktop and CLI companions can run together. Override the desktop data
-directory with `--desktop-dir`, the Persona runtime socket with `--socket`, or the runtime identity
-and default model with `--runtime`, `--launcher`, `--display-name`, and `--model`. The desktop RPC
+directory with `--desktop-dir` (or `ANTIGRAVITY_APP_DATA_DIR`), the Persona runtime socket with
+`--socket`, or the runtime identity and default model with `--runtime`, `--launcher`, `--display-name`,
+`--instance`, and `--model` (pass `--parent-stdin` when supervised over stdin). The desktop RPC
 is private and version dependent.
 
 ### Antigravity CLI
