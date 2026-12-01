@@ -91,6 +91,63 @@ describe("a comment of the review", () => {
     expect(pendingComment(res.files[0], { side: "new", line: 3 }, "x", diff, (n) => (n === 3 ? "import y" : undefined)).code).toEqual([" import y"]);
   });
 
+  it("preserves hunk diff prefixes and includes expanded gap lines when a range crosses hunk boundaries", () => {
+    const twoHunks = {
+      path: "src/app.ts",
+      hunks: [
+        { old_start: 10, new_start: 10, lines: [" const a = 1;", "-const b = 2;", "+const b = 3;", "+const c = 4;", " return a;"] },
+        { old_start: 16, new_start: 17, lines: [" export function helper() {", "-  return 0;", "+  return 1;", " }"] },
+      ],
+    };
+    const disk: Record<number, string> = {
+      8: "import { x } from './x';",
+      9: "",
+      14: "",
+      15: "// middle gap",
+      16: "",
+      20: "// trailing gap",
+    };
+    const shown = (n: number) => disk[n];
+
+    // Gap before first hunk into changed lines of first hunk
+    expect(pendingComment(twoHunks, { side: "new", start_line: 8, line: 12 }, "span in", diff, shown).code).toEqual([
+      " import { x } from './x';",
+      " ",
+      " const a = 1;",
+      "-const b = 2;",
+      "+const b = 3;",
+      "+const c = 4;",
+    ]);
+
+    // Changed lines of first hunk across expanded inter-hunk gap into second hunk, plus trailing gap
+    expect(pendingComment(twoHunks, { side: "new", start_line: 11, line: 20 }, "span across", diff, shown).code).toEqual([
+      "+const b = 3;",
+      "+const c = 4;",
+      " return a;",
+      " ",
+      " // middle gap",
+      " ",
+      " export function helper() {",
+      "-  return 0;",
+      "+  return 1;",
+      " }",
+      " // trailing gap",
+    ]);
+
+    // Old-side range crossing the shifted inter-hunk gap (old 13..15 corresponds to new 14..16)
+    expect(pendingComment(twoHunks, { side: "old", start_line: 11, line: 17 }, "old span", diff, shown).code).toEqual([
+      "-const b = 2;",
+      "+const b = 3;",
+      "+const c = 4;",
+      " return a;",
+      " ",
+      " // middle gap",
+      " ",
+      " export function helper() {",
+      "-  return 0;",
+    ]);
+  });
+
   it("is drawn as a draft at its lines; an old side's from another diff is outdated", () => {
     const c = pendingComment(res.files[0], { side: "old", line: 11 }, "Gone?", diff);
     const [th] = pendingThreads([c], "src/app.ts", diff, "You");

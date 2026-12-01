@@ -195,22 +195,56 @@ export function pendingComment(
 ): PendingComment {
   const from = pick.start_line ?? pick.line;
   const to = pick.line;
-  const rows = (f.hunks ?? []).flatMap((h) => hunkRows(h));
-  const num = (r: (typeof rows)[number]) => (pick.side === "old" ? r.old : r.new);
-  const first = rows.findIndex((r) => num(r) === from);
-  const last = rows.findLastIndex((r) => num(r) === to);
+  const hunks = f.hunks ?? [];
+  const hasGapLines = !hunks.some((h) => h.new_start === 0);
   const code: string[] = [];
-  if (first >= 0 && last >= first) {
-    for (const r of rows.slice(first, last + 1)) {
-      if (r.kind === "note") continue;
-      code.push((r.kind === "add" ? "+" : r.kind === "del" ? "-" : " ") + r.text);
-    }
-  } else {
-    // lines shown from between hunks (the new side's): unchanged
-    for (let n = from; n <= to; n++) {
-      const l = rows.find((r) => num(r) === n)?.text ?? shownLine(n);
+  const pushRow = (r: ReturnType<typeof hunkRows>[number]) => {
+    if (r.kind !== "note") code.push((r.kind === "add" ? "+" : r.kind === "del" ? "-" : " ") + r.text);
+  };
+  const pushGap = (gapStart: number, gapEnd: number, delta: number) => {
+    if (!hasGapLines) return;
+    for (let k = Math.max(from, gapStart); k <= Math.min(to, gapEnd); k++) {
+      const l = shownLine(pick.side === "old" ? k - delta : k);
       if (l !== undefined) code.push(" " + l);
     }
+  };
+  if (from <= to) {
+    let oldPos = 1;
+    let newPos = 1;
+    for (const h of hunks) {
+      const hRows = hunkRows(h);
+      let oldCount = 0;
+      let newCount = 0;
+      for (const r of hRows) {
+        if (r.old !== undefined) oldCount++;
+        if (r.new !== undefined) newCount++;
+      }
+      const hOldStart = oldCount === 0 && h.old_start > 0 && newCount > 0 ? h.old_start + 1 : h.old_start;
+      const hNewStart = newCount === 0 && h.new_start > 0 && oldCount > 0 ? h.new_start + 1 : h.new_start;
+      const hStart = pick.side === "old" ? hOldStart : hNewStart;
+      const sideCount = pick.side === "old" ? oldCount : newCount;
+      const hEnd = hStart + sideCount;
+      pushGap(pick.side === "old" ? oldPos : newPos, hStart - 1, oldPos - newPos);
+      const num = (r: (typeof hRows)[number]) => (pick.side === "old" ? r.old : r.new);
+      const first = hRows.findIndex((r) => {
+        const n = num(r);
+        return n !== undefined && n >= from && n <= to;
+      });
+      if (first >= 0) {
+        const last = hRows.findLastIndex((r) => {
+          const n = num(r);
+          return n !== undefined && n >= from && n <= to;
+        });
+        const sliceStart = from < hStart ? 0 : first;
+        const sliceEnd = to >= hEnd ? hRows.length - 1 : last;
+        for (let i = sliceStart; i <= sliceEnd; i++) pushRow(hRows[i]);
+      } else if (sideCount === 0 && from < hStart && to >= hStart) {
+        for (const r of hRows) pushRow(r);
+      }
+      oldPos = Math.max(oldPos, hOldStart + oldCount);
+      newPos = Math.max(newPos, hNewStart + newCount);
+    }
+    pushGap(pick.side === "old" ? oldPos : newPos, to, oldPos - newPos);
   }
   return { id: uuid(), path: f.path, side: pick.side, line: to, ...(pick.start_line && pick.start_line < to ? { start_line: from } : {}), body, code, diff, at: new Date().toISOString() };
 }
