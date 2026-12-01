@@ -2,10 +2,11 @@
 import { isLegacyIntegrationTab, parseSettingsPath, splitSettingsOwner, type LegacyIntegrationTab } from "../../lib/deep-links";
 import { decodeURIComponentSafe } from "../../lib/uri";
 import { SUB } from "../../lib/settings-href";
+import { INTEGRATION_FILTER_CAPABILITIES, type IntegrationFilterCapability } from "../../lib/integrations-projection-wire";
 
 export { isLegacyIntegrationTab, parseSettingsPath } from "../../lib/deep-links";
 
-export type IntegrationFilter = "all" | "channels" | "data" | "tools";
+export type IntegrationFilter = "all" | IntegrationFilterCapability;
 export type DataFlowTab = "overview" | "rules" | "sources";
 export type IntegrationScope = { kind: "current" } | { kind: "owned"; manager: string };
 
@@ -44,7 +45,7 @@ export function integrationManager(scope: IntegrationScope): string | undefined 
 }
 
 export function normalizeIntegrationFilter(value: string | null | undefined): IntegrationFilter {
-  return value === "channels" || value === "data" || value === "tools" ? value : "all";
+  return INTEGRATION_FILTER_CAPABILITIES.find((capability) => capability === value) ?? "all";
 }
 
 export function normalizeDataFlowTab(value: string | null | undefined): DataFlowTab | undefined {
