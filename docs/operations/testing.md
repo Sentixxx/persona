@@ -2064,7 +2064,7 @@ profile and loopback port, and drives Persona's own Orca host and client against
   another HOME is refused before anything is written (needs no server).
 
 Run them, Linux only, with an Orca server install (the directory holding `orcad/orcad-server.js` and
-`runtimes/node-*/bin/node`; Orca 1.4.277 checked), from `server/`:
+`runtimes/node-*/bin/node`; Orca 1.4.277 and 1.4.284 checked), from `server/`:
 
 ```sh
 PERSONA_ORCA_ISO_SERVER=<Orca server install> go test -tags orcaiso -run OrcaIsolated ./internal/node/ -v -timeout 10m

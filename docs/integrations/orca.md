@@ -10,8 +10,9 @@ runtime `server/internal/orcart/orcarttest`.
 
 ## Orca source
 
-First built against Orca 1.4.245's source; checked since against 1.4.277 (its runtime bundle and an isolated headless
-runtime, "Cautions" below).
+First built against Orca 1.4.245's source; checked since against 1.4.277 and, on 2026-11-30, 1.4.284 (their runtime
+bundles and isolated headless runtimes, "Cautions" below; what changed in 1.4.284 is in
+[plan-orca-support.md](../plans/plan-orca-support.md), "Orca 1.4.284 re-check (2026-11-30)").
 
 ### Connection
 
