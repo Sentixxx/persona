@@ -23,6 +23,9 @@ concurrency:
 jobs:
   source:
     name: Check that the verified main merge is an administrator release PR
+    # GitHub has no workflow-level `if`; skip the lookup itself for failed source workflows. Ordinary main pushes
+    # intentionally produce a successful no-release run, so the source lookup below resolves to no publication jobs.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
