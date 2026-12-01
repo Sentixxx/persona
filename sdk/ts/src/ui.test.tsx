@@ -1,7 +1,7 @@
 /** @jsxImportSource @persona/extension */
 import { describe, expect, test } from "bun:test";
 import {
-  Button, Grid, Graph, Map as MapView, Section, Text, View, callback, createElement, mount, useEffect, useFetch, useInterval, useState,
+  Button, Code, Grid, Graph, Map as MapView, Progress, Section, Text, View, callback, createElement, mount, useEffect, useFetch, useInterval, useState,
   type TimerAdapter, type Renderer, type UIEvent,
 } from "./ui.ts";
 
@@ -58,6 +58,34 @@ describe("server JSX reconciler", () => {
     expect(serialized).not.toContain("invoke"); expect(serialized).not.toContain("callbackBrand");
     await settle(); const last = session.current(); session.dispose(); set(8); await settle(); expect((last.view.sections[0].items[0] as { text: string }).text).toBe("3");
     expect(() => session.current()).toThrow("not mounted");
+  });
+
+  test("lowers Section layout/link props and Code navigate action while rejecting widget-only Progress style", async () => {
+    let linkCalls = 0;
+    let navIntent = "";
+    const session = mount(
+      <View key="root" layout="columns">
+        <Section key="s" title="Metrics" span="full" icon="chart" icon_color="teal" columns={2} link={{ title: "All", action: callback(() => { linkCalls++; }) }}>
+          <Code key="c" path="main.go" text="package main" navigate={callback((values) => { navIntent = values.intent ?? ""; })} />
+          <Progress key="p" label="Upload" ratio={0.5} />
+        </Section>
+      </View>,
+      allow,
+    );
+    const section = session.current().view.sections[0] as {
+      key: string; span?: string; icon?: string; icon_color?: string; columns?: number; link?: { title: string; action: { id: string } };
+      items: { key?: string; type: string; navigate?: { id: string } }[];
+    };
+    expect(section).toMatchObject({ key: "s", title: "Metrics", span: "full", icon: "chart", icon_color: "teal", columns: 2, link: { title: "All" } });
+    expect(section.link?.action.id).toMatch(/^cb\./);
+    expect(section.items[0]).toMatchObject({ type: "code", key: "c" });
+    expect(section.items[0].navigate?.id).toMatch(/^cb\./);
+    await session.event({ generation: session.generation, version: session.current().version, eventId: "e1", key: "s", actionId: section.link!.action.id, values: {} });
+    await session.event({ generation: session.generation, version: session.current().version, eventId: "e2", key: "c", actionId: section.items[0].navigate!.id, values: { path: "main.go", intent: "definition" } });
+    expect(linkCalls).toBe(1);
+    expect(navIntent).toBe("definition");
+    session.dispose();
+    expect(() => mount(<View key="root"><Section key="s"><Progress key="p" label="Upload" ratio={0.5} {...({ style: "ring" } as Record<string, unknown>)} /></Section></View>, allow)).toThrow("unknown native component prop");
   });
 
   test("keyed reorders preserve nested state and removals clean effects and stale setters", async () => {

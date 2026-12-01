@@ -41,7 +41,7 @@ const fields: { [T in NativeType]: readonly (keyof Omit<Extract<Wire.Component, 
   divider: [], chart: ["kind", "series", "title", "unit", "stacked", "detail", "center", "rising"], stat_grid: ["stats"],
   segmented: ["name", "choices", "value", "action"], markdown: ["text"], table: ["columns", "rows", "caption"],
   empty: ["title", "detail", "icon", "button", "icon_color"], loading: ["title"], header: ["title", "subtitle", "badges", "facts", "avatar"],
-  breadcrumb: ["crumbs"], file_tree: ["entries", "selected", "action", "expand"], code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url"],
+  breadcrumb: ["crumbs"], file_tree: ["entries", "selected", "action", "expand"], code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url", "navigate"],
   diff: ["path", "old_path", "status", "language", "additions", "deletions", "binary", "collapsed", "hunks", "threads", "load", "expand", "comment", "context", "viewed", "mark_viewed", "revision", "generated", "similarity", "draft", "suggestions"],
   comment_thread: ["title", "comments", "resolved", "reply"], composer: ["name", "placeholder", "value", "buttons"],
   image: ["src", "alt", "caption", "aspect", "fit", "no_zoom"], grid: ["tiles", "max_columns"], carousel: ["title", "tiles", "width"],
@@ -219,7 +219,7 @@ export class Renderer implements HookOwner {
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
       const allowed: readonly string[] = kind === "view" ? ["title", "state", "refresh_after", "search", "filter", "tabs", "layout", "review"]
-        : kind === "section" ? ["title", "footer", "more", "pane"] : fields[kind];
+        : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns"] : fields[kind];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {
         const items = resolve(children as Node, path, depth + 1);
