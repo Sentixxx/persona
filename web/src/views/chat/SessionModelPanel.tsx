@@ -19,6 +19,9 @@ import type { Session } from "../../lib/types";
 import { ultracodeOffered } from "../../lib/ultracode";
 import { toast } from "../../ui/atoms";
 import { ModelPanel } from "../../ui/model-panel/ModelPanel";
+import { PoolModelPanel } from "../../ui/model-panel/PoolModelPanel";
+import { buildPoolOptions, useNodePools, type PoolModelChoice } from "../../lib/pool-picker";
+import { useExecutionCatalog } from "../execution/hooks";
 import { EngineSwitchDialog } from "./EngineSwitchDialog";
 import { setServiceTier, useModeSet } from "./SessionDialogs";
 import { UltracodeSwitchRow } from "./UltracodeControls";
@@ -32,6 +35,9 @@ export function SessionModelPanel({ session, displayModel, anchor, onClose }: { 
   const mid = session.machine_id;
   const own = sessionLauncher(session);
   const ownHost = sessionModelHost(session);
+  const exec = useExecutionCatalog(mid, true);
+  const { pools: nodePools } = useNodePools(true);
+  const [advancedView, setAdvancedView] = useState(false);
   const listEntry = useCallback((name: string) => modelList(mid, name, undefined, name === own ? ownHost : undefined), [mid, own, ownHost]);
   const ultracode = useStore((s) => ultracodeOffered(session, s.features));
   const switching = useStore((s) => hubHas(s.features, LAUNCHER_SWITCH_FEATURE));
@@ -119,22 +125,76 @@ export function SessionModelPanel({ session, displayModel, anchor, onClose }: { 
     void forgetModel(mid, provider, model, undefined, provider === own ? ownHost : undefined).then((error) => error && toast(error, "error"));
   };
 
+  const poolOptions = useMemo(
+    () => buildPoolOptions(nodePools, { execCatalog: exec.catalog, providers, launchers: launchers ?? undefined, listOf: listEntry }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- version tracks launcher model cache updates
+    [nodePools, exec.catalog, providers, launchers, listEntry, version],
+  );
+  const usePoolView = poolOptions.length > 0 && !advancedView;
+  const currentEngine = sessionEngine(session);
+  const handlePoolPickChoice = async (choice: PoolModelChoice, concreteModel: string, effort: string) =>
+    onPick({
+      provider: choice.launcher,
+      model: concreteModel || "default",
+      ...(effort ? { effort } : {}),
+    });
+  const handlePoolApplyEffort = async (choice: PoolModelChoice, concreteModel: string, effort: string) => {
+    if (choice.variants) {
+      return onPick({ provider: choice.launcher, model: concreteModel, ...(effort ? { effort } : {}) });
+    }
+    return onApplyCurrent({ effort });
+  };
+
   return (
     <>
-      <ModelPanel
-        anchor={anchor}
-        onClose={onClose}
-        providers={providers}
-        state={state}
-        scope="agent"
-        onPick={onPick}
-        onApplyCurrent={onApplyCurrent}
-        onReload={onReload}
-        onForget={onForget}
-        quotas={quotas}
-        currentExtra={ultracode ? <UltracodeSwitchRow session={session} /> : undefined}
-        held={asking}
-      />
+      {usePoolView ? (
+        <PoolModelPanel
+          anchor={anchor}
+          onClose={onClose}
+          options={poolOptions}
+          current={{
+            launcher: state.current?.provider ?? own,
+            model: state.current?.model ?? session.model,
+            effort: state.current?.effort ?? session.effort,
+            engine: currentEngine,
+          }}
+          onPickChoice={handlePoolPickChoice}
+          onApplyEffort={handlePoolApplyEffort}
+          onOpenAdvanced={() => setAdvancedView(true)}
+          currentExtra={ultracode ? <UltracodeSwitchRow session={session} /> : undefined}
+          held={asking}
+        />
+      ) : (
+        <ModelPanel
+          anchor={anchor}
+          onClose={onClose}
+          providers={providers}
+          state={state}
+          scope="agent"
+          onPick={onPick}
+          onApplyCurrent={onApplyCurrent}
+          onReload={onReload}
+          onForget={onForget}
+          quotas={quotas}
+          header={
+            advancedView && poolOptions.length > 0 ? (
+              <div className="flex items-center justify-between border-b border-line bg-inset/50 px-3.5 py-1.5 text-[11.5px]">
+                <button
+                  type="button"
+                  data-testid="pool-panel-back-to-pools"
+                  onClick={() => setAdvancedView(false)}
+                  className="font-medium text-accent-ink hover:underline"
+                >
+                  ← 返回能力池选择
+                </button>
+                <span className="text-ink-3">高级：底层连接</span>
+              </div>
+            ) : undefined
+          }
+          currentExtra={ultracode ? <UltracodeSwitchRow session={session} /> : undefined}
+          held={asking}
+        />
+      )}
       <EngineSwitchDialog open={asking} onAnswer={answer} />
     </>
   );

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { agentId, agentName } from "../../lib/agent-kind";
 import { ApiError, errorText } from "../../lib/api";
+import { prepareConversationSwitch, submitConversationSwitch } from "../../lib/conversation-switch";
 import { isRevisionConflict, type ChannelConfig, type ExecutionCatalog } from "../../lib/execution";
 import {
   deleteExecutionPool,
@@ -23,7 +25,8 @@ import { ago } from "../../lib/format";
 import type { ModelConfigurationBody, ModelPurpose } from "../../lib/model-config";
 import { saveModelPurpose } from "../../lib/model-config-execution";
 import { typedModelProblem } from "../../lib/model-id-input";
-import type { Machine } from "../../lib/types";
+import { getSession, refreshAssistant, useStore } from "../../lib/store";
+import type { Machine, ModelPick, Session } from "../../lib/types";
 import { Button, cx, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ProviderMark } from "../../ui/model-panel/ProviderMark";
@@ -130,6 +133,15 @@ export function PoolsStudioView({
   const [modelSearch, setModelSearch] = useState<Record<number, string>>({});
   const [routeMachineScope, setRouteMachineScope] = useState<Record<number, string>>({});
   const [expandedCLIGateways, setExpandedCLIGateways] = useState<Record<string, boolean>>({});
+  const [pendingMainSwitch, setPendingMainSwitch] = useState<{
+    session: Session;
+    pick: ModelPick;
+    poolLabel: string;
+    fromEngine: string;
+    toEngine: string;
+  } | null>(null);
+  const [switchingMain, setSwitchingMain] = useState(false);
+  const assistantInfo = useStore((s) => s.assistant);
   const autoFetchedKeysRef = useRef<Set<string>>(new Set());
 
   const cliTools = useMemo(() => availableCliTools(execCatalog), [execCatalog]);
@@ -595,6 +607,8 @@ export function PoolsStudioView({
     }
     setSlotBusy(spec.key);
     try {
+      let appliedTarget: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
+      let appliedPool: ExecutionPoolView | undefined;
       for (const purpose of targets) {
         let target: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
         if (value.startsWith("pool:")) {
@@ -610,6 +624,7 @@ export function PoolsStudioView({
             toast(`能力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先检查提供商与网关配置`, "error");
             return;
           }
+          appliedPool = pool;
         } else if (value.startsWith("provider:")) {
           const providerId = value.slice("provider:".length);
           const eligible = eligibleProvidersForPurpose(purpose, providers, spec.requiredKind);
@@ -624,13 +639,63 @@ export function PoolsStudioView({
 
         const patch = buildPurposePatch(purpose, target);
         await saveModelPurpose(purpose, patch);
+        if (!appliedTarget && target.providerId) appliedTarget = target;
       }
       toast(`已更新「${spec.label}」默认算力池`, "ok");
+
+      // If the Main Chat slot switched to a different engine than the currently running main conversation,
+      // offer an immediate one-click connection switch instead of leaving the next chat send to fail with 400.
+      if (spec.key === "chat" && appliedTarget?.providerId) {
+        const assistant = assistantInfo;
+        const mainSession =
+          assistant?.machine_id && assistant?.main ? getSession(assistant.machine_id, assistant.main) : undefined;
+        const targetLauncher = appliedTarget.providerId.replace(/^launcher\./, "");
+        const targetEngine = agentId(
+          appliedPool
+            ? poolPrimaryEngine(appliedPool)
+            : providers.find((p) => p.id === appliedTarget!.providerId)?.agent || targetLauncher,
+        );
+        const currentEngine = mainSession?.agent ? agentId(mainSession.agent) : "";
+        if (mainSession && currentEngine && targetEngine && currentEngine !== targetEngine) {
+          setPendingMainSwitch({
+            session: mainSession,
+            pick: {
+              launcher: targetLauncher,
+              ...(appliedPool?.candidates?.[0]?.spec?.runtime ? { runtime: appliedPool.candidates[0].spec.runtime } : appliedPool?.spec?.runtime ? { runtime: appliedPool.spec.runtime } : {}),
+              ...(appliedPool?.candidates?.[0]?.spec?.channel ? { channel: appliedPool.candidates[0].spec.channel } : appliedPool?.spec?.channel ? { channel: appliedPool.spec.channel } : {}),
+              ...(appliedTarget.model ? { model: appliedTarget.model } : {}),
+              ...(appliedTarget.effort ? { effort: appliedTarget.effort } : {}),
+            },
+            poolLabel: appliedPool?.name || appliedPool?.id || targetLauncher,
+            fromEngine: agentName(currentEngine),
+            toEngine: agentName(targetEngine),
+          });
+        } else {
+          setPendingMainSwitch(null);
+        }
+      }
+
       await onReload();
     } catch (e) {
       toast(errorText(e), "error");
     } finally {
       setSlotBusy(null);
+    }
+  };
+
+  const handleConfirmMainSwitch = async () => {
+    if (!pendingMainSwitch || switchingMain) return;
+    setSwitchingMain(true);
+    try {
+      const req = await prepareConversationSwitch(pendingMainSwitch.session, pendingMainSwitch.pick);
+      await submitConversationSwitch(pendingMainSwitch.session, req);
+      toast(`已发起主对话切换至「${pendingMainSwitch.poolLabel}」`, "ok");
+      setPendingMainSwitch(null);
+      void refreshAssistant().catch(() => {});
+    } catch (e) {
+      toast(`切换当前主对话失败：${errorText(e)}`, "error");
+    } finally {
+      setSwitchingMain(false);
     }
   };
 
@@ -740,6 +805,37 @@ export function PoolsStudioView({
             <span className="text-[11px] text-ink-3">
               其余专项设置（如后台督办开关、会话分拣策略）可在「设置 › 助手资料」对应章节中按需调整。
             </span>
+          </div>
+        )}
+        {pendingMainSwitch && (
+          <div
+            role="status"
+            data-testid="pool-main-switch-banner"
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-control border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px] text-ink"
+          >
+            <span>
+              主对话默认池已切换为「{pendingMainSwitch.poolLabel}」（{pendingMainSwitch.toEngine}），但当前运行中的主对话仍在{" "}
+              {pendingMainSwitch.fromEngine}。需确认切换连接后才能直接用新引擎继续发送。
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                size="sm"
+                tone="primary"
+                busy={switchingMain}
+                testId="pool-main-switch-confirm"
+                onClick={() => void handleConfirmMainSwitch()}
+              >
+                立即切换当前主对话
+              </Button>
+              <Button
+                size="sm"
+                tone="quiet"
+                disabled={switchingMain}
+                onClick={() => setPendingMainSwitch(null)}
+              >
+                稍后再说
+              </Button>
+            </div>
           </div>
         )}
       </div>

@@ -22,7 +22,10 @@ import { getSession, hubHas, refreshAssistant, upsertSession, useStore } from ".
 import type { ModelPick, Session } from "../../lib/types";
 import { Button, Dialog, toast } from "../../ui/atoms";
 import { ModelPanel, type ModelPanelProps } from "../../ui/model-panel/ModelPanel";
+import { PoolModelPanel } from "../../ui/model-panel/PoolModelPanel";
 import { ASSISTANT_SEGMENTS_FEATURE, assistantSwitchNeeded, conversationSwitchState, prepareConversationSwitch, submitConversationSwitch, type ConversationSwitchRequest, type ConversationSwitchState } from "../../lib/conversation-switch";
+import type { ExecutionPoolView } from "../../lib/execution-pools";
+import { buildPoolOptions, matchActivePoolChoice, useNodePools, type PoolModelChoice } from "../../lib/pool-picker";
 import { setServiceTier } from "./SessionDialogs";
 import {
   aliasFor,
@@ -151,6 +154,8 @@ export interface AssistantModelPanelProps {
   onConfigure?: () => void;
   /** Controlled execution catalog (`null`: none, the launcher panel only) skips GET /execution/catalog. */
   execution?: ExecutionCatalog | null;
+  /** Controlled node execution pools (`null` / `[]` uses the raw launcher panel) skips GET /execution/pools. */
+  pools?: readonly ExecutionPoolView[] | null;
 }
 
 interface ResolvedCapabilitiesProps extends Omit<AssistantModelPanelProps, "canSwitch" | "typed" | "startServiceTier"> {
@@ -257,11 +262,15 @@ function AssistantModelPanelView({
   onNotice,
   onConfigure,
   execution,
+  pools: controlledPools,
   launchersInfo,
 }: ResolvedCatalogProps) {
   // the four dimensions' catalog: read with the panel unless the caller controls the launcher catalog (or gives one)
   const exec = useExecutionCatalog(mid, launchersInfo === undefined, execution, "assistant");
+  const { pools: nodePools } = useNodePools(launchersInfo === undefined, controlledPools);
+  const [advancedView, setAdvancedView] = useState(false);
   const [switchPick, setSwitchPick] = useState<ModelPick | null>(null);
+  const [switchLabel, setSwitchLabel] = useState("");
   const [switchError, setSwitchError] = useState("");
   const [switching, setSwitching] = useState(false);
   const [switchUncertain, setSwitchUncertain] = useState(false);
@@ -319,7 +328,7 @@ function AssistantModelPanelView({
     if (!chat.session) pickEffort(key, pick.effort);
   };
   const setDraftServiceTier = onPickServiceTier ?? pickServiceTier;
-  const apply = async (pick: ModelPick): Promise<boolean> => {
+  const apply = async (pick: ModelPick, displayLabel?: string): Promise<boolean> => {
     const s = latest();
     const provider = providers.find((p) => p.id === pick.launcher);
     if (provider?.unavailable) {
@@ -329,6 +338,7 @@ function AssistantModelPanelView({
     const target = findAssistantLauncher(info, pick.launcher);
     if (s && chat.kept && canSwitch && provider && target && assistantSwitchNeeded(s, target, provider.engine)) {
       setSwitchPick(pick);
+      setSwitchLabel(displayLabel || provider.name || pick.launcher);
       switchRequest.current = null;
       setSwitchError("");
       setSwitchUncertain(false);
@@ -560,6 +570,58 @@ function AssistantModelPanelView({
     <VerdictNote verdict={activeVerdict} catalog={exec.catalog} busy={switching || restoring} onReplace={handleAlternative} />
   ) : undefined;
 
+  const poolOptions = useMemo(
+    () => buildPoolOptions(nodePools, { execCatalog: exec.catalog, providers, launchers: info?.launchers, listOf }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- catalogVersion tracks launcher model cache updates
+    [nodePools, exec.catalog, providers, info?.launchers, listOf, catalogVersion],
+  );
+  const activePoolMatch = useMemo(
+    () => matchActivePoolChoice(poolOptions, { launcher: activeLauncher, model: activeModel, effort: activeEffort }),
+    [poolOptions, activeLauncher, activeModel, activeEffort],
+  );
+  const poolNamed = activePoolMatch
+    ? [activePoolMatch.option.name, activePoolMatch.choice.label || activePoolMatch.choice.baseModel].filter(Boolean).join(" · ")
+    : named;
+  const usePoolView = poolOptions.length > 0 && !advancedView;
+
+  const handlePoolPickChoice = async (choice: PoolModelChoice, concreteModel: string, effort: string): Promise<boolean> => {
+    const pick: ModelPick = {
+      launcher: choice.launcher,
+      ...(choice.runtime ? { runtime: choice.runtime } : {}),
+      ...(choice.channel ? { channel: choice.channel } : {}),
+      ...(concreteModel ? { model: concreteModel } : {}),
+      ...(effort ? { effort } : {}),
+    };
+    const poolOpt = poolOptions.find((o) => o.models.some((m) => m.key === choice.key));
+    return apply(pick, poolOpt ? `${poolOpt.name} (${choice.baseModel})` : undefined);
+  };
+
+  const handlePoolApplyEffort = async (choice: PoolModelChoice, concreteModel: string, effort: string): Promise<boolean> => {
+    if (choice.variants) {
+      return handlePoolPickChoice(choice, concreteModel, effort);
+    }
+    return onApplyCurrent({ effort });
+  };
+
+  const panelHeader = (
+    <>
+      <PickStrip chat={chat} setup={setup} named={usePoolView ? poolNamed : named} onBack={back} />
+      {advancedView && poolOptions.length > 0 && (
+        <div className="flex items-center justify-between border-b border-line bg-inset/50 px-3.5 py-1.5 text-[11.5px]">
+          <button
+            type="button"
+            data-testid="pool-panel-back-to-pools"
+            onClick={() => setAdvancedView(false)}
+            className="font-medium text-accent-ink hover:underline"
+          >
+            ← 返回能力池选择
+          </button>
+          <span className="text-ink-3">高级：底层连接</span>
+        </div>
+      )}
+    </>
+  );
+
   const panelProps: ModelPanelProps = {
     anchor,
     held: Boolean(switchPick),
@@ -575,20 +637,34 @@ function AssistantModelPanelView({
     onForget,
     onConfigure,
     onInspect: handleInspect,
-    header: <PickStrip chat={chat} setup={setup} named={named} onBack={back} />,
+    header: panelHeader,
     banner: lastGoodBanner,
     routeNote,
   };
 
   return ( <>
-    {controlledQuotas !== undefined ? (
+    {usePoolView ? (
+      <PoolModelPanel
+        anchor={anchor}
+        held={Boolean(switchPick)}
+        onClose={onClose}
+        options={poolOptions}
+        current={{ launcher: activeLauncher, model: activeModel, effort: activeEffort, engine }}
+        onPickChoice={handlePoolPickChoice}
+        onApplyEffort={handlePoolApplyEffort}
+        onOpenAdvanced={() => setAdvancedView(true)}
+        onManagePools={onConfigure}
+        header={panelHeader}
+        banner={lastGoodBanner}
+      />
+    ) : controlledQuotas !== undefined ? (
       <ModelPanel {...panelProps} quotas={controlledQuotas} />
     ) : (
       <DefaultQuotasModelPanel {...panelProps} mid={mid} launchers={info?.launchers} />
     )}
     <Dialog open={Boolean(switchPick)} title={t("chat-modelpanel.switch_title")} onClose={cancelSwitch}
       footer={<><Button disabled={switching} onClick={cancelSwitch}>{t(switchUncertain ? "common.close" : "common.cancel")}</Button><Button disabled={switching} busy={switching} onClick={() => void confirmSwitch()}>{t("chat-modelpanel.switch_confirm")}</Button></>}>
-      <p>{t("chat-modelpanel.switch_explanation", { name: providers.find((p) => p.id === switchPick?.launcher)?.name ?? switchPick?.launcher ?? "" })}</p>
+      <p>{t("chat-modelpanel.switch_explanation", { name: switchLabel || providers.find((p) => p.id === switchPick?.launcher)?.name || switchPick?.launcher || "" })}</p>
       {switchError && <p role="alert" className="text-red">{switchError}</p>}
     </Dialog>
   </> );

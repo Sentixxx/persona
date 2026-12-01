@@ -5,10 +5,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import type { ExecutionCatalog } from "../../lib/execution";
 import type { ExecutionPoolCatalogView } from "../../lib/execution-pools";
+import type { Session } from "../../lib/types";
 import { PoolsStudioView } from "./PoolsStudioView";
 
 const toast = vi.hoisted(() => vi.fn());
+const storeMocks = vi.hoisted(() => ({
+  assistant: null as { machine_id: string; main: string } | null,
+  session: undefined as Session | undefined,
+  refreshAssistant: vi.fn(),
+}));
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
+vi.mock("../../lib/store", async (orig) => ({
+  ...(await orig<typeof import("../../lib/store")>()),
+  useStore: (sel: (s: { assistant: unknown }) => unknown) => sel({ assistant: storeMocks.assistant }),
+  getSession: () => storeMocks.session,
+  refreshAssistant: (...args: unknown[]) => storeMocks.refreshAssistant(...args),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -397,5 +409,146 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     await act(async () => { toggleBtn.click(); });
     await flush();
     expect(devboxGroupEl?.textContent).toContain("super-relay/model_api/seed-serving-dev-test-20261128");
+  });
+
+  it("offers one-click main conversation switch when changing 主对话 slot across engines", async () => {
+    const dualCatalog: ExecutionCatalog = {
+      machines: [],
+      runtimes: [
+        { runtime: "claude", efforts: ["low", "high"] },
+        { runtime: "agy", efforts: ["medium", "high"] },
+      ],
+      channels: [
+        {
+          name: "magpie",
+          kind: "managed",
+          models: [{ canonical: "auto/claude-opus-5-5", name: "Opus 5.5" }],
+        },
+        {
+          name: "native:agy",
+          kind: "native",
+          models: [{ canonical: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" }],
+        },
+      ],
+      aliases: [
+        { launcher: "magpie", spec: { runtime: "claude", channel: "magpie" } },
+        { launcher: "agy", spec: { runtime: "agy", channel: "native:agy" } },
+      ],
+    };
+    const dualPools: ExecutionPoolCatalogView = {
+      revision: 5,
+      rollbacks: [],
+      pools: [
+        {
+          id: "claude-api",
+          name: "Claude API",
+          kind: "node",
+          ready_machines: ["local"],
+          active_tasks: 0,
+          available_slots: 4,
+          candidates: [
+            { launcher: "magpie", spec: { runtime: "claude", channel: "magpie", model: "auto/claude-opus-5-5" } },
+          ],
+        },
+        {
+          id: "neon",
+          name: "neon",
+          kind: "node",
+          ready_machines: ["local"],
+          active_tasks: 0,
+          available_slots: 4,
+          candidates: [
+            { launcher: "agy", spec: { runtime: "agy", channel: "native:agy", model: "gemini-4-neon-medium", effort: "medium" } },
+          ],
+        },
+      ],
+    };
+
+    storeMocks.assistant = { machine_id: "local", main: "conv-main-live" };
+    storeMocks.session = {
+      machine_id: "local",
+      session_id: "conv-main-live",
+      title: "Assistant",
+      cwd: "/workspace",
+      status: "idle",
+      state: "idle",
+      assistant: true,
+      agent: "claude",
+      launcher: "magpie",
+      model: "auto/claude-opus-5-5",
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method: init?.method ?? "GET", body });
+      if (url.includes("/assistant/conversations/conv-main-live/segments")) {
+        return json({ enabled: true, epoch: 3 });
+      }
+      if (url.includes("/assistant/conversations/conv-main-live/switch")) {
+        return json({ ok: true });
+      }
+      return json({ ok: true });
+    }));
+
+    await act(async () => {
+      root.render(
+        <PoolsStudioView
+          poolCatalog={dualPools}
+          execCatalog={dualCatalog}
+          managedChannels={[]}
+          topology={null}
+          modelConfig={{
+            purposes: [
+              {
+                id: "assistant.main",
+                label: "Main Chat",
+                provider_id: "launcher.magpie",
+                effective: { provider_id: "launcher.magpie", model: "auto/claude-opus-5-5" },
+              },
+            ],
+            providers: [
+              { id: "launcher.magpie", name: "Magpie", kind: "launcher", agent: "claude", configured: true },
+              { id: "launcher.agy", name: "Antigravity", kind: "launcher", agent: "agy", configured: true },
+            ],
+          } as never}
+          machines={[{ id: "local", name: "本机", online: true } as never]}
+          onReload={async () => undefined}
+          onOpenProviders={() => undefined}
+          onOpenTopology={() => undefined}
+        />,
+      );
+    });
+    await flush();
+
+    const mainSlotSelect = host.querySelector('select[aria-label="主对话"]') as HTMLSelectElement;
+    expect(mainSlotSelect).toBeTruthy();
+    await act(async () => {
+      mainSlotSelect.value = "pool:neon";
+      mainSlotSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    const banner = host.querySelector('[data-testid="pool-main-switch-banner"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.textContent).toContain("neon");
+
+    const confirmBtn = host.querySelector('[data-testid="pool-main-switch-confirm"]') as HTMLButtonElement;
+    expect(confirmBtn).toBeTruthy();
+    await act(async () => { confirmBtn.click(); });
+    await flush();
+
+    expect(calls.some((c) => c.url.includes("/assistant/conversations/conv-main-live/segments"))).toBe(true);
+    const submitCall = calls.find((c) => c.url.endsWith("/assistant/conversations/conv-main-live/switch"));
+    expect(submitCall).toBeTruthy();
+    expect(submitCall?.body).toMatchObject({
+      expected_epoch: 3,
+      launcher: "agy",
+      runtime: "agy",
+      channel: "native:agy",
+      model: "gemini-4-neon-medium",
+    });
+    storeMocks.assistant = null;
+    storeMocks.session = undefined;
   });
 });
