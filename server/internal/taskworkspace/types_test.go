@@ -49,3 +49,67 @@ func TestReadyLocalRepositoryMustMatchFrozenSource(t *testing.T) {
 		t.Fatal("accepted a replacement Git directory")
 	}
 }
+
+func TestValidateReadyHandlesTruncatedAndReorderedSourceRepositories(t *testing.T) {
+	localA := &repositorywire.LocalCheckout{CommonDir: "/example/a/.git", Commit: strings.Repeat("a", 40)}
+	localB := &repositorywire.LocalCheckout{CommonDir: "/example/b/.git", Commit: strings.Repeat("b", 40)}
+	repoA := repositorywire.PreparationRepository{RepoID: "repo-a", Local: localA}
+	repoB := repositorywire.PreparationRepository{RepoID: "repo-b", Local: localB}
+
+	// Empty or shorter Source.Repositories.Repositories must return result_mismatch, never panic.
+	truncated := Record{
+		State:       "ready",
+		OperationID: "op-1",
+		Plan: workspacenaming.Plan{
+			RootPath: "/example/ws",
+			Repositories: []workspacenaming.RepositoryPlan{
+				{RepoID: "repo-a", RelativePath: "a", AbsolutePath: "/example/ws/a", TaskBranch: "task/a"},
+			},
+		},
+		Repositories: []Instance{{
+			RepoID: "repo-a", Input: repoA, RelativePath: "a", Path: "/example/ws/a", TaskBranch: "task/a",
+			State: "ready", ResolvedCommit: localA.Commit, CommonDir: localA.CommonDir,
+		}},
+	}
+	if err := ValidateReady(truncated); err == nil || err.Error() != "task_workspace_result_mismatch" {
+		t.Fatalf("truncated source repositories: got %v, want task_workspace_result_mismatch", err)
+	}
+
+	// Reordered Source.Repositories.Repositories with matching RepoIDs must succeed by RepoID lookup.
+	reordered := Record{
+		State:       "ready",
+		OperationID: "op-2",
+		Plan: workspacenaming.Plan{
+			RootPath: "/example/ws",
+			Source: workspacenaming.Source{
+				Repositories: repositorywire.PreparationSnapshot{
+					Repositories: []repositorywire.PreparationRepository{repoB, repoA},
+				},
+			},
+			Repositories: []workspacenaming.RepositoryPlan{
+				{RepoID: "repo-a", RelativePath: "a", AbsolutePath: "/example/ws/a", TaskBranch: "task/a"},
+				{RepoID: "repo-b", RelativePath: "b", AbsolutePath: "/example/ws/b", TaskBranch: "task/b"},
+			},
+		},
+		Repositories: []Instance{
+			{
+				RepoID: "repo-a", Input: repoA, RelativePath: "a", Path: "/example/ws/a", TaskBranch: "task/a",
+				State: "ready", ResolvedCommit: localA.Commit, CommonDir: localA.CommonDir,
+			},
+			{
+				RepoID: "repo-b", Input: repoB, RelativePath: "b", Path: "/example/ws/b", TaskBranch: "task/b",
+				State: "ready", ResolvedCommit: localB.Commit, CommonDir: localB.CommonDir,
+			},
+		},
+	}
+	if err := ValidateReady(reordered); err != nil {
+		t.Fatalf("reordered source repositories rejected: %v", err)
+	}
+
+	// Extra or duplicate source entries must be rejected with result_mismatch.
+	extraSource := reordered
+	extraSource.Plan.Source.Repositories.Repositories = []repositorywire.PreparationRepository{repoA, repoB, {RepoID: "repo-c"}}
+	if err := ValidateReady(extraSource); err == nil || err.Error() != "task_workspace_result_mismatch" {
+		t.Fatalf("extra source repository: got %v, want task_workspace_result_mismatch", err)
+	}
+}
