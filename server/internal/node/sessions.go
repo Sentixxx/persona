@@ -525,6 +525,8 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				}
 				s.SetAliases(aliases)
 			}
+		} else if isAgyDesktopRow(*s) {
+			n.enrichAgyDesktopSession(s, out[from:])
 		} else if s.Agent == agyAgent {
 			if !s.IsSubagent {
 				n.refreshAgyCompactions(s.SessionID, isAssistant)

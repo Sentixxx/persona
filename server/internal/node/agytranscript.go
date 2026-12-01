@@ -104,6 +104,9 @@ type agyTranscriptUsage struct {
 	hasUsage      bool
 	contextStats  transcript.ContextStats
 	first         string // the first message the user typed, as shown (agyUserText): an untitled pane's title (agytitle.go)
+	cwd           string // workspace directory from leading persona-context:///workspace.txt (agydesktop.go)
+	parentID      string // parent conversation UUID from a subagent's opening SYSTEM_MESSAGE envelope (agydesktop.go)
+	systemPrompt  string // task prompt from a subagent's opening SYSTEM_MESSAGE envelope (agydesktop.go)
 	turn          agyTurnEvidence
 	modTime       time.Time // transcript file mtime in UTC, used as fallback UpdatedAt for herdr agy panes
 	size          int64     // transcript file size in bytes: a herdr agy pane row's Rev (proto.Session.Rev)
@@ -434,6 +437,91 @@ func isAgyCancelledErrorStep(step agyStep) bool {
 func isAgyCompactCommand(text string) bool {
 	fields := strings.Fields(strings.TrimSpace(text))
 	return len(fields) > 0 && strings.EqualFold(fields[0], "/compact")
+}
+
+func isAgyAbsPath(p string) bool {
+	if filepath.IsAbs(p) {
+		return true
+	}
+	return len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+}
+
+// agyWorkspaceCwd extracts the working directory from a leading Persona workspace context block
+// (`Content of persona-context:///workspace.txt:\n<persona-context>\nWorking directory: ...\n</persona-context>`).
+// Only leading context envelopes before the user's text are inspected so prompt body text cannot spoof cwd.
+func agyWorkspaceCwd(raw string) string {
+	if m := agyUserRequest.FindStringSubmatch(raw); m != nil {
+		raw = m[1]
+	}
+	rest := agyTrimSpace.ReplaceAllString(raw, "")
+	for strings.HasPrefix(rest, "Content of persona-context://") {
+		nl := strings.IndexByte(rest, '\n')
+		if nl < 0 {
+			break
+		}
+		header := strings.TrimRight(rest[:nl], "\r")
+		afterHeader := rest[nl+1:]
+		openEnd := strings.IndexByte(afterHeader, '>')
+		if openEnd < 0 || !agyContextResourceOpen.MatchString(afterHeader) {
+			break
+		}
+		closeIdx := strings.Index(afterHeader[openEnd+1:], "</persona-context>")
+		if closeIdx < 0 {
+			break
+		}
+		body := strings.TrimSpace(afterHeader[openEnd+1 : openEnd+1+closeIdx])
+		if header == "Content of persona-context:///workspace.txt:" {
+			if dir, ok := strings.CutPrefix(body, "Working directory:"); ok {
+				cwd := strings.TrimSpace(dir)
+				if cwd != "" && !strings.ContainsAny(cwd, "\x00\r\n") && isAgyAbsPath(cwd) {
+					return filepath.Clean(cwd)
+				}
+			}
+		}
+		rest = agyTrimSpace.ReplaceAllString(afterHeader[openEnd+1+closeIdx+len("</persona-context>"):], "")
+	}
+	return ""
+}
+
+// agySystemMessageMeta extracts the parent conversation UUID and task prompt from an Antigravity subagent's
+// opening `<SYSTEM_MESSAGE>[Message] ... sender=<uuid> ... content=...</SYSTEM_MESSAGE>` envelope.
+// Antigravity's preamble mentions `<SYSTEM_MESSAGE>` in prose before the actual tag, so scan occurrences until
+// the tag whose trimmed content starts with `[Message]`.
+func agySystemMessageMeta(raw string) (parentID, prompt string) {
+	const openTag = "<SYSTEM_MESSAGE>"
+	const closeTag = "</SYSTEM_MESSAGE>"
+	for rest := raw; ; {
+		_, after, ok := strings.Cut(rest, openTag)
+		if !ok {
+			return "", ""
+		}
+		trimmed := strings.TrimSpace(after)
+		if strings.HasPrefix(trimmed, "[Message]") {
+			body, _, found := strings.Cut(trimmed, closeTag)
+			if found {
+				body = strings.TrimSpace(body)
+			} else {
+				body = trimmed
+			}
+			header, _, _ := strings.Cut(body, "\n")
+			if idx := strings.Index(body, " content="); idx >= 0 {
+				header = body[:idx]
+				prompt = strings.TrimSpace(body[idx+len(" content="):])
+			}
+			for field := range strings.FieldsSeq(header) {
+				if id, ok := strings.CutPrefix(field, "sender="); ok {
+					if slash := strings.IndexByte(id, '/'); slash > 0 {
+						id = id[:slash]
+					}
+					if uuidRe.MatchString(id) {
+						parentID = strings.ToLower(id)
+					}
+				}
+			}
+			return parentID, prompt
+		}
+		rest = after
+	}
 }
 
 func agyUserText(text string) string {

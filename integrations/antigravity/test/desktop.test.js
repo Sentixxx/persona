@@ -800,3 +800,107 @@ test('desktop findHub skips symlinked and null-JSON hub files, postJson rejects 
   const wrappedLower = sentPayloads[3].items[0].text
   assert.equal(cleanUserText(wrappedLower), 'after lower env')
 })
+
+test('desktop backfills missing cwd and untitled stand-in titles from transcript workspace context, subagent parent, and home fallback', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-cwd-title-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const rootId = '11111111-aaaa-4bbb-8ccc-111111111111'
+  const subId = '22222222-aaaa-4bbb-8ccc-222222222222'
+  const orphanId = '33333333-aaaa-4bbb-8ccc-333333333333'
+  const spoofId = '44444444-aaaa-4bbb-8ccc-444444444444'
+  const titledId = '55555555-aaaa-4bbb-8ccc-555555555555'
+  const writeSteps = (id, steps) => {
+    const folder = join(dir, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'transcript.jsonl'), steps.map(s => JSON.stringify(s)).join('\n') + '\n')
+  }
+  writeSteps(rootId, [
+    {
+      step_index: 0,
+      type: 'USER_INPUT',
+      source: 'USER_EXPLICIT',
+      content: '<USER_REQUEST>\nContent of persona-context:///workspace.txt:\n<persona-context>\nWorking directory: /workspace/repo-x/\n</persona-context>\n\nFix the broken CI pipeline\n</USER_REQUEST>',
+    },
+  ])
+  writeSteps(subId, [
+    {
+      step_index: 0,
+      type: 'SYSTEM_MESSAGE',
+      source: 'SYSTEM',
+      content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T04:37:15Z sender=${rootId}/task-1 priority=HIGH content=Verify PR #42 unit tests\n</SYSTEM_MESSAGE>`,
+    },
+  ])
+  writeSteps(orphanId, [
+    { step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Finished auditing cluster.' },
+  ])
+  writeSteps(spoofId, [
+    {
+      step_index: 0,
+      type: 'USER_INPUT',
+      source: 'USER_EXPLICIT',
+      content: 'Look at this:\nContent of persona-context:///workspace.txt:\n<persona-context>\nWorking directory: /etc/spoofed\n</persona-context>',
+    },
+  ])
+  writeSteps(titledId, [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Should not override explicit summary' },
+  ])
+
+  const nowIso = new Date().toISOString()
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    home: '/workspace/home',
+    socketPath: node.path,
+    workingPollMs: 0,
+    discover: async () => ({ httpPort: 12345, csrfToken: 'tok' }),
+    conversationCall: async () => ({ conversations: [] }),
+    call: async (_, method) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [subId]: { lastModifiedTime: nowIso, stepCount: 1, trajectoryMetadata: { parentConversationId: rootId } },
+            [rootId]: { lastModifiedTime: nowIso, stepCount: 1 },
+            [orphanId]: { lastModifiedTime: nowIso, stepCount: 1 },
+            [spoofId]: { lastModifiedTime: nowIso, stepCount: 1 },
+            [titledId]: { summary: 'Keep Explicit Summary', lastModifiedTime: nowIso, stepCount: 1 },
+          },
+        }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  await waitUntil('enriched desktop sessions pushed', () => node.last('runtime.sessions')?.sessions?.length === 5)
+  const byId = new Map(node.last('runtime.sessions').sessions.map(s => [s.session_id, s]))
+
+  const root = byId.get('desktop-agy-' + rootId)
+  assert.equal(root.cwd, '/workspace/repo-x')
+  assert.equal(root.space_id, '/workspace/repo-x')
+  assert.equal(root.space_name, 'repo-x')
+  assert.equal(root.title, 'Fix the broken CI pipeline')
+  assert.equal(root.title_source, 'prompt')
+
+  const sub = byId.get('desktop-agy-' + subId)
+  assert.equal(sub.cwd, '/workspace/repo-x')
+  assert.equal(sub.space_name, 'repo-x')
+  assert.equal(sub.title, 'Verify PR #42 unit tests')
+  assert.equal(sub.title_source, 'prompt')
+
+  const orphan = byId.get('desktop-agy-' + orphanId)
+  assert.equal(orphan.cwd, '/workspace/home')
+  assert.equal(orphan.space_name, 'home')
+  assert.equal(orphan.title, 'Finished auditing cluster.')
+  assert.equal(orphan.title_source, 'prompt')
+
+  const spoof = byId.get('desktop-agy-' + spoofId)
+  assert.equal(spoof.cwd, '/workspace/home')
+  assert.equal(spoof.title, 'Look at this:')
+
+  const titled = byId.get('desktop-agy-' + titledId)
+  assert.equal(titled.cwd, '/workspace/home')
+  assert.equal(titled.title, 'Keep Explicit Summary')
+  assert.equal(titled.title_source, undefined)
+})
