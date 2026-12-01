@@ -5,7 +5,7 @@ const api = vi.fn();
 vi.mock("../lib/api", () => ({
   api: (...a: unknown[]) => api(...a),
   enc: encodeURIComponent, onCredentialChange: () => () => {}, credentialOwner: () => "test-owner",
-  getToken: () => "tok",
+  getToken: () => "tok", isTemporaryViewSession: () => false,
   fileDownloadURL: (mid: string, path: string) => `/dl/${mid}?path=${encodeURIComponent(path)}`,
   ApiError: class extends Error {},
 }));

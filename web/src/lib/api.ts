@@ -116,8 +116,10 @@ export function clearTemporaryViewToken() {
   }
 }
 
+/** A persisted sign-in still wins over a view link. The tab's view link is checked first, so a page without one reads no
+ *  persisted credentials: the store asks this when it is imported, also where no localStorage exists (tests under Node). */
 export function isTemporaryViewSession(): boolean {
-  return !storedCredentials().token && Boolean(getTemporaryViewToken());
+  return Boolean(getTemporaryViewToken()) && !storedCredentials().token;
 }
 
 export function getToken(): string {

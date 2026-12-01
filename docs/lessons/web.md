@@ -1,5 +1,19 @@
 # Lessons: web UI and interactions
 
+## Importing the store must not read storage (2026-12-01, #19641)
+
+`lib/store.ts` built its initial state with `isTemporaryViewSession()`, which read the persisted credentials first.
+Vitest's Node environment has no `localStorage` (`vite.config.ts` turns Node's own off), and about 250 Node test files
+import the store through some module, so 228 of them failed before running a test. A run of the changed files alone
+(jsdom ones) did not show it.
+
+- A value the store computes at import reads the cheap, guarded source first (`getTemporaryViewToken`) and touches
+  `localStorage` only when it decides the answer.
+- A new import-time call into `lib/api` also breaks partial `vi.mock("./api", () => ({ … }))` factories
+  (`links.test.ts`, `PathLinks.test.tsx`): add the export to them.
+- Before merging a change to what `store.ts` or `api.ts` run at import, run the Node test files that reach the store,
+  not only the files the change touches.
+
 ## A clamped scroll at the end is not the reader leaving it (2026-12-01, #19453)
 
 The chat ended following when a scroll event moved the offset up while a press on the view itself was held (a scroll

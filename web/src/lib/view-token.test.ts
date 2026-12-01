@@ -34,6 +34,18 @@ describe("temporary read-only view tokens", () => {
     expect(sessionStorage.getItem("persona.viewToken")).toBe("jv_ephemeral_abc");
   });
 
+  it("reads no persisted credentials when this tab has no view link", () => {
+    // The store asks at import, also under Node where there is no localStorage (#19641).
+    const reads = vi.spyOn(Storage.prototype, "getItem");
+    try {
+      expect(isTemporaryViewSession()).toBe(false);
+      expect(reads.mock.contexts).toContain(sessionStorage);
+      expect(reads.mock.contexts).not.toContain(localStorage);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
   it("never lets a temporary view token override a persistent login", () => {
     setPairedToken("jd_persistent_1", "dev_1");
     setTemporaryViewToken("jv_ephemeral_abc");
