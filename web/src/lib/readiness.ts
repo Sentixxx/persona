@@ -211,10 +211,19 @@ export interface CodedFailure {
   machine?: string;
   launcher?: string;
   requestId?: string;
+  /**
+   * The code is one the client already retried quietly (`passesBySelf`, a few seconds for an assistant restart or a
+   * node link reconnect): once those attempts are exhausted the card offers an explicit Retry instead of leaving the
+   * user with only the hub's sentence and the draft in the box (#19177 web follow-up to #19253).
+   */
+  retryable?: boolean;
 }
 
-/** The codes a failure card is drawn for; anything else is the hub's words with no button. */
-const CODED = new Set(["no_machine", "machine_pending", "claude_missing", "launcher_missing", "node_unreachable", "assistant_offline", "node_outdated"]);
+/** The codes a failure card is drawn for; anything else is the hub's words with no code. */
+const CODED = new Set(["no_machine", "machine_pending", "claude_missing", "launcher_missing", "node_unreachable", "assistant_offline", "node_outdated", "node_reconnecting"]);
+
+/** Codes whose quiet self-retries are exhausted before the card is shown; the card adds a manual Retry. */
+const RETRYABLE_CODES = new Set(["assistant_offline", "node_reconnecting"]);
 
 /** The card for a failed start or send: every failure is one (4.4), with the hub's words, and a button for its code. */
 export function codedFailure(e: unknown): CodedFailure {
@@ -225,7 +234,7 @@ export function codedFailure(e: unknown): CodedFailure {
   let action = str("action");
   if (!action && code === "node_unreachable") action = "wake_computer";
   if (!action && code === "no_machine") action = "add_computer";
-  return { code, error: e.message, detail: str("detail"), action, machine: str("machine_name"), launcher: str("launcher"), requestId: str("request_id") ?? e.requestId };
+  return { code, error: e.message, detail: str("detail"), action, machine: str("machine_name"), launcher: str("launcher"), requestId: str("request_id") ?? e.requestId, retryable: RETRYABLE_CODES.has(code) };
 }
 
 /** The assistant restarting or a computer's link reconnecting answers 503 for a few seconds: tried again quietly (4.6, principle 4). */

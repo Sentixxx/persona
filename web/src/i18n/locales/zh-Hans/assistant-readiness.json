@@ -35,5 +35,6 @@
   "probe_failed": "测试失败：{error}",
   "help_model_computer": "无论选择哪种方式，目前主对话仍需在你的电脑上运行。仅粘贴 API Key 而未连接电脑时，暂时无法开始使用。",
   "help_model_no_computer": "当前尚未连接电脑，请先添加一台。",
-  "help_model_computer_not_ready": "你的电脑尚未就绪，请先完成这一步：{step}"
+  "help_model_computer_not_ready": "你的电脑尚未就绪，请先完成这一步：{step}",
+  "action_retry": "重试"
 }

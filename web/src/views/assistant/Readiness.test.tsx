@@ -257,4 +257,52 @@ describe("the main conversation's readiness", () => {
     expect(document.body.textContent).toContain("已添加：小林的 MacBook");
     expect(calls.filter((c) => c === "GET /api/v1/assistant/readiness").length).toBeGreaterThan(before);
   });
+
+  it("shows an explicit Retry on a reconnecting card and invokes onRetry", async () => {
+    const { FailureCard } = await import("./Readiness");
+    const onRetry = vi.fn();
+    const cardHost = document.createElement("div");
+    document.body.append(cardHost);
+    const cardRoot = createRoot(cardHost);
+    await act(async () => {
+      cardRoot.render(
+        <FailureCard
+          failure={{ code: "node_reconnecting", error: "与电脑的连接正在重连", retryable: true }}
+          onClose={() => {}}
+          onHelp={() => {}}
+          onRetry={onRetry}
+        />,
+      );
+    });
+    const card = cardHost.querySelector('[data-testid="readiness-failure"]');
+    expect(card?.getAttribute("data-code")).toBe("node_reconnecting");
+    const retryBtn = [...cardHost.querySelectorAll("button")].find((b) => b.textContent?.includes("重试"));
+    expect(retryBtn).toBeDefined();
+    await act(async () => retryBtn!.click());
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    act(() => cardRoot.unmount());
+    cardHost.remove();
+  });
+
+  it("does not show the manual Retry for a card without a retryable code", async () => {
+    const { FailureCard } = await import("./Readiness");
+    const cardHost = document.createElement("div");
+    document.body.append(cardHost);
+    const cardRoot = createRoot(cardHost);
+    await act(async () => {
+      cardRoot.render(
+        <FailureCard
+          failure={{ code: "claude_missing", error: "还没装 Claude Code", action: "install_claude" }}
+          onClose={() => {}}
+          onHelp={() => {}}
+          onRetry={vi.fn()}
+        />,
+      );
+    });
+    const buttons = [...cardHost.querySelectorAll("button")].map((b) => b.textContent ?? "");
+    expect(buttons.some((t) => t.includes("重试"))).toBe(false);
+    expect(buttons.some((t) => t.includes("如何安装"))).toBe(true);
+    act(() => cardRoot.unmount());
+    cardHost.remove();
+  });
 });

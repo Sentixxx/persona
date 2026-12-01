@@ -56,7 +56,15 @@ describe("sendLabel", () => {
 describe("codedFailure", () => {
   it("keeps the hub's words, the action and the original for 详情", () => {
     const e = new ApiError(409, "Persona 要在你的一台电脑上干活，现在还没接上电脑。", { code: "no_machine", error: "…", detail: "assistant machine is not configured", action: "add_computer", request_id: "r1" });
-    expect(codedFailure(e)).toEqual({ code: "no_machine", error: e.message, detail: "assistant machine is not configured", action: "add_computer", machine: undefined, launcher: undefined, requestId: "r1" });
+    expect(codedFailure(e)).toEqual({ code: "no_machine", error: e.message, detail: "assistant machine is not configured", action: "add_computer", machine: undefined, launcher: undefined, requestId: "r1", retryable: false });
+  });
+
+  it("marks reconnect/restart codes retryable after their quiet retries are exhausted", () => {
+    expect(codedFailure(new ApiError(503, "reconnecting", { code: "node_reconnecting", delivered: "none", retryable: true }))).toMatchObject({ code: "node_reconnecting", retryable: true });
+    expect(codedFailure(new ApiError(503, "restarting", { code: "assistant_offline" }))).toMatchObject({ code: "assistant_offline", retryable: true });
+    // a code with a real setup action stays action-driven, not retry-driven
+    expect(codedFailure(new ApiError(409, "offline", { code: "node_unreachable" }))).toMatchObject({ code: "node_unreachable", action: "wake_computer", retryable: false });
+    expect(codedFailure(new ApiError(500, "boom", { code: "internal" }))).toMatchObject({ code: "", retryable: false });
   });
 
   it("gives an offline computer its button and leaves other errors without a code", () => {

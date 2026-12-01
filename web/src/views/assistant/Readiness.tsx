@@ -221,8 +221,9 @@ export function ChatOnlyNote({ gate }: { gate: ReadinessGate }) {
 
 /** A start or a send that did not go: the hub's words, a button for its code, the original under "Error details" (4.6).
  *  A send's own Retry is its failed bubble's, in the chat above: the card has none, so there is one way to send again. */
-export function FailureCard({ failure, onClose, onHelp, onConfirm }: { failure: CodedFailure; onClose: () => void; onHelp: (topic: HelpTopic) => void; onConfirm?: () => void }) {
+export function FailureCard({ failure, onClose, onHelp, onConfirm, onRetry, retrying }: { failure: CodedFailure; onClose: () => void; onHelp: (topic: HelpTopic) => void; onConfirm?: () => void; /** Re-send the failed start/send for a transient reconnect/restart code after quiet retries were exhausted. */ onRetry?: () => void; retrying?: boolean }) {
   const action = failure.action && knownAction(failure.action) ? failure.action : undefined;
+  const retryable = Boolean(failure.retryable && onRetry);
   useEffect(() => (action ? preloadHelp() : undefined), [action]);
   const raw = [failure.detail, failure.requestId && t("assistant-readiness.request_id", { id: failure.requestId })].filter(Boolean).join("\n");
   // the same error notice as a model error over the composer (#5313): the hub's sentence, its buttons, the original
@@ -235,11 +236,18 @@ export function FailureCard({ failure, onClose, onHelp, onConfirm }: { failure: 
       message={failure.error}
       onDismiss={onClose}
       actions={
-        action && (
-          <Button tone="primary" size="sm" className="touch-hit" onClick={() => runAction(action, { launcher: failure.launcher, onHelp, onConfirm })}>
-            {actionLabel(action)}
-          </Button>
-        )
+        <>
+          {retryable && (
+            <Button tone="primary" size="sm" className="touch-hit" icon="retry" busy={retrying} onClick={onRetry}>
+              {t("assistant-readiness.action_retry")}
+            </Button>
+          )}
+          {action && (
+            <Button tone="primary" size="sm" className="touch-hit" onClick={() => runAction(action, { launcher: failure.launcher, onHelp, onConfirm })}>
+              {actionLabel(action)}
+            </Button>
+          )}
+        </>
       }
       details={
         raw ? (

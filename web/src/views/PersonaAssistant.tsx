@@ -245,6 +245,10 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
 
   const gate = useReadinessGate();
   const [failure, setFailure] = useState<CodedFailure | null>(null);
+  // the message whose start produced the card: a transient reconnect/restart failure offers a one-tap retry that
+  // re-sends the exact Outgoing (text + images) instead of asking the user to press send again (#19177 web follow-up)
+  const [failedOut, setFailedOut] = useState<Outgoing | null>(null);
+  const [retryingFailure, setRetryingFailure] = useState(false);
   const offline = useShownOffline();
   const mainTitle = useAssistantTitle();
   // the first message while its start is on its way (#1697): the page is the conversation's already, the message at its
@@ -277,11 +281,25 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
   const start = async (out: Outgoing): Promise<boolean> => {
     if (clearable && isClearCommand(out.text, out.images.length)) return true;
     setFailure(null);
+    setFailedOut(null);
     moveBox({ out, launcher: effectiveLauncher({ isNew: true, picked: pickedLauncher(NEW_CONVERSATION), config: assistant?.launcher }), at: Date.now() });
     const sent = await startOnce(out);
     // started: the page moves to the conversation, where the message is; refused: back to this page, its words in the box
     if (!sent) moveBox(null);
     return sent;
+  };
+
+  // Explicit Retry on a transient reconnect/restart card: re-run the same Outgoing through start(), which clears the
+  // card and the docked box state and issues a fresh op id. The button is busy while the new start is in flight.
+  const retryFailedStart = async () => {
+    const out = failedOut;
+    if (!out || retryingFailure) return;
+    setRetryingFailure(true);
+    try {
+      await start(out);
+    } finally {
+      setRetryingFailure(false);
+    }
   };
 
   const startOnce = async (out: Outgoing): Promise<boolean> => {
@@ -318,7 +336,9 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           continue;
         }
         // a card, not a toast (4.4); the readiness changed with it, most likely
-        setFailure(codedFailure(e));
+        const coded = codedFailure(e);
+        setFailure(coded);
+        setFailedOut(coded?.retryable ? out : null);
         void refreshReadiness({ force: true });
         return false;
       }
@@ -416,7 +436,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           {/* files go to the assistant's machine, as in its conversations (iOS StarterComposer) */}
           {!sending && (gate.step || failure || gate.readiness?.mode === "chat_only") && (
             <div className={cx("mb-2.5 flex flex-col gap-2", docked && "mx-auto w-full max-w-[880px] px-4 sm:px-7")}>
-              {failure ? <FailureCard failure={failure} onClose={() => setFailure(null)} onHelp={gate.help} onConfirm={gate.confirm} /> : <ReadinessCard gate={gate} />}
+              {failure ? <FailureCard failure={failure} onClose={() => { setFailure(null); setFailedOut(null); }} onHelp={gate.help} onConfirm={gate.confirm} onRetry={retryFailedStart} retrying={retryingFailure} /> : <ReadinessCard gate={gate} />}
               <ChatOnlyNote gate={gate} />
             </div>
           )}
