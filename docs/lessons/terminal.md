@@ -104,6 +104,11 @@ box read twice before typing, the sentinel erased only when the box shows exactl
 again after. Claude Code shows its suggestion only from the second assistant reply on (`early_conversation`), so a
 stand-in API needs two turns before one appears; its request's last message starts `[SUGGESTION MODE`.
 
+Clearing a draft has the same trap one level down: ctrl+k and ctrl+u clear one row of Claude's box, not the draft, so
+a wrapped line or pasted lines keep their other rows. Offer a clear only for a draft the read shows on one row (Orca's
+draft gives each row, a wrapped one's too, a line of its own), and confirm the box empty or showing only the suggestion
+before typing after it (#19340, [orca.md](../integrations/orca.md), "Clearing a draft (#19340)").
+
 ## Orca's schema is not its behavior: fences, folders and tab names (#17043)
 
 On Orca 1.4.277's local socket, `terminal.split` and `terminal.closeTab` accept `expectedIncarnationId` but do not

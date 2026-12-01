@@ -182,7 +182,7 @@ func (n *Node) tryEffortChange(id string) {
 		return
 	case change.failed || a.AgentStatus != proto.StatusIdle && a.AgentStatus != proto.StatusDone:
 		return
-	case n.checkPaneFor(ctx, change.pane, "claude", sendOpts{readBox: true}) != nil:
+	case n.checkPaneFor(ctx, change.pane, "claude", sendOpts{readBox: true, boxByCaller: true}) != nil: // tuiSetEffort reads the box
 		err = fmt.Errorf("Claude Code's prompt is not available")
 	default:
 		err = n.driveTerminalEffort(ctx, id, change.pane, change.target)

@@ -606,7 +606,7 @@ func (n *Node) applyUltracode(ctx context.Context, id, pane string) (typed bool,
 		n.mu.Unlock()
 		return false, nil
 	}
-	if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{command: true}); err != nil {
+	if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
 		wait(ultracodeWaitNote(err))
 		return false, nil
 	}
@@ -739,5 +739,5 @@ func (n *Node) startUltracode(ctx context.Context, id, pane string, on *bool) (u
 // it (applyUltracode's typed with an error): a draft or a dialog refuses as for any send, and so does a screen that
 // cannot be read (readBox), which checkPane would take for an empty box.
 func (n *Node) ultracodeBoxClear(ctx context.Context, pane string) error {
-	return n.checkPaneFor(ctx, pane, "claude", sendOpts{readBox: true, command: true})
+	return n.checkPaneFor(ctx, pane, "claude", sendOpts{readBox: true})
 }

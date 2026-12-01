@@ -139,10 +139,9 @@ type sendOpts struct {
 	// readBox: a screen that cannot be read refuses (unreadBoxRefusal) instead of passing for an empty box. After a
 	// command that may still sit in the box (ultracode.go), not knowing is not enough to type after it.
 	readBox bool
-	// command: what goes in is a slash command of Persona's own (a model or ultracode switch), never the user's
-	// message. On a plain screen Claude's box must then hold no draft either: text in it is probed, so Claude's grey
-	// suggestion lets the command in and a draft refuses it (claudeBox, #17042). A message keeps the plain checks.
-	command bool
+	// boxByCaller: the caller reads Claude's box itself right after this check, to refuse in words of its own (an
+	// effort or speed change: claudeBox). On a plain screen the box is then left to it, not probed here as well.
+	boxByCaller bool
 }
 
 // resumeLauncher is the launcher an offline session is resumed with to take a message, and the model to run it
@@ -235,7 +234,7 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 		return n.codexReady(ctx, pane, false)
 	}
 	// Claude in a host that reads screens without colors (host.PlainScreen: a draft and the grey placeholder look the
-	// same there), any other agent: only the numbered approvals and pickers.
+	// same there), any other agent: the numbered approvals and pickers; then Claude's box, probed (plainBoxRefusal).
 	if kind != "claude" || n.plainScreen(pane) {
 		text, err := n.readPane(ctx, pane, "visible", 60)
 		if errors.Is(err, errTerminalFinished) {
@@ -252,17 +251,8 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 		if err == nil && screen.Choosing(text) {
 			return dialogRefusal(text)
 		}
-		if err == nil && kind == "claude" && opts.command {
-			// A host that cannot probe the box (box.plain) keeps the checks above: its every suggestion would refuse.
-			box, err := n.claudeBox(ctx, pane, true)
-			switch {
-			case err != nil:
-				return unreadBoxRefusal()
-			case box.unclear:
-				return unclearBoxRefusal(box.text)
-			case box.draft && !box.plain:
-				return refusal(screen.InputDraft, draftMessage(box.text), map[string]any{"draft": clipDraft(box.text)})
-			}
+		if err == nil && kind == "claude" && !opts.boxByCaller {
+			return n.plainBoxRefusal(ctx, pane, text, clearDraft)
 		}
 		return nil
 	}
@@ -343,6 +333,68 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 		return refusal(code, draftMessage(in.Text), data)
 	}
 	return nil
+}
+
+// plainBoxRefusal checks Claude's input box on a plain screen (host.PlainScreen: Orca) before a message or one of
+// Persona's commands goes in, shown being the screen as just read (#19340, #17042). An empty box, or the new-session
+// tip, takes it. Other text is a draft typed at the computer or Claude's grey suggestion, which look the same without
+// colors: the box probe tells them apart (boxprobe.go). The suggestion takes it (the paste replaces it); a draft
+// refuses it with its text (input_draft, as herdr's colored check does; clearable when it fills one row, which
+// ctrl+k ctrl+u empty), and is left as it was; a probe that cannot tell refuses it too (input_box_unclear). A send
+// whose user chose to clear that exact draft (clear_draft) has it cleared and the box confirmed free first
+// (clearClaudeBox). A host that cannot probe keeps the check from before the probe: only dialogs refuse.
+func (n *Node) plainBoxRefusal(ctx context.Context, pane, shown, clearDraft string) error {
+	text, _ := tuiPromptText(shown)
+	if promptTextEmpty(text) {
+		return nil
+	}
+	if h, _, err := n.paneHost(pane); err != nil {
+		return nil // as before the probe: the send goes on to the host, which finds the pane or refuses
+	} else if _, ok := h.(boxProbeHost); !ok {
+		return nil
+	}
+	// What we typed a moment ago may still show while Claude takes it: wait for the box to empty rather than probe our
+	// own message and call it a draft (as herdr's check does).
+	for wait := time.Now().Add(2 * time.Second); n.typing.ours(pane, text) && time.Now().Before(wait); {
+		if !sleepCtx(ctx, 100*time.Millisecond) {
+			return unreadBoxRefusal()
+		}
+		s, err := n.readPane(ctx, pane, "visible", 60)
+		if errors.Is(err, errTerminalFinished) {
+			return err
+		}
+		if err != nil {
+			return unreadBoxRefusal()
+		}
+		if text, _ = tuiPromptText(s); promptTextEmpty(text) {
+			return nil
+		}
+	}
+	var box boxState
+	var err error
+	if clearDraft != "" && clearDraft == text && boxOneRow(text) {
+		box, err = n.clearClaudeBox(ctx, pane, text)
+	} else {
+		box, err = n.probedBox(ctx, pane, text)
+	}
+	switch {
+	case box.plain || !box.draft:
+		return nil
+	case err != nil:
+		if r := deliveryRefusal(err); r != nil {
+			return r // the terminal could not be pinned for the probe (a permission dialog, no agent in front)
+		}
+		return unclearBoxRefusal(box.text)
+	case box.unclear:
+		return unclearBoxRefusal(box.text)
+	}
+	// Never the draft's text in the log.
+	n.logf("send to %s refused: text typed in the box (box probe)", pane)
+	data := map[string]any{"draft": box.text}
+	if boxOneRow(box.text) {
+		data["clearable"] = box.text
+	}
+	return refusal(screen.InputDraft, draftMessage(box.text), data)
 }
 
 // errTerminalFinished marks a terminal that has ended or disappeared. ErrNotDelivered separately marks that no input was typed.

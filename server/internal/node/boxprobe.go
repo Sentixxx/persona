@@ -84,38 +84,42 @@ func (v boxVerdict) String() string {
 	return "unclear"
 }
 
+// boxText is the text of the box b shows (tuiPromptText); ok false when it cannot be read or shows no box.
+func boxText(ctx context.Context, b pinnedBox) (string, bool) {
+	s, err := b.Read(ctx)
+	if err != nil {
+		return "", false
+	}
+	return tuiPromptText(s)
+}
+
+// waitBoxChange reads the box until it is no longer was; ok false when it did not change in time or went away.
+func waitBoxChange(ctx context.Context, b pinnedBox, was string) (string, bool) {
+	for end := time.Now().Add(boxWait); ; {
+		if now, ok := boxText(ctx, b); !ok {
+			return "", false
+		} else if now != was {
+			return now, true
+		}
+		if time.Now().After(end) || !sleepCtx(ctx, boxLook) {
+			return "", false
+		}
+	}
+}
+
 // probeBox runs the probe on b, whose box showed before (not empty). why says what stopped a probe that could not
 // tell, for the log.
 func probeBox(ctx context.Context, b pinnedBox, before string) (v boxVerdict, why string) {
-	box := func() (string, bool) {
-		s, err := b.Read(ctx)
-		if err != nil {
-			return "", false
-		}
-		return tuiPromptText(s)
-	}
 	// The box as the caller saw it, twice a moment apart: nobody typing, nothing redrawing it.
 	for i := range 2 {
 		if i > 0 && !sleepCtx(ctx, boxSteady) {
 			return boxUnclear(), "cancelled"
 		}
-		if now, ok := box(); !ok || now != before {
+		if now, ok := boxText(ctx, b); !ok || now != before {
 			return boxUnclear(), "the box changed before the probe"
 		}
 	}
-	// waitChange reads the box until it is no longer was; ok false when it did not change in time or went away.
-	waitChange := func(was string) (string, bool) {
-		for end := time.Now().Add(boxWait); ; {
-			if now, ok := box(); !ok {
-				return "", false
-			} else if now != was {
-				return now, true
-			}
-			if time.Now().After(end) || !sleepCtx(ctx, boxLook) {
-				return "", false
-			}
-		}
-	}
+	waitChange := func(was string) (string, bool) { return waitBoxChange(ctx, b, was) }
 	if err := b.Type(ctx, boxSentinel); err != nil {
 		return boxUnclear(), "the sentinel did not go in: " + err.Error()
 	}
@@ -156,6 +160,90 @@ func sentinelAdded(before, after string) bool {
 	return false
 }
 
+// Clearing a probed draft (#19340): a send whose user saw a draft refused and chose "clear and send" (clear_draft)
+// names the draft it may clear. Checked on an isolated Orca 1.4.284 with Claude Code 2.1.331, docs/integrations/orca.md
+// "The box probe (#17042)": ctrl+k then ctrl+u (herdr's clear, screen.ClearKeys) empty a draft that fills one row of
+// the box wherever the cursor is in it (in vim mode's INSERT state too), and Claude's suggestion comes back; over the
+// suggestion alone they change nothing on the screen; a draft of several rows (pasted lines, or one long line wrapped)
+// loses only the cursor's row. Orca's draft puts each row of the box on a line of its own, a wrapped line's rows too, so
+// a draft of one line is one row (boxOneRow): only such a draft is offered for clearing, and cleared.
+
+// boxClearKeys are ctrl+k (the row after the cursor) and ctrl+u (the row before it), as a terminal sends them.
+var boxClearKeys = []string{"\x0b", "\x15"}
+
+// Timing of the clear (variables so a test can shorten them).
+var (
+	boxKeyGap = 40 * time.Millisecond  // between the clear's two keys: each its own key, never read as one paste
+	boxSettle = 150 * time.Millisecond // how long the box must read the same after the clear before it is judged
+)
+
+// boxOneRow: the box's text (Orca's, tuiPromptText) fills one row of Claude's box, so ctrl+k ctrl+u empty it whole.
+func boxOneRow(text string) bool { return text != "" && !strings.Contains(text, "\n") }
+
+// clearBox empties the box b shows draft in, for a send whose user chose to clear that draft, and confirms it: the
+// box is probed again (it must still show draft, and draft must be typed), cleared with ctrl+k ctrl+u, read until it
+// settles, and then must be empty or show only Claude's suggestion (probed once more). boxSuggestion: the box is free
+// (draft was the suggestion after all and nothing was cleared, or it was cleared). boxDraft: text is still typed in
+// the box (left). boxUnclear: it cannot tell (left: the box as last read); why says what stopped it, for the log.
+// Only a draft of one row may be handed in (boxOneRow): the clear empties no more than the cursor's row.
+func clearBox(ctx context.Context, b pinnedBox, draft string) (v boxVerdict, left, why string) {
+	switch v, why := probeBox(ctx, b, draft); v {
+	case boxSuggestion():
+		return boxSuggestion(), "", ""
+	case boxUnclear():
+		return boxUnclear(), draft, why
+	}
+	for i, k := range boxClearKeys {
+		if i > 0 && !sleepCtx(ctx, boxKeyGap) {
+			return boxUnclear(), draft, "cancelled"
+		}
+		if err := b.Type(ctx, k); err != nil {
+			return boxUnclear(), draft, "the clear did not go in: " + err.Error()
+		}
+	}
+	now, ok := settledBox(ctx, b, draft)
+	switch {
+	case !ok:
+		return boxUnclear(), draft, "the box did not settle after the clear"
+	case promptTextEmpty(now):
+		return boxSuggestion(), "", ""
+	}
+	switch v, why := probeBox(ctx, b, now); v {
+	case boxSuggestion():
+		return boxSuggestion(), "", ""
+	case boxDraft():
+		return boxDraft(), now, "text is left in the box after the clear"
+	default:
+		return boxUnclear(), now, why
+	}
+}
+
+// settledBox reads the box until it no longer shows was and then reads the same for boxSettle (the clear's keys may
+// show one at a time); ok false when it did not change within boxWait, kept changing, or could not be read.
+func settledBox(ctx context.Context, b pinnedBox, was string) (string, bool) {
+	now, ok := waitBoxChange(ctx, b, was)
+	if !ok {
+		return "", false
+	}
+	for end, since := time.Now().Add(boxWait), time.Now(); ; {
+		if !sleepCtx(ctx, boxLook) {
+			return "", false
+		}
+		next, ok := boxText(ctx, b)
+		switch {
+		case !ok:
+			return "", false
+		case next != now:
+			now, since = next, time.Now()
+		case time.Since(since) >= boxSettle:
+			return now, true
+		}
+		if time.Now().After(end) {
+			return "", false
+		}
+	}
+}
+
 // boxDraftMemory remembers, per pane, the last text the probe found typed, so a check of the same box again (a
 // retried change, a queued switch waiting on the box) refuses without typing into it once more. It never remembers a
 // suggestion: Tab turns the suggestion into typed text that reads the same.
@@ -193,27 +281,36 @@ func (m *boxDraftMemory) note(pane, text string) {
 	m.texts[pane] = boxDraftSeen{text: text, at: time.Now()}
 }
 
-// probeClaudeBox tells what the text in Claude's box on a plain screen is, before a command is typed into it.
-// probed is false when the pane's host cannot probe (botmux, herdr-core: then any text counts as typed).
-func (n *Node) probeClaudeBox(ctx context.Context, pane, text string) (v boxVerdict, probed bool) {
+// forget drops what the memory holds for pane: its draft was cleared.
+func (m *boxDraftMemory) forget(pane string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.texts, pane)
+}
+
+// probeClaudeBox tells what the text in Claude's box on a plain screen is, before a message or a command is typed
+// into it. probed is false when the pane's host cannot probe (botmux, herdr-core: then any text counts as typed). err
+// is why the terminal could not be pinned for the probe (no agent in front, a permission dialog…; v is boxUnclear),
+// nothing typed.
+func (n *Node) probeClaudeBox(ctx context.Context, pane, text string) (v boxVerdict, probed bool, err error) {
 	h, ref, err := n.paneHost(pane)
 	if err != nil {
-		return boxUnclear(), false
+		return boxUnclear(), false, nil
 	}
 	p, ok := h.(boxProbeHost)
 	if !ok {
-		return boxDraft(), false
+		return boxDraft(), false, nil
 	}
 	if n.boxDrafts.seen(pane, text) {
-		return boxDraft(), true
+		return boxDraft(), true, nil
 	}
 	b, err := p.PinBox(ctx, ref)
 	if errors.Is(err, errBoxUnfenced) {
-		return boxDraft(), false
+		return boxDraft(), false, nil
 	}
 	if err != nil {
 		n.logf("box probe in %s: not run: %v", pane, err)
-		return boxUnclear(), true
+		return boxUnclear(), true, err
 	}
 	v, why := probeBox(ctx, b, text)
 	switch v {
@@ -223,5 +320,40 @@ func (n *Node) probeClaudeBox(ctx context.Context, pane, text string) (v boxVerd
 		// Never the box's text: only what stopped the probe.
 		n.logf("box probe in %s: cannot tell: %s", pane, why)
 	}
-	return v, true
+	return v, true, nil
+}
+
+// clearClaudeBox clears draft, the one-row text Claude's box on a plain screen shows, for a send whose user chose to
+// clear it (clear_draft), and confirms the box is free after (clearBox): the draft memory is not trusted here, the
+// box is probed again. The result is the box's state after, as claudeBox gives it; err as probeClaudeBox's.
+func (n *Node) clearClaudeBox(ctx context.Context, pane, draft string) (boxState, error) {
+	h, ref, err := n.paneHost(pane)
+	if err != nil {
+		return boxState{text: draft, draft: true, unclear: true}, nil
+	}
+	p, ok := h.(boxProbeHost)
+	if !ok {
+		return boxState{text: draft, draft: true, plain: true}, nil
+	}
+	b, err := p.PinBox(ctx, ref)
+	if errors.Is(err, errBoxUnfenced) {
+		return boxState{text: draft, draft: true, plain: true}, nil
+	}
+	if err != nil {
+		n.logf("box clear in %s: not run: %v", pane, err)
+		return boxState{text: draft, draft: true, unclear: true}, err
+	}
+	v, left, why := clearBox(ctx, b, draft)
+	switch v {
+	case boxSuggestion():
+		n.boxDrafts.forget(pane)
+		n.logf("box clear in %s: the box is free", pane)
+		return boxState{}, nil
+	case boxDraft():
+		n.logf("box clear in %s: text is left in the box", pane)
+		n.boxDrafts.note(pane, left)
+		return boxState{text: left, draft: true}, nil
+	}
+	n.logf("box clear in %s: cannot tell: %s", pane, why)
+	return boxState{text: left, draft: true, unclear: true}, nil
 }

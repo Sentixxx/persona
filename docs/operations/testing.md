@@ -2080,7 +2080,12 @@ profile and loopback port, and drives Persona's own Orca host and client against
   `PERSONA_ORCA_ISO_CLAUDE=<Claude Code binary>`: Claude Code runs in a terminal of the isolated runtime against a
   stand-in Messages API on loopback with a placeholder key (no model, no account, nothing of your `~/.claude`), answers
   two turns so its grey suggestion shows, and the box probe must read the suggestion as one, leave a typed draft (one
-  line, ending in spaces, two lines) exactly as it was, submit nothing, and let `/effort` in after it.
+  line, ending in spaces, two lines) exactly as it was, submit nothing, and let `/effort` in after it. The send check
+  (#19340, `TestOrcaIsolatedClaudeSend`) goes through the node's check and the host's paste: a message goes in over the
+  suggestion, a typed draft refuses it (`input_draft`, `clearable` for one row) and is left exactly as it was, Clear and
+  Send clears it and the model gets the message alone, and drafts of several rows (pasted lines, a long line wrapped)
+  are neither offered for clearing nor cleared; it logs the check's time (`latency:`) with an empty box and with the
+  suggestion.
 
 Run them, Linux only, with an Orca server install (the directory holding `orcad/orcad-server.js` and
 `runtimes/node-*/bin/node`; Orca 1.4.277 and 1.4.284 checked), from `server/`:

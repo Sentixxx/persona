@@ -287,8 +287,8 @@ func (n *Node) setModel(ctx context.Context, id, model string) error {
 		return fmt.Errorf("Agent 正在工作，这一轮结束后再切换模型")
 	}
 	// The same checks as a message: a dialog with the keyboard or a draft in the box refuses, nothing typed. On a
-	// plain screen (Orca) text in the box is probed: Claude's grey suggestion lets the command in (#17042).
-	if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{command: true}); err != nil {
+	// plain screen (Orca) text in the box is probed: Claude's grey suggestion lets the command in (#17042, #19340).
+	if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
 		return err
 	}
 	// The transcript as it is now: its model, and where it ends. What Claude Code writes after this is its record of

@@ -61,7 +61,8 @@ func orcaRead(text, draft string) map[string]any {
 
 // orcaBoxShown is what Claude's box shows after the writes, as Claude Code 2.1.331 takes them (checked live on Orca
 // 1.4.284, #17042): suggestion shows (grey) while nothing is typed; a key or a paste goes in after the typed text;
-// a backspace (DEL) deletes its last character; a carriage return submits the box and empties it, the suggestion gone.
+// a backspace (DEL) deletes its last character; ctrl+k at the end changes nothing and ctrl+u deletes the last row
+// (#19340); a carriage return submits the box and empties it, the suggestion gone.
 func orcaBoxShown(writes []string, suggestion, typed string) string {
 	for _, w := range writes {
 		switch {
@@ -69,6 +70,9 @@ func orcaBoxShown(writes []string, suggestion, typed string) string {
 			if r := []rune(typed); len(r) > 0 {
 				typed = string(r[:len(r)-1])
 			}
+		case w == "\x0b":
+		case w == "\x15":
+			typed = typed[:strings.LastIndex(typed, "\n")+1]
 		case w == "\r":
 			typed, suggestion = "", ""
 		case strings.HasPrefix(w, pasteStart):
