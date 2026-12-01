@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -34,6 +35,9 @@ func (s *Service) todoAcceptRoute() {
 		ctx := r.Context()
 		if ownerFindingDropRequest(r) {
 			ctx = withOwnerFindingDrop(ctx)
+		}
+		if strings.TrimSpace(r.Header.Get(ExtensionHeader)) != "" {
+			ctx = withoutCompositeOneShot(ctx)
 		}
 		var in struct {
 			AskedAt  string            `json:"asked_at"`
@@ -69,7 +73,9 @@ func (s *Service) todoAcceptRoute() {
 		case in.Option != "":
 			result, err = s.chooseOption(ctx, r.PathValue("id"), in.AskedAt, in.Option)
 		default:
-			result, err = s.acceptTryFromApp(ctx, r.PathValue("id"), in.AskedAt)
+			// Brief / 1-click accept omits an explicit option and does not display the
+			// follow_up_message preview; fail closed on composite one-shot grants.
+			result, err = s.acceptTryFromApp(withoutCompositeOneShot(ctx), r.PathValue("id"), in.AskedAt)
 		}
 		if errors.Is(err, errCloseNotConfirmed) {
 			writeTypedNothing(w, http.StatusUnprocessableEntity, "todo_close_not_confirmed", err)
@@ -184,6 +190,7 @@ const timeKeyLayout = time.RFC3339Nano
 // decision whose recommendation did not reach the agent, or errAcceptStore (the asks cannot be read or the acceptance
 // saved), which is not "another round".
 func (s *Service) acceptReviewRound(ctx context.Context, id, askedAt string) (acceptResult, error) {
+	ctx = withoutCompositeOneShot(ctx)
 	at, err := time.Parse(timeKeyLayout, askedAt)
 	if err != nil {
 		return acceptResult{}, nil

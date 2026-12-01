@@ -90,6 +90,9 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 	if ownerFindingDropRequest(r) {
 		ctx = withOwnerFindingDrop(ctx)
 	}
+	if strings.TrimSpace(r.Header.Get(ExtensionHeader)) != "" {
+		ctx = withoutCompositeOneShot(ctx)
+	}
 	var in assistantwire.TodoAskAnswer
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTodoAnswerBody)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
 		writeTypedNothing(w, http.StatusBadRequest, "", err)

@@ -79,6 +79,7 @@ func copyAcceptAsk(a *acceptAsk) acceptAsk {
 	cp.Earlier = append([]string(nil), a.Earlier...)
 	cp.Options = append([]DecisionOption(nil), a.Options...)
 	cp.OptionLeadsFull = append([]string(nil), a.OptionLeadsFull...)
+	cp.OptionFollowUps = cloneCompositeBotMessages(a.OptionFollowUps)
 	if a.From != nil {
 		from := *a.From
 		cp.From = &from

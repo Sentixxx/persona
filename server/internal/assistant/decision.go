@@ -146,17 +146,19 @@ type reviewDecision struct {
 	WhyOwner, Headline, Reason, EvidenceDetail, Recommend, CostOfWaiting, CostOfWaitingFull string
 	Options                                                                                 []DecisionOption
 	OptionLeadsFull                                                                         []string
+	OptionFollowUps                                                                         []*compositeBotMessage
 }
 
 // decisionSpec holds the raw fields of a needs_user decision before validation and splitting.
 type decisionSpec struct {
-	WhyOwner       string
-	Headline       string
-	Reason         string
-	EvidenceDetail string
-	Recommend      string
-	CostOfWaiting  string
-	Options        []DecisionOption
+	WhyOwner        string
+	Headline        string
+	Reason          string
+	EvidenceDetail  string
+	Recommend       string
+	CostOfWaiting   string
+	Options         []DecisionOption
+	OptionFollowUps []*compositeBotMessage
 }
 
 // decisionPushLevel is the push level of a decision the owner is asked, by why it is theirs. Choosing what comes
@@ -287,8 +289,18 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 		CostOfWaitingFull: costOfWaitingFull,
 	}
 	var optionLeadsFull []string
+	var optionFollowUps []*compositeBotMessage
 	anyLeadsOverflow := false
-	for _, o := range in.Options {
+	anyFollowUp := false
+	for idx, o := range in.Options {
+		var rawFollowUp *compositeBotMessage
+		if idx < len(in.OptionFollowUps) {
+			rawFollowUp = in.OptionFollowUps[idx]
+		}
+		validFollowUp, err := validateCompositeBotMessage(rawFollowUp)
+		if err != nil {
+			return reviewDecision{}, fmt.Errorf("needs_user is refused: options[%d]: %w", idx, err)
+		}
 		label := clipWordSafe(oneLine(o.Label), 120)
 		leadsFull := clipWordSafe(oneLine(o.LeadsTo), decisionOptionFullMaxRunes)
 		leadsShort, leadsOverflow := splitDecisionText(leadsFull, decisionOptionLeadsToMaxRunes)
@@ -296,7 +308,7 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 		if modelLed && o.Label != "" && o.LeadsTo == "" {
 			o.LeadsTo = o.Label
 		}
-		if o.Label != "" || o.LeadsTo != "" {
+		if o.Label != "" || o.LeadsTo != "" || validFollowUp != nil {
 			d.Options = append(d.Options, o)
 			if leadsOverflow != "" {
 				optionLeadsFull = append(optionLeadsFull, leadsFull)
@@ -304,10 +316,17 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 			} else {
 				optionLeadsFull = append(optionLeadsFull, "")
 			}
+			optionFollowUps = append(optionFollowUps, validFollowUp)
+			if validFollowUp != nil {
+				anyFollowUp = true
+			}
 		}
 	}
 	if anyLeadsOverflow {
 		d.OptionLeadsFull = optionLeadsFull
+	}
+	if anyFollowUp {
+		d.OptionFollowUps = optionFollowUps
 	}
 	d.EvidenceDetail = appendDecisionDetail(detailParts...)
 	if modelLed && d.Recommend == "" && len(d.Options) >= 2 && d.Options[0].Label != "" {
@@ -326,11 +345,26 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 	if d.Recommend == "" {
 		missing = append(missing, "recommend (the option you recommend)")
 	}
+	hasDuplicateOptionLabel := func(opts []DecisionOption) bool {
+		seen := make(map[string]struct{}, len(opts))
+		for _, o := range opts {
+			if o.Label == "" {
+				continue
+			}
+			if _, dup := seen[o.Label]; dup {
+				return true
+			}
+			seen[o.Label] = struct{}{}
+		}
+		return false
+	}
 	switch n := len(d.Options); {
 	case n < 2 || n > 4:
 		missing = append(missing, "options (2 to 4, the recommended first, each {label, leads_to})")
 	case slices.ContainsFunc(d.Options, func(o DecisionOption) bool { return o.Label == "" || (!modelLed && o.LeadsTo == "") }):
 		missing = append(missing, "options (each needs a label and leads_to: what choosing it leads to)")
+	case hasDuplicateOptionLabel(d.Options):
+		missing = append(missing, "options (each option label must be distinct)")
 	case d.Recommend != "":
 		i := slices.IndexFunc(d.Options, func(o DecisionOption) bool { return o.Label == d.Recommend })
 		if i < 0 {
@@ -341,6 +375,10 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 			if len(d.OptionLeadsFull) == n {
 				f := d.OptionLeadsFull[i]
 				d.OptionLeadsFull = slices.Insert(slices.Delete(d.OptionLeadsFull, i, i+1), 0, f)
+			}
+			if len(d.OptionFollowUps) == n {
+				fu := d.OptionFollowUps[i]
+				d.OptionFollowUps = slices.Insert(slices.Delete(d.OptionFollowUps, i, i+1), 0, fu)
 			}
 		}
 	}
@@ -514,11 +552,14 @@ func decisionLines(l i18n.Lang, loc *time.Location, a *acceptAsk) []string {
 	}
 	for i, o := range a.Options {
 		out = append(out, i18n.T(l, "assistant-reports.decision_option", i18n.Args{"n": i + 1, "label": o.Label, "leads_to": o.LeadsTo}))
+		if fu := optionFollowUpMessage(a, i); fu != nil {
+			out = append(out, formatCompositeFollowUpPlainLine(l, fu))
+		}
 	}
 	if a.CostOfWaiting != "" {
 		out = append(out, i18n.T(l, "assistant-reports.decision_cost", i18n.Args{"cost": a.CostOfWaiting}))
 	}
-	if (neverDefault(a.WhyOwner) || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero() {
+	if (neverDefault(a.WhyOwner) || optionFollowUpMessage(a, 0) != nil || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero() {
 		out = append(out, i18n.T(l, "assistant-reports.decision_never_default"))
 	}
 	return out
@@ -697,7 +738,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 			return acceptResult{}, err
 		}
 		s.deadlineAnswered(ctx, id, a.AskedAt)
-		if _, err := s.recordFindingDropDecision(ctx, id, a, label, a.Options[i].LeadsTo); err != nil {
+		if _, err := s.recordFindingDropDecision(ctx, id, a, label, fullOptionLeadsTo(a, i)); err != nil {
 			return acceptResult{}, err
 		}
 		s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", label, decisionTextRecorded)
@@ -729,6 +770,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 			sendErr = err
 		}
 	}
+	decisionID := projection.DecisionAskID(a.AskedAt)
 	if st := s.todoDB(); st != nil {
 		at, dec := decisionNow(), "dec_"+randomHex(8)
 		if ok, err := s.insertDecision(ctx, st, db.TodoDecisionRow{ID: dec, TodoID: id,
@@ -736,6 +778,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 			Source: db.DecisionManual, CreatedAt: at}); err != nil {
 			s.logf("task %s: decision: %v", id, err)
 		} else if ok {
+			decisionID = dec
 			s.ownerDecided(id, dec, a.WhyOwner)
 			s.decisionsChanged(ctx, id, at)
 		}
@@ -754,6 +797,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	if err != nil {
 		return acceptResult{}, err
 	}
+	s.issueCompositeOneShot(ctx, t, a, i, decisionID)
 	s.endAsk(ctx, id, a.AskedAt, "", label)
 	completeDismissal()
 	return result, nil

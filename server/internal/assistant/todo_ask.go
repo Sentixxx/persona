@@ -169,6 +169,15 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 				}
 			}
 			a.Question, a.Responses, a.Response = decisionFullQuestion(&w.ask), ownerResponses, w.ask.Response
+			if hasOptionFollowUps(&w.ask) {
+				if preview := formatCompositeFollowUpsSection(l, &w.ask, nil, false); preview != "" {
+					if a.Question != "" {
+						a.Question += "\n\n" + preview
+					} else {
+						a.Question = preview
+					}
+				}
+			}
 			a.ForBriefing = w.ask.ForBriefing
 			a.WhyOwner, a.Options, a.CostOfWaiting = w.ask.WhyOwner, fullDecisionOptions(&w.ask), fullCostOfWaiting(&w.ask)
 			a.From, a.Stands, a.Background = w.ask.From, w.ask.Stands, backgroundText(l, loc, &w.ask)
@@ -202,7 +211,7 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 // cannotUndo uses the raw deadline, including after the list stops showing it. The list's ask carries it and the view's decision reads it from there (todo/projection), so whatever answers a
 // decision, a row or a push about it, can keep this one rule.
 func askRisk(a *acceptAsk, agents []TodoAgent) string {
-	if a.manualTerminalRecommendation(agents) || a.OutsideID != "" && !a.Reversible || cannotUndo(a.WhyOwner, a.Deadline, a.Reversible) {
+	if a.manualTerminalRecommendation(agents) || a.OutsideID != "" && !a.Reversible || cannotUndo(a.WhyOwner, a.Deadline, a.Reversible) || hasOptionFollowUps(a) {
 		return assistantwire.OwnerAskRiskOpen
 	}
 	return assistantwire.OwnerAskRiskSafe

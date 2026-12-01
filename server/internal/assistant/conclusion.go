@@ -259,7 +259,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	if a.AcceptedAt.IsZero() {
 		if d := a.deadlineText(l, loc, time.Now(), t.Agents); d != "" && a.AgentReply == nil {
 			deadlineLine = d
-		} else if (neverDefault(a.WhyOwner) || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero() {
+		} else if (neverDefault(a.WhyOwner) || optionFollowUpMessage(&a, 0) != nil || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero() {
 			deadlineLine = i18n.T(l, "assistant-reports.decision_never_default")
 		}
 	}
@@ -294,6 +294,30 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	}
 
 	var detailSections []string
+	var followUpNotice string
+	detailsTitle := i18n.T(l, "assistant-reports.decision_details_title")
+	if hasOptionFollowUps(&a) {
+		targetDisplayCache := map[string]string{}
+		targetDisplay := func(m *compositeBotMessage) string {
+			if m == nil {
+				return ""
+			}
+			if disp, ok := targetDisplayCache[m.Target]; ok {
+				return disp
+			}
+			title := s.lookupOutboundChatTitle(ctx, m.Channel, m.Target)
+			disp := formatOutboundTarget(l, m.Target, title)
+			targetDisplayCache[m.Target] = disp
+			return disp
+		}
+		if sec := formatCompositeFollowUpsSection(l, &a, targetDisplay, true); sec != "" {
+			detailSections = append(detailSections, sec)
+			detailsTitle = i18n.T(l, "assistant-reports.decision_details_with_send_title")
+		}
+		if a.AcceptedAt.IsZero() {
+			followUpNotice = formatCompositeFollowUpCardNotice(l, &a, targetDisplay)
+		}
+	}
 	if evidenceDetail != "" {
 		detailSections = append(detailSections, closeOpenMarkdown(botcard.CardMarkdown(closeOpenMarkdown(evidenceDetail))))
 	}
@@ -331,7 +355,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 
 	if !a.AcceptedAt.IsZero() {
 		if len(detailSections) > 0 {
-			c.Collapsible(i18n.T(l, "assistant-reports.decision_details_title"), strings.Join(detailSections, "\n\n"))
+			c.Collapsible(detailsTitle, strings.Join(detailSections, "\n\n"))
 		}
 		c.Note(acceptedNote(l, &a))
 		appendLinks()
@@ -359,11 +383,14 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 		menu = append(menu, botcard.MenuItem{Label: i18n.T(l, "assistant-reports.decision_response_"+r), Value: map[string]any{"resp": r}})
 	}
 	c.Buttons(append(bs, botcard.Overflow(map[string]any{"a": "accept", "id": t.ID}, menu...))...)
+	if followUpNotice != "" {
+		c.Note(followUpNotice)
+	}
 	if deadlineLine != "" && !deadlineShownInMeta {
 		c.Note(deadlineLine)
 	}
 	if len(detailSections) > 0 {
-		c.Collapsible(i18n.T(l, "assistant-reports.decision_details_title"), strings.Join(detailSections, "\n\n"))
+		c.Collapsible(detailsTitle, strings.Join(detailSections, "\n\n"))
 	}
 	c.Note(i18n.T(l, hint))
 	appendLinks()
@@ -522,6 +549,9 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 	}
 	b.asks[t.ID] = &acceptAsk{Earlier: earlier} // claimed, as askAcceptance does
 	b.mu.Unlock()
+	if in.Outcome == outcomeDecide {
+		s.revokeCompositeOneShotsForTodo(t.ID)
+	}
 	l := s.botLang(ctx)
 	note, _, _ := strings.Cut(strings.TrimSpace(in.Note), "\n")
 	askedAt := in.AskedAt
@@ -566,6 +596,7 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 			a.ResumeTerminal = s.todos.takeResumeTerminal(t.ID, in.Reviewer, a.AskedAt)
 		}
 		a.WhyOwner, a.Options, a.OptionLeadsFull = in.Decision.WhyOwner, in.Decision.Options, in.Decision.OptionLeadsFull
+		a.OptionFollowUps = cloneCompositeBotMessages(in.Decision.OptionFollowUps)
 		a.CostOfWaiting, a.CostOfWaitingFull = in.Decision.CostOfWaiting, in.Decision.CostOfWaitingFull
 		a.From, a.Stands = s.decisionBackground(ctx, t) // the hub's, not the model's: where it came from, where it stands
 		a.ForBriefing, a.Check = in.ForBriefing, in.Check
@@ -703,6 +734,7 @@ func (s *Service) supersedeDecision(ctx context.Context, id, reason string) {
 	b.mu.Unlock()
 	s.askChanged(ctx)
 	s.todoPushOver(id) // a later decision of the task rings again
+	s.revokeCompositeOneShotsForTodo(id)
 	if len(cp.Messages) > 0 {
 		s.updateAskCards(ctx, id, cp)
 	}
@@ -779,18 +811,21 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 			sendErr = err
 		}
 	}
+	decisionID := projection.DecisionAskID(a.AskedAt)
 	if st := s.todoDB(); st != nil {
 		at := decisionNow()
 		row.ID, row.TodoID, row.CreatedAt = "dec_"+randomHex(8), id, at
 		if ok, err := s.insertDecision(ctx, st, row); err != nil {
 			s.logf("task %s: conclusion decision: %v", id, err)
 		} else if ok {
+			decisionID = row.ID
 			if !a.ByDefault {
 				s.ownerDecided(id, row.ID, a.WhyOwner)
 			}
 			s.decisionsChanged(ctx, id, at)
 		}
 	}
+	result := acceptSucceeded()
 	switch {
 	case a.OutsideID != "":
 		// An outside caller polls the answer; there is no Agent or supervisor to relay to.
@@ -799,13 +834,22 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 			return acceptResult{}, err
 		}
 	case sendErr != nil:
-		return s.decisionNotDelivered(ctx, id, a.AskedAt, a.Recommend, sendErr)
+		var err error
+		result, err = s.decisionNotDelivered(ctx, id, a.AskedAt, a.Recommend, sendErr)
+		if err != nil {
+			return acceptResult{}, err
+		}
 	default:
 		if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
 			return acceptResult{}, wordsSent{err}
 		}
 	}
-	return acceptSucceeded(), nil
+	if !a.ByDefault && a.OutsideID == "" {
+		if idx := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == a.Recommend }); idx >= 0 {
+			s.issueCompositeOneShot(ctx, t, &a, idx, decisionID)
+		}
+	}
+	return result, nil
 }
 
 // userDecided: the owner answered supervised task id's decision, and the answer went to its agent or its supervisor for

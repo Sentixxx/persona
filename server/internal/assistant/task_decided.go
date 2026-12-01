@@ -69,7 +69,8 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		taken, err = s.decisionTold(ctx, t.ID, a.Option, machine, self, a.Said)
 		result.taken = taken
 	} else {
-		result, err = s.chooseOption(ctx, t.ID, "", a.Option)
+		// AI tool settlement never mints a composite one-shot outbound send grant.
+		result, err = s.chooseOption(withoutCompositeOneShot(ctx), t.ID, "", a.Option)
 	}
 	if ask, ok := s.askCopy(t.ID); errors.Is(err, errDecisionOption) && ok {
 		labels := make([]string, 0, len(ask.Options))

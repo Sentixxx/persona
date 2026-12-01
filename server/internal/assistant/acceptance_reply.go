@@ -128,7 +128,9 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 				return true
 			}
 		}
-		if result, err := s.acceptTry(ctx, id, ids[card]); errors.Is(err, errAcceptStore) {
+		// Free-text pass words ("ok"/"好的"/thumbs-up) do not inspect a button's
+		// outbound preview; fail closed and never mint a composite one-shot grant.
+		if result, err := s.acceptTry(withoutCompositeOneShot(ctx), id, ids[card]); errors.Is(err, errAcceptStore) {
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
 		} else if note := inDoubtNote(l, err); note != "" { // it may be with the agent already: look before saying it again
 			s.chat().Note(ctx, larkhost.Target{}, messageID, note)
@@ -146,7 +148,8 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 	}
 	if decideAsk(&ask) && ask.Check != "" {
 		if option := exactDecisionOption(text, ask.Options); option != "" {
-			result, err := s.chooseOption(ctx, id, ask.AskedAt.UTC().Format(timeKeyLayout), option)
+			// Chat-text option replies do not inspect a card's outbound preview; fail closed.
+			result, err := s.chooseOption(withoutCompositeOneShot(ctx), id, ask.AskedAt.UTC().Format(timeKeyLayout), option)
 			switch {
 			case errors.Is(err, errAcceptStore):
 				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))

@@ -147,7 +147,7 @@ func (s *Service) messageGrant(ctx context.Context, channel, target, scenario, i
 }
 
 type outboundApproval struct {
-	ID, Kind, Surface, Scenario, Identity, Machine, Session, Thread, EditedFrom, SelectedSender string
+	ID, Kind, Surface, Scenario, Identity, Machine, Session, Thread, EditedFrom, SelectedSender, Decision, Todo string
 }
 type outboundApprovalKey struct{}
 
@@ -251,6 +251,16 @@ func (s *Service) auditedOutboundMessage(ctx context.Context, source, target, te
 			}
 			if editedFrom := outboundAuditText(a.EditedFrom); editedFrom != "" {
 				through["edited_from"] = editedFrom
+			}
+		} else if a.Kind == outboundApprovalCompositeOneShot {
+			if a.Decision != "" {
+				through["decision_id"] = a.Decision
+			}
+			if a.Todo != "" {
+				through["todo_id"] = a.Todo
+			}
+			if a.SelectedSender != "" {
+				through["selected_sender"] = a.SelectedSender
 			}
 		}
 	}
@@ -519,6 +529,57 @@ func preparedOutboundChatTitle(options []assistantwire.InboxOutboundOption, defa
 	return ""
 }
 
+func (s *Service) sendPreparedOutbound(ctx context.Context, chosen *assistantwire.InboxOutboundOption, channel, dispatchTarget, sendText, auditText, sendID string, mentions []connectorwire.OutboundMention, sendApproval outboundApproval) (bool, error) {
+	return s.auditedOutboundMessage(ctx, chosen.Connector, dispatchTarget, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
+		var out assistantwire.InboxOutboundSendResult
+		if callErr := s.appCall(ctx, AppInbox, assistantwire.InboxOutboundSend, assistantwire.InboxOutboundSendParams{
+			Connector:      chosen.Connector,
+			OptionKey:      chosen.OptionKey,
+			RequestKey:     sendID,
+			Channel:        channel,
+			Target:         dispatchTarget,
+			ResolvedTarget: chosen.ResolvedTarget,
+			Text:           sendText,
+			Mentions:       mentions,
+		}, &out); callErr != nil {
+			return outboundSendSettlement{}, callErr
+		}
+		switch out.Outcome {
+		case connectorwire.OutboundOutcomeSent:
+			return outboundSendSettlement{
+				messageRef:   out.MessageRef,
+				recallAction: out.RecallAction,
+				target:       out.Target,
+			}, nil
+		case connectorwire.OutboundOutcomeAlreadyDelivered:
+			return outboundSendSettlement{
+				already:      true,
+				messageRef:   out.MessageRef,
+				recallAction: out.RecallAction,
+				target:       out.Target,
+			}, nil
+		case connectorwire.OutboundOutcomeRefused:
+			reason := sanitizeOutboundDisplay(out.Reason, 240)
+			if reason == "" {
+				return outboundSendSettlement{}, errOutboundSendRefused
+			}
+			return outboundSendSettlement{}, fmt.Errorf("%w: %s", errOutboundSendRefused, reason)
+		case connectorwire.OutboundOutcomeUnavailable:
+			reason := sanitizeOutboundDisplay(out.Reason, 240)
+			if reason == "" {
+				return outboundSendSettlement{}, errOutboundSendUnavailable
+			}
+			return outboundSendSettlement{}, fmt.Errorf("%w: %s", errOutboundSendUnavailable, reason)
+		default:
+			reason := sanitizeOutboundDisplay(out.Reason, 240)
+			if reason == "" {
+				return outboundSendSettlement{}, errors.New("outbound delivery outcome is unknown")
+			}
+			return outboundSendSettlement{}, errors.New(reason)
+		}
+	})
+}
+
 func (s *Service) toolMessageSend(ctx context.Context, machine, session string, raw json.RawMessage) (string, error) {
 	var in struct {
 		Channel  string            `json:"channel"`
@@ -582,7 +643,69 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		return `{"sent":true}`, nil
 	}
 
-	prepOptions := s.prepareOutboundOptions(ctx, in.Channel, in.Target, prepared, identity)
+	var (
+		prepOptions []assistantwire.InboxOutboundOption
+		prepLoaded  bool
+	)
+	if grant == nil && identity == "bot" && in.Channel == "larkcli" && validMessageChat(in.Target) {
+		if _, matched := s.hasCompositeOneShot(machine, session, in.Channel, identity, in.Target, prepared.wireText); matched {
+			prepOptions = s.prepareOutboundOptions(ctx, in.Channel, in.Target, prepared, identity)
+			prepLoaded = true
+			chosenBot, scopeOK := compositeBotOption(prepOptions, in.Target)
+			if len(prepOptions) > 0 && chosenBot != nil && scopeOK {
+				needsPrivacyReview = s.outboundPrivacyNeedsOwner(ctx, prepared.wireText)
+				if !needsPrivacyReview {
+					var (
+						consumed    compositeOneShotGrant
+						hasConsumed bool
+					)
+					s.standingMu.Lock()
+					if s.selfPolicy(ctx, session).ConfirmOutbound || s.justMeNow(machine, session) {
+						s.standingMu.Unlock()
+						return "", errors.New("this conversation cannot send outward messages")
+					}
+					curIdentity, idErr := s.outboundIdentity(ctx)
+					if idErr != nil {
+						s.standingMu.Unlock()
+						return "", idErr
+					}
+					if curIdentity == "bot" {
+						consumed, hasConsumed = s.consumeCompositeOneShot(machine, session, in.Channel, curIdentity, in.Target, prepared.wireText)
+					} else {
+						identity = curIdentity
+						a.Identity = curIdentity
+						prepLoaded = false
+					}
+					s.standingMu.Unlock()
+					if hasConsumed {
+						sendApproval := a
+						sendApproval.ID = consumed.ID
+						sendApproval.Kind = outboundApprovalCompositeOneShot
+						sendApproval.Decision = consumed.DecisionID
+						sendApproval.Todo = consumed.TodoID
+						sendApproval.Identity = "bot"
+						sendApproval.SelectedSender = string(chosenBot.Key)
+						dispatchTarget := chosenBot.DispatchTarget
+						if dispatchTarget == "" {
+							dispatchTarget = in.Target
+						}
+						already, sendErr := s.sendPreparedOutbound(ctx, chosenBot, in.Channel, dispatchTarget, prepared.wireText, prepared.wireText, sendID, preparedOutboundMentions(prepared.bindings), sendApproval)
+						if sendErr != nil {
+							return "", sendErr
+						}
+						if already {
+							return "", i18n.Err("assistant-outbound.already_delivered")
+						}
+						return `{"sent":true}`, nil
+					}
+				}
+			}
+		}
+	}
+
+	if !prepLoaded {
+		prepOptions = s.prepareOutboundOptions(ctx, in.Channel, in.Target, prepared, identity)
+	}
 	defaultSender := chooseDefaultSender(prepOptions, in.Channel, identity)
 	chatTitle := preparedOutboundChatTitle(prepOptions, defaultSender)
 	if chatTitle == "" {
@@ -808,54 +931,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 				actualChannel = chosen.Connector
 				actualTarget = dispatchTarget
 				actualIdentity = string(chosen.Identity)
-				already, sendErr = s.auditedOutboundMessage(applyCtx, chosen.Connector, dispatchTarget, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
-					var out assistantwire.InboxOutboundSendResult
-					if callErr := s.appCall(applyCtx, AppInbox, assistantwire.InboxOutboundSend, assistantwire.InboxOutboundSendParams{
-						Connector:      chosen.Connector,
-						OptionKey:      chosen.OptionKey,
-						RequestKey:     sendID,
-						Channel:        in.Channel,
-						Target:         dispatchTarget,
-						ResolvedTarget: chosen.ResolvedTarget,
-						Text:           sendText,
-						Mentions:       survivingMentions,
-					}, &out); callErr != nil {
-						return outboundSendSettlement{}, callErr
-					}
-					switch out.Outcome {
-					case connectorwire.OutboundOutcomeSent:
-						return outboundSendSettlement{
-							messageRef:   out.MessageRef,
-							recallAction: out.RecallAction,
-							target:       out.Target,
-						}, nil
-					case connectorwire.OutboundOutcomeAlreadyDelivered:
-						return outboundSendSettlement{
-							already:      true,
-							messageRef:   out.MessageRef,
-							recallAction: out.RecallAction,
-							target:       out.Target,
-						}, nil
-					case connectorwire.OutboundOutcomeRefused:
-						reason := sanitizeOutboundDisplay(out.Reason, 240)
-						if reason == "" {
-							return outboundSendSettlement{}, errOutboundSendRefused
-						}
-						return outboundSendSettlement{}, fmt.Errorf("%w: %s", errOutboundSendRefused, reason)
-					case connectorwire.OutboundOutcomeUnavailable:
-						reason := sanitizeOutboundDisplay(out.Reason, 240)
-						if reason == "" {
-							return outboundSendSettlement{}, errOutboundSendUnavailable
-						}
-						return outboundSendSettlement{}, fmt.Errorf("%w: %s", errOutboundSendUnavailable, reason)
-					default:
-						reason := sanitizeOutboundDisplay(out.Reason, 240)
-						if reason == "" {
-							return outboundSendSettlement{}, errors.New("outbound delivery outcome is unknown")
-						}
-						return outboundSendSettlement{}, errors.New(reason)
-					}
-				})
+				already, sendErr = s.sendPreparedOutbound(applyCtx, chosen, in.Channel, dispatchTarget, sendText, auditText, sendID, survivingMentions, sendApproval)
 			}
 			if sendErr != nil {
 				recordFailure(sendErr)

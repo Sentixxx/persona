@@ -487,6 +487,7 @@ func (s *Service) deleteTodo(ctx context.Context, id string) error {
 		return err
 	}
 	s.todoPushOver(id)
+	s.revokeCompositeOneShotsForTodo(id)
 	s.askTodoClosed(context.WithoutCancel(ctx), id, cur.Title) // a question's to-do deleted unanswered (ask_todo.go)
 	s.onTodoWorkspaceReleased(ctx, cur, false)
 	return nil

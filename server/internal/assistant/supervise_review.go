@@ -69,6 +69,11 @@ func (s *Service) canReviewLedger(ctx context.Context, self string, t Todo, v *S
 	return isMain && isFormerMain(cfg, sup)
 }
 
+type taskReviewOption struct {
+	DecisionOption
+	FollowUpMessage *compositeBotMessage `json:"follow_up_message,omitempty"`
+}
+
 func (s *Service) toolTaskReview(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		TodoID     string        `json:"todo_id"`
@@ -92,10 +97,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		UserCheck bool `json:"user_check"`
 		// needs_user's decision (#3804, decision.go): why only the owner can decide, the options (the recommended first,
 		// each with what it leads to) and what waiting costs.
-		WhyOwner      string           `json:"why_owner"`
-		Options       []DecisionOption `json:"options"`
-		CostOfWaiting string           `json:"cost_of_waiting"`
-		QuestionQuote string           `json:"question_quote"`
+		WhyOwner      string             `json:"why_owner"`
+		Options       []taskReviewOption `json:"options"`
+		CostOfWaiting string             `json:"cost_of_waiting"`
+		QuestionQuote string             `json:"question_quote"`
 		// needs_user: the decision can wait for the next daily briefing instead of a push now (#4930, decision_wait.go).
 		CanWait bool `json:"can_wait"`
 		// accepted: what was done beyond the brief (#3822, task_brief_result.go).
@@ -159,20 +164,28 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	var decision reviewDecision
 	decided := false
 	if a.Verdict == reviewNeedsUser || a.Verdict == reviewRework && (a.WhyOwner != "" || len(a.Options) > 0) {
+		options := make([]DecisionOption, len(a.Options))
+		followUps := make([]*compositeBotMessage, len(a.Options))
+		for i, opt := range a.Options {
+			options[i] = opt.DecisionOption
+			followUps[i] = opt.FollowUpMessage
+		}
 		d, err := readDecisionSpec(decisionSpec{
-			WhyOwner:       a.WhyOwner,
-			Headline:       a.Headline,
-			Reason:         a.Reason,
-			EvidenceDetail: a.EvidenceDetail,
-			Recommend:      a.Recommend,
-			CostOfWaiting:  a.CostOfWaiting,
-			Options:        a.Options,
+			WhyOwner:        a.WhyOwner,
+			Headline:        a.Headline,
+			Reason:          a.Reason,
+			EvidenceDetail:  a.EvidenceDetail,
+			Recommend:       a.Recommend,
+			CostOfWaiting:   a.CostOfWaiting,
+			Options:         options,
+			OptionFollowUps: followUps,
 		}, modelLed)
 		if err != nil {
 			return "", err
 		}
 		decision, decided = d, true
 	}
+	recommendedHasFollowUp := decided && len(decision.OptionFollowUps) > 0 && decision.OptionFollowUps[0] != nil
 	if a.CanWait && !decided {
 		return "", fmt.Errorf("can_wait applies to needs_user only")
 	}
@@ -198,6 +211,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", fmt.Errorf("deadline: say whether the recommendation can be undone (reversible); deleting, sending to other people, spending money and production changes cannot")
 	case *a.Reversible && neverDefault(decision.WhyOwner):
 		return "", fmt.Errorf("deadline: a decision whose why_owner is %s is never taken by default: reversible must be false (the user is only reminded at the deadline)", decision.WhyOwner)
+	case *a.Reversible && recommendedHasFollowUp:
+		return "", fmt.Errorf("deadline: a decision option with follow_up_message is never taken by default: reversible must be false")
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
@@ -404,7 +419,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	switch {
 	case !deadline.IsZero():
 		reversible = *a.Reversible
-	case !neverDefault(decision.WhyOwner):
+	case !neverDefault(decision.WhyOwner) && !recommendedHasFollowUp:
 		decisionDeadline = time.Now().Add(decisionDefaultAfter).UTC()
 		reversible = a.Reversible == nil || *a.Reversible
 	}
@@ -755,6 +770,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 		backlogHint := s.supervisorBacklogHint(ctx, self, t.ID)
 		if verdict == reviewCancelled {
+			s.revokeCompositeOneShotsForTodo(t.ID)
 			return fmt.Sprintf("Task %s is cancelled and closed; its Agent conversations stay usable. They will be stopped and "+
 				"archived only when idle and the user has been inactive for 10 minutes (their terminals stay). "+
 				"Tell the user only if they need to know.", t.ID) + backlogHint, nil

@@ -185,7 +185,8 @@ func (s *Service) answerBatchDecision(ctx context.Context, item batchDecisionIte
 	}
 	var result acceptResult
 	if item.Option != "" {
-		result, err = s.chooseOptionLocked(ctx, id, round, item.Option)
+		// Batch approval does not individually inspect each follow-up message preview; fail closed.
+		result, err = s.chooseOptionLocked(withoutCompositeOneShot(ctx), id, round, item.Option)
 	} else {
 		result, err = s.answerDecisionTextFromAppLocked(ctx, id, round, item.Reply)
 	}

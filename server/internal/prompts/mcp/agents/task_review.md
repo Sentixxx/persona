@@ -115,7 +115,18 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
         "required": ["label", "leads_to"],
         "properties": {
           "label": {"type": "string", "description": "short button label"},
-          "leads_to": {"type": "string", "maxLength": 80, "description": "delta-only effect (<=80 chars; no repeated boilerplate)"}
+          "leads_to": {"type": "string", "maxLength": 80, "description": "delta-only effect (<=80 chars; no repeated boilerplate)"},
+          "follow_up_message": {
+            "type": "object",
+            "required": ["channel", "identity", "target", "text"],
+            "properties": {
+              "channel": {"type": "string", "enum": ["larkcli"]},
+              "identity": {"type": "string", "enum": ["bot"]},
+              "target": {"type": "string"},
+              "text": {"type": "string"}
+            },
+            "description": "optional 1-shot bot oc_ group send pre-approved on owner pick"
+          }
         }
       },
       "description": "needs_user (req): 2–4 options, recommended first"

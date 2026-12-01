@@ -188,6 +188,36 @@
               "type": "string",
               "maxLength": 80,
               "description": "delta-only effect (\u003c=80 chars; no repeated boilerplate)"
+            },
+            "follow_up_message": {
+              "type": "object",
+              "required": [
+                "channel",
+                "identity",
+                "target",
+                "text"
+              ],
+              "properties": {
+                "channel": {
+                  "type": "string",
+                  "enum": [
+                    "larkcli"
+                  ]
+                },
+                "identity": {
+                  "type": "string",
+                  "enum": [
+                    "bot"
+                  ]
+                },
+                "target": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "description": "optional 1-shot bot oc_ group send pre-approved on owner pick"
             }
           }
         },
