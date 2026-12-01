@@ -498,6 +498,7 @@ func TestRestoringADatabaseFromBeforeTheRotation(t *testing.T) {
 // A running manager that kept the old key deletes it once the other process stops, without a restart; the watcher
 // never rotates itself.
 func TestTheOldKeyGoesWhileItRuns(t *testing.T) {
+	freshDatabases(t) // renames a table away and back
 	r := newRotRig(t)
 	other, err := db.Attach(context.Background(), r.url, db.ManagerSet)
 	if err != nil {
@@ -600,6 +601,7 @@ func TestTheOldKeyStaysForItsGrace(t *testing.T) {
 // A start that cannot read which key its secrets are sealed with does not start: a rotation stopped before its rename
 // would stay unfinished, and the services would seal with a key the database does not name.
 func TestAStartThatCannotReadTheRecord(t *testing.T) {
+	freshDatabases(t) // renames a table away and back
 	r := newRotRig(t)
 	keyRotationStep = func(s string) error {
 		if s == "resealed" {

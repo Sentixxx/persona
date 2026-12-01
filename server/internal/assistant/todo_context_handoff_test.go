@@ -841,6 +841,7 @@ func TestTodoContextHandoffPostgresPersistence(t *testing.T) {
 }
 
 func TestTodoContextHandoffPostgresWriteFailureKeepsPredecessor(t *testing.T) {
+	freshDatabases(t) // adds a constraint that refuses a write
 	for _, path := range []string{"owner", "plan"} {
 		t.Run(path, func(t *testing.T) {
 			url := newMigratedDatabase(t, db.ManagerSet)

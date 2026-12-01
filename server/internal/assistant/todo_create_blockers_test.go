@@ -12,6 +12,7 @@ import (
 )
 
 func TestTodoCreateBlockerBindingsPostgres(t *testing.T) {
+	freshDatabases(t) // adds a constraint that refuses a write
 	ctx := t.Context()
 	dsn := newMigratedDatabase(t, db.ManagerSet)
 	st, err := db.Open(ctx, dsn, db.ManagerSet)

@@ -53,6 +53,7 @@ func TestNorthStarWeeklyContractAndReadOnly(t *testing.T) {
 }
 
 func TestNorthStarWeeklyMissingSchemaIsUnknown(t *testing.T) {
+	freshDatabases(t) // drops tables and columns
 	for _, fixture := range []struct {
 		name, sql, config, row string
 	}{

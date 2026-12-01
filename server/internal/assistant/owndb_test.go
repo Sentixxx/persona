@@ -64,9 +64,37 @@ var migratedTemplates = struct {
 	dbs map[db.Sets]string
 }{dbs: map[db.Sets]string{}}
 
-// newMigratedDatabase is a database of its own next to the test's with sets' migrations
-// applied (cloned from a template migrated once per test binary), dropped at the end.
-// Tests needing an unmigrated database must call newDatabase instead.
+// freshOnly names the tests (and so their subtests) that asked for freshDatabases.
+var freshOnly sync.Map
+
+// freshDatabases has newMigratedDatabase give t and its subtests new copies of the template, dropped when they end,
+// instead of databases other tests gave back (dbtest.Copy): for a test that changes a database's structure on purpose
+// (a trigger or a constraint that makes a write fail, a table it renames or drops, the move to a database of the
+// manager's own), so that its database is never handed on, even when it undid the change.
+func freshDatabases(t *testing.T) {
+	t.Helper()
+	freshOnly.Store(t.Name(), true)
+	t.Cleanup(func() { freshOnly.Delete(t.Name()) })
+}
+
+// wantsFresh says whether t or a test it runs under asked for freshDatabases.
+func wantsFresh(t testing.TB) bool {
+	for name := t.Name(); ; {
+		if _, ok := freshOnly.Load(name); ok {
+			return true
+		}
+		i := strings.LastIndex(name, "/")
+		if i < 0 {
+			return false
+		}
+		name = name[:i]
+	}
+}
+
+// newMigratedDatabase is a database of its own next to the test's with sets' migrations applied, a copy of a template
+// migrated once per test binary. When the test ends it goes back for the binary's next test (dbtest.Return): emptied
+// once it is found to be what a fresh copy is, or dropped. A test that changes the structure on purpose calls
+// freshDatabases first; tests needing an unmigrated database must call newDatabase instead.
 func newMigratedDatabase(t testing.TB, sets db.Sets) string {
 	t.Helper()
 	base := os.Getenv(dbtest.Env)
@@ -93,15 +121,29 @@ func newMigratedDatabase(t testing.TB, sets db.Sets) string {
 		migratedTemplates.dbs[sets] = tpl
 	}
 	migratedTemplates.Unlock()
-	name := dbtest.Scratch(base) // under the run's name: swept with it when the run is killed (#18958)
-	url, err := dbtest.Clone(ctx, base, tpl, name)
+	if wantsFresh(t) {
+		name := dbtest.Scratch(base) // under the run's name: swept with it when the run is killed (#18958)
+		url, err := dbtest.Clone(ctx, base, tpl, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if admin, err := pgx.Connect(context.Background(), base); err == nil {
+				_, _ = admin.Exec(context.Background(), `DROP DATABASE IF EXISTS "`+name+`" WITH (FORCE)`)
+				_ = admin.Close(context.Background())
+			}
+		})
+		return url
+	}
+	url, err := dbtest.Copy(ctx, base, tpl)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if admin, err := pgx.Connect(context.Background(), base); err == nil {
-			_, _ = admin.Exec(context.Background(), `DROP DATABASE IF EXISTS "`+name+`" WITH (FORCE)`)
-			_ = admin.Close(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := dbtest.Return(ctx, base, url); err != nil {
+			t.Logf("dbtest: database not reused: %v", err)
 		}
 	})
 	return url
@@ -137,6 +179,7 @@ func countIn(t *testing.T, url, q string) int {
 // runs there without copying again, the shared database keeps its copy; a provision that fails, or a shared database
 // still in use, leaves it on the hub's database for that start, and once it moved it never goes back.
 func TestTheBuiltinManagerMovesItsData(t *testing.T) {
+	freshDatabases(t) // moves the manager's tables to a database of its own
 	ctx := context.Background()
 	shared, own := newMigratedDatabase(t, db.AllSets), newDatabase(t)
 	hub, err := db.Open(ctx, shared, db.AllSets) // the database before the move: both sides' tables
@@ -219,6 +262,7 @@ func TestTheBuiltinManagerMovesItsData(t *testing.T) {
 // Once its data moved, the manager's old tables in the hub's database are dropped only when asked (--yes), and only
 // the manager's: the hub's stay.
 func TestDropSharedTables(t *testing.T) {
+	freshDatabases(t) // drops the shared tables
 	ctx := context.Background()
 	shared, own := newMigratedDatabase(t, db.AllSets), newDatabase(t)
 	hub, err := db.Open(ctx, shared, db.AllSets)
@@ -264,6 +308,7 @@ func TestDropSharedTables(t *testing.T) {
 
 // A fresh install: the hub's database never had the manager's tables, and gets none; the manager starts on its own.
 func TestAFreshInstallStartsOnItsOwnDatabase(t *testing.T) {
+	freshDatabases(t) // moves the manager's tables to a database of its own
 	ctx := context.Background()
 	shared, own := newMigratedDatabase(t, db.HubSet), newDatabase(t)
 	hub, err := db.Open(ctx, shared, db.HubSet)
@@ -354,6 +399,7 @@ func providing(url string, created *bool) provisioner {
 // database filled and runs there: it never copies the stale shared data over what was written since. One whose own
 // database is another, unknown one does not start on the stale copy either.
 func TestAStartThatDoesNotKnowTheMove(t *testing.T) {
+	freshDatabases(t) // moves the manager's tables to a database of its own
 	ctx := context.Background()
 	shared, own := newMigratedDatabase(t, db.AllSets), newDatabase(t)
 	hub, err := db.Open(ctx, shared, db.AllSets)
@@ -387,6 +433,7 @@ func TestAStartThatDoesNotKnowTheMove(t *testing.T) {
 
 // Two starts at once: one copies, the other waits for it and runs on what it copied.
 func TestTwoStartsAtOnce(t *testing.T) {
+	freshDatabases(t) // moves the manager's tables to a database of its own
 	ctx := context.Background()
 	shared, own := newMigratedDatabase(t, db.AllSets), newDatabase(t)
 	hub, err := db.Open(ctx, shared, db.AllSets)
@@ -422,6 +469,7 @@ func TestTwoStartsAtOnce(t *testing.T) {
 // Its own database lost after the move (made again, empty): it does not start, rather than run on nothing; one made
 // again over its kept data starts.
 func TestALostOwnDatabase(t *testing.T) {
+	freshDatabases(t) // moves the manager's tables to a database of its own
 	ctx := context.Background()
 	shared, own := newMigratedDatabase(t, db.AllSets), newDatabase(t)
 	hub, err := db.Open(ctx, shared, db.AllSets)
@@ -448,6 +496,7 @@ func TestALostOwnDatabase(t *testing.T) {
 // Its manager.json cannot keep where its own database is: nothing goes there, it runs on the hub's database for that
 // start (a database it made is found again at the next).
 func TestNoMoveWithoutKeepingWhere(t *testing.T) {
+	freshDatabases(t) // moves the manager's tables to a database of its own
 	ctx := context.Background()
 	shared, own := newMigratedDatabase(t, db.AllSets), newDatabase(t)
 	hub, err := db.Open(ctx, shared, db.AllSets)

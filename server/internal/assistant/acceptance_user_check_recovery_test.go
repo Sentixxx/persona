@@ -61,6 +61,7 @@ func TestUserCheckRecoversMissingPassAsk(t *testing.T) {
 }
 
 func TestUserCheckReopenRollsBackWithLedgerFailure(t *testing.T) {
+	freshDatabases(t) // adds a trigger that refuses a write
 	for _, path := range []string{"edit", "reopen"} {
 		t.Run(path, func(t *testing.T) {
 			ctx := t.Context()

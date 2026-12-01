@@ -9,6 +9,9 @@
 // The databases it makes commit asynchronously (synchronous_commit off): a commit is visible to other sessions at once,
 // only a crash of the server can lose the last ones, which a throwaway database does not mind. A test migrates its
 // database through a few hundred transactions, each of which would otherwise wait for a WAL flush.
+//
+// A test's own copy of a migrated template comes from Copy and goes back with Return, which empties it for the binary's
+// next test instead of dropping it (recycle.go).
 package dbtest
 
 import (
@@ -73,7 +76,11 @@ func Main(m *testing.M) int {
 	}
 	defer done()
 	_ = identity.Setenv(Env, own)
-	return m.Run()
+	code := m.Run()
+	if recycled, refused := bin.counts(); testing.Verbose() && recycled+refused > 0 {
+		fmt.Printf("dbtest: %d test databases recycled, %d refused\n", recycled, refused)
+	}
+	return code
 }
 
 // Own makes a database for one run from base (a URL of a database the role can connect to) and returns its URL and

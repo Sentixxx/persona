@@ -134,6 +134,7 @@ func TestSavedAgentSearchRealDatabaseCASAndRestart(t *testing.T) {
 // PostgreSQL trigger errors prove that an HTTP failure leaves both INSERT and
 // UPDATE paths unchanged. These triggers exist only in this test's own database.
 func TestSavedAgentSearchRealDatabaseWriteFailure(t *testing.T) {
+	freshDatabases(t) // adds a trigger that refuses a write
 	for _, stage := range []string{"INSERT", "UPDATE"} {
 		t.Run(stage, func(t *testing.T) {
 			ctx := context.Background()

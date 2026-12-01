@@ -179,6 +179,7 @@ func TestPluginChannelAdmissionCrashHelper(t *testing.T) {
 }
 
 func TestPluginChannelAdmissionRollsBackReceiptAndAliases(t *testing.T) {
+	freshDatabases(t) // adds a constraint that refuses a write
 	dsn := newMigratedDatabase(t, db.ManagerSet)
 	store := openChannelDB(t, dsn)
 	conn, err := pgx.Connect(t.Context(), dsn)
