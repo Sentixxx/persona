@@ -79,6 +79,9 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 		if gone := n.runtimes.goneOf(id); gone != nil && !n.hasOwnSession(id) {
 			return nil, n.runtimeGoneErr(id, gone)
 		}
+		if rt, starting := n.companionStarting(id); starting {
+			return nil, errRuntimeAway(rt)
+		}
 		return nil, nil
 	}
 	if n.hasOwnSession(id) {
@@ -100,8 +103,27 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 			gone = err
 		}
 	}
+	if gone == nil {
+		// The runtimes asked are others; the session's own companion has not connected yet. Nothing is remembered as
+		// unclaimed, so it is asked once it has.
+		if rt, starting := n.companionStarting(id); starting {
+			return nil, errRuntimeAway(rt)
+		}
+	}
 	n.runtimes.unclaim(id, gone)
 	return nil, n.runtimeGoneErr(id, gone)
+}
+
+// companionStarting: id is a built-in companion's session ("agy-…") whose companion is not connected to this node
+// and that this machine has nothing else of. Right after the node starts, the companion takes a moment to dial the
+// runtime socket; until it has, a call about its session is refused as away (retryable) rather than answered from
+// the node's own files as a session that does not exist, or as history that is gone (#19728).
+func (n *Node) companionStarting(id string) (string, bool) {
+	rt, ok := n.pendingAutoCompanionRuntime(id)
+	if !ok || n.runtimes.connected(rt) || n.hasOwnSession(id) {
+		return "", false
+	}
+	return rt, true
 }
 
 // runtimeGoneErr marks an owning-prefix runtime's not_found error with confirmed_missing=true when this node also sees

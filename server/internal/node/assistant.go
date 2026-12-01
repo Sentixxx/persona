@@ -366,8 +366,10 @@ func (n *Node) isManagedRuntimeLauncher(name string) bool {
 	return false
 }
 
+// pendingAutoCompanionRuntime is the built-in companion (agy, opencode) whose own id prefixes id ("agy-…") when this
+// node supervises the built-in companions; it does not say whether that companion is connected now.
 func (n *Node) pendingAutoCompanionRuntime(id string) (string, bool) {
-	if !n.autoCompanions || !runtimeSessionID(id) {
+	if !n.autoCompanionsOn() || !runtimeSessionID(id) {
 		return "", false
 	}
 	for _, rtID := range []string{agyRuntimeID, opencodeRuntimeID} {
@@ -376,6 +378,12 @@ func (n *Node) pendingAutoCompanionRuntime(id string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// autoCompanionsOn: this node supervises the built-in companions: a stdio node sets it on itself, a resident node
+// (`personad node --attach`) on the runtime host its connections share.
+func (n *Node) autoCompanionsOn() bool {
+	return n.autoCompanions || (n.runtimeHost != nil && n.runtimeHost.autoCompanions)
 }
 
 // runtimeResumablePending reports whether id looks like an existing runtime conversation whose runtime has not yet

@@ -407,6 +407,16 @@ func (b *runtimeRegistry) byRuntime(rt string) *runtimeConn {
 	return best
 }
 
+// connected: a runtime that said hello as rt is connected now.
+func (b *runtimeRegistry) connected(rt string) bool {
+	if b == nil || rt == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.byRuntime(rt) != nil
+}
+
 // belongs is the runtime a session belongs to: the connection listing it, else the connected runtime that listed it
 // before; known: it belongs to a runtime (connected or not), with that runtime's name. A subagent of a runtime's
 // session ("<parent>@<child>", splitRuntimeChild) belongs to the parent's runtime, which answers for it.
