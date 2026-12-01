@@ -30,18 +30,26 @@ the source commit and screenshot-to-screen IDs in the review report. Do not sile
 Stitch stores screenshot references as project screens alongside its design-system asset. Do not claim that screenshots
 are embedded in an asset when the tool only attached them to the project. Verify the imported designMd and light/dark
 values by reading them back; a token parser may regenerate or flatten colors. If it does, correct the copy or mark it
-unusable. Upload success alone does not prove fidelity or that a generator read the reference.
+unusable. Upload success alone does not prove fidelity or that a generator read the reference. Both the DESIGN.md import and a generative
+design-system edit can rewrite palettes or drop grouped tokens and component recipes. If that happens, use the
+supported design-system create operation with the complete file in theme.designMd, then read it back and compare
+the full document before applying it. Keep the rewritten import as an unaccepted experiment, not the canonical copy.
 
 Example CLI operations (use an approved, authenticated account; consult the installed CLI's help for its version):
 
 ```sh
 stitch upload design /path/to/persona/DESIGN.md --project <project-id>
 stitch upload screen /path/to/baseline.png --project <project-id> --title "Task detail / light / 390"
-stitch edit screen <reference-screen-id> --project <project-id> --design-system <design-system-id> --prompt "Make only the annotated change; preserve the reference components and layout."
+stitch edit screen <reference-screen-id> --project <project-id> --prompt "Make only the annotated change; preserve the reference components and layout, using the canonical DESIGN.md supplied as context."
 ```
 
 Keep generated caches and upload metadata outside the worktree. Follow the account owner's explicit authorization when completing service onboarding.
 If upload or reference editing is unavailable, report that boundary; a text-only generation is not a screenshot-based edit.
+
+Check the installed CLI's dispatch semantics. In Stitch CLI 0.13.0, the `--design-system` flag selects theme
+application and ignores an accompanying edit prompt. It is not a way to attach context to a content edit. Submit the
+content edit separately with `--prompt`, carrying the canonical component rules in its context, and inspect the
+returned source/result screen IDs. A theme-application result or blank HTML does not prove the requested edit ran.
 
 ## 3. Make a bounded change in Stitch
 
@@ -59,6 +67,11 @@ Keep the untouched generated image/HTML, prompt, tool response and any later rev
 Stitch output with a locally reconstructed page and call that a successful Stitch result. Check shell geometry, buttons,
 labels, list separators, cards, inputs and overlays against the reference. Record discrepancies; retry a bounded edit
 or mark the prototype unaccepted. An attachment or a design-system ID does not guarantee model compliance.
+
+If a raster-only reference makes the tool redraw existing components, add a paired self-contained HTML/CSS capture
+of the real rendered page. Preserve current field values, inline its actual images and font assets, and verify the
+standalone capture against the real screenshot at the same viewport before upload. Ask for a minimal edit to that
+existing markup; do not rebuild a lookalike locally or retouch generated styling to manufacture a fidelity pass.
 
 ## 4. Implement the accepted prototype
 

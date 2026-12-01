@@ -1,5 +1,296 @@
 ---
+version: alpha
 name: Persona Web
+colors:
+  page: '#f7f7f9'
+  canvas: '#f1f1f4'
+  surface: '#ffffff'
+  inset: '#f5f5f7'
+  hover: '#eaeaee'
+  hover-2: '#e2e2e7'
+  ink: '#111113'
+  ink-2: '#505059'
+  ink-3: '#5a5a63'
+  line: '#e4e4e9'
+  line-strong: '#d0d0d8'
+  field: '#efeff3'
+  accent: '#0285ff'
+  accent-ink: '#0160c2'
+  accent-tint: '#e2e2e7'
+  green: '#0e6e34'
+  green-tint: '#e8f5ed'
+  orange: '#9c4700'
+  orange-tint: '#fdf1e5'
+  red: '#b42b33'
+  red-tint: '#f5f5f7'
+  attention: '#855500'
+  danger-fill: '#bd3038'
+  ai: '#5347cc'
+  ai-tint: '#efedfb'
+  switch-on: '#34c759'
+  switch-off: '#78788033'
+  background: '#f7f7f9'
+  on-background: '#111113'
+  on-surface: '#111113'
+  on-surface-variant: '#505059'
+  outline: '#d0d0d8'
+  outline-variant: '#e4e4e9'
+  primary: '#111113'
+  on-primary: '#ffffff'
+  primary-container: '#111113'
+  on-primary-container: '#ffffff'
+  secondary: '#505059'
+  on-secondary: '#ffffff'
+  secondary-container: '#efeff3'
+  on-secondary-container: '#505059'
+  tertiary: '#9c4700'
+  on-tertiary: '#ffffff'
+  tertiary-container: '#fdf1e5'
+  on-tertiary-container: '#9c4700'
+  error: '#b42b33'
+  on-error: '#ffffff'
+  error-container: '#f5f5f7'
+  on-error-container: '#b42b33'
+  light:
+    page: '#f7f7f9'
+    canvas: '#f1f1f4'
+    surface: '#ffffff'
+    inset: '#f5f5f7'
+    hover: '#eaeaee'
+    hover-2: '#e2e2e7'
+    ink: '#111113'
+    ink-2: '#505059'
+    ink-3: '#5a5a63'
+    line: '#e4e4e9'
+    line-strong: '#d0d0d8'
+    field: '#efeff3'
+    accent: '#0285ff'
+    accent-ink: '#0160c2'
+    accent-tint: '#e2e2e7'
+    green: '#0e6e34'
+    green-tint: '#e8f5ed'
+    orange: '#9c4700'
+    orange-tint: '#fdf1e5'
+    red: '#b42b33'
+    red-tint: '#f5f5f7'
+    attention: '#855500'
+    danger-fill: '#bd3038'
+    ai: '#5347cc'
+    ai-tint: '#efedfb'
+    switch-on: '#34c759'
+    switch-off: '#78788033'
+  dark:
+    page: '#111113'
+    canvas: '#0b0b0c'
+    surface: '#161618'
+    inset: '#101012'
+    hover: '#1e1e21'
+    hover-2: '#252529'
+    ink: '#f5f5f7'
+    ink-2: '#a3a3ab'
+    ink-3: '#92929b'
+    line: '#202024'
+    line-strong: '#2e2e33'
+    field: '#1b1b1e'
+    accent: '#3d9aff'
+    accent-ink: '#7ec0ff'
+    accent-tint: '#252529'
+    green: '#67d894'
+    green-tint: '#3dbb7224'
+    orange: '#f0a66c'
+    orange-tint: '#f68f3c24'
+    red: '#ff929a'
+    red-tint: '#101012'
+    attention: '#f2bb6b'
+    danger-fill: '#bd3038'
+    ai: '#a39aff'
+    ai-tint: '#9c94ff24'
+    switch-on: '#30d158'
+    switch-off: '#78788052'
+typography:
+  card-title:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 14.5px
+    fontWeight: 600
+  meta:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 13px
+    fontWeight: 400
+  label:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 12px
+    fontWeight: 400
+  submeta:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 11.5px
+    fontWeight: 400
+  button:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 12.5px
+    fontWeight: 500
+  tag:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 11px
+    fontWeight: 500
+  decision-question:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 13.5px
+    fontWeight: 500
+  chat-wide:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 15px
+    fontWeight: 400
+  chat-phone:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 16px
+    fontWeight: 400
+  todo-title:
+    fontFamily: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      ui-sans-serif, system-ui, sans-serif
+    fontSize: 22px
+    fontWeight: 700
+rounded:
+  chip: 6px
+  control: 8px
+  card: 14px
+  nav-preview: 16px
+  full: 9999px
+spacing:
+  step: 4px
+  half-step: 2px
+  related: 6px
+  small: 8px
+  row: 10px
+  control-inline: 12px
+  card: 16px
+components:
+  button-primary:
+    source: web/src/ui/atoms.tsx#Button
+    recipe: bg-ink text-surface
+    height: 32px
+    compactHeight: 28px
+    radius: '{rounded.control}'
+    typography: '{typography.button}'
+  button-secondary:
+    source: web/src/ui/atoms.tsx#Button
+    recipe: bg-surface text-ink shadow-btn
+    height: 32px
+    compactHeight: 28px
+    radius: '{rounded.control}'
+    typography: '{typography.button}'
+  button-quiet:
+    source: web/src/ui/atoms.tsx#Button
+    recipe: text-ink-2 hover:bg-hover hover:text-ink
+    height: 32px
+    compactHeight: 28px
+    radius: '{rounded.control}'
+    typography: '{typography.button}'
+  button-accent:
+    source: web/src/ui/atoms.tsx#Button
+    recipe: bg-accent-ink text-surface
+    height: 32px
+    compactHeight: 28px
+    radius: '{rounded.control}'
+    typography: '{typography.button}'
+  button-danger:
+    source: web/src/ui/atoms.tsx#Button
+    recipe: bg-danger-fill text-white
+    height: 32px
+    compactHeight: 28px
+    radius: '{rounded.control}'
+    typography: '{typography.button}'
+  tag-neutral:
+    source: web/src/views/assistant/parts.tsx#Tag
+    recipe: bg-field text-ink-2
+    height: 20px
+    paddingInline: 8px
+    radius: '{rounded.full}'
+    typography: '{typography.tag}'
+  tag-attention:
+    source: web/src/views/assistant/parts.tsx#Tag
+    recipe: bg-field text-attention
+    height: 20px
+    paddingInline: 8px
+    radius: '{rounded.full}'
+    typography: '{typography.tag}'
+  tag-green:
+    source: web/src/views/assistant/parts.tsx#Tag
+    recipe: bg-green-tint text-green
+    height: 20px
+    paddingInline: 8px
+    radius: '{rounded.full}'
+    typography: '{typography.tag}'
+  tag-red:
+    source: web/src/views/assistant/parts.tsx#Tag
+    recipe: bg-red-tint text-red
+    height: 20px
+    paddingInline: 8px
+    radius: '{rounded.full}'
+    typography: '{typography.tag}'
+  tag-orange:
+    source: web/src/views/assistant/parts.tsx#Tag
+    recipe: bg-orange-tint text-orange
+    height: 20px
+    paddingInline: 8px
+    radius: '{rounded.full}'
+    typography: '{typography.tag}'
+  tag-accent:
+    source: web/src/views/assistant/parts.tsx#Tag
+    recipe: bg-accent-tint text-accent-ink
+    height: 20px
+    paddingInline: 8px
+    radius: '{rounded.full}'
+    typography: '{typography.tag}'
+  independent-card:
+    source: web/src/views/assistant/AssistantPlanCard.tsx
+    recipe: rounded-card bg-surface p-4 shadow-card
+    radius: '{rounded.card}'
+    padding: '{spacing.card}'
+  separator-list:
+    source: web/src/views/assistant/History.tsx
+    recipe: one bg-surface group; divide-y divide-line; no per-row raised card
+  todo-list-row:
+    source: web/src/features/todos/list/TodoListItem.tsx
+    recipe: reuse existing slim/task row, title, subordinate cues, selection and menu
+  decision-row:
+    source: web/src/views/assistant/DecisionRow.tsx
+    recipe: rounded-control bg-field px-3 py-2.5 gap-1.5; one primary recommended action, secondary alternatives, quiet written
+      answer
+    radius: '{rounded.control}'
+    typography: '{typography.decision-question}'
+  assistant-input:
+    source: web/src/views/assistant/parts.tsx#inputClass
+    recipe: bg-field px-3 text-ink shadow-inset-field; accent focus ring
+    height: 36px
+    radius: '{rounded.control}'
+  settings-input:
+    source: web/src/views/settings/SettingsParts.tsx#settingsInputClass
+    recipe: bg-field px-2.5 text-ink shadow-inset-field
+    height: 32px
+    radius: '{rounded.control}'
+  dialog-wide:
+    source: web/src/ui/atoms.tsx#Dialog
+    recipe: centered surface with overlay shadow, title, scrollable body and footer
+    defaultWidth: 440px
+  dialog-phone:
+    source: web/src/ui/atoms.tsx#Dialog
+    recipe: bottom sheet at existing sheet breakpoint, keyboard-aware height, focus containment and back handling
+  menu:
+    source: web/src/ui/atoms.tsx#Menu
+    recipe: shared placement, keyboard navigation and overflow behavior
+  todo-detail-title:
+    source: web/src/features/todos/detail/TodoDetail.tsx
+    recipe: 22px font-bold text-ink leading-snug; preserve the existing title editor
+    typography: '{typography.todo-title}'
 ---
 
 # Persona Web design reference
@@ -16,6 +307,11 @@ Web token or component grammar changes. Refresh matching reference screenshots a
 record the source commit, capture date, route, data mode, style, font preference, scheme and viewport in review evidence.
 A Stitch design system is a copy, never the source of truth. Generated output must be inspected before approval.
 Screenshots belong in PR evidence, never committed to the repository. Do not copy account content into a design tool.
+
+The YAML front matter is the machine-readable copy of the same source values and component recipes. Flat semantic
+aliases describe the light preview; the `light` and `dark` color groups preserve the exact CSS palettes. These group
+names organize tokens; they do not switch schemes automatically. Select the captured scheme explicitly and verify
+the imported values. Do not replace the palette with colors generated from an accent seed.
 
 ## Colors and elevation
 
@@ -83,6 +379,7 @@ Source: `web/src/styles.css` (`@theme`, `@theme inline`, chat reading-size rules
   ui-sans-serif, system-ui, sans-serif.
 - Mono: JetBrains Mono, SF Mono, DejaVu Sans Mono, Liberation Mono, ui-monospace, Menlo, Consolas, monospace.
   Use for code and technical identifiers, not ordinary status labels.
+- To-do detail title: 22px, bold (700), from `web/src/features/todos/detail/TodoDetail.tsx`; do not substitute the card-title scale.
 - Named task scale: `text-card-title` 14.5px; `text-meta` 13px; `text-label` 12px; `text-submeta` 11.5px.
 - Button: 12.5px, medium (500); status pill/tag: 11px, medium; decision question: 13.5px, medium;
   background and consequences: 12px, regular (400). CountBadge alone uses semibold (600).
