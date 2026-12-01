@@ -738,7 +738,9 @@ func TestMCPAssistantOnlyFromTheAssistantsProcesses(t *testing.T) {
 	check(mcpTools(true, "s1"), true, "s1")
 	check(mcpTools(true, ""), true, "s1") // the conversation's session, whatever the server names
 	check(mcpCall(true, "other"), true, "s1")
-	check(mcpTools(false, "x"), false, "x")
+	// A request from the assistant's own process that does not claim the assistant still goes as an agent's, on that
+	// process's session: a verified assistant worker cannot name another session (#19233).
+	check(mcpTools(false, "x"), false, "s1")
 
 	// The warm spare's server lists the tools as it starts, before a conversation adopts it.
 	n.mu.Lock()
