@@ -299,7 +299,10 @@ func Retryable(status int) bool {
 
 // services are the push services the browsers use, by host: an endpoint elsewhere is refused, so a client cannot
 // make the hub post to an address of its choosing. Chrome, Edge on Android, Opera, Brave, Samsung Internet: FCM;
-// Firefox: Mozilla's autopush; Safari: Apple's; Edge on Windows and macOS: WNS.
+// Firefox: Mozilla's autopush; Safari: Apple's; Edge on Windows and macOS: WNS. Chromium builds off the stable
+// channel (Beta, Dev, Canary, unbranded) hand out the FCM front end at jmt17.google.com/fcm/send/ instead
+// (chrome/browser/push_messaging/push_messaging_constants.cc, kPushMessagingStagingGcmEndpoint); that one host and
+// path only, never the rest of google.com.
 var services = []struct {
 	name, host string
 	suffix     bool
@@ -310,9 +313,18 @@ var services = []struct {
 	{"Windows", "notify.windows.com", true},
 }
 
+// chromeFCMHost and chromeFCMPath are Chromium's non-stable FCM endpoint.
+const (
+	chromeFCMHost = "jmt17.google.com"
+	chromeFCMPath = "/fcm/send/"
+)
+
 // Service is the name of the push service at host ("FCM", "Mozilla", "Apple", "Windows"); "" for one it doesn't know.
 func Service(host string) string {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == chromeFCMHost {
+		return "FCM"
+	}
 	for _, s := range services {
 		if host == s.host || s.suffix && strings.HasSuffix(host, "."+s.host) {
 			return s.name
@@ -342,6 +354,9 @@ func CheckEndpoint(raw string) (string, error) {
 	}
 	if p := u.Port(); p != "" && p != "443" {
 		return "", fmt.Errorf("endpoint on port %s", p)
+	}
+	if strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), chromeFCMHost) && !strings.HasPrefix(u.EscapedPath(), chromeFCMPath) {
+		return "", fmt.Errorf("%s%s: %w", u.Hostname(), u.EscapedPath(), ErrUnknownService)
 	}
 	if Service(u.Hostname()) == "" {
 		return "", fmt.Errorf("%s: %w", u.Hostname(), ErrUnknownService)

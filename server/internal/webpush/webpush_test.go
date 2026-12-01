@@ -254,6 +254,7 @@ func TestCheckEndpointTakesOnlyKnownPushServices(t *testing.T) {
 		"https://updates.push.services.mozilla.com/wpush/v2/gAAA":      "updates.push.services.mozilla.com",
 		"https://web.push.apple.com/QGuQyavXutnMH":                     "web.push.apple.com",
 		"https://wns2-par02p.notify.windows.com/w/?token=BQYAAAB":      "wns2-par02p.notify.windows.com",
+		"https://jmt17.google.com/fcm/send/abc:def":                    "jmt17.google.com",
 		"https://FCM.googleapis.com:443/wp/abc":                        "fcm.googleapis.com",
 		"https://updates.push.services.mozilla.com./wpush/v1/trailing": "updates.push.services.mozilla.com.",
 	} {
@@ -269,6 +270,16 @@ func TestCheckEndpointTakesOnlyKnownPushServices(t *testing.T) {
 		"https://evilfcm.googleapis.com.example.com/x",
 		"https://notfcm.googleapis.com/x",
 		"https://xpush.apple.com/x",
+		"https://jmt17.google.com.evil.com/fcm/send/abc",
+		"https://evilgoogle.com/fcm/send/abc",
+		"https://eviljmt17.google.com/fcm/send/abc",
+		"https://x.jmt17.google.com/fcm/send/abc",
+		"https://jmt18.google.com/fcm/send/abc",
+		"https://www.google.com/fcm/send/abc",
+		"https://jmt17.google.com/other",
+		"https://jmt17.google.com/fcm/sendx",
+		"https://jmt17.google.com:8443/fcm/send/abc",
+		"http://jmt17.google.com/fcm/send/abc",
 		"https://127.0.0.1/x",
 		"https://localhost/x",
 		"https://example.com/push",
@@ -283,7 +294,7 @@ func TestCheckEndpointTakesOnlyKnownPushServices(t *testing.T) {
 	if !errors.Is(func() error { _, err := CheckEndpoint("https://example.com/x"); return err }(), ErrUnknownService) {
 		t.Fatal("unknown host not ErrUnknownService")
 	}
-	if Service("web.push.apple.com") != "Apple" || Service("fcm.googleapis.com") != "FCM" || Service("example.com") != "" {
+	if Service("web.push.apple.com") != "Apple" || Service("fcm.googleapis.com") != "FCM" || Service("jmt17.google.com") != "FCM" || Service("jmt17.google.com.evil.com") != "" || Service("example.com") != "" {
 		t.Fatal("service names")
 	}
 }
