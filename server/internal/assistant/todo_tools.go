@@ -352,6 +352,9 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		}
 		return s.larkModule().DecideTopicTodo(ctx, run, title, strings.TrimSpace(a.Notes))
 	}
+	if err := checkToolRepositoryRows(a.RepositoryBindings, "repository_bindings."); err != nil {
+		return "", err
+	}
 	bindings, err := parseCreateBindings(a.RepositoryBindings)
 	if err != nil {
 		return "", err

@@ -1,0 +1,567 @@
+{
+  "about": [
+    "Repository tool inputs: todo_create (repository_bindings.repositories[0]), todo_repositories_set (repositories[0]) and todo_repository_links_set (links).",
+    "A case without error is valid. A case with error is refused by the server's tool input check, whose message names that field (internal/assistant checkToolRepositoryRows, #18978).",
+    "schema says whether the advertised input schema refuses it too (rejects) or leaves it to the server (accepts): the schemas stay flat, as Gemini needs.",
+    "requested_ref cases are rows of todo_create and todo_repositories_set; links cases are rows there and the links of todo_repository_links_set.",
+    "link_count N is N links {kind: issue, number: 1..N}; a requested_ref case without requested_ref omits it. Read by scripts/test/test_todo_repository_schema.py and TestRepositoryToolInputCases."
+  ],
+  "requested_refs": [
+    {},
+    {
+      "requested_ref": {
+        "kind": "default"
+      }
+    },
+    {
+      "requested_ref": {},
+      "error": "requested_ref.kind",
+      "schema": "rejects",
+      "note": "an explicit {} is not the omitted ref"
+    },
+    {
+      "requested_ref": {
+        "value": "main"
+      },
+      "error": "requested_ref.kind",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "default",
+        "value": "main"
+      },
+      "error": "requested_ref.value",
+      "schema": "accepts"
+    },
+    {
+      "requested_ref": {
+        "kind": "default",
+        "value": ""
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects",
+      "note": "an empty value is still a value"
+    },
+    {
+      "requested_ref": {
+        "kind": "unknown"
+      },
+      "error": "requested_ref.kind",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "default",
+        "extra": true
+      },
+      "error": "requested_ref.extra",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": null,
+      "error": "requested_ref",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "branch",
+        "value": "feature/example"
+      }
+    },
+    {
+      "requested_ref": {
+        "kind": "branch"
+      },
+      "error": "requested_ref.value",
+      "schema": "accepts"
+    },
+    {
+      "requested_ref": {
+        "kind": "branch",
+        "value": ""
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "branch",
+        "value": 7
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "tag",
+        "value": "v1.0"
+      }
+    },
+    {
+      "requested_ref": {
+        "kind": "tag"
+      },
+      "error": "requested_ref.value",
+      "schema": "accepts"
+    },
+    {
+      "requested_ref": {
+        "kind": "tag",
+        "value": ""
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "tag",
+        "value": 7
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "commit",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "requested_ref": {
+        "kind": "commit"
+      },
+      "error": "requested_ref.value",
+      "schema": "accepts"
+    },
+    {
+      "requested_ref": {
+        "kind": "commit",
+        "value": ""
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "commit",
+        "value": 7
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "ref",
+        "value": "refs/pull/7/head"
+      }
+    },
+    {
+      "requested_ref": {
+        "kind": "ref"
+      },
+      "error": "requested_ref.value",
+      "schema": "accepts"
+    },
+    {
+      "requested_ref": {
+        "kind": "ref",
+        "value": ""
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects"
+    },
+    {
+      "requested_ref": {
+        "kind": "ref",
+        "value": 7
+      },
+      "error": "requested_ref.value",
+      "schema": "rejects"
+    }
+  ],
+  "links": [
+    {
+      "link_count": 0
+    },
+    {
+      "link_count": 1
+    },
+    {
+      "link_count": 50
+    },
+    {
+      "link_count": 51,
+      "error": "links",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "1"
+        }
+      ]
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "99999999999999999999"
+        }
+      ]
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": ""
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "0"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "01"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "999999999999999999999"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "-1"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "1.0"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "1x"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": " 1"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": 7
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": "1"
+        }
+      ]
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": "99999999999999999999"
+        }
+      ]
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": ""
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": "0"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": "01"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": "999999999999999999999"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": "-1"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": "1.0"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": "1x"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": " 1"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "kind": "pull_request",
+          "number": 7
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "url": "https://github.com/example/web/pull/7",
+          "title": "Example fix"
+        }
+      ]
+    },
+    {
+      "links": [
+        {
+          "url": "https://github.com/example/web/pull/7"
+        }
+      ]
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "7"
+        }
+      ]
+    },
+    {
+      "links": [
+        {}
+      ],
+      "error": "links[0]",
+      "schema": "accepts"
+    },
+    {
+      "links": [
+        {
+          "title": "Only a title"
+        }
+      ],
+      "error": "links[0]",
+      "schema": "accepts"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue"
+        }
+      ],
+      "error": "links[0].number",
+      "schema": "accepts"
+    },
+    {
+      "links": [
+        {
+          "number": "7"
+        }
+      ],
+      "error": "links[0].kind",
+      "schema": "accepts"
+    },
+    {
+      "links": [
+        {
+          "url": ""
+        }
+      ],
+      "error": "links[0].url",
+      "schema": "rejects"
+    },
+    {
+      "links": [
+        {
+          "url": "https://github.com/example/web/pull/7",
+          "kind": "issue"
+        }
+      ],
+      "error": "links[0]",
+      "schema": "accepts"
+    },
+    {
+      "links": [
+        {
+          "url": "https://github.com/example/web/pull/7",
+          "number": "7"
+        }
+      ],
+      "error": "links[0]",
+      "schema": "accepts"
+    },
+    {
+      "links": [
+        {
+          "url": "https://github.com/example/web/pull/7",
+          "kind": "issue",
+          "number": "7"
+        }
+      ],
+      "error": "links[0]",
+      "schema": "accepts"
+    },
+    {
+      "links": [
+        {
+          "url": "",
+          "kind": "issue",
+          "number": "7"
+        }
+      ],
+      "error": "links[0]",
+      "schema": "rejects",
+      "note": "an empty url is still a url"
+    },
+    {
+      "links": [
+        {
+          "url": "https://github.com/example/web/pull/7",
+          "kind": ""
+        }
+      ],
+      "error": "links[0]",
+      "schema": "rejects",
+      "note": "an empty kind is still a kind"
+    },
+    {
+      "links": [
+        {
+          "url": "https://github.com/example/web/pull/7",
+          "number": ""
+        }
+      ],
+      "error": "links[0]",
+      "schema": "rejects",
+      "note": "an empty number is still a number"
+    },
+    {
+      "links": [
+        {
+          "canonical_url": "https://github.com/example/web/pull/7"
+        }
+      ],
+      "error": "links[0].canonical_url",
+      "schema": "rejects",
+      "note": "a read result's field copied into a write"
+    },
+    {
+      "links": [
+        {
+          "kind": "issue",
+          "number": "7"
+        },
+        {
+          "url": "https://github.com/example/web/pull/7",
+          "kind": "issue"
+        }
+      ],
+      "error": "links[1]",
+      "schema": "accepts",
+      "note": "the error names the offending link"
+    }
+  ]
+}

@@ -25,6 +25,7 @@
         "maxItems": 50,
         "items": {
           "type": "object",
+          "description": "url alone, or kind+number.",
           "properties": {
             "url": {
               "type": "string",
@@ -55,39 +56,7 @@
               ]
             }
           },
-          "additionalProperties": false,
-          "oneOf": [
-            {
-              "required": [
-                "url"
-              ],
-              "not": {
-                "anyOf": [
-                  {
-                    "required": [
-                      "kind"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "number"
-                    ]
-                  }
-                ]
-              }
-            },
-            {
-              "required": [
-                "kind",
-                "number"
-              ],
-              "not": {
-                "required": [
-                  "url"
-                ]
-              }
-            }
-          ]
+          "additionalProperties": false
         }
       }
     },

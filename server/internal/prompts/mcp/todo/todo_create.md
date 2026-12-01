@@ -99,6 +99,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
               },
               "requested_ref": {
                 "type": "object",
+                "description": "default: no value; branch/tag/commit/ref: a value.",
                 "properties": {
                   "kind": {
                     "type": "string",
@@ -118,45 +119,13 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                 "additionalProperties": false,
                 "required": [
                   "kind"
-                ],
-                "oneOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "type": "string",
-                        "const": "default"
-                      }
-                    },
-                    "not": {
-                      "required": [
-                        "value"
-                      ]
-                    }
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "type": "string",
-                        "enum": [
-                          "branch",
-                          "tag",
-                          "commit",
-                          "ref"
-                        ]
-                      }
-                    },
-                    "required": [
-                      "value"
-                    ]
-                  }
                 ]
               },
               "links": {
                 "type": "array",
                 "items": {
                   "type": "object",
+                  "description": "url alone, or kind+number.",
                   "properties": {
                     "url": {
                       "type": "string",
@@ -179,39 +148,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                       "maxLength": 1024
                     }
                   },
-                  "additionalProperties": false,
-                  "oneOf": [
-                    {
-                      "required": [
-                        "url"
-                      ],
-                      "not": {
-                        "anyOf": [
-                          {
-                            "required": [
-                              "kind"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "number"
-                            ]
-                          }
-                        ]
-                      }
-                    },
-                    {
-                      "required": [
-                        "kind",
-                        "number"
-                      ],
-                      "not": {
-                        "required": [
-                          "url"
-                        ]
-                      }
-                    }
-                  ]
+                  "additionalProperties": false
                 },
                 "maxItems": 50
               }

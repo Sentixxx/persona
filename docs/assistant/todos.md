@@ -1938,9 +1938,20 @@ never masquerade as an empty set.
 its canonical associations. Both read tools show each link's `delivery` or `reference`
 role explicitly, including older saved links whose role field was omitted.
 The additive tool accepts `{id, links: [{url, title, role}], role}` or legacy `{id, urls, role}` (one to 50 exact issue/PR URLs in total). The top-level role is the batch default and a per-link role overrides it. Use `delivery` only for the to-do's own output; research, deduplication, historical, and upstream links need `reference`. Omitted roles preserve the historical default `delivery` for new explicit links and preserve the role of an existing link; invalid roles fail closed without a write. The tool infers repository groups offline (an address on a host a provider extension claims is read by that extension) and needs no preconfigured catalog.
-Creation and replacement tool schemas leave `requested_ref` optional. When
+Creation and replacement tools leave `requested_ref` optional. When
 present, it requires `kind`: `default` omits `value`, while `branch`, `tag`,
-`commit` and `ref` require a nonempty string value. The manager still validates
+`commit` and `ref` require a nonempty string value. A link is a `url` alone, or
+a `kind` with a `number`, never both. The tool schemas state these identity
+rules in descriptions, not `oneOf` branches: Gemini refuses a branch that
+requires a property it does not declare, and the hub's MCP server strips such
+branches for every client (`toolschema.Portable`). The tools check their
+arguments before decoding them (`checkToolRepositoryRows`, #18978): a key that
+is present counts even when empty, and the refusal names the field and the fix,
+such as `task_repositories_invalid: repositories[0].requested_ref.value must be
+omitted: kind "default" takes no value`. The cases the check and the schemas are
+both held to are in `server/internal/assistant/testdata/todo_repository_tool_inputs.json`.
+The apps' HTTP routes decode as before, where an empty value counts as absent
+and a refusal does not name the field. The manager still validates
 Git ref syntax and commit hashes; its older omitted-ref default is unchanged.
 Each repository has at most 50 links, and structured link numbers are decimal
 strings matching `^[1-9][0-9]{0,19}$` across creation and replacement tools.

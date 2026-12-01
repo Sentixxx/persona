@@ -305,6 +305,9 @@ func (s *Service) toolTodoRepositories(ctx context.Context, machine, self, name 
 		Repositories            []repository.TaskInput `json:"repositories,omitempty"`
 		Links                   []repository.LinkInput `json:"links,omitempty"`
 	}
+	if err := checkToolRepositoryRows(args, ""); err != nil {
+		return "", err
+	}
 	if err := decodeTaskRepositoryInput(args, &in); err != nil {
 		return "", err
 	}

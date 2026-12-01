@@ -25,6 +25,7 @@ Set saved-source links. [] clears; absent/empty titles keep. Reread conflicts. M
       "maxItems": 50,
       "items": {
         "type": "object",
+        "description": "url alone, or kind+number.",
         "properties": {
           "url": {
             "type": "string",
@@ -55,39 +56,7 @@ Set saved-source links. [] clears; absent/empty titles keep. Reread conflicts. M
             ]
           }
         },
-        "additionalProperties": false,
-        "oneOf": [
-          {
-            "required": [
-              "url"
-            ],
-            "not": {
-              "anyOf": [
-                {
-                  "required": [
-                    "kind"
-                  ]
-                },
-                {
-                  "required": [
-                    "number"
-                  ]
-                }
-              ]
-            }
-          },
-          {
-            "required": [
-              "kind",
-              "number"
-            ],
-            "not": {
-              "required": [
-                "url"
-              ]
-            }
-          }
-        ]
+        "additionalProperties": false
       }
     }
   },
