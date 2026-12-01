@@ -3,6 +3,8 @@
   "merge": "You approved this {n} times. Always allow merging in {directory} on {machine} once checks pass and there are no conflicts?",
   "push": "You approved this {n} times. Always allow pushing in {directory} on {machine}?",
   "deploy_test": "You approved this {n} times. Always allow deploying to the test environment from {directory} on {machine}?",
+  "message_send_bot": "You approved sending as the bot to {target} on {channel} {n} times. Always allow bot messages to this chat?",
+  "message_send_quote": "Always send as the bot to {target} on {channel}.",
   "delegate": "You took the recommendation {n} times. Let Persona answer agents' own-call questions for you?",
   "source": "Suggested rule: the same answer {n} times in 14 days, confirmed with Always.",
   "full_access": "Full access is required to answer a suggested rule.",

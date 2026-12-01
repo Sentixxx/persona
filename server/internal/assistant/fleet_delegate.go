@@ -31,12 +31,24 @@ import (
 // assistant at once (claimDelegate), so the same question of the same agent coming while it decides goes to the user;
 // forget takes the note back when no answer goes. forget is nil when ix is not delegable.
 func (s *Service) delegable(ix proto.Interaction) (forget func()) {
-	if ix.Kind != proto.IxQuestion || len(ix.Questions) == 0 || len(ix.Fields) > 0 || ix.ToolName == "ask_user" || !asksForInput(ix) {
+	if delegateBlockedInteraction(ix) || !asksForInput(ix) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if !s.hello(ctx).Agents.Delegate.On() {
+	hello := s.hello(ctx)
+	if !hello.Agents.Delegate.On() {
+		return nil
+	}
+	c, hasSession := s.session(ctx, ix.MachineID, ix.SessionID)
+	var sessionPtr *proto.Session
+	if hasSession {
+		sessionPtr = &c
+	}
+	if s.delegatePolicyBlocked(ctx, ix, sessionPtr) {
+		return nil
+	}
+	if (ix.ToolName == "ask_user" || hasSession && c.Assistant) && !delegateRulesConfigured(hello) {
 		return nil
 	}
 	forget, ok := s.claimDelegate(ctx, ix)

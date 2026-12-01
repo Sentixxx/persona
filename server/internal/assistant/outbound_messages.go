@@ -601,11 +601,51 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		applyMu      sync.Mutex
 		appliedOK    bool
 		applyFailure error
+		declineOnce  sync.Once
 	)
 	recordFailure := func(err error) {
 		applyMu.Lock()
 		applyFailure = err
 		applyMu.Unlock()
+	}
+	recordDecline := func(declineCtx context.Context) {
+		if needsPrivacyReview {
+			return
+		}
+		declineOnce.Do(func() {
+			reset := map[string]bool{}
+			if in.Channel == "larkcli" && validMessageChat(in.Target) {
+				reset[in.Target] = true
+			}
+			for _, opt := range prepOptions {
+				if opt.Connector == "larkcli" && validMessageChat(opt.DispatchTarget) {
+					reset[opt.DispatchTarget] = true
+				}
+			}
+			for target := range reset {
+				// Declining any larkcli group card (even when default identity is "user")
+				// resets any pending bot streak for that chat without ever learning a user rule.
+				s.ownerMessageSendDecided(declineCtx, machine, session, "larkcli", target, a.Scenario, "bot", false, a.ID)
+			}
+		})
+	}
+
+	var suggestion *proto.RuleSuggestion
+	if grant == nil && !needsPrivacyReview && ruleMessageSendEligible(in.Channel, in.Target, a.Scenario, identity) {
+		botGroupDefault := len(prepOptions) == 0
+		for _, opt := range prepOptions {
+			if opt.Key == defaultSender && !opt.Disabled &&
+				opt.Connector == "larkcli" &&
+				opt.Identity == connectorwire.OutboundIdentityBot &&
+				opt.ChatScope == connectorwire.OutboundChatScopeGroup &&
+				(opt.DispatchTarget == "" || opt.DispatchTarget == in.Target) {
+				botGroupDefault = true
+				break
+			}
+		}
+		if botGroupDefault {
+			suggestion = s.messageSendRuleSuggestion(ctx, in.Channel, in.Target, a.Scenario, identity, lang)
+		}
 	}
 
 	ix := proto.Interaction{
@@ -622,6 +662,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		EditableText:  prepared.editableText,
 		SenderOptions: toProtoSenderOptions(prepOptions),
 		DefaultSender: defaultSender,
+		Suggestion:    suggestion,
 		CreatedAt:     now,
 		ExpiresAt:     now.Add(settingCardWait),
 	}
@@ -629,6 +670,11 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		Replacement: machine + "\x00" + session + "\x00message_send\x00" + in.Channel + "\x00" + in.Target + "\x00" + in.Key,
 		Denied:      "the owner did not approve: nothing was sent.",
 		Unanswered:  "the approval was closed or unanswered before the owner decided: nothing was sent. Do not assume the owner declined and do not retry automatically.",
+		Discard: func(discardCtx context.Context, status string) {
+			if status == "denied" {
+				recordDecline(discardCtx)
+			}
+		},
 		Apply: func(applyCtx context.Context, res proto.Resolution) (string, error) {
 			if s.selfPolicy(applyCtx, session).ConfirmOutbound || s.justMeNow(machine, session) {
 				err := errors.New("this conversation cannot send outward messages")
@@ -704,8 +750,11 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 				}
 			}
 			var (
-				already bool
-				sendErr error
+				already        bool
+				sendErr        error
+				actualChannel  = in.Channel
+				actualTarget   = in.Target
+				actualIdentity = identity
 			)
 			if len(prepOptions) == 0 {
 				sendApproval := a
@@ -756,6 +805,9 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 				if dispatchTarget == "" {
 					dispatchTarget = in.Target
 				}
+				actualChannel = chosen.Connector
+				actualTarget = dispatchTarget
+				actualIdentity = string(chosen.Identity)
 				already, sendErr = s.auditedOutboundMessage(applyCtx, chosen.Connector, dispatchTarget, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
 					var out assistantwire.InboxOutboundSendResult
 					if callErr := s.appCall(applyCtx, AppInbox, assistantwire.InboxOutboundSend, assistantwire.InboxOutboundSendParams{
@@ -823,6 +875,10 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 			applyMu.Lock()
 			appliedOK = true
 			applyMu.Unlock()
+			if !needsPrivacyReview && !edited && res.EditedText == "" &&
+				(chosen == nil || chosen.ChatScope == connectorwire.OutboundChatScopeGroup) {
+				s.ownerMessageSendDecided(applyCtx, machine, session, actualChannel, actualTarget, a.Scenario, actualIdentity, true, ix.ID)
+			}
 			if edited {
 				out, _ := json.Marshal(struct {
 					Sent   bool   `json:"sent"`
@@ -851,6 +907,9 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 	}
 	if failure != nil {
 		return "", failure
+	}
+	if strings.HasPrefix(outcome.Text, op.Denied) {
+		recordDecline(ctx)
 	}
 	return "", errors.New(outcome.Text)
 }

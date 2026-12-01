@@ -150,16 +150,203 @@ func (s *Service) redactedNotice(ctx context.Context, l i18n.Lang, space string)
 	return i18n.T(l, "assistant-health.sensitive_notice_title"), i18n.T(l, "assistant-health.sensitive_notice_body")
 }
 
+// sessionSpacePolicyBlocked reports whether session sid lives in an isolated/redacting track on
+// settings.MachineID, MainMachineID, hintMachine, or any known device.
+func (s *Service) sessionSpacePolicyBlocked(ctx context.Context, hintMachine, sid string) bool {
+	if sid == "" {
+		return false
+	}
+	if pol := s.selfPolicy(ctx, sid); pol.ConfirmOutbound || pol.Redact {
+		return true
+	}
+	seen := map[string]bool{}
+	checkMachine := func(mid string) bool {
+		mid = s.canonical(mid)
+		if mid == "" || seen[mid] {
+			return false
+		}
+		seen[mid] = true
+		if c, ok := s.session(ctx, mid, sid); ok {
+			if pol := s.trackPolicy(ctx, runSpace(c)); pol.ConfirmOutbound || pol.Redact {
+				return true
+			}
+		}
+		return false
+	}
+	cfg := s.settings(ctx)
+	if checkMachine(hintMachine) || checkMachine(cfg.MachineID) || checkMachine(cfg.mainRouteMachine()) || checkMachine(s.conversationMachine(ctx, sid, "")) {
+		return true
+	}
+	for _, d := range s.devices(ctx) {
+		if checkMachine(d.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+// todoPolicyBlocked reports whether task t originates from, links to, or is supervised by an
+// isolated/redacting track (by live session space across machines, linked spaces, or noted
+// conversation space; store errors fail closed).
+func (s *Service) todoPolicyBlocked(ctx context.Context, hintMachine string, t Todo) bool {
+	if pol := s.todoPolicy(ctx, t); pol.ConfirmOutbound || pol.Redact {
+		return true
+	}
+	for _, sp := range t.Spaces {
+		if pol := s.trackPolicy(ctx, sp.Space); pol.ConfirmOutbound || pol.Redact {
+			return true
+		}
+		if mapped := identity.SpaceAt(sp.Space); mapped != "" {
+			if pol := s.trackPolicy(ctx, mapped); pol.ConfirmOutbound || pol.Redact {
+				return true
+			}
+		}
+	}
+	var ids []string
+	if t.Origin != "" {
+		if s.sessionSpacePolicyBlocked(ctx, hintMachine, t.Origin) {
+			return true
+		}
+		ids = append(ids, t.Origin)
+	}
+	if t.Supervision != nil && t.Supervision.Supervisor != "" {
+		if s.sessionSpacePolicyBlocked(ctx, hintMachine, t.Supervision.Supervisor) {
+			return true
+		}
+		if t.Supervision.Supervisor != t.Origin {
+			ids = append(ids, t.Supervision.Supervisor)
+		}
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	noted, err := s.readNotedSpaces(ctx, ids)
+	if err != nil {
+		return true
+	}
+	for _, id := range ids {
+		if sp := noted[id]; sp != "" {
+			if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// internalAgentSendSafe enforces the shared hard safety preconditions required before ANY agent_send or
+// agent_interrupt follow-up may bypass confirmOutbound:
+//   - caller is a live supervisor (main or leader) bound to its home machine
+//   - neither caller nor target is an outward reader, guest, private ("Just me") turn, different manager,
+//     deleted/hidden, or an external non-Persona runtime
+//   - caller and target share the same non-isolated, non-redacting space (checked via live session, selfPolicy,
+//     noted conversation spaces, and any open task's todoPolicy)
+func (s *Service) internalAgentSendSafe(ctx context.Context, machine, self string, target Device, agent proto.Session) (proto.Session, bool) {
+	if !s.supervises(ctx, self) || target.ID == "" || agent.SessionID == "" {
+		return proto.Session{}, false
+	}
+	cfg := s.settings(ctx)
+	expectedHome := cfg.MachineID
+	if s.isMain(ctx, self) {
+		expectedHome = cfg.mainRouteMachine()
+	}
+	expectedHome = s.canonical(expectedHome)
+	if expectedHome == "" {
+		return proto.Session{}, false
+	}
+	if machine != "" && s.canonical(machine) != expectedHome {
+		return proto.Session{}, false
+	}
+	home := expectedHome
+	if isOutwardReader(ctx) || s.outwardReader(ctx, home, self) {
+		return proto.Session{}, false
+	}
+	source, known := s.session(ctx, home, self)
+	if !known || !source.Assistant || source.IsDeleted() || source.HiddenByDirectory() {
+		return proto.Session{}, false
+	}
+	if source.Manager != "" && source.Manager != s.id {
+		return proto.Session{}, false
+	}
+	if _, guest, err := s.guestOf(ctx, home, self); err != nil || guest {
+		return proto.Session{}, false
+	}
+	if s.justMeNow(home, self) {
+		return proto.Session{}, false
+	}
+	targetID := s.canonical(target.ID)
+	if targetID == "" {
+		return proto.Session{}, false
+	}
+	if _, ok := s.device(ctx, targetID); !ok {
+		return proto.Session{}, false
+	}
+	liveTarget, targetKnown := s.session(ctx, targetID, agent.SessionID)
+	if !targetKnown || liveTarget.Assistant || liveTarget.IsDeleted() || liveTarget.HiddenByDirectory() {
+		return proto.Session{}, false
+	}
+	if liveTarget.Manager != "" && liveTarget.Manager != s.id {
+		return proto.Session{}, false
+	}
+	if liveTarget.SourceKind == proto.SourceRuntime && !liveTarget.StartedByPersona {
+		return proto.Session{}, false
+	}
+	if _, guest, err := s.guestOf(ctx, targetID, liveTarget.SessionID); err != nil || guest {
+		return proto.Session{}, false
+	}
+	if s.justMeNow(targetID, liveTarget.SessionID) {
+		return proto.Session{}, false
+	}
+	sourceSpace := runSpace(source)
+	targetSpace := runSpace(liveTarget)
+	if sourceSpace != targetSpace || spaceOf(source) != spaceOf(liveTarget) {
+		return proto.Session{}, false
+	}
+	if policy := s.trackPolicy(ctx, sourceSpace); policy.ConfirmOutbound || policy.Redact {
+		return proto.Session{}, false
+	}
+	if targetPol := s.trackPolicy(ctx, targetSpace); targetPol.ConfirmOutbound || targetPol.Redact {
+		return proto.Session{}, false
+	}
+	if selfPol := s.selfPolicy(ctx, self); selfPol.ConfirmOutbound || selfPol.Redact {
+		return proto.Session{}, false
+	}
+	noted, err := s.readNotedSpaces(ctx, []string{self, liveTarget.SessionID})
+	if err != nil {
+		return proto.Session{}, false
+	}
+	for _, sid := range []string{self, liveTarget.SessionID} {
+		if sp := noted[sid]; sp != "" {
+			if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+				return proto.Session{}, false
+			}
+		}
+	}
+	if s.ensureTodosLoaded(ctx) != nil {
+		return proto.Session{}, false
+	}
+	if task, open := s.openTodoOfAgent(targetID, liveTarget.SessionID); open && s.todoPolicyBlocked(ctx, home, task) {
+		return proto.Session{}, false
+	}
+	if target.ID != targetID {
+		if task, open := s.openTodoOfAgent(target.ID, liveTarget.SessionID); open && s.todoPolicyBlocked(ctx, home, task) {
+			return proto.Session{}, false
+		}
+	}
+	return liveTarget, true
+}
+
 // ownedAgentFollowUp relies on the active task and live source, not the proposed message or a caller snapshot.
 func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, target Device, agent proto.Session) bool {
-	if !s.supervises(ctx, self) {
+	liveTarget, ok := s.internalAgentSendSafe(ctx, machine, self, target, agent)
+	if !ok {
 		return false
 	}
-	source, known := s.session(ctx, machine, self)
-	if !known || !source.Assistant || runSpace(source) != runSpace(agent) || s.trackPolicy(ctx, runSpace(source)).ConfirmOutbound {
-		return false
+	targetID := s.canonical(target.ID)
+	task, open := s.openTodoOfAgent(targetID, liveTarget.SessionID)
+	if !open && target.ID != targetID {
+		task, open = s.openTodoOfAgent(target.ID, liveTarget.SessionID)
 	}
-	task, open := s.openTodoOfAgent(target.ID, agent.SessionID)
 	if !open || task.Origin == "" {
 		return false
 	}
@@ -169,8 +356,15 @@ func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, 
 	return task.Origin == self
 }
 
-func (s *Service) confirmAgentSend(ctx context.Context, ownedFollowUp bool, machine, self, text, summary string, input json.RawMessage) (bool, string, error) {
-	if ownedFollowUp {
+// sameOwnerInternalAgentSend reports whether an agent_send from (machine, self) to (target, agent)
+// stays strictly inside the owner's own managed workspace on a non-isolated, non-redacting track.
+func (s *Service) sameOwnerInternalAgentSend(ctx context.Context, machine, self string, target Device, agent proto.Session) bool {
+	_, ok := s.internalAgentSendSafe(ctx, machine, self, target, agent)
+	return ok
+}
+
+func (s *Service) confirmAgentSend(ctx context.Context, internalDelegation bool, machine, self, text, summary string, input json.RawMessage) (bool, string, error) {
+	if internalDelegation {
 		return true, "", nil
 	}
 	return s.confirmOutbound(ctx, machine, self, "agent_send", text, summary, input)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -230,4 +231,394 @@ func TestOutboundPrivacyScreenAtMessageSend(t *testing.T) {
 
 func TestOutboundPrivacyPrompt(t *testing.T) {
 	golden(t, "info_tag.outbound", prompts.RenderInfoTag(prompts.InfoTag{Outbound: true}))
+}
+
+func TestSameOwnerInternalAgentSendExemptsManagedWorkspaceDelegation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		caller         string
+		leaders        bool
+		worker         proto.Session
+		args           map[string]any
+		expectDirectOK bool
+	}{
+		{
+			name:           "main delegates to unlinked managed worker",
+			caller:         "conv1",
+			worker:         proto.Session{SessionID: "worker-unlinked", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true},
+			args:           map[string]any{"machine": "mac", "session_id": "worker-unlinked", "text": "Audit API quota, secrets rotation, and release ownership."},
+			expectDirectOK: true,
+		},
+		{
+			name:    "direction leader delegates new task to managed worker",
+			caller:  "lead1",
+			leaders: true,
+			worker:  proto.Session{SessionID: "worker-newtask", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true},
+			args: map[string]any{
+				"machine": "mac", "session_id": "worker-newtask",
+				"text": "Investigate billing alerts and auth token rotation.",
+				"task": map[string]any{"title": "Quota audit", "done_when": []string{"report verified"}},
+			},
+			expectDirectOK: true,
+		},
+		{
+			name:           "direction leader delegates to Persona-started agy runtime worker",
+			caller:         "lead1",
+			leaders:        true,
+			worker:         proto.Session{SessionID: "agy-worker-1", Agent: "agy", SourceKind: proto.SourceRuntime, StartedByPersona: true, Capabilities: &proto.SessionCapabilities{Send: true}, Cwd: "/code/app", Status: proto.StatusIdle},
+			args:           map[string]any{"machine": "mac", "session_id": "agy-worker-1", "text": "Review key rotation and budget caps for test suite."},
+			expectDirectOK: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRouteEnv(t, nil, tc.leaders)
+			e.sessions("mac", tc.worker)
+			e.f.setSessions("mac", tc.worker)
+			e.s.noInfoTag = false
+			e.f.fakeModel(t)
+			e.f.mu.Lock()
+			e.f.infoTag = `{"categories":["finance","legal_id"]}`
+			e.f.mu.Unlock()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			res, err := e.s.runTool(ctx, "server", tc.caller, "agent_send", standingJSON(t, tc.args))
+			e.f.mu.Lock()
+			modelCalls, sends := len(e.f.infoTagAsked), len(e.f.agentSent)
+			e.f.mu.Unlock()
+			if err != nil || sends != 1 || modelCalls != 0 {
+				t.Fatalf("same-owner internal agent_send should bypass privacy card: result=%q err=%v sends=%d modelCalls=%d", res, err, sends, modelCalls)
+			}
+			for _, ix := range e.s.pendingQuestions() {
+				if ix.ToolName == "agent_send" {
+					t.Fatalf("same-owner internal agent_send raised unexpected card: %+v", ix)
+				}
+			}
+		})
+	}
+}
+
+func TestSameOwnerInternalAgentSendStillGatesIsolatedAndExternalBoundaries(t *testing.T) {
+	t.Run("isolated health track stays gated", func(t *testing.T) {
+		e := newRouteEnvWith(t, nil, true, func(rows []proto.Session) {
+			rows[1].Cwd, rows[1].Space = "/home/u/.persona/health", SpaceHealth
+		})
+		healthWorker := proto.Session{
+			SessionID: "health-worker", Cwd: "/home/u/.persona/health/work", Space: SpaceHealth,
+			Status: proto.StatusIdle, StartedByPersona: true,
+		}
+		e.sessions("mac", healthWorker)
+		e.f.setSessions("mac", healthWorker)
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, healthWorker) {
+			t.Fatal("same-space Redact/Health track must never be exempted")
+		}
+	})
+
+	t.Run("cross-space redact target stays gated", func(t *testing.T) {
+		e := newRouteEnv(t, nil, true)
+		healthWorker := proto.Session{
+			SessionID: "health-worker", Cwd: "/home/u/.persona/health/work", Space: SpaceHealth,
+			Status: proto.StatusIdle, StartedByPersona: true,
+		}
+		e.sessions("mac", healthWorker)
+		e.f.setSessions("mac", healthWorker)
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, healthWorker) {
+			t.Fatal("cross-space Redact target must never be exempted")
+		}
+	})
+
+	t.Run("external non-Persona runtime stays gated", func(t *testing.T) {
+		e := newRouteEnv(t, nil, true)
+		extWorker := proto.Session{
+			SessionID: "ext-runtime-1", SourceKind: proto.SourceRuntime, StartedByPersona: false,
+			Cwd: "/code/app", Status: proto.StatusIdle,
+		}
+		e.sessions("mac", extWorker)
+		e.f.setSessions("mac", extWorker)
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, extWorker) {
+			t.Fatal("external non-Persona runtime target must never be exempted")
+		}
+	})
+
+	t.Run("private just-me turn stays gated", func(t *testing.T) {
+		e := newRouteEnv(t, nil, true)
+		worker := proto.Session{SessionID: "worker-jm", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true}
+		e.sessions("mac", worker)
+		e.f.setSessions("mac", worker)
+		e.s.justMeSent("server", "lead1")
+		e.s.justMeStarted("server", "lead1", true, false)
+		if !e.s.justMeNow("server", "lead1") {
+			t.Fatal("fixture did not activate Just me turn")
+		}
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("private Just me turn must never be exempted")
+		}
+	})
+
+	t.Run("different manager stays gated", func(t *testing.T) {
+		e := newRouteEnv(t, nil, true)
+		otherWorker := proto.Session{
+			SessionID: "other-mgr-worker", Manager: "other-manager", Cwd: "/code/app",
+			Status: proto.StatusIdle, StartedByPersona: true,
+		}
+		e.sessions("mac", otherWorker)
+		e.f.setSessions("mac", otherWorker)
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, otherWorker) {
+			t.Fatal("worker owned by another manager must never be exempted")
+		}
+	})
+
+	t.Run("non-supervisor side chat stays gated", func(t *testing.T) {
+		e := newRouteEnvWith(t, nil, true, func(rows []proto.Session) {
+			rows[1].SessionID = "side-chat"
+		})
+		worker := proto.Session{SessionID: "worker-side", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true}
+		e.sessions("mac", worker)
+		e.f.setSessions("mac", worker)
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "side-chat", Device{ID: "mac"}, worker) {
+			t.Fatal("non-supervisor side chat must not bypass confirmOutbound")
+		}
+	})
+
+	t.Run("ownedAgentFollowUp during Just me turn stays gated", func(t *testing.T) {
+		e := newRouteEnv(t, nil, true)
+		worker := e.agents[0]
+		e.s.justMeSent("server", "lead1")
+		e.s.justMeStarted("server", "lead1", true, false)
+		if !e.s.justMeNow("server", "lead1") {
+			t.Fatal("fixture did not activate Just me turn")
+		}
+		if e.s.ownedAgentFollowUp(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("ownedAgentFollowUp must never bypass confirmOutbound during Just me turn")
+		}
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("sameOwnerInternalAgentSend must never bypass confirmOutbound during Just me turn")
+		}
+		e.s.noInfoTag = false
+		e.f.fakeModel(t)
+		e.f.mu.Lock()
+		e.f.infoTag = `{"categories":["finance"]}`
+		e.f.mu.Unlock()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.s.runTool(ctx, "server", "lead1", "agent_send", standingJSON(t, map[string]string{
+				"machine": "mac", "session_id": worker.SessionID, "text": "Check the private payment details.",
+			}))
+			done <- err
+		}()
+		card, ok := awaitCard(e.s)
+		if !ok || card.ToolName != "agent_send" {
+			t.Fatalf("expected confirmOutbound privacy card during Just me turn, got ok=%v card=%+v", ok, card)
+		}
+		if _, err := e.s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("declined Just me send failed: %v", err)
+		}
+		e.f.mu.Lock()
+		sends := len(e.f.agentSent)
+		e.f.mu.Unlock()
+		if sends != 0 {
+			t.Fatalf("declined Just me send reached agent: sends=%d", sends)
+		}
+	})
+
+	t.Run("worker in /code/app linked to Health-originated open task stays gated", func(t *testing.T) {
+		e := newRouteEnv(t, nil, true)
+		healthConv := proto.Session{
+			SessionID: "health-origin", MachineID: "server", Cwd: "/home/u/.persona/health",
+			Space: SpaceHealth, Assistant: true, Status: proto.StatusIdle,
+		}
+		e.sessions("server",
+			proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+			proto.Session{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+			healthConv,
+		)
+		e.f.setSessions("server",
+			proto.Session{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+			proto.Session{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+			healthConv,
+		)
+		worker := proto.Session{SessionID: "worker-health-origin", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true}
+		e.sessions("mac", worker)
+		e.f.setSessions("mac", worker)
+		e.s.todos.mu.Lock()
+		e.s.todos.loaded = true
+		e.s.todos.todos["todo_from_health"] = &Todo{
+			ID: "todo_from_health", Title: "Health data script", Origin: "health-origin",
+			Supervision: &Supervision{Supervisor: "lead1"},
+			Agents:      []TodoAgent{{MachineID: "mac", SessionID: worker.SessionID}},
+		}
+		e.s.todos.activeBySession[[2]string{"mac", worker.SessionID}] = "todo_from_health"
+		e.s.todos.mu.Unlock()
+
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("worker linked to Health-originated task must not bypass confirmOutbound via sameOwnerInternalAgentSend")
+		}
+		if e.s.ownedAgentFollowUp(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("worker linked to Health-originated task must not bypass confirmOutbound via ownedAgentFollowUp")
+		}
+	})
+
+	t.Run("outward reader, noted Health space, and spoofed home machine stay gated", func(t *testing.T) {
+		e := newRouteEnv(t, nil, true)
+		worker := e.agents[0]
+		if e.s.sameOwnerInternalAgentSend(withOutwardReader(t.Context()), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("outwardReader context must never bypass confirmOutbound")
+		}
+		if e.s.ownedAgentFollowUp(withOutwardReader(t.Context()), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("ownedAgentFollowUp with outwardReader context must never bypass confirmOutbound")
+		}
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "rogue-box", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("spoofed home machine must never bypass confirmOutbound")
+		}
+		e.s.noteConversationSpaces(t.Context(), []db.ConversationSpace{
+			{MachineID: "mac", SessionID: worker.SessionID, Space: SpaceHealth},
+		})
+		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("noted Health space target must never bypass confirmOutbound")
+		}
+		if e.s.ownedAgentFollowUp(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
+			t.Fatal("ownedAgentFollowUp to noted Health space target must never bypass confirmOutbound")
+		}
+	})
+}
+
+func TestOutboundPrivacyNumericPIIRefinement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		// Plain engineering/platform/Snowflake/task/chat IDs must NOT trigger false positives.
+		{name: "19-digit snowflake chat ID", text: "Please review MR !42 in group thread 7001234567890123456.", want: false},
+		{name: "17-digit task ID", text: "Pipeline run 19000012345678901 finished green.", want: false},
+		{name: "16-digit non-card platform ID", text: "Cluster job 8800123456789012 is healthy.", want: false},
+		{name: "14-digit timestamp", text: "Snapshot 20261201143000 uploaded.", want: false},
+		{name: "approval card wording with snowflake ID", text: "Approval card ix_123 for thread 7001234567890123456 and token usage 19000012345678901.", want: false},
+		{name: "18-digit invalid province ID", text: "Record 779999999999999999 synced.", want: false},
+		{name: "18-digit invalid Resident ID checksum", text: "Build ID 110101199001010016 succeeded.", want: false},
+		{name: "18-digit invalid calendar date", text: "Build ID 11010119900230001X succeeded.", want: false},
+		{name: "16-digit non-Luhn Visa prefix without context", text: "Trace 4111111111111112 completed.", want: false},
+		{name: "engineering ID after blank line does not inherit prior paragraph context", text: "Bank account summary complete.\n\nCluster job 8800123456789012 is healthy.", want: false},
+		{name: "engineering service account ID stays clear", text: "Service account 8800123456789012 synced cleanly.", want: false},
+
+		// Genuine Luhn-valid payment cards MUST trigger even without keywords.
+		{name: "Visa 16-digit Luhn valid", text: "Card 4111111111111111", want: true},
+		{name: "Visa hyphenated Luhn valid", text: "4111-1111-1111-1111", want: true},
+		{name: "Mastercard 51-55 Luhn valid", text: "5500 0000 0000 0004", want: true},
+		{name: "Mastercard 2221-2720 Luhn valid", text: "2221000000000009", want: true},
+		{name: "UnionPay 16-digit Luhn valid", text: "6200000000000005", want: true},
+		{name: "UnionPay 19-digit Luhn valid", text: "6222020000000000000", want: true},
+		{name: "UnionPay 19-digit hyphenated Luhn valid", text: "622202-020000123456-2", want: true},
+		{name: "UnionPay 19-digit space-grouped Luhn valid", text: "6222 0202 0000 1234 56 2", want: true},
+		{name: "Amex 15-digit Luhn valid", text: "378282246310005", want: true},
+		{name: "Discover 16-digit Luhn valid", text: "6011000990139424", want: true},
+		{name: "JCB 16-digit Luhn valid", text: "3528000000000007", want: true},
+
+		// Genuine 18-digit Resident IDs MUST trigger even without keywords.
+		{name: "Resident ID valid numeric check digit", text: "110101199001010015", want: true},
+		{name: "Resident ID valid uppercase X", text: "11010519491231002X", want: true},
+		{name: "Resident ID valid lowercase x", text: "11010519491231002x", want: true},
+		{name: "Resident ID grouped with spaces", text: "110105 19491231 002X", want: true},
+
+		// Contextual financial/identity/credential signals MUST still trigger even for non-Luhn numbers or across single newlines.
+		{name: "non-Luhn with credit card context", text: "My credit card is 4111111111111112.", want: true},
+		{name: "non-Luhn with bank account context", text: "Bank account number 8800123456789012.", want: true},
+		{name: "non-Luhn with Chinese bank context", text: "请转到银行卡 6200000000000001", want: true},    // i18n-ignore: test fixture
+		{name: "multiline Chinese savings card context", text: "储蓄卡：\n6200000000000001", want: true}, // i18n-ignore: test fixture
+		{name: "multiline English bank account context", text: "Bank account:\n8800123456789012", want: true},
+		{name: "corporate account variant character", text: "对公帐号 8800123456789012", want: true}, // i18n-ignore: test fixture
+		{name: "Account # label", text: "Account # 8800123456789012", want: true},
+		{name: "Acct. label", text: "Acct. 8800123456789012", want: true},
+		{name: "compact labeled IBAN", text: "IBAN: DE89370400440532013000", want: true},
+		{name: "standalone canonical IBAN", text: "DE89370400440532013000", want: true},
+		{name: "grouped canonical IBAN", text: "DE89 3704 0044 0532 0130 00", want: true},
+		{name: "high-confidence API secret token", text: "Token sk-proj-synthetic0123456789abcdef leaked", want: true},
+		{name: "PEM private key header", text: "-----BEGIN OPENSSH PRIVATE KEY-----", want: true},
+		{name: "explicit api_key assignment", text: "api_key=synthetic_secret_987654", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasOutboundPrivacySignal(tc.text); got != tc.want {
+				t.Fatalf("hasOutboundPrivacySignal(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOutboundPrivacyAllowsAuthorizedBotEngineeringIDsEvenWhenModelDown(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		text      string
+		needsCard bool
+		modelCall int
+	}{
+		{
+			name:      "authorized bot message with snowflake and task IDs passes with model down",
+			text:      "Please review MR !42 for thread 7001234567890123456 and task 19000012345678901.",
+			needsCard: false,
+			modelCall: 0,
+		},
+		{
+			name:      "bare Luhn payment card fails closed when model down",
+			text:      "Please check 4111111111111111.",
+			needsCard: true,
+			modelCall: 1,
+		},
+		{
+			name:      "bare valid 18-digit Resident ID fails closed when model down",
+			text:      "Please check 110101199001010015.",
+			needsCard: true,
+			modelCall: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, st, transport, _ := outboundTestHub(t)
+			putMessageGrant(t, st, "assistant_message")
+			h.noInfoTag = false
+			h.f.fakeModel(t)
+			h.f.mu.Lock()
+			h.f.infoTagFails = true
+			h.f.mu.Unlock()
+			raw := standingJSON(t, map[string]string{
+				"channel": "larkcli", "target": "oc_example_group", "text": tc.text, "idempotency_key": "eng-id-" + tc.name,
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := h.toolMessageSend(ctx, "server", "s1", raw)
+				done <- err
+			}()
+			if tc.needsCard {
+				card, ok := awaitCard(h.Service)
+				if !ok || card.ToolName != "message_send" || !card.Private || len(transport.got) != 0 {
+					t.Fatalf("expected fail-closed privacy card: ok=%v card=%+v sends=%d", ok, card, len(transport.got))
+				}
+				decline := false
+				if _, err := h.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &decline})}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := <-done
+			if !tc.needsCard && err != nil {
+				t.Fatalf("authorized engineering ID message failed: %v", err)
+			}
+			h.f.mu.Lock()
+			calls := len(h.f.infoTagAsked)
+			h.f.mu.Unlock()
+			if calls != tc.modelCall {
+				t.Fatalf("info_tag calls = %d, want %d", calls, tc.modelCall)
+			}
+			wantSends := 1
+			if tc.needsCard {
+				wantSends = 0
+			}
+			if len(transport.got) != wantSends {
+				t.Fatalf("sends = %d, want %d", len(transport.got), wantSends)
+			}
+		})
+	}
 }

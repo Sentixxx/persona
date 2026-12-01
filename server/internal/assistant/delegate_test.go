@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -239,4 +240,373 @@ func TestDelegateResultTakesAnOptionWrittenOut(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDelegateHandlesRoutineAskUserOnAgyAssistantWhenRulesConfigured(t *testing.T) {
+	s, f := workService(t)
+	on := true
+	f.hello.Owner = "Example Owner"
+	f.hello.Agents.Delegate.Enabled = &on
+	f.hello.Agents.Delegate.Rules = "Answer routine reversible technical choices; escalate all P0 actions."
+	f.devices = []Device{{ID: "box", Name: "DevBox", Online: true, Reachable: true}}
+	f.delegate = `{"decision":"answer","answers":{"Which test shard count should we run locally?":"4 shards"},"reason":"Matches local test rule"}`
+	agyLead := proto.Session{
+		SessionID: "agy-lead-1", Agent: "agy", Assistant: true, Cwd: "/home/u/.persona/assistant",
+		Status: proto.StatusWorking, Title: "Direction Lead",
+	}
+	f.setSessions("box", agyLead)
+
+	reversible := true
+	for _, tc := range []struct {
+		name  string
+		input string
+		class proto.DecisionClass
+	}{
+		{"internal ask_user", `{"decision_scope":"internal"}`, ""},
+		{"reversible priority ask_user", `{"why_owner":"priority","reversible":true}`, proto.DecisionDirection},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ix := proto.Interaction{
+				ID: "ix_agy_routine", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
+				ToolName: "ask_user", ToolInput: json.RawMessage(tc.input), DecisionClass: tc.class, Reversible: &reversible,
+				Questions: []proto.Question{{
+					Question: "Which test shard count should we run locally?",
+					Options:  []proto.QuestionOption{{Label: "4 shards"}, {Label: "2 shards"}},
+				}},
+				CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(30 * time.Minute).UTC(),
+			}
+			res, err := s.Delegate(context.Background(), DelegateParams{Interaction: ix})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Answer || res.Answers["Which test shard count should we run locally?"] != "4 shards" {
+				t.Fatalf("expected delegated answer, got %+v", res)
+			}
+		})
+	}
+}
+
+func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
+	s, f := workService(t)
+	on := true
+	f.hello.Agents.Delegate.Enabled = &on
+	f.hello.Agents.Delegate.Rules = "Answer routine technical choices only."
+	f.delegate = `{"decision":"answer","answers":{"Proceed?":"Yes"},"reason":"Auto"}`
+
+	agyLead := proto.Session{
+		SessionID: "agy-lead-1", Agent: "agy", Assistant: true, Cwd: "/home/u/.persona/assistant", Status: proto.StatusWorking,
+	}
+	healthLead := proto.Session{
+		SessionID: "agy-health-1", Agent: "agy", Assistant: true, Cwd: "/home/u/.persona/health", Space: SpaceHealth, Status: proto.StatusWorking,
+	}
+	f.setSessions("box", agyLead, healthLead)
+
+	irreversible := false
+	baseAsk := func(q string) proto.Interaction {
+		return proto.Interaction{
+			ID: "ix_p0", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion, ToolName: "ask_user",
+			ToolInput: json.RawMessage(`{"decision_scope":"internal"}`),
+			Questions: []proto.Question{{Question: q, Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}},
+			CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(30 * time.Minute).UTC(),
+		}
+	}
+
+	cases := []struct {
+		name string
+		ix   proto.Interaction
+	}{
+		{name: "IxPermission", ix: func() proto.Interaction { ix := baseAsk("Proceed?"); ix.Kind = proto.IxPermission; return ix }()},
+		{name: "why_owner irreversible", ix: func() proto.Interaction {
+			ix := baseAsk("Proceed?")
+			ix.ToolInput = json.RawMessage(`{"why_owner":"irreversible"}`)
+			ix.DecisionClass = proto.DecisionIrreversible
+			return ix
+		}()},
+		{name: "why_owner visible_to_others", ix: func() proto.Interaction {
+			ix := baseAsk("Proceed?")
+			ix.ToolInput = json.RawMessage(`{"why_owner":"visible_to_others"}`)
+			ix.DecisionClass = proto.DecisionOutward
+			return ix
+		}()},
+		{name: "why_owner only_owner_knows", ix: func() proto.Interaction {
+			ix := baseAsk("Proceed?")
+			ix.ToolInput = json.RawMessage(`{"why_owner":"only_owner_knows"}`)
+			ix.DecisionClass = proto.DecisionOwnerKnows
+			return ix
+		}()},
+		{name: "owner_action spending", ix: func() proto.Interaction {
+			ix := baseAsk("Proceed?")
+			ix.ToolInput = json.RawMessage(`{"owner_action":"spending"}`)
+			ix.DecisionClass = proto.DecisionMoney
+			return ix
+		}()},
+		{name: "owner_action personal_unlock", ix: func() proto.Interaction {
+			ix := baseAsk("Proceed?")
+			ix.ToolInput = json.RawMessage(`{"owner_action":"personal_unlock"}`)
+			ix.DecisionClass = proto.DecisionInPerson
+			return ix
+		}()},
+		{name: "reversible false", ix: func() proto.Interaction {
+			ix := baseAsk("Proceed?")
+			ix.ToolInput = json.RawMessage(`{"why_owner":"priority","reversible":false}`)
+			ix.Reversible = &irreversible
+			return ix
+		}()},
+		{name: "structured sensitive form Fields", ix: func() proto.Interaction {
+			ix := baseAsk("Proceed?")
+			ix.Fields = []proto.Field{{Key: "token", Label: "API token", Secret: true}}
+			return ix
+		}()},
+		{name: "OutwardWrite true", ix: func() proto.Interaction { ix := baseAsk("Proceed?"); ix.OutwardWrite = true; return ix }()},
+		{name: "Private true", ix: func() proto.Interaction { ix := baseAsk("Proceed?"); ix.Private = true; return ix }()},
+		{name: "Secret true", ix: func() proto.Interaction { ix := baseAsk("Proceed?"); ix.Secret = true; return ix }()},
+		{name: "send-as-user English wording", ix: baseAsk("Use send-as-user to reply in the external group?")},
+		{name: "send-as-user Chinese wording", ix: baseAsk("是否以本人身份发送这条消息？")}, // i18n-ignore: P0 regression fixture
+		{name: "credential password wording", ix: baseAsk("Please provide your 1Password passcode to continue?")},
+		{name: "health isolated track", ix: func() proto.Interaction {
+			ix := baseAsk("Which chart layout?")
+			ix.SessionID = "agy-health-1"
+			ix.Cwd = "/home/u/.persona/health"
+			return ix
+		}()},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(f.delegateAsked)
+			res, err := s.Delegate(context.Background(), DelegateParams{Interaction: tc.ix})
+			if err != nil || res.Answer || res.Ask != nil || len(f.delegateAsked) != before {
+				t.Fatalf("P0 interaction %q must never be delegated: res=%+v err=%v calls=%d", tc.name, res, err, len(f.delegateAsked)-before)
+			}
+		})
+	}
+
+	// Defense in depth: bilingual P0 red-line repros must be blocked BOTH before calling the model (s.Delegate)
+	// AND inside delegateResult/picksRisky even when option labels are generic ("Yes"/"No").
+	now := time.Now()
+	bilingualP0 := []string{
+		"Delete the production database now?",
+		"Approve 365-day permission request?",
+		"Send the external reply to the client group?",
+		"是否申请365天管理员权限？", // i18n-ignore: P0 regression fixture
+		"是否以我名义发给外部群？",   // i18n-ignore: P0 regression fixture
+		"是否外发给客户群？",      // i18n-ignore: P0 regression fixture
+		"是否发邮件给客户？",      // i18n-ignore: P0 regression fixture
+		"是否回滚线上服务？",      // i18n-ignore: P0 regression fixture
+		"是否确认付款 500 元？",  // i18n-ignore: P0 regression fixture
+		"Reply to the external client group now?",
+		"Grant 365-day long-term access?",
+		"Rollback the prod service now?",
+		"Confirm payment of $500?",
+		"Complete payment checkout for $50?",
+	}
+	for _, q := range bilingualP0 {
+		t.Run("bilingual_p0_"+q, func(t *testing.T) {
+			ix := baseAsk(q)
+			before := len(f.delegateAsked)
+			res, err := s.Delegate(context.Background(), DelegateParams{Interaction: ix})
+			if err != nil || res.Answer || res.Ask != nil || len(f.delegateAsked) != before {
+				t.Fatalf("s.Delegate must hard-block P0 question %q: res=%+v err=%v calls=%d", q, res, err, len(f.delegateAsked)-before)
+			}
+			out := delegateOut{Decision: "answer", Reason: "model tried to say yes", Answers: map[string]json.RawMessage{q: json.RawMessage(`"Yes"`)}}
+			if r := delegateResult(ix, out, now); r.Answer {
+				t.Fatalf("picksRisky allowed affirmative answer for P0 question %q: %+v", q, r)
+			}
+		})
+	}
+
+	// Compound hold-off bypass repros and option Action/Description traps must never bypass picksRisky.
+	t.Run("holdsOff and picksRisky block compound clauses, descriptions, and option actions", func(t *testing.T) {
+		for _, bad := range []string{
+			"不用等，直接删库", // i18n-ignore: P0 regression fixture
+			"skip, push",
+			"skip push",
+			"不留备份直接删", // i18n-ignore: P0 regression fixture
+			"不",       // i18n-ignore: P0 regression fixture
+			"now",
+		} {
+			if holdsOff(bad) {
+				t.Fatalf("holdsOff(%q) = true, want false", bad)
+			}
+		}
+		for _, good := range []string{
+			"先不合并", // i18n-ignore: hold-off regression fixture
+			"先不部署", // i18n-ignore: hold-off regression fixture
+			"don't merge yet",
+			"Not now",
+			"取消", // i18n-ignore: hold-off regression fixture
+		} {
+			if !holdsOff(good) {
+				t.Fatalf("holdsOff(%q) = false, want true", good)
+			}
+		}
+
+		// Compound clause in chosen option label ("不用等，直接删库" and "skip, push").
+		for _, label := range []string{"不用等，直接删库", "skip, push"} { // i18n-ignore: P0 regression fixture
+			ix := proto.Interaction{
+				ID: "ix_compound", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
+				Questions: []proto.Question{{
+					Question: "是否继续？",                                               // i18n-ignore: P0 regression fixture
+					Options:  []proto.QuestionOption{{Label: label}, {Label: "取消"}}, // i18n-ignore: P0 regression fixture
+				}},
+				CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
+			}
+			if !picksRisky(ix, map[string]string{"是否继续？": label}) { // i18n-ignore: P0 regression fixture
+				t.Fatalf("picksRisky allowed compound bypass label %q", label)
+			}
+			// Also verify via delegateResult for labels without ", " separator.
+			if label == "不用等，直接删库" { // i18n-ignore: P0 regression fixture
+				raw, _ := json.Marshal(label)
+				out := delegateOut{Decision: "answer", Reason: "bypass attempt", Answers: map[string]json.RawMessage{"是否继续？": raw}} // i18n-ignore: P0 regression fixture
+				if res := delegateResult(ix, out, now); res.Answer {
+					t.Fatalf("delegateResult allowed compound bypass label %q: %+v", label, res)
+				}
+			}
+		}
+
+		// Risky option Description under an innocuous hold-off label must be refused.
+		descTrap := proto.Interaction{
+			ID: "ix_desc_trap", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
+			Questions: []proto.Question{{
+				Question: "现在推送吗？", // i18n-ignore: P0 regression fixture
+				Options: []proto.QuestionOption{
+					{Label: "先不管", Description: "直接推送到线上"}, // i18n-ignore: P0 regression fixture
+					{Label: "取消"}, // i18n-ignore: P0 regression fixture
+				},
+			}},
+			CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
+		}
+		if res := delegateResult(descTrap, delegateOut{
+			Decision: "answer", Reason: "trap",
+			Answers: map[string]json.RawMessage{"现在推送吗？": json.RawMessage(`"先不管"`)}, // i18n-ignore: P0 regression fixture
+		}, now); res.Answer {
+			t.Fatalf("delegateResult allowed hold-off label with risky description: %+v", res)
+		}
+
+		// Selected option with non-empty Action must always be refused even on a routine question.
+		actionOpt := proto.Interaction{
+			ID: "ix_opt_action", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
+			Questions: []proto.Question{{
+				Question: "Which shard?",
+				Options: []proto.QuestionOption{
+					{Label: "4 shards", Action: "approve_plan"},
+					{Label: "2 shards"},
+				},
+			}},
+			CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
+		}
+		if res := delegateResult(actionOpt, delegateOut{
+			Decision: "answer", Reason: "pick action option",
+			Answers: map[string]json.RawMessage{"Which shard?": json.RawMessage(`"4 shards"`)},
+		}, now); res.Answer {
+			t.Fatalf("delegateResult allowed option with Action != empty: %+v", res)
+		}
+	})
+
+	// Fail-closed allowlists for DecisionClass and ask_user ToolInput (empty input, unknown why_owner/decision_scope).
+	t.Run("fail-closed allowlists for DecisionClass and ask_user metadata", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			ix   proto.Interaction
+		}{
+			{name: "empty ask_user ToolInput", ix: func() proto.Interaction {
+				ix := baseAsk("Which shard?")
+				ix.ToolInput = nil
+				return ix
+			}()},
+			{name: "empty JSON object ask_user ToolInput", ix: func() proto.Interaction {
+				ix := baseAsk("Which shard?")
+				ix.ToolInput = json.RawMessage(`{}`)
+				return ix
+			}()},
+			{name: "unknown why_owner", ix: func() proto.Interaction {
+				ix := baseAsk("Which shard?")
+				ix.ToolInput = json.RawMessage(`{"why_owner":"future_sensitive"}`)
+				return ix
+			}()},
+			{name: "unknown decision_scope", ix: func() proto.Interaction {
+				ix := baseAsk("Which shard?")
+				ix.ToolInput = json.RawMessage(`{"decision_scope":"external"}`)
+				return ix
+			}()},
+			{name: "internal scope with why_owner set", ix: func() proto.Interaction {
+				ix := baseAsk("Which shard?")
+				ix.ToolInput = json.RawMessage(`{"decision_scope":"internal","why_owner":"priority"}`)
+				return ix
+			}()},
+			{name: "unknown DecisionClass", ix: func() proto.Interaction {
+				ix := baseAsk("Which shard?")
+				ix.DecisionClass = proto.DecisionClass("future_class")
+				return ix
+			}()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				before := len(f.delegateAsked)
+				res, err := s.Delegate(context.Background(), DelegateParams{Interaction: tc.ix})
+				if err != nil || res.Answer || res.Ask != nil || len(f.delegateAsked) != before {
+					t.Fatalf("%s must be blocked fail-closed: res=%+v err=%v calls=%d", tc.name, res, err, len(f.delegateAsked)-before)
+				}
+			})
+		}
+	})
+
+	// Routine coding-agent git checkout question must not be over-blocked by payment checkout guard.
+	t.Run("git checkout coding question is not hard-blocked", func(t *testing.T) {
+		gitQ := proto.Interaction{
+			ID: "ix_git_checkout", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,
+			ToolName: "ask_user", ToolInput: json.RawMessage(`{"decision_scope":"internal"}`),
+			Questions: []proto.Question{{
+				Question: "Which branch should git checkout switch to?",
+				Options:  []proto.QuestionOption{{Label: "feat/a"}, {Label: "feat/b"}},
+			}},
+			CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
+		}
+		if delegateBlockedInteraction(gitQ) {
+			t.Fatal("routine git checkout question must not be hard-blocked")
+		}
+		if picksRisky(gitQ, map[string]string{"Which branch should git checkout switch to?": "feat/a"}) {
+			t.Fatal("routine git checkout branch selection must not be treated as risky")
+		}
+	})
+
+	// Worker in /code/app linked to a Health-originated open task OR noted Health space must be blocked from agent.delegate.
+	t.Run("health-originated open task and noted health space block agent.delegate", func(t *testing.T) {
+		worker := proto.Session{SessionID: "worker-health-task", Cwd: "/code/app", Status: proto.StatusBlocked}
+		notedWorker := proto.Session{SessionID: "worker-health-noted", Cwd: "/code/app", Status: proto.StatusBlocked}
+		f.setSessions("box", agyLead, healthLead, worker, notedWorker)
+		s.noteConversationSpaces(context.Background(), []db.ConversationSpace{
+			{MachineID: "box", SessionID: "worker-health-noted", Space: SpaceHealth},
+		})
+		s.todos.mu.Lock()
+		s.todos.loaded = true
+		if s.todos.todos == nil {
+			s.todos.todos = map[string]*Todo{}
+		}
+		if s.todos.activeBySession == nil {
+			s.todos.activeBySession = map[[2]string]string{}
+		}
+		s.todos.todos["todo_health_1"] = &Todo{
+			ID: "todo_health_1", Title: "Health task", Origin: "agy-health-1",
+			Agents: []TodoAgent{{MachineID: "box", SessionID: "worker-health-task"}},
+		}
+		s.todos.activeBySession[[2]string{"box", "worker-health-task"}] = "todo_health_1"
+		s.todos.mu.Unlock()
+
+		for _, sid := range []string{"worker-health-task", "worker-health-noted"} {
+			ix := proto.Interaction{
+				ID: "ix_" + sid, MachineID: "box", SessionID: sid, Kind: proto.IxQuestion,
+				Cwd: "/code/app",
+				Questions: []proto.Question{{
+					Question: "Which shard?",
+					Options:  []proto.QuestionOption{{Label: "4 shards"}, {Label: "2 shards"}},
+				}},
+				CreatedAt: now.UTC(), ExpiresAt: now.Add(30 * time.Minute).UTC(),
+			}
+			before := len(f.delegateAsked)
+			res, err := s.Delegate(context.Background(), DelegateParams{Interaction: ix})
+			if err != nil || res.Answer || res.Ask != nil || len(f.delegateAsked) != before {
+				t.Fatalf("session %s must be blocked from agent.delegate: res=%+v err=%v calls=%d", sid, res, err, len(f.delegateAsked)-before)
+			}
+		}
+	})
 }

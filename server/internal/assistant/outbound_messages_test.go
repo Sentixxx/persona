@@ -968,3 +968,412 @@ func TestOutboundCapturesMessageRefOnlyOnConfirmedDelivery(t *testing.T) {
 		}
 	})
 }
+
+type outboundRuleStore struct {
+	*outboundMemoryStore
+	evMu   sync.Mutex
+	events []db.WorkEvent
+}
+
+func (st *outboundRuleStore) PutSessionWork(context.Context, db.SessionWork) error { return nil }
+func (st *outboundRuleStore) SessionWorks(context.Context, time.Time) ([]db.SessionWork, error) {
+	return nil, nil
+}
+func (st *outboundRuleStore) PruneSessionWork(context.Context, time.Time) error { return nil }
+func (st *outboundRuleStore) AddWorkEvent(_ context.Context, e db.WorkEvent) error {
+	st.evMu.Lock()
+	st.events = append(st.events, e)
+	st.evMu.Unlock()
+	return nil
+}
+func (st *outboundRuleStore) WorkEvents(_ context.Context, since time.Time) ([]db.WorkEvent, error) {
+	st.evMu.Lock()
+	defer st.evMu.Unlock()
+	var out []db.WorkEvent
+	for _, e := range st.events {
+		if !e.At.Before(since) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+func (st *outboundRuleStore) WorkEventsBetween(_ context.Context, since, until time.Time, kinds []string) ([]db.WorkEvent, error) {
+	st.evMu.Lock()
+	defer st.evMu.Unlock()
+	var out []db.WorkEvent
+	for _, e := range st.events {
+		if !e.At.Before(since) && !e.At.After(until) {
+			for _, k := range kinds {
+				if e.Kind == k {
+					out = append(out, e)
+					break
+				}
+			}
+		}
+	}
+	return out, nil
+}
+func (st *outboundRuleStore) TodoDecisionsSince(context.Context, time.Time) ([]db.TodoDecisionRow, error) {
+	return nil, nil
+}
+func (st *outboundRuleStore) TaskPlansMadeSince(context.Context, time.Time) ([]db.TaskPlanRow, error) {
+	return nil, nil
+}
+
+func TestOutboundMessageSendLearnsBotStandingRuleAndBlocksUserIdentity(t *testing.T) {
+	t.Run("three bot approvals attach suggestion and Always automates future sends", func(t *testing.T) {
+		h, baseStore, transport, _ := outboundTestHub(t)
+		st := &outboundRuleStore{outboundMemoryStore: baseStore}
+		h.setStore(func() Store { return st })
+		const target = "oc_example_eng_group"
+		ctx := context.Background()
+
+		approveSend := func(key string) proto.Interaction {
+			t.Helper()
+			done := make(chan error, 1)
+			go func() {
+				_, err := h.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
+					"channel": "larkcli", "target": target, "text": "Routine status update.", "idempotency_key": key,
+				}))
+				done <- err
+			}()
+			card, ok := awaitCard(h.Service)
+			if !ok || card.ToolName != "message_send" {
+				t.Fatalf("missing message_send card for %s", key)
+			}
+			allow := true
+			if _, err := h.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("send %s failed: %v", key, err)
+			}
+			return card
+		}
+
+		for i := 1; i <= 3; i++ {
+			card := approveSend(fmt.Sprintf("bot-learn-%d", i))
+			if card.Suggestion != nil {
+				t.Fatalf("card %d carried premature suggestion: %+v", i, card.Suggestion)
+			}
+		}
+
+		// Fourth send card carries the standing-authorization rule suggestion.
+		fourthDone := make(chan error, 1)
+		go func() {
+			_, err := h.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
+				"channel": "larkcli", "target": target, "text": "Fourth update.", "idempotency_key": "bot-learn-4",
+			}))
+			fourthDone <- err
+		}()
+		fourthCard, ok := awaitCard(h.Service)
+		if !ok || fourthCard.Suggestion == nil || fourthCard.Suggestion.Kind != ruleKindStanding ||
+			fourthCard.Suggestion.Scope.Directory != target || fourthCard.Suggestion.Scope.Action != "send" {
+			t.Fatalf("fourth card missing expected bot send suggestion: ok=%v card=%+v", ok, fourthCard)
+		}
+		if w := ruleRequest(h.Service, roleFull, "/api/v1/assistant/rule-suggestions/"+fourthCard.Suggestion.ID+"/always"); w.Code != 200 {
+			t.Fatalf("always failed: %d %s", w.Code, w.Body)
+		}
+		allow := true
+		if _, err := h.Action(ctx, Action{Op: "answer", InteractionID: fourthCard.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-fourthDone; err != nil {
+			t.Fatalf("fourth send failed: %v", err)
+		}
+
+		// Fifth send succeeds automatically without popping a card.
+		beforeSends := len(transport.got)
+		if _, err := h.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
+			"channel": "larkcli", "target": target, "text": "Fifth automatic update.", "idempotency_key": "bot-learn-5",
+		})); err != nil {
+			t.Fatalf("fifth send should succeed automatically via learned rule: %v", err)
+		}
+		if len(transport.got) != beforeSends+1 {
+			t.Fatalf("sends = %d, want %d", len(transport.got), beforeSends+1)
+		}
+	})
+
+	t.Run("user identity sends never record or suggest a standing rule", func(t *testing.T) {
+		h, baseStore, _, _ := outboundTestHub(t)
+		st := &outboundRuleStore{outboundMemoryStore: baseStore}
+		h.setStore(func() Store { return st })
+		if err := st.PutSetting(context.Background(), outboundIdentityKey, "user"); err != nil {
+			t.Fatal(err)
+		}
+		const target = "oc_example_user_group"
+		ctx := context.Background()
+
+		for i := 1; i <= 4; i++ {
+			done := make(chan error, 1)
+			go func(idx int) {
+				_, err := h.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
+					"channel": "larkcli", "target": target, "text": "Personal identity message.", "idempotency_key": fmt.Sprintf("user-send-%d", idx),
+				}))
+				done <- err
+			}(i)
+			card, ok := awaitCard(h.Service)
+			if !ok || card.ToolName != "message_send" {
+				t.Fatalf("missing card on user send %d", i)
+			}
+			if card.Suggestion != nil {
+				t.Fatalf("user-identity send %d must NEVER carry a rule suggestion: %+v", i, card.Suggestion)
+			}
+			allow := true
+			if _, err := h.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("user send %d failed: %v", i, err)
+			}
+		}
+		st.evMu.Lock()
+		msgRuleEvents := 0
+		for _, ev := range st.events {
+			if ev.Kind == ruleMessageSendEvent {
+				msgRuleEvents++
+			}
+		}
+		st.evMu.Unlock()
+		if msgRuleEvents != 0 {
+			t.Fatalf("user-identity sends recorded %d %s events, want 0", msgRuleEvents, ruleMessageSendEvent)
+		}
+		if cands, err := h.ruleCandidates(ctx, true); err != nil || len(cands) != 0 {
+			t.Fatalf("user-identity sends earned rule candidates: %+v err=%v", cands, err)
+		}
+	})
+
+	t.Run("explicit owner decline resets consecutive bot approval streak", func(t *testing.T) {
+		h, baseStore, _, _ := outboundTestHub(t)
+		st := &outboundRuleStore{outboundMemoryStore: baseStore}
+		h.setStore(func() Store { return st })
+		const target = "oc_example_reset_group"
+		ctx := context.Background()
+
+		sendDecision := func(key string, allow bool) proto.Interaction {
+			t.Helper()
+			done := make(chan error, 1)
+			go func() {
+				_, err := h.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
+					"channel": "larkcli", "target": target, "text": "Routine check.", "idempotency_key": key,
+				}))
+				done <- err
+			}()
+			card, ok := awaitCard(h.Service)
+			if !ok || card.ToolName != "message_send" {
+				t.Fatalf("missing card for %s", key)
+			}
+			if _, err := h.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
+				t.Fatal(err)
+			}
+			err := <-done
+			if allow && err != nil {
+				t.Fatalf("allowed send %s failed: %v", key, err)
+			}
+			if !allow && err == nil {
+				t.Fatalf("declined send %s succeeded", key)
+			}
+			return card
+		}
+
+		sendDecision("reset-1", true)
+		sendDecision("reset-2", true)
+		sendDecision("reset-3-decline", false)
+		sendDecision("reset-4", true)
+		if card := sendDecision("reset-5", true); card.Suggestion != nil {
+			t.Fatalf("decline did not reset streak before 5th card: %+v", card.Suggestion)
+		}
+		if card := sendDecision("reset-6", true); card.Suggestion != nil {
+			t.Fatalf("streak should only reach 3 after 6th approval, got premature suggestion: %+v", card.Suggestion)
+		}
+		// Now 3 consecutive approvals (reset-4, reset-5, reset-6) have occurred -> 7th card gets suggestion.
+		if card := sendDecision("reset-7", true); card.Suggestion == nil || card.Suggestion.Scope.Directory != target {
+			t.Fatalf("7th card after 3 post-decline approvals missing suggestion: %+v", card.Suggestion)
+		}
+	})
+
+	t.Run("edited sends never increment 3x auto-send streak", func(t *testing.T) {
+		h, baseStore, _, _ := outboundTestHub(t)
+		st := &outboundRuleStore{outboundMemoryStore: baseStore}
+		h.setStore(func() Store { return st })
+		const target = "oc_example_edited_group"
+		ctx := context.Background()
+
+		for i := 1; i <= 4; i++ {
+			done := make(chan error, 1)
+			go func(idx int) {
+				_, err := h.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
+					"channel": "larkcli", "target": target, "text": "Original draft text.", "idempotency_key": fmt.Sprintf("edited-%d", idx),
+				}))
+				done <- err
+			}(i)
+			card, ok := awaitCard(h.Service)
+			if !ok || card.ToolName != "message_send" {
+				t.Fatalf("missing card on edited send %d", i)
+			}
+			if card.Suggestion != nil {
+				t.Fatalf("edited sends must never trigger a rule suggestion on card %d: %+v", i, card.Suggestion)
+			}
+			allow := true
+			if _, err := h.Action(ctx, Action{
+				Op: "answer", InteractionID: card.ID,
+				Answer: standingJSON(t, proto.Resolution{Allow: &allow, EditedText: fmt.Sprintf("Owner edited text %d.", i)}),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("edited send %d failed: %v", i, err)
+			}
+		}
+		st.evMu.Lock()
+		msgRuleEvents := 0
+		for _, ev := range st.events {
+			if ev.Kind == ruleMessageSendEvent {
+				msgRuleEvents++
+			}
+		}
+		st.evMu.Unlock()
+		if msgRuleEvents != 0 {
+			t.Fatalf("edited sends recorded %d %s events, want 0", msgRuleEvents, ruleMessageSendEvent)
+		}
+		if cands, err := h.ruleCandidates(ctx, true); err != nil || len(cands) != 0 {
+			t.Fatalf("edited sends earned rule candidates: %+v err=%v", cands, err)
+		}
+	})
+
+	t.Run("non-group ChatScope DMs and unknown scopes never record or suggest group rules", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			scope       connector.OutboundChatScope
+			wantSuggest bool
+		}{
+			{name: "bot_dm excluded", scope: connector.OutboundChatScopeBotDM, wantSuggest: false},
+			{name: "owner_dm excluded", scope: connector.OutboundChatScopeOwnerDM, wantSuggest: false},
+			{name: "unknown scope excluded", scope: connector.OutboundChatScopeUnknown, wantSuggest: false},
+			{name: "group scope eligible", scope: connector.OutboundChatScopeGroup, wantSuggest: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h, baseStore, _, _ := outboundTestHub(t)
+				st := &outboundRuleStore{outboundMemoryStore: baseStore}
+				h.setStore(func() Store { return st })
+				target := "oc_example_scope_" + string(tc.scope)
+				botConn := &stubSenderConnector{
+					id: "larkcli", name: "Lark via lark-cli",
+					prepareFn: func(context.Context, connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+						return connector.OutboundPrepareResult{
+							Supported: true,
+							Options: []connector.OutboundOption{{
+								OptionKey:    "bot",
+								Label:        "Bot (lark-cli)",
+								Identity:     connector.OutboundIdentityBot,
+								ChatScope:    tc.scope,
+								ResolvedName: "Scoped Chat",
+							}},
+						}, nil
+					},
+					sendFn: func(context.Context, connector.OutboundSend) (connector.OutboundSendResult, error) {
+						return connector.OutboundSendResult{Outcome: connector.OutboundOutcomeSent, MessageRef: "om_scope_1"}, nil
+					},
+				}
+				h.in.conns = []connector.Connector{botConn}
+				ctx := context.Background()
+
+				var fourthCard proto.Interaction
+				for i := 1; i <= 4; i++ {
+					done := make(chan error, 1)
+					go func(idx int) {
+						_, err := h.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
+							"channel": "larkcli", "target": target, "text": "Scoped status update.", "idempotency_key": fmt.Sprintf("scope-%s-%d", tc.scope, idx),
+						}))
+						done <- err
+					}(i)
+					card, ok := awaitCard(h.Service)
+					if !ok || card.ToolName != "message_send" {
+						t.Fatalf("missing card %d for scope %s", i, tc.scope)
+					}
+					if i == 4 {
+						fourthCard = card
+					}
+					allow := true
+					if _, err := h.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
+						t.Fatal(err)
+					}
+					if err := <-done; err != nil {
+						t.Fatalf("send %d for scope %s failed: %v", i, tc.scope, err)
+					}
+				}
+				if tc.wantSuggest {
+					if fourthCard.Suggestion == nil || fourthCard.Suggestion.Scope.Directory != target {
+						t.Fatalf("group scope should attach suggestion on 4th card, got %+v", fourthCard.Suggestion)
+					}
+				} else {
+					if fourthCard.Suggestion != nil {
+						t.Fatalf("non-group scope %s must never attach group suggestion: %+v", tc.scope, fourthCard.Suggestion)
+					}
+					if cands, err := h.ruleCandidates(ctx, true); err != nil || len(cands) != 0 {
+						t.Fatalf("non-group scope %s earned rule candidates: %+v err=%v", tc.scope, cands, err)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("declining a user-identity larkcli card resets pending bot streak for that chat", func(t *testing.T) {
+		h, baseStore, _, _ := outboundTestHub(t)
+		st := &outboundRuleStore{outboundMemoryStore: baseStore}
+		h.setStore(func() Store { return st })
+		const target = "oc_example_user_decline_reset"
+		ctx := context.Background()
+
+		sendDecision := func(key string, allow bool) proto.Interaction {
+			t.Helper()
+			done := make(chan error, 1)
+			go func() {
+				_, err := h.toolMessageSend(ctx, "server", "s1", standingJSON(t, map[string]string{
+					"channel": "larkcli", "target": target, "text": "Routine check.", "idempotency_key": key,
+				}))
+				done <- err
+			}()
+			card, ok := awaitCard(h.Service)
+			if !ok || card.ToolName != "message_send" {
+				t.Fatalf("missing card for %s", key)
+			}
+			if _, err := h.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
+				t.Fatal(err)
+			}
+			err := <-done
+			if allow && err != nil {
+				t.Fatalf("allowed send %s failed: %v", key, err)
+			}
+			if !allow && err == nil {
+				t.Fatalf("declined send %s succeeded", key)
+			}
+			return card
+		}
+
+		// Two bot approvals build streak to 2.
+		sendDecision("udr-1", true)
+		sendDecision("udr-2", true)
+		// Owner switches to personal user identity and declines a send to the same chat.
+		if err := st.PutSetting(ctx, outboundIdentityKey, "user"); err != nil {
+			t.Fatal(err)
+		}
+		sendDecision("udr-3-user-decline", false)
+		// Switch back to bot: streak must be reset to 0, so the next 2 bot approvals do NOT trigger suggestion.
+		if err := st.PutSetting(ctx, outboundIdentityKey, "bot"); err != nil {
+			t.Fatal(err)
+		}
+		if card := sendDecision("udr-4-bot", true); card.Suggestion != nil {
+			t.Fatalf("user-identity decline failed to reset bot streak (4th card): %+v", card.Suggestion)
+		}
+		if card := sendDecision("udr-5-bot", true); card.Suggestion != nil {
+			t.Fatalf("user-identity decline failed to reset bot streak (5th card): %+v", card.Suggestion)
+		}
+		if card := sendDecision("udr-6-bot", true); card.Suggestion != nil {
+			t.Fatalf("streak should only reach 3 after 6th approval, got premature suggestion: %+v", card.Suggestion)
+		}
+		if card := sendDecision("udr-7-bot", true); card.Suggestion == nil || card.Suggestion.Scope.Directory != target {
+			t.Fatalf("7th card after 3 post-decline bot approvals missing suggestion: %+v", card.Suggestion)
+		}
+	})
+}
