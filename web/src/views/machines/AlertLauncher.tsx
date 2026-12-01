@@ -6,13 +6,14 @@
 import { useEffect, useState } from "react";
 import { formatDate, t } from "../../i18n";
 import { api, enc, errorText } from "../../lib/api";
+import { channelLabel } from "../../lib/execution";
 import { blockReason } from "../../lib/launcher-health";
-import { launcherBlockedReason, launcherErrorText, launcherFailing, type LauncherHealthRecord } from "../../lib/machine-alerts";
+import { launcherBlockedReason, launcherErrorText, launcherFailing, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import { providerTitle } from "../../lib/provider-names";
 import { relativeTime } from "../../lib/relative-time";
 import { navigate } from "../../lib/router";
 import type { Launcher, Machine } from "../../lib/types";
-import { Button, cx } from "../../ui/atoms";
+import { Button, cx, Pill } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { DiagnosisLoading, SheetPart } from "./AlertParts";
 
@@ -20,12 +21,24 @@ import { DiagnosisLoading, SheetPart } from "./AlertParts";
 export function failureKind(kind: string | undefined): string {
   if (kind === "usage_limit") return t("machines-alerts.launcher_usage_limit");
   if (kind === "onboarding") return t("machines-alerts.launcher_onboarding");
+  if (kind === "not_logged_in") return t("machines-alerts.launcher_not_logged_in");
   return blockReason(kind ?? "");
+}
+
+function recordTitle(r: LauncherHealthRecord, list: Launcher[] | null | undefined): string {
+  if (r.channel) {
+    if (r.channel_kind === "native") return channelLabel(undefined, r.channel);
+    const found = list?.find((l) => l.name === r.launcher || l.name === r.channel);
+    if (found) return providerTitle(found);
+    return r.channel;
+  }
+  return providerTitle(list?.find((l) => l.name === r.launcher) ?? { name: r.launcher });
 }
 
 export function LauncherSection({ machine, records, onRecords, onReload }: { machine: Machine; records: readonly LauncherHealthRecord[]; onRecords: (records: LauncherHealthRecord[]) => void; onReload?: () => void }) {
   const mine = records.filter((r) => r.machine === machine.id);
   const failing = mine.filter(launcherFailing);
+  const notLoggedIn = mine.filter(launcherNotLoggedIn);
   const [list, setList] = useState<Launcher[] | null | undefined>(undefined);
   const [checking, setChecking] = useState("");
   const [checked, setChecked] = useState<Record<string, string>>({});
@@ -39,9 +52,8 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
       dead = true;
     };
   }, [machine.id]);
-  const broken = new Set(failing.map((r) => r.launcher));
-  const healthy = (list ?? []).filter((l) => !broken.has(l.name) && (!l.health || !launcherFailing(l.health)));
-  const title = (name: string) => providerTitle(list?.find((l) => l.name === name) ?? { name });
+  const unavailable = new Set([...failing, ...notLoggedIn].map((r) => r.launcher));
+  const healthy = (list ?? []).filter((l) => !unavailable.has(l.name) && (!l.health || (!launcherFailing(l.health) && !launcherNotLoggedIn(l.health))));
 
   const testAgain = async (launcher: string) => {
     setChecking(launcher);
@@ -52,7 +64,16 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
       // No record for it (#14534): the one shown may be gone or newer on the hub, so the sheet shows what it holds now.
       if (!got.length) onReload?.();
       const now = got[0];
-      setChecked((c) => ({ ...c, [launcher]: !now ? t("machines-alerts.launcher_no_result") : launcherFailing(now) ? t("machines-alerts.launcher_still_failing") : t("machines-alerts.launcher_works") }));
+      setChecked((c) => ({
+        ...c,
+        [launcher]: !now
+          ? t("machines-alerts.launcher_no_result")
+          : launcherFailing(now)
+            ? t("machines-alerts.launcher_still_failing")
+            : launcherNotLoggedIn(now)
+              ? t("machines-alerts.launcher_still_not_logged_in")
+              : t("machines-alerts.launcher_works"),
+      }));
     } catch (e) {
       setChecked((c) => ({ ...c, [launcher]: t("machines-alerts.launcher_check_failed", { error: errorText(e) }) }));
     } finally {
@@ -66,14 +87,23 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
         {!failing.length && <p className="text-meta text-ink-2">{t("machines-alerts.launcher_all_ok")}</p>}
         <ul className="space-y-2" data-testid="failing-launchers">
           {failing.map((r) => (
-            <li key={r.launcher} className="rounded-control bg-field px-3 py-2" data-launcher={r.launcher} data-state={r.state}>
+            <li key={r.channel || r.launcher} className="rounded-control bg-field px-3 py-2" data-launcher={r.launcher} data-channel={r.channel} data-state={r.state}>
               <div className="flex items-center gap-2">
                 <Icon name="terminal" size={13} className={r.state === "blocked" ? "text-red" : "text-orange"} />
-                <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{title(r.launcher)}</span>
+                <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{recordTitle(r, list)}</span>
                 <span className="shrink-0 text-submeta text-ink-2">{r.state === "blocked" ? t("machines-alerts.launcher_blocked") : t("machines-alerts.launcher_failing")}</span>
               </div>
               <p className="mt-0.5 text-meta text-ink-2">{failureKind(r.kind)}</p>
               {launcherErrorText(r) && <p className="mt-0.5 line-clamp-3 break-words font-mono text-submeta text-ink-3" title={launcherErrorText(r)}>{launcherErrorText(r)}</p>}
+              {(r.endpoints?.length ?? 0) > 0 && (
+                <div className="mt-1 flex flex-wrap gap-1" data-testid="endpoint-health-list">
+                  {r.endpoints!.map((ep) => (
+                    <Pill key={ep.protocol} size="sm" tone={ep.state === "ok" ? "green" : launcherFailing(ep) ? "red" : undefined}>
+                      {ep.protocol} · {ep.state === "ok" ? t("machines-alerts.launcher_ok") : t("machines-alerts.launcher_failing")}
+                    </Pill>
+                  ))}
+                </div>
+              )}
               <p className="mt-1 text-submeta text-ink-3 tabular-nums">
                 {[
                   r.checked_at && t("machines-alerts.launcher_checked", { time: relativeTime(r.checked_at) }),
@@ -91,6 +121,22 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
             </li>
           ))}
         </ul>
+        {notLoggedIn.length > 0 && (
+          <div className="mt-3" data-testid="not-logged-in-channels">
+            <h4 className="mb-1.5 text-submeta font-medium text-ink-3">{t("machines-alerts.launcher_not_logged_in_section")}</h4>
+            <ul className="space-y-1.5">
+              {notLoggedIn.map((r) => (
+                <li key={r.channel || r.launcher} className="rounded-control bg-field px-3 py-2" data-launcher={r.launcher} data-channel={r.channel} data-state={r.state}>
+                  <div className="flex items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{recordTitle(r, list)}</span>
+                    <Pill size="sm">{t("machines-alerts.launcher_not_logged_in")}</Pill>
+                  </div>
+                  <p className="mt-0.5 text-submeta text-ink-3">{t("machines-alerts.launcher_not_logged_in_hint")}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </SheetPart>
       <SheetPart part="why">
         <p className="text-meta leading-relaxed text-ink-2">{t("machines-alerts.launcher_why")}</p>

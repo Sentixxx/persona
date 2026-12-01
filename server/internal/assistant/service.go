@@ -447,11 +447,12 @@ type Service struct {
 	ixResolved func(InteractionResolved)
 	// postCardHook runs after a Feishu post's first terminal/occurrence check and
 	// before it claims the ledger (tests: an older in-flight post racing a replacement).
-	postCardHook func(proto.Interaction)
-	models       modelsState   // models.go: the model configuration
-	health       healthBook    // launcher_health.go: each machine's launchers
-	trust        trustBook     // machine_trust.go: the computers waiting to be confirmed
-	ready        readinessBook // readiness.go: the main conversation's readiness
+	postCardHook  func(proto.Interaction)
+	models        modelsState       // models.go: the model configuration
+	purposeHealth purposeHealthBook // purpose_circuit.go: sliding-window error-rate circuit breaker for API purposes
+	health        healthBook        // launcher_health.go: each machine's launchers
+	trust         trustBook         // machine_trust.go: the computers waiting to be confirmed
+	ready         readinessBook     // readiness.go: the main conversation's readiness
 
 	// pieceWriteHook, when set, runs as a write of part_of/after (editTodo, insertTodo) has passed its caller's check
 	// and is about to take todoBook.writing (tests: two writes held there both passed against the same graph).
@@ -555,6 +556,7 @@ func New(o Options) *Service {
 	s.outboundMessageRoutes()
 	s.ruleSuggestionRoutes()
 	s.northStarRoutes()
+	s.selfCheckRoutes()
 	s.urgentCallRoutes() // urgent_call.go
 	s.attentionRoutes()  // attention.go
 	s.reporterRoutes()
@@ -619,6 +621,7 @@ func New(o Options) *Service {
 	s.historyRoutes()
 	reg.Register(newInboxModule(s)) // the Inbox's routes, bus methods, hooks and snapshot part (inbox_module.go)
 	s.modelConfigRoutes()
+	s.purposeHealthRoutes()
 	s.modelProfileRoutes()
 	s.launcherRoutes()
 	s.machineLauncherRoutes()

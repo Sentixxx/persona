@@ -21,6 +21,7 @@
   "unhealthy_usage_limit": "{machine} でサブスクリプションの利用上限に達しました",
   "unhealthy_upstream": "{machine} での前回のチェックで、ゲートウェイに空いているアカウントがありませんでした",
   "unhealthy_onboarding": "{machine} で初回設定が終わっていません",
+  "unhealthy_not_logged_in": "{machine} でサインインしていません",
   "unhealthy_other": "{machine} での前回のチェックに失敗しました",
   "unhealthy_with_error": "{reason}：{error}"
 }

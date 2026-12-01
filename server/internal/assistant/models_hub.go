@@ -41,6 +41,8 @@ func (s *Service) modelsRequest(ctx context.Context, method string, params json.
 		return handleAssistantRequest(ctx, assistantwire.ModelsUsableMethod, decode, s.purposeModelUsability)
 	case assistantwire.MethodModelsLaunchers:
 		return handleAssistantRequest(ctx, assistantwire.ModelsLaunchersMethod, nil, s.gatewayLaunchers)
+	case assistantwire.MethodModelsExtensionChannelsChanged:
+		return handleAssistantRequest(ctx, assistantwire.ModelsExtensionChannelsChangedMethod, decode, s.syncExtensionChannels)
 	case assistantwire.MethodModelsExtensionComplete: // an extension's model.complete (model_rpc.go)
 		return handleAssistantRequest(ctx, assistantwire.ModelsExtensionCompleteMethod, func(out any) error {
 			if err := json.Unmarshal(params, out); err != nil {

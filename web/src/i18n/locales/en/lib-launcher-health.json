@@ -1,6 +1,7 @@
 {
   "not_in_terminal": "Not available in this computer's terminal",
   "auth": "Its key or sign-in was rejected",
+  "not_logged_in": "Not signed in",
   "model_route": "Its gateway can't use this model",
   "cli_outdated": "Its CLI is too old",
   "timeout": "Didn't answer in its last check",

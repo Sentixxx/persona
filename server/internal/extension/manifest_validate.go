@@ -235,6 +235,13 @@ func (m *Manifest) Validate() error {
 				}
 			}
 		}
+		if name == "model_channels" {
+			for _, it := range m.ModelChannels() {
+				if it.Dynamic && !m.Runtime.SpeaksRPC() {
+					bad("contributes.model_channels: %s is dynamic but the plugin runs no program that speaks the protocol", it.ID)
+				}
+			}
+		}
 	}
 	if len(m.Configuration) > 0 {
 		if _, err := ParseSchema(m.Configuration); err != nil {

@@ -160,5 +160,8 @@
   "err_permission_mode_launcher_only": "Permission mode can only be set on launcher-backed model uses",
   "err_permission_mode_unsupported": "This launcher does not support the selected permission mode",
   "name_assistant_main": "Main chat",
-  "desc_assistant_main": "Talks with you and hands out tasks. These settings apply only to the main conversation; new conversations keep their defaults."
+  "desc_assistant_main": "Talks with you and hands out tasks. These settings apply only to the main conversation; new conversations keep their defaults.",
+  "status_circuit_open": "High failure rate ({failures}/{calls}): temporarily paused until {until}",
+  "status_circuit_open_fallback": "High failure rate ({failures}/{calls}): routing to {fallback} until {until}",
+  "status_circuit_half_open": "Probing recovery after {failures}/{calls} recent failures"
 }

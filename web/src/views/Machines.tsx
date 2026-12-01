@@ -5,7 +5,7 @@ import { storedValue, storeValue } from "../lib/compatibility";
 import { lazyPage } from "../lib/lazy-page";
 import { useScrollMemory } from "../lib/scroll-memory";
 import { openUsageMap, takeUsageFocus } from "../lib/usage-map-link";
-import { alertLabel, concernOf, launcherFailing, loadDefinition, machineAlerts, orderMachines, type AlertKind, type LauncherHealthRecord } from "../lib/machine-alerts";
+import { alertLabel, concernOf, healthRecordKey, launcherFailing, loadDefinition, machineAlerts, orderMachines, type AlertKind, type LauncherHealthRecord } from "../lib/machine-alerts";
 import { t as tr } from "../i18n";
 import { canAddComputer, isPending, machineErrorText, neverConnected } from "../lib/add-computer";
 import { api, enc, errorText } from "../lib/api";
@@ -560,9 +560,8 @@ function useLauncherHealth(): { list: LauncherHealthRecord[]; merge: (records: L
   const merge = useCallback((records: LauncherHealthRecord[]) => {
     if (!records.length) return;
     setList((now) => {
-      const key = (r: LauncherHealthRecord) => `${r.machine}\u0000${r.launcher}`;
-      const next = new Map(now.map((r) => [key(r), r]));
-      for (const r of records) next.set(key(r), r);
+      const next = new Map(now.map((r) => [healthRecordKey(r), r]));
+      for (const r of records) next.set(healthRecordKey(r), r);
       return [...next.values()];
     });
   }, []);
@@ -578,7 +577,7 @@ function useLauncherHealth(): { list: LauncherHealthRecord[]; merge: (records: L
     const stop = visiblePoll(load, 60_000, documentPage);
     const off = onHubEvent("launcher_health", (msg) => {
       const record = (msg as { record?: LauncherHealthRecord }).record;
-      if (record?.machine && record.launcher) merge([record]);
+      if (record?.machine && (record.channel || record.launcher)) merge([record]);
     });
     return () => {
       dead = true;

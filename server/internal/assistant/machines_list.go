@@ -319,7 +319,7 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 			failed := make([]LauncherHealth, 0)
 			names := make([]string, 0)
 			for _, r := range recs {
-				if r.unusable() {
+				if r.failing() {
 					failed = append(failed, r)
 					if name := strings.TrimSpace(r.Launcher); name != "" && !slices.Contains(names, name) {
 						names = append(names, name)

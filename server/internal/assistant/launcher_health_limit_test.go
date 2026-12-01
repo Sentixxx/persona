@@ -20,9 +20,11 @@ func sessionLimitLine(in time.Duration) (string, time.Time) {
 
 // editHealth changes launcher's record on machine in place, as time passing would.
 func editHealth(s *Service, machine, launcher string, edit func(*LauncherHealth)) {
+	target := s.resolveHealthTarget(context.Background(), machine, launcher)
 	s.health.mu.Lock()
 	defer s.health.mu.Unlock()
-	edit(s.health.recs[healthKey(machine, launcher)])
+	r, _ := s.health.recordFor(machine, launcher, target)
+	edit(r)
 }
 
 func checkedCount(f *fakeHub, key string) int {

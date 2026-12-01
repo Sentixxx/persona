@@ -112,13 +112,20 @@ func ownLauncher(list []proto.Launcher, agent string) bool {
 // codexLoginStatus runs `codex login status` in the login shell: exit 0 is a login (ChatGPT or API key), another
 // exit says none; no codex there is none either.
 func codexLoginStatus(ctx context.Context, st proto.OwnServiceState) proto.OwnServiceState {
+	out, _ := codexLoginStatusDetail(ctx, st)
+	return out
+}
+
+// codexLoginStatusDetail is codexLoginStatus that also reports whether the codex binary itself was absent (exit 3),
+// so launcher checks distinguish "codex installed, not logged in" from "codex not installed".
+func codexLoginStatusDetail(ctx context.Context, st proto.OwnServiceState) (out proto.OwnServiceState, missing bool) {
 	cctx, cancel := context.WithTimeout(ctx, codexLoginTimeout)
 	defer cancel()
 	cmd := loginShell(cctx, "command -v codex >/dev/null 2>&1 || exit 3; codex login status </dev/null")
 	killGroupOnCancel(cmd)
 	err := cmd.Run()
 	if cctx.Err() != nil {
-		return st // timed out: not known
+		return st, false // timed out: not known
 	}
 	var ee *exec.ExitError
 	switch {
@@ -126,6 +133,7 @@ func codexLoginStatus(ctx context.Context, st proto.OwnServiceState) proto.OwnSe
 		st.Known, st.Own, st.Via = true, true, "login"
 	case errors.As(err, &ee):
 		st.Known = true // not signed in, or no codex
+		missing = ee.ExitCode() == 3
 	}
-	return st
+	return st, missing
 }
