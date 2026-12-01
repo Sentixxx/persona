@@ -15,7 +15,7 @@
     "prebuild": "npm run check:privacy && npm run pake:build",
     "build": "tsc -b && vite build && vite build --config vite.public.config.ts",
     "prebuild:development": "npm run check:privacy && npm run pake:build",
-    "build:development": "tsc -b && vite build --mode development-update && vite build --config vite.public.config.ts",
+    "build:development": "export NODE_OPTIONS=\"${NODE_OPTIONS:- --max-old-space-size=4096}\" && tsc -b && vite build --mode development-update && vite build --config vite.public.config.ts",
     "build:core-only": "PERSONA_WEB_MODULES=none vite build --outDir node_modules/.cache/persona-core-only --emptyOutDir",
     "test:core-only": "PERSONA_WEB_MODULES=none node scripts/process-group.mjs -- node scripts/run-tests.mjs",
     "test:e2e": "playwright test",
@@ -84,6 +84,7 @@
     "katex": "$katex",
     "eslint": { "minimatch": "11.0.1" },
     "@eslint/config-array": { "minimatch": "11.0.1" },
-    "@typescript-eslint/typescript-estree": { "minimatch": "11.0.1" }
+    "@typescript-eslint/typescript-estree": { "minimatch": "11.0.1" },
+    "rollup": "4.67.5"
   }
 }
