@@ -6,14 +6,15 @@ import { integrationHref, integrationScope } from "./integrations-route";
 import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { executionCatalog, type ExecutionCatalog } from "../../lib/execution";
 import {
-  EXECUTION_POOL_SLOTS,
   executionPools,
   formatReadablePurposeBinding,
   isPoolCompatibleWithPurpose,
   matchPoolViewForPurpose,
   poolCandidatesOf,
+  PRIMARY_POOL_SLOTS,
   requiredPoolKindForPurpose,
   resolvePoolBindingForPurpose,
+  SUPERVISE_POOL_SLOT,
   type ExecutionPoolSlotSpec,
   type ExecutionPoolView,
 } from "../../lib/execution-pools";
@@ -50,7 +51,7 @@ const WorkspaceNaming = lazyPage(() => import("../../ui/WorkspaceNaming").then((
 
 // ── Execution Pool Bindings (strict node vs pure-API kind enforcement) ────
 
-function AssistantModelPoolBindings({ manager }: { manager?: string }) {
+function useAssistantPoolBindingData(manager?: string) {
   const [config, setConfig] = useState<ModelConfigurationBody | null>(null);
   const [pools, setPools] = useState<ExecutionPoolView[]>([]);
   const [execCatalog, setExecCatalog] = useState<ExecutionCatalog | null>(null);
@@ -136,11 +137,77 @@ function AssistantModelPoolBindings({ manager }: { manager?: string }) {
     }
   };
 
+  return { pools, providers, execCatalog, loading, savingKey, findTargetPurposes, handleBind };
+}
+
+function PoolBindingRow({
+  slot,
+  binding,
+}: {
+  slot: ExecutionPoolSlotSpec;
+  binding: ReturnType<typeof useAssistantPoolBindingData>;
+}) {
+  const purpose = binding.findTargetPurposes(slot)[0];
+  const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
+  const matchedPool = matchPoolViewForPurpose(purpose, binding.pools, binding.providers, binding.execCatalog);
+  const allowedPools = binding.pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
+  const currentValue = matchedPool ? `pool:${matchedPool.id}` : "";
+  const summary = formatReadablePurposeBinding(purpose, matchedPool, binding.providers);
+  const emptyOption = slot.inheritLabel
+    ? matchedPool
+      ? `重置为${slot.inheritLabel}`
+      : `${slot.inheritLabel}（${summary}）`
+    : matchedPool
+      ? "重置为跟随默认"
+      : `跟随默认（${summary}）`;
+
+  return (
+    <Row
+      label={
+        <span className="inline-flex items-center gap-1.5">
+          <span>{slot.label}</span>
+          <Pill tone={needKind === "api" ? "accent" : undefined}>
+            {needKind === "api" ? "仅限纯 API 池" : "节点池"}
+          </Pill>
+        </span>
+      }
+      hint={`${slot.hint} · 当前：${summary}`}
+      wrapHint
+      stackOnNarrow
+    >
+      {needKind === "api" && allowedPools.length === 0 ? (
+        <Button size="sm" tone="secondary" icon="plus" onClick={() => navigate("/pools?create=api")}>
+          新建纯 API 池
+        </Button>
+      ) : (
+        <select
+          aria-label={slot.label}
+          value={currentValue}
+          disabled={binding.savingKey === slot.key || !purpose}
+          onChange={(e) => void binding.handleBind(slot, e.target.value)}
+          className="w-full min-w-0 max-w-[240px] rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
+        >
+          <option value="">{emptyOption}</option>
+          {allowedPools.map((p) => {
+            const specModel = poolCandidatesOf(p)[0]?.spec?.model;
+            return (
+              <option key={p.id} value={`pool:${p.id}`}>
+                {p.name || p.id}{specModel ? ` · ${specModel}` : ""}
+              </option>
+            );
+          })}
+        </select>
+      )}
+    </Row>
+  );
+}
+
+function AssistantModelPoolBindings({ binding }: { binding: ReturnType<typeof useAssistantPoolBindingData> }) {
   return (
     <Group
       anchor="assistant-model-pools"
-      title="模型与算力池"
-      footer="有状态会话（主对话、督办、Agent）限定绑定节点算力池；无状态分拣与翻译限定绑定纯 API 池。"
+      title="核心算力池"
+      footer="主对话与默认 Agent 限定绑定节点算力池；分拣与轻任务限定绑定纯 API 池。后台督办算力池位于下方「督办与任务」章节。"
       right={
         <div className="flex items-center gap-1">
           <Button tone="quiet" size="sm" onClick={() => navigate("/pools")}>管理算力池</Button>
@@ -148,62 +215,10 @@ function AssistantModelPoolBindings({ manager }: { manager?: string }) {
         </div>
       }
     >
-      {loading ? (
+      {binding.loading ? (
         <div className="px-4 py-4"><Loading /></div>
       ) : (
-        EXECUTION_POOL_SLOTS.map((slot) => {
-          const purpose = findTargetPurposes(slot)[0];
-          const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
-          const matchedPool = matchPoolViewForPurpose(purpose, pools, providers, execCatalog);
-          const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
-          const currentValue = matchedPool ? `pool:${matchedPool.id}` : "";
-          const summary = formatReadablePurposeBinding(purpose, matchedPool, providers);
-          return (
-            <Row
-              key={slot.key}
-              label={
-                <span className="inline-flex items-center gap-1.5">
-                  <span>{slot.label}</span>
-                  <Pill tone={needKind === "api" ? "accent" : undefined}>
-                    {needKind === "api" ? "仅限纯 API 池" : "节点池"}
-                  </Pill>
-                </span>
-              }
-              hint={`${slot.hint} · 当前：${summary}`}
-              wrapHint
-              stackOnNarrow
-            >
-              {needKind === "api" && allowedPools.length === 0 ? (
-                <Button
-                  size="sm"
-                  tone="secondary"
-                  icon="plus"
-                  onClick={() => navigate("/pools?create=api")}
-                >
-                  新建纯 API 池
-                </Button>
-              ) : (
-                <select
-                  aria-label={slot.label}
-                  value={currentValue}
-                  disabled={savingKey === slot.key || !purpose}
-                  onChange={(e) => void handleBind(slot, e.target.value)}
-                  className="w-full min-w-0 max-w-[240px] rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
-                >
-                  <option value="">{matchedPool ? "重置为跟随默认" : `跟随默认（${summary}）`}</option>
-                  {allowedPools.map((p) => {
-                    const specModel = poolCandidatesOf(p)[0]?.spec?.model;
-                    return (
-                      <option key={p.id} value={`pool:${p.id}`}>
-                        {p.name || p.id}{specModel ? ` · ${specModel}` : ""}
-                      </option>
-                    );
-                  })}
-                </select>
-              )}
-            </Row>
-          );
-        })
+        PRIMARY_POOL_SLOTS.map((slot) => <PoolBindingRow key={slot.key} slot={slot} binding={binding} />)
       )}
     </Group>
   );
@@ -308,6 +323,7 @@ export function AssistantSettings({ bare, manager }: { /** Without its header (t
 }
 
 function AssistantSettingsForManager({ manager, owner, bare }: { manager: string; owner: string; bare?: boolean }) {
+  const poolBinding = useAssistantPoolBindingData(manager);
   const [outboundRevision, setOutboundRevision] = useState(0);
   const outboundChanged = useCallback(() => setOutboundRevision((n) => n + 1), []);
   const [notesSaves] = useState(() => aboutMeSaves(manager, owner));
@@ -654,7 +670,7 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
 
       {/* ── L1 · 核心：模型与算力池 ────────────────────────────────────── */}
       <SettingsChapter id="models-pools" title="模型与算力池">
-        <AssistantModelPoolBindings manager={manager} />
+        <AssistantModelPoolBindings binding={poolBinding} />
       </SettingsChapter>
 
       {/* ── L1 · 核心：人格、记忆与技能 ────────────────────────────────── */}
@@ -719,6 +735,9 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
             <Row label={t("settings-assistantsettings.main_supervises")} hint={t("settings-assistantsettings.main_supervises_hint")} wrapHint>
               <Switch on={info.main_supervises_own_tasks} onChange={(v) => void setAgents({ main_supervises_own_tasks: v })} disabled={agentsBusy} label={t("settings-assistantsettings.main_supervises")} />
             </Row>
+          )}
+          {!info?.main_supervises_own_tasks && !poolBinding.loading && (
+            <PoolBindingRow slot={SUPERVISE_POOL_SLOT} binding={poolBinding} />
           )}
           {typeof info?.delivery_gate === "string" && (
             <Row label={t("settings-assistantsettings.delivery_gate")} hint={t("settings-assistantsettings.delivery_gate_hint")} wrapHint stackOnNarrow anchor="delivery-gate">

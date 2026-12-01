@@ -241,21 +241,37 @@ export const deleteEntityLink = (id: string) =>
 // ── Purpose ↔ Pool Kind Compatibility & Binding Helpers ──────────────────
 
 export interface ExecutionPoolSlotSpec {
-  key: "chat" | "supervise" | "agent" | "triage" | "translate";
+  key: "chat" | "agent" | "triage" | "supervise";
   label: string;
   hint: string;
   purposeIds: readonly string[];
   requiredKind: ExecutionPoolKind;
   /** When true, saving this slot updates every existing compatible purpose in `purposeIds`. */
   syncAll?: boolean;
+  /** Default inheritance label when unset (e.g. supervise inherits Main Chat). */
+  inheritLabel?: string;
 }
 
-export const EXECUTION_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
+/** Core 3 default capability bindings shown in compact top bars and L1 assistant settings. */
+export const PRIMARY_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
   { key: "chat", label: "主对话", hint: "与助理日常对话及主会话执行", purposeIds: ["assistant.main", "assistant"], requiredKind: "node" },
-  { key: "supervise", label: "后台督办", hint: "后台巡检任务进度与交付验收", purposeIds: ["assistant.supervise"], requiredKind: "node" },
   { key: "agent", label: "默认 Agent", hint: "派发编码或研发 Agent 时的默认执行池", purposeIds: ["agent.new"], requiredKind: "node" },
-  { key: "triage", label: "分拣与委托", hint: "收件箱分类、会话分拣与轻决策（无状态）", purposeIds: ["inbox.triage", "agent.delegate"], requiredKind: "api", syncAll: true },
-  { key: "translate", label: "翻译", hint: "消息与内容翻译（无状态）", purposeIds: ["translate"], requiredKind: "api" },
+  { key: "triage", label: "分拣与轻任务", hint: "收件箱分类、会话分拣与轻决策（无状态）", purposeIds: ["inbox.triage", "agent.delegate"], requiredKind: "api", syncAll: true },
+];
+
+/** Secondary slot placed alongside Supervision settings (and under "More" in Pools studio). */
+export const SUPERVISE_POOL_SLOT: ExecutionPoolSlotSpec = {
+  key: "supervise",
+  label: "后台督办",
+  hint: "独立后台督办巡检所用算力池，未指定时默认跟随主对话",
+  purposeIds: ["assistant.supervise"],
+  requiredKind: "node",
+  inheritLabel: "跟随主对话",
+};
+
+export const EXECUTION_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
+  ...PRIMARY_POOL_SLOTS,
+  SUPERVISE_POOL_SLOT,
 ];
 
 export interface SlotBindingTarget {

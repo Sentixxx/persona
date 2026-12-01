@@ -4,14 +4,15 @@ import { isRevisionConflict, type ChannelConfig, type ExecutionCatalog } from ".
 import {
   deleteExecutionPool,
   eligibleProvidersForPurpose,
-  EXECUTION_POOL_SLOTS,
   formatReadablePurposeBinding,
   isPoolCompatibleWithPurpose,
   matchPoolViewForPurpose,
+  PRIMARY_POOL_SLOTS,
   requiredPoolKindForPurpose,
   resolveExecutionPool,
   rollbackExecutionPools,
   saveExecutionPool,
+  SUPERVISE_POOL_SLOT,
   type ExecutionPoolCatalogView,
   type ExecutionPoolResolveResult,
   type ExecutionPoolSlotSpec,
@@ -96,6 +97,7 @@ export function PoolsStudioView({
   const [slotBusy, setSlotBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showMoreSlots, setShowMoreSlots] = useState(false);
   const [resolveBusy, setResolveBusy] = useState(false);
   const [resolveResult, setResolveResult] = useState<ExecutionPoolResolveResult | null>(null);
   const [liveGatewayModels, setLiveGatewayModels] = useState<Record<string, string[]>>({});
@@ -406,71 +408,100 @@ export function PoolsStudioView({
     { id: "api", label: "纯 API" },
   ];
 
+  const renderSlotControl = (slot: ExecutionPoolSlotSpec) => {
+    const purpose = findPrimaryPurpose(slot);
+    const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
+    const matchedPool = matchPoolViewForPurpose(purpose, pools, providers, execCatalog);
+    const currentVal = matchPoolForPurpose(purpose, pools, providers, execCatalog);
+    const currentSummary = formatReadablePurposeBinding(purpose, matchedPool, providers);
+    const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
+    const allowedProviders = eligibleProvidersForPurpose(purpose, providers, slot.requiredKind);
+    const emptyText = slot.inheritLabel ?? (allowedPools.length === 0 && needKind === "api" ? "暂无纯 API 池" : "跟随默认");
+
+    return (
+      <div key={slot.key} className="flex items-center gap-1.5 text-[12px]">
+        <span className="shrink-0 text-ink-3">{slot.label}</span>
+        {needKind === "api" && (
+          <span className="shrink-0 rounded bg-accent-tint px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">
+            纯 API
+          </span>
+        )}
+        {needKind === "api" && allowedPools.length === 0 && allowedProviders.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => startNewPool({ kind: "api", source: "gateway" })}
+            className="h-7 rounded-control border border-dashed border-[var(--accent)] px-2 text-[11.5px] font-medium text-accent-ink hover:bg-accent-tint/50"
+          >
+            + 新建纯 API 池
+          </button>
+        ) : (
+          <select
+            aria-label={slot.label}
+            className={cx(selectCls, "h-7 max-w-[176px] text-[12px]")}
+            value={currentVal}
+            disabled={slotBusy === slot.key || !purpose}
+            onChange={(e) => void handleSlotChange(slot, e.target.value)}
+            title={`${slot.hint} · 当前生效：${currentSummary}`}
+          >
+            <option value="">{emptyText}</option>
+            {allowedPools.length > 0 && (
+              <optgroup label={needKind === "api" ? "纯 API 池" : "节点算力池"}>
+                {allowedPools.map((p) => (
+                  <option key={p.id} value={`pool:${p.id}`}>
+                    {p.name || p.id}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {allowedProviders.length > 0 && (
+              <optgroup label={needKind === "api" ? "直连 API 通道" : "直连提供商 / CLI"}>
+                {allowedProviders.map((pr) => (
+                  <option key={pr.id} value={`provider:${pr.id}`}>
+                    {pr.name || pr.id}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        )}
+        {needKind === "api" && allowedPools.length === 0 && allowedProviders.length > 0 && (
+          <button
+            type="button"
+            onClick={() => startNewPool({ kind: "api", source: "gateway" })}
+            className="shrink-0 text-[11px] text-accent-ink hover:underline"
+            title="新建一个可复用的纯 API 算力池"
+          >
+            + 建池
+          </button>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Top Default Model Bindings Bar (strictly enforces node vs pure-API pool kinds) */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-hairline bg-surface/60 px-5 py-2.5">
-        {EXECUTION_POOL_SLOTS.map((slot) => {
-          const purpose = findPrimaryPurpose(slot);
-          const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
-          const matchedPool = matchPoolViewForPurpose(purpose, pools, providers, execCatalog);
-          const currentVal = matchPoolForPurpose(purpose, pools, providers, execCatalog);
-          const currentSummary = formatReadablePurposeBinding(purpose, matchedPool, providers);
-          const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
-          const allowedProviders = eligibleProvidersForPurpose(purpose, providers, slot.requiredKind);
-          return (
-            <div key={slot.key} className="flex items-center gap-2 text-[12.5px]">
-              <span className="text-ink-3">{slot.label}</span>
-              <span
-                className={cx(
-                  "rounded px-1.5 py-0.5 text-[10.5px] font-medium",
-                  needKind === "api" ? "bg-accent-tint text-accent-ink" : "bg-inset text-ink-3",
-                )}
-              >
-                {needKind === "api" ? "纯 API" : "节点池"}
-              </span>
-              <select
-                aria-label={slot.label}
-                className={selectCls}
-                value={currentVal}
-                disabled={slotBusy === slot.key || !purpose}
-                onChange={(e) => void handleSlotChange(slot, e.target.value)}
-                title={`${slot.hint} · 当前生效：${currentSummary}`}
-              >
-                <option value="">
-                  {allowedPools.length === 0 && needKind === "api" ? "未指定（暂无纯 API 池）" : "未指定（跟随默认）"}
-                </option>
-                {allowedPools.length > 0 && (
-                  <optgroup label={needKind === "api" ? "纯 API 池" : "节点算力池"}>
-                    {allowedPools.map((p) => (
-                      <option key={p.id} value={`pool:${p.id}`}>
-                        {p.name || p.id}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-                {allowedProviders.length > 0 && (
-                  <optgroup label={needKind === "api" ? "直接绑定 API 通道" : "直接绑定提供商 / 本机 CLI"}>
-                    {allowedProviders.map((pr) => (
-                      <option key={pr.id} value={`provider:${pr.id}`}>
-                        {pr.name || pr.id}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-              {needKind === "api" && allowedPools.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => startNewPool({ kind: "api", source: "gateway" })}
-                  className="text-[11.5px] text-accent-ink hover:underline"
-                >
-                  + 建 API 池
-                </button>
-              )}
-            </div>
-          );
-        })}
+      {/* Compact single-row default bindings bar (3 core slots + on-demand secondary overrides) */}
+      <div className="border-b border-hairline bg-surface/60 px-5 py-2">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <span className="text-[11.5px] font-medium text-ink-3">默认绑定</span>
+          {PRIMARY_POOL_SLOTS.map(renderSlotControl)}
+          <button
+            type="button"
+            onClick={() => setShowMoreSlots((v) => !v)}
+            className="ml-auto inline-flex items-center gap-1 rounded-control px-2 py-1 text-[11.5px] text-ink-3 hover:bg-hover hover:text-ink"
+          >
+            <span>专项覆写</span>
+            <Icon name="chevronRight" size={11} className={cx("transition-transform", showMoreSlots && "rotate-90")} />
+          </button>
+        </div>
+        {showMoreSlots && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hairline/70 pt-2">
+            {renderSlotControl(SUPERVISE_POOL_SLOT)}
+            <span className="text-[11px] text-ink-3">
+              其余专项设置（如后台督办开关、会话分拣策略）可在「设置 › 助手资料」对应章节中按需调整。
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Master-Detail Split Body */}
