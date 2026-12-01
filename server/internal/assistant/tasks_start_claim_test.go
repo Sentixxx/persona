@@ -34,13 +34,15 @@ func waitingTodoIDPlan(t *testing.T, s *Service, id string) string {
 }
 
 // holdLaunchers makes every launchers.list wait until release (or the test's end), so a start that fits its launcher
-// (work) stays on its way meanwhile.
-func holdLaunchers(t *testing.T, f *fakeHub) (release func()) {
+// (work) stays on its way meanwhile. It also drops the lists the manager keeps for a minute (launcher_list_cache.go,
+// #13939): the failed start's list would otherwise answer the next start, which then never waits on the gate.
+func holdLaunchers(t *testing.T, s *Service, f *fakeHub) (release func()) {
 	t.Helper()
 	gate := make(chan struct{})
 	f.mu.Lock()
 	f.launcherGate = gate
 	f.mu.Unlock()
+	s.models.launcherLists.invalidate("")
 	var once sync.Once
 	release = func() { once.Do(func() { close(gate) }) }
 	t.Cleanup(release)
@@ -77,7 +79,7 @@ func TestTodoIDPlanWhileARetryIsStarting(t *testing.T) {
 	s, f := launcherRetryHub(t)
 	todo, _ := failOnWork(t, s, f, errDiskFull)
 	plan := waitingTodoIDPlan(t, s, todo.ID)
-	release := holdLaunchers(t, f)
+	release := holdLaunchers(t, s, f)
 	if _, err := s.retryTask(context.Background(), todo.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +114,7 @@ func TestRetryWhileATodoIDPlanIsStarting(t *testing.T) {
 	s, f := launcherRetryHub(t)
 	todo, _ := failOnWork(t, s, f, errDiskFull)
 	plan := waitingTodoIDPlan(t, s, todo.ID)
-	release := holdLaunchers(t, f)
+	release := holdLaunchers(t, s, f)
 	if p := startPlanBounded(t, s, plan); p.Tasks[0].Error != "" {
 		t.Fatalf("the plan's task: %+v", p.Tasks[0])
 	}
