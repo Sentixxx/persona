@@ -98,26 +98,53 @@ export function pushText(row: CellRow, text: string, style: CellStyle, cells = t
   }
 }
 
-/** The extended color after 38 / 48 (`5;n` or `2;r;g;b`); how many parameters it used. */
+const clampByte = (v: number) => Math.max(0, Math.min(255, Math.trunc(v)));
+const rgbHex = (r: number, g: number, b: number) => `#${[r, g, b].map((v) => clampByte(v).toString(16).padStart(2, "0")).join("")}`;
+
+/** The extended color after 38 / 48 / 58 (`5;n` or `2;r;g;b`); how many parameters it used. */
 function extendedColor(p: number[], i: number): [TermColor | undefined, number] {
-  if (p[i + 1] === 5 && p[i + 2] !== undefined) return [Math.max(0, Math.min(255, p[i + 2])), 2];
-  if (p[i + 1] === 2 && p[i + 4] !== undefined) {
-    const hex = [p[i + 2], p[i + 3], p[i + 4]].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0")).join("");
-    return [`#${hex}`, 4];
+  if (p[i + 1] === 5 && Number.isFinite(p[i + 2])) return [clampByte(p[i + 2]), 2];
+  if (p[i + 1] === 2 && Number.isFinite(p[i + 2]) && Number.isFinite(p[i + 3]) && Number.isFinite(p[i + 4])) {
+    return [rgbHex(p[i + 2], p[i + 3], p[i + 4]), 4];
   }
   return [undefined, 0];
+}
+
+/** Colon-delimited extended color (`38:5:n`, `38:2:r:g:b`, or ITU-T T.416 `38:2:cs:r:g:b`). */
+function colonColor(subs: number[]): TermColor | undefined {
+  if (subs[1] === 5 && Number.isFinite(subs[2])) return clampByte(subs[2]);
+  if (subs[1] === 2) {
+    const at = subs.length >= 6 ? 3 : subs.length === 5 ? 2 : -1;
+    if (at > 0 && Number.isFinite(subs[at]) && Number.isFinite(subs[at + 1]) && Number.isFinite(subs[at + 2])) {
+      return rgbHex(subs[at], subs[at + 1], subs[at + 2]);
+    }
+  }
+  return undefined;
 }
 
 /** Applies one SGR sequence's parameters to a style. */
 export function applySGR(style: CellStyle, params: string): CellStyle {
   const s: CellStyle = { ...style };
-  // 38:2::r:g:b (colon form, with an empty color space) reads the same as 38;2;r;g;b
-  const p = (params === "" ? "0" : params)
-    .split(";")
-    .flatMap((part) => (part.includes(":") ? part.split(":").filter((x, j, all) => !(x === "" && j === 2 && all[1] === "2")) : [part]))
-    .map((x) => (x === "" ? 0 : Number(x)));
-  for (let i = 0; i < p.length; i++) {
-    const n = p[i];
+  const parts = (params === "" ? "0" : params).split(";");
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part.includes(":")) {
+      const raw = part.split(":");
+      const subs = raw.map((x) => (x === "" ? 0 : Number(x)));
+      const code = subs[0];
+      if (code === 4) {
+        if (raw[1] === "0") delete s.underline;
+        else s.underline = true;
+      } else if (code === 38 || code === 48) {
+        const c = colonColor(subs);
+        if (c !== undefined) {
+          if (code === 38) s.fg = c;
+          else s.bg = c;
+        }
+      }
+      continue;
+    }
+    const n = part === "" ? 0 : Number(part);
     if (n === 0) {
       for (const k of Object.keys(s)) delete (s as Record<string, unknown>)[k];
     } else if (n === 1) s.bold = true;
@@ -141,9 +168,10 @@ export function applySGR(style: CellStyle, params: string): CellStyle {
     else if (n === 49) delete s.bg;
     else if (n >= 90 && n <= 97) s.fg = n - 90 + 8;
     else if (n >= 100 && n <= 107) s.bg = n - 100 + 8;
-    else if (n === 38 || n === 48) {
-      const [c, used] = extendedColor(p, i);
-      if (c !== undefined) {
+    else if (n === 38 || n === 48 || n === 58) {
+      const rest = parts.slice(i, i + 5).map((x) => (x.includes(":") ? NaN : x === "" ? 0 : Number(x)));
+      const [c, used] = extendedColor(rest, 0);
+      if (c !== undefined && n !== 58) {
         if (n === 38) s.fg = c;
         else s.bg = c;
       }

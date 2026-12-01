@@ -44,9 +44,25 @@ describe("ANSI rows", () => {
     expect(applySGR({}, "38;5;208")).toEqual({ fg: 208 });
     expect(applySGR({}, "48;2;255;0;16")).toEqual({ bg: "#ff0010" });
     expect(applySGR({}, "38:2::1:2:3")).toEqual({ fg: "#010203" });
+    expect(applySGR({}, "38:2:0:255:128:64")).toEqual({ fg: "#ff8040" });
+    expect(applySGR({}, "48:2:16:32:48")).toEqual({ bg: "#102030" });
+    expect(applySGR({}, "38:5:196;48:5:21")).toEqual({ fg: 196, bg: 21 });
     expect(applySGR({}, "92;104")).toEqual({ fg: 10, bg: 12 });
     expect(applySGR({ fg: 1, bold: true, underline: true }, "22;24;39")).toEqual({});
     expect(applySGR({ fg: 1 }, "")).toEqual({});
+  });
+
+  it("handles colon underline modes and underline colors without leaking subparameters", () => {
+    expect(applySGR({ fg: 2, bold: true }, "4:3")).toEqual({ fg: 2, bold: true, underline: true });
+    expect(applySGR({ fg: 2, bold: true }, "4:2")).toEqual({ fg: 2, bold: true, underline: true });
+    expect(applySGR({ fg: 2, bold: true, underline: true }, "4:0")).toEqual({ fg: 2, bold: true });
+    expect(applySGR({ fg: 2, bold: true }, "58;5;0;4:3;58:2::0:31:42")).toEqual({ fg: 2, bold: true, underline: true });
+    expect(applySGR({ fg: 2 }, "58;2;0;31;42;59")).toEqual({ fg: 2 });
+    const [row] = parseAnsiRows("\x1b[1;32;4:3;58:5:196mwarn\x1b[4:0;59m ok");
+    expect(row.runs).toEqual([
+      { text: "warn", cells: 4, style: { bold: true, fg: 2, underline: true } },
+      { text: " ok", cells: 3, style: { bold: true, fg: 2 } },
+    ]);
   });
 
   it("drops other escapes and expands tabs", () => {
