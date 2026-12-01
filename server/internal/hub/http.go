@@ -612,6 +612,21 @@ func callErr(w http.ResponseWriter, err error) {
 	apierr.Call(w, err)
 }
 
+// statusClientClosedRequest is the de facto status (nginx's 499) for a request its client gave up on before the answer.
+const statusClientClosedRequest = 499
+
+// readCallErr is callErr for a read whose client may have gone: a page the app stopped waiting for (it scrolled
+// away, refreshed or was closed) was answered and logged as the hub's own 502 "context canceled", which counted as a
+// server failure in the request log and traffic minutes. Nobody reads the answer; the log says 499. The hub's own
+// deadline (the request context is still live) stays a 502.
+func readCallErr(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(r.Context().Err(), context.Canceled) {
+		w.WriteHeader(statusClientClosedRequest)
+		return
+	}
+	callErr(w, err)
+}
+
 // callNode relays a raw JSON result and keeps each caller's timeout and error mapping.
 func (h *Hub) callNode(w http.ResponseWriter, r *http.Request, m *Machine, method string, params any, timeout time.Duration, outdated string, args i18n.Args, handle ...func(error) bool) (json.RawMessage, bool) {
 	w = apierr.WithMachine(w, m.name())
@@ -712,7 +727,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if userInputs {
 		var index proto.UserInputIndex
 		if err := m.call(ctx, "session.items", params, &index); err != nil {
-			callErr(w, err)
+			readCallErr(w, r, err)
 			return
 		}
 		if index.Inputs == nil || index.Total != len(index.Inputs) {
@@ -741,7 +756,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 		itemSpan
 	}
 	if err := m.call(ctx, "session.items", params, &res); err != nil {
-		callErr(w, err)
+		readCallErr(w, r, err)
 		return
 	}
 	if strict && !res.StrictRead {
@@ -797,7 +812,7 @@ func (h *Hub) sessionItemFull(w http.ResponseWriter, r *http.Request, m *Machine
 		SourceTextBytes *int `json:"source_text_bytes,omitempty"`
 	}
 	if err := m.call(ctx, "session.item", params, &full); err != nil {
-		callErr(w, err)
+		readCallErr(w, r, err)
 		return
 	}
 	if strict && !full.StrictRead {

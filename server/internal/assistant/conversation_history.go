@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -23,6 +25,13 @@ const (
 	historyOfflineProbeInterval = 10 * time.Minute
 	historyPersistTimeout       = 15 * time.Second
 	historyUpgradeTimeout       = 10 * time.Second
+	// historySharedReadTimeout bounds a source page read shared by several readers: it outlives the reader that
+	// started it (the others still wait for it) but never the hub's own 30 s request deadline.
+	historySharedReadTimeout = 25 * time.Second
+	// historyStoreWait is how long a source read waits for its page to be stored before it answers anyway. A store is
+	// usually a few milliseconds and the reader then finds the page in the database as before; a slow one (full-text
+	// upgrades read one by one from a busy node) finishes behind the answer.
+	historyStoreWait = 300 * time.Millisecond
 )
 
 var errHistoryGenerationUnavailable = errors.New("runtime did not provide a history generation")
@@ -43,6 +52,12 @@ type conversationHistoryBook struct {
 	changes, checked map[searchKey]uint64
 	probed           map[searchKey]time.Time
 	retry            map[searchKey]historyRetry
+	// reads shares one source read among identical page requests in flight (historySharedRead); persisting is the
+	// conversations whose fetched page is being stored behind a reader's answer (historyRememberLater).
+	reads      singleflight.Group
+	persisting map[searchKey]bool
+	// remembered, when set (tests), is told each time a background store ends.
+	remembered func(searchKey, error)
 }
 
 func (s *Service) historyNow() time.Time {
@@ -284,8 +299,8 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 	if c, known := s.historySession(ctx, machine, p.SessionID); known {
 		sourceRevision = c.Rev
 	}
-	var source historyPage
-	if err := s.historySource(ctx, machine, DeviceSessionItems, params, &source); err != nil {
+	source, err := s.historySharedRead(ctx, machine, params)
+	if err != nil {
 		if ctx.Err() != nil {
 			return nil, true, ctx.Err()
 		}
@@ -302,8 +317,10 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 		}
 		return nil, true, err
 	}
-	if err := s.historyRemember(ctx, st, machine, p.SessionID, h, p, source, sourceRevision); err != nil && !errors.Is(err, errHistoryGenerationUnavailable) {
-		s.logf("assistant: persist history page: %v", err)
+	select {
+	case <-s.historyRememberLater(ctx, st, machine, p.SessionID, h, p, source, sourceRevision):
+	case <-time.After(historyStoreWait):
+	case <-ctx.Done():
 	}
 	if p.FoldWork && p.After == nil && p.Through == nil {
 		if p.Before == nil || *p.Before <= 0 {
@@ -317,6 +334,86 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 	}
 	out, err := json.Marshal(source)
 	return out, true, err
+}
+
+// historySharedRead reads a page from the source once for every identical request in flight. The web, the phone and
+// a second tab open on one active conversation ask for its newest page at the same moment; each used to read it from
+// the node separately. The read is detached from the reader that started it so the others can still use it, bounded by
+// historySharedReadTimeout, and every reader still gives up at its own deadline. A reader whose context routes the read
+// differently (a logical conversation's physical source) shares only with readers routed the same way.
+func (s *Service) historySharedRead(ctx context.Context, machine string, params map[string]any) (historyPage, error) {
+	var page historyPage
+	key, err := json.Marshal(struct {
+		Machine string         `json:"m"`
+		Logical bool           `json:"l,omitempty"`
+		Only    bool           `json:"o,omitempty"`
+		Params  map[string]any `json:"p"`
+	}{machine, ctx.Value(logicalSourceKey{}) != nil, ctx.Value(logicalHistoryOnlyKey{}) != nil, params})
+	if err != nil {
+		return page, s.historySource(ctx, machine, DeviceSessionItems, params, &page)
+	}
+	shared := s.history.reads.DoChan(string(key), func() (any, error) {
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historySharedReadTimeout)
+		defer cancel()
+		if runCtx := s.runCtx(); runCtx.Done() != nil {
+			stop := context.AfterFunc(runCtx, cancel)
+			defer stop()
+		}
+		var raw json.RawMessage
+		err := s.historySource(readCtx, machine, DeviceSessionItems, params, &raw)
+		return raw, err
+	})
+	select {
+	case <-ctx.Done():
+		return page, ctx.Err()
+	case r := <-shared:
+		if r.Err != nil {
+			return page, r.Err
+		}
+		// Every reader decodes its own copy: the answer is folded and stripped per request afterwards.
+		err := json.Unmarshal(r.Val.(json.RawMessage), &page)
+		return page, err
+	}
+}
+
+// historyRememberLater stores a page a reader fetched from the source in the background and returns a channel closed
+// when the store ends; the reader waits for it at most historyStoreWait. Storing can take most of
+// historyPersistTimeout (up to 16 full-text upgrades read one by one from the node, a check page, then the write), and
+// an active conversation's durable copy is behind on every read: an 80 MB transcript's newest page used to answer in
+// 10–30 s, past the hub's 30 s deadline. One store per conversation runs at a time; a page arriving while one runs is
+// left to the background sweep, which reads only what the database does not have.
+func (s *Service) historyRememberLater(ctx context.Context, st conversationHistoryStore, machine, sid string, previous *db.ConversationHistory, p historyParams, page historyPage, revision int64) <-chan struct{} {
+	ended := make(chan struct{})
+	k := searchKey{machine, sid}
+	s.history.mu.Lock()
+	if s.history.persisting[k] {
+		s.history.mu.Unlock()
+		s.historyWake()
+		close(ended)
+		return ended
+	}
+	if s.history.persisting == nil {
+		s.history.persisting = map[searchKey]bool{}
+	}
+	s.history.persisting[k] = true
+	done := s.history.remembered
+	s.history.mu.Unlock()
+	page.Items = slices.Clone(page.Items) // the reader folds and strips its copy while this one is stored
+	ctx = context.WithoutCancel(ctx)      // historyRemember bounds itself and stops with the service
+	go func() {
+		defer close(ended)
+		err := s.historyRemember(ctx, st, machine, sid, previous, p, page, revision)
+		if err != nil && !errors.Is(err, errHistoryGenerationUnavailable) {
+			s.logf("assistant: persist history page: %v", err)
+		}
+		s.history.mu.Lock()
+		delete(s.history.persisting, k)
+		s.history.mu.Unlock()
+		if done != nil {
+			done(k, err)
+		}
+	}()
+	return ended
 }
 
 func partialHistoryPage(raw json.RawMessage) json.RawMessage {

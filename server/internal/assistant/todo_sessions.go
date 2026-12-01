@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/host"
@@ -421,6 +422,19 @@ func (s *Service) creationLinkRun(id string) (*db.TodoRun, bool) {
 	return b.stages[id].CreationRun, true
 }
 
+// todoAgentTitle is a session's title as a to-do's agent snapshot keeps it: without the status mark a terminal
+// title starts with while the agent works or waits (Claude Code's turning quarter circle or braille dot, ✳). Nodes
+// strip it from the panes they list (stripSpinner in internal/node), but an older node or another engine may not:
+// compared as sent, every frame of the animation was a new title, so a working agent rewrote its todo_agents row
+// and pushed {"type":"todos"} on every session list, and every app read the whole list again each time.
+func todoAgentTitle(title string) string {
+	r := []rune(strings.TrimSpace(title))
+	if len(r) >= 2 && r[1] == ' ' && r[0] > unicode.MaxASCII && !unicode.IsLetter(r[0]) && !unicode.IsDigit(r[0]) {
+		return strings.TrimSpace(string(r[2:]))
+	}
+	return string(r)
+}
+
 // updateTodoAgentSnapshots keeps the title and start error of the agents that work for todos as their sessions now
 // say (written in the background, once per agent at a time).
 func (s *Service) updateTodoAgentSnapshots(ctx context.Context, machine string, list []proto.Session) {
@@ -439,11 +453,12 @@ func (s *Service) updateTodoAgentSnapshots(ctx context.Context, machine string, 
 		}
 		for _, a := range t.Agents {
 			if a.MachineID == machine && a.SessionID == c.SessionID && a.ReleasedAt == nil {
-				titleChanged := c.Title != "" && c.Title != a.Title
+				title := todoAgentTitle(c.Title)
+				titleChanged := title != "" && title != a.Title
 				if startError := startErrors.of(c); titleChanged || startError != a.StartError {
 					newTitle := a.Title
 					if titleChanged {
-						newTitle = c.Title
+						newTitle = title
 					}
 					s.todos.snapshotSyncing[key] = true
 					needUpdate = append(needUpdate, update{c.SessionID, newTitle, startError})

@@ -128,6 +128,9 @@ func (d *DB) PutConversationPage(ctx context.Context, p ConversationPage) error 
 			}
 		}
 		positions := map[int]int{}
+		// A row equal to the stored one is not written again: a sweep re-reading a page the database already holds
+		// (some runtimes answer every probe with their last items) otherwise rewrote each row, a dead tuple and WAL
+		// every time, about a hundred rows a second on a hub with a few such conversations open.
 		for _, row := range bounded {
 			raw, err := json.Marshal(row.Item)
 			if err != nil {
@@ -136,7 +139,9 @@ func (d *DB) PutConversationPage(ctx context.Context, p ConversationPage) error 
 			b.Queue(`INSERT INTO conversation_items(machine_id,session_id,item_id,seq,payload,complete,source_bytes,position)
 				VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(machine_id,session_id,item_id) DO UPDATE
 				SET seq=EXCLUDED.seq,payload=EXCLUDED.payload,complete=EXCLUDED.complete,source_bytes=EXCLUDED.source_bytes,position=EXCLUDED.position
-				WHERE NOT conversation_items.complete OR EXCLUDED.complete`,
+				WHERE (NOT conversation_items.complete OR EXCLUDED.complete)
+				AND (conversation_items.seq,conversation_items.payload,conversation_items.complete,conversation_items.source_bytes,conversation_items.position)
+					IS DISTINCT FROM (EXCLUDED.seq,EXCLUDED.payload,EXCLUDED.complete,EXCLUDED.source_bytes,EXCLUDED.position)`,
 				p.MachineID, p.SessionID, row.Item.ID, row.Item.Seq, raw, row.Complete, row.SourceBytes, positions[row.Item.Seq])
 			positions[row.Item.Seq]++
 		}
@@ -147,8 +152,10 @@ func (d *DB) PutConversationPage(ctx context.Context, p ConversationPage) error 
 		if err != nil {
 			return err
 		}
+		// Likewise the checkpoint: a page that proves nothing new leaves the row (and its updated_at) as it is.
 		_, err = tx.Exec(ctx, `UPDATE conversation_histories SET history=$3,revision=$4,coverage=$5,tail_seq=$6,updated_at=now()
-			WHERE machine_id=$1 AND session_id=$2`, p.MachineID, p.SessionID, p.History, p.Revision, raw, tail)
+			WHERE machine_id=$1 AND session_id=$2
+			AND (history,revision,coverage,tail_seq) IS DISTINCT FROM ($3::text,$4::bigint,$5::jsonb,$6::integer)`, p.MachineID, p.SessionID, p.History, p.Revision, raw, tail)
 		return err
 	})
 }

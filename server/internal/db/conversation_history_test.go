@@ -289,3 +289,68 @@ func TestConversationItemMeta(t *testing.T) {
 		t.Fatalf("expected empty result for stale history, got %+v err=%v", stale, err)
 	}
 }
+
+// A page the database already holds is not written again: its rows and checkpoint keep their tuple (no dead tuple,
+// no WAL), while a changed row and a new end are still stored.
+func TestConversationPageReplayLeavesUnchangedRowsAlone(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := context.Background()
+	p := ConversationPage{MachineID: "box", SessionID: "chat", History: "h1", Revision: 10, ThroughSeq: 3, Tail: true,
+		Items: []proto.Item{historyItem("a", 1, "one"), historyItem("b", 2, "two"), historyItem("c", 3, "three")}}
+	if err := d.PutConversationPage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	versions := func() (map[string]string, string) {
+		t.Helper()
+		rows, err := d.pool.Query(ctx, `SELECT item_id, xmin::text FROM conversation_items WHERE machine_id='box' AND session_id='chat'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]string{}
+		for rows.Next() {
+			var id, x string
+			if err := rows.Scan(&id, &x); err != nil {
+				t.Fatal(err)
+			}
+			out[id] = x
+		}
+		var checkpoint string
+		if err := d.pool.QueryRow(ctx, `SELECT xmin::text FROM conversation_histories WHERE machine_id='box' AND session_id='chat'`).Scan(&checkpoint); err != nil {
+			t.Fatal(err)
+		}
+		return out, checkpoint
+	}
+	rowsBefore, checkpointBefore := versions()
+	p.ExpectedHistory = "h1"
+	if err := d.PutConversationPage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	rowsAfter, checkpointAfter := versions()
+	if checkpointAfter != checkpointBefore {
+		t.Fatal("replaying the same page rewrote the checkpoint")
+	}
+	for id, x := range rowsBefore {
+		if rowsAfter[id] != x {
+			t.Fatalf("replaying the same page rewrote row %s", id)
+		}
+	}
+
+	p.Revision, p.ThroughSeq = 11, 4
+	p.Items = []proto.Item{historyItem("c", 3, "three, edited"), historyItem("d", 4, "four")}
+	if err := d.PutConversationPage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	rowsAfter, checkpointAfter = versions()
+	if checkpointAfter == checkpointBefore || rowsAfter["c"] == rowsBefore["c"] || rowsAfter["d"] == "" || rowsAfter["a"] != rowsBefore["a"] {
+		t.Fatalf("changed page: rows %v -> %v, checkpoint %s -> %s", rowsBefore, rowsAfter, checkpointBefore, checkpointAfter)
+	}
+	h, err := d.ConversationHistory(ctx, "box", "chat")
+	if err != nil || h.Revision != 11 || h.TailSeq == nil || *h.TailSeq != 4 {
+		t.Fatalf("checkpoint: %+v %v", h, err)
+	}
+	row, err := d.ConversationItem(ctx, "box", "chat", "h1", "c")
+	if err != nil || row == nil || row.Item.Text != "three, edited" {
+		t.Fatalf("edited row: %+v %v", row, err)
+	}
+}

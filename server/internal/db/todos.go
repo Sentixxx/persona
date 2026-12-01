@@ -1434,12 +1434,14 @@ func (d *DB) UnlinkTodoAgent(ctx context.Context, todoID, machineID, sessionID s
 	})
 }
 
-// UpdateTodoAgentSnapshot updates the title and start_error snapshot of an active agent link.
+// UpdateTodoAgentSnapshot updates the title and start_error snapshot of an active agent link. A link already holding
+// them is not rewritten (no dead tuple, no WAL).
 func (d *DB) UpdateTodoAgentSnapshot(ctx context.Context, machineID, sessionID, title, startError string) error {
 	_, err := d.pool.Exec(ctx, `UPDATE todo_agents SET
 		title = CASE WHEN $3 != '' THEN $3 ELSE title END,
 		start_error = $4
-		WHERE machine_id = $1 AND session_id = $2 AND released_at IS NULL`,
+		WHERE machine_id = $1 AND session_id = $2 AND released_at IS NULL
+		AND (title, start_error) IS DISTINCT FROM (CASE WHEN $3 != '' THEN $3 ELSE title END, $4)`,
 		machineID, sessionID, title, startError)
 	return err
 }

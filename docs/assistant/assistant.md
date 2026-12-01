@@ -3094,6 +3094,15 @@ Handoffs require both covered history and a verified summary checkpoint before b
 exports and user-input position projections still use the runtime. A stale source revision is checked before old
 coverage is reused. Database failures retain the runtime read path.
 
+A conversation being written is always a revision behind in the database, so its reads go to the source. Such a read
+waits at most 300 ms (`historyStoreWait`) for its page to be stored; a slower store (which may read cut items whole
+from the node, one by one) finishes after the answer, one store per conversation at a time, and a page arriving while
+one runs is left to the sweep (#19306: an 80 MB transcript's newest page used to wait 10–30 s for its own store, past
+the hub's 30 s deadline).
+Identical page requests in flight share one source read (`historySharedRead`), bounded and detached from the reader
+that started it; each reader still stops at its own deadline. A page or checkpoint equal to the stored one is not
+written again. A page read whose client went away is logged by the hub as 499, not as its own 502.
+
 Each stored item has a 64 KiB serialized JSON limit enforced in the application and database. Raw JSON bytes retain
 tool parameters and output, including escaped NUL. Larger tools/attachments or nested metadata keep bounded
 previews, provenance and a source item reference marked incomplete. Lazy attachments and runtime-truncated text

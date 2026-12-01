@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +34,34 @@ func TestCallErrRefusedSend(t *testing.T) {
 	callErr(w, errors.New("plain"))
 	if w.Code != http.StatusBadGateway {
 		t.Fatal(w.Code)
+	}
+}
+
+// A page read whose client went away is the client's 499, not the hub's 502 (#19306); a read the hub itself gave up on
+// (its own deadline, the client still waiting) and a plain node failure stay 502.
+func TestReadCallErrClientGone(t *testing.T) {
+	canceled := &rpc.Error{Code: "internal", Message: "context canceled"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	readCallErr(w, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m/s/items", nil).WithContext(ctx), canceled)
+	if w.Code != statusClientClosedRequest || w.Body.Len() != 0 {
+		t.Fatalf("client gone: %d %q", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	readCallErr(w, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m/s/items", nil), context.DeadlineExceeded)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("hub deadline with the client waiting: %d", w.Code)
+	}
+
+	expired, stop := context.WithTimeout(context.Background(), 0)
+	defer stop()
+	<-expired.Done()
+	w = httptest.NewRecorder()
+	readCallErr(w, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m/s/items", nil).WithContext(expired), canceled)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("expired request context is not a client that left: %d", w.Code)
 	}
 }
 

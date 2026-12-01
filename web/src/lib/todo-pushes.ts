@@ -1,5 +1,9 @@
 // To-do pushes arrive in bursts. This loop loads on the first push, after the first screen: settle a short window,
 // check the cheap hub-wide revision when one is available, and read the complete list only when it changed.
+// While the list keeps changing (agents working on several to-dos), complete reads that pushes cause are at least
+// TODO_PUSH_MIN_GAP apart: a hub pushing about once a second had one tab read the whole list (megabytes) 50–60
+// times a minute. The first change after a quiet spell still reads after the short settle; the page's own changes
+// never wait (store.ts refreshTodos).
 import type { api } from "./api";
 
 type Hooks = [
@@ -10,7 +14,9 @@ type Hooks = [
 ];
 
 const TODO_PUSH_SETTLE = 200;
+const TODO_PUSH_MIN_GAP = 2000;
 let hooks: Hooks | undefined;
+let lastPushedRead = -Infinity; // when a push last started a complete read
 let pushedRead = false;
 let pushedAgain = false;
 let pushedHidden = false;
@@ -21,6 +27,7 @@ async function refreshPushedTodos(epoch: number) {
   const h = hooks!;
   const revision = h[0]();
   if (!revision) {
+    lastPushedRead = Date.now();
     await h[1]();
     return;
   }
@@ -40,6 +47,7 @@ async function refreshPushedTodos(epoch: number) {
     pushedHidden = true;
     return;
   }
+  lastPushedRead = Date.now();
   await h[1]();
 }
 
@@ -72,7 +80,7 @@ function run() {
       pushedHidden = false;
       run();
     });
-  }, TODO_PUSH_SETTLE);
+  }, Math.max(TODO_PUSH_SETTLE, lastPushedRead + TODO_PUSH_MIN_GAP - Date.now()));
 }
 
 export function push(h: Hooks) {
@@ -88,6 +96,7 @@ export function reset() {
   pushedRead = false;
   pushedAgain = false;
   pushedHidden = false;
+  lastPushedRead = -Infinity;
 }
 
 if (typeof document !== "undefined") {
