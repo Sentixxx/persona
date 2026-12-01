@@ -14,7 +14,6 @@ import { navigate } from "../../lib/router";
 import type { Launcher, Machine } from "../../lib/types";
 import { Button, cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { settingsHref } from "../settings/nav";
 import { DiagnosisLoading, SheetPart } from "./AlertParts";
 
 /** What kind of failure a record is, in a line (lib/launcher-health.ts's words where they fit). */
@@ -114,7 +113,7 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
         ))}
         <p className="mt-2 text-submeta text-ink-3">{t("machines-alerts.launcher_switch_note")}</p>
         <div className="mt-1.5">
-          <Button size="sm" tone="quiet" icon="sliders" onClick={() => navigate(settingsHref("models", null, false, null, "providers"))}>
+          <Button size="sm" tone="quiet" icon="sliders" onClick={() => navigate("/providers")}>
             {t("machines-alerts.launcher_settings")}
           </Button>
         </div>

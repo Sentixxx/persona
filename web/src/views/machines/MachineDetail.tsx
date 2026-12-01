@@ -11,7 +11,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentPro
 import { api, ApiError, enc, errorText, isAbort } from "../../lib/api";
 import { ago, byAttention, stateOf } from "../../lib/format";
 import { openUsageMap } from "../../lib/usage-map-link";
-import { agentName, isTraeCli } from "../../lib/agent-kind";
+import { executionCatalog, type ExecutionCatalog } from "../../lib/execution";
+import { executionPools, executionTopology, type ExecutionPoolView, type ExecutionTopologyView } from "../../lib/execution-pools";
 import {
   agentsBySpace,
   bytesAxis,
@@ -50,11 +51,10 @@ import { useScrollMemory } from "../../lib/scroll-memory";
 import { href, navigate, onLinkClick, routeAt, useRoute, type Route } from "../../lib/router";
 import { getState, refresh, useStore } from "../../lib/store";
 import { useFullAgentSessions } from "../../lib/sessions";
-import type { Launcher, MachineLinkSwitch } from "../../lib/types";
+import type { MachineLinkSwitch } from "../../lib/types";
 import { Button, cx, EASE, IconButton, Loading, toast } from "../../ui/atoms";
 import { AgentRow } from "./AgentRow";
 import { Icon } from "../../ui/icons";
-import { ProviderName } from "../../ui/ProviderName";
 import { MetricChart, type ChartSeries } from "./MetricChart";
 import { HostedManagersList } from "./HostedManagersList";
 import { lazyOverlay } from "../LazyOverlay";
@@ -134,7 +134,20 @@ function RenameMachine({ m, onDone }: { m: DetailMachine; onDone: () => void }) 
   );
 }
 
-type MachineLauncher = Pick<Launcher, "name" | "display_name" | "model" | "agent" | "agent_type">;
+const CLI_RUNTIME_LABELS: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  agy: "Antigravity",
+  opencode: "OpenCode",
+  gemini: "Gemini CLI",
+  omp: "OMP",
+  cursor: "Cursor",
+  traex: "TRAE",
+};
+
+function runtimeDisplayName(rt: string): string {
+  return CLI_RUNTIME_LABELS[rt] || rt;
+}
 
 export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: {
   mid: string; subview?: MachineSubview; mode?: "reclaim"; onToggleSidebar: () => void;
@@ -158,8 +171,13 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
 
   const [data, setData] = useState<{ metrics: DetailMetrics; range: MetricRange; at: number } | null>(null);
   const [failure, setFailure] = useState("");
-  const [launchers, setLaunchers] = useState<MachineLauncher[] | null>(null);
-  const [launcherError, setLauncherError] = useState("");
+  const [execState, setExecState] = useState<{
+    catalog: ExecutionCatalog | null;
+    pools: ExecutionPoolView[];
+    topology: ExecutionTopologyView | null;
+    loaded: boolean;
+    error: string;
+  }>({ catalog: null, pools: [], topology: null, loaded: false, error: "" });
   const [reconnecting, setReconnecting] = useState(false);
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
@@ -201,20 +219,40 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
     };
   }, [mid, range, readMetrics]);
 
-  // Launchers: an offline computer has none to list; again once it comes online.
+  // Execution capability & topology alignment: read native CLI logins, reachable gateways, zones, and pools.
   useEffect(() => {
-    if (!online || !management) {
-      setLaunchers(null);
-      return;
-    }
+    if (!management) return;
     let dead = false;
-    api<{ launchers: MachineLauncher[] }>(`/machines/${enc(mid)}/launchers`)
-      .then((r) => !dead && (setLaunchers(r.launchers ?? []), setLauncherError("")))
-      .catch((e) => !dead && setLauncherError(errorText(e)));
+    Promise.all([
+      executionCatalog().catch(() => null),
+      executionPools().then((r) => r.pools ?? []).catch(() => [] as ExecutionPoolView[]),
+      executionTopology().catch(() => null),
+    ])
+      .then(([catalog, pools, topology]) => {
+        if (!dead) setExecState({ catalog, pools, topology, loaded: true, error: "" });
+      })
+      .catch((e) => {
+        if (!dead) setExecState((prev) => ({ ...prev, loaded: true, error: errorText(e) }));
+      });
     return () => {
       dead = true;
     };
   }, [mid, online, management]);
+
+  const machineExec = useMemo(() => {
+    const r = execState.catalog?.machines?.find((x) => x.machine === mid);
+    const chans = r?.channels ?? [];
+    const nativeLogins = chans.filter((c) => c.startsWith("native:")).map((c) => c.slice("native:".length));
+    const runtimes = Array.from(new Set([...nativeLogins, ...(r?.runtimes ?? [])]));
+    const gateways = chans.filter((c) => !c.startsWith("native:") && !c.startsWith("shell:"));
+    const zones = (execState.topology?.zones ?? []).filter((z) => (z.machines ?? []).includes(mid));
+    const joinedPools = execState.pools.filter((p) => {
+      const mList = p.machines ?? [];
+      if (mList.length === 0) return (p.kind || "node") === "node";
+      return mList.includes(mid);
+    });
+    return { nativeLogins, runtimes, gateways, zones, joinedPools };
+  }, [execState, mid]);
 
   // Asks the hub to reconnect, then watches the machine list (up to 15 s) for it to come online.
   const reconnect = async () => {
@@ -313,19 +351,32 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
               <Icon name="machine" size={18} />
             </span>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <h2 className="truncate text-[15px] font-semibold text-ink">{m.name}</h2>
-                <span className={cx("inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[11px] font-medium", online ? "bg-green-tint text-green" : "bg-field text-ink-3")}>
-                  <span className={cx("size-1.5 rounded-full", online ? "bg-green" : "bg-ink-3")} />
-                  {online ? t("machines-machinedetail.online") : t("machines-machinedetail.offline")}
-                </span>
-                {hub && (
-                  <span className="inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-full bg-inset px-1.5 text-[11px] font-medium text-ink-2 shadow-hairline" title={t("machines-machinedetail.belongs_to_hub", { hub })}>
-                    <Icon name="hub" size={11} />
-                    {hub}
+              {renaming ? (
+                <RenameMachine m={m} onDone={() => setRenaming(false)} />
+              ) : (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <h2 className="truncate text-[15px] font-semibold text-ink">{m.name}</h2>
+                  {canRename && (
+                    <IconButton
+                      icon="write"
+                      size={24}
+                      iconSize={13}
+                      label={t("machines-machinedetail.rename")}
+                      onClick={() => setRenaming(true)}
+                    />
+                  )}
+                  <span className={cx("inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[11px] font-medium", online ? "bg-green-tint text-green" : "bg-field text-ink-3")}>
+                    <span className={cx("size-1.5 rounded-full", online ? "bg-green" : "bg-ink-3")} />
+                    {online ? t("machines-machinedetail.online") : t("machines-machinedetail.offline")}
                   </span>
-                )}
-              </div>
+                  {hub && (
+                    <span className="inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-full bg-inset px-1.5 text-[11px] font-medium text-ink-2 shadow-hairline" title={t("machines-machinedetail.belongs_to_hub", { hub })}>
+                      <Icon name="hub" size={11} />
+                      {hub}
+                    </span>
+                  )}
+                </div>
+              )}
               <p className="mt-0.5 truncate text-[12px] text-ink-3" title={systemLine(system, m)}>
                 {systemLine(system, m)}
               </p>
@@ -544,35 +595,114 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
         {m.browser && <BrowserSection mid={mid} browser={m.browser} online={online} />}
         {m.iphone && <IPhoneSection mid={mid} iphone={m.iphone} online={online} mac={osFamily(m) === "macos"} />}
 
-        {/* launchers */}
+        {/* Unified Execution Capabilities & Topology (replaces legacy per-machine launchers list) */}
         <section>
-          <Heading title={t("machines-machinedetail.launchers")} count={online && launchers?.length ? launchers.length : undefined} />
-          <div className="overflow-hidden rounded-card bg-surface shadow-card">
-            {!online ? (
-              <p className="px-4 py-3 text-[12.5px] text-ink-3">{t("machines-machinedetail.launchers_offline")}</p>
-            ) : launcherError && !launchers ? (
-              <p className="px-4 py-3 text-[12.5px] text-red">{t("machines-machinedetail.launchers_failed", { error: launcherError })}</p>
-            ) : !launchers ? (
+          <Heading
+            title="执行能力与拓扑"
+            right={
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" tone="quiet" onClick={() => navigate("/topology")}>
+                  拓扑
+                </Button>
+                <Button size="sm" tone="quiet" onClick={() => navigate("/providers")}>
+                  供应商
+                </Button>
+                <Button size="sm" tone="quiet" onClick={() => navigate("/pools")}>
+                  算力池
+                </Button>
+              </div>
+            }
+          />
+          <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card text-[12.5px]">
+            {!execState.loaded ? (
               <div className="px-4 py-3">
                 <Loading />
               </div>
-            ) : launchers.length === 0 ? (
-              <p className="px-4 py-3 text-[12.5px] text-ink-3">{t("machines-machinedetail.no_launchers")}</p>
             ) : (
-              <div className="divide-y divide-line">
-                {launchers.map((l) => {
-                  const kind = l.agent_type || l.agent || "claude";
-                  return (
-                    <div key={l.name} className="flex items-center gap-3 px-4 py-2">
-                      {/* a provider's display name, its startup ID beside it (#5029); an rc alias's ID in mono, as before */}
-                      <ProviderName of={l} className="min-w-0 truncate text-[12.5px] text-ink" idClassName="min-w-0 shrink-[2] truncate text-[11.5px] text-ink-3" />
-                      {kind !== "claude" && <span className="inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full bg-inset px-1.5 text-[11px] font-medium text-ink-2 shadow-hairline">{kind === "codex" || isTraeCli(kind) ? agentName(kind) : kind}</span>}
-                      <span className="flex-1" />
-                      {l.model && <span className="shrink-0 truncate font-mono text-[11.5px] text-ink-3">{l.model}</span>}
-                    </div>
-                  );
-                })}
-              </div>
+              <>
+                <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+                  <span className="w-24 shrink-0 text-ink-3">本机登录态</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    {machineExec.runtimes.length > 0 ? (
+                      machineExec.runtimes.map((rt) => {
+                        const loggedIn = machineExec.nativeLogins.includes(rt);
+                        return (
+                          <span
+                            key={rt}
+                            className="inline-flex items-center gap-1.5 rounded-control bg-field px-2 py-0.5 text-[11.5px] text-ink shadow-hairline"
+                          >
+                            <span className={cx("size-1.5 rounded-full", loggedIn ? "bg-green" : "bg-ink-3/50")} />
+                            <span>{runtimeDisplayName(rt)}</span>
+                            <span className="text-[10.5px] text-ink-3">{loggedIn ? "已登录" : "已安装"}</span>
+                          </span>
+                        );
+                      })
+                    ) : (
+                      <span className="text-ink-3">{online ? "未检测到本机 CLI 登录态" : "机器离线"}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+                  <span className="w-24 shrink-0 text-ink-3">可用网关</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    {machineExec.gateways.length > 0 ? (
+                      machineExec.gateways.map((gw) => (
+                        <button
+                          key={gw}
+                          type="button"
+                          onClick={() => navigate("/providers")}
+                          className="rounded-control bg-field px-2 py-0.5 font-mono text-[11.5px] text-ink shadow-hairline hover:bg-hover"
+                        >
+                          {gw}
+                        </button>
+                      ))
+                    ) : (
+                      <span className="text-ink-3">暂无受管网关，前往「供应商」添加</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+                  <span className="w-24 shrink-0 text-ink-3">所属网络域</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    {machineExec.zones.length > 0 ? (
+                      machineExec.zones.map((z) => (
+                        <button
+                          key={z.id}
+                          type="button"
+                          onClick={() => navigate("/topology")}
+                          className="rounded-control bg-field px-2 py-0.5 text-[11.5px] text-ink shadow-hairline hover:bg-hover"
+                        >
+                          {z.name || z.id}
+                        </button>
+                      ))
+                    ) : (
+                      <span className="text-ink-3">未分组（默认全局可调度）</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+                  <span className="w-24 shrink-0 text-ink-3">参与算力池</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    {machineExec.joinedPools.length > 0 ? (
+                      machineExec.joinedPools.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => navigate(`/pools?pool=${encodeURIComponent(p.id)}`)}
+                          className="rounded-control bg-field px-2 py-0.5 text-[11.5px] text-ink shadow-hairline hover:bg-hover"
+                        >
+                          {p.name || p.id}
+                        </button>
+                      ))
+                    ) : (
+                      <span className="text-ink-3">尚未加入算力池，前往「算力池」编排</span>
+                    )}
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </section>

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { errorText } from "../../lib/api";
+import { api, enc, errorText } from "../../lib/api";
 import type { ExecutionCatalog } from "../../lib/execution";
 import {
   resolveExecutionPool,
@@ -10,6 +10,7 @@ import {
   type TopologyZone,
 } from "../../lib/execution-pools";
 import { navigate } from "../../lib/router";
+import { refresh } from "../../lib/store";
 import type { Machine } from "../../lib/types";
 import { Button, cx, Dialog, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -63,6 +64,26 @@ export function TopologyStudioView({
 
   const [zoneDraft, setZoneDraft] = useState<ZoneDraft | null>(null);
   const [saving, setSaving] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+
+  const handleRenameMachine = async (machineId: string) => {
+    setRenameBusy(true);
+    try {
+      const r = await api<{ name: string }>(`/machines/${enc(machineId)}/name`, {
+        method: "PUT",
+        json: { name: renameValue.trim() },
+      });
+      toast(`已将机器重命名为「${r.name}」`, "ok");
+      setRenamingId(null);
+      await Promise.all([refresh().catch(() => {}), onReload()]);
+    } catch (e) {
+      toast(errorText(e), "error");
+    } finally {
+      setRenameBusy(false);
+    }
+  };
 
   // Simulator state
   const [simZoneId, setSimZoneId] = useState("");
@@ -195,24 +216,64 @@ export function TopologyStudioView({
         className="flex flex-col gap-2.5 rounded-control border border-hairline/80 bg-field/40 px-3.5 py-2.5"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <span className={cx("h-2 w-2 shrink-0 rounded-full", m.online ? "bg-emerald-500" : "bg-ink-3/40")} />
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate text-[13px] font-medium text-ink">{m.name}</span>
-              <span className="font-mono text-[11px] text-ink-3">{m.id}</span>
-              {m.os && (
-                <span className="text-[11px] text-ink-3">
-                  {m.os}
-                  {m.arch ? `/${m.arch}` : ""}
-                </span>
-              )}
-              {m.herdrVersion && <Pill>herdr {m.herdrVersion}</Pill>}
-            </div>
+            {renamingId === m.id ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleRenameMachine(m.id);
+                }}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <input
+                  autoFocus
+                  maxLength={40}
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  placeholder={m.id}
+                  className="h-7 w-44 rounded-control bg-surface px-2 text-[12.5px] text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+                />
+                <Button size="sm" tone="primary" type="submit" busy={renameBusy}>
+                  保存
+                </Button>
+                <Button size="sm" tone="quiet" onClick={() => setRenamingId(null)}>
+                  取消
+                </Button>
+              </form>
+            ) : (
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="truncate text-[13px] font-medium text-ink">{m.name}</span>
+                <span className="font-mono text-[11px] text-ink-3">{m.id}</span>
+                {m.os && (
+                  <span className="text-[11px] text-ink-3">
+                    {m.os}
+                    {m.arch ? `/${m.arch}` : ""}
+                  </span>
+                )}
+                {m.herdrVersion && <Pill>herdr {m.herdrVersion}</Pill>}
+              </div>
+            )}
           </div>
 
-          <Button size="sm" tone="quiet" onClick={() => navigate({ name: "machine", mid: m.id })}>
-            机器详情 →
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            {renamingId !== m.id && (
+              <Button
+                size="sm"
+                tone="quiet"
+                icon="write"
+                onClick={() => {
+                  setRenamingId(m.id);
+                  setRenameValue(m.name !== m.id ? m.name : "");
+                }}
+              >
+                重命名
+              </Button>
+            )}
+            <Button size="sm" tone="quiet" onClick={() => navigate({ name: "machine", mid: m.id })}>
+              机器详情 →
+            </Button>
+          </div>
         </div>
 
         {/* Machine-owned native CLI logins */}

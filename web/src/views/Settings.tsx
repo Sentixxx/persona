@@ -2,7 +2,7 @@ import { managedProvider } from "../lib/compatibility";
 // Settings (docs/web/web.md): appearance, where the assistant runs, "Models" (every launcher: rc-file and PATH ones synced, the
 // built-in claude, Persona ones kept by the hub — docs/integrations/launchers.md), this browser and the other devices, about. The same data as the app's Settings.
 import { BASE, stripBase } from "../lib/base";
-import { replaceReturnedEntry, href, subscribeRoute } from "../lib/router";
+import { navigate, replaceReturnedEntry, href, subscribeRoute } from "../lib/router";
 import { takeOverlayEntry } from "../lib/back-close";
 import { useScrollMemory } from "../lib/scroll-memory";
 import { Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -30,13 +30,9 @@ import { HubList } from "./Hubs";
 import { useDisconnect } from "./DisconnectBrowser";
 import { SavedPrompts } from "./settings/SavedPrompts";
 import { useInboxSourcesShown } from "../lib/subscriptions";
-import { ModelsSettings } from "./settings/ModelsSettings";
 import { ASSISTANT_PREFIXES } from "./settings/assistant-prefixes";
-import { MODELS_VIEW_PARAM, modelsPageOfAnchor, requestedModelsPage, type ModelsPage } from "./settings/models-pages";
-import { ChannelAliasNote, ChannelAliasPill, launcherWriteFailed } from "./settings/ChannelAliasNote";
-import { HiddenAgentDirs } from "./settings/HiddenAgentDirs";
-import { HerdrSessions } from "./settings/HerdrSessions";
-import { AgentSettings } from "./settings/AgentSettings";
+import { MODELS_VIEW_PARAM, requestedModelsPage, type ModelsPage } from "./settings/models-pages";
+import { ChannelAliasNote, launcherWriteFailed } from "./settings/ChannelAliasNote";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
 import { StartPageGroup } from "./settings/StartPage";
 import { AssistantSettings } from "./settings/AssistantSettings";
@@ -56,16 +52,13 @@ import { ManagersSettings } from "./settings/ManagersSettings";
 import { LauncherQuota } from "./settings/LauncherQuota";
 import { LauncherExtensionSections } from "./settings/ExtensionView";
 import { hubHasExt } from "../lib/extension-api";
-import { hostOf, type ProviderView } from "../lib/providers";
+import { type ProviderView } from "../lib/providers";
 import { referenceState } from "../lib/secret-reference";
 import { forgetProviderNames, providerIdNote, providerTitle } from "../lib/provider-names";
-import { harnessGroups, harnessLabel, scopeSummary } from "../lib/provider-scope";
-import { foundAliases, type EditDraft, type FoundAlias } from "../lib/provider-paste";
-import { dropImportLink, importLinkHeld, onImportLink } from "../lib/import-link";
+import { scopeSummary } from "../lib/provider-scope";
 import { linkable } from "../lib/provider-link";
-import { ProviderLinkCopy } from "./settings/ProviderLinkCopy";
-import { builtinRows, loadLaunchers, rcFilesOf, rcGroups, syncStateText, type LauncherSync } from "../lib/launcher-list";
-import { ADVANCED_HUB_TABS, AGENT_KINDS, ASSISTANT_TABS, categoryState, FROM_LIST, INTEGRATIONS_SETTINGS_REGISTRATION, integrationChildState, integrationParent, isAdvancedHubTab, isCoreTab, isModuleTab, itemIsPage, itemState, navGroups, openedFromSub, redirectLegacySettings, settingsAt, settingsHref, SENT_SUB, stepsToList, tabInfo, TAB_INFO, type AgentTab, type SettingsSection, type Tab } from "./settings/nav";
+import { rcFilesOf } from "../lib/launcher-list";
+import { ADVANCED_HUB_TABS, ASSISTANT_TABS, categoryState, FROM_LIST, INTEGRATIONS_SETTINGS_REGISTRATION, integrationChildState, integrationParent, isAdvancedHubTab, isCoreTab, isModuleTab, itemIsPage, itemState, navGroups, openedFromSub, redirectLegacySettings, settingsAt, settingsHref, SENT_SUB, stepsToList, tabInfo, TAB_INFO, type SettingsSection, type Tab } from "./settings/nav";
 import { decodeIntegrationsRoute, integrationHref, integrationManager, integrationScope, isIntegrationDetailRoute, isIntegrationTab, isLegacyIntegrationTab, readIntegrationsAddress, type IntegrationsRoute, type IntegrationView } from "./settings/integrations-route";
 import { useOtherIntegrationsMode } from "./settings/integrations-mode";
 import { clearLastSettingsPage, lastSettingsHref, readLastSettingsPage, writeLastSettingsPage } from "./settings/last-page";
@@ -75,7 +68,6 @@ import { ModuleSettingsPage } from "../core/ModuleSettingsPage";
 import { searchSettings, type SearchGroup } from "./settings/search";
 import { GroupAction, GroupFooter, GroupTitle, hasFooter } from "./settings/SettingsGroups";
 import { SHEET_QUERY, useMedia } from "../ui/overlay";
-import { lazyDialog, lazyOverlay, useOpened } from "./LazyOverlay";
 import { lazyPage } from "../lib/lazy-page";
 import { formatList, t } from "../i18n";
 import { settingsPrefill } from "../lib/settings-prefill";
@@ -510,9 +502,15 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   }, [scrollAnchor, tab]);
   const goGroup = (g: SearchGroup) => {
     setQuery("");
-    const agent = g.tab === "agents" ? AGENT_KINDS.find((id) => g.anchor === `settings-${id}`) : undefined;
-    const view = g.tab === "models" && g.anchor ? modelsPageOfAnchor(g.anchor) ?? undefined : undefined;
-    pick(g.tab, g.sub ?? null, agent, view ? { view } : undefined);
+    if (g.tab === "models") {
+      navigate(g.anchor === "settings-providers" ? "/providers" : "/pools");
+      return;
+    }
+    if (g.tab === "agents") {
+      navigate("/topology");
+      return;
+    }
+    pick(g.tab, g.sub ?? null);
     setScrollAnchor(g.anchor);
   };
   const openSettingsUrl = (url: string, manager?: string) => {
@@ -548,6 +546,22 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     (tab === "sources" && sourcesGraph);
   const useTocLayout = !listed && !integrationsSplit && !widePage && tab !== "sources";
   const pageAnimation = { animation: `fade-up 320ms ${EASE} both` };
+  // Retire legacy /settings?tab=models and /settings?tab=agents bookmarks into unified Execution Pools studio.
+  useEffect(() => {
+    if (tab === "models") {
+      const q = new URLSearchParams(canonical.search);
+      const isProviders =
+        modelsPage === "connections" ||
+        at.section === "providers" ||
+        q.has("add") ||
+        q.has("launcher") ||
+        canonical.hash.includes("providers");
+      navigate(isProviders ? "/providers" : "/pools", true);
+    } else if (tab === "agents") {
+      navigate("/topology", true);
+    }
+  }, [tab, modelsPage, at.section, canonical.search, canonical.hash]);
+
   const tabBody = restoreHref ? <Loading /> : (
     <>
               {tab === "general" && <General />}
@@ -557,7 +571,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               {advancedChild && !phone && (
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
-              {tab === "persona" && <AssistantProfile manager={linkedManager} onTriageModel={() => pick("models", "agent.triage", "model-config")} />}
+              {tab === "persona" && <AssistantProfile manager={linkedManager} onTriageModel={() => navigate("/pools")} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
                   <PersonaPicker onExtensions={() => pick("extensions")} />
@@ -576,26 +590,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                     state={integration?.view.kind === "source" ? integration.view.state : undefined} onGraph={setSourcesGraph} />
                 </Suspense>
               )}
-              {tab === "models" && <>
-                <h2 className="mb-2 px-1 text-[15px] font-semibold text-ink">{TAB_INFO.models.label}</h2>
-                {/* one page per layer of execution (#18378); a use that closes stays on its page */}
-                <ModelsSettings
-                  requested={modelsPage}
-                  onPage={(view) => pick("models", null, undefined, { view })}
-                  manager={manager}
-                  providers={<Models />}
-                  purpose={sub}
-                  onPurpose={(id) => pick("models", id, undefined, id ? undefined : { view: "uses" })}
-                  onProviders={() => pick("models", null, "providers")}
-                />
-              </>}
-              {tab === "agents" && <>
-                <SettingsChapter id="agents-general" title={t("settings-toc.agents_general")}>
-                  <HiddenAgentDirs />
-                  <HerdrSessions />
-                </SettingsChapter>
-                <AgentSections section={at.section} />
-              </>}
+              {(tab === "models" || tab === "agents") && <Loading />}
               {unavailable && (
                 <Group>
                   <div className="px-4 py-3" data-integrations-unavailable>
@@ -744,61 +739,6 @@ function integrationBackLabel(tab: Tab, parent?: IntegrationView): string {
   return t("settings.back_to", { name: tabInfo(tab).label });
 }
 
-const AGENT_LABEL: Record<AgentTab, string> = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", omp: "omp", grok: "Grok" };
-
-function isAgentSection(section: SettingsSection | null): section is AgentTab {
-  return section != null && (AGENT_KINDS as readonly string[]).includes(section);
-}
-
-/** The original stacked launcher sections. Each heading folds its own settings; all start open. */
-function AgentSections({ section }: { section: SettingsSection | null }) {
-  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => {
-    if (!isAgentSection(section)) return;
-    setClosed((cur) => {
-      if (!cur.has(section)) return cur;
-      const next = new Set(cur);
-      next.delete(section);
-      return next;
-    });
-  }, [section]);
-  const toggle = (id: AgentTab) => {
-    setClosed((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-  return (
-    <>
-      {AGENT_KINDS.map((id) => {
-        const shown = !closed.has(id);
-        return (
-          <SettingsChapter key={id} id={`agent-${id}`} title={AGENT_LABEL[id]} showHeading={false}>
-            <section id={`settings-${id}`} className="scroll-mt-4">
-              <button
-                type="button"
-                aria-expanded={shown}
-                aria-controls={`settings-${id}-body`}
-                aria-label={t(shown ? "settings-agentsettings.hide_agent" : "settings-agentsettings.show_agent", { agent: AGENT_LABEL[id] })}
-                onClick={() => toggle(id)}
-                className="mb-2 flex w-full items-center gap-1 px-1 py-0.5 text-left"
-              >
-                <h2 className="text-[15px] font-semibold text-ink">{AGENT_LABEL[id]}</h2>
-                <Icon name="chevronRight" size={14} className={cx("shrink-0 text-ink-3 transition-transform", shown && "rotate-90")} />
-              </button>
-              <div id={`settings-${id}-body`} hidden={!shown}>
-                <AgentSettings agent={id} />
-              </div>
-            </section>
-          </SettingsChapter>
-        );
-      })}
-    </>
-  );
-}
-
 /** The desktop left sidebar: a sticky "Settings" title and search box, then the grouped categories. */
 function SettingsNav({ tab, query, onQuery, search, shown, integrationsV2, onPick, onGroup, contentId }: {
   tab: Tab;
@@ -937,8 +877,6 @@ function SettingsList({ shown, integrationsV2, onPick }: { shown: (k: Tab) => bo
     </nav>
   );
 }
-
-const host = hostOf;
 
 // ── Appearance & General ─────────────────────────────────────────────
 
@@ -1138,237 +1076,7 @@ function InstallRow() {
   );
 }
 
-// ── Models ──────────────────────────────────────────────
-
-// The provider wizard and the import open on a click, so their chunks (with ProviderPaste and ProviderScope, which
-// only they use) load on the first open, not with every Settings page: about 110 KB of the Settings chunk (#8840).
-// The wizard stays mounted once opened, as before: it keeps what each opening started (ProviderWizard.tsx).
-const ProviderWizard = lazyOverlay(() => import("./settings/ProviderWizard").then((m) => m.ProviderWizard));
-const ProviderImport = lazyDialog(() => import("./settings/ProviderImport").then((m) => m.ProviderImport));
-
-/** Forgets `add` / `launcher` once what they opened is closed, so going back or reloading does not open it again. */
-function dropLinkParams() {
-  const q = new URLSearchParams(location.search);
-  if (!q.has("add") && !q.has("launcher")) return;
-  q.delete("add");
-  q.delete("launcher");
-  q.set(MODELS_VIEW_PARAM, "connections"); // the providers' page, which those two opened (settings/models-pages.ts)
-  history.replaceState(history.state, "", `${location.pathname}?${q.toString()}`);
-}
-
-function Models() {
-  const machines = useStore((s) => s.machines);
-  const [list, setList] = useState<LauncherView[] | null>(null);
-  const [sync, setSync] = useState<LauncherSync[]>([]);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [query, setQuery] = useState("");
-  // an import link this page was opened with (#5420, lib/import-link.ts): Add opens on it. Read without taking it
-  // (StrictMode runs this twice), then forgotten there once mounted; closing the wizard forgets it here too.
-  const [link, setLink] = useState(importLinkHeld);
-  // `?add=1` opens the wizard, `?launcher=<name>` one provider: where "Connect a model" / "Change the key" lead (lib/readiness.ts)
-  const [open, setOpen] = useState<string | null>(() => (link ? null : new URLSearchParams(location.search).get("launcher")));
-  const [editing, setEditing] = useState<LauncherView | "new" | null>(() => (link || new URLSearchParams(location.search).get("add") === "1" ? "new" : null));
-  // the provider whose import link is being copied (#5420)
-  const [copying, setCopying] = useState<LauncherView | null>(null);
-  const [importing, setImporting] = useState(false);
-  // the import opened for one alias the wizard found (#5193); null: the computer's whole list
-  const [importAlias, setImportAlias] = useState<FoundAlias | null>(null);
-  // what a stored provider opens with when a paste goes on with it
-  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
-  // One opened while the page is up (pasted over it) opens Add in place of a provider's details, but never over a
-  // dialog with something typed in it (the wizard, the copy dialog, the alias import): it waits, held, until that closes.
-  const busy = editing !== null || copying !== null || importing;
-  const wizardOpened = useOpened(editing !== null);
-  const busyNow = useRef(busy);
-  busyNow.current = busy;
-  const takeLink = (l: string) => {
-    dropImportLink();
-    setOpen(null);
-    setImportAlias(null);
-    setEditDraft(null);
-    setLink(l);
-    setEditing("new");
-  };
-  useEffect(() => {
-    dropImportLink();
-    return onImportLink((l) => (busyNow.current ? toast(t("settings-providerlink.link_waits"), "info") : takeLink(l)));
-  }, []);
-  useEffect(() => {
-    const l = importLinkHeld();
-    if (!busy && l) takeLink(l);
-  }, [busy]);
-
-  // the list read again; rejects when it couldn't be
-  const refresh = () => loadLaunchers<LauncherView>().then((r) => (setList(r.launchers), setSync(r.sync ?? []), r.launchers));
-  const load = () => {
-    setLoading(true);
-    setError("");
-    return refresh()
-      .catch((e) => setError(errorText(e)))
-      .finally(() => setLoading(false));
-  };
-  useEffect(() => void load(), []);
-  const found = useMemo(() => foundAliases(list ?? [], machines), [list, machines]);
-  const closeWizard = () => (setEditing(null), setEditDraft(null), setLink(null), dropLinkParams());
-  // The wizard swaps to a stored provider the paste matched; one added since this list loaded is in a fresh one.
-  const editWith = async (name: string, draft: EditDraft) => {
-    const find = (ls?: LauncherView[] | null) => ls?.find((l) => managedProvider(l.source) && l.name === name);
-    let l = find(list);
-    if (!l) {
-      try {
-        l = find(await refresh());
-      } catch (e) {
-        return toast(t("settings.launchers_failed", { error: errorText(e) }), "error");
-      }
-    }
-    if (!l) return toast(t("settings-providerpaste.provider_missing", { name }), "error");
-    setLink(null);
-    setEditDraft(draft);
-    setEditing(l);
-  };
-
-  const name = (id: string) => sync.find((s) => s.machine === id)?.name || machines.find((m) => m.id === id)?.name || id;
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!list || !q) return list ?? [];
-    return list.filter((l) => [l.name, l.display_name, providerTitle(l), isTraeCli(l.name) ? "traecli" : undefined, l.model, l.small_model, l.base_url,
-      ...(l.machines ?? []).map(name)].some((v) => v?.toLowerCase().includes(q)));
-  }, [list, query, machines, sync]);
-  const managed = shown.filter((l) => managedProvider(l.source));
-  const builtin = builtinRows(shown);
-  const rc = rcGroups(shown);
-  // a wrapper script on PATH or a runtime's launcher (agy, omp): a computer's, but not from an rc file
-  const onPath = shown.filter((l) => !managedProvider(l.source) && l.source !== "builtin" && l.source !== "zshrc" && !l.hidden);
-  const hidden = shown.filter((l) => !managedProvider(l.source) && l.hidden);
-  // the machines that did not answer this time, named on the entries they gave before
-  const staleMark = (ids?: string[]) =>
-    ids?.length ? <Pill tone="orange">{t("settings.stale", { machines: formatList(ids.map(name), { type: "conjunction", style: "narrow" }) })}</Pill> : null;
-
-  const row = (l: LauncherView) => (
-    <button key={l.name} type="button" onClick={() => setOpen(l.name)} className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover">
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className={cx("truncate text-[13px] font-medium text-ink", !l.display_name && providerTitle(l) === l.name && "font-mono")}>{providerTitle(l)}</span>
-          {managedProvider(l.source) && <Pill tone="accent">Persona</Pill>}
-          {l.channel && <ChannelAliasPill channel={l.channel} />}
-          {managedProvider(l.source) && l.pi && <span title={t("settings.pi_too_title")}><Pill>{t("settings.pi_too")}</Pill></span>}
-          {l.source === "agy" && <Pill>Antigravity Runtime</Pill>}
-          {l.kind === "api" && <Pill>{t("settings.direct_api")}</Pill>}
-          {staleMark(l.stale)}
-        </div>
-        <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[11.5px] text-ink-3">
-          {l.display_name && l.name !== "traex" && <span className="shrink-0 font-mono">{l.name}</span>}
-          {l.model && <span className="truncate font-mono text-ink-2">{l.model}</span>}
-          {host(l.base_url) && <span className="truncate">{host(l.base_url)}</span>}
-        </div>
-      </div>
-      {l.machines && l.machines.length > 0 && <span className="hidden max-w-[200px] shrink-0 truncate text-[11.5px] text-ink-3 sm:block">{formatList(l.machines.map(name), { type: "conjunction", style: "narrow" })}</span>}
-      <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
-    </button>
-  );
-
-  return (
-    <>
-      <div className="mb-8">
-        <h2 className="mb-1 px-1 text-[15px] font-semibold text-ink">{t("settings-nav.tab_providers")}</h2>
-        <div className="mb-4 flex items-center gap-2">
-        <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-control bg-surface px-3 shadow-btn focus-within:shadow-[inset_0_0_0_1px_var(--accent)]">
-          <Icon name="search" size={13} stroke={2} className="text-ink-3" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("settings.search_placeholder")} className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3" aria-label={t("settings.search_providers")} />
-          {query && <IconButton icon="x" label={t("settings.clear")} size={22} iconSize={12} onClick={() => setQuery("")} />}
-        </label>
-        {list && (
-          // for people who already run claude from aliases on a computer: turns them into providers (the dialog explains when there is no computer)
-          <Button tone="secondary" icon="download" title={t("settings-providerimport.title")} onClick={() => (setImportAlias(null), setImporting(true))}>
-            <span className="max-sm:sr-only">{t("settings-providerimport.import")}</span>
-          </Button>
-        )}
-        <Button tone="accent" icon="plus" onClick={() => setEditing("new")}>
-          <span className="max-sm:hidden">{t("settings.add_provider")}</span>
-          <span className="sm:hidden">{t("settings.add_provider_short")}</span>
-        </Button>
-      </div>
-      {!list && !error && <Loading />}
-      {error && <div className="mb-4 flex items-center gap-3">
-        <p role="alert" className="min-w-0 flex-1 text-[13px] break-words text-red">{t("settings.launchers_failed", { error })}</p>
-        <Button icon="retry" onClick={() => void load()} busy={loading}>{t("settings.retry")}</Button>
-      </div>}
-      {list && query && shown.length === 0 && <p className="py-10 text-center text-[13px] text-ink-3">{t("settings.no_matching_providers", { query })}</p>}
-      {list && (!query || managed.length > 0) && (
-        <Group title={t("settings.managed_title", { count: managed.length })} footer={managed.length ? t("settings.managed_footer") : undefined}>
-          {managed.length ? <ManagedRows list={managed} row={row} /> : <p className="px-4 py-3 text-[12.5px] text-ink-3">{t("settings.managed_empty")}</p>}
-        </Group>
-      )}
-      {builtin.length > 0 && (
-        <Group title={t("settings.builtin_title", { count: builtin.length })} footer={t("settings.builtin_footer")}>
-          {builtin.map((b) => (
-            // its page tests it and hides it in Persona (#4384), as an rc-file launcher's does
-            <button key={`${b.name}/${b.machine}`} type="button" onClick={() => setOpen(b.name)} className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-[13px] font-medium text-ink">{t("settings.builtin_row", { name: b.name, machine: name(b.machine) })}</span>
-                  {b.stale && <Pill tone="orange">{t("settings.stale_mark")}</Pill>}
-                </div>
-                <div className="mt-0.5 truncate font-mono text-[11.5px] text-ink-3">{b.version ? `Claude Code ${b.version}` : "Claude Code"}</div>
-              </div>
-              <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
-            </button>
-          ))}
-        </Group>
-      )}
-      {rc.map((g, i) => (
-        <Group key={g.files} title={t("settings.zshrc_title", { file: g.files, count: g.launchers.length })} footer={i === rc.length - 1 ? t("settings.zshrc_footer") : undefined}>
-          {g.launchers.map(row)}
-        </Group>
-      ))}
-      {onPath.length > 0 && (
-        <Group title={t("settings.path_title", { count: onPath.length })} footer={t("settings.path_footer")}>
-          {onPath.map(row)}
-        </Group>
-      )}
-      {hidden.length > 0 && (
-        <Group title={t("settings.hidden_title", { count: hidden.length })} footer={t("settings.hidden_footer")}>
-          {hidden.map(row)}
-        </Group>
-      )}
-      {list && !query && sync.length > 0 && (
-        <Group title={t("settings.sync_title", { count: sync.length })} footer={t("settings.sync_footer")}>
-          {sync.map((s) => {
-            const st = syncStateText(s);
-            return (
-              <div key={s.machine} className="flex items-center gap-3 px-4 py-2.5">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] text-ink">{name(s.machine)}</div>
-                  {st.detail && <div className={cx("mt-0.5 truncate text-[11.5px]", s.state === "error" ? "text-red" : "text-ink-3", s.state === "ok" && "font-mono")} title={st.detail}>{st.detail}</div>}
-                </div>
-                <Pill tone={st.tone}>{st.label}</Pill>
-              </div>
-            );
-          })}
-        </Group>
-      )}
-      <LauncherDetailDialog
-        name={open}
-        onClose={() => (setOpen(null), dropLinkParams())}
-        onChanged={() => void load()}
-        onEdit={(l) => {
-          setOpen(null);
-          setEditing(l);
-        }}
-        onCopyLink={(l) => {
-          setOpen(null);
-          setCopying(l);
-        }}
-      />
-      {wizardOpened && <ProviderWizard open={editing !== null} existing={editing} draft={editDraft} link={link} found={found} onClose={closeWizard} onSaved={() => void load()}
-        onImportAlias={(a) => (closeWizard(), setImportAlias(a), setImporting(true))} onEditWith={(name, draft) => void editWith(name, draft)} />}
-      <ProviderImport open={importing} machine={importAlias?.machine} alias={importAlias?.name} onClose={() => setImporting(false)} onImported={() => void load()} />
-      <ProviderLinkCopy provider={copying} onClose={() => (setCopying(null), dropLinkParams())} />
-      </div>
-    </>
-  );
-}
+// ── Launcher detail dialog (retained for compatibility tests) ───────────
 
 export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyLink }: {
   name: string | null;
@@ -1623,23 +1331,6 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
         </div>
       )}
     </Dialog>
-  );
-}
-
-/** Persona's providers by harness (Claude Code, Codex, …, direct API), each under a small header; one harness alone
- *  needs none, so the list stays as it was. */
-function ManagedRows({ list, row }: { list: LauncherView[]; row: (l: LauncherView) => React.ReactNode }) {
-  const groups = harnessGroups(list);
-  if (groups.length < 2) return <>{list.map(row)}</>;
-  return (
-    <>
-      {groups.map((g) => (
-        <div key={g.harness} role="group" aria-label={harnessLabel(g.harness)} className="divide-y divide-line">
-          <div className="bg-inset px-4 py-1.5 text-[11px] font-medium text-ink-3">{harnessLabel(g.harness)}</div>
-          {g.items.map(row)}
-        </div>
-      ))}
-    </>
   );
 }
 

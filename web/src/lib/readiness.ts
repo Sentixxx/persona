@@ -156,17 +156,13 @@ export function actionLabel(id: string): string {
  *  signed-in device cannot add one itself (no `machines_add`, 5.3). */
 export const ADMIN_MACHINES = "/admin/machines";
 
-/** Settings › Model providers with the wizard open (`add=1`), or one provider's details (`launcher=`). */
-export function providersPath(launcher?: string): string {
-  return launcher ? `/settings?tab=models&launcher=${encodeURIComponent(launcher)}` : "/settings?tab=models&add=1";
+/** Unified Execution Pools studio routes replacing legacy Settings › Models. */
+export function providersPath(_launcher?: string): string {
+  return "/providers";
 }
 
-// Settings › Models is pages (views/settings/models-pages.ts): a link says which section it means, so it opens the
-// page that holds it, on a hub with execution pools (whose first page is Pools) as on one without.
-/** Settings › Models › Connections, at the model providers. */
-export const PROVIDERS_PATH = "/settings?tab=models#settings-providers";
-/** Settings › Models › By use, at the model configuration (the main chat's use is its first row). */
-export const MODEL_CONFIG_PATH = "/settings?tab=models#settings-model-config";
+export const PROVIDERS_PATH = "/providers";
+export const MODEL_CONFIG_PATH = "/pools";
 
 /**
  * What a button does: a help topic to open in place (add_computer too: the page that owns `onHelp` opens the add flow

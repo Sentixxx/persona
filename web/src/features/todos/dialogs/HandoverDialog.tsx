@@ -21,7 +21,6 @@ import { Button, cx, Dialog, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { SHEET_QUERY } from "../../../ui/overlay";
 import { StatusMark } from "../../../ui/StatusMark";
-import { settingsHref } from "../../../views/settings/nav";
 
 export type HandoverDialogProps = {
   open: boolean;
@@ -335,7 +334,7 @@ export function HandoverDialog({
                   data-testid="todo-handoff-manage-launchers"
                   onClick={() => {
                     onClose();
-                    navigate(settingsHref("models", null, false, null, "providers"));
+                    navigate("/providers");
                   }}
                   className="mt-1.5 inline-flex items-center gap-1 text-[11.5px] font-medium whitespace-nowrap text-accent-ink hover:underline"
                 >

@@ -64,15 +64,16 @@ interface Props {
 type FilterKind = "all" | PoolCategory;
 
 interface SlotSpec {
-  key: "chat" | "background" | "agent";
+  key: "chat" | "supervise" | "agent" | "triage";
   label: string;
   purposeIds: readonly string[];
 }
 
 const DEFAULT_SLOTS: readonly SlotSpec[] = [
   { key: "chat", label: "主对话", purposeIds: ["assistant.main", "assistant"] },
-  { key: "background", label: "后台任务", purposeIds: ["assistant.supervise", "kb"] },
+  { key: "supervise", label: "后台督办", purposeIds: ["assistant.supervise", "kb"] },
   { key: "agent", label: "默认 Agent", purposeIds: ["agent.new"] },
+  { key: "triage", label: "收件箱与飞书分拣", purposeIds: ["inbox.triage", "agent.delegate", "lark.agent"] },
 ];
 
 export function PoolsStudioView({
@@ -405,7 +406,7 @@ export function PoolsStudioView({
           const purpose = findPrimaryPurpose(slot);
           const currentVal = matchPoolForPurpose(purpose, pools, providers, execCatalog);
           const currentSummary = purpose?.effective?.model || purpose?.effective?.provider || "未配置";
-          const allowedPools = pools.filter((p) => (slot.key === "background" ? true : (p.kind || "node") === "node"));
+          const allowedPools = pools.filter((p) => (slot.key === "supervise" || slot.key === "triage" ? true : (p.kind || "node") === "node"));
           return (
             <label key={slot.key} className="flex items-center gap-2 text-[12.5px]">
               <span className="text-ink-3">{slot.label}</span>

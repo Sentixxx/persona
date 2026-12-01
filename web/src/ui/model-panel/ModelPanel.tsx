@@ -27,7 +27,6 @@ import type { PanelBlock } from "../../lib/model-families";
 import { navigate } from "../../lib/router";
 import { weeklyQuota, type LauncherQuotaAnswer } from "../../lib/quota";
 import { hasFinePointer, keyboardFrame } from "../../lib/viewport";
-import { settingsHref } from "../../views/settings/nav";
 import { Button, cx, Spinner } from "../atoms";
 import { Icon } from "../icons";
 import { NARROW_QUERY, returnFocus, SHEET_QUERY, useMedia } from "../overlay";
@@ -1017,7 +1016,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                 type="button"
                 onClick={() => leave(() => {
                   if (onConfigure) onConfigure();
-                  else navigate(settingsHref("models", null, phone, null, "providers"));
+                  else navigate("/providers");
                 })}
                 className="flex shrink-0 items-center gap-1.5 text-[13px] whitespace-nowrap text-ink-2 transition-colors duration-150 hover:text-ink"
               >

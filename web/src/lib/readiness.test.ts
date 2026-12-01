@@ -85,12 +85,12 @@ describe("actions and help", () => {
     expect(knownAction(undefined)).toBe(false);
   });
 
-  it("opens the provider wizard or one provider", () => {
-    expect(providersPath()).toBe("/settings?tab=models&add=1");
-    expect(providersPath("my key")).toBe("/settings?tab=models&launcher=my%20key");
+  it("opens the providers studio", () => {
+    expect(providersPath()).toBe("/providers");
+    expect(providersPath("my key")).toBe("/providers");
   });
 
-  it("offers another app or setup and opens model settings in every language", async () => {
+  it("offers another app or setup and opens execution pools in every language", async () => {
     const labels = {
       en: "Choose another app or setup",
       "zh-Hans": "选择其他应用或配置",
@@ -104,7 +104,7 @@ describe("actions and help", () => {
         expect(knownAction("main_chat_model")).toBe(true);
         expect(actionLabel("main_chat_model")).toBe(label);
         runAction("main_chat_model", { onHelp });
-        expect(location.pathname + location.search).toBe("/settings?tab=models");
+        expect(location.pathname + location.search).toBe("/pools");
         expect(onHelp).not.toHaveBeenCalled();
       }
     } finally {
@@ -229,12 +229,12 @@ describe("turn errors", () => {
       runAction(fix.action, { onHelp: () => {}, onPickModel });
       expect(onPickModel).toHaveBeenCalledTimes(1);
       expect(location.pathname + location.search).toBe("/s/m/c");
-      // no picker on this page: model settings, still not the wizard
+      // no picker on this page: execution pools, still not the wizard
       runAction(fix.action, { onHelp: () => {}, onPickModel: () => false });
-      expect(location.pathname + location.search).toBe("/settings?tab=models");
+      expect(location.pathname + location.search).toBe("/pools");
       history.replaceState(null, "", "/s/m/c");
       runAction(fix.action, { onHelp: () => {} });
-      expect(location.pathname + location.search).toBe("/settings?tab=models");
+      expect(location.pathname + location.search).toBe("/pools");
       expect(location.search).not.toContain("add=1");
       // signing in is still a new connection: the wizard
       runAction(turnErrorFix("not_logged_in")!.action, { onHelp: () => {} });

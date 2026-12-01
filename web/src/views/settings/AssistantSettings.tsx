@@ -5,10 +5,10 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { BASE } from "../../lib/base";
-import { settingsHref } from "./nav";
 import { integrationHref, integrationScope } from "./integrations-route";
 import { SUPERVISE_PURPOSE } from "../../lib/background-supervisor";
 import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
+import type { ModelConfigurationBody } from "../../lib/model-config";
 import { applyAssistantDictationConfig, type DictationMode } from "../../lib/dictation-config";
 import type { HubExtension } from "../../lib/extensions";
 import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
@@ -36,6 +36,67 @@ import { TaskTrust } from "./TaskTrust";
 import { DirectionNotes, directionNotesDeps } from "./DirectionNotes";
 import { CacheKeepaliveSettings, type CacheKeepaliveState } from "./CacheKeepaliveSettings";
 import { PageBoundary } from "../PageBoundary";
+
+function AssistantModelPoolBindings({ manager, showSupervise }: { manager?: string; showSupervise: boolean }) {
+  const [config, setConfig] = useState<ModelConfigurationBody | null>(null);
+
+  useEffect(() => {
+    let dead = false;
+    api<ModelConfigurationBody>("/model-config", manager ? { headers: { [MANAGER_HEADER]: manager } } : undefined)
+      .then((res) => !dead && setConfig(res))
+      .catch(() => !dead && setConfig(null));
+    return () => {
+      dead = true;
+    };
+  }, [manager]);
+
+  const summaryFor = (ids: readonly string[]) => {
+    const p = ids
+      .map((id) => config?.purposes?.find((x) => x.id === id))
+      .find((x) => x?.effective?.provider || x?.effective?.model);
+    if (!p) return "未绑定（使用默认）";
+    return [p.effective?.provider, p.effective?.model].filter(Boolean).join(" · ");
+  };
+
+  const rows = [
+    { key: "main", label: t("settings-assistantsettings.main_chat_model"), value: summaryFor(["assistant.main", "assistant"]) },
+    ...(showSupervise
+      ? [{ key: "supervise", label: t("settings-assistantsettings.background_supervisor_model"), value: summaryFor([SUPERVISE_PURPOSE]) }]
+      : []),
+    { key: "agent", label: t("settings-assistantsettings.task_models"), value: summaryFor(["agent.new"]) },
+    { key: "triage", label: "收件箱与飞书分拣模型", value: summaryFor(["inbox.triage", "agent.delegate", "lark.agent"]) },
+  ];
+
+  return (
+    <Group
+      title="模型与算力池配置"
+      footer="助理各用途的模型统一在「算力池」按能力池绑定，网关与自动发现模型在「供应商」统一管理。"
+    >
+      {rows.map((r) => (
+        <button
+          key={r.key}
+          type="button"
+          onClick={() => navigate("/pools")}
+          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-[13px] text-ink hover:bg-hover"
+        >
+          <span className="shrink-0">{r.label}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-mono text-[12px] text-ink-3">{r.value}</span>
+            <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" />
+          </span>
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={() => navigate("/providers")}
+        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-[13px] text-ink hover:bg-hover"
+      >
+        <span>管理网关与模型列表（供应商）</span>
+        <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" />
+      </button>
+    </Group>
+  );
+}
 
 const StandingAuthorizations = lazyPage(() => import("./StandingAuthorizations").then((m) => m.StandingAuthorizations));
 const OutboundMessages = lazyPage(() => import("./OutboundMessages").then((m) => m.OutboundMessages));
@@ -799,20 +860,7 @@ function AssistantSettingsForManager({ manager, owner, bare }: { manager: string
       </SettingsChapter>
 
       <SettingsChapter id="models-permissions" title={t("settings-toc.assistant_models_permissions")}>
-      <Group title={t("settings-nav.tab_model_config")}>
-        <a href={BASE + settingsHref("models", "agent.new", false, null, "model-config")} className="flex items-center justify-between px-4 py-3 text-[13px] text-ink hover:bg-hover">
-          <span>{t("settings-assistantsettings.task_models")}</span><Icon name="chevronRight" size={12} className="text-ink-3" />
-        </a>
-        <a href={BASE + settingsHref("models", "assistant", false, null, "model-config")} className="flex items-center justify-between px-4 py-3 text-[13px] text-ink hover:bg-hover">
-          <span>{t("settings-assistantsettings.main_chat_model")}</span><Icon name="chevronRight" size={12} className="text-ink-3" />
-        </a>
-        {/* the background supervisor's own model (#5082): only from a hub that has it */}
-        {typeof info?.main_supervises_own_tasks === "boolean" && (
-          <a href={BASE + settingsHref("models", SUPERVISE_PURPOSE, false, null, "model-config")} className="flex items-center justify-between px-4 py-3 text-[13px] text-ink hover:bg-hover">
-            <span>{t("settings-assistantsettings.background_supervisor_model")}</span><Icon name="chevronRight" size={12} className="text-ink-3" />
-          </a>
-        )}
-      </Group>
+      <AssistantModelPoolBindings manager={manager} showSupervise={typeof info?.main_supervises_own_tasks === "boolean"} />
 
       <Group title={t("settings-assistantsettings.default_permissions")} footer={t("settings-assistantsettings.default_permissions_hint")}>
         <Row label={t("settings-assistantsettings.default_permissions")} anchor="default-permissions">

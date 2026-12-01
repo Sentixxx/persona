@@ -37,5 +37,5 @@ export function showLauncherNote(conversation: string, note?: string) {
   if (!note || notesShown.has(`${conversation}\n${note}`)) return;
   notesShown.add(`${conversation}\n${note}`);
   // the model configuration's section, which opens its page of Settings › Models (lib/readiness.ts MODEL_CONFIG_PATH)
-  toast(note, "info", { label: t("lib-readiness.action_main_chat_model"), run: () => navigate("/settings?tab=models#settings-model-config") });
+  toast(note, "info", { label: t("lib-readiness.action_main_chat_model"), run: () => navigate("/pools") });
 }

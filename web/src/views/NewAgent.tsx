@@ -62,7 +62,6 @@ import { opensAsOrcaChat, type DefaultOpens } from "../lib/orca-chat";
 import { navigate } from "../lib/router";
 import { hasFinePointer } from "../lib/viewport";
 import { providersPath } from "../lib/readiness";
-import { settingsHref } from "./settings/nav";
 import { LauncherBlockedHelp } from "./LauncherBlockedHelp";
 import { launcherTitle, namedLauncher, namesFromProviders, providerIdNote, providerLabel, providerTitle, type Named } from "../lib/provider-names";
 import { WorkSessionForm } from "./WorkSessionForm";
@@ -1537,7 +1536,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                     }}
                     onConfigure={() => {
                       dismiss();
-                      navigate(settingsHref("models", null, false, null, "providers"));
+                      navigate("/providers");
                     }}
                   />
                 </span>
@@ -1612,7 +1611,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 onTryAnyway={() => pickModel({ launcher: helpLauncher.name, model: "", effort: "" })}
                 onAddProvider={() => {
                   dismiss();
-                  navigate("/settings?tab=models&add=1"); // the provider wizard, as readiness's connect_model
+                  navigate("/providers");
                 }}
                 onClose={() => setHelpFor("")}
               />
