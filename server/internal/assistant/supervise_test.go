@@ -159,6 +159,52 @@ func TestWatchSignals(t *testing.T) {
 	}
 }
 
+func TestWatchSignalsSettledAgents(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	todo := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main"}}
+	old := now.Add(-silentAfter(todo.Supervision.ExpectMinutes) - time.Minute)
+	recent := now.Add(-time.Minute)
+	agents := []proto.Session{
+		{MachineID: "box", SessionID: "done", State: proto.StateIdle, Status: proto.StatusDone,
+			StateSince: old, UpdatedAt: old, Work: &proto.WorkState{Phase: proto.WorkDone, TurnAt: old}},
+		{MachineID: "box", SessionID: "idle", State: proto.StateIdle, Status: proto.StatusIdle,
+			StateSince: old, UpdatedAt: old},
+		{MachineID: "box", SessionID: "newer", State: proto.StateWorking, Status: proto.StatusWorking,
+			StateSince: recent, UpdatedAt: recent},
+	}
+	for _, c := range agents {
+		todo.Agents = append(todo.Agents, TodoAgent{MachineID: c.MachineID, SessionID: c.SessionID, LinkedAt: c.StateSince})
+	}
+
+	if got := watchSignals(todo, agents, now); len(got) != 0 {
+		t.Errorf("while the newer agent works, want no signals, got %+v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		work proto.WorkState
+	}{
+		{"blocked", proto.WorkState{Phase: proto.WorkBlocked, TurnAt: old}},
+		{"missed wake", proto.WorkState{Phase: proto.WorkDone, TurnAt: old, WakeAt: &old}},
+		{"work interaction", proto.WorkState{Phase: proto.WorkDone, TurnAt: old, InteractionID: "question"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessions := slices.Clone(agents)
+			sessions[0].Work = &tc.work
+			if got := watchSignals(todo, sessions, now); len(got) != 1 || got[0].Kind != sigStalled || got[0].Session != sessions[0].SessionID {
+				t.Fatalf("want one stalled signal for %s, got %+v", sessions[0].SessionID, got)
+			}
+		})
+	}
+
+	agents[2].State, agents[2].Status, agents[2].UpdatedAt = proto.StateUnread, proto.StatusDone, old
+	if got := watchSignals(todo, agents, now); len(got) != 0 {
+		t.Errorf("before the all-stopped interval, want no signals, got %+v", got)
+	}
+	if got := watchSignals(todo, agents, recent.Add(superviseAllStoppedAfter)); len(got) != 1 || got[0].Kind != sigAllStopped {
+		t.Errorf("after the all-stopped interval, want one group signal, got %+v", got)
+	}
+}
+
 func TestWatchSignalsIgnoresAliveBackgroundWork(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-2 * time.Hour)

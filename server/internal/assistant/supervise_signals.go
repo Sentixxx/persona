@@ -1391,12 +1391,11 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		case c.Assistant && c.State != proto.StateWorking:
 			// An assistant conversation (a task leader) waits on its workers, each told of on its own; a message always reaches it.
 		default:
-			if aliveBackgroundWork(c, now) {
+			if cleanlyStoppedAgent(c) || aliveBackgroundWork(c, now) {
 				continue
 			}
 			moved := stalledSessionMoved(c)
-			// Working: stuck past stallAfter. Any other state (waiting on background work, a wake, stopped or gone)
-			// is told past silentAfter, so a state that should end by itself and never does is still heard of (#5124).
+			// Unresolved waits and unreachable agents still use the silentAfter fallback (#5124).
 			after := silentAfter(v.ExpectMinutes)
 			if c.State == proto.StateWorking {
 				after = stallAfter(v.ExpectMinutes)
@@ -1410,6 +1409,16 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		}
 	}
 	return out
+}
+
+func cleanlyStoppedAgent(c proto.Session) bool {
+	w := c.Work
+	return (c.State == proto.StateIdle || c.State == proto.StateUnread) &&
+		(c.Status == proto.StatusIdle || c.Status == proto.StatusDone) &&
+		!c.Starting && c.PendingInteractions == 0 && !c.AwaitsReply &&
+		len(c.Queued) == 0 && c.Loop == nil && !c.TurnErrorResumes &&
+		!c.BackgroundWorking && !c.BackgroundWaiting && !backgroundRunning(c) &&
+		(w == nil || w.Phase != proto.WorkBlocked && w.InteractionID == "" && w.WakeAt == nil)
 }
 
 func stalledSignalKey(session string, moved time.Time) string {
@@ -1438,8 +1447,7 @@ func stallAfter(expect int) time.Duration {
 	return max(superviseStallMin, time.Duration(expect)*time.Minute*3/2)
 }
 
-// silentAfter is how long a supervised task's agent may write nothing to its transcript, whatever its state, before
-// the supervisor hears of it: the fallback for a wait nothing ends (#5124).
+// silentAfter is the transcript silence threshold for unresolved waits and unreachable agents (#5124).
 func silentAfter(expect int) time.Duration {
 	return max(superviseSilentMin, time.Duration(expect)*time.Minute*3/2)
 }
