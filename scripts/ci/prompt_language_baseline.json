@@ -60,13 +60,12 @@
     ]
   },
   "kb": {
-    "count": 13,
+    "count": 12,
     "files": [
       "kb/day_recap_day.md",
       "kb/day_recap_input.md",
       "kb/day_recap_merge_input.md",
       "kb/known_projects.md",
-      "kb/minutes_card.md",
       "kb/minutes_input.md",
       "kb/minutes_marks.md",
       "kb/minutes_meeting.md",
