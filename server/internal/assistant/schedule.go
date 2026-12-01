@@ -1787,7 +1787,9 @@ func (s *Service) Run(ctx context.Context) {
 	s.recoverSendsOut(recoverCtx) // sends of more for accepted tasks the manager before this one left out (tasks_sends_out.go)
 	s.recoverManagerApprovalJournals()
 	s.recoverIdleArchiveAudit(recoverCtx)
+	s.reconcileSessionTreeHibernations(recoverCtx)
 	cancel()
+	go s.sessionTreeRuntimeLoop(ctx)       // session tree hibernation, retries, brief delivery, and parent handover
 	go s.delayedWaitsRecoveryLoop(ctx)     // usage-limit retries and task receipt rechecks left by the previous manager
 	go s.failedStartBatchRecoveryLoop(ctx) // deferred leader failures, including when every failed to-do is closed
 	go s.taskCloseLoop(ctx)                // the agents of finished tasks (tasks_close.go)

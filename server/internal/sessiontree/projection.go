@@ -214,7 +214,7 @@ func classifyOwnStatus(n proto.SessionTreeNode, ls *proto.Session) (status proto
 		isOffline = n.State == proto.SessionTreeStateCompleted || n.State == proto.SessionTreeStateCanceled
 	}
 	unread = ls != nil && !isOffline && raw == "unread"
-	hasError = !isOffline && (n.State == proto.SessionTreeStateFailed ||
+	hasError = !isOffline && (n.State == proto.SessionTreeStateFailed || n.State == proto.SessionTreeStateError ||
 		(ls != nil && (raw == "error" || raw == "failed" || strings.TrimSpace(ls.TurnError) != "")))
 	needsYou = n.State == proto.SessionTreeStateInReview ||
 		(ls == nil && n.State == proto.SessionTreeStateNeedsYou) ||
@@ -225,7 +225,9 @@ func classifyOwnStatus(n proto.SessionTreeNode, ls *proto.Session) (status proto
 		return proto.SessionStatusNeedsYou, unread, true, hasError
 	case hasError:
 		return proto.SessionStatusError, unread, false, true
-	case !isOffline && ((ls != nil && (raw == "working" || raw == "active")) || (ls == nil && n.State == proto.SessionTreeStateActive)):
+	case n.Hibernated && ls == nil && !n.State.Terminal():
+		return proto.SessionStatusIdle, false, false, false
+	case !isOffline && ((ls != nil && (raw == "working" || raw == "active")) || (ls == nil && (n.State == proto.SessionTreeStateActive || n.State == proto.SessionTreeStateRetrying))):
 		return proto.SessionStatusWorking, false, false, false
 	case unread:
 		return proto.SessionStatusUnread, true, false, false
@@ -399,13 +401,13 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 // KanbanColumnForState maps a SessionTreeState onto its closed Multica-style Kanban board column.
 func KanbanColumnForState(st proto.SessionTreeState) proto.SessionKanbanColumn {
 	switch st {
-	case proto.SessionTreeStateActive:
+	case proto.SessionTreeStateActive, proto.SessionTreeStateRetrying:
 		return proto.SessionKanbanActive
 	case proto.SessionTreeStateWaiting:
 		return proto.SessionKanbanWaiting
 	case proto.SessionTreeStateInReview, proto.SessionTreeStateNeedsYou:
 		return proto.SessionKanbanInReview
-	case proto.SessionTreeStateCompleted, proto.SessionTreeStateFailed, proto.SessionTreeStateCanceled:
+	case proto.SessionTreeStateCompleted, proto.SessionTreeStateFailed, proto.SessionTreeStateError, proto.SessionTreeStateCanceled:
 		return proto.SessionKanbanDone
 	default:
 		return proto.SessionKanbanActive
@@ -700,6 +702,8 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 			Unread:               unread,
 			NeedsYou:             needsYou,
 			HasError:             hasError,
+			Hibernated:           n.Hibernated,
+			Retrying:             n.State == proto.SessionTreeStateRetrying,
 			EffectiveDirectories: curCtx.dirs,
 			EffectiveDefaultPool: curCtx.pool,
 			DirectoryOwner:       curCtx.owner,

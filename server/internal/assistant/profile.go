@@ -81,17 +81,18 @@ type Settings struct {
 	ApprovalMirrorMain *bool `json:"approval_mirror_main,omitempty"`
 	// ApprovalMirrorTools replaces the write-tool allowlist for new main-conversation and direct-bot
 	// copies. Nil uses the default; an empty list disables both routes. Existing copies still finish.
-	ApprovalMirrorTools       *[]string `json:"approval_mirror_tools,omitempty"`
-	IdleAutoCompact           *bool     `json:"idle_auto_compact,omitempty"`
-	IdleAutoCompactMinutes    *int      `json:"idle_auto_compact_minutes,omitempty"`
-	IdleAutoCompactTokens     *int      `json:"idle_auto_compact_tokens,omitempty"`
-	AgyIdleAutoCompact        *bool     `json:"agy_idle_auto_compact,omitempty"`
-	AgyIdleAutoCompactMinutes *int      `json:"agy_idle_auto_compact_minutes,omitempty"`
-	AgyIdleAutoCompactTokens  *int      `json:"agy_idle_auto_compact_tokens,omitempty"`
-	CacheKeepalive            *bool     `json:"cache_keepalive,omitempty"`
-	CacheKeepaliveMinutes     *int      `json:"cache_keepalive_minutes,omitempty"`
-	CacheKeepaliveMax         *int      `json:"cache_keepalive_max,omitempty"`
-	IdleReleaseMinutes        *int      `json:"idle_release_minutes,omitempty"` // #12008, idle_compact_settings.go
+	ApprovalMirrorTools       *[]string                       `json:"approval_mirror_tools,omitempty"`
+	IdleAutoCompact           *bool                           `json:"idle_auto_compact,omitempty"`
+	IdleAutoCompactMinutes    *int                            `json:"idle_auto_compact_minutes,omitempty"`
+	IdleAutoCompactTokens     *int                            `json:"idle_auto_compact_tokens,omitempty"`
+	AgyIdleAutoCompact        *bool                           `json:"agy_idle_auto_compact,omitempty"`
+	AgyIdleAutoCompactMinutes *int                            `json:"agy_idle_auto_compact_minutes,omitempty"`
+	AgyIdleAutoCompactTokens  *int                            `json:"agy_idle_auto_compact_tokens,omitempty"`
+	CacheKeepalive            *bool                           `json:"cache_keepalive,omitempty"`
+	CacheKeepaliveMinutes     *int                            `json:"cache_keepalive_minutes,omitempty"`
+	CacheKeepaliveMax         *int                            `json:"cache_keepalive_max,omitempty"`
+	IdleReleaseMinutes        *int                            `json:"idle_release_minutes,omitempty"` // #12008, idle_compact_settings.go
+	SessionTreeRuntime        *proto.SessionTreeRuntimeConfig `json:"session_tree_runtime,omitempty"` // session_tree_settings.go
 	// StartRequestedTasks: a task_plan task the user asked for in so many words starts without the card's "Start"
 	// (#2559). nil is on (the default).
 	StartRequestedTasks     *bool  `json:"start_requested_tasks,omitempty"`
@@ -984,24 +985,25 @@ type assistantView struct {
 	EffectiveWorkspaceRules workspacenaming.Rules  `json:"effective_workspace_rules"`
 	SystemDefaults          *workspacenaming.Rules `json:"system_defaults,omitempty"`
 	Settings
-	Manager                   string             `json:"manager"`
-	PermissionDefaults        permissionDefaults `json:"permission_defaults"`
-	Cwd                       string             `json:"cwd"`
-	Conversations             []proto.Session    `json:"conversations"`
-	NotesEffective            string             `json:"notes_effective"`  // what the assistant is told about the user
-	MainTasksQuiet            bool               `json:"main_tasks_quiet"` // in effect (the setting's own is left out while unset)
-	ApprovalMirrorMain        bool               `json:"approval_mirror_main"`
-	ApprovalMirrorTools       []string           `json:"approval_mirror_tools"`
-	IdleAutoCompact           bool               `json:"idle_auto_compact"`
-	IdleAutoCompactMinutes    int                `json:"idle_auto_compact_minutes"`
-	IdleAutoCompactTokens     int                `json:"idle_auto_compact_tokens"`
-	AgyIdleAutoCompact        bool               `json:"agy_idle_auto_compact"`
-	AgyIdleAutoCompactMinutes int                `json:"agy_idle_auto_compact_minutes"`
-	AgyIdleAutoCompactTokens  int                `json:"agy_idle_auto_compact_tokens"`
-	CacheKeepalive            bool               `json:"cache_keepalive"`
-	CacheKeepaliveMinutes     int                `json:"cache_keepalive_minutes"`
-	CacheKeepaliveMax         int                `json:"cache_keepalive_max"`
-	IdleReleaseMinutes        int                `json:"idle_release_minutes"`
+	Manager                   string                         `json:"manager"`
+	PermissionDefaults        permissionDefaults             `json:"permission_defaults"`
+	Cwd                       string                         `json:"cwd"`
+	Conversations             []proto.Session                `json:"conversations"`
+	NotesEffective            string                         `json:"notes_effective"`  // what the assistant is told about the user
+	MainTasksQuiet            bool                           `json:"main_tasks_quiet"` // in effect (the setting's own is left out while unset)
+	ApprovalMirrorMain        bool                           `json:"approval_mirror_main"`
+	ApprovalMirrorTools       []string                       `json:"approval_mirror_tools"`
+	IdleAutoCompact           bool                           `json:"idle_auto_compact"`
+	IdleAutoCompactMinutes    int                            `json:"idle_auto_compact_minutes"`
+	IdleAutoCompactTokens     int                            `json:"idle_auto_compact_tokens"`
+	AgyIdleAutoCompact        bool                           `json:"agy_idle_auto_compact"`
+	AgyIdleAutoCompactMinutes int                            `json:"agy_idle_auto_compact_minutes"`
+	AgyIdleAutoCompactTokens  int                            `json:"agy_idle_auto_compact_tokens"`
+	CacheKeepalive            bool                           `json:"cache_keepalive"`
+	CacheKeepaliveMinutes     int                            `json:"cache_keepalive_minutes"`
+	CacheKeepaliveMax         int                            `json:"cache_keepalive_max"`
+	IdleReleaseMinutes        int                            `json:"idle_release_minutes"`
+	SessionTreeRuntime        proto.SessionTreeRuntimeConfig `json:"session_tree_runtime"`
 	// StartRequestedTasks is in effect, like MainTasksQuiet.
 	StartRequestedTasks     bool   `json:"start_requested_tasks"`
 	TaskWorkspacePreference string `json:"task_workspace_preference"`
@@ -1119,7 +1121,7 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 		IdleAutoCompact: s.idleAutoCompact(ctx), IdleAutoCompactMinutes: s.idleAutoCompactMinutes(ctx), IdleAutoCompactTokens: s.idleAutoCompactTokens(ctx),
 		AgyIdleAutoCompact: s.agyIdleAutoCompact(ctx), AgyIdleAutoCompactMinutes: s.agyIdleAutoCompactMinutes(ctx), AgyIdleAutoCompactTokens: s.agyIdleAutoCompactTokens(ctx),
 		CacheKeepalive: cacheKeepaliveOf(v).Enabled, CacheKeepaliveMinutes: cacheKeepaliveOf(v).IntervalMinutes, CacheKeepaliveMax: cacheKeepaliveOf(v).MaxRequests,
-		IdleReleaseMinutes: s.idleReleaseMinutes(ctx), MeetingAttendanceDefault: meetingAttendanceOf(v), KBTopics: quietOn(v.KBTopics),
+		IdleReleaseMinutes: s.idleReleaseMinutes(ctx), SessionTreeRuntime: s.sessionTreeRuntimeConfig(ctx), MeetingAttendanceDefault: meetingAttendanceOf(v), KBTopics: quietOn(v.KBTopics),
 		Dashboards:                  v.Dashboards != nil && *v.Dashboards,
 		MeetingTranscriptionDefault: meetingTranscriptionDefaultOf(v), MeetingGlossary: meetingGlossaryOf(v),
 		MeetingTranscriptionExtension: meetingTranscriptionExtensionOf(v), MeetingTranscriptionReady: s.transcriptionReadyCached(),

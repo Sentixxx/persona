@@ -54,19 +54,21 @@ type SessionTreeState string
 const (
 	SessionTreeStateActive    SessionTreeState = "active"
 	SessionTreeStateWaiting   SessionTreeState = "waiting"
+	SessionTreeStateRetrying  SessionTreeState = "retrying"
 	SessionTreeStateInReview  SessionTreeState = "in_review"
 	SessionTreeStateNeedsYou  SessionTreeState = "needs_you"
 	SessionTreeStateCompleted SessionTreeState = "completed"
 	SessionTreeStateFailed    SessionTreeState = "failed"
+	SessionTreeStateError     SessionTreeState = "error"
 	SessionTreeStateCanceled  SessionTreeState = "canceled"
 )
 
 // Valid reports whether st is a recognized session tree state.
 func (st SessionTreeState) Valid() bool {
 	switch st {
-	case SessionTreeStateActive, SessionTreeStateWaiting, SessionTreeStateInReview,
-		SessionTreeStateNeedsYou, SessionTreeStateCompleted, SessionTreeStateFailed,
-		SessionTreeStateCanceled:
+	case SessionTreeStateActive, SessionTreeStateWaiting, SessionTreeStateRetrying,
+		SessionTreeStateInReview, SessionTreeStateNeedsYou, SessionTreeStateCompleted,
+		SessionTreeStateFailed, SessionTreeStateError, SessionTreeStateCanceled:
 		return true
 	}
 	return false
@@ -75,7 +77,7 @@ func (st SessionTreeState) Valid() bool {
 // Terminal reports whether the node no longer consumes active concurrency budget.
 func (st SessionTreeState) Terminal() bool {
 	switch st {
-	case SessionTreeStateCompleted, SessionTreeStateFailed, SessionTreeStateCanceled:
+	case SessionTreeStateCompleted, SessionTreeStateFailed, SessionTreeStateError, SessionTreeStateCanceled:
 		return true
 	}
 	return false
@@ -123,29 +125,44 @@ type SessionTreePolicy struct {
 // default execution pool, topology zone, repo, and instructions — making a "Project" simply a Session with
 // workspace group configuration rather than a separate wrapper entity.
 type SessionTreeNode struct {
-	MachineID       string                  `json:"machine_id"`
-	SessionID       string                  `json:"session_id"`
-	ParentMachineID string                  `json:"parent_machine_id,omitempty"`
-	ParentSessionID string                  `json:"parent_session_id,omitempty"`
-	RootMachineID   string                  `json:"root_machine_id"`
-	RootSessionID   string                  `json:"root_session_id"`
-	Depth           int                     `json:"depth"`
-	Kind            SessionTreeNodeKind     `json:"kind"`
-	Title           string                  `json:"title,omitempty"`
-	Description     string                  `json:"description,omitempty"`
-	Repo            string                  `json:"repo,omitempty"`
-	Directories     []SessionDirectory      `json:"directories,omitempty"`
-	DefaultPool     string                  `json:"default_pool,omitempty"`
-	Zone            string                  `json:"zone,omitempty"`
-	Instructions    string                  `json:"instructions,omitempty"`
-	TodoID          string                  `json:"todo_id,omitempty"`
-	State           SessionTreeState        `json:"state"`
-	ProfileArtifact string                  `json:"profile_artifact,omitempty"`
-	Workspace       SessionWorkspaceBinding `json:"workspace"`
-	Policy          SessionTreePolicy       `json:"policy"`
-	ArtifactSummary string                  `json:"artifact_summary,omitempty"`
-	CreatedAt       time.Time               `json:"created_at,omitzero"`
-	UpdatedAt       time.Time               `json:"updated_at,omitzero"`
+	MachineID            string                  `json:"machine_id"`
+	SessionID            string                  `json:"session_id"`
+	ParentMachineID      string                  `json:"parent_machine_id,omitempty"`
+	ParentSessionID      string                  `json:"parent_session_id,omitempty"`
+	RootMachineID        string                  `json:"root_machine_id"`
+	RootSessionID        string                  `json:"root_session_id"`
+	Depth                int                     `json:"depth"`
+	Kind                 SessionTreeNodeKind     `json:"kind"`
+	Title                string                  `json:"title,omitempty"`
+	Description          string                  `json:"description,omitempty"`
+	Repo                 string                  `json:"repo,omitempty"`
+	Directories          []SessionDirectory      `json:"directories,omitempty"`
+	DefaultPool          string                  `json:"default_pool,omitempty"`
+	Zone                 string                  `json:"zone,omitempty"`
+	Instructions         string                  `json:"instructions,omitempty"`
+	TodoID               string                  `json:"todo_id,omitempty"`
+	State                SessionTreeState        `json:"state"`
+	ProfileArtifact      string                  `json:"profile_artifact,omitempty"`
+	Workspace            SessionWorkspaceBinding `json:"workspace"`
+	Policy               SessionTreePolicy       `json:"policy"`
+	ArtifactSummary      string                  `json:"artifact_summary,omitempty"`
+	Hibernated           bool                    `json:"hibernated,omitempty"`
+	Hibernating          bool                    `json:"hibernating,omitempty"`
+	HibernatedAt         time.Time               `json:"hibernated_at,omitzero"`
+	ResumeHandle         string                  `json:"resume_handle,omitempty"`
+	RetryCount           int                     `json:"retry_count,omitempty"`
+	RetryAfter           time.Time               `json:"retry_after,omitzero"`
+	RetryAnchor          string                  `json:"retry_anchor,omitempty"`
+	LastError            string                  `json:"last_error,omitempty"`
+	LastErrorKind        string                  `json:"last_error_kind,omitempty"`
+	FinalFailureNotified bool                    `json:"final_failure_notified,omitempty"`
+	HandoverArtifact     string                  `json:"handover_artifact,omitempty"`
+	HandoverPending      bool                    `json:"handover_pending,omitempty"`
+	HandoverCount        int                     `json:"handover_count,omitempty"`
+	PredecessorRef       EntityRef               `json:"predecessor_ref,omitempty"`
+	SuccessorRef         EntityRef               `json:"successor_ref,omitempty"`
+	CreatedAt            time.Time               `json:"created_at,omitzero"`
+	UpdatedAt            time.Time               `json:"updated_at,omitzero"`
 }
 
 // EntityRef returns the canonical "session:<machine>/<session>" reference for this node.
@@ -313,6 +330,8 @@ type SessionTreeProjection struct {
 	Unread               bool                    `json:"unread,omitempty"`
 	NeedsYou             bool                    `json:"needs_you,omitempty"`
 	HasError             bool                    `json:"has_error,omitempty"`
+	Hibernated           bool                    `json:"hibernated,omitempty"`
+	Retrying             bool                    `json:"retrying,omitempty"`
 	EffectiveDirectories []SessionDirectory      `json:"effective_directories,omitempty"`
 	EffectiveDefaultPool string                  `json:"effective_default_pool,omitempty"`
 	DirectoryOwner       EntityRef               `json:"directory_owner,omitempty"`
@@ -352,6 +371,8 @@ type SessionTreeRollup struct {
 	Total             int `json:"total"`
 	Active            int `json:"active,omitempty"`
 	Waiting           int `json:"waiting,omitempty"`
+	Retrying          int `json:"retrying,omitempty"`
+	Hibernated        int `json:"hibernated,omitempty"`
 	InReview          int `json:"in_review,omitempty"`
 	NeedsYou          int `json:"needs_you,omitempty"`
 	Completed         int `json:"completed,omitempty"`
@@ -438,6 +459,7 @@ type SessionTreeSpawnRequest struct {
 	Workspace       SessionWorkspaceBinding `json:"workspace"`
 	Policy          *SessionTreePolicy      `json:"policy,omitempty"`
 	CreateWorktree  bool                    `json:"create_worktree,omitempty"`
+	LaunchRequired  bool                    `json:"launch_required,omitempty"`
 }
 
 // SessionTreeConfigRequest updates a Session node's title, kind, directory group, pool, zone, repo, instructions, and todo binding.
@@ -484,4 +506,161 @@ type SessionTreeCancelRequest struct {
 type SessionTreeCancelResult struct {
 	Canceled           []EntityRef               `json:"canceled"`
 	PreservedWorktrees []SessionWorkspaceBinding `json:"preserved_worktrees,omitempty"`
+}
+
+// SessionTreeDiffFile describes one changed file from node-side git status/numstat inspection.
+type SessionTreeDiffFile struct {
+	Path     string `json:"path"`
+	Index    string `json:"index,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
+	Added    int    `json:"added,omitempty"`
+	Deleted  int    `json:"deleted,omitempty"`
+	Binary   bool   `json:"binary,omitempty"`
+}
+
+// SessionTreeDiffSummary summarizes uncommitted changes in an isolated worktree without auto-committing.
+type SessionTreeDiffSummary struct {
+	FilesChanged int    `json:"files_changed"`
+	Added        int    `json:"added"`
+	Deleted      int    `json:"deleted"`
+	BinaryFiles  int    `json:"binary_files,omitempty"`
+	Dirty        bool   `json:"dirty"`
+	Summary      string `json:"summary"`
+}
+
+// SessionTreeEventKind classifies structured events delivered within a session tree.
+type SessionTreeEventKind string
+
+const (
+	SessionTreeEventReport     SessionTreeEventKind = "report"
+	SessionTreeEventErrorFinal SessionTreeEventKind = "error_final"
+	SessionTreeEventHibernated SessionTreeEventKind = "hibernated"
+	SessionTreeEventResumed    SessionTreeEventKind = "resumed"
+	SessionTreeEventHandover   SessionTreeEventKind = "handover"
+	SessionTreeEventSpawned    SessionTreeEventKind = "spawned"
+)
+
+// SessionTreeEvent is a structured event delivered to a parent node (never injected as a fake user message).
+type SessionTreeEvent struct {
+	EventKey   string                  `json:"event_key"`
+	Kind       SessionTreeEventKind    `json:"kind"`
+	RootRef    EntityRef               `json:"root_ref,omitempty"`
+	ParentRef  EntityRef               `json:"parent_ref,omitempty"`
+	NodeRef    EntityRef               `json:"node_ref"`
+	ReportKind string                  `json:"report_kind,omitempty"`
+	Text       string                  `json:"text,omitempty"`
+	Evidence   []string                `json:"evidence,omitempty"`
+	Diff       *SessionTreeDiffSummary `json:"diff,omitempty"`
+	Suggestion string                  `json:"suggestion,omitempty"`
+	CreatedAt  time.Time               `json:"created_at,omitzero"`
+}
+
+// SessionTreeRuntimeConfig holds configurable thresholds for session-tree hibernation, retries, and handover.
+type SessionTreeRuntimeConfig struct {
+	StartupNoOutputMinutes    int   `json:"startup_no_output_minutes"`
+	IdleHibernateMinutes      int   `json:"idle_hibernate_minutes"`
+	LRUHibernateIdleMinutes   int   `json:"lru_hibernate_idle_minutes"`
+	MaxLiveChildrenPerMachine int   `json:"max_live_children_per_machine"`
+	MaxReclaimPerPass         int   `json:"max_reclaim_per_pass"`
+	MaxRetries                int   `json:"max_retries"`
+	RetryBackoffSeconds       []int `json:"retry_backoff_seconds,omitempty"`
+	HandoverContextPct        int   `json:"handover_context_pct"`
+	HandoverBudgetBytes       int   `json:"handover_budget_bytes"`
+}
+
+// SessionTreeHibernateReason explains why a child process was selected for hibernation.
+type SessionTreeHibernateReason string
+
+const (
+	HibernateReasonStartupNoOutput SessionTreeHibernateReason = "startup_no_output"
+	HibernateReasonIdleTimeout     SessionTreeHibernateReason = "idle_timeout"
+	HibernateReasonMachineLiveLRU  SessionTreeHibernateReason = "machine_live_cap_lru"
+)
+
+// SessionTreeHibernateCandidate captures the live runtime state of one tree node for a hibernation pass.
+type SessionTreeHibernateCandidate struct {
+	Node           SessionTreeNode `json:"node"`
+	Live           bool            `json:"live"`
+	Busy           bool            `json:"busy"`
+	HasOutput      bool            `json:"has_output"`
+	StartedAt      time.Time       `json:"started_at,omitzero"`
+	LastActivityAt time.Time       `json:"last_activity_at,omitzero"`
+}
+
+// SessionTreeHibernateDecision identifies a candidate chosen for hibernation in priority order.
+type SessionTreeHibernateDecision struct {
+	NodeRef  EntityRef                  `json:"node_ref"`
+	Machine  string                     `json:"machine"`
+	Session  string                     `json:"session"`
+	Priority int                        `json:"priority"`
+	Reason   SessionTreeHibernateReason `json:"reason"`
+	IdleFor  time.Duration              `json:"idle_for"`
+}
+
+// SessionTreeErrorClass classifies structured turn errors for session tree retry handling.
+type SessionTreeErrorClass string
+
+const (
+	SessionTreeErrorNone         SessionTreeErrorClass = "none"
+	SessionTreeErrorRetryable    SessionTreeErrorClass = "retryable"
+	SessionTreeErrorNonRetryable SessionTreeErrorClass = "non_retryable"
+)
+
+// SessionTreeErrorDecision describes the next state transition for a turn error on a tree node.
+type SessionTreeErrorDecision struct {
+	NoOp            bool                  `json:"no_op,omitempty"`
+	Class           SessionTreeErrorClass `json:"class"`
+	NextState       SessionTreeState      `json:"next_state,omitempty"`
+	RetryCount      int                   `json:"retry_count,omitempty"`
+	RetryAfter      time.Time             `json:"retry_after,omitzero"`
+	RetryAnchor     string                `json:"retry_anchor,omitempty"`
+	EmitParentEvent bool                  `json:"emit_parent_event,omitempty"`
+	Suggestion      string                `json:"suggestion,omitempty"`
+}
+
+// SessionTreeHandoverSnapshot holds the structured state written by a long-lived parent before continuation.
+type SessionTreeHandoverSnapshot struct {
+	NodeRef      EntityRef `json:"node_ref,omitempty"`
+	State        string    `json:"state,omitempty"`
+	Decisions    []string  `json:"decisions,omitempty"`
+	OpenChildren []string  `json:"open_children,omitempty"`
+	NextSteps    []string  `json:"next_steps,omitempty"`
+	ExtraNotes   string    `json:"extra_notes,omitempty"`
+}
+
+// SessionTreeRuntimePatch applies atomic lifecycle updates (hibernation, retries, handover) to a tree node.
+type SessionTreeRuntimePatch struct {
+	Machine              string            `json:"machine_id"`
+	Session              string            `json:"session_id"`
+	State                *SessionTreeState `json:"state,omitempty"`
+	Dirty                *bool             `json:"dirty,omitempty"`
+	ArtifactSummary      *string           `json:"artifact_summary,omitempty"`
+	Hibernated           *bool             `json:"hibernated,omitempty"`
+	Hibernating          *bool             `json:"hibernating,omitempty"`
+	HibernatedAt         *time.Time        `json:"hibernated_at,omitempty"`
+	ResumeHandle         *string           `json:"resume_handle,omitempty"`
+	RetryCount           *int              `json:"retry_count,omitempty"`
+	RetryAfter           *time.Time        `json:"retry_after,omitempty"`
+	RetryAnchor          *string           `json:"retry_anchor,omitempty"`
+	LastError            *string           `json:"last_error,omitempty"`
+	LastErrorKind        *string           `json:"last_error_kind,omitempty"`
+	FinalFailureNotified *bool             `json:"final_failure_notified,omitempty"`
+	HandoverArtifact     *string           `json:"handover_artifact,omitempty"`
+	HandoverPending      *bool             `json:"handover_pending,omitempty"`
+	HandoverCount        *int              `json:"handover_count,omitempty"`
+	PredecessorRef       *EntityRef        `json:"predecessor_ref,omitempty"`
+	SuccessorRef         *EntityRef        `json:"successor_ref,omitempty"`
+}
+
+// SessionTreeResumeRequest resumes a hibernated node using its preserved worktree and runtime resume handle.
+type SessionTreeResumeRequest struct {
+	Machine string `json:"machine_id"`
+	Session string `json:"session_id"`
+}
+
+// SessionTreeHandoverRequest stores a handover snapshot and launches a continuation session on the same tree node.
+type SessionTreeHandoverRequest struct {
+	Machine  string                      `json:"machine_id"`
+	Session  string                      `json:"session_id"`
+	Snapshot SessionTreeHandoverSnapshot `json:"snapshot"`
 }

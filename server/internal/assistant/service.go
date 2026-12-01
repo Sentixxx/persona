@@ -338,8 +338,9 @@ type Service struct {
 	execChannels execChannelBook
 	execPools    execPoolBook
 	// lastGood: see execChannels.
-	lastGood    lastGoodBook
-	sessionTree sessionTreeBook // session_tree.go: fallback store when running without Postgres
+	lastGood      lastGoodBook
+	sessionTree   sessionTreeBook        // session_tree.go: fallback store when running without Postgres
+	sessionTreeRT sessionTreeRuntimeBook // session_tree_runtime.go: brief queue, structured events, and runtime tracking
 	// noBackground: there is no background supervisor whatever the setting says, so the main conversation gets its
 	// own tasks' signals. Only the tests of what the main conversation's own supervision does set it; the hub never does.
 	noBackground bool
@@ -1410,6 +1411,8 @@ func (s *Service) turnEnded(ctx context.Context, r SessionRef, meeting bool) {
 	if !meeting {
 		// An assistant turn that failed is logged; a conversation conversation_new opened tells its parent (spawned.go).
 		s.afterSettle(context.WithoutCancel(ctx), s.assistantTurnSettled, r.MachineID, r.SessionID)
+		// Session tree turn completion checks errors before marking done and records worktree diffs (session_tree_runtime.go).
+		s.afterSettle(context.WithoutCancel(ctx), s.sessionTreeTurnSettled, r.MachineID, r.SessionID)
 		s.turnSettledHooks(context.WithoutCancel(ctx), r) // the modules' (the Inbox's Agents; seam_slots.go)
 		// What the turn said is tagged with its information categories (info_tag.go).
 		s.afterSettle(context.WithoutCancel(ctx), s.infoTagTurnSettled, r.MachineID, r.SessionID)
@@ -1478,11 +1481,12 @@ func (s *Service) SessionsChanged(ctx context.Context, d DeviceSessions) {
 	s.taskSpacesSessionsChanged(ctx, d)
 	s.todoRunsChanged(d.MachineID) // a to-do's view may file it elsewhere now (todo_view_push.go)
 	s.taskStageSessions(ctx, d)
-	s.nativeArchivesListed(d.MachineID) // agent_archive_native.go
-	s.switchQueueListed(d.MachineID)    // a queued launcher switch whose turn ended (agents_switch.go)
-	s.wakeConversationSwitches()        // queued Assistant conversation batch items (conversations_switch.go)
-	s.followStarts(ctx, d)              // the app's starts, for launcher health (launcher_health_starts.go)
-	s.directionTreeSessions(d)          // an Agent of the direction tree may have moved (direction_tree.go)
+	s.nativeArchivesListed(d.MachineID)  // agent_archive_native.go
+	s.switchQueueListed(d.MachineID)     // a queued launcher switch whose turn ended (agents_switch.go)
+	s.wakeConversationSwitches()         // queued Assistant conversation batch items (conversations_switch.go)
+	s.followStarts(ctx, d)               // the app's starts, for launcher health (launcher_health_starts.go)
+	s.directionTreeSessions(d)           // an Agent of the direction tree may have moved (direction_tree.go)
+	s.sessionTreeSessionsChanged(ctx, d) // deliver queued child briefs once startup settles (session_tree_runtime.go)
 	s.agentNamesChanged(d)
 }
 

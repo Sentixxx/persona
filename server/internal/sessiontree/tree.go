@@ -28,20 +28,21 @@ const (
 )
 
 var (
-	ErrInvalidRef          = errors.New("invalid session reference")
-	ErrInvalidKind         = errors.New("invalid session tree kind")
-	ErrInvalidState        = errors.New("invalid session tree state")
-	ErrParentNotFound      = errors.New("parent session not found")
-	ErrParentTerminal      = errors.New("cannot spawn child under a terminal session")
-	ErrDuplicateNode       = errors.New("session already exists in tree")
-	ErrMaxDepthExceeded    = errors.New("max session tree depth exceeded")
-	ErrConcurrencyExceeded = errors.New("session tree concurrency budget exceeded")
-	ErrPolicyEscalation    = errors.New("child policy cannot exceed parent capability bounds")
-	ErrWorkspaceViolation  = errors.New("workspace mode violates write isolation policy")
-	ErrAutoCommitForbidden = errors.New("auto_commit is forbidden; leave uncommitted changes for review")
-	ErrNodeNotFound        = errors.New("session tree node not found")
-	ErrInvalidDirectory    = errors.New("invalid session directory group")
-	ErrCycleDetected       = errors.New("reparent would create a cycle in the session tree")
+	ErrInvalidRef             = errors.New("invalid session reference")
+	ErrInvalidKind            = errors.New("invalid session tree kind")
+	ErrInvalidState           = errors.New("invalid session tree state")
+	ErrParentNotFound         = errors.New("parent session not found")
+	ErrParentTerminal         = errors.New("cannot spawn child under a terminal session")
+	ErrDuplicateNode          = errors.New("session already exists in tree")
+	ErrMaxDepthExceeded       = errors.New("max session tree depth exceeded")
+	ErrConcurrencyExceeded    = errors.New("session tree concurrency budget exceeded")
+	ErrPolicyEscalation       = errors.New("child policy cannot exceed parent capability bounds")
+	ErrWorkspaceViolation     = errors.New("workspace mode violates write isolation policy")
+	ErrAutoCommitForbidden    = errors.New("auto_commit is forbidden; leave uncommitted changes for review")
+	ErrNodeNotFound           = errors.New("session tree node not found")
+	ErrInvalidDirectory       = errors.New("invalid session directory group")
+	ErrCycleDetected          = errors.New("reparent would create a cycle in the session tree")
+	ErrMachineLiveCapExceeded = errors.New("per-machine live child cap exceeded")
 )
 
 // NormalizeDirectories validates and normalizes a Session's optional cross-machine directory group.
@@ -238,11 +239,12 @@ func ValidateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawn
 	}
 
 	// 3. Concurrency budget gate: check direct active children and whole-tree active count.
+	// Hibernated nodes are logically active without a live process and do not consume active concurrency slots.
 	directActive := 0
 	treeActive := 0
 	for i := range treeNodes {
 		n := treeNodes[i]
-		if n.State.Terminal() {
+		if n.State.Terminal() || n.Hibernated {
 			continue
 		}
 		treeActive++
@@ -524,16 +526,21 @@ func nodeRollup(n proto.SessionTreeNode) proto.SessionTreeRollup {
 		r.Active = 1
 	case proto.SessionTreeStateWaiting:
 		r.Waiting = 1
+	case proto.SessionTreeStateRetrying:
+		r.Retrying = 1
 	case proto.SessionTreeStateInReview:
 		r.InReview = 1
 	case proto.SessionTreeStateNeedsYou:
 		r.NeedsYou = 1
 	case proto.SessionTreeStateCompleted:
 		r.Completed = 1
-	case proto.SessionTreeStateFailed:
+	case proto.SessionTreeStateFailed, proto.SessionTreeStateError:
 		r.Failed = 1
 	case proto.SessionTreeStateCanceled:
 		r.Canceled = 1
+	}
+	if n.Hibernated {
+		r.Hibernated = 1
 	}
 	if n.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree {
 		r.IsolatedWorktrees = 1
@@ -555,6 +562,8 @@ func mergeRollup(a, b proto.SessionTreeRollup) proto.SessionTreeRollup {
 		Total:             a.Total + b.Total,
 		Active:            a.Active + b.Active,
 		Waiting:           a.Waiting + b.Waiting,
+		Retrying:          a.Retrying + b.Retrying,
+		Hibernated:        a.Hibernated + b.Hibernated,
 		InReview:          a.InReview + b.InReview,
 		NeedsYou:          a.NeedsYou + b.NeedsYou,
 		Completed:         a.Completed + b.Completed,
@@ -566,4 +575,97 @@ func mergeRollup(a, b proto.SessionTreeRollup) proto.SessionTreeRollup {
 		Issues:            a.Issues + b.Issues,
 		Projects:          a.Projects + b.Projects,
 	}
+}
+
+// ResolveEffectivePool returns requestedPool when non-empty, otherwise walks up from parentKey
+// toward the root to inherit the nearest non-empty DefaultPool.
+func ResolveEffectivePool(treeNodes []proto.SessionTreeNode, parentKey NodeKey, requestedPool string) string {
+	if p := strings.TrimSpace(requestedPool); p != "" {
+		return p
+	}
+	byKey := make(map[NodeKey]proto.SessionTreeNode, len(treeNodes))
+	for _, n := range treeNodes {
+		byKey[KeyOf(n)] = n
+	}
+	seen := make(map[NodeKey]bool, len(treeNodes))
+	cur := parentKey
+	for cur.MachineID != "" && cur.SessionID != "" && !seen[cur] {
+		seen[cur] = true
+		n, ok := byKey[cur]
+		if !ok {
+			break
+		}
+		if p := strings.TrimSpace(n.DefaultPool); p != "" {
+			return p
+		}
+		cur = NodeKey{MachineID: strings.TrimSpace(n.ParentMachineID), SessionID: strings.TrimSpace(n.ParentSessionID)}
+	}
+	return ""
+}
+
+// ApplyRuntimePatch applies validated runtime lifecycle mutations to a persisted tree node.
+func ApplyRuntimePatch(n proto.SessionTreeNode, patch proto.SessionTreeRuntimePatch, now time.Time) (proto.SessionTreeNode, error) {
+	if patch.State != nil {
+		if !patch.State.Valid() {
+			return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", ErrInvalidState, *patch.State)
+		}
+		n.State = *patch.State
+	}
+	if patch.Dirty != nil {
+		n.Workspace.Dirty = *patch.Dirty
+	}
+	if patch.ArtifactSummary != nil {
+		n.ArtifactSummary = strings.TrimSpace(*patch.ArtifactSummary)
+	}
+	if patch.Hibernated != nil {
+		n.Hibernated = *patch.Hibernated
+	}
+	if patch.Hibernating != nil {
+		n.Hibernating = *patch.Hibernating
+	}
+	if patch.HibernatedAt != nil {
+		n.HibernatedAt = patch.HibernatedAt.UTC()
+	}
+	if patch.ResumeHandle != nil {
+		n.ResumeHandle = strings.TrimSpace(*patch.ResumeHandle)
+	}
+	if patch.RetryCount != nil {
+		n.RetryCount = max(0, *patch.RetryCount)
+	}
+	if patch.RetryAfter != nil {
+		n.RetryAfter = patch.RetryAfter.UTC()
+	}
+	if patch.RetryAnchor != nil {
+		n.RetryAnchor = strings.TrimSpace(*patch.RetryAnchor)
+	}
+	if patch.LastError != nil {
+		n.LastError = strings.TrimSpace(*patch.LastError)
+	}
+	if patch.LastErrorKind != nil {
+		n.LastErrorKind = strings.TrimSpace(*patch.LastErrorKind)
+	}
+	if patch.FinalFailureNotified != nil {
+		n.FinalFailureNotified = *patch.FinalFailureNotified
+	}
+	if patch.HandoverArtifact != nil {
+		n.HandoverArtifact = strings.TrimSpace(*patch.HandoverArtifact)
+	}
+	if patch.HandoverPending != nil {
+		n.HandoverPending = *patch.HandoverPending
+	}
+	if patch.HandoverCount != nil {
+		n.HandoverCount = max(0, *patch.HandoverCount)
+	}
+	if patch.PredecessorRef != nil {
+		n.PredecessorRef = *patch.PredecessorRef
+	}
+	if patch.SuccessorRef != nil {
+		n.SuccessorRef = *patch.SuccessorRef
+	}
+	ts := now.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	n.UpdatedAt = ts
+	return n, nil
 }

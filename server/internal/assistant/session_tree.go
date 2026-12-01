@@ -25,8 +25,11 @@ type sessionTreeStore interface {
 	SessionTreeGet(context.Context, string, string) (*proto.SessionTreeNode, error)
 	SessionTreeListByRoot(context.Context, string, string) ([]proto.SessionTreeNode, error)
 	SessionTreeListRoots(context.Context, int) ([]proto.SessionTreeNode, error)
+	SessionTreeListAll(context.Context, int) ([]proto.SessionTreeNode, error)
 	SessionTreeListByTodo(context.Context, string) ([]proto.SessionTreeNode, error)
 	SessionTreeUpdateState(context.Context, proto.SessionTreeStateRequest) (proto.SessionTreeNode, error)
+	SessionTreePatchRuntime(context.Context, proto.SessionTreeRuntimePatch) (proto.SessionTreeNode, error)
+	SessionTreeContinueNode(context.Context, string, string, string, string) (proto.SessionTreeNode, error)
 	SessionTreeUpdateConfig(context.Context, proto.SessionTreeConfigRequest) (proto.SessionTreeNode, error)
 	SessionTreeReparent(context.Context, proto.SessionTreeReparentRequest) (proto.SessionTreeNode, error)
 	SessionTreeCancelSubtree(context.Context, proto.SessionTreeCancelRequest) (proto.SessionTreeCancelResult, error)
@@ -368,6 +371,138 @@ func (b *sessionTreeBook) SessionTreeCancelSubtree(_ context.Context, req proto.
 	return res, nil
 }
 
+func (b *sessionTreeBook) SessionTreeListAll(_ context.Context, limit int) ([]proto.SessionTreeNode, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]proto.SessionTreeNode, 0, len(b.nodes))
+	for _, n := range b.nodes {
+		out = append(out, n)
+	}
+	slices.SortFunc(out, func(a, b proto.SessionTreeNode) int {
+		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.MachineID, b.MachineID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.SessionID, b.SessionID)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (b *sessionTreeBook) SessionTreePatchRuntime(_ context.Context, patch proto.SessionTreeRuntimePatch) (proto.SessionTreeNode, error) {
+	mid := strings.TrimSpace(patch.Machine)
+	sid := strings.TrimSpace(patch.Session)
+	if mid == "" || sid == "" {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: machine_id and session_id are required", sessiontree.ErrInvalidRef)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	k := sessiontree.NodeKey{MachineID: mid, SessionID: sid}
+	cur, ok := b.nodes[k]
+	if !ok {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
+	}
+	next, err := sessiontree.ApplyRuntimePatch(cur, patch, time.Now().UTC())
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	b.nodes[k] = next
+	return next, nil
+}
+
+func (b *sessionTreeBook) SessionTreeContinueNode(_ context.Context, machine, oldSession, newSession, handoverArtifact string) (proto.SessionTreeNode, error) {
+	mid := strings.TrimSpace(machine)
+	oldSID := strings.TrimSpace(oldSession)
+	newSID := strings.TrimSpace(newSession)
+	if mid == "" || oldSID == "" || newSID == "" {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: machine_id, old session_id, and new session_id are required", sessiontree.ErrInvalidRef)
+	}
+	if oldSID == newSID {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: continuation session_id must differ from predecessor", sessiontree.ErrDuplicateNode)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ensureLocked()
+	oldKey := sessiontree.NodeKey{MachineID: mid, SessionID: oldSID}
+	cur, ok := b.nodes[oldKey]
+	if !ok {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, oldSID)
+	}
+	newKey := sessiontree.NodeKey{MachineID: mid, SessionID: newSID}
+	if _, exists := b.nodes[newKey]; exists {
+		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrDuplicateNode, mid, newSID)
+	}
+	now := time.Now().UTC()
+	artifact := strings.TrimSpace(handoverArtifact)
+	if artifact == "" {
+		artifact = cur.HandoverArtifact
+	}
+	newRootM, newRootS := cur.RootMachineID, cur.RootSessionID
+	if cur.Depth == 0 {
+		newRootM, newRootS = mid, newSID
+	}
+	oldRef := proto.SessionEntityRef(mid, oldSID)
+	newRef := proto.SessionEntityRef(mid, newSID)
+
+	next := cur
+	next.SessionID = newSID
+	next.RootMachineID = newRootM
+	next.RootSessionID = newRootS
+	next.State = proto.SessionTreeStateActive
+	next.Hibernated = false
+	next.Hibernating = false
+	next.HibernatedAt = time.Time{}
+	next.ResumeHandle = newSID
+	next.RetryCount = 0
+	next.RetryAfter = time.Time{}
+	next.RetryAnchor = ""
+	next.LastError = ""
+	next.LastErrorKind = ""
+	next.FinalFailureNotified = false
+	next.HandoverArtifact = artifact
+	next.HandoverPending = false
+	next.HandoverCount = cur.HandoverCount + 1
+	next.PredecessorRef = oldRef
+	next.SuccessorRef = ""
+	next.CreatedAt = now
+	next.UpdatedAt = now
+
+	cur.State = proto.SessionTreeStateCompleted
+	cur.HandoverArtifact = artifact
+	cur.HandoverPending = false
+	cur.SuccessorRef = newRef
+	cur.UpdatedAt = now
+	b.nodes[oldKey] = cur
+	b.nodes[newKey] = next
+
+	for k, n := range b.nodes {
+		if k == oldKey || k == newKey {
+			continue
+		}
+		changed := false
+		if n.ParentMachineID == mid && n.ParentSessionID == oldSID {
+			n.ParentSessionID = newSID
+			changed = true
+		}
+		if cur.Depth == 0 && n.RootMachineID == mid && n.RootSessionID == oldSID {
+			n.RootSessionID = newSID
+			changed = true
+		}
+		if changed {
+			n.UpdatedAt = now
+			b.nodes[k] = n
+		}
+	}
+	return next, nil
+}
+
 func (s *Service) sessionTreeStore() sessionTreeStore {
 	if st, ok := s.store().(sessionTreeStore); ok && st != nil {
 		return st
@@ -402,20 +537,25 @@ func (s *Service) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTr
 	return node, nil
 }
 
-// SessionTreeSpawnChild enforces all capability gates before optionally allocating an isolated
-// engine-managed git worktree (with auto_commit strictly disabled), persisting the child node,
-// and optionally creating/linking a governed Assistant Todo.
+// SessionTreeSpawnChild enforces all capability gates before resolving the execution pool,
+// optionally allocating an isolated engine-managed git worktree (with auto_commit strictly disabled),
+// launching the child agent through the manager's launch path, queueing the child brief so it is
+// delivered even if the agent is stuck on a startup prompt, persisting the child node with its
+// launched session ID, and optionally creating/linking a governed Assistant Todo.
 func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpawnRequest) (proto.SessionTreeNode, error) {
 	st := s.sessionTreeStore()
-	if strings.TrimSpace(req.SessionID) == "" {
+	explicitSessionID := strings.TrimSpace(req.SessionID)
+	if explicitSessionID == "" {
 		req.SessionID = "st_" + randomHex(8)
 	}
+	req.ParentMachineID = strings.TrimSpace(req.ParentMachineID)
+	req.ParentSessionID = strings.TrimSpace(req.ParentSessionID)
 	if strings.TrimSpace(req.MachineID) == "" {
-		req.MachineID = strings.TrimSpace(req.ParentMachineID)
+		req.MachineID = req.ParentMachineID
 	}
 	req.DefaultPool = cmp.Or(strings.TrimSpace(req.DefaultPool), strings.TrimSpace(req.Pool))
 
-	// Pre-validate against the current root tree before performing any side-effecting worktree or todo creation.
+	// Pre-validate against the current root tree before performing any side-effecting worktree, launch, or todo creation.
 	parent, err := st.SessionTreeGet(ctx, req.ParentMachineID, req.ParentSessionID)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
@@ -429,6 +569,47 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 	}
 	planned, err := sessiontree.ValidateSpawn(treeNodes, req, time.Now().UTC())
 	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+
+	// Resolve effective execution pool (node -> parent -> ancestors) before worktree and launch so target machine matches.
+	effectivePool := sessiontree.ResolveEffectivePool(treeNodes, sessiontree.NodeKey{
+		MachineID: parent.MachineID,
+		SessionID: parent.SessionID,
+	}, planned.DefaultPool)
+	var poolRes *proto.ExecutionPoolResolveResult
+	if effectivePool != "" && (s.hub != nil || s.storeFn.Load() != nil) {
+		if _, found := s.lookupEffectivePool(ctx, effectivePool); found {
+			resolveReq := proto.ExecutionPoolResolveRequest{
+				Pool:          effectivePool,
+				StickyMachine: planned.MachineID,
+			}
+			if explicitMachine := strings.TrimSpace(req.MachineID); explicitMachine != "" && explicitMachine != req.ParentMachineID {
+				resolveReq.AllowedMachines = []string{explicitMachine}
+			}
+			res, err := s.resolveExecutionPool(ctx, resolveReq, s.lang(ctx))
+			if err != nil {
+				return proto.SessionTreeNode{}, fmt.Errorf("resolve execution pool %q: %w", effectivePool, err)
+			}
+			if res.Kind == proto.ExecutionPoolNode {
+				if res.Saturated {
+					return proto.SessionTreeNode{}, fmt.Errorf("%w: execution pool %q is saturated (%d/%d active)",
+						sessiontree.ErrConcurrencyExceeded, effectivePool, res.ActiveTasks, res.MaxConcurrentTasks)
+				}
+				if res.Verdict.Level == proto.CombinationBlocked || res.Machine == "" {
+					return proto.SessionTreeNode{}, fmt.Errorf("execution pool %q has no runnable machine/candidate (reason: %s)", effectivePool, cmp.Or(res.Reason, "blocked"))
+				}
+				planned.MachineID = res.Machine
+				req.MachineID = res.Machine
+				poolRes = &res
+			}
+		}
+	}
+
+	// Enforce the separate per-machine live child cap before launching a new child process.
+	rtCfg := s.sessionTreeRuntimeConfig(ctx)
+	liveOnMachine := s.countMachineLiveTreeChildren(ctx, planned.MachineID)
+	if err := sessiontree.CheckMachineLiveCap(planned.MachineID, liveOnMachine, rtCfg); err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 
@@ -452,6 +633,20 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 		req.Workspace.Branch = cmp.Or(wt.Branch, branch)
 		req.Workspace.Path = wt.Path
 		req.Workspace.AutoCommit = false
+		planned.Workspace = req.Workspace
+	}
+
+	// Launch the child agent through the existing launch path when the target machine is reachable
+	// (or fail fast when launch is required, such as from tree_spawn).
+	brief := buildSessionTreeBrief(req.Prompt, req.Instructions)
+	launchedSessionID := ""
+	if launched, ok, err := s.launchSessionTreeAgent(ctx, planned, req, poolRes); err != nil {
+		return proto.SessionTreeNode{}, err
+	} else if ok {
+		launchedSessionID = strings.TrimSpace(launched.SessionID)
+		if explicitSessionID == "" && launchedSessionID != "" {
+			req.SessionID = launchedSessionID
+		}
 	}
 
 	if req.CreateTodo && strings.TrimSpace(req.TodoID) == "" {
@@ -467,6 +662,23 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 		return proto.SessionTreeNode{}, err
 	}
 
+	// Persist the runtime resume handle when an agent process was launched.
+	if launchedSessionID != "" {
+		if patched, perr := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+			Machine:      child.MachineID,
+			Session:      child.SessionID,
+			ResumeHandle: &launchedSessionID,
+		}); perr == nil {
+			child = patched
+		}
+	}
+
+	// Queue the child's brief so it is delivered even if the agent starts stuck on a startup prompt.
+	if brief != "" {
+		targetSession := cmp.Or(launchedSessionID, child.SessionID)
+		s.enqueueSessionTreeBrief(ctx, child.MachineID, targetSession, child.SessionID, brief)
+	}
+
 	// Record durable parent link in the fleet subagent index so existing session lists stay consistent.
 	s.fleet.subagentsMu.Lock()
 	s.putSubagentLinkLocked(child.MachineID, child.SessionID, subagentLink{
@@ -474,11 +686,26 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 		ParentSession: child.ParentSessionID,
 		Origin:        proto.SubagentOriginSpawned,
 	})
+	if launchedSessionID != "" && launchedSessionID != child.SessionID {
+		s.putSubagentLinkLocked(child.MachineID, launchedSessionID, subagentLink{
+			ParentMachine: child.ParentMachineID,
+			ParentSession: child.ParentSessionID,
+			Origin:        proto.SubagentOriginSpawned,
+		})
+	}
 	s.fleet.subagentsMu.Unlock()
 
 	if child.TodoID != "" {
 		s.bindSessionTreeTodo(ctx, child)
 	}
+	s.recordSessionTreeEvent(ctx, proto.SessionTreeEvent{
+		Kind:      proto.SessionTreeEventSpawned,
+		RootRef:   child.RootEntityRef(),
+		ParentRef: child.ParentEntityRef(),
+		NodeRef:   child.EntityRef(),
+		Text:      cmp.Or(child.Title, child.SessionID),
+		CreatedAt: time.Now().UTC(),
+	})
 	s.broadcastSessionTreeChanged(ctx)
 
 	return child, nil
@@ -790,7 +1017,8 @@ func sessionTreeHTTPStatus(err error) int {
 	case errors.Is(err, sessiontree.ErrNodeNotFound), errors.Is(err, sessiontree.ErrParentNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, sessiontree.ErrDuplicateNode), errors.Is(err, sessiontree.ErrParentTerminal),
-		errors.Is(err, sessiontree.ErrConcurrencyExceeded), errors.Is(err, sessiontree.ErrCycleDetected):
+		errors.Is(err, sessiontree.ErrConcurrencyExceeded), errors.Is(err, sessiontree.ErrMachineLiveCapExceeded),
+		errors.Is(err, sessiontree.ErrCycleDetected):
 		return http.StatusConflict
 	case errors.Is(err, sessiontree.ErrPolicyEscalation), errors.Is(err, sessiontree.ErrMaxDepthExceeded),
 		errors.Is(err, sessiontree.ErrWorkspaceViolation), errors.Is(err, sessiontree.ErrAutoCommitForbidden):
@@ -947,5 +1175,59 @@ func (s *Service) sessionTreeRoutes() {
 			return
 		}
 		apierr.WriteJSON(w, res)
+	})
+
+	s.handle("POST /api/v1/sessions/tree/resume", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.SessionTreeResumeRequest
+		if err := decodeBody(w, r, &req, 1<<16); err != nil {
+			writeBodyErr(w, err, err)
+			return
+		}
+		node, err := s.SessionTreeResume(r.Context(), req)
+		if err != nil {
+			apierr.Write(w, sessionTreeHTTPStatus(err), err)
+			return
+		}
+		apierr.WriteJSON(w, map[string]any{"node": node})
+	})
+
+	s.handle("POST /api/v1/sessions/tree/handover", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.SessionTreeHandoverRequest
+		if err := decodeBody(w, r, &req, 1<<17); err != nil {
+			writeBodyErr(w, err, err)
+			return
+		}
+		node, err := s.SessionTreeCompleteHandover(r.Context(), req)
+		if err != nil {
+			apierr.Write(w, sessionTreeHTTPStatus(err), err)
+			return
+		}
+		apierr.WriteJSON(w, map[string]any{"node": node})
+	})
+
+	s.handle("GET /api/v1/sessions/tree/events", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		parentRef := proto.EntityRef(strings.TrimSpace(q.Get("parent_ref")))
+		nodeRef := proto.EntityRef(strings.TrimSpace(q.Get("node_ref")))
+		events := s.SessionTreeEvents(parentRef, nodeRef)
+		apierr.WriteJSON(w, map[string]any{"events": events})
+	})
+
+	s.handle("GET /api/v1/sessions/tree/settings", func(w http.ResponseWriter, r *http.Request) {
+		apierr.WriteJSON(w, s.sessionTreeRuntimeConfig(r.Context()))
+	})
+
+	s.handle("PUT /api/v1/sessions/tree/settings", func(w http.ResponseWriter, r *http.Request) {
+		var req proto.SessionTreeRuntimeConfig
+		if err := decodeBody(w, r, &req, 1<<15); err != nil {
+			writeBodyErr(w, err, err)
+			return
+		}
+		cfg, err := s.updateSessionTreeRuntimeConfig(r.Context(), req)
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
+		apierr.WriteJSON(w, cfg)
 	})
 }

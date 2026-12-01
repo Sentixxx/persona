@@ -1,0 +1,266 @@
+package assistant
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessiontree"
+)
+
+// toolTreeSpawn is the agent-callable MCP tool `tree_spawn`.
+// It enforces all ValidateSpawn gates (depth, concurrency budget, monotonic policy, isolated worktree
+// for writers, no auto-commit) plus per-machine live child caps, launches the child agent through
+// the manager launch path, queues the brief, and returns the spawned node details.
+func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
+	machine = strings.TrimSpace(machine)
+	session = strings.TrimSpace(session)
+	if machine == "" || session == "" {
+		return "", errors.New("tree_spawn requires an active agent session caller")
+	}
+	var a struct {
+		Title             string                    `json:"title"`
+		Prompt            string                    `json:"prompt"`
+		Kind              proto.SessionTreeNodeKind `json:"kind"`
+		MachineID         string                    `json:"machine_id"`
+		Pool              string                    `json:"pool"`
+		Launcher          string                    `json:"launcher"`
+		AllowWrite        bool                      `json:"allow_write"`
+		AllowOutbound     bool                      `json:"allow_outbound"`
+		BaseCWD           string                    `json:"base_cwd"`
+		Branch            string                    `json:"branch"`
+		MaxDepth          int                       `json:"max_depth"`
+		MaxActiveChildren int                       `json:"max_active_children"`
+		MaxTreeActive     int                       `json:"max_tree_active"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", fmt.Errorf("arguments: %w", err)
+	}
+	title := strings.TrimSpace(a.Title)
+	prompt := strings.TrimSpace(a.Prompt)
+	if title == "" {
+		return "", errors.New("title is required")
+	}
+	if prompt == "" {
+		return "", errors.New("prompt is required")
+	}
+
+	st := s.sessionTreeStore()
+	parent, err := st.SessionTreeGet(ctx, machine, session)
+	if err != nil {
+		return "", err
+	}
+	if parent == nil {
+		// Auto-register a live calling session as a depth-0 root with conservative default policy
+		// so any live session can start a governed tree while still enforcing every child gate.
+		live, ok := s.decoratedSession(machine, session)
+		if !ok {
+			live, ok = s.session(ctx, machine, session)
+		}
+		if !ok {
+			return "", fmt.Errorf("%w: %s/%s", sessiontree.ErrParentNotFound, machine, session)
+		}
+		rootPath := cmp.Or(strings.TrimSpace(live.WorkspaceCwd), strings.TrimSpace(live.Cwd), strings.TrimSpace(a.BaseCWD))
+		pol := sessiontree.DefaultRootPolicy()
+		rootNode, rerr := s.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+			MachineID: machine,
+			SessionID: session,
+			Kind:      proto.SessionTreeKindSession,
+			Title:     cmp.Or(strings.TrimSpace(live.Title), session),
+			Workspace: proto.SessionWorkspaceBinding{
+				Mode:       proto.WorkspaceModeSharedRO,
+				Path:       rootPath,
+				BaseCWD:    rootPath,
+				Branch:     strings.TrimSpace(live.Branch),
+				AutoCommit: false,
+			},
+			Policy: &pol,
+		})
+		if rerr != nil {
+			return "", rerr
+		}
+		parent = &rootNode
+	}
+
+	ws := proto.SessionWorkspaceBinding{
+		Mode:       proto.WorkspaceModeSharedRO,
+		Path:       strings.TrimSpace(a.BaseCWD),
+		AutoCommit: false,
+	}
+	createWorktree := false
+	if a.AllowWrite {
+		ws = proto.SessionWorkspaceBinding{
+			Mode:       proto.WorkspaceModeIsolatedWorktree,
+			BaseCWD:    cmp.Or(strings.TrimSpace(a.BaseCWD), parent.Workspace.BaseCWD, parent.Workspace.Path),
+			Branch:     strings.TrimSpace(a.Branch),
+			AutoCommit: false,
+		}
+		createWorktree = true
+	}
+
+	child, err := s.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		ParentMachineID: parent.MachineID,
+		ParentSessionID: parent.SessionID,
+		MachineID:       strings.TrimSpace(a.MachineID),
+		Kind:            a.Kind,
+		Title:           title,
+		DefaultPool:     strings.TrimSpace(a.Pool),
+		Prompt:          prompt,
+		Launcher:        strings.TrimSpace(a.Launcher),
+		Workspace:       ws,
+		CreateWorktree:  createWorktree,
+		LaunchRequired:  true,
+		Policy: &proto.SessionTreePolicy{
+			MaxDepth:          a.MaxDepth,
+			MaxActiveChildren: a.MaxActiveChildren,
+			MaxTreeActive:     a.MaxTreeActive,
+			AllowWrite:        a.AllowWrite,
+			AllowOutbound:     a.AllowOutbound,
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+
+	resp := map[string]any{
+		"node_ref":       child.EntityRef(),
+		"machine_id":     child.MachineID,
+		"session_id":     child.SessionID,
+		"depth":          child.Depth,
+		"state":          child.State,
+		"default_pool":   child.DefaultPool,
+		"workspace_mode": child.Workspace.Mode,
+		"workspace_path": child.Workspace.Path,
+		"branch":         child.Workspace.Branch,
+		"auto_commit":    child.Workspace.AutoCommit,
+		"brief_queued":   true,
+	}
+	raw, _ := json.Marshal(resp)
+	return string(raw), nil
+}
+
+// toolTreeReport is the agent-callable MCP tool `tree_report`.
+// A child reports progress, question, blocked, or done to its parent as a structured
+// SessionTreeEvent (never as a fake user message). For isolated_worktree children reporting done,
+// uncommitted git diff stats and the dirty flag are computed and attached without auto-committing.
+func (s *Service) toolTreeReport(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (string, error) {
+	machine = strings.TrimSpace(machine)
+	session = strings.TrimSpace(session)
+	if machine == "" || session == "" {
+		return "", errors.New("tree_report requires an active agent session caller")
+	}
+	var a struct {
+		Kind     string   `json:"kind"`
+		Text     string   `json:"text"`
+		Evidence []string `json:"evidence"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", fmt.Errorf("arguments: %w", err)
+	}
+	switch a.Kind {
+	case upReportProgress, upReportQuestion, upReportBlocked, upReportDone:
+	default:
+		return "", errors.New("kind must be progress, question, blocked or done")
+	}
+	text := clip(strings.TrimSpace(a.Text), 2000)
+	if text == "" {
+		return "", errors.New("text is required")
+	}
+	if !s.upReports.allow(machine, session, now) {
+		return "", fmt.Errorf("too many reports: at most %d in %d minutes", reportLimit, int(reportWindow.Minutes()))
+	}
+
+	node, err := s.findSessionTreeNode(ctx, machine, session)
+	if err != nil {
+		return "", err
+	}
+	if node == nil {
+		return "", fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, machine, session)
+	}
+	if node.ParentMachineID == "" || node.ParentSessionID == "" {
+		return "", errors.New("tree_report can only be called by a child session with a parent node")
+	}
+
+	evidence := make([]string, 0, len(a.Evidence))
+	for _, e := range a.Evidence {
+		if e = clip(strings.TrimSpace(e), 300); e != "" && len(evidence) < 8 {
+			evidence = append(evidence, e)
+		}
+	}
+
+	var diffSummary *proto.SessionTreeDiffSummary
+	nextState := node.State
+	artifactSummary := text
+	var dirtyPtr *bool
+
+	switch a.Kind {
+	case upReportDone:
+		if node.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree && strings.TrimSpace(node.Workspace.Path) != "" {
+			if diff, derr := s.computeSessionTreeDiff(ctx, *node); derr == nil {
+				diffSummary = &diff
+				d := diff.Dirty
+				dirtyPtr = &d
+				artifactSummary = sessiontree.FormatArtifactSummaryWithDiff(text, diff)
+			}
+		}
+		if (dirtyPtr != nil && *dirtyPtr) || node.Workspace.Mode == proto.WorkspaceModeIsolatedWorktree {
+			nextState = proto.SessionTreeStateInReview
+		} else {
+			nextState = proto.SessionTreeStateCompleted
+		}
+	case upReportBlocked, upReportQuestion:
+		nextState = proto.SessionTreeStateNeedsYou
+	case upReportProgress:
+		if nextState == proto.SessionTreeStateWaiting {
+			nextState = proto.SessionTreeStateActive
+		}
+	}
+
+	updated, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine:         node.MachineID,
+		Session:         node.SessionID,
+		State:           &nextState,
+		Dirty:           dirtyPtr,
+		ArtifactSummary: &artifactSummary,
+	})
+	if err != nil {
+		return "", err
+	}
+	if updated.TodoID != "" {
+		s.syncTodoFromSessionTreeState(ctx, updated)
+	}
+
+	ev := proto.SessionTreeEvent{
+		Kind:       proto.SessionTreeEventReport,
+		RootRef:    updated.RootEntityRef(),
+		ParentRef:  updated.ParentEntityRef(),
+		NodeRef:    updated.EntityRef(),
+		ReportKind: a.Kind,
+		Text:       text,
+		Evidence:   evidence,
+		Diff:       diffSummary,
+		CreatedAt:  now.UTC(),
+	}
+	s.deliverSessionTreeEvent(ctx, updated, ev)
+	s.broadcastSessionTreeChanged(ctx)
+
+	resp := map[string]any{
+		"delivered":  true,
+		"event_kind": ev.Kind,
+		"parent_ref": ev.ParentRef,
+		"node_ref":   ev.NodeRef,
+		"state":      updated.State,
+		"dirty":      updated.Workspace.Dirty,
+		"summary":    updated.ArtifactSummary,
+	}
+	if diffSummary != nil {
+		resp["diff"] = diffSummary
+	}
+	raw, _ := json.Marshal(resp)
+	return string(raw), nil
+}
