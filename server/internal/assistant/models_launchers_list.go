@@ -183,7 +183,7 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 	var names []string
 	for _, m := range zshrc {
 		for _, l := range m.Launchers {
-			if managed[l.Name] || l.Name == "claude" || !listedRCLauncher(l) {
+			if managed[l.Name] || l.Name == "claude" || !listedRCLauncher(l) || !s.isDiscoveredAllowed(ctx, m.MachineID, l) {
 				continue
 			}
 			v := byName[l.Name]
@@ -337,6 +337,9 @@ func (s *Service) machineLaunchersFrom(ctx context.Context, machine string, res 
 		l.Source = compat.Source(l.Source)
 		if l.Source == "" { // a runtime's launcher (node/runtimes.go) keeps its own source, e.g. "dsh"
 			l.Source = "zshrc"
+		}
+		if !s.isDiscoveredAllowed(ctx, machine, l) {
+			continue
 		}
 		out = append(out, l)
 	}

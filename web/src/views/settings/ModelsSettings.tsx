@@ -6,6 +6,7 @@ import { t } from "../../i18n";
 import { hubHas, useStore } from "../../lib/store";
 import { Segmented } from "../assistant/parts";
 import { useExecutionCatalog } from "../execution/hooks";
+import { DiscoveredToolsCard } from "./DiscoveredToolsCard";
 import { ExecutionChannelsCard } from "./ExecutionChannelsCard";
 import { ExecutionPoolsCard } from "./ExecutionPoolsCard";
 import { ModelConfiguration } from "./ModelConfiguration";
@@ -83,6 +84,9 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
           <section id="settings-runtimes" className="scroll-mt-4">
             {/* the catalog read above, once it is in: the card reads its own only while that one is on its way or failed */}
             <RuntimesCard catalog={catalog.loading || catalog.error ? undefined : catalog.catalog} />
+          </section>
+          <section id="settings-discovered-tools" className="scroll-mt-4">
+            <DiscoveredToolsCard />
           </section>
           <section id="settings-execution-zones" className="scroll-mt-4"><TopologyZonesCard /></section>
         </>;

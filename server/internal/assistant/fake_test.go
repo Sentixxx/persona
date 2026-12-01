@@ -1599,6 +1599,9 @@ func withSettings(t testing.TB, f *fakeHub, s *Service) *Service {
 	s.noBackground = true
 	// And with each report told at once, not held for its Agent's stop (reportStopHold): supervise_slim_test.go's.
 	s.noReportHold = true
+	// Legacy tests pre-populate synthetic shell/runtime launchers on fake hubs without opting each in;
+	// execution_discovered_test.go turns this off to exercise production opt-in directly.
+	s.discoveredAllowAll = true
 	// And with no information tagging (info_tag.go), as before it: its tests turn it on (f.infoTagModel).
 	s.noInfoTag = !f.infoTagModel
 	if f.settings != nil {

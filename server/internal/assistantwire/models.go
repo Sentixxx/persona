@@ -194,6 +194,8 @@ var modelRoutes = []string{
 	"GET /api/v1/execution/catalog",
 	"GET /api/v1/execution/health",
 	"POST /api/v1/execution/health/check",
+	"GET /api/v1/execution/discovered", // auto-scanned external tools and opt-in status (execution_discovered.go)
+	"PUT /api/v1/execution/discovered",
 	"POST /api/v1/execution/validate",
 	"GET /api/v1/execution/pools", // execution pools across machines (execution_pools_routes.go)
 	"GET /api/v1/execution/pools/{id}",

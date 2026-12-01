@@ -168,5 +168,20 @@
   "native_channels_title": "原生登录渠道",
   "native_channels_footer": "内置引擎在各台电脑上的原生登录状态。未登录原生账号的电脑仍可通过托管渠道继续使用该引擎。",
   "not_logged_in_managed_hint": "仍可通过托管渠道继续使用该引擎",
-  "direct_api": "直连 API"
+  "direct_api": "直连 API",
+  "discovered_title": "发现的本机工具",
+  "discovered_footer": "各台电脑上自动扫描发现的外部工具默认关闭，不会进入 Persona 模型列表或健康检查；仅在你主动开启后才在 Persona 中可用。",
+  "discovered_empty": "暂未在你的电脑上发现外部本机工具。",
+  "discovered_online": "在线",
+  "discovered_offline": "离线",
+  "discovered_source_runtime": "外部运行时",
+  "discovered_source_shell": "Shell / PATH",
+  "discovered_source_desktop": "桌面应用",
+  "discovered_grandfathered": "因现有绑定自动放行",
+  "discovered_grandfathered_hint": "因现有定时任务、用途配置或模型档位仍在引用而自动保持放行；关闭后将不再出现在 Persona 列表中。",
+  "discovered_hidden": "已在供应商列表隐藏",
+  "discovered_references": "当前引用：{refs}",
+  "discovered_toggle_label": "在 {machine} 上启用 {tool}",
+  "discovered_enabled_toast": "已在 Persona 中启用 {tool}",
+  "discovered_disabled_toast": "已在 Persona 中关闭 {tool}"
 }

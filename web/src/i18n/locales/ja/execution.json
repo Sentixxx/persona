@@ -168,5 +168,20 @@
   "native_channels_title": "ネイティブサインインチャネル",
   "native_channels_footer": "組み込みエンジンの各コンピューターでのサインイン状態です。未サインインでもマネージドチャネル経由でエンジンを利用できます。",
   "not_logged_in_managed_hint": "マネージドチャネル経由でこのエンジンを引き続き利用できます",
-  "direct_api": "直接 API"
+  "direct_api": "直接 API",
+  "discovered_title": "検出されたローカルツール",
+  "discovered_footer": "コンピューター上で自動検出された外部ツールは既定でオフになっており、Persona のモデル一覧やヘルスチェックには入りません。Persona で使いたいものだけをオンにしてください。",
+  "discovered_empty": "コンピューター上で検出された外部ローカルツールはありません。",
+  "discovered_online": "オンライン",
+  "discovered_offline": "オフライン",
+  "discovered_source_runtime": "外部ランタイム",
+  "discovered_source_shell": "Shell / PATH",
+  "discovered_source_desktop": "デスクトップアプリ",
+  "discovered_grandfathered": "既存バインドのため自動許可",
+  "discovered_grandfathered_hint": "既存のスケジュールや用途設定、プロファイルが参照しているため自動的に有効になっています。オフにすると Persona の一覧から外れます。",
+  "discovered_hidden": "プロバイダー一覧で非表示",
+  "discovered_references": "参照元: {refs}",
+  "discovered_toggle_label": "{machine} で {tool} を有効化",
+  "discovered_enabled_toast": "Persona で {tool} を有効にしました",
+  "discovered_disabled_toast": "Persona で {tool} を無効にしました"
 }

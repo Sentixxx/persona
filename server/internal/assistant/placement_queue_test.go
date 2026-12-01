@@ -147,6 +147,7 @@ func newPlacementTestEnv(t *testing.T) *placementTestEnv {
 		},
 	})
 	env.s = s
+	s.discoveredAllowAll = true
 	t.Cleanup(func() {
 		waitFor(t, "task starts settle", func() bool { return s.taskStarting.Load() == 0 })
 	})

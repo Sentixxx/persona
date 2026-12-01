@@ -275,6 +275,27 @@ func (s *Service) executionRoutes() {
 		}
 		apierr.WriteJSON(w, out)
 	})
+	s.handle("GET /api/v1/execution/discovered", func(w http.ResponseWriter, r *http.Request) {
+		machine := strings.TrimSpace(r.URL.Query().Get("machine"))
+		apierr.WriteJSON(w, s.discoveredToolsView(r.Context(), machine))
+	})
+	s.handle("PUT /api/v1/execution/discovered", full(func(w http.ResponseWriter, r *http.Request) {
+		var in putDiscoveredRequest
+		if err := decodeBody(w, r, &in, 1<<18); err != nil {
+			writeBodyErr(w, err, err)
+			return
+		}
+		out, err := s.updateDiscoveredOptIn(r.Context(), in)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, errInvalidDiscoveredRequest) {
+				status = http.StatusBadRequest
+			}
+			apierr.Write(w, status, err)
+			return
+		}
+		apierr.WriteJSON(w, out)
+	}))
 }
 
 // queryRevision is the ?revision= of a change: nil when none is given, false when it is not a number.

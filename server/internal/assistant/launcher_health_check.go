@@ -62,6 +62,9 @@ func (s *Service) healthLaunchers(ctx context.Context, machine string) (names []
 // catalog rather than an older node's fallback. Runtimes are all its runtimes' launchers.
 func (s *Service) healthLaunchersOf(ctx context.Context, machine string, list []proto.Launcher, known ...bool) (names []string, whileFailing map[string]bool, runtimes []string) {
 	for _, l := range s.launchersWithinScope(ctx, machine, slices.Clone(list)) {
+		if !s.isDiscoveredAllowed(ctx, machine, l) {
+			continue
+		}
 		switch {
 		case startableLauncher(l), l.Name == "claude" && l.Source == "builtin":
 			names = append(names, l.Name)

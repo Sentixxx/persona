@@ -148,6 +148,16 @@ func TestProviderModelsAsksAMachineWithTheLauncher(t *testing.T) {
 		"c": {{Name: "elsewhere"}}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := h.store.PutSetting(context.Background(), "execution.discovered_opt_in", map[string]any{
+		"version":     1,
+		"initialized": true,
+		"enabled": []map[string]any{
+			{"machine": "*", "launcher": "work", "enabled": true},
+			{"machine": "*", "launcher": "elsewhere", "enabled": true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	connectAssistant(t, h) // the model configuration's route is its (the machines' launchers the hub's: launchers.zshrc)
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()

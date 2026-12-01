@@ -304,6 +304,9 @@ func (s *Service) execDeclOf(ctx context.Context, computers bool, purpose string
 				if l.Source == "persona" || proto.IsExternalLauncher(l.Name) {
 					continue // a managed one is listed above; an external adapter is not a runtime
 				}
+				if !s.isDiscoveredAllowed(ctx, dev.ID, l) {
+					continue
+				}
 				if l.Name == "claude" {
 					hasListedClaude = true
 				}

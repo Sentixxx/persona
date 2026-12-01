@@ -68,6 +68,7 @@ func a2aExecFixture(t *testing.T) (*Service, *a2aExecTestHub, *memA2AStore) {
 		},
 	}
 	s := New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
+	s.discoveredAllowAll = true
 	return s, h, st
 }
 

@@ -235,6 +235,9 @@ type Service struct {
 	// noReportHold: a report goes out without waiting for its Agent's stop (reportStopHold). Tests about what a report
 	// says set it; supervise_slim_test.go's turn it off again.
 	noReportHold bool
+	// discoveredAllowAll: legacy tests whose fake hubs list synthetic non-core launchers set this so they stay focused
+	// on their own behavior; production always keeps it false, and execution_discovered_test.go verifies production opt-in.
+	discoveredAllowAll bool
 	// todoAskAfter is how long a linked to-do goes without progress before its recurring check asks the owner (0:
 	// scheduleAskAfter's floor; tests shorten it, schedule_todo_evidence.go).
 	todoAskAfter time.Duration

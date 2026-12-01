@@ -550,6 +550,7 @@ func (s *Service) healthRecords(ctx context.Context, state, machine string) []La
 // ?state=failing strictly excludes healthNotLoggedIn.
 func (s *Service) healthRecordsFor(ctx context.Context, state, machine, channel string) []LauncherHealth {
 	state, machine, channel = strings.TrimSpace(state), strings.TrimSpace(machine), strings.TrimSpace(channel)
+	s.pruneDisallowedHealthRecords(ctx, machine)
 	b := &s.health
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)

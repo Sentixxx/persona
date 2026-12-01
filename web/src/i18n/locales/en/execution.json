@@ -170,5 +170,20 @@
   "native_channels_title": "Native sign-in channels",
   "native_channels_footer": "Per-computer sign-in status for built-in engines. A computer that is not signed in can still run the engine through a managed channel.",
   "not_logged_in_managed_hint": "Can still use this engine through a managed channel",
-  "direct_api": "Direct API"
+  "direct_api": "Direct API",
+  "discovered_title": "Discovered local tools",
+  "discovered_footer": "External tools found on your computers stay off by default so they don't clutter Persona's model list or health checks. Turn on only the ones you want to use in Persona.",
+  "discovered_empty": "No external local tools have been discovered on your computers.",
+  "discovered_online": "Online",
+  "discovered_offline": "Offline",
+  "discovered_source_runtime": "Runtime socket",
+  "discovered_source_shell": "Shell / PATH",
+  "discovered_source_desktop": "Desktop app",
+  "discovered_grandfathered": "Auto-enabled for existing bindings",
+  "discovered_grandfathered_hint": "Kept active automatically because an existing schedule, purpose, or profile references it. Turning it off removes it from Persona's model list.",
+  "discovered_hidden": "Hidden in Providers",
+  "discovered_references": "Referenced by: {refs}",
+  "discovered_toggle_label": "Enable {tool} on {machine}",
+  "discovered_enabled_toast": "Enabled {tool} in Persona",
+  "discovered_disabled_toast": "Disabled {tool} in Persona"
 }

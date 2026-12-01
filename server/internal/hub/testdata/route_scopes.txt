@@ -279,6 +279,7 @@ agents.read          GET /api/v1/entities/links
 agents.read          GET /api/v1/entities/resources
 -                    GET /api/v1/execution/catalog
 -                    GET /api/v1/execution/channels
+-                    GET /api/v1/execution/discovered
 -                    GET /api/v1/execution/extension-channels
 -                    GET /api/v1/execution/health
 assistant.start_defaults GET /api/v1/execution/pools
@@ -986,6 +987,7 @@ spaces               PUT /api/v1/assistant/tracks/{slug}/space-md
 agents.control       PUT /api/v1/entities/links/{id}
 agents.control       PUT /api/v1/entities/resources/{id}
 -                    PUT /api/v1/execution/channels/{name}
+-                    PUT /api/v1/execution/discovered
 -                    PUT /api/v1/execution/pools/{id}
 -                    PUT /api/v1/execution/topology
 -                    PUT /api/v1/extensions/-/upgrades

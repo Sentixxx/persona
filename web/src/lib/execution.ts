@@ -196,6 +196,60 @@ export interface LastGoodSpec {
   at: string;
 }
 
+export type DiscoveredSourceKind = "runtime_socket" | "shell_path" | "desktop_app";
+
+export interface DiscoveredOptInEntry {
+  key?: string;
+  machine: string;
+  source?: string;
+  launcher?: string;
+  enabled: boolean;
+  auto_grandfathered?: boolean;
+  reason?: string;
+  updated_at?: string;
+}
+
+export interface DiscoveredToolView {
+  key: string;
+  machine: string;
+  machine_name?: string;
+  online: boolean;
+  launcher: string;
+  display_name?: string;
+  agent?: string;
+  source: string;
+  source_kind: DiscoveredSourceKind;
+  enabled: boolean;
+  hidden?: boolean;
+  auto_grandfathered?: boolean;
+  reason?: string;
+  references?: string[];
+  updated_at?: string;
+}
+
+export interface DiscoveredMachineView {
+  machine: string;
+  name?: string;
+  online: boolean;
+  tools: DiscoveredToolView[];
+}
+
+export interface DiscoveredToolsResponse {
+  ok?: boolean;
+  version: number;
+  tools: DiscoveredToolView[];
+  machines: DiscoveredMachineView[];
+  entries: DiscoveredOptInEntry[];
+}
+
+export interface DiscoveredOptInUpdate {
+  machine: string;
+  source?: string;
+  launcher?: string;
+  enabled: boolean;
+  reason?: string;
+}
+
 /** A ModelPick with the two dimensions the hub takes besides the launcher (#17368). */
 export type SpecPick = ModelPick & { runtime?: string; channel?: string };
 
@@ -374,6 +428,18 @@ export const deleteExecutionChannel = (name: string, revision?: number) => {
 export const rollbackExecutionChannels = (revision?: number) => {
   clearExecutionCatalogCache();
   return api<{ ok: boolean; revision: number }>("/execution/channels/rollback", { method: "POST", json: revision !== undefined ? { revision } : {} });
+};
+
+/** GET /execution/discovered: auto-scanned external local tools per computer and their opt-in state. */
+export const executionDiscovered = (machine?: string) =>
+  api<DiscoveredToolsResponse>("/execution/discovered", machine ? { query: { machine } } : {});
+
+/** PUT /execution/discovered: toggle one or more discovered external tools and refresh the execution catalog. */
+export const saveExecutionDiscovered = (
+  payload: DiscoveredOptInUpdate | { updates: DiscoveredOptInUpdate[] } | { enabled: DiscoveredOptInEntry[] },
+) => {
+  clearExecutionCatalogCache();
+  return api<DiscoveredToolsResponse>("/execution/discovered", { method: "PUT", json: payload });
 };
 
 const conversationPath = (s: Pick<Session, "session_id">) => `/assistant/conversations/${enc(s.session_id)}/model`;

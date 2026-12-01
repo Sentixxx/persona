@@ -192,6 +192,7 @@ func memA2AFixture(t *testing.T) (*Service, *a2aTestHub, *memA2AStore, a2aCaller
 	f.sessions[peer.Machine] = []proto.Session{{SessionID: peer.Session, Status: proto.StatusIdle, Agent: "pi",
 		SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}}}
 	s := New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
+	s.discoveredAllowAll = true
 	return s, h, st, a2aSessionCaller(from), peer
 }
 

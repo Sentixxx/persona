@@ -303,8 +303,9 @@ type modelsState struct {
 	localDefaultsAt map[string]time.Time // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
 	localDefaults   map[string]*proto.LocalCLIDefault
 
-	customMu    sync.Mutex // one change of the remembered typed ids at a time (models_custom.go)
-	requestedMu sync.Mutex // one change of the extensions' requested candidate lists at a time (model_candidates.go)
+	customMu     sync.Mutex // one change of the remembered typed ids at a time (models_custom.go)
+	requestedMu  sync.Mutex // one change of the extensions' requested candidate lists at a time (model_candidates.go)
+	discoveredMu sync.Mutex // serializes first-boot grandfathering and updates of execution.discovered_opt_in
 
 	zshrcMu           sync.Mutex
 	zshrcWrite        sync.Mutex // serialize source-scoped snapshot persistence without holding the reader lock

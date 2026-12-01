@@ -23,6 +23,8 @@ const PAGE_OF_ANCHOR: Record<string, ModelsPage> = {
   "settings-execution-channels": "connections",
   "execution-channels": "connections",
   "settings-runtimes": "computers",
+  "settings-discovered-tools": "computers",
+  "discovered-tools": "computers",
   "settings-execution-zones": "computers",
   "execution-zones": "computers",
   "settings-model-config": "uses",

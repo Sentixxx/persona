@@ -96,6 +96,17 @@ func TestMainConversationFollowsTheAssistantLauncher(t *testing.T) {
 		{SessionID: "daily-4", Launcher: "sss", Assistant: true, Cwd: "/home/u/.persona/assistant"}}
 	m.mu.Unlock()
 	seedTasks(t, h, assistant.Task{ID: "r", Title: "早报", Repeat: "daily", Time: "09:00", Enabled: true, RunMachineID: "box", RunSessionID: "daily-4"})
+	if err := h.store.PutSetting(context.Background(), "execution.discovered_opt_in", map[string]any{
+		"version":     1,
+		"initialized": true,
+		"enabled": []map[string]any{
+			{"machine": "box", "launcher": "sss", "enabled": true},
+			{"machine": "box", "launcher": "other", "enabled": true},
+			{"machine": "box", "launcher": "ccc", "enabled": true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	connectAssistant(t, h) // the hub knows a task's own conversation from what the assistant reports
 
 	mux := h.routes()

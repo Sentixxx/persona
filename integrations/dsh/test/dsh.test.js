@@ -2,7 +2,7 @@ import { mcpToolNames } from '../../runtime-sdk/lib/compat.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { answerOf, createDshRuntime } from '../lib/dsh.js'
+import { answerOf, createDshRuntime, launchersOfDshModels, parseDshModels } from '../lib/dsh.js'
 
 /** A Cordis-like event bus: emit for emit events, waterfall for the answerer chains (registration order, prepend first). */
 function bus() {
@@ -111,7 +111,8 @@ async function setup(t, opts = {}) {
     jobs: opts.jobs,
     models: opts.models,
   }, { socketPath: n.path, pushDelayMs: 5, retryMs: 20, interactions: opts.interactions, maxSessions: opts.maxSessions,
-    runtime: opts.runtime, name: opts.name, launcher: opts.launcher, assistant: opts.assistant, presets: opts.presets })
+    runtime: opts.runtime, name: opts.name, launcher: opts.launcher, assistant: opts.assistant, presets: opts.presets,
+    exposeProviderLaunchers: opts.exposeProviderLaunchers })
   t.after(() => rt.stop())
   return { n, ctl, ev, rt, answered }
 }
@@ -1753,41 +1754,55 @@ test('an Agent leader and an assistant keep their own schemas for the same tool 
   assert.equal(agentTools.tools.size, 0)
 })
 
-test('advertises DSH configured models as launchers in hello and launchers.models (#5572)', async (t) => {
+test('advertises only the main DSH launcher by default and expands sub-provider launchers when exposeProviderLaunchers is true (#5572)', async (t) => {
   const dshModels = [
     {
-      provider: 'deepseek',
-      name: 'DeepSeek',
+      provider: 'provider-a',
+      name: 'Provider A',
       models: [
         { id: 'deepseek-chat', name: 'DeepSeek V3', default: true },
         { id: 'deepseek-reasoner', name: 'DeepSeek R1' },
       ],
     },
     {
-      provider: 'anthropic',
-      name: 'Anthropic',
+      provider: 'provider-b',
+      name: 'Provider B',
       models: [
         { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
       ],
     },
   ]
+  const parsed = parseDshModels(dshModels)
+  assert.deepEqual(launchersOfDshModels(parsed).map((l) => l.name), ['dsh'])
+  assert.deepEqual(
+    launchersOfDshModels(parsed, 'dsh', 'dsh', { exposeProviderLaunchers: true }).map((l) => l.name),
+    ['dsh', 'provider-a', 'provider-b'],
+  )
+
+  // Default (exposeProviderLaunchers omitted / false): only main dsh launcher is advertised with all models.
   const { n, rt } = await setup(t, { models: dshModels })
   rt.start()
   await n.ready
   assert.equal(n.hello.caps.models, true)
   assert.ok(Array.isArray(n.hello.launchers))
+  assert.deepEqual(n.hello.launchers.map((l) => l.name), ['dsh'])
   const dshLauncher = n.hello.launchers.find((l) => l.name === 'dsh')
   assert.ok(dshLauncher, 'main dsh launcher is advertised')
   assert.equal(dshLauncher.model, 'DeepSeek V3')
   assert.equal(dshLauncher.models.length, 3)
 
-  const anthropicLauncher = n.hello.launchers.find((l) => l.name === 'anthropic')
-  assert.ok(anthropicLauncher, 'provider group launcher is advertised')
-  assert.equal(anthropicLauncher.models.length, 1)
-
   const res = await n.peer.call('launchers.models', {})
   assert.equal(res.agent, 'dsh')
   assert.ok(res.models.some((m) => m.id === 'deepseek-chat'))
+
+  // Explicit opt-in: exposeProviderLaunchers: true expands provider group launchers.
+  const expanded = await setup(t, { models: dshModels, exposeProviderLaunchers: true })
+  expanded.rt.start()
+  await expanded.n.ready
+  assert.deepEqual(expanded.n.hello.launchers.map((l) => l.name), ['dsh', 'provider-a', 'provider-b'])
+  const groupLauncher = expanded.n.hello.launchers.find((l) => l.name === 'provider-b')
+  assert.ok(groupLauncher, 'provider group launcher is advertised when exposeProviderLaunchers is true')
+  assert.equal(groupLauncher.models.length, 1)
 })
 
 test('reads models from the session controller modelCatalog when nothing else provides them (#6451)', async (t) => {
