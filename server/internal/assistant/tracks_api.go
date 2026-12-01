@@ -47,6 +47,7 @@ func (s *Service) trackRoutes() {
 	s.handle("PUT /api/v1/assistant/track-kinds/{slug}", s.trackKindChange)
 	s.trackSpaceMDRoutes()      // track_space_md.go
 	s.trackConversationRoutes() // track_conversations.go
+	s.trackMessageRoutes()      // track_messages.go
 }
 
 // wireTrack is e as the apps see it.
