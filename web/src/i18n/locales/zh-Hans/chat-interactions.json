@@ -61,6 +61,7 @@
   "clear_deny_note": "清空理由",
   "edited_pending": "内容已编辑，点击「允许」后将发送你修改的版本。",
   "outbound_sender_label": "发送身份",
+  "outbound_sender_choose": "选择发送身份",
   "outbound_sender_unavailable": "不可用",
   "outbound_sender_pick_required": "请先选择可用的发送身份，再点击允许。",
   "outbound_sender_pick_available": "请改选其他可用发送身份后再允许。",

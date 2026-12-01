@@ -10,7 +10,8 @@ vi.mock("./store", () => ({
 }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
-import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, fromLine, getInbox, interactionAsk, interactionMuted, interactionTitle, itemPath, kindLabel, labelIsUrgent, mergeMessages, refreshInbox, reloadInbox, resetInboxForTests, sections, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, waitingAgents, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, fromLine, getInbox, interactionAsk, interactionMuted, interactionTitle, itemPath, kindLabel, mergeMessages, refreshInbox, reloadInbox, resetInboxForTests, sections, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, waitingAgents, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { labelIsUrgent } from "./inbox-page";
 import { bulkScope, bulkScopeName, canDraft, cardText, connectorSources, contextXML, sourceLine, docChangeLine, emojiLabel, mailAccounts, openTitle, openURL, repeatsSummary, handOffMessage, momentText, nextLarkPosition, partRuns, replyLarkMessage, sendLarkMessage, triageBanner, TRIAGE_REASONS, TRIAGE_SETTINGS, listInboxMutes, muteLine, muteShortName, muteTitle, unmuteInbox } from "./inbox-page";
 import { lineSummary, markdownBody, markdownInSummary, withoutMarks } from "./inbox-markdown";
 import { toast } from "../ui/atoms";

@@ -61,6 +61,7 @@
   "clear_deny_note": "理由を消す",
   "edited_pending": "編集済み。許可すると編集後の本文が送信されます。",
   "outbound_sender_label": "送信元",
+  "outbound_sender_choose": "送信元を選択",
   "outbound_sender_unavailable": "利用不可",
   "outbound_sender_pick_required": "許可する前に利用可能な送信元を選択してください。",
   "outbound_sender_pick_available": "別の利用可能な送信元を選択してから許可してください。",

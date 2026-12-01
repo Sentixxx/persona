@@ -308,11 +308,6 @@ export function kindLabel(it: InboxItem): string | undefined {
   }
 }
 
-/** @me is red (it is about you); every other tag is neutral. */
-export function labelIsUrgent(it: InboxItem): boolean {
-  return it.kind === "mention" || kindLabel(it) === AT_ME;
-}
-
 export function docTypeName(type?: string): string {
   switch (type) {
     case "sheet":
@@ -354,20 +349,6 @@ export function agentDraft(it: InboxItem): string | undefined {
   return it.agent?.state === "drafted" && it.agent.draft ? it.agent.draft : undefined;
 }
 
-/** A proposed status move's key: its row and field. */
-export const docChangeKey = (c: DocChange) => `${c.ref}|${c.field}`;
-
-/** The AI twin's proposed status moves the user left ticked (`dropped`: the unticked ones' docChangeKey): what goes
- *  with the reply. */
-export function keptChanges(it: InboxItem, dropped: readonly string[]): DocChange[] {
-  const changes = agentDraft(it) ? it.agent?.changes ?? [] : [];
-  return dropped.length ? changes.filter((c) => !dropped.includes(docChangeKey(c))) : changes;
-}
-
-export function agentWorking(it: InboxItem): boolean {
-  return it.agent?.state === "queued" || it.agent?.state === "running";
-}
-
 /** Item ids are `lark:<feed>:<pos>` / `mail:<acc>:<thread>:<uid>`: the colons stay as they are in the path. */
 export function itemPath(id: string): string {
   return `/inbox/${enc(id).replace(/%3A/gi, ":")}`;
@@ -397,16 +378,6 @@ export interface InboxFilter {
   query: string;
   folder?: string;
 }
-
-export const KIND_FILTERS: { key: string; label: string }[] = [
-  { key: "mention", label: AT_ME },
-  { key: "dm", label: t("lib-inbox.kind_dm") },
-  { key: "group", label: t("lib-inbox.kind_group") },
-  { key: "bot", label: t("lib-inbox.kind_bot") },
-  { key: "doc", label: t("lib-inbox.filter_doc") },
-  { key: "mail", label: t("lib-inbox.kind_mail") },
-  { key: "agent", label: "Agent" },
-];
 
 function hasText(fields: (string | undefined)[], query: string): boolean {
   const q = query.trim().toLowerCase();

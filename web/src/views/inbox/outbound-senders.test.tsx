@@ -9,19 +9,28 @@ vi.mock("../../lib/api", async (orig) => ({
   api: apiMock,
 }));
 
-import { setToken } from "../../lib/api";
+import { ApiError, setToken } from "../../lib/api";
 import type { InboxItem } from "../../lib/inbox";
 import { MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import type { SenderOption } from "../../lib/types";
 import {
   fetchInboxSenders,
+  fetchMessagingSenders,
   invalidateInboxSenders,
+  invalidateMessagingSenders,
+  isAlternateMessagingSender,
+  isConfirmedUndeliveredError,
   isEligibleInboxSenderItem,
   isEligibleSenderSource,
   MAX_SENDERS_CACHE_ENTRIES,
+  outboundAttemptFingerprint,
   resetInboxSendersCacheForTests,
   SENDERS_TTL_MS,
+  sendMessagingOutbound,
+  shouldInvalidateMessagingSenders,
+  toMessagingOutboundMentions,
   useInboxSenders,
+  useMessagingSenders,
   type UseInboxSendersResult,
 } from "./outbound-senders";
 
@@ -352,5 +361,233 @@ describe("outbound-senders eligibility, cache, dedup, invalidation, and hook rac
     setRosterDefault("mgr-b");
     await fetchInboxSenders({ itemId: "lark:scope:1", headers: { [MANAGER_HEADER]: "mgr-b" } });
     expect(sendersCalls()).toHaveLength(5);
+  });
+
+  it("fetchMessagingSenders uses dedupe:false, isolates query params (account/reply_to/thread), caches 30s, and fails open on 404", async () => {
+    vi.useFakeTimers();
+    const pending = deferred<{ options: SenderOption[]; default_sender: string }>();
+    apiMock.mockReturnValueOnce(pending.promise);
+
+    // Concurrent calls on same key deduplicate into one request with dedupe:false
+    const p1 = fetchMessagingSenders({ source: "lark", conversationId: "7001", account: "2", replyTo: "m1", thread: true });
+    const p2 = fetchMessagingSenders({ source: "lark", conversationId: "7001", account: "2", replyTo: "m1", thread: true });
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(apiMock).toHaveBeenCalledWith(
+      "/messaging/lark/conversations/7001/senders?account=2&reply_to=m1&thread=1",
+      { headers: undefined, dedupe: false },
+    );
+    pending.resolve({ options: [userOpt, { ...botOpt, disabled: true, unavailable_reason: "Thread unsupported" }], default_sender: userOpt.key });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual(r2);
+    expect(r1?.defaultSender).toBe(userOpt.key);
+
+    // Within 30s TTL -> cached
+    vi.advanceTimersByTime(SENDERS_TTL_MS - 1_000);
+    await fetchMessagingSenders({ source: "lark", conversationId: "7001", account: "2", replyTo: "m1", thread: true });
+    expect(apiMock).toHaveBeenCalledTimes(1);
+
+    // Changing thread=false or account or replyTo hits distinct cache keys
+    apiMock.mockResolvedValueOnce({ options: [userOpt, botOpt], default_sender: userOpt.key });
+    await fetchMessagingSenders({ source: "lark", conversationId: "7001", account: "2", replyTo: "m1", thread: false });
+    expect(apiMock).toHaveBeenLastCalledWith(
+      "/messaging/lark/conversations/7001/senders?account=2&reply_to=m1",
+      { headers: undefined, dedupe: false },
+    );
+
+    // thread=true without replyTo must NEVER emit thread=1
+    apiMock.mockResolvedValueOnce({ options: [userOpt], default_sender: userOpt.key });
+    await fetchMessagingSenders({ source: "lark", conversationId: "7001", account: "2", thread: true });
+    expect(apiMock).toHaveBeenLastCalledWith(
+      "/messaging/lark/conversations/7001/senders?account=2",
+      { headers: undefined, dedupe: false },
+    );
+
+    // Past 30s TTL -> re-fetches
+    vi.advanceTimersByTime(2_000);
+    apiMock.mockResolvedValueOnce({ options: [userOpt], default_sender: userOpt.key });
+    await fetchMessagingSenders({ source: "lark", conversationId: "7001", account: "2", replyTo: "m1", thread: true });
+    expect(apiMock).toHaveBeenCalledTimes(4);
+
+    // 404 on older hub -> resolves to null (fail-open)
+    apiMock.mockRejectedValueOnce(new ApiError(404, "not found", { code: "not_found" }));
+    const missing = await fetchMessagingSenders({ source: "legacy", conversationId: "c1" });
+    expect(missing).toBeNull();
+  });
+
+  it("useMessagingSenders re-fetches on replyTo/thread changes, shares focus & invalidation across siblings, and clears on credential/default-manager change", async () => {
+    const sendersCalls = () => apiMock.mock.calls.filter(([p]) => p.includes("/senders"));
+    setRosterDefault("assistant");
+    apiMock.mockReset();
+    let first!: UseInboxSendersResult;
+    let second!: UseInboxSendersResult;
+    function Sibling({ slot, replyTo, thread = false, manager }: { slot: 1 | 2; replyTo?: string; thread?: boolean; manager?: string }) {
+      const res = useMessagingSenders({
+        source: "lark",
+        conversationId: "7002",
+        account: "2",
+        replyTo,
+        thread,
+        manager,
+        enabled: true,
+      });
+      if (slot === 1) first = res;
+      else second = res;
+      return null;
+    }
+
+    const initReq = deferred<{ options: SenderOption[]; default_sender: string }>();
+    apiMock.mockImplementation((path) => (path.includes("/senders") ? initReq.promise : Promise.resolve({})));
+    await act(async () => {
+      root.render(<><Sibling slot={1} /><Sibling slot={2} /></>);
+      await Promise.resolve();
+    });
+    expect(sendersCalls()).toHaveLength(1);
+    expect(first.loading).toBe(true);
+    expect(second.loading).toBe(true);
+
+    await act(async () => {
+      initReq.resolve({ options: [userOpt, botOpt], default_sender: userOpt.key });
+      await Promise.resolve();
+    });
+    expect(first.options).toEqual([userOpt, botOpt]);
+    expect(second.options).toEqual([userOpt, botOpt]);
+
+    // Invalidation clears cache and both siblings share ONE fresh request
+    const invReq = deferred<{ options: SenderOption[]; default_sender: string }>();
+    apiMock.mockImplementation((path) => (path.includes("/senders") ? invReq.promise : Promise.resolve({})));
+    await act(async () => {
+      invalidateMessagingSenders("lark", "7002");
+      await Promise.resolve();
+    });
+    expect(sendersCalls()).toHaveLength(2);
+    expect(first.loading).toBe(true);
+    expect(second.loading).toBe(true);
+    await act(async () => {
+      invReq.resolve({ options: [userOpt], default_sender: userOpt.key });
+      await Promise.resolve();
+    });
+    expect(first.options).toEqual([userOpt]);
+    expect(second.options).toEqual([userOpt]);
+
+    // Window focus issues ONE shared fresh request across both siblings
+    const focusReq = deferred<{ options: SenderOption[]; default_sender: string }>();
+    apiMock.mockImplementation((path) => (path.includes("/senders") ? focusReq.promise : Promise.resolve({})));
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+    });
+    expect(sendersCalls()).toHaveLength(3);
+    await act(async () => {
+      focusReq.resolve({ options: [userOpt, botOpt], default_sender: userOpt.key });
+      await Promise.resolve();
+    });
+    expect(first.options).toEqual([userOpt, botOpt]);
+
+    // Changing replyTo + thread triggers immediate loading state and new query params
+    const threadReq = deferred<{ options: SenderOption[]; default_sender: string }>();
+    apiMock.mockImplementation((path) => (path.includes("/senders") ? threadReq.promise : Promise.resolve({})));
+    await act(async () => {
+      root.render(<><Sibling slot={1} replyTo="m9" thread /><Sibling slot={2} replyTo="m9" thread /></>);
+      await Promise.resolve();
+    });
+    expect(sendersCalls()).toHaveLength(4);
+    expect(sendersCalls()[3][0]).toBe("/messaging/lark/conversations/7002/senders?account=2&reply_to=m9&thread=1");
+    expect(first.loading).toBe(true);
+    await act(async () => {
+      threadReq.resolve({ options: [userOpt, { ...botOpt, disabled: true, unavailable_reason: "Thread unsupported" }], default_sender: userOpt.key });
+      await Promise.resolve();
+    });
+    expect(first.options[1].disabled).toBe(true);
+
+    // Credential change and default-manager change both evict messaging cache
+    setToken("tok-rotated");
+    apiMock.mockImplementation(async (path) => (path.includes("/senders") ? { options: [userOpt], default_sender: userOpt.key } : {}));
+    await fetchMessagingSenders({ source: "lark", conversationId: "7002", account: "2", replyTo: "m9", thread: true });
+    expect(sendersCalls()).toHaveLength(5);
+
+    setRosterDefault("mgr-2");
+    await fetchMessagingSenders({ source: "lark", conversationId: "7002", account: "2", replyTo: "m9", thread: true });
+    expect(sendersCalls()).toHaveLength(6);
+  });
+
+  it("sendMessagingOutbound posts exact wire JSON fields and helpers enforce native/alternate, mentions, and retry semantics", async () => {
+    setRosterDefault("assistant");
+    apiMock.mockResolvedValueOnce({ outcome: "sent", message_ref: "om_1", connector: "larkcli" });
+    await sendMessagingOutbound("lark", "7001", {
+      selected_sender: "larkcli:bot",
+      text: "Hi @Alice",
+      client_id: "cid-1",
+      account: "2",
+      reply_to: "m1",
+      thread: true,
+      mentions: [{ ref: "ou_alice", name: "Alice" }],
+    }, "mgr-b");
+    expect(apiMock).toHaveBeenCalledWith(
+      "/messaging/lark/conversations/7001/outbound?manager=mgr-b",
+      {
+        method: "POST",
+        headers: { [MANAGER_HEADER]: "mgr-b" },
+        json: {
+          selected_sender: "larkcli:bot",
+          text: "Hi @Alice",
+          client_id: "cid-1",
+          account: "2",
+          reply_to: "m1",
+          thread: true,
+          mentions: [{ ref: "ou_alice", name: "Alice" }],
+        },
+      },
+    );
+
+    // Native vs alternate detection
+    expect(isAlternateMessagingSender({ hasOptions: false, defaultKey: "", selected: undefined }, "lark")).toBe(false);
+    expect(isAlternateMessagingSender({ hasOptions: true, defaultKey: userOpt.key, selected: userOpt, options: [userOpt, botOpt] }, "lark")).toBe(false);
+    expect(isAlternateMessagingSender({ hasOptions: true, defaultKey: userOpt.key, selected: botOpt, options: [userOpt, botOpt] }, "lark")).toBe(true);
+    expect(isAlternateMessagingSender({
+      hasOptions: true,
+      defaultKey: "lark:acct:2:user",
+      selected: { ...userOpt, key: "lark:acct:1:user" },
+      options: [{ ...userOpt, key: "lark:acct:1:user" }, { ...userOpt, key: "lark:acct:2:user" }],
+    }, "lark")).toBe(true);
+    expect(isAlternateMessagingSender({ hasOptions: true, defaultKey: "", selected: userOpt, options: [userOpt] }, "lark")).toBe(true);
+    // Same connector exposing multiple distinct identities (e.g. larkcli bot + user) always routes via /outbound.
+    const larkcliUser: SenderOption = { key: "larkcli:user", label: "Personal (CLI)", connector: "larkcli", identity: "user" };
+    expect(isAlternateMessagingSender({
+      hasOptions: true,
+      defaultKey: "larkcli:user",
+      selected: larkcliUser,
+      options: [botOpt, larkcliUser],
+    }, "larkcli")).toBe(true);
+
+    // Mentions conversion strips invalid/conflicting entries
+    expect(toMessagingOutboundMentions([
+      { user_id: "ou_1", name: "Alice" },
+      { user_id: "ou_1", name: "Alice Duplicate" },
+      { user_id: "ou_2", name: "Alice" },
+      { user_id: "bad ref", name: "Bad" },
+      { user_id: "ou_3", name: "Bad@Name" },
+      { user_id: "all", name: "Everyone" },
+    ])).toEqual([
+      { ref: "ou_1", name: "Alice" },
+      { ref: "all", name: "Everyone" },
+    ]);
+
+    // Attempt fingerprint changes on text, sender, reply, thread, or mentions edit
+    const fp1 = outboundAttemptFingerprint({ selectedSender: "larkcli:bot", text: "hi" });
+    expect(outboundAttemptFingerprint({ selectedSender: "larkcli:bot", text: "hi" })).toBe(fp1);
+    expect(outboundAttemptFingerprint({ selectedSender: "larkcli:user", text: "hi" })).not.toBe(fp1);
+    expect(outboundAttemptFingerprint({ selectedSender: "larkcli:bot", text: "hi!" })).not.toBe(fp1);
+
+    // Error classification for fresh client_id vs ambiguous retry & invalidation
+    const invalidErr = new ApiError(400, "invalid sender", { code: "invalid_sender_selection", delivered: "none" });
+    const refusedErr = new ApiError(502, "refused", { code: "outbound_send_refused", delivered: "none" });
+    const doubtErr = new ApiError(502, "in doubt", { code: "assistant_in_doubt", delivered: "unknown" });
+    expect(isConfirmedUndeliveredError(invalidErr)).toBe(true);
+    expect(isConfirmedUndeliveredError(refusedErr)).toBe(true);
+    expect(isConfirmedUndeliveredError(doubtErr)).toBe(false);
+    expect(isConfirmedUndeliveredError(new TypeError("Failed to fetch"))).toBe(false);
+    expect(shouldInvalidateMessagingSenders(invalidErr)).toBe(true);
+    expect(shouldInvalidateMessagingSenders(refusedErr)).toBe(true);
+    expect(shouldInvalidateMessagingSenders(doubtErr)).toBe(false);
   });
 });

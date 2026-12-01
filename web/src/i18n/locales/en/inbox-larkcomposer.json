@@ -5,5 +5,6 @@
   "too_many_other": "Up to 4 attachments at a time; {count} were left out",
   "quote_unsupported": "Update the Lark extension on the hub to send pictures and files quoting a message",
   "drop": "Drop to attach",
-  "message": "Lark message"
+  "message": "Lark message",
+  "attachments_native_only": "Attachments are only supported when sending from your default account. Remove attachments or switch back to send."
 }

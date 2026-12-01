@@ -15,6 +15,16 @@ import {
 import { onHubEvent } from "../../lib/store";
 import { Button, cx, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { OutboundSenderPicker, useOutboundSenderSelection } from "../chat/outbound-sender";
+import {
+  invalidateMessagingSenders,
+  isAlternateMessagingSender,
+  isConfirmedUndeliveredError,
+  outboundAttemptFingerprint,
+  sendMessagingOutbound,
+  shouldInvalidateMessagingSenders,
+  useMessagingSenders,
+} from "../inbox/outbound-senders";
 
 function newClientId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -56,6 +66,27 @@ export function MessagingThread({ provider, conversationId, account }: Messaging
   const [sendUnsupported, setSendUnsupported] = useState(false);
   const lastReadPos = useRef<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const sendingRef = useRef(false);
+  const sendSeqRef = useRef(0);
+  const convKey = `${source.id}\0${conversationId}\0${account ?? ""}`;
+  const convKeyRef = useRef(convKey);
+  convKeyRef.current = convKey;
+  const outboundAttemptRef = useRef<{ fingerprint: string; clientId: string } | null>(null);
+  const canCompose = capabilities.canSend && !sendUnsupported && Boolean(provider.send);
+  const sendersEnabled = canCompose && Boolean(conversationId);
+  const senders = useMessagingSenders({
+    source: source.id,
+    conversationId,
+    account,
+    enabled: sendersEnabled,
+  });
+  const sender = useOutboundSenderSelection({
+    scopeKey: convKey,
+    options: senders.options,
+    defaultSender: senders.defaultSender,
+    busy: sending,
+    loading: sendersEnabled && senders.loading,
+  });
 
   const reportRead = useCallback((list: readonly MessagingMessage[]) => {
     if (!capabilities.canRead || !provider.markRead || !list.length) return;
@@ -84,6 +115,10 @@ export function MessagingThread({ provider, conversationId, account }: Messaging
 
   useEffect(() => {
     lastReadPos.current = null;
+    outboundAttemptRef.current = null;
+    sendSeqRef.current += 1;
+    sendingRef.current = false;
+    setSending(false);
     setMessages([]);
     setDraft("");
     setSendUnsupported(false);
@@ -118,25 +153,61 @@ export function MessagingThread({ provider, conversationId, account }: Messaging
     }
   };
 
-  const canCompose = capabilities.canSend && !sendUnsupported && Boolean(provider.send);
+  const canSubmit = Boolean(draft.trim()) && canCompose && !sending && sender.canSend;
 
   const handleSend = async () => {
     const text = draft.trim();
-    if (!text || !canCompose || !provider.send || sending) return;
+    if (!text || !canCompose || sendingRef.current || sending || !sender.canSend) return;
+    const useAlternate = isAlternateMessagingSender(sender, source.id);
+    const selectedSender = sender.effectiveSelected;
+    if (useAlternate && !selectedSender) return;
+    if (!useAlternate && !provider.send) return;
+    const sentKey = convKey;
+    const seq = ++sendSeqRef.current;
+    sendingRef.current = true;
     setSending(true);
     try {
-      await provider.send(conversationId, { client_id: newClientId(), text }, account);
+      if (useAlternate && selectedSender) {
+        const fp = outboundAttemptFingerprint({ selectedSender, text });
+        const clientId = outboundAttemptRef.current?.fingerprint === fp
+          ? outboundAttemptRef.current.clientId
+          : newClientId();
+        outboundAttemptRef.current = { fingerprint: fp, clientId };
+        await sendMessagingOutbound(source.id, conversationId, {
+          selected_sender: selectedSender,
+          text,
+          client_id: clientId,
+          account,
+        });
+        if (convKeyRef.current === sentKey) outboundAttemptRef.current = null;
+      } else {
+        await provider.send!(conversationId, { client_id: newClientId(), text }, account);
+      }
+      if (convKeyRef.current !== sentKey) return;
       setDraft("");
       await loadLatest(true);
-      endRef.current?.scrollIntoView({ block: "end" });
+      if (convKeyRef.current === sentKey) {
+        endRef.current?.scrollIntoView({ block: "end" });
+      }
     } catch (e) {
-      if (e instanceof ApiError && (e.code === "unsupported" || e.status === 501)) {
+      if (useAlternate) {
+        if (convKeyRef.current === sentKey && isConfirmedUndeliveredError(e)) {
+          outboundAttemptRef.current = null;
+        }
+        if (shouldInvalidateMessagingSenders(e)) {
+          invalidateMessagingSenders(source.id, conversationId);
+        }
+      }
+      if (!useAlternate && convKeyRef.current === sentKey && e instanceof ApiError && (e.code === "unsupported" || e.status === 501)) {
         setSendUnsupported(true);
       } else {
         toast(errorText(e), "error");
       }
     } finally {
-      setSending(false);
+      if (sendSeqRef.current === seq) {
+        sendingRef.current = false;
+        setSending(false);
+      }
     }
   };
 
@@ -189,30 +260,37 @@ export function MessagingThread({ provider, conversationId, account }: Messaging
 
       {canCompose ? (
         <div className="shrink-0 border-t border-line bg-surface px-4 py-3 sm:px-6">
-          <div className="mx-auto flex max-w-[760px] items-end gap-2">
-            <textarea
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-              rows={1}
-              placeholder={t("messages.composer_placeholder", { name: source.name })}
-              aria-label={t("messages.composer_placeholder", { name: source.name })}
-              className="max-h-32 min-h-[38px] flex-1 resize-none rounded-control bg-field px-3 py-2 text-tree-row text-ink outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
-            />
-            <Button
-              tone="primary"
-              icon="send"
-              busy={sending}
-              disabled={!draft.trim() || sending}
-              onClick={() => void handleSend()}
-            >
-              {t("messages.send")}
-            </Button>
+          <div className="mx-auto max-w-[760px]">
+            {sender.hasOptions && (
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                <OutboundSenderPicker selection={sender} variant="chip" disabled={sending} />
+              </div>
+            )}
+            <div className="flex items-end gap-2">
+              <textarea
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                rows={1}
+                placeholder={t("messages.composer_placeholder", { name: source.name })}
+                aria-label={t("messages.composer_placeholder", { name: source.name })}
+                className="max-h-32 min-h-[38px] flex-1 resize-none rounded-control bg-field px-3 py-2 text-tree-row text-ink outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+              />
+              <Button
+                tone="primary"
+                icon="send"
+                busy={sending}
+                disabled={!canSubmit}
+                onClick={() => void handleSend()}
+              >
+                {t("messages.send")}
+              </Button>
+            </div>
           </div>
         </div>
       ) : (

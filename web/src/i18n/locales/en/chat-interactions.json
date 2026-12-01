@@ -61,6 +61,7 @@
   "clear_deny_note": "Clear note",
   "edited_pending": "Edited; Allow sends your version.",
   "outbound_sender_label": "Send as",
+  "outbound_sender_choose": "Choose sender",
   "outbound_sender_unavailable": "Unavailable",
   "outbound_sender_pick_required": "Choose an available sender before allowing.",
   "outbound_sender_pick_available": "Choose another available sender to allow.",

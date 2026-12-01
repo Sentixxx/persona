@@ -15,6 +15,7 @@ import { AttachmentTray } from "../../ui/AttachmentTray";
 import { Button, cx, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { LarkPeopleMenu, useLarkPeoplePicker } from "../../ui/LarkPeoplePicker";
+import { OutboundSenderPicker, type OutboundSenderSelection } from "../chat/outbound-sender";
 
 export interface LarkReplyTarget {
   id: string;
@@ -43,10 +44,14 @@ export interface LarkComposerProps {
   placeholder?: string;
   /** Smaller, under a thread. */
   compact?: boolean;
+  /** Optional outbound sender selection (Surface 4). Renders the chip picker and enforces loading/disabled send gates. */
+  sender?: OutboundSenderSelection;
+  /** True when the active sender routes through /outbound instead of the native default channel (blocks attachments fail-closed). */
+  alternateSender?: boolean;
 }
 
 export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(function LarkComposer(
-  { replyTo = null, onClearReply, onSend, attachments: canAttach = false, placeholder, compact = false, draft, group = false, feed, account }, ref,
+  { replyTo = null, onClearReply, onSend, attachments: canAttach = false, placeholder, compact = false, draft, group = false, feed, account, sender, alternateSender = false }, ref,
 ) {
   const [stored] = useState(() => (draft ? loadDraft(draft) : { text: "", mentions: undefined }));
   const [text, setText] = useState(stored.text);
@@ -68,6 +73,15 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
   const liveAttachmentsRef = useRef<Map<string, LarkAttachment>>(new Map());
   const inFlightFileIdsRef = useRef<Set<string>>(new Set());
   const stagingRef = useRef(0);
+  const attachmentsBlockedBySender = Boolean(alternateSender);
+  const senderBlocked = Boolean(sender && !sender.canSend);
+  const stagedAttachmentsBlocked = attachmentsBlockedBySender && (files.length > 0 || staging > 0);
+  const sendBlocked = senderBlocked || stagedAttachmentsBlocked;
+  const attachmentsBlockedRef = useRef(attachmentsBlockedBySender);
+  attachmentsBlockedRef.current = attachmentsBlockedBySender;
+  const sendBlockedRef = useRef(sendBlocked);
+  sendBlockedRef.current = sendBlocked;
+  if (dragging && attachmentsBlockedBySender) setDragging(false);
 
   // previews left in the box go with it; StrictMode re-runs mount after cleanup so reset mountedRef
   useEffect(() => {
@@ -87,6 +101,10 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
 
   const addFiles = (list: FileList | File[]) => {
     if (!canAttach || !mountedRef.current) return;
+    if (attachmentsBlockedRef.current) {
+      toast(t("inbox-larkcomposer.attachments_native_only"), "error");
+      return;
+    }
     const { take, dropped } = fitPick(liveAttachmentsRef.current.size + stagingRef.current, Array.from(list));
     if (dropped) toast(t("inbox-larkcomposer.too_many", { count: dropped }), "error");
     if (!take.length) return;
@@ -189,8 +207,9 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
 
   const ready = (text.trim() !== "" || files.length > 0) && staging === 0;
   const submit = async () => {
-    if (sendingRef.current || stagingRef.current > 0) return;
+    if (sendingRef.current || stagingRef.current > 0 || sendBlockedRef.current) return;
     const chosen = Array.from(liveAttachmentsRef.current.values());
+    if (attachmentsBlockedRef.current && chosen.length > 0) return;
     const trimmed = latest.current.text.trim();
     if (!trimmed && chosen.length === 0) return;
     const sentRev = draftRevRef.current;
@@ -264,7 +283,7 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
       onDragOver={(e) => {
         if (canAttach && e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
-          setDragging(true);
+          if (!attachmentsBlockedBySender) setDragging(true);
         }
       }}
       onDragLeave={(e) => {
@@ -278,12 +297,17 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
         addFiles(e.dataTransfer.files);
       }}
     >
-      {dragging && (
+      {dragging && !attachmentsBlockedBySender && (
         <div className="pointer-events-none absolute inset-1 z-10 flex items-center justify-center rounded-[10px] border-2 border-dashed border-accent bg-accent-tint/70 text-[12.5px] font-medium text-accent-ink">
           {t("inbox-larkcomposer.drop")}
         </div>
       )}
       <div className={cx(!compact && "mx-auto max-w-[760px]")}>
+        {sender && sender.hasOptions && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+            <OutboundSenderPicker selection={sender} variant="chip" disabled={sending} />
+          </div>
+        )}
         {replyTo && (
           <div className="mb-2 flex items-center justify-between rounded-[8px] bg-field/60 px-3 py-1.5 text-[12px] text-ink-2">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -308,6 +332,15 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
             {staging > 0 && <Spinner size={14} />}
           </div>
         )}
+        {stagedAttachmentsBlocked && (
+          <div
+            role="status"
+            data-sender-attachments-blocked
+            className="mb-2 rounded-control bg-inset px-2.5 py-1.5 text-xs leading-snug text-attention shadow-hairline"
+          >
+            {t("inbox-larkcomposer.attachments_native_only")}
+          </div>
+        )}
         <div className="relative flex items-end gap-2">
           {group && <LarkPeopleMenu picker={people} account={account} label={t("inbox-larkthread.mention_label")} />}
           {canAttach && (
@@ -325,9 +358,9 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
               <button
                 type="button"
                 onClick={() => picker.current?.click()}
-                disabled={sending}
+                disabled={sending || attachmentsBlockedBySender}
                 aria-label={t("inbox-larkcomposer.add")}
-                title={t("inbox-larkcomposer.add_hint")}
+                title={attachmentsBlockedBySender ? t("inbox-larkcomposer.attachments_native_only") : t("inbox-larkcomposer.add_hint")}
                 className={cx("touch-hit flex shrink-0 items-center justify-center rounded-[10px] text-ink-3 transition-colors hover:bg-hover hover:text-ink disabled:opacity-50", compact ? "size-8" : "size-9")}
               >
                 <Icon name="clip" size={16} />
@@ -364,7 +397,7 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
           <Button
             tone="accent"
             busy={sending}
-            disabled={!ready || sending}
+            disabled={!ready || sending || sendBlocked}
             onClick={() => void submit()}
             className={cx("shrink-0 whitespace-nowrap", compact ? "h-[32px]" : "h-[36px]")}
           >

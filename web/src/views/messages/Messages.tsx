@@ -425,7 +425,7 @@ export function Messages({ id: larkId, sourceTarget, agent, coding, onToggleSide
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {landing ? (
                   <LarkThread key={entryKey} chat={{ feed: id, title: chat?.name || t("messages.lark_chat"), topic: chat?.is_topic, account: accounts.request,
-                    group: chat?.is_group, ...landing }} pinsOpen={pins} onPinsOpen={setPins} />
+                    senderAccount: accounts.selected, group: chat?.is_group, ...landing }} pinsOpen={pins} onPinsOpen={setPins} />
                 ) : <div className="p-5"><Loading label={t("inbox-larkthread.loading")} /></div>}
               </div>
             </div>

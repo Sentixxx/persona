@@ -16,7 +16,38 @@ import { baseName, uuid } from "./format";
 import type { Route } from "./router";
 import { getSession, getState } from "./store";
 import type { Interaction, Session } from "./types";
-import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, sourceMailbox, unsentReplies } from "./inbox";
+import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, kindLabel, sourceMailbox, unsentReplies } from "./inbox";
+
+const AT_ME = t("lib-inbox.kind_at_me");
+
+/** @me is red (it is about you); every other tag is neutral. */
+export function labelIsUrgent(it: InboxItem): boolean {
+  return it.kind === "mention" || kindLabel(it) === AT_ME;
+}
+
+/** A proposed status move's key: its row and field. */
+export const docChangeKey = (c: DocChange) => `${c.ref}|${c.field}`;
+
+/** The AI twin's proposed status moves the user left ticked (`dropped`: the unticked ones' docChangeKey): what goes
+ *  with the reply. */
+export function keptChanges(it: InboxItem, dropped: readonly string[]): DocChange[] {
+  const changes = agentDraft(it) ? it.agent?.changes ?? [] : [];
+  return dropped.length ? changes.filter((c) => !dropped.includes(docChangeKey(c))) : changes;
+}
+
+export function agentWorking(it: InboxItem): boolean {
+  return it.agent?.state === "queued" || it.agent?.state === "running";
+}
+
+export const KIND_FILTERS: { key: string; label: string }[] = [
+  { key: "mention", label: AT_ME },
+  { key: "dm", label: t("lib-inbox.kind_dm") },
+  { key: "group", label: t("lib-inbox.kind_group") },
+  { key: "bot", label: t("lib-inbox.kind_bot") },
+  { key: "doc", label: t("lib-inbox.filter_doc") },
+  { key: "mail", label: t("lib-inbox.kind_mail") },
+  { key: "agent", label: "Agent" },
+];
 
 /** The menu's words for a mute option (iOS MuteOption.title). */
 export function muteTitle(o: Pick<InboxMuteOption, "tag">): string {
