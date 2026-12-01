@@ -63,7 +63,8 @@ def features():
                 (["sessions_list", "sessions_lookup"] + (["sessions_hierarchy"] if NET["hierarchy"] else []) + ["sessions_todo", "sessions_quick_filters", "sessions_just_finished", "sessions_agents_only"]) if os.environ.get("MOCK_SESSIONS_LIST") == "1" else []) + (
                 ["sessions_catalog"] if CATALOG else []) + (
                 ["sessions_side_fold"] if SIDE_FOLD else []) + (
-                ["session_side"] if SIDE_FOLD and os.environ.get("MOCK_SIDE_CHAT") != "0" else []) + (
+                # `session_side` (MOCK_SIDE_CHAT=0) is added by guard_switches_mock.py's domain feature with the same
+                # SIDE_FOLD condition; the switch itself moved out under the mock switch freeze (#12737, #19405).
                 mock_preview.features() if globals().get("preview_route") else (["preview"] if os.environ.get("MOCK_PREVIEW") else [])) + (
                 ["task_cron"] if os.environ.get("MOCK_CRON") == "1" else []) + (
                 [] if os.environ.get("MOCK_TODO_SEEN") == "off" else ["todo_seen"]) + (
@@ -1368,22 +1369,8 @@ if os.environ.get("MOCK_QUIET"):
         SESSIONS.append(sess("macbook", "e4f6a8c0-0000-4000-8000-%012d" % (i + 1), title, "/Users/me/code/news",
                              "idle", "idle", "news-dev", 9, slot, i + 1, minutes, last, seen_at=ago(minutes=60 * 24)))
 
-# MOCK_LOOSE=1 (#19119): on Mac Studio, a quiet herdr space "course" (one seen agent) and Agents outside any terminal
-# (no space, workspace or pane, as a hub lists them): one in the space's folder (By Project lists it in that space)
-# and two in folders of their own (a group each, named after it).
-if os.environ.get("MOCK_LOOSE"):
-    SESSIONS.append(sess("studio", "e4f6a8c1-0000-4000-8000-000000000001", "整理课程项目的目录结构", "/Users/me/code/course",
-                         "idle", "idle", "course", 31, "setup", 1, 60 * 24, "目录整理好了。", seen_at=ago(minutes=60 * 23)))
-    for i, (cwd, title, last, minutes) in enumerate((
-            ("/Users/me/code/course", "删掉 GUIDE.md 并检查作业", "作业检查完了。", 60 * 26),
-            ("/Users/me/notes", "把会议记录整理成要点", "要点列好了。", 60 * 30),
-            ("/Users/me/code/drafts", "检查文章里的坏链接", "没有坏链接。", 60 * 34))):
-        _row = sess("studio", "e4f6a8c1-0000-4000-8000-%012d" % (i + 2), title, cwd, "idle", "idle", "", 0, "", 0,
-                    minutes, last, seen_at=ago(minutes=60 * 23))
-        for _k in ("space_kind", "space_id", "space_name", "space_index", "slot_id", "slot_name", "slot_index", "pane_id",
-                   "tab_id", "workspace_id"):
-            _row.pop(_k, None)
-        SESSIONS.append(_row)
+# MOCK_LOOSE=1 (#19119) moved to scripts/mock/guard_switches_mock.py: its Mac Studio "course" space and the three
+# Agents outside any terminal workspace are appended to SESSIONS when the domain registers, after these fixtures.
 
 # MOCK_AGENTS=<n> (n > 1, #5766): the same list n times over (n=3: ~400 agents in 15 spaces), for the cost of a very long list.
 if os.environ.get("MOCK_AGENTS"):
@@ -14204,13 +14191,12 @@ def inbox_suggestion(iid, body):
 
 # POST /api/v1/inbox/{id}/retry (MOCK_INBOX_EVENTS; docs/assistant/inbox.md "Retry failed handling"), as the hub's: an
 # open item whose handling failed goes back to looking with "请 AI 分身再试一次" in its chain; any other is 409
-# inbox_retry_stale with the item as it is. Each request is kept at /mock/inbox_retry. MOCK_INBOX_RETRY=old: a hub from
-# before the route (404, as an unknown route answers).
+# inbox_retry_stale with the item as it is. Each request is kept at /mock/inbox_retry. The pre-route 404 variant
+# (MOCK_INBOX_RETRY=old) moved to scripts/mock/guard_switches_mock.py, whose route answers first.
 INBOX_RETRIES = []
 
 
 def inbox_retry(iid):
-    if os.environ.get("MOCK_INBOX_RETRY") == "old": return {"error": "404 page not found", "code": "not_found"}, 404
     x = next((x for x in INBOX if x["id"] == iid), None)
     if x is None: return {"error": "收件箱里没有这一条", "code": "not_found"}, 404
     INBOX_RETRIES.append({"id": iid})
@@ -25082,7 +25068,19 @@ def legacy_engine(hosts, default):
     return default or "herdr"
 
 
+# A start in Paseo (#19313): GET /api/v1/machines/{mid}/launchers?host=paseo answers Paseo's providers alone, as the hub's
+# host_runtime list does, after MOCK_HOST_LAUNCHERS_SECONDS (New Agent's list waits meanwhile); any other host the computer's own.
+PASEO_HOST_LAUNCHERS = [
+    {"name": "claude-sub", "display_name": "Claude Sub", "model": "opus", "source": "paseo"},
+    {"name": "codex-cpa", "display_name": "Codex CPA", "model": "gpt-5.5", "source": "paseo", "agent": "codex", "prompt_optional": True},
+    {"name": "grok", "display_name": "Grok", "model": "Grok 4", "source": "paseo", "agent": "paseo", "agent_type": "paseo",
+     "permission_modes": ["default", "bypassPermissions"]},
+]
+
 if ENGINE_SETS:
+    LAUNCHER_MODELS.setdefault("claude-sub", LAUNCHER_MODELS["claude"])
+    LAUNCHER_MODELS.setdefault("codex-cpa", LAUNCHER_MODELS["codex"])
+    LAUNCHER_MODELS.setdefault("grok", {"agent": "paseo", "models": [{"id": "grok-4", "name": "Grok 4", "default": True, "efforts": ["low", "high"]}]})
     for _m in MACHINES:
         _m["engine_hosts"], _m["engine_default"] = {"macbook": (["herdr", "herdr-core"], "herdr"),
                                                      "studio": (["herdr", "orca"], "herdr")}.get(_m["id"], (["herdr"], "herdr"))
@@ -28361,6 +28359,9 @@ class H(BaseHTTPRequestHandler):
         if text_lookup_mock.route(self, "GET", p, q, b"", broadcast): return
         if p.startswith("/api/v1/machines/") and p.endswith("/launchers"):
             mid = p.split("/")[4]
+            # The ?host=paseo answer with its MOCK_HOST_LAUNCHERS_SECONDS wait moved to
+            # guard_switches_mock.py's domain route (#19313, #19405); it answers first under the same
+            # ENGINE_SETS + host=paseo condition. The branch below is the built-in machine list.
             return self.send_json(with_own_service_unavailable({"launchers": machine_launchers(mid)}, mid, self.headers.get("Accept-Language")))
         if p.startswith("/api/v1/machines/") and p.endswith("/claude-settings"):
             return self.send_json({"settings": CLAUDE_SETTINGS.setdefault(p.split("/")[4], _claude_settings())})
@@ -33973,91 +33974,13 @@ def agent_archive_busy(s):
                 or s.get("background") or any(x.get("running") for x in s.get("subagents") or []))
 
 
-# Close a space (#19146 hub, #19202 app; docs/protocol/protocol.md "Close a space"), with MOCK_AGENT_ARCHIVES: preview,
-# confirm and undo on one route. A herdr workspace closes, others stay; MOCK_SPACE_DIRTY=<n> files with uncommitted
-# changes in it (they stay). Closed Agents go to ARCHIVED_AGENTS as an archive and close does; undo puts them back as
-# they were (the hub leaves them closed).
-SPACE_CLOSE_DIRTY = int(os.environ.get("MOCK_SPACE_DIRTY", "0") or 0)
-SPACE_CLOSE_PLANS: dict = {}
-SPACE_CLOSE_UNDOS: dict = {}
-
-
-def space_close_route(h, mid, body):
-    req = json.loads(body or b"{}") if isinstance(body, (bytes, str)) else (body or {})
-    if is_read_only(h): return h.send_json({"error": "This device cannot close spaces"}, 403) or True
-    live = lambda sid: next((x for x in SESSIONS if x["machine_id"] == mid and x["session_id"] == sid), None)
-    if req.get("preview"):
-        agents, acting, ready = [], [], True
-        for sid in req.get("sessions") or []:
-            s = live(sid)
-            if s is None:
-                agents.append({"session_id": sid, "outcome": "gone"})
-            elif agent_archive_busy(s) or s.get("loop") or s.get("queued") or s.get("ports"):
-                ready = False
-                agents.append({"session_id": sid, "title": s.get("title", ""), "outcome": "blocked",
-                               "reason": "正在工作，等它做完或先停掉它" if s.get("state") == "working" else "在等你回复，先回复它或停掉它"})
-            else:
-                acting.append(sid)
-                agents.append({"session_id": sid, "title": s.get("title", ""), "outcome": "close" if s.get("status") != "offline" else "archive"})
-        reply = {"ready": ready, "agents": agents}
-        ws = req.get("workspace_id") or ""
-        if ws:
-            kind = req.get("kind") or next((x.get("space_kind") for x in SESSIONS if x.get("workspace_id") == ws), "")
-            if kind == "herdr":
-                reply["workspace"] = {"workspace_id": ws, "kind": kind, "action": "close", "worktree": True, "branch": "main", "dirty": SPACE_CLOSE_DIRTY}
-            else:
-                reply["workspace"] = {"workspace_id": ws, "kind": kind, "action": "keep", "reason": "这个引擎的工作区会保留，只关闭其中的 Agent"}
-        if ready and acting:
-            token = uuid.uuid4().hex
-            SPACE_CLOSE_PLANS[token] = (mid, acting, reply.get("workspace"))
-            reply.update(token=token, expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat().replace("+00:00", "Z"))
-        else:
-            reply["ready"] = False
-        return h.send_json(reply) or True
-    if req.get("token"):
-        plan = SPACE_CLOSE_PLANS.pop(req["token"], None)
-        if plan is None or plan[0] != mid: return h.send_json({"error": "确认已过期，请重新关闭空间", "code": "preview_expired"}, 410) or True
-        _, acting, ws = plan
-        if any(live(sid) and agent_archive_busy(live(sid)) for sid in acting):
-            return h.send_json({"error": "空间里有 Agent 开始工作了，没有关闭任何东西", "code": "agent_busy"}, 409) or True
-        agents, archived = [], []
-        for sid in acting:
-            s = live(sid)
-            if s is None:
-                agents.append({"session_id": sid, "outcome": "gone"}); continue
-            SESSIONS.remove(s)
-            ARCHIVE_ORIGINALS.setdefault((mid, sid), copy.deepcopy(s))
-            running = s.get("status") != "offline"
-            ARCHIVED_AGENTS.append(dict(s, archived=True, status="offline", state="offline", pane_id=""))
-            archived.append(sid)
-            agents.append({"session_id": sid, "title": s.get("title", ""), "archived": True, "outcome": "closed" if running else "not_running"})
-        reply = {"agents": agents}
-        if ws: reply["workspace"] = dict(ws, action="closed" if ws.get("action") == "close" else "keep")
-        if archived:
-            undo = uuid.uuid4().hex
-            SPACE_CLOSE_UNDOS[undo] = (mid, archived)
-            reply.update(undo_token=undo, undo_expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat().replace("+00:00", "Z"))
-        push_machine(mid)
-        return h.send_json(reply) or True
-    if req.get("undo_token"):
-        undo = SPACE_CLOSE_UNDOS.pop(req["undo_token"], None)
-        if undo is None or undo[0] != mid: return h.send_json({"error": "已经不能撤销了", "code": "undo_expired"}, 410) or True
-        restored = []
-        for sid in undo[1]:
-            s = next((x for x in ARCHIVED_AGENTS if x["machine_id"] == mid and x["session_id"] == sid), None)
-            if s is None: continue
-            ARCHIVED_AGENTS.remove(s)
-            SESSIONS.append(copy.deepcopy(ARCHIVE_ORIGINALS.pop((mid, sid), {k: v for k, v in s.items() if k != "archived"})))
-            restored.append(sid)
-        push_machine(mid)
-        return h.send_json({"restored": restored}) or True
-    return h.send_json({"error": "bad request"}, 400) or True
+# Close a space (#19146 hub, #19202 app; docs/protocol/protocol.md "Close a space") moved to
+# scripts/mock/guard_switches_mock.py: POST /api/v1/machines/{mid}/spaces/close with its preview/confirm/undo
+# plans and the MOCK_SPACE_DIRTY count, registered as a domain route that gates on AGENT_ARCHIVES.
 
 
 def agent_archives_route(h, p, body):
     if not AGENT_ARCHIVES: return False
-    m = re.fullmatch(r"/api/v1/machines/([^/]+)/spaces/close", p)
-    if m and h.command == "POST": return space_close_route(h, m.group(1), body)
     if p == "/api/v1/sessions/archived" and h.command == "GET":
         return h.send_json({"sessions": sorted(ARCHIVED_AGENTS, key=lambda s: s.get("updated_at", ""), reverse=True)}) or True
     m = re.fullmatch(r"/api/v1/sessions/([^/]+)/([^/]+)/(archive|unarchive)", p)
@@ -34127,10 +34050,7 @@ def features():
 
 MOCK_HELP.append("MOCK_AGENT_ARCHIVES=1|archive  Agent 归档：features 带 agent_session_archives 和 agent_session_archive_close（archive：只有归档，像旧管理器）；"
                  "先有两个已归档的 Agent；忙的 Agent 回 409 agent_busy；?close=1 关闭开着的 Claude Agent。MOCK_ARCHIVE_CLOSE=refuse|offline：电脑没关它")
-MOCK_HELP.append("MOCK_SPACE_DIRTY=<n>  With MOCK_AGENT_ARCHIVES: POST /api/v1/machines/{mid}/spaces/close (#19202) previews, confirms and "
-                 "undoes a space close; a herdr workspace's preview names <n> files with uncommitted changes (they stay)")
-MOCK_HELP.append("MOCK_LOOSE=1  On Mac Studio an idle herdr space \"course\", an Agent with no space in its folder and two in folders of "
-                 "their own (#19119: By Project lists one course with 2 Agents, and notes and drafts)")
+# MOCK_SPACE_DIRTY=<n> and MOCK_LOOSE=1 help lines moved with their blocks to guard_switches_mock.py (DOMAINS help).
 MOCK_HELP.append("MOCK_CLOSEOUT=1  Four stopped agents on the server that ended their turn with a closeout (#3612): done with merged and deployed confirmed by the hub; "
                  "done saying merged where the hub found it is not; blocked on someone, nothing checked; not done, its reply only the block. Each last reply carries the raw block. "
                  "With MOCK_WORKFLOWS=1 the blocked one also runs a background workflow (the header with both sections)")

@@ -454,6 +454,8 @@ MOVED = {
     "feishu_group_access_mock": ("#18546", ("FEISHU_GROUP_ACCESS",)),
     "sent_shapes_mock": ("#18546", ("SENT_SHAPE_COLORS",)),
     "viewer_shapes_mock": ("#18546", ("_viewer_shape",)),
+    "guard_switches_mock": ("#19405", ("SPACE_CLOSE_DIRTY", "SPACE_CLOSE_PLANS", "SPACE_CLOSE_UNDOS",
+                                       "space_close_route")),
 }
 
 
