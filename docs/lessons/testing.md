@@ -637,6 +637,22 @@ seeded their agent (which lists the sessions, and listing scans for the pane's d
 the clock and the scan, so the real scan recorded the real time and the earlier stubbed time never passed the rescan
 limit; both failed on every run (#17724, fixed by #17739).
 
+## Take a baseline after the background work already scheduled (2026-12-01, #19497, #19483, #19484)
+
+- `TestTerminalResumeTextAnswerKeepsDecisionOpen` counts every device call after raising a decision, to prove a refused
+text answer reaches no device. Raising the decision also schedules a direction tree rebuild a second later (`askChanged`
+→ `directionTreeSoon`), and the rebuild lists the task machine's sessions. Alone the test ends within that second; on
+the loaded deploy gate its loop took longer, the rebuild's `sessions.list` was counted, and the deploy stopped. Wait for
+the work already scheduled before taking the baseline (`s.dtree.runs.Wait()`) and keep counting every call: leaving
+`sessions.list` out of the count would let a real stray call through too. To name such a call, run the one test binary
+pinned to a CPU shared with a few busy loops (`taskset -c 0`, `-test.cpu 1`: 11 failures in 30 runs, none in 10 alone)
+with a fake that records `debug.Stack()` for each call it gets.
+- A wait's condition is the same kind of baseline. A Codex join marks the thread joined before its `thread/resume` goes
+out, on purpose, so a test that waited for the joined route and then read the app-server's calls sometimes found none
+(#19483): wait for the effect the test reads. A deadline that holds a wall-clock delay leaves only the rest for the
+work: the Lark CLI recovery's 5 s cooldown ran on the real clock inside an 8 s wait (#19484), and now reads the clock
+the test world already advances.
+
 ## A moved file or block needs a test that fails when the old copy comes back (2026-11-20, #11476, #11543)
 
 When a file is split or a block moves to another file, branches written before the move still edit the old copy. Their
