@@ -14,6 +14,58 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestClaudeCompactionResult(t *testing.T) {
+	const canceled = `{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Compaction canceled."}]},"parent_tool_use_id":null,"local_command_source":"<local-command-stdout>Compaction canceled.</local-command-stdout>"}`
+	const emptyResult = `{"type":"result","subtype":"success","is_error":false,"result":""}`
+	const providerError = `{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["model unavailable"]}`
+	const fallback = "没有压缩：对话太短，或者 Claude Code 没有执行 /compact"
+	for _, tc := range []struct {
+		name   string
+		locale string
+		lines  []string
+		state  string
+		text   string
+	}{
+		{"canceled", "", []string{canceled, emptyResult}, proto.CompactionFailed, "压缩已取消。请稍后再试。"},
+		{"canceled in English", "en", []string{canceled, emptyResult}, proto.CompactionFailed, "Compaction was canceled. Try again in a moment."},
+		{"canceled in Japanese", "ja", []string{canceled, emptyResult}, proto.CompactionFailed, "圧縮がキャンセルされました。しばらくしてからもう一度お試しください。"},
+		{"unknown outcome", "", []string{emptyResult}, proto.CompactionFailed, fallback},
+		{"real error", "", []string{providerError}, proto.CompactionFailed, "model unavailable"},
+		{"real error after cancellation notice", "", []string{canceled, providerError}, proto.CompactionFailed, "model unavailable"},
+		{"nonempty result after cancellation notice", "", []string{canceled, `{"type":"result","subtype":"success","is_error":false,"result":"Not enough messages to compact"}`}, proto.CompactionFailed, "Not enough messages to compact"},
+		{"model text", "", []string{`{"type":"assistant","message":{"model":"example-model","content":[{"type":"text","text":"Compaction canceled."}]}}`, emptyResult}, proto.CompactionFailed, fallback},
+		{"success", "", []string{`{"type":"system","subtype":"compact_boundary","compact_metadata":{"post_tokens":1234}}`, emptyResult}, proto.CompactionDone, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := codexTestNode(t)
+			in := &stdinBuf{}
+			p := viewErrorsClaude(t, n, in)
+			start := func() {
+				t.Helper()
+				if _, err := nodeCall(t, n, "assistant.compact", map[string]any{"session_id": p.id, "lang": tc.locale}); err != nil {
+					t.Fatal(err)
+				}
+				if st, _ := n.state.get(p.id); st.Compaction == nil || st.Compaction.State != proto.CompactionRunning {
+					t.Fatalf("after starting: %+v", st.Compaction)
+				}
+			}
+			start()
+			if !strings.Contains(in.String(), `"/compact"`) {
+				t.Fatalf("no /compact written: %s", in.String())
+			}
+			idleCompactStream(n, p, tc.lines...)
+			if st, _ := n.state.get(p.id); st.Compaction == nil || st.Compaction.State != tc.state || st.Compaction.Error != tc.text || st.Compaction.FinishedAt == nil {
+				t.Fatalf("after result: %+v, want %s with %q", st.Compaction, tc.state, tc.text)
+			}
+			start()
+			idleCompactStream(n, p, emptyResult)
+			if st, _ := n.state.get(p.id); st.Compaction == nil || st.Compaction.State != proto.CompactionFailed || st.Compaction.Error != fallback {
+				t.Fatalf("next compaction inherited the previous result: %+v", st.Compaction)
+			}
+		})
+	}
+}
+
 func TestColdAssistantCompactionUsesCurrentManagedWindow(t *testing.T) {
 	f := cliTestBash(t)
 	f.fakeLaunch(t)

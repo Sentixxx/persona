@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -178,6 +179,7 @@ func (n *Node) compactAssistantProc(ctx context.Context, p *assistantProc, start
 	n.forgetCacheWarm(id)
 	p.mu.Lock()
 	p.compacting, p.compacted, p.manual = true, true, true
+	p.compactLang, p.compactCanceled = i18n.From(ctx), false
 	p.lastActive = startedAt
 	p.mu.Unlock()
 	n.setCompaction(id, &proto.Compaction{State: proto.CompactionRunning, StartedAt: startedAt})
@@ -257,8 +259,11 @@ func (n *Node) sweepCompactions() {
 	}
 }
 
-// compactFailure is what a /compact that ended without a boundary is shown as: claude's own words when it gave any.
-func compactFailure(isError bool, result string, details ...string) string {
+// claudeCompactionCanceled is the local command source emitted in stream-json by Claude Code 2.1.326 and 2.1.329.
+const claudeCompactionCanceled = "<local-command-stdout>Compaction canceled.</local-command-stdout>"
+
+// compactFailure describes a /compact that ended without a boundary.
+func compactFailure(lang i18n.Lang, canceled, isError bool, result string, details ...string) string {
 	result = strings.TrimSpace(result)
 	if result == "" {
 		if isError {
@@ -266,6 +271,9 @@ func compactFailure(isError bool, result string, details ...string) string {
 				return snippet(detail)
 			}
 			return "压缩出错了"
+		}
+		if canceled {
+			return i18n.T(lang, "node-assistant-compact.canceled")
 		}
 		return "没有压缩：对话太短，或者 Claude Code 没有执行 /compact"
 	}

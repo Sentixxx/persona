@@ -152,6 +152,10 @@ type assistantProc struct {
 	compacted     bool // compactIdle ran in this process: it is let go when idle again
 	manual        bool // an explicit /compact (manual or idle-aware delivery): its end is reported
 	requested     bool // its first request was logged
+
+	compactLang     i18n.Lang
+	compactCanceled bool // Claude reported a local cancellation before the command's result
+
 	// release: the main conversation's release policy as the reaper last read it from its record (assistant_reap.go).
 	release           assistantRelease
 	releaseCompaction bool // the main-chat compaction before releasing the process reports its end
@@ -1777,6 +1781,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			IsError         bool                        `json:"is_error"`
 			Result          string                      `json:"result"`
 			Errors          json.RawMessage             `json:"errors"`
+			LocalCommand    string                      `json:"local_command_source"`
 			Reason          string                      `json:"reason"`      // tuiFallbackSubtype: why interactive did not start
 			Attempt         int                         `json:"attempt"`     // api_retry: the request's attempt now
 			MaxRetries      int                         `json:"max_retries"` // api_retry: how many it may take
@@ -1981,6 +1986,13 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				p.mu.Unlock()
 				n.emitDelta(p.id, text)
 			}
+		case "assistant":
+			// Claude Code reports local command output here, then sends a successful result with no text.
+			if ev.LocalCommand == claudeCompactionCanceled {
+				p.mu.Lock()
+				p.compactCanceled = p.manual || p.releaseCompaction
+				p.mu.Unlock()
+			}
 		case "result":
 			n.ttft.clearPending(p.id)
 			n.livePhaseEnd(p.id)
@@ -2003,8 +2015,10 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			}
 			p.mu.Lock()
 			reportCompaction := p.manual || p.releaseCompaction
+			compactLang, compactCanceled := p.compactLang, p.compactCanceled
 			contextTokens := p.context
 			p.manual, p.releaseCompaction = false, false
+			p.compactLang, p.compactCanceled = "", false
 			window := reportedWindow(ev.ModelUsage, p.replyModel)
 			changed, idleAt := p.followWindow(window), p.compactIdleAt
 			p.compacting = false
@@ -2031,7 +2045,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			if reportCompaction { // /compact ended without a boundary
 				var details []string
 				_ = json.Unmarshal(ev.Errors, &details)
-				n.compactionEnded(p.id, compactFailure(ev.IsError, ev.Result, details...))
+				n.compactionEnded(p.id, compactFailure(compactLang, compactCanceled, ev.IsError, ev.Result, details...))
 			}
 			if f, err := n.file(p.id); err == nil {
 				n.refresh(p.id, f)
