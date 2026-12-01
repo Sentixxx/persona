@@ -129,6 +129,23 @@ func catalogModel(id string) (proto.ProviderModel, bool) {
 	return inheritedModel(stripped, src.model), true
 }
 
+// catalogClaudeEfforts are the thinking levels the catalog gives a Claude model (by catalogModel, so its "[1m]"
+// spelling, a vendor prefix, a date suffix and an unlisted newer generation count), in Claude Code's words; none for
+// another family, a model the catalog does not know or one it says takes no level. It stands in where nothing that
+// lists a model says which levels it takes: Claude Code answers only for the models it knows itself, and a gateway's
+// list, a provider's own model and a launcher set up only through its env answer nothing, which left a known model
+// such as claude-opus-5-5[1m] with only its launcher's default to pick.
+func catalogClaudeEfforts(id string) []string {
+	if !strings.HasPrefix(normalizeCatalogID(id), "claude") {
+		return nil
+	}
+	c, ok := catalogModel(id)
+	if !ok || c.NoEffort {
+		return nil
+	}
+	return proto.ProjectEfforts(c.Efforts, proto.EffortLevels)
+}
+
 // inheritedModel copies capabilities only. The name stays empty; price and routing are not catalog fields.
 func inheritedModel(id string, src proto.ProviderModel) proto.ProviderModel {
 	return proto.ProviderModel{

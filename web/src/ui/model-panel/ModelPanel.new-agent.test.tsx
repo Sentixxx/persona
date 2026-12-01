@@ -170,12 +170,12 @@ describe("the model panel for a new Agent", () => {
     expect(flyout()!.querySelectorAll("[data-engine-choice]")).toHaveLength(0);
   });
 
-  it("no effort set: the slider says the model's default; a level picked applies at once", async () => {
+  it("no effort set: the slider says the launcher's or the model's default runs; a level picked applies at once", async () => {
     const { onApplyCurrent } = await open();
     key(row("默认：Opus 5.5", "Claude"), "ArrowLeft");
     await flush();
     const slider = flyout()!.querySelector<HTMLElement>('[role="slider"]')!;
-    expect(slider.getAttribute("aria-valuetext")).toBe("模型默认");
+    expect(slider.getAttribute("aria-valuetext")).toBe("启动器或模型默认");
     expect(slider.getAttribute("aria-valuenow")).toBeNull();
     key(slider, "ArrowRight");
     await flush();

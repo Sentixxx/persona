@@ -732,7 +732,9 @@ type ExecutionCatalog struct {
 	// `personad launch` and older computers use. No pick or verdict is made of them.
 	Aliases []LauncherAlias `json:"aliases"`
 	// Verdicts are, with ?machine=, the verdict there of every (runtime, channel) pair the declarations run, once for
-	// each model and effort its channel lists (once with its alias's default when it lists none).
+	// each model and effort its channel lists (once with its alias's default when it lists none). A Claude model listed
+	// without levels, or the alias's own when none is listed, takes the levels the hub's built-in model catalog knows
+	// for it (#19494).
 	Verdicts []CombinationVerdict `json:"verdicts,omitempty"`
 }
 

@@ -376,10 +376,15 @@ func (c storedChannel) providerModels() []proto.ProviderModel {
 	var out []proto.ProviderModel
 	for _, m := range c.Models {
 		pm := proto.ProviderModel{ID: m.Canonical, Name: m.Name, ContextWindow: m.ContextWindow,
-			MaxOutputTokens: m.MaxOutputTokens, Efforts: proto.ProjectEfforts(m.Efforts, proto.EffortLevels),
-			DefaultEffort: m.DefaultEffort}
-		if !slices.Equal(pm.Efforts, m.Efforts) {
-			pm.AllEfforts = slices.Clone(m.Efforts)
+			MaxOutputTokens: m.MaxOutputTokens}
+		if m.EffortWire != nil && m.EffortWire.Via == proto.EffortNone {
+			pm.NoEffort = true
+		} else {
+			pm.Efforts = proto.ProjectEfforts(m.Efforts, proto.EffortLevels)
+			pm.DefaultEffort = m.DefaultEffort
+			if !slices.Equal(pm.Efforts, m.Efforts) {
+				pm.AllEfforts = slices.Clone(m.Efforts)
+			}
 		}
 		out = append(out, pm)
 		if w, ok := suffixWire(m, proto.ChannelEdge{}); ok {

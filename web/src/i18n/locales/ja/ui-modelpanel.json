@@ -37,7 +37,7 @@
   "presets": "プリセット",
   "how_to_fix": "直し方",
   "engine_via": "{provider} で実行",
-  "effort_unset": "モデルのデフォルト",
+  "effort_unset": "ランチャーまたはモデルのデフォルト",
   "older": "以前のバージョン · {count}",
   "older_of": "{family}：以前のバージョン {count} 件を表示",
   "hide_older": "以前のバージョンを隠す",

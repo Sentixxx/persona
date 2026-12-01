@@ -282,6 +282,19 @@ func withPresetModels(res proto.LauncherModels, pr LauncherPreset) proto.Launche
 	return res
 }
 
+func savedProviderModels(l storedLauncher) map[string]proto.ProviderModel {
+	if len(l.Models) == 0 {
+		return nil
+	}
+	saved := make(map[string]proto.ProviderModel, len(l.Models))
+	for _, m := range l.Models {
+		if _, exists := saved[m.ID]; m.ID != "" && !exists {
+			saved[m.ID] = m
+		}
+	}
+	return saved
+}
+
 // withProviderModels appends the managed provider's extra models and fills missing effort metadata on Claude rows.
 // Claude's Default row sends no model, so its resolved ID does not count as an explicit choice.
 func withProviderModels(res proto.LauncherModels, l storedLauncher) proto.LauncherModels {
@@ -291,13 +304,8 @@ func withProviderModels(res proto.LauncherModels, l storedLauncher) proto.Launch
 	claude := res.Agent == "" || res.Agent == "claude"
 	var saved map[string]proto.ProviderModel
 	if claude {
-		saved = make(map[string]proto.ProviderModel, len(l.Models))
+		saved = savedProviderModels(l)
 		res.Models = slices.Clone(res.Models)
-		for _, m := range l.Models {
-			if _, exists := saved[m.ID]; m.ID != "" && !exists {
-				saved[m.ID] = m
-			}
-		}
 	}
 	seen := map[string]bool{}
 	for i, m := range res.Models {

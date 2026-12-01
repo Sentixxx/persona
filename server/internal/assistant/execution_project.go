@@ -261,10 +261,18 @@ func (s *Service) withSwitchExec(ctx context.Context, params map[string]any, p l
 }
 
 // verdicts are the catalog's verdicts on machine (proto.ExecutionCatalog.Verdicts): every pair the declarations run,
-// once per model its channel lists, else once with the model and effort of the alias that runs it (none: the
-// runtime's own default), worded in lang.
+// once per model its channel lists and level it takes, else with the model and effort of the alias that runs it
+// (none: the runtime's own default), worded in lang. A model no one gave levels, listed or the alias's own, takes the
+// catalog's (catalogEfforts); one the catalog does not know either is judged once, at its default.
 func (d execDecl) verdicts(machine string, lang i18n.Lang) []proto.CombinationVerdict {
 	out := []proto.CombinationVerdict{}
+	judge := func(spec proto.ExecutionSpec) {
+		v := d.judge(spec, machine)
+		if v.blocked() {
+			v.alternatives = d.alternatives(v.spec, machine)
+		}
+		out = append(out, v.wire(lang))
+	}
 	for _, p := range d.pairs() {
 		base := proto.ExecutionSpec{Runtime: p.runtime, Channel: p.channel}
 		baseVerdict := d.judge(base, machine)
@@ -279,30 +287,50 @@ func (d execDecl) verdicts(machine string, lang i18n.Lang) []proto.CombinationVe
 			if a, ok := d.alias(d.launcherFor(p.runtime, p.channel)); ok {
 				spec.Model, spec.Effort = a.spec.Model, a.spec.Effort
 			}
-			v := d.judge(spec, machine)
-			if v.blocked() {
-				v.alternatives = d.alternatives(v.spec, machine)
+			efforts := []string{spec.Effort}
+			if spec.Effort == "" {
+				if known := d.catalogEfforts(p.runtime, spec.Model); len(known) > 0 {
+					efforts = known
+				}
 			}
-			out = append(out, v.wire(lang))
+			for _, e := range efforts {
+				spec.Effort = e
+				judge(spec)
+			}
 			continue
 		}
 		for _, m := range models {
+			if m.EffortWire != nil && m.EffortWire.Via == proto.EffortNone {
+				spec := base
+				spec.Model = m.Canonical
+				judge(spec)
+				continue
+			}
 			efforts := m.Efforts
+			if len(efforts) == 0 {
+				efforts = d.catalogEfforts(p.runtime, m.Canonical)
+			}
 			if len(efforts) == 0 {
 				efforts = []string{m.DefaultEffort}
 			}
 			for _, e := range efforts {
 				spec := base
 				spec.Model, spec.Effort = m.Canonical, e
-				v := d.judge(spec, machine)
-				if v.blocked() {
-					v.alternatives = d.alternatives(v.spec, machine)
-				}
-				out = append(out, v.wire(lang))
+				judge(spec)
 			}
 		}
 	}
 	return out
+}
+
+// catalogEfforts are the levels the catalog knows model takes (catalogClaudeEfforts) that runtime takes too; none for a
+// runtime that takes no level of its own.
+func (d execDecl) catalogEfforts(runtime, model string) []string {
+	rc := d.runtimes[runtime]
+	if rc.EffortVia == proto.EffortNone || len(rc.Efforts) == 0 {
+		return nil
+	}
+	return proto.ProjectEfforts(catalogClaudeEfforts(model), rc.Efforts)
 }
 
 // reportedLauncher says whether a computer's last reported launchers (the hub's copy, launchersZshrcKey) name one

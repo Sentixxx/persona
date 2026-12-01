@@ -412,6 +412,13 @@ it("offers recommendations and an arbitrary ID only for passthrough channels", a
   expect(testId("route-model-id")).toBeNull();
 });
 
+it("names no effort for what then runs, as the model panel does, and leaves the route Automatic", async () => {
+  await act(async () => root.render(<RouteFields catalog={catalog} spec={{ runtime: "claude", channel: "gw", model: "m1" }} onChange={vi.fn()} />));
+  expect(options("route-effort")[0]).toBe(t("ui-modelpanel.effort_unset"));
+  expect(t("ui-modelpanel.effort_unset")).not.toBe(t("execution.automatic"));
+  for (const id of ["route-runtime", "route-channel", "route-model"]) expect(options(id)[0]).toBe(t("execution.automatic"));
+});
+
 it("renders an unlisted default as Automatic, and permits IDs on legacy empty channels", async () => {
   const onChange = vi.fn();
   const legacy = { ...catalog, channels: [{ name: "legacy", kind: "managed" as const }] };

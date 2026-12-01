@@ -18,8 +18,8 @@ export function EffortSlider({ stops, value, recommended, unsetLabel, onChange, 
   stops: string[];
   /** The level now; one not among the stops sits at the first, or with `unsetLabel` "" is none at all. */
   value: string;
-  /** What no level set is called ("Model default"): the bar has no fill and the thumb is a hollow ring at the start
-   *  until a level is chosen. */
+  /** What no level set is called ("Launcher or model default"): the bar has no fill and the thumb is a hollow ring at
+   *  the start until a level is chosen. */
   unsetLabel?: string;
   /** The model's default level: its bubble says "Recommended". */
   recommended?: string;
@@ -139,12 +139,16 @@ export function EffortSlider({ stops, value, recommended, unsetLabel, onChange, 
             transition: `${live ? "" : `left ${MOVE}, background-color ${MOVE}, `}width ${RESIZE}, height ${RESIZE}, box-shadow ${RESIZE}`,
           }}
         >
+          {/* anchored as far along itself as the thumb is along the track: at the start it reads rightward, at the end
+              leftward, so a long name ("Launcher or model default" with no level set) is not cut off at an edge */}
           <div
+            data-effort-bubble
             className={cx(
-              "pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-[7px] bg-tooltip-bg px-2.5 py-1 text-[11px] whitespace-nowrap text-tooltip-fg opacity-0 transition-opacity duration-100",
+              "pointer-events-none absolute bottom-[calc(100%-2px)] left-1/2 flex items-center gap-1.5 rounded-[7px] bg-tooltip-bg px-2.5 py-1 text-[11px] whitespace-nowrap text-tooltip-fg opacity-0 transition-opacity duration-100",
               "group-hover/effort:opacity-100 group-has-[:focus-visible]/effort:opacity-100",
               dragging && "opacity-100",
             )}
+            style={{ transform: `translateX(-${percent}%)`, transition: `opacity 100ms${live ? "" : `, transform ${MOVE}`}` }}
           >
             {!unset && <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: effortColor(level) }} />}
             <span>{label}</span>

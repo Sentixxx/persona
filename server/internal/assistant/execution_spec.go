@@ -248,12 +248,19 @@ func channelModels(models []proto.ProviderModel, protocol proto.WireProtocol) []
 			}
 			continue
 		}
-		efforts := m.Efforts
-		if len(m.AllEfforts) > 0 {
-			efforts = m.AllEfforts
+		cm := proto.ChannelModel{Canonical: m.ID, Name: m.Name,
+			ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutputTokens}
+		if m.NoEffort {
+			cm.EffortWire = &proto.EffortWire{Via: proto.EffortNone}
+		} else {
+			efforts := m.Efforts
+			if len(m.AllEfforts) > 0 {
+				efforts = m.AllEfforts
+			}
+			cm.Efforts = slices.Clone(efforts)
+			cm.DefaultEffort = m.DefaultEffort
 		}
-		out = append(out, proto.ChannelModel{Canonical: m.ID, Name: m.Name, Efforts: slices.Clone(efforts),
-			DefaultEffort: m.DefaultEffort, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutputTokens})
+		out = append(out, cm)
 	}
 	for i := range out {
 		extra, ok := suffixed[out[i].Canonical]
@@ -266,6 +273,9 @@ func channelModels(models []proto.ProviderModel, protocol proto.WireProtocol) []
 			out[i].DefaultEffort = variantDefaultEffort(out[i].Efforts)
 		}
 		if protocol != "" {
+			if out[i].EffortWire != nil && out[i].EffortWire.Via == proto.EffortNone {
+				out[i].EffortWire = nil
+			}
 			out[i].Edges = []proto.ChannelEdge{{Protocol: protocol, Tier: synthesizedEdgeTier(protocol, out[i]), EffortVia: proto.EffortModelSuffix}}
 		} else {
 			out[i].EffortWire = &proto.EffortWire{Via: proto.EffortModelSuffix}

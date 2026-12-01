@@ -272,7 +272,7 @@ describe("New agent's model panel (#5104)", () => {
     await pick("model:relay\nglm-5");
     await openPanel();
     await customize("model:relay\nglm-5");
-    expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("模型默认");
+    expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("启动器或模型默认");
     // from none, ← lands on the lowest
     await slide("ArrowLeft");
     expect(pill().title).toBe("Claude Code · GLM 5 · relay · Low");
@@ -292,7 +292,7 @@ describe("New agent's model panel (#5104)", () => {
     await flush();
     expect(pill().title).toBe("Claude Code · GLM 5 · relay");
     expect(flyout()!.textContent).toContain("推荐配置");
-    expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("模型默认");
+    expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("启动器或模型默认");
     act(() => pill().click());
     start();
     expect(launched[0]).toMatchObject({ launcher: "relay", model: "glm-5" });
@@ -551,7 +551,7 @@ describe("Codex reasoning effort in New Agent (#13764)", () => {
     expect(radio("计划模式")).toBeUndefined();
     await openPanel();
     await customize("model:codex\ndefault");
-    expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("模型默认");
+    expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("启动器或模型默认");
     act(() => pill().click());
     start();
     expect(launched).toHaveLength(1);
@@ -570,7 +570,7 @@ describe("Codex reasoning effort in New Agent (#13764)", () => {
     const slider = flyout()!.querySelector('[role="slider"]')!;
     expect(slider.getAttribute("aria-valuemin")).toBe("0");
     expect(slider.getAttribute("aria-valuemax")).toBe("1");
-    expect(slider.getAttribute("aria-valuetext")).toBe("模型默认");
+    expect(slider.getAttribute("aria-valuetext")).toBe("启动器或模型默认");
     // End lands on the highest reported level ("high"), never an unreported level like "max".
     await slide("End");
     expect(pill().title).toBe("Codex · GPT-5.5 Mini · High");
@@ -578,7 +578,7 @@ describe("Codex reasoning effort in New Agent (#13764)", () => {
       act(() => button("恢复推荐").click());
       await flush();
       expect(pill().title).toBe("Codex · GPT-5.5 Mini");
-      expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("模型默认");
+      expect(flyout()!.querySelector('[role="slider"]')!.getAttribute("aria-valuetext")).toBe("启动器或模型默认");
     }
     act(() => pill().click());
     start();

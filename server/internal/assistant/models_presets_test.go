@@ -522,6 +522,177 @@ func TestProviderModelEffortBackfill(t *testing.T) {
 	}
 }
 
+// A Claude Code row no one gave levels (a Claude Code that does not know the model yet, a gateway's /v1/models row) on
+// a provider set up only through its env takes the catalog's for its model, whatever its spelling; levels Claude Code
+// gave stay, and a model the catalog knows none for, another family's and another agent's rows get none. The
+// catalog's verdicts read the rows the list cached, so the provider's Opus 5.5 is offered at every level there too.
+func TestClaudeCodeRowsWithoutLevelsTakeTheCatalogs(t *testing.T) {
+	s, f, _ := modelService(t)
+	putLaunchers(t, s, storedLauncher{DisplayName: "Gateway", ManagedLauncher: proto.ManagedLauncher{Name: "gw"}})
+	f.agentModels = map[string][]proto.AgentModel{
+		"gw": {
+			{ID: "default", Name: "Default", Default: true, Resolved: "claude-opus-5-5[1m]"},
+			{ID: "vendor/claude-opus-5-5", Name: "Opus 5.5 (vendor)", Description: "From gateway"},
+			{ID: "claude-opus-5-5-20261101", Description: "From gateway"},
+			{ID: "claude-sonnet-5", Efforts: []string{"low", "high"}},
+			{ID: "claude-haiku-4-5"},
+			{ID: "glm-5.2", Description: "From gateway"},
+		},
+		"codex-gw": {{ID: "claude-opus-5-5"}},
+	}
+	levels := func(launcher string) map[string][]string {
+		t.Helper()
+		r := request(s, http.MethodGet, "/api/v1/machines/server/launchers/"+launcher+"/models?purpose=assistant", "")
+		var got proto.LauncherModels
+		if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil || r.Code != http.StatusOK {
+			t.Fatalf("%s model list: %d %s", launcher, r.Code, r.Body.String())
+		}
+		out := map[string][]string{}
+		for _, m := range got.Models {
+			out[m.ID] = m.Efforts
+		}
+		return out
+	}
+	all := []string{"low", "medium", "high", "xhigh", "max"}
+	rows := levels("gw")
+	for id, want := range map[string][]string{
+		"default":                  all,
+		"vendor/claude-opus-5-5":   all,
+		"claude-opus-5-5-20261101": all,
+		"claude-sonnet-5":          {"low", "high"},
+		"claude-haiku-4-5":         nil,
+		"glm-5.2":                  nil,
+	} {
+		if !slices.Equal(rows[id], want) {
+			t.Errorf("gw %s: levels %v, want %v", id, rows[id], want)
+		}
+	}
+	if got := levels("codex-gw")["claude-opus-5-5"]; len(got) != 0 {
+		t.Errorf("a Codex row took the catalog's Claude levels: %v", got)
+	}
+
+	code, body := launcherCall(t, s, "GET", "/api/v1/execution/catalog?machine=server&purpose=assistant", "")
+	var cat proto.ExecutionCatalog
+	if err := json.Unmarshal([]byte(body), &cat); err != nil || code != http.StatusOK {
+		t.Fatalf("catalog: %d %s", code, body)
+	}
+	var efforts []string
+	for _, v := range cat.Verdicts {
+		if v.Spec.Channel == "gw" && v.Spec.Model == "claude-opus-5-5[1m]" {
+			efforts = append(efforts, v.Spec.Effort)
+		}
+	}
+	if !slices.Equal(efforts, all) {
+		t.Errorf("catalog verdicts for the provider's default model: efforts %q, want %q", efforts, all)
+	}
+}
+
+// A Claude provider model explicitly declared without thinking levels (ProviderModel.NoEffort or a channel model's
+// EffortWire{Via: EffortNone}) keeps empty Efforts in the launcher model list and a single empty-effort verdict in the
+// execution catalog, instead of being overwritten by the built-in catalog's levels.
+func TestClaudeCodeRowsHonorSavedNoEffort(t *testing.T) {
+	s, f, _ := modelService(t)
+	putLaunchers(t, s, storedLauncher{
+		DisplayName: "NoEffort Gateway",
+		ManagedLauncher: proto.ManagedLauncher{
+			Name:    "gw",
+			BaseURL: "https://gw.example.com",
+			Model:   "claude-opus-5-5",
+			Models: []proto.ProviderModel{
+				{ID: "claude-opus-5-5", NoEffort: true},
+				{ID: "claude-sonnet-5[1m]", NoEffort: true},
+				{ID: "claude-sonnet-5", Efforts: []string{"low", "high"}},
+				{ID: "claude-opus-5"},
+				{ID: "vendor/claude-opus-5-5", NoEffort: true},
+			},
+		},
+	})
+	chanBody := `{"base_url":"https://ch.example.com","api_key":"` + fakeKey + `",
+		"endpoints":["anthropic_messages"],
+		"models":[{"canonical":"claude-opus-5-5","effort_wire":{"via":"none"}}],
+		"bindings":[{"runtime":"claude","alias":"ch-claude"}]}`
+	if code, raw := launcherCall(t, s, http.MethodPut, "/api/v1/execution/channels/ch", chanBody); code != http.StatusOK {
+		t.Fatalf("PUT channel: %d %s", code, raw)
+	}
+	f.agentModels = map[string][]proto.AgentModel{
+		"gw": {
+			{ID: "default", Name: "Default", Default: true, Resolved: "claude-opus-5-5[1m]"},
+			{ID: "claude-opus-5-5", Description: "From gateway"},
+			{ID: "claude-opus-5-5[1m]", Description: "From gateway"},
+			{ID: "claude-sonnet-5[1m]", Description: "From gateway"},
+			{ID: "claude-sonnet-5", Description: "From gateway"},
+			{ID: "claude-opus-5", Description: "From gateway"},
+		},
+		"ch-claude": {
+			{ID: "default", Name: "Default", Default: true, Resolved: "claude-opus-5-5"},
+			{ID: "claude-opus-5-5", Description: "From channel"},
+		},
+	}
+
+	levels := func(launcher string) map[string][]string {
+		t.Helper()
+		r := request(s, http.MethodGet, "/api/v1/machines/server/launchers/"+launcher+"/models?purpose=assistant", "")
+		var got proto.LauncherModels
+		if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil || r.Code != http.StatusOK {
+			t.Fatalf("%s model list: %d %s", launcher, r.Code, r.Body.String())
+		}
+		out := map[string][]string{}
+		for _, m := range got.Models {
+			out[m.ID] = m.Efforts
+		}
+		return out
+	}
+
+	all := []string{"low", "medium", "high", "xhigh", "max"}
+	gwRows := levels("gw")
+	for id, want := range map[string][]string{
+		"default":                nil,
+		"claude-opus-5-5":        nil,
+		"claude-opus-5-5[1m]":    nil,
+		"claude-sonnet-5[1m]":    nil,
+		"vendor/claude-opus-5-5": nil,
+		"claude-sonnet-5":        {"low", "high"},
+		"claude-opus-5":          all,
+	} {
+		if !slices.Equal(gwRows[id], want) {
+			t.Errorf("gw %s: levels %v, want %v", id, gwRows[id], want)
+		}
+	}
+
+	chRows := levels("ch-claude")
+	for id, want := range map[string][]string{
+		"default":         nil,
+		"claude-opus-5-5": nil,
+	} {
+		if !slices.Equal(chRows[id], want) {
+			t.Errorf("ch-claude %s: levels %v, want %v", id, chRows[id], want)
+		}
+	}
+
+	code, body := launcherCall(t, s, http.MethodGet, "/api/v1/execution/catalog?machine=server&purpose=assistant", "")
+	var cat proto.ExecutionCatalog
+	if err := json.Unmarshal([]byte(body), &cat); err != nil || code != http.StatusOK {
+		t.Fatalf("catalog: %d %s", code, body)
+	}
+	verdictEfforts := map[string][]string{}
+	for _, v := range cat.Verdicts {
+		key := v.Spec.Channel + " " + v.Spec.Model
+		verdictEfforts[key] = append(verdictEfforts[key], v.Spec.Effort)
+	}
+	for key, want := range map[string][]string{
+		"gw claude-opus-5-5":        {""},
+		"gw claude-sonnet-5[1m]":    {""},
+		"gw vendor/claude-opus-5-5": {""},
+		"gw claude-sonnet-5":        {"low", "high"},
+		"gw claude-opus-5":          all,
+		"ch claude-opus-5-5":        {""},
+	} {
+		if !slices.Equal(verdictEfforts[key], want) {
+			t.Errorf("catalog verdict %s: efforts %q, want %q", key, verdictEfforts[key], want)
+		}
+	}
+}
+
 func keptOf(t *testing.T, out map[string]json.RawMessage) ([]string, []keptPurpose) {
 	t.Helper()
 	var assigned []string

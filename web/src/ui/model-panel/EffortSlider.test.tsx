@@ -87,4 +87,14 @@ describe("the effort slider", () => {
     key(slider, "End");
     expect(onChange.mock.calls).toEqual([["low"], ["max"]]);
   });
+
+  it("keeps its bubble on the track: at the start it reads rightward, at the end leftward (#19494)", () => {
+    const bubble = () => host.querySelector<HTMLElement>("[data-effort-bubble]")!.style.transform;
+    act(() => root.render(<EffortSlider stops={STOPS} value="" unsetLabel="Launcher or model default" onChange={vi.fn()} />));
+    expect(bubble()).toBe("translateX(-0%)");
+    draw("high");
+    expect(bubble()).toBe("translateX(-50%)");
+    draw("max");
+    expect(bubble()).toBe("translateX(-100%)");
+  });
 });

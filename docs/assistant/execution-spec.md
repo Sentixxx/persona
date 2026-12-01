@@ -303,7 +303,7 @@ on it.
 | `POST /api/v1/execution/channels/rollback` | `{revision?}`; `{ok, revision}`; 404 with no such point. Full role. |
 | `POST /api/v1/execution/channels/{name}/refresh-models` | `{revision?}`; `{ok, revision}`. Full role; 404 if absent, 409 if stale, 400 on discovery failure with the old list kept. |
 | `POST /api/v1/execution/channels/{name}/rotate-key` | `{revision?}`; `{ok, channel, revision, changed}`; 400 for a key typed in, 404 for an unknown channel, 409 / 503 `launcher_key_unresolved` when the provider does not answer ("Channel credentials"). Full role. |
-| `GET /api/v1/execution/catalog?machine=` | `ExecutionCatalog {runtimes, channels, machines, aliases, verdicts?}`; `aliases` read-only; with `machine`, every runtime × channel pair's verdict there, per listed model and effort |
+| `GET /api/v1/execution/catalog?machine=` | `ExecutionCatalog {runtimes, channels, machines, aliases, verdicts?}`; `aliases` read-only; with `machine`, every runtime × channel pair's verdict there, per listed model and effort (a Claude model listed without levels, or a launcher's own on a channel that lists none, at each level the built-in model catalog knows for it, #19494) |
 | `POST /api/v1/execution/validate` | `ExecutionValidateRequest {spec, machine?}` → `CombinationVerdict` |
 | `PUT /api/v1/assistant/conversations/{id}/model` | takes `runtime` and `channel` (the launcher optional, the dimensions win); `model_pick` carries the spec and its alias back ("Execution identity") |
 | `GET /api/v1/assistant/conversations/{id}/model/last-good` | `{last_good: LastGoodSpec \| null}` |

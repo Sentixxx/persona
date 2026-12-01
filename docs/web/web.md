@@ -3377,11 +3377,12 @@ and Android follow in #5117.
 - **The row lit**: the model picked, else the Default row of the launcher that runs. Following Model settings lights that
   Default row as well as the follow row: the follow row says where the choice comes from, the lit row what runs, and its
   flyout is where this start's effort and ultracode are set.
-- **Flyout**: the effort slider (with no effort set it says "Model default", with no fill, rather than sitting on the
-  lowest level; **Reset to recommended** goes back to none), Claude Code's ultracode switch on the model picked (#3428),
-  and the engines this model runs with here: the row's own, and each other engine whose launcher on this computer lists
-  the same model ID (or the model an alias stands for); choosing one picks that launcher's row, with the effort where its
-  model takes it. A Default row and a typed ID have their own engine alone. No Fast: a start has no speed setting.
+- **Flyout**: the effort slider (with no effort set it says "Launcher or model default", with no fill, rather than
+  sitting on the lowest level; **Reset to recommended** goes back to none), Claude Code's ultracode switch on the model
+  picked (#3428), and the engines this model runs with here: the row's own, and each other engine whose launcher on
+  this computer lists the same model ID (or the model an alias stands for); choosing one picks that launcher's row, with
+  the effort where its model takes it. A Default row and a typed ID have their own engine alone. No Fast: a start has no
+  speed setting.
 - **Picks**: a row, a favorite, a recent setup, a preset or another engine applies at once and closes the panel; Recent
   records it (shared with the chat's panel, `persona.modelPanel.<base>.agent.*`). Permission mode, folder and worktree stay
   as they were. An effort set in a flyout is also kept as that model's setup, as in the chat, but the row lit always shows

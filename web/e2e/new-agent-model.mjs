@@ -41,12 +41,12 @@ if (shots) mkdirSync(shots, { recursive: true });
 const WORDS = {
   "zh-Hans": {
     locale: "zh-CN", title: "新建 Agent", start: "启动", follow: "跟随模型配置", presets: "预设", fix: "怎么修好", configure: "配置模型",
-    noMatch: "没有匹配的模型", unset: "模型默认", high: "高", permission: "权限模式", close: "关闭",
+    noMatch: "没有匹配的模型", unset: "启动器或模型默认", high: "高", permission: "权限模式", close: "关闭",
     terminal: "这台电脑的终端里用不了", auth: "Key 或登录被拒绝了",
   },
   en: {
     locale: "en-US", title: "New agent", start: "Start", follow: "Follow Model settings", presets: "Presets", fix: "How to fix", configure: "Configure models",
-    noMatch: "No matching models", unset: "Model default", high: "High", permission: "Permission mode", close: "Close",
+    noMatch: "No matching models", unset: "Launcher or model default", high: "High", permission: "Permission mode", close: "Close",
     terminal: "Not available in this computer's terminal", auth: "Its key or sign-in was rejected",
   },
 };
@@ -295,7 +295,7 @@ async function run(browser, pass) {
   const sb = await slider.boundingBox();
   const ub = await ultra.boundingBox();
   if (ub.y < sb.y + sb.height - 1) fail(`${tag}: the ultracode switch isn't under the effort slider`);
-  // from "Model default", → lands on the lowest level; two more steps up is High
+  // from "Launcher or model default", → lands on the lowest level; two more steps up is High
   await slider.focus();
   for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
   await until(async () => (await slider.getAttribute("aria-valuetext")) === w.high, async () => `${tag}: the slider says ${await slider.getAttribute("aria-valuetext")}`);
