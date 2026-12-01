@@ -14,6 +14,14 @@ import {
   type SessionTreeView,
 } from "./contracts";
 import { sessionTree } from "./module";
+import {
+  cleanSingleLine,
+  compactModelName,
+  filterEnrichedSessions,
+  groupEnrichedSessions,
+  mergeAndEnrichRootSessions,
+} from "./session-list-helpers";
+import type { Session } from "../../lib/types";
 
 const SAMPLE_TREE: SessionTreeView = {
   node: {
@@ -178,5 +186,91 @@ describe("session-tree module", () => {
         dirs,
       ).kind,
     ).toBe("custom");
+  });
+
+  it("enriches live sessions, folds side children, sorts by urgency and groups cleanly", () => {
+    expect(cleanSingleLine("**Hello** [world](https://example.com) `code`")).toBe("Hello world code");
+    expect(compactModelName("group/auto-claude-opus-5-5")).toBe("claude-opus-5-5");
+    expect(compactModelName("codex/gpt-6.2-astra")).toBe("gpt-6.2-astra");
+
+    const live: Session[] = [
+      {
+        machine_id: "devbox",
+        session_id: "old-offline",
+        title: "Old offline codex log",
+        cwd: "/data00/home/dev/repo-old",
+        status: "offline",
+        state: "offline",
+        agent: "codex",
+        model: "codex/gpt-6.2-astra",
+        updated_at: "2026-11-28T10:00:00Z",
+        last_text: "Finished old investigation",
+      },
+      {
+        machine_id: "devbox",
+        session_id: "parent-idle",
+        title: "Parent Lead Session",
+        cwd: "/data00/home/dev/aiden-kit",
+        space_name: "aiden-kit",
+        branch: "main",
+        status: "idle",
+        state: "idle",
+        agent: "claude",
+        model: "group/auto-claude-opus-5-5",
+        context_tokens: 160000,
+        context_window: 200000,
+        updated_at: "2026-12-01T06:00:00Z",
+      },
+      {
+        machine_id: "devbox",
+        session_id: "child-working",
+        title: "Worker side session",
+        cwd: "/data00/home/dev/aiden-kit",
+        space_name: "aiden-kit",
+        status: "working",
+        state: "working",
+        activity: "Searching files",
+        agent: "claude",
+        folded_under: "parent-idle",
+        updated_at: "2026-12-01T07:30:00Z",
+      },
+      {
+        machine_id: "local",
+        session_id: "unread-1",
+        title: "Needs review reply",
+        cwd: "/data00/home/dev/wksp",
+        space_name: "wksp",
+        status: "unread",
+        state: "unread",
+        agent: "agy",
+        model: "gemini-4-neon-high",
+        updated_at: "2026-12-01T07:20:00Z",
+        last_text: "**Done**: ready for your confirmation",
+      },
+    ];
+
+    const { roots } = mergeAndEnrichRootSessions([], live);
+    // child-working folded into parent-idle => 3 root rows total
+    expect(roots.map((r) => r.tree.node.session_id)).toEqual(["parent-idle", "unread-1", "old-offline"]);
+    const parent = roots[0];
+    expect(parent.foldedChildren).toHaveLength(1);
+    expect(parent.bucket).toBe("running"); // bubbled up from active folded child
+    expect(parent.contextPct).toBe(80);
+    expect(parent.shortModel).toBe("claude-opus-5-5");
+
+    const unread = roots[1];
+    expect(unread.bucket).toBe("attention");
+    expect(unread.unread).toBe(true);
+    expect(unread.preview).toBe("Done: ready for your confirmation");
+
+    const statusSections = groupEnrichedSessions(roots, "status", "active", false, (id) => id);
+    expect(statusSections.map((s) => s.id)).toEqual(["status:attention", "status:running", "status:history"]);
+    expect(statusSections[2].defaultCollapsed).toBe(true);
+
+    const searchFiltered = filterEnrichedSessions(roots, { view: "active", machine: "all", query: "confirmation" });
+    expect(searchFiltered.map((r) => r.tree.node.session_id)).toEqual(["unread-1"]);
+
+    const projectSections = groupEnrichedSessions(roots, "project", "active", false, (id) => id);
+    expect(projectSections.map((s) => s.label)).toEqual(["aiden-kit", "wksp", "历史与离线"]);
   });
 });
