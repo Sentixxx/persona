@@ -814,7 +814,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		if err := s.checkClaimedGatewayStart(ctx, *t); err != nil {
 			return err
 		}
-		if err := s.checkTodoStartReadiness(ctx, *t); err != nil {
+		if err := s.checkTodoDispatch(ctx, *t); err != nil {
 			return err
 		}
 		bindCtx := context.WithValue(ctx, placementBindKey{}, p)

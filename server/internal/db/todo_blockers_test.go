@@ -75,3 +75,44 @@ func TestTodoTopologyMigrationImportsLegacyWaits(t *testing.T) {
 		t.Fatalf("deleted owner retained blockers: %+v, %v", rows, err)
 	}
 }
+
+func TestTodoBlockerMigrationReactivatesUnavailablePrerequisites(t *testing.T) {
+	ctx := t.Context()
+	d, _ := tracedDB(t, freshDatabase(t))
+	d.sets = ManagerSet
+	old := buildOf(t, func(version int64) bool { return version < 20261201185552 }, nil)
+	if err := d.migrateFrom(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `
+		INSERT INTO todos (id, title, done_at, done_by, start_error) VALUES
+		('downstream', 'Publish', NULL, '', ''),
+		('cancelled', 'Cancelled', now(), 'cancelled', ''),
+		('legacy-cancelled', 'Old cancellation', now(), 'review', ''),
+		('failed', 'Failed', now(), '', 'Launcher failed'),
+		('done', 'Done', now(), '', '');
+		INSERT INTO todo_supervision (todo_id, supervisor, state) VALUES ('legacy-cancelled', 'main', 'cancelled');
+		INSERT INTO todo_blockers (id, todo_id, kind, target_ref, state, observed_at, resolved_at, wake_pending)
+		SELECT target, 'downstream', 'todo_done', target, 'satisfied', now(), now(), true
+		FROM unnest(ARRAY['deleted', 'cancelled', 'legacy-cancelled', 'failed', 'done']) AS target;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.ListTodoBlockersByTodo(ctx, "downstream")
+	if err != nil || len(rows) != 5 {
+		t.Fatalf("migrated edges = %+v, %v", rows, err)
+	}
+	for _, row := range rows {
+		if row.ID == "done" {
+			if row.State != TodoBlockerStateSatisfied || row.EdgeEpoch != 1 || !row.WakePending {
+				t.Fatalf("migration changed a valid completion: %+v", row)
+			}
+		} else if row.State != TodoBlockerStateActive || row.EdgeEpoch != 2 || row.WakePending ||
+			row.ObservedAt != nil || row.ResolvedAt != nil {
+			t.Fatalf("migration kept an invalid settlement: %+v", row)
+		}
+	}
+}

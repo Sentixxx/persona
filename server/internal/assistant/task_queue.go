@@ -212,7 +212,7 @@ func (s *Service) retryQueuedStart(ctx context.Context, p *TaskPlan, i int, pt P
 	pt.planID, pt.planIndex = p.ID, i
 	next := *pt.Queue
 	next.NextAt = time.Now().Add(admissionQueueMaxWait)
-	if !s.replaceTaskQueue(ctx, pt, &next, queueCAS) {
+	if !s.replaceTaskQueue(ctx, pt, &next, queueDispatch) {
 		return
 	}
 	pt.Queue = &next

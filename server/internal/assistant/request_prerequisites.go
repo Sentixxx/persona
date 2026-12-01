@@ -199,6 +199,7 @@ const (
 	queueCAS queueCASPolicy = iota
 	queueOwnerStart
 	queueQuotaStart
+	queueDispatch
 )
 
 func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *TaskQueue, policy queueCASPolicy) bool {
@@ -234,6 +235,11 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 	}
 	var changed bool
 	st := s.store()
+	var gate *db.TodoDispatchGate
+	if policy == queueDispatch || next != nil && next.Claimed && (task.Queue == nil || !task.Queue.Claimed) {
+		dispatch := s.todoDispatchGate(ctx, task)
+		gate = &dispatch
+	}
 	if policy == queueQuotaStart && st != nil {
 		store, ok := st.(gatewayQueueStore)
 		if !ok || task.Queue.Gateway == nil {
@@ -242,13 +248,13 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 		plan.UpdatedAt = time.Now().UTC()
 		replacement, _ := json.Marshal(next)
 		changed, err = store.ClaimUnstartedTaskQueue(ctx, plan.ID, index, task.TodoID,
-			task.Queue.Gateway.Since, expected, replacement, decision, plan.UpdatedAt)
+			task.Queue.Gateway.Since, expected, replacement, decision, plan.UpdatedAt, gate)
 	} else if store, ok := st.(interface {
-		CompareTaskQueue(context.Context, string, int, string, json.RawMessage, json.RawMessage, json.RawMessage, *db.TodoRun, time.Time) (bool, error)
+		CompareTaskQueue(context.Context, string, int, string, json.RawMessage, json.RawMessage, json.RawMessage, *db.TodoRun, time.Time, *db.TodoDispatchGate) (bool, error)
 	}); ok {
 		plan.UpdatedAt = time.Now().UTC()
 		replacement, _ := json.Marshal(next)
-		changed, err = store.CompareTaskQueue(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, task.run, plan.UpdatedAt)
+		changed, err = store.CompareTaskQueue(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, task.run, plan.UpdatedAt, gate)
 	} else {
 		if policy == queueQuotaStart {
 			ready, err := s.gatewayTaskReadyAt(ctx, task, task.Queue.Gateway.Since)

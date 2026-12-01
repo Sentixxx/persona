@@ -914,19 +914,23 @@ func CloseMergedTodoTx(ctx context.Context, tx pgx.Tx, source, target string, at
 	return row, err
 }
 
-// DeleteTodo deletes a todo by id. Cascading deletes remove its todo_agents.
+// DeleteTodo removes a todo and its owned rows. Incoming prerequisite edges keep
+// their target_ref, and prior settlements for waiting dependents become invalid.
 func (d *DB) DeleteTodo(ctx context.Context, id string) error {
-	var deleted bool
-	err := d.pool.QueryRow(ctx, `WITH removed AS (DELETE FROM todos WHERE id = $1 RETURNING id, require_accepted_after),
-		remembered AS (INSERT INTO deleted_request_gates (id) SELECT id FROM removed WHERE require_accepted_after ON CONFLICT DO NOTHING)
-		SELECT EXISTS (SELECT 1 FROM removed)`, id).Scan(&deleted)
-	if err != nil {
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		var deleted bool
+		err := tx.QueryRow(ctx, `WITH removed AS (DELETE FROM todos WHERE id = $1 RETURNING id, require_accepted_after),
+			remembered AS (INSERT INTO deleted_request_gates (id) SELECT id FROM removed WHERE require_accepted_after ON CONFLICT DO NOTHING)
+			SELECT EXISTS (SELECT 1 FROM removed)`, id).Scan(&deleted)
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			return ErrTodoNotFound
+		}
+		_, err = reactivateSatisfiedTodoDoneDependentsTx(ctx, tx, id, nil, time.Now().UTC())
 		return err
-	}
-	if !deleted {
-		return ErrTodoNotFound
-	}
-	return nil
+	})
 }
 
 func (d *DB) DeletedRequestGates(ctx context.Context) (map[string]bool, error) {

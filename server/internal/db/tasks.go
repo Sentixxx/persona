@@ -216,11 +216,26 @@ const compareTaskQueueSQL = `UPDATE task_plans SET tasks = jsonb_set(tasks, ARRA
 	WHERE id = $1 AND state = 'started' AND tasks->$2::integer->>'todo_id' = $3 AND tasks->$2::integer->'queue' = $4::jsonb`
 
 // CompareTaskQueue changes a queued start only if both its queue and run still match.
-func (d *DB) CompareTaskQueue(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *TodoRun, at time.Time) (bool, error) {
+// A dispatch claim checks the current gate under the same transaction as the CAS.
+func (d *DB) CompareTaskQueue(ctx context.Context, id string, index int, todoID string, before, after, placement json.RawMessage, run *TodoRun, at time.Time, gate *TodoDispatchGate) (bool, error) {
 	observed, _ := json.Marshal(run)
-	tag, err := d.pool.Exec(ctx, compareTaskQueueSQL+` AND COALESCE(tasks->$2::integer->'todo_run', 'null'::jsonb) = $8::jsonb`,
-		id, index, todoID, []byte(before), []byte(after), at, []byte(placement), observed)
-	return tag.RowsAffected() == 1, err
+	query := compareTaskQueueSQL + ` AND COALESCE(tasks->$2::integer->'todo_run', 'null'::jsonb) = $8::jsonb`
+	args := []any{id, index, todoID, []byte(before), []byte(after), at, []byte(placement), observed}
+	if gate == nil {
+		tag, err := d.pool.Exec(ctx, query, args...)
+		return tag.RowsAffected() == 1, err
+	}
+	var claimed bool
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		ready, err := canClaimTodoDispatch(ctx, tx, todoID, *gate)
+		if err != nil || !ready {
+			return err
+		}
+		tag, err := tx.Exec(ctx, query, args...)
+		claimed = tag.RowsAffected() == 1
+		return err
+	})
+	return claimed && err == nil, err
 }
 
 const unstartedQueueTodo = `SELECT 1 FROM todos WHERE id = $1 AND plan_id = $2 AND origin <> ''
@@ -239,9 +254,15 @@ func (d *DB) UnstartedQueuedTodo(ctx context.Context, todoID, planID string, sin
 // ClaimUnstartedTaskQueue combines to-do eligibility and the exact queue CAS.
 // Agent link writers lock the same to-do row. Check membership in a separate
 // statement after acquiring it so links committed while the lock was busy are visible.
-func (d *DB) ClaimUnstartedTaskQueue(ctx context.Context, planID string, index int, todoID string, since time.Time, before, after, placement json.RawMessage, at time.Time) (bool, error) {
+func (d *DB) ClaimUnstartedTaskQueue(ctx context.Context, planID string, index int, todoID string, since time.Time, before, after, placement json.RawMessage, at time.Time, gate *TodoDispatchGate) (bool, error) {
 	var claimed bool
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if gate != nil {
+			ready, err := canClaimTodoDispatch(ctx, tx, todoID, *gate)
+			if err != nil || !ready {
+				return err
+			}
+		}
 		var one int
 		err := tx.QueryRow(ctx, unstartedQueueTodo+` FOR UPDATE`, todoID, planID, since).Scan(&one)
 		if errors.Is(err, pgx.ErrNoRows) {

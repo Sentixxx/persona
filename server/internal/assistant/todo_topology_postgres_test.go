@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -15,10 +16,126 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestTodoTopologyPostgresReopenWinsQueuedClaim(t *testing.T) {
+	e, st := topologyPostgres(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	upstream, downstream := e.create("Prepare delivery"), e.create("Publish delivery")
+	if _, err := e.s.AddTodoBlocker(ctx, downstream.ID, topology.TodoDone, upstream.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	done := true
+	if _, err := e.s.editTodo(ctx, upstream.ID, db.TodoEdit{Done: &done}); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := e.s.taskTodoReadiness(ctx, downstream, PlanTask{TodoID: downstream.ID})
+	if err != nil || !observed.ready() {
+		t.Fatalf("initial dispatch should be ready: %+v, %v", observed, err)
+	}
+	now := time.Now().UTC()
+	const planID = "plan-dispatch"
+	raw, err := json.Marshal([]PlanTask{{TodoID: downstream.ID, Queue: &TaskQueue{Key: workspaceQueueKey,
+		QueuedAt: now, NextAt: now, Workspace: &taskWorkspaceWait{Path: "/work"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTaskPlan(ctx, db.TaskPlanRow{ID: planID, Conversation: "conv1", Tasks: raw,
+		State: planStarted, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := e.s.loadPlan(ctx, planID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := plan.Tasks[0]
+	task.planID, task.planIndex = planID, 0
+
+	// A different manager writes the reopen and its new edge epoch but holds the commit.
+	writer, err := db.Open(ctx, os.Getenv(dbtest.Env), db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	reopenWritten := make(chan struct{})
+	commit := make(chan struct{})
+	reopenDone := make(chan struct{})
+	reopenResult := make(chan error, 1)
+	go func() {
+		defer close(reopenDone)
+		reopenResult <- topology.Transact(ctx, writer, time.Now(), func(w topology.Write) error {
+			open := false
+			if _, err := w.EditReopening(ctx, upstream.ID, db.TodoEdit{Done: &open}, nil); err != nil {
+				return err
+			}
+			close(reopenWritten)
+			select {
+			case <-commit:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	defer func() {
+		cancel()
+		<-reopenDone
+	}()
+	select {
+	case <-reopenWritten:
+	case <-ctx.Done():
+		t.Fatal("reopen did not reach the commit boundary")
+	}
+
+	claimResult := make(chan bool, 1)
+	go func() {
+		next := *task.Queue
+		next.Claimed = true
+		claimResult <- e.s.replaceTaskQueue(ctx, task, &next, queueCAS)
+	}()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiting bool
+		err := writer.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0)`).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case claimed := <-claimResult:
+			t.Fatalf("claim bypassed the reopen transaction: claimed=%v", claimed)
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("claim did not reach the database lock")
+		}
+	}
+	close(commit)
+	select {
+	case claimed := <-claimResult:
+		if claimed {
+			t.Fatal("stale readiness claimed the queue after reopen")
+		}
+	case <-ctx.Done():
+		t.Fatal("claim did not finish after reopen committed")
+	}
+	if err := <-reopenResult; err != nil {
+		t.Fatal(err)
+	}
+	plan, err = e.s.loadPlan(ctx, planID)
+	if err != nil || plan.Tasks[0].Queue == nil || plan.Tasks[0].Queue.Claimed {
+		t.Fatalf("reopen should leave the same start queued: plan=%+v err=%v", plan, err)
+	}
+}
 
 func topologyPostgres(t *testing.T) (*todoEnv, *repositorystore.Store) {
 	t.Helper()

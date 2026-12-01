@@ -34,6 +34,28 @@ func (s *Service) checkTodoStartReadiness(ctx context.Context, task PlanTask) er
 	return nil
 }
 
+func (s *Service) todoDispatchGate(ctx context.Context, task PlanTask) db.TodoDispatchGate {
+	return db.TodoDispatchGate{EnforceAfter: enforceLegacyAfter(task, s.settings(ctx).todosV2On()), RequestRoot: task.RequestGate}
+}
+
+func (s *Service) checkTodoDispatch(ctx context.Context, task PlanTask) error {
+	if err := s.checkTodoStartReadiness(ctx, task); err != nil {
+		return err
+	}
+	store, ok := s.store().(interface {
+		TodoDispatchBlockers(context.Context, string, db.TodoDispatchGate) ([]db.TodoBlockerRow, error)
+	})
+	if !ok || task.TodoID == "" {
+		return nil
+	}
+	blockers, err := store.TodoDispatchBlockers(ctx, task.TodoID, s.todoDispatchGate(ctx, task))
+	if err != nil || len(blockers) > 0 {
+		after := slices.ContainsFunc(blockers, func(row db.TodoBlockerRow) bool { return row.Kind == topology.TodoDone })
+		return &todoStartBlocked{refs: todoReadiness{active: blockers}.refs(), after: after, err: err}
+	}
+	return nil
+}
+
 func (s *Service) readinessPlan(ctx context.Context, todo Todo) (PlanTask, error) {
 	if todo.PlanID == "" {
 		if store, ok := s.store().(interface {
@@ -151,7 +173,7 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 		if row.LegacyAfter && !enforceLegacyAfter(task, v2) {
 			continue
 		}
-		if !row.LegacyAfter && laterBlockerResolution(row, last) {
+		if (!row.LegacyAfter || row.EdgeEpoch > 1) && laterBlockerResolution(row, last) {
 			last = row
 		}
 		switch row.State {
@@ -161,24 +183,24 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 				result.after = append(result.after, row.TargetRef)
 			}
 		case db.TodoBlockerStateSatisfied:
+			if row.Kind != topology.TodoDone {
+				continue
+			}
+			dep, available := s.todoBlockerPrerequisite(row.TargetRef)
+			if !available {
+				result.after = append(result.after, row.TargetRef)
+				continue
+			}
 			if row.LegacyAfter {
-				if dep, ok := s.todoNow(row.TargetRef); ok {
-					if dep.DoneAt == nil {
-						p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted, v2)
-						if err != nil {
-							return todoReadiness{}, err
-						}
-						if !satisfied {
-							result.after = append(result.after, row.TargetRef)
-							continue
-						}
-						result.prerequisites = append(result.prerequisites, p)
-						continue
-					}
-					p := prompts.SupervisePrerequisite{ID: dep.ID, Title: dep.Title, Reason: "done",
-						MergedPRs: s.observedMergedPRs(ctx, dep, nil)}
-					result.prerequisites = append(result.prerequisites, p)
+				p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted, v2)
+				if err != nil {
+					return todoReadiness{}, err
 				}
+				if !satisfied {
+					result.after = append(result.after, row.TargetRef)
+					continue
+				}
+				result.prerequisites = append(result.prerequisites, p)
 			}
 		}
 	}

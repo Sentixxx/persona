@@ -1743,12 +1743,16 @@ Turning off To-dos v2 keeps approved prerequisite and PR waits in force.
 A repeat that matches an existing to-do reports a conflict when that to-do lacks a requested binding. An active
 edge is satisfied by a current fact observed at or after the edge's creation. A PR wait requires an observed merge.
 A manual wait can be confirmed with `POST /api/v1/todos/{id}/blockers/{blockerId}/satisfy`. The v1 API still accepts
-and emits `external_pr` for PR bindings and `resolved` for the satisfied state. An explicit removal cancels an active edge. When a closed upstream to-do
-reopens, a satisfied edge for a downstream to-do that has yet to start returns to active with a new epoch. Removing or
+and emits `external_pr` for PR bindings and `resolved` for the satisfied state. An explicit removal cancels an active edge.
+Deleting a prerequisite leaves the waiting to-do's binding in place. A missing, cancelled or failed-to-start prerequisite
+holds the gate. Deletion, cancellation, launch failure and reopening return a previously satisfied edge for an unstarted
+dependent to active in the same transaction, with a new epoch and its earlier wake receipt cleared. Removing or
 demoting the delivery link that satisfied a still-open prerequisite applies the same rule: only an unfinished, unstarted
 dependent returns to active with a new epoch and has its old readiness wake marker cleared. A completed prerequisite,
 or a started or completed dependent, is unchanged. Open prerequisites are revalidated against current delivery roles at
 readiness and delivery boundaries, and reference or removed PRs never appear as upstream delivery evidence.
+Queued dispatch claims lock the affected to-dos and check the saved graph in the same transaction as the queue update.
+The manager checks the gate again before sending a launch to the node.
 Satisfaction commits its wake receipt with the edge. After commit or after restart, the manager rechecks the
 receipt and hands it to the supervision outbox. A stale observation or an old receipt cannot settle the new epoch.
 

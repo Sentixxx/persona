@@ -115,6 +115,9 @@ func (w Write) Observe(ctx context.Context, edge db.TodoBlockerRow, observed tim
 	if edge.Kind == TodoDone && (basis == nil || basis.ID != edge.TargetRef) {
 		return nil, errors.New("todo prerequisite needs an observation of its upstream todo")
 	}
+	if edge.Kind == TodoDone && !edge.LegacyAfter && basis.DoneAt == nil {
+		return nil, nil
+	}
 	ids := []string{edge.TodoID}
 	if basis != nil {
 		ids = append(ids, basis.ID)
@@ -126,8 +129,14 @@ func (w Write) Observe(ctx context.Context, edge db.TodoBlockerRow, observed tim
 	if err != nil {
 		return nil, err
 	}
-	if basis != nil && !SameCompletion(*rows[basis.ID], *basis) {
-		return nil, nil
+	if basis != nil {
+		if !SameCompletion(*rows[basis.ID], *basis) {
+			return nil, nil
+		}
+		available, err := db.TodoPrerequisiteAvailableTx(ctx, w.tx, basis.ID)
+		if err != nil || !available {
+			return nil, err
+		}
 	}
 	return w.finish(ctx, edge, BlockerStateSatisfied(), observed, true)
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
@@ -189,6 +190,96 @@ func TestBlockerPostgresReopenInvalidatesThePreviousEpoch(t *testing.T) {
 	current, err := d.ListTodoBlockersByTodo(ctx, "verify")
 	if err != nil || len(current) != 1 || !current[0].WakePending {
 		t.Fatalf("an old receipt cleared the new round: %+v, %v", current, err)
+	}
+}
+
+func TestBlockerPostgresUnavailablePrerequisiteInvalidatesSettlement(t *testing.T) {
+	d := openTopology(t)
+	ctx := t.Context()
+	for _, name := range []string{"delete", "cancel", "start failure"} {
+		t.Run(name, func(t *testing.T) {
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			source, waiting, ready := name+" source", name+" waiting", name+" ready"
+			for _, id := range []string{source, waiting, ready} {
+				if err := d.CreateTodo(ctx, db.TodoRow{ID: id, Title: id, CreatedAt: at, UpdatedAt: at}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			active := bindEdge(t, d, waiting, waiting, topology.TodoDone, source, at)
+			var receipt *db.TodoBlockerRow
+			if err := topology.Transact(ctx, d, at, func(w topology.Write) error {
+				rows, err := w.Lock(ctx, []string{source, ready})
+				if err != nil {
+					return err
+				}
+				// The legacy After path can observe a delivery merge on an open prerequisite.
+				edge, err := w.Bind(ctx, db.TodoBlockerRow{ID: ready, TodoID: ready, TargetRef: source,
+					Kind: topology.TodoDone, ConditionJSON: "{}", LegacyAfter: true})
+				if err != nil {
+					return err
+				}
+				receipt, err = w.Observe(ctx, *edge, at, rows[source])
+				return err
+			}); err != nil || receipt == nil || !receipt.WakePending {
+				t.Fatalf("could not settle the earlier delivery: %+v, %v", receipt, err)
+			}
+
+			switch name {
+			case "delete":
+				if err := d.DeleteTodo(ctx, source); err != nil {
+					t.Fatal(err)
+				}
+			case "cancel":
+				if _, closed, err := d.ReviewDoneTodo(ctx, source, "Cancelled", false, at.Add(time.Second)); err != nil || !closed {
+					t.Fatalf("cancel prerequisite: closed=%v, err=%v", closed, err)
+				}
+			case "start failure":
+				if _, err := d.FailTodo(ctx, source, "Launcher failed", at.Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			edges, err := d.ListTodoBlockersByTodo(ctx, waiting)
+			if err != nil || len(edges) != 1 || edges[0].ID != active.ID || edges[0].State != db.TodoBlockerStateActive ||
+				edges[0].EdgeEpoch != active.EdgeEpoch || edges[0].TargetRef != source {
+				t.Fatalf("unavailable prerequisite lost its active binding: %+v, %v", edges, err)
+			}
+			edges, err = d.ListTodoBlockersByTodo(ctx, ready)
+			if err != nil || len(edges) != 1 || edges[0].ID != receipt.ID || edges[0].State != db.TodoBlockerStateActive ||
+				edges[0].EdgeEpoch != receipt.EdgeEpoch+1 || edges[0].WakePending || edges[0].ObservedAt != nil || edges[0].ResolvedAt != nil {
+				t.Fatalf("unavailable prerequisite kept the earlier settlement: %+v, %v", edges, err)
+			}
+			basis, err := d.GetTodo(ctx, source)
+			if errors.Is(err, db.ErrTodoNotFound) {
+				basis = &db.TodoRow{ID: source}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if err := topology.Transact(ctx, d, at.Add(2*time.Second), func(w topology.Write) error {
+				settled, err := w.Observe(ctx, edges[0], at.Add(2*time.Second), basis)
+				if settled != nil {
+					t.Errorf("settled an unavailable prerequisite: %+v", settled)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestBlockerPostgresPrerequisiteHasNoCascadingForeignKey(t *testing.T) {
+	d := openTopology(t, "cascade source", "cascade owner")
+	ctx := t.Context()
+	edge := bindEdge(t, d, "cascade edge", "cascade owner", topology.TodoDone, "cascade source", time.Now())
+	if err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM todos WHERE id = $1`, edge.TargetRef)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	edges, err := d.ListTodoBlockersByTodo(ctx, edge.TodoID)
+	if err != nil || len(edges) != 1 || edges[0].ID != edge.ID || edges[0].State != db.TodoBlockerStateActive {
+		t.Fatalf("database deletion lost the prerequisite edge: %+v, %v", edges, err)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -20,17 +19,8 @@ func (w Write) EditReopening(ctx context.Context, id string, edit db.TodoEdit, p
 	if err != nil {
 		return nil, err
 	}
-	before, err := db.ReadTodoStateTx(ctx, w.tx, id)
-	if err != nil {
-		return nil, err
-	}
-	machine := statestore.Machine{}
-	observed, err := machine.Observe(id, before)
-	if err != nil {
-		return nil, err
-	}
-	row, err := db.EditTodoTx(ctx, w.tx, id, edit, w.at, machine)
-	if err != nil || observed.Current.Lifecycle != "closed" || row.DoneAt != nil {
+	row, err := w.Edit(ctx, id, edit)
+	if err != nil || row.DoneAt != nil || (locked[id].DoneAt == nil && edit.RestartWorkAt == nil) {
 		return row, err
 	}
 
