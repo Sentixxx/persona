@@ -69,18 +69,16 @@ func (n *Node) claudeStreamUsage(launcher, configDir string, line []byte, now ti
 		return
 	}
 	source := claudeStreamUsageKey(launcher, configDir)
+	n.restoreUsageWindows(now)
 	st := &n.usageWin
 	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.off {
+	if st.off || a.SampledAt.Before(st.accounts[source].SampledAt) {
+		st.mu.Unlock()
 		return
 	}
-	if st.accounts == nil {
-		st.accounts = map[string]proto.UsageNodeAccount{}
-	}
-	if previous, ok := st.accounts[source]; ok && a.SampledAt.Before(previous.SampledAt) {
-		return
-	}
-	st.accounts[source] = proto.UsageNodeAccount{UsageAccount: a}
-	st.at = now
+	accounts := st.copyAccounts()
+	accounts[source] = proto.UsageNodeAccount{UsageAccount: a}
+	st.setAccounts(accounts, now)
+	st.mu.Unlock()
+	n.persistUsageWindows()
 }
