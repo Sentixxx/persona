@@ -466,6 +466,37 @@ func clipRuntimeTaskText(t string) string {
 	return t
 }
 
+// runtimePlan keeps a runtime row's plan within the PlanInfo contract (docs/integrations/agent-goal.md "Plan"):
+// positive Total, Done within [0, Total], Current on one line clipped to 120 runes, and At in UTC.
+func runtimePlan(p *proto.PlanInfo) *proto.PlanInfo {
+	if p == nil || p.Total <= 0 {
+		return nil
+	}
+	cp := *p
+	if cp.Done < 0 {
+		cp.Done = 0
+	} else if cp.Done > cp.Total {
+		cp.Done = cp.Total
+	}
+	cp.Current = clipRuntimePlanCurrent(cp.Current)
+	if !cp.At.IsZero() {
+		cp.At = cp.At.UTC()
+	}
+	return &cp
+}
+
+func clipRuntimePlanCurrent(s string) string {
+	const maxRunes = 120
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	if r := []rune(s); len(r) > maxRunes {
+		return string(r[:maxRunes-1]) + "…"
+	}
+	return s
+}
+
 // runtimeBackground bounds and sanitizes task metadata from the runtime wire.
 func runtimeBackground(source []proto.BackgroundTask, limit int, agy bool) []proto.BackgroundTask {
 	var bg []proto.BackgroundTask

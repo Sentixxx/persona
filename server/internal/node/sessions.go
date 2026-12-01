@@ -398,6 +398,10 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 							s.TurnErrorResumes = runtimeRow.TurnErrorResumes
 						}
 					}
+					if s.Plan == nil && runtimeRow.Plan != nil {
+						cp := *runtimeRow.Plan
+						s.Plan = &cp
+					}
 					// The companion has already applied the native rewind cut.
 					agyBackgroundTasks{running: runtimeRow.Background, ended: runtimeRow.BackgroundEnded()}.apply(&s)
 					n.agyRuntimeTaskLogs(&s, agyConversations[id])
