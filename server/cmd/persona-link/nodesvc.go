@@ -286,8 +286,15 @@ func nodeCmd(e *env, args []string) error {
 		}
 		return nodeSwitch(context.Background(), e, to)
 	case "status":
+		asJSON := false
+		for _, a := range args[1:] {
+			if a != "--json" {
+				return errUsage
+			}
+			asJSON = true
+		}
 		st := nodeStatus(e)
-		if len(args) > 1 && args[1] == "--json" {
+		if asJSON {
 			enc := json.NewEncoder(e.stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(st)
