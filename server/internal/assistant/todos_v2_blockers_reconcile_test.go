@@ -195,11 +195,8 @@ func setBlockersTodosV2Flag(t *testing.T, s *Service, want, expected bool) {
 func TestTodosV2BlockersBypassWhenFlagOff(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
-
-	if s.settings(ctx).todosV2On() {
-		t.Fatal("expected todos_v2 default to be false")
-	}
 
 	task, err := s.createTodo(ctx, "Wait on external PR", "", "conv1", "")
 	if err != nil {
@@ -241,7 +238,6 @@ func TestTodosV2BlockersBypassWhenFlagOff(t *testing.T) {
 func TestTodosV2BlockersExternalPRAutoWakeAndSharedAggregation(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := context.Background()
 
 	prereq, err := s.createTodo(ctx, "Upstream fix", "", "conv1", "")

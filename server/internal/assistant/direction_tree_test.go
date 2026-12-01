@@ -45,7 +45,10 @@ func (e *todoEventEnv) task(title string, fn func(*Todo)) string {
 }
 
 func supervisedBy(sup string) func(*Todo) {
-	return func(t *Todo) { t.Supervision = &Supervision{Supervisor: sup} }
+	return func(t *Todo) {
+		t.DirectionID = sup
+		t.Supervision = &Supervision{Supervisor: sup}
+	}
 }
 
 func (e *todoEventEnv) tree() directionTree {
@@ -69,6 +72,7 @@ func sortedIDs(ids ...string) []string {
 
 func TestDirectionTreeGroupsTasksBySupervisor(t *testing.T) {
 	e := treeEnv(t)
+	setTodosV2Enabled(t, e.s, false)
 	// A leader that ended: its open tasks are the secretary's again.
 	e.title("conv_lead_old", "1110 | 功能 | Old line")
 	e.leaders("conv_lead_a", "conv_lead_b", "conv_lead_old")
@@ -118,6 +122,7 @@ func TestDirectionTreeWithoutLeadersIsTheSecretaryAlone(t *testing.T) {
 
 func TestDirectionTreeTaskStatesAndCounts(t *testing.T) {
 	e := treeEnv(t)
+	setTodosV2Enabled(t, e.s, false)
 	old := time.Now().Add(-30 * time.Hour)
 	e.f.setSessions("mac",
 		proto.Session{MachineID: "mac", SessionID: "s-ask", State: proto.StateNeedsYou},
@@ -189,6 +194,7 @@ func TestDirectionTreeTaskStatesAndCounts(t *testing.T) {
 
 func TestDirectionTreeLeavesOutWhatIsNotOpen(t *testing.T) {
 	e := treeEnv(t)
+	setTodosV2Enabled(t, e.s, false)
 	long := time.Now().Add(-72 * time.Hour)
 	now := time.Now().UTC()
 	open := e.task("Open", supervisedBy("conv_lead_a"))
@@ -214,19 +220,23 @@ func TestDirectionTreeNestsWorkersUnderTheirLeaderAgent(t *testing.T) {
 	e.f.setSessions("mac", proto.Session{MachineID: "mac", SessionID: "s-lead", State: proto.StateWorking, Title: "Leader"},
 		proto.Session{MachineID: "mac", SessionID: "s-w1", State: proto.StateNeedsYou, Title: "Worker one"})
 	lead := e.task("Leader's task", func(t *Todo) {
+		t.DirectionID = "conv_lead_a"
 		t.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		t.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-lead", Source: sourceLeader, Agent: "claude"}}
 	})
 	worker := e.task("Worker's task", func(t *Todo) {
+		t.DirectionID = "conv_lead_a"
 		t.Supervision = &Supervision{Supervisor: leaderRef("mac", "s-lead")}
 		t.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-w1", Source: sourceWorker, Via: lead}}
 	})
 	// A worker of a leader whose task is closed: listed on its own under the conversation above that leader.
 	closedLead := e.task("Closed leader's task", func(t *Todo) {
+		t.DirectionID = "conv_lead_b"
 		t.Supervision, t.DoneAt = &Supervision{Supervisor: "conv_lead_b"}, &now
 		t.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-lead-old", Source: sourceLeader}}
 	})
 	orphan := e.task("Worker of a closed leader", func(t *Todo) {
+		t.DirectionID = "conv_lead_b"
 		t.Supervision = &Supervision{Supervisor: leaderRef("mac", "s-lead-old")}
 		t.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-w2", Source: sourceWorker, Via: closedLead}}
 	})
@@ -264,6 +274,7 @@ func TestDirectionTreeRunningIsAnAgentAtWork(t *testing.T) {
 			Subagents: []proto.Subagent{{ID: "a1", SessionID: "s-p@a1", Description: "Search", Running: true}}})
 	on := func(lead string, sids ...string) func(*Todo) {
 		return func(t *Todo) {
+			t.DirectionID = lead
 			t.Supervision = &Supervision{Supervisor: lead}
 			for _, sid := range sids {
 				t.Agents = append(t.Agents, TodoAgent{MachineID: "mac", SessionID: sid})
@@ -307,6 +318,7 @@ func TestDirectionTreeNestsSpawnedAndSubAgents(t *testing.T) {
 			ParentSessionID: "s-p"},
 		proto.Session{MachineID: "mac", SessionID: "s-cx-done", State: proto.StateIdle, Agent: "codex", ParentSessionID: "s-p"})
 	e.task("Parent and spawned", func(t *Todo) {
+		t.DirectionID = "conv_lead_a"
 		t.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		t.Agents = []TodoAgent{
 			{MachineID: "mac", SessionID: "s-c", Source: sourceSpawned, Via: "mac/s-p", Title: "spawned row"},
@@ -348,6 +360,7 @@ func TestDirectionTreeNestsSpawnedAndSubAgents(t *testing.T) {
 func TestDirectionTreeStoppedSubagentSnapshot(t *testing.T) {
 	e := treeEnv(t)
 	e.task("Review", func(t *Todo) {
+		t.DirectionID = "conv_lead_a"
 		t.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		t.Agents = []TodoAgent{{MachineID: "mac", SessionID: "root"}}
 	})
@@ -407,6 +420,7 @@ func TestDirectionTreeRouteShape(t *testing.T) {
 	e := treeEnv(t)
 	e.f.setSessions("mac", proto.Session{MachineID: "mac", SessionID: "s-run", State: proto.StateWorking, Title: "Run"})
 	e.task("A's task", func(t *Todo) {
+		t.DirectionID = "conv_lead_a"
 		t.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		t.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-run", Agent: "claude"}}
 	})
@@ -523,6 +537,7 @@ func TestDirectionTreeEventOnlyWhenTheTreeChanged(t *testing.T) {
 
 func TestDirectionTreeCountsAddUpToTheOpenCount(t *testing.T) {
 	e := treeEnv(t)
+	setTodosV2Enabled(t, e.s, false)
 	now := time.Now().UTC()
 	long := time.Now().Add(-72 * time.Hour)
 	old := time.Now().Add(-30 * time.Hour)
@@ -632,6 +647,7 @@ func TestDirectionTreeWorkerLoopIsTheSameEveryBuild(t *testing.T) {
 	set := func(id, sup, sid, via string) {
 		e.s.todos.mu.Lock()
 		t := e.s.todos.todos[id]
+		t.DirectionID = sup
 		t.Supervision = &Supervision{Supervisor: sup}
 		t.Agents = []TodoAgent{{MachineID: "mac", SessionID: sid, Source: sourceLeader},
 			{MachineID: "mac", SessionID: sid + "-w", Source: sourceWorker, Via: via}}
@@ -757,6 +773,7 @@ func TestDirectionTreeUnifiesNeedsYouWithProjectionAndSeparatesUserCheck(t *test
 	var userCheckIDs []string
 	for i := range 6 {
 		id := e.task("Read-only verification "+string(rune('A'+i)), func(td *Todo) {
+			td.DirectionID = "conv_lead_a"
 			td.Supervision = &Supervision{
 				Supervisor: "conv_lead_a",
 				State:      reviewUserCheck,
@@ -769,16 +786,19 @@ func TestDirectionTreeUnifiesNeedsYouWithProjectionAndSeparatesUserCheck(t *test
 	}
 	// One supervised 503 interrupted agent (C-class): supervisor handles it until escalated.
 	sup503ID := e.task("Supervised 503 task", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-503-sup", Title: "Supervised 503"}}
 	})
 	// One supervisor-held delegating card (C-class): held by supervisor.
 	heldID := e.task("Supervisor-held task", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-held", Title: "Supervisor-held card"}}
 	})
 	// Two genuine A-class tasks under lead A: one needs_user decision, one direct owner card.
 	decideID := e.task("Owner decision task", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{
 			Supervisor: "conv_lead_a",
 			State:      reviewNeedsUser,
@@ -788,6 +808,7 @@ func TestDirectionTreeUnifiesNeedsYouWithProjectionAndSeparatesUserCheck(t *test
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-idle", Title: "Done run"}}
 	})
 	directCardID := e.task("Direct owner ask task", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-owner-ask", Title: "Direct owner card"}}
 	})
@@ -872,11 +893,13 @@ func TestDirectionTreeDoesNotDoubleCountCarriedPartOfStepInNeedsYou(t *testing.T
 	e.s.fleet.mu.Unlock()
 
 	parentID := e.task("Parent task", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
 	})
 	e.task("Child step asking owner", func(td *Todo) {
 		td.PartOf = parentID
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-step-ask", Title: "Step asking"}}
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
 	})
 
@@ -948,19 +971,23 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 	e.s.fleet.mu.Unlock()
 
 	directHeldID := e.task("dir-alpha direct held permission", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-direct", Title: "Alpha direct"}}
 	})
 	foldedHeldID := e.task("dir-alpha folded subagent held permission", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-parent", Title: "Alpha parent"}}
 	})
 	failedStartID := e.task("dir-alpha supervised failed start", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
 		td.DoneAt = &recent
 		td.StartError = "Worker failed to boot"
 	})
 	userCheckID := e.task("dir-alpha user check", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{
 			Supervisor: "conv_lead_a",
 			State:      reviewUserCheck,
@@ -970,6 +997,7 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-idle", Title: "Alpha idle"}}
 	})
 	genuineDecideID := e.task("dir-alpha owner decision", func(td *Todo) {
+		td.DirectionID = "conv_lead_a"
 		td.Supervision = &Supervision{
 			Supervisor: "conv_lead_a",
 			State:      reviewNeedsUser,
@@ -979,6 +1007,7 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-idle", Title: "Alpha idle"}}
 	})
 	mixedBetaID := e.task("dir-beta mixed cards", func(td *Todo) {
+		td.DirectionID = "conv_lead_b"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_b", UpdatedAt: recent}
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-beta-mixed", Title: "Beta mixed"}}
 	})
@@ -1148,6 +1177,7 @@ func TestCardStateChangedRefreshesTodoViewsAndDirectionTree(t *testing.T) {
 
 func TestDirectionTreeEffectiveDirectionsTodosV2(t *testing.T) {
 	e := treeEnv(t)
+	setTodosV2Enabled(t, e.s, false)
 	now := time.Now().UTC()
 
 	// New to-dos store even an unassigned direction. These fixtures predate that ownership, so they still exercise

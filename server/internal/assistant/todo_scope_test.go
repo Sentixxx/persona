@@ -84,6 +84,8 @@ func TestTodoRowsToAnExtension(t *testing.T) {
 		"I can't sleep since the new dose, please book the clinic"
 	health := identity.HealthDir("/home/owner")
 	todoStores(t, func(t *testing.T, e *todoEnv, database *db.DB) {
+		// The legacy view carries live run questions into the list text used below.
+		setTodosV2Enabled(t, e.s, false)
 		ctx := context.Background()
 		// Universal-main supervision requires the fixture's supervisor to be the actual main conversation (#5732).
 		setSettings(t, e.s, func(v *Settings) { v.Main = "conv1" })

@@ -52,6 +52,7 @@ func todoViewRows(t *testing.T, e *todoEnv) (plain, worked, closed, failed strin
 // own reads exactly as its row, an unknown one 404.
 func TestTodosListCarriesTheView(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		ctx := context.Background()
 		plain, worked, closed, failed := todoViewRows(t, e)
 		body := e.must("GET", "/api/v1/todos", "").Body.Bytes()

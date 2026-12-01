@@ -13,7 +13,6 @@ import (
 func TestTodoBlockerPRWatchDoesNotWaitForForge(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	const slowPR, fastPR = "https://github.com/example/repo/pull/103", "https://github.com/example/repo/pull/104"
@@ -63,7 +62,6 @@ func TestTodoBlockerPRWatchDoesNotWaitForForge(t *testing.T) {
 func TestTodoBlockerReconcilePostgresConcurrentObservationsWakeOnce(t *testing.T) {
 	st := todoTestDB(t)
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := t.Context()
 	const pr = "https://github.com/example/repo/pull/105"
 	todo, err := s.createTodo(ctx, "Wait for upstream", "", "conv1", "")
@@ -97,7 +95,6 @@ func TestTodoBlockerNewWaitIgnoresEarlierMergeObservationPostgres(t *testing.T) 
 	ctx := t.Context()
 	st := todoTestDB(t)
 	s, _ := newQuietServiceTimed(t, st, heldSuperviseTimings())
-	setBlockersTodosV2Flag(t, s, true, false)
 	item := createRequestAndPiece(t, s, "conv1", "Wait for a fresh close", "", "", nil)
 	const pr = "https://github.com/example/app/pull/104"
 	add := func() *db.TodoBlockerRow {

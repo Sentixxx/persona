@@ -13,7 +13,6 @@ func TestTodoReadinessPostgresProtectsApprovedPRWaitAfterLabsRollback(t *testing
 	database := todoTestDB(t)
 	s, f := workspaceQueueService(t, database)
 	ctx := t.Context()
-	setBlockersTodosV2Flag(t, s, true, false)
 	const prURL = "https://github.com/example/upstream/pull/62"
 	existing, err := s.createTodo(ctx, "Follow up once the upstream PR closes", "", "conv1", "")
 	if err != nil {
@@ -82,7 +81,6 @@ func TestTodoReadinessPostgresKeepsWorkspaceQueuedOnBlockerReadError(t *testing.
 	database := todoTestDB(t)
 	s, f := workspaceQueueService(t, database)
 	ctx := t.Context()
-	setBlockersTodosV2Flag(t, s, true, false)
 	owner, err := s.createTodo(ctx, "Existing workspace owner", "", "conv1", "")
 	if err != nil {
 		t.Fatal(err)

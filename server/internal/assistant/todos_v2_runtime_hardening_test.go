@@ -11,9 +11,7 @@ func TestTodosV2RuntimeHardeningBypassWhenFlagOff(t *testing.T) {
 	store := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, store)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	if s.settings(ctx).todosV2On() {
-		t.Fatal("expected todos_v2 default false")
-	}
+	setTodosV2Enabled(t, s, false)
 
 	prURL := "https://github.com/example/off-repo/pull/55"
 	task := newMergeTrainTask(t, s, "Off flag task", prURL)

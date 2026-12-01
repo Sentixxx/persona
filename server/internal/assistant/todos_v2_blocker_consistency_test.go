@@ -50,7 +50,6 @@ func TestTodosV2BlockerExternalPRCaseInsensitiveFastPath(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	setBlockersTodosV2Flag(t, s, true, false)
 
 	ctx := context.Background()
 	task, err := s.createTodo(ctx, "Downstream task", "Wait for mixed-case external PR", "conv1", "")
@@ -105,7 +104,6 @@ func TestTodosV2BlockerBatchUnblockDeduplicatesSweep(t *testing.T) {
 	s, _ := newQuietServiceOn(t, st)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	s.briefsOptional = true
-	setBlockersTodosV2Flag(t, s, true, false)
 
 	ctx := context.Background()
 	sharedPR := "https://github.com/example/repo/pull/77"
@@ -201,10 +199,8 @@ func TestTodosV2BlockerConsistencyFlagOffNoSideEffects(t *testing.T) {
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	s.briefsOptional = true
 
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
-	if s.settings(ctx).todosV2On() {
-		t.Fatal("expected todos_v2 default false")
-	}
 	td, err := s.createTodo(ctx, "Flag off task", "No side effects", "conv1", "")
 	if err != nil {
 		t.Fatal(err)

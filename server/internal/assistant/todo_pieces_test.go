@@ -155,6 +155,7 @@ func TestTodoPiecesAPI(t *testing.T) {
 func TestTaskPlanPieces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, _ := readonlyTaskService(t)
+		setTodosV2Enabled(t, s, false)
 		ctx := context.Background()
 		pieceTool(t, s, "conv1", "todo_create", map[string]any{"title": "Search page"})
 		root := mustTodo(t, s, "Search page")

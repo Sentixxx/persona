@@ -47,7 +47,6 @@ func wakeupDigests(f *fakeHub, to, todoID, kind string) []string {
 func TestTodosV2WakeupUnblockedDigest(t *testing.T) {
 	run := func(t *testing.T, store Store) {
 		s, f := newQuietServiceTimed(t, store, heldSuperviseTimings())
-		setBlockersTodosV2Flag(t, s, true, false)
 		setSettings(t, s, func(v *Settings) { v.AutoSupervisionMode = supervisionModeOutcomes })
 		waiter := createRequestAndPiece(t, s, "conv1", "Verify downstream changes", "", "", nil)
 		upstreams := map[string]Todo{}
@@ -90,7 +89,6 @@ func TestTodosV2WakeupUnblockedDigest(t *testing.T) {
 func TestTodosV2WakeupAcceptanceCoalescesAfterDigest(t *testing.T) {
 	store := todoTestDB(t)
 	s, f := newQuietServiceTimed(t, store, heldSuperviseTimings())
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := t.Context()
 	root := createRequestAndPiece(t, s, "conv1", "Release", "", "", nil)
 	pre := createRequestAndPiece(t, s, "conv1", "Verify build", "", root.ID, nil)
@@ -167,7 +165,6 @@ func TestTodosV2WakeupDiscardsPersistedMergeTrainPromotion(t *testing.T) {
 func TestTodosV2WakeupWriteConflictDigest(t *testing.T) {
 	s, f := transferEnv(t)
 	setSuperviseTimingsForTest(s, heldSuperviseTimings())
-	setTodosV2ForTest(t, s, true, false)
 	peer := dispatchNewTodo(t, s, "lead0001", dispatchTaskArgs("First explicit write scope", map[string]any{
 		"write_prefixes": []string{"src/shared"},
 	}))
@@ -218,7 +215,6 @@ func TestTodosV2WakeupWriteConflictDigest(t *testing.T) {
 
 func TestTodosV2WakeupQueuedUnblockRechecksCurrentBlockers(t *testing.T) {
 	s, f := newQuietServiceTimed(t, newMemBlockerStore(), heldSuperviseTimings())
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := t.Context()
 	idle := proto.Session{MachineID: "server", SessionID: "conv1", Assistant: true, Status: proto.StatusIdle}
 	busy := idle

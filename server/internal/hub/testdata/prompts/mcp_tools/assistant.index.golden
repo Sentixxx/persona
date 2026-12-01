@@ -103,6 +103,9 @@ direction_name
 leader_progress
 decision_record
 decisions_query
+todo_split
+todo_merge
+todo_external_run
 subscription_list
 subscription_get
 subscription_sources

@@ -29,9 +29,10 @@ func TestTodosV2SettingsBroadcastOnlyAfterEffectiveChanges(t *testing.T) {
 		code  int
 		event bool
 	}{
-		{`{"todos_v2":false,"todos_v2_fold_children":true,"todos_v2_can_wait_sla_hours":48}`, http.StatusOK, false},
-		{`{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK, true},
 		{`{"todos_v2":false,"expected_todos_v2":false}`, http.StatusConflict, false},
+		{`{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK, true},
+		{`{"todos_v2_fold_children":true,"todos_v2_can_wait_sla_hours":48}`, http.StatusOK, false},
+		{`{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK, true},
 		{`{"todos_v2_pending_review_sla_hours":12,"todos_v2_can_wait_sla_hours":72}`, http.StatusOK, true},
 		{`{"todos_v2_auto_seen":"off","todos_v2_fold_children":false}`, http.StatusOK, true},
 		{`{"todos_v2_quiet_hours":"22:00-08:00"}`, http.StatusOK, true},
@@ -372,6 +373,7 @@ func TestTodosV2AttentionDecisionGroups(t *testing.T) {
 	ctx := context.Background()
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 
 	getGroups := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/todos/decisions/groups", nil)

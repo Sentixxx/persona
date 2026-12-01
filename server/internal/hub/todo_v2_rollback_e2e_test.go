@@ -186,7 +186,15 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 		return rows
 	}
 
-	do("PUT", "/assistant", `{"todos_v2":true,"machine_id":"box","main":"rollback-owner"}`, http.StatusOK, nil)
+	type profileReply struct {
+		TodosV2 bool `json:"todos_v2"`
+		assistantwire.TodoReadMetadata
+	}
+	var fresh profileReply
+	do("PUT", "/assistant", `{"machine_id":"box","main":"rollback-owner"}`, http.StatusOK, &fresh)
+	if !fresh.TodosV2 || fresh.SettingsRevision == "" {
+		t.Fatalf("fresh manager did not report todos_v2 on: %+v", fresh)
+	}
 	goal := create(`{"title":"Release goal"}`)
 	prerequisite := create(`{"title":"Approve the release"}`)
 	edit(prerequisite.ID, `{"part_of":"`+goal.ID+`"}`)
@@ -290,7 +298,12 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 		}
 		assertWake()
 	}
-	do("PUT", "/assistant", `{"todos_v2":false}`, http.StatusOK, nil)
+	do("PUT", "/assistant", `{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK, nil)
+	var optedOut profileReply
+	do("PUT", "/assistant", `{"recent_task_chats":true}`, http.StatusOK, &optedOut)
+	if optedOut.TodosV2 || optedOut.SettingsRevision == "" || optedOut.SettingsRevision == fresh.SettingsRevision {
+		t.Fatalf("sparse update did not retain the opt-out: %+v", optedOut)
+	}
 	legacy := list()
 	if legacy.Board != nil || legacy.CountRevision != "" || len(legacy.Todos) != len(before.Todos) {
 		t.Fatalf("v1 list lost rows or still has a v2 board: %+v", legacy)
@@ -328,7 +341,12 @@ func TestTodosV2RollbackOverHTTP(t *testing.T) {
 		t.Fatalf("legacy write was not durable: %+v", detail)
 	}
 
-	do("PUT", "/assistant", `{"todos_v2":true}`, http.StatusOK, nil)
+	var reloaded profileReply
+	do("GET", "/assistant", "", http.StatusOK, &reloaded)
+	if reloaded.TodosV2 || reloaded.SettingsRevision != optedOut.SettingsRevision {
+		t.Fatalf("restarted manager lost the saved opt-out: %+v", reloaded)
+	}
+	do("PUT", "/assistant", `{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK, nil)
 	after := list()
 	if after.Board == nil || after.TodoContract == nil || len(after.Todos) != len(before.Todos) {
 		t.Fatalf("re-enabled list lost rows or projections: %+v", after)

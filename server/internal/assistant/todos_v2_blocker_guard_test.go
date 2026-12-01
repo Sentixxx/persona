@@ -103,9 +103,7 @@ func newBlockerGuardTestEnv(t *testing.T, todosV2 bool) (*Service, *fakeHub, *me
 	st.svc = s
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	s.briefsOptional = true
-	if todosV2 {
-		setBlockersTodosV2Flag(t, s, true, false)
-	}
+	setTodosV2Enabled(t, s, todosV2)
 	return s, f, st
 }
 

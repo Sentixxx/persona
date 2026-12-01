@@ -180,7 +180,7 @@ function document(manager: string, state: Settings, saved = false): Configuratio
     revision: state.settings_revision ?? String(state.todos_v2),
     title: t("settings-labs.work_area"),
     groups: [{ id: "todos-v2", title: t("settings-labs.trial"), fields: [{
-      id: field, kind: "toggle", default: false,
+      id: field, kind: "toggle", default: true,
       title: t("settings-labs.todos_v2_title"), description: t("settings-labs.todos_v2_hint"),
       ...(!supported && { read_only: true, disabled_reason: t("settings-labs.todos_v2_unsupported") }),
       details: [
@@ -212,7 +212,7 @@ export function todosV2LabsSource(manager: string): ConfigurationSource {
       const expected = current?.revision ? current.enabled : update.revision === "true";
       const refused = checkUpdate(document(manager, { manager, todos_v2: expected, settings_revision: current?.revision }), update);
       if (refused) throw refused;
-      const value = update.reset?.includes(field) ? false : update.changes?.[field];
+      const value = update.reset?.includes(field) ? true : update.changes?.[field];
       try {
         const state = await api<Settings>("/assistant", { method: "PUT", headers, signal,
           json: { todos_v2: value, expected_todos_v2: expected } });

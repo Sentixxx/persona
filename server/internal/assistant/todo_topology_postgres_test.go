@@ -24,7 +24,6 @@ func topologyPostgres(t *testing.T) (*todoEnv, *repositorystore.Store) {
 	t.Helper()
 	st := repositorystore.New(todoTestDB(t))
 	e := newTodoEnv(t, st)
-	setBlockersTodosV2Flag(t, e.s, true, false)
 	return e, st
 }
 

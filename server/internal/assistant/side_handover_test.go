@@ -106,9 +106,9 @@ func TestReviewLeftWaitingByASideConversationGoesToTheMainConversation(t *testin
 		t.Fatalf("the main conversation is not told that the review is handed to it, and why:\n%s", told)
 	}
 
-	// Once: the next passes find a task of the main conversation, and its review was told.
+	// Repeated passes before the review reminder must leave the handover notification at one.
 	s.superviseWatch(ctx, time.Now().Add(90*time.Minute))
-	s.superviseWatch(ctx, time.Now().Add(2*time.Hour))
+	s.superviseWatch(ctx, time.Now().Add(105*time.Minute))
 	s.sendDigest(ctx)
 	if n, m := reviewsTold(f, "conv1", todo.ID), reviewsTold(f, "side1", todo.ID); n != 1 || m != 1 {
 		t.Fatalf("told the main conversation %d time(s) and the side conversation %d: want once each", n, m)

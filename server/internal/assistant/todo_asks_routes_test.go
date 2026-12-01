@@ -128,6 +128,7 @@ func todoAskScene(t *testing.T, state string) askScene {
 	s, f, todo := newDecisionAnswerServiceOn(t, todoTestDB(t))
 	sc := askScene{s: s, f: f, row: todo.ID, values: map[string]string{}}
 	if state == "cannot" {
+		setTodosV2Enabled(t, s, false)
 		if _, err := s.acceptAskLocked(todo.ID); err != nil { // the book is read before it is written
 			t.Fatal(err)
 		}
@@ -456,6 +457,7 @@ func TestTodoAskDeclineNewerReview(t *testing.T) {
 func TestTodoAskDeclineCannotWithReview(t *testing.T) {
 	sc := todoAskScene(t, "decision")
 	s := sc.s
+	setTodosV2Enabled(t, s, false)
 	s.accept.mu.Lock()
 	s.accept.asks[sc.row] = &acceptAsk{Conclusion: true, Outcome: outcomeCannot, NoCard: true, AskedAt: time.Now().UTC(),
 		Reason: "The ryokan takes no bookings from abroad"}

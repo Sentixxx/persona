@@ -226,7 +226,8 @@ func TestTodosV2RepoGateHTTPGatingAndRollback(t *testing.T) {
 		return &g
 	}
 
-	// Phase 1: todos_v2=false (default) -> repo_gate must be completely omitted on all rows.
+	// Phase 1: with todos_v2 off, repo_gate is omitted.
+	setTodosV2Enabled(t, s, false)
 	before := getTodosRaw()
 	for _, id := range []string{blockedID, readyID, refOnlyID, unboundID} {
 		if _, has := before[id]["repo_gate"]; has {
@@ -418,6 +419,7 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 			t.Fatalf("task snapshot state = %q, want %q", got, want)
 		}
 	}
+	setTodosV2Enabled(t, s, false)
 	assertSnapshotState("PR 检查失败") // i18n-ignore: legacy task snapshot label
 
 	w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.managerIdentity(), "full", `{"todos_v2":true,"expected_todos_v2":false}`)

@@ -101,6 +101,7 @@ func assertTodosV2Flag(t *testing.T, s *Service, want bool) {
 func TestTodosV2CombinedRollbackSuite(t *testing.T) {
 	ctx := context.Background()
 	s, f := transferEnv(t)
+	setTodosV2Enabled(t, s, false)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// Register additional worker sessions needed for pending_review and autonomous auto-seen tasks.

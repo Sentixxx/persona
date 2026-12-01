@@ -103,7 +103,6 @@ func TestTodosV2RuntimeLoopsActiveCheckpointAndResetOnCompletion(t *testing.T) {
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	holdTodoBlockerSweep(t, s) // step 1's superviseWatch would otherwise sweep the blockers step 2 reconciles
 	ctx := context.Background()
-	setRestartRecoveryTodosV2(t, s, true, false)
 
 	// 1. Working supervised agent gets active checkpoint recorded during superviseWatch.
 	task := setupSupervisedRecoveryTask(t, s, f, "Active supervised task", "s-work-loop", "assistant", []string{"Verified."})
@@ -190,7 +189,6 @@ func TestTodosV2RuntimeLoopsPRStatusEventAndBlockedByPREndToEnd(t *testing.T) {
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	s.briefsOptional = true
 	ctx := context.Background()
-	setRestartRecoveryTodosV2(t, s, true, false)
 
 	f.mu.Lock()
 	f.devices = []Device{{ID: "mac", Name: "Mac", Online: true}}
@@ -341,7 +339,6 @@ func TestTodosV2RuntimeLoopsBlockedByPRValidation(t *testing.T) {
 	s, f := newQuietServiceOn(t, st)
 	s.briefsOptional = true
 	ctx := context.Background()
-	setRestartRecoveryTodosV2(t, s, true, false)
 
 	f.mu.Lock()
 	f.devices = []Device{{ID: "mac", Name: "Mac", Online: true}}
@@ -383,11 +380,8 @@ func TestTodosV2RuntimeLoopsBypassWhenFlagOff(t *testing.T) {
 	s, f := newQuietServiceOn(t, st)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	s.briefsOptional = true
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
-
-	if s.settings(ctx).todosV2On() {
-		t.Fatal("expected todos_v2 default to be false")
-	}
 
 	f.mu.Lock()
 	f.devices = []Device{{ID: "mac", Name: "Mac", Online: true}}

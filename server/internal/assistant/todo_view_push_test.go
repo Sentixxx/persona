@@ -64,6 +64,7 @@ func asking(c proto.Session, at time.Time) proto.Session {
 // a run no to-do links, tells them nothing; the same lists again neither.
 func TestTodoViewPushFollowsLinkedRuns(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		clock := todoViewClock(e)
 		began := time.Now().UTC().Add(-time.Minute)
 		run := proto.Session{SessionID: "s1", Title: "Hedge trimming", Status: proto.StatusWorking, State: proto.StateWorking,
@@ -126,6 +127,7 @@ func TestTodoViewPushFollowsLinkedRuns(t *testing.T) {
 // Many runs on two computers come to ask at once: the apps are told once, after the settle.
 func TestTodoViewPushOnceForManyRuns(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		clock := todoViewClock(e)
 		began := time.Now().UTC().Add(-time.Minute)
 		runs := map[string][]proto.Session{}
@@ -174,6 +176,7 @@ func TestTodoViewPushOnceForManyRuns(t *testing.T) {
 // apps, once, though nothing was written.
 func TestTodoViewPushWhenJustFinishedEnds(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		clock := todoViewClock(e)
 		id := e.create("Order compost").ID
 		e.must("PATCH", "/api/v1/todos/"+id, `{"done":true}`)
@@ -294,6 +297,7 @@ func workingRun(id string, began time.Time, activity string) proto.Session {
 // A step's run that comes to ask files the to-do it is a step of under Needs you: the apps are told once.
 func TestTodoViewPushFollowsAStep(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		clock := todoViewClock(e)
 		began := time.Now().UTC().Add(-time.Minute)
 		run := workingRun("s1", began, "measuring the hedge")
@@ -394,6 +398,7 @@ func TestTodoViewOnlyComputersWithRuns(t *testing.T) {
 // and it tells the apps of no change that is none.
 func TestTodoViewFailedStepReadsAsTheList(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		clock := todoViewClock(e)
 		began := time.Now().UTC().Add(-time.Minute)
 		run := workingRun("s1", began, "measuring the hedge")
@@ -435,6 +440,7 @@ func TestTodoViewFailedStepReadsAsTheList(t *testing.T) {
 // to-do closed and ends after the apps' fresh read leaves the clock at the end of its Just finished.
 func TestTodoViewOldReadKeepsTheClock(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		clock := todoViewClock(e)
 		id := e.create("Order compost").ID
 		clock.advance(time.Minute)
@@ -468,6 +474,7 @@ func TestTodoViewOldReadKeepsTheClock(t *testing.T) {
 // push; a push before that tells it, and nothing more goes out.
 func TestTodoViewReadFoundWaitsTheSettle(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		clock := todoViewClock(e)
 		began := time.Now().UTC().Add(-time.Minute)
 		run := workingRun("s1", began, "measuring the hedge")
@@ -516,6 +523,7 @@ func TestTodoViewPushFollowsACard(t *testing.T) {
 				ft = newFleetTestOn(t, todoTestDB(t))
 			}
 			e := &todoEnv{t: t, s: ft.s, f: ft.f}
+			setTodosV2Enabled(t, e.s, false)
 			clock := todoViewClock(e)
 			began := time.Now().UTC().Add(-time.Minute)
 			run := workingRun("s1", began, "measuring the hedge")

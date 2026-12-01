@@ -33,6 +33,10 @@ func (st *memOwnerDropStore) InsertTodoDecision(_ context.Context, row db.TodoDe
 
 func (st *memOwnerDropStore) AppendFeed(context.Context, db.FeedRow) error { return nil }
 
+func (*memOwnerDropStore) AutoSeeTodo(context.Context, string, time.Time, *time.Time, time.Time) (*db.TodoRow, bool, error) {
+	return nil, false, nil
+}
+
 func (st *memOwnerDropStore) ListTodoDecisions(_ context.Context, todoID string, _ bool) ([]db.TodoDecisionRow, error) {
 	st.decMu.Lock()
 	defer st.decMu.Unlock()

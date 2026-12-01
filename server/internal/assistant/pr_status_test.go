@@ -23,7 +23,6 @@ func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) 
 	st := todoTestDB(t)
 	s, _ := newQuietServiceOn(t, st)
 	ctx := t.Context()
-	setBlockersTodosV2Flag(t, s, true, false)
 	const pr = "https://github.com/example/repo/pull/61"
 	upstream := newMergeTrainTask(t, s, "Upstream PR", pr)
 	waiter, err := s.createTodo(ctx, "Wait for upstream", "", "conv1", "")

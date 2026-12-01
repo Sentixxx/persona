@@ -14,6 +14,7 @@ import (
 func TestTodosV2ConsistencyPackDirectionTreeDirectionID(t *testing.T) {
 	ctx := context.Background()
 	e := treeEnv(t)
+	setTodosV2Enabled(t, e.s, false)
 
 	explicitMove := e.task("Explicit direction overrides supervisor", func(todo *Todo) {
 		todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
@@ -44,7 +45,7 @@ func TestTodosV2ConsistencyPackDirectionTreeDirectionID(t *testing.T) {
 		return out
 	}
 
-	// todos_v2=false (default): legacy supervisor-only grouping is completely unchanged.
+	// With todos_v2 off, grouping uses the legacy supervisor-only rule.
 	legacy := groupTasks(e.tree())
 	if wantA := sortedIDs(explicitMove, explicitUnknown, supFallback); !slices.Equal(legacy["conv_lead_a"], wantA) {
 		t.Fatalf("todos_v2=false conv_lead_a = %v, want %v", legacy["conv_lead_a"], wantA)
@@ -116,10 +117,6 @@ func TestTodosV2ConsistencyPackReviewNudgeSLA(t *testing.T) {
 		cur := todoNow(s, todo.ID)
 		if cur.Supervision == nil || cur.Supervision.State != reviewPending || cur.Supervision.PendingSince == nil {
 			t.Fatalf("expected pending_review with PendingSince, got %+v", cur.Supervision)
-		}
-		if w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.managerIdentity(), "full",
-			`{"todos_v2":true,"expected_todos_v2":false}`); w.Code != http.StatusOK {
-			t.Fatalf("enable todos_v2: code=%d body=%s", w.Code, w.Body.String())
 		}
 		return s, todo.ID, *cur.Supervision.PendingSince
 	}
@@ -193,7 +190,6 @@ func TestTodosV2ConsistencyPackReviewNudgeSLA(t *testing.T) {
 func TestTodosV2ConsistencyPackReorganizePreservesValidAfter(t *testing.T) {
 	ctx := context.Background()
 	s, _ := transferEnv(t)
-	setBlockersTodosV2Flag(t, s, true, false)
 
 	goalA, err := s.createTodo(ctx, "Goal A", "", "", "")
 	if err != nil {
@@ -260,6 +256,7 @@ func TestTodosV2ConsistencyPackPersonaSettings(t *testing.T) {
 	ctx := context.Background()
 	e := directionEnv(t, &memStore{})
 	s := e.s
+	setTodosV2Enabled(t, s, false)
 
 	wantKeys := []string{
 		todosV2AutoSeenSettingKey,

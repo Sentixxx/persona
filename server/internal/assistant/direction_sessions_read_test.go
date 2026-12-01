@@ -115,6 +115,7 @@ func TestDirectionReadSupervisedTaskPrecedesManualFiling(t *testing.T) {
 		Status: proto.StatusWorking, State: proto.StateWorking, Title: "Task agent"})
 	directionFilingMustPut(t, e.s, "box", "agent-joins-task", "conv_lead_b")
 	taskID := e.task("Task takes precedence", func(todo *Todo) {
+		todo.DirectionID = "conv_lead_a"
 		todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		todo.Agents = []TodoAgent{{MachineID: "box", SessionID: "agent-joins-task"}}
 	})
@@ -204,8 +205,6 @@ func TestDirectionReadEndedTaskKeepsOpenOwnership(t *testing.T) {
 
 func TestDirectionReadTodosV2SharesBoardAttribution(t *testing.T) {
 	e := directionFilingEnv(t, nil)
-	on := true
-	setSettings(t, e.s, func(cfg *Settings) { cfg.TodosV2 = &on })
 	at := time.Now().UTC()
 	// These rows predate persisted direction ownership, so their blank direction still uses the inference rules.
 	parent := e.task("Task from a historical direction", func(todo *Todo) {
@@ -269,6 +268,7 @@ func TestDirectionReadEndedTaskUsesStoredCancellation(t *testing.T) {
 	e := directionFilingEnv(t, nil)
 	now := time.Now().UTC()
 	taskID := e.task("Cancelled in review", func(todo *Todo) {
+		todo.DirectionID = "conv_lead_a"
 		todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		todo.DoneAt = &now
 		todo.DoneBy = "cancelled"
@@ -286,6 +286,7 @@ func TestDirectionReadEndedTaskPagingAndTitleFilter(t *testing.T) {
 	for i := range 22 {
 		at := base.Add(time.Duration(i) * time.Minute)
 		id := e.task(fmt.Sprintf("Release %02d", i), func(todo *Todo) {
+			todo.DirectionID = "conv_lead_a"
 			todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 			todo.CreatedAt, todo.UpdatedAt = at, at
 			if i%2 == 0 {
@@ -299,6 +300,7 @@ func TestDirectionReadEndedTaskPagingAndTitleFilter(t *testing.T) {
 	}
 	at := base.Add(23 * time.Minute)
 	e.task("Unrelated title", func(todo *Todo) {
+		todo.DirectionID = "conv_lead_a"
 		todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		todo.CreatedAt, todo.UpdatedAt, todo.DoneAt = at, at, &at
 	})

@@ -17,6 +17,7 @@ import (
 // parked rows and omit it on non-waiting rows (#16168).
 func TestTodosRoutesEmitTypedWait(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		ctx := context.Background()
 		now := time.Now().UTC().Truncate(time.Second)
 		sentAt := now.Add(-20 * time.Minute)

@@ -191,6 +191,7 @@ func TestDirectionRuleOneHoldsShelvedAndAcceptedTasks(t *testing.T) {
 	for _, state := range []string{"shelved", "accepted"} {
 		t.Run(state, func(t *testing.T) {
 			e := directionFilingEnv(t, nil)
+			setTodosV2Enabled(t, e.s, false)
 			ctx := context.Background()
 			now := time.Now()
 			old := now.Add(-72 * time.Hour)
@@ -277,6 +278,7 @@ func TestDirectionTreeListsATaskAgentsSubAgentOnce(t *testing.T) {
 	e.f.setSessions("box", lead, kid)
 	directionFilingMustPut(t, e.s, "box", "agent-kid", "conv_lead_b")
 	taskID := e.task("Supervised work", func(todo *Todo) {
+		todo.DirectionID = "conv_lead_a"
 		todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		todo.Agents = []TodoAgent{{MachineID: "box", SessionID: "agent-lead", Agent: "codex"}}
 	})
@@ -634,6 +636,7 @@ func TestDirectionReadKeepsEndedTasksWhenSessionsCannotBeChecked(t *testing.T) {
 	e.s.originSet(ctx, "server", "chat-opened", OriginSpawned, "conv_lead_a", "")
 	now := time.Now().UTC()
 	taskID := e.task("Ended under A", func(todo *Todo) {
+		todo.DirectionID = "conv_lead_a"
 		todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 		todo.DoneAt = &now
 	})

@@ -35,25 +35,18 @@ func TestTodosV2SettingsLifecycle(t *testing.T) {
 		return w.Body.String()
 	}
 
-	// Default is false.
 	w, state := permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", s.managerIdentity(), "full", "")
-	if w.Code != http.StatusOK || state.TodosV2 {
-		t.Fatalf("GET default: code=%d todos_v2=%t", w.Code, state.TodosV2)
+	if w.Code != http.StatusOK || !state.TodosV2 || state.SettingsRevision == "" {
+		t.Fatalf("GET default: code=%d todos_v2=%t settings_revision=%q", w.Code, state.TodosV2, state.SettingsRevision)
 	}
+	defaultRevision := state.SettingsRevision
 
 	// Cross-manager and read-only role are rejected with 403; missing manager target returns 400.
-	put("another", "full", `{"todos_v2":true}`, http.StatusForbidden)
-	put("", "full", `{"todos_v2":true}`, http.StatusBadRequest)
-	put(s.managerIdentity(), "read", `{"todos_v2":true}`, http.StatusForbidden)
+	put("another", "full", `{"todos_v2":false}`, http.StatusForbidden)
+	put("", "full", `{"todos_v2":false}`, http.StatusBadRequest)
+	put(s.managerIdentity(), "read", `{"todos_v2":false}`, http.StatusForbidden)
 
-	// Enable with matching optimistic lock.
-	put(s.managerIdentity(), "full", `{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK)
-	w, state = permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", s.managerIdentity(), "full", "")
-	if w.Code != http.StatusOK || !state.TodosV2 {
-		t.Fatalf("GET after enable: code=%d todos_v2=%t", w.Code, state.TodosV2)
-	}
-
-	// Stale expected_todos_v2 returns 409 configuration_conflict without changing state.
+	// An older client expecting off gets a conflict against the unset preference.
 	conflictBody := put(s.managerIdentity(), "full", `{"todos_v2":false,"expected_todos_v2":false}`, http.StatusConflict)
 	var errResp struct {
 		Code string `json:"code"`
@@ -61,12 +54,18 @@ func TestTodosV2SettingsLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(conflictBody), &errResp); err != nil || errResp.Code != "configuration_conflict" {
 		t.Fatalf("unexpected conflict response: %s", conflictBody)
 	}
-
-	// Lossless rollback to false with matching optimistic lock.
-	put(s.managerIdentity(), "full", `{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK)
+	if settings, ok := s.savedSettings(t.Context()); !ok || settings.TodosV2 != nil {
+		t.Fatal("conflict changed the unset preference")
+	}
 	w, state = permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", s.managerIdentity(), "full", "")
-	if w.Code != http.StatusOK || state.TodosV2 {
-		t.Fatalf("GET after rollback: code=%d todos_v2=%t", w.Code, state.TodosV2)
+	if w.Code != http.StatusOK || !state.TodosV2 || state.SettingsRevision != defaultRevision {
+		t.Fatalf("GET after conflict: %d %s", w.Code, w.Body.String())
+	}
+
+	setTodosV2ForTest(t, s, false, true)
+	w, state = permissionSettingsRequest(t, s, "GET", "/api/v1/assistant", s.managerIdentity(), "full", "")
+	if w.Code != http.StatusOK || state.TodosV2 || state.SettingsRevision == "" || state.SettingsRevision == defaultRevision {
+		t.Fatalf("GET after rollback: %d %s", w.Code, w.Body.String())
 	}
 
 	// Toggling performs zero destructive migration on existing to-dos.
@@ -82,16 +81,28 @@ func TestTodosV2PersistsForSelectedManager(t *testing.T) {
 	s := newServiceOn(t, f, st)
 	s.id = "example-manager"
 
-	w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.id, "full", `{"todos_v2":true,"expected_todos_v2":false}`)
-	if w.Code != http.StatusOK {
-		t.Fatal(w.Body.String())
+	setTodosV2ForTest(t, s, false, true)
+	w, view := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.id, "full", `{"timezone":"UTC"}`)
+	if w.Code != http.StatusOK || view.TodosV2 {
+		t.Fatalf("sparse PUT lost opt-out: %d %s", w.Code, w.Body.String())
 	}
 
 	reloaded := newServiceOn(t, f, st)
 	reloaded.id = s.id
-	w, view := permissionSettingsRequest(t, reloaded, "GET", "/api/v1/assistant", s.id, "full", "")
+	w, view = permissionSettingsRequest(t, reloaded, "GET", "/api/v1/assistant", s.id, "full", "")
+	if w.Code != http.StatusOK || view.Manager != s.id || view.TodosV2 {
+		t.Fatalf("lost manager opt-out on reload: %d %s", w.Code, w.Body.String())
+	}
+	if settings, ok := reloaded.savedSettings(t.Context()); !ok || settings.TodosV2 == nil || *settings.TodosV2 {
+		t.Fatal("opt-out was not saved as explicit false")
+	}
+
+	setTodosV2ForTest(t, reloaded, true, false)
+	reloadedOn := newServiceOn(t, f, st)
+	reloadedOn.id = s.id
+	w, view = permissionSettingsRequest(t, reloadedOn, "GET", "/api/v1/assistant", s.id, "full", "")
 	if w.Code != http.StatusOK || view.Manager != s.id || !view.TodosV2 {
-		t.Fatalf("lost manager preference on reload: code=%d manager=%q todos_v2=%t", w.Code, view.Manager, view.TodosV2)
+		t.Fatalf("lost re-enabled preference on reload: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -157,6 +168,7 @@ func TestTodosV2AudienceLosslessRollback(t *testing.T) {
 	}
 
 	// 1. Baseline with todos_v2=false: legacy to-do omits "audience" on the wire.
+	setTodosV2Enabled(t, s, false)
 	w := req(s, "POST", "/api/v1/todos", `{"title":"Legacy baseline item","notes":"created before todos_v2"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST legacy todo: code=%d body=%s", w.Code, w.Body.String())
@@ -431,7 +443,8 @@ func TestTodosV2CriticalPathRankingAndRollback(t *testing.T) {
 		return out
 	}
 
-	// Default (todos_v2=false): older ask ranks ahead of newer blocker.
+	// With todos_v2 off, the older ask ranks ahead of the newer blocker.
+	setTodosV2Enabled(t, s, false)
 	legacyViews := getViews()
 	if legacyViews[older.ID].Section != assistantwire.TodoListSectionNeedsYou ||
 		legacyViews[blocker.ID].Section != assistantwire.TodoListSectionNeedsYou {
@@ -558,7 +571,8 @@ func TestTodosV2SharedBlockersAndRollback(t *testing.T) {
 		return raw
 	}
 
-	// 1. Default (todos_v2=false): shared_blockers key is completely omitted.
+	// 1. With todos_v2 off, shared_blockers is omitted.
+	setTodosV2Enabled(t, s, false)
 	legacyRaw := getRawList()
 	if _, has := legacyRaw["shared_blockers"]; has {
 		t.Fatalf("todos_v2=false must omit shared_blockers key, got: %s", legacyRaw["shared_blockers"])
@@ -675,6 +689,7 @@ func TestTodosV2DirectionIDLosslessRollback(t *testing.T) {
 	}
 
 	// 1. Baseline with todos_v2=false: legacy to-do omits "direction_id" on the wire.
+	setTodosV2Enabled(t, s, false)
 	w := req("POST", "/api/v1/todos", `{"title":"Legacy baseline reminder","notes":"before todos_v2"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST legacy todo: code=%d body=%s", w.Code, w.Body.String())

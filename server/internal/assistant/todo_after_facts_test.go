@@ -21,12 +21,8 @@ func setTodosV2Enabled(t *testing.T, s *Service, on bool) {
 func TestTodoAfterReadinessWithLabsOff(t *testing.T) {
 	st := &memStore{}
 	s, _ := newTodoReadyService(t, st)
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
-
-	// Default is todos_v2=false.
-	if s.settings(ctx).todosV2On() {
-		t.Fatal("expected todosV2On() == false by default")
-	}
 
 	root := createRequestAndPiece(t, s, "conv1", "Rollout", "", "", nil)
 	pre := createRequestAndPiece(t, s, "conv1", "API contract", "[stage:contract_ready]\n[contract:api_contract]", root.ID, nil)

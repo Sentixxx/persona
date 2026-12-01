@@ -74,6 +74,7 @@ func dispatchTaskArgs(title string, over map[string]any) map[string]any {
 
 func TestTodosV2DispatchDefaultsRetainDirectionWithLabsOff(t *testing.T) {
 	s, _ := transferEnv(t)
+	setTodosV2Enabled(t, s, false)
 
 	// 1. Direction leader dispatches without audience/direction_id while todos_v2=false.
 	leadTodo := dispatchNewTodo(t, s, "lead0001", dispatchTaskArgs("Off leader task", nil))
@@ -104,7 +105,6 @@ func TestTodosV2DispatchDefaultsRetainDirectionWithLabsOff(t *testing.T) {
 func TestTodosV2DispatchDefaultsOnLeaderAndSupervised(t *testing.T) {
 	ctx := context.Background()
 	s, _ := transferEnv(t)
-	setTodosV2ForTest(t, s, true, false)
 
 	// 1. Direction leader dispatches without audience/direction_id (even with user_requested=true).
 	leadTodo := dispatchNewTodo(t, s, "lead0001", dispatchTaskArgs("On leader task", map[string]any{
@@ -164,7 +164,6 @@ func TestTodosV2DispatchDefaultsOnLeaderAndSupervised(t *testing.T) {
 func TestTodosV2DispatchDefaultsRespectExplicitAndReusedValues(t *testing.T) {
 	ctx := context.Background()
 	s, _ := transferEnv(t)
-	setTodosV2ForTest(t, s, true, false)
 
 	// 1. Explicit audience="human" and explicit direction_id are never overwritten even under a direction leader.
 	explicitTodo := dispatchNewTodo(t, s, "lead0001", dispatchTaskArgs("Explicit override task", map[string]any{
@@ -229,8 +228,6 @@ func TestTodosV2DispatchDefaultsAutoSeenEndToEndAndRollback(t *testing.T) {
 		UpdatedAt: now,
 	})
 	f.mu.Unlock()
-
-	setTodosV2ForTest(t, s, true, false)
 
 	// 1. Direction leader dispatches task without specifying audience or direction_id.
 	td := dispatchNewTodo(t, s, "lead0001", dispatchTaskArgs("Leader auto-seen task", map[string]any{

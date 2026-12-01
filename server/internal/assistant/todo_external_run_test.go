@@ -300,6 +300,7 @@ func TestTodoExternalRunReviewRefreshesAfterStoredUnlink(t *testing.T) {
 
 func TestTodoExternalRunV2GateAndTool(t *testing.T) {
 	s, _, _ := briefService(t, "External run feature gate")
+	setTodosV2Enabled(t, s, false)
 	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Gated"}); bad {
 		t.Fatal(out)
 	}

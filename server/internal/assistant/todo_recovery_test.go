@@ -140,6 +140,7 @@ func recoveryReports(t *testing.T, s *Service) []superviseSignal {
 
 func TestRestartRecoveryPostgresPolicySwitch(t *testing.T) {
 	s, f, database, task, now := restartRecoveryFixture(t)
+	setTodosV2Enabled(t, s, false)
 	if err := s.RecordSupervisedTaskActive(t.Context(), task.ID, "mac", "s-recovery", "boot-before"); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,6 @@ func TestRestartRecoveryPostgresPolicySwitch(t *testing.T) {
 
 func TestRestartRecoveryPostgresMachineReconnect(t *testing.T) {
 	s, f, database, task, now := restartRecoveryFixture(t)
-	setRestartRecoveryTodosV2(t, s, true, false)
 	seedRecoveryCheckpoint(t, database, task, "boot-before")
 	if err := s.linkTodoAgentWithSource(t.Context(), task.ID, "other", "s-recovery", "Sibling Agent", "/work/app", "claude", "", "assistant", ""); err != nil {
 		t.Fatal(err)

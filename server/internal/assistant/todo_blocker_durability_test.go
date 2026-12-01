@@ -10,7 +10,6 @@ func TestTodoBlockerReceiptReplaysAfterCommitPostgres(t *testing.T) {
 	ctx := t.Context()
 	st := todoTestDB(t)
 	s, f := newQuietServiceTimed(t, st, heldSuperviseTimings())
-	setBlockersTodosV2Flag(t, s, true, false)
 	item := createRequestAndPiece(t, s, "conv1", "Wait for review", "", "", nil)
 	const pr = "https://github.com/example/app/pull/102"
 	if _, err := s.AddTodoBlocker(ctx, item.ID, todoBlockerKindPRMerged, pr, ""); err != nil {

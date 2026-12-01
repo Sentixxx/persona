@@ -13,6 +13,7 @@ import (
 
 func TestTodoViewRoutesKeepCloseoutAndAcceptanceSeparate(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		ctx := context.Background()
 		old := time.Now().UTC().Add(-2 * time.Hour)
 		for _, status := range []string{proto.CloseoutNotDone, proto.CloseoutDone} {

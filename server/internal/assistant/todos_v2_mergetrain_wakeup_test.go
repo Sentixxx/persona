@@ -38,6 +38,7 @@ func TestTodosV2MergeTrainEndpointSnapshotGateAndScope(t *testing.T) {
 	s := e.s
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+	setTodosV2Enabled(t, s, false)
 	e.sessions("server", scopeListed()...)
 
 	// todos_v2=false must reject GET /api/v1/todos/mergetrain with 409 Conflict.

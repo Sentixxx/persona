@@ -29,7 +29,6 @@ func reorganizeRequest(s *Service, role, body string) *httptest.ResponseRecorder
 func TestTodoReorganizeAllStatesAndValidation(t *testing.T) {
 	ctx := context.Background()
 	s, f := transferEnv(t)
-	setBlockersTodosV2Flag(t, s, true, false)
 
 	// Active leader directions: lead0001, lead0002 (from transferEnv).
 	// Create to-dos across all states:
@@ -209,7 +208,6 @@ func TestTodoReorganizeAllStatesAndValidation(t *testing.T) {
 func TestTodoReorganizeIncludeChildrenSubtreeAndTransferSupervision(t *testing.T) {
 	ctx := context.Background()
 	s, f := transferEnv(t)
-	setBlockersTodosV2Flag(t, s, true, false)
 
 	// Build a 3-level subtree: root -> childRunning (active supervised) -> grandPersonal (personal)
 	// plus root -> childCompleted (completed supervised)
@@ -402,9 +400,7 @@ func TestTodoReorganizeTodosV2LosslessRollback(t *testing.T) {
 		return m
 	}
 
-	// Enable todos_v2, create parent + child, and reorganize via POST /api/v1/todos/reorganize.
-	setTodosV2(true, false)
-
+	// Create parent and child to-dos, then reorganize via POST /api/v1/todos/reorganize.
 	ctx := context.Background()
 	parent, err := s.createTodo(ctx, "Parent initiative", "", "", "")
 	if err != nil {

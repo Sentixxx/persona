@@ -185,7 +185,6 @@ func TestTodosPaginationKeepsCompleteAnswerWithoutParameters(t *testing.T) {
 
 func TestTodosCompleteAnswerKeepsMoreThanFiftyClosedRowsAndTheCompleteBoard(t *testing.T) {
 	s := manyTodos(57)
-	setTodosV2ForTest(t, s, true, false)
 	w := serve(s, "GET", "/api/v1/todos", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("complete answer: %d %s", w.Code, w.Body)
@@ -240,7 +239,6 @@ func TestTodosV2FoldedMetadataIncludesClosedHistoryOutsideTheWindow(t *testing.T
 	}
 	s.todos.mu.Unlock()
 
-	setTodosV2ForTest(t, s, true, false)
 	read := func() todosList {
 		t.Helper()
 		_, body := todoPageGet(t, s, "?closed_limit=50")
@@ -322,7 +320,6 @@ func TestTodosClosedLimitBoundsClosedButKeepsOpenAndWholeListNumbers(t *testing.
 			}}}}
 	}
 	s.todos.mu.Unlock()
-	setTodosV2ForTest(t, s, true, false)
 
 	bounded, boundedBody := todoPageGet(t, s, fmt.Sprintf("?closed_limit=%d", closedLimit))
 	whole, wholeBody := todoPageGet(t, s, "")

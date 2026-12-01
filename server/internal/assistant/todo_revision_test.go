@@ -31,7 +31,7 @@ func TestTodosListKeepsItsSettingsSnapshotDuringAToggle(t *testing.T) {
 				CreatedAt: pendingAt.Add(-time.Hour), UpdatedAt: pendingAt, Origin: "conv_main",
 				Supervision: &Supervision{State: reviewPending, PendingSince: &pendingAt, UpdatedAt: pendingAt}}
 			s.todos.mu.Unlock()
-			setTodosV2ForTest(t, s, on, false)
+			setTodosV2Enabled(t, s, on)
 			s.tview.now = func() time.Time { return now }
 			before := serve(s, "GET", "/api/v1/todos", "")
 			tag := before.Header().Get(assistantwire.TodoRevisionHeader)
@@ -153,12 +153,11 @@ func TestTodosRevisionChangesWithV2SettingsWithoutRows(t *testing.T) {
 		}
 		return tag
 	}
-	tag := full(t, false)
+	tag := full(t, true)
 	for _, tc := range []struct {
 		name, body string
 		board      bool
 	}{
-		{"enable", `{"todos_v2":true,"expected_todos_v2":false}`, true},
 		{"disable", `{"todos_v2":false,"expected_todos_v2":true}`, false},
 		{"re-enable", `{"todos_v2":true,"expected_todos_v2":false}`, true},
 		{"unfold children", `{"todos_v2_fold_children":false}`, true},
@@ -246,6 +245,7 @@ func TestTodosRevisionChangesWithDirectionNamesWithoutRows(t *testing.T) {
 func TestTodosRevisionFingerprintsProjectionInputs(t *testing.T) {
 	e := directionEnv(t, &memStore{})
 	s := e.s
+	setTodosV2Enabled(t, s, false)
 	s.tpush.after = e.clock.After
 	const lead = "conv_lead_a"
 	e.title(lead, "Direction title")

@@ -14,6 +14,7 @@ import (
 
 func TestSupervisePendingReviewNudgeTodosV2(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
+	setTodosV2Enabled(t, s, false)
 	quietDigest(s)
 	holdDigest(s)
 	ctx := context.Background()
@@ -35,7 +36,7 @@ func TestSupervisePendingReviewNudgeTodosV2(t *testing.T) {
 		return p.byID()[todo.ID], p.counts()
 	}
 
-	// todos_v2 == false (default): no review_nudge even past 2h, and legacy projection stays just_finished.
+	// With todos_v2 off there is no review_nudge, and the legacy projection stays just_finished.
 	legacyView, legacyCounts := projectAt(since.Add(3 * time.Hour))
 	if legacyView.Section != assistantwire.TodoListSectionJustFinished || legacyCounts.NeedsYou != 0 {
 		t.Fatalf("legacy projection = %+v counts=%+v", legacyView, legacyCounts)

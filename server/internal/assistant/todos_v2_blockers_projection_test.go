@@ -36,7 +36,6 @@ func (c *countingBlockerStore) ListTodoReadinessBlockers(ctx context.Context, to
 func TestTodosV2BlockersDefaultExternalPRFetcherAutoWake(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := context.Background()
 
 	var mu sync.Mutex
@@ -165,7 +164,6 @@ func TestTodosV2BlockersDefaultExternalPRFetcherAutoWake(t *testing.T) {
 func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 	st := newCountingBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := context.Background()
 
 	plainBlocked, err := s.createTodo(ctx, "Blocked plain task", "", "conv1", "")
@@ -272,7 +270,6 @@ func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 func TestTodosV2BlockersProjectionRanksAndRechecks(t *testing.T) {
 	st := newMemBlockerStore()
 	s, f := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	e := &todoEnv{t: t, s: s, f: f}
 	first := e.create("Wait for upstream work").ID
 	second := e.create("Wait for another change").ID
@@ -321,7 +318,6 @@ func TestTodosV2BlockersProjectionRanksAndRechecks(t *testing.T) {
 func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := context.Background()
 
 	prURL := "https://github.com/example/shared/pull/42"
@@ -424,6 +420,7 @@ func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 func TestTodosV2BlockersProjectionFlagOffRollback(t *testing.T) {
 	st := newCountingBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
 
 	todoA, err := s.createTodo(ctx, "Task A", "", "conv1", "")
@@ -461,7 +458,7 @@ func TestTodosV2BlockersProjectionFlagOffRollback(t *testing.T) {
 		return w.Body.Bytes()
 	}
 
-	// 1. Flag OFF (default): zero blocker DB queries, no active_blockers, no shared_blockers, plain todo stays in todo.
+	// 1. Flag off: zero blocker DB queries, no active_blockers or shared_blockers, and plain to-dos stay in todo.
 	st.listActiveCalls.Store(0)
 	offBefore := getRaw()
 	if calls := st.listActiveCalls.Load(); calls != 0 {
@@ -502,6 +499,7 @@ func TestTodosV2BlockersProjectionFlagOffRollback(t *testing.T) {
 func TestTodosV2PrerequisiteTargetsOnListAndDetail(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 	e := &todoEnv{t: t, s: s}
 	dep := e.create("Prepare release checklist")
 	dependent := e.create("Use the release checklist")
@@ -631,7 +629,6 @@ func TestTodosV2CanonicalTodoDoneEdgeProjectsIntoAfter(t *testing.T) {
 	e := &todoEnv{t: t, s: s}
 	dep := e.create("Prepare release checklist")
 	dependent := e.create("Use the release checklist")
-	setBlockersTodosV2Flag(t, s, true, false)
 	if _, err := s.AddTodoBlocker(t.Context(), dependent.ID, todoBlockerKindTodoDone, dep.ID, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +648,6 @@ func TestTodosV2MissingPrerequisiteUsesLocalizedLabel(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
 	e := &todoEnv{t: t, s: s}
-	setBlockersTodosV2Flag(t, s, true, false)
 	const target = "todo_missing_target"
 	for _, kind := range []string{todoBlockerKindTodoDone, todoBlockerKindManualWait} {
 		dependent := e.create("Prepare the release")
@@ -692,7 +688,6 @@ func TestTodosV2PrerequisiteTitlesRespectExtensionVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	visible := e.create("Share general notes")
-	setBlockersTodosV2Flag(t, e.s, true, false)
 	if _, err := e.s.AddTodoBlocker(t.Context(), visible.ID, todoBlockerKindTodoDone, hidden.ID, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -33,27 +33,28 @@ it("binds the Labs read, save and reset to the manager whose form was opened", a
   const source = todosV2LabsSource(manager);
   expect(source.key).toBe(`labs:assistant-todos-v2:${manager}`);
   const request = vi.mocked(api);
-  request.mockResolvedValueOnce({ manager, todos_v2: false });
+  request.mockResolvedValueOnce({ manager, todos_v2: true });
   const { doc } = parseDocument(await source.read());
   expect(doc.id).toBe("assistant-todos-v2");
-  expect(doc.values.todos_v2).toBe(false);
+  expect(doc.values.todos_v2).toBe(true);
+  expect(doc.groups[0].fields[0]).toMatchObject({ default: true });
   expect(doc.groups[0].fields[0].details?.map((d) => d.title)).toEqual([
     t("settings-labs.scope"),
     t("settings-labs.activation"),
     t("settings-labs.rollback"),
   ]);
   expect(request).toHaveBeenCalledWith("/assistant", expect.objectContaining({ headers: { [MANAGER_HEADER]: manager } }));
-  request.mockResolvedValueOnce({ manager, todos_v2: true });
-  const { doc: saved } = parseDocument(await source.update({ ...doc, changes: { todos_v2: true } }));
-  expect(saved.values.todos_v2).toBe(true);
+  request.mockResolvedValueOnce({ manager, todos_v2: false });
+  const { doc: saved } = parseDocument(await source.update({ ...doc, changes: { todos_v2: false } }));
+  expect(saved.values.todos_v2).toBe(false);
   expect(saved.notices?.todos_v2?.kind).toBe("info");
   expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
-    headers: { [MANAGER_HEADER]: manager }, json: { todos_v2: true, expected_todos_v2: false },
+    headers: { [MANAGER_HEADER]: manager }, json: { todos_v2: false, expected_todos_v2: true },
   }));
-  request.mockResolvedValueOnce({ manager, todos_v2: false });
-  expect(parseDocument(await source.update({ ...saved, reset: ["todos_v2"] })).doc.values.todos_v2).toBe(false);
+  request.mockResolvedValueOnce({ manager, todos_v2: true });
+  expect(parseDocument(await source.update({ ...saved, reset: ["todos_v2"] })).doc.values.todos_v2).toBe(true);
   expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
-    json: { todos_v2: false, expected_todos_v2: true },
+    json: { todos_v2: true, expected_todos_v2: false },
   }));
 });
 
@@ -62,24 +63,27 @@ it("carries the server settings revision through the Labs form and the selected 
   chooseManager(manager);
   const source = todosV2LabsSource(manager);
   const request = vi.mocked(api);
-  request.mockResolvedValueOnce({ manager, todos_v2: false, settings_revision: "standard" });
+  request.mockResolvedValueOnce({ manager, todos_v2: true, settings_revision: "unified" });
   const { doc } = parseDocument(await source.read());
-  expect(doc.revision).toBe("standard");
+  expect(doc.revision).toBe("unified");
 
-  request.mockResolvedValueOnce({ manager, todos_v2: true, settings_revision: "slim" });
-  const { doc: saved } = parseDocument(await source.update({ ...doc, changes: { todos_v2: true } }));
-  expect(saved.revision).toBe("slim");
+  request.mockResolvedValueOnce({ manager, todos_v2: false, settings_revision: "legacy" });
+  const { doc: saved } = parseDocument(await source.update({ ...doc, changes: { todos_v2: false } }));
+  expect(saved.revision).toBe("legacy");
   expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
-    json: { todos_v2: true, expected_todos_v2: false },
+    json: { todos_v2: false, expected_todos_v2: true },
   }));
-  expect(patchAssistant).toHaveBeenCalledWith(expect.objectContaining({ todos_v2: true, settings_revision: "slim" }));
+  expect(patchAssistant).toHaveBeenCalledWith(expect.objectContaining({ todos_v2: false, settings_revision: "legacy" }));
   expect(refreshTodos).toHaveBeenCalledWith({ invalidate: true });
+  await expect(source.update({ ...doc, reset: ["todos_v2"] })).rejects.toMatchObject({ code: "configuration_conflict" });
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("leaves older managers read-only, reports unconfirmed saves, and surfaces 409 conflicts", async () => {
   const source = todosV2LabsSource("example");
   vi.mocked(api).mockResolvedValueOnce({ manager: "example" });
   const { doc } = parseDocument(await source.read());
+  expect(doc.values.todos_v2).toBe(false);
   expect(doc.groups[0].fields[0].read_only).toBe(true);
   expect(doc.groups[0].fields[0].disabled_reason).toBe(t("settings-labs.todos_v2_unsupported"));
 

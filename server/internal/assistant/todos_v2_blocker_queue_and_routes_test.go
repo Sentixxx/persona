@@ -106,9 +106,7 @@ func newBlockerQueueTestEnv(t *testing.T, todosV2 bool) (*Service, *fakeHub, *me
 	s := newServiceOn(t, f, st)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	s.briefsOptional = true
-	if todosV2 {
-		setBlockersTodosV2Flag(t, s, true, false)
-	}
+	setTodosV2Enabled(t, s, todosV2)
 	return s, f, st
 }
 
@@ -329,6 +327,7 @@ func TestTodosV2AttentionPrefsExplicitSettingsTargetGuard(t *testing.T) {
 func TestTodosV2BlockersHTTPRoutes(t *testing.T) {
 	st := newMemBlockerQueueStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
 
 	openTodo, err := s.createTodo(ctx, "Open task", "", "conv1", "")

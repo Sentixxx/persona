@@ -306,6 +306,10 @@ Link/release semantics:
 | POST | `/api/v1/sessions` | Create session, optional `todo_id`: after successful creation, automatically link within the same request; missing to-do 404, completed 409, read-only role 403 |
 | POST | `/api/v1/sessions/{mid}/{sid}/messages` | Send message, optional `todo_id`: automatically link after success; missing to-do 404, completed 409, read-only role 403 |
 
+New To-dos & Tasks is on by default for each Assistant. In Web Settings › Labs, turning it off immediately restores
+the previous experience and keeps saved data. Partial Assistant settings updates preserve an explicit opt-out.
+Reset turns it back on. See [Web Labs](../web/web.md#labs) (#14538).
+
 For `todos_v2` reads, the manager uses one settings snapshot for rows, counts, the board, and the list revision.
 The optional `child_summary` counts direct children across the full history using the same views as the list.
 `parent_title` names the direct parent when the manager can resolve it. Both fields can appear on rows and on

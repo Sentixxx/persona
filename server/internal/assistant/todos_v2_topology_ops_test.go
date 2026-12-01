@@ -108,7 +108,7 @@ func newTopologyTestEnv(t *testing.T, todosV2 bool) (*Service, *memTopologyStore
 	s := newServiceOn(t, f, st)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	s.briefsOptional = true
-	setBlockersTodosV2Flag(t, s, todosV2, false)
+	setTodosV2Enabled(t, s, todosV2)
 	return s, st
 }
 

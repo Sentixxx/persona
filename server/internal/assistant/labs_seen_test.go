@@ -46,8 +46,8 @@ func TestLabsSeenSettingsRouteAndBroadcast(t *testing.T) {
 	if seen := readLabsSeen(t, w); len(seen) != 0 {
 		t.Fatalf("initial seen IDs = %v", seen)
 	}
-	if !view.WorkGuide {
-		t.Fatal("expected the work guide on before any Labs receipts")
+	if !view.WorkGuide || !view.TodosV2 {
+		t.Fatalf("expected both graduated Labs on before any receipts: work guide=%t, to-dos=%t", view.WorkGuide, view.TodosV2)
 	}
 	if w := e.doAs(roleAnswer, "PUT", path, `{"labs_seen":["terminal"]}`); w.Code != http.StatusForbidden {
 		t.Fatalf("answer role: %d %s", w.Code, w.Body)

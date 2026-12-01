@@ -19,6 +19,7 @@ import (
 
 func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 	e := treeEnv(t)
+	setTodosV2Enabled(t, e.s, false)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }

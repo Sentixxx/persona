@@ -153,14 +153,9 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, todo := newSupervisedService(t)
-			if tc.todosV2 {
-				setTodosV2ForTest(t, s, true, false)
-			}
-			if tc.audience != "" {
-				aud := tc.audience
-				if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Audience: &aud}); err != nil {
-					t.Fatalf("set audience: %v", err)
-				}
+			setTodosV2Enabled(t, s, tc.todosV2)
+			if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Audience: &tc.audience}); err != nil {
+				t.Fatalf("set audience: %v", err)
 			}
 			f.setSessions("box", proto.Session{
 				SessionID: "s1",
@@ -206,7 +201,6 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 
 func TestTodosV2AutoSeenUndoProtectionAndRollback(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
-	setTodosV2ForTest(t, s, true, false)
 
 	aud := db.AudienceAutonomous
 	if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Audience: &aud}); err != nil {
@@ -302,7 +296,6 @@ func TestTodosV2AutoSeenUndoProtectionAndRollback(t *testing.T) {
 func TestTodosV2AutoSeenUndoSurvivesRestart(t *testing.T) {
 	database := todoTestDB(t)
 	s, f, todo := newSupervisedServiceOn(t, database)
-	setTodosV2ForTest(t, s, true, false)
 
 	aud := db.AudienceAutonomous
 	if _, err := s.editTodo(context.Background(), todo.ID, db.TodoEdit{Audience: &aud}); err != nil {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTodoLegacyPrerequisiteSurvivesLabsRollbackPostgres(t *testing.T) {
@@ -13,6 +14,7 @@ func TestTodoLegacyPrerequisiteSurvivesLabsRollbackPostgres(t *testing.T) {
 	st := todoTestDB(t)
 	s, _ := newQuietServiceTimed(t, st, heldSuperviseTimings())
 	s.briefsOptional = true
+	setTodosV2Enabled(t, s, false)
 	root := createRequestAndPiece(t, s, "", "Rollout", "", "", nil)
 	prereq := createRequestAndPiece(t, s, "", "Implementation", "", root.ID, nil)
 	const waitPR = "https://github.com/example/app/pull/104"
@@ -43,8 +45,13 @@ func TestTodoLegacyPrerequisiteSurvivesLabsRollbackPostgres(t *testing.T) {
 		t.Fatalf("expected the approved start to wait on the existing bindings, got %+v", task)
 	}
 	setBlockersTodosV2Flag(t, s, false, true)
-	restarted, f := newQuietServiceTimed(t, st, heldSuperviseTimings())
-	restarted.briefsOptional = true
+	f := newFakeHub().withMachine()
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	restarted := newServiceOn(t, f, st)
+	superviseTimed(t, restarted, heldSuperviseTimings())
+	if restarted.settings(ctx).todosV2On() {
+		t.Fatal("restarted manager did not load the saved Labs opt-out")
+	}
 	if err := restarted.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
 	}

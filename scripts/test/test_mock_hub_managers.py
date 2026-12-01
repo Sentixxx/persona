@@ -101,7 +101,7 @@ class MockHubManagersTests(unittest.TestCase):
         def put(path, **fields):
             return self.call("PUT", path, json.dumps(fields).encode(), manager=manager)
 
-        for flag in ("integrations_v2", "work_guide"):
+        for flag in ("integrations_v2", "work_guide", "todos_v2"):
             with self.subTest(flag=flag):
                 expected = "expected_" + flag
                 self.assertIs(self.call("GET", profile, manager=manager)[1][flag], True)

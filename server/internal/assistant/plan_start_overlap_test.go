@@ -382,7 +382,6 @@ func TestHTTPPlanStartRepositoryDuplicateOverlapInMemory(t *testing.T) {
 
 func TestParentTodoWithRunningSubtaskRollsUpInBoardAndDetailInMemory(t *testing.T) {
 	s, f := newQuietService(t)
-	setTodosV2ForTest(t, s, true, false)
 	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Parent umbrella goal"}); bad {
 		t.Fatal(out)
 	}

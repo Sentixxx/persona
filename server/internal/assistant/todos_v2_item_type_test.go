@@ -201,7 +201,8 @@ func TestTodosV2ItemTypeHTTPAndToolGatingAndRollback(t *testing.T) {
 		}
 	}
 
-	// Phase 1: todos_v2=false (default) -> item_type must be completely omitted on wire.
+	// Phase 1: with todos_v2 off, item_type is omitted.
+	setTodosV2Enabled(t, s, false)
 	before := getTodosRaw()
 	for _, id := range []string{plainID, repoID, originID} {
 		if _, has := before[id]["item_type"]; has {
@@ -297,17 +298,9 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 		return e.s.toolTodoDone(ctx, "server", self, "todo_complete", raw)
 	}
 
-	setTodosV2 := func(t *testing.T, s *Service, want, expected bool) {
-		t.Helper()
-		body, _ := json.Marshal(map[string]any{"todos_v2": want, "expected_todos_v2": expected})
-		w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.managerIdentity(), "full", string(body))
-		if w.Code != http.StatusOK {
-			t.Fatalf("PUT todos_v2=%t: code=%d body=%s", want, w.Code, w.Body.String())
-		}
-	}
-
 	t.Run("todos_v2=false completes same-session agent-free task directly and confirms cross-session", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
+		setTodosV2Enabled(t, e.s, false)
 		putTodo(e.s, Todo{
 			ID:          "todo_default_rollup",
 			Title:       "Phase 3 milestone rollup",
@@ -349,7 +342,6 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 
 	t.Run("todos_v2=true completes agent-free task directly without phone card", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
-		setTodosV2(t, e.s, true, false)
 		putTodo(e.s, Todo{
 			ID:          "todo_v2_rollup",
 			Title:       "Phase 3 milestone rollup",
@@ -372,7 +364,6 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 
 	t.Run("todos_v2=true completes task whose linked agents are all released or offline", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
-		setTodosV2(t, e.s, true, false)
 		released := time.Now().UTC().Add(-time.Minute)
 		e.f.setSessions("server", proto.Session{
 			SessionID: "agent_done",
@@ -401,7 +392,6 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 
 	t.Run("todos_v2=true still requires phone confirmation when a live agent is running", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
-		setTodosV2(t, e.s, true, false)
 		e.f.setSessions("server", proto.Session{
 			SessionID: "agent_live",
 			MachineID: "server",
@@ -431,7 +421,6 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 
 	t.Run("todos_v2=true still requires phone confirmation for cross-session completion", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
-		setTodosV2(t, e.s, true, false)
 		putTodo(e.s, Todo{
 			ID:          "todo_v2_cross_session",
 			Title:       "Owned by another conversation",
@@ -455,7 +444,6 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 
 	t.Run("todos_v2=true still refuses todo_complete for concern", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
-		setTodosV2(t, e.s, true, false)
 		putTodo(e.s, Todo{
 			ID:    "todo_v2_concern",
 			Title: "Check production alert",
@@ -470,10 +458,9 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 		}
 	})
 
-	t.Run("rollback off->on->off keeps side-effect confirmation boundaries", func(t *testing.T) {
+	t.Run("opting out keeps side-effect confirmation boundaries", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
-		setTodosV2(t, e.s, true, false)
-		setTodosV2(t, e.s, false, true)
+		setTodosV2ForTest(t, e.s, false, true)
 		putTodo(e.s, Todo{
 			ID:          "todo_rollback_direct",
 			Title:       "Same-session rollup after rollback",

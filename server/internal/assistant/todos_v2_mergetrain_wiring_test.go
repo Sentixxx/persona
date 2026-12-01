@@ -58,6 +58,7 @@ func observeMergeTrainPR(t *testing.T, s *Service, task Todo, status TodoPRStatu
 
 func TestTodosV2MergeTrainOffBypassAndRestore(t *testing.T) {
 	s, _ := newQuietServiceTimed(t, newMemBlockerStore(), heldSuperviseTimings())
+	setTodosV2Enabled(t, s, false)
 	task := newMergeTrainTask(t, s, "Conflicting PR", "https://github.com/example/repo/pull/10")
 	open := TodoPRStatus{State: "open", HeadOID: "head-one", Conflicts: true}
 	observeMergeTrainPR(t, s, task, open)
@@ -82,7 +83,6 @@ func TestTodosV2MergeTrainOffBypassAndRestore(t *testing.T) {
 
 func TestTodosV2MergeTrainSnapshotTracksSiblingPRs(t *testing.T) {
 	s, _ := newQuietServiceTimed(t, newMemBlockerStore(), heldSuperviseTimings())
-	setMergeTrainTodosV2Flag(t, s, true, false)
 	const first, second = "https://github.com/example/repo/pull/15", "https://github.com/example/repo/pull/16"
 	task := newMergeTrainTask(t, s, "Two PRs for one task", first)
 	observeMergeTrainPR(t, s, task, TodoPRStatus{URL: first, State: "open"})
