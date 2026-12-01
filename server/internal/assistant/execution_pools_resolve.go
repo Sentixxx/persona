@@ -199,11 +199,22 @@ func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.Exe
 	}
 
 	if p.Kind == proto.ExecutionPoolAPI {
-		spec := override.Inherit(cands[0].Spec.Trimmed())
+		pickedIdx := 0
+		if override.Model != "" {
+			for i, c := range cands {
+				if strings.EqualFold(strings.TrimSpace(c.Spec.Model), override.Model) {
+					pickedIdx = i
+					break
+				}
+			}
+		}
+		chosen := cands[pickedIdx]
+		spec := override.Inherit(chosen.Spec.Trimmed())
+		out.Candidate = pickedIdx
 		out.Spec = spec
-		out.Launcher = cands[0].Launcher
-		out.Speed = cands[0].Speed
-		out.PermissionMode = cands[0].PermissionMode
+		out.Launcher = chosen.Launcher
+		out.Speed = chosen.Speed
+		out.PermissionMode = chosen.PermissionMode
 		out.Reason = poolReasonAPI
 		out.Verdict = proto.CombinationVerdict{
 			Spec:        spec,
@@ -256,14 +267,15 @@ func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.Exe
 	now := time.Now()
 
 	type option struct {
-		machine   string
-		online    bool
-		stickyHit bool
-		candIdx   int
-		cand      proto.ExecutionPoolCandidate
-		verdict   execVerdict
-		headroom  candidateHeadroom
-		check     proto.ExecutionPoolCandidateCheck
+		machine    string
+		online     bool
+		stickyHit  bool
+		modelMatch bool
+		candIdx    int
+		cand       proto.ExecutionPoolCandidate
+		verdict    execVerdict
+		headroom   candidateHeadroom
+		check      proto.ExecutionPoolCandidateCheck
 	}
 
 	var viable []option
@@ -297,14 +309,15 @@ func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.Exe
 			out.Checks = append(out.Checks, chk)
 
 			opt := option{
-				machine:   mID,
-				online:    mr.Online,
-				stickyHit: sticky != "" && mID == sticky,
-				candIdx:   ci,
-				cand:      cand,
-				verdict:   v,
-				headroom:  h,
-				check:     chk,
+				machine:    mID,
+				online:     mr.Online,
+				stickyHit:  sticky != "" && mID == sticky,
+				modelMatch: override.Model != "" && strings.EqualFold(strings.TrimSpace(cand.Spec.Model), override.Model),
+				candIdx:    ci,
+				cand:       cand,
+				verdict:    v,
+				headroom:   h,
+				check:      chk,
 			}
 			if v.blocked() {
 				if firstBlocked == nil {
@@ -370,6 +383,12 @@ func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.Exe
 		}
 		if c := cmp.Compare(a.verdict.rank(), b.verdict.rank()); c != 0 {
 			return c
+		}
+		if a.modelMatch != b.modelMatch {
+			if a.modelMatch {
+				return -1
+			}
+			return 1
 		}
 		if c := cmp.Compare(a.candIdx, b.candIdx); c != 0 {
 			return c

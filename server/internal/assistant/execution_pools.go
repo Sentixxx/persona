@@ -28,7 +28,7 @@ const (
 	execPoolLedgerKey  = "execution.pools.ledger" // []ledgerExecutionPool
 	maxExecPools       = 64
 	maxPoolPoints      = 10
-	maxPoolCandidates  = 6
+	maxPoolCandidates  = 16
 	maxPoolAliases     = 8
 	maxPoolMachines    = 64
 	maxPoolConcurrency = 1000

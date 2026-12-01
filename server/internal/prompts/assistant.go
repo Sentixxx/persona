@@ -363,10 +363,15 @@ type SnapshotTier struct {
 	Aliases                                                           []string
 }
 
+type SnapshotExecutionPool struct {
+	ID, Name string
+}
+
 // Snapshot is the live context a starting assistant gets in its system prompt.
 type Snapshot struct {
-	ModelProfile  *SnapshotProfile // nil: none in use; always refreshed outside the cached sources
-	Now           time.Time        // in the user's zone
+	ModelProfile   *SnapshotProfile        // nil: none in use; always refreshed outside the cached sources
+	ExecutionPools []SnapshotExecutionPool // progressive-disclosure index of node pools; details via CLI
+	Now            time.Time               // in the user's zone
 	Zone          string
 	Machines      []SnapshotMachine
 	Needs, Unread []SnapshotAgent

@@ -88,6 +88,8 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 			return clitext.UsageError("usage: " + clitext.CommandName() + " " + Word + "[run]")
 		}
 		return hub.Serve(ctx, build)
+	case "pool":
+		return Pool(ctx, rest, os.Stdout)
 	case "slot": // the hub as its edge runs it (hub_edge.go): not for people
 		if len(rest) > 0 {
 			return noArguments("slot")

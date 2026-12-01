@@ -33,11 +33,26 @@ export interface RouteDraft {
   source: RouteSource;
   cliTool: string; // "" = auto / unspecified runtime
   provider: string; // managed channel name
-  model: string;
+  model: string; // primary model (mirrors models[0] ?? "")
+  models?: string[]; // ordered primary + fallback models within this supply route
   effort: string;
   launcher: string;
   speed: string;
   permissionMode: string;
+}
+
+/** Normalized deduplicated list of models (primary first, followed by fallback models) for a route draft. */
+export function routeModels(route: Pick<RouteDraft, "model" | "models">): string[] {
+  const raw = route.models !== undefined ? route.models : route.model ? [route.model] : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 export interface PoolDraft {
@@ -164,17 +179,27 @@ export function poolPrimaryEngine(pool: ExecutionPoolView): string {
 export function poolSubtitle(pool: ExecutionPoolView): string {
   const cands = candidatesOf(pool);
   const first = cands[0];
-  const model = first?.spec?.model?.trim();
+  const models: string[] = [];
+  for (const c of cands) {
+    const m = c.spec?.model?.trim();
+    if (m && !models.includes(m)) models.push(m);
+  }
+  const primaryModel = models[0] || "";
+  const extraModels = models.length > 1 ? ` (+${models.length - 1} 备选)` : "";
   if (pool.kind === "api") {
-    return model ? `纯 API · ${model}` : `纯 API · ${first?.spec?.channel || "未指定网关"}`;
+    return primaryModel ? `纯 API · ${primaryModel}${extraModels}` : `纯 API · ${first?.spec?.channel || "未指定网关"}`;
   }
   const cat = classifyPool(pool);
-  if (cat === "hybrid") return `混合 · ${cands.length} 套方案`;
+  if (cat === "hybrid") {
+    return primaryModel ? `混合 · ${primaryModel}${extraModels || ` (${cands.length} 方案)`}` : `混合 · ${cands.length} 套方案`;
+  }
   if (cat === "local") {
-    return model ? `本机登录 · ${model}` : `本机登录 · ${nativeRuntimeOf(first?.spec?.channel) || first?.spec?.runtime || "自动"}`;
+    return primaryModel
+      ? `本机登录 · ${primaryModel}${extraModels}`
+      : `本机登录 · ${nativeRuntimeOf(first?.spec?.channel) || first?.spec?.runtime || "自动"}`;
   }
   const gw = first?.spec?.channel || "不限引擎";
-  return model ? `${gw} · ${model}` : gw;
+  return primaryModel ? `${gw} · ${primaryModel}${extraModels}` : gw;
 }
 
 export function candidateToRoute(c: ExecutionPoolCandidate, kind: ExecutionPoolKind): RouteDraft {
@@ -184,11 +209,13 @@ export function candidateToRoute(c: ExecutionPoolCandidate, kind: ExecutionPoolK
     kind === "api"
       ? ""
       : nativeRuntimeOf(rawCh) || c.spec?.runtime || (source === "local" ? c.launcher || "claude" : "");
+  const model = c.spec?.model || "";
   return {
     source,
     cliTool,
     provider: isNativeChannel(rawCh) ? "" : rawCh,
-    model: c.spec?.model || "",
+    model,
+    models: model ? [model] : [],
     effort: c.spec?.effort || "",
     launcher: c.launcher || "",
     speed: c.speed || "",
@@ -196,8 +223,8 @@ export function candidateToRoute(c: ExecutionPoolCandidate, kind: ExecutionPoolK
   };
 }
 
-export function routeToCandidate(route: RouteDraft, kind: ExecutionPoolKind): ExecutionPoolCandidate {
-  const model = route.model.trim() || undefined;
+export function routeToCandidate(route: RouteDraft, kind: ExecutionPoolKind, explicitModel?: string): ExecutionPoolCandidate {
+  const model = (explicitModel !== undefined ? explicitModel : routeModels(route)[0] ?? "").trim() || undefined;
   const effort = route.effort.trim() || undefined;
   const launcher = route.launcher.trim() || undefined;
   const speed = route.speed.trim() || undefined;
@@ -253,8 +280,35 @@ export function routeToCandidate(route: RouteDraft, kind: ExecutionPoolKind): Ex
   };
 }
 
+/** Expands one RouteDraft (with 0, 1, or multiple ordered models) into ExecutionPoolCandidate entries. */
+export function routeToCandidates(route: RouteDraft, kind: ExecutionPoolKind): ExecutionPoolCandidate[] {
+  const models = routeModels(route);
+  if (models.length === 0) return [routeToCandidate(route, kind, "")];
+  return models.map((m) => routeToCandidate(route, kind, m));
+}
+
+function routeGroupKey(r: RouteDraft): string {
+  return JSON.stringify([r.source, r.cliTool, r.provider, r.effort, r.launcher, r.speed, r.permissionMode]);
+}
+
 export function poolToDraft(pool: ExecutionPoolView): PoolDraft {
   const kind: ExecutionPoolKind = pool.kind === "api" ? "api" : "node";
+  // Group candidates that share the same supply route (source/provider/cliTool/effort/...) into one RouteDraft with `models[]`.
+  const merged: RouteDraft[] = [];
+  const byKey = new Map<string, RouteDraft>();
+  for (const c of candidatesOf(pool)) {
+    const row = candidateToRoute(c, kind);
+    const key = routeGroupKey(row);
+    const existing = byKey.get(key);
+    if (existing) {
+      const nextModels = routeModels({ model: "", models: [...routeModels(existing), ...routeModels(row)] });
+      existing.models = nextModels;
+      existing.model = nextModels[0] ?? "";
+    } else {
+      byKey.set(key, row);
+      merged.push(row);
+    }
+  }
   return {
     isNew: false,
     id: pool.id,
@@ -263,7 +317,7 @@ export function poolToDraft(pool: ExecutionPoolView): PoolDraft {
     kind,
     memberMode: (pool.member_mode || "auto_matching") as ExecutionPoolMemberMode,
     machines: pool.machines ? [...pool.machines] : [],
-    routes: candidatesOf(pool).map((c) => candidateToRoute(c, kind)),
+    routes: merged,
     aliasesText: (pool.aliases || []).join(", "),
     maxConcurrent: pool.max_concurrent_tasks || 0,
   };
@@ -271,6 +325,7 @@ export function poolToDraft(pool: ExecutionPoolView): PoolDraft {
 
 export function emptyPoolDraft(preset?: Partial<RouteDraft> & { kind?: ExecutionPoolKind; name?: string }): PoolDraft {
   const kind = preset?.kind ?? "node";
+  const models = routeModels({ model: preset?.model ?? "", models: preset?.models });
   return {
     isNew: true,
     id: "",
@@ -284,7 +339,8 @@ export function emptyPoolDraft(preset?: Partial<RouteDraft> & { kind?: Execution
         source: preset?.source ?? (kind === "api" ? "gateway" : "local"),
         cliTool: preset?.cliTool ?? (kind === "api" ? "" : "claude"),
         provider: preset?.provider ?? "",
-        model: preset?.model ?? "",
+        model: models[0] ?? "",
+        models,
         effort: preset?.effort ?? "",
         launcher: "",
         speed: "",
@@ -318,7 +374,7 @@ export function unusedSlug(base: string, fallback: string, taken: Set<string>): 
 
 export function draftToPoolConfig(draft: PoolDraft, existingIds: Set<string>): ExecutionPoolConfig {
   const id = draft.isNew ? unusedSlug(draft.id || draft.name, "pool", existingIds) : draft.id.trim();
-  const candidates = draft.routes.map((r) => routeToCandidate(r, draft.kind));
+  const candidates = draft.routes.flatMap((r) => routeToCandidates(r, draft.kind));
   const aliases = draft.aliasesText
     .split(/[,，\s]+/)
     .map((s) => s.trim())

@@ -43,6 +43,7 @@ import {
   poolSubtitle,
   poolToDraft,
   resolvePoolBindingForPurpose,
+  routeModels,
   type PoolCategory,
   type PoolDraft,
   type RouteDraft,
@@ -102,6 +103,7 @@ export function PoolsStudioView({
   const [resolveResult, setResolveResult] = useState<ExecutionPoolResolveResult | null>(null);
   const [liveGatewayModels, setLiveGatewayModels] = useState<Record<string, string[]>>({});
   const [fetchingGateway, setFetchingGateway] = useState<string | null>(null);
+  const [modelInput, setModelInput] = useState<Record<number, string>>({});
 
   const onlineMachines = useMemo(() => {
     const map = new Map<string, { id: string; name: string; online: boolean }>();
@@ -868,51 +870,150 @@ export function PoolsStudioView({
                           </div>
                         )}
 
-                        {/* Default Model input + Available Model chips */}
-                        <div className="space-y-2">
-                          <div className="flex items-center gap-2">
-                            <input
-                              className={cx(inputCls, "flex-1 font-mono")}
-                              placeholder="输入默认模型 ID（留空则继承提供商/CLI 默认）"
-                              value={route.model}
-                              onChange={(e) => patchRoute(idx, { model: e.target.value })}
-                              spellCheck={false}
-                            />
-                            {route.source === "gateway" && route.provider && (
-                              <Button
-                                size="sm"
-                                tone="secondary"
-                                icon="download"
-                                busy={fetchingGateway === route.provider}
-                                onClick={() => void handleFetchRouteModels(route.provider)}
-                              >
-                                拉取模型
-                              </Button>
-                            )}
-                          </div>
-                          <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-                            {quickModels.map((m) => {
-                              const picked = route.model === m;
-                              const eng = inferEngine([m]);
-                              return (
-                                <button
-                                  key={m}
-                                  type="button"
-                                  onClick={() => patchRoute(idx, { model: picked ? "" : m })}
-                                  className={cx(
-                                    "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 font-mono text-[11.5px] transition-colors",
-                                    picked
-                                      ? "border-ink bg-ink text-canvas"
-                                      : "border-hairline bg-field/60 text-ink-2 hover:text-ink",
-                                  )}
-                                >
-                                  {eng && <ProviderMark engine={eng} size={12} />}
-                                  {m}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
+                        {/* Multi-model Primary + Fallback selector */}
+                        {(() => {
+                          const selectedModels = routeModels(route);
+                          const updateModels = (next: string[]) => {
+                            const dedup = routeModels({ model: "", models: next });
+                            patchRoute(idx, { models: dedup, model: dedup[0] ?? "" });
+                          };
+                          const addCustomModel = () => {
+                            const raw = (modelInput[idx] ?? "").trim();
+                            if (!raw) return;
+                            const parts = raw.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+                            updateModels([...selectedModels, ...parts]);
+                            setModelInput((prev) => ({ ...prev, [idx]: "" }));
+                          };
+                          const toggleModel = (m: string) => {
+                            if (selectedModels.includes(m)) {
+                              updateModels(selectedModels.filter((x) => x !== m));
+                            } else {
+                              updateModels([...selectedModels, m]);
+                            }
+                          };
+                          const promotePrimary = (m: string) => {
+                            updateModels([m, ...selectedModels.filter((x) => x !== m)]);
+                          };
+                          return (
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[12px] font-medium text-ink-2">
+                                  可选模型（主选 + 备选，共 {selectedModels.length} 个）
+                                </span>
+                                <span className="text-[11px] text-ink-3">
+                                  第 1 个为默认优先，Agent 派发时可按任务自主挑选备选
+                                </span>
+                              </div>
+
+                              {/* Selected models ordered strip */}
+                              {selectedModels.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 rounded-control bg-field/60 p-2">
+                                  {selectedModels.map((m, mi) => {
+                                    const eng = inferEngine([m]);
+                                    return (
+                                      <span
+                                        key={m}
+                                        className={cx(
+                                          "inline-flex items-center gap-1.5 rounded-control border px-2 py-1 font-mono text-[11.5px]",
+                                          mi === 0
+                                            ? "border-ink bg-ink text-canvas"
+                                            : "border-hairline bg-surface text-ink",
+                                        )}
+                                      >
+                                        {eng && <ProviderMark engine={eng} size={11} />}
+                                        <span className={cx("text-[10px] font-sans font-medium", mi === 0 ? "opacity-80" : "text-ink-3")}>
+                                          {mi === 0 ? "主选" : `备选${mi}`}
+                                        </span>
+                                        <span>{m}</span>
+                                        {mi > 0 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => promotePrimary(m)}
+                                            className="font-sans text-[10px] text-accent-ink hover:underline"
+                                            title="设为默认主选模型"
+                                          >
+                                            设主
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          aria-label={`移除 ${m}`}
+                                          onClick={() => updateModels(selectedModels.filter((x) => x !== m))}
+                                          className={cx("ml-0.5 leading-none hover:opacity-100", mi === 0 ? "opacity-75" : "text-ink-3 hover:text-ink")}
+                                        >
+                                          ×
+                                        </button>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {/* Add custom model input + Fetch gateway models */}
+                              <div className="flex items-center gap-2">
+                                <input
+                                  className={cx(inputCls, "flex-1 font-mono")}
+                                  placeholder="输入模型 ID 回车添加（支持逗号分隔；留空继承默认）"
+                                  value={modelInput[idx] ?? ""}
+                                  onChange={(e) => setModelInput((prev) => ({ ...prev, [idx]: e.target.value }))}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      addCustomModel();
+                                    }
+                                  }}
+                                  spellCheck={false}
+                                />
+                                <Button size="sm" tone="secondary" icon="plus" onClick={addCustomModel} disabled={!(modelInput[idx] ?? "").trim()}>
+                                  添加
+                                </Button>
+                                {route.source === "gateway" && route.provider && (
+                                  <Button
+                                    size="sm"
+                                    tone="secondary"
+                                    icon="download"
+                                    busy={fetchingGateway === route.provider}
+                                    onClick={() => void handleFetchRouteModels(route.provider)}
+                                  >
+                                    拉取模型
+                                  </Button>
+                                )}
+                              </div>
+
+                              {/* Multi-select quick model chips */}
+                              <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+                                {quickModels.map((m) => {
+                                  const selIdx = selectedModels.indexOf(m);
+                                  const picked = selIdx >= 0;
+                                  const eng = inferEngine([m]);
+                                  return (
+                                    <button
+                                      key={m}
+                                      type="button"
+                                      onClick={() => toggleModel(m)}
+                                      className={cx(
+                                        "inline-flex items-center gap-1.5 rounded-control border px-2.5 py-1 font-mono text-[11.5px] transition-colors",
+                                        picked
+                                          ? selIdx === 0
+                                            ? "border-ink bg-ink text-canvas"
+                                            : "border-[var(--accent)] bg-accent-tint text-accent-ink"
+                                          : "border-hairline bg-field/60 text-ink-2 hover:text-ink",
+                                      )}
+                                    >
+                                      {eng && <ProviderMark engine={eng} size={12} />}
+                                      <span>{m}</span>
+                                      {picked && (
+                                        <span className="font-sans text-[10px] font-medium opacity-80">
+                                          {selIdx === 0 ? "主" : `#${selIdx + 1}`}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         {/* Thinking Effort */}
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

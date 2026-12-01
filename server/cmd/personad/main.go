@@ -141,6 +141,8 @@ func main() {
 		}
 	case "outbox":
 		err = outboxcli.Run(ctx, os.Args[2:], os.Stdout)
+	case "pool":
+		err = hubcli.Pool(ctx, os.Args[2:], os.Stdout)
 	case "agent":
 		err = agentsend.Run(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case "chat":

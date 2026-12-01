@@ -150,3 +150,53 @@ func TestExecutionPoolRejectsALauncherOfAnotherRuntime(t *testing.T) {
 		}
 	}
 }
+
+// When an agent/caller passes a model override matching one of the pool's fallback candidates, resolution picks that
+// exact candidate (and its matching engine/channel) rather than blindly overriding candidate 0.
+func TestExecutionPoolResolveMatchesFallbackModelOverride(t *testing.T) {
+	s, mux := poolRoutingFleet(t)
+	ctx := context.Background()
+
+	// Seed a two-model channel so the pool can declare distinct primary + fallback models.
+	const multiModelChannel = `{"base_url":"https://gw.example.com","api_key":"` + fakeKey + `",
+		"endpoints":["anthropic_messages","openai_responses"],
+		"models":[{"canonical":"m-opus","efforts":["low","high"]},{"canonical":"m-gpt","efforts":["low","high"]}],
+		"bindings":[{"runtime":"claude","alias":"gw-claude"},{"runtime":"codex","alias":"gw-codex","model":"m-gpt"}]}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", multiModelChannel); code != 200 {
+		t.Fatalf("seed multi-model channel: %d %s", code, raw)
+	}
+
+	// Mixed node pool: candidate 0 is claude + m-opus, candidate 1 is codex + m-gpt.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/multi", `{"name":"Multi","candidates":[
+		{"spec":{"runtime":"claude","channel":"gw","model":"m-opus"}},
+		{"spec":{"runtime":"codex","channel":"gw","model":"m-gpt"}}
+	]}`); code != 200 {
+		t.Fatalf("save multi pool: %d %s", code, raw)
+	}
+	resDefault := resolvePool(t, mux, `{"pool":"multi"}`)
+	if resDefault.Candidate != 0 || resDefault.Spec.Model != "m-opus" {
+		t.Fatalf("default resolve = candidate %d model %q, want 0 / m-opus", resDefault.Candidate, resDefault.Spec.Model)
+	}
+	resPicked := resolvePool(t, mux, `{"pool":"multi","spec_override":{"model":"m-gpt"}}`)
+	if resPicked.Candidate != 1 || resPicked.Spec.Runtime != "codex" || resPicked.Spec.Model != "m-gpt" {
+		t.Fatalf("override resolve = candidate %d runtime %q model %q, want 1 / codex / m-gpt", resPicked.Candidate, resPicked.Spec.Runtime, resPicked.Spec.Model)
+	}
+
+	// Pure API pool with multiple fallback models: override selects matching candidate index.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/api-multi", `{"kind":"api","candidates":[
+		{"spec":{"channel":"gw","model":"m-opus"}},
+		{"spec":{"channel":"gw","model":"m-gpt"}}
+	]}`); code != 200 {
+		t.Fatalf("save api-multi pool: %d %s", code, raw)
+	}
+	resAPI := resolvePool(t, mux, `{"pool":"api-multi","spec_override":{"model":"m-gpt"}}`)
+	if resAPI.Candidate != 1 || resAPI.Spec.Model != "m-gpt" {
+		t.Fatalf("api override resolve = candidate %d model %q, want 1 / m-gpt", resAPI.Candidate, resAPI.Spec.Model)
+	}
+
+	// Progressive-disclosure snapshot index lists node pools concisely (id + name only).
+	snapPools := s.executionPoolsContext(ctx)
+	if len(snapPools) != 1 || snapPools[0].ID != "multi" || snapPools[0].Name != "Multi" {
+		t.Fatalf("executionPoolsContext = %+v, want [{ID:multi Name:Multi}]", snapPools)
+	}
+}

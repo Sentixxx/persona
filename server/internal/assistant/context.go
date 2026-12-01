@@ -154,6 +154,7 @@ func (s *Service) contextSnapshot(ctx context.Context, scope string, background 
 	if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
 		out.ModelProfile.Lookup = lookup()
 	}
+	out.ExecutionPools = s.executionPoolsContext(ctx)
 	out = scopeSnapshot(out, scope)
 	if background {
 		out = backgroundSnapshot(out)
@@ -168,6 +169,26 @@ func (s *Service) contextSnapshot(ctx context.Context, scope string, background 
 func backgroundSnapshot(snap prompts.Snapshot) prompts.Snapshot {
 	snap.Plans, snap.PlansTotal, snap.Chats, snap.NoPhone = nil, 0, nil, true
 	return snap
+}
+
+// executionPoolsContext provides a compact progressive-disclosure index (id + name only) of saved node execution
+// pools; full candidate models and readiness are queried on demand via `personad pool list|show`.
+func (s *Service) executionPoolsContext(ctx context.Context) []prompts.SnapshotExecutionPool {
+	effective := s.effectiveExecutionPools(ctx)
+	if len(effective) == 0 {
+		return nil
+	}
+	var out []prompts.SnapshotExecutionPool
+	for _, ep := range effective {
+		if ep.config.Kind != proto.ExecutionPoolNode {
+			continue
+		}
+		out = append(out, prompts.SnapshotExecutionPool{
+			ID:   ep.config.ID.String(),
+			Name: ep.config.Name,
+		})
+	}
+	return out
 }
 
 // tierLookupTools are the tools that tell a model profile's tiers in full (what each runs on and is for), the one

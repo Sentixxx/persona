@@ -11,9 +11,11 @@ import {
   formatContextWindow,
   isPoolCompatibleWithPurpose,
   matchPoolForPurpose,
+  poolSubtitle,
   poolToDraft,
   probeApiForEndpoints,
   resolvePoolBindingForPurpose,
+  routeModels,
   routeToCandidate,
 } from "./helpers";
 import { executionPoolsModule } from "./module";
@@ -81,6 +83,28 @@ describe("execution-pools module", () => {
     expect(back.routes[0]?.cliTool).toBe("agy");
     expect(back.routes[1]?.source).toBe("gateway");
     expect(back.routes[1]?.provider).toBe("demo-gw");
+  });
+
+  it("expands and regroups multiple fallback models on a single supply route", () => {
+    const draft = emptyPoolDraft({
+      name: "Claude 多模型池",
+      source: "gateway",
+      provider: "demo-gw",
+      cliTool: "claude",
+      models: ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5"],
+      effort: "high",
+    });
+    const cfg = draftToPoolConfig(draft, new Set());
+    expect(cfg.candidates).toHaveLength(3);
+    expect(cfg.candidates?.map((c) => c.spec?.model)).toEqual(["claude-opus-5", "claude-sonnet-5", "claude-haiku-5"]);
+    expect(cfg.candidates?.every((c) => c.spec?.channel === "demo-gw" && c.spec?.runtime === "claude")).toBe(true);
+
+    const view: ExecutionPoolView = { ...cfg, ready_machines: ["local"], active_tasks: 0, available_slots: -1 };
+    expect(poolSubtitle(view)).toBe("demo-gw · claude-opus-5 (+2 备选)");
+
+    const back = poolToDraft(view);
+    expect(back.routes).toHaveLength(1);
+    expect(routeModels(back.routes[0]!)).toEqual(["claude-opus-5", "claude-sonnet-5", "claude-haiku-5"]);
   });
 
   it("resolves and matches default slot bindings against model-config providers", () => {
