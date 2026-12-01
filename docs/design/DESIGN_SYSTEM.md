@@ -82,6 +82,10 @@ This is the project-level design specification. It describes what the code uses 
 
 Scope: tokens, components, interaction patterns, content, dark mode, Dynamic Type and the accessibility baseline. The desktop app reuses the web UI rather than creating another design system; its local setup follows OS defaults (`docs/desktop/desktop.md`). Out of scope: the retired native Mac layout and server-rendered copy beyond the voice rules in section 5. The compliance review against Apple's Human Interface Guidelines is in `docs/design/HIG_AUDIT.md`.
 
+For source-linked Web component variants and screenshot-first prototypes, use the root [DESIGN.md](../../DESIGN.md)
+and [Web prototyping workflow](web-prototyping.md). These describe the existing Web grammar and its comparison gate;
+they do not introduce a new visual style.
+
 ### 1.1 Where each thing lives
 
 | Concern | Apple | Web | Android |
