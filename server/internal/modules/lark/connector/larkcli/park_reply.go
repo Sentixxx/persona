@@ -35,7 +35,7 @@ func (c *Connector) ObserveReply(ctx context.Context, watch connectorwire.LarkRe
 	var replies []connectorwire.LarkReplyMessage
 	token := ""
 	for pageNo := 0; pageNo < parkReplyPages; pageNo++ {
-		page, err := c.runner.ListMessages(ctx, watch.ChatID, watch.ThreadID, token, 50)
+		page, err := c.runner.ListMessages(ctx, watch.ChatID.String(), watch.ThreadID.String(), token, 50)
 		if err != nil {
 			return out, fmt.Errorf("read bound Lark thread: %w", err)
 		}
@@ -51,20 +51,21 @@ func (c *Connector) ObserveReply(ctx context.Context, watch connectorwire.LarkRe
 			stamp, ok := parseReplyTime(msg.CreateTime, c.currentTime())
 			if !ok {
 				// An unparseable timestamp on a candidate identity cannot safely establish ordering.
-				if msg.MessageID == watch.RequestMessageID || isReplySender(msg.Sender, watch) {
+				if connectorwire.LarkMessageID(msg.MessageID) == watch.RequestMessageID || isReplySender(msg.Sender, watch) {
 					return out, errors.New("Lark message time is unknown or in the future")
 				}
 				continue
 			}
 			receipt := connectorwire.LarkReplyMessage{
-				ID: msg.MessageID, SenderID: msg.Sender.ID, SenderType: msg.Sender.SenderType,
-				IDType: msg.Sender.IDType, ChatID: verified.chat,
+				ID: connectorwire.LarkMessageID(msg.MessageID), SenderID: connectorwire.LarkSenderID(msg.Sender.ID),
+				SenderType: connectorwire.LarkSenderType(msg.Sender.SenderType),
+				IDType:     connectorwire.LarkSenderIDType(msg.Sender.IDType), ChatID: verified.chat,
 				ThreadID: verified.thread, URL: msg.MessageAppLink, At: stamp.at, Before: stamp.before,
 			}
-			if msg.Sender.SenderType == "app" {
-				receipt.AppID = msg.Sender.AppID
+			if receipt.SenderType == connectorwire.LarkSenderTypeApp {
+				receipt.AppID = connectorwire.LarkAppID(msg.Sender.AppID)
 			}
-			if msg.MessageID == watch.RequestMessageID {
+			if receipt.ID == watch.RequestMessageID {
 				if !isRequestSender(msg.Sender, watch) {
 					return out, errors.New("bound Lark request message sender does not match its account")
 				}
@@ -111,8 +112,8 @@ func (c *Connector) ObserveReply(ctx context.Context, watch connectorwire.LarkRe
 }
 
 func validateReplyWatch(w connectorwire.LarkReplyWatch) error {
-	if w.Source != "larkcli" || (w.Brand != "feishu" && w.Brand != "lark") || !validOpaqueID(w.AppID) || !validOpaqueID(w.AccountOpenID) ||
-		!validOpaqueID(w.PersonOpenID) || !validOpaqueID(w.ChatID) || !validOpaqueID(w.ThreadID) || !validOpaqueID(w.RequestMessageID) ||
+	if w.Source != "larkcli" || (w.Brand != "feishu" && w.Brand != "lark") || !validOpaqueID(w.AppID.String()) || !validOpaqueID(w.AccountOpenID.String()) ||
+		!validOpaqueID(w.PersonOpenID.String()) || !validOpaqueID(w.ChatID.String()) || !validOpaqueID(w.ThreadID.String()) || !validOpaqueID(w.RequestMessageID.String()) ||
 		w.AccountOpenID == w.PersonOpenID {
 		return errors.New("incomplete or invalid Lark reply scope")
 	}
@@ -132,24 +133,31 @@ func validOpaqueID(value string) bool {
 	return true
 }
 
-type replyIdentity struct{ brand, appID, account string }
+type replyIdentity struct {
+	brand   string
+	appID   connectorwire.LarkAppID
+	account connectorwire.LarkOpenID
+}
 
 func (c *Connector) replyAuth(ctx context.Context, watch connectorwire.LarkReplyWatch) (replyIdentity, error) {
 	auth, err := c.runner.FreshAuthStatus(ctx)
 	if err != nil {
 		return replyIdentity{}, fmt.Errorf("read Lark account identity: %w", err)
 	}
-	got := replyIdentity{brand: auth.Brand, appID: auth.AppID, account: auth.OpenID}
+	got := replyIdentity{brand: auth.Brand, appID: connectorwire.LarkAppID(auth.AppID), account: connectorwire.LarkOpenID(auth.OpenID)}
 	if !auth.LoggedIn || auth.Expired || got.brand != watch.Brand || got.appID != watch.AppID || got.account != watch.AccountOpenID {
 		return replyIdentity{}, errors.New("Lark account is not signed in with the bound identity")
 	}
 	return got, nil
 }
 
-type verifiedReplyScope struct{ chat, thread string }
+type verifiedReplyScope struct {
+	chat   connectorwire.LarkChatID
+	thread connectorwire.LarkThreadID
+}
 
 func verifyReplyScope(m adapter.Message, w connectorwire.LarkReplyWatch) (verifiedReplyScope, bool) {
-	chat, thread := m.ChatID, m.ThreadID
+	chat, thread := connectorwire.LarkChatID(m.ChatID), connectorwire.LarkThreadID(m.ThreadID)
 	if (chat != "" && chat != w.ChatID) || (thread != "" && thread != w.ThreadID) {
 		return verifiedReplyScope{}, false
 	}
@@ -157,7 +165,7 @@ func verifyReplyScope(m adapter.Message, w connectorwire.LarkReplyWatch) (verifi
 	if m.MessageAppLink != "" && !linkOK {
 		return verifiedReplyScope{}, false
 	}
-	if m.MessageID == w.RequestMessageID && !linkOK {
+	if connectorwire.LarkMessageID(m.MessageID) == w.RequestMessageID && !linkOK {
 		return verifiedReplyScope{}, false
 	}
 	if linkOK && (linkChat != w.ChatID || linkThread != w.ThreadID) {
@@ -178,7 +186,7 @@ func verifyReplyScope(m adapter.Message, w connectorwire.LarkReplyWatch) (verifi
 	return verifiedReplyScope{chat: chat, thread: thread}, true
 }
 
-func replyAppLink(raw, brand string) (string, string, bool) {
+func replyAppLink(raw, brand string) (connectorwire.LarkChatID, connectorwire.LarkThreadID, bool) {
 	u, err := url.Parse(raw)
 	host := ""
 	switch brand {
@@ -195,20 +203,26 @@ func replyAppLink(raw, brand string) (string, string, bool) {
 	if len(query["open_chat_id"]) != 1 || len(query["open_thread_id"]) != 1 {
 		return "", "", false
 	}
-	chat, thread := query.Get("open_chat_id"), query.Get("open_thread_id")
+	chat, thread := connectorwire.LarkChatID(query.Get("open_chat_id")), connectorwire.LarkThreadID(query.Get("open_thread_id"))
 	return chat, thread, chat != "" && thread != ""
 }
 
 func isRequestSender(s adapter.Sender, w connectorwire.LarkReplyWatch) bool {
-	if s.SenderType == "user" && s.IDType == "open_id" && s.ID == w.AccountOpenID && s.AppID == "" && validOpaqueID(s.ID) {
+	if connectorwire.LarkSenderType(s.SenderType) == connectorwire.LarkSenderTypeUser &&
+		connectorwire.LarkSenderIDType(s.IDType) == connectorwire.LarkSenderIDTypeOpenID &&
+		connectorwire.LarkOpenID(s.ID) == w.AccountOpenID && s.AppID == "" && validOpaqueID(s.ID) {
 		return true
 	}
-	return s.SenderType == "app" && validOpaqueID(s.ID) &&
-		((s.IDType == "app_id" && s.ID == w.AppID) || (validOpaqueID(s.AppID) && s.AppID == w.AppID))
+	return connectorwire.LarkSenderType(s.SenderType) == connectorwire.LarkSenderTypeApp && validOpaqueID(s.ID) &&
+		((connectorwire.LarkSenderIDType(s.IDType) == connectorwire.LarkSenderIDTypeAppID && connectorwire.LarkAppID(s.ID) == w.AppID) ||
+			(validOpaqueID(s.AppID) && connectorwire.LarkAppID(s.AppID) == w.AppID))
 }
 
 func isReplySender(s adapter.Sender, w connectorwire.LarkReplyWatch) bool {
-	return s.SenderType == "user" && s.IDType == "open_id" && s.ID == w.PersonOpenID && s.ID != w.AccountOpenID && s.AppID == "" && validOpaqueID(s.ID)
+	return connectorwire.LarkSenderType(s.SenderType) == connectorwire.LarkSenderTypeUser &&
+		connectorwire.LarkSenderIDType(s.IDType) == connectorwire.LarkSenderIDTypeOpenID &&
+		connectorwire.LarkOpenID(s.ID) == w.PersonOpenID && connectorwire.LarkOpenID(s.ID) != w.AccountOpenID &&
+		s.AppID == "" && validOpaqueID(s.ID)
 }
 
 func forwardedContent(raw json.RawMessage) bool {

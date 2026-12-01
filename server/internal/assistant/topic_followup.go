@@ -144,14 +144,14 @@ func (s *Service) observeTopicFollowup(ctx context.Context, st topicFollowupStor
 				// Seed the timestamp-only checkpoint with the IDs already visible at its boundary.
 				state.Seen = []string{}
 				for _, msg := range observation.Messages {
-					if msg.At.Equal(state.Since) && !slices.Contains(state.Seen, msg.ID) {
-						state.Seen = append(state.Seen, msg.ID)
+					if msg.At.Equal(state.Since) && !slices.Contains(state.Seen, msg.ID.String()) {
+						state.Seen = append(state.Seen, msg.ID.String())
 					}
 				}
 			}
 			var latest connectorwire.LarkReplyMessage
 			for _, msg := range observation.Messages {
-				if msg.At.Before(state.Since) || msg.At.Equal(state.Since) && slices.Contains(state.Seen, msg.ID) {
+				if msg.At.Before(state.Since) || msg.At.Equal(state.Since) && slices.Contains(state.Seen, msg.ID.String()) {
 					continue
 				}
 				if latest.ID == "" || msg.At.After(latest.At) || msg.At.Equal(latest.At) && msg.ID > latest.ID {
@@ -164,8 +164,8 @@ func (s *Service) observeTopicFollowup(ctx context.Context, st topicFollowupStor
 					seen = nil
 				}
 				for _, msg := range observation.Messages {
-					if msg.At.Equal(latest.At) && !slices.Contains(seen, msg.ID) {
-						seen = append(seen, msg.ID)
+					if msg.At.Equal(latest.At) && !slices.Contains(seen, msg.ID.String()) {
+						seen = append(seen, msg.ID.String())
 					}
 				}
 				if len(seen) > 200 {
@@ -198,9 +198,9 @@ func topicFollowupMatches(w connectorwire.LarkTopicWatch, o connectorwire.LarkTo
 		return false
 	}
 	for _, m := range o.Messages {
-		if !parkReplyID(m.ID) || !parkReplyID(m.SenderID) || connectorwire.LarkOpenID(m.SenderID) == id.AccountOpenID ||
-			m.SenderType != "user" || m.IDType != "open_id" || m.AppID != "" ||
-			connectorwire.LarkChatID(m.ChatID) != w.ChatID || connectorwire.LarkThreadID(m.ThreadID) != w.ThreadID ||
+		if !parkReplyID(m.ID.String()) || !parkReplyID(m.SenderID.String()) || connectorwire.LarkOpenID(m.SenderID) == id.AccountOpenID ||
+			m.SenderType != connectorwire.LarkSenderTypeUser || m.IDType != connectorwire.LarkSenderIDTypeOpenID || m.AppID != "" ||
+			m.ChatID != w.ChatID || m.ThreadID != w.ThreadID ||
 			m.At.IsZero() || !m.Before.After(m.At) ||
 			m.Before.Sub(m.At) > time.Minute || m.Before.After(o.CheckedAt) {
 			return false
@@ -236,9 +236,9 @@ func topicFollowupNote(t Todo, state topicFollowupState, delivery string) string
 		host = "applink.larksuite.com"
 	}
 	m := state.Pending.Message
-	q := url.Values{"open_chat_id": {t.Thread.ChatID}, "open_thread_id": {t.Thread.ThreadID}, "message_id": {m.ID}}
+	q := url.Values{"open_chat_id": {t.Thread.ChatID}, "open_thread_id": {t.Thread.ThreadID}, "message_id": {m.ID.String()}}
 	return prompts.RenderTopicFollowup(prompts.TopicFollowup{URL: "https://" + host + "/client/thread/open?" + q.Encode(),
-		Sender: m.SenderID, Message: m.ID, At: m.At.UTC().Format(time.RFC3339Nano), Delivery: delivery})
+		Sender: m.SenderID.String(), Message: m.ID.String(), At: m.At.UTC().Format(time.RFC3339Nano), Delivery: delivery})
 }
 
 func (s *Service) deliverTopicFollowup(ctx context.Context, st topicFollowupStore, t Todo, raw json.RawMessage, state topicFollowupState) error {

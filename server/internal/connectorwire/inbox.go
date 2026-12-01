@@ -103,7 +103,12 @@ type OwnerPromise struct {
 }
 
 type LarkTopicID string
+
+// LarkMessageID identifies a Lark message on the wire.
 type LarkMessageID string
+
+// String returns the Lark message ID as it is on the wire.
+func (id LarkMessageID) String() string { return string(id) }
 
 // OwnerPromiseKind identifies the pilot's private Inbox reminder.
 const OwnerPromiseKind = "owner_promise"

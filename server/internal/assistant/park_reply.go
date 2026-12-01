@@ -29,7 +29,7 @@ func parkReplyBinding(e *ParkEvidence) bool {
 	if w.Source != "larkcli" || w.Brand != "feishu" && w.Brand != "lark" || w.AccountOpenID == w.PersonOpenID {
 		return false
 	}
-	for _, id := range []string{w.AppID, w.AccountOpenID, w.PersonOpenID, w.ChatID, w.ThreadID, w.RequestMessageID} {
+	for _, id := range []string{w.AppID.String(), w.AccountOpenID.String(), w.PersonOpenID.String(), w.ChatID.String(), w.ThreadID.String(), w.RequestMessageID.String()} {
 		if !parkReplyID(id) {
 			return false
 		}
@@ -55,11 +55,11 @@ func parkReplyURL(raw string, w connectorwire.LarkReplyWatch) string {
 		return ""
 	}
 	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(q["open_chat_id"]) != 1 || q.Get("open_chat_id") != w.ChatID ||
-		len(q["open_thread_id"]) != 1 || q.Get("open_thread_id") != w.ThreadID {
+	if err != nil || len(q["open_chat_id"]) != 1 || connectorwire.LarkChatID(q.Get("open_chat_id")) != w.ChatID ||
+		len(q["open_thread_id"]) != 1 || connectorwire.LarkThreadID(q.Get("open_thread_id")) != w.ThreadID {
 		return ""
 	}
-	if ids, present := q["message_id"]; present && (len(ids) != 1 || ids[0] != w.RequestMessageID) {
+	if ids, present := q["message_id"]; present && (len(ids) != 1 || connectorwire.LarkMessageID(ids[0]) != w.RequestMessageID) {
 		return ""
 	}
 	u.RawQuery = q.Encode()
@@ -127,14 +127,14 @@ func parkReplyMatches(p *TaskReview, o connectorwire.LarkReplyObservation) bool 
 	e, w := p.Evidence, *p.Evidence.Reply
 	q, r := o.Request, o.Reply
 	if o.Watch != w || o.CheckedAt.Before(p.At) || o.CheckedAt.After(time.Now()) || q.ID != w.RequestMessageID ||
-		!parkReplyID(r.ID) || r.ID == q.ID || e.Contact.Status != "sent" || e.Contact.SentAt.IsZero() ||
-		r.SenderType != "user" || r.IDType != "open_id" || r.SenderID != w.PersonOpenID ||
+		!parkReplyID(r.ID.String()) || r.ID == q.ID || e.Contact.Status != "sent" || e.Contact.SentAt.IsZero() ||
+		r.SenderType != connectorwire.LarkSenderTypeUser || r.IDType != connectorwire.LarkSenderIDTypeOpenID || r.SenderID != connectorwire.LarkSenderID(w.PersonOpenID) ||
 		r.AppID != "" || q.ChatID != w.ChatID || r.ChatID != w.ChatID || q.ThreadID != w.ThreadID || r.ThreadID != w.ThreadID {
 		return false
 	}
-	askedByUser := q.SenderType == "user" && q.IDType == "open_id" && q.SenderID == w.AccountOpenID && q.AppID == ""
-	askedByBot := q.SenderType == "app" && q.SenderID != "" &&
-		(q.IDType == "app_id" && q.SenderID == w.AppID || q.AppID == w.AppID)
+	askedByUser := q.SenderType == connectorwire.LarkSenderTypeUser && q.IDType == connectorwire.LarkSenderIDTypeOpenID && q.SenderID == connectorwire.LarkSenderID(w.AccountOpenID) && q.AppID == ""
+	askedByBot := q.SenderType == connectorwire.LarkSenderTypeApp && q.SenderID != "" &&
+		(q.IDType == connectorwire.LarkSenderIDTypeAppID && q.SenderID == connectorwire.LarkSenderID(w.AppID) || q.AppID == w.AppID)
 	if !askedByUser && !askedByBot || parkReplyURL(q.URL, w) != parkReplyURL(e.Contact.URL, w) {
 		return false
 	}
