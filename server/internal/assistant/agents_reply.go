@@ -201,7 +201,8 @@ func mayAsk(sess *proto.Session, triage bool) bool {
 // replyWaits: sess is an agent the user looked at that still waits on their answer, and one to remind of: not muted,
 // not one whose news goes elsewhere (an inbox draft, a Feishu thread, a quiet task's conversation), not too old.
 func (s *Service) replyWaits(machine string, sess proto.Session, now time.Time) bool {
-	if sess.HiddenByDirectory() || !sess.AwaitsReply || sess.State != proto.StateIdle || now.Sub(sess.UpdatedAt) > replyOldest ||
+	if sess.HiddenByDirectory() || s.excludedByContextDirFilter(context.Background(), machine, sess) ||
+		!sess.AwaitsReply || sess.State != proto.StateIdle || now.Sub(sess.UpdatedAt) > replyOldest ||
 		spaceOf(sess) != "" { // a space's questions are not for the lock screen (doneAlert); no ctx here, so any space
 		return false
 	}
@@ -221,7 +222,7 @@ func (s *Service) replySince(machine string, sess proto.Session) time.Time {
 // remindReply routes an agent waiting for a reply to its supervisor or the main conversation instead of pushing
 // to the owner; only when neither a supervisor nor a main conversation is configured does it fall back to a push.
 func (s *Service) remindReply(machine string, sess proto.Session) error {
-	if s.directoryHiddenSession(machine, sess.SessionID) {
+	if s.directoryHiddenSession(machine, sess.SessionID) || s.excludedByContextDirFilter(context.Background(), machine, sess) {
 		return nil
 	}
 	head, body := replyAlert(s.lang(context.Background()), sess)

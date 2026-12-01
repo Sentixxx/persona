@@ -893,6 +893,8 @@ type SuperviseEntry struct {
 	ParentCloseout string
 	// OutageRecovery: localized coalesced recovery summary after a provider-wide outage held interrupted/unjudged signals (#13158).
 	OutageRecovery string
+	// AgentSendIncomplete marks a reply batch with targets that settled without a reply.
+	AgentSendIncomplete bool
 }
 
 // SuperviseTodoReady describes an open, unstarted to-do ready to advance once all of its after prerequisites are met.

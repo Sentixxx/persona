@@ -679,21 +679,8 @@ func (s *Service) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTr
 		s.enqueueSessionTreeBrief(ctx, child.MachineID, targetSession, child.SessionID, brief)
 	}
 
-	// Record durable parent link in the fleet subagent index so existing session lists stay consistent.
-	s.fleet.subagentsMu.Lock()
-	s.putSubagentLinkLocked(child.MachineID, child.SessionID, subagentLink{
-		ParentMachine: child.ParentMachineID,
-		ParentSession: child.ParentSessionID,
-		Origin:        proto.SubagentOriginSpawned,
-	})
-	if launchedSessionID != "" && launchedSessionID != child.SessionID {
-		s.putSubagentLinkLocked(child.MachineID, launchedSessionID, subagentLink{
-			ParentMachine: child.ParentMachineID,
-			ParentSession: child.ParentSessionID,
-			Origin:        proto.SubagentOriginSpawned,
-		})
-	}
-	s.fleet.subagentsMu.Unlock()
+	// Record durable parent link in the fleet subagent index so fleet_fold keeps session lists consistent.
+	s.syncSessionTreeFoldLink(child)
 
 	if child.TodoID != "" {
 		s.bindSessionTreeTodo(ctx, child)
@@ -998,6 +985,7 @@ func (s *Service) SessionTreeReparent(ctx context.Context, req proto.SessionTree
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
+	s.syncSessionTreeFoldLink(node)
 	s.broadcastSessionTreeChanged(ctx)
 	return node, nil
 }
