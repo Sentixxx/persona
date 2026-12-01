@@ -1172,7 +1172,7 @@ class LzfsePrivacyTests(unittest.TestCase):
             raise RuntimeError(result.stderr.decode(errors="replace"))
         return result.stdout
 
-    def scan(self, data: bytes, words=(), filename="Metadata.actionsdata", *, whole_short=False):
+    def scan(self, data: bytes, words=(), filename="Metadata.actionsdata", *, whole_short=False, config=None):
         with tempfile.TemporaryDirectory(prefix="bundle-privacy-lzfse-") as directory:
             path = Path(directory) / filename
             path.write_bytes(data)
@@ -1181,7 +1181,7 @@ class LzfsePrivacyTests(unittest.TestCase):
             with patch.object(sys, "argv", argv), \
                     patch.object(cbp.pc, "module_paths", return_value=None), \
                     patch.object(cbp.pc, "terms", return_value=(words, set())), \
-                    patch.object(cbp.persona_config, "load", return_value={}), redirect_stdout(output):
+                    patch.object(cbp.persona_config, "load", return_value=config or {}), redirect_stdout(output):
                 try:
                     cbp.main()
                 except SystemExit as error:
@@ -1382,6 +1382,86 @@ class LzfsePrivacyTests(unittest.TestCase):
         # In-memory snapshot must decode `data` without reading `path` from disk.
         texts = list(cbp.texts("/nonexistent/archive-member/Metadata.actionsdata", secret_stream))
         self.assertTrue(any(self.address in t for t in texts))
+
+    # A made-up bundle id, a made-up private word that is a piece of it, and one that is not.
+    BUNDLE_ID = "org.example.quillmoss"
+    PIECE = "quillmoss"
+    OTHER = "fernquartz"
+
+    def nlu_stream(self, tail=b""):
+        """App Intents NLU-like text, small enough for LZVN: the id's shared prefix becomes a match and its tail a
+        literal, so the compressed bytes hold the piece but not the whole id (#19350)."""
+        payload = ("intent org.example.shared.alpha; intent org.example.shared.beta; "
+                   "app %s.Search; app %s.Open" % (self.BUNDLE_ID, self.BUNDLE_ID)).encode() + tail
+        stream = self._encode_lzfse(payload)
+        self.assertEqual(stream[:4], b"bvxn")
+        self.assertIn(self.PIECE.encode(), stream)
+        self.assertNotIn(self.BUNDLE_ID.encode(), stream)
+        return stream
+
+    @staticmethod
+    def _bvx2_with_skipped_bytes(stream, extra):
+        """compression_tool decodes a bvx2 block with extra bytes at the start of its literal payload, skipping them."""
+        n_raw, v0, v1, v2 = struct.unpack_from("<IQQQ", stream, 4)
+        header = v2 & 0xFFFFFFFF
+        n_literal_payload = (v0 >> 20) & 0xFFFFF
+        v0 = (v0 & ~(0xFFFFF << 20)) | ((n_literal_payload + len(extra)) << 20)
+        return b"bvx2" + struct.pack("<IQQQ", n_raw, v0, v1, v2) + stream[32:header] + extra + stream[header:]
+
+    @unittest.skipUnless(shutil.which("compression_tool"), "macOS compression_tool required")
+    def test_pieces_of_the_bundle_id_in_compressed_bytes_are_judged_on_the_decoded_text(self):
+        config = {"app": {"bundle_id": self.BUNDLE_ID}}
+        words = (self.PIECE, self.OTHER)
+        piece_hit = "private value (%d chars)" % len(self.PIECE)
+        stream = self.nlu_stream()
+        code, output = self.scan(stream, words, filename="nlu.lzfse", config=config)
+        self.assertEqual(code, 0, output)
+
+        # Without the id configured, the decoded text itself holds the word.
+        code, output = self.scan(stream, words, filename="nlu.lzfse")
+        self.assertNotEqual(code, 0)
+        self.assertIn(piece_hit, output)
+
+        # The word in the decoded text outside the id.
+        code, output = self.scan(self.nlu_stream(b"; owner " + self.PIECE.encode()), words, filename="nlu.lzfse",
+                                 config=config)
+        self.assertNotEqual(code, 0)
+        self.assertIn(piece_hit, output)
+
+        # The word appended after the stream's end, or between two streams.
+        for data in (stream + b" " + self.PIECE.encode(), stream + b" gap " + self.PIECE.encode() + b" " + stream):
+            with self.subTest(data=len(data)):
+                code, output = self.scan(data, words, filename="nlu.lzfse", config=config)
+                self.assertNotEqual(code, 0)
+                self.assertIn(piece_hit, output)
+                self.assertNotIn("unreadable lzfse stream", output)
+
+        # A stream that doesn't decode fails closed, and its compressed bytes are scanned for every value again.
+        n_raw, n_payload = struct.unpack_from("<II", stream, 4)
+        junk = b"padding"
+        broken = (b"bvxn" + struct.pack("<II", n_raw, n_payload + len(junk)) + stream[12:12 + n_payload] + junk
+                  + b"bvx$")
+        with self.assertRaises(cbp.LzfseDecodeError):
+            cbp._run_lzfse_decode(broken)
+        code, output = self.scan(broken, words, filename="nlu.lzfse", config=config)
+        self.assertNotEqual(code, 0)
+        self.assertIn("unreadable lzfse stream", output)
+        self.assertIn(piece_hit, output)
+
+        # Bytes the decoder skips: a value its decoded text lacks, IP addresses and emails are still looked for.
+        clean_payload = b"safe public metadata " * 400
+        clean = self._encode_lzfse(clean_payload)
+        self.assertEqual(clean[:4], b"bvx2")
+        for extra, kind in ((b" " + self.OTHER.encode() + b" ", "private value (%d chars)" % len(self.OTHER)),
+                            (b" " + self.address.encode() + b" ", "private IP"),
+                            (b" " + EMAIL.encode() + b" ", "email")):
+            with self.subTest(kind=kind):
+                hidden = self._bvx2_with_skipped_bytes(clean, extra)
+                self.assertEqual(cbp._run_lzfse_decode(hidden), clean_payload)
+                code, output = self.scan(hidden, words, filename="nlu.lzfse", config=config)
+                self.assertNotEqual(code, 0)
+                self.assertIn(kind, output)
+                self.assertNotIn("unreadable lzfse stream", output)
 
     def test_missing_compression_tool_fails_closed_on_lzfse_magic(self):
         # Header-valid non-empty literal stream reaches Popen and fails closed when compression_tool is absent.

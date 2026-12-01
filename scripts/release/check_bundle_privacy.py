@@ -8,7 +8,10 @@
 The values are scripts/privacy_check.py's (config, private-words.txt, CLAUDE.local.md, the home directory), plus private
 IPv4 addresses and emails outside placeholder domains, looked for in every file's printable strings (like `strings`,
 after decompressing lzfse files) and in binary plists. The bundle id and team id are in every signed build on purpose
-and are removed before matching. App mode also recognizes only the exact configured public HTTPS /relay endpoint, and
+and are removed before matching. An lzfse file's decoded text is scanned whole and its bytes outside the streams raw;
+a stream's compressed bytes hold cut-off pieces of its decoded text (part of the bundle id, say), so in them only the
+values its decoded text lacks are looked for, besides IP addresses and emails. A stream that doesn't decode fails the
+file. App mode also recognizes only the exact configured public HTTPS /relay endpoint, and
 --whole-short only the exact public download address (publish.site_url + /dl, the hub's update URL, docs/operations/hub-update.md);
 their host in any other context, related paths and credentials remain subject to private-value checks.
 Signing data is Apple's and is skipped: embedded.mobileprovision (embedded.provisionprofile on the Mac), _CodeSignature,
@@ -782,8 +785,12 @@ def decode_lzfse_streams(
     budget: list[int] | None = None,
     limit: int | None = None,
     byte_budget: list[int] | None = None,
+    streams: list | None = None,
 ):
-    """Decode LZFSE streams in memory (including trailing, nested, and plist-<data>-embedded streams)."""
+    """Decode LZFSE streams in memory (including trailing, nested, and plist-<data>-embedded streams).
+
+    streams, when given, gets (start, end, decoded) for each stream decoded from data itself, not from a nested payload.
+    """
     if not _is_lzfse_prefix(data) and data[:6] != b"bplist":
         return
     if depth > LZFSE_MAX_DEPTH:
@@ -818,6 +825,8 @@ def decode_lzfse_streams(
         byte_budget[0] -= len(decoded)
         if byte_budget[0] < 0:
             raise LzfseDecodeError("lzfse output exceeds cumulative size limit")
+        if streams is not None:
+            streams.append((start, end, decoded))
         return end, decoded
 
     cursor, decoded = _consume(0)
@@ -837,29 +846,30 @@ def decode_lzfse_streams(
         yield from _expand_decoded(decoded)
 
 
-def _bytes_texts(data: bytes, *, private_only=False):
+def _bytes_texts(data: bytes, *, private_only=False, skip=()):
+    """skip: extra byte ranges the caller scans another way (decoded LZFSE streams, see main)."""
     references, strings = plist_references(data) if not private_only else ([], [])
     binary_plist = data[:6] == b"bplist"
     # Do not truncate at the first slice's signature: later slices and trailing bytes must remain visible.
     cursor = 0
-    for start, end in sorted(signature_ranges(data) + references) + [(len(data), len(data))]:
+    for start, end in sorted(signature_ranges(data) + references + list(skip)) + [(len(data), len(data))]:
         chunk = data[cursor:start]
         yield from (m.group(0).decode("ascii") for m in PRINTABLE.finditer(chunk))
         if binary_plist:
             # Keep ASCII IP/email text in UTF-16 data, gaps or malformed/unreachable objects visible too.
             yield from (m.group(0).decode("utf-16be") for m in PLIST_UTF16.finditer(chunk))
-        cursor = end
+        cursor = max(cursor, end)
     yield from strings
     if binary_plist and not private_only:
         yield plist_xml(data)
 
 
-def texts(path: str, data=None, *, private_only=False, lzfse_payloads=None):
+def texts(path: str, data=None, *, private_only=False, lzfse_payloads=None, skip=()):
     if data is None:
         with open(path, "rb") as source:
             data = source.read()
     # Always scan raw bytes too so non-LZFSE bvx-prefixed files and trailing bytes after bvx$ stay visible.
-    yield from _bytes_texts(data, private_only=private_only)
+    yield from _bytes_texts(data, private_only=private_only, skip=skip)
     if lzfse_payloads is None:
         if _is_lzfse_prefix(data) or data[:6] == b"bplist":
             for decoded in decode_lzfse_streams(data):
@@ -1073,16 +1083,19 @@ def main():
                 file_budget = [LZFSE_MAX_STREAMS]
                 file_byte_budget = [LZFSE_OUTPUT_LIMIT]
                 lzfse_payloads = []
+                lzfse_streams = []
                 if is_lzfse or data[:6] == b"bplist":
                     try:
-                        for decoded in decode_lzfse_streams(data, budget=file_budget, byte_budget=file_byte_budget):
+                        for decoded in decode_lzfse_streams(data, budget=file_budget, byte_budget=file_byte_budget,
+                                                            streams=lzfse_streams):
                             lzfse_payloads.append(decoded)
                     except LzfseDecodeError:
                         kinds.add("unreadable lzfse stream")
+                        lzfse_streams = []  # every raw byte of the file stays in the full scan
                 has_bplist = data[:6] == b"bplist" or any(p[:6] == b"bplist" for p in lzfse_payloads)
                 modes = (False, True) if has_bplist or is_lzfse else (False,)
 
-                def scan_stream(stream, *, generic):
+                def scan_stream(stream, *, generic, private_words=words):
                     for t in stream:
                         original_text = t
                         if not whole_short:
@@ -1094,14 +1107,25 @@ def main():
                             t = t.replace(v, "")
                         if modules:
                             t = modules.sub("", t)
-                        kinds.update(text_kinds(t, words, whole_short, dependencies, original_text, public_js=public_js,
-                                                generic=generic))
+                        kinds.update(text_kinds(t, private_words, whole_short, dependencies, original_text,
+                                                public_js=public_js, generic=generic))
 
+                stream_ranges = [(start, end) for start, end, _ in lzfse_streams]
                 for private_only in modes:
                     scan_stream(
-                        texts(member_path, data, private_only=private_only, lzfse_payloads=lzfse_payloads),
+                        texts(member_path, data, private_only=private_only, lzfse_payloads=lzfse_payloads,
+                              skip=stream_ranges),
                         generic=not private_only,
                     )
+                for start, end, decoded in lzfse_streams:
+                    # LZ literals are pieces of the decoded text: the compressed bytes can hold the part of the bundle
+                    # id that equals a private word while the whole id, which is removed before matching, is cut apart
+                    # (an LZVN stream, #19350). A value the decoded text contains is judged on that text, scanned whole
+                    # above. Every other value, and IP addresses and emails, are still looked for in the compressed
+                    # bytes: compression_tool skips extra bytes at the start of a bvx2 block's payload.
+                    absent = [w for w in words if w.encode() not in decoded and w.lower().encode() not in decoded]
+                    scan_stream((m.group(0).decode("ascii") for m in PRINTABLE.finditer(data[start:end])),
+                                generic=True, private_words=absent)
                 if whole_short:
                     # Scan gzip members in raw data AND in LZFSE-decoded payloads, with bounded gzip<->LZFSE nesting.
                     gzip_queue = [(data, 0)] + [(p, 1) for p in lzfse_payloads if GZIP_MAGIC in p]
