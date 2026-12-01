@@ -41,7 +41,12 @@ export function ExecutionStudioWorkspace({ path, onToggleSidebar }: ModulePagePr
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [jumpPoolId, setJumpPoolId] = useState<string | null>(path[0] || null);
-  const [createPreset, setCreatePreset] = useState<(Parameters<typeof emptyPoolDraft>[0] & { nonce: number }) | null>(null);
+  const [createPreset, setCreatePreset] = useState<(Parameters<typeof emptyPoolDraft>[0] & { nonce: number }) | null>(() => {
+    const create = new URLSearchParams(location.search).get("create");
+    if (create === "api") return { kind: "api", source: "gateway", nonce: Date.now() };
+    if (create === "node") return { kind: "node", nonce: Date.now() };
+    return null;
+  });
 
   const loadAll = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true);

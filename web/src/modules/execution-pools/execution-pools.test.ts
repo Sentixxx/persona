@@ -6,8 +6,10 @@ import {
   buildGatewayProbeBody,
   classifyPool,
   draftToPoolConfig,
+  eligibleProvidersForPurpose,
   emptyPoolDraft,
   formatContextWindow,
+  isPoolCompatibleWithPurpose,
   matchPoolForPurpose,
   poolToDraft,
   probeApiForEndpoints,
@@ -113,6 +115,63 @@ describe("execution-pools module", () => {
     expect(binding?.providerId).toBe("launcher.claude");
     expect(binding?.model).toBe("claude-sonnet-4-6");
     expect(matchPoolForPurpose(purpose, [pool], providers, null)).toBe("pool:claude-local");
+  });
+
+  it("enforces strict node vs pure-API pool isolation per purpose kind", () => {
+    const providers: ModelProvider[] = [
+      { id: "launcher.gw-api-messages", name: "gw-api-messages", kind: "api", api: "messages" },
+      { id: "launcher.gw-claude", name: "gw-claude", kind: "launcher", agent: "claude" },
+      { id: "launcher.claude", name: "Claude Code", kind: "launcher", agent: "claude" },
+    ];
+    const nodePool: ExecutionPoolView = {
+      id: "claude-node",
+      name: "Claude 节点池",
+      kind: "node",
+      candidates: [{ spec: { runtime: "claude", channel: "gw", model: "claude-sonnet-5" } }],
+      ready_machines: ["local"],
+      active_tasks: 0,
+      available_slots: 4,
+    };
+    const apiPool: ExecutionPoolView = {
+      id: "fast-api",
+      name: "Haiku 纯 API 池",
+      kind: "api",
+      candidates: [{ spec: { channel: "gw", model: "claude-haiku-5" } }],
+      ready_machines: [],
+      active_tasks: 0,
+      available_slots: -1,
+    };
+    const apiPurpose: ModelPurpose = {
+      id: "inbox.triage",
+      name: "收件箱分拣",
+      group: "api",
+      kind: "api",
+      override: { provider: "launcher.gw-api-messages", model: "claude-haiku-5" },
+      effective: { provider: "launcher.gw-api-messages", model: "claude-haiku-5" },
+      revision: 1,
+    };
+    const launcherPurpose: ModelPurpose = {
+      id: "assistant.supervise",
+      name: "后台督办",
+      group: "headless",
+      kind: "launcher",
+      override: { provider: "launcher.gw-claude", model: "claude-sonnet-5" },
+      effective: { provider: "launcher.gw-claude", model: "claude-sonnet-5" },
+      revision: 1,
+    };
+
+    // api purpose strictly requires pure API pools and direct-API providers
+    expect(isPoolCompatibleWithPurpose(apiPool, apiPurpose)).toBe(true);
+    expect(isPoolCompatibleWithPurpose(nodePool, apiPurpose)).toBe(false);
+    expect(resolvePoolBindingForPurpose(nodePool, apiPurpose, providers, null)).toBeNull();
+    expect(resolvePoolBindingForPurpose(apiPool, apiPurpose, providers, null)?.providerId).toBe("launcher.gw-api-messages");
+    expect(eligibleProvidersForPurpose(apiPurpose, providers).map((p) => p.id)).toEqual(["launcher.gw-api-messages"]);
+    expect(matchPoolForPurpose(apiPurpose, [nodePool, apiPool], providers, null)).toBe("pool:fast-api");
+
+    // launcher purpose strictly requires node pools and rejects pure API pools
+    expect(isPoolCompatibleWithPurpose(nodePool, launcherPurpose)).toBe(true);
+    expect(isPoolCompatibleWithPurpose(apiPool, launcherPurpose)).toBe(false);
+    expect(resolvePoolBindingForPurpose(apiPool, launcherPurpose, providers, null)).toBeNull();
   });
 
   it("merges gateway models ahead of fallback chips", () => {

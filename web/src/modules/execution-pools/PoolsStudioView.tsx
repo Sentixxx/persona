@@ -3,11 +3,18 @@ import { errorText } from "../../lib/api";
 import { isRevisionConflict, type ChannelConfig, type ExecutionCatalog } from "../../lib/execution";
 import {
   deleteExecutionPool,
+  eligibleProvidersForPurpose,
+  EXECUTION_POOL_SLOTS,
+  formatReadablePurposeBinding,
+  isPoolCompatibleWithPurpose,
+  matchPoolViewForPurpose,
+  requiredPoolKindForPurpose,
   resolveExecutionPool,
   rollbackExecutionPools,
   saveExecutionPool,
   type ExecutionPoolCatalogView,
   type ExecutionPoolResolveResult,
+  type ExecutionPoolSlotSpec,
   type ExecutionPoolView,
   type ExecutionTopologyView,
 } from "../../lib/execution-pools";
@@ -62,19 +69,6 @@ interface Props {
 }
 
 type FilterKind = "all" | PoolCategory;
-
-interface SlotSpec {
-  key: "chat" | "supervise" | "agent" | "triage";
-  label: string;
-  purposeIds: readonly string[];
-}
-
-const DEFAULT_SLOTS: readonly SlotSpec[] = [
-  { key: "chat", label: "主对话", purposeIds: ["assistant.main", "assistant"] },
-  { key: "supervise", label: "后台督办", purposeIds: ["assistant.supervise", "kb"] },
-  { key: "agent", label: "默认 Agent", purposeIds: ["agent.new"] },
-  { key: "triage", label: "收件箱与飞书分拣", purposeIds: ["inbox.triage", "agent.delegate", "lark.agent"] },
-];
 
 export function PoolsStudioView({
   poolCatalog,
@@ -340,42 +334,56 @@ export function PoolsStudioView({
     }
   };
 
-  const findPrimaryPurpose = (spec: SlotSpec): ModelPurpose | undefined => {
-    for (const id of spec.purposeIds) {
-      const found = purposes.find((p) => p.id === id);
-      if (found) return found;
-    }
-    return undefined;
+  const findTargetPurposes = (spec: ExecutionPoolSlotSpec): ModelPurpose[] => {
+    const matched = spec.purposeIds
+      .map((id) => purposes.find((p) => p.id === id))
+      .filter((p): p is ModelPurpose => Boolean(p));
+    if (!matched.length) return [];
+    return spec.syncAll ? matched : [matched[0]!];
   };
 
-  const handleSlotChange = async (spec: SlotSpec, value: string) => {
-    const primary = findPrimaryPurpose(spec);
+  const findPrimaryPurpose = (spec: ExecutionPoolSlotSpec): ModelPurpose | undefined => findTargetPurposes(spec)[0];
+
+  const handleSlotChange = async (spec: ExecutionPoolSlotSpec, value: string) => {
+    const targets = findTargetPurposes(spec);
+    const primary = targets[0];
     if (!primary) {
       toast("当前后端未暴露该用途的模型配置", "error");
       return;
     }
     setSlotBusy(spec.key);
     try {
-      let target: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
-      if (value.startsWith("pool:")) {
-        const poolId = value.slice("pool:".length);
-        const pool = pools.find((p) => p.id === poolId);
-        if (!pool) return;
-        target = resolvePoolBindingForPurpose(pool, primary, providers, execCatalog);
-        if (!target) {
-          toast(`能力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先检查提供商与网关配置`, "error");
-          return;
+      for (const purpose of targets) {
+        let target: { providerId: string; model: string; effort: string; permissionMode: string } | null = null;
+        if (value.startsWith("pool:")) {
+          const poolId = value.slice("pool:".length);
+          const pool = pools.find((p) => p.id === poolId);
+          if (!pool) return;
+          if (!isPoolCompatibleWithPurpose(pool, purpose, spec.requiredKind)) {
+            toast(`「${spec.label}」仅支持${spec.requiredKind === "api" ? "纯 API 池" : "节点池"}`, "error");
+            return;
+          }
+          target = resolvePoolBindingForPurpose(pool, purpose, providers, execCatalog);
+          if (!target) {
+            toast(`能力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先检查提供商与网关配置`, "error");
+            return;
+          }
+        } else if (value.startsWith("provider:")) {
+          const providerId = value.slice("provider:".length);
+          const eligible = eligibleProvidersForPurpose(purpose, providers, spec.requiredKind);
+          if (!eligible.some((p) => p.id === providerId)) {
+            toast(`所选提供商与「${spec.label}」不兼容`, "error");
+            return;
+          }
+          target = { providerId, model: "", effort: "", permissionMode: "" };
+        } else {
+          target = { providerId: "", model: "", effort: "", permissionMode: "" };
         }
-      } else if (value.startsWith("provider:")) {
-        const providerId = value.slice("provider:".length);
-        target = { providerId, model: "", effort: "", permissionMode: "" };
-      } else {
-        target = { providerId: "", model: "", effort: "", permissionMode: "" };
-      }
 
-      const patch = buildPurposePatch(primary, target);
-      await saveModelPurpose(primary, patch);
-      toast(`已更新「${spec.label}」默认模型绑定`, "ok");
+        const patch = buildPurposePatch(purpose, target);
+        await saveModelPurpose(purpose, patch);
+      }
+      toast(`已更新「${spec.label}」默认算力池`, "ok");
       await onReload();
     } catch (e) {
       toast(errorText(e), "error");
@@ -400,26 +408,40 @@ export function PoolsStudioView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Top Default Model Bindings Bar (aligned with screenshot) */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-hairline bg-surface/60 px-5 py-2.5">
-        {DEFAULT_SLOTS.map((slot) => {
+      {/* Top Default Model Bindings Bar (strictly enforces node vs pure-API pool kinds) */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-hairline bg-surface/60 px-5 py-2.5">
+        {EXECUTION_POOL_SLOTS.map((slot) => {
           const purpose = findPrimaryPurpose(slot);
+          const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
+          const matchedPool = matchPoolViewForPurpose(purpose, pools, providers, execCatalog);
           const currentVal = matchPoolForPurpose(purpose, pools, providers, execCatalog);
-          const currentSummary = purpose?.effective?.model || purpose?.effective?.provider || "未配置";
-          const allowedPools = pools.filter((p) => (slot.key === "supervise" || slot.key === "triage" ? true : (p.kind || "node") === "node"));
+          const currentSummary = formatReadablePurposeBinding(purpose, matchedPool, providers);
+          const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
+          const allowedProviders = eligibleProvidersForPurpose(purpose, providers, slot.requiredKind);
           return (
-            <label key={slot.key} className="flex items-center gap-2 text-[12.5px]">
+            <div key={slot.key} className="flex items-center gap-2 text-[12.5px]">
               <span className="text-ink-3">{slot.label}</span>
+              <span
+                className={cx(
+                  "rounded px-1.5 py-0.5 text-[10.5px] font-medium",
+                  needKind === "api" ? "bg-accent-tint text-accent-ink" : "bg-inset text-ink-3",
+                )}
+              >
+                {needKind === "api" ? "纯 API" : "节点池"}
+              </span>
               <select
+                aria-label={slot.label}
                 className={selectCls}
                 value={currentVal}
                 disabled={slotBusy === slot.key || !purpose}
                 onChange={(e) => void handleSlotChange(slot, e.target.value)}
-                title={`当前生效：${currentSummary}`}
+                title={`${slot.hint} · 当前生效：${currentSummary}`}
               >
-                <option value="">未指定（跟随默认）</option>
+                <option value="">
+                  {allowedPools.length === 0 && needKind === "api" ? "未指定（暂无纯 API 池）" : "未指定（跟随默认）"}
+                </option>
                 {allowedPools.length > 0 && (
-                  <optgroup label="能力池">
+                  <optgroup label={needKind === "api" ? "纯 API 池" : "节点算力池"}>
                     {allowedPools.map((p) => (
                       <option key={p.id} value={`pool:${p.id}`}>
                         {p.name || p.id}
@@ -427,9 +449,9 @@ export function PoolsStudioView({
                     ))}
                   </optgroup>
                 )}
-                {providers.length > 0 && (
-                  <optgroup label="直接绑定提供商 / 本机 CLI">
-                    {providers.map((pr) => (
+                {allowedProviders.length > 0 && (
+                  <optgroup label={needKind === "api" ? "直接绑定 API 通道" : "直接绑定提供商 / 本机 CLI"}>
+                    {allowedProviders.map((pr) => (
                       <option key={pr.id} value={`provider:${pr.id}`}>
                         {pr.name || pr.id}
                       </option>
@@ -437,7 +459,16 @@ export function PoolsStudioView({
                   </optgroup>
                 )}
               </select>
-            </label>
+              {needKind === "api" && allowedPools.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => startNewPool({ kind: "api", source: "gateway" })}
+                  className="text-[11.5px] text-accent-ink hover:underline"
+                >
+                  + 建 API 池
+                </button>
+              )}
+            </div>
           );
         })}
       </div>

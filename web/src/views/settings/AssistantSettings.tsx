@@ -3,11 +3,21 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import { t } from "../../i18n";
 import { BASE } from "../../lib/base";
 import { integrationHref, integrationScope } from "./integrations-route";
-import { SUPERVISE_PURPOSE } from "../../lib/background-supervisor";
 import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { executionCatalog, type ExecutionCatalog } from "../../lib/execution";
-import { executionPools, type ExecutionPoolCandidate, type ExecutionPoolView } from "../../lib/execution-pools";
-import type { ModelConfigurationBody, ModelProvider, ModelPurpose } from "../../lib/model-config";
+import {
+  EXECUTION_POOL_SLOTS,
+  executionPools,
+  formatReadablePurposeBinding,
+  isPoolCompatibleWithPurpose,
+  matchPoolViewForPurpose,
+  poolCandidatesOf,
+  requiredPoolKindForPurpose,
+  resolvePoolBindingForPurpose,
+  type ExecutionPoolSlotSpec,
+  type ExecutionPoolView,
+} from "../../lib/execution-pools";
+import type { ModelConfigurationBody, ModelPurpose } from "../../lib/model-config";
 import { modelPatch, saveModelPurpose } from "../../lib/model-config-execution";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
@@ -38,118 +48,7 @@ const StandingAuthorizations = lazyPage(() => import("./StandingAuthorizations")
 const OutboundMessages = lazyPage(() => import("./OutboundMessages").then((m) => m.OutboundMessages));
 const WorkspaceNaming = lazyPage(() => import("../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
 
-// ── Execution Pool Binding Helpers ────────────────────────────────────────
-
-interface PoolSlotSpec {
-  key: "chat" | "supervise" | "agent" | "triage";
-  label: string;
-  hint: string;
-  purposeIds: readonly string[];
-  allowApiPools: boolean;
-}
-
-const POOL_SLOTS: readonly PoolSlotSpec[] = [
-  { key: "chat", label: "主对话", hint: "与助理日常对话及主会话执行", purposeIds: ["assistant.main", "assistant"], allowApiPools: false },
-  { key: "supervise", label: "后台督办", hint: "自动巡检任务进度与交付验收", purposeIds: [SUPERVISE_PURPOSE, "kb"], allowApiPools: true },
-  { key: "agent", label: "默认 Agent", hint: "派发编码或研发 Agent 时的默认模型", purposeIds: ["agent.new"], allowApiPools: false },
-  { key: "triage", label: "收件箱与飞书分拣", hint: "飞书消息、收件箱分类与轻量代理", purposeIds: ["inbox.triage", "agent.delegate", "lark.agent"], allowApiPools: true },
-];
-
-function poolCandidates(pool: ExecutionPoolView): ExecutionPoolCandidate[] {
-  if (pool.candidates?.length) return pool.candidates;
-  if (pool.spec || pool.launcher) return [{ spec: pool.spec, launcher: pool.launcher }];
-  return [];
-}
-
-function isNativeChannelId(ch?: string): boolean {
-  return Boolean(ch && ch.startsWith("native."));
-}
-
-function nativeRuntimeName(ch?: string): string {
-  return ch && ch.startsWith("native.") ? ch.slice("native.".length) : "";
-}
-
-function resolvePoolTarget(
-  pool: ExecutionPoolView,
-  purpose: ModelPurpose,
-  providers: readonly ModelProvider[],
-  execCatalog: ExecutionCatalog | null,
-): { providerId: string; model: string; effort: string; permissionMode: string } | null {
-  const first = poolCandidates(pool)[0];
-  if (!first) return null;
-  const ch = first.spec?.channel || "";
-  const rt = first.spec?.runtime || nativeRuntimeName(ch) || first.launcher || "";
-  const model = first.spec?.model || "";
-  const effort = first.spec?.effort || "";
-  const permissionMode = first.permission_mode || "";
-
-  if (isNativeChannelId(ch) || (!ch && rt)) {
-    const launcherId = `launcher.${rt || "claude"}`;
-    const matched = providers.find((p) => p.id === launcherId) ?? providers.find((p) => p.agent === rt);
-    if (matched) return { providerId: matched.id, model, effort, permissionMode };
-  }
-  if (ch) {
-    const alias = execCatalog?.aliases?.find(
-      (a) => a.spec.channel === ch && (!rt || !a.spec.runtime || a.spec.runtime === rt),
-    );
-    if (alias) {
-      const byAlias = providers.find(
-        (p) => p.id === `launcher.${alias.launcher}` || p.id === alias.launcher || p.name === alias.launcher,
-      );
-      if (byAlias) return { providerId: byAlias.id, model, effort, permissionMode };
-    }
-    const wantKind = purpose.kind === "api" ? "api" : "launcher";
-    const byName =
-      providers.find((p) => p.kind === wantKind && (p.id === ch || p.id.endsWith(`.${ch}`) || p.id.includes(ch) || p.name === ch)) ??
-      providers.find((p) => p.id === ch || p.id.endsWith(`.${ch}`) || p.name === ch);
-    if (byName) return { providerId: byName.id, model, effort, permissionMode };
-  }
-  if (first.launcher) {
-    const byLauncher = providers.find((p) => p.id === `launcher.${first.launcher}` || p.id === first.launcher);
-    if (byLauncher) return { providerId: byLauncher.id, model, effort, permissionMode };
-  }
-  return null;
-}
-
-function matchPoolForPurpose(
-  purpose: ModelPurpose | undefined,
-  pools: readonly ExecutionPoolView[],
-  providers: readonly ModelProvider[],
-  execCatalog: ExecutionCatalog | null,
-): ExecutionPoolView | null {
-  if (!purpose) return null;
-  const effProvider = purpose.override?.provider || purpose.effective?.provider || "";
-  const effModel = purpose.override?.model || purpose.effective?.model || "";
-  if (!effProvider && !effModel) return null;
-  for (const pool of pools) {
-    const target = resolvePoolTarget(pool, purpose, providers, execCatalog);
-    if (!target) continue;
-    if (target.providerId === effProvider && (!target.model || !effModel || target.model === effModel)) {
-      return pool;
-    }
-  }
-  return null;
-}
-
-function formatReadableBinding(
-  purpose: ModelPurpose | undefined,
-  matchedPool: ExecutionPoolView | null,
-  providers: readonly ModelProvider[],
-): string {
-  if (!purpose) return "未绑定（跟随默认）";
-  const model = purpose.override?.model || purpose.effective?.model || "";
-  if (matchedPool) {
-    const poolModel = model || poolCandidates(matchedPool)[0]?.spec?.model || "";
-    return [matchedPool.name || matchedPool.id, poolModel].filter(Boolean).join(" · ");
-  }
-  const rawProvider = purpose.override?.provider || purpose.effective?.provider || "";
-  if (!rawProvider || rawProvider.startsWith("legacy.")) {
-    return model || "跟随默认";
-  }
-  const providerObj = providers.find((p) => p.id === rawProvider);
-  const label = providerObj?.name || rawProvider.replace(/^launcher\./, "");
-  return [label, model].filter(Boolean).join(" · ");
-}
+// ── Execution Pool Bindings (strict node vs pure-API kind enforcement) ────
 
 function AssistantModelPoolBindings({ manager }: { manager?: string }) {
   const [config, setConfig] = useState<ModelConfigurationBody | null>(null);
@@ -180,43 +79,54 @@ function AssistantModelPoolBindings({ manager }: { manager?: string }) {
   const providers = config?.providers ?? [];
   const purposes = config?.purposes ?? [];
 
-  const findPrimaryPurpose = (slot: PoolSlotSpec) =>
-    slot.purposeIds.map((id) => purposes.find((p) => p.id === id)).find(Boolean);
+  const findTargetPurposes = (slot: ExecutionPoolSlotSpec): ModelPurpose[] => {
+    const matched = slot.purposeIds
+      .map((id) => purposes.find((p) => p.id === id))
+      .filter((p): p is ModelPurpose => Boolean(p));
+    if (!matched.length) return [];
+    return slot.syncAll ? matched : [matched[0]!];
+  };
 
-  const handleBind = async (slot: PoolSlotSpec, value: string) => {
-    const primary = findPrimaryPurpose(slot);
-    if (!primary) {
+  const handleBind = async (slot: ExecutionPoolSlotSpec, value: string) => {
+    const targets = findTargetPurposes(slot);
+    if (!targets.length) {
       toast("当前后端未暴露该用途的模型配置", "error");
       return;
     }
     setSavingKey(slot.key);
     try {
-      let target: { providerId: string; model: string; effort: string; permissionMode: string } = {
-        providerId: "",
-        model: "",
-        effort: "",
-        permissionMode: "",
-      };
-      if (value.startsWith("pool:")) {
-        const poolId = value.slice("pool:".length);
-        const pool = pools.find((p) => p.id === poolId);
-        if (!pool) return;
-        const resolved = resolvePoolTarget(pool, primary, providers, execCatalog);
-        if (!resolved) {
-          toast(`算力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先在供应商页检查配置`, "error");
-          return;
+      for (const purpose of targets) {
+        let target: { providerId: string; model: string; effort: string; permissionMode: string } = {
+          providerId: "",
+          model: "",
+          effort: "",
+          permissionMode: "",
+        };
+        if (value.startsWith("pool:")) {
+          const poolId = value.slice("pool:".length);
+          const pool = pools.find((p) => p.id === poolId);
+          if (!pool) return;
+          if (!isPoolCompatibleWithPurpose(pool, purpose, slot.requiredKind)) {
+            toast(`「${slot.label}」仅支持${slot.requiredKind === "api" ? "纯 API 池" : "节点池"}`, "error");
+            return;
+          }
+          const resolved = resolvePoolBindingForPurpose(pool, purpose, providers, execCatalog);
+          if (!resolved) {
+            toast(`算力池「${pool.name || pool.id}」尚未匹配到可用的后端提供商，请先在供应商页检查配置`, "error");
+            return;
+          }
+          target = resolved;
         }
-        target = resolved;
+        const patch = modelPatch(purpose, {
+          provider: target.providerId,
+          model: target.model,
+          effort: target.effort,
+          permission_mode: target.permissionMode,
+          runtime: purpose.override?.runtime || purpose.effective?.runtime || "",
+          config_dir: purpose.override?.config_dir || purpose.effective?.config_dir,
+        });
+        await saveModelPurpose(purpose, patch, manager);
       }
-      const patch = modelPatch(primary, {
-        provider: target.providerId,
-        model: target.model,
-        effort: target.effort,
-        permission_mode: target.permissionMode,
-        runtime: primary.override?.runtime || primary.effective?.runtime || "",
-        config_dir: primary.override?.config_dir || primary.effective?.config_dir,
-      });
-      await saveModelPurpose(primary, patch, manager);
       toast(`已更新「${slot.label}」算力池`, "ok");
       await loadAll();
     } catch (e) {
@@ -230,7 +140,7 @@ function AssistantModelPoolBindings({ manager }: { manager?: string }) {
     <Group
       anchor="assistant-model-pools"
       title="模型与算力池"
-      footer="在此直接为助理各角色绑定算力池；新增能力池或配置 API 网关可前往「算力池」与「供应商」。"
+      footer="有状态会话（主对话、督办、Agent）限定绑定节点算力池；无状态分拣与翻译限定绑定纯 API 池。"
       right={
         <div className="flex items-center gap-1">
           <Button tone="quiet" size="sm" onClick={() => navigate("/pools")}>管理算力池</Button>
@@ -241,37 +151,56 @@ function AssistantModelPoolBindings({ manager }: { manager?: string }) {
       {loading ? (
         <div className="px-4 py-4"><Loading /></div>
       ) : (
-        POOL_SLOTS.map((slot) => {
-          const purpose = findPrimaryPurpose(slot);
-          const matchedPool = matchPoolForPurpose(purpose, pools, providers, execCatalog);
-          const allowedPools = pools.filter((p) => (slot.allowApiPools ? true : (p.kind || "node") === "node"));
+        EXECUTION_POOL_SLOTS.map((slot) => {
+          const purpose = findTargetPurposes(slot)[0];
+          const needKind = purpose ? requiredPoolKindForPurpose(purpose) : slot.requiredKind;
+          const matchedPool = matchPoolViewForPurpose(purpose, pools, providers, execCatalog);
+          const allowedPools = pools.filter((p) => isPoolCompatibleWithPurpose(p, purpose, slot.requiredKind));
           const currentValue = matchedPool ? `pool:${matchedPool.id}` : "";
-          const summary = formatReadableBinding(purpose, matchedPool, providers);
+          const summary = formatReadablePurposeBinding(purpose, matchedPool, providers);
           return (
             <Row
               key={slot.key}
-              label={slot.label}
+              label={
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{slot.label}</span>
+                  <Pill tone={needKind === "api" ? "accent" : undefined}>
+                    {needKind === "api" ? "仅限纯 API 池" : "节点池"}
+                  </Pill>
+                </span>
+              }
               hint={`${slot.hint} · 当前：${summary}`}
               wrapHint
               stackOnNarrow
             >
-              <select
-                aria-label={slot.label}
-                value={currentValue}
-                disabled={savingKey === slot.key || !purpose}
-                onChange={(e) => void handleBind(slot, e.target.value)}
-                className="w-full min-w-0 max-w-[240px] rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
-              >
-                <option value="">{matchedPool ? "重置为跟随默认" : `跟随默认（${summary}）`}</option>
-                {allowedPools.map((p) => {
-                  const specModel = poolCandidates(p)[0]?.spec?.model;
-                  return (
-                    <option key={p.id} value={`pool:${p.id}`}>
-                      {p.name || p.id}{specModel ? ` · ${specModel}` : ""}
-                    </option>
-                  );
-                })}
-              </select>
+              {needKind === "api" && allowedPools.length === 0 ? (
+                <Button
+                  size="sm"
+                  tone="secondary"
+                  icon="plus"
+                  onClick={() => navigate("/pools?create=api")}
+                >
+                  新建纯 API 池
+                </Button>
+              ) : (
+                <select
+                  aria-label={slot.label}
+                  value={currentValue}
+                  disabled={savingKey === slot.key || !purpose}
+                  onChange={(e) => void handleBind(slot, e.target.value)}
+                  className="w-full min-w-0 max-w-[240px] rounded-control bg-field px-3 py-2 text-[13px] text-ink shadow-inset-field sm:w-auto [@media(pointer:coarse)]:min-h-11"
+                >
+                  <option value="">{matchedPool ? "重置为跟随默认" : `跟随默认（${summary}）`}</option>
+                  {allowedPools.map((p) => {
+                    const specModel = poolCandidatesOf(p)[0]?.spec?.model;
+                    return (
+                      <option key={p.id} value={`pool:${p.id}`}>
+                        {p.name || p.id}{specModel ? ` · ${specModel}` : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+              )}
             </Row>
           );
         })

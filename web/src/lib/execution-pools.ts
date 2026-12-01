@@ -2,7 +2,8 @@
 // reads and saves the pools the owner saved with optimistic revision checking, manages pure topology zones,
 // resolves pool targets (including per-machine directory translation), and reads/writes peer entity links.
 import { api, enc } from "./api";
-import type { CombinationLevel, CombinationVerdict, ExecutionSpec } from "./execution";
+import type { CombinationLevel, CombinationVerdict, ExecutionCatalog, ExecutionSpec } from "./execution";
+import type { ModelProvider, ModelPurpose } from "./model-config";
 
 export type ExecutionPoolKind = "node" | "api";
 export type ExecutionPoolMemberMode = "auto_matching" | "explicit";
@@ -236,3 +237,212 @@ export const saveEntityLink = (l: EntityLink) =>
 
 export const deleteEntityLink = (id: string) =>
   api<{ ok: boolean; revision: number }>(`/entities/links/${enc(id)}`, { method: "DELETE" });
+
+// ── Purpose ↔ Pool Kind Compatibility & Binding Helpers ──────────────────
+
+export interface ExecutionPoolSlotSpec {
+  key: "chat" | "supervise" | "agent" | "triage" | "translate";
+  label: string;
+  hint: string;
+  purposeIds: readonly string[];
+  requiredKind: ExecutionPoolKind;
+  /** When true, saving this slot updates every existing compatible purpose in `purposeIds`. */
+  syncAll?: boolean;
+}
+
+export const EXECUTION_POOL_SLOTS: readonly ExecutionPoolSlotSpec[] = [
+  { key: "chat", label: "主对话", hint: "与助理日常对话及主会话执行", purposeIds: ["assistant.main", "assistant"], requiredKind: "node" },
+  { key: "supervise", label: "后台督办", hint: "后台巡检任务进度与交付验收", purposeIds: ["assistant.supervise"], requiredKind: "node" },
+  { key: "agent", label: "默认 Agent", hint: "派发编码或研发 Agent 时的默认执行池", purposeIds: ["agent.new"], requiredKind: "node" },
+  { key: "triage", label: "分拣与委托", hint: "收件箱分类、会话分拣与轻决策（无状态）", purposeIds: ["inbox.triage", "agent.delegate"], requiredKind: "api", syncAll: true },
+  { key: "translate", label: "翻译", hint: "消息与内容翻译（无状态）", purposeIds: ["translate"], requiredKind: "api" },
+];
+
+export interface SlotBindingTarget {
+  providerId: string;
+  model: string;
+  effort: string;
+  permissionMode: string;
+}
+
+export function poolCandidatesOf(pool: Pick<ExecutionPoolConfig, "candidates" | "spec" | "launcher">): ExecutionPoolCandidate[] {
+  if (pool.candidates?.length) return pool.candidates;
+  if (pool.spec || pool.launcher) return [{ spec: pool.spec, launcher: pool.launcher }];
+  return [];
+}
+
+/** Returns the pool kind required by a model-config purpose: `api` purposes strictly require pure API pools. */
+export function requiredPoolKindForPurpose(purpose?: Pick<ModelPurpose, "kind">): ExecutionPoolKind {
+  return purpose?.kind === "api" ? "api" : "node";
+}
+
+/** Enforces strict pool-kind compatibility: `api` purposes only accept `api` pools; `launcher` purposes only accept `node` pools. */
+export function isPoolCompatibleWithPurpose(
+  pool: Pick<ExecutionPoolConfig, "kind">,
+  purpose?: Pick<ModelPurpose, "kind">,
+  fallbackKind: ExecutionPoolKind = "node",
+): boolean {
+  const poolKind: ExecutionPoolKind = pool.kind === "api" ? "api" : "node";
+  const needed: ExecutionPoolKind = purpose ? requiredPoolKindForPurpose(purpose) : fallbackKind;
+  return poolKind === needed;
+}
+
+/** Filters model-config providers eligible for a purpose, enforcing pure-API isolation for `api` purposes. */
+export function eligibleProvidersForPurpose(
+  purpose: ModelPurpose | undefined,
+  providers: readonly ModelProvider[],
+  fallbackKind: ExecutionPoolKind = "node",
+): ModelProvider[] {
+  const needed = purpose ? requiredPoolKindForPurpose(purpose) : fallbackKind;
+  let list = purpose?.provider_ids?.length
+    ? providers.filter((p) => purpose.provider_ids!.includes(p.id))
+    : [...providers];
+  if (needed === "api") {
+    list = list.filter((p) => p.kind === "api");
+  }
+  return list;
+}
+
+function isNativeChannelId(ch?: string): boolean {
+  return Boolean(ch && (ch.startsWith("native:") || ch.startsWith("native.")));
+}
+
+function nativeRuntimeName(ch?: string): string {
+  if (!ch) return "";
+  if (ch.startsWith("native:")) return ch.slice("native:".length);
+  if (ch.startsWith("native.")) return ch.slice("native.".length);
+  return "";
+}
+
+/** Resolves an ExecutionPool into a concrete model-config binding target for a given purpose.
+ *  Returns null if the pool's kind is incompatible with the purpose (e.g. node pool on an api purpose). */
+export function resolvePoolBindingForPurpose(
+  pool: ExecutionPoolConfig,
+  purpose: ModelPurpose,
+  providers: readonly ModelProvider[],
+  execCatalog: ExecutionCatalog | null,
+): SlotBindingTarget | null {
+  if (!isPoolCompatibleWithPurpose(pool, purpose)) return null;
+  const first = poolCandidatesOf(pool)[0];
+  if (!first) return null;
+
+  const eligible = eligibleProvidersForPurpose(purpose, providers);
+  const ch = first.spec?.channel || "";
+  const rt = first.spec?.runtime || nativeRuntimeName(ch) || first.launcher || "";
+  const model = first.spec?.model || "";
+  const effort = first.spec?.effort || "";
+  const permissionMode = first.permission_mode || "";
+
+  // Pure API pool -> strictly match an eligible direct-API provider (never a CLI launcher).
+  if (pool.kind === "api" || purpose.kind === "api") {
+    const apiProviders = eligible.filter((p) => p.kind === "api");
+    if (ch) {
+      const exactPrefix = `launcher.${ch}-api-`;
+      const byExact =
+        apiProviders.find((p) => p.id === `${exactPrefix}messages`) ??
+        apiProviders.find((p) => p.id === `${exactPrefix}responses`) ??
+        apiProviders.find((p) => p.id === `${exactPrefix}chat`) ??
+        apiProviders.find((p) => p.id.startsWith(exactPrefix));
+      if (byExact) return { providerId: byExact.id, model, effort, permissionMode };
+      const byChannel =
+        apiProviders.find((p) => p.id === ch || p.id.endsWith(`.${ch}`) || p.name === ch) ??
+        apiProviders.find((p) => p.id.includes(ch) || p.name.includes(ch));
+      if (byChannel) return { providerId: byChannel.id, model, effort, permissionMode };
+    }
+    if (first.launcher) {
+      const byLauncher = apiProviders.find((p) => p.id === `launcher.${first.launcher}` || p.id === first.launcher || p.name === first.launcher);
+      if (byLauncher) return { providerId: byLauncher.id, model, effort, permissionMode };
+    }
+    return null;
+  }
+
+  // Node pool -> native local CLI channel, managed channel alias, or explicit launcher.
+  if (isNativeChannelId(ch) || (!ch && rt)) {
+    const launcherId = `launcher.${rt || "claude"}`;
+    const matched = eligible.find((p) => p.id === launcherId) ?? eligible.find((p) => p.agent === rt);
+    if (matched) return { providerId: matched.id, model, effort, permissionMode };
+  }
+
+  if (ch) {
+    const alias = execCatalog?.aliases?.find(
+      (a) => a.spec.channel === ch && (!rt || !a.spec.runtime || a.spec.runtime === rt),
+    );
+    if (alias) {
+      const byAlias = eligible.find(
+        (p) => p.id === `launcher.${alias.launcher}` || p.id === alias.launcher || p.name === alias.launcher,
+      );
+      if (byAlias) return { providerId: byAlias.id, model, effort, permissionMode };
+    }
+    const byName =
+      eligible.find((p) => p.id === ch || p.id.endsWith(`.${ch}`) || p.name === ch) ??
+      eligible.find((p) => p.id.includes(ch));
+    if (byName) return { providerId: byName.id, model, effort, permissionMode };
+  }
+
+  if (first.launcher) {
+    const byLauncher = eligible.find((p) => p.id === `launcher.${first.launcher}` || p.id === first.launcher);
+    if (byLauncher) return { providerId: byLauncher.id, model, effort, permissionMode };
+  }
+
+  return null;
+}
+
+/** Finds the compatible ExecutionPoolView currently matching a ModelPurpose's effective binding. */
+export function matchPoolViewForPurpose(
+  purpose: ModelPurpose | undefined,
+  pools: readonly ExecutionPoolView[],
+  providers: readonly ModelProvider[],
+  execCatalog: ExecutionCatalog | null,
+): ExecutionPoolView | null {
+  if (!purpose) return null;
+  const effProvider = purpose.override?.provider || purpose.effective?.provider || "";
+  const effModel = purpose.override?.model || purpose.effective?.model || "";
+  if (!effProvider && !effModel) return null;
+
+  for (const pool of pools) {
+    if (!isPoolCompatibleWithPurpose(pool, purpose)) continue;
+    const target = resolvePoolBindingForPurpose(pool, purpose, providers, execCatalog);
+    if (!target) continue;
+    if (target.providerId === effProvider && (!target.model || !effModel || target.model === effModel)) {
+      return pool;
+    }
+  }
+  return null;
+}
+
+/** Returns `pool:<id>`, `provider:<id>` (only if eligible), or `""` for a ModelPurpose. */
+export function matchPoolForPurpose(
+  purpose: ModelPurpose | undefined,
+  pools: readonly ExecutionPoolView[],
+  providers: readonly ModelProvider[],
+  execCatalog: ExecutionCatalog | null,
+): string {
+  if (!purpose) return "";
+  const pool = matchPoolViewForPurpose(purpose, pools, providers, execCatalog);
+  if (pool) return `pool:${pool.id}`;
+  const effProvider = purpose.override?.provider || purpose.effective?.provider || "";
+  if (!effProvider || effProvider.startsWith("legacy.")) return "";
+  const eligible = eligibleProvidersForPurpose(purpose, providers);
+  return eligible.some((p) => p.id === effProvider) ? `provider:${effProvider}` : "";
+}
+
+/** Formats a human-readable summary of a purpose's active binding without exposing raw `launcher.` / `legacy.` IDs. */
+export function formatReadablePurposeBinding(
+  purpose: ModelPurpose | undefined,
+  matchedPool: ExecutionPoolView | null,
+  providers: readonly ModelProvider[],
+): string {
+  if (!purpose) return "未绑定（跟随默认）";
+  const model = purpose.override?.model || purpose.effective?.model || "";
+  if (matchedPool) {
+    const poolModel = model || poolCandidatesOf(matchedPool)[0]?.spec?.model || "";
+    return [matchedPool.name || matchedPool.id, poolModel].filter(Boolean).join(" · ");
+  }
+  const rawProvider = purpose.override?.provider || purpose.effective?.provider || "";
+  if (!rawProvider || rawProvider.startsWith("legacy.")) {
+    return model || "未绑定（跟随默认）";
+  }
+  const providerObj = providers.find((p) => p.id === rawProvider);
+  const label = providerObj?.name || rawProvider.replace(/^launcher\./, "");
+  return [label, model].filter(Boolean).join(" · ");
+}
