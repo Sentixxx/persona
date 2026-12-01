@@ -1,6 +1,6 @@
 {
   "name": "todo_external_run",
-  "description": "Link, update or unlink a generic external workflow run on a to-do. Use this only when work for the to-do is running in another workflow system and its progress should appear to supervision. `source` is a stable lowercase adapter-owned slug; `run_id` is the runner's opaque id; `updated_at` is the runner's RFC 3339 state time. `running` and `waiting` count as working. `done` asks the supervisor to review the result; `failed` and `cancelled` ask it to follow up. A terminal run is final, so a later attempt uses a new run_id. Repeating the same update is idempotent. `unlink` removes only the binding and never deletes the to-do. Requires todos_v2=true.",
+  "description": "Track a to-do's work in another workflow system (todos_v2). Running or waiting counts as working. Done requests supervisor review. Failed or cancelled requests follow-up. Repeating an update is safe. Use a fresh run_id after a terminal status. Unlink keeps the to-do.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -19,15 +19,15 @@
           "update",
           "unlink"
         ],
-        "description": "link a new run, update the linked run, or unlink it."
+        "description": "Link a new run, update it or remove its binding."
       },
       "source": {
         "type": "string",
-        "description": "Stable lowercase run source; required for link and update."
+        "description": "Stable lowercase adapter slug. Required for link and update."
       },
       "run_id": {
         "type": "string",
-        "description": "The runner's opaque run id; required for link and update."
+        "description": "Opaque runner ID. Required for link and update."
       },
       "status": {
         "type": "string",
@@ -38,19 +38,19 @@
           "failed",
           "cancelled"
         ],
-        "description": "The run's observed state; required for link and update."
+        "description": "Required for link and update."
       },
       "summary": {
         "type": "string",
-        "description": "Optional one-line context from the runner."
+        "description": "One-line runner context."
       },
       "url": {
         "type": "string",
-        "description": "Optional HTTP(S) link to inspect the run."
+        "description": "HTTP(S) run link."
       },
       "updated_at": {
         "type": "string",
-        "description": "RFC 3339 time of this observed state; required for link and update."
+        "description": "Runner state time (RFC 3339). Required for link and update."
       }
     },
     "additionalProperties": false

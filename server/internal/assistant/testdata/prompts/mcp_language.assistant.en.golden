@@ -4744,6 +4744,168 @@
     "defer_loading": true
   },
   {
+    "name": "todo_split",
+    "description": "Split an open to-do atomically (todos_v2). Children inherit direction_id and project and record split_from. Use only for an explicit split.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "children"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Open source to-do ID."
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Short child title."
+              },
+              "notes": {
+                "type": "string",
+                "description": "Optional details."
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "normal",
+                  "low"
+                ],
+                "description": "normal when omitted."
+              },
+              "after_indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "description": "Zero-based indices of prerequisite children in this batch. No cycles."
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "IDs of existing prerequisite siblings."
+              },
+              "move_blocker_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Move these active blockers from the source."
+              },
+              "copy_repo_links": {
+                "type": "boolean",
+                "description": "Copy source repository links as references."
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "todo_merge",
+    "description": "Explicitly merge two open to-dos atomically (todos_v2). The target gains repository, PR and issue links, active blockers and decisions. Children move without cycles and prerequisites follow the target. The source closes with merged_into.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "target_id",
+        "source_id"
+      ],
+      "properties": {
+        "target_id": {
+          "type": "string",
+          "description": "Surviving to-do ID."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "To-do ID to merge and close."
+        },
+        "force_with_active_agent": {
+          "type": "boolean",
+          "description": "Set true to merge a source with an active Agent."
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "todo_external_run",
+    "description": "Track a to-do's work in another workflow system (todos_v2). Running or waiting counts as working. Done requests supervisor review. Failed or cancelled requests follow-up. Repeating an update is safe. Use a fresh run_id after a terminal status. Unlink keeps the to-do.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "To-do id from todo_list."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "link",
+            "update",
+            "unlink"
+          ],
+          "description": "Link a new run, update it or remove its binding."
+        },
+        "source": {
+          "type": "string",
+          "description": "Stable lowercase adapter slug. Required for link and update."
+        },
+        "run_id": {
+          "type": "string",
+          "description": "Opaque runner ID. Required for link and update."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "waiting",
+            "done",
+            "failed",
+            "cancelled"
+          ],
+          "description": "Required for link and update."
+        },
+        "summary": {
+          "type": "string",
+          "description": "One-line runner context."
+        },
+        "url": {
+          "type": "string",
+          "description": "HTTP(S) run link."
+        },
+        "updated_at": {
+          "type": "string",
+          "description": "Runner state time (RFC 3339). Required for link and update."
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
     "name": "file_transfer",
     "description": "Copy a file or a folder between this computer and another of the user's computers through Persona, in one call. Use it whenever a file you need is on another of the user's computers, or a file you made is needed on one: do not use ssh, scp, rsync or a chat upload for that, since the computers often cannot reach each other directly. Not for this computer itself: use your own file tools there. `send` copies `path` on this computer to `machine`; `fetch` copies `path` on `machine` to this computer; `list` shows the computers you can use and whether they are online, and copies nothing. Paths are absolute or start with `~/` (the home of the computer they are on). Without `dest` the copy lands in the receiving computer's receive folder under its own name, numbered when the name is taken. With `dest`, an existing folder takes it under its own name and any other path becomes its new name, with missing folders made on the way. Only the receiving computer's home is writable, and an existing name is refused unless `overwrite` is true (a folder is then merged, its files of the same name replaced). A folder is packed, sent and unpacked; links inside it are not carried. Credentials are never sent: SSH and other private keys, Persona's own credential files, sign-in files, `.env` files and the like are refused by name, and left out of a folder (the answer counts them). At most 2 GB, a folder at most 20,000 files. Both computers must be online. The call returns once the copy is complete and its SHA-256 is checked on the receiving computer, with where it is.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {

@@ -212,10 +212,11 @@ func TestSnapshotReopenedAcceptedLiveDoesNotAwaitReview(t *testing.T) {
 	}
 }
 
-// Seen files only an ordinary finished turn. Pending review, supervision and the otherwise identical unseen turn stay
-// awaiting review through the real snapshot projection (#5707, #5732).
+// In the legacy snapshot, Seen files only an ordinary finished turn. Pending review, supervision and the
+// otherwise identical unseen turn stay awaiting review (#5707, #5732).
 func TestSnapshotOrdinarySeenFinishedTurnIsDone(t *testing.T) {
 	s, f := newQuietService(t)
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
 	makeTask := func(title, sid string) Todo {
 		t.Helper()

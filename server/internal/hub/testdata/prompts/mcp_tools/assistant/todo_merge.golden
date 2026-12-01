@@ -1,6 +1,6 @@
 {
   "name": "todo_merge",
-  "description": "Atomically merge an open source to-do into an open target to-do under todos_v2: transfers repository/PR/issue links, active blockers, and decisions, reparents children without cycles, retargets downstream prerequisites, and closes the source with a merged_into reference to the target. Refuses when source has an active agent unless force_with_active_agent=true. Explicit topology primitive only; requires todos_v2=true.",
+  "description": "Explicitly merge two open to-dos atomically (todos_v2). The target gains repository, PR and issue links, active blockers and decisions. Children move without cycles and prerequisites follow the target. The source closes with merged_into.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -10,15 +10,15 @@
     "properties": {
       "target_id": {
         "type": "string",
-        "description": "Open surviving target to-do id."
+        "description": "Surviving to-do ID."
       },
       "source_id": {
         "type": "string",
-        "description": "Open source to-do id to merge into target and close."
+        "description": "To-do ID to merge and close."
       },
       "force_with_active_agent": {
         "type": "boolean",
-        "description": "Allow merging when source has an active agent (default false)."
+        "description": "Set true to merge a source with an active Agent."
       }
     },
     "additionalProperties": false

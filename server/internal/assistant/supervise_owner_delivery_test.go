@@ -128,7 +128,7 @@ func ownerDeliveryFinish(at time.Time, visibility string) []proto.Item {
 	}
 }
 
-func assertOwnerResultClosed(t *testing.T, s *Service, id string) {
+func assertOwnerResultClosed(t *testing.T, s *Service, id, phase string) {
 	t.Helper()
 	cur := todoNow(s, id)
 	review := triageLatestReview(cur.Supervision)
@@ -139,8 +139,9 @@ func assertOwnerResultClosed(t *testing.T, s *Service, id string) {
 		t.Fatalf("a finished investigation is still in Needs you: %+v", a)
 	}
 	projection, err := s.todoViewsOf(t.Context(), map[string]bool{id: true}, time.Now())
-	if err != nil || projection.byID()[id].Phase != assistantwire.TodoPhaseDone || projection.counts().NeedsYou != 0 {
-		t.Fatalf("expected a finished investigation in the to-do projection: %+v, %v", projection.byID()[id], err)
+	view := projection.byID()[id]
+	if needsYou := projection.counts().NeedsYou; err != nil || view.Phase != phase || needsYou != 0 {
+		t.Fatalf("expected a finished investigation in phase %s and no attention count: view=%+v, count=%d, err=%v", phase, view, needsYou, err)
 	}
 }
 
@@ -209,7 +210,7 @@ func TestOwnerResultRequiresCurrentVisibleReply(t *testing.T) {
 				if err != nil {
 					t.Fatalf("visible reply should settle the task: %v", err)
 				}
-				assertOwnerResultClosed(t, s, todo.ID)
+				assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
 			} else {
 				assertOwnerResultRefused(t, s, todo.ID, err)
 			}
@@ -250,7 +251,7 @@ func TestOwnerResultDoesNotCrossInvestigationsInOneConversation(t *testing.T) {
 	if _, err := s.runTool(ctx, "server", first.Origin, "task_review", reviewRaw(t, first.ID, map[string]any{"verdict": reviewAccepted})); err != nil {
 		t.Fatalf("the reply should settle the task named by the wake: %v", err)
 	}
-	assertOwnerResultClosed(t, s, first.ID)
+	assertOwnerResultClosed(t, s, first.ID, assistantwire.TodoPhaseDone)
 }
 
 func TestOwnerResultIgnoresUnrelatedReplyAfterInvestigation(t *testing.T) {
@@ -333,7 +334,7 @@ func TestOwnerResultDeliveryDuringSupervision(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertOwnerResultClosed(t, s, todo.ID)
+			assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
 			assertOwnerResultNotice(t, s, todo, at)
 			if _, err := s.toolSupervisionFinish(ctx, self, silentOwnerResultFinish); err == nil {
 				t.Fatal("a promoted turn accepted a silent finish")
@@ -402,7 +403,8 @@ func TestOwnerResultDeliveryPersistsWithReview(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	assertOwnerResultClosed(t, s, todo.ID)
+	// The V2 projection shows the unseen delivery. It requires no Pass or attention count.
+	assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseNeedsYou)
 	assertOwnerResultNotice(t, s, todo, at)
 	if row, err := database.GetTodo(t.Context(), todo.ID); err != nil || row.DoneAt == nil || row.DoneBy != db.DoneByReview {
 		t.Fatalf("review closure was not persisted: %+v, %v", row, err)

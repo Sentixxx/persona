@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -75,7 +76,7 @@ func TestOwnerResultBareAcceptAfterCompactionTail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("compact-only tail must not block the proven result: %v", err)
 		}
-		assertOwnerResultClosed(t, s, todo.ID)
+		assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
 		assertOwnerResultNotice(t, s, todo, at)
 	})
 
@@ -96,7 +97,7 @@ func TestOwnerResultBareAcceptAfterCompactionTail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a substantive reason must prove the delivered result: %v", err)
 		}
-		assertOwnerResultClosed(t, s, todo.ID)
+		assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
 		assertOwnerResultNotice(t, s, todo, at)
 	})
 
@@ -119,7 +120,7 @@ func TestOwnerResultBareAcceptAfterCompactionTail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the visible reply must settle the compact-poisoned task: %v", err)
 		}
-		assertOwnerResultClosed(t, s, todo.ID)
+		assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
 	})
 
 	t.Run("empty result still refused", func(t *testing.T) {

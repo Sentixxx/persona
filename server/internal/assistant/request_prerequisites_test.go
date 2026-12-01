@@ -155,6 +155,7 @@ func TestRequestPrerequisitesMissingCancelledAndLegacy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			env := newTodoEnv(t, nil)
+			setTodosV2Enabled(t, env.s, false)
 			root := requestTestSetup(t, env)
 			if strict {
 				env.must(http.MethodPatch, "/api/v1/todos/"+root.ID, `{"require_accepted_after":true}`)
