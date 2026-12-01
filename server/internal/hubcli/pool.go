@@ -27,7 +27,13 @@ const PoolUsage = `  personad pool list [--kind node|api] [--json]
   personad pool show <id> [--json]
                            inspect one pool's ordered candidates, fallback models, and readiness
   personad pool resolve <id> [--model <m>] [--effort <e>] [--project <p>] [--machine <m>] [--json]
-                           test-resolve which machine, engine, and candidate model a pool dispatches to`
+                           test-resolve which machine, engine, and candidate model a pool dispatches to
+  personad pool save <id> --file <path|-> [--revision <n>] [--json]
+                           create or update a pool from a JSON file or stdin
+  personad pool delete <id> [--revision <n>]
+                           delete a saved execution pool
+  personad pool rollback [--revision <n>]
+                           rollback execution pools to a prior revision`
 
 const (
 	poolTokenEnv     = "PERSONA_TOKEN"
@@ -53,7 +59,9 @@ func Pool(ctx context.Context, args []string, stdout io.Writer) error {
 	tokenFile := flags.String("token-file", "", "")
 	asJSON := flags.Bool("json", false, "")
 
-	var kindFilter, modelOverride, effortOverride, projectFlag, machineFlag string
+	var kindFilter, modelOverride, effortOverride, projectFlag, machineFlag, fileFlag string
+	var revisionFlag int64
+	hasRevision := false
 	switch sub {
 	case "list":
 		flags.StringVar(&kindFilter, "kind", "", "")
@@ -64,6 +72,11 @@ func Pool(ctx context.Context, args []string, stdout io.Writer) error {
 		flags.StringVar(&effortOverride, "effort", "", "")
 		flags.StringVar(&projectFlag, "project", "", "")
 		flags.StringVar(&machineFlag, "machine", "", "")
+	case "save":
+		flags.StringVar(&fileFlag, "file", "", "")
+		flags.Int64Var(&revisionFlag, "revision", -1, "")
+	case "delete", "rollback":
+		flags.Int64Var(&revisionFlag, "revision", -1, "")
 	default:
 		return clitext.UsageError(usage)
 	}
@@ -74,13 +87,17 @@ func Pool(ctx context.Context, args []string, stdout io.Writer) error {
 	} else if err != nil {
 		return clitext.UsageError(usage)
 	}
+	hasRevision = revisionFlag >= 0
 
 	pos := flags.Args()
-	if sub == "list" && len(pos) != 0 {
+	if (sub == "list" || sub == "rollback") && len(pos) != 0 {
 		return clitext.UsageError(usage)
 	}
-	if (sub == "show" || sub == "resolve") && len(pos) != 1 {
+	if (sub == "show" || sub == "resolve" || sub == "save" || sub == "delete") && len(pos) != 1 {
 		return clitext.UsageError(usage)
+	}
+	if sub == "save" && strings.TrimSpace(fileFlag) == "" {
+		return clitext.UsageError("save requires --file <path|->")
 	}
 	if sub == "list" && kindFilter != "" && kindFilter != string(proto.ExecutionPoolNode) && kindFilter != string(proto.ExecutionPoolAPI) {
 		return clitext.UsageError("invalid --kind: expected node or api")
@@ -164,6 +181,71 @@ func Pool(ctx context.Context, args []string, stdout io.Writer) error {
 			return writeIndentedJSON(stdout, res)
 		}
 		return printPoolResolve(stdout, res)
+
+	case "save":
+		id := strings.TrimSpace(pos[0])
+		if !hubclient.ValidID(id) {
+			return clitext.UsageError("invalid pool id")
+		}
+		var raw []byte
+		if strings.TrimSpace(fileFlag) == "-" {
+			raw, err = io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+		} else {
+			raw, err = os.ReadFile(strings.TrimSpace(fileFlag))
+		}
+		if err != nil {
+			return err
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return fmt.Errorf("invalid JSON payload: %w", err)
+		}
+		if hasRevision {
+			payload["revision"] = revisionFlag
+		}
+		var out map[string]any
+		if err := ctlJSON(ctx, base, token, http.MethodPut, "/api/v1/execution/pools/"+url.PathEscape(id), nil, payload, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeIndentedJSON(stdout, out)
+		}
+		fmt.Fprintf(stdout, "saved pool %s (revision %v)\n", id, out["revision"])
+		return nil
+
+	case "delete":
+		id := strings.TrimSpace(pos[0])
+		if !hubclient.ValidID(id) {
+			return clitext.UsageError("invalid pool id")
+		}
+		var q url.Values
+		if hasRevision {
+			q = url.Values{"revision": {fmt.Sprintf("%d", revisionFlag)}}
+		}
+		var out map[string]any
+		if err := ctlJSON(ctx, base, token, http.MethodDelete, "/api/v1/execution/pools/"+url.PathEscape(id), q, nil, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeIndentedJSON(stdout, out)
+		}
+		fmt.Fprintf(stdout, "deleted pool %s (revision %v)\n", id, out["revision"])
+		return nil
+
+	case "rollback":
+		payload := map[string]any{}
+		if hasRevision {
+			payload["revision"] = revisionFlag
+		}
+		var out map[string]any
+		if err := ctlJSON(ctx, base, token, http.MethodPost, "/api/v1/execution/pools/rollback", nil, payload, &out); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeIndentedJSON(stdout, out)
+		}
+		fmt.Fprintf(stdout, "rolled back pools (revision %v)\n", out["revision"])
+		return nil
 	}
 	return nil
 }

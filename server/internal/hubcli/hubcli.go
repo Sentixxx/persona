@@ -90,6 +90,16 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 		return hub.Serve(ctx, build)
 	case "pool":
 		return Pool(ctx, rest, os.Stdout)
+	case "provider":
+		return Provider(ctx, rest, os.Stdout)
+	case "machine":
+		return Machine(ctx, rest, os.Stdout)
+	case "binding":
+		return Binding(ctx, rest, os.Stdout)
+	case "tree":
+		return Tree(ctx, rest, os.Stdout)
+	case "todo":
+		return Todo(ctx, rest, os.Stdout)
 	case "slot": // the hub as its edge runs it (hub_edge.go): not for people
 		if len(rest) > 0 {
 			return noArguments("slot")

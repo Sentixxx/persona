@@ -83,9 +83,9 @@ var usage = `usage:
                            secret, uninstall, markets (docs/extensions/extensions.md "Command line"; personad extension for the details;
                            also personad ext …, and personad plugin … as before)
 ` + nodecmd.SysmonUsage + `
+` + hubcli.ControlPlaneUsage + `
 ` + outboxcli.Usage + `
 ` + chatexport.Usage + `
-` + recordingcli.Usage + `
 ` + agentsend.Usage + `
   personad backup create|inspect|verify|restore …
                            verified whole-install backup and staged recovery (personad backup <command> -h)
@@ -143,6 +143,16 @@ func main() {
 		err = outboxcli.Run(ctx, os.Args[2:], os.Stdout)
 	case "pool":
 		err = hubcli.Pool(ctx, os.Args[2:], os.Stdout)
+	case "provider":
+		err = hubcli.Provider(ctx, os.Args[2:], os.Stdout)
+	case "machine":
+		err = hubcli.Machine(ctx, os.Args[2:], os.Stdout)
+	case "binding":
+		err = hubcli.Binding(ctx, os.Args[2:], os.Stdout)
+	case "tree":
+		err = hubcli.Tree(ctx, os.Args[2:], os.Stdout)
+	case "todo":
+		err = hubcli.Todo(ctx, os.Args[2:], os.Stdout)
 	case "agent":
 		err = agentsend.Run(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case "chat":
