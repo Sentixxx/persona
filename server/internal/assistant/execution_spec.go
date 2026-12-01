@@ -344,6 +344,70 @@ func findModel(ch proto.ChannelSupply, id string) (m proto.ChannelModel, suffixE
 	return proto.ChannelModel{}, "", false
 }
 
+// resolveConcreteEffortVariant resolves a base model ID (e.g. "gemini-4-neon") or a sibling variant ID
+// (e.g. "gemini-4-neon-medium") together with an explicit effort against a channel whose models are listed
+// as concrete effort-suffixed variants (such as native:agy).
+func resolveConcreteEffortVariant(ch proto.ChannelSupply, model, effort string) (m proto.ChannelModel, pickedEffort, clampedFrom string, ok bool) {
+	if model == "" || len(ch.Models) < 2 {
+		return proto.ChannelModel{}, "", "", false
+	}
+	ids := make([]string, len(ch.Models))
+	for i, cm := range ch.Models {
+		ids[i] = cm.Canonical
+	}
+	variants := effortVariants(ids)
+	if len(variants) == 0 {
+		return proto.ChannelModel{}, "", "", false
+	}
+	base := ""
+	modelEffort := ""
+	if v, isVar := variants[model]; isVar {
+		base, modelEffort = v.base, v.effort
+	} else {
+		for _, v := range variants {
+			if strings.EqualFold(v.base, model) {
+				base = v.base
+				break
+			}
+		}
+	}
+	if base == "" {
+		return proto.ChannelModel{}, "", "", false
+	}
+	siblings := map[string]proto.ChannelModel{}
+	var levels []string
+	for _, cm := range ch.Models {
+		if v, isVar := variants[cm.Canonical]; isVar && v.base == base {
+			siblings[v.effort] = cm
+			levels = append(levels, v.effort)
+		}
+	}
+	supported := proto.ProjectEfforts(levels, proto.EffortWords)
+	if len(supported) == 0 {
+		return proto.ChannelModel{}, "", "", false
+	}
+	want := strings.ToLower(strings.TrimSpace(effort))
+	if want == "" || want == "auto" {
+		switch {
+		case modelEffort != "":
+			want = modelEffort
+		case slices.Contains(supported, "medium"):
+			want = "medium"
+		default:
+			want = variantDefaultEffort(supported)
+		}
+	}
+	pickedEffort = clampEffort(want, supported)
+	if effort != "" && effort != "auto" && pickedEffort != strings.ToLower(strings.TrimSpace(effort)) {
+		clampedFrom = effort
+	}
+	chosen, exists := siblings[pickedEffort]
+	if !exists {
+		return proto.ChannelModel{}, "", "", false
+	}
+	return chosen, pickedEffort, clampedFrom, true
+}
+
 // edgesOf are the protocols ch serves m over: the model's own declaration, else every endpoint of the channel, as
 // its only protocol (native) or one of several (a stable bridge, unless the channel says otherwise per model).
 func edgesOf(ch proto.ChannelSupply, m proto.ChannelModel) []proto.ChannelEdge {
@@ -426,6 +490,13 @@ func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 	}
 	label := cmp.Or(ch.DisplayName, ch.Name)
 	m, suffixEffort, listed := findModel(ch, s.Model)
+	variantResolved := false
+	variantEffort := ""
+	variantClampedFrom := ""
+	if vm, ve, clamped, ok := resolveConcreteEffortVariant(ch, s.Model, s.Effort); ok {
+		m, listed, suffixEffort = vm, true, ""
+		variantResolved, variantEffort, variantClampedFrom = true, ve, clamped
+	}
 	if listed {
 		v.spec.Model = m.Canonical
 		if v.spec.Effort == "" {
@@ -480,28 +551,36 @@ func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 		v.add(proto.ReasonBridgeWarning, "channel", i18n.Args{"warning": i18n.Verbatim(w)})
 	}
 	wire, suffixed := suffixWire(m, edge)
-	if e := v.spec.Effort; e != "" && e != "auto" {
-		supported := rc.Efforts
-		if listed && len(m.Efforts) > 0 {
-			supported = m.Efforts
+	if variantResolved {
+		if variantClampedFrom != "" {
+			v.add(proto.ReasonEffortClamped, "effort", i18n.Args{"model": cmp.Or(v.spec.Model, label), "effort": variantClampedFrom,
+				"clamped": variantEffort})
 		}
-		switch {
-		case suffixed:
-			v.wireEffort = clampEffort(e, supported)
-		case rc.EffortVia == proto.EffortNone || listed && m.EffortWire != nil && m.EffortWire.Via == proto.EffortNone:
-			v.add(proto.ReasonEffortIgnored, "effort", i18n.Args{"runtime": s.Runtime, "effort": e})
-		default:
-			v.wireEffort = clampEffort(e, supported)
+		v.wireModel, v.wireEffort, v.folded = m.Canonical, "", true
+	} else {
+		if e := v.spec.Effort; e != "" && e != "auto" {
+			supported := rc.Efforts
+			if listed && len(m.Efforts) > 0 {
+				supported = m.Efforts
+			}
+			switch {
+			case suffixed:
+				v.wireEffort = clampEffort(e, supported)
+			case rc.EffortVia == proto.EffortNone || listed && m.EffortWire != nil && m.EffortWire.Via == proto.EffortNone:
+				v.add(proto.ReasonEffortIgnored, "effort", i18n.Args{"runtime": s.Runtime, "effort": e})
+			default:
+				v.wireEffort = clampEffort(e, supported)
+			}
+			if v.wireEffort != "" && v.wireEffort != e {
+				v.add(proto.ReasonEffortClamped, "effort", i18n.Args{"model": cmp.Or(v.spec.Model, label), "effort": e,
+					"clamped": v.wireEffort})
+			}
 		}
-		if v.wireEffort != "" && v.wireEffort != e {
-			v.add(proto.ReasonEffortClamped, "effort", i18n.Args{"model": cmp.Or(v.spec.Model, label), "effort": e,
-				"clamped": v.wireEffort})
+		v.wireModel = cmp.Or(edge.WireModel, v.spec.Model)
+		if suffixed && v.wireEffort != "" && v.spec.Model != "" {
+			// the effort is the model id's suffix: the runtime gets the suffixed id and no effort of its own
+			v.wireModel, v.wireEffort, v.folded = wire.WireModel(v.wireModel, v.wireEffort), "", true
 		}
-	}
-	v.wireModel = cmp.Or(edge.WireModel, v.spec.Model)
-	if suffixed && v.wireEffort != "" && v.spec.Model != "" {
-		// the effort is the model id's suffix: the runtime gets the suffixed id and no effort of its own
-		v.wireModel, v.wireEffort, v.folded = wire.WireModel(v.wireModel, v.wireEffort), "", true
 	}
 	v.launcher = d.launcherFor(v.spec.Runtime, v.spec.Channel)
 	if machine != "" {

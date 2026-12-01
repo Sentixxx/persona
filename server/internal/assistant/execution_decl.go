@@ -163,6 +163,9 @@ func (s *Service) hydrateChannelModels(ctx context.Context, ch proto.ChannelSupp
 		return ch
 	}
 	converted := agentModelsToChannelModels(rows)
+	if ch.Kind == proto.ChannelNative {
+		converted, _ = splitNativeAndCLIGatewayModels(converted)
+	}
 	if len(converted) == 0 {
 		return ch
 	}

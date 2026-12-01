@@ -495,11 +495,15 @@ func (s *Service) applyTaskPool(ctx context.Context, t *PlanTask) error {
 	if t.Launcher == "" && res.Launcher != "" {
 		t.Launcher = res.Launcher
 	}
-	if t.Model == "" && res.Spec.Model != "" {
-		t.Model = res.Spec.Model
+	if t.Model == "" {
+		t.Model = cmp.Or(res.Verdict.WireModel, res.Spec.Model)
 	}
-	if t.Effort == "" && res.Spec.Effort != "" {
-		t.Effort = res.Spec.Effort
+	if t.Effort == "" {
+		if res.Verdict.WireModel != "" && res.Verdict.WireModel != res.Spec.Model {
+			t.Effort = res.Verdict.WireEffort
+		} else {
+			t.Effort = cmp.Or(res.Verdict.WireEffort, res.Spec.Effort)
+		}
 	}
 	if t.Speed == "" && res.Speed != "" {
 		t.Speed = res.Speed

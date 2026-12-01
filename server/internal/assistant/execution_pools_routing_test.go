@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -368,5 +369,82 @@ func TestExecutionPoolCandidateModelNormalizationAndPassthroughPolicy(t *testing
 		"spec":{"channel":"gw","model":"not-offered-model"}
 	}`); code != 400 {
 		t.Fatalf("PUT fixed gateway unlisted model = %d %s, want 400", code, raw)
+	}
+}
+
+// Effort-suffixed native models (such as Antigravity's gemini-4-neon-low/medium/high/xhigh) normalize and resolve
+// to the exact concrete wire variant matching the requested effort across save, resolve, and applyTaskPool.
+func TestExecutionPoolResolvesSuffixedEffortVariantsEndToEnd(t *testing.T) {
+	s, f, _ := modelService(t)
+	mux := http.Handler(s)
+	ctx := context.Background()
+
+	f.devices = []Device{{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"}}
+	f.sessions["m1"] = nil
+	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+		"m1": {{Name: "agy", Agent: "agy"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.cacheLauncherModelRows(ctx, "m1", "agy", []proto.AgentModel{
+		{ID: "gemini-4-neon-low", Name: "Gemini 4 Neon (Low)", Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "low"},
+		{ID: "gemini-4-neon-medium", Name: "Gemini 4 Neon (Medium)", Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "medium"},
+		{ID: "gemini-4-neon-high", Name: "Gemini 4 Neon (High)", Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "high"},
+		{ID: "gemini-4-neon-xhigh", Name: "Gemini 4 Neon (XHigh)", Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "xhigh"},
+		{ID: "claude-opus-5-5-low", Name: "Claude Opus 5.5 (Low)", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "low"},
+		{ID: "claude-opus-5-5-medium", Name: "Claude Opus 5.5 (Medium)", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "medium"},
+		{ID: "claude-opus-5-5-high", Name: "Claude Opus 5.5 (High)", Efforts: []string{"low", "medium", "high"}, DefaultEffort: "high"},
+	})
+
+	// 1. Folded base model + xhigh effort saves and resolves to concrete gemini-4-neon-xhigh.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/agy-folded", `{
+		"name":"Agy Folded",
+		"kind":"node",
+		"candidates":[
+			{"spec":{"runtime":"agy","channel":"native:agy","model":"gemini-4-neon","effort":"xhigh"}},
+			{"spec":{"runtime":"agy","channel":"native:agy","model":"gemini-4-neon-medium","effort":"high"}},
+			{"spec":{"runtime":"agy","channel":"native:agy","model":"claude-opus-5-5","effort":"xhigh"}},
+			{"spec":{"runtime":"agy","channel":"native:agy","model":"gemini-4-neon-low"}}
+		]
+	}`); code != 200 {
+		t.Fatalf("save agy-folded: %d %s", code, raw)
+	}
+	code, raw := launcherCall(t, mux, "GET", "/api/v1/execution/pools/agy-folded", "")
+	if code != 200 {
+		t.Fatalf("GET agy-folded: %d %s", code, raw)
+	}
+	var view proto.ExecutionPoolView
+	if err := json.Unmarshal([]byte(raw), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Candidates) != 4 ||
+		view.Candidates[0].Spec.Model != "gemini-4-neon-xhigh" ||
+		view.Candidates[1].Spec.Model != "gemini-4-neon-high" ||
+		view.Candidates[2].Spec.Model != "claude-opus-5-5-high" ||
+		view.Candidates[3].Spec.Model != "gemini-4-neon-low" {
+		t.Fatalf("saved candidates = %+v", view.Candidates)
+	}
+
+	// 2. Resolve and applyTaskPool emit the concrete variant ID and wire model.
+	res := resolvePool(t, mux, `{"pool":"agy-folded"}`)
+	if res.Verdict.Level == proto.CombinationBlocked || res.Spec.Model != "gemini-4-neon-xhigh" ||
+		res.Verdict.WireModel != "gemini-4-neon-xhigh" || res.Verdict.WireEffort != "" {
+		t.Fatalf("resolve agy-folded = spec:%+v verdict:%+v", res.Spec, res.Verdict)
+	}
+	task := &PlanTask{Pool: "agy-folded"}
+	if err := s.applyTaskPool(ctx, task); err != nil {
+		t.Fatalf("applyTaskPool agy-folded: %v", err)
+	}
+	if task.Model != "gemini-4-neon-xhigh" || task.Launcher != "agy" {
+		t.Fatalf("applied task = model:%q effort:%q launcher:%q", task.Model, task.Effort, task.Launcher)
+	}
+
+	// 3. Effort clamping notice when base model lacks requested effort level.
+	decl := s.execDecl(ctx)
+	clamped := decl.judge(proto.ExecutionSpec{Runtime: "agy", Channel: "native:agy", Model: "claude-opus-5-5", Effort: "xhigh"}, "m1")
+	if clamped.wireModel != "claude-opus-5-5-high" || clamped.wireEffort != "" || !slices.ContainsFunc(clamped.reasons, func(r execReason) bool {
+		return r.code == proto.ReasonEffortClamped
+	}) {
+		t.Fatalf("clamped verdict = wireModel:%q wireEffort:%q reasons:%+v", clamped.wireModel, clamped.wireEffort, clamped.reasons)
 	}
 }

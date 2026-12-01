@@ -5,7 +5,10 @@ import {
   type ChannelEndpoint,
   type ChannelModel,
   type ExecutionCatalog,
+  type NativeMachineModelGroup,
 } from "../../lib/execution";
+import { effortVariantBase } from "../../lib/launcher-models";
+import { defaultVariant, groupVariants, variantName } from "../../lib/model-variant-groups";
 import type { ProviderModel } from "../../lib/providers";
 import {
   eligibleProvidersForPurpose,
@@ -81,12 +84,27 @@ export const CLI_TOOLS: ReadonlyArray<{ id: string; label: string; hint: string 
   { id: "grok", label: "Grok", hint: "xAI 原生登录态" },
 ];
 
+export const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+
+export const EFFORT_LABELS: Record<string, string> = {
+  "": "自动",
+  none: "无",
+  minimal: "极低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  max: "极致",
+  ultra: "Ultra",
+};
+
 export const EFFORT_CHOICES: ReadonlyArray<{ id: string; label: string }> = [
-  { id: "", label: "自动" },
-  { id: "low", label: "低" },
-  { id: "medium", label: "中" },
-  { id: "high", label: "高" },
-  { id: "max", label: "极致" },
+  { id: "", label: EFFORT_LABELS[""] },
+  { id: "low", label: EFFORT_LABELS.low },
+  { id: "medium", label: EFFORT_LABELS.medium },
+  { id: "high", label: EFFORT_LABELS.high },
+  { id: "xhigh", label: EFFORT_LABELS.xhigh },
+  { id: "max", label: EFFORT_LABELS.max },
 ];
 
 export const CONCURRENCY_CHOICES = [0, 1, 2, 4, 8] as const;
@@ -442,17 +460,286 @@ export function defaultProtocolsForModel(name: string): string[] {
   return ["anthropic_messages", "openai_responses"];
 }
 
+export const ALL_MACHINES_SCOPE = "__all__";
+
+export function localModelsCacheKey(cliTool: string, machineScope?: string): string {
+  const rt = cliTool.trim();
+  const scope = machineScope?.trim();
+  return scope ? `${rt}::${scope}` : rt;
+}
+
+export interface NativeMachineOption {
+  id: string;
+  name: string;
+  online: boolean;
+}
+
+/** Returns machines eligible to pull native:<cliTool> models from (preferring online machines exposing that native channel). */
+export function nativeMachinesForTool(
+  execCatalog: ExecutionCatalog | null,
+  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean }>,
+  cliTool: string,
+  explicitMachines?: readonly string[],
+): NativeMachineOption[] {
+  const allow = explicitMachines?.length ? new Set(explicitMachines) : null;
+  const nativeCh = cliTool.trim() ? `native:${cliTool.trim()}` : "";
+  const catalogById = new Map((execCatalog?.machines ?? []).map((m) => [m.machine, m]));
+  const nameById = new Map<string, string>();
+  const onlineById = new Map<string, boolean>();
+  const order: string[] = [];
+  const register = (id: string, name?: string, online?: boolean) => {
+    if (!id || (allow && !allow.has(id))) return;
+    if (!order.includes(id)) order.push(id);
+    if (name && !nameById.has(id)) nameById.set(id, name);
+    if (online !== undefined) onlineById.set(id, online);
+  };
+  for (const m of machines) register(m.id, m.name || m.id, Boolean(m.online));
+  for (const m of execCatalog?.machines ?? []) register(m.machine, m.name || m.machine, onlineById.get(m.machine) ?? m.online);
+
+  const onlineAll = order.filter((id) => onlineById.get(id));
+  const withNative = nativeCh
+    ? onlineAll.filter((id) => catalogById.get(id)?.channels?.includes(nativeCh))
+    : onlineAll;
+  const picked = withNative.length > 0 ? withNative : onlineAll;
+  return picked.map((id) => ({ id, name: nameById.get(id) || id, online: Boolean(onlineById.get(id)) }));
+}
+
+/** Default single machine to pull local sign-in models from ("local" preferred when eligible, else first online machine). */
+export function defaultPullMachineForTool(
+  execCatalog: ExecutionCatalog | null,
+  machines: ReadonlyArray<{ id: string; name?: string; online?: boolean }>,
+  cliTool: string,
+  explicitMachines?: readonly string[],
+): string {
+  const opts = nativeMachinesForTool(execCatalog, machines, cliTool, explicitMachines);
+  if (opts.length === 0) return "";
+  const local = opts.find((m) => m.id === "local");
+  return local ? local.id : opts[0]!.id;
+}
+
+export interface FoldedModelOption {
+  /** Base display ID (e.g. "gemini-4-neon" for effort-suffixed variants, or canonical ID for standalone models). */
+  id: string;
+  /** Human-readable name without effort qualifier (e.g. "Gemini 4 Neon"). */
+  label: string;
+  /** Supported thinking efforts in canonical order. */
+  efforts: string[];
+  /** Default effort level (prefers "medium" for folded variants). */
+  defaultEffort: string;
+  /** Present when effort levels are encoded as model ID suffixes (e.g. Antigravity); maps effort -> concrete variant ID. */
+  variants?: Record<string, string>;
+  /** All concrete backend model IDs represented by this option. */
+  concreteIds: string[];
+}
+
+function effortRank(level: string): number {
+  const idx = (EFFORT_ORDER as readonly string[]).indexOf(level);
+  return idx < 0 ? EFFORT_ORDER.length : idx;
+}
+
+function sortEfforts(levels: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of levels) {
+    const clean = raw.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out.sort((a, b) => effortRank(a) - effortRank(b));
+}
+
+function channelModelVariantLevel(m: ChannelModel): string | undefined {
+  const def = m.default_effort?.trim().toLowerCase();
+  if (def && effortVariantBase(m.canonical, def)) return def;
+  for (const eff of m.efforts ?? []) {
+    const clean = eff.trim().toLowerCase();
+    if (clean && effortVariantBase(m.canonical, clean)) return clean;
+  }
+  return undefined;
+}
+
+function channelModelVariantBase(m: ChannelModel): string | undefined {
+  const level = channelModelVariantLevel(m);
+  return level ? effortVariantBase(m.canonical, level) : undefined;
+}
+
+/** Folds effort-suffixed model variants (e.g. gemini-4-neon-low/medium/high/xhigh) into one base option with variants map. */
+export function foldChannelModels(models: readonly ChannelModel[]): FoldedModelOption[] {
+  return groupVariants(models, channelModelVariantBase).map((group) => {
+    if (group.length === 1) {
+      const m = group[0]!;
+      return {
+        id: m.canonical,
+        label: m.name?.trim() || m.canonical,
+        efforts: sortEfforts(m.efforts ?? []),
+        defaultEffort: m.default_effort?.trim().toLowerCase() || "",
+        concreteIds: [m.canonical],
+      };
+    }
+    const base = channelModelVariantBase(group[0]!) ?? group[0]!.canonical;
+    const variants: Record<string, string> = {};
+    const effortSet: string[] = [];
+    for (const m of group) {
+      const level = channelModelVariantLevel(m);
+      if (level && !variants[level]) {
+        variants[level] = m.canonical;
+        effortSet.push(level);
+      }
+    }
+    const efforts = sortEfforts(effortSet);
+    const rec = defaultVariant(group, channelModelVariantLevel);
+    const defaultEffort = (rec && channelModelVariantLevel(rec)) || efforts[0] || "";
+    const label = variantName(
+      group.map((m) => m.name?.trim() || m.canonical),
+      base,
+    );
+    return {
+      id: base,
+      label,
+      efforts,
+      defaultEffort,
+      variants,
+      concreteIds: group.map((m) => m.canonical),
+    };
+  });
+}
+
+/** Picks the concrete backend model ID for an option given the route's chosen effort level. */
+export function resolveConcreteModelForEffort(option: FoldedModelOption, effort: string): string {
+  if (!option.variants) return option.id;
+  const clean = effort.trim().toLowerCase();
+  if (clean && option.variants[clean]) return option.variants[clean]!;
+  if (clean && option.efforts.length > 0) {
+    const targetRank = effortRank(clean);
+    let best = option.efforts[0]!;
+    let bestDist = Math.abs(effortRank(best) - targetRank);
+    for (const candidate of option.efforts.slice(1)) {
+      const dist = Math.abs(effortRank(candidate) - targetRank);
+      if (dist < bestDist) {
+        best = candidate;
+        bestDist = dist;
+      }
+    }
+    return option.variants[best] ?? option.concreteIds[0] ?? option.id;
+  }
+  return option.variants[option.defaultEffort] ?? option.concreteIds[0] ?? option.id;
+}
+
+/** Finds the folded option that owns a concrete model ID (or base ID). */
+export function findFoldedOption(
+  modelId: string,
+  options: readonly FoldedModelOption[],
+): FoldedModelOption | undefined {
+  const clean = modelId.trim();
+  if (!clean) return undefined;
+  return options.find((opt) => opt.id === clean || opt.concreteIds.includes(clean));
+}
+
+/** Returns clean display info for a selected concrete model ID (stripping folded effort suffix for display). */
+export function displayModelForSelected(
+  modelId: string,
+  options: readonly FoldedModelOption[],
+): { baseId: string; variantEffort?: string; option?: FoldedModelOption } {
+  const opt = findFoldedOption(modelId, options);
+  if (!opt?.variants) return { baseId: modelId, option: opt };
+  const variantEffort = Object.entries(opt.variants).find(([, id]) => id === modelId)?.[0];
+  return { baseId: opt.id, variantEffort, option: opt };
+}
+
+/** Rewrites any selected folded-variant concrete IDs to match the newly chosen effort level. */
+export function rewriteModelsForEffort(
+  selectedModels: readonly string[],
+  nextEffort: string,
+  options: readonly FoldedModelOption[],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of selectedModels) {
+    const opt = findFoldedOption(m, options);
+    const next = opt?.variants ? resolveConcreteModelForEffort(opt, nextEffort) : m;
+    if (next && !seen.has(next)) {
+      seen.add(next);
+      out.push(next);
+    }
+  }
+  return out;
+}
+
+/** Computes available thinking effort choices for a route based on selected models (or catalog metadata). */
+export function effortsForRoute(
+  selectedModels: readonly string[],
+  options: readonly FoldedModelOption[],
+  cliTool: string,
+): ReadonlyArray<{ id: string; label: string }> {
+  const matched = selectedModels
+    .map((m) => findFoldedOption(m, options))
+    .filter((o): o is FoldedModelOption => Boolean(o && o.efforts.length > 0));
+  const pool = matched.length > 0 ? matched : options.filter((o) => o.efforts.length > 0);
+  if (pool.length > 0) {
+    const merged = sortEfforts(pool.flatMap((o) => o.efforts));
+    if (merged.length > 0) {
+      return [{ id: "", label: EFFORT_LABELS[""] }, ...merged.map((id) => ({ id, label: EFFORT_LABELS[id] ?? id }))];
+    }
+  }
+  if (cliTool === "codex") {
+    return ["", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].map((id) => ({
+      id,
+      label: EFFORT_LABELS[id] ?? id,
+    }));
+  }
+  return EFFORT_CHOICES;
+}
+
 export interface LiveNativeModelsEntry {
   models: ChannelModel[];
+  gatewayModels?: ChannelModel[];
   machines: string[];
+  machineGroups?: NativeMachineModelGroup[];
+}
+
+export interface FoldedMachineModelGroup {
+  machineId: string;
+  machineName: string;
+  source: string;
+  nativeOptions: FoldedModelOption[];
+  gatewayOptions: FoldedModelOption[];
 }
 
 export interface RouteModelCatalog {
+  /** Concrete native (or gateway) model IDs (kept for compatibility & validation). */
   models: string[];
+  /** Folded model options for UI chips (effort-suffixed variants collapsed into one base model). */
+  options: FoldedModelOption[];
+  /** CLI-configured custom gateway/relay models separated out from native models (never mixed by default). */
+  gatewayOptions: FoldedModelOption[];
+  /** Per-machine folded model groups (used to render grouped by machine instead of flattening). */
+  machineGroups: FoldedMachineModelGroup[];
   labels: Record<string, string>;
   /** True when models came from a live/discovered or catalog-backed list rather than static fallback chips. */
   live: boolean;
   machines: string[];
+}
+
+function isCLIGatewayModelId(m: ChannelModel): boolean {
+  const id = m.canonical?.trim() ?? "";
+  if (!id) return false;
+  if (id.includes("/")) return true;
+  const lowerName = (m.name ?? "").toLowerCase();
+  return lowerName.includes("· super relay") || lowerName.includes("· routing group");
+}
+
+function splitNativeModelsList(list: readonly ChannelModel[]): {
+  native: ChannelModel[];
+  gateway: ChannelModel[];
+} {
+  const native: ChannelModel[] = [];
+  const gateway: ChannelModel[] = [];
+  for (const m of list) {
+    if (isCLIGatewayModelId(m)) gateway.push(m);
+    else native.push(m);
+  }
+  return { native, gateway };
 }
 
 /** Resolves quick-pick models for a route with live/catalog models prioritized and static presets used only as fallback. */
@@ -462,48 +749,120 @@ export function resolveRouteModelCatalog(
   execCatalog: ExecutionCatalog | null,
   liveLocalModels: Record<string, LiveNativeModelsEntry> = {},
   liveGatewayModels: Record<string, string[]> = {},
+  machineScope?: string,
 ): RouteModelCatalog {
-  const out: string[] = [];
+  const rawModels: ChannelModel[] = [];
+  const rawGatewayModels: ChannelModel[] = [];
+  const byId = new Map<string, ChannelModel>();
+  const gwById = new Map<string, ChannelModel>();
   const labels: Record<string, string> = {};
-  const push = (id?: string, name?: string) => {
+  const pushInto = (list: ChannelModel[], map: Map<string, ChannelModel>, m: ChannelModel) => {
+    const clean = m.canonical?.trim();
+    if (!clean) return;
+    const existing = map.get(clean);
+    if (!existing) {
+      const copy: ChannelModel = {
+        canonical: clean,
+        name: m.name?.trim() || undefined,
+        efforts: m.efforts ? [...m.efforts] : undefined,
+        default_effort: m.default_effort?.trim() || undefined,
+      };
+      map.set(clean, copy);
+      list.push(copy);
+    } else {
+      if (!existing.name && m.name?.trim()) existing.name = m.name.trim();
+      if (!existing.efforts?.length && m.efforts?.length) existing.efforts = [...m.efforts];
+      if (!existing.default_effort && m.default_effort?.trim()) existing.default_effort = m.default_effort.trim();
+    }
+    if (m.name?.trim() && !labels[clean]) labels[clean] = m.name.trim();
+  };
+  const pushModel = (m: ChannelModel) => pushInto(rawModels, byId, m);
+  const pushGatewayModel = (m: ChannelModel) => pushInto(rawGatewayModels, gwById, m);
+  const pushId = (id?: string, name?: string) => {
     const clean = id?.trim();
     if (!clean) return;
-    if (!out.includes(clean)) out.push(clean);
-    if (name?.trim() && !labels[clean]) labels[clean] = name.trim();
+    pushModel({ canonical: clean, name });
   };
 
   let machines: string[] = [];
+  let machineGroups: FoldedMachineModelGroup[] = [];
+
   if (route.source === "gateway" && route.provider) {
-    for (const id of liveGatewayModels[route.provider] ?? []) push(id);
+    for (const id of liveGatewayModels[route.provider] ?? []) pushId(id);
     const managed = managedChannels.find((c) => c.name === route.provider);
-    for (const m of managed?.models ?? []) push(m.canonical, m.name);
+    for (const m of managed?.models ?? []) pushModel(m);
     const supply = execCatalog?.channels?.find((c) => c.name === route.provider);
-    for (const m of supply?.models ?? []) push(m.canonical, m.name);
+    for (const m of supply?.models ?? []) pushModel(m);
   } else if (route.source === "local" && route.cliTool) {
-    const liveEntry = liveLocalModels[route.cliTool];
-    if (liveEntry) {
+    const scope = machineScope?.trim();
+    const ingestLiveEntry = (liveEntry: LiveNativeModelsEntry | undefined) => {
+      if (!liveEntry) return;
       machines = liveEntry.machines;
-      for (const m of liveEntry.models) push(m.canonical, m.name);
+      if (liveEntry.machineGroups?.length) {
+        machineGroups = liveEntry.machineGroups.map((g) => {
+          const split = splitNativeModelsList(g.models ?? []);
+          const gwCombined = [...split.gateway, ...(g.gateway_models ?? [])];
+          for (const m of split.native) pushModel(m);
+          for (const m of gwCombined) pushGatewayModel(m);
+          return {
+            machineId: g.machine_id,
+            machineName: g.machine_name?.trim() || g.machine_id,
+            source: g.source || (gwCombined.length > 0 ? "native+cli_gateway" : "native"),
+            nativeOptions: foldChannelModels(split.native),
+            gatewayOptions: foldChannelModels(gwCombined),
+          };
+        });
+      } else {
+        const split = splitNativeModelsList(liveEntry.models ?? []);
+        for (const m of split.native) pushModel(m);
+        for (const m of [...split.gateway, ...(liveEntry.gatewayModels ?? [])]) pushGatewayModel(m);
+      }
+    };
+    if (scope && scope !== ALL_MACHINES_SCOPE) {
+      // Strictly scoped to one machine — never mix in merged multi-machine catalog models.
+      ingestLiveEntry(liveLocalModels[localModelsCacheKey(route.cliTool, scope)]);
+    } else {
+      const liveEntry =
+        liveLocalModels[localModelsCacheKey(route.cliTool, ALL_MACHINES_SCOPE)] ??
+        liveLocalModels[route.cliTool];
+      ingestLiveEntry(liveEntry);
+      if (rawModels.length === 0 && rawGatewayModels.length === 0) {
+        const supply = execCatalog?.channels?.find((c) => c.name === `native:${route.cliTool}`);
+        const split = splitNativeModelsList(supply?.models ?? []);
+        for (const m of split.native) pushModel(m);
+        for (const m of split.gateway) pushGatewayModel(m);
+      }
     }
-    const supply = execCatalog?.channels?.find((c) => c.name === `native:${route.cliTool}`);
-    for (const m of supply?.models ?? []) push(m.canonical, m.name);
   } else {
     for (const ch of managedChannels) {
-      for (const m of ch.models ?? []) push(m.canonical, m.name);
+      for (const m of ch.models ?? []) pushModel(m);
     }
   }
 
-  const live = out.length > 0;
+  const live = rawModels.length > 0 || rawGatewayModels.length > 0;
   if (!live) {
     for (const fallback of DEFAULT_MODEL_CHIPS) {
       if (route.source === "local" && route.cliTool) {
         const eng = inferEngine([fallback]);
         if (eng && eng !== route.cliTool) continue;
       }
-      push(fallback);
+      pushId(fallback);
     }
   }
-  return { models: out, labels, live, machines };
+  const options = foldChannelModels(rawModels);
+  const gatewayOptions = foldChannelModels(rawGatewayModels);
+  for (const opt of [...options, ...gatewayOptions]) {
+    if (opt.label && !labels[opt.id]) labels[opt.id] = opt.label;
+  }
+  return {
+    models: rawModels.map((m) => m.canonical),
+    options,
+    gatewayOptions,
+    machineGroups,
+    labels,
+    live,
+    machines,
+  };
 }
 
 /** Collects quick-pick model chips for a route from the selected managed channel, exec catalog, or built-in defaults. */
@@ -540,6 +899,7 @@ export function switchRouteSource(
   execCatalog: ExecutionCatalog | null,
   opts: {
     machines?: readonly string[];
+    machineScope?: string;
     liveLocalModels?: Record<string, LiveNativeModelsEntry>;
     liveGatewayModels?: Record<string, string[]>;
   } = {},
@@ -559,14 +919,18 @@ export function switchRouteSource(
       execCatalog,
       opts.liveLocalModels,
       opts.liveGatewayModels,
+      opts.machineScope,
     );
     const kept = catalog.live ? currentModels.filter((m) => catalog.models.includes(m)) : [];
+    const allowedEfforts = effortsForRoute(kept, catalog.options, cliTool).map((e) => e.id);
+    const effort = route.effort && allowedEfforts.includes(route.effort) ? route.effort : "";
     return {
       ...route,
       source: "local",
       cliTool,
       provider: "",
       launcher: "",
+      effort,
       models: kept,
       model: kept[0] ?? "",
     };
@@ -617,6 +981,7 @@ export function switchRouteCliTool(
   managedChannels: readonly ChannelConfig[],
   execCatalog: ExecutionCatalog | null,
   opts: {
+    machineScope?: string;
     liveLocalModels?: Record<string, LiveNativeModelsEntry>;
     liveGatewayModels?: Record<string, string[]>;
   } = {},
@@ -630,12 +995,16 @@ export function switchRouteCliTool(
       execCatalog,
       opts.liveLocalModels,
       opts.liveGatewayModels,
+      opts.machineScope,
     );
     const kept = catalog.live ? currentModels.filter((m) => catalog.models.includes(m)) : [];
+    const allowedEfforts = effortsForRoute(kept, catalog.options, nextCliTool).map((e) => e.id);
+    const effort = route.effort && allowedEfforts.includes(route.effort) ? route.effort : "";
     return {
       ...route,
       cliTool: nextCliTool,
       launcher: "",
+      effort,
       models: kept,
       model: kept[0] ?? "",
     };
@@ -750,12 +1119,15 @@ export function formatPoolModelFetchIssue(issue: PoolModelFetchIssue): string {
 
 export interface NativeModelsDiscoverResult {
   models: ChannelModel[];
+  gatewayModels: ChannelModel[];
   machines: string[];
+  byMachine?: Record<string, ChannelModel[]>;
+  machineGroups?: NativeMachineModelGroup[];
   code?: string;
   reason?: string;
 }
 
-/** Fetches models for a native local sign-in channel ("native:<runtime>") across online machines. */
+/** Fetches models for a native local sign-in channel ("native:<runtime>") across selected or online machines. */
 export async function discoverNativeModels(
   runtime: string,
   opts: { machines?: string[]; refresh?: boolean; signal?: AbortSignal } = {},
@@ -763,7 +1135,10 @@ export async function discoverNativeModels(
   const res = await refreshExecutionChannelModels(`native:${runtime}`, opts);
   return {
     models: Array.isArray(res?.models) ? res.models : [],
+    gatewayModels: Array.isArray(res?.gateway_models) ? res.gateway_models : [],
     machines: Array.isArray(res?.machines) ? res.machines : [],
+    byMachine: res?.by_machine,
+    machineGroups: Array.isArray(res?.machine_groups) ? res.machine_groups : undefined,
     code: res?.code,
     reason: res?.reason,
   };

@@ -114,21 +114,21 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     });
     await flush();
 
-    // Auto-fetched native:agy with refresh: false
+    // Auto-fetched native:agy scoped to default machine m1 with refresh: false
     const autoCalls = calls.filter((c) => c.url.includes("native%3Aagy/refresh-models"));
     expect(autoCalls).toHaveLength(1);
-    expect(autoCalls[0]?.body).toEqual({ refresh: false });
+    expect(autoCalls[0]?.body).toEqual({ machines: ["m1"], refresh: false });
     expect(host.textContent).toContain("已从 Mac Studio 获取 2 个本机模型");
     expect(host.textContent).toContain("claude-sonnet-4-6");
 
-    // Manual refresh triggers refresh: true
+    // Manual refresh triggers refresh: true for selected machine m1
     const fetchBtn = host.querySelector('[data-testid="pool-route-fetch-local-0"]') as HTMLButtonElement;
     expect(fetchBtn).toBeTruthy();
     await act(async () => { fetchBtn.click(); });
     await flush();
     const afterManual = calls.filter((c) => c.url.includes("native%3Aagy/refresh-models"));
     expect(afterManual).toHaveLength(2);
-    expect(afterManual[1]?.body).toEqual({ refresh: true });
+    expect(afterManual[1]?.body).toEqual({ machines: ["m1"], refresh: true });
 
     // Switching CLI engine to Codex clears old agy model and auto-fetches native:codex
     const codexBtn = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Codex");
@@ -181,5 +181,221 @@ describe("PoolsStudioView local sign-in model alignment", () => {
     const offlineIssue = host.querySelector('[data-testid="pool-route-fetch-issue-0"]');
     expect(offlineIssue?.getAttribute("data-issue-kind")).toBe("node_offline");
     expect(offlineIssue?.textContent).toContain("暂无在线电脑可拉取模型列表");
+  });
+
+  it("pulls per selected machine without mixing machines and folds agy effort-suffixed variants", async () => {
+    const multiMachineCatalog: ExecutionCatalog = {
+      runtimes: [{ runtime: "agy" }, { runtime: "codex" }],
+      channels: [
+        {
+          name: "native:agy",
+          kind: "native",
+          runtime: "agy",
+          models: [{ canonical: "stale-merged-model" }],
+        },
+        { name: "native:codex", kind: "native", runtime: "codex" },
+      ],
+      machines: [
+        { machine: "devbox", name: "Devbox", online: true, known: true, runtimes: ["agy", "codex"], channels: ["native:agy", "native:codex"] },
+        { machine: "local", name: "本机", online: true, known: true, runtimes: ["agy", "codex"], channels: ["native:agy", "native:codex"] },
+      ],
+      aliases: [],
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method: init?.method ?? "GET", body });
+      if (url.includes("native%3Aagy/refresh-models")) {
+        const reqMachines: string[] = Array.isArray(body?.machines) ? body.machines : [];
+        if (reqMachines.includes("devbox")) {
+          return json({
+            ok: true,
+            channel: "native:agy",
+            machines: ["devbox"],
+            models: [{ canonical: "gemini-4-carbon-high", name: "Gemini 4 Carbon (High)", efforts: ["low", "medium", "high"], default_effort: "high" }],
+          });
+        }
+        return json({
+          ok: true,
+          channel: "native:agy",
+          machines: ["local"],
+          models: [
+            { canonical: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "high" },
+            { canonical: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "xhigh" },
+            { canonical: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium" },
+            { canonical: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "low" },
+          ],
+        });
+      }
+      return json({ ok: true });
+    }));
+
+    await act(async () => {
+      root.render(
+        <PoolsStudioView
+          poolCatalog={poolCatalog}
+          execCatalog={multiMachineCatalog}
+          managedChannels={[]}
+          topology={null}
+          modelConfig={null}
+          machines={[
+            { id: "devbox", name: "Devbox", online: true } as never,
+            { id: "local", name: "本机", online: true } as never,
+          ]}
+          onReload={async () => undefined}
+          onOpenProviders={() => undefined}
+          onOpenTopology={() => undefined}
+        />,
+      );
+    });
+    await flush();
+
+    // Defaults to "local" only (never stale-merged-model) and folds the 4 gemini-4-neon-* variants into 1 base chip.
+    const machineSelect = host.querySelector('[data-testid="pool-route-machine-select-0"]') as HTMLSelectElement;
+    expect(machineSelect?.value).toBe("local");
+    expect(calls[0]?.body).toEqual({ machines: ["local"], refresh: false });
+    expect(host.textContent).toContain("已从 本机 获取 1 个本机模型");
+    expect(host.textContent).not.toContain("stale-merged-model");
+    expect(host.textContent).not.toContain("gemini-4-neon-xhigh");
+    expect(host.textContent).toContain("超高");
+
+    // Switching machine selector to devbox pulls only devbox models.
+    await act(async () => {
+      machineSelect.value = "devbox";
+      machineSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(calls.some((c) => JSON.stringify(c.body) === JSON.stringify({ machines: ["devbox"], refresh: false }))).toBe(true);
+    expect(host.textContent).toContain("已从 Devbox 获取 1 个本机模型");
+  });
+
+  it("renders per-machine groups when 'all machines' is selected and separates CLI-configured gateway models from native models", async () => {
+    const codexPoolCatalog: ExecutionPoolCatalogView = {
+      revision: 3,
+      pools: [
+        {
+          id: "codex-local",
+          name: "Codex 本机登录",
+          kind: "node",
+          member_mode: "auto_matching",
+          candidates: [{ spec: { runtime: "codex", channel: "native:codex" } }],
+          ready_machines: ["local", "devbox"],
+          active_tasks: 0,
+          available_slots: -1,
+        },
+      ],
+      rollbacks: [],
+    };
+    const multiCatalog: ExecutionCatalog = {
+      runtimes: [{ runtime: "codex" }, { runtime: "agy" }],
+      channels: [
+        { name: "native:codex", kind: "native", runtime: "codex" },
+        { name: "native:agy", kind: "native", runtime: "agy" },
+      ],
+      machines: [
+        { machine: "local", name: "本机", online: true, known: true, runtimes: ["codex", "agy"], channels: ["native:codex", "native:agy"] },
+        { machine: "devbox", name: "Devbox", online: true, known: true, runtimes: ["codex", "agy"], channels: ["native:codex", "native:agy"] },
+      ],
+      aliases: [],
+    };
+
+    const localGroup = {
+      machine_id: "local",
+      machine_name: "本机",
+      launcher: "codex",
+      source: "native",
+      models: [{ canonical: "gpt-6.2-sol", name: "GPT-6.2-Sol" }],
+    };
+    const devboxGroup = {
+      machine_id: "devbox",
+      machine_name: "Devbox",
+      launcher: "codex",
+      source: "native+cli_gateway",
+      models: [{ canonical: "gpt-6.1-sol", name: "GPT-6.1-Sol" }],
+      gateway_models: [
+        { canonical: "auto/gpt-6.1-sol", name: "GPT-6.1 Sol" },
+        { canonical: "super-relay/model_api/seed-serving-dev-test-20261128", name: "seed-serving · Super Relay" },
+      ],
+    };
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method: init?.method ?? "GET", body });
+      if (url.includes("native%3Acodex/refresh-models")) {
+        const reqMachines: string[] = Array.isArray(body?.machines) ? body.machines : [];
+        if (reqMachines.length === 1 && reqMachines[0] === "local") {
+          return json({ ok: true, channel: "native:codex", machines: ["local"], models: localGroup.models, machine_groups: [localGroup] });
+        }
+        if (reqMachines.length === 1 && reqMachines[0] === "devbox") {
+          return json({
+            ok: true,
+            channel: "native:codex",
+            machines: ["devbox"],
+            models: devboxGroup.models,
+            gateway_models: devboxGroup.gateway_models,
+            machine_groups: [devboxGroup],
+          });
+        }
+        return json({
+          ok: true,
+          channel: "native:codex",
+          machines: ["local", "devbox"],
+          models: [...localGroup.models, ...devboxGroup.models],
+          gateway_models: devboxGroup.gateway_models,
+          machine_groups: [localGroup, devboxGroup],
+        });
+      }
+      if (url.includes("/execution/pools/codex-local") && init?.method === "PUT") {
+        return json({ ok: true, revision: 4, pool: { ...codexPoolCatalog.pools[0], ...body } });
+      }
+      return json({ ok: true });
+    }));
+
+    await act(async () => {
+      root.render(
+        <PoolsStudioView
+          poolCatalog={codexPoolCatalog}
+          execCatalog={multiCatalog}
+          managedChannels={[]}
+          topology={null}
+          modelConfig={null}
+          machines={[
+            { id: "local", name: "本机", online: true } as never,
+            { id: "devbox", name: "Devbox", online: true } as never,
+          ]}
+          onReload={async () => undefined}
+          onOpenProviders={() => undefined}
+          onOpenTopology={() => undefined}
+        />,
+      );
+    });
+    await flush();
+
+    // Switch machine scope to "__all__" (全部在线机器) -> renders grouped per machine, never flattened.
+    const machineSelect = host.querySelector('[data-testid="pool-route-machine-select-0"]') as HTMLSelectElement;
+    await act(async () => {
+      machineSelect.value = "__all__";
+      machineSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+
+    const localGroupEl = host.querySelector('[data-testid="pool-route-machine-group-local"]');
+    const devboxGroupEl = host.querySelector('[data-testid="pool-route-machine-group-devbox"]');
+    expect(localGroupEl).toBeTruthy();
+    expect(devboxGroupEl).toBeTruthy();
+    expect(localGroupEl?.textContent).toContain("gpt-6.2-sol");
+    expect(localGroupEl?.textContent).not.toContain("super-relay/");
+    expect(devboxGroupEl?.textContent).toContain("gpt-6.1-sol");
+    // CLI-configured gateway models on devbox are separated and collapsed by default.
+    expect(devboxGroupEl?.textContent).toContain("该机器 CLI 配置的网关模型（2）");
+    expect(devboxGroupEl?.textContent).not.toContain("super-relay/model_api/seed-serving-dev-test-20261128");
+
+    // Expanding reveals the CLI-configured gateway models in their dedicated subsection.
+    const toggleBtn = host.querySelector('[data-testid="pool-route-cli-gateway-toggle-0-devbox"]') as HTMLButtonElement;
+    await act(async () => { toggleBtn.click(); });
+    await flush();
+    expect(devboxGroupEl?.textContent).toContain("super-relay/model_api/seed-serving-dev-test-20261128");
   });
 });

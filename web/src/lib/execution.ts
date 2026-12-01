@@ -272,11 +272,23 @@ export function clearExecutionCatalogCache(): void {
   catalogInFlight.clear();
 }
 
+export interface NativeMachineModelGroup {
+  machine_id: string;
+  machine_name?: string;
+  launcher?: string;
+  source?: string;
+  models: ChannelModel[];
+  gateway_models?: ChannelModel[];
+}
+
 export interface RefreshExecutionChannelModelsResult {
   ok?: boolean;
   channel?: string;
   models?: ChannelModel[];
+  gateway_models?: ChannelModel[];
   machines?: string[];
+  by_machine?: Record<string, ChannelModel[]>;
+  machine_groups?: NativeMachineModelGroup[];
   code?: string;
   reason?: string;
 }

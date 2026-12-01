@@ -670,7 +670,10 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		if err := f.launcherModelsErr[name]; err != nil {
 			return nil, err
 		}
-		models := f.agentModels[name]
+		models := f.agentModels[p.Device+":"+name]
+		if models == nil {
+			models = f.agentModels[name]
+		}
 		if models == nil {
 			models = []proto.AgentModel{}
 		}

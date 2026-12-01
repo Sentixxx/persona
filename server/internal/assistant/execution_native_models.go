@@ -20,17 +20,60 @@ type refreshChannelModelsRequest struct {
 }
 
 type nativeModelTarget struct {
-	machine  string
-	launcher string
-	online   bool
+	machine     string
+	machineName string
+	launcher    string
+	online      bool
+}
+
+type nativeMachineModelGroup struct {
+	MachineID     string               `json:"machine_id"`
+	MachineName   string               `json:"machine_name"`
+	Launcher      string               `json:"launcher"`
+	Source        string               `json:"source"`
+	Models        []proto.ChannelModel `json:"models"`
+	GatewayModels []proto.ChannelModel `json:"gateway_models,omitempty"`
 }
 
 type nativeModelsRefreshResult struct {
-	Channel  string               `json:"channel"`
-	Models   []proto.ChannelModel `json:"models"`
-	Machines []string             `json:"machines"`
-	Code     string               `json:"code,omitempty"`
-	Reason   string               `json:"reason,omitempty"`
+	Channel       string                          `json:"channel"`
+	Models        []proto.ChannelModel            `json:"models"`
+	GatewayModels []proto.ChannelModel            `json:"gateway_models,omitempty"`
+	Machines      []string                        `json:"machines"`
+	ByMachine     map[string][]proto.ChannelModel `json:"by_machine,omitempty"`
+	MachineGroups []nativeMachineModelGroup       `json:"machine_groups,omitempty"`
+	Code          string                          `json:"code,omitempty"`
+	Reason        string                          `json:"reason,omitempty"`
+}
+
+// isCLIGatewayInjectedModel reports whether a model ID returned by a local native CLI was injected by
+// that machine's custom provider / relay configuration rather than the runtime's first-party native catalog.
+// Native runtimes (claude, codex, agy, gemini, grok, cursor) never use slash-namespaced relay IDs such as
+// "auto/...", "group/...", "super-relay/...", "deepseek/...", "codex/...", "grok/...", or "ark/...".
+func isCLIGatewayInjectedModel(m proto.ChannelModel) bool {
+	id := strings.TrimSpace(m.Canonical)
+	if id == "" {
+		return false
+	}
+	if strings.Contains(id, "/") {
+		return true
+	}
+	lowerName := strings.ToLower(m.Name)
+	return strings.Contains(lowerName, "· super relay") || strings.Contains(lowerName, "· routing group")
+}
+
+// splitNativeAndCLIGatewayModels separates true native runtime catalog models from custom gateway/relay
+// aliases injected by a machine's local CLI configuration.
+func splitNativeAndCLIGatewayModels(models []proto.ChannelModel) (native []proto.ChannelModel, gateway []proto.ChannelModel) {
+	native = make([]proto.ChannelModel, 0, len(models))
+	for _, m := range models {
+		if isCLIGatewayInjectedModel(m) {
+			gateway = append(gateway, m)
+			continue
+		}
+		native = append(native, m)
+	}
+	return native, gateway
 }
 
 // nativeModelTargets finds every computer (optionally narrowed by allowedMachines) that exposes native:<runtime>,
@@ -88,10 +131,15 @@ func (s *Service) nativeModelTargets(ctx context.Context, runtime string, allowe
 			picked = "claude"
 		}
 		if picked != "" {
+			name := strings.TrimSpace(dev.Name)
+			if name == "" {
+				name = dev.ID
+			}
 			targets = append(targets, nativeModelTarget{
-				machine:  dev.ID,
-				launcher: picked,
-				online:   dev.Online,
+				machine:     dev.ID,
+				machineName: name,
+				launcher:    picked,
+				online:      dev.Online,
 			})
 		}
 	}
@@ -190,8 +238,11 @@ func (s *Service) handleRefreshChannelModels(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var merged []proto.ChannelModel
+	var mergedNative []proto.ChannelModel
+	var mergedGateway []proto.ChannelModel
 	queried := make([]string, 0, len(onlineTargets))
+	byMachine := make(map[string][]proto.ChannelModel, len(onlineTargets))
+	groups := make([]nativeMachineModelGroup, 0, len(onlineTargets))
 	var firstErr error
 	succeeded := 0
 	for _, tgt := range onlineTargets {
@@ -206,7 +257,26 @@ func (s *Service) handleRefreshChannelModels(w http.ResponseWriter, r *http.Requ
 		if !slices.Contains(queried, tgt.machine) {
 			queried = append(queried, tgt.machine)
 		}
-		merged = mergeChannelModels(merged, models)
+		nativeOnly, cliGateway := splitNativeAndCLIGatewayModels(models)
+		byMachine[tgt.machine] = nativeOnly
+		source := "native"
+		if len(cliGateway) > 0 {
+			if len(nativeOnly) > 0 {
+				source = "native+cli_gateway"
+			} else {
+				source = "cli_gateway"
+			}
+		}
+		groups = append(groups, nativeMachineModelGroup{
+			MachineID:     tgt.machine,
+			MachineName:   tgt.machineName,
+			Launcher:      tgt.launcher,
+			Source:        source,
+			Models:        nativeOnly,
+			GatewayModels: cliGateway,
+		})
+		mergedNative = mergeChannelModels(mergedNative, nativeOnly)
+		mergedGateway = mergeChannelModels(mergedGateway, cliGateway)
 	}
 
 	if succeeded == 0 {
@@ -215,24 +285,33 @@ func (s *Service) handleRefreshChannelModels(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if merged == nil {
-		merged = []proto.ChannelModel{}
+	if mergedNative == nil {
+		mergedNative = []proto.ChannelModel{}
 	}
 	out := nativeModelsRefreshResult{
-		Channel:  name,
-		Models:   merged,
-		Machines: queried,
+		Channel:       name,
+		Models:        mergedNative,
+		GatewayModels: mergedGateway,
+		Machines:      queried,
+		ByMachine:     byMachine,
+		MachineGroups: groups,
 	}
-	if len(merged) == 0 {
+	if len(mergedNative) == 0 && len(mergedGateway) == 0 {
 		out.Code = "models_empty"
 		out.Reason = "local sign-in returned no models"
 	}
-	apierr.WriteJSON(w, map[string]any{
-		"ok":       true,
-		"channel":  out.Channel,
-		"models":   out.Models,
-		"machines": out.Machines,
-		"code":     out.Code,
-		"reason":   out.Reason,
-	})
+	payload := map[string]any{
+		"ok":             true,
+		"channel":        out.Channel,
+		"models":         out.Models,
+		"machines":       out.Machines,
+		"by_machine":     out.ByMachine,
+		"machine_groups": out.MachineGroups,
+		"code":           out.Code,
+		"reason":         out.Reason,
+	}
+	if len(out.GatewayModels) > 0 {
+		payload["gateway_models"] = out.GatewayModels
+	}
+	apierr.WriteJSON(w, payload)
 }

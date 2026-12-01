@@ -8,17 +8,24 @@ import {
   buildGatewayProbeBody,
   classifyPool,
   classifyPoolModelFetchError,
+  defaultPullMachineForTool,
+  displayModelForSelected,
   draftToPoolConfig,
+  effortsForRoute,
   eligibleProvidersForPurpose,
   emptyPoolDraft,
+  foldChannelModels,
   formatContextWindow,
   isPoolCompatibleWithPurpose,
+  localModelsCacheKey,
   matchPoolForPurpose,
   poolSubtitle,
   poolToDraft,
   probeApiForEndpoints,
+  resolveConcreteModelForEffort,
   resolvePoolBindingForPurpose,
   resolveRouteModelCatalog,
+  rewriteModelsForEffort,
   routeModels,
   routeSourceOf,
   routeToCandidate,
@@ -352,5 +359,88 @@ describe("execution-pools module", () => {
     expect(
       classifyPoolModelFetchError(new ApiError(400, "claude_artifacts_enabled: set enableArtifact=false", {})).kind,
     ).toBe("gateway_error");
+  });
+
+  it("folds effort-suffixed variants into base models, syncs concrete IDs on effort change, and isolates per-machine catalogs", () => {
+    const options = foldChannelModels([
+      { canonical: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "high" },
+      { canonical: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "xhigh" },
+      { canonical: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium" },
+      { canonical: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "low" },
+      { canonical: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+      { canonical: "claude-opus-5-5-low", name: "Claude Opus 5.5 (Low)", efforts: ["low", "medium", "high"], default_effort: "low" },
+      { canonical: "claude-opus-5-5-medium", name: "Claude Opus 5.5 (Medium)", efforts: ["low", "medium", "high"], default_effort: "medium" },
+      { canonical: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)", efforts: ["low", "medium", "high"], default_effort: "high" },
+    ]);
+    expect(options.map((o) => o.id)).toEqual(["gemini-4-neon", "gemini-pro-orchestrator-neon", "claude-opus-5-5"]);
+    expect(options[0]?.label).toBe("Gemini 4 Neon");
+    expect(options[0]?.efforts).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(resolveConcreteModelForEffort(options[0]!, "")).toBe("gemini-4-neon-medium");
+    expect(resolveConcreteModelForEffort(options[0]!, "xhigh")).toBe("gemini-4-neon-xhigh");
+    expect(displayModelForSelected("gemini-4-neon-xhigh", options)).toMatchObject({
+      baseId: "gemini-4-neon",
+      variantEffort: "xhigh",
+    });
+
+    // Rewriting effort to xhigh picks xhigh on gemini-4-neon and nearest supported (high) on claude-opus-5-5.
+    expect(rewriteModelsForEffort(["gemini-4-neon-medium", "claude-opus-5-5-medium"], "xhigh", options)).toEqual([
+      "gemini-4-neon-xhigh",
+      "claude-opus-5-5-high",
+    ]);
+    // Dynamic effort choices for gemini-4-neon include xhigh and omit unsupported max.
+    expect(effortsForRoute(["gemini-4-neon-medium"], options, "agy").map((e) => e.id)).toEqual([
+      "",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+
+    // Per-machine catalog scope strictly isolates local from merged multi-machine execCatalog models.
+    const execCatalog: ExecutionCatalog = {
+      runtimes: [{ runtime: "codex" }],
+      channels: [
+        {
+          name: "native:codex",
+          kind: "native",
+          runtime: "codex",
+          models: [{ canonical: "gpt-6.2-sol" }, { canonical: "super-relay/model_api/seed" }],
+        },
+      ],
+      machines: [
+        { machine: "devbox", name: "Devbox", online: true, known: true, runtimes: ["codex"], channels: ["native:codex"] },
+        { machine: "local", name: "Local", online: true, known: true, runtimes: ["codex"], channels: ["native:codex"] },
+      ],
+      aliases: [],
+    };
+    expect(defaultPullMachineForTool(execCatalog, [], "codex")).toBe("local");
+
+    const localRoute = {
+      source: "local" as const,
+      cliTool: "codex",
+      provider: "",
+      model: "",
+      models: [],
+      effort: "",
+      launcher: "",
+      speed: "",
+      permissionMode: "",
+    };
+    const localOnly = resolveRouteModelCatalog(
+      localRoute,
+      [],
+      execCatalog,
+      {
+        [localModelsCacheKey("codex", "local")]: {
+          models: [{ canonical: "gpt-6.2-sol" }],
+          machines: ["local"],
+        },
+      },
+      {},
+      "local",
+    );
+    expect(localOnly.live).toBe(true);
+    expect(localOnly.models).toEqual(["gpt-6.2-sol"]);
+    expect(localOnly.machines).toEqual(["local"]);
   });
 });
