@@ -332,6 +332,28 @@ func prefix(p, s string) string {
 // it is answered by answerScreenCard. Any other permission, plan
 // or terminal dialog is the user's to decide, and an assistant conversation (this one among them) is never answered by
 // the assistant.
+//
+// Admission follows the durable route as well as the live routing classification,
+// for permission cards only. A scheduled routine runs in its own Assistant
+// conversation and its permission card is handed to the main conversation by a
+// durable route (the non-owner route or the task ladder); the live activeInternalCard
+// predicate can flip after routing when the latest turn gains owner input or its
+// provenance changes. For such a route-backed unattended-routine permission card the
+// call still enters the routed checks below, which re-apply the current unattended
+// proof before an Allow and the owner-only refusal in answerApprovalCard; a denial
+// always executes nothing. Screen and question cards are deliberately outside this
+// disjunct: their answer branches apply no current unattended-input proof, so after
+// an owner-current turn they stay on the activeInternalCard boundary and reach the
+// assistant-conversation refusal below. Ordinary task agents without an
+// unattended-routine binding keep the generic app path below, whose ladder authority
+// is answerApprovalCard's routedTo check.
+//
+// Supervisor conversations (main, leaders, background supervisor) never use this route-backed disjunct: a schedule
+// can be bound to one of them (a follow-up created from that conversation keeps it as Task.SessionID unless a fresh
+// conversation is requested), and their cards are governed by the #18719 rule in activeInternalCard's supervisor
+// branch — an owner-current turn makes the card the owner's, so the reviewer's Allow must fall through to the
+// assistant-conversation refusal below. The Allow proof exemption for supervisor sources is safe only because that
+// admission already rejects owner-started supervisor cards.
 func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Machine       string          `json:"machine"`
@@ -346,43 +368,67 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 	if err := validateInteractionAnswerForms(a.Answers, a.AnswerItems); err != nil {
 		return "", err
 	}
-	if ix, ok := s.pendingIx(strings.TrimSpace(a.InteractionID)); ok && s.activeInternalCard(ix) {
+	if ix, ok := s.pendingIx(strings.TrimSpace(a.InteractionID)); ok {
 		todo, routed := s.routedTo(ix.ID, self, s.isMain(ctx, self))
-		if !routed || self == ix.SessionID {
-			return "", errors.New("this internal interaction was not handed to you")
-		}
-		if ix.MachineID != a.Machine || ix.SessionID != a.SessionID || !time.Now().Before(ix.ExpiresAt) {
-			return "", errors.New("internal interaction source changed or expired")
-		}
-		if ix.Kind == proto.IxPermission {
-			// Routing also admits an unavailable unattended turn so it can close
-			// unanswered. An affirmative decision needs current proof again: the
-			// source may have accepted owner input or become unreadable since routing.
-			// A designated reviewer's denial still executes nothing.
-			if a.Allow != nil && *a.Allow && s.inputCardSource(ix, false) == cardAgentPermission && !s.settings(ctx).supervisorConversation(ix.SessionID) {
-				if unattended, err := s.unattendedAssistantPermission(ctx, ix); err != nil || !unattended {
-					return "", errors.New("cannot approve this interaction without its current unattended input")
-				}
+		cfg := s.settings(ctx)
+		// The durable route is the reviewer's authority. activeInternalCard is the
+		// routing-time classification and can be false at answer time for a scheduled
+		// routine's own Assistant conversation even though the route still names this
+		// conversation (a later owner turn, or a task-ladder route that did not run the
+		// unattended predicate). Admit that route-backed routine *permission* card into
+		// the same routed checks; the proof gate and answerApprovalCard re-apply every
+		// current decision rule. This disjunct is permission-only on purpose (#19274):
+		// the current-unattended-input re-proof below exists only on the permission
+		// branch, so a routed terminal screen or ordinary question whose turn the owner
+		// has since joined must not enter here — those cards keep the activeInternalCard
+		// boundary and fall through to the assistant-conversation refusal. Cards of
+		// ordinary task agents stay on the generic path below.
+		// Supervisor sources are excluded: their schedule bindings can match the same
+		// conversation predicate, but #18719 keeps owner-started supervisor cards on the
+		// owner path (activeInternalCard's supervisor branch); admitting them here would
+		// skip the unattended proof and let the routed reviewer allow an owner's card.
+		routeBackedRoutine := routed && ix.Kind == proto.IxPermission && s.internalCard(ix) &&
+			!cfg.supervisorConversation(ix.SessionID) &&
+			s.unattendedAssistantConversation(ctx, ix.MachineID, ix.SessionID)
+		if s.activeInternalCard(ix) || routeBackedRoutine {
+			if !routed || self == ix.SessionID {
+				return "", errors.New("this internal interaction was not handed to you")
 			}
-			return s.answerApprovalCard(ctx, self, ix, a.Allow, a.Reason)
+			if ix.MachineID != a.Machine || ix.SessionID != a.SessionID || !time.Now().Before(ix.ExpiresAt) {
+				return "", errors.New("internal interaction source changed or expired")
+			}
+			if ix.Kind == proto.IxPermission {
+				// Routing also admits an unavailable unattended turn so it can close
+				// unanswered. An affirmative decision needs current proof again: the
+				// source may have accepted owner input or become unreadable since routing.
+				// A designated reviewer's denial still executes nothing. Supervisor sources
+				// never reach this gate through routeBackedRoutine; activeInternalCard only
+				// admits their background-round cards, which have no owner-current turn.
+				if a.Allow != nil && *a.Allow && s.inputCardSource(ix, false) == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) {
+					if unattended, err := s.unattendedAssistantPermission(ctx, ix); err != nil || !unattended {
+						return "", errors.New("cannot approve this interaction without its current unattended input")
+					}
+				}
+				return s.answerApprovalCard(ctx, self, ix, a.Allow, a.Reason)
+			}
+			rawAnswers, err := interactionAnswerRaw(ix, a.Answers, a.AnswerItems)
+			if err != nil {
+				return "", err
+			}
+			if ix.Kind == proto.IxScreen {
+				return s.answerScreenCard(ctx, self, ix, rawAnswers, a.Allow, a.Reason)
+			}
+			answers, err := interactionAnswers(ix, rawAnswers)
+			if err != nil {
+				return "", err
+			}
+			if err := s.resolveRemembered(ix.ID, proto.Resolution{Answers: answers, AnsweredBy: proto.AnsweredByAssistant, Reason: a.Reason}, false); err != nil {
+				return "", err
+			}
+			s.askAnswered(ctx, todo, self, ix, answers, a.Reason)
+			s.workEvent(ix.MachineID, ix.SessionID, "ask_supervisor_answered", map[string]any{"by": self, "card": ix.ID, "kind": ix.Kind})
+			return "Answered as the designated supervisor.", nil
 		}
-		rawAnswers, err := interactionAnswerRaw(ix, a.Answers, a.AnswerItems)
-		if err != nil {
-			return "", err
-		}
-		if ix.Kind == proto.IxScreen {
-			return s.answerScreenCard(ctx, self, ix, rawAnswers, a.Allow, a.Reason)
-		}
-		answers, err := interactionAnswers(ix, rawAnswers)
-		if err != nil {
-			return "", err
-		}
-		if err := s.resolveRemembered(ix.ID, proto.Resolution{Answers: answers, AnsweredBy: proto.AnsweredByAssistant, Reason: a.Reason}, false); err != nil {
-			return "", err
-		}
-		s.askAnswered(ctx, todo, self, ix, answers, a.Reason)
-		s.workEvent(ix.MachineID, ix.SessionID, "ask_supervisor_answered", map[string]any{"by": self, "card": ix.ID, "kind": ix.Kind})
-		return "Answered as the designated supervisor.", nil
 	}
 	am, c, err := s.findAgent(ctx, a.Machine, a.SessionID)
 	if err != nil {
