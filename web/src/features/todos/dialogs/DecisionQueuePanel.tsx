@@ -21,7 +21,7 @@ export type DecisionDraftChoice =
   | { kind: "option"; value: string }
   | { kind: "reply"; value: string };
 
-export type DecisionQueueItem = TodoPendingDecision & { title: string };
+export type DecisionQueueItem = TodoPendingDecision & { title: string; directionLabel?: string };
 type RoundAnswer = TodoDecisionBatchItem & {
   todo_id: TodoPendingDecision["todo_id"];
   expected_ask_id: TodoAskID;
@@ -599,6 +599,15 @@ export function DecisionQueuePanel({
                                 )}
                               >
                                 {td.title}
+                              </span>
+                            )}
+                            {td.directionLabel && (
+                              <span
+                                data-testid="decision-queue-direction"
+                                title={td.directionLabel}
+                                className="max-w-[10rem] shrink-0 truncate rounded-chip border border-line px-1.5 py-0.5 text-xs font-medium text-ink-2"
+                              >
+                                {td.directionLabel}
                               </span>
                             )}
                             {twoStep && !settled && (

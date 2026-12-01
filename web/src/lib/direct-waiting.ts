@@ -1,7 +1,7 @@
 import { decisionDismissed, reviewState } from "./supervision";
-import { decisionLaterKey, type NeedsYouItem } from "./assistant-entries";
+import { decisionLaterKey, openSupervisorNeedsUser, type NeedsYouItem } from "./assistant-entries";
 import { decisionKey } from "./decision-pager";
-import { heldDelivery, isClosedForHistory, openAsk, taskReviewDecisionAsk } from "./todos";
+import { heldDelivery, isClosedForHistory, openAsk } from "./todos";
 import { hubNeedsYou } from "./todo-triage";
 import type { Interaction } from "./types";
 
@@ -39,7 +39,8 @@ function ownerDecision(item: Extract<NeedsYouItem, { kind: "task" }>, deferred: 
   if (todo.done_at || item.status === "failed") return false;
   // Delivery acceptance is its own explicit owner gate, not the dismissed review round that preceded it.
   if (heldDelivery(todo)?.unblock === "user") return true;
-  if (item.status === "not_started" || decisionDismissed(todo) || deferred[decisionLaterKey(todo)]) return false;
+  const supervisorNeedsUser = openSupervisorNeedsUser(todo);
+  if ((item.status === "not_started" && !supervisorNeedsUser) || decisionDismissed(todo) || deferred[decisionLaterKey(todo)]) return false;
   const review = reviewState(todo);
   const ask = openAsk(todo);
   if (review === "user_check") {
@@ -66,7 +67,8 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
     if (item.kind === "task" && hub !== undefined) {
       // assistantEntries already selects the explicit review asks that belong in this tray.
       const quietOwnerAsk = item.todo.quiet && item.todo.view?.section === "needs_you" &&
-        (reviewState(item.todo) === "user_check" || taskReviewDecisionAsk(item.todo) && !deferred[decisionLaterKey(item.todo)]);
+        (reviewState(item.todo) === "user_check" ||
+          (openSupervisorNeedsUser(item.todo) && !deferred[decisionLaterKey(item.todo)]));
       if (hub || quietOwnerAsk) {
         out.push({ ...item, asks: item.asks.filter((ix) => hubTaskInteraction(item.todo, ix)) });
         continue;
@@ -78,7 +80,7 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
       if (asks.length) out.push({ ...item, asks });
       continue;
     }
-    if (item.kind === "task" && (item.status === "failed" || (item.status === "not_started" && heldDelivery(item.todo)?.unblock !== "user"))) continue;
+    if (item.kind === "task" && (item.status === "failed" || (item.status === "not_started" && !openSupervisorNeedsUser(item.todo) && heldDelivery(item.todo)?.unblock !== "user"))) continue;
     const asks = item.kind === "agent" && item.session.assistant === true
       ? item.asks.filter((ix) => !ix.delegating)
       : item.asks.filter(directUserInteraction);

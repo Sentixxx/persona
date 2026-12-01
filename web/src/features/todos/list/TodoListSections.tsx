@@ -1,8 +1,12 @@
 import { t } from "../../../i18n";
+import { stateName } from "../../../lib/state-labels";
+import { latestReview } from "../../../lib/supervision";
 import { sortTriageGroups } from "../../../lib/todo-list-filter";
 import { sectionStartsFoldedV2 } from "../../../lib/todo-slim-row";
 import { FOLDED_SECTIONS, sectionStartsFolded } from "../../../lib/todo-triage";
-import type { Todo } from "../../../lib/todos";
+import { openAsk, type Todo } from "../../../lib/todos";
+import { cx } from "../../../ui/atoms";
+import { Icon } from "../../../ui/icons";
 
 import type { TodoReorganizeSelection } from "../dialogs/useTodoReorganize";
 import type { useTodoProjection } from "../useTodoProjection";
@@ -31,12 +35,19 @@ export function TodoListSections({
 }) {
   const {
     byStatus, grouping, hasSearch, listFilter, hiddenWaitingCount, activeFilterSummary, clearAllFilters,
+    globalNeedsYouTodos, jumpToNeedsYou,
     statusSectionOrder, displayTriaged, hasOlderClosed, boardStatus, views, goalFold, onRestore, closedHistory,
     listSort, directionSections, directionRest, directionUnlisted, completedCountByDirection, reviewDirectionCompleted,
     projectGroups, sectionViews,
   } = model;
-  const { serverBoard, fromView, tick, todosById, mergeTrainByTodo, sectionOf, foldChildren } = projection;
+  const { serverBoard, fromView, tick, todosById, mergeTrainByTodo, sectionOf, foldChildren, directionLabel } = projection;
   const forceOpen = hasSearch || listFilter === "stale";
+  const directionTagOf = (todo: Todo): string | undefined =>
+    views.get(todo.id)?.directionLabel ||
+    todo.effective_direction_name?.trim() ||
+    (todo.effective_direction_id ? directionLabel(todo.effective_direction_id) : undefined) ||
+    (todo.direction_id ? directionLabel(todo.direction_id) : undefined) ||
+    (todo.supervision?.supervisor ? directionLabel(todo.supervision.supervisor) : undefined);
 
   return byStatus ? (
     <div className="flex flex-col gap-1" data-testid="todos-sections" data-todo-source={serverBoard ? "board" : fromView ? "view" : undefined}>
@@ -72,6 +83,67 @@ export function TodoListSections({
     ) : (
     <div className="flex flex-col gap-1">
       {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filterLabelText={activeFilterSummary} onShowAll={clearAllFilters} />}
+      {globalNeedsYouTodos.length > 0 && (
+        <section
+          data-testid="todos-global-needs-you"
+          aria-label={stateName("needs_you")}
+          className="mb-1 flex flex-col gap-1 rounded-card bg-field px-2 py-2 shadow-hairline"
+        >
+          <div className="flex items-center gap-1.5 px-1">
+            <span className="size-1.5 shrink-0 rounded-full bg-attention" aria-hidden />
+            <span className="min-w-0 flex-1 truncate text-submeta font-semibold text-attention">
+              {stateName("needs_you")}
+            </span>
+            <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{globalNeedsYouTodos.length}</span>
+            <button
+              type="button"
+              data-testid="todos-global-needs-you-all"
+              onClick={jumpToNeedsYou}
+              className="touch-hit shrink-0 rounded-sm px-1 text-submeta font-medium whitespace-nowrap text-accent-ink hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              {t("todos.global_needs_you_view_all")}
+            </button>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            {globalNeedsYouTodos.map((todo) => {
+              const dir = directionTagOf(todo);
+              const ask = openAsk(todo);
+              const review = latestReview(todo.supervision);
+              const detail = ask?.verdict?.trim() || review?.reason?.trim() || review?.note?.trim();
+              const selected = activeId === todo.id;
+              return (
+                <button
+                  key={todo.id}
+                  type="button"
+                  data-needs-you-jump={todo.id}
+                  onClick={() => openFromList(todo.id)}
+                  className={cx(
+                    "flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent",
+                    selected ? "bg-hover-2 text-ink" : "bg-surface text-ink hover:bg-hover",
+                  )}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="min-w-0 truncate text-meta font-medium">{todo.title}</span>
+                      {dir && (
+                        <span
+                          data-needs-you-direction
+                          title={dir}
+                          className="max-w-[10rem] shrink-0 truncate rounded-full border border-line px-1.5 text-submeta font-medium text-ink-2"
+                        >
+                          {dir}
+                        </span>
+                      )}
+                    </span>
+                    {detail && <span className="block truncate text-submeta text-ink-2">{detail}</span>}
+                  </span>
+                  <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" />
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
       {grouping === "direction" ? (
         <>
           {directionSections.map((g) => {

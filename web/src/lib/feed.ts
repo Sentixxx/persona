@@ -3,7 +3,7 @@ import { conversationDeletionScope, deletedConversationID, onConversationDeleted
 // each conversation's feed (what the hub inserted into it), where those go among the chat's lines, the day lines and
 // the quick results. A task is a todo whose `origin` is the conversation; its state is the todo's (lib/todos.ts).
 import { useSyncExternalStore } from "react";
-import { api, ApiError, enc, isNetworkFailure } from "./api";
+import { api, ApiError, enc } from "./api";
 import { formatDate, t } from "../i18n";
 import { parseAPIError } from "./api-errors";
 import { getState, onHubEvent, putTodo, refreshTodos, todosPushed } from "./store";
@@ -16,7 +16,7 @@ import type { PlanStartView } from "./plan-start-wire";
 import { deleteTodo, type Todo, type TodoAsk } from "./todos";
 import { getInbox, itemPath } from "./inbox";
 import { closePanel, getPanel } from "./panel";
-import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager } from "./manager-choice";
+import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager, stampedHeaders } from "./manager-choice";
 import { canonicalMcpToolName, stripToolResultTimestampHeaders, type ChatLine } from "./turns";
 import type { Item } from "./types";
 import { upsertTaskCards, type TaskCardMetadata } from "./task-cards";
@@ -642,57 +642,7 @@ export type PlanTaskEdit = Pick<PlanTask, "title" | "machine" | "cwd" | "model" 
 
 export const PLAN_PERMISSIONS = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"] as const;
 
-/** A plan's tasks as "Edit" starts them: every editable field filled in (an unset permission is "Ask every step").
- *  `ultracode`: the card's own choice per task, where it has one; else the assistant's. */
-export function planEditsOf(plan: TaskPlan, ultracode?: readonly boolean[]): PlanTaskEdit[] {
-  return plan.tasks.map((t, i) => ({
-    title: t.title,
-    machine: t.machine,
-    cwd: t.cwd,
-    model: t.model ?? "",
-    permission: t.permission || "default",
-    prompt: t.prompt,
-    ultracode: ultracode?.[i] ?? t.ultracode === true,
-    ...(t.workspace !== undefined ? { workspace: t.workspace } : {}),
-  }));
-}
-
-/** Whether "Edit" changed anything since it opened with `before` (closing it then asks before throwing the changes away). */
-export function planEditsChanged(before: PlanTaskEdit[], edits: PlanTaskEdit[]): boolean {
-  return edits.some((e, i) => (Object.keys(e) as (keyof PlanTaskEdit)[]).some((k) => JSON.stringify(e[k] ?? "") !== JSON.stringify(before[i]?.[k] ?? "")));
-}
-
-/** Whether a computer can't start an agent with ultracode (lib/ultracode machineStartBlocked); a task chosen with it
- *  there starts without. */
-export type UltracodeBlocked = (machine: string) => boolean;
-
-/** A task's ultracode as Start sends it (#12): the choice, off on a computer that can't; undefined when that is the
- *  assistant's own (left out, the hub keeps it). */
-function ultracodeToSend(planned: PlanTask | undefined, on: boolean, machine: string, blocked: UltracodeBlocked): boolean | undefined {
-  const sent = on && !blocked(machine);
-  return sent === (planned?.ultracode === true) ? undefined : sent;
-}
-
-/** What "Start" sends from "Edit": the edited tasks, leaving out an "Ask every step" the plan never set (the agent's own
- *  default) and an ultracode the same as the assistant's. */
-export function planEditsToSend(plan: TaskPlan, edits: PlanTaskEdit[], blocked: UltracodeBlocked = () => false): Partial<PlanTask>[] {
-  return edits.map((e, i) => {
-    const out: Partial<PlanTask> = { ...e, ultracode: ultracodeToSend(plan.tasks[i], e.ultracode, e.machine, blocked) };
-    if (e.permission === "default" && !plan.tasks[i]?.permission) delete out.permission;
-    if (out.ultracode === undefined) delete out.ultracode;
-    return out;
-  });
-}
-
-/** What the card's own "Start" sends (#12): `ultracode` for each task whose choice, as sent, differs from the
- *  assistant's and nothing for the rest; undefined when nothing differs, so it starts the plan as it is. */
-export function planUltracodeToSend(plan: TaskPlan, ultracode: readonly boolean[], blocked: UltracodeBlocked = () => false): Partial<PlanTask>[] | undefined {
-  const edits = plan.tasks.map((t, i): Partial<PlanTask> => {
-    const sent = ultracodeToSend(t, ultracode[i], t.machine, blocked);
-    return sent === undefined ? {} : { ultracode: sent };
-  });
-  return edits.some((e) => "ultracode" in e) ? edits : undefined;
-}
+export { planEditsChanged, planEditsOf, planEditsToSend, planUltracodeToSend, type UltracodeBlocked } from "./plan-edits";
 
 /**
  * The header naming the manager of conversation, for what its feed offers (a plan, a briefing's question): the routes
@@ -770,52 +720,7 @@ export async function retryTask(todo: Todo, on?: { launcher: string; model?: str
   }
 }
 
-/** How a decision is answered other than by taking its recommendation (#3804): one of its options by its label, or one
- *  of the fixed responses that say the owner cannot answer it as asked. */
-export type AskAnswer = { option: string } | { response: string } | { answers: Record<string, string> };
-
-/** The Accept button of a `brief` item's task to verify: "accepted" when the hub took it, "recorded" when no Agent could
- *  receive the decision and the supervisor has it, or "handled" when that round is already over (409). Any other failure
- *  throws, since nothing was taken: the Agent's node refusing it (dialog_open: a dialog has its terminal, #7343) is 423
- *  with that code, or a 409 with it from a hub built between the two.
- *  `answer`: a decision's option or fixed response instead of its recommendation. */
-export async function acceptBrief(todoId: string, askedAt: string, answer?: AskAnswer): Promise<"accepted" | "recorded" | "handled"> {
-  try {
-    const res = await postAccept(todoId, askedAt, answer);
-    void refreshTodos();
-    return res.delivered === "none" ? "recorded" : "accepted";
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 409 && (!e.code || e.code === "conflict")) return "handled";
-    throw e;
-  }
-}
-
-/** The waits before an accept's second and third try (#17431): a restarting hub drops the connection or answers an
- *  empty 502/503 for a moment. None under Vitest. */
-const ACCEPT_RETRY_MS = import.meta.env.MODE === "test" ? [0, 0] : [400, 1_200];
-
-/** A failed accept that is no answer from the hub: the connection failed, or something in front of it answered an
- *  empty or non-JSON 502/503/504. A body with the hub's own error is an answer, never tried again. */
-function acceptGap(e: unknown): boolean {
-  if (isNetworkFailure(e)) return true;
-  return e instanceof ApiError && [502, 503, 504].includes(e.status)
-    && (!e.isJson || typeof e.body.error !== "string" || e.body.error.trim() === "");
-}
-
-/** One accept, tried again only through a gap that is no answer (acceptGap), at most ACCEPT_RETRY_MS.length times. The round (asked_at) makes a repeat safe: the hub takes a round
- *  once, and a repeat of one it took is 409 (handled). The hub's own refusal (accept_not_taken, dialog_open, the store's
- *  503) is an answer and is never repeated. */
-async function postAccept(todoId: string, askedAt: string, answer?: AskAnswer): Promise<{ delivered?: string }> {
-  for (let tries = 0; ; tries++) {
-    try {
-      return await api<{ delivered?: string }>(`/todos/${enc(todoId)}/accept`, { method: "POST", json: { asked_at: askedAt, ...answer } });
-    } catch (e) {
-      const wait = ACCEPT_RETRY_MS[tries];
-      if (wait === undefined || !acceptGap(e)) throw e;
-      if (wait > 0) await new Promise((done) => setTimeout(done, wait));
-    }
-  }
-}
+export { acceptBrief, type AskAnswer } from "./accept-brief";
 
 /** The Handled button of a question in a `brief` item's `later` list: "marked", or "handled" when the hub says it is not in
  *  the queue any more (marked before, its to-do ended, or 7 days). Any other failure throws. */
@@ -899,7 +804,7 @@ export async function sendRouted(conversation: string, text: string, decision?: 
   const res = await api<{ item: FeedItem }>(`/assistant/conversations/${enc(conversation)}/route`, {
     method: "POST",
     json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}) },
-    headers: decision?.manager ? { [MANAGER_HEADER]: decision.manager } : undefined,
+    headers: stampedHeaders(decision?.manager),
   });
   if (!decision && st.routes[conversation] === route) setRoute(conversation, null);
   if (res.item?.id) received([res.item]);

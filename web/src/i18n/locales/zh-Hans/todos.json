@@ -601,6 +601,8 @@
   "v2_live_filtered_count": "当前显示 {count} 项匹配待办",
   "v2_new_type_auto": "类型：自动",
   "v2_new_direction_none": "方向：无",
+  "v2_header_needs_you_jump": "跳转到需要你处理的事项",
+  "global_needs_you_view_all": "查看全部",
   "only_from_overview_other": "总览里的 {count} 件过期待办",
   "show_all": "显示全部",
   "mark_done_tip": "标记完成",

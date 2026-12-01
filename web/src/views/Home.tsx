@@ -1,9 +1,9 @@
 // Overview: the morning glance before work (docs/web/web.md "Overview"). One sentence of what got done since yesterday and
-// what today holds; on the left the day as a story (since yesterday, to follow up, today by the clock), on the right the
-// computers, the tokens, the knowledge base and Persona's own running, with the extensions' cards; Arrange moves and hides
-// those (lib/overview-cards.ts). What needs the owner right now is the main chat's (its Needs you tray): the page says how
-// much and links there, it does not list it again. Everything is read from what the hub already sends (lib/morning.ts).
-import { useEffect, useMemo, useRef, useState } from "react";
+// what today holds; on the left the day as a story (cross-direction owner decisions when any wait, since yesterday, to follow
+// up, today by the clock), on the right the computers, the tokens, the knowledge base and Persona's own running, with the
+// extensions' cards; Arrange moves and hides those (lib/overview-cards.ts). Everything is read from what the hub already
+// sends (lib/morning.ts).
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { formatDate, t } from "../i18n";
 import { tRich } from "../i18n/rich";
 import { isPending, machineErrorText } from "../lib/add-computer";
@@ -11,7 +11,9 @@ import { api } from "../lib/api";
 import { classifyConnection } from "../lib/connection-failure";
 import { useScopedAgentSessions, useScopedInteractions, useScopedMachines, useScopedTodos } from "../lib/current-assistant";
 import { loadFeed, loadToday, useFeed, type TodayBody } from "../lib/feed";
+import { homeNeedsYouDecisions } from "../lib/home-needs-you";
 import { homeTasks } from "../lib/home-tasks";
+import { lazyPage } from "../lib/lazy-page";
 import { disconnectExpected } from "../lib/machine-connection-state";
 import { stampedHeaders, chosenManager } from "../lib/manager-choice";
 import { agendaRows, briefConversations, followRows, latestBrief, recapRows } from "../lib/morning";
@@ -26,8 +28,11 @@ import { cx, IconButton, useNow } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { OverviewArrangeButton } from "./extensions/ExtensionSlots";
 import { OverviewBody, type OverviewSections } from "./OverviewBody";
+import { Rule } from "./overview/MorningParts";
 import { FollowUps, Today, Yesterday } from "./overview/MorningStory";
 import { Computers, Knowledge, PersonaRunning, Tokens } from "./overview/MorningSystem";
+
+const OverviewNeedsYouDecisions = lazyPage(() => import("./OverviewNeedsYouDecisions").then((m) => m.default));
 
 function greeting(now: Date) {
   const h = now.getHours();
@@ -56,7 +61,8 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const todos = useScopedTodos();
   const agentSessions = useScopedAgentSessions();
   const taskRows = useStore((s) => s.taskRows);
-  const needs = userCards(useScopedInteractions()).length;
+  const decisionTodos = useMemo(() => homeNeedsYouDecisions(todos), [todos]);
+  const needs = userCards(useScopedInteractions()).length + decisionTodos.length;
   const routines = useRoutines();
   const main = useStore((s) => s.assistant?.main);
 
@@ -86,7 +92,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const done = recap.filter((r) => r.ok).length;
   const failed = recap.length - done;
   const meetings = agenda.filter((r) => r.kind === "meeting").length;
-  const pressing = failed > 0 || follow.rows.some((r) => r.due === "today" || r.due === "overdue");
+  const pressing = failed > 0 || decisionTodos.length > 0 || follow.rows.some((r) => r.due === "today" || r.due === "overdue");
   // the page's light takes the colour of what matters most this morning: something to see to, else all calm
   const glow = pressing ? "var(--attention)" : "var(--green)";
 
@@ -109,6 +115,16 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
           <Headline greeting={greeting(now)} date={now} done={done} meetings={meetings} follow={follow.rows.length} failed={failed} needs={needs} />
           <div className="grid gap-x-10 gap-y-10 lg:grid-cols-5">
             <div className="flex min-w-0 flex-col gap-10 lg:col-span-3">
+              {decisionTodos.length > 0 && (
+                <section data-overview-needs-you>
+                  <Rule title={t("assistant-tasks.tray_needs_you")} count={decisionTodos.length} tone="text-attention" link={{ to: { name: "todos" }, label: t("overview-morning.follow_all") }} />
+                  <div className="flex flex-col gap-1.5">
+                    <Suspense fallback={null}>
+                      <OverviewNeedsYouDecisions todos={decisionTodos} />
+                    </Suspense>
+                  </div>
+                </section>
+              )}
               <Yesterday rows={recap} fromBrief={Boolean(brief)} />
               <FollowUps rows={follow.rows} moreOverdue={follow.moreOverdue} />
               <Today rows={agenda} now={now} />

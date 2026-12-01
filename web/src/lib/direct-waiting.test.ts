@@ -208,4 +208,29 @@ describe("main conversation direct-user waiting", () => {
     expect(directWaitingCount(directUserWaiting([quietPlainScreenTask]), [])).toBe(0);
     expect(directWaitingCount(directUserWaiting([heldOnlyTask]), [])).toBe(1);
   });
+
+  it("retains cross-direction review-only needs_user tasks when quiet or when all agents were released (not_started)", () => {
+    const quietReviewOnly = task("quiet-review-only", "follow_up", [], {
+      quiet: true,
+      origin: "dir-lead",
+      supervision: { supervisor: "dir-lead", state: "needs_user", reviews: [{ at, verdict: "needs_user", reason: "Card-less review" }] },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    });
+    const releasedAgentsNoView = task("released-no-view", "not_started", [], {
+      origin: "dir-lead",
+      supervision: { supervisor: "dir-lead", state: "needs_user", reviews: [{ at, verdict: "needs_user", reason: "Agents released" }] },
+    });
+    const quietCanWait = task("quiet-can-wait", "follow_up", [], {
+      quiet: true,
+      origin: "dir-lead",
+      supervision: { supervisor: "dir-lead", state: "needs_user", reviews: [{ at, verdict: "needs_user" }] },
+      ask: { outcome: "decide", verdict: "Can wait", asked_at: at, for_briefing: true },
+      view: { phase: "needs_you", section: "can_wait", reason: "can_wait", rank: 0 },
+    });
+
+    expect(directUserWaiting([quietReviewOnly, releasedAgentsNoView, quietCanWait]).map((item) => item.key)).toEqual([
+      "task:quiet-review-only",
+      "task:released-no-view",
+    ]);
+  });
 });

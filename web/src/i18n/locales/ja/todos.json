@@ -601,6 +601,8 @@
   "v2_live_filtered_count": "{count} 件の一致する項目を表示中",
   "v2_new_type_auto": "種類：自動",
   "v2_new_direction_none": "方向：なし",
+  "v2_header_needs_you_jump": "要対応の項目へ移動",
+  "global_needs_you_view_all": "すべて表示",
   "only_from_overview_other": "概要の期限切れ {count} 件",
   "show_all": "すべて表示",
   "mark_done_tip": "完了にする",

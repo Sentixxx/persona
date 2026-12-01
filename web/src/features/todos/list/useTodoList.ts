@@ -567,6 +567,34 @@ export function useTodoList({
     setSearch("");
     clearAllFilters();
   }, [clearAllFilters]);
+  const globalNeedsYouTodos = useMemo(() => {
+    const out: Todo[] = [];
+    const seen = new Set<string>();
+    for (const g of sortTriageGroups(displayTriaged.sections.waiting, listSort)) {
+      if (seen.has(g.lead.id)) continue;
+      seen.add(g.lead.id);
+      out.push(g.lead);
+    }
+    return out;
+  }, [displayTriaged.sections.waiting, listSort]);
+  const jumpToNeedsYou = useCallback(() => {
+    if (hasAnyFilter) clearSearchAndFilters();
+    if (grouping !== "status") {
+      setPref(GROUPING_KEY, "status");
+      setGrouping("status");
+    }
+    try {
+      localStorage.setItem("fold:todos-section:waiting", "0");
+    } catch {
+      // Ignore unavailable storage.
+    }
+    const reveal = () => {
+      document.querySelector<HTMLElement>('[data-testid="todo-section"][data-section="waiting"]')
+        ?.scrollIntoView?.({ behavior: scrollBehavior(), block: "start" });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(reveal);
+    else reveal();
+  }, [hasAnyFilter, clearSearchAndFilters, grouping]);
   const filterCounts = useMemo(
     () => listFilterCounts(todos.filter((td) => matchesSearch(td) && matchesKindFilter(td, effectiveKindFilter)), tick, undefined, staleContext),
     [todos, search, effectiveKindFilter, tick, staleContext],
@@ -618,7 +646,7 @@ export function useTodoList({
     grouping, chosenGrouping, setGrouping, byStatus, byDirection, byRequest, directionPending, requestMode,
     hasSearch, hasAnyFilter, hasNonSearchFilter, sharedBlockers, visibleTodoIds, activeBlocker, setSelectedBlockerKey, clearBlockerFor,
     clearAllFilters, clearSearchAndFilters, hiddenWaitingCount, activeFilterSummary,
-    triageAll, headerNeedsYouCount, displayTriaged, statusSectionOrder, boardStatus, views, goalFold, onRestore,
+    triageAll, headerNeedsYouCount, globalNeedsYouTodos, jumpToNeedsYou, displayTriaged, statusSectionOrder, boardStatus, views, goalFold, onRestore,
     filteredUncompleted, filteredCompleted, filteredCancelled, projectGroups, sectionViews,
     directionSections, directionRest, directionUnlisted, completedCountByDirection, reviewDirectionCompleted,
     closedHistory, hasOlderClosed, hasCompleted, completedCount, cancelledCount, doneOpen, cancelledOpen,

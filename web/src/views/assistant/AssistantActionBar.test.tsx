@@ -1862,4 +1862,42 @@ describe("Task rows opened by another conversation (#18618)", () => {
     expect(row.closest("[data-needs-supervisor]")).toBeNull();
     expect(sources(row)[0]?.textContent).toBe(t("assistant-tasks.source_from", { name: t("sidebar.main_chat") }));
   });
+
+  it.each([true, false])("surfaces a cross-direction card-less review-only needs_user task with its direction name and review reason (folded=%s)", async (folded) => {
+    mainChat = conversation;
+    assistantExtra = { main_background_folded: folded };
+    moreTodos = [{
+      id: "dir-nocard-review",
+      title: "Approve 50% traffic switch",
+      origin: conversation,
+      quiet: true,
+      effective_direction_id: "dir-release",
+      effective_direction_name: "Release Pipeline",
+      created_at: at,
+      updated_at: at,
+      supervision: {
+        supervisor: "dir-release",
+        state: "needs_user",
+        reviews: [{ at, verdict: "needs_user", reason: "Supervisor escalated without a chat card" }],
+      },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    }];
+    await act(async () => refresh());
+    expect(entry("needs").textContent).toBe(`${label.needs}1`);
+    await act(async () => { entry("needs").click(); await import("./TaskDecision"); });
+    const row = needsRow("dir-nocard-review");
+    expect(row).not.toBeNull();
+    expect(row.textContent).toContain("Supervisor escalated without a chat card");
+    if (folded) {
+      const group = row.closest('[data-needs-supervisor="dir-release"]')!;
+      expect(group).not.toBeNull();
+      expect(group.getAttribute("aria-label")).toBe("Release Pipeline");
+      expect(group.querySelector("h3")?.textContent).toBe("Release Pipeline");
+    } else {
+      expect(row.closest("[data-needs-supervisor]")).toBeNull();
+      const pill = row.querySelector('[data-needs-direction="dir-release"]');
+      expect(pill?.textContent).toBe("Release Pip…");
+      expect(pill?.getAttribute("title")).toBe("Release Pipeline");
+    }
+  });
 });

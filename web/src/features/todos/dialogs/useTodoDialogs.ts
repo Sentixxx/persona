@@ -10,7 +10,7 @@ import type { CalendarSlot } from "../../../views/TodoCalendar";
 import { dropTodo } from "../todo-actions";
 
 export function useTodoDialogs({
-  todos, owner, activeTodo, todosV2, boardOn, calendarOn, requestMode, pendingDecisions, todosById, onDeleted,
+  todos, owner, activeTodo, todosV2, boardOn, calendarOn, requestMode, pendingDecisions, todosById, resolveDirection, onDeleted,
 }: {
   todos: Todo[];
   owner: string;
@@ -21,6 +21,7 @@ export function useTodoDialogs({
   requestMode: boolean;
   pendingDecisions?: readonly TodoPendingDecision[];
   todosById: ReadonlyMap<string, Todo>;
+  resolveDirection?: (todo: Todo) => { id: string; label: string } | undefined;
   onDeleted: (id: string) => void;
 }) {
   const [newOpen, setNewOpen] = useState(false);
@@ -44,10 +45,15 @@ export function useTodoDialogs({
   // Decision Queue modal strictly gated behind todos_v2 (#15757).
   const [decisionQueueOpen, setDecisionQueueOpen] = useState(false);
 
-  const decisionQueueItems = useMemo(() => (pendingDecisions ?? []).map((decision) => ({
-    ...decision,
-    title: todosById.get(decision.todo_id)?.title ?? decision.ask.verdict,
-  })), [pendingDecisions, todosById]);
+  const decisionQueueItems = useMemo(() => (pendingDecisions ?? []).map((decision) => {
+    const todo = todosById.get(decision.todo_id);
+    const directionLabel = (todo ? resolveDirection?.(todo)?.label : undefined) || todo?.effective_direction_name?.trim() || undefined;
+    return {
+      ...decision,
+      title: todo?.title ?? decision.ask.verdict,
+      ...(directionLabel ? { directionLabel } : {}),
+    };
+  }), [pendingDecisions, todosById, resolveDirection]);
   useEffect(() => {
     if (decisionQueueOpen && (!todosV2 || boardOn || calendarOn || requestMode)) {
       setDecisionQueueOpen(false);

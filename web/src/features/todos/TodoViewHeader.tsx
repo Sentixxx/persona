@@ -28,7 +28,7 @@ export function TodoViewHeader({
   showView: (next: "list" | "board" | "calendar") => void;
   openNew: () => void;
 }) {
-  const { headerNeedsYouCount, listFilter, effectiveKindFilter, activeBlocker, triageAll } = model;
+  const { headerNeedsYouCount, jumpToNeedsYou, listFilter, effectiveKindFilter, activeBlocker, triageAll } = model;
   const { serverBoard, directionTree, leaderTitles } = projection;
   const hasTreeDirections = groupsByDirection(directionTree);
   const directionMenu = useMenu();
@@ -43,14 +43,21 @@ export function TodoViewHeader({
           {(!boardOn || serverBoard) && (todosLoaded || todos.length > 0) && !(todos.length === 0 && todosError) && (
             todosV2 ? (
               headerNeedsYouCount > 0 ? (
-                <span
+                <button
+                  type="button"
                   data-testid="todos-header-attention"
                   data-count={headerNeedsYouCount}
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-field px-2.5 text-submeta font-medium whitespace-nowrap text-attention tabular-nums shadow-hairline max-sm:hidden"
+                  title={t("todos.v2_header_needs_you_jump")}
+                  aria-label={`${t("todos.v2_header_needs_you", { count: headerNeedsYouCount })} · ${t("todos.v2_header_needs_you_jump")}`}
+                  onClick={() => {
+                    if (boardOn || calendarOn) showView("list");
+                    jumpToNeedsYou();
+                  }}
+                  className="touch-hit inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-field px-2.5 text-submeta font-medium whitespace-nowrap text-attention tabular-nums shadow-hairline transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent max-sm:hidden"
                 >
                   <span className="size-1.5 shrink-0 rounded-full bg-attention" aria-hidden />
                   {t("todos.v2_header_needs_you", { count: headerNeedsYouCount })}
-                </span>
+                </button>
               ) : null
             ) : (
               // a phone's header has the List | Calendar switch to fit (#2029): the counts stay on wider screens
