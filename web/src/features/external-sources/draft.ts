@@ -49,13 +49,17 @@ export function itemKinds(provider: string): readonly string[] {
 }
 
 export function referenceDraft(ref?: ExternalRef): ReferenceDraft {
-  const provider = ref?.provider ?? "";
+  const provider = ref ? providerOf(ref.provider) : "";
   return {
     provider,
     channel: ref?.channel ?? "",
     scope: ref?.item ? "item" : ref?.container ? "container" : "channel",
-    container: ref?.container ?? { kind: containerKinds(provider)[0] ?? (provider === "subscription" ? "source" : ""), id: "" },
-    item: ref?.item ?? { kind: itemKinds(provider)[0] ?? (provider === "subscription" ? "item" : ""), id: "" },
+    container: ref?.container
+      ? { kind: ref.container.kind.trim().toLowerCase(), id: ref.container.id }
+      : { kind: containerKinds(provider)[0] ?? (provider === "subscription" ? "source" : ""), id: "" },
+    item: ref?.item
+      ? { kind: ref.item.kind.trim().toLowerCase(), id: ref.item.id }
+      : { kind: itemKinds(provider)[0] ?? (provider === "subscription" ? "item" : ""), id: "" },
   };
 }
 
@@ -93,7 +97,16 @@ export function referenceInput(draft: ReferenceDraft): ExternalRef | null {
 
 /** Compare the path node by node. The order of JSON object fields is immaterial. */
 export function refKey(ref: ExternalRef): string {
-  return JSON.stringify([ref.provider, ref.channel ?? "", ref.container?.kind, ref.container?.id, ref.item?.kind, ref.item?.id]);
+  const containerId = ref.container?.id.trim();
+  const itemId = ref.item?.id.trim();
+  return JSON.stringify([
+    providerOf(ref.provider),
+    (ref.channel ?? "").trim(),
+    containerId ? ref.container?.kind.trim().toLowerCase() : undefined,
+    containerId || undefined,
+    itemId ? ref.item?.kind.trim().toLowerCase() : undefined,
+    itemId || undefined,
+  ]);
 }
 
 export interface PolicyDraft extends Record<PreFilterField, string> {
@@ -128,9 +141,11 @@ export function allowsInterval(mode: PolicyDraft["mode"]) {
 export function policyInput(draft: PolicyDraft): ExternalPolicy | null {
   const policy: ExternalPolicy = {};
   if (draft.mode) policy.mode = draft.mode;
-  if (allowsInterval(draft.mode) && draft.interval) {
-    const interval = Number(draft.interval);
-    if (!Number.isInteger(interval) || interval < MIN_INTERVAL || interval > MAX_INTERVAL) return null;
+  const rawInterval = draft.interval.trim();
+  if (allowsInterval(draft.mode) && rawInterval) {
+    if (!/^\d+$/.test(rawInterval)) return null;
+    const interval = Number(rawInterval);
+    if (!Number.isSafeInteger(interval) || interval < MIN_INTERVAL || interval > MAX_INTERVAL) return null;
     policy.digest_interval_minutes = interval;
   }
   if (draft.role) policy.action_role = draft.role;

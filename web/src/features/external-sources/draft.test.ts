@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { policyInput, referenceDraft, referenceInput, emptyPolicyDraft } from "./draft";
+import { policyInput, referenceDraft, referenceInput, refKey, emptyPolicyDraft } from "./draft";
 
 describe("external source drafts", () => {
   it("uses the exact Inbox reference at each selected level", () => {
@@ -41,5 +41,53 @@ describe("external source drafts", () => {
     expect(policyInput({ ...emptyPolicyDraft, mode: "digest", interval: "525601" })).toBeNull();
     expect(policyInput({ ...emptyPolicyDraft, mode: "digest", interval: "3.5" })).toBeNull();
     expect(policyInput({ ...emptyPolicyDraft, filter: "replace", keywords: "経".repeat(86) })).toBeNull();
+  });
+
+  it("normalizes aliased and mixed-case providers in referenceDraft so container and item scopes remain valid", () => {
+    const feishuDraft = referenceDraft({ provider: "feishu", channel: "2" });
+    expect(feishuDraft.provider).toBe("lark");
+    expect(feishuDraft.container.kind).toBe("chat");
+    expect(feishuDraft.item.kind).toBe("thread");
+    expect(referenceInput({ ...feishuDraft, scope: "container", container: { ...feishuDraft.container, id: "oc_1" } })).toEqual({
+      provider: "lark", channel: "2", container: { kind: "chat", id: "oc_1" },
+    });
+
+    const emailDraft = referenceDraft({ provider: "email", channel: "mail-1" });
+    expect(emailDraft.provider).toBe("mail");
+    expect(emailDraft.container.kind).toBe("mailbox");
+    expect(emailDraft.item.kind).toBe("thread");
+    expect(referenceInput({ ...emailDraft, scope: "item", item: { ...emailDraft.item, id: "t-9" } })).toEqual({
+      provider: "mail", channel: "mail-1", item: { kind: "thread", id: "t-9" },
+    });
+
+    const upperDraft = referenceDraft({
+      provider: " GitHub ",
+      container: { kind: " Repository ", id: "example/web" },
+      item: { kind: " Pull_Request ", id: "7" },
+    });
+    expect(upperDraft.provider).toBe("github");
+    expect(upperDraft.container.kind).toBe("repository");
+    expect(upperDraft.item.kind).toBe("pull_request");
+  });
+
+  it("canonicalizes provider aliases, whitespace, node kinds, and blank node IDs in refKey", () => {
+    expect(refKey({ provider: "feishu", channel: "2" })).toBe(refKey({ provider: "lark", channel: " 2 " }));
+    expect(refKey({ provider: "email", channel: "acct", container: { kind: "Mailbox", id: " INBOX " } })).toBe(
+      refKey({ provider: "mail", channel: "acct", container: { kind: "mailbox", id: "INBOX" } }),
+    );
+    expect(refKey({ provider: "lark", channel: "2", container: { kind: "chat", id: "   " } })).toBe(
+      refKey({ provider: "lark", channel: "2" }),
+    );
+  });
+
+  it("trims blank intervals as inherited and rejects non-decimal interval literals in policyInput", () => {
+    expect(policyInput({ ...emptyPolicyDraft, interval: "   " })).toEqual({});
+    expect(policyInput({ ...emptyPolicyDraft, mode: "digest", interval: "   " })).toEqual({ mode: "digest" });
+    expect(policyInput({ ...emptyPolicyDraft, mode: "digest", interval: " 45 " })).toEqual({
+      mode: "digest", digest_interval_minutes: 45,
+    });
+    for (const bad of ["0x10", "1e2", "10.0", "+10", "0b11"]) {
+      expect(policyInput({ ...emptyPolicyDraft, mode: "digest", interval: bad })).toBeNull();
+    }
   });
 });
