@@ -29,6 +29,7 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 		return nil, ""
 	}
 	params = map[string]any{"cwd": cwd}
+	var addDirs []string
 	for i := 1; i < len(argv); i++ {
 		flag, value, inline := strings.Cut(argv[i], "=")
 		switch flag {
@@ -36,7 +37,7 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 			continue
 		case "--dangerously-bypass-approvals-and-sandbox", "--yolo":
 			params["sandbox"], params["approvalPolicy"] = "danger-full-access", "never"
-		case "--model", "-m", "--sandbox", "-s", "--ask-for-approval", "-a", "--remote", "-c":
+		case "--model", "-m", "--sandbox", "-s", "--ask-for-approval", "-a", "--remote", "--add-dir", "-c":
 			if !inline {
 				i++
 				if i == len(argv) {
@@ -53,6 +54,11 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 				params["approvalPolicy"] = value
 			case "--remote":
 				endpoint = value
+			case "--add-dir":
+				if !filepath.IsAbs(value) {
+					return nil, ""
+				}
+				addDirs = append(addDirs, value)
 			case "-c":
 				if e.TaskInstructions == "" || value != codexTaskConfig(e.TaskInstructions) {
 					return nil, ""
@@ -63,6 +69,14 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 			return nil, ""
 		}
 	}
+	if len(addDirs) != 0 {
+		if endpoint != "" || !filepath.IsAbs(cwd) {
+			return nil, ""
+		}
+		// This replaces the runtime workspace roots. Include cwd and let Codex
+		// apply its configured sandbox settings, including its own write roots.
+		params["runtimeWorkspaceRoots"] = append([]string{cwd}, addDirs...)
+	}
 	if e.Model != "" {
 		params["model"] = e.Model
 	}
@@ -70,6 +84,42 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 		params["serviceTier"] = e.ServiceTier
 	}
 	return params, endpoint
+}
+
+func codexStartPreservesWriteAccess(params map[string]any, sandbox json.RawMessage) bool {
+	roots, _ := params["runtimeWorkspaceRoots"].([]string)
+	if len(roots) == 0 {
+		return true
+	}
+	var policy struct {
+		Type          string   `json:"type"`
+		WritableRoots []string `json:"writableRoots"`
+	}
+	if err := json.Unmarshal(sandbox, &policy); err != nil {
+		return false
+	}
+	mode, _ := params["sandbox"].(string)
+	switch policy.Type {
+	case "dangerFullAccess":
+		return mode == "" || mode == "danger-full-access"
+	case "workspaceWrite":
+		if mode != "" && mode != "workspace-write" {
+			return false
+		}
+		for _, dir := range roots[1:] {
+			if sameDir(dir, roots[0]) { // workspace-write always includes cwd
+				continue
+			}
+			if !slices.ContainsFunc(policy.WritableRoots, func(root string) bool {
+				return filepath.IsAbs(root) && sameDir(root, dir)
+			}) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func (n *Node) readyStartRemote(home, endpoint string) *codexRemote {
@@ -250,7 +300,8 @@ func (n *Node) prepareCodexEffort(ctx context.Context, launch host.Launcher, arg
 		Thread      remoteThreadData
 		ServiceTier json.RawMessage `json:"serviceTier"`
 		Model       string
-		Effort      string `json:"reasoningEffort"`
+		Effort      string          `json:"reasoningEffort"`
+		Sandbox     json.RawMessage `json:"sandbox"`
 	}
 	params["config"] = map[string]any{"model_reasoning_effort": e.Effort}
 	err := c.wire.call(ctx, "thread/start", params, &reply)
@@ -276,6 +327,11 @@ func (n *Node) prepareCodexEffort(ctx context.Context, launch host.Launcher, arg
 	}
 	if reply.Thread.Ephemeral {
 		return nil, errors.New("Codex app-server created an ephemeral thread that cannot be resumed")
+	}
+	// Servers can ignore an unsupported extra-roots field. Confirm the actual
+	// sandbox before the pane resumes so the native fallback can keep the flags.
+	if !codexStartPreservesWriteAccess(params, reply.Sandbox) {
+		return nil, nil
 	}
 	tier := codexServiceTier(reply.ServiceTier)
 	if e.ServiceTier != "" && e.ServiceTier != tier {
