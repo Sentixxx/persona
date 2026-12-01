@@ -12,9 +12,14 @@ export function mustFollow(r: Response): boolean {
   return r.type === "opaqueredirect" || r.redirected || r.status === 0 || (r.status >= 300 && r.status < 400) || [401, 403, 407, 511].includes(r.status);
 }
 
-/** Only a fresh, successful, unredirected index.html becomes the cached shell (never a login page reached by a redirect). */
+/** True when the hub answered with a custom web_shell extension rather than the built-in shell. */
+export function isCustomShell(r: Response): boolean {
+  return r.headers.has("X-Persona-Web-Shell");
+}
+
+/** Only a fresh, successful, unredirected built-in index.html becomes the cached shell (never a login page or a custom web_shell). */
 export function isShell(r: Response): boolean {
-  return r.ok && !r.redirected && (r.headers.get("Content-Type") ?? "").startsWith("text/html");
+  return r.ok && !r.redirected && !isCustomShell(r) && (r.headers.get("Content-Type") ?? "").startsWith("text/html");
 }
 
 /** What to hand the browser for a response mustFollow accepted. A followed redirect can't answer a navigation (its
@@ -30,13 +35,19 @@ export interface ShellDeps {
   cached: () => Promise<Response | undefined>;
   /** Keeps a fresh shell (and its assets). */
   keep: (r: Response) => Promise<unknown>;
+  /** Called when the hub serves a custom web_shell so the worker drops built-in caches and unregisters itself. */
+  onCustomShell?: (r: Response) => Promise<unknown>;
   waitUntil: (p: Promise<unknown>) => void;
   timeoutMs: number;
 }
 
 export async function shellResponse(d: ShellDeps): Promise<Response> {
   const net = d.fetch().then((r) => {
-    if (isShell(r)) d.waitUntil(d.keep(r.clone()).catch(() => {}));
+    if (isCustomShell(r)) {
+      if (d.onCustomShell) d.waitUntil(d.onCustomShell(r).catch(() => {}));
+    } else if (isShell(r)) {
+      d.waitUntil(d.keep(r.clone()).catch(() => {}));
+    }
     return r;
   });
   d.waitUntil(net.catch(() => {}));
@@ -45,7 +56,13 @@ export async function shellResponse(d: ShellDeps): Promise<Response> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<Response>((resolve) => (timer = setTimeout(() => resolve(saved), d.timeoutMs)));
   try {
-    return await Promise.race([net.then((r) => (r.ok && !r.redirected ? r : mustFollow(r) ? toBrowser(r) : saved), () => saved), late]);
+    return await Promise.race([
+      net.then(
+        (r) => (isCustomShell(r) ? toBrowser(r) : r.ok && !r.redirected ? r : mustFollow(r) ? toBrowser(r) : saved),
+        () => saved,
+      ),
+      late,
+    ]);
   } finally {
     clearTimeout(timer);
   }

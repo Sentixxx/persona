@@ -245,6 +245,17 @@ func (h *Hub) extReport() extwire.Report {
 				out.Looks = append(out.Looks, l)
 			}
 		}
+		beforeShells := slices.Clone(out.WebShells)
+		for _, ws := range r.WebShells {
+			if !slices.ContainsFunc(beforeShells, func(o extwire.WebShellRef) bool {
+				if o.Extension != ws.Extension {
+					return false
+				}
+				return ws.Item.ID == "" || o.Item.ID == ws.Item.ID
+			}) {
+				out.WebShells = append(out.WebShells, ws)
+			}
+		}
 	}
 	return out
 }

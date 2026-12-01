@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 // What the extensions that are on declare for the apps (docs/extensions/extensions.md "Purely declarative contributions", #1854):
@@ -38,6 +39,9 @@ type TriageTemplateView struct {
 	Title         string `json:"title"`
 	Text          string `json:"text"`
 }
+
+// WebShellView is an installed Web/Desktop shell contribution as Web Settings lists it.
+type WebShellView = extwire.WebShellView
 
 // declared calls f with each extension that is on and runs here (its contributions as they take effect).
 func (ps *extensions) declared(f func(p *extension.Extension)) {
@@ -81,5 +85,28 @@ func (h *Manager) declaredRoutes(api *http.ServeMux) {
 			}
 		})
 		writeJSON(w, map[string]any{"templates": out})
+	})
+	api.HandleFunc("GET /api/v1/extensions/-/web-shells", func(w http.ResponseWriter, r *http.Request) {
+		out := []extwire.WebShellView{}
+		h.extensions.declared(func(p *extension.Extension) {
+			if p.Dir == "" {
+				return
+			}
+			for _, it := range p.Manifest.WebShells() {
+				if err := extension.CheckWebShellFiles(it, p.Dir); err != nil {
+					continue
+				}
+				out = append(out, extwire.WebShellView{
+					Extension:     p.Record.ID,
+					ExtensionName: p.Full.Name,
+					Version:       p.Record.Version,
+					ID:            it.ID,
+					Key:           extension.WebShellKey(p.Record.ID, string(it.ID)),
+					Name:          it.Name,
+					Description:   it.Description,
+				})
+			}
+		})
+		writeJSON(w, extwire.WebShellsResponse{WebShells: out})
 	})
 }

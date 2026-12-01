@@ -231,8 +231,14 @@ const UNIFIED_INDEX: SearchGroup[] = [...SHARED_INDEX, ...INTEGRATIONS_SETTINGS_
 
 /** The search box's matches: categories by label / hint, and page groups and settings by their heading or label.
  *  When `integrationsV2` is true, collapses `channels`/`connectors`/`extensions`/`sources` into `integrations` and remaps
- *  their indexed groups so quick search jumps directly to the unified Integrations & Extensions view. */
-export function searchSettings(query: string, integrationsV2 = false, hasInboxSources?: boolean): { tabs: Tab[]; groups: SearchGroup[] } {
+ *  their indexed groups so quick search jumps directly to the unified Integrations & Extensions view.
+ *  `hasWebShells` exposes the Appearance Web Shell row only when at least one web_shells extension is installed. */
+export function searchSettings(
+  query: string,
+  integrationsV2 = false,
+  hasInboxSources?: boolean,
+  hasWebShells = false,
+): { tabs: Tab[]; groups: SearchGroup[] } {
   const q = fold(query);
   if (!q) return { tabs: [], groups: [] };
   const featureEntries = moduleSwitchEntries();
@@ -257,11 +263,14 @@ export function searchSettings(query: string, integrationsV2 = false, hasInboxSo
     return false;
   };
   const showSources = integrationsV2 && (hasInboxSources ?? getState().features.includes(INBOX_SOURCES_FEATURE));
-  const indexed = integrationsV2 ? UNIFIED_INDEX.filter((g) => {
+  const baseIndexed = integrationsV2 ? UNIFIED_INDEX.filter((g) => {
     if (g.sub === "-sources" || g.sub?.startsWith("-sources:")) return showSources;
     if (g.tab === "persona" && g.anchor === "inbox-todo-forward") return !showSources;
     return true;
   }) : SEARCH_INDEX;
+  const indexed: SearchGroup[] = hasWebShells
+    ? [...baseIndexed, { tab: "appearance", group: t("settings-webshell.label"), anchor: "web-shell" }]
+    : baseIndexed;
   const showMailbox = mailReading().kind === "full";
   return {
     tabs: searchableTabs.filter(tabMatches),

@@ -584,6 +584,37 @@ func (p *devProject) tarball(platforms []string) ([]byte, error) {
 			return nil
 		})
 	}
+	for _, ws := range p.manifest.WebShells() {
+		if err := extension.CheckWebShellFiles(ws, p.dir); err != nil {
+			return nil, err
+		}
+		wsRoot := filepath.Join(p.dir, filepath.FromSlash(ws.Dir))
+		if err := filepath.WalkDir(wsRoot, func(path string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if e.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if e.IsDir() {
+				if path != wsRoot && strings.HasPrefix(e.Name(), ".") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasPrefix(e.Name(), ".") || !e.Type().IsRegular() {
+				return nil
+			}
+			rel, err := filepath.Rel(p.dir, path)
+			if err != nil {
+				return err
+			}
+			paths = append(paths, rel)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	var buf bytes.Buffer

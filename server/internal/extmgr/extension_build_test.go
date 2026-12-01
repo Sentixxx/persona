@@ -242,3 +242,18 @@ func TestOpenProjectInARepository(t *testing.T) {
 		t.Fatal("a go.mod above the repository is not the extension's")
 	}
 }
+
+func TestPackExtensionRejectsInvalidWebShellBundle(t *testing.T) {
+	dir := t.TempDir()
+	manifest := `{"manifest_version": 1, "id": "broken-shell", "name": "Broken Shell", "version": "1.0.0", "contributes": {"web_shells": [{"id": "main", "name": "Main", "dir": "dist"}]}}`
+	if err := os.WriteFile(filepath.Join(dir, "persona-extension.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := openProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.tarball(nil); err == nil {
+		t.Fatal("expected tarball to fail when declared web_shell dir is missing")
+	}
+}
