@@ -54,11 +54,13 @@ func TestClaudeExecutableFallsBackToInstallLocations(t *testing.T) {
 	}
 }
 
-// hideMachineAgents isolates the system and configured NVM directories that agentExecutable and commonNodePaths
+// hideMachineAgents isolates the system and configured NVM/fnm directories that agentExecutable and commonNodePaths
 // search. With a temporary PATH and HOME, the test finds only the agents it sets up (#5449, #6257).
 func hideMachineAgents(t *testing.T) {
 	t.Helper()
 	t.Setenv("NVM_DIR", "")
+	t.Setenv("FNM_DIR", "")
+	t.Setenv("XDG_DATA_HOME", "")
 	systemDirs, distroDir := agentSystemDirs, distroNodeDir
 	agentSystemDirs, distroNodeDir = []string{t.TempDir()}, t.TempDir()
 	t.Cleanup(func() { agentSystemDirs, distroNodeDir = systemDirs, distroDir })

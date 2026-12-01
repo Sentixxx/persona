@@ -234,7 +234,7 @@ func paseoAppPaths(goos, home string) []string {
 	return []string{filepath.Join("/Applications", bin), filepath.Join(home, "Applications", bin)}
 }
 
-// commonNodePaths are where Node.js installers put node, newest nvm version first.
+// commonNodePaths are where Node.js installers put node, newest nvm/fnm version first.
 func commonNodePaths() []string {
 	home := userHome()
 	var out []string
@@ -245,7 +245,8 @@ func commonNodePaths() []string {
 		filepath.Join(home, ".local", "bin", "node"))
 	nvm, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "node"))
 	sort.Sort(sort.Reverse(sort.StringSlice(nvm)))
-	return append(out, nvm...)
+	out = append(out, nvm...)
+	return append(out, fnmNodePaths(home)...)
 }
 
 // jsVersion is the Node.js version a runtime reports.
