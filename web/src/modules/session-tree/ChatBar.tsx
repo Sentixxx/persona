@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ChatBarPlace, ChatPageProps } from "../../core/module-host";
+import { t } from "../../i18n";
 import { navigate } from "../../lib/router";
 import { onHubEvent } from "../../lib/store";
 import { Button } from "../../ui/atoms";
@@ -79,9 +80,17 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
           </span>
         ))}
         <span className="hidden shrink-0 font-mono text-[11px] text-ink-3 sm:inline">
-          · 层级 {n.depth}/{n.policy.max_depth} ·{" "}
-          {n.workspace.mode === "isolated_worktree" ? `工作树:${n.workspace.branch || "隔离"}` : "只读共享"}
-          {n.workspace.dirty ? " · 未提交" : ""}
+          {t("session-tree.chatbar_meta", {
+            depth: n.depth,
+            maxDepth: n.policy.max_depth,
+            workspace:
+              n.workspace.mode === "isolated_worktree"
+                ? t("session-tree.workspace_worktree", {
+                    branch: n.workspace.branch || t("session-tree.workspace_worktree_default"),
+                  })
+                : t("session-tree.workspace_shared_ro"),
+          })}
+          {n.workspace.dirty ? t("session-tree.chatbar_dirty") : ""}
         </span>
       </div>
       <Button
@@ -89,7 +98,7 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
         size="sm"
         onClick={() => navigate({ name: "module", module: "session-tree", base: "session-tree", path: segments })}
       >
-        看板{childCount > 0 ? ` (${childCount})` : ""}
+        {childCount > 0 ? t("session-tree.chatbar_board_count", { count: childCount }) : t("session-tree.chatbar_board")}
       </Button>
     </div>
   );

@@ -2,88 +2,22 @@
 // GET /api/v1/sessions/tree?scope=live (server/internal/sessiontree/projection.go).
 // No status classification, urgency sorting, rollup bubbling, or tree assembly runs here.
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { t } from "../i18n";
 import { api } from "../lib/api";
 import { href, navigate } from "../lib/router";
+import type {
+  SessionTreeListCounts,
+  SessionTreeListResponse,
+  SessionTreeNode,
+  SessionTreeProjection,
+  SessionTreeView,
+} from "../lib/session-tree-wire";
 import { onHubEvent, useStore } from "../lib/store";
 import { timeOrNaN } from "../lib/times";
 import { useFolded } from "../lib/use-folded";
 import { cx } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { CURRENT_ROW, Section, type GoFn, type RegFn } from "./SidebarParts";
-
-export type SidebarProjectionStatus = "needs_you" | "error" | "working" | "unread" | "idle" | "offline";
-export type SidebarViewBucket = "attention" | "running" | "idle" | "history";
-
-export interface SidebarProjectedNode {
-  machine_id: string;
-  session_id: string;
-  parent_machine_id?: string;
-  parent_session_id?: string;
-  depth: number;
-  title?: string;
-  state: string;
-  updated_at?: string;
-}
-
-export interface SidebarTreeProjection {
-  own_status: SidebarProjectionStatus;
-  status: SidebarProjectionStatus;
-  bucket: SidebarViewBucket;
-  sort_rank: number;
-  sort_at?: string;
-  auto_expand?: boolean;
-  live?: boolean;
-  persisted?: boolean;
-  views?: string[];
-  title?: string;
-  preview?: string;
-  activity?: string;
-  worker_name?: string;
-  project_label?: string;
-  full_path?: string;
-  branch?: string;
-  agent?: string;
-  model?: string;
-  raw_model?: string;
-  context_pct?: number;
-  host?: string;
-  unread?: boolean;
-  needs_you?: boolean;
-  has_error?: boolean;
-}
-
-export interface SidebarTreeRollup {
-  total: number;
-  working?: number;
-  unread?: number;
-  error?: number;
-  idle?: number;
-  offline?: number;
-  attention?: number;
-}
-
-export interface SidebarTreeView {
-  node: SidebarProjectedNode;
-  rollup: SidebarTreeRollup;
-  projection?: SidebarTreeProjection;
-  children?: SidebarTreeView[];
-}
-
-export interface SidebarTreeCounts {
-  total: number;
-  active: number;
-  running: number;
-  attention: number;
-  needs_you: number;
-  unread: number;
-  trees: number;
-  history: number;
-}
-
-export interface SidebarTreeResponse {
-  trees?: SidebarTreeView[];
-  counts?: SidebarTreeCounts;
-}
 
 const DEFAULT_IDLE_CAP = 6;
 
@@ -98,12 +32,12 @@ function compactAgo(iso: string | undefined): string {
   return `${Math.floor(delta / 86_400_000)}d`;
 }
 
-function keyOf(n: Pick<SidebarProjectedNode, "machine_id" | "session_id">): string {
+function keyOf(n: Pick<SessionTreeNode, "machine_id" | "session_id">): string {
   return `${n.machine_id}/${n.session_id}`;
 }
 
 /** Check whether any descendant matches the currently open sidebar key (local transient navigation focus). */
-function subtreeContainsKey(tv: SidebarTreeView, activeKey: string): boolean {
+function subtreeContainsKey(tv: SessionTreeView, activeKey: string): boolean {
   for (const ch of tv.children ?? []) {
     if (`s:${keyOf(ch.node)}` === activeKey || subtreeContainsKey(ch, activeKey)) return true;
   }
@@ -112,9 +46,9 @@ function subtreeContainsKey(tv: SidebarTreeView, activeKey: string): boolean {
 
 /** Partition already server-ordered live roots into visible rows + optional overflow idle count. */
 export function sliceVisibleSidebarRoots(
-  trees: readonly SidebarTreeView[],
+  trees: readonly SessionTreeView[],
   opts: { attentionOnly: boolean; showAllIdle: boolean; activeKey: string; idleCap?: number },
-): { visibleRoots: SidebarTreeView[]; hiddenIdleCount: number } {
+): { visibleRoots: SessionTreeView[]; hiddenIdleCount: number } {
   const filtered = opts.attentionOnly
     ? trees.filter((tv) => tv.projection?.bucket === "attention")
     : [...trees];
@@ -122,8 +56,8 @@ export function sliceVisibleSidebarRoots(
     return { visibleRoots: filtered, hiddenIdleCount: 0 };
   }
   const cap = opts.idleCap ?? DEFAULT_IDLE_CAP;
-  const primary: SidebarTreeView[] = [];
-  const idle: SidebarTreeView[] = [];
+  const primary: SessionTreeView[] = [];
+  const idle: SessionTreeView[] = [];
   for (const tv of filtered) {
     if (tv.projection?.bucket === "idle") idle.push(tv);
     else primary.push(tv);
@@ -142,29 +76,29 @@ export function sliceVisibleSidebarRoots(
   };
 }
 
-function LiveDot({ proj }: { proj?: SidebarTreeProjection }) {
+function LiveDot({ proj }: { proj?: SessionTreeProjection }) {
   const status = proj?.status ?? "idle";
   if (status === "working") {
     return (
-      <span className="relative flex size-2.5 shrink-0 items-center justify-center" title="运行中">
+      <span className="relative flex size-2.5 shrink-0 items-center justify-center" title={t("sidebar.live_status_working")}>
         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green opacity-40" />
         <span className="relative inline-flex size-1.5 rounded-full bg-green" />
       </span>
     );
   }
   if (status === "error") {
-    return <span className="size-1.5 shrink-0 rounded-full bg-red" title="执行出错" />;
+    return <span className="size-1.5 shrink-0 rounded-full bg-red" title={t("sidebar.live_status_error")} />;
   }
   if (status === "needs_you") {
-    return <span className="size-1.5 shrink-0 rounded-full bg-orange" title="等你处理" />;
+    return <span className="size-1.5 shrink-0 rounded-full bg-orange" title={t("sidebar.live_status_needs_you")} />;
   }
   if (status === "unread") {
-    return <span className="size-1.5 shrink-0 rounded-full bg-accent" title="未读回复" />;
+    return <span className="size-1.5 shrink-0 rounded-full bg-accent" title={t("sidebar.live_status_unread")} />;
   }
   if (status === "offline") {
-    return <span className="size-1.5 shrink-0 rounded-full border border-ink-3/50 bg-transparent" title="已结束 / 离线" />;
+    return <span className="size-1.5 shrink-0 rounded-full border border-ink-3/50 bg-transparent" title={t("sidebar.live_status_offline")} />;
   }
-  return <span className="size-1.5 shrink-0 rounded-full bg-ink-3/55" title="在线空闲" />;
+  return <span className="size-1.5 shrink-0 rounded-full bg-ink-3/55" title={t("sidebar.live_status_idle")} />;
 }
 
 interface Props {
@@ -187,8 +121,8 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [showAllIdle, setShowAllIdle] = useState(false);
   const [expandOverrides, setExpandOverrides] = useState<Record<string, boolean>>({});
-  const [trees, setTrees] = useState<SidebarTreeView[]>([]);
-  const [counts, setCounts] = useState<SidebarTreeCounts | null>(null);
+  const [trees, setTrees] = useState<SessionTreeView[]>([]);
+  const [counts, setCounts] = useState<SessionTreeListCounts | null>(null);
   const inflight = useRef(false);
   const pending = useRef(false);
 
@@ -198,7 +132,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
       return;
     }
     inflight.current = true;
-    void api<SidebarTreeResponse>("/sessions/tree?scope=live&limit=200")
+    void api<SessionTreeListResponse>("/sessions/tree?scope=live&limit=200")
       .then((res) => {
         setTrees(Array.isArray(res?.trees) ? res.trees : []);
         if (res?.counts) setCounts(res.counts);
@@ -252,12 +186,12 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
     navigate({ name: "module", module: "session-tree", base: "session-tree", path: [] });
   };
 
-  const openTreeBoard = (n: SidebarProjectedNode) => {
+  const openTreeBoard = (n: SessionTreeNode) => {
     const seg = `${encodeURIComponent(n.machine_id)}~${encodeURIComponent(n.session_id)}`;
     navigate({ name: "module", module: "session-tree", base: "session-tree", path: [seg] });
   };
 
-  const renderNode = (tv: SidebarTreeView, depth = 0): ReactNode => {
+  const renderNode = (tv: SessionTreeView, depth = 0): ReactNode => {
     const n = tv.node;
     const p = tv.projection;
     const k = keyOf(n);
@@ -279,8 +213,8 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
       .join(" · ");
     const tooltip = [
       p?.worker_name ? `[${p.worker_name}] ${title}` : title,
-      p?.activity ? `正在：${p.activity}` : "",
-      p?.preview ? `最新：${p.preview}` : "",
+      p?.activity ? t("sidebar.live_activity_prefix", { text: p.activity }) : "",
+      p?.preview ? t("sidebar.live_latest_prefix", { text: p.preview }) : "",
       [p?.project_label, p?.branch, p?.agent, p?.model, machineName(n.machine_id)].filter(Boolean).join(" · "),
     ]
       .filter(Boolean)
@@ -352,7 +286,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                     e.stopPropagation();
                     openTreeBoard(n);
                   }}
-                  title="打开子会话看板"
+                  title={t("sidebar.live_open_board")}
                   className="hidden rounded p-0.5 text-ink-3 hover:bg-hover hover:text-ink group-hover:inline-flex"
                 >
                   <Icon name="workflow" size={11} />
@@ -364,8 +298,8 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                     setExpandOverrides((prev) => ({ ...prev, [k]: !isExpanded }));
                   }}
                   aria-expanded={isExpanded}
-                  aria-label={isExpanded ? "收起子会话" : "展开子会话"}
-                  title={`${descendantCount} 个派发子会话（点击展开/收起）`}
+                  aria-label={isExpanded ? t("sidebar.live_collapse_children") : t("sidebar.live_expand_children")}
+                  title={t("sidebar.live_dispatched_children", { count: descendantCount })}
                   className="inline-flex items-center gap-0.5 rounded border border-line/70 bg-field px-1.5 py-0.5 font-mono text-[10px] text-ink-2 transition-colors hover:border-accent hover:text-ink"
                 >
                   <Icon name={isExpanded ? "chevron" : "chevronRight"} size={9} />
@@ -396,7 +330,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
         top
         title={
           <span className="flex items-center gap-1.5">
-            <span>活跃会话</span>
+            <span>{t("sidebar.live_sessions_heading")}</span>
             {runningCount > 0 && (
               <span className="inline-flex items-center gap-0.5 font-mono text-[10.5px] font-medium text-green tabular-nums">
                 <span className="size-1.5 rounded-full bg-green" />
@@ -419,7 +353,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
               <button
                 type="button"
                 onClick={() => setAttentionOnly((v) => !v)}
-                title={attentionOnly ? "显示全部活跃会话" : "仅看待处理会话"}
+                title={attentionOnly ? t("sidebar.live_filter_all") : t("sidebar.live_filter_attention")}
                 className={cx(
                   "relative z-10 rounded px-1.5 py-0.5 text-[10.5px] transition-colors",
                   attentionOnly
@@ -427,14 +361,14 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
                     : "text-ink-3 hover:bg-hover hover:text-ink",
                 )}
               >
-                待处理
+                {t("sidebar.live_attention_filter")}
               </button>
             )}
             <button
               type="button"
               onClick={onNewAgent}
-              title="新建 Agent 会话"
-              aria-label="新建 Agent 会话"
+              title={t("sidebar.live_new_agent")}
+              aria-label={t("sidebar.live_new_agent")}
               className="relative z-10 flex size-6 items-center justify-center rounded-control text-ink-3 transition-colors hover:bg-hover hover:text-ink"
             >
               <Icon name="plus" size={13} stroke={2.1} />
@@ -445,7 +379,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
         <div className="space-y-px">
           {visibleRoots.length === 0 ? (
             <div className="px-2 py-1.5 text-[11.5px] text-ink-3">
-              {attentionOnly ? "暂无待处理会话" : "暂无活跃会话"}
+              {attentionOnly ? t("sidebar.live_empty_attention") : t("sidebar.live_empty_active")}
             </div>
           ) : (
             visibleRoots.map((tv) => renderNode(tv, 0))
@@ -457,7 +391,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
               onClick={() => setShowAllIdle(true)}
               className="relative z-10 w-full rounded-[7px] px-2 py-1 text-left text-[11.5px] text-ink-3 hover:bg-hover hover:text-ink-2"
             >
-              展开其余 {hiddenIdleCount} 个空闲会话
+              {t("sidebar.live_show_more_idle", { count: hiddenIdleCount })}
             </button>
           )}
           {showAllIdle && !attentionOnly && trees.some((tv) => tv.projection?.bucket === "idle") && (
@@ -466,7 +400,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
               onClick={() => setShowAllIdle(false)}
               className="relative z-10 w-full rounded-[7px] px-2 py-1 text-left text-[11.5px] text-ink-3 hover:bg-hover hover:text-ink-2"
             >
-              收起空闲会话
+              {t("sidebar.live_collapse_idle")}
             </button>
           )}
 
@@ -476,7 +410,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
               onClick={openWorkbench}
               className="relative z-10 flex w-full items-center justify-between rounded-[7px] px-2 py-1 text-[11.5px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
             >
-              <span>全部会话工作台</span>
+              <span>{t("sidebar.live_open_workbench")}</span>
               <span className="font-mono text-[10.5px] tabular-nums">{totalCount} →</span>
             </button>
           )}

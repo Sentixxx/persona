@@ -1,30 +1,27 @@
 // Sessions feature module: plugs into Persona Core's shell via ModuleDescriptor with zero Core edits.
 // Contributes /session-tree (multi-level nested routing over homogeneous Sessions), a top-level sidebar entry,
 // and a chat.bar breadcrumb slot inside Assistant/Agent chats.
-import { currentLanguage } from "../../i18n";
+import { byLanguage, t, type CatalogModule } from "../../i18n";
 import type { ModuleDescriptor } from "../../core/module-host";
-
-const zh = () => currentLanguage() !== "en";
 
 export const sessionTree: ModuleDescriptor = {
   id: "session-tree",
-  title: () => (zh() ? "会话" : "Sessions"),
-  description: () =>
-    zh()
-      ? "同构多级会话与递归 Multica 看板，支持隔离工作树与单调能力门禁。"
-      : "Homogeneous multi-level Sessions with recursive Multica boards, isolated worktrees, and monotonic policy gates.",
-  routes: [{ base: "session-tree", title: () => (zh() ? "会话" : "Sessions") }],
+  title: () => t("sidebar.module_session_tree"),
+  description: () => t("sidebar.module_session_tree_hint"),
+  routes: [{ base: "session-tree", title: () => t("sidebar.module_session_tree") }],
   navItems: [
     {
       key: "session-tree",
       path: "/session-tree",
       icon: "workflow",
-      label: () => (zh() ? "会话" : "Sessions"),
-      short: () => (zh() ? "会话" : "Sessions"),
+      label: () => t("sidebar.module_session_tree"),
+      short: () => t("sidebar.module_session_tree"),
       color: "blue",
       after: "top",
     },
   ],
   chatSlots: ["chat.bar"],
+  i18nNamespaces: ["session-tree"],
+  locales: byLanguage(import.meta.glob<CatalogModule>("../../i18n/locales/*/_meta.json", { query: "?catalog=module-session-tree" })),
   load: () => import("./session-tree-code").then((m) => m.code),
 };

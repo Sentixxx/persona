@@ -3,54 +3,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../../../lib/api";
 import { navigate } from "../../../lib/router";
+import type {
+  SessionTreeNode,
+  SessionTreeTodoResponse,
+  SessionTreeView,
+} from "../../../lib/session-tree-wire";
 import { onHubEvent, refreshTodos } from "../../../lib/store";
 import type { Todo } from "../../../lib/todos";
 import { Button, cx, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 
-interface TreeDir {
-  machine_id: string;
-  path: string;
-  role: "primary" | "secondary";
-  label?: string;
-}
-
-interface TreeNode {
-  machine_id: string;
-  session_id: string;
-  depth: number;
-  kind: "session" | "issue" | "project";
-  title?: string;
-  todo_id?: string;
-  state: string;
-  directories?: TreeDir[];
-  workspace: {
-    mode: "shared_ro" | "isolated_worktree";
-    path?: string;
-    base_cwd?: string;
-    branch?: string;
-  };
-}
-
-interface TreeView {
-  node: TreeNode;
-  children?: TreeView[];
-}
-
-interface TodoTreeMatchWire {
-  node: TreeNode;
-  root: TreeNode;
-  ancestors?: TreeNode[];
-}
-
-interface TodoTreeLookupResponse {
-  nodes?: TreeNode[];
-  matches?: TodoTreeMatchWire[];
-}
-
 interface BoundMatch {
-  node: TreeNode;
-  root: TreeNode;
+  node: SessionTreeNode;
+  root: SessionTreeNode;
   routePath: string;
 }
 
@@ -64,13 +29,13 @@ const STATE_TEXT: Record<string, string> = {
   canceled: "已取消",
 };
 
-function encodeSeg(n: Pick<TreeNode, "machine_id" | "session_id">): string {
+function encodeSeg(n: Pick<SessionTreeNode, "machine_id" | "session_id">): string {
   return `${n.machine_id}~${n.session_id}`;
 }
 
 export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: boolean }) {
   const [bound, setBound] = useState<BoundMatch[]>([]);
-  const [roots, setRoots] = useState<TreeView[]>([]);
+  const [roots, setRoots] = useState<SessionTreeView[]>([]);
   const [rootsLoaded, setRootsLoaded] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -81,7 +46,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
 
   const loadBound = useCallback(async () => {
     try {
-      const res = await api<TodoTreeLookupResponse>(`/sessions/tree?todo_id=${encodeURIComponent(todo.id)}`);
+      const res = await api<SessionTreeTodoResponse>(`/sessions/tree?todo_id=${encodeURIComponent(todo.id)}`);
       const matches = res.matches ?? [];
       if (matches.length > 0) {
         setBound(
@@ -115,7 +80,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
 
   const loadRoots = useCallback(async () => {
     try {
-      const res = await api<{ trees?: TreeView[] }>("/sessions/tree?scope=trees&limit=50");
+      const res = await api<{ trees?: SessionTreeView[] }>("/sessions/tree?scope=trees&limit=50");
       setRoots(res.trees ?? []);
     } catch {
       setRoots([]);
@@ -197,7 +162,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
     }
   };
 
-  const handleUnbind = async (node: TreeNode) => {
+  const handleUnbind = async (node: SessionTreeNode) => {
     setBusy(true);
     try {
       await api("/sessions/tree/config", {

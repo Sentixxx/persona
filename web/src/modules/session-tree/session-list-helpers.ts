@@ -2,6 +2,7 @@
 // All status classification, urgency sorting, multi-level hierarchy reconstruction,
 // rollup bubbling, and auto-expand decisions are owned by the Go server
 // (server/internal/sessiontree/projection.go).
+import { t } from "../../i18n";
 import {
   nodeKey,
   type SessionTreeListCounts,
@@ -143,12 +144,18 @@ export function filterProjectedTrees(
   });
 }
 
-const BUCKET_LABEL: Record<SessionViewBucket, string> = {
-  attention: "待处理",
-  running: "运行中",
-  idle: "在线空闲",
-  history: "历史与离线",
-};
+function bucketLabel(bucket: SessionViewBucket): string {
+  switch (bucket) {
+    case "attention":
+      return t("session-tree.bucket_attention");
+    case "running":
+      return t("session-tree.bucket_running");
+    case "idle":
+      return t("session-tree.bucket_idle");
+    case "history":
+      return t("session-tree.bucket_history");
+  }
+}
 
 /** Group already server-sorted SessionTreeViews into UI sections without re-sorting items. */
 export function groupProjectedTrees(
@@ -176,7 +183,7 @@ export function groupProjectedTrees(
       if (list.length === 0) continue;
       sections.push({
         id: `status:${bucket}`,
-        label: BUCKET_LABEL[bucket],
+        label: bucketLabel(bucket),
         bucket,
         items: list,
         activeCount: bucket === "running" ? list.length : 0,
@@ -200,7 +207,7 @@ export function groupProjectedTrees(
       deferredHistory.push(tv);
       continue;
     }
-    const key = groupBy === "project" ? p.project_label || "未归属目录" : tv.node.machine_id;
+    const key = groupBy === "project" ? p.project_label || t("session-tree.unassigned_directory") : tv.node.machine_id;
     const label = groupBy === "machine" ? machineLabel(key) : key;
     let grp = map.get(key);
     if (!grp) {
@@ -216,7 +223,7 @@ export function groupProjectedTrees(
   if (deferredHistory.length > 0) {
     groups.push({
       id: "status:history",
-      label: BUCKET_LABEL.history,
+      label: bucketLabel("history"),
       bucket: "history",
       items: deferredHistory,
       activeCount: 0,

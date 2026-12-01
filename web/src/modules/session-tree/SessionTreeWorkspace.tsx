@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { type ModulePageProps } from "../../core/module-host";
+import { t } from "../../i18n";
 import { exactTime, relativeTime } from "../../lib/relative-time";
 import { navigate } from "../../lib/router";
 import { onHubEvent, refreshTodos, useStore } from "../../lib/store";
@@ -47,21 +48,35 @@ import {
 
 const field = "w-full rounded-control bg-field px-3 py-2 text-sm text-ink outline-none focus:ring-2 focus:ring-accent";
 
-const KIND_LABELS: Record<SessionTreeNodeKind, string> = {
-  session: "会话",
-  issue: "议题",
-  project: "项目",
-};
+function kindLabel(kind: SessionTreeNodeKind): string {
+  switch (kind) {
+    case "session":
+      return t("session-tree.kind_session");
+    case "issue":
+      return t("session-tree.kind_issue");
+    case "project":
+      return t("session-tree.kind_project");
+  }
+}
 
-const STATE_LABELS: Record<SessionTreeState, string> = {
-  active: "进行中",
-  waiting: "等待中",
-  in_review: "待审查",
-  needs_you: "等你处理",
-  completed: "已完成",
-  failed: "已失败",
-  canceled: "已取消",
-};
+function stateLabel(state: SessionTreeState): string {
+  switch (state) {
+    case "active":
+      return t("session-tree.state_active");
+    case "waiting":
+      return t("session-tree.state_waiting");
+    case "in_review":
+      return t("session-tree.state_in_review");
+    case "needs_you":
+      return t("session-tree.state_needs_you");
+    case "completed":
+      return t("session-tree.state_completed");
+    case "failed":
+      return t("session-tree.state_failed");
+    case "canceled":
+      return t("session-tree.state_canceled");
+  }
+}
 
 function toStatusMark(state: SessionTreeState): StatusMarkState {
   switch (state) {
@@ -97,27 +112,27 @@ function SessionStatusDot({ view }: { view: SessionTreeView }) {
   const p = projectionOf(view);
   if (p.bucket === "running") {
     return (
-      <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center" title="运行中">
+      <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center" title={t("session-tree.status_working")}>
         <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green opacity-40" />
         <span className="relative inline-flex h-2 w-2 rounded-full bg-green" />
       </span>
     );
   }
   if (p.status === "error" || p.has_error) {
-    return <span className="h-2 w-2 shrink-0 rounded-full bg-red" title="执行出错" />;
+    return <span className="h-2 w-2 shrink-0 rounded-full bg-red" title={t("session-tree.status_error")} />;
   }
   if (p.bucket === "attention") {
     return (
       <span
         className={cx("h-2 w-2 shrink-0 rounded-full", p.status === "unread" && !view.rollup.in_review ? "bg-accent" : "bg-orange")}
-        title={p.status === "unread" ? "有未读回复" : "待处理 / 待审查"}
+        title={p.status === "unread" ? t("session-tree.status_unread_reply") : t("session-tree.status_attention_review")}
       />
     );
   }
   if (p.bucket === "idle") {
-    return <span className="h-2 w-2 shrink-0 rounded-full bg-ink-3/60" title="在线空闲" />;
+    return <span className="h-2 w-2 shrink-0 rounded-full bg-ink-3/60" title={t("session-tree.status_idle")} />;
   }
-  return <span className="h-2 w-2 shrink-0 rounded-full border border-ink-3/50 bg-transparent" title="历史 / 离线" />;
+  return <span className="h-2 w-2 shrink-0 rounded-full border border-ink-3/50 bg-transparent" title={t("session-tree.status_history")} />;
 }
 
 interface DenseSessionRowProps {
@@ -189,7 +204,7 @@ function DenseSessionRow({
           {p.worker_name && (
             <span
               className="shrink-0 rounded border border-line bg-field px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-ink-2"
-              title={isHerdr ? `herdr 派发子会话：${p.worker_name}` : p.worker_name}
+              title={isHerdr ? t("session-tree.herdr_worker_tooltip", { name: p.worker_name }) : p.worker_name}
             >
               {p.worker_name}
             </span>
@@ -212,30 +227,30 @@ function DenseSessionRow({
           )}
 
           {p.has_error && (
-            <span className="shrink-0 rounded bg-red/10 px-1.5 py-0.5 text-[10px] font-medium text-red">出错</span>
+            <span className="shrink-0 rounded bg-red/10 px-1.5 py-0.5 text-[10px] font-medium text-red">{t("session-tree.badge_error")}</span>
           )}
           {!p.has_error && (n.state === "in_review" || reviewCount > 0) && (
             <span className="shrink-0 rounded bg-orange/12 px-1.5 py-0.5 text-[10px] font-medium text-orange">
-              {reviewCount > 1 ? `${reviewCount} 待审查` : "待审查"}
+              {reviewCount > 1 ? t("session-tree.badge_in_review_count", { count: reviewCount }) : t("session-tree.badge_in_review")}
             </span>
           )}
           {!p.has_error && n.state !== "in_review" && reviewCount === 0 && p.unread && (
             <span className="shrink-0 rounded bg-accent/12 px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">
-              未读
+              {t("session-tree.badge_unread")}
             </span>
           )}
           {!p.has_error && !p.unread && p.needs_you && (
             <span className="shrink-0 rounded bg-orange/12 px-1.5 py-0.5 text-[10px] font-medium text-orange">
-              等你处理
+              {t("session-tree.badge_needs_you")}
             </span>
           )}
           {(n.workspace.dirty || dirtyCount > 0) && (
-            <span className="shrink-0 rounded bg-field px-1.5 py-0.5 text-[10px] text-orange">未提交</span>
+            <span className="shrink-0 rounded bg-field px-1.5 py-0.5 text-[10px] text-orange">{t("session-tree.badge_dirty")}</span>
           )}
 
           {n.kind !== "session" && (
             <span className="shrink-0 rounded border border-line bg-field px-1 py-0.5 text-[10px] text-ink-3">
-              {KIND_LABELS[n.kind]}
+              {kindLabel(n.kind)}
             </span>
           )}
 
@@ -247,12 +262,12 @@ function DenseSessionRow({
                 onToggleExpand();
               }}
               className="inline-flex shrink-0 items-center gap-0.5 rounded border border-line bg-field px-1.5 py-0.5 text-[10px] font-medium text-ink-2 transition-colors hover:border-accent hover:text-ink"
-              title="展开/收起子会话树（点击整行进入子会话看板）"
+              title={t("session-tree.toggle_children_tooltip")}
             >
               <Icon name={expanded ? "chevron" : "chevronRight"} size={10} />
               <span>
-                {childCount} 子会话
-                {descendantCount > childCount ? ` · 共 ${descendantCount}` : ""}
+                {t("session-tree.children_count", { count: childCount })}
+                {descendantCount > childCount ? t("session-tree.descendants_total", { count: descendantCount }) : ""}
               </span>
             </button>
           ) : hasChildren ? (
@@ -273,12 +288,10 @@ function DenseSessionRow({
                 onDrillDown(view, "config");
               }}
               className="hidden shrink-0 items-center gap-0.5 rounded border border-line bg-field px-1.5 py-0.5 text-[10px] text-ink-2 hover:border-accent hover:text-ink sm:inline-flex"
-              title="配置跨机器目录组"
+              title={t("session-tree.configure_dirs_tooltip")}
             >
               <Icon name="folder" size={10} />
-              <span>
-                {dirMachineCount}机·{dirCount}目录
-              </span>
+              <span>{t("session-tree.dirs_summary", { machines: dirMachineCount, dirs: dirCount })}</span>
             </button>
           )}
 
@@ -289,11 +302,11 @@ function DenseSessionRow({
                 e.stopPropagation();
                 navigate({ name: "todos", id: n.todo_id });
               }}
-              title={todo ? `关联待办：${todo.title}` : `关联待办 ${n.todo_id}`}
+              title={todo ? t("session-tree.todo_tooltip", { title: todo.title }) : t("session-tree.todo_tooltip_id", { id: n.todo_id })}
               className="hidden shrink-0 items-center gap-0.5 rounded border border-line bg-field px-1.5 py-0.5 text-[10px] text-accent-ink hover:border-accent sm:inline-flex"
             >
               <Icon name="todo" size={10} />
-              <span>{todo?.done_at ? "已完成" : "待办"}</span>
+              <span>{todo?.done_at ? t("session-tree.todo_badge_done") : t("session-tree.todo_badge")}</span>
             </button>
           )}
         </div>
@@ -331,7 +344,7 @@ function DenseSessionRow({
       {/* Column: Agent + Model + Context % */}
       <div
         className="hidden w-[184px] shrink-0 items-center justify-end gap-1.5 overflow-hidden lg:flex"
-        title={[p.agent, p.raw_model || p.model, p.context_pct !== undefined ? `上下文 ${p.context_pct}%` : ""].filter(Boolean).join(" · ") || undefined}
+        title={[p.agent, p.raw_model || p.model, p.context_pct !== undefined ? t("session-tree.context_usage", { pct: p.context_pct }) : ""].filter(Boolean).join(" · ") || undefined}
       >
         {p.agent && (
           <span className="shrink-0 rounded bg-field px-1.5 py-0.5 font-mono text-[10.5px] text-ink-2">
@@ -356,7 +369,7 @@ function DenseSessionRow({
       {/* Column: Machine */}
       <span
         className="hidden w-[66px] shrink-0 truncate text-right font-mono text-[11px] text-ink-3 sm:block"
-        title={`机器: ${machineName} (${n.machine_id})`}
+        title={t("session-tree.machine_tooltip", { name: machineName, id: n.machine_id })}
       >
         {machineName}
       </span>
@@ -374,8 +387,8 @@ function DenseSessionRow({
         className="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100"
         onClick={(e) => e.stopPropagation()}
       >
-        <IconButton icon="folder" size={14} label="目录与配置" onClick={() => onDrillDown(view, "config")} />
-        <IconButton icon="chat" size={14} label="进入对话" onClick={() => onDrillDown(view, "chat")} />
+        <IconButton icon="folder" size={14} label={t("session-tree.action_config")} onClick={() => onDrillDown(view, "config")} />
+        <IconButton icon="chat" size={14} label={t("session-tree.action_open_chat")} onClick={() => onDrillDown(view, "chat")} />
       </div>
     </div>
   );
@@ -414,7 +427,7 @@ function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps)
           )}
           {n.kind !== "session" && (
             <span className="rounded border border-line bg-field px-1.5 py-0.5 text-[10px] font-medium text-ink-3">
-              {KIND_LABELS[n.kind]}
+              {kindLabel(n.kind)}
             </span>
           )}
           {p.activity && (
@@ -427,16 +440,16 @@ function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps)
                 e.stopPropagation();
                 navigate({ name: "todos", id: n.todo_id });
               }}
-              title={todo ? `关联待办：${todo.title}` : `关联待办 ${n.todo_id}`}
+              title={todo ? t("session-tree.todo_tooltip", { title: todo.title }) : t("session-tree.todo_tooltip_id", { id: n.todo_id })}
               className="inline-flex items-center gap-1 rounded border border-line bg-field px-1.5 py-0.5 text-[10px] font-medium text-accent-ink hover:border-accent"
             >
               <Icon name="todo" size={10} />
-              <span>{todo?.done_at ? "已完成" : "待办"}</span>
+              <span>{todo?.done_at ? t("session-tree.todo_badge_done") : t("session-tree.todo_badge")}</span>
             </button>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
-          <IconButton icon="chat" label="进入对话" size={13} onClick={() => onDrillDown(view, "chat")} />
+          <IconButton icon="chat" label={t("session-tree.action_open_chat")} size={13} onClick={() => onDrillDown(view, "chat")} />
           <Icon name="chevronRight" size={13} className="text-ink-3" />
         </div>
       </div>
@@ -447,28 +460,30 @@ function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps)
 
       <div className="mt-2 flex flex-wrap items-center gap-1 text-[10.5px] text-ink-3">
         <span className="rounded bg-field px-1.5 py-0.5 font-mono">
-          {n.workspace.mode === "isolated_worktree" ? `工作树:${n.workspace.branch || "隔离"}` : "只读共享"}
+          {n.workspace.mode === "isolated_worktree"
+            ? t("session-tree.workspace_worktree", { branch: n.workspace.branch || t("session-tree.workspace_worktree_default") })
+            : t("session-tree.workspace_shared_ro")}
         </span>
         {workLoc && (
           <span
             className="rounded bg-field px-1.5 py-0.5 text-ink-2"
-            title={workLoc.path || "未绑定物理工作目录"}
+            title={workLoc.path || t("session-tree.workspace_unbound_tooltip")}
           >
             {formatWorkLocationLabel(workLoc)}
           </span>
         )}
         {ownDirCount > 0 && (
           <span className="rounded bg-field px-1.5 py-0.5 text-ink-2">
-            目录:{ownDirCount}
+            {t("session-tree.dirs_count", { count: ownDirCount })}
           </span>
         )}
         {p.agent && <span className="rounded bg-field px-1.5 py-0.5 font-mono text-ink-2">{p.agent}</span>}
         {p.model && <span className="max-w-[110px] truncate font-mono">{p.model}</span>}
-        {n.workspace.dirty && <span className="rounded bg-field px-1.5 py-0.5 text-orange">未提交</span>}
-        {!n.policy.allow_write && <span className="rounded bg-field px-1.5 py-0.5">只读</span>}
+        {n.workspace.dirty && <span className="rounded bg-field px-1.5 py-0.5 text-orange">{t("session-tree.badge_dirty")}</span>}
+        {!n.policy.allow_write && <span className="rounded bg-field px-1.5 py-0.5">{t("session-tree.badge_readonly")}</span>}
         <span className="ml-auto">
           {childCount > 0
-            ? `${childCount} 子会话${descendantCount > childCount ? `/${descendantCount}` : ""}`
+            ? `${t("session-tree.children_count", { count: childCount })}${descendantCount > childCount ? `/${descendantCount}` : ""}`
             : relTime || ""}
         </span>
       </div>
@@ -484,21 +499,21 @@ function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps)
               tone="primary"
               size="sm"
               icon="check"
-              onClick={() => onMoveState(n, "completed", false, "已在看板审批通过。")}
+              onClick={() => onMoveState(n, "completed", false, t("session-tree.approve_summary_board"))}
             >
-              审批通过
+              {t("session-tree.action_approve")}
             </Button>
           ) : col === "active" ? (
             <Button tone="secondary" size="sm" onClick={() => onMoveState(n, "in_review")}>
-              提交审查
+              {t("session-tree.action_submit_review")}
             </Button>
           ) : col === "waiting" ? (
             <Button tone="secondary" size="sm" onClick={() => onMoveState(n, "active")}>
-              继续执行
+              {t("session-tree.action_resume")}
             </Button>
           ) : (
             <Button tone="secondary" size="sm" onClick={() => onMoveState(n, "active")}>
-              重新打开
+              {t("session-tree.action_reopen")}
             </Button>
           )}
         </div>
@@ -808,14 +823,14 @@ export function SessionTreeWorkspace({
         machine_id: defaultMachineId,
         session_id: sid,
         kind: rootKind,
-        title: rootTitle.trim() || `新会话 ${sid}`,
+        title: rootTitle.trim() || `${t("session-tree.default_new_session_title")} ${sid}`,
         workspace: { mode: "shared_ro", path: rootPath.trim(), auto_commit: false },
         policy: { max_depth: 3, max_active_children: 4, max_tree_active: 12, allow_write: true, allow_outbound: false },
       });
       setRootOpen(false);
       setRootTitle("");
       setRootPath("");
-      toast(`已创建会话「${created.title || created.session_id}」`);
+      toast(t("session-tree.toast_root_created", { title: created.title || created.session_id }));
       await refresh();
       goTreeRoute([encodeNodeSegment(created)]);
     } catch (err) {
@@ -832,7 +847,11 @@ export function SessionTreeWorkspace({
         parent_machine_id: currentNode.machine_id,
         parent_session_id: currentNode.session_id,
         kind: spawnKind,
-        title: spawnTitle.trim() || `${spawnAllowWrite ? "执行子会话" : "只读审查子会话"} (L${currentNode.depth + 1})`,
+        title:
+          spawnTitle.trim() ||
+          (spawnAllowWrite
+            ? t("session-tree.default_spawn_write_title", { depth: currentNode.depth + 1 })
+            : t("session-tree.default_spawn_ro_title", { depth: currentNode.depth + 1 })),
         default_pool: spawnPool || undefined,
         create_todo: spawnTodoMode === "auto" || undefined,
         todo_id: spawnTodoMode === "existing" ? spawnTodoId || undefined : undefined,
@@ -857,7 +876,12 @@ export function SessionTreeWorkspace({
       setSpawnPath("");
       setSpawnTodoMode("none");
       setSpawnTodoId("");
-      toast(`已派生子会话「${created.title || created.session_id}」${created.todo_id ? "（已绑定待办）" : ""}`);
+      const spawnedTitle = created.title || created.session_id;
+      toast(
+        created.todo_id
+          ? t("session-tree.toast_spawned_with_todo", { title: spawnedTitle })
+          : t("session-tree.toast_spawned", { title: spawnedTitle }),
+      );
       await Promise.all([refresh(), refreshTodos()]);
       setNodeTab("board");
     } catch (err) {
@@ -902,7 +926,7 @@ export function SessionTreeWorkspace({
         dirty,
         artifact_summary: summary,
       });
-      toast(`已将「${node.title || node.session_id}」标记为${STATE_LABELS[state]}`);
+      toast(t("session-tree.toast_state_updated", { title: node.title || node.session_id, state: stateLabel(state) }));
       await Promise.all([refresh(), refreshTodos()]);
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -915,10 +939,15 @@ export function SessionTreeWorkspace({
       const res = await adapter.cancelSubtree({
         machine_id: currentNode.machine_id,
         session_id: currentNode.session_id,
-        reason: "已在会话看板取消子树",
+        reason: t("session-tree.cancel_reason_board"),
       });
       setLastCancel(res);
-      toast(`已取消 ${res.canceled.length} 个会话，保留 ${res.preserved_worktrees?.length ?? 0} 个隔离工作树。`);
+      toast(
+        t("session-tree.toast_canceled_subtree", {
+          canceled: res.canceled.length,
+          preserved: res.preserved_worktrees?.length ?? 0,
+        }),
+      );
       await refresh();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -948,11 +977,11 @@ export function SessionTreeWorkspace({
     <div className="flex h-full flex-col bg-page">
       {/* Unified Top Bar with Interactive Multi-Level Breadcrumb */}
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 sm:px-4">
-        {onToggleSidebar && <IconButton icon="sidebar" label="切换侧边栏" onClick={onToggleSidebar} className="lg:hidden" />}
-        {currentNode && <IconButton icon="chevronLeft" label="返回上一级" onClick={goUp} />}
+        {onToggleSidebar && <IconButton icon="sidebar" label={t("session-tree.toggle_sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
+        {currentNode && <IconButton icon="chevronLeft" label={t("session-tree.go_back")} onClick={goUp} />}
         <Icon name="workflow" size={16} className="shrink-0 text-accent" />
 
-        <nav aria-label="会话层级路径" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-sm">
+        <nav aria-label={t("session-tree.breadcrumb_aria")} className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-sm">
           <button
             type="button"
             onClick={() => {
@@ -964,20 +993,20 @@ export function SessionTreeWorkspace({
               !currentNode ? "font-semibold text-ink" : "text-ink-3 hover:text-ink",
             )}
           >
-            会话
+            {t("session-tree.title_sessions")}
           </button>
           {!currentNode && (
             <div className="ml-1 hidden items-center gap-2 text-[11px] text-ink-3 sm:flex">
               {rootCounts.running > 0 && (
                 <span className="inline-flex items-center gap-1 text-green">
                   <span className="h-1.5 w-1.5 rounded-full bg-green" />
-                  {rootCounts.running} 运行中
+                  {t("session-tree.header_running", { count: rootCounts.running })}
                 </span>
               )}
               {rootCounts.attention > 0 && (
                 <span className="inline-flex items-center gap-1 text-orange">
                   <span className="h-1.5 w-1.5 rounded-full bg-orange" />
-                  {rootCounts.attention} 待处理
+                  {t("session-tree.header_attention", { count: rootCounts.attention })}
                 </span>
               )}
             </div>
@@ -1014,7 +1043,7 @@ export function SessionTreeWorkspace({
               className="hidden shrink-0 items-center gap-1 rounded-control border border-line bg-field px-2 py-1 text-xs text-accent-ink transition-colors hover:border-accent sm:inline-flex"
             >
               <Icon name="todo" size={12} />
-              <span className="max-w-[120px] truncate">{todoById.get(currentNode.todo_id)?.title || "关联待办"}</span>
+              <span className="max-w-[120px] truncate">{todoById.get(currentNode.todo_id)?.title || t("session-tree.linked_todo_fallback")}</span>
             </button>
           )}
           {currentNode ? (
@@ -1028,7 +1057,7 @@ export function SessionTreeWorkspace({
                     nodeTab === "board" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
                   )}
                 >
-                  看板 ({currentChildren.length})
+                  {t("session-tree.tab_board", { count: currentChildren.length })}
                 </button>
                 <button
                   type="button"
@@ -1038,7 +1067,7 @@ export function SessionTreeWorkspace({
                     nodeTab === "chat" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
                   )}
                 >
-                  对话
+                  {t("session-tree.tab_chat")}
                 </button>
                 <button
                   type="button"
@@ -1048,7 +1077,8 @@ export function SessionTreeWorkspace({
                     nodeTab === "config" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
                   )}
                 >
-                  目录与配置{(currentNode.directories?.length ?? 0) > 0 ? ` (${currentNode.directories!.length})` : ""}
+                  {t("session-tree.tab_config")}
+                  {(currentNode.directories?.length ?? 0) > 0 ? ` (${currentNode.directories!.length})` : ""}
                 </button>
               </div>
               {currentNode.state === "in_review" && (
@@ -1056,18 +1086,18 @@ export function SessionTreeWorkspace({
                   tone="primary"
                   size="sm"
                   icon="check"
-                  onClick={() => void handleMoveState(currentNode, "completed", false, "已审批通过。")}
+                  onClick={() => void handleMoveState(currentNode, "completed", false, t("session-tree.approve_summary"))}
                 >
-                  审批通过
+                  {t("session-tree.action_approve")}
                 </Button>
               )}
               <Button tone="primary" size="sm" icon="plus" disabled={!canSpawnHere} onClick={() => setSpawnOpen(true)}>
-                派生
+                {t("session-tree.action_spawn")}
               </Button>
             </>
           ) : (
             <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
-              新建会话
+              {t("session-tree.action_new_session")}
             </Button>
           )}
         </div>
@@ -1079,17 +1109,20 @@ export function SessionTreeWorkspace({
           {currentNode.workspace.dirty && (
             <div className="flex flex-wrap items-center gap-2 text-ink-2">
               <StatePill state={toStatusMark(currentNode.state)} waiting={currentNode.state === "waiting"} />
-              <span className="rounded bg-field px-1.5 py-0.5 text-orange">有未提交改动 · 已禁自动提交</span>
+              <span className="rounded bg-field px-1.5 py-0.5 text-orange">{t("session-tree.banner_dirty_no_autocommit")}</span>
               <span className="font-mono text-ink-3">{currentNode.workspace.path || currentNode.workspace.branch || "-"}</span>
             </div>
           )}
           {lastCancel && (
             <div className={cx("flex items-center justify-between rounded-control border border-line bg-page px-3 py-1.5", currentNode.workspace.dirty && "mt-1.5")}>
               <span className="text-ink-2">
-                已取消 {lastCancel.canceled.length} 个会话，保留 {lastCancel.preserved_worktrees?.length ?? 0} 个隔离工作树未提交内容。
+                {t("session-tree.banner_canceled_notice", {
+                  canceled: lastCancel.canceled.length,
+                  preserved: lastCancel.preserved_worktrees?.length ?? 0,
+                })}
               </span>
               <button type="button" onClick={() => setLastCancel(null)} className="text-ink-3 hover:text-ink">
-                关闭
+                {t("session-tree.action_dismiss")}
               </button>
             </div>
           )}
@@ -1099,24 +1132,24 @@ export function SessionTreeWorkspace({
       {/* Main Workspace Area */}
       {loading ? (
         <div className="p-6">
-          <Loading label="正在加载会话..." />
+          <Loading label={t("session-tree.loading_sessions")} />
         </div>
       ) : error ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <Icon name="workflow" size={28} className="text-ink-3" />
-          <h2 className="text-base font-semibold text-ink">无法加载会话列表</h2>
+          <h2 className="text-base font-semibold text-ink">{t("session-tree.load_error")}</h2>
           <p className="max-w-sm text-sm text-ink-3">{error}</p>
           <Button tone="secondary" onClick={() => void refresh()}>
-            重试
+            {t("session-tree.action_retry")}
           </Button>
         </div>
       ) : missingRouteNode ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <Icon name="workflow" size={28} className="text-ink-3" />
-          <h2 className="text-base font-semibold text-ink">未找到该会话节点</h2>
+          <h2 className="text-base font-semibold text-ink">{t("session-tree.node_not_found")}</h2>
           <p className="max-w-sm font-mono text-xs text-ink-3">/{["session-tree", ...path].join("/")}</p>
           <Button tone="secondary" onClick={() => goTreeRoute([])}>
-            返回会话列表
+            {t("session-tree.action_back_to_list")}
           </Button>
         </div>
       ) : !currentNode ? (
@@ -1129,10 +1162,10 @@ export function SessionTreeWorkspace({
               <div className="flex items-center rounded-control border border-line bg-field p-0.5">
                 {(
                   [
-                    ["active", "活跃", rootCounts.active],
-                    ["attention", "待处理", rootCounts.attention],
-                    ["trees", "项目树", rootCounts.trees],
-                    ["all", "全部", rootCounts.total],
+                    ["active", t("session-tree.view_active"), rootCounts.active],
+                    ["attention", t("session-tree.view_attention"), rootCounts.attention],
+                    ["trees", t("session-tree.view_trees"), rootCounts.trees],
+                    ["all", t("session-tree.view_all"), rootCounts.total],
                   ] as const
                 ).map(([id, label, count]) => (
                   <button
@@ -1170,15 +1203,15 @@ export function SessionTreeWorkspace({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索标题、回复、项目、分支、模型..."
-                  aria-label="搜索会话"
+                  placeholder={t("session-tree.search_placeholder")}
+                  aria-label={t("session-tree.search_aria")}
                   className="h-8 w-full rounded-control border border-line bg-surface pl-8 pr-7 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-accent"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery("")}
-                    aria-label="清除搜索"
+                    aria-label={t("session-tree.clear_search")}
                     className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-3 hover:text-ink"
                   >
                     <Icon name="x" size={12} />
@@ -1197,7 +1230,7 @@ export function SessionTreeWorkspace({
                       machineFilter === "all" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
                     )}
                   >
-                    全部机器
+                    {t("session-tree.filter_all_machines")}
                   </button>
                   {machineOptions.map((m) => (
                     <button
@@ -1219,9 +1252,9 @@ export function SessionTreeWorkspace({
               <div className="ml-auto flex items-center rounded-control border border-line bg-field p-0.5">
                 {(
                   [
-                    ["status", "按状态"],
-                    ["project", "按项目"],
-                    ["machine", "按机器"],
+                    ["status", t("session-tree.group_by_status")],
+                    ["project", t("session-tree.group_by_project")],
+                    ["machine", t("session-tree.group_by_machine")],
                   ] as const
                 ).map(([id, label]) => (
                   <button
@@ -1243,7 +1276,9 @@ export function SessionTreeWorkspace({
               <div className="flex flex-col items-center gap-3 rounded-card border border-line bg-surface p-8 text-center">
                 <Icon name="workflow" size={24} className="text-ink-3" />
                 <p className="text-sm text-ink-2">
-                  {searchQuery.trim() ? `未找到匹配「${searchQuery.trim()}」的会话。` : "当前筛选下暂无会话。"}
+                  {searchQuery.trim()
+                    ? t("session-tree.empty_search", { query: searchQuery.trim() })
+                    : t("session-tree.empty_filter")}
                 </p>
                 <div className="flex items-center gap-2">
                   {(searchQuery.trim() || viewFilter !== "all" || machineFilter !== "all") && (
@@ -1256,11 +1291,11 @@ export function SessionTreeWorkspace({
                         setMachineFilter("all");
                       }}
                     >
-                      重置筛选
+                      {t("session-tree.action_reset_filters")}
                     </Button>
                   )}
                   <Button tone="primary" size="sm" icon="plus" onClick={() => setRootOpen(true)}>
-                    新建会话
+                    {t("session-tree.action_new_session")}
                   </Button>
                 </div>
               </div>
@@ -1269,12 +1304,12 @@ export function SessionTreeWorkspace({
                 {/* Subtle Desktop Column Legend */}
                 <div className="hidden items-center gap-2.5 px-3 text-[10.5px] font-medium text-ink-3 md:flex">
                   <span className="w-2.5 shrink-0" />
-                  <span className="min-w-0 flex-1">会话 · 最新状态与回复</span>
-                  <span className="w-[168px] shrink-0">项目 / 分支</span>
-                  <span className="hidden w-[184px] shrink-0 text-right lg:block">引擎 · 模型 · 上下文</span>
-                  <span className="w-[66px] shrink-0 text-right">机器</span>
-                  <span className="w-[56px] shrink-0 text-right">活跃时间</span>
-                  <span className="w-[56px] shrink-0 text-right">操作</span>
+                  <span className="min-w-0 flex-1">{t("session-tree.col_session_status")}</span>
+                  <span className="w-[168px] shrink-0">{t("session-tree.col_project_branch")}</span>
+                  <span className="hidden w-[184px] shrink-0 text-right lg:block">{t("session-tree.col_engine_model_context")}</span>
+                  <span className="w-[66px] shrink-0 text-right">{t("session-tree.col_machine")}</span>
+                  <span className="w-[56px] shrink-0 text-right">{t("session-tree.col_activity_time")}</span>
+                  <span className="w-[56px] shrink-0 text-right">{t("session-tree.col_actions")}</span>
                 </div>
 
                 {rootSections.map((section) => {
@@ -1322,17 +1357,17 @@ export function SessionTreeWorkspace({
                           </span>
                           {!section.bucket && section.attentionCount > 0 && (
                             <span className="rounded bg-orange/12 px-1.5 py-0.5 text-[10px] font-medium text-orange">
-                              {section.attentionCount} 待处理
+                              {t("session-tree.section_attention", { count: section.attentionCount })}
                             </span>
                           )}
                           {!section.bucket && section.activeCount > 0 && (
                             <span className="rounded bg-green/10 px-1.5 py-0.5 text-[10px] font-medium text-green">
-                              {section.activeCount} 运行中
+                              {t("session-tree.section_running", { count: section.activeCount })}
                             </span>
                           )}
                         </div>
                         <span className="shrink-0 text-[11px] text-ink-3">
-                          {collapsed ? "点击展开" : ""}
+                          {collapsed ? t("session-tree.section_click_expand") : ""}
                         </span>
                       </button>
 
@@ -1347,7 +1382,7 @@ export function SessionTreeWorkspace({
                                 onClick={() => setHistoryLimit((n) => n + 40)}
                                 className="font-medium text-accent-ink hover:underline"
                               >
-                                显示更多（剩余 {remainingCount} 条）
+                                {t("session-tree.section_show_more", { count: remainingCount })}
                               </button>
                               <span className="text-ink-3">·</span>
                               <button
@@ -1355,7 +1390,7 @@ export function SessionTreeWorkspace({
                                 onClick={() => setHistoryLimit(section.items.length)}
                                 className="text-ink-3 hover:text-ink"
                               >
-                                全部展开
+                                {t("session-tree.section_expand_all")}
                               </button>
                             </div>
                           )}
@@ -1397,21 +1432,25 @@ export function SessionTreeWorkspace({
           {currentChildren.length === 0 ? (
             <div className="mx-auto mt-8 flex max-w-md flex-col items-center gap-3 rounded-card border border-line bg-surface p-6 text-center">
               <Icon name="workflow" size={26} className="text-ink-3" />
-              <h2 className="text-sm font-semibold text-ink">还没有子会话</h2>
+              <h2 className="text-sm font-semibold text-ink">{t("session-tree.empty_children_title")}</h2>
               <p className="text-xs text-ink-3">
                 {canSpawnHere
-                  ? `当前是独立的叶子会话。随时可以派生子会话，自然演变为 Multica 看板（下一层深度 ${currentNode.depth + 1}/${currentNode.policy.max_depth}）。`
+                  ? t("session-tree.empty_children_leaf_hint", {
+                      depth: `${currentNode.depth + 1}/${currentNode.policy.max_depth}`,
+                    })
                   : isTerminalState(currentNode.state)
-                    ? `当前会话状态为「${STATE_LABELS[currentNode.state]}」，无法继续派生。`
-                    : `已达到单调深度上限（${currentNode.depth}/${currentNode.policy.max_depth}）。`}
+                    ? t("session-tree.empty_children_terminal_hint", { state: stateLabel(currentNode.state) })
+                    : t("session-tree.empty_children_depth_limit", {
+                        maxDepth: `${currentNode.depth}/${currentNode.policy.max_depth}`,
+                      })}
               </p>
               <div className="flex gap-2">
                 <Button tone="secondary" size="sm" icon="chat" onClick={() => setNodeTab("chat")}>
-                  打开对话
+                  {t("session-tree.action_open_chat")}
                 </Button>
                 {canSpawnHere && (
                   <Button tone="primary" size="sm" icon="plus" onClick={() => setSpawnOpen(true)}>
-                    派生子会话
+                    {t("session-tree.action_spawn_child")}
                   </Button>
                 )}
               </div>
@@ -1420,7 +1459,7 @@ export function SessionTreeWorkspace({
             <>
               <div className="mb-3 flex items-center justify-between">
                 <span className="text-xs text-ink-3">
-                  共 {currentChildren.length} 个直属子会话 · 点击任意卡片继续下钻
+                  {t("session-tree.board_children_summary", { count: currentChildren.length })}
                 </span>
                 <div className="flex items-center rounded-control border border-line bg-field p-0.5">
                   <button
@@ -1431,7 +1470,7 @@ export function SessionTreeWorkspace({
                       boardLayout === "board" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
                     )}
                   >
-                    看板
+                    {t("session-tree.mode_board")}
                   </button>
                   <button
                     type="button"
@@ -1441,7 +1480,7 @@ export function SessionTreeWorkspace({
                       boardLayout === "list" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
                     )}
                   >
-                    列表
+                    {t("session-tree.mode_list")}
                   </button>
                 </div>
               </div>
@@ -1450,6 +1489,7 @@ export function SessionTreeWorkspace({
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
                   {KANBAN_COLUMNS.map((col) => {
                     const colItems = byColumn[col.id];
+                    const colLabel = t(col.labelKey);
                     return (
                       <section
                         key={col.id}
@@ -1458,7 +1498,7 @@ export function SessionTreeWorkspace({
                       >
                         <div className="mb-2.5 flex items-center justify-between px-1">
                           <div className="flex items-center gap-2">
-                            <h2 className="text-xs font-semibold text-ink-2">{col.label}</h2>
+                            <h2 className="text-xs font-semibold text-ink-2">{colLabel}</h2>
                             <span className="rounded-full bg-surface px-2 py-0.5 font-mono text-[11px] text-ink-3">
                               {colItems.length}
                             </span>
@@ -1467,7 +1507,7 @@ export function SessionTreeWorkspace({
                             <IconButton
                               icon="plus"
                               size={14}
-                              label={`在「${col.label}」下派生`}
+                              label={t("session-tree.spawn_under_tooltip", { title: colLabel })}
                               onClick={() => setSpawnOpen(true)}
                             />
                           )}
@@ -1475,7 +1515,7 @@ export function SessionTreeWorkspace({
                         <div className="flex flex-1 flex-col gap-2">
                           {colItems.length === 0 ? (
                             <div className="flex flex-1 items-center justify-center rounded-control border border-dashed border-line p-4 text-xs text-ink-3">
-                              暂无会话
+                              {t("session-tree.column_empty")}
                             </div>
                           ) : (
                             colItems.map((item) => (
@@ -1531,17 +1571,21 @@ export function SessionTreeWorkspace({
                                 {formatWorkLocationLabel(workLoc)}
                               </span>
                             )}
-                            {n.workspace.dirty && <span className="shrink-0 text-[10.5px] text-orange">未提交</span>}
+                            {n.workspace.dirty && <span className="shrink-0 text-[10.5px] text-orange">{t("session-tree.badge_dirty")}</span>}
                           </div>
                           <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-ink-3">
                             {p.preview ? (
                               <span className="truncate">{p.preview}</span>
                             ) : (
                               <span className="font-mono">
-                                {n.workspace.mode === "isolated_worktree" ? `工作树:${n.workspace.branch || "隔离"}` : "只读共享"}
+                                {n.workspace.mode === "isolated_worktree"
+                                  ? t("session-tree.workspace_worktree", {
+                                      branch: n.workspace.branch || t("session-tree.workspace_worktree_default"),
+                                    })
+                                  : t("session-tree.workspace_shared_ro")}
                               </span>
                             )}
-                            {childCount > 0 && <span className="shrink-0">· {childCount} 子会话</span>}
+                            {childCount > 0 && <span className="shrink-0">· {t("session-tree.children_count", { count: childCount })}</span>}
                           </div>
                         </div>
                         <div className="hidden shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-ink-3 lg:flex">
@@ -1553,7 +1597,7 @@ export function SessionTreeWorkspace({
                         </span>
                         <StatePill state={toStatusMark(n.state)} waiting={n.state === "waiting"} />
                         <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100" onClick={(e) => e.stopPropagation()}>
-                          <IconButton icon="chat" size={14} label="进入对话" onClick={() => drillInto(item, "chat")} />
+                          <IconButton icon="chat" size={14} label={t("session-tree.action_open_chat")} onClick={() => drillInto(item, "chat")} />
                         </div>
                         <Icon name="chevronRight" size={14} className="shrink-0 text-ink-3" />
                       </div>
@@ -1570,37 +1614,37 @@ export function SessionTreeWorkspace({
       <Dialog
         open={rootOpen}
         onClose={() => setRootOpen(false)}
-        title="新建会话"
+        title={t("session-tree.dialog_new_session_title")}
         footer={
           <div className="flex justify-end gap-2">
             <Button tone="secondary" onClick={() => setRootOpen(false)}>
-              取消
+              {t("session-tree.action_cancel")}
             </Button>
             <Button tone="primary" onClick={() => void handleCreateRoot()}>
-              创建
+              {t("session-tree.action_create")}
             </Button>
           </div>
         }
       >
         <div className="space-y-3">
           <label className="block text-xs text-ink-3">
-            标题
-            <input value={rootTitle} onChange={(e) => setRootTitle(e.target.value)} placeholder="例如：排查 /orders 接口慢查询" className={cx(field, "mt-1")} />
+            {t("session-tree.field_title")}
+            <input value={rootTitle} onChange={(e) => setRootTitle(e.target.value)} placeholder={t("session-tree.placeholder_root_title")} className={cx(field, "mt-1")} />
           </label>
           <label className="block text-xs text-ink-3">
-            可选语义标签（非必填，任意会话均可配置目录组并派生子会话）
+            {t("session-tree.field_kind_optional")}
             <select value={rootKind} onChange={(e) => setRootKind(e.target.value as SessionTreeNodeKind)} className={cx(field, "mt-1")}>
-              <option value="session">无（普通会话）</option>
-              <option value="project">项目（Project）</option>
-              <option value="issue">议题（Issue）</option>
+              <option value="session">{t("session-tree.kind_option_session")}</option>
+              <option value="project">{t("session-tree.kind_option_project")}</option>
+              <option value="issue">{t("session-tree.kind_option_issue")}</option>
             </select>
           </label>
           <label className="block text-xs text-ink-3">
-            初始工作目录（可选，留空即无目录对话）
+            {t("session-tree.field_initial_dir")}
             <input
               value={rootPath}
               onChange={(e) => setRootPath(e.target.value)}
-              placeholder="留空为无目录规划/讨论，创建后可在「目录与配置」添加跨机器目录组"
+              placeholder={t("session-tree.hint_initial_dir")}
               className={cx(field, "mt-1 font-mono")}
             />
           </label>
@@ -1611,20 +1655,24 @@ export function SessionTreeWorkspace({
       <Dialog
         open={spawnOpen}
         onClose={() => setSpawnOpen(false)}
-        title={currentNode ? `在「${currentNode.title || currentNode.session_id}」下派生子会话` : "派生子会话"}
+        title={
+          currentNode
+            ? t("session-tree.dialog_spawn_title_under", { title: currentNode.title || currentNode.session_id })
+            : t("session-tree.dialog_spawn_title")
+        }
         footer={
           <div className="flex justify-end gap-2">
             <Button tone="secondary" onClick={() => setSpawnOpen(false)}>
-              取消
+              {t("session-tree.action_cancel")}
             </Button>
             <Button tone="primary" onClick={() => void handleSpawn()}>
-              派生
+              {t("session-tree.action_spawn")}
             </Button>
           </div>
         }
       >
         <div className="space-y-3 text-sm">
-          <input value={spawnTitle} onChange={(e) => setSpawnTitle(e.target.value)} placeholder="子会话标题（例如：补齐 Postgres 并发锁测试）" className={field} />
+          <input value={spawnTitle} onChange={(e) => setSpawnTitle(e.target.value)} placeholder={t("session-tree.placeholder_spawn_title")} className={field} />
           <div className="grid grid-cols-2 gap-2">
             <select
               value={spawnKind}
@@ -1637,26 +1685,26 @@ export function SessionTreeWorkspace({
               }}
               className={field}
             >
-              <option value="session">普通会话</option>
-              <option value="issue">议题（Issue · 推荐挂督办）</option>
-              <option value="project">项目（Project）</option>
+              <option value="session">{t("session-tree.kind_session")}</option>
+              <option value="issue">{t("session-tree.kind_option_issue_todo")}</option>
+              <option value="project">{t("session-tree.kind_option_project")}</option>
             </select>
             <select value={spawnMode} onChange={(e) => setSpawnMode(e.target.value as WorkspaceMode)} className={field}>
-              <option value="isolated_worktree">隔离工作树（isolated_worktree）</option>
-              <option value="shared_ro">只读共享（shared_ro）</option>
+              <option value="isolated_worktree">{t("session-tree.workspace_mode_worktree")}</option>
+              <option value="shared_ro">{t("session-tree.workspace_mode_shared_ro")}</option>
             </select>
           </div>
           <div className="space-y-1.5">
             <label className="block text-xs text-ink-3">
-              绑定待办 / 督办（完成状态双向同步）
+              {t("session-tree.field_bind_todo")}
               <select
                 value={spawnTodoMode}
                 onChange={(e) => setSpawnTodoMode(e.target.value as "none" | "auto" | "existing")}
                 className={cx(field, "mt-1")}
               >
-                <option value="none">不绑定待办</option>
-                <option value="auto">自动新建待办并开启督办</option>
-                <option value="existing">关联已有待办…</option>
+                <option value="none">{t("session-tree.todo_mode_none")}</option>
+                <option value="auto">{t("session-tree.todo_mode_auto")}</option>
+                <option value="existing">{t("session-tree.todo_mode_existing")}</option>
               </select>
             </label>
             {spawnTodoMode === "existing" && (
@@ -1665,7 +1713,7 @@ export function SessionTreeWorkspace({
                 onChange={(e) => setSpawnTodoId(e.target.value)}
                 className={field}
               >
-                <option value="">选择进行中待办…</option>
+                <option value="">{t("session-tree.todo_select_placeholder")}</option>
                 {openTodos.map((td) => (
                   <option key={td.id} value={td.id}>
                     {td.title}
@@ -1676,18 +1724,20 @@ export function SessionTreeWorkspace({
           </div>
           <div className="space-y-1.5">
             <label className="block text-xs text-ink-3">
-              物理工作目录（可选，与逻辑父会话解耦；留空即无目录或沿用默认）
+              {t("session-tree.field_work_dir_optional")}
               <input
                 value={spawnPath}
                 onChange={(e) => setSpawnPath(e.target.value)}
-                placeholder="可留空、点选下方目录组，或填任意自定义路径"
+                placeholder={t("session-tree.placeholder_work_dir")}
                 className={cx(field, "mt-1 font-mono")}
               />
             </label>
             {currentNode && dirContext.directories.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <span className="text-ink-3">
-                  快捷选{dirContext.owner && nodeKey(dirContext.owner) !== nodeKey(currentNode) ? `「${dirContext.owner.title || dirContext.owner.session_id}」` : ""}目录：
+                  {dirContext.owner && nodeKey(dirContext.owner) !== nodeKey(currentNode)
+                    ? t("session-tree.quick_pick_dir_owner", { owner: dirContext.owner.title || dirContext.owner.session_id })
+                    : t("session-tree.quick_pick_dir")}
                 </span>
                 <button
                   type="button"
@@ -1697,7 +1747,7 @@ export function SessionTreeWorkspace({
                     spawnPath === "" ? "border-accent bg-surface text-ink" : "border-line bg-field text-ink-2 hover:border-accent",
                   )}
                 >
-                  无目录
+                  {t("session-tree.quick_pick_none")}
                 </button>
                 {dirContext.directories
                   .filter((d) => d.machine_id === currentNode.machine_id)
@@ -1711,7 +1761,7 @@ export function SessionTreeWorkspace({
                         spawnPath === d.path ? "border-accent bg-surface text-ink" : "border-line bg-field text-ink-2 hover:border-accent",
                       )}
                     >
-                      {d.role === "primary" ? "主目录" : d.label || "副目录"}: {d.path}
+                      {d.role === "primary" ? t("session-tree.dir_role_primary") : d.label || t("session-tree.dir_role_secondary")}: {d.path}
                     </button>
                   ))}
               </div>
@@ -1719,9 +1769,9 @@ export function SessionTreeWorkspace({
           </div>
           {pools.length > 0 && (
             <label className="block text-xs text-ink-3">
-              执行能力池（可选）
+              {t("session-tree.field_pool_optional")}
               <select value={spawnPool} onChange={(e) => setSpawnPool(e.target.value)} className={cx(field, "mt-1")}>
-                <option value="">默认 / 继承父级运行时</option>
+                <option value="">{t("session-tree.pool_option_inherit")}</option>
                 {pools.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name ? `${p.name} (${p.id})` : p.id}
@@ -1730,7 +1780,7 @@ export function SessionTreeWorkspace({
               </select>
             </label>
           )}
-          <input value={spawnBranch} onChange={(e) => setSpawnBranch(e.target.value)} placeholder="分支名（可选）" className={cx(field, "font-mono")} />
+          <input value={spawnBranch} onChange={(e) => setSpawnBranch(e.target.value)} placeholder={t("session-tree.field_branch_optional")} className={cx(field, "font-mono")} />
           <div className="flex flex-wrap gap-4 text-xs text-ink-2">
             <label className="flex items-center gap-1.5">
               <input
@@ -1741,24 +1791,24 @@ export function SessionTreeWorkspace({
                   setSpawnMode(e.target.checked ? "isolated_worktree" : "shared_ro");
                 }}
               />
-              允许写代码
+              {t("session-tree.flag_allow_write")}
             </label>
             <label className="flex items-center gap-1.5">
               <input type="checkbox" checked={spawnAllowOutbound} onChange={(e) => setSpawnAllowOutbound(e.target.checked)} />
-              允许对外发送
+              {t("session-tree.flag_allow_outbound")}
             </label>
             <label className="flex items-center gap-1.5 text-red">
               <input type="checkbox" checked={spawnAutoCommit} onChange={(e) => setSpawnAutoCommit(e.target.checked)} />
-              自动提交（门禁禁止）
+              {t("session-tree.flag_auto_commit_forbidden")}
             </label>
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs text-ink-3">
             <label>
-              最大递归深度
+              {t("session-tree.field_max_depth")}
               <input type="number" min={0} max={16} value={spawnMaxDepth} onChange={(e) => setSpawnMaxDepth(Number(e.target.value))} className={cx(field, "mt-1 font-mono")} />
             </label>
             <label>
-              最大并发子会话数
+              {t("session-tree.field_max_children")}
               <input type="number" min={0} max={32} value={spawnMaxChildren} onChange={(e) => setSpawnMaxChildren(Number(e.target.value))} className={cx(field, "mt-1 font-mono")} />
             </label>
           </div>

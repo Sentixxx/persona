@@ -1,179 +1,46 @@
 // Headless contracts, Hub API client, Assistant bridge hook, and client-side gate preflight
 // for the Session Tree feature module (mounted via core/module-host.ts without editing Core).
+import { t } from "../../i18n";
 import { api } from "../../lib/api";
+import type {
+  KanbanColumnId,
+  SessionDirectory,
+  SessionTreeListCounts,
+  SessionTreeListQuery,
+  SessionTreeListResponse,
+  SessionTreeNode,
+  SessionTreeNodeKind,
+  SessionTreePolicy,
+  SessionTreeState,
+  SessionTreeView,
+  SessionWorkLocation,
+  SessionWorkspaceBinding,
+  WorkspaceMode,
+} from "../../lib/session-tree-wire";
 
-export type SessionTreeNodeKind = "session" | "issue" | "project";
-
-export type SessionDirectoryRole = "primary" | "secondary";
-
-export interface SessionDirectory {
-  machine_id: string;
-  path: string;
-  role: SessionDirectoryRole;
-  label?: string;
-  read_only?: boolean;
-}
-
-export type SessionTreeState =
-  | "active"
-  | "waiting"
-  | "in_review"
-  | "needs_you"
-  | "completed"
-  | "failed"
-  | "canceled";
-
-export type WorkspaceMode = "shared_ro" | "isolated_worktree";
-
-export interface SessionWorkspaceBinding {
-  mode: WorkspaceMode;
-  path?: string;
-  base_cwd?: string;
-  branch?: string;
-  engine_kind?: string;
-  dirty?: boolean;
-  auto_commit?: boolean;
-}
-
-export interface SessionTreePolicy {
-  max_depth: number;
-  max_active_children: number;
-  max_tree_active: number;
-  allow_write: boolean;
-  allow_outbound?: boolean;
-  policy_artifact?: string;
-}
-
-export interface SessionTreeNode {
-  machine_id: string;
-  session_id: string;
-  parent_machine_id?: string;
-  parent_session_id?: string;
-  root_machine_id: string;
-  root_session_id: string;
-  depth: number;
-  kind: SessionTreeNodeKind;
-  title?: string;
-  description?: string;
-  repo?: string;
-  directories?: SessionDirectory[];
-  default_pool?: string;
-  zone?: string;
-  instructions?: string;
-  todo_id?: string;
-  state: SessionTreeState;
-  profile_artifact?: string;
-  workspace: SessionWorkspaceBinding;
-  policy: SessionTreePolicy;
-  artifact_summary?: string;
-  created_at?: string;
-  updated_at?: string;
-}
-
-export type SessionProjectionStatus =
-  | "needs_you"
-  | "error"
-  | "working"
-  | "unread"
-  | "idle"
-  | "offline";
-
-export type SessionViewBucket = "attention" | "running" | "idle" | "history";
-
-export type SessionWorkLocationKind = "none" | "primary" | "secondary" | "custom";
-
-export interface SessionWorkLocation {
-  kind: SessionWorkLocationKind;
-  label?: string;
-  path?: string;
-  directory_path?: string;
-}
-
-export interface SessionTreeProjection {
-  own_status: SessionProjectionStatus;
-  status: SessionProjectionStatus;
-  bucket: SessionViewBucket;
-  kanban_column?: KanbanColumnId;
-  sort_rank: number;
-  sort_at?: string;
-  auto_expand?: boolean;
-  live?: boolean;
-  persisted?: boolean;
-  views?: string[];
-  title?: string;
-  preview?: string;
-  activity?: string;
-  worker_name?: string;
-  project_label?: string;
-  full_path?: string;
-  branch?: string;
-  agent?: string;
-  model?: string;
-  raw_model?: string;
-  context_pct?: number;
-  host?: string;
-  unread?: boolean;
-  needs_you?: boolean;
-  has_error?: boolean;
-  effective_directories?: SessionDirectory[];
-  effective_default_pool?: string;
-  directory_owner?: string;
-  work_location?: SessionWorkLocation;
-}
-
-export interface SessionTreeListCounts {
-  total: number;
-  active: number;
-  running: number;
-  attention: number;
-  needs_you: number;
-  unread: number;
-  trees: number;
-  history: number;
-}
-
-export interface SessionTreeListQuery {
-  scope?: "trees" | "live" | "all";
-  view?: "active" | "attention" | "trees" | "all";
-  machine?: string;
-  q?: string;
-  limit?: number;
-}
-
-export interface SessionTreeListResponse {
-  trees: SessionTreeView[];
-  counts?: SessionTreeListCounts;
-}
-
-export interface SessionTreeRollup {
-  total: number;
-  active?: number;
-  waiting?: number;
-  in_review?: number;
-  needs_you?: number;
-  completed?: number;
-  failed?: number;
-  canceled?: number;
-  working?: number;
-  unread?: number;
-  error?: number;
-  idle?: number;
-  offline?: number;
-  attention?: number;
-  isolated_worktrees?: number;
-  dirty_worktrees?: number;
-  max_depth?: number;
-  issues?: number;
-  projects?: number;
-}
-
-export interface SessionTreeView {
-  node: SessionTreeNode;
-  rollup: SessionTreeRollup;
-  projection?: SessionTreeProjection;
-  ancestors?: SessionTreeNode[];
-  children?: SessionTreeView[];
-}
+export type {
+  KanbanColumnId,
+  SessionDirectory,
+  SessionDirectoryRole,
+  SessionProjectionStatus,
+  SessionTreeListCounts,
+  SessionTreeListQuery,
+  SessionTreeListResponse,
+  SessionTreeNode,
+  SessionTreeNodeKind,
+  SessionTreePolicy,
+  SessionTreeProjection,
+  SessionTreeRollup,
+  SessionTreeState,
+  SessionTreeTodoMatch,
+  SessionTreeTodoResponse,
+  SessionTreeView,
+  SessionViewBucket,
+  SessionWorkLocation,
+  SessionWorkLocationKind,
+  SessionWorkspaceBinding,
+  WorkspaceMode,
+} from "../../lib/session-tree-wire";
 
 export interface SessionTreeRootRequest {
   machine_id: string;
@@ -312,13 +179,17 @@ export function nodeMachines(node: Pick<SessionTreeNode, "directories">): string
 export function formatWorkLocationLabel(loc: SessionWorkLocation): string {
   switch (loc.kind) {
     case "none":
-      return "无目录对话";
+      return t("session-tree.work_location_none");
     case "primary":
-      return loc.label ? `主目录 · ${loc.label}` : "主目录";
+      return loc.label
+        ? t("session-tree.work_location_primary_labeled", { label: loc.label })
+        : t("session-tree.work_location_primary");
     case "secondary":
-      return loc.label ? `副目录 · ${loc.label}` : "副目录";
+      return loc.label
+        ? t("session-tree.work_location_secondary_labeled", { label: loc.label })
+        : t("session-tree.work_location_secondary");
     case "custom":
-      return "自定义目录";
+      return t("session-tree.work_location_custom");
   }
 }
 
@@ -346,21 +217,19 @@ export function decodeNodeSegment(segment: string): string | null {
   return null;
 }
 
-export type KanbanColumnId = "active" | "waiting" | "in_review" | "done";
-
 export interface KanbanColumnSpec {
   id: KanbanColumnId;
-  label: string;
+  labelKey: string;
   targetState: SessionTreeState;
   states: readonly SessionTreeState[];
 }
 
 /** Multica-style Kanban columns mapped cleanly onto homogeneous Session states. */
 export const KANBAN_COLUMNS: readonly KanbanColumnSpec[] = [
-  { id: "active", label: "进行中", targetState: "active", states: ["active"] },
-  { id: "waiting", label: "等待中", targetState: "waiting", states: ["waiting"] },
-  { id: "in_review", label: "待审查", targetState: "in_review", states: ["in_review", "needs_you"] },
-  { id: "done", label: "已完成", targetState: "completed", states: ["completed", "failed", "canceled"] },
+  { id: "active", labelKey: "session-tree.column_active", targetState: "active", states: ["active"] },
+  { id: "waiting", labelKey: "session-tree.column_waiting", targetState: "waiting", states: ["waiting"] },
+  { id: "in_review", labelKey: "session-tree.column_in_review", targetState: "in_review", states: ["in_review", "needs_you"] },
+  { id: "done", labelKey: "session-tree.column_done", targetState: "completed", states: ["completed", "failed", "canceled"] },
 ];
 
 export function columnForState(state: SessionTreeState): KanbanColumnId {

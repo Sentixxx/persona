@@ -32,19 +32,34 @@ vi.mock("../lib/store", () => ({
   },
 }));
 
+import type { SessionTreeView } from "../lib/session-tree-wire";
 import {
   SidebarLiveSessions,
   sliceVisibleSidebarRoots,
-  type SidebarTreeView,
 } from "./SidebarLiveSessions";
+
+function makeNode(id: string, depth: number, title = id): SessionTreeView["node"] {
+  return {
+    machine_id: "devbox",
+    session_id: id,
+    root_machine_id: "devbox",
+    root_session_id: "lead-1",
+    depth,
+    kind: "session",
+    title,
+    state: "active",
+    workspace: { mode: "shared_ro" },
+    policy: { max_depth: 3, max_active_children: 4, max_tree_active: 12, allow_write: true },
+  };
+}
 
 function makeProjectedRoot(
   id: string,
   bucket: "attention" | "running" | "idle",
-  children?: SidebarTreeView[],
-): SidebarTreeView {
+  children?: SessionTreeView[],
+): SessionTreeView {
   return {
-    node: { machine_id: "devbox", session_id: id, depth: 0, title: id, state: "active" },
+    node: makeNode(id, 0),
     rollup: { total: 1 + (children?.length ?? 0) },
     projection: {
       own_status: bucket === "running" ? "working" : bucket === "attention" ? "needs_you" : "idle",
@@ -88,7 +103,7 @@ describe("SidebarLiveSessions thin projection renderer", () => {
 
   it("preserves server order, caps overflow idle rows, and retains active nested sessions", () => {
     const nestedChild = makeProjectedRoot("worker-deep", "idle");
-    const trees: SidebarTreeView[] = [
+    const trees: SessionTreeView[] = [
       makeProjectedRoot("needs-1", "attention"),
       makeProjectedRoot("run-1", "running"),
       makeProjectedRoot("idle-1", "idle"),
@@ -122,8 +137,8 @@ describe("SidebarLiveSessions thin projection renderer", () => {
 
   it("fetches /sessions/tree?scope=live&limit=200 without double /api/v1 prefix and refreshes on session_tree events", async () => {
     vi.useFakeTimers();
-    const grandchild: SidebarTreeView = {
-      node: { machine_id: "devbox", session_id: "review-1", depth: 2, title: "Review config", state: "active" },
+    const grandchild: SessionTreeView = {
+      node: makeNode("review-1", 2, "Review config"),
       rollup: { total: 1 },
       projection: {
         own_status: "working",
@@ -135,8 +150,8 @@ describe("SidebarLiveSessions thin projection renderer", () => {
         worker_name: "review-gwconfig",
       },
     };
-    const child: SidebarTreeView = {
-      node: { machine_id: "devbox", session_id: "worker-1", depth: 1, title: "Build config", state: "active" },
+    const child: SessionTreeView = {
+      node: makeNode("worker-1", 1, "Build config"),
       rollup: { total: 2, working: 2 },
       projection: {
         own_status: "working",
@@ -150,8 +165,8 @@ describe("SidebarLiveSessions thin projection renderer", () => {
       },
       children: [grandchild],
     };
-    const root: SidebarTreeView = {
-      node: { machine_id: "devbox", session_id: "lead-1", depth: 0, title: "Lead Session", state: "active" },
+    const root: SessionTreeView = {
+      node: makeNode("lead-1", 0, "Lead Session"),
       rollup: { total: 3, working: 2, idle: 1 },
       projection: {
         own_status: "idle",
