@@ -171,6 +171,10 @@ type ContextResult struct {
 	Text                string             `json:"text"`
 	ViewErrors          string             `json:"view_errors,omitempty"`
 	Receipts            []ViewErrorReceipt `json:"view_error_receipts,omitempty"`
+	// WaitingOnOwner: how many things in the snapshot wait for the owner's own call (agents stopped on them, work
+	// waiting for their nod, unanswered questions). Only for the apps' wait line (proto.SessionLive.Facts); 0 is
+	// none or unknown. Older nodes ignore it.
+	WaitingOnOwner int `json:"waiting_on_owner,omitempty"`
 }
 
 // ViewErrorReceipt names the reported errors of one reply as they were read: an ack whose digest no longer matches

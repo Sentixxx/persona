@@ -55,6 +55,7 @@ import { REVIEW_FEATURE, SESSION_REVIEW_FEATURE } from "../../lib/types";
 import { orcaChatRenamesSpace } from "../../lib/host-abilities";
 import { anchoredScroll, followsAgain, isScrollbarPress, jumpLabel, leavesOnKey, leavesOnScrollbarDrag, leavesOnTouch, leavesOnWheel, followsAfterUnfold, UNFOLD_PAUSE, type ScrollAnchor } from "../../lib/disclosure";
 import { Button, copyText, cx, Dialog, IconButton, Loading, Menu, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
+import { WaitPhaseSlot } from "./WaitPhaseSlot";
 import { BackgroundStallHint } from "../../ui/BackgroundStallHint";
 import { Icon } from "../../ui/icons";
 const ArchivedNotice = lazy(() => import("../../ui/ArchivedNotice"));
@@ -2507,6 +2508,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const processing = !hasFeedback && !loadingChat && Boolean(assistant || session?.assistant) && state === "working" && !backgroundOnly &&
     !liveSeg && (tr.loading || (opening && !tr.streaming));
   const feedbackProcessing = sendFeedback === "processing" || processing || (sendFeedback === undefined && acceptedPending);
+  // a Persona conversation (not an Agents session): its wait before the first words is told (WaitPhaseSlot)
+  const personaWait = Boolean(assistant || session?.assistant);
   const runStart = (liveSeg ? turnStart(liveSeg) : undefined) ?? stateSince;
   // what the turn is doing, for the bar's words (cindy's status): kept as it was while it says the same
   const lastStep = useRef<RunStep | undefined>(undefined);
@@ -2978,8 +2981,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               .map((x) => x.el)}
             {!detached && !loadingChat && (hasFeedback || processing) && (
               <div className="flex items-center gap-2.5" data-message-feedback={sendFeedback || (feedbackProcessing ? "processing" : "sending")}>
-                {sendFeedback === "unknown" ? <span role="status" className="text-ink-3">{t("lib-outbox.delivery_unknown")}</span> : <Loading label={waitingPending ? t("ultracode.send_waits") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")} />}
+                {sendFeedback === "unknown" ? <span role="status" className="text-ink-3">{t("lib-outbox.delivery_unknown")}</span> : (() => {
+                  const plainLoading = <Loading label={waitingPending ? t("ultracode.send_waits") : feedbackProcessing ? t("chat-segmentview.processing") : starting ? t("chat-chatview.preparing") : online ? t("chat-segmentview.sending") : t("chat-chatview.waiting_for_hub")} />;
+                  // a Persona conversation says what its wait is (WaitPhaseLine); an Agents session keeps the plain line
+                  return personaWait && feedbackProcessing && !waitingPending ? <WaitPhaseSlot mid={mid} sid={sid} fallback={plainLoading} /> : plainLoading;
+                })()}
               </div>
+            )}
+            {/* the message landed and no feedback line shows, but the first words have not come: the wait line alone */}
+            {!detached && !loadingChat && !(hasFeedback || processing) && personaWait && state === "working" && !backgroundOnly && !streaming && (
+              <WaitPhaseSlot mid={mid} sid={sid} />
             )}
             {detached ? hasLater && (
               <Suspense fallback={null}>

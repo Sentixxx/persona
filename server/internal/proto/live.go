@@ -24,6 +24,39 @@ type SessionLive struct {
 	RetryMax int `json:"retry_max,omitempty"`
 	// At is when the node read it (RFC 3339).
 	At string `json:"at,omitempty"`
+
+	// The fields below are a Persona conversation's wait before its first words (node/assistant_live_phase.go,
+	// docs/protocol/protocol.md "Live status"): set only for the headless assistant, never for an Agents session's
+	// status line. All are optional and left out when unset, so a client that does not know them sees what it saw.
+
+	// Phase is what the turn does before it speaks: LivePhaseStarting, LivePhaseLoading, LivePhaseWaiting,
+	// LivePhaseThinking or LivePhaseReplying. Each is sent at most once per turn and only when it happened, in that
+	// order; "" is no phase (any other status line).
+	Phase string `json:"phase,omitempty"`
+	// Slow: the turn has waited past livePhaseSlow for its first words, so the apps say it is slow and not to send again.
+	Slow bool `json:"slow,omitempty"`
+	// Cold: the model reads the conversation from the start this turn (a process that just started, or a request
+	// that read nothing from the prompt cache), which is why the wait is long.
+	Cold bool `json:"cold,omitempty"`
+	// Facts are plain counts from the turn's live snapshot the apps may say while it waits; nil when none is known.
+	Facts *LiveFacts `json:"facts,omitempty"`
+}
+
+// The phases of SessionLive.Phase, in the order a turn goes through them.
+const (
+	LivePhaseStarting = "starting" // the conversation's process is starting
+	LivePhaseLoading  = "loading"  // the message is in; the model reads the whole conversation (Cold)
+	LivePhaseWaiting  = "waiting"  // the model answers; its first words have not come
+	LivePhaseThinking = "thinking" // it thinks before it speaks
+	LivePhaseReplying = "replying" // its first words came: the wait line ends (the live text takes over)
+)
+
+// LiveFacts are counts from the live snapshot a Persona conversation's message went with. Only numbers: no names,
+// no titles. A zero is none or unknown.
+type LiveFacts struct {
+	// WaitingOnOwner: things that wait for the owner's own call (agents stopped on them, finished work waiting for
+	// their nod, the assistant's unanswered questions).
+	WaitingOnOwner int `json:"waiting_on_owner,omitempty"`
 }
 
 // FeatureSessionLive is the client feature (the WebSocket's features=…) that asks for live pushes.
