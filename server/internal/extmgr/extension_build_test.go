@@ -323,7 +323,7 @@ func program() ext.Program {
 		if err := testExtension(context.Background(), dir, &out, &errs); err != nil {
 			t.Fatalf("testExtension failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
 		}
-		if !strings.Contains(out.String(), "✓ HTTP: GET /health") || !strings.Contains(out.String(), "✓ Protocol: handshake") {
+		if !strings.Contains(out.String(), "✓ HTTP: GET /health returned 200") || !strings.Contains(out.String(), "✓ Protocol: handshake") {
 			t.Fatalf("unexpected output:\n%s", out.String())
 		}
 		sock := readRecordedSocket(t, dir)
@@ -346,18 +346,27 @@ func program() ext.Program {
 	})
 	_ = http.Serve(ln, mux)
 `)
-		var out, errs bytes.Buffer
-		if err := testExtension(context.Background(), dir, &out, &errs); err != nil {
-			t.Fatalf("testExtension failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
+		for _, tt := range []struct{ lang, want string }{
+			{"en", "✓ HTTP: GET /health returned 200"},
+			{"zh-Hans", "✓ HTTP：GET /health 返回 200"},
+			{"ja", "✓ HTTP：GET /health が 200 を返しました"},
+		} {
+			t.Run(tt.lang, func(t *testing.T) {
+				t.Setenv("PERSONA_LANG", tt.lang)
+				var out, errs bytes.Buffer
+				if err := testExtension(context.Background(), dir, &out, &errs); err != nil {
+					t.Fatalf("testExtension failed: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errs.String())
+				}
+				if !strings.Contains(out.String(), tt.want) {
+					t.Fatalf("missing localized HTTP health line %q in output:\n%s", tt.want, out.String())
+				}
+				sock := readRecordedSocket(t, dir)
+				if sock == "" || len(sock) > maxSocketPath {
+					t.Fatalf("invalid injected PERSONA_EXTENSION_SOCKET: %q", sock)
+				}
+				assertSocketCleanedUp(t, sock)
+			})
 		}
-		if !strings.Contains(out.String(), "✓ HTTP: GET /health") {
-			t.Fatalf("missing HTTP health line in output:\n%s", out.String())
-		}
-		sock := readRecordedSocket(t, dir)
-		if sock == "" || len(sock) > maxSocketPath {
-			t.Fatalf("invalid injected PERSONA_EXTENSION_SOCKET: %q", sock)
-		}
-		assertSocketCleanedUp(t, sock)
 	})
 }
 

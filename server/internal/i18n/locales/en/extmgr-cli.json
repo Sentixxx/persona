@@ -51,6 +51,7 @@
   "extension_count_other": "{count} extensions",
   "field_prompt": "{label}:",
   "http_error": "{error} (HTTP {status})",
+  "http_health_ok": "HTTP: GET /health returned 200",
   "hub_not_running": "The hub isn’t running. Start the hub first",
   "hub_too_old": "The hub doesn’t have this endpoint because it is older than this command. Restart the hub first",
   "id_status": "{id}: {status}",

@@ -51,6 +51,7 @@
   "extension_count_other": "拡張機能{count}件",
   "field_prompt": "{label}：",
   "http_error": "{error}（HTTP {status}）",
+  "http_health_ok": "HTTP：GET /health が 200 を返しました",
   "hub_not_running": "ハブが実行されていません。先にハブを起動してください",
   "hub_too_old": "ハブにこのエンドポイントがありません。ハブがこのコマンドより古いため、先にハブを再起動してください",
   "id_status": "{id}：{status}",

@@ -51,6 +51,7 @@
   "extension_count_other": "{count} 个扩展",
   "field_prompt": "{label}：",
   "http_error": "{error}（HTTP {status}）",
+  "http_health_ok": "HTTP：GET /health 返回 200",
   "hub_not_running": "hub 没在运行：先启动 hub",
   "hub_too_old": "hub 没有这个接口：hub 比这个命令旧，先重启 hub",
   "id_status": "{id}：{status}",

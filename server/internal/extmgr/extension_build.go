@@ -465,7 +465,7 @@ func testExtension(ctx context.Context, dir string, stdout, stderr io.Writer) er
 		if err := waitExtensionHealth(ctx, socketPath, exited); err != nil {
 			return &buildError{"✗ " + i18n.T(l, "extmgr-cli.protocol_failed", i18n.Args{"error": err}), err}
 		}
-		fmt.Fprintln(stdout, "✓ HTTP: GET /health")
+		fmt.Fprintln(stdout, "✓ "+i18n.T(l, "extmgr-cli.http_health_ok"))
 	}
 	if !rt.SpeaksRPC() {
 		fmt.Fprintln(stdout, "✓ "+i18n.T(l, "extmgr-cli.check_no_protocol"))
