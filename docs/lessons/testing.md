@@ -1493,3 +1493,12 @@ root after leaving the page opens the page from the sidebar, as a person does (`
 argument is fine for a page the test never leaves. In the phone's sidebar drawer, New Chat and Settings float over the
 list's last rows and the list cannot scroll them clear: pick a row higher up, and scroll by one of the list's rows, since
 those foot buttons carry the sidebar's `assistant-sidebar` identifier too.
+
+## A `.combine` element's text is listed twice (2026-12-01, #19633)
+
+XCUITest (iOS 27.2) lists BeautifulUI's start error line over Persona's composer (`ShellErrorNote`: an icon and a `Text`
+in an `HStack` with `.accessibilityElement(children: .combine)`) as one static text labeled with the line's words. Its
+parts are still listed under it: the icon's image, and the `Text` as a static text with the same label. A query for
+that label finds two elements for one line, so a count of the matches said the words twice where the page draws them
+once (`FirstMessageFailedTests`, which checks that Persona's page says why once). To count the places a text is drawn,
+count the matches that have no match inside them (`places(saying:)`); to find one, any match does.

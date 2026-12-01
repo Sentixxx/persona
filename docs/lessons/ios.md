@@ -745,7 +745,8 @@ from colliding with its buttons.
   down (`LiftLayout.handle`), and it scrolls once it has moved (`LiftLayout.moved`), not as soon as it is touched at an edge.
 - **XCUITest sees no child of a `.combine` element.** A lifted message combined into one element has no static texts to find; the long
   one is `.contain` (VoiceOver can then go through its parts, which scrolls it), and `isHittable` on its first line is what tells whether
-  something else is drawn over it.
+  something else is drawn over it. Not every `.combine` element hides them: BeautifulUI's start error line (an icon and a `Text`) is
+  listed with its parts under it, its `Text` with the same label (testing.md, #19633).
 
 ## Fog under the chat's footer (#3696)
 
