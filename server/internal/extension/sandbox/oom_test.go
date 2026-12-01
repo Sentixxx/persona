@@ -67,8 +67,11 @@ func TestLinuxCommandLineWithOOMScoreAdj(t *testing.T) {
 
 func TestApplySelfOOMScoreAdjAndDegrade(t *testing.T) {
 	if runtime.GOOS != "linux" {
+		if err := ApplySelfOOMScoreAdj(0); err != nil {
+			t.Fatalf("non-linux ApplySelfOOMScoreAdj(0) = %v, want nil", err)
+		}
 		if err := ApplySelfOOMScoreAdj(500); err != ErrOOMUnsupported {
-			t.Fatalf("non-linux ApplySelfOOMScoreAdj = %v, want ErrOOMUnsupported", err)
+			t.Fatalf("non-linux ApplySelfOOMScoreAdj(500) = %v, want ErrOOMUnsupported", err)
 		}
 		return
 	}

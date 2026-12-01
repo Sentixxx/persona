@@ -77,6 +77,29 @@ func TestHostOOMScoreAdjAndSafeDegradation(t *testing.T) {
 	}
 }
 
+func TestNonLinuxOOMScoreAdjNoOpDoesNotLogDegraded(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("non-linux only")
+	}
+	if err := applyProcessOOMScoreAdj(1, 500); err != nil {
+		t.Fatalf("non-linux applyProcessOOMScoreAdj = %v, want nil", err)
+	}
+	o := &observed{}
+	s := spec(t, "rpc")
+	s.Startup = true
+	s.OOMScoreAdj = 500
+	s.Observe = o
+	p := Start(context.Background(), s)
+	defer p.Stop()
+	waitState(t, p, StateRunning)
+	_, _, logs := o.snapshot()
+	for _, l := range logs {
+		if strings.Contains(l, "oom_score_adj") {
+			t.Fatalf("unexpected non-linux oom_score_adj warning in logs: %q", logs)
+		}
+	}
+}
+
 // Reproduces the production incident where earlyoom / cgroup OOM kills an extension with SIGKILL
 // after it has already been running for longer than RanAWhile:
 // 1. SIGKILL must NOT be masked as a generic RPC EOF.
