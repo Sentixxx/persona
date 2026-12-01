@@ -719,12 +719,108 @@ func TestLinkedCloudDocsDownloadRateLimitAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Errors) != 1 || res.Errors[0].Kind != larksyncwire.ErrKindScope || res.Errors[0].Resource != "links:sheet" {
-		t.Fatalf("errors = %+v, want links:sheet scope error", res.Errors)
+	if len(res.Errors) != 1 || !isScopeGap(res.Errors[0]) || res.Errors[0].Resource != scopeGapResource+"sheet" {
+		t.Fatalf("errors = %+v, want a sheet scope gap", res.Errors)
 	}
 	md, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"boxRetry1")
 	if !ok || md.Body != "after retry" || dlCalls.Load() != 2 {
 		t.Fatalf("boxRetry1 = %+v (calls %d)", md, dlCalls.Load())
+	}
+}
+
+// sheetsScopeRefused is the platform's answer to a sheets read without a sheets scope (code 99991679).
+const sheetsScopeRefused = "scope Unauthorized. You do not have permission to perform the requested operation on the resource. " +
+	"Please request user re-authorization and try again. required one of these privileges under the user identity: " +
+	"[sheets:spreadsheet, drive:drive, sheets:spreadsheet:readonly]"
+
+// A Drive walk refused the sheets scope passes sheets over instead of failing Drive: every other document still
+// counts and the cursors move, no other sheet is asked for that run, the refused sheet waits in the pending-link
+// queue and the run reports one sheet scope gap. Once the authorization changes the sheet is read from the queue.
+func TestDriveSheetScopeSkipsOnlySheets(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	p := newDocPlatform(t, clk)
+	s := newTestSyncer(t, clk)
+	b := binding(p.fakeOpen, "primary~a1", larksyncwire.TierDocs)
+	b.AuthorizedAt = testNow.Add(-time.Hour)
+	b.GrantedScopes = slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:readonly" })
+	idx := newMemIndex()
+	edited := secs(testNow.Add(-10 * time.Minute))
+	p.handle("/open-apis/drive/v1/files", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("folder_token") != "" {
+			t.Errorf("folder %q", r.URL.Query().Get("folder_token"))
+		}
+		// shtT comes after the refused shtS: it must not be asked for (the fake fails any path without a handler).
+		writeData(w, map[string]any{"files": []any{
+			map[string]any{"token": "shtS", "name": "Numbers", "type": "sheet", "url": "https://tenant.feishu.cn/sheets/shtS", "modified_time": edited},
+			map[string]any{"token": "doxA", "name": "Plan", "type": "docx", "url": "https://tenant.feishu.cn/docx/doxA", "modified_time": edited},
+			map[string]any{"token": "shtT", "name": "More numbers", "type": "sheet", "url": "https://tenant.feishu.cn/sheets/shtT", "modified_time": edited},
+			map[string]any{"token": "cutB", "name": "Base", "type": "shortcut", "modified_time": edited,
+				"shortcut_info": map[string]string{"target_type": "bitable", "target_token": "bscB"}},
+		}})
+	})
+	var sheetsAllowed atomic.Bool
+	p.handle("/open-apis/sheets/v3/spreadsheets/shtS/sheets/query", func(w http.ResponseWriter, _ *http.Request) {
+		if !sheetsAllowed.Load() {
+			writeCode(w, http.StatusBadRequest, 99991679, sheetsScopeRefused)
+			return
+		}
+		writeData(w, map[string]any{"sheets": []any{map[string]any{"sheet_id": "s1", "title": "Q1", "resource_type": "sheet"}}})
+	})
+
+	res, err := s.Run(t.Context(), b, staticToken("tok"), nil, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Partial || len(res.Errors) != 1 || !isScopeGap(res.Errors[0]) || res.Errors[0].Resource != scopeGapResource+"sheet" ||
+		!strings.Contains(res.Errors[0].Detail, "sheets:spreadsheet:readonly") {
+		t.Fatalf("partial %v errors %+v, want only a sheet scope gap naming the sheets scope", res.Partial, res.Errors)
+	}
+	for _, key := range []string{"doxA", "bscB", "doxM"} {
+		if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+key); !ok || d.Body == "" {
+			t.Errorf("%s = %+v (found %v), want read despite the refused sheet", key, d, ok)
+		}
+	}
+	for _, key := range []string{"shtS", "shtT"} {
+		if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+key); ok {
+			t.Errorf("%s handed over without its content: %+v", key, d)
+		}
+	}
+	if n := p.count("/open-apis/sheets/v3/spreadsheets/shtS/sheets/query"); n != 1 {
+		t.Errorf("refused sheet asked %d times, want once", n)
+	}
+	if res.Cursors["drive"] != edited || res.Cursors["drive:full"] != "1" {
+		t.Errorf("cursors = %v, want the Drive walk complete", res.Cursors)
+	}
+	q := parsePendingLinksState(res.Cursors[larksyncwire.PendingLinksCursor])
+	queued := map[string]pendingLink{}
+	for _, it := range q.Items {
+		queued[it.Token] = it
+	}
+	for _, tok := range []string{"shtS", "shtT"} {
+		if it := queued[tok]; it.Status != linkStatusScopeMissing || it.ObjType != "sheet" || it.Title == "" || it.RetryAfter == 0 {
+			t.Errorf("%s queued as %+v, want scope_missing with its title and a retry time", tok, it)
+		}
+	}
+
+	// The owner adds the sheets scope: the next run reads both sheets from the queue and reports no gap.
+	clk.advance(10 * time.Minute)
+	sheetsAllowed.Store(true)
+	p.data("/open-apis/sheets/v3/spreadsheets/shtT/sheets/query", map[string]any{"sheets": []any{}})
+	b.AuthorizedAt = clk.now()
+	b.GrantedScopes = larksyncwire.ScopesFor(larksyncwire.TierDocs)
+	cursors := mergeTestCursors(nil, res.Cursors)
+	res2, err := s.Run(t.Context(), b, staticToken("tok"), cursors, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Errors) != 0 {
+		t.Fatalf("after the scope was added: errors %+v", res2.Errors)
+	}
+	if d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"shtS"); !ok || !strings.Contains(d.Body, "| Jan | 10 |") {
+		t.Fatalf("shtS after the scope was added = %+v (found %v)", d, ok)
+	}
+	if q := parsePendingLinksState(mergeTestCursors(cursors, res2.Cursors)[larksyncwire.PendingLinksCursor]); len(q.Items) != 0 {
+		t.Fatalf("queue after recovery = %+v, want empty", q.Items)
 	}
 }
 

@@ -460,6 +460,48 @@ describe("Lark daily sync section", () => {
     expect(text()).toContain(t("settings-larksync.authorize_title"));
   });
 
+  it("says a listed missing scope once: no degraded badge, health badge, raw refusal or second authorize button", async () => {
+    const missing = ["sheets:spreadsheet:readonly"];
+    const refusal = "drive scope lark list sheets: scope Unauthorized. required one of these privileges under the user identity: [sheets:spreadsheet:readonly]";
+    await draw(view({
+      bots: [
+        { bot_id: "primary", label: "", role: "chat_and_sync", tier: "docs_standard", approval: "degraded", primary: true, has_secret: true, missing_scopes: missing },
+      ],
+      bindings: [
+        binding({ key: "primary~a1", bot_id: "primary", tier: "docs_standard", health: "scope_missing", error: refusal, missing_scopes: missing, last_messages: 0, last_docs: 0 }),
+      ],
+    }));
+
+    expect(host.querySelector('[data-lark-sync-add-scopes-badge="primary"]')).toBeNull();
+    expect(text()).not.toContain(t("settings-larksync.approval_degraded"));
+    const row = rowOf("primary~a1");
+    expect(row.textContent).not.toContain(t("settings-larksync.health_scope_missing"));
+    expect(row.textContent).not.toContain(refusal);
+    const scopesBox = row.querySelector<HTMLElement>("[data-lark-sync-missing-scopes]")!;
+    expect(scopesBox.textContent).toContain(t("settings-larksync.missing_scopes_intro", { count: 1, tier: t("settings-larksync.tier_docs") }));
+    expect(scopesBox.textContent).toContain("sheets:spreadsheet:readonly");
+    const labels = [...row.querySelectorAll<HTMLButtonElement>("button")].map((b) => b.textContent);
+    expect(labels).toContain(t("settings-larksync.add_missing_scopes"));
+    expect(labels).not.toContain(t("settings-larksync.authorize_again"));
+    expect(labels).toContain(t("settings-larksync.upgrade_to_full"));
+    expect(labels).toContain(t("settings-larksync.remove"));
+
+    // A run that only passed sheets over leaves the binding healthy: its usual state, the list and the repair button.
+    act(() => root.unmount());
+    root = createRoot(host);
+    await draw(view({
+      bots: [
+        { bot_id: "primary", label: "", role: "chat_and_sync", tier: "docs_standard", approval: "degraded", primary: true, has_secret: true, missing_scopes: missing },
+      ],
+      bindings: [binding({ key: "primary~a1", bot_id: "primary", tier: "docs_standard", health: "ok", missing_scopes: missing })],
+    }));
+    const okRow = rowOf("primary~a1");
+    expect(okRow.textContent).toContain(t("settings-larksync.health_ok"));
+    expect(okRow.querySelector("[data-lark-sync-missing-scopes]")?.textContent).toContain("sheets:spreadsheet:readonly");
+    expect([...okRow.querySelectorAll<HTMLButtonElement>("button")].map((b) => b.textContent)).toContain(t("settings-larksync.add_missing_scopes"));
+    expect(host.querySelector('[data-lark-sync-add-scopes-badge="primary"]')).toBeNull();
+  });
+
   it("makes the degraded badge clickable to start current-tier scope repair and transitions to authorize", async () => {
     vi.useFakeTimers();
     await draw(view({

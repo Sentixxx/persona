@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -21,6 +22,20 @@ const (
 
 // lookupBatch is how many keys one Index.Lookup asks for.
 const lookupBatch = 100
+
+// scopeGapResource prefixes a run error that is a missing scope for one kind of document (sheets, Bases, a linked
+// document's metadata…) rather than for a whole reader. The refused documents wait in the pending-link queue while
+// every other document syncs, so a gap never sets the binding's health: finishRun keeps the scopes it names as the
+// binding's SkippedScopes. scopeGapsMost caps the distinct gaps one run reports.
+const (
+	scopeGapResource = "scope_gap:"
+	scopeGapsMost    = 8
+)
+
+// isScopeGap: e is a missing scope for one kind of document (noteScopeGap), not a reader's failure.
+func isScopeGap(e larksyncwire.ResourceError) bool {
+	return e.Kind == larksyncwire.ErrKindScope && strings.HasPrefix(e.Resource, scopeGapResource)
+}
 
 // run is one Run's state. Everything read is kept as sightings per resource (a cursor key) and only decided at the
 // end (finish), from the resources that did not fail: a resource that fails part way contributes nothing, neither
@@ -42,6 +57,8 @@ type run struct {
 
 	res                map[string]*resourceState
 	errs               []larksyncwire.ResourceError
+	scopeGaps          map[string]bool  // the details noteScopeGap reported already
+	scopeSkipped       map[string]error // document type -> the missing-scope refusal that passes it over this run
 	known              map[string]knownRecord
 	msgs               map[string]*msgState
 	msgOrder           []string
@@ -147,6 +164,8 @@ func newRun(s *Syncer, b larksyncwire.Binding, token func(context.Context) (stri
 		deadline:      deadline,
 		owner:         openIDOf(b.AccountID),
 		res:           map[string]*resourceState{},
+		scopeGaps:     map[string]bool{},
+		scopeSkipped:  map[string]error{},
 		known:         map[string]knownRecord{},
 		msgs:          map[string]*msgState{},
 		docs:          map[string]*docState{},
@@ -203,6 +222,16 @@ func (r *run) fail(resource string, err error) {
 		kind = e.Kind
 	}
 	r.errs = append(r.errs, larksyncwire.ResourceError{Resource: resource, Kind: kind, Detail: detail})
+}
+
+// noteScopeGap reports a missing scope for one kind of document (kind: a document type, or "meta"), once per
+// distinct detail and at most scopeGapsMost times a run.
+func (r *run) noteScopeGap(kind, detail string) {
+	if detail == "" || r.scopeGaps[detail] || len(r.scopeGaps) >= scopeGapsMost {
+		return
+	}
+	r.scopeGaps[detail] = true
+	r.errs = append(r.errs, larksyncwire.ResourceError{Resource: scopeGapResource + kind, Kind: larksyncwire.ErrKindScope, Detail: detail})
 }
 
 // abandon drops what resource read so far without an error: the budget ran out in the middle of it.
@@ -332,6 +361,7 @@ func (r *run) finish(ctx context.Context) (larksyncwire.Result, error) {
 	}
 
 	r.savePendingLinks()
+	r.reportScopeGaps()
 
 	keys = keys[:0]
 	for _, k := range r.docOrder {

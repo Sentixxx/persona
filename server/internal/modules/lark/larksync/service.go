@@ -184,6 +184,10 @@ type syncBinding struct {
 	// RemindedFor is the authorization end RemindedDays were counted against: when the end moves (an authorization
 	// given again, or reminders counted against the rolling refresh token by older hubs), they start over.
 	RemindedFor time.Time `json:"reminded_for,omitzero"`
+	// SkippedScopes are the tier's scopes the last run found refused for one kind of document (sheets, say): those
+	// documents wait in the pending-link queue while everything else syncs, so they never set Health; the view lists
+	// them among the binding's missing scopes. A run without such a gap or a new authorization clears them.
+	SkippedScopes []string `json:"skipped_scopes,omitempty"`
 	// Failures counts the consecutive failed runs (the circuit, failBackoff).
 	Failures int `json:"failures,omitempty"`
 	// BackfillVersion records the highest completed one-time data repair version for this binding (backfillVersion).
@@ -289,9 +293,9 @@ func (st *syncState) imPollEnabled() bool {
 }
 
 // botScopesVerified reports whether botID has at least one authorized binding and every authorized binding
-// of botID holds recorded GrantedScopes satisfying its effective tier (no missing scopes and not in
-// HealthScopeMissing). Used to clear stale ApprovalDegraded once OAuth/device-flow tokens prove complete
-// permissions (for example, apps without application:application:patch that fell back to device flow).
+// of botID holds recorded GrantedScopes satisfying its effective tier (no missing scopes, not in
+// HealthScopeMissing and no SkippedScopes). Used to clear stale ApprovalDegraded once OAuth/device-flow tokens
+// prove complete permissions (for example, apps without application:application:patch that fell back to device flow).
 func (st *syncState) botScopesVerified(botID string) bool {
 	hasAuthorized := false
 	for _, b := range st.bindings {
@@ -299,7 +303,7 @@ func (st *syncState) botScopesVerified(botID string) bool {
 			continue
 		}
 		hasAuthorized = true
-		if len(b.GrantedScopes) == 0 || b.Health == larksyncwire.HealthScopeMissing {
+		if len(b.GrantedScopes) == 0 || b.Health == larksyncwire.HealthScopeMissing || len(b.SkippedScopes) > 0 {
 			return false
 		}
 		tier := b.Tier
@@ -501,6 +505,7 @@ func (st syncState) clone() syncState {
 	out.bindings = slices.Clone(st.bindings)
 	for i := range out.bindings {
 		out.bindings[i].GrantedScopes = slices.Clone(st.bindings[i].GrantedScopes)
+		out.bindings[i].SkippedScopes = slices.Clone(st.bindings[i].SkippedScopes)
 		out.bindings[i].RemindedDays = slices.Clone(st.bindings[i].RemindedDays)
 	}
 	out.accounts = slices.Clone(st.accounts)
@@ -571,6 +576,14 @@ func (st *syncState) tierOf(botID string) string {
 		return b.Tier
 	}
 	return larksyncwire.TierDocs
+}
+
+// effectiveTier is b's own tier, or its bot's when b has none.
+func (st *syncState) effectiveTier(b syncBinding) string {
+	if larksyncwire.ValidTier(b.Tier) {
+		return b.Tier
+	}
+	return st.tierOf(b.BotID)
 }
 
 // PrimaryTier is the tier the primary app's first registration asks the user scopes of (bindFeishu's

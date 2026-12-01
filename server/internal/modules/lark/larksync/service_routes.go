@@ -81,6 +81,7 @@ type bindingView struct {
 // directly or via a verified equivalent read-only scope (larksyncwire.MissingScopes); when health is
 // HealthScopeMissing, any required scope named in LastError (directly or via a legacy equivalent scope) is
 // included too (covering legacy tokens without recorded GrantedScopes or scopes revoked after issuance).
+// SkippedScopes (one kind of document refused while the rest synced) are included whatever the health.
 // Unauthorized bindings and healthy legacy bindings without recorded GrantedScopes return nil to avoid false positives.
 func bindingMissingScopes(tier string, b syncBinding, health string) []string {
 	if !b.authorized() {
@@ -96,6 +97,9 @@ func bindingMissingScopes(tier string, b syncBinding, health string) []string {
 		for _, s := range larksyncwire.MissingScopesFromError(tier, b.LastError, b.GrantedScopes) {
 			missingSet[s] = true
 		}
+	}
+	for _, s := range b.SkippedScopes {
+		missingSet[s] = true
 	}
 	if len(missingSet) == 0 {
 		return nil

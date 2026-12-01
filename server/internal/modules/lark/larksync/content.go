@@ -53,11 +53,33 @@ type docCandidate struct {
 	metaFailCode      int    // non-zero when drive/v1/metas/batch_query returned this token in failed_list
 }
 
-// consider reads a listed or linked document's content when the index says it is new or newer, and records the sighting
-// either way. The revision is the docx revision_id (one cheap call) or the last edit time; a body that cannot be read
-// for a reason that will not pass (no permission on that one document, export disabled, file too large) is kept as its
-// title, link and reason (Note) at revision 0, so a later readable revision replaces it.
+// consider reads a listed or linked document (considerDoc). A listing (Drive, wiki, search) refused one kind of
+// document for a missing scope (no sheets scope, say) passes that kind over for the rest of the run instead of
+// failing the listing: the refused documents wait in the pending-link queue as scope_missing (read again once the
+// authorization changes) and every other document still counts. The queue's own reads (readLinkedDocs) handle
+// their scope errors themselves.
 func (r *run) consider(ctx context.Context, resource, entry string, c docCandidate) error {
+	if resource == larksyncwire.PendingLinksCursor {
+		return r.considerDoc(ctx, resource, entry, c)
+	}
+	if err := r.scopeSkipped[c.objType]; err != nil {
+		r.deferForScope(c, err)
+		return nil
+	}
+	err := r.considerDoc(ctx, resource, entry, c)
+	if e := asSyncError(err); e != nil && e.Kind == larksyncwire.ErrKindScope {
+		r.scopeSkipped[c.objType] = err
+		r.deferForScope(c, err)
+		return nil
+	}
+	return err
+}
+
+// considerDoc reads a document's content when the index says it is new or newer, and records the sighting either
+// way. The revision is the docx revision_id (one cheap call) or the last edit time; a body that cannot be read for a
+// reason that will not pass (no permission on that one document, export disabled, file too large) is kept as its
+// title, link and reason (Note) at revision 0, so a later readable revision replaces it.
+func (r *run) considerDoc(ctx context.Context, resource, entry string, c docCandidate) error {
 	key := larksyncwire.KeyDoc + c.objToken
 	st := r.docs[key]
 	if st == nil {

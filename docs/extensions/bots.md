@@ -291,8 +291,19 @@ Retained coarse scopes with no official fine-grained read-only alternative for t
 but querying another user's contact record also needs `contact:contact.base:readonly`. `im:chat:read` covers both
 chat listing and `GET /open-apis/im/v1/chats/:chat_id`, while `im:chat.members:read` covers `GET /open-apis/im/v1/chats/:chat_id/members`.
 
-A missing permission appears as **Reauthorize to add missing permissions**, with **Authorize Again** available
-even when the grant is far from expiry. First publish/approve the app permissions, then authorize the expanded
+A scope missing for one kind of document only (a sheet without `sheets:spreadsheet:readonly`, a Base, a file
+download, a linked document's metadata) is a gap, not a failed reader: the Drive / wiki / search walk passes that kind
+over for the rest of the run, queues the refused documents in `links_queue` as `scope_missing` (read again once the
+authorization changes), and every other document still syncs and counts. The run reports each gap as a
+`scope_gap:<kind>` error; the manager keeps the scopes it names as the binding's `skipped_scopes`, which never set its
+health (it stays `ok` with its real counts) but are listed in `missing_scopes` and requested by name on the next
+authorization. A run with no queued gap, or a new authorization, clears them. A gap naming no scope of the tier stays a
+`scope_missing` error. Coverage: `TestDriveSheetScopeSkipsOnlySheets`, `TestLarkSyncSheetScopeGapKeepsHealthAndCounts`.
+
+A missing permission a whole reader needs appears as **Reauthorize to add missing permissions**, with **Authorize Again**
+available even when the grant is far from expiry. On the web, once the exact missing scopes are known they are said once:
+the binding lists them with **Add missing permissions**, and the degraded badge, the health badge, the platform's raw
+refusal and a second **Authorize Again** are left out. First publish/approve the app permissions, then authorize the expanded
 user scope pack. Refreshing an old grant does not expand it. When the owner explicitly starts authorization for a
 `scope_missing` binding, the manager attempts to configure the current scopes even if the redirect URL is unchanged;
 without the patch permission it uses the existing device/manual fallbacks. See the official

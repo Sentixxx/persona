@@ -245,6 +245,88 @@ func TestLarkSyncViewReportsExactMissingScopes(t *testing.T) {
 	noSecretIn(t, "view with missing_scopes", marshalJSON(t, view), "acc-ok", "ref-ok", "acc-leg", "ref-leg", "primary-secret", "cli_sync-secret", "_enc")
 }
 
+// A run that only had to pass one kind of document over for a missing scope (a sheet gap) keeps the binding healthy
+// with its real counts and no raw error; the view lists the refused scope among the missing ones, authorizing again
+// asks for it by name, and a run without the gap clears it. A gap naming no scope of the tier stays an error.
+func TestLarkSyncSheetScopeGapKeepsHealthAndCounts(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := context.Background()
+	key, acc := w.adopt(t, larksyncwire.PrimaryBot, "ou_owner", "example-access", "example-refresh", 24*time.Hour)
+	// A legacy grant: drive:drive:readonly stands in for the sheets scope, yet the tenant refused the sheet.
+	granted := slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:readonly" })
+	granted = append(granted, "drive:drive:readonly")
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		b := st.binding(key)
+		b.Tier, b.GrantedScopes = larksyncwire.TierDocs, granted
+		b.Health, b.LastError = larksyncwire.HealthScopeMissing, "drive scope lark list sheets: "+sheetsScopeRefused
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gap := larksyncwire.ResourceError{Resource: scopeGapResource + "sheet", Kind: larksyncwire.ErrKindScope,
+		Detail: "unreadable: list sheets (" + sheetsScopeRefused + ", code 99991679)"}
+	result := larksyncwire.Result{
+		Docs:    []larksyncwire.Doc{{Key: larksyncwire.KeyDoc + "doxA", Kind: "docs", ObjToken: "doxA", ObjType: "docx", Title: "Plan", Revision: 1, Body: "# Plan", BodyHash: "h1"}},
+		Cursors: map[string]string{"drive": "100"},
+		Errors:  []larksyncwire.ResourceError{gap},
+	}
+	w.script(larksyncwire.PrimaryBot, acc, func(context.Context, larksyncwire.Binding, func(context.Context) (string, error), map[string]string, larksyncwire.Index) (larksyncwire.Result, error) {
+		return result, nil
+	})
+
+	if err := w.svc.runMode(ctx, key, larksyncwire.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	b := w.binding(t, key)
+	if b.Health != larksyncwire.HealthOK || b.LastError != "" || b.Failures != 0 || b.LastDocs != 1 {
+		t.Fatalf("health %q error %q failures %d docs %d, want ok, none, 0, 1", b.Health, b.LastError, b.Failures, b.LastDocs)
+	}
+	if !slices.Equal(b.SkippedScopes, []string{"sheets:spreadsheet:readonly"}) {
+		t.Fatalf("skipped scopes = %v", b.SkippedScopes)
+	}
+	if w.store.cursorsOf(key)["drive"] != "100" {
+		t.Fatalf("cursors = %v, want the Drive cursor kept", w.store.cursorsOf(key))
+	}
+	_, view := w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	bView := view["bindings"].([]any)[0].(map[string]any)
+	if bView["health"] != larksyncwire.HealthOK || bView["error"] != nil || bView["last_docs"] != float64(1) {
+		t.Fatalf("binding view = %v", bView)
+	}
+	if got, ok := stringSliceField(t, bView, "missing_scopes"); !ok || !slices.Equal(got, []string{"sheets:spreadsheet:readonly"}) {
+		t.Fatalf("binding missing_scopes = %v (present=%v)", got, ok)
+	}
+
+	w.ua.configure = larksyncwire.RedirectReport{Configured: true, Published: true}
+	if _, err := w.svc.change(ctx, func(st *syncState) error { st.prefs.PrimaryRedirect = testRedirect; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	code, out := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/authorize", `{"redirect_uri":"`+testRedirect+`","tier":"docs_standard"}`)
+	if code != 200 || out["mode"] != modeBrowser {
+		t.Fatalf("authorize: status=%d out=%v", code, out)
+	}
+	if len(w.ua.configured) != 1 || len(w.ua.authorized) != 1 || !slices.Contains(w.ua.authorized[0].Scopes, "sheets:spreadsheet:readonly") {
+		t.Fatalf("authorizing again configured %v and asked for %v, want the skipped sheets scope by name", w.ua.configured, w.ua.authorized)
+	}
+
+	// A refusal that names no scope of the tier is not dropped: it stays the binding's missing-scope error.
+	result.Errors = []larksyncwire.ResourceError{{Resource: scopeGapResource + "sheet", Kind: larksyncwire.ErrKindScope, Detail: "missing sheets scope"}}
+	if err := w.svc.runMode(ctx, key, larksyncwire.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	if b := w.binding(t, key); b.Health != larksyncwire.HealthScopeMissing || b.LastError == "" || len(b.SkippedScopes) != 0 {
+		t.Fatalf("unnamed gap: health %q error %q skipped %v", b.Health, b.LastError, b.SkippedScopes)
+	}
+
+	// A run without the gap clears it.
+	result.Errors = nil
+	if err := w.svc.runMode(ctx, key, larksyncwire.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	if b := w.binding(t, key); b.Health != larksyncwire.HealthOK || len(b.SkippedScopes) != 0 {
+		t.Fatalf("after a clean run: health %q skipped %v", b.Health, b.SkippedScopes)
+	}
+}
+
 func TestLarkSyncAddScopesCurrentTierDocsStandardAndValidation(t *testing.T) {
 	w := newServiceWorld(t)
 	ctx := context.Background()

@@ -317,6 +317,9 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, o
   const botMissing = missingScopesOf(bot);
   const anyBindingShowsMissing = bindings.some((x) => missingScopesOf(x).length > 0);
   const degradedClickable = ready && bot.approval === "degraded";
+  // Once the exact missing scopes are listed (with their own "Add missing permissions"), the degraded badge only
+  // repeats them: one place says what is missing.
+  const approvalShown = degradedClickable && botMissing.length > 0 ? null : approval;
   const degradedAutoConfigOnly = degradedClickable && botMissing.length === 0 && bindings.length > 0
     && bindings.every((x) => (x.granted_scopes?.length ?? 0) > 0 && x.health !== "scope_missing");
   const hint = !ready
@@ -329,7 +332,7 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, o
           {/* On a phone the controls go under the name, the row's width, and wrap there rather than run off the edge. */}
           <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
             {ready && botWithoutChat && !bindings.length && <Pill tone="orange">{t("settings-larksync.no_chat_badge")}</Pill>}
-            {approval && (
+            {approvalShown && (
               degradedClickable ? (
                 <button
                   type="button"
@@ -342,11 +345,11 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, o
                   className="touch-hit inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-orange-tint px-2 text-submeta font-medium text-orange transition-[background-color,color,transform,opacity,filter] duration-150 enabled:hover:opacity-90 enabled:active:scale-[0.96] disabled:cursor-default disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
                 >
                   {repairingBot && <Spinner size={10} />}
-                  <span>{approval.text}</span>
+                  <span>{approvalShown.text}</span>
                   {!repairingBot && <Icon name="chevronRight" size={10} stroke={2.4} className="shrink-0" />}
                 </button>
               ) : (
-                <Pill tone={approval.tone}>{approval.text}</Pill>
+                <Pill tone={approvalShown.tone}>{approvalShown.text}</Pill>
               )
             )}
             {ready && botWithoutChat && !bindings.length && (
@@ -449,15 +452,18 @@ function BindingRow({ view, b, botTier, ready, busy, repairing, upgrading, anyBu
   const withoutChat = bindingTier !== TIER_FULL;
   const missingScopes = missingScopesOf(b);
   const canRepairScopes = ready && needsAddScopes(b);
+  // A missing scope the list below names exactly needs no second badge, the platform's raw refusal or a separate
+  // "Authorize again": the list and its "Add missing permissions" say it once.
+  const scopesListed = b.health === "scope_missing" && missingScopes.length > 0;
   return (
     <div data-lark-sync-binding={b.key}>
       <Row label={name} hint={statusLine(b)} wrapHint stackOnNarrow>
         {withoutChat && <Pill tone="orange">{t("settings-larksync.no_chat_badge")}</Pill>}
-        <Pill tone={state.tone}>{state.text}</Pill>
+        {!(scopesListed && !b.running) && <Pill tone={state.tone}>{state.text}</Pill>}
         <Switch on={b.enabled} disabled={busy || (authorize && b.health !== "scope_missing")} label={t("settings-larksync.enabled_label", { name })} onChange={onToggle} />
       </Row>
       {missingScopes.length > 0 && <MissingScopesList scopes={missingScopes} tier={bindingTier} />}
-      {b.error && !b.running && <SettingsHint caution>{b.error}</SettingsHint>}
+      {b.error && !b.running && !scopesListed && <SettingsHint caution>{b.error}</SettingsHint>}
       {soon !== null && <SettingsHint caution>{t("settings-larksync.reauth_soon", { count: soon })}</SettingsHint>}
       <div className={cx("flex flex-wrap items-center gap-2 px-4 pb-2.5", v2Layout && "justify-end")}>
         {canRepairScopes && (
@@ -465,7 +471,7 @@ function BindingRow({ view, b, botTier, ready, busy, repairing, upgrading, anyBu
             {t("settings-larksync.add_missing_scopes")}
           </Button>
         )}
-        {(authorize || soon !== null) && (
+        {((authorize && !(scopesListed && canRepairScopes)) || soon !== null) && (
           <Button tone={authorize && !canRepairScopes ? "accent" : "secondary"} icon="key" onClick={onReauthorize}>
             {t("settings-larksync.authorize_again")}
           </Button>

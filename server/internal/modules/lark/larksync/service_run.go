@@ -1157,6 +1157,7 @@ func (s *Service) finishRun(ctx context.Context, key, mode string, res larksyncw
 				break
 			}
 		}
+		errs, skipped := splitScopeGaps(st.effectiveTier(*b), b.GrantedScopes, res.Errors)
 		health, detail := larksyncwire.HealthOK, ""
 		failed := false
 		switch {
@@ -1164,9 +1165,9 @@ func (s *Service) finishRun(ctx context.Context, key, mode string, res larksyncw
 			health, detail, failed = healthOf(errorKindOf(runErr)), errorDetail(runErr), true
 		case commitErr != nil:
 			health, detail, failed = larksyncwire.HealthFailing, errorDetail(commitErr), true
-		case len(res.Errors) > 0:
+		case len(errs) > 0:
 			worst := ""
-			for _, e := range res.Errors {
+			for _, e := range errs {
 				if severityOf(e.Kind) > severityOf(worst) {
 					worst = e.Kind
 					detail = strings.TrimSpace(e.Resource + " " + e.Kind + " " + e.Detail)
@@ -1183,6 +1184,7 @@ func (s *Service) finishRun(ctx context.Context, key, mode string, res larksyncw
 			b.Health, b.LastError = health, cutUTF8(detail, 300)
 		}
 		if runErr == nil && commitErr == nil {
+			b.SkippedScopes = skipped
 			if !imOnly {
 				b.LastMessages, b.LastDocs = len(res.Messages), len(res.Docs)
 			} else if len(res.Messages) > 0 || len(res.Docs) > 0 {
@@ -1242,6 +1244,30 @@ func (s *Service) finishRun(ctx context.Context, key, mode string, res larksyncw
 		s.host.Logf("lark sync: %s: keep the run: %v", key, err)
 	}
 	return errors.Is(err, errNoBinding)
+}
+
+// splitScopeGaps separates a run's scope gaps (one kind of document refused for a missing scope, isScopeGap) from its
+// errors: the gaps become the tier's scopes they name, in tier order, and never reach the binding's health. A gap
+// naming no scope of the tier stays an error, so a refusal is never dropped unexplained.
+func splitScopeGaps(tier string, granted []string, all []larksyncwire.ResourceError) (errs []larksyncwire.ResourceError, skipped []string) {
+	named := map[string]bool{}
+	for _, e := range all {
+		if isScopeGap(e) {
+			if found := larksyncwire.MissingScopesFromError(tier, e.Detail, granted); len(found) > 0 {
+				for _, sc := range found {
+					named[sc] = true
+				}
+				continue
+			}
+		}
+		errs = append(errs, e)
+	}
+	for _, sc := range larksyncwire.ScopesFor(tier) {
+		if named[sc] {
+			skipped = append(skipped, sc)
+		}
+	}
+	return errs, skipped
 }
 
 // healthOf is the health an error kind leaves a binding in.

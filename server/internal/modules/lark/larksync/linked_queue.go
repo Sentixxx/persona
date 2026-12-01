@@ -390,6 +390,28 @@ func (r *run) removePendingLink(token string) {
 	}
 }
 
+// deferForScope queues a listed document whose kind a missing scope refused as a scope_missing link: it is read
+// again once the authorization changes (loadPendingLinks) and reported as a scope gap until then (reportScopeGaps).
+// A document already waiting for a scope keeps its retry schedule.
+func (r *run) deferForScope(c docCandidate, err error) {
+	r.loadPendingLinks()
+	r.upsertPendingLink(pendingLink{Token: c.objToken, ObjType: c.objType, URL: c.url, Alias: c.alias, Title: c.title,
+		Edited: c.edited, Backfill: true}, false)
+	if it := r.pendingLinks[c.objToken]; it != nil && it.Status != linkStatusScopeMissing {
+		r.markPendingFailure(c.objToken, linkStatusScopeMissing, unreadableReason(err), 0)
+	}
+}
+
+// reportScopeGaps reports the documents still waiting in the queue for a missing scope (noteScopeGap), so the
+// binding keeps naming the scope until a read of them succeeds.
+func (r *run) reportScopeGaps() {
+	for _, tok := range sortedKeys(r.pendingLinks) {
+		if it := r.pendingLinks[tok]; it.Status == linkStatusScopeMissing {
+			r.noteScopeGap(it.ObjType, it.Reason)
+		}
+	}
+}
+
 // wakeScopeType clears RetryAfter on any remaining queued scope_missing links of objType once a read of that type
 // succeeds (proving the missing scope was restored).
 func (r *run) wakeScopeType(objType string) {
@@ -630,7 +652,7 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 							r.fail("links", err)
 							return nil
 						case larksyncwire.ErrKindScope:
-							r.fail("links:wiki", err)
+							// A gap, not a failure: the link waits as scope_missing (reportScopeGaps).
 							scopeBlocked["wiki"] = err
 							reason := unreadableReason(err)
 							r.recordUnreadableDoc(linkRes, larksyncwire.EntryMessage, it.Token, "wiki", it.Token, it.URL, reason)
@@ -713,7 +735,7 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 						r.fail("links", err)
 						return nil
 					case larksyncwire.ErrKindScope:
-						r.fail("links:meta", err)
+						r.noteScopeGap("meta", err.Error())
 						scopeBlocked["meta"] = err
 					}
 				}
@@ -798,7 +820,7 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 						r.fail("links", err)
 						return nil
 					case larksyncwire.ErrKindScope:
-						r.fail("links:"+c.objType, err)
+						// A gap, not a failure: the link waits as scope_missing (reportScopeGaps).
 						scopeBlocked[c.objType] = err
 						reason := unreadableReason(err)
 						r.recordUnreadableDoc(c.resource, c.entry, c.objToken, c.objType, c.alias, c.url, reason)
