@@ -3226,7 +3226,7 @@ the hub's `features` includes `extension_ui_v3`, and `hub.extension_points.ui` i
 ### New components
 
 - **`markdown`**: a safe subset: headings 1–3, paragraphs, ordered / unordered lists, bold, italic, inline code, code blocks, quotes and links. Links must be https (opened in-app); **no** HTML (treated as text),
-  images or tables (use `table` for tables). The hub rejects images and non-https links (not those inside code). At most 20,000 characters.
+  images or tables (use `table` for tables). On the web, fenced `mermaid` code blocks render offline via the built-in Mermaid diagram renderer (falling back to code on invalid syntax). The hub rejects images and non-https links (not those inside code). At most 20,000 characters.
 - **`table`**: 1–8 `columns` (`align` is `start` / `end`; use `end` for numeric columns), at most 100 `rows`, with as many cells per row as columns; `caption` appears below. Horizontal scrolling on narrow screens, not wrapped cells squeezed together.
 - **`empty`**: an empty state: one `title`, one `detail`, an icon and at most one button (`button: {title, action}`). Each client draws it with its own empty-state component.
 - **`loading`**: loading. Return it first while extension data is not yet available (e.g. `{"sections":[{"items":[{"type":"loading"}]}]}`), then send `ui.invalidate` when data arrives so the app redraws.

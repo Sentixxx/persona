@@ -409,6 +409,17 @@ function MermaidPending({ code }: { code: string }) {
   );
 }
 
+/** Draws a fenced ```mermaid <pre> via the lazy MermaidBlock chunk, leaving other blocks as plain <pre>. */
+export function MermaidPre({ children }: { children?: React.ReactNode }) {
+  if (codeLanguage(children) !== "mermaid") return <pre>{children}</pre>;
+  const source = textOf(children).replace(/\n$/, "");
+  return (
+    <Suspense fallback={<MermaidPending code={source} />}>
+      <MermaidDiagram code={source} />
+    </Suspense>
+  );
+}
+
 // A formula KaTeX has not drawn yet (it loads when a reply first has one, ui/stream/math.ts): remark-math leaves it as a
 // <code class="math-inline"> / <pre><code class="math-display">, shown as the TeX it was written in. Once KaTeX is in,
 // rehype-katex turns those into formulas before they get here.
@@ -418,14 +429,7 @@ function renderPre(children: React.ReactNode) {
   const code = () => textOf(children).replace(/\n$/, "");
   if (hasClass(codeClass(children), "math-display")) return <div className="whitespace-pre-wrap" data-math-pending="display">{`$$\n${code()}\n$$`}</div>;
   const lang = codeLanguage(children);
-  if (lang === "mermaid") {
-    const source = code();
-    return (
-      <Suspense fallback={<MermaidPending code={source} />}>
-        <MermaidDiagram code={source} />
-      </Suspense>
-    );
-  }
+  if (lang === "mermaid") return <MermaidPre>{children}</MermaidPre>;
   // the assistant's cards (#1850): drawn with the extensions' components; a block that does not read stays code
   if (CARD_LANGUAGES.includes(lang)) return <AssistantCard lang={lang} code={textOf(children)} fallback={<CodeBlock lang={lang}>{children}</CodeBlock>} />;
   return <CodeBlock lang={lang}>{children}</CodeBlock>;
