@@ -154,9 +154,9 @@ func TestMainCompactWindowSetting(t *testing.T) {
 	}
 	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		want := i18n.T(l, "assistant-settings_tool.change_main_compact_window", i18n.Args{
-			"before": i18n.T(l, "assistant-settings_tool.main_compact_window_tokens", i18n.Args{"tokens": 400_000}),
+			"before": i18n.T(l, "assistant-settings_tool.main_compact_window_tokens", i18n.Args{"tokens": i18n.TokenCount(400_000)}),
 			"after":  i18n.T(l, "assistant-settings_tool.main_compact_window_launcher")})
-		if got := c.card(l); got != want || strings.Contains(got, "{") || !strings.Contains(got, "400000") {
+		if got := c.card(l); got != want || strings.Contains(got, "{") || !strings.Contains(got, "400K") {
 			t.Fatalf("%s card: %q", l, got)
 		}
 	}

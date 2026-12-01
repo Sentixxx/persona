@@ -1,0 +1,291 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "zero",
+      "description": "Nothing used reads 0.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 0
+      },
+      "expected": {
+        "text": "0"
+      }
+    },
+    {
+      "name": "a_few",
+      "description": "A handful of tokens reads as the number.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 7
+      },
+      "expected": {
+        "text": "7"
+      }
+    },
+    {
+      "name": "just_under_a_thousand",
+      "description": "Under 1,000 the number itself.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 950
+      },
+      "expected": {
+        "text": "950"
+      }
+    },
+    {
+      "name": "the_last_plain_number",
+      "description": "999 is still the number itself.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 999
+      },
+      "expected": {
+        "text": "999"
+      }
+    },
+    {
+      "name": "one_thousand",
+      "description": "1,000 is the first K.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 1000
+      },
+      "expected": {
+        "text": "1K"
+      }
+    },
+    {
+      "name": "three_significant_digits",
+      "description": "Three significant digits.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 1250
+      },
+      "expected": {
+        "text": "1.25K"
+      }
+    },
+    {
+      "name": "rounding_drops_trailing_zeros",
+      "description": "A rounding to a whole number drops the decimals.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 1999
+      },
+      "expected": {
+        "text": "2K"
+      }
+    },
+    {
+      "name": "tens_of_thousands",
+      "description": "Tens of thousands keep one decimal.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 12340
+      },
+      "expected": {
+        "text": "12.3K"
+      }
+    },
+    {
+      "name": "whole_tens_of_thousands",
+      "description": "No trailing zero after the point.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 31000
+      },
+      "expected": {
+        "text": "31K"
+      }
+    },
+    {
+      "name": "hundreds_of_thousands",
+      "description": "Hundreds of thousands have no decimal.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 950000
+      },
+      "expected": {
+        "text": "950K"
+      }
+    },
+    {
+      "name": "just_under_a_million",
+      "description": "Rounding below 1,000 of a unit stays in it.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 999499
+      },
+      "expected": {
+        "text": "999K"
+      }
+    },
+    {
+      "name": "rounding_moves_up_a_unit",
+      "description": "A rounding that reaches 1,000 of a unit moves up a unit: 1M, not 1000K.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 999500
+      },
+      "expected": {
+        "text": "1M"
+      }
+    },
+    {
+      "name": "one_million",
+      "description": "A million is 1M.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 1000000
+      },
+      "expected": {
+        "text": "1M"
+      }
+    },
+    {
+      "name": "millions",
+      "description": "Millions keep three significant digits.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 1290000
+      },
+      "expected": {
+        "text": "1.29M"
+      }
+    },
+    {
+      "name": "more_millions",
+      "description": "Another million figure.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 2960000
+      },
+      "expected": {
+        "text": "2.96M"
+      }
+    },
+    {
+      "name": "tens_of_millions",
+      "description": "Tens of millions (91.7 million, not 9170 ten-thousands).",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 91700000
+      },
+      "expected": {
+        "text": "91.7M"
+      }
+    },
+    {
+      "name": "hundreds_of_millions",
+      "description": "Hundreds of millions.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 178000000
+      },
+      "expected": {
+        "text": "178M"
+      }
+    },
+    {
+      "name": "just_under_a_billion",
+      "description": "Rounds up to 1B.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 999999999
+      },
+      "expected": {
+        "text": "1B"
+      }
+    },
+    {
+      "name": "billions",
+      "description": "Billions (3.21 billion, not 32.1 hundred-millions).",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 3210000000
+      },
+      "expected": {
+        "text": "3.21B"
+      }
+    },
+    {
+      "name": "billions_rounded",
+      "description": "Billions rounded to three significant digits.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 3214567890
+      },
+      "expected": {
+        "text": "3.21B"
+      }
+    },
+    {
+      "name": "tens_of_billions",
+      "description": "Tens of billions.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 28400000000
+      },
+      "expected": {
+        "text": "28.4B"
+      }
+    },
+    {
+      "name": "hundreds_of_billions",
+      "description": "Hundreds of billions.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 176000000000
+      },
+      "expected": {
+        "text": "176B"
+      }
+    },
+    {
+      "name": "rounding_reaches_a_trillion",
+      "description": "Past 999.5B the count moves up to T.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 999500000000
+      },
+      "expected": {
+        "text": "1T"
+      }
+    },
+    {
+      "name": "trillions",
+      "description": "Past 1,000B the unit is T.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 1250000000000
+      },
+      "expected": {
+        "text": "1.25T"
+      }
+    },
+    {
+      "name": "past_the_last_unit",
+      "description": "T is the last unit: past 1,000T the figure grows.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": 1500000000000000
+      },
+      "expected": {
+        "text": "1500T"
+      }
+    },
+    {
+      "name": "negative",
+      "description": "A negative count keeps its sign.",
+      "source": "docs/design/DESIGN_SYSTEM.md, \"Token counts\"",
+      "input": {
+        "tokens": -1250
+      },
+      "expected": {
+        "text": "-1.25K"
+      }
+    }
+  ]
+}

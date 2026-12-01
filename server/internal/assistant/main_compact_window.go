@@ -67,7 +67,7 @@ func (s *Service) setMainCompactWindow(ctx context.Context, v json.RawMessage) (
 		if w == 0 {
 			return i18n.T(l, "assistant-settings_tool.main_compact_window_launcher")
 		}
-		return i18n.T(l, "assistant-settings_tool.main_compact_window_tokens", i18n.Args{"tokens": w})
+		return i18n.T(l, "assistant-settings_tool.main_compact_window_tokens", i18n.Args{"tokens": i18n.TokenCount(int64(w))})
 	}
 	return &ownChange{cardText: func(l i18n.Lang) string {
 		return i18n.T(l, "assistant-settings_tool.change_main_compact_window", i18n.Args{"before": label(l, before), "after": label(l, w)})
