@@ -141,10 +141,22 @@ func decisionTerminal(t Todo, label string, asked time.Time) *SessionRef {
 	return match
 }
 
-// reviewDecision is what a needs_user review says of its decision, as checked (readDecision).
+// reviewDecision is what a needs_user review says of its decision, as checked (readDecisionSpec).
 type reviewDecision struct {
-	WhyOwner, Reason, Recommend, CostOfWaiting string
-	Options                                    []DecisionOption
+	WhyOwner, Headline, Reason, EvidenceDetail, Recommend, CostOfWaiting, CostOfWaitingFull string
+	Options                                                                                 []DecisionOption
+	OptionLeadsFull                                                                         []string
+}
+
+// decisionSpec holds the raw fields of a needs_user decision before validation and splitting.
+type decisionSpec struct {
+	WhyOwner       string
+	Headline       string
+	Reason         string
+	EvidenceDetail string
+	Recommend      string
+	CostOfWaiting  string
+	Options        []DecisionOption
 }
 
 // decisionPushLevel is the push level of a decision the owner is asked, by why it is theirs. Choosing what comes
@@ -166,11 +178,14 @@ const decisionElse = "When nothing needs the user, don't use needs_user: decide 
 	"send the work back (rework), or close it (accepted or cancelled). A task that only waits for something or someone is no " +
 	"decision either: park it (parked, with reason, waiting_on, evidence and until), and it comes back to you at that time."
 
-// Shared rune caps for needs_user decision fields across validation (readDecision) and stored asks (askConclusion).
+// Shared rune caps for needs_user decision fields across validation (readDecisionSpec) and stored asks (askConclusion).
+// Long rationale, verification metrics, and overflow details go into EvidenceDetail (collapsed on Feishu cards).
 const (
 	decisionReasonMaxRunes        = 2000
-	decisionOptionLeadsToMaxRunes = 400
-	decisionCostOfWaitingMaxRunes = 400
+	decisionOptionLeadsToMaxRunes = 80
+	decisionOptionFullMaxRunes    = 400
+	decisionCostOfWaitingMaxRunes = 80
+	decisionCostFullMaxRunes      = 400
 	decisionSummaryMaxRunes       = 200
 )
 
@@ -207,17 +222,94 @@ func readDecision(why, reason, recommend, cost string, options []DecisionOption)
 }
 
 func readDecisionForPolicy(why, reason, recommend, cost string, options []DecisionOption, modelLed bool) (reviewDecision, error) {
-	d := reviewDecision{WhyOwner: strings.TrimSpace(why), Reason: clip(cleanDecisionText(reason), decisionReasonMaxRunes), Recommend: clip(oneLine(recommend), 120),
-		CostOfWaiting: clip(oneLine(cost), decisionCostOfWaitingMaxRunes)}
-	for _, o := range options {
-		o.Label, o.LeadsTo = clip(oneLine(o.Label), 120), clip(oneLine(o.LeadsTo), decisionOptionLeadsToMaxRunes)
+	return readDecisionSpec(decisionSpec{
+		WhyOwner:      why,
+		Reason:        reason,
+		Recommend:     recommend,
+		CostOfWaiting: cost,
+		Options:       options,
+	}, modelLed)
+}
+
+func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
+	cleanHead := cleanDecisionText(in.Headline)
+	cleanReason := clip(cleanDecisionText(in.Reason), decisionReasonMaxRunes)
+	cleanDetail := cleanDecisionText(in.EvidenceDetail)
+
+	var detailParts []string
+	var headline, storedReason string
+	switch {
+	case cleanHead != "":
+		var headOverflow string
+		headline, headOverflow = splitDecisionText(cleanHead, decisionHeadlineMaxRunes)
+		switch {
+		case cleanReason != "":
+			storedReason = cleanReason
+		case headOverflow != "":
+			storedReason = clip(cleanHead, decisionReasonMaxRunes)
+		default:
+			storedReason = headline
+		}
+		if headOverflow != "" {
+			detailParts = append(detailParts, headOverflow)
+		}
+		if cleanReason != "" && cleanReason != headline && cleanReason != cleanHead {
+			detailParts = append(detailParts, cleanReason)
+		}
+		if cleanDetail != "" {
+			detailParts = append(detailParts, cleanDetail)
+		}
+	case cleanReason != "":
+		var reasonOverflow string
+		headline, reasonOverflow = splitDecisionText(cleanReason, decisionHeadlineMaxRunes)
+		storedReason = cleanReason
+		if reasonOverflow != "" {
+			detailParts = append(detailParts, reasonOverflow)
+		}
+		if cleanDetail != "" {
+			detailParts = append(detailParts, cleanDetail)
+		}
+	}
+
+	costFull := clipWordSafe(oneLine(in.CostOfWaiting), decisionCostFullMaxRunes)
+	costShort, costOverflow := splitDecisionText(costFull, decisionCostOfWaitingMaxRunes)
+	var costOfWaitingFull string
+	if costOverflow != "" {
+		costOfWaitingFull = costFull
+	}
+
+	d := reviewDecision{
+		WhyOwner:          strings.TrimSpace(in.WhyOwner),
+		Headline:          headline,
+		Reason:            storedReason,
+		Recommend:         clipWordSafe(oneLine(in.Recommend), 120),
+		CostOfWaiting:     costShort,
+		CostOfWaitingFull: costOfWaitingFull,
+	}
+	var optionLeadsFull []string
+	anyLeadsOverflow := false
+	for _, o := range in.Options {
+		label := clipWordSafe(oneLine(o.Label), 120)
+		leadsFull := clipWordSafe(oneLine(o.LeadsTo), decisionOptionFullMaxRunes)
+		leadsShort, leadsOverflow := splitDecisionText(leadsFull, decisionOptionLeadsToMaxRunes)
+		o.Label, o.LeadsTo = label, leadsShort
 		if modelLed && o.Label != "" && o.LeadsTo == "" {
 			o.LeadsTo = o.Label
 		}
 		if o.Label != "" || o.LeadsTo != "" {
 			d.Options = append(d.Options, o)
+			if leadsOverflow != "" {
+				optionLeadsFull = append(optionLeadsFull, leadsFull)
+				anyLeadsOverflow = true
+			} else {
+				optionLeadsFull = append(optionLeadsFull, "")
+			}
 		}
 	}
+	if anyLeadsOverflow {
+		d.OptionLeadsFull = optionLeadsFull
+	}
+	d.EvidenceDetail = appendDecisionDetail(detailParts...)
 	if modelLed && d.Recommend == "" && len(d.Options) >= 2 && d.Options[0].Label != "" {
 		d.Recommend = d.Options[0].Label
 	}
@@ -228,8 +320,8 @@ func readDecisionForPolicy(why, reason, recommend, cost string, options []Decisi
 	if !slices.Contains(whyOwners, d.WhyOwner) {
 		missing = append(missing, "why_owner (why only the user can decide: "+strings.Join(whyOwners, ", ")+")")
 	}
-	if d.Reason == "" {
-		missing = append(missing, "reason (one sentence: what is to be decided)")
+	if d.Headline == "" {
+		missing = append(missing, "headline or reason (one sentence, <= 120 chars: what is to be decided)")
 	}
 	if d.Recommend == "" {
 		missing = append(missing, "recommend (the option you recommend)")
@@ -246,10 +338,14 @@ func readDecisionForPolicy(why, reason, recommend, cost string, options []Decisi
 		} else if i > 0 { // the recommended one goes first
 			o := d.Options[i]
 			d.Options = slices.Insert(slices.Delete(d.Options, i, i+1), 0, o)
+			if len(d.OptionLeadsFull) == n {
+				f := d.OptionLeadsFull[i]
+				d.OptionLeadsFull = slices.Insert(slices.Delete(d.OptionLeadsFull, i, i+1), 0, f)
+			}
 		}
 	}
 	if d.CostOfWaiting == "" {
-		missing = append(missing, "cost_of_waiting (one sentence: what waiting costs)")
+		missing = append(missing, "cost_of_waiting (one sentence, <= 80 chars: what waiting costs)")
 	}
 	if len(missing) > 0 {
 		return reviewDecision{}, fmt.Errorf("needs_user is refused: it is not yet a decision the user can answer. Missing: %s. %s",
@@ -282,7 +378,7 @@ func (s *Service) decisionBackground(ctx context.Context, t Todo) (*askFrom, str
 	if brief, ok := s.briefOfTodo(t.ID); ok {
 		switch {
 		case brief.Request != nil && strings.TrimSpace(brief.Request.Text) != "":
-			from.Message, from.At, from.ByAssistant = clip(oneLine(brief.Request.Text), 200), brief.Request.At, false
+			from.Message, from.At, from.ByAssistant = clipWordSafe(oneLine(brief.Request.Text), 200), brief.Request.At, false
 			return from, s.decisionStands(t)
 		case brief.StartedBy != briefByUnknown && brief.StartedBy != briefByOwner && brief.StartedBy != "":
 			from.StartedBy = brief.StartedBy
@@ -307,7 +403,7 @@ func (s *Service) decisionBackground(ctx context.Context, t Todo) (*askFrom, str
 				!firstReview.IsZero() && !it.At.Before(firstReview) {
 				continue
 			}
-			if text := clip(oneLine(body.Text), 200); text != "" {
+			if text := clipWordSafe(oneLine(body.Text), 200); text != "" {
 				from.Message, from.ByAssistant = text, false
 				break
 			}
@@ -328,6 +424,35 @@ func (s *Service) decisionStands(t Todo) string {
 		}
 	}
 	return clip(oneLine(stands), 200)
+}
+
+// decisionOriginShort returns a concise source title + date reference without quoting brief.Request.Text.
+// Full request context and stands live in backgroundText (inside the card's collapsible panel).
+func decisionOriginShort(l i18n.Lang, loc *time.Location, a *acceptAsk) string {
+	if a.OutsideID != "" {
+		kind := a.OutsideKind
+		switch kind {
+		case "script", "extension":
+		default:
+			kind = "app"
+		}
+		return i18n.T(l, "assistant-reports.decision_outside_source_"+kind, i18n.Args{"source": a.OutsideSource})
+	}
+	f := a.From
+	if f == nil {
+		return ""
+	}
+	where := i18n.T(l, "assistant-reports.decision_where_other")
+	switch {
+	case f.Main:
+		where = i18n.T(l, "assistant-reports.decision_where_main")
+	case f.Title != "":
+		where = i18n.T(l, "assistant-reports.decision_where_named", i18n.Args{"title": clipWordSafe(f.Title, 24)})
+	}
+	return i18n.T(l, "assistant-reports.decision_origin_short", i18n.Args{
+		"where": where,
+		"date":  f.At.In(loc).Format("2006-01-02"),
+	})
 }
 
 // backgroundText is a decision's one line of background: where its task came from, when, and where it stands. "" for
@@ -591,7 +716,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 	}
 	l := s.botLang(ctx)
 	s.deadlineAnswered(ctx, id, a.AskedAt) // their own answer: no default at its deadline, even if the send fails
-	msg := i18n.T(l, "assistant-reports.decision_chosen_to_agent", i18n.Args{"option": label, "leads_to": a.Options[i].LeadsTo})
+	msg := i18n.T(l, "assistant-reports.decision_chosen_to_agent", i18n.Args{"option": label, "leads_to": fullOptionLeadsTo(a, i)})
 	var sendErr error
 	if a.Check == "" { // a recurring check's decision goes to the supervisor instead (checkDecided)
 		if _, err := s.relayToTask(ctx, t.Origin, id, msg, func(cur Todo) bool {
@@ -744,7 +869,7 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	if _, findingDrop := findingDropID(a.Reason); findingDrop {
 		leadsTo := ""
 		if option := slices.IndexFunc(a.Options, func(option DecisionOption) bool { return option.Label == decisionText(text) }); option >= 0 {
-			leadsTo = a.Options[option].LeadsTo
+			leadsTo = fullOptionLeadsTo(a, option)
 		}
 		if _, err := s.recordFindingDropDecision(ctx, id, a, decisionText(text), leadsTo); err != nil {
 			return FeedItem{}, acceptResult{}, err
@@ -912,10 +1037,10 @@ func (s *Service) ownerCannotAnswer(ctx context.Context, id, asked, response str
 
 // signalDecision is ask a as a signal carries it.
 func (s *Service) signalDecision(ctx context.Context, a *acceptAsk) *prompts.SuperviseDecision {
-	d := &prompts.SuperviseDecision{WhyOwner: a.WhyOwner, Question: a.Reason, Recommend: a.Recommend, Cost: a.CostOfWaiting,
+	d := &prompts.SuperviseDecision{WhyOwner: a.WhyOwner, Question: decisionFullQuestion(a), Recommend: a.Recommend, Cost: fullCostOfWaiting(a),
 		NeverDefault: neverDefault(a.WhyOwner), Background: backgroundText(s.botLang(ctx), s.location(ctx), a)}
-	for _, o := range a.Options {
-		d.Options = append(d.Options, prompts.SuperviseOption{Label: o.Label, LeadsTo: o.LeadsTo})
+	for i, o := range a.Options {
+		d.Options = append(d.Options, prompts.SuperviseOption{Label: o.Label, LeadsTo: fullOptionLeadsTo(a, i)})
 	}
 	return d
 }

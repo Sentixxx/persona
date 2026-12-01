@@ -486,8 +486,8 @@ func TestDecisionWithTheBotIsCardedAndPushedOnce(t *testing.T) {
 	s, f, todo, posts, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
 	res := reviewTask(t, s, todo.ID, map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
-	if n := len(cardsWith(posts(), "结论：")); n != 1 {
-		t.Fatalf("%d conclusion cards", n)
+	if n := len(cardsWith(posts(), "拍板：")); n != 1 {
+		t.Fatalf("%d decision cards", n)
 	}
 	if n := len(decidePushes(t, f)); n != 1 {
 		t.Fatalf("%d decide pushes", n)

@@ -544,7 +544,7 @@ func (s *Service) investigationDecisionCovers(ctx context.Context, parent Todo, 
 	}
 	ask, ok := s.askCopy(target.ID)
 	if !ok || !decideAsk(&ask) || ask.Superseded || acceptAskStale(&ask, target) ||
-		ask.Reason != f.Next || ask.AskedAt.Before(f.ReportedAt.Truncate(time.Microsecond)) {
+		(ask.Reason != f.Next && ask.Headline != f.Next) || ask.AskedAt.Before(f.ReportedAt.Truncate(time.Microsecond)) {
 		return false
 	}
 	if target.Supervision.state(target) == reviewNeedsUser && decisionOpen(&ask, target) {
@@ -556,7 +556,8 @@ func (s *Service) investigationDecisionCovers(ctx context.Context, parent Todo, 
 	}
 	decisions, err := st.ListTodoDecisions(ctx, target.ID, false)
 	return err == nil && slices.ContainsFunc(decisions, func(d db.TodoDecisionRow) bool {
-		return d.Question == f.Next && !d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) &&
+		return (d.Question == f.Next || ask.Headline == f.Next && d.Question == ask.Reason) &&
+			!d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) &&
 			(d.Source == db.DecisionManual || ask.ByDefault && d.Source == db.DecisionAgent)
 	})
 }

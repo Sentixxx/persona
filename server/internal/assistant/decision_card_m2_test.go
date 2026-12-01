@@ -1,0 +1,1342 @@
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"html"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// parseRenderedCard decodes a botcard.Card JSON payload into its Feishu CardKit 2.0 wire structure.
+type renderedCard struct {
+	Schema string `json:"schema"`
+	Header *struct {
+		Title struct {
+			Content string `json:"content"`
+		} `json:"title"`
+		Template    string `json:"template"`
+		TextTagList []struct {
+			Tag  string `json:"tag"`
+			Text struct {
+				Content string `json:"content"`
+			} `json:"text"`
+			Color string `json:"color"`
+		} `json:"text_tag_list"`
+	} `json:"header"`
+	Body struct {
+		Elements []map[string]any `json:"elements"`
+	} `json:"body"`
+}
+
+var cardFontTagRe = regexp.MustCompile(`</?font[^>]*>`)
+
+func visibleCardMarkdownRunes(raw string) int {
+	plain := cardFontTagRe.ReplaceAllString(raw, "")
+	plain = html.UnescapeString(plain)
+	return utf8.RuneCountInString(plain)
+}
+
+// assertNoMidWordCut verifies that any ellipsis in text follows a clean word, CJK, or punctuation boundary
+// rather than slicing through the middle of an ASCII word, version, or URL token.
+func assertNoMidWordCut(t *testing.T, label, text, source string) {
+	t.Helper()
+	plain := html.UnescapeString(cardFontTagRe.ReplaceAllString(text, ""))
+	for _, line := range strings.Split(plain, "\n") {
+		idx := strings.Index(line, "…")
+		if idx < 0 {
+			continue
+		}
+		prefix := line[:idx]
+		if prefix == "" {
+			continue
+		}
+		// Extract the last ASCII/Latin token right before "…".
+		runes := []rune(prefix)
+		end := len(runes)
+		start := end
+		for start > 0 && isTokenRune(runes[start-1]) {
+			start--
+		}
+		if start == end {
+			continue // ended on CJK, space, or punctuation
+		}
+		tok := string(runes[start:end])
+		// Every trailing ASCII token before "…" must exist as a complete token in source (not a truncated prefix).
+		if !containsWholeToken(source, tok) {
+			t.Errorf("%s appears mid-word truncated at %q in line %q", label, tok+"…", line)
+		}
+	}
+}
+
+func containsWholeToken(source, tok string) bool {
+	if tok == "" {
+		return true
+	}
+	sr := []rune(source)
+	tr := []rune(tok)
+	for i := 0; i+len(tr) <= len(sr); i++ {
+		match := true
+		for j := range tr {
+			if unicode.ToLower(sr[i+j]) != unicode.ToLower(tr[j]) {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		leftOK := i == 0 || !isTokenRune(sr[i-1])
+		rightOK := i+len(tr) == len(sr) || !isTokenRune(sr[i+len(tr)])
+		if leftOK && rightOK {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDecisionCardM2WorstCaseFirstScreenAndCollapsible tests a synthetic worst-case decision card
+// across en, zh-Hans, and ja: 3 verbose options, long verification metrics, raw evidence URL,
+// and a 7-topic historical brief.Request.Text.
+func TestDecisionCardM2WorstCaseFirstScreenAndCollapsible(t *testing.T) {
+	needsLarkLayer(t)
+	const (
+		mrURL          = "https://code.example.com/team/service-alpha/-/merge_requests/102"
+		historicalDump = "Review pending items: 1. Callback gateway MR for team-a 2. Region-B phased rollout plan 3. Cluster-C stability audit 4. Security baseline checks 5. Weekly benchmark table 6. Migration track B 7. Workstation sync cleanup details"
+		metricsDetail  = "Stage-1 full backfill (MR !56 merged -> build 1.0.0.29 deployed to cluster-b only, cluster-a untouched) succeeded (20/20 unique trace_id). Four-way readback confirmed 1,516/1,516 rows (zero duplicates, zero tmp_* leftovers, service-alpha 956 / service-beta 560). Reference: https://code.example.com/team/service-alpha/-/merge_requests/56"
+	)
+
+	cases := []struct {
+		lang            i18n.Lang
+		taskTitle       string
+		headline        string
+		options         []map[string]string
+		recommend       string
+		cost            string
+		wantTitlePrefix string
+		wantBadPrefix   string
+		wantTag         string
+		wantBadTag      string
+		wantTakeBtn     string
+	}{
+		{
+			lang:      i18n.ZhHans,
+			taskTitle: "Region-B 独立线分阶段落地（阶段一补跑与阶段二定时日跑收口）",
+			headline:  "阶段一补跑已达标，是否同步开启 Region-B 每日定时日跑并提交 365 天只读权限申请？",
+			recommend: "全开并送审 !102",
+			cost:      "暂不拍板不影响已落库数据，仅推迟明日 13:17 自动日跑与 MR !102 终审。",
+			options: []map[string]string{
+				{"label": "全开并送审 !102", "leads_to": "开启 cluster-b 每日 13:17 定时日跑、提交只读权限申请并发送 MR !102 终审请求（详细回读数据与审计追踪全部保存在下方折叠区）。"},
+				{"label": "仅开日跑", "leads_to": "开启 cluster-b 每日 13:17 定时日跑并发送 MR !102 终审，跳过只读权限申请。"},
+				{"label": "均暂缓", "leads_to": "仅发送 MR !102 终审，cluster-b 保持暂停且暂不提交权限申请。"},
+			},
+			wantTitlePrefix: "拍板：",
+			wantBadPrefix:   "结论：",
+			wantTag:         "待拍板",
+			wantBadTag:      "结论",
+			wantTakeBtn:     "按推荐来",
+		},
+		{
+			lang:      i18n.En,
+			taskTitle: "Region-B phased rollout (stage-1 backfill and stage-2 daily schedule)",
+			headline:  "Stage-1 backfill passed. Enable Region-B daily schedule and submit the 365-day read-only access request?",
+			recommend: "Enable all + review !102",
+			cost:      "Waiting keeps existing rows intact and only delays tomorrow's 13:17 daily run and MR !102 review.",
+			options: []map[string]string{
+				{"label": "Enable all + review !102", "leads_to": "Resume cluster-b daily 13:17 schedule, submit read-only access request, and send MR !102 for final review across service-alpha."},
+				{"label": "Daily schedule only", "leads_to": "Resume cluster-b daily schedule and send MR !102 for review, skipping the read-only access request."},
+				{"label": "Hold both", "leads_to": "Send MR !102 for review only while keeping cluster-b paused and skipping the access request."},
+			},
+			wantTitlePrefix: "Decide: ",
+			wantBadPrefix:   "Conclusion: ",
+			wantTag:         "To decide",
+			wantBadTag:      "Conclusion",
+			wantTakeBtn:     "Take the recommendation",
+		},
+		{
+			lang:      i18n.Ja,
+			taskTitle: "Region-B 段階的ロールアウト（フェーズ1補完と日次スケジュール）",
+			headline:  "フェーズ1検証が完了しました。Region-B の日次実行と 365 日読み取り専用権限申請をまとめて進めますか？",
+			recommend: "すべて有効化",
+			cost:      "保留しても既存データに影響はなく、明日の 13:17 実行と MR !102 レビューのみ遅延します。",
+			options: []map[string]string{
+				{"label": "すべて有効化", "leads_to": "cluster-b の日次実行を再開し、読み取り専用権限を申請して MR !102 をレビュー送信します。"},
+				{"label": "日次実行のみ", "leads_to": "cluster-b の日次実行を再開し MR !102 を送信、権限申請は見送ります。"},
+				{"label": "両方保留", "leads_to": "MR !102 のレビュー送信のみ行い、日次実行と権限申請は保留します。"},
+			},
+			wantTitlePrefix: "判断：",
+			wantBadPrefix:   "結論：",
+			wantTag:         "判断待ち",
+			wantBadTag:      "結論",
+			wantTakeBtn:     "おすすめで進める",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.lang), func(t *testing.T) {
+			s, f, todo, posts, _ := conclusionService(t, false)
+			f.mu.Lock()
+			f.hello.Locale = string(tc.lang)
+			f.mu.Unlock()
+			ctx := context.Background()
+			s.todos.mu.Lock()
+			s.todos.todos[todo.ID].Title = tc.taskTitle
+			s.todos.mu.Unlock()
+
+			// Inject the 7-topic historical brief.Request.Text and active Stands to verify neither
+			// dumps inline onto the first screen.
+			askedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+			s.tbriefs.mu.Lock()
+			if tb := s.tbriefs.briefs[s.tbriefs.links[todo.ID].Brief]; tb != nil {
+				tb.rec.StartedBy = briefByOwner
+				tb.rec.Request = &BriefRequest{Text: historicalDump, At: askedAt}
+			}
+			s.tbriefs.mu.Unlock()
+			s.putWork(ctx, dbWorkBlocked("box", "s1", "MR !102 ready, cluster-b suspended pending owner confirmation"))
+
+			waitsForReview(t, s, f, todo.ID, "Ready for owner decision.")
+			before := len(posts())
+			reviewTask(t, s, todo.ID, map[string]any{
+				"verdict":         "needs_user",
+				"why_owner":       whyVisible,
+				"headline":        tc.headline,
+				"evidence_detail": metricsDetail,
+				"recommend":       tc.recommend,
+				"options":         tc.options,
+				"cost_of_waiting": tc.cost,
+				"link":            mrURL,
+			})
+
+			after := posts()[before:]
+			if len(after) != 1 {
+				t.Fatalf("posted %d cards, want 1", len(after))
+			}
+			var card renderedCard
+			if err := json.Unmarshal([]byte(after[0]), &card); err != nil {
+				t.Fatalf("unmarshal CardKit JSON: %v\n%s", err, after[0])
+			}
+			if card.Schema != "2.0" || card.Header == nil {
+				t.Fatalf("unexpected card header/schema: %+v", card)
+			}
+			// 1. Distinct Decision Header & Tag (not Conclusion).
+			if card.Header.Template != "orange" {
+				t.Errorf("header template = %q, want orange", card.Header.Template)
+			}
+			if !strings.Contains(card.Header.Title.Content, tc.wantTitlePrefix) || strings.Contains(card.Header.Title.Content, tc.wantBadPrefix) {
+				t.Errorf("header title = %q, want prefix %q without %q", card.Header.Title.Content, tc.wantTitlePrefix, tc.wantBadPrefix)
+			}
+			if len(card.Header.TextTagList) != 1 || card.Header.TextTagList[0].Text.Content != tc.wantTag || card.Header.TextTagList[0].Text.Content == tc.wantBadTag {
+				t.Errorf("header tags = %+v, want single exact unclipped tag %q", card.Header.TextTagList, tc.wantTag)
+			}
+			if strings.Contains(card.Header.TextTagList[0].Text.Content, "…") {
+				t.Errorf("header tag truncated: %q", card.Header.TextTagList[0].Text.Content)
+			}
+
+			// 2. Inspect element layout: visible body <= 200 runes before buttons, buttons reachable,
+			// collapsible_panel collapsed by default holding metrics + raw URL + historical request.
+			btnIdx, panelIdx := -1, -1
+			visibleRunes := 0
+			var visibleTexts []string
+			var panelContent string
+			var buttonLabels []string
+			hasOverflow := false
+
+			for i, el := range card.Body.Elements {
+				tag, _ := el["tag"].(string)
+				switch tag {
+				case "markdown":
+					content, _ := el["content"].(string)
+					if btnIdx < 0 {
+						visibleRunes += visibleCardMarkdownRunes(content)
+						visibleTexts = append(visibleTexts, content)
+					}
+				case "column_set":
+					if btnIdx < 0 {
+						btnIdx = i
+					}
+					cols, _ := el["columns"].([]any)
+					for _, rawCol := range cols {
+						col, _ := rawCol.(map[string]any)
+						els, _ := col["elements"].([]any)
+						for _, rawBtn := range els {
+							b, _ := rawBtn.(map[string]any)
+							switch b["tag"] {
+							case "button":
+								txt, _ := b["text"].(map[string]any)
+								buttonLabels = append(buttonLabels, txt["content"].(string))
+							case "overflow":
+								hasOverflow = true
+							}
+						}
+					}
+				case "collapsible_panel":
+					panelIdx = i
+					if expanded, ok := el["expanded"].(bool); !ok || expanded {
+						t.Errorf("collapsible_panel must default to expanded=false, got %v", el["expanded"])
+					}
+					panelEls, _ := el["elements"].([]any)
+					for _, pe := range panelEls {
+						pm, _ := pe.(map[string]any)
+						if c, ok := pm["content"].(string); ok {
+							panelContent += c + "\n"
+						}
+					}
+				}
+			}
+
+			if btnIdx < 0 {
+				t.Fatalf("decision card missing action buttons row:\n%s", after[0])
+			}
+			if panelIdx < 0 {
+				t.Fatalf("decision card missing collapsible_panel:\n%s", after[0])
+			}
+			if visibleRunes > decisionCardFirstScreenMaxRunes {
+				t.Errorf("visible first-screen runes before buttons = %d, want <= %d\nvisible blocks:\n%s",
+					visibleRunes, decisionCardFirstScreenMaxRunes, strings.Join(visibleTexts, "\n---\n"))
+			}
+
+			// Verify zero mid-word cuts across title, visible body, and buttons.
+			allSource := tc.taskTitle + " " + tc.headline + " " + tc.cost + " " + metricsDetail
+			for _, o := range tc.options {
+				allSource += " " + o["label"] + " " + o["leads_to"]
+			}
+			assertNoMidWordCut(t, "header title", card.Header.Title.Content, tc.taskTitle)
+			for _, vt := range visibleTexts {
+				assertNoMidWordCut(t, "visible body", vt, allSource)
+			}
+			for _, bl := range buttonLabels {
+				assertNoMidWordCut(t, "button label", bl, allSource)
+			}
+
+			// Verify historical multi-topic dump, raw URL, and metrics are NEVER inline on first screen,
+			// and ALL live safely inside collapsible_panel without mid-word cuts!
+			firstScreenJoined := strings.Join(visibleTexts, "\n")
+			for _, forbidden := range []string{"Callback gateway MR", "Migration track B", "1,516/1,516", "1.0.0.29", mrURL} {
+				if strings.Contains(firstScreenJoined, forbidden) {
+					t.Errorf("first screen leaked %q:\n%s", forbidden, firstScreenJoined)
+				}
+			}
+			for _, inPanel := range []string{"1,516/1,516", "1.0.0.29", "Callback gateway MR", "Migration track B", mrURL} {
+				if !strings.Contains(panelContent, inPanel) {
+					t.Errorf("collapsible_panel missing %q:\n%s", inPanel, panelContent)
+				}
+			}
+			if strings.Contains(panelContent, "Works…") {
+				t.Errorf("collapsible_panel request quote suffered mid-word truncation:\n%s", panelContent)
+			}
+
+			// Verify primary recommended button, secondary option buttons, and overflow menu are all present.
+			if len(buttonLabels) != 3 || buttonLabels[0] != tc.wantTakeBtn || !hasOverflow {
+				t.Errorf("buttons=%v overflow=%v, want 3 buttons starting with %q plus overflow menu", buttonLabels, hasOverflow, tc.wantTakeBtn)
+			}
+		})
+	}
+}
+
+// TestDecisionSchemaHeadlineAndEvidenceDetailSplit verifies both the new headline+evidence_detail
+// input contract, legacy reason-only backward compatibility, Web API preservation, and on-the-fly
+// rendering of pre-M2 persisted asks.
+func TestDecisionSchemaHeadlineAndEvidenceDetailSplit(t *testing.T) {
+	needsLarkLayer(t)
+
+	t.Run("new headline and evidence_detail without legacy reason", func(t *testing.T) {
+		s, f, todo, posts, _ := conclusionService(t, false)
+		waitsForReview(t, s, f, todo.ID, "Checks passed; waiting for owner confirmation.")
+		const (
+			head   = "Enable Region-B automated daily schedule?"
+			detail = "Stage-1 verification: build 1.0.0.29 processed 1,516 rows with 0 duplicates on cluster-b."
+		)
+		before := len(posts())
+		reviewTask(t, s, todo.ID, map[string]any{
+			"verdict":         "needs_user",
+			"why_owner":       whyPriority,
+			"headline":        head,
+			"evidence_detail": detail,
+			"recommend":       "Enable schedule",
+			"options": []map[string]string{
+				{"label": "Enable schedule", "leads_to": "Starts daily 13:17 run on cluster-b."},
+				{"label": "Keep paused", "leads_to": "Leaves cluster-b suspended until manual trigger."},
+			},
+			"cost_of_waiting": "Delays tomorrow's scheduled run by 24h.",
+		})
+		a := askOf(s, todo.ID)
+		if a == nil || a.Headline != head || a.EvidenceDetail != detail || a.Reason != head {
+			t.Fatalf("ask = %+v, want headline=%q detail=%q reason=%q", a, head, detail, head)
+		}
+		// Web / API listedAsk.question preserves both headline and evidence_detail (no Web degradation).
+		ask := listedAsk(t, s, todo.ID)
+		if ask == nil || ask["question"] != head+"\n\n"+detail {
+			t.Fatalf("listed ask.question = %v, want headline + evidence_detail", ask["question"])
+		}
+		// Feishu card keeps evidence_detail inside collapsible_panel only.
+		after := posts()[before:]
+		if len(after) != 1 || !strings.Contains(after[0], `"tag":"collapsible_panel"`) || !strings.Contains(after[0], detail) {
+			t.Fatalf("expected collapsible_panel with detail:\n%v", after)
+		}
+	})
+
+	t.Run("legacy long reason splits cleanly without mid-word cut and preserves full question", func(t *testing.T) {
+		s, f, todo, posts, _ := conclusionService(t, false)
+		waitsForReview(t, s, f, todo.ID, "Long legacy rationale.")
+		legacyReason := "Stage-1 backfill verified 1,516 rows on build 1.0.0.29 at 13:17 with zero duplicates across service-alpha. Should we enable the daily cluster-b sync schedule and submit the 365-day read-only access request via https://code.example.com/team/service-alpha/-/merge_requests/102 now?"
+		before := len(posts())
+		reviewTask(t, s, todo.ID, map[string]any{
+			"verdict":         "needs_user",
+			"why_owner":       whyVisible,
+			"reason":          legacyReason,
+			"recommend":       "Approve both",
+			"cost_of_waiting": "Delays tomorrow's sync.",
+			"options": []map[string]string{
+				{"label": "Approve both", "leads_to": "Enables schedule and submits read-only access."},
+				{"label": "Schedule only", "leads_to": "Enables schedule and skips access request."},
+			},
+		})
+		a := askOf(s, todo.ID)
+		if a == nil {
+			t.Fatal("missing ask")
+		}
+		if n := utf8.RuneCountInString(a.Headline); n == 0 || n > decisionHeadlineMaxRunes {
+			t.Fatalf("headline len=%d, want 1..%d (%q)", n, decisionHeadlineMaxRunes, a.Headline)
+		}
+		// Sentence boundary split keeps first complete sentence cleanly with no ellipsis.
+		wantHead := "Stage-1 backfill verified 1,516 rows on build 1.0.0.29 at 13:17 with zero duplicates across service-alpha."
+		if a.Headline != wantHead {
+			t.Fatalf("headline = %q, want clean sentence split %q", a.Headline, wantHead)
+		}
+		if !strings.Contains(a.EvidenceDetail, "https://code.example.com/team/service-alpha/-/merge_requests/102") {
+			t.Fatalf("overflow missing from EvidenceDetail: %q", a.EvidenceDetail)
+		}
+		// Full legacy reason preserved on API for Web/Android/Apple.
+		if ask := listedAsk(t, s, todo.ID); ask == nil || ask["question"] != legacyReason {
+			t.Fatalf("listed ask.question = %v, want full legacy reason", ask["question"])
+		}
+		after := posts()[before:]
+		if len(after) != 1 || !strings.Contains(after[0], `"tag":"collapsible_panel"`) {
+			t.Fatalf("legacy long reason did not produce collapsible_panel:\n%v", after)
+		}
+	})
+
+	t.Run("pre-M2 persisted ask without Headline splits on the fly", func(t *testing.T) {
+		s, _, todo, _, _ := conclusionService(t, false)
+		legacyAsk := acceptAsk{
+			Conclusion: true,
+			Outcome:    outcomeDecide,
+			Reason:     "Release pipeline finished verification on cluster-b build 1.0.0.29 with 1,516 rows confirmed. Approve promoting service-alpha-controller to scheduled daily execution and submitting read-only access?",
+			Recommend:  "Approve",
+			WhyOwner:   whyVisible,
+			Options: []DecisionOption{
+				{Label: "Approve", LeadsTo: "Enables daily schedule."},
+				{Label: "Hold", LeadsTo: "Keeps schedule paused."},
+			},
+			CostOfWaiting: "Delays next cycle.",
+			AskedAt:       time.Now().UTC(),
+		}
+		js := s.conclusionCard(context.Background(), todo, legacyAsk).JSON()
+		var card renderedCard
+		if err := json.Unmarshal([]byte(js), &card); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(js, `"tag":"collapsible_panel"`) || !strings.Contains(js, `"expanded":false`) {
+			t.Fatalf("persisted pre-M2 ask missing collapsed panel:\n%s", js)
+		}
+		if !strings.Contains(js, "service-alpha-controller") {
+			t.Fatalf("persisted pre-M2 ask lost detail text:\n%s", js)
+		}
+	})
+}
+
+// TestSplitDecisionTextBoundaries covers sentence, clause, word, URL, version, and number boundaries.
+func TestSplitDecisionTextBoundaries(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		maxRunes int
+		wantHead string
+		wantRest string
+	}{
+		{
+			name:     "short text unchanged",
+			input:    "Enable Region-B daily schedule?",
+			maxRunes: 120,
+			wantHead: "Enable Region-B daily schedule?",
+			wantRest: "",
+		},
+		{
+			name:     "paragraph break split",
+			input:    "Enable Region-B daily schedule?\n\nStage-1 backfill passed: 1,516 rows verified on build 1.0.0.29 with zero duplicates across service-alpha and service-beta.",
+			maxRunes: 120,
+			wantHead: "Enable Region-B daily schedule?",
+			wantRest: "Stage-1 backfill passed: 1,516 rows verified on build 1.0.0.29 with zero duplicates across service-alpha and service-beta.",
+		},
+		{
+			name:     "does not break inside version, thousands, or time",
+			input:    "Build 1.0.0.29 verified 1,516 rows at 13:17. Next step is enabling cluster-b scheduled runs and auditing service-alpha metrics across every shard.",
+			maxRunes: 120,
+			wantHead: "Build 1.0.0.29 verified 1,516 rows at 13:17.",
+			wantRest: "Next step is enabling cluster-b scheduled runs and auditing service-alpha metrics across every shard.",
+		},
+		{
+			name:     "does not cut mid-word on English run-on",
+			input:    "Approve enabling the Region-B automated daily schedule and submitting the 365-day read-only access request for service-alpha-controller now",
+			maxRunes: 120,
+			wantHead: "Approve enabling the Region-B automated daily schedule and submitting the 365-day read-only access request for…",
+			wantRest: "Approve enabling the Region-B automated daily schedule and submitting the 365-day read-only access request for service-alpha-controller now",
+		},
+		{
+			name:     "does not cut inside URL token",
+			input:    "Confirm final approval and inspect the full diff at https://code.example.com/team/service-alpha/-/merge_requests/102 before rollout",
+			maxRunes: 80,
+			wantHead: "Confirm final approval and inspect the full diff at…",
+			wantRest: "Confirm final approval and inspect the full diff at https://code.example.com/team/service-alpha/-/merge_requests/102 before rollout",
+		},
+		{
+			name:     "CJK sentence boundary split",
+			input:    "阶段一补跑已全部通过。具体明细：构建 1.0.0.29 在 cluster-b 回读 1,516/1,516 行零重复，零 tmp_* 残留，现待拍板是否开启每日定时日跑并提交只读权限申请。",
+			maxRunes: 60,
+			wantHead: "阶段一补跑已全部通过。",
+			wantRest: "具体明细：构建 1.0.0.29 在 cluster-b 回读 1,516/1,516 行零重复，零 tmp_* 残留，现待拍板是否开启每日定时日跑并提交只读权限申请。",
+		},
+		{
+			name:     "CJK directly before URL does not slice URL",
+			input:    "看https://example.invalid/team/service-alpha/merge_requests/102确认是否发布",
+			maxRunes: 20,
+			wantHead: "看…",
+			wantRest: "看https://example.invalid/team/service-alpha/merge_requests/102确认是否发布",
+		},
+		{
+			name:     "CJK plus open paren before URL does not slice URL",
+			input:    "看(https://example.invalid/team/service-alpha/merge_requests/102)确认是否发布",
+			maxRunes: 20,
+			wantHead: "看…",
+			wantRest: "看(https://example.invalid/team/service-alpha/merge_requests/102)确认是否发布",
+		},
+		{
+			name:     "URL directly before CJK keeps whole URL intact when it fits",
+			input:    "请确认https://example.invalid/mr/102然后继续合并到主分支并通知团队",
+			maxRunes: 34,
+			wantHead: "请确认https://example.invalid/mr/102…",
+			wantRest: "请确认https://example.invalid/mr/102然后继续合并到主分支并通知团队",
+		},
+		{
+			name:     "URL directly before CJK cuts before URL when URL exceeds budget",
+			input:    "请确认https://example.invalid/mr/102然后继续合并到主分支并通知团队",
+			maxRunes: 25,
+			wantHead: "请确认…",
+			wantRest: "请确认https://example.invalid/mr/102然后继续合并到主分支并通知团队",
+		},
+		{
+			name:     "numbered list markers are not treated as sentence endings",
+			input:    "Pending items: 1. Alpha rollout 2. Beta checks 7. Gamma signoff before region-b deploy",
+			maxRunes: 52,
+			wantHead: "Pending items: 1. Alpha rollout 2. Beta checks…",
+			wantRest: "Pending items: 1. Alpha rollout 2. Beta checks 7. Gamma signoff before region-b deploy",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			head, rest := splitDecisionText(tc.input, tc.maxRunes)
+			if utf8.RuneCountInString(head) > tc.maxRunes {
+				t.Errorf("head len=%d exceeds maxRunes=%d (%q)", utf8.RuneCountInString(head), tc.maxRunes, head)
+			}
+			if head != tc.wantHead {
+				t.Errorf("head = %q, want %q", head, tc.wantHead)
+			}
+			if rest != tc.wantRest {
+				t.Errorf("rest = %q, want %q", rest, tc.wantRest)
+			}
+			assertNoMidWordCut(t, tc.name, head, tc.input)
+		})
+	}
+
+	t.Run("numbered list never leaves dangling marker without ellipsis", func(t *testing.T) {
+		input := "Review checklist: 1. Alpha 2. Beta 3. Gamma 4. Delta 5. Epsilon 6. Zeta 7. Eta rollout gate"
+		head, _ := splitDecisionText(input, 75)
+		if strings.HasSuffix(head, "7.") {
+			t.Fatalf("numbered list marker treated as sentence end: %q", head)
+		}
+		assertNoMidWordCut(t, "numbered list", head, input)
+	})
+
+	t.Run("appendDecisionDetail preserves paragraphs when capped", func(t *testing.T) {
+		p1 := "First verification paragraph: build 1.0.0.29 passed all checks on cluster-b."
+		p2 := strings.Repeat("Detailed verification metrics and checklist line. ", 60)
+		got := appendDecisionDetail(p1, p2)
+		if utf8.RuneCountInString(got) > decisionEvidenceMaxRunes {
+			t.Errorf("capped detail runes = %d, want <= %d", utf8.RuneCountInString(got), decisionEvidenceMaxRunes)
+		}
+		if !strings.HasPrefix(got, p1+"\n\n") {
+			t.Errorf("expected paragraph break preserved after first paragraph, got prefix %q", clip(got, 120))
+		}
+		assertNoMidWordCut(t, "capped detail", got, p1+"\n\n"+p2)
+	})
+}
+
+// TestNonDecisionConclusionCardsUnchanged ensures done and cannot conclusion cards keep their
+// Conclusion title prefix, Conclusion tag, and flat layout without collapsible regressions.
+func TestNonDecisionConclusionCardsUnchanged(t *testing.T) {
+	needsLarkLayer(t)
+	for _, tc := range []struct {
+		lang      i18n.Lang
+		outcome   string
+		wantTitle string
+		wantTag   string
+		wantColor string
+	}{
+		{i18n.ZhHans, outcomeDone, "结论：", "结论", "green"},
+		{i18n.ZhHans, outcomeCannot, "结论：", "结论", "red"},
+		{i18n.En, outcomeDone, "Conclusion: ", "Conclusion", "green"},
+		{i18n.En, outcomeCannot, "Conclusion: ", "Conclusion", "red"},
+		{i18n.Ja, outcomeDone, "結論：", "結論", "green"},
+		{i18n.Ja, outcomeCannot, "結論：", "結論", "red"},
+	} {
+		t.Run(string(tc.lang)+"/"+tc.outcome, func(t *testing.T) {
+			s, f, todo, _, _ := conclusionService(t, false)
+			f.mu.Lock()
+			f.hello.Locale = string(tc.lang)
+			f.mu.Unlock()
+			ask := acceptAsk{
+				Conclusion: true,
+				Outcome:    tc.outcome,
+				Reason:     "Verified end-to-end.",
+				Link:       "https://code.example.com/team/service-alpha/-/merge_requests/102",
+				AskedAt:    time.Now().UTC(),
+			}
+			js := s.conclusionCard(context.Background(), todo, ask).JSON()
+			var card renderedCard
+			if err := json.Unmarshal([]byte(js), &card); err != nil {
+				t.Fatal(err)
+			}
+			if card.Header == nil || card.Header.Template != tc.wantColor {
+				t.Fatalf("header = %+v, want color %q", card.Header, tc.wantColor)
+			}
+			if !strings.Contains(card.Header.Title.Content, tc.wantTitle) {
+				t.Errorf("title = %q, want %q", card.Header.Title.Content, tc.wantTitle)
+			}
+			if len(card.Header.TextTagList) != 1 || card.Header.TextTagList[0].Text.Content != tc.wantTag {
+				t.Errorf("tags = %+v, want %q", card.Header.TextTagList, tc.wantTag)
+			}
+			if strings.Contains(js, "collapsible_panel") {
+				t.Errorf("non-decision conclusion card should not add collapsible_panel:\n%s", js)
+			}
+		})
+	}
+}
+
+// TestDecisionCardEndedStateHidesButtonsKeepsCollapsible ensures answered decisions turn grey,
+// remove action buttons, keep their collapsed detail panel, and show the resolution note.
+func TestDecisionCardEndedStateHidesButtonsKeepsCollapsible(t *testing.T) {
+	needsLarkLayer(t)
+	s, _, todo, _, _ := conclusionService(t, false)
+	now := time.Now().UTC()
+	ask := acceptAsk{
+		Conclusion:     true,
+		Outcome:        outcomeDecide,
+		Headline:       "Enable Region-B daily schedule?",
+		Reason:         "Enable Region-B daily schedule?",
+		EvidenceDetail: "Stage-1 backfill passed: 1,516 rows verified.",
+		Recommend:      "Enable",
+		WhyOwner:       whyPriority,
+		Options: []DecisionOption{
+			{Label: "Enable", LeadsTo: "Starts daily run."},
+			{Label: "Hold", LeadsTo: "Keeps paused."},
+		},
+		CostOfWaiting: "Delays next run.",
+		Link:          "https://code.example.com/team/service-alpha/-/merge_requests/102",
+		AskedAt:       now.Add(-time.Minute),
+		AcceptedAt:    now,
+		Chosen:        "Enable",
+		OptionTaken:   true,
+	}
+	js := s.conclusionCard(context.Background(), todo, ask).JSON()
+	var card renderedCard
+	if err := json.Unmarshal([]byte(js), &card); err != nil {
+		t.Fatal(err)
+	}
+	if card.Header == nil || card.Header.Template != "grey" || card.Header.TextTagList[0].Color != "neutral" {
+		t.Fatalf("ended decision header = %+v, want grey header + neutral tag", card.Header)
+	}
+	if strings.Contains(js, `"tag":"button"`) || strings.Contains(js, `"tag":"overflow"`) {
+		t.Errorf("ended decision card should not render action buttons:\n%s", js)
+	}
+	if !strings.Contains(js, `"tag":"collapsible_panel"`) || !strings.Contains(js, `"expanded":false`) {
+		t.Errorf("ended decision card should retain collapsed detail panel:\n%s", js)
+	}
+}
+
+// TestDecisionTightOptionAndCostBudgets verifies 80-rune caps on leads_to and cost_of_waiting:
+// concise <=80-rune values pass through verbatim, while longer inputs split safely on word/sentence
+// boundaries without mid-word truncation and keep their full text in dedicated overflow fields
+// (OptionLeadsFull/CostOfWaitingFull) so even a near-2000-rune evidence_detail never truncates
+// localized option/cost details in the collapsible panel or Web/API views.
+func TestDecisionTightOptionAndCostBudgets(t *testing.T) {
+	needsLarkLayer(t)
+	s, f, todo, posts, _ := conclusionService(t, false)
+	f.mu.Lock()
+	f.hello.Locale = string(i18n.En)
+	f.mu.Unlock()
+	waitsForReview(t, s, f, todo.ID, "Ready for option budget check.")
+	const (
+		shortLeads = "Enables daily schedule on cluster-b."
+		longLeads  = "Enables daily automated schedule on cluster-b at 13:17, notifies reviewers on service-alpha, and queues follow-up verification."
+		longCost   = "Holding this decision delays tomorrow's 13:17 cluster-b scheduled rollout and pushes downstream verification back by 24 hours."
+	)
+	nearCapEvidence := strings.Repeat("Verification line for build 1.0.0.29 on cluster-b passed. ", 33) // ~1914 runes
+	before := len(posts())
+	reviewTask(t, s, todo.ID, map[string]any{
+		"verdict":         "needs_user",
+		"why_owner":       whyPriority,
+		"headline":        "Approve Region-B daily schedule?",
+		"evidence_detail": nearCapEvidence,
+		"recommend":       "Enable all",
+		"cost_of_waiting": longCost,
+		"options": []map[string]string{
+			{"label": "Minimal", "leads_to": shortLeads},
+			{"label": "Enable all", "leads_to": longLeads},
+		},
+	})
+	a := askOf(s, todo.ID)
+	if a == nil || len(a.Options) != 2 {
+		t.Fatalf("unexpected ask: %+v", a)
+	}
+	// Recommended option is reordered to index 0 along with its OptionLeadsFull entry.
+	if a.Options[0].Label != "Enable all" || a.Options[1].Label != "Minimal" {
+		t.Fatalf("options not reordered with recommend first: %+v", a.Options)
+	}
+	if a.Options[1].LeadsTo != shortLeads {
+		t.Errorf("short leads_to altered: got %q, want %q", a.Options[1].LeadsTo, shortLeads)
+	}
+	if n := utf8.RuneCountInString(a.Options[0].LeadsTo); n == 0 || n > decisionOptionLeadsToMaxRunes {
+		t.Errorf("long leads_to len=%d, want 1..%d (%q)", n, decisionOptionLeadsToMaxRunes, a.Options[0].LeadsTo)
+	}
+	if n := utf8.RuneCountInString(a.CostOfWaiting); n == 0 || n > decisionCostOfWaitingMaxRunes {
+		t.Errorf("long cost_of_waiting len=%d, want 1..%d (%q)", n, decisionCostOfWaitingMaxRunes, a.CostOfWaiting)
+	}
+	assertNoMidWordCut(t, "long leads_to", a.Options[0].LeadsTo, longLeads)
+	assertNoMidWordCut(t, "long cost_of_waiting", a.CostOfWaiting, longCost)
+	if fullOptionLeadsTo(a, 0) != longLeads {
+		t.Errorf("fullOptionLeadsTo(0) = %q, want %q", fullOptionLeadsTo(a, 0), longLeads)
+	}
+	if fullCostOfWaiting(a) != longCost {
+		t.Errorf("fullCostOfWaiting = %q, want %q", fullCostOfWaiting(a), longCost)
+	}
+	if strings.Contains(a.EvidenceDetail, "Enable all: ") || strings.Contains(a.EvidenceDetail, longCost) {
+		t.Errorf("EvidenceDetail should not be polluted with raw option/cost overflow:\n%s", a.EvidenceDetail)
+	}
+	after := posts()[before:]
+	if len(after) != 1 {
+		t.Fatalf("expected 1 card, got %d", len(after))
+	}
+	panelContent := extractCollapsibleContent(t, after[0])
+	for _, want := range []string{"**Options**", "1. Enable all: " + longLeads, "2. Minimal: " + shortLeads, "Cost of waiting: " + longCost} {
+		if !strings.Contains(panelContent, want) {
+			t.Errorf("collapsible_panel missing localized option/cost detail %q:\n%s", want, panelContent)
+		}
+	}
+	// Web/API clients also receive full untruncated leads_to and cost_of_waiting.
+	ask := listedAsk(t, s, todo.ID)
+	if ask == nil || ask["cost_of_waiting"] != longCost {
+		t.Fatalf("listed ask.cost_of_waiting = %v, want %q", ask["cost_of_waiting"], longCost)
+	}
+	if opts, _ := ask["options"].([]any); len(opts) != 2 || opts[0].(map[string]any)["leads_to"] != longLeads {
+		t.Fatalf("listed ask.options = %v, want option[0].leads_to = %q", ask["options"], longLeads)
+	}
+}
+
+func extractCollapsibleContent(t *testing.T, cardJSON string) string {
+	t.Helper()
+	var card renderedCard
+	if err := json.Unmarshal([]byte(cardJSON), &card); err != nil {
+		t.Fatalf("unmarshal card: %v", err)
+	}
+	var out strings.Builder
+	for _, el := range card.Body.Elements {
+		if el["tag"] != "collapsible_panel" {
+			continue
+		}
+		panelEls, _ := el["elements"].([]any)
+		for _, pe := range panelEls {
+			pm, _ := pe.(map[string]any)
+			if c, ok := pm["content"].(string); ok {
+				out.WriteString(c)
+				out.WriteByte('\n')
+			}
+		}
+	}
+	return out.String()
+}
+
+// TestDecisionM2InvestigationFindingsLongNextClosure verifies MAJOR-1: a 121-200 rune investigation
+// finding Next action can open a child needs_user decision and close needs_user_todo_id cleanly using
+// BOTH legacy reason and new headline fields.
+func TestDecisionM2InvestigationFindingsLongNextClosure(t *testing.T) {
+	longNext := "Approve enabling the Region-B automated nightly pipeline on cluster-b for service-alpha and confirm whether read-only audit access should also be provisioned now"
+	if n := utf8.RuneCountInString(longNext); n <= 120 || n > 200 {
+		t.Fatalf("test fixture length = %d, want 121..200", n)
+	}
+	for _, mode := range []string{"legacy_reason", "new_headline"} {
+		t.Run(mode, func(t *testing.T) {
+			s, todo := findingTask(t, nil)
+			finding := investigationFinding{
+				ID:      "region-b-schedule",
+				Summary: "Stage-1 backfill passed; nightly schedule and audit permissions await owner sign-off.",
+				Next:    longNext,
+				Source:  "service-alpha/rollout.md:42",
+			}
+			r := reportFindings(t, s, todo, []investigationFinding{finding})
+			child := createRequestAndPiece(t, s, "conv1", "Decide Region-B schedule", "", todo.ID, nil)
+			reviewArgs := map[string]any{
+				"verdict":         "needs_user",
+				"why_owner":       "irreversible",
+				"recommend":       "Enable nightly",
+				"options":         []DecisionOption{{Label: "Enable nightly", LeadsTo: "Activates daily run"}, {Label: "Keep paused", LeadsTo: "Holds rollout"}},
+				"cost_of_waiting": "Delays next cycle",
+			}
+			if mode == "legacy_reason" {
+				reviewArgs["reason"] = finding.Next
+			} else {
+				reviewArgs["headline"] = finding.Next
+				reviewArgs["evidence_detail"] = "Backfill verified 1,516 rows with zero duplicates."
+			}
+			if _, err := reviewErr(s, child.ID, reviewArgs); err != nil {
+				t.Fatalf("needs_user on unsupervised child piece failed: %v", err)
+			}
+			ask := askOf(s, child.ID)
+			if ask == nil {
+				t.Fatal("missing child ask")
+			}
+			if ask.Reason != longNext {
+				t.Errorf("ask.Reason = %q, want exact unclipped f.Next %q", ask.Reason, longNext)
+			}
+			if n := utf8.RuneCountInString(ask.Headline); n == 0 || n > decisionHeadlineMaxRunes {
+				t.Errorf("ask.Headline len = %d, want 1..%d (%q)", n, decisionHeadlineMaxRunes, ask.Headline)
+			}
+			disposition := findingDisposition{ID: finding.ID, NeedsUser: child.ID}
+			if _, err := confirmTestFindings(s, todo.ID, r.Version, disposition); err != nil {
+				t.Fatalf("confirmTestFindings failed while decision open: %v", err)
+			}
+			if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": reviewAccepted, "user_check": true}); err != nil {
+				t.Fatalf("accepting parent investigation with open 150-rune finding decision failed: %v", err)
+			}
+		})
+	}
+}
+
+// TestDecisionM2FullQuestionPreservesEvidenceAndNoDuplicate verifies MAJOR-2: decisionFullQuestion and
+// Web/API listed asks never drop explicit evidence_detail when reason > 120 runes and never duplicate
+// truncated headline prefixes.
+func TestDecisionM2FullQuestionPreservesEvidenceAndNoDuplicate(t *testing.T) {
+	t.Run("long reason plus explicit evidence_detail preserves both without duplication", func(t *testing.T) {
+		s, f, todo, _, _ := conclusionService(t, false)
+		waitsForReview(t, s, f, todo.ID, "Ready for review.")
+		longReason := "Stage-1 validation finished across all Region-B shards for service-alpha and we need your decision on whether to enable the automated nightly job starting tomorrow morning."
+		explicitDetail := "Verification metrics: build 1.0.0.29 read 1,516/1,516 rows with zero tmp_* leftovers."
+		longLeads := "Enables the automated 13:17 schedule on cluster-b, opens audit alerts for service-alpha, and archives stage-1 logs."
+		longCost := "Waiting past 13:17 skips tomorrow's Region-B release slot and pushes downstream smoke tests by 24 hours."
+		reviewTask(t, s, todo.ID, map[string]any{
+			"verdict":         "needs_user",
+			"why_owner":       whyPriority,
+			"reason":          longReason,
+			"evidence_detail": explicitDetail,
+			"recommend":       "Enable nightly",
+			"cost_of_waiting": longCost,
+			"options": []map[string]string{
+				{"label": "Enable nightly", "leads_to": longLeads},
+				{"label": "Pause", "leads_to": "Keeps cluster-b manual."},
+			},
+		})
+		a := askOf(s, todo.ID)
+		got := decisionFullQuestion(a)
+		if !strings.Contains(got, longReason) || !strings.Contains(got, explicitDetail) {
+			t.Fatalf("decisionFullQuestion dropped reason or evidence_detail:\n%s", got)
+		}
+		if strings.Count(got, longReason) != 1 {
+			t.Errorf("longReason duplicated in decisionFullQuestion:\n%s", got)
+		}
+		ask := listedAsk(t, s, todo.ID)
+		if ask == nil || ask["question"] != got {
+			t.Fatalf("listed ask.question = %v, want %q", ask["question"], got)
+		}
+		if ask["cost_of_waiting"] != longCost {
+			t.Errorf("listed ask.cost_of_waiting = %v, want %q", ask["cost_of_waiting"], longCost)
+		}
+		if opts, _ := ask["options"].([]any); len(opts) != 2 || opts[0].(map[string]any)["leads_to"] != longLeads {
+			t.Errorf("listed ask.options[0].leads_to = %v, want %q", ask["options"], longLeads)
+		}
+	})
+
+	t.Run("long single-sentence headline mid-sentence split has zero duplication", func(t *testing.T) {
+		s, f, todo, _, _ := conclusionService(t, false)
+		waitsForReview(t, s, f, todo.ID, "Ready for review.")
+		longHead := "Should we proceed with activating the Region-B automated nightly pipeline on cluster-b for service-alpha while keeping the read-only permission ticket queued until Monday"
+		extraDetail := "Audit checklist: zero schema drift across 1,516 rows."
+		reviewTask(t, s, todo.ID, map[string]any{
+			"verdict":         "needs_user",
+			"why_owner":       whyPriority,
+			"headline":        longHead,
+			"evidence_detail": extraDetail,
+			"recommend":       "Activate",
+			"cost_of_waiting": "Delays next run.",
+			"options": []map[string]string{
+				{"label": "Activate", "leads_to": "Starts nightly run."},
+				{"label": "Hold", "leads_to": "Stays paused."},
+			},
+		})
+		a := askOf(s, todo.ID)
+		got := decisionFullQuestion(a)
+		want := longHead + "\n\n" + extraDetail
+		if got != want {
+			t.Fatalf("decisionFullQuestion =\n%q\nwant:\n%q", got, want)
+		}
+	})
+
+	t.Run("truncated headline with equal reason replaces prefix from full first paragraph", func(t *testing.T) {
+		fullSentence := "Should we proceed with activating the Region-B automated nightly pipeline on cluster-b for service-alpha?"
+		head, overflow := splitDecisionText(fullSentence, 60)
+		a := &acceptAsk{
+			Headline:       head,
+			Reason:         head,
+			EvidenceDetail: overflow + "\n\nExtra metrics: 100% green.",
+		}
+		got := decisionFullQuestion(a)
+		want := fullSentence + "\n\nExtra metrics: 100% green."
+		if got != want {
+			t.Fatalf("decisionFullQuestion =\n%q\nwant:\n%q", got, want)
+		}
+	})
+
+	t.Run("distinct headline, distinct reason, and evidence_detail all preserved without duplication", func(t *testing.T) {
+		s, f, todo, _, _ := conclusionService(t, false)
+		waitsForReview(t, s, f, todo.ID, "Ready for review.")
+		const (
+			headline = "Should we enable Region-B daily run?"
+			reason   = "Backfill verified 1,516/1,516 rows with zero duplicates on cluster-b."
+			detail   = "Audit checklist: build 1.0.0.29 left zero tmp_* tables."
+		)
+		reviewTask(t, s, todo.ID, map[string]any{
+			"verdict":         "needs_user",
+			"why_owner":       whyPriority,
+			"headline":        headline,
+			"reason":          reason,
+			"evidence_detail": detail,
+			"recommend":       "Enable",
+			"cost_of_waiting": "Delays next run.",
+			"options": []map[string]string{
+				{"label": "Enable", "leads_to": "Starts daily run."},
+				{"label": "Hold", "leads_to": "Stays paused."},
+			},
+		})
+		a := askOf(s, todo.ID)
+		want := headline + "\n\n" + reason + "\n\n" + detail
+		if got := decisionFullQuestion(a); got != want {
+			t.Fatalf("decisionFullQuestion =\n%q\nwant:\n%q", got, want)
+		}
+		ask := listedAsk(t, s, todo.ID)
+		if ask == nil || ask["question"] != want {
+			t.Fatalf("listed ask.question =\n%v\nwant:\n%q", ask["question"], want)
+		}
+	})
+}
+
+// TestDecisionM2PriorDecisionReplyLongSingleSentence verifies MAJOR-3: a >120-rune single-sentence
+// question already answered by the owner in Agent chat is still detected by priorDecisionReply
+// without false misses from synthetic truncation ellipsis.
+func TestDecisionM2PriorDecisionReplyLongSingleSentence(t *testing.T) {
+	longQuestion := "Should we enable the automated Region-B daily schedule on cluster-b for service-alpha right after the maintenance window closes at 13:17 tomorrow afternoon"
+	if utf8.RuneCountInString(longQuestion) <= 120 {
+		t.Fatalf("expected >120 runes, got %d", utf8.RuneCountInString(longQuestion))
+	}
+	for _, field := range []string{"headline", "reason"} {
+		t.Run(field, func(t *testing.T) {
+			s, f, todo := newSupervisedService(t)
+			waitsForReview(t, s, f, todo.ID, "Waiting on owner reply.")
+			askedAt := time.Now().Add(time.Second).UTC()
+			repliedAt := askedAt.Add(time.Second)
+			f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+				return map[string]any{
+					"items": []proto.Item{
+						{ID: "i1", Role: "assistant", Kind: proto.KindText, Text: longQuestion, TS: askedAt},
+						{ID: "i2", Role: "user", Kind: proto.KindText, Text: "Yes, enable it right after maintenance.", TS: repliedAt},
+					},
+				}, nil
+			})
+			args := map[string]any{
+				"verdict":         "needs_user",
+				"why_owner":       whyPriority,
+				field:             longQuestion,
+				"recommend":       "Enable",
+				"cost_of_waiting": "Delays schedule.",
+				"options": []map[string]string{
+					{"label": "Enable", "leads_to": "Starts daily run."},
+					{"label": "Hold", "leads_to": "Stays manual."},
+				},
+			}
+			res, err := reviewErr(s, todo.ID, args)
+			if err != nil {
+				t.Fatalf("reviewErr failed: %v", err)
+			}
+			if !strings.Contains(res, "already replied in the Agent conversation") {
+				t.Fatalf("priorDecisionReply missed >120-rune %s question; got: %q", field, res)
+			}
+		})
+	}
+}
+
+// TestDecisionM2CollapsibleMarkdownIntegrity verifies MAJOR-5: truncated multiline code fences at the
+// 2000-rune boundary and raw unclosed fences/bold markers in evidence_detail never break or swallow
+// Options, Source & context, or clickable Evidence links inside the Feishu Collapsible panel.
+func TestDecisionM2CollapsibleMarkdownIntegrity(t *testing.T) {
+	needsLarkLayer(t)
+
+	t.Run("2100-rune evidence_detail with json fence at boundary stays multiline and closed", func(t *testing.T) {
+		s, f, todo, _, _ := conclusionService(t, false)
+		f.mu.Lock()
+		f.hello.Locale = string(i18n.En)
+		f.mu.Unlock()
+		preamble := strings.Repeat("Check summary line for service-alpha build 1.0.0.29 on cluster-b.\n", 28) // ~1876 runes
+		jsonBlock := "```json\n{\n  \"cluster\": \"cluster-b\",\n  \"rows_verified\": 1516,\n  \"duplicates\": 0,\n  \"residual_tables\": [],\n  \"next_slot\": \"13:17\",\n  \"notes\": \"" + strings.Repeat("ok ", 80) + "\"\n}\n```"
+		rawDetail := preamble + "\n" + jsonBlock
+		if utf8.RuneCountInString(rawDetail) <= decisionEvidenceMaxRunes {
+			t.Fatalf("fixture len = %d, want > %d", utf8.RuneCountInString(rawDetail), decisionEvidenceMaxRunes)
+		}
+		clipped := appendDecisionDetail(rawDetail)
+		if n := utf8.RuneCountInString(clipped); n > decisionEvidenceMaxRunes {
+			t.Errorf("clipped len = %d, want <= %d", n, decisionEvidenceMaxRunes)
+		}
+		if !strings.Contains(clipped, "```json\n{") {
+			t.Errorf("multiline json fence was flattened:\n%s", clipped[max(0, len(clipped)-300):])
+		}
+		if !strings.HasSuffix(clipped, "\n```") {
+			t.Errorf("truncated code fence was not closed:\n%s", clipped[max(0, len(clipped)-200):])
+		}
+
+		ask := acceptAsk{
+			Conclusion:     true,
+			Outcome:        outcomeDecide,
+			Headline:       "Enable Region-B nightly pipeline?",
+			Reason:         "Enable Region-B nightly pipeline?",
+			EvidenceDetail: clipped,
+			Recommend:      "Enable",
+			WhyOwner:       whyPriority,
+			Options: []DecisionOption{
+				{Label: "Enable", LeadsTo: "Starts daily run on cluster-b…"},
+				{Label: "Hold", LeadsTo: "Keeps manual mode."},
+				{Label: "Dry run", LeadsTo: "Runs shadow checks only."},
+			},
+			OptionLeadsFull: []string{"Starts daily automated run on cluster-b at 13:17 and notifies service-alpha reviewers.", "", ""},
+			CostOfWaiting:   "Delays tomorrow's rollout slot.",
+			Link:            "https://code.example.com/team/service-alpha/-/merge_requests/102",
+			From:            &askFrom{Title: "Region-B rollout", Message: "Verify backfill and confirm nightly schedule.", At: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
+			AskedAt:         time.Now().UTC(),
+		}
+		js := s.conclusionCard(context.Background(), todo, ask).JSON()
+		panel := extractCollapsibleContent(t, js)
+		optIdx := strings.Index(panel, "**Options**")
+		ctxIdx := strings.Index(panel, "**Source & context**")
+		linkIdx := strings.Index(panel, "](https://code.example.com/team/service-alpha/-/merge_requests/102)")
+		if optIdx < 0 || ctxIdx < 0 || linkIdx < 0 {
+			t.Fatalf("collapsible panel missing trailing sections (opt=%d ctx=%d link=%d):\n%s", optIdx, ctxIdx, linkIdx, panel)
+		}
+		if countMarkdownFences(panel[:optIdx])%2 != 0 {
+			t.Errorf("unclosed code fence before **Options** in collapsible panel:\n%s", panel)
+		}
+	})
+
+	t.Run("raw unclosed fence and bold markers in short evidence_detail are closed before Options", func(t *testing.T) {
+		s, f, todo, _, _ := conclusionService(t, false)
+		f.mu.Lock()
+		f.hello.Locale = string(i18n.En)
+		f.mu.Unlock()
+		ask := acceptAsk{
+			Conclusion:     true,
+			Outcome:        outcomeDecide,
+			Headline:       "Approve config rollout?",
+			Reason:         "Approve config rollout?",
+			EvidenceDetail: "Summary with **unclosed bold\n\n```yaml\nmode: canary\nreplicas: 3",
+			Recommend:      "Approve",
+			WhyOwner:       whyPriority,
+			Options: []DecisionOption{
+				{Label: "Approve", LeadsTo: "Applies config to cluster-b…"},
+				{Label: "Hold", LeadsTo: "Leaves config untouched."},
+				{Label: "Staging only", LeadsTo: "Applies config to staging only."},
+			},
+			OptionLeadsFull: []string{"Applies canary config to cluster-b and rolls out across all three service-alpha replicas.", "", ""},
+			CostOfWaiting:   "Blocks release window.",
+			Link:            "https://code.example.com/team/service-alpha/-/merge_requests/108",
+			From:            &askFrom{Title: "Config rollout", Message: "Apply canary config.", At: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)},
+			AskedAt:         time.Now().UTC(),
+		}
+		js := s.conclusionCard(context.Background(), todo, ask).JSON()
+		panel := extractCollapsibleContent(t, js)
+		optIdx := strings.Index(panel, "**Options**")
+		if optIdx < 0 {
+			t.Fatalf("missing **Options** section:\n%s", panel)
+		}
+		beforeOpts := panel[:optIdx]
+		if !strings.Contains(beforeOpts, "**unclosed bold**") {
+			t.Errorf("unclosed bold was not closed before fence/Options:\n%s", beforeOpts)
+		}
+		if countMarkdownFences(beforeOpts)%2 != 0 {
+			t.Errorf("unclosed code fence leaked into Options/Context/Link:\n%s", panel)
+		}
+		if !strings.Contains(panel[optIdx:], "**Source & context**") || !strings.Contains(panel[optIdx:], "](https://code.example.com/team/service-alpha/-/merge_requests/108)") {
+			t.Errorf("trailing context/link missing after Options:\n%s", panel[optIdx:])
+		}
+	})
+
+	t.Run("clipMultilineWordSafe strictly enforces maxRunes when raw clip stops short before closing fence", func(t *testing.T) {
+		// Construct a fenced block where clipMultilineRaw stops a couple runes short of maxRunes
+		// (because the next line/token does not fit) and closeOpenMarkdown adds "\n```" (+4 runes).
+		input := "Intro summary.\n```json\n{\"cluster\": \"cluster-b\"}\n{\"rows\": 1516}\n{\"status\": \"verified_green\"}\n```"
+		for maxRunes := 35; maxRunes <= 75; maxRunes++ {
+			got := clipMultilineWordSafe(input, maxRunes)
+			if n := utf8.RuneCountInString(got); n > maxRunes {
+				t.Fatalf("maxRunes=%d: clipMultilineWordSafe returned %d runes (> %d):\n%q", maxRunes, n, maxRunes, got)
+			}
+			if countMarkdownFences(got)%2 != 0 {
+				t.Fatalf("maxRunes=%d: unclosed fence after clipMultilineWordSafe:\n%q", maxRunes, got)
+			}
+		}
+	})
+}
+
+func countMarkdownFences(s string) int {
+	n := 0
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			n++
+		}
+	}
+	return n
+}
+
+// TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible verifies MINOR-4: on a dense
+// 3-option decision card where pre-button budget has no room for the auto-take deadline Meta,
+// the auto-execution countdown renders visibly right below the buttons (never hidden in Collapsible),
+// while pre-button visible text stays <= 200 runes.
+func TestDecisionM2ThreeOptionAutoTakeDeadlineVisibleOutsideCollapsible(t *testing.T) {
+	needsLarkLayer(t)
+	s, f, todo, _, _ := conclusionService(t, false)
+	f.mu.Lock()
+	f.hello.Locale = string(i18n.En)
+	f.mu.Unlock()
+	deadline := time.Now().Add(4 * time.Hour).UTC()
+	ask := acceptAsk{
+		Conclusion: true,
+		Outcome:    outcomeDecide,
+		Headline:   "Approve enabling Region-B automated nightly schedule on cluster-b for service-alpha now?",
+		Reason:     "Approve enabling Region-B automated nightly schedule on cluster-b for service-alpha now?",
+		Recommend:  "Enable nightly",
+		WhyOwner:   whyPriority,
+		Deadline:   deadline,
+		Reversible: true,
+		Options: []DecisionOption{
+			{Label: "Enable nightly", LeadsTo: "Activates 13:17 daily run on cluster-b."},
+			{Label: "Staging first", LeadsTo: "Runs 24h shadow check before production."},
+			{Label: "Keep paused", LeadsTo: "Leaves schedule disabled until review."},
+		},
+		CostOfWaiting: "Delays tomorrow's 13:17 slot.",
+		AskedAt:       time.Now().UTC(),
+	}
+	js := s.conclusionCard(context.Background(), todo, ask).JSON()
+	var card renderedCard
+	if err := json.Unmarshal([]byte(js), &card); err != nil {
+		t.Fatal(err)
+	}
+	wantDeadline := ask.deadlineText(i18n.En, s.location(context.Background()), time.Now(), todo.Agents)
+	if wantDeadline == "" {
+		t.Fatal("expected non-empty auto-take deadline text")
+	}
+
+	btnIdx := -1
+	visibleRunes := 0
+	deadlineVisibleOutsidePanel := false
+	for i, el := range card.Body.Elements {
+		tag, _ := el["tag"].(string)
+		switch tag {
+		case "markdown":
+			if btnIdx < 0 {
+				content, _ := el["content"].(string)
+				visibleRunes += visibleCardMarkdownRunes(content)
+				if strings.Contains(content, wantDeadline) {
+					deadlineVisibleOutsidePanel = true
+				}
+			}
+		case "div":
+			txt, _ := el["text"].(map[string]any)
+			content, _ := txt["content"].(string)
+			if btnIdx < 0 {
+				visibleRunes += utf8.RuneCountInString(content)
+			}
+			if strings.Contains(content, wantDeadline) {
+				deadlineVisibleOutsidePanel = true
+			}
+		case "column_set":
+			if btnIdx < 0 {
+				btnIdx = i
+			}
+		}
+	}
+	if btnIdx < 0 {
+		t.Fatalf("missing action buttons row:\n%s", js)
+	}
+	if visibleRunes > decisionCardFirstScreenMaxRunes {
+		t.Errorf("visible runes before buttons = %d, want <= %d", visibleRunes, decisionCardFirstScreenMaxRunes)
+	}
+	if !deadlineVisibleOutsidePanel {
+		t.Errorf("auto-take deadline %q was hidden instead of shown outside collapsible_panel:\n%s", wantDeadline, js)
+	}
+	if panel := extractCollapsibleContent(t, js); strings.Contains(panel, wantDeadline) {
+		t.Errorf("auto-take deadline should stay outside collapsible_panel, not hidden inside:\n%s", panel)
+	}
+}
+
+// TestDecisionM2ConsumerConsistency verifies MINOR-5 across all 5 consumer sites:
+// restated (legacy >120-rune prev.Reason), signalDecision (full question/options/cost),
+// outside_decisions fingerprint past 80 runes, 0-option clipped Recommend preservation, and
+// askConclusion keeping Headline+EvidenceDetail separate from Note.
+func TestDecisionM2ConsumerConsistency(t *testing.T) {
+	t.Run("restated catches legacy persisted >120-rune Reason", func(t *testing.T) {
+		longQ := "Should we enable the automated Region-B daily schedule on cluster-b for service-alpha and keep the read-only permission ticket open until Monday?"
+		todo := Todo{
+			ID: "todo_restated",
+			Supervision: &Supervision{
+				Reviews: []TaskReview{{
+					Verdict:       reviewNeedsUser,
+					WhyOwner:      whyPriority,
+					Reason:        longQ, // pre-M2 persisted record without Headline
+					OwnerResponse: respondDecideYourself,
+				}},
+			},
+		}
+		d, err := readDecisionSpec(decisionSpec{
+			WhyOwner:      whyPriority,
+			Headline:      longQ,
+			Recommend:     "Enable",
+			CostOfWaiting: "Delays next run.",
+			Options:       []DecisionOption{{Label: "Enable", LeadsTo: "Starts run."}, {Label: "Hold", LeadsTo: "Stays paused."}},
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := restated(todo, reviewNeedsUser, d); err == nil {
+			t.Fatal("restated failed to reject repeated >120-rune decision against legacy prev.Reason")
+		}
+	})
+
+	t.Run("signalDecision carries full question, option leads_to, and cost_of_waiting", func(t *testing.T) {
+		s, _, _, _, _ := conclusionService(t, false)
+		ask := &acceptAsk{
+			Headline:          "Enable Region-B nightly?",
+			Reason:            "Enable Region-B nightly?",
+			EvidenceDetail:    "Backfill verified 1,516 rows with zero duplicates.",
+			Recommend:         "Enable",
+			WhyOwner:          whyPriority,
+			Options:           []DecisionOption{{Label: "Enable", LeadsTo: "Starts daily run…"}},
+			OptionLeadsFull:   []string{"Starts daily automated schedule on cluster-b and notifies service-alpha reviewers."},
+			CostOfWaiting:     "Delays tomorrow's slot…",
+			CostOfWaitingFull: "Delays tomorrow's 13:17 cluster-b rollout slot and pushes verification by 24h.",
+		}
+		sig := s.signalDecision(context.Background(), ask)
+		if !strings.Contains(sig.Question, ask.Headline) || !strings.Contains(sig.Question, ask.EvidenceDetail) {
+			t.Errorf("signalDecision.Question = %q, want headline + evidence_detail", sig.Question)
+		}
+		if sig.Cost != ask.CostOfWaitingFull {
+			t.Errorf("signalDecision.Cost = %q, want %q", sig.Cost, ask.CostOfWaitingFull)
+		}
+		if len(sig.Options) != 1 || sig.Options[0].LeadsTo != ask.OptionLeadsFull[0] {
+			t.Errorf("signalDecision.Options = %+v, want full LeadsTo", sig.Options)
+		}
+	})
+
+	t.Run("outside_decisions fingerprint distinguishes tails past 80 runes", func(t *testing.T) {
+		e := newTodoEnv(t, nil)
+		prefix := "Enables the automated Region-B daily schedule on cluster-b at 13:17 for team "
+		in1 := outsideFixture()
+		in1.Ref = "m2-tail-conflict"
+		in1.Options[0].LeadsTo = prefix + "alpha with canary rollback enabled."
+		in1.CostOfWaiting = "Holding delays tomorrow's 13:17 cluster-b rollout slot and blocks smoke suite A."
+		_ = raiseOutside(t, e, "nightly", in1)
+
+		in2 := in1
+		in2.Options = append([]assistantwire.OutsideDecisionOption(nil), in1.Options...)
+		in2.Options[0].LeadsTo = prefix + "beta with full production cutover."
+		code, out := outsideCall(t, e, "nightly", "POST", "/api/v1/decisions", in2)
+		if code != http.StatusConflict || out.Code != "decision_ref_conflict" {
+			t.Fatalf("expected 409 decision_ref_conflict for different leads_to tail past 80 runes, got %d %+v", code, out)
+		}
+	})
+
+	t.Run("0-option clipped recommendText is preserved in collapsible panel", func(t *testing.T) {
+		needsLarkLayer(t)
+		s, f, todo, _, _ := conclusionService(t, false)
+		f.mu.Lock()
+		f.hello.Locale = string(i18n.En)
+		f.mu.Unlock()
+		longRec := "Enable the staged Region-B rollout on cluster-b first and hold read-only audit provisioning until Monday morning review"
+		ask := acceptAsk{
+			Conclusion: true,
+			Outcome:    outcomeDecide,
+			Headline:   "Should we start the Region-B rollout now with the staged verification guardrails enabled across service-alpha?",
+			Reason:     "Should we start the Region-B rollout now with the staged verification guardrails enabled across service-alpha?",
+			Recommend:  longRec,
+			WhyOwner:   whyPriority,
+			AskedAt:    time.Now().UTC(),
+		}
+		js := s.conclusionCard(context.Background(), todo, ask).JSON()
+		panel := extractCollapsibleContent(t, js)
+		if !strings.Contains(panel, longRec) {
+			t.Errorf("clipped 0-option recommendText was lost instead of preserved in collapsible panel:\n%s", panel)
+		}
+	})
+
+	t.Run("askConclusion with Headline and Note does not pollute Reason or drop EvidenceDetail", func(t *testing.T) {
+		s, _, todo, _, _ := conclusionService(t, false)
+		s.askConclusion(context.Background(), todo, conclusionInput{
+			Outcome:        outcomeDecide,
+			Headline:       "Approve Region-B daily schedule?",
+			EvidenceDetail: "Backfill passed: 1,516/1,516 rows verified.",
+			Note:           "Internal supervisor review memo that must not replace Headline",
+			Recommend:      "Enable",
+			Decision: reviewDecision{
+				WhyOwner:      whyPriority,
+				Recommend:     "Enable",
+				CostOfWaiting: "Delays next run.",
+				Options:       []DecisionOption{{Label: "Enable", LeadsTo: "Starts daily run."}, {Label: "Hold", LeadsTo: "Stays paused."}},
+			},
+		})
+		a := askOf(s, todo.ID)
+		if a == nil {
+			t.Fatal("missing ask")
+		}
+		if a.Reason != "Approve Region-B daily schedule?" {
+			t.Errorf("ask.Reason = %q, expected Headline (not Note)", a.Reason)
+		}
+		full := decisionFullQuestion(a)
+		if !strings.Contains(full, "Approve Region-B daily schedule?") || !strings.Contains(full, "1,516/1,516 rows verified.") {
+			t.Errorf("decisionFullQuestion lost Headline or EvidenceDetail: %q", full)
+		}
+	})
+}
+
+func dbWorkBlocked(machine, session, did string) db.SessionWork {
+	return db.SessionWork{
+		MachineID: machine,
+		SessionID: session,
+		Work: proto.WorkState{
+			Line:     "Waiting on owner decision",
+			Closeout: &proto.Closeout{Status: proto.CloseoutBlocked, Did: []string{did}},
+		},
+	}
+}

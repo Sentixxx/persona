@@ -266,8 +266,11 @@ func (s *Service) keepPriorDecisionReply(ctx context.Context, t Todo, decision r
 		return "", errAcceptStore
 	}
 	prev := b.asks[id]
-	a := acceptAsk{Conclusion: true, Outcome: outcomeDecide, Reason: decision.Reason, WhyOwner: decision.WhyOwner,
-		Options: decision.Options, Recommend: decision.Recommend, AskedAt: asked, AcceptedAt: asked, NoCard: true,
+	a := acceptAsk{Conclusion: true, Outcome: outcomeDecide, Headline: decision.Headline, Reason: decision.Reason,
+		EvidenceDetail: decision.EvidenceDetail, WhyOwner: decision.WhyOwner,
+		Options: decision.Options, OptionLeadsFull: decision.OptionLeadsFull,
+		CostOfWaiting: decision.CostOfWaiting, CostOfWaitingFull: decision.CostOfWaitingFull,
+		Recommend: decision.Recommend, AskedAt: asked, AcceptedAt: asked, NoCard: true,
 		AgentReply: reply}
 	if prev != nil {
 		a.Earlier = lastOf(append(append([]string(nil), prev.Earlier...), prev.Messages...), acceptEarlierMost)

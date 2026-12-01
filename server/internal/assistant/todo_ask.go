@@ -168,9 +168,9 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 					}
 				}
 			}
-			a.Question, a.Responses, a.Response = w.ask.Reason, ownerResponses, w.ask.Response
+			a.Question, a.Responses, a.Response = decisionFullQuestion(&w.ask), ownerResponses, w.ask.Response
 			a.ForBriefing = w.ask.ForBriefing
-			a.WhyOwner, a.Options, a.CostOfWaiting = w.ask.WhyOwner, w.ask.Options, w.ask.CostOfWaiting
+			a.WhyOwner, a.Options, a.CostOfWaiting = w.ask.WhyOwner, fullDecisionOptions(&w.ask), fullCostOfWaiting(&w.ask)
 			a.From, a.Stands, a.Background = w.ask.From, w.ask.Stands, backgroundText(l, loc, &w.ask)
 			if suggestion := s.askSuggestion(ctx, w.todo, &w.ask, l); suggestion != nil {
 				a.Suggestion = decisionAskSuggestion(*suggestion)
@@ -259,7 +259,7 @@ func (s *Service) pushDecisionAbout(ctx context.Context, id string, overdueRound
 	}
 	l := s.lang(ctx)
 	n := Notification{ID: "ntf_" + randomHex(8), Kind: assistantwire.NotifyDecide, Subtitle: "Persona", DeviceID: here, SessionID: sessionID,
-		Title: i18n.T(l, "assistant-reports.verdict_title", i18n.Args{"task": clip(oneLine(t.Title), 30)}),
+		Title: i18n.T(l, "assistant-reports.decision_title", i18n.Args{"task": clipWordSafe(oneLine(t.Title), 30)}),
 		Body:  clip(oneLine(verdictText(l, &a, nil)), decisionSummaryMaxRunes) + "\n" + recommendText(l, &a),
 		// The level goes by why it is the owner's (decisionPushLevel): one that cannot wait interrupts even with the
 		// hub's push tiering on, every time it is pushed (its reminders too); the hub keys it by to-do and round.

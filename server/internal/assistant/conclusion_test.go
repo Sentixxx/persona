@@ -270,8 +270,8 @@ func TestReworkOverAsksTheOwnerHowToGoOn(t *testing.T) {
 	if !strings.Contains(res, "sent back 2 times") || !strings.Contains(res, "went to them in Lark") {
 		t.Fatalf("answer: %s", res)
 	}
-	cards := cardsWith(posts(), "结论：")
-	if len(cards) != 1 || !strings.Contains(cards[0], "🤔 要你拍板：返工了 2 轮还没做完，接下来怎么办") || strings.Contains(cards[0], "深色截图补上") {
+	cards := cardsWith(posts(), "拍板：")
+	if len(cards) != 1 || !strings.Contains(cards[0], "🤔 要你拍板：返工了 2 轮还没做完，接下来怎么办") || !strings.Contains(cards[0], `"content":"待拍板"`) || strings.Contains(cards[0], "深色截图补上") {
 		t.Fatalf("cards %q", cards)
 	}
 	// The recommended option is listed first whatever order the review gave them in.
@@ -291,11 +291,11 @@ func TestDecisionCarriesTheRecommendationAndOKTakesIt(t *testing.T) {
 	if !strings.Contains(res, `"OK" takes the recommendation`) {
 		t.Fatalf("answer: %s", res)
 	}
-	cards := cardsWith(posts(), "结论：")
+	cards := cardsWith(posts(), "拍板：")
 	if len(cards) != 1 {
-		t.Fatalf("%d conclusion cards", len(cards))
+		t.Fatalf("%d decision cards", len(cards))
 	}
-	for _, want := range []string{"🤔 要你拍板：先灰度还是直接全量", "推荐：先灰度 10%", "按推荐来", "回「OK」就按推荐来"} {
+	for _, want := range []string{"待拍板", "🤔 要你拍板：先灰度还是直接全量", "推荐：先灰度 10%", "按推荐来", "回「OK」就按推荐来"} {
 		if !strings.Contains(cards[0], want) {
 			t.Errorf("card lacks %q:\n%s", want, cards[0])
 		}
@@ -849,8 +849,9 @@ func TestConclusionVerificationCopyFollowsDeliveryState(t *testing.T) {
 	}
 }
 
-// askConclusion preserves a needs_user decision's full multi-paragraph Reason up to decisionReasonMaxRunes (2000),
-// preserves longer leads_to/cost_of_waiting up to 400 runes, and keeps single-line summaries compact.
+// askConclusion preserves a legacy needs_user decision's full multi-paragraph Reason up to decisionReasonMaxRunes (2000)
+// for API clients, splits out a concise <=120-rune Headline plus collapsible EvidenceDetail, tightens leads_to and
+// cost_of_waiting to <=80 runes (routing overflow into EvidenceDetail without loss), and keeps summaries compact.
 func TestAskConclusionPreservesLongDecisionTextAndCompactSummary(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "MR is ready and waiting on reviewer assignment.")
@@ -858,8 +859,8 @@ func TestAskConclusionPreservesLongDecisionTextAndCompactSummary(t *testing.T) {
 	para2 := "Question: " + strings.Repeat("b", 180)
 	rawReason := "  " + para1 + "\r\n\r\n\r\n  " + para2 + "  \n"
 	wantReason := para1 + "\n\n" + para2
-	longLeads := strings.Repeat("c", 320)
-	longCost := strings.Repeat("d", 320)
+	longLeads := "Assigns service-alpha reviewers now and enables automated checks across every release branch immediately without waiting."
+	longCost := "Leaving the release train paused delays downstream verification and extends the freeze window across two cycles."
 	reviewTask(t, s, todo.ID, map[string]any{
 		"verdict":         "needs_user",
 		"reason":          rawReason,
@@ -874,18 +875,35 @@ func TestAskConclusionPreservesLongDecisionTextAndCompactSummary(t *testing.T) {
 	if a == nil || a.Reason != wantReason {
 		t.Fatalf("decision reason = %q (len=%d), want %q (len=%d)", a.Reason, utf8.RuneCountInString(a.Reason), wantReason, utf8.RuneCountInString(wantReason))
 	}
-	if a.CostOfWaiting != longCost {
-		t.Fatalf("cost_of_waiting len=%d, want %d", utf8.RuneCountInString(a.CostOfWaiting), utf8.RuneCountInString(longCost))
+	if n := utf8.RuneCountInString(a.Headline); n == 0 || n > decisionHeadlineMaxRunes {
+		t.Fatalf("headline len=%d, want 1..%d (%q)", n, decisionHeadlineMaxRunes, a.Headline)
 	}
-	if len(a.Options) < 1 || a.Options[0].LeadsTo != longLeads {
-		t.Fatalf("option[0].LeadsTo len=%d, want %d", utf8.RuneCountInString(a.Options[0].LeadsTo), utf8.RuneCountInString(longLeads))
+	if n := utf8.RuneCountInString(a.CostOfWaiting); n == 0 || n > decisionCostOfWaitingMaxRunes {
+		t.Fatalf("cost_of_waiting len=%d, want 1..%d (%q)", n, decisionCostOfWaitingMaxRunes, a.CostOfWaiting)
+	}
+	if len(a.Options) < 1 || utf8.RuneCountInString(a.Options[0].LeadsTo) > decisionOptionLeadsToMaxRunes {
+		t.Fatalf("option[0].LeadsTo len=%d, want <= %d (%q)", utf8.RuneCountInString(a.Options[0].LeadsTo), decisionOptionLeadsToMaxRunes, a.Options[0].LeadsTo)
+	}
+	// Overflow from long reason stays in EvidenceDetail, while long leads_to and cost_of_waiting keep their full
+	// untruncated text in OptionLeadsFull/CostOfWaitingFull for the collapsible panel and Web/API clients.
+	if !strings.Contains(a.EvidenceDetail, para2) {
+		t.Errorf("EvidenceDetail missing reason overflow %q:\n%s", para2, a.EvidenceDetail)
+	}
+	if fullOptionLeadsTo(a, 0) != longLeads {
+		t.Errorf("fullOptionLeadsTo(0) = %q, want %q", fullOptionLeadsTo(a, 0), longLeads)
+	}
+	if fullCostOfWaiting(a) != longCost {
+		t.Errorf("fullCostOfWaiting = %q, want %q", fullCostOfWaiting(a), longCost)
 	}
 	ask := listedAsk(t, s, todo.ID)
 	if ask == nil || ask["question"] != wantReason {
 		t.Fatalf("listed ask.question = %v, want multi-paragraph full reason", ask["question"])
 	}
 	if ask["cost_of_waiting"] != longCost {
-		t.Fatalf("listed ask.cost_of_waiting = %v, want 320-rune cost", ask["cost_of_waiting"])
+		t.Fatalf("listed ask.cost_of_waiting = %v, want full %q", ask["cost_of_waiting"], longCost)
+	}
+	if opts, _ := ask["options"].([]any); len(opts) < 1 || opts[0].(map[string]any)["leads_to"] != longLeads {
+		t.Fatalf("listed ask.options[0].leads_to = %v, want full %q", ask["options"], longLeads)
 	}
 	// Single-line summary / push fallback stays compact and free of newlines.
 	summary := askSummary(i18n.En, a)

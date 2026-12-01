@@ -55,10 +55,12 @@ type acceptAsk struct {
 	// card says the verdict, one sentence of why and one link instead of the three lines. Outcome is the verdict
 	// (outcomeDone, outcomeCannot, outcomeDecide; "" reads as done: a deployed task's ask says that on top of its three
 	// lines), Reason the sentence, Recommend the option a decision recommends, which "OK" takes.
-	Conclusion bool   `json:"conclusion,omitempty"`
-	Outcome    string `json:"outcome,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Recommend  string `json:"recommend,omitempty"`
+	Conclusion     bool   `json:"conclusion,omitempty"`
+	Outcome        string `json:"outcome,omitempty"`
+	Headline       string `json:"headline,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	EvidenceDetail string `json:"evidence_detail,omitempty"`
+	Recommend      string `json:"recommend,omitempty"`
 	// ResumeTerminal identifies the Agent whose resume was refused before this decision was raised.
 	ResumeTerminal *SessionRef `json:"resume_terminal,omitempty"`
 	// Deadline: a decision's deadline (#3127, decision_deadline.go); zero: none. Past it unanswered, a Reversible one
@@ -78,14 +80,16 @@ type acceptAsk struct {
 	// where the task came from and where it stood when the decision was asked. RecheckAt: when it went back to its
 	// supervisor for having waited long; RaisedAt: when one never taken by default was last raised to the owner again;
 	// Response: the fixed answer the owner gave instead of an option (ownerResponses).
-	WhyOwner      string           `json:"why_owner,omitempty"`
-	Options       []DecisionOption `json:"options,omitempty"`
-	CostOfWaiting string           `json:"cost_of_waiting,omitempty"`
-	From          *askFrom         `json:"from,omitempty"`
-	Stands        string           `json:"stands,omitempty"`
-	RecheckAt     time.Time        `json:"recheck_at,omitzero"`
-	RaisedAt      time.Time        `json:"raised_at,omitzero"`
-	Response      string           `json:"response,omitempty"`
+	WhyOwner          string           `json:"why_owner,omitempty"`
+	Options           []DecisionOption `json:"options,omitempty"`
+	OptionLeadsFull   []string         `json:"option_leads_full,omitempty"`
+	CostOfWaiting     string           `json:"cost_of_waiting,omitempty"`
+	CostOfWaitingFull string           `json:"cost_of_waiting_full,omitempty"`
+	From              *askFrom         `json:"from,omitempty"`
+	Stands            string           `json:"stands,omitempty"`
+	RecheckAt         time.Time        `json:"recheck_at,omitzero"`
+	RaisedAt          time.Time        `json:"raised_at,omitzero"`
+	Response          string           `json:"response,omitempty"`
 	// Chosen: the option the owner chose when it was not the recommended one, or their own words (answerDecisionText).
 	// A recurring check's decision answered where its Agent works keeps even the recommended one (decisionTold): its
 	// card then does not say the Agent was not told.
