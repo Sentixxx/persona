@@ -20,5 +20,7 @@
   "webgl_lost_unsaved": "GPU 渲染已中断，此终端已切换回标准渲染。由于无法在此浏览器中保存「标准」设置，新打开的终端可能仍会尝试使用 WebGL。",
   "webgl_unavailable": "当前浏览器不支持 WebGL，此终端已改用标准渲染，「设置 › 实验室」也已重置为标准渲染。",
   "webgl_unavailable_unsaved": "当前浏览器不支持 WebGL，此终端已改用标准渲染，但无法在此浏览器中保存「标准」设置。",
-  "older_failed": "无法加载更早的输出：{error}"
+  "older_failed": "无法加载更早的输出：{error}",
+  "keys_not_sent": "输入的内容没有送到终端：{error}",
+  "taken_back": "电脑前有人收回了这个终端"
 }

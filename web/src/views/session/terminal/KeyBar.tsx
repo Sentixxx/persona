@@ -24,9 +24,11 @@ export interface KeyFeed {
   pasteClipboard(): Promise<void>;
 }
 
-/** What the bar shows of it: keys go in only while `control` is "active". */
+/** What the bar shows of it: keys go in while `typing` (a terminal read by screen takes them through `/keys`, #19343),
+ *  or, for a surface that does not say, while `control` is "active". */
 export interface KeyView {
   control: string;
+  typing?: boolean;
   mods: Modifiers;
   selection: boolean;
 }
@@ -137,7 +139,7 @@ function ModifierKeyCap({ k, label, name, feed, state, disabled }: { k: Modifier
 export function KeyBar({ feed, v, onEditShortcuts }: { feed: KeyFeed; v: KeyView; onEditShortcuts: () => void }) {
   const [shortcuts, setShortcuts] = useState(false);
   const [lineBox, setLineBox] = useState(false);
-  const off = v.control !== "active";
+  const off = !(v.typing ?? v.control === "active");
   const k = (name: string) => () => feed.pressKey(name);
   useEffect(() => {
     if (off) {

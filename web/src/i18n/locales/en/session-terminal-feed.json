@@ -20,5 +20,7 @@
   "webgl_lost_unsaved": "GPU rendering stopped, so this terminal switched back to the standard renderer. Standard couldn't be saved in this browser, so new terminals may try WebGL again.",
   "webgl_unavailable": "WebGL isn't available in this browser, so this terminal uses the standard renderer. Settings › Labs is set back to Standard.",
   "webgl_unavailable_unsaved": "WebGL isn't available in this browser, so this terminal uses the standard renderer. Standard couldn't be saved in this browser.",
-  "older_failed": "Couldn't load earlier output: {error}"
+  "older_failed": "Couldn't load earlier output: {error}",
+  "keys_not_sent": "What you typed didn't reach the terminal: {error}",
+  "taken_back": "Someone at the computer took this terminal back"
 }

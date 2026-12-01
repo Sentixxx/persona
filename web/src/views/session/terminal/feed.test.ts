@@ -157,7 +157,9 @@ describe("the side panel's terminal when the hub link drops", () => {
     hub.sent = [];
     emit("hello", {});
     expect(feed.snapshot().mode).toBe("poll");
-    expect(feed.driving).toBe(false);
+    // read by screen: not taken over through the hub (no control asked), typed into through /keys (#19343)
+    expect(feed.snapshot().control).toBe("off");
+    expect(feed.driving).toBe(true);
     expect(hub.sent).toEqual([{ type: "terminal_subscribe", machine_id: "m1", session_id: "s1" }]);
   });
 

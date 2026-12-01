@@ -23,6 +23,21 @@ The same harness for worktrees pinned in Orca: two pinned Orca worktrees (one of
 refreshed and restores the ordinary order. Desktop and phone widths, light and dark. Without an executable it uses
 Playwright's own Chromium. No preference or Agent writes are allowed; a 180-second watchdog bounds the run.
 
+## Typing into an Orca terminal read by screen (#19343)
+
+```sh
+node web/e2e/orca-terminal-typing.mjs <loopback-web-origin> <artifact-directory> [Chromium-executable]
+```
+
+The real terminal panel on `/terminal/<machine>/<session>` with every hub request and the socket answered in the
+browser by a synthetic hub that cannot stream the terminal. At 390 wide (touch) it checks that the panel asks for the
+fit, shows Control (type) with the phone's grid, reads the screen at that size and types through `POST …/keys` (the
+keyboard and the key bar), that Watch subscribes without control and types nothing, that a terminal taken back at the
+computer says so and is fitted again only by Take control (with `takeover`), and that leaving the panel unsubscribes.
+At 1440 wide it checks that the fit is never asked for and typing goes through `/keys` at the computer's size. Light
+and dark; no page errors, no overflow, button text on one line. Screenshots and `results.json` go to the artifact
+directory; a 180-second watchdog bounds the run.
+
 ## Direct completion of a decision task
 
 ```sh

@@ -38,5 +38,7 @@
   "resume": "恢复",
   "resume_failed": "无法恢复此 Agent。{error}",
   "close_this_pane": "关闭此终端",
-  "pane_actions": "终端操作"
+  "pane_actions": "终端操作",
+  "mode_control_read_hint": "你在此输入的内容会发送到电脑上的终端，终端保持电脑上的原有尺寸。",
+  "busy_detail_screen": "例如连接着这个终端的手机 App。接管后，终端改为适应此屏幕的尺寸；关闭此面板或选择「仅查看」后，终端将恢复为电脑上的原有尺寸。"
 }

@@ -143,11 +143,16 @@ function PaneTerminal({
   }, [back, stopped]);
 
   const streaming = v?.mode === "stream";
-  const takeBack = Boolean(v && streaming && v.wants && v.control === "declined" && v.why !== "unsupported");
-  const driving = v?.control === "active" || v?.control === "starting";
+  // The switch: a stream the hub lets this page drive, or a screen read that takes keys through /keys (#19343).
+  const switching = Boolean(v && ((streaming && canDrive) || v.screenKeys));
+  // Taken from this page: Take control again (a screen read only where it is fitted to the panel again: a touch device).
+  const takeBack = Boolean(v && (streaming || v.phoneFit) && v.wants && v.control === "declined" && v.why !== "unsupported");
+  // driving (or about to): no history above the screen; a terminal fitted to the panel too, which keeps the panel's size
+  const driving = v?.control === "active" || v?.control === "starting" || v?.control === "fitted";
+  const typing = Boolean(v?.typing);
   const drawn = Boolean(v?.screen);
   const older = v?.older ?? [];
-  const showKeyBar = Boolean(feed && v && keyBar && streaming && canDrive && v.wants);
+  const showKeyBar = Boolean(feed && v && keyBar && switching && v.wants);
 
   // A page of history placed above keeps what is on screen where it was; the drawn screen follows its end unless the
   // user scrolled up.
@@ -248,7 +253,7 @@ function PaneTerminal({
         window.getSelection()?.removeAllRanges();
       },
     };
-    return terminalMenu({ selection: menu?.selection ?? false, driving }).map((m) => ({
+    return terminalMenu({ selection: menu?.selection ?? false, driving: typing }).map((m) => ({
       key: m.key,
       label: m.label,
       icon: icons[m.key],
@@ -268,8 +273,8 @@ function PaneTerminal({
     >
       {slot && live && createPortal(
           <>
-            {v && <SizeLabel v={v} switching={Boolean(feed && canDrive && streaming)} />}
-            {feed && v && canDrive && streaming && <ModeSwitch v={v} onChange={(on) => feed.setWants(on)} />}
+            {v && <SizeLabel v={v} switching={Boolean(feed && switching)} />}
+            {feed && v && switching && <ModeSwitch v={v} onChange={(on) => feed.setWants(on)} />}
             {compact ? (
               <PaneActions
                 mid={mid}
@@ -279,7 +284,7 @@ function PaneTerminal({
                 compact
                 onButton={(el) => { overflowAnchor.current = el; }}
                 extraItems={[
-                  ...(feed && v && !driving ? [{
+                  ...(feed && v && !driving && !typing ? [{
                     key: "wrap",
                     label: v.wrap ? t("session-terminalpanel.wrap_on") : t("session-terminalpanel.wrap_off"),
                     icon: "wrap" as const,
@@ -293,7 +298,7 @@ function PaneTerminal({
               />
             ) : (
               <>
-                {feed && v && !driving && (
+                {feed && v && !driving && !typing && (
                   <IconButton
                     icon="wrap"
                     label={v.wrap ? t("session-terminalpanel.wrap_on") : t("session-terminalpanel.wrap_off")}
@@ -367,7 +372,8 @@ function PaneTerminal({
             {takeBack && (
               <div className="pointer-events-auto flex items-center gap-2 rounded-[12px] bg-surface py-1.5 pr-1.5 pl-2.5 text-[12px] text-ink-2 shadow-raised" style={{ animation: "fade-in 160ms ease-out both" }}>
                 <Icon name="info" size={13} className="shrink-0 text-ink-3" />
-                <span className="min-w-0 flex-1 truncate">{v.why === "taken" ? t("session-terminalpanel.taken_elsewhere") : v.note}</span>
+                {/* a stream taken by another device says so; a terminal fitted to this panel says who took it (the hub's words: someone at the computer, Orca's phone app) */}
+                <span className="min-w-0 flex-1 truncate" title={v.note || undefined}>{v.why === "taken" && streaming ? t("session-terminalpanel.taken_elsewhere") : v.note}</span>
                 <button
                   type="button"
                   onClick={() => feed.takeOver()}
@@ -447,7 +453,8 @@ function PaneTerminal({
           </>
         }
       >
-        <p className="text-[13px] leading-relaxed text-ink-2">{t("session-terminalpanel.busy_detail")}</p>
+        {/* read by screen, what holds it is Orca's own phone app: taking control fits the terminal to this screen instead */}
+        <p className="text-[13px] leading-relaxed text-ink-2">{v?.mode === "poll" ? t("session-terminalpanel.busy_detail_screen") : t("session-terminalpanel.busy_detail")}</p>
       </Dialog>
 
       <Dialog
@@ -706,7 +713,7 @@ function SizeLabel({ v, switching }: { v: FeedView; switching: boolean }) {
   if (!v.ready || !v.loaded) return null;
   if (v.control === "starting") return <span className="hidden shrink-0 whitespace-nowrap text-[11.5px] text-ink-3 @md:inline">{t("session-terminalpanel.size_starting")}</span>;
   // The switch is the truth only when it shows what happens: "Take control" while the keys go in, or "View only" chosen.
-  if (switching && (v.control === "active" || !v.wants)) return null;
+  if (switching && (v.typing || !v.wants)) return null;
   const title =
     v.mode !== "poll" ? t("session-terminalpanel.size_watch_hint") : v.pollFast ? t("session-terminalpanel.size_poll_fast_hint") : t("session-terminalpanel.size_poll_hint");
   return (
@@ -718,15 +725,21 @@ function SizeLabel({ v, switching }: { v: FeedView; switching: boolean }) {
 
 /**
  * "Take control (can type)": the pane takes the panel's size and keys go in; "View only": the pane as the computer has it. The words say
- * the difference; the hint adds the grid in plain columns and rows (#3667).
+ * the difference; the hint adds the grid in plain columns and rows (#3667). A terminal read by screen (#19343): Control types
+ * into it through `/keys`, fitted to the panel where the hub fitted it (a touch device) and at the computer's size elsewhere;
+ * the hints say which, and how often the screen is read.
  */
 function ModeSwitch({ v, onChange }: { v: FeedView; onChange: (drive: boolean) => void }) {
   const drive = v.wants;
-  const grid = v.cols && v.rows ? { cols: v.cols, rows: v.rows } : null;
-  const withGrid = (hint: string, key: string) => (grid ? `${hint}\n${t(key, grid)}` : hint);
+  const read = v.mode === "poll";
+  // a screen read has a grid of its own only fitted (the panel's xterm is not the pane's size)
+  const grid = read ? (v.control === "fitted" ? v.fit : null) : v.cols && v.rows ? { cols: v.cols, rows: v.rows } : null;
+  const pace = !read ? "" : v.pollFast ? t("session-terminalpanel.size_poll_fast_hint") : t("session-terminalpanel.size_poll_hint");
+  const lines = (...parts: string[]) => parts.filter(Boolean).join("\n");
+  const control = read && !grid ? t("session-terminalpanel.mode_control_read_hint") : t("session-terminalpanel.mode_control_hint");
   const options: [string, boolean, string][] = [
-    [t("session-terminalpanel.mode_control"), true, withGrid(t("session-terminalpanel.mode_control_hint"), "session-terminalpanel.grid_panel")],
-    [t("session-terminalpanel.mode_watch"), false, withGrid(t("session-terminalpanel.mode_watch_hint"), "session-terminalpanel.grid_pane")],
+    [t("session-terminalpanel.mode_control"), true, lines(control, grid ? t("session-terminalpanel.grid_panel", grid) : "", pace)],
+    [t("session-terminalpanel.mode_watch"), false, lines(t("session-terminalpanel.mode_watch_hint"), grid && !read ? t("session-terminalpanel.grid_pane", grid) : "", pace)],
   ];
   return (
     <SegmentedTrack

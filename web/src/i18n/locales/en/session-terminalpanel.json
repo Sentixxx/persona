@@ -38,5 +38,7 @@
   "resume": "Resume",
   "resume_failed": "Couldn't resume this Agent. {error}",
   "close_this_pane": "Close this terminal",
-  "pane_actions": "Terminal actions"
+  "pane_actions": "Terminal actions",
+  "mode_control_read_hint": "Anything you type here goes to the terminal on the computer. It keeps the computer's size.",
+  "busy_detail_screen": "A phone app connected to this terminal, for example. Taking control sizes the terminal to this screen instead. It returns to the computer's size when you close this panel or choose Watch."
 }

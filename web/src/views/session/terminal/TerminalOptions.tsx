@@ -78,7 +78,8 @@ export function TerminalOptions({
   onOpenLabs: () => void;
   onClose: () => void;
 }) {
-  const driving = v.control === "active" || v.control === "starting";
+  // typing, xterm draws the screen (also one read by screen, #19343): Wrap waits for Watch
+  const driving = v.typing || v.control === "starting";
 
   return (
     <OptionsPopover anchor={anchor} label={t("session-terminal-terminaloptions.title")} onClose={onClose}>
