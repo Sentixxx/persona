@@ -14,6 +14,8 @@ import (
 
 // Exercise the actual launch boundary, including guest restrictions. The fake runtimes never call a model or read a real home.
 func TestAssistantMCPRegistrationAtStart(t *testing.T) {
+	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
 	for _, runtime := range []string{"cli", "guest", "windows-cli", "windows-guest"} {
 		for _, tc := range []struct {
 			name    string
@@ -37,6 +39,9 @@ func TestAssistantMCPRegistrationAtStart(t *testing.T) {
 				n.hubPersonaContracts.Store(tc.persona)
 				const id = "11111111-2222-3333-4444-555555555555"
 				cwd := filepath.Join(n.home, ".persona", "assistant")
+				if err := n.syncAssistantSkills(cwd); err != nil {
+					t.Fatal(err)
+				}
 				if engine == "guest" {
 					n.state.put(id, sessionState{Guest: []string{"lark_agent_reply"}})
 				}
@@ -95,6 +100,7 @@ func TestAssistantMCPRegistrationAtStart(t *testing.T) {
 				if len(servers) != wantCount || servers["persona"] == nil || (servers[compat.MCPServer] != nil) != legacy {
 					t.Fatalf("servers = %v, legacy = %v", servers, legacy)
 				}
+				// Since #19442, the Office no-ask rule requires a node-written copy, so the setup syncs skills as prepare does.
 				if engine == "guest" {
 					if want := compat.MCPAllowedToolNames([]string{"lark_agent_reply"}, legacy); !slices.Equal(allowed, want) {
 						t.Fatalf("guest allowed %v, want %v", allowed, want)
