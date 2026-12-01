@@ -17,5 +17,5 @@ never the language's own units (万 / 亿, 万 / 億).
 - All data is made up.
 - Run: `cd server && go test ./internal/i18n/ -run TestTokensReadTheSharedCases` (the hub's `i18n.TokenCount`);
   `cd web && npx vitest run src/lib/tokens.test.ts` (`formatTokens`); Apple's `PersonaTests/TokenUsageTests`
-  (`TokenFormat.count`, #19301). Android replays it with #19302.
+  (`TokenFormat.count`). Android replays it with #19302.
 - A new case: add it to `cases.json` with its rule in the table above; every replay picks it up.

@@ -3230,7 +3230,8 @@ Every token count goes through its platform's one formatter, a new display inclu
 
 `spec/fixtures/token-count/cases.json` pins the rule and every platform's tests replay it. The hub's
 `TestTokenTextsUseNoLocalUnits` (`server/internal/i18n`) fails on a zh-Hans or ja hub text about tokens that says
-万 / 亿 / 億, and `web/src/i18n/token-units.test.ts` does the same for the web's catalogs.
+万 / 亿 / 億; `web/src/i18n/token-units.test.ts` and `TokenUsageTests.tokenStringsUseNoLocalUnits` do the same for the web's
+catalogs and `Localizable.xcstrings`.
 
 ## 6. Dark mode, Dynamic Type, accessibility baseline
 
