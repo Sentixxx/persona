@@ -41,11 +41,7 @@ func kbInvalidParams(method, message string) error {
 }
 
 func kbRPCKind(kind string) bool {
-	switch kind {
-	case kb.KindProject, kb.KindChat, kb.KindPerson, kb.KindDoc, kb.KindMeeting, kb.KindEvent, kb.KindRecording, kb.KindTopic:
-		return true
-	}
-	return false
+	return assistantwire.KBEntityKind(kind).Valid()
 }
 
 func kbRPCError(err error) error {
@@ -131,7 +127,7 @@ func entryTime(en kb.Entry, byModified bool) time.Time {
 
 func (s *Service) kbListRPC(ctx context.Context, list assistantwire.KBListParams) (*assistantwire.KBListResult, error) {
 	const method = assistantwire.MethodKBList
-	if !kbRPCKind(list.Kind) || list.Limit < 0 || list.Limit > 200 || list.Offset < 0 {
+	if !list.Kind.Valid() || list.Limit < 0 || list.Limit > 200 || list.Offset < 0 {
 		return nil, kbInvalidParams(method, "kind must name an entity kind; limit must be between 0 and 200; offset must be nonnegative")
 	}
 	if list.Limit == 0 {
@@ -148,10 +144,10 @@ func (s *Service) kbListRPC(ctx context.Context, list assistantwire.KBListParams
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	all := e.List(list.Kind, "")
+	all := e.List(list.Kind.String(), "")
 	items := all
 	if list.Tag != "" {
-		items = e.List(list.Kind, list.Tag)
+		items = e.List(list.Kind.String(), list.Tag)
 	}
 	if list.Kind == kb.KindDoc {
 		grant := s.kbRPCReaderGrant(ctx)
@@ -250,7 +246,7 @@ func (s *Service) kbRecentRPC(ctx context.Context, recent assistantwire.KBRecent
 
 func (s *Service) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams) (*assistantwire.KBGetResult, error) {
 	const method = assistantwire.MethodKBGet
-	if !kbRPCKind(get.Kind) || strings.TrimSpace(get.ID) == "" {
+	if !get.Kind.Valid() || strings.TrimSpace(get.ID.String()) == "" {
 		return nil, kbInvalidParams(method, "kind and id are required")
 	}
 	if get.RecentChars == nil {
@@ -265,19 +261,19 @@ func (s *Service) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams) (
 		return nil, kbRPCError(err)
 	}
 	if get.Kind == kb.KindDoc {
-		if it, ok := e.Store.Item(kb.KindDoc, get.ID); ok && kbDocSensitive(it.Sensitive, it.Category) {
+		if it, ok := e.Store.Item(kb.KindDoc, get.ID.String()); ok && kbDocSensitive(it.Sensitive, it.Category) {
 			if kbDocHiddenForGrant(s.kbRPCReaderGrant(ctx), it.Sensitive, it.Category) {
 				return nil, kbRPCError(kb.ErrNotFound)
 			}
 		}
 	}
-	detail, err := e.Get(get.Kind, get.ID, *get.RecentChars)
+	detail, err := e.Get(get.Kind.String(), get.ID.String(), *get.RecentChars)
 	return &assistantwire.KBGetResult{Detail: detail}, kbRPCError(err)
 }
 
 func (s *Service) kbDayRPC(ctx context.Context, day assistantwire.KBDayParams, sentOrigin bool) (*assistantwire.KBDayResult, error) {
 	const method = assistantwire.MethodKBDay
-	if strings.TrimSpace(day.ID) == "" {
+	if strings.TrimSpace(day.ID.String()) == "" {
 		return nil, kbInvalidParams(method, "id is required")
 	}
 	if _, err := time.Parse("2006-01-02", day.Day); err != nil {
@@ -291,7 +287,7 @@ func (s *Service) kbDayRPC(ctx context.Context, day assistantwire.KBDayParams, s
 		out, err := s.kbDaySent(ctx, e, day)
 		return &out, kbRPCError(err)
 	}
-	messages, prev, next, err := e.Day(day.ID, day.Day)
+	messages, prev, next, err := e.Day(day.ID.String(), day.Day)
 	if messages == nil {
 		messages = []kb.DayMessage{}
 	}
@@ -332,12 +328,12 @@ func (s *Service) kbExtensionUpdateRPC(ctx context.Context, env assistantwire.KB
 	if err := kbDecodeParams(assistantwire.MethodKBUpdate, env.Params, &update); err != nil {
 		return nil, err
 	}
-	if update.Kind == kb.KindDoc && strings.TrimSpace(update.ID) != "" {
+	if update.Kind == kb.KindDoc && strings.TrimSpace(update.ID.String()) != "" {
 		e, err := s.kbGet(ctx)
 		if err != nil {
 			return nil, kbRPCError(err)
 		}
-		if it, ok := e.Store.Item(kb.KindDoc, update.ID); ok && kbDocSensitive(it.Sensitive, it.Category) {
+		if it, ok := e.Store.Item(kb.KindDoc, update.ID.String()); ok && kbDocSensitive(it.Sensitive, it.Category) {
 			if kbDocHiddenForGrant(s.extensionGrantOf(ctx, env.Extension), it.Sensitive, it.Category) {
 				return nil, kbRPCError(kb.ErrNotFound)
 			}
@@ -348,7 +344,7 @@ func (s *Service) kbExtensionUpdateRPC(ctx context.Context, env assistantwire.KB
 
 func (s *Service) kbUpdateRPC(ctx context.Context, update assistantwire.KBUpdateParams, extension string) (*assistantwire.KBUpdateResult, error) {
 	const method = assistantwire.MethodKBUpdate
-	if !kbRPCKind(update.Kind) || strings.TrimSpace(update.ID) == "" {
+	if !update.Kind.Valid() || strings.TrimSpace(update.ID.String()) == "" {
 		return nil, kbInvalidParams(method, "kind and id are required")
 	}
 	if extension == "" && (len(update.Evidence) > 0 || len(update.Unlock) > 0) {
@@ -367,16 +363,16 @@ func (s *Service) kbUpdateRPC(ctx context.Context, update assistantwire.KBUpdate
 		return nil, kbRPCError(err)
 	}
 	if extension != "" {
-		res, err := e.ApplyExtension(update.Kind, update.ID, update.Update,
+		res, err := e.ApplyExtension(update.Kind.String(), update.ID.String(), update.Update,
 			kb.ExtensionWrite{Extension: extension, Evidence: update.Evidence, Unlock: update.Unlock})
 		if err != nil {
 			return nil, kbRPCError(err)
 		}
-		return &assistantwire.KBUpdateResult{ID: res.ID, Before: res.Before, Ignored: res.Ignored}, nil
+		return &assistantwire.KBUpdateResult{ID: assistantwire.KBEntityID(res.ID), Before: res.Before, Ignored: res.Ignored}, nil
 	}
-	ignored := kb.Unsupported(update.Kind, update.Update)
-	id, err := e.Apply(update.Kind, update.ID, update.Update)
-	return &assistantwire.KBUpdateResult{ID: id, Ignored: ignored}, kbRPCError(err)
+	ignored := kb.Unsupported(update.Kind.String(), update.Update)
+	id, err := e.Apply(update.Kind.String(), update.ID.String(), update.Update)
+	return &assistantwire.KBUpdateResult{ID: assistantwire.KBEntityID(id), Ignored: ignored}, kbRPCError(err)
 }
 
 // kbPutRecording is an extension's kb.put_recording, in the manager's envelope that names the extension.

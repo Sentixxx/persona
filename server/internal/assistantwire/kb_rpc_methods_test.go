@@ -1,9 +1,27 @@
 package assistantwire_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/wireids"
+)
+
+var (
+	_ assistantwire.KBEntityKind = (assistantwire.KBListParams{}).Kind
+	_ assistantwire.KBEntityKind = (assistantwire.KBGetParams{}).Kind
+	_ assistantwire.KBEntityID   = (assistantwire.KBGetParams{}).ID
+	_ assistantwire.KBEntityID   = (assistantwire.KBDayParams{}).ID
+	_ assistantwire.KBEntityKind = (assistantwire.KBUpdateParams{}).Kind
+	_ assistantwire.KBEntityID   = (assistantwire.KBUpdateParams{}).ID
+	_ assistantwire.KBEntityID   = (assistantwire.KBUpdateResult{}).ID
+	_ wireids.ExtensionID        = (assistantwire.KBExtensionUpdate{}).StorageID
+
+	_ func(assistantwire.KBExtensionUpdate) string = assistantwire.KBExtensionUpdate.StorageKey
+	_ *bool                                        = (assistantwire.KBSearchParams{}).Messages
+	_ map[string]json.RawMessage                   = (assistantwire.KBUpdateResult{}).Before
+	_ json.RawMessage                              = (assistantwire.KBExtensionUpdate{}).Params
 )
 
 func TestKnowledgeBaseRPCMethodsWire(t *testing.T) {
@@ -32,6 +50,51 @@ func TestKnowledgeBaseRPCMethodsWire(t *testing.T) {
 	checkMethodWire(t, assistantwire.KBExtensionPutRecordingMethod, "kb.extension_put_recording",
 		`{"extension":"example","params":{"id":"55555555-5555-4555-8555-555555555555","started_at":"2026-01-02T00:00:00Z","minutes":{"markdown":"Example"}}}`,
 		`{"id":"55555555-5555-4555-8555-555555555555","revision":1,"created":true,"minutes_version":1}`)
+}
+
+func TestKBEntityKindValid(t *testing.T) {
+	for _, kind := range []string{"projects", "chats", "people", "docs", "meetings", "events", "recordings", "topics"} {
+		if !assistantwire.KBEntityKind(kind).Valid() {
+			t.Errorf("%q must be a valid KB entity kind", kind)
+		}
+	}
+	for _, kind := range []string{"", "items", "future-kind"} {
+		if assistantwire.KBEntityKind(kind).Valid() {
+			t.Errorf("%q must remain an unknown KB entity kind", kind)
+		}
+	}
+}
+
+func TestKBEntityKindUnknownJSONRoundTrip(t *testing.T) {
+	checkJSONRoundTrip[assistantwire.KBListParams](t, `{"kind":"future-kind","tag":"example"}`)
+	const raw = `{"kind":"future-kind","id":"entity-1","recent_chars":0}`
+	checkJSONRoundTrip[assistantwire.KBGetParams](t, raw)
+	checkJSONRoundTrip[assistantwire.KBUpdateParams](t, `{"kind":"future-kind","id":"entity-1","summary":"keep"}`)
+
+	var get assistantwire.KBGetParams
+	if err := json.Unmarshal([]byte(raw), &get); err != nil {
+		t.Fatal(err)
+	}
+	if get.Kind.Valid() || get.Kind.String() != "future-kind" || get.ID.String() != "entity-1" {
+		t.Fatalf("unknown kind did not survive decoding: %+v", get)
+	}
+}
+
+func TestKBExtensionStorageKey(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		update assistantwire.KBExtensionUpdate
+		want   string
+	}{
+		{name: "storage ID", update: assistantwire.KBExtensionUpdate{StorageID: "previous-install", Extension: "current-install"}, want: "previous-install"},
+		{name: "extension fallback", update: assistantwire.KBExtensionUpdate{Extension: "current-install"}, want: "current-install"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.update.StorageKey(); got != tt.want {
+				t.Fatalf("StorageKey() = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestMeetingTranscriptionChoiceMethodWire(t *testing.T) {

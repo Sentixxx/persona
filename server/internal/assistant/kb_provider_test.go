@@ -161,7 +161,7 @@ func TestKBProviderReadRPC(t *testing.T) {
 	out, err := call(t, markers, caller, query)
 	requireKBProviderRPCError(t, out, err, "unavailable", "sent markers unavailable")
 	archive := func(q assistantwire.KBDayParams) assistantwire.KBDayResult {
-		if q.ID != kb.ChatID(b.FiledAs, string(b.SourceID)) || q.Day != "2026-11-01" {
+		if q.ID.String() != kb.ChatID(b.FiledAs, string(b.SourceID)) || q.Day != "2026-11-01" {
 			t.Fatalf("archive lookup %+v", q)
 		}
 		return assistantwire.KBDayResult{SentOrigin: "available", Messages: []kb.DayMessage{{N: 2, Text: "private other person"}, {N: 3, SentBy: "assistant", SentLedgerID: 99, Text: "private archived text", RecalledAt: &b.InstalledAt}}}

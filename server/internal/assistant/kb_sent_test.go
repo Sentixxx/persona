@@ -63,7 +63,7 @@ func TestKBDaySentDatabaseAndTimezone(t *testing.T) {
 		}
 	}
 	for _, day := range []string{"2026-01-02", "2026-01-03"} {
-		params, _ := json.Marshal(assistantwire.KBDayParams{ID: chat.ID, Day: day})
+		params, _ := json.Marshal(assistantwire.KBDayParams{ID: assistantwire.KBEntityID(chat.ID), Day: day})
 		out, ok, err := s.kbRequest(context.Background(), assistantwire.MethodKBExtensionDay, params)
 		if err != nil || !ok {
 			t.Fatalf("RPC: %v %v", ok, err)
@@ -103,7 +103,7 @@ func TestKBDaySentStoreFailure(t *testing.T) {
 		if err := e.Store.AppendMessages(chat, []kb.Line{{At: at, Sender: "Example", Text: "content"}}); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.kbDaySent(context.Background(), e, assistantwire.KBDayParams{ID: chat.ID, Day: at.In(e.Store.Zone()).Format("2006-01-02")})
+		got, err := s.kbDaySent(context.Background(), e, assistantwire.KBDayParams{ID: assistantwire.KBEntityID(chat.ID), Day: at.In(e.Store.Zone()).Format("2006-01-02")})
 		_, failure := store.(*kbSentFailure)
 		if failure && err == nil || !failure && (err != nil || got.SentOrigin != "unavailable") {
 			t.Fatalf("got=%+v err=%v", got, err)

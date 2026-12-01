@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // extensionKBCall exposes only the public knowledge-base methods. Internal kb.* calls (notably kb.forget and
@@ -52,7 +53,7 @@ func (ps *extensions) extensionKBCall(ctx context.Context, id, method string, pa
 		if identityErr != nil {
 			return nil, identityErr
 		}
-		envelope := assistantwire.KBExtensionUpdate{Extension: id, StorageID: storageID, Params: params}
+		envelope := assistantwire.KBExtensionUpdate{Extension: id, StorageID: wireids.ExtensionID(storageID), Params: params}
 		switch method {
 		case assistantwire.MethodKBPutRecording:
 			out, err = callAssistantRaw(ctx, call, assistantwire.KBExtensionPutRecordingMethod, envelope)

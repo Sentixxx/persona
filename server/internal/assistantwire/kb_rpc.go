@@ -30,6 +30,28 @@ const (
 	CodeKBConflict = "conflict"
 )
 
+// KBEntityKind is a knowledge-base entity kind accepted by the KB RPC contract.
+// Unknown values remain representable so a newer peer's kind can make a lossless wire round trip.
+type KBEntityKind string
+
+// Valid reports whether k is an entity kind this version accepts.
+func (k KBEntityKind) Valid() bool {
+	switch k {
+	case "projects", "chats", "people", "docs", "meetings", "events", "recordings", "topics":
+		return true
+	}
+	return false
+}
+
+// String returns the kind as it is on the wire.
+func (k KBEntityKind) String() string { return string(k) }
+
+// KBEntityID identifies one knowledge-base entity. It is opaque and never parsed.
+type KBEntityID string
+
+// String returns the ID as it is on the wire.
+func (id KBEntityID) String() string { return string(id) }
+
 var (
 	KBListMethod            = buswire.Method[KBListParams, KBListResult]{Name: MethodKBList}
 	KBRecentMethod          = buswire.Method[KBRecentParams, KBRecentResult]{Name: MethodKBRecent}
@@ -64,14 +86,14 @@ type KBImportQuery struct {
 
 // KBExtensionUpdate is an extension's kb.update params as it sent them, and who it is.
 type KBExtensionUpdate struct {
-	StorageID string          `json:"storage_id,omitempty"`
-	Extension string          `json:"extension"`
-	Params    json.RawMessage `json:"params"`
+	StorageID wireids.ExtensionID `json:"storage_id,omitempty"`
+	Extension string              `json:"extension"`
+	Params    json.RawMessage     `json:"params"`
 }
 
 func (x KBExtensionUpdate) StorageKey() string {
 	if x.StorageID != "" {
-		return x.StorageID
+		return x.StorageID.String()
 	}
 	return x.Extension
 }
@@ -83,11 +105,11 @@ type KBConflict struct {
 }
 
 type KBListParams struct {
-	Kind   string `json:"kind"`
-	Tag    string `json:"tag,omitempty"`
-	Limit  int    `json:"limit,omitempty"`  // default 30, at most 200
-	Offset int    `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
-	Since  string `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
+	Kind   KBEntityKind `json:"kind"`
+	Tag    string       `json:"tag,omitempty"`
+	Limit  int          `json:"limit,omitempty"`  // default 30, at most 200
+	Offset int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
+	Since  string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
 }
 
 type KBListResult struct {
@@ -113,9 +135,9 @@ type KBRecentResult struct {
 }
 
 type KBGetParams struct {
-	Kind        string `json:"kind"`
-	ID          string `json:"id"`
-	RecentChars *int   `json:"recent_chars,omitempty"` // default 12000; 0 omits recent messages; at most 20000
+	Kind        KBEntityKind `json:"kind"`
+	ID          KBEntityID   `json:"id"`
+	RecentChars *int         `json:"recent_chars,omitempty"` // default 12000; 0 omits recent messages; at most 20000
 }
 
 type KBGetResult struct {
@@ -123,8 +145,8 @@ type KBGetResult struct {
 }
 
 type KBDayParams struct {
-	ID  string `json:"id"`
-	Day string `json:"day"` // YYYY-MM-DD in the knowledge base's time zone
+	ID  KBEntityID `json:"id"`
+	Day string     `json:"day"` // YYYY-MM-DD in the knowledge base's time zone
 }
 
 type KBDayResult struct {
@@ -146,8 +168,8 @@ type KBSearchResult struct {
 }
 
 type KBUpdateParams struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
+	Kind KBEntityKind `json:"kind"`
+	ID   KBEntityID   `json:"id"`
 	kbwire.Update
 	// Evidence: what the written values rest on, kept as the provenance of the fields this write holds (at most 20).
 	Evidence []kbwire.Evidence `json:"evidence,omitempty"`
@@ -156,7 +178,7 @@ type KBUpdateParams struct {
 }
 
 type KBUpdateResult struct {
-	ID string `json:"id"`
+	ID KBEntityID `json:"id"`
 	// Before: the previous value of each field the update wrote (null when unset; summary is the old text, profile the
 	// extension's own profile before), for undo.
 	Before map[string]json.RawMessage `json:"before,omitempty"`

@@ -62,7 +62,7 @@ func (s *Service) kbProviderSentMarkersRPC(ctx context.Context, req assistantwir
 	if !ok || cp.Approval != query.Approval {
 		return nil, kbProviderDenied()
 	}
-	day, err := s.kbDaySent(ctx, engine, assistantwire.KBDayParams{ID: kb.ChatID(b.FiledAs, string(b.SourceID)), Day: query.Day})
+	day, err := s.kbDaySent(ctx, engine, assistantwire.KBDayParams{ID: assistantwire.KBEntityID(kb.ChatID(b.FiledAs, string(b.SourceID))), Day: query.Day})
 	if err != nil || day.SentOrigin != "available" {
 		return nil, &rpc.Error{Code: "unavailable", Message: "sent markers unavailable"}
 	}
