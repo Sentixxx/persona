@@ -31,10 +31,12 @@ import { Icon, type IconName } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 import { StatusMark } from "../../ui/StatusMark";
 import { useFoldScroll } from "../chat/fold-scroll";
+import { OutboundSenderPicker, useOutboundSenderSelection } from "../chat/outbound-sender";
 import { useInboxView } from "../../lib/inbox-view-memory";
 import { InboxLine } from "./InboxLine";
 import { Glyph, Spark, Tag } from "./InboxParts";
 import { useItemReadOnly } from "./item-write-gate";
+import { invalidateInboxSenders, isEligibleInboxSenderItem, isSenderInvalidationCode, useInboxSenders } from "./outbound-senders";
 
 /** Where a tapped `source` entry (or "Original") opens the item's own page: at a Feishu position, a mail's uid, or a URL. */
 export type SourceAt = { position?: string; uid?: number; url?: string };
@@ -481,6 +483,34 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
   const attempt = s.kind === "reply" ? uncertain ?? item.suggestion_attempts?.find((a) => a.version === s.version) : undefined;
   const readOnly = useItemReadOnly(item);
   const replyReadOnly = s.kind === "reply" && readOnly;
+  const isReplySuggestion = s.kind === "reply" && !s.handback && !(s.changes?.length) && !replyReadOnly;
+  const retryableAttempt = Boolean(
+    attempt && !replyReadOnly && attempt.status === "failed" && attempt.retryable && !isDone(item) && item.suggestion?.version === s.version,
+  );
+  const lockedAttempt = Boolean(attempt && (attempt.status === "sending" || attempt.status === "unknown"));
+  const showSenderPicker = isReplySuggestion && isEligibleInboxSenderItem(item) && (!attempt || retryableAttempt || lockedAttempt);
+  const senders = useInboxSenders({
+    itemId: item.id,
+    manager: item.manager,
+    version: s.version,
+    enabled: showSenderPicker,
+  });
+  const { refresh: refreshSenders } = senders;
+  const prevRetryableRef = useRef(retryableAttempt);
+  useEffect(() => {
+    const was = prevRetryableRef.current;
+    prevRetryableRef.current = retryableAttempt;
+    if (!was && retryableAttempt && showSenderPicker) {
+      refreshSenders();
+    }
+  }, [retryableAttempt, showSenderPicker, refreshSenders]);
+  const sender = useOutboundSenderSelection({
+    scopeKey: `${itemKey(item)}\0${s.version}`,
+    options: senders.options,
+    defaultSender: senders.defaultSender,
+    busy: busy || lockedAttempt,
+    loading: showSenderPicker && senders.loading,
+  });
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(s.text);
   const [say, setSay] = useState("");
@@ -505,10 +535,25 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
   const act = async (action: "confirm" | "reject" | "instruct", body?: string) => {
     if ((replyReadOnly && action !== "reject") || busy || inFlightRef.current) return;
     if (action === "instruct" && !body?.trim()) return;
+    if (action === "confirm" && isReplySuggestion && !sender.canSend) return;
     inFlightRef.current = true;
     setActing(action);
     try {
-      const ok = await suggestionAct(item, action, body);
+      const ok = action === "confirm" && isReplySuggestion
+        ? await suggestionAct(
+          item,
+          action,
+          body,
+          undefined,
+          s.version,
+          sender.effectiveSelected,
+          showSenderPicker
+            ? (code) => {
+                if (isSenderInvalidationCode(code)) invalidateInboxSenders(item.id, item.manager);
+              }
+            : undefined,
+        )
+        : await suggestionAct(item, action, body);
       if (ok && mountedRef.current) {
         setEditing(false);
         if (action === "instruct") setSay("");
@@ -520,7 +565,7 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
   };
   const edited = text.trim() && text !== s.text ? text : undefined;
   if (attempt) {
-    const retryable = !replyReadOnly && attempt.status === "failed" && attempt.retryable && !isDone(item) && item.suggestion?.version === s.version;
+    const retryable = retryableAttempt;
     const label = attempt.status === "failed" ? "failed" : attempt.status === "sending" ? "sending" : attempt.status === "sent" ? "sent" : "uncertain";
     return (
       <section className="rounded-[14px] bg-surface p-3.5 shadow-card" data-suggestion={s.kind} data-delivery={attempt.status}>
@@ -532,8 +577,9 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
           {t(`assistant-handoffcard.${label === "failed" ? retryable ? "retry_hint" : "failed_hint" : label + "_hint"}`)}
           {retryable && attempt.retry_after ? " " + t("assistant-handoffcard.retry_after", { seconds: Math.ceil(attempt.retry_after) }) : ""}
         </p>}
+        {showSenderPicker && <OutboundSenderPicker selection={sender} />}
         {retryable && <div className="mt-3 flex justify-end">
-          <Button tone="accent" className="min-h-11" disabled={busy} busy={acting === "confirm"} onClick={() => void act("confirm")} testId="suggestion-retry">{t("assistant-handoffcard.retry")}</Button>
+          <Button tone="accent" className="min-h-11" disabled={busy || !sender.canSend} busy={acting === "confirm"} onClick={() => void act("confirm")} testId="suggestion-retry">{t("assistant-handoffcard.retry")}</Button>
         </div>}
       </section>
     );
@@ -556,6 +602,7 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
             data-suggestion-editor
           />
           <BoundMentions text={text} mentions={s.mentions} />
+          {showSenderPicker && <OutboundSenderPicker selection={sender} className="mt-0" />}
           {!replyReadOnly && (
             <label className="flex h-8 items-center gap-2 rounded-control bg-field px-2.5 focus-within:shadow-[inset_0_0_0_1px_var(--accent)]">
               <Icon name="chat" size={13} className="shrink-0 text-ink-3" />
@@ -585,7 +632,7 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
                 <Button tone={say.trim() ? "accent" : "secondary"} icon="spark" disabled={!say.trim() || (busy && acting !== "instruct")} busy={acting === "instruct"} onClick={() => void act("instruct", say.trim())}>
                   {t("inbox-inboxevent.say")}
                 </Button>
-                <Button tone={say.trim() ? "secondary" : "accent"} icon={s.kind === "reply" && !s.handback ? "send" : "check"} disabled={!text.trim() || (busy && acting !== "confirm")} busy={acting === "confirm"} onClick={() => void act("confirm", edited)}>
+                <Button tone={say.trim() ? "secondary" : "accent"} icon={s.kind === "reply" && !s.handback ? "send" : "check"} disabled={!text.trim() || !sender.canSend || (busy && acting !== "confirm")} busy={acting === "confirm"} onClick={() => void act("confirm", edited)}>
                   {b.confirm}
                 </Button>
               </>
@@ -603,11 +650,12 @@ function TextSuggestion({ item, suggestion: s }: { item: InboxItem; suggestion: 
             </p>
           ))}
           {s.note && <p className="mt-1.5 text-label leading-relaxed text-ink-3">{s.note}</p>}
+          {showSenderPicker && <OutboundSenderPicker selection={sender} />}
           <div className="mt-3 flex flex-wrap justify-end gap-2">
             <Button tone="quiet" disabled={busy && acting !== "reject"} busy={acting === "reject"} onClick={() => void act("reject")}>{t("inbox-inboxevent.reject")}</Button>
             {!replyReadOnly && b.edit && <Button tone="secondary" icon="pencil" disabled={busy} onClick={() => { if (inFlightRef.current) return; setText(s.text); setEditing(true); }}>{t("inbox-inboxevent.edit")}</Button>}
             {!replyReadOnly && (
-              <Button tone="accent" icon={s.kind === "reply" && !s.handback ? "send" : "check"} disabled={busy && acting !== "confirm"} busy={acting === "confirm"} onClick={() => void act("confirm")}>
+              <Button tone="accent" icon={s.kind === "reply" && !s.handback ? "send" : "check"} disabled={!sender.canSend || (busy && acting !== "confirm")} busy={acting === "confirm"} onClick={() => void act("confirm")}>
                 {b.confirm}
               </Button>
             )}

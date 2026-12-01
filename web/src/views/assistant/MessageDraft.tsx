@@ -1,13 +1,19 @@
-import { useId, useState } from "react";
-import { cardDismissed, cardFiled, cardSent, dismissMessage, draftPlaceholder, field, later, sendMessage, undoDismissMessage, useFeed, type FeedItem } from "../../lib/feed";
+import { useId, useRef, useState } from "react";
+import { ApiError } from "../../lib/api";
+import { cardDismissed, cardFiled, cardSent, dismissMessage, draftHeaders, draftPlaceholder, field, later, sendMessage, undoDismissMessage, useFeed, type FeedItem } from "../../lib/feed";
+import { getInbox } from "../../lib/inbox";
+import { MANAGER_HEADER, sameManager } from "../../lib/manager-choice";
+import { useStore } from "../../lib/store";
 import { statusWord, type WaitReason } from "../../lib/todo-wait-reason";
-import { clock } from "../../lib/format";
+import { clock, uuid } from "../../lib/format";
 import { Button, cx, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
 import type { ComponentType } from "react";
 import type { Todo, TodoStatus } from "../../lib/todos";
 import type { Session } from "../../lib/types";
+import { OutboundSenderPicker, useOutboundSenderSelection } from "../chat/outbound-sender";
+import { invalidateInboxSenders, isEligibleInboxSenderItem, isEligibleSenderSource, isSenderInvalidationCode, useInboxSenders } from "../inbox/outbound-senders";
 
 export interface DraftTaskHelpers {
   useTodo: (id: string | undefined) => Todo | undefined;
@@ -28,8 +34,42 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
   const dismissed = cardDismissed(item);
   const resolved = !!(sent || filed || dismissed);
   const busy = useFeed((s) => !!s.busy[item.id]);
+  const inboxItems = getInbox().items;
+  const sessionManager = useStore((s) => {
+    for (const list of Object.values(s.sessions)) {
+      const match = list.find((x) => x.session_id === item.conversation);
+      if (match) return match.manager;
+    }
+    return undefined;
+  });
   const [text, setText] = useState<string | null>(null);
+  const attemptRef = useRef<{ cardId: string; draft: string; clientId: string } | null>(null);
   const headingId = useId();
+  const itemId = item.ref;
+  const source = field(item, "source");
+  const inboxMatches = itemId ? inboxItems.filter((x) => x.id === itemId) : [];
+  const fallbackManager = sessionManager ?? (inboxMatches.length === 1 ? inboxMatches[0].manager : undefined);
+  const senderHeaders = draftHeaders(item, fallbackManager);
+  const manager = senderHeaders[MANAGER_HEADER];
+  const inboxItem = manager
+    ? inboxMatches.find((x) => sameManager(x.manager, manager))
+    : (inboxMatches.length === 1 ? inboxMatches[0] : undefined);
+  const eligibleSenders = !resolved && Boolean(itemId) && (
+    inboxItem ? isEligibleInboxSenderItem(inboxItem) : isEligibleSenderSource(source)
+  );
+  const senders = useInboxSenders({
+    itemId,
+    manager,
+    headers: senderHeaders,
+    enabled: eligibleSenders,
+  });
+  const sender = useOutboundSenderSelection({
+    scopeKey: `${item.id}\0${itemId ?? ""}\0${manager ?? ""}`,
+    options: senders.options,
+    defaultSender: senders.defaultSender,
+    busy,
+    loading: eligibleSenders && senders.loading,
+  });
   const draft = text ?? field(item, "draft") ?? "";
   const displayed = sent?.text ?? draft;
   const blank = resolved ? undefined : draftPlaceholder(draft);
@@ -51,9 +91,30 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
     }
   };
   const send = async () => {
+    if (!sender.canSend) return;
+    const selectedSender = sender.effectiveSelected;
+    let clientId: string | undefined;
+    if (selectedSender) {
+      if (attemptRef.current?.cardId === item.id && attemptRef.current.draft === draft) {
+        clientId = attemptRef.current.clientId;
+      } else {
+        clientId = uuid();
+        attemptRef.current = { cardId: item.id, draft, clientId };
+      }
+    }
     try {
-      if (await sendMessage(item, draft)) toast(t("assistant-task-actions.sent_done"), "ok");
+      if (await sendMessage(item, draft, selectedSender, clientId)) {
+        attemptRef.current = null;
+        toast(t("assistant-task-actions.sent_done"), "ok");
+      }
     } catch (e) {
+      if (e instanceof ApiError) {
+        if (e.body?.delivered === "none") attemptRef.current = null;
+        const code = typeof e.body?.code === "string" ? e.body.code : undefined;
+        if (itemId && isSenderInvalidationCode(code)) {
+          invalidateInboxSenders(itemId, manager);
+        }
+      }
       toast(t("assistant-task-actions.send_failed", { error: String(e instanceof Error ? e.message : e) }), "error");
     }
   };
@@ -94,11 +155,12 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
         )}
       </div>
       {blank && <div className="text-[12px] text-red">{t("assistant-task-actions.draft_blank", { blank })}</div>}
+      {!resolved && eligibleSenders && <OutboundSenderPicker selection={sender} className="mt-0" />}
       {filed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.filed_not_sent")}</div>}
       {dismissed && <div className="text-[12px] text-ink-2">{t("assistant-task-actions.dismissed_not_sent")}</div>}
       {!resolved && (
         <div className="flex flex-col gap-2 sm:flex-row">
-          <Button tone="accent" busy={busy} disabled={!!blank || !draft.trim()} onClick={send} className="min-h-11 flex-1">
+          <Button tone="accent" busy={busy} disabled={!!blank || !draft.trim() || !sender.canSend} onClick={send} className="min-h-11 flex-1">
             {t("assistant-task-actions.send")}
           </Button>
           <Button disabled={busy} onClick={() => later(item.id)} className="min-h-11">

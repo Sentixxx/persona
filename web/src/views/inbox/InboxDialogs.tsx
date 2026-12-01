@@ -27,6 +27,8 @@ import { Icon } from "../../ui/icons";
 import { Spark } from "./InboxParts";
 import { useItemReadOnly } from "./item-write-gate";
 import { handOffAgents, Target, TARGET_SUB } from "./HandOffTargets";
+import { OutboundSenderPicker, useOutboundSenderSelection } from "../chat/outbound-sender";
+import { invalidateInboxSenders, isEligibleInboxSenderItem, isSenderInvalidationCode, useInboxSenders } from "./outbound-senders";
 
 export function InboxExternalSourceDialog({ item, source, onClose }: {
   item: InboxItem;
@@ -65,12 +67,22 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
   const [loading, setLoading] = useState(() => !unsentReplies.has(key) && !agentText);
   const [error, setError] = useState("");
   const larkCLI = item.source === "larkcli" && !!item.connector?.can_reply;
-  const [sender, setSender] = useState<"bot" | "user">();
-  const [checkingSender, setCheckingSender] = useState(larkCLI);
   // unticked proposed changes are kept with the text: the item's draft card shows and sends the same
   const dropped = useDroppedChanges(key);
   const proposed = agentText ? item.agent?.changes ?? [] : [];
   const kept = keptChanges(item, dropped);
+  const eligibleSenders = !readOnly && kept.length === 0 && isEligibleInboxSenderItem(item);
+  const senders = useInboxSenders({
+    itemId: item.id,
+    manager: item.manager,
+    enabled: eligibleSenders,
+  });
+  const sender = useOutboundSenderSelection({
+    scopeKey: key,
+    options: senders.options,
+    defaultSender: senders.defaultSender,
+    loading: eligibleSenders && senders.loading,
+  });
   const generation = useRef(0);
   const agent = item.agent;
   const mid = agent?.machine_id;
@@ -109,30 +121,6 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  useEffect(() => {
-    if (!larkCLI) return;
-    let request: AbortController | undefined;
-    const refresh = async () => {
-      request?.abort();
-      const controller = request = new AbortController();
-      setCheckingSender(true);
-      try {
-        const { identity } = await api<{ identity?: string }>("/assistant/outbound-messages", { headers: itemRequest({ manager: item.manager }), signal: controller.signal });
-        if (!controller.signal.aborted) setSender(identity === "bot" || identity === "user" ? identity : undefined);
-      } catch {
-        if (!controller.signal.aborted) setSender(undefined);
-      } finally {
-        if (!controller.signal.aborted) setCheckingSender(false);
-      }
-    };
-    void refresh();
-    window.addEventListener("focus", refresh);
-    return () => {
-      request?.abort();
-      window.removeEventListener("focus", refresh);
-    };
-  }, [item.manager, larkCLI]);
-
   // "Edit" is for changing the words: once they are in, the caret waits at their end (audit item 16). The dialog itself
   // takes the focus first (ui/atoms Dialog), which keeps a phone's keyboard down: a touch screen alone still taps in.
   useEffect(() => {
@@ -154,14 +142,22 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
   };
 
   const send = () => {
-    if (readOnly) return;
-    void sendReply(item, text.trim(), kept, sender);
+    if (readOnly || !sender.canSend) return;
+    const selectedSender = sender.effectiveSelected;
+    const onSendError = eligibleSenders
+      ? (code?: string) => {
+          if (isSenderInvalidationCode(code)) invalidateInboxSenders(item.id, item.manager);
+        }
+      : undefined;
+    void sendReply(item, text.trim(), kept, undefined, selectedSender, onSendError);
     onClose();
   };
-  const canSend = !readOnly && !loading && !checkingSender && (text.trim().length > 0 || kept.length > 0);
-  const replyNote = larkCLI
-    ? t(sender === "bot" ? "inbox-inboxdialogs.lark_sender_bot" : sender === "user" ? "inbox-inboxdialogs.lark_sender_user" : "inbox-inboxdialogs.lark_sender_default", { chat: item.title })
-    : item.connector?.reply_to ? t("inbox-inboxdialogs.reply_goes", { how: item.connector.reply_to }) : "";
+  const canSend = !readOnly && !loading && sender.canSend && (text.trim().length > 0 || kept.length > 0);
+  const replyNote = sender.hasOptions
+    ? ""
+    : larkCLI
+      ? t("inbox-inboxdialogs.lark_sender_default", { chat: item.title })
+      : item.connector?.reply_to ? t("inbox-inboxdialogs.reply_goes", { how: item.connector.reply_to }) : "";
 
   return (
     <Dialog
@@ -213,6 +209,7 @@ function DraftEditor({ item, onClose }: { item: InboxItem; onClose: () => void }
           })}
         </div>
       )}
+      {eligibleSenders && <OutboundSenderPicker selection={sender} className="mb-3" />}
       {replyNote && <p className="mb-2 text-[11.5px] leading-relaxed text-ink-3">{replyNote}</p>}
       <div className="relative">
         <textarea

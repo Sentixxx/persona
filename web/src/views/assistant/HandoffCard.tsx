@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import { handOffToMain, itemRoute, itemKey, getInbox, loadRoutedItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
 import { chainTime, suggestionButtons } from "../../lib/inbox-events";
 import { handoffCardBody, handoffCardState, wrapUpItems, wrapUpWait, type HandoffCardBody, type HandoffCardState } from "../../lib/handoff-card";
@@ -11,6 +11,8 @@ import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
 import { useScope, scoped } from "../../lib/current-assistant";
 import { sameManager } from "../../lib/manager-choice";
+import { OutboundSenderPicker, useOutboundSenderSelection } from "../chat/outbound-sender";
+import { invalidateInboxSenders, isEligibleInboxSenderItem, isSenderInvalidationCode, useInboxSenders } from "../inbox/outbound-senders";
 import { BoundMentions, ReplyRichText } from "../inbox/ReplyBody";
 
 // A hand-off conversation's write-back as a card in the chat (#5932, docs/assistant/inbox.md "Item actions"): the
@@ -63,21 +65,61 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
   const [open, setOpen] = useState(false);
   const headingId = useId();
   const uncertain = useInbox((s) => card && item ? s.uncertainReplies?.[uncertainReplyKey(item, card.version, feed.conversation)] : undefined);
-  if (!card || !id) return null;
-  const st: HandoffCardState = uncertain
-    ? { state: "uncertain", attempt: uncertain } : handoffCardState(card, feed.conversation, item, newest);
+  const st: HandoffCardState | undefined = card && id
+    ? (uncertain ? { state: "uncertain", attempt: uncertain } : handoffCardState(card, feed.conversation, item, newest))
+    : undefined;
+  const live = st?.state === "live" && !!item;
+  const reply = card?.kind === "reply";
+  const retryable = Boolean(st?.state === "failed" && st.retryable && reply && item);
+  const lockedAttempt = Boolean((st?.state === "sending" || st?.state === "uncertain") && reply && item);
+  const showSenderPicker = Boolean(
+    card && id && reply && item && !deferred
+    && isEligibleInboxSenderItem(item)
+    && !(item.suggestion?.changes?.length)
+    && (live || retryable || lockedAttempt),
+  );
+  const senders = useInboxSenders({
+    itemId: item?.id,
+    manager: item?.manager,
+    version: card?.version,
+    enabled: showSenderPicker,
+  });
+  const { refresh: refreshSenders } = senders;
+  const prevRetryableRef = useRef(retryable);
+  useEffect(() => {
+    const was = prevRetryableRef.current;
+    prevRetryableRef.current = retryable;
+    if (!was && retryable && showSenderPicker) {
+      refreshSenders();
+    }
+  }, [retryable, showSenderPicker, refreshSenders]);
+  const sender = useOutboundSenderSelection({
+    scopeKey: `${item ? itemKey(item) : id}\0${card?.version ?? ""}\0${feed.conversation}`,
+    options: senders.options,
+    defaultSender: senders.defaultSender,
+    busy: sending || lockedAttempt,
+    loading: showSenderPicker && senders.loading,
+  });
+  if (!card || !id || !st) return null;
   const attempt = "attempt" in st ? st.attempt : undefined;
-  const live = st.state === "live" && !!item;
-  const reply = card.kind === "reply";
   const draft = text ?? card.text;
   const bodyText = st.state === "sent" ? st.text : attempt?.text ?? card.text;
   const mentions = attempt?.mentions ?? (live ? item?.suggestion?.mentions : undefined) ?? card.mentions;
+  const onSendError = (code?: string) => {
+    if (item && isSenderInvalidationCode(code)) invalidateInboxSenders(item.id, item.manager);
+  };
   const confirm = async () => {
-    if (!item) return;
-    await suggestionAct(item, "confirm", reply && draft !== card.text ? draft : undefined);
+    if (!item || (reply && !sender.canSend)) return;
+    const body = reply && draft !== card.text ? draft : undefined;
+    const sel = reply ? sender.effectiveSelected : undefined;
+    if (sel || showSenderPicker) await suggestionAct(item, "confirm", body, undefined, card.version, sel, onSendError);
+    else await suggestionAct(item, "confirm", body);
   };
   const retry = async () => {
-    if (item) await suggestionAct(item, "confirm", undefined, undefined, card.version);
+    if (!item || !sender.canSend) return;
+    const sel = sender.effectiveSelected;
+    if (sel || showSenderPicker) await suggestionAct(item, "confirm", undefined, undefined, card.version, sel, onSendError);
+    else await suggestionAct(item, "confirm", undefined, undefined, card.version);
   };
   const heading = (() => {
     switch (st.state) {
@@ -160,14 +202,15 @@ export const HandoffCard = memo(function HandoffCard({ item: feed }: { item: Fee
         {t(st.retryable ? "assistant-handoffcard.retry_hint" : "assistant-handoffcard.failed_hint")}
         {st.retryable && attempt?.retry_after ? " " + t("assistant-handoffcard.retry_after", { seconds: Math.ceil(attempt.retry_after) }) : ""}
       </div>}
+      {showSenderPicker && <OutboundSenderPicker selection={sender} className="mt-0" />}
       {(st.state === "failed" && st.retryable || hasNewer) && <div className="flex flex-col gap-2 sm:flex-row">
-        {st.state === "failed" && st.retryable && <Button tone="accent" className="min-h-11" busy={sending} disabled={sending} onClick={() => void retry()} testId="handoff-card-retry">{t("assistant-handoffcard.retry")}</Button>}
+        {st.state === "failed" && st.retryable && <Button tone="accent" className="min-h-11" busy={sending} disabled={sending || !sender.canSend} onClick={() => void retry()} testId="handoff-card-retry">{t("assistant-handoffcard.retry")}</Button>}
         {hasNewer && item && <Button className="min-h-11" onClick={() => revealCurrentSuggestion(item)} testId="handoff-card-current">{t("assistant-handoffcard.current_suggestion")}</Button>}
       </div>}
       {card.note && !resolved && <div className="text-xs text-ink-2 [overflow-wrap:anywhere]">{card.note}</div>}
       {live && (
         <div className="flex flex-col gap-2 sm:flex-row">
-          <Button tone="accent" busy={sending} disabled={reply && !draft.trim()} onClick={() => void confirm()} className="min-h-11 flex-1" testId="handoff-card-confirm">
+          <Button tone="accent" busy={sending} disabled={reply && (!draft.trim() || !sender.canSend)} onClick={() => void confirm()} className="min-h-11 flex-1" testId="handoff-card-confirm">
             {suggestionButtons({ version: card.version, kind: card.kind, text: card.text }).confirm}
           </Button>
           <Button disabled={sending} onClick={() => later(feed.id)} className="min-h-11">

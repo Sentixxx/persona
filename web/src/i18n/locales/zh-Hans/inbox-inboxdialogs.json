@@ -1,6 +1,4 @@
 {
-  "lark_sender_bot": "将以机器人身份回复「{chat}」，会话中的所有成员均可见。",
-  "lark_sender_user": "将以你的个人身份回复「{chat}」，会话中的所有成员均可见。",
   "lark_sender_default": "将使用默认配置的发送身份回复「{chat}」，会话中的所有成员均可见。",
   "title_moment": "评论公司圈",
   "title_comment": "评论 {title}",

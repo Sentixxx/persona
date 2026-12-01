@@ -912,7 +912,7 @@ export async function sendRouted(conversation: string, text: string, decision?: 
  * on the card (the hub sends once per card, however many taps or devices). The card shows it sent once the hub says
  * so; taps while it is on its way do nothing. A draft with a blank to fill in is not sent.
  */
-export async function sendMessage(card: FeedItem, text: string) {
+export async function sendMessage(card: FeedItem, text: string, selectedSender?: string, clientId?: string) {
   const itemId = card.ref;
   const latest = () => st.feeds[card.conversation]?.find((i) => i.id === card.id) ?? card;
   // Handled elsewhere (#5095): the hub would refuse it, so nothing goes out.
@@ -925,7 +925,16 @@ export async function sendMessage(card: FeedItem, text: string) {
     // whose list has that id (docs/assistant/managers.md "Clients"); none: the default's
     const listed = getInbox().items.filter((it) => it.id === itemId);
     const manager = conversationManager(card.conversation) ?? (listed.length === 1 ? listed[0].manager : undefined);
-    await api(`${itemPath(itemId)}/reply`, { method: "POST", json: { text, card: card.id }, headers: draftHeaders(card, manager) });
+    await api(`${itemPath(itemId)}/reply`, {
+      method: "POST",
+      json: {
+        text,
+        card: card.id,
+        ...(selectedSender ? { selected_sender: selectedSender } : {}),
+        ...(clientId ? { client_id: clientId } : {}),
+      },
+      headers: draftHeaders(card, manager),
+    });
     // The hub's assistant_feed event brings the card as it recorded it; this draws it sent without waiting.
     const now = latest();
     if (!cardSent(now)) received([{ ...now, body: { ...now.body, sent_at: new Date().toISOString(), sent: text } }]);
@@ -935,11 +944,19 @@ export async function sendMessage(card: FeedItem, text: string) {
   }
 }
 
-function draftHeaders(card: FeedItem, fallback?: string): Record<string, string> {
-  const owner = draftOwners.get(currentCard(card)) ?? draftOwners.get(card) ?? conversationManager(card.conversation)
-    ?? Object.values(getState().sessions).flat().find((s) => s.session_id === card.conversation)?.manager ?? fallback ?? defaultManager();
+export function draftManager(card: FeedItem, fallback?: string): string {
+  return draftOwners.get(currentCard(card))
+    ?? draftOwners.get(card)
+    ?? conversationManager(card.conversation)
+    ?? Object.values(getState().sessions).flat().find((s) => s.session_id === card.conversation)?.manager
+    ?? routedConversationManager(card.conversation)
+    ?? fallback
+    ?? defaultManager();
+}
+
+export function draftHeaders(card: FeedItem, fallback?: string): Record<string, string> {
   // Include the default explicitly: otherwise api() inserts a later assistant selection.
-  return { [MANAGER_HEADER]: owner };
+  return { [MANAGER_HEADER]: draftManager(card, fallback) };
 }
 
 function applyDraftReceipt(card: FeedItem, beforeBody: string | undefined, item: FeedItem, owner: string) {

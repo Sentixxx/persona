@@ -10,9 +10,9 @@
 import { useEffect, useState } from "react";
 import { ItemManager, useKnownDefault } from "../../lib/manager-choice";
 import { hasEvent, itemAtUid } from "../../lib/inbox-events";
-import { agentDraft, agentWorking, isDone, itemKey, kindLabel, labelIsUrgent, muteItem, openTitle, openURL, setDone, shortTime, useInbox, useUnsentReply, type InboxItem } from "../../lib/inbox";
+import { agentDraft, agentWorking, isDone, itemKey, kindLabel, labelIsUrgent, muteItem, setDone, shortTime, useInbox, useUnsentReply, type InboxItem } from "../../lib/inbox";
 import { lineSummary } from "../../lib/inbox-markdown";
-import { canDraft, muteShortName, muteTitle, policyMenuTitle, sourceLine } from "../../lib/inbox-page";
+import { canDraft, muteShortName, muteTitle, openTitle, openURL, policyMenuTitle, sourceLine } from "../../lib/inbox-page";
 import { rowMeta } from "../../lib/inbox-now";
 import { openTodoDialog } from "./InboxTodoDialog";
 import { openFolderDialog, useFoldersShown } from "./InboxFolders";
