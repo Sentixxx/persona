@@ -76,6 +76,17 @@ func (s Segment) Project(it proto.Item, machine, session, history string) (proto
 		turnDuration.UserItemID = s.ItemID(turnDuration.UserItemID)
 		it.TurnDuration = &turnDuration
 	}
+	if it.Task != nil {
+		task := *it.Task
+		if task.ToolUseID != "" {
+			task.ToolUseID = s.ItemID(task.ToolUseID)
+		}
+		if task.ExitCode != nil {
+			code := *task.ExitCode
+			task.ExitCode = &code
+		}
+		it.Task = &task
+	}
 	if it.Stored != nil {
 		copy := *it.Stored
 		copy.MachineID, copy.SessionID, copy.History, copy.ItemID = machine, session, history, it.ID
