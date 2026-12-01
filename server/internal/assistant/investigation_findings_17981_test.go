@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -245,6 +246,106 @@ func TestIssue17981OwnerFindingDropProvenanceRoutes(t *testing.T) {
 	}
 }
 
+func findingDropPress(todo Todo, a *acceptAsk, option string) json.RawMessage {
+	var press botcard.CardAction
+	press.Operator.OpenID = "ou_owner"
+	press.Context.MessageID = a.MessageID
+	press.Action.Value = map[string]any{"a": "accept", "id": todo.ID, "opt": option}
+	return mustJSON(press)
+}
+
+func TestFindingDropLarkOwnerButton(t *testing.T) {
+	needsLarkLayer(t)
+	for _, tc := range []struct{ name, recommend, option string }{
+		{"option", "Keep", "Drop"},
+		{"recommendation", "Drop", ""},
+		{"keep", "Drop", "Keep"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, todo := findingTaskWithHub(t, todoTestDB(t))
+			report, a := seedFindingDropAsk(t, s, todo, tc.recommend, findingDropOptions())
+			before := len(sentToAgent(f))
+			resp, err := s.FeishuAction(t.Context(), FeishuAction{Event: findingDropPress(todo, a, tc.option), VerifiedOwnerButton: true})
+			if err != nil || resp == nil || resp.Toast == nil || resp.Toast.Type != "success" {
+				t.Fatalf("owner button response = %+v, err = %v", resp, err)
+			}
+			rows := issueDecisionRows(t, s, todo.ID)
+			if len(rows) != 1 || rows[0].Source != db.DecisionManual || rows[0].Reason == "" {
+				t.Fatalf("expected one manual decision with a reason, got %+v", rows)
+			}
+			row := rows[0]
+			if got := askOf(s, todo.ID); got.AcceptedAt.IsZero() || got.TextDelivery != decisionTextRecorded || len(sentToAgent(f)) != before {
+				t.Fatalf("decision was not handed back to the supervisor: %+v", got)
+			}
+			if tc.option == "Keep" {
+				if row.Choice != "Keep" || row.SourceMessage != "" {
+					t.Fatalf("Keep wrote an unexpected decision: %+v", row)
+				}
+				return
+			}
+			_, err = confirmTestFindings(s, todo.ID, report.Version, findingDisposition{ID: investigateLogs.ID, Drop: row.ID})
+			if row.Choice != "Drop" || row.SourceMessage != findingOwnerDecisionPrefix+row.ID || err != nil {
+				t.Fatalf("card closed with source_message=%q, choice=%q, findings review=%v", row.SourceMessage, row.Choice, err)
+			}
+		})
+	}
+}
+
+func TestFindingDropLarkRejectsUnverifiedAndGroupedAnswers(t *testing.T) {
+	needsLarkLayer(t)
+	s, _, todo := findingTaskWithHub(t, todoTestDB(t))
+	_, a := seedFindingDropAsk(t, s, todo, "Drop", findingDropOptions())
+	// Make the decision come through every other eligibility check. The finding itself still requires individual review.
+	s.accept.mu.Lock()
+	a.WhyOwner, a.Reversible, a.Deadline = whyPriority, true, a.AskedAt.Add(time.Hour)
+	s.accept.mu.Unlock()
+	for _, tc := range []struct {
+		name, option, card string
+		verified           bool
+		want               string
+	}{
+		{"unverified drop", "Drop", a.MessageID, false, "error"},
+		{"unverified keep", "Keep", a.MessageID, false, "error"},
+		{"unverified recommendation", "", a.MessageID, false, "error"},
+		{"missing message ID", "Drop", "", true, "error"},
+		{"stale card", "Drop", "om_stale", true, "info"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var press botcard.CardAction
+			press.Context.MessageID = tc.card
+			press.Action.Value = map[string]any{"a": "accept", "id": todo.ID, "opt": tc.option, "verified_owner_button": true}
+			resp, err := s.FeishuAction(t.Context(), FeishuAction{Event: mustJSON(press), VerifiedOwnerButton: tc.verified})
+			if resp == nil || resp.Toast == nil || resp.Toast.Type != tc.want || err != nil {
+				t.Fatalf("rejected callback: response=%+v err=%v", resp, err)
+			}
+			if tc.want == "error" && resp.Toast.Content != i18n.T(s.botLang(t.Context()), "assistant-reports.finding_drop_owner_required") {
+				t.Fatalf("the refusal should direct the owner to the app: %+v", resp.Toast)
+			}
+			assertFindingDropStillPending(t, s, todo)
+		})
+	}
+
+	round := a.AskedAt.UTC().Format(timeKeyLayout)
+	items := mustJSON([]batchDecisionItem{{TodoID: todo.ID, Option: "Drop", ExpectedAskID: askDecisionPrefix + round, ExpectedAskedAt: round}})
+	resp := pressBatchCard(t, s, map[string]any{"a": "batch_decide", "label": "Grouped confirmation", "items": string(items)}, "om_group")
+	if resp.Toast == nil || resp.Toast.Type != "warning" {
+		t.Fatalf("grouped confirmation was not refused: %+v", resp.Toast)
+	}
+	assertFindingDropStillPending(t, s, todo)
+	if rec := postAcceptFindingDrop(s, todo, a, "Drop", true); rec.Code != http.StatusOK {
+		t.Fatalf("owner could not answer the retained card: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func assertFindingDropStillPending(t *testing.T, s *Service, todo Todo) {
+	t.Helper()
+	rows := issueDecisionRows(t, s, todo.ID)
+	if got := askOf(s, todo.ID); len(rows) != 0 || got == nil || !got.AcceptedAt.IsZero() || !got.DueAt.IsZero() ||
+		got.AgentReply != nil || todoNow(s, todo.ID).Supervision.State != reviewNeedsUser {
+		t.Fatalf("answer changed the pending card: decision rows=%d, ask=%+v", len(rows), got)
+	}
+}
+
 func TestIssue17981FindingDropRejectsForgedProvenance(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -254,6 +355,12 @@ func TestIssue17981FindingDropRejectsForgedProvenance(t *testing.T) {
 			name: "accept",
 			answer: func(s *Service, todo Todo, a *acceptAsk) *httptest.ResponseRecorder {
 				return postAcceptFindingDrop(s, todo, a, "Drop", false)
+			},
+		},
+		{
+			name: "accept_recommendation",
+			answer: func(s *Service, todo Todo, a *acceptAsk) *httptest.ResponseRecorder {
+				return postAcceptFindingDrop(s, todo, a, "", false)
 			},
 		},
 		{
@@ -268,44 +375,79 @@ func TestIssue17981FindingDropRejectsForgedProvenance(t *testing.T) {
 				return postBatchFindingDrop(s, todo, "Drop", false)
 			},
 		},
+		{
+			name: "ask_text",
+			answer: func(s *Service, todo Todo, a *acceptAsk) *httptest.ResponseRecorder {
+				return postAskFindingDrop(s, todo, a, `{"text":"Please drop it"}`, false)
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, todo := findingTaskWithHub(t, todoTestDB(t))
-			report, a := seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
+			_, a := seedFindingDropAsk(t, s, todo, "Drop", findingDropOptions())
 			rec := tc.answer(s, todo, a)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("answer = %d %s", rec.Code, rec.Body.String())
-			}
-			rows := issueDecisionRows(t, s, todo.ID)
-			if len(rows) != 1 || rows[0].SourceMessage != "" {
-				t.Fatalf("forged owner request minted provenance: %+v", rows)
-			}
-			if _, err := confirmTestFindings(s, todo.ID, report.Version, findingDisposition{ID: investigateLogs.ID, Drop: rows[0].ID}); err == nil {
-				t.Fatal("forged manual decision satisfied an owner finding drop")
+			assertFindingDropStillPending(t, s, todo)
+			if tc.name == "batch" {
+				var body batchDecisionResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Failed != 1 || body.Succeeded != 0 {
+					t.Fatalf("batch answer = %d %s", rec.Code, rec.Body.String())
+				}
+			} else if rec.Code < 400 {
+				t.Fatalf("unverified answer = %d %s", rec.Code, rec.Body.String())
 			}
 		})
 	}
 
-	t.Run("task_decided", func(t *testing.T) {
+	for _, name := range []string{"task_decided", "task_decided_already_told"} {
+		t.Run(name, func(t *testing.T) {
+			s, _, todo := findingTaskWithHub(t, todoTestDB(t))
+			seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
+			_, err := s.toolTaskDecided(t.Context(), "server", "conv1", mustJSON(map[string]any{
+				"todo_id": todo.ID, "option": "Drop", "said": "Drop it", "told_agent": name == "task_decided_already_told",
+			}))
+			assertFindingDropStillPending(t, s, todo)
+			if err == nil {
+				t.Fatal("task_decided accepted a claimed owner answer")
+			}
+		})
+	}
+
+	t.Run("agent_chat", func(t *testing.T) {
 		s, _, todo := findingTaskWithHub(t, todoTestDB(t))
-		report, _ := seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
-		if _, err := s.toolTaskDecided(t.Context(), "server", "conv1", mustJSON(map[string]any{
-			"todo_id": todo.ID, "option": "Drop", "said": "Drop it",
-		})); err != nil {
-			t.Fatal(err)
+		_, a := seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
+		worker := todo.Agents[0]
+		s.agentDecisionSpoke(t.Context(), SessionRef{MachineID: worker.MachineID, SessionID: worker.SessionID}, a.AskedAt.Add(time.Second), "Drop")
+		assertFindingDropStillPending(t, s, todo)
+	})
+	t.Run("supervisor_chat", func(t *testing.T) {
+		s, _, todo := findingTaskWithHub(t, todoTestDB(t))
+		_, a := seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
+		r := SessionRef{MachineID: "server", SessionID: todo.Supervision.Supervisor}
+		s.supervisorDecisionSpoke(t.Context(), r, a.AskedAt.Add(time.Second), "Drop", "message_fixture")
+		if s.supervisorSettlePending(todo.ID, time.Now()) {
+			t.Fatal("a chat message queued a finding-drop answer")
 		}
-		rows := issueDecisionRows(t, s, todo.ID)
-		if len(rows) != 1 || rows[0].SourceMessage != "" {
-			t.Fatalf("task_decided minted owner provenance: %+v", rows)
-		}
-		if _, err := confirmTestFindings(s, todo.ID, report.Version, findingDisposition{ID: investigateLogs.ID, Drop: rows[0].ID}); err == nil {
-			t.Fatal("task_decided satisfied an owner finding drop")
+		assertFindingDropStillPending(t, s, todo)
+	})
+
+	t.Run("companion_callback", func(t *testing.T) {
+		needsLarkLayer(t)
+		s, _, todo := findingTaskWithHub(t, todoTestDB(t))
+		_, a := seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/feishu/notices/action", strings.NewReader(string(findingDropPress(todo, a, "Drop"))))
+		r.Header.Set(RoleHeader, roleFull)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, r)
+		assertFindingDropStillPending(t, s, todo)
+		var out botcard.CardResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); rec.Code != http.StatusOK || err != nil || out.Toast == nil || out.Toast.Type != "error" {
+			t.Fatalf("companion response = %d %s", rec.Code, rec.Body.String())
 		}
 	})
 
 	t.Run("lark_reply", func(t *testing.T) {
 		s, f, todo := findingTaskWithHub(t, todoTestDB(t))
-		report, a := seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
+		_, a := seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
 		before := len(f.agentSent)
 		if !s.acceptReply(t.Context(), "om_finding_drop_reply", "Drop", false, a.MessageID) {
 			t.Fatal("the finding-drop reply was not handled")
@@ -313,13 +455,7 @@ func TestIssue17981FindingDropRejectsForgedProvenance(t *testing.T) {
 		if len(f.agentSent) != before {
 			t.Fatalf("the finding-drop reply reached the worker: %v", f.agentSent[before:])
 		}
-		rows := issueDecisionRows(t, s, todo.ID)
-		if len(rows) != 1 || rows[0].SourceMessage != "" {
-			t.Fatalf("a chat reply minted owner provenance: %+v", rows)
-		}
-		if _, err := confirmTestFindings(s, todo.ID, report.Version, findingDisposition{ID: investigateLogs.ID, Drop: rows[0].ID}); err == nil {
-			t.Fatal("a chat reply satisfied an owner finding drop")
-		}
+		assertFindingDropStillPending(t, s, todo)
 	})
 
 	t.Run("automatic_default", func(t *testing.T) {

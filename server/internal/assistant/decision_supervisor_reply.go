@@ -121,6 +121,9 @@ func (s *Service) supervisedDecisionCandidates(supervisorID string) []Todo {
 			ownerDecisionReturned(t.Supervision) {
 			continue
 		}
+		if _, findingDrop := findingDropID(a.Reason); findingDrop {
+			continue
+		}
 		out = append(out, t)
 	}
 	return out

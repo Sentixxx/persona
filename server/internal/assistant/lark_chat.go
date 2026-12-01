@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -47,6 +48,9 @@ func (s *Service) FeishuAction(ctx context.Context, p FeishuAction) (*botcard.Ca
 	var a botcard.CardAction
 	if err := json.Unmarshal(p.Event, &a); err != nil {
 		return nil, badRequest(err)
+	}
+	if p.VerifiedOwnerButton && a.Str("a") == "accept" && a.Context.MessageID != "" {
+		ctx = withOwnerFindingDrop(ctx)
 	}
 	resp := s.larkModule().Action(ctx, &a, p.Action)
 	if resp != nil && resp.Card != nil {
@@ -397,21 +401,30 @@ func (h larkHost) ClarifyInteractionAt(ctx context.Context, id, question, client
 }
 
 // AcceptAction answers a press of a "Please verify" or decision card's button ({a: accept}): the toast's kind and
-// text. The hub checked the owner pressed it; marking a task verified approves nothing.
+// text. The trusted bot RPC and companion HTTP route both use this handler.
 func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (string, string) {
 	s := h.s
 	l := s.botLang(ctx)
 	var result acceptResult
 	var err error
-	ask, _ := s.askCopy(a.Str("id"))
+	id := a.Str("id")
+	ask, hasAsk := s.askCopy(id)
+	// An individual card identifies the current round by its posted message. Carry the round through the
+	// action lock so a replacement between the message check and settlement does not inherit the press.
+	cardRound := ""
+	if hasAsk {
+		cardRound = ask.AskedAt.UTC().Format(timeKeyLayout)
+	}
+	card := a.Context.MessageID
+	currentCard := hasAsk && (card == "" || card == ask.MessageID || slices.Contains(ask.Messages, card))
 	if resp := a.Str("resp"); resp != "" { // "I can't answer this": to its supervisor, nothing taken (decision.go)
-		if s.askCardNow(a.Str("id"), a.Context.MessageID) {
-			result.taken, err = s.ownerCannotAnswer(ctx, a.Str("id"), "", resp)
+		if currentCard {
+			result.taken, err = s.ownerCannotAnswer(ctx, id, cardRound, resp)
 		}
 		ask.Response = resp
 	} else if opt := a.Str("opt"); opt != "" { // an option of the decision other than the recommended one
-		if s.askCardNow(a.Str("id"), a.Context.MessageID) {
-			result, err = s.chooseOption(ctx, a.Str("id"), "", opt)
+		if currentCard {
+			result, err = s.chooseOption(ctx, id, cardRound, opt)
 		}
 		ask.Chosen = opt
 		ask.OptionTaken = result.taken && err == nil && !result.supervisorHandled // this successful click, not an ambiguous legacy choice
@@ -419,15 +432,18 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 			ask.Chosen = "" // the recommended one: taken as OK takes it
 		}
 	} else if at := a.Str("asked_at"); at != "" { // a button of a briefing card: it accepts the round it was asked in (briefing.go)
-		result, err = s.acceptReviewRound(withoutCompositeOneShot(ctx), a.Str("id"), at)
+		result, err = s.acceptReviewRound(withoutCompositeOneShot(ctx), id, at)
 	} else {
-		result, err = s.acceptTry(ctx, a.Str("id"), a.Context.MessageID)
+		result, err = s.acceptTry(ctx, id, card)
 	}
 	if errors.Is(err, errAcceptStore) { // the asks could not be read or saved: not accepted, the button works again
 		return "error", i18n.T(l, "http-status.unavailable")
 	}
 	if note := inDoubtNote(l, err); note != "" { // it may be with the agent already: look before pressing again
 		return "error", note
+	}
+	if errors.Is(err, errFindingDropOwnerRequired) {
+		return "error", i18n.Localize(err, l)
 	}
 	if err != nil { // another delivery failure: not taken, nothing recorded, the button works again
 		return "error", i18n.T(l, "assistant-reports.accept_not_taken", i18n.Args{"error": clip(oneLine(i18n.Localize(err, l)), 120)})
@@ -437,7 +453,7 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 		return "success", i18n.T(l, "assistant-reports.accept_decided_not_sent", i18n.Args{"error": why})
 	}
 	if result.supervisorHandled {
-		if cur, ok := s.askCopy(a.Str("id")); ok {
+		if cur, ok := s.askCopy(id); ok {
 			ask = cur
 		}
 		return "success", acceptedNote(l, &ask)

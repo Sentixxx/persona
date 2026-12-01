@@ -586,21 +586,22 @@ func ownerFindingDropRequested(ctx context.Context) bool {
 	return allowed
 }
 
-func findingDropProvenance(ctx context.Context, question, choice, leadsTo string) (string, string) {
-	if _, ok := findingDropID(question); !ok || choice != "Drop" || !ownerFindingDropRequested(ctx) {
-		return "", ""
-	}
-	reason := clip(oneLine(leadsTo), 600)
-	if reason == "" {
-		reason = "The owner chose Drop for this investigation finding."
-	}
-	return findingOwnerDecisionPrefix, reason
-}
+var errFindingDropOwnerRequired = i18n.ErrEnglish("assistant-reports.finding_drop_owner_required")
 
-func (s *Service) recordFindingDropDecision(ctx context.Context, id string, a *acceptAsk, choice, leadsTo string) (string, error) {
+// settleFindingDrop answers a current finding card under its action lock. Verify the entry point before touching
+// the dismissal, the ledger or the card. Keep and other answers are also reserved for a verified owner.
+func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptAsk, choice, leadsTo string) (acceptResult, error) {
+	if !ownerFindingDropRequested(ctx) {
+		return acceptResult{}, errFindingDropOwnerRequired
+	}
+	completeDismissal, err := s.prepareDismissalForAnswer(ctx, t)
+	if err != nil {
+		return acceptResult{}, err
+	}
+	id := t.ID
 	st := s.todoDB()
 	if st == nil {
-		return "", errNoDecisionStore
+		return acceptResult{}, errNoDecisionStore
 	}
 	at := decisionNow()
 	row := db.TodoDecisionRow{
@@ -609,21 +610,25 @@ func (s *Service) recordFindingDropDecision(ctx context.Context, id string, a *a
 		Choice:   decisionText(choice), Reason: clip(oneLine(leadsTo), 600),
 		Source: db.DecisionManual, CreatedAt: at,
 	}
-	if source, reason := findingDropProvenance(ctx, a.Reason, choice, leadsTo); source != "" {
-		row.SourceMessage, row.Reason = source+row.ID, reason
+	if row.Choice == "Drop" {
+		row.SourceMessage = findingOwnerDecisionPrefix + row.ID
+		row.Reason = cmp.Or(row.Reason, "The owner chose Drop for this investigation finding.")
 	}
 	ok, err := s.insertDecision(ctx, st, row)
 	if err != nil {
-		return "", err
+		return acceptResult{}, err
 	}
 	if !ok {
-		return "", errors.New("the finding-drop decision was already recorded")
+		return acceptResult{}, errors.New("the finding-drop decision was already recorded")
 	}
 	s.ownerDecided(id, row.ID, a.WhyOwner)
 	s.decisionsChanged(ctx, id, at)
 	if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
-		return "", err
+		return acceptResult{}, err
 	}
+	s.deadlineAnswered(ctx, id, a.AskedAt)
+	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, decisionTextRecorded)
+	completeDismissal()
 	finding, _ := findingDropID(a.Reason)
 	l := s.botLang(ctx)
 	s.signal(superviseSignal{
@@ -632,27 +637,7 @@ func (s *Service) recordFindingDropDecision(ctx context.Context, id string, a *a
 			"finding": finding, "decision": row.ID, "option": clip(oneLine(choice), 120),
 		}),
 	})
-	return row.ID, nil
-}
-
-func (s *Service) markFindingDropSupervisorHandled(ctx context.Context, id string, asked time.Time, choice string) {
-	b := &s.accept
-	b.mu.Lock()
-	if !s.loadAcceptLocked(ctx) {
-		b.mu.Unlock()
-		return
-	}
-	a := b.asks[id]
-	if a == nil || !a.AskedAt.Equal(asked) {
-		b.mu.Unlock()
-		return
-	}
-	a.TextDelivery, a.Chosen, a.OptionTaken = decisionTextRecorded, decisionText(choice), false
-	s.saveAcceptLocked(ctx)
-	cp := *a
-	b.mu.Unlock()
-	s.askChanged(ctx)
-	s.updateAskCards(ctx, id, cp)
+	return acceptResult{taken: true, supervisorHandled: true}, nil
 }
 
 // errDecisionOption: the option named is none of the decision's.
@@ -733,17 +718,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 		if i < 0 {
 			return acceptResult{}, errDecisionOption
 		}
-		completeDismissal, err := s.prepareDismissalForAnswer(ctx, t)
-		if err != nil {
-			return acceptResult{}, err
-		}
-		s.deadlineAnswered(ctx, id, a.AskedAt)
-		if _, err := s.recordFindingDropDecision(ctx, id, a, label, fullOptionLeadsTo(a, i)); err != nil {
-			return acceptResult{}, err
-		}
-		s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", label, decisionTextRecorded)
-		completeDismissal()
-		return acceptResult{taken: true, supervisorHandled: true}, nil
+		return s.settleFindingDrop(ctx, t, a, label, fullOptionLeadsTo(a, i))
 	}
 	switch {
 	case label == a.Recommend && label != "":
@@ -905,23 +880,20 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	if a.manualTerminalAnswer(text, t.Agents) {
 		return FeedItem{}, acceptResult{}, i18n.Err("assistant-reports.manual_terminal_resume")
 	}
+	if _, findingDrop := findingDropID(a.Reason); findingDrop {
+		choice := decisionText(text)
+		leadsTo := ""
+		if option := slices.IndexFunc(a.Options, func(option DecisionOption) bool { return option.Label == choice }); option >= 0 {
+			leadsTo = fullOptionLeadsTo(a, option)
+		}
+		result, err := s.settleFindingDrop(ctx, t, a, choice, leadsTo)
+		return FeedItem{}, result, err
+	}
 	completeDismissal, err := s.prepareDismissalForAnswer(ctx, t)
 	if err != nil {
 		return FeedItem{}, acceptResult{}, err
 	}
 	s.deadlineAnswered(ctx, id, a.AskedAt)
-	if _, findingDrop := findingDropID(a.Reason); findingDrop {
-		leadsTo := ""
-		if option := slices.IndexFunc(a.Options, func(option DecisionOption) bool { return option.Label == decisionText(text) }); option >= 0 {
-			leadsTo = fullOptionLeadsTo(a, option)
-		}
-		if _, err := s.recordFindingDropDecision(ctx, id, a, decisionText(text), leadsTo); err != nil {
-			return FeedItem{}, acceptResult{}, err
-		}
-		completeDismissal()
-		s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", decisionText(text), decisionTextRecorded)
-		return FeedItem{}, acceptResult{taken: true, supervisorHandled: true}, nil
-	}
 	var item FeedItem
 	var sendErr error
 	if a.Check == "" {
@@ -968,13 +940,6 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	}
 	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, delivery)
 	return item, result, nil
-}
-
-// askCardNow: card is one of the cards of task id's ask as it is now ("" when Feishu does not say: taken as one), so a
-// press on an earlier round's card answers nothing (#4853).
-func (s *Service) askCardNow(id, card string) bool {
-	a, ok := s.askCopy(id)
-	return ok && (card == "" || card == a.MessageID || slices.Contains(a.Messages, card))
 }
 
 // endAsk marks task id's decision asked at as answered (response: the fixed answer it got, or chosen: the option
@@ -1028,6 +993,9 @@ func (s *Service) ownerCannotAnswer(ctx context.Context, id, asked, response str
 	if a.OutsideID != "" {
 		result, err := s.answerOutside(ctx, id, asked, outsideAnswer{Response: response}, false)
 		return result.taken, err
+	}
+	if _, findingDrop := findingDropID(a.Reason); findingDrop && !ownerFindingDropRequested(ctx) {
+		return false, errFindingDropOwnerRequired
 	}
 	t, _ := s.todoNow(id)
 	completeDismissal, err := s.prepareDismissalForAnswer(ctx, t)

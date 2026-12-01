@@ -411,7 +411,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	var priorReply *decisionAgentReply
 	reworkOverPre, _, _ := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap)
 	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
-	if mayRaiseDecision && scheduledCheckOf(ctx) == "" {
+	_, findingDrop := findingDropID(decision.Reason)
+	if mayRaiseDecision && !findingDrop && scheduledCheckOf(ctx) == "" {
 		priorReply = s.priorDecisionReply(ctx, t, cmp.Or(
 			strings.TrimSpace(a.QuestionQuote),
 			strings.TrimSpace(a.Reason),

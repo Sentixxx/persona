@@ -28,6 +28,19 @@ func ResolveDomain(d string) string {
 	return strings.TrimRight(strings.TrimSpace(d), "/")
 }
 
+type officialConnectionKey struct{}
+
+// WithOfficialConnection marks callbacks from a TLS WebSocket obtained from an official bot endpoint.
+// Only the WebSocket client sets it after verifying both connections.
+func WithOfficialConnection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, officialConnectionKey{}, true)
+}
+
+// FromOfficialConnection reports whether the WebSocket client verified the callback transport.
+func FromOfficialConnection(ctx context.Context) bool {
+	return ctx.Value(officialConnectionKey{}) == true
+}
+
 // BotInfo is the app's bot: its name and open id (GET /open-apis/bot/v3/info). Asking for it also checks the app's
 // id and secret.
 type BotInfo struct {

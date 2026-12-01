@@ -119,6 +119,10 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
 		return true
 	}
+	if _, findingDrop := findingDropID(ask.Reason); findingDrop && ask.OutsideID == "" {
+		s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.Localize(errFindingDropOwnerRequired, l))
+		return true
+	}
 	// "OK" to a decision with nothing recommended takes nothing: it is their answer, and goes on as one.
 	if passWords.MatchString(text) && !(decideAsk(&ask) && ask.Recommend == "") {
 		// Approval on a pre-reopen card is answered but neither accepts nor reopens; a gone todo keeps old behavior.
@@ -204,25 +208,6 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.Localize(err, l))
 			return true
 		}
-	}
-	if _, findingDrop := findingDropID(current.Reason); findingDrop {
-		s.reviewDismissals.actions.release(id)
-		result, err := s.answerDecisionText(ctx, id, current.AskedAt.UTC().Format(timeKeyLayout), text)
-		switch {
-		case errors.Is(err, errAcceptStore):
-			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
-		case err != nil:
-			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_not_taken",
-				i18n.Args{"error": clip(oneLine(i18n.Localize(err, l)), 120)}))
-		case !result.taken:
-			s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
-		default:
-			if cur, ok := s.askCopy(id); ok {
-				current = cur
-			}
-			s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, acceptedNote(l, &current), media))
-		}
-		return true
 	}
 	if current.manualTerminalAnswer(text, t.Agents) {
 		s.reviewDismissals.actions.release(id)
@@ -427,6 +412,18 @@ func (s *Service) acceptTryAsDismissalLocked(ctx context.Context, id, card strin
 	if a.manualTerminalRecommendation(t.Agents) {
 		b.mu.Unlock()
 		return acceptResult{}, i18n.Err("assistant-reports.manual_terminal_resume")
+	}
+	if findingDrop && decideAsk(a) {
+		cp := *a
+		b.mu.Unlock()
+		if !todoOK {
+			return acceptResult{}, db.ErrTodoNotFound
+		}
+		leadsTo := ""
+		if option := slices.IndexFunc(cp.Options, func(o DecisionOption) bool { return o.Label == cp.Recommend }); option >= 0 {
+			leadsTo = fullOptionLeadsTo(&cp, option)
+		}
+		return s.settleFindingDrop(ctx, t, &cp, cp.Recommend, leadsTo)
 	}
 	if ownerCheck && !resumeOwnerPass {
 		if work := s.unconfirmedTaskClose(ctx, t); work != nil {

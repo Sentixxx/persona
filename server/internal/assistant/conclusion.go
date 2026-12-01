@@ -776,20 +776,6 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 	if !ok {
 		return acceptResult{}, db.ErrTodoNotFound
 	}
-	if _, findingDrop := findingDropID(a.Reason); findingDrop {
-		if a.ByDefault {
-			return acceptResult{}, errors.New("a finding-drop decision is never taken by default")
-		}
-		leadsTo := ""
-		if option := slices.IndexFunc(a.Options, func(option DecisionOption) bool { return option.Label == a.Recommend }); option >= 0 {
-			leadsTo = fullOptionLeadsTo(&a, option)
-		}
-		if _, err := s.recordFindingDropDecision(ctx, id, &a, a.Recommend, leadsTo); err != nil {
-			return acceptResult{}, err
-		}
-		s.markFindingDropSupervisorHandled(ctx, id, a.AskedAt, a.Recommend)
-		return acceptResult{taken: true, supervisorHandled: true}, nil
-	}
 	l := s.botLang(ctx)
 	msg := i18n.T(l, "assistant-reports.verdict_take_to_agent", i18n.Args{"option": a.Recommend})
 	row := db.TodoDecisionRow{Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(a.Recommend),

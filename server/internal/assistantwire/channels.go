@@ -376,6 +376,9 @@ const FeishuFromRead = "read"
 type FeishuAction struct {
 	Event  json.RawMessage `json:"event"`
 	Action string          `json:"action,omitempty"`
+	// VerifiedOwnerButton is set by the bot manager for an individual accept action after it checks
+	// the official connection, paired owner and allowed chat. The callback event cannot supply it.
+	VerifiedOwnerButton bool `json:"verified_owner_button,omitempty"`
 }
 
 // ClarificationProof is the bound question returned when a one-time proof is

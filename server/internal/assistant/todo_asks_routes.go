@@ -364,6 +364,8 @@ func (s *Service) writeAnswerError(w http.ResponseWriter, r *http.Request, id st
 		apierr.WriteBody(w, http.StatusConflict, body)
 	case errors.Is(err, errCloseNotConfirmed):
 		writeTypedNothing(w, http.StatusUnprocessableEntity, "todo_close_not_confirmed", err)
+	case errors.Is(err, errFindingDropOwnerRequired):
+		writeTypedNothing(w, http.StatusBadGateway, "accept_not_taken", err)
 	case errors.Is(err, errNotDeclinable):
 		writeTypedNothing(w, http.StatusConflict, "not_declinable", err)
 	case errors.Is(err, errDecisionOption), errors.Is(err, errAnswerNeeded), errors.Is(err, errAnswerNotForThis):

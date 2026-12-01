@@ -165,6 +165,9 @@ func (s *Service) decisionToldLocked(ctx context.Context, id, label, machine, se
 	if err != nil || a == nil {
 		return false, err
 	}
+	if _, findingDrop := findingDropID(a.Reason); findingDrop {
+		return false, errFindingDropOwnerRequired
+	}
 	label = strings.TrimSpace(label)
 	if !slices.ContainsFunc(a.Options, func(o DecisionOption) bool { return o.Label == label }) {
 		return false, errDecisionOption

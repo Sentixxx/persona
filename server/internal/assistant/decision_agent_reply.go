@@ -196,6 +196,9 @@ func (s *Service) decisionReplyTurnEnded(ctx context.Context, t Todo, last proto
 	if !ok || acceptAskStale(&a, t) {
 		return false
 	}
+	if _, findingDrop := findingDropID(a.Reason); findingDrop {
+		return false
+	}
 	reply := decisionTranscriptReply(items, a.AskedAt)
 	if reply == nil || exactDecisionOption(reply.Text, a.Options) != "" {
 		return false
@@ -348,6 +351,10 @@ func (s *Service) agentDecisionSpoke(ctx context.Context, r SessionRef, at time.
 	a := b.asks[id]
 	if a == nil || !decideAsk(a) || a.AskedAt.IsZero() || !a.AcceptedAt.IsZero() ||
 		!at.After(a.AskedAt) || acceptAskStale(a, t) || acceptAskEnded(a, t) || !a.RecheckAt.IsZero() || ownerDecisionReturned(t.Supervision) {
+		b.mu.Unlock()
+		return
+	}
+	if _, findingDrop := findingDropID(a.Reason); findingDrop {
 		b.mu.Unlock()
 		return
 	}

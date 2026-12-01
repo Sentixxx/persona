@@ -1240,10 +1240,11 @@ For an owner decision, add a child to-do with `part_of` set to the investigation
 that child with the exact `next` action as its reason. Record the child ID as `needs_user_todo_id`. Its card stays
 answerable when the investigation is accepted. An owner's explicit drop can be recorded in the to-do's decision history
 as question `Drop investigation finding <id>?`, choice `Drop`, and a reason, then referenced by
-`owner_drop_decision_id`. An authenticated owner app answering that card through `/accept`, the to-do ask route or the
-batch route mints the required owner provenance; `task_decided`, extensions, automatic defaults and unverified callers
-do not. Finding-drop answers are never forwarded to the worker Agent: the decision is recorded for the supervisor, the
-card says so, and an immediate handoff carries its ID and chosen option.
+`owner_drop_decision_id`. An authenticated owner app can answer through `/accept`, the to-do ask route or the explicit
+batch route. An individual Feishu or Lark button works when the active bot connection uses verified TLS from the
+official platform and the server verifies the paired owner and chat. Grouped bot confirmation excludes these cards.
+Unverified answers, chat replies, extensions, `task_decided` and automatic defaults leave the decision open for a
+direct answer. The decision is recorded for the supervisor, and an immediate handoff carries its ID and chosen option.
 
 Manual and automatic parking, acceptance (including `user_check`), owner Pass and other completion paths check the current report. A
 new working turn can mark a recorded report stale while keeping its disposition history. On an open task, the current

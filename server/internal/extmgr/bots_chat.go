@@ -95,7 +95,7 @@ func (h *Manager) botEventFrom(ctx context.Context, payload []byte, api botport.
 		if err := json.Unmarshal(env.Event, &a); err != nil {
 			return nil, err
 		}
-		return h.botCardAction(ctx, &a, env.Event), nil
+		return h.botCardAction(ctx, api, env.Header.AppID, &a, env.Event), nil
 	case botcard.EventRecalled:
 		var ev botcard.Recalled
 		if json.Unmarshal(env.Event, &ev) == nil {
@@ -406,9 +406,9 @@ func (h *Manager) handToAssistant(api botport.Client, ev botcard.MessageEvent, r
 }
 
 // botCardAction answers a press on one of the bot's cards: only the owner's count, and the assistant answers them.
-func (h *Manager) botCardAction(ctx context.Context, a *botcard.CardAction, raw json.RawMessage) any {
+func (h *Manager) botCardAction(ctx context.Context, source botport.Client, appID string, a *botcard.CardAction, raw json.RawMessage) any {
 	api, set := h.botAPI()
-	if set.Owner == nil || a.Operator.OpenID != set.Owner.OpenID {
+	if api == nil || api != source || set.Owner == nil || a.Operator.OpenID == "" || a.Operator.OpenID != set.Owner.OpenID {
 		return toast("error", i18n.T(h.userLang(), "hub-bots_chat.owner_only_action"))
 	}
 	// A press counts only in the owner's private chat or a group the owner has opted in (so a card left in a group the
@@ -433,7 +433,10 @@ func (h *Manager) botCardAction(ctx context.Context, a *botcard.CardAction, raw 
 	}
 	var out json.RawMessage
 	// Feishu waits 3 s: a moment for an assistant that is reconnecting, then the call itself.
-	err := h.callAssistantWaiting(assistantwire.MethodFeishuAction, assistantwire.FeishuAction{Event: raw, Action: action}, &out,
+	press := assistantwire.FeishuAction{Event: raw, Action: action,
+		VerifiedOwnerButton: a.Str("a") == "accept" && appID != "" && appID == api.AppID() &&
+			ctx.Err() == nil && botcard.FromOfficialConnection(ctx)}
+	err := h.callAssistantWaiting(assistantwire.MethodFeishuAction, press, &out,
 		time.Now().Add(2500*time.Millisecond), 2*time.Second)
 	switch {
 	case errors.Is(err, errAssistantOffline):

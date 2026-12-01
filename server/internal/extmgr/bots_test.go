@@ -581,6 +581,54 @@ func TestBotCardPressGoesToTheAssistantWithTheOwnersAction(t *testing.T) {
 	}
 }
 
+func TestBotFindingDropProofRequiresVerifiedOwnerPress(t *testing.T) {
+	w := newBotWorld(t)
+	w.pair(t)
+	w.a.on(assistantwire.MethodFeishuAction, func(json.RawMessage) (any, error) { return nil, nil })
+	for _, tc := range []struct {
+		name, action, app, operator, chat string
+		official, forwarded, verified     bool
+	}{
+		{"owner button", "accept", "cli_test", "ou_me", "oc_p2p", true, true, true},
+		{"unverified transport", "accept", "cli_test", "ou_me", "oc_p2p", false, true, false},
+		{"batch", "batch_decide", "cli_test", "ou_me", "oc_p2p", true, true, false},
+		{"missing app", "accept", "", "ou_me", "oc_p2p", true, true, false},
+		{"stranger", "accept", "cli_test", "ou_other", "oc_p2p", true, false, false},
+		{"wrong app", "accept", "cli_other", "ou_me", "oc_p2p", true, false, false},
+		{"wrong chat", "accept", "cli_test", "ou_me", "oc_other", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := w.ctx
+			if tc.official {
+				ctx = botcard.WithOfficialConnection(ctx)
+			}
+			payload, err := json.Marshal(map[string]any{
+				"schema": "2.0", "header": map[string]string{"app_id": tc.app, "event_type": botcard.EventCardAction},
+				"event": map[string]any{"operator": map[string]string{"open_id": tc.operator},
+					"action":  map[string]any{"value": map[string]any{"a": tc.action, "verified_owner_button": true}},
+					"context": map[string]string{"open_chat_id": tc.chat, "open_message_id": "om_fixture"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(w.a.got(assistantwire.MethodFeishuAction))
+			if _, err := w.h.botEvent(ctx, payload); err != nil {
+				t.Fatal(err)
+			}
+			calls := w.a.got(assistantwire.MethodFeishuAction)[before:]
+			if tc.forwarded != (len(calls) == 1) {
+				t.Fatalf("got %d forwarded callbacks, want forwarding %v", len(calls), tc.forwarded)
+			}
+			if tc.forwarded {
+				var press assistantwire.FeishuAction
+				if err := json.Unmarshal(calls[0], &press); err != nil || press.VerifiedOwnerButton != tc.verified {
+					t.Fatalf("verified owner button = %v, want %v, err = %v", press.VerifiedOwnerButton, tc.verified, err)
+				}
+			}
+		})
+	}
+}
+
 // The switches (Agents off by default) are the manager's to keep and say: feishu.status has them for the assistant.
 func TestBotFeatureSwitches(t *testing.T) {
 	needsLarkModule(t)

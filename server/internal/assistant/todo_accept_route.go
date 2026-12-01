@@ -77,6 +77,10 @@ func (s *Service) todoAcceptRoute() {
 			// follow_up_message preview; fail closed on composite one-shot grants.
 			result, err = s.acceptTryFromApp(withoutCompositeOneShot(ctx), r.PathValue("id"), in.AskedAt)
 		}
+		if errors.Is(err, errFindingDropOwnerRequired) {
+			writeTypedNothing(w, http.StatusBadGateway, "accept_not_taken", err)
+			return
+		}
 		if errors.Is(err, errCloseNotConfirmed) {
 			writeTypedNothing(w, http.StatusUnprocessableEntity, "todo_close_not_confirmed", err)
 			return
