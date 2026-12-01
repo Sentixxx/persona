@@ -154,6 +154,22 @@ func TestCaptureHubGoesAway(t *testing.T) {
 	}
 }
 
+func TestCaptureKeepsOnlyCompleteRowsBeforeInvalidJSON(t *testing.T) {
+	const good = `{"a":1}`
+	url := hub(t, []string{good, "invalid fixture message", `{"b":2}`}, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	n, size, err := capture(ctx, url, "secret-token", &out)
+	if n != 1 || size != len(good) || strings.Count(out.String(), "\n") != 1 ||
+		!strings.Contains(out.String(), `"msg":{"a":1}`) {
+		t.Fatalf("n=%d size=%d out=%q; want only first complete record", n, size, out.String())
+	}
+	if err == nil || err.Error() != "push message 2 is not valid JSON; recording stopped" {
+		t.Fatalf("invalid message error = %v", err)
+	}
+}
+
 func TestCaptureWrongToken(t *testing.T) {
 	url := hub(t, nil, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
