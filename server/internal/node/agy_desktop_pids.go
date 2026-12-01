@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-const agyDesktopRuntimeID = "antigravity-desktop"
-
 // agyDesktopHubPIDsOf is swapped by unit tests to inject deterministic desktop host PIDs without touching disk.
 var agyDesktopHubPIDsOf = readAgyDesktopHubPIDs
 
