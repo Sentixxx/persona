@@ -133,6 +133,7 @@ var catalogItemTypes = map[string]reflect.Type{
 	"usage":            reflect.TypeFor[UsageItem](),
 	"agent_sources":    reflect.TypeFor[AgentSourceItem](),
 	"providers":        reflect.TypeFor[ProviderItem](),
+	"model_channels":   reflect.TypeFor[ModelChannelItem](),
 	"api":              reflect.TypeFor[APIItem](),
 	"assistant":        reflect.TypeFor[AssistantItem](),
 	"mcp_servers":      reflect.TypeFor[MCPServerItem](),

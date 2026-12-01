@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -61,6 +62,16 @@ func (s *Service) executionRoutes() {
 			return
 		}
 		apierr.WriteJSON(w, v)
+	})
+	s.handle("GET /api/v1/execution/extension-channels", func(w http.ResponseWriter, r *http.Request) {
+		res, err := s.listExtensionModelChannels(r.Context(), assistantwire.PluginsModelChannelsParams{
+			IncludeSpecs: r.URL.Query().Get("include_specs") == "1",
+		})
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
+		apierr.WriteJSON(w, res)
 	})
 	s.handle("PUT /api/v1/execution/channels/{name}", full(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -159,6 +170,78 @@ func (s *Service) executionRoutes() {
 		}
 		err := s.refreshChannelModels(r.Context(), r.PathValue("name"), in.Revision)
 		changed(w, r, err, map[string]any{})
+	}))
+	s.handle("POST /api/v1/execution/channels/{name}/adopt-extension", full(func(w http.ResponseWriter, r *http.Request) {
+		var in AdoptExtensionChannelRequest
+		if err := decodeBody(w, r, &in, 1<<16); err != nil {
+			writeBodyErr(w, err, err)
+			return
+		}
+		name := strings.TrimSpace(r.PathValue("name"))
+		err := s.adoptExtensionChannel(r.Context(), name, in)
+		out := map[string]any{}
+		if err == nil {
+			if catalog, rerr := s.readChannelCatalog(r.Context()); rerr == nil {
+				for _, c := range catalog {
+					if c.Name == name {
+						out["channel"] = s.channelConfigView(c, s.runtimeCaps(r.Context()))
+					}
+				}
+			}
+		}
+		changed(w, r, err, out)
+	}))
+	s.handle("POST /api/v1/execution/channels/{name}/sync-extension", full(func(w http.ResponseWriter, r *http.Request) {
+		var in channelRefreshRequest
+		if r.ContentLength != 0 {
+			if err := decodeBody(w, r, &in, 1<<12); err != nil {
+				writeBodyErr(w, err, err)
+				return
+			}
+		}
+		name := r.PathValue("name")
+		differs, health, err := s.syncExtensionChannel(r.Context(), name, in.Revision)
+		if errors.Is(err, errChannelNotExtension) {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-execution.err_channel_not_extension", i18n.Args{"channel": name}))
+			return
+		}
+		out := map[string]any{"changed": differs, "health_state": health}
+		if err == nil {
+			if catalog, rerr := s.readChannelCatalog(r.Context()); rerr == nil {
+				for _, c := range catalog {
+					if c.Name == name {
+						out["channel"] = s.channelConfigView(c, s.runtimeCaps(r.Context()))
+					}
+				}
+			}
+		}
+		changed(w, r, err, out)
+	}))
+	s.handle("POST /api/v1/execution/channels/{name}/detach-extension", full(func(w http.ResponseWriter, r *http.Request) {
+		var in channelRefreshRequest
+		if r.ContentLength != 0 {
+			if err := decodeBody(w, r, &in, 1<<12); err != nil {
+				writeBodyErr(w, err, err)
+				return
+			}
+		}
+		name := r.PathValue("name")
+		err := s.detachExtensionChannel(r.Context(), name, in.Revision)
+		if errors.Is(err, errChannelNotExtension) {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-execution.err_channel_not_extension", i18n.Args{"channel": name}))
+			return
+		}
+		out := map[string]any{}
+		if err == nil {
+			if catalog, rerr := s.readChannelCatalog(r.Context()); rerr == nil {
+				for _, c := range catalog {
+					if c.Name == name {
+						out["channel"] = s.channelConfigView(c, s.runtimeCaps(r.Context()))
+					}
+				}
+			}
+		}
+		changed(w, r, err, out)
 	}))
 
 	s.handle("GET /api/v1/execution/catalog", func(w http.ResponseWriter, r *http.Request) {

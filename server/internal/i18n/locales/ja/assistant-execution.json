@@ -22,7 +22,7 @@
   "err_channel_field": "チャネル「{channel}」の {field} が正しくありません。確認してから保存してください。",
   "err_channel_name": "チャネル名「{name}」は使えません：英字・数字・アンダースコア・ハイフンを使い、英字かアンダースコアで始めてください。",
   "err_channel_name_taken": "「{name}」はすでにランチャーの名前です。別のチャネル名にするか、そのランチャーをチャネルに統合してください。",
-  "err_channel_quota": "チャネル「{channel}」の使用量ソースが正しくありません：ソースと claude または codex のプロバイダを指定してください。",
+  "err_channel_quota": "チャネル「{channel}」の使用量ソースが正しくありません：ソースと claude、codex、antigravity、または auto を指定してください。",
   "err_alias_taken": "ランチャー名「{launcher}」は「{channel}」が使っています。別のエイリアスにしてください。",
   "err_replace": "「{launcher}」はチャネル「{channel}」に統合できません：独自のランチャーで、そのランタイムがチャネルのいずれかのプロトコルで通信できる（またはチャネルが提供する直接 API である）必要があり、ランタイムごとに 1 つまで、アドレスも同じである必要があります。",
   "err_no_last_good": "この会話にはまだうまく動いた記録がありません。",
@@ -46,5 +46,7 @@
   "err_start_manager_outdated": "実行プールやエンティティ間のリンクを使ってセッションを開始するには、マネージャーを更新してください。",
   "err_start_destination": "エージェントを開始するコンピュータまたは実行プールを選んでください。",
   "err_link_direction": "リンクの方向「{direction}」を認識できません。「to」または「from」を指定してください。",
-  "err_discovery": "モデル一覧を更新できませんでした。接続設定を確認して再試行してください。"
+  "err_discovery": "モデル一覧を更新できませんでした。接続設定を確認して再試行してください。",
+  "err_channel_not_extension": "チャネル「{channel}」は拡張機能による管理チャネルではありません。",
+  "err_extension_channel_unavailable": "拡張機能チャネル「{channel}」はまだ準備できていません（{reason}）。"
 }

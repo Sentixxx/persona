@@ -405,6 +405,7 @@ export interface Contributes {
   quota?: QuotaItem[];
   usage?: UsageItem[];
   providers?: ProviderItem[];
+  model_channels?: ModelChannelItem[];
   api?: APIItem[];
   assistant?: AssistantItem[];
   mcp_servers?: MCPServerItem[];
@@ -1004,6 +1005,64 @@ export interface ProviderItem {
 export interface ProviderModel {
   id: string;
   name?: string;
+}
+
+/**
+ * Identifies one model channel contribution within its extension.
+ */
+export type ModelChannelContributionID = string & { readonly __brand: "ModelChannelContributionID" };
+/** A ModelChannelContributionID from its raw string. */
+export function modelChannelContributionID(raw: string): ModelChannelContributionID {
+  return raw as ModelChannelContributionID;
+}
+
+export type ModelChannelProtocol = "anthropic_messages" | "openai_responses" | "openai_chat" | "gemini_native" | (string & {});
+export const MODEL_CHANNEL_PROTOCOLS = ["anthropic_messages", "openai_responses", "openai_chat", "gemini_native"] as const;
+
+export type ModelChannelCredentialMode = "hub_managed" | "none" | (string & {});
+export const MODEL_CHANNEL_CREDENTIAL_MODES = ["hub_managed", "none"] as const;
+
+export type ModelChannelAuthMode = "api_key" | "bearer" | (string & {});
+export const MODEL_CHANNEL_AUTH_MODES = ["api_key", "bearer"] as const;
+
+/**
+ * Credential slot metadata for a model channel. Never carries secret values.
+ */
+export interface ModelChannelCredential {
+  mode: ModelChannelCredentialMode;
+  required?: boolean;
+  auth?: ModelChannelAuthMode;
+  allow_reference?: boolean;
+  key_hint?: string;
+}
+
+/**
+ * One static protocol endpoint declared in the manifest for a non-dynamic model channel.
+ */
+export interface ModelChannelStaticEndpoint {
+  protocol: ModelChannelProtocol;
+  base_url?: string;
+  api?: boolean;
+}
+
+/**
+ * A live model channel backed by an extension. Metadata stays synced with the hub while credentials remain sealed on
+ * the hub.
+ */
+export interface ModelChannelItem {
+  id: ModelChannelContributionID;
+  name: string;
+  description?: string;
+  dynamic?: boolean;
+  default_channel_name?: string;
+  protocols: ModelChannelProtocol[];
+  supports_direct_api?: boolean;
+  base_url?: string;
+  endpoints?: ModelChannelStaticEndpoint[];
+  models?: ProviderModel[];
+  credential?: ModelChannelCredential;
+  config_keys?: string[];
+  adopt_launchers?: string[];
 }
 
 export interface APIItem {

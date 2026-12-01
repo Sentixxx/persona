@@ -354,6 +354,7 @@ func (t *startToken) release(ps *extensions, id string) {
 type runtimeObserver struct {
 	host.Observer
 	release func()
+	onRun   func(event, detail string)
 }
 
 func (o *runtimeObserver) Call(method string, took time.Duration, code string) {
@@ -371,6 +372,9 @@ func (o *runtimeObserver) Log(source, line string) {
 func (o *runtimeObserver) Run(event, detail string) {
 	if event == host.RunExit || event == host.RunStop {
 		o.release()
+	}
+	if o.onRun != nil {
+		o.onRun(event, detail)
 	}
 	if o.Observer != nil {
 		o.Observer.Run(event, detail)

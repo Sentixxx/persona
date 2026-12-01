@@ -212,6 +212,12 @@ var goTypes = map[string]any{
 	"RoutineFactsParams": wire.RoutineFactsParams{},
 	"RoutineFactsResult": wire.RoutineFactsResult{},
 
+	// The manager asks a model_channels contribution with the generated wire params and reads its live spec into
+	// the generated result (extmgr/extension_model_channels.go), validating before applying to stored channels.
+	"ModelChannelDescribeParams": wire.ModelChannelDescribeParams{},
+	"ModelChannelSpec":           wire.ModelChannelSpec{},
+	"ModelChannelChangedEvent":   wire.ModelChannelChangedEvent{},
+
 	"MachinesPairLinkParams": wire.MachinesPairLinkParams{},
 	"MachinesPairLinkResult": wire.MachinesPairLinkResult{},
 	"MachinesStatusParams":   wire.MachinesStatusParams{},
@@ -309,6 +315,10 @@ var repoCalls = []string{ext.RepositoryNamespace + ".parse", ext.RepositoryNames
 // extmgr/routine_contributions.go).
 var routineCalls = []string{"routine_facts.collect"}
 
+// The calls and events of a model_channels contribution's program (model_channel.schema.json;
+// extmgr/extension_model_channels.go).
+var modelChannelCalls = []string{"model_channel.describe", "model_channel.changed"}
+
 // The calls the manager makes to a disk_offload contribution's program (offload.schema.json).
 var offloadCalls = []string{ext.OffloadNamespace + ".inventory", ext.OffloadNamespace + ".run", ext.OffloadNamespace + ".job",
 	ext.OffloadNamespace + ".cancel"}
@@ -341,6 +351,7 @@ func TestPluginSchemasListTheServersCalls(t *testing.T) {
 	want = append(want, offloadCalls...)
 	want = append(want, cloudCalls...)
 	want = append(want, routineCalls...)
+	want = append(want, modelChannelCalls...)
 	for _, name := range want {
 		if _, ok := wire.Calls[name]; !ok {
 			t.Errorf("%s: the server has it, schema/extension does not list it (x-methods / x-events)", name)
@@ -348,7 +359,7 @@ func TestPluginSchemasListTheServersCalls(t *testing.T) {
 	}
 	for name := range wire.Calls {
 		if (strings.HasPrefix(name, serve.Namespace+".") || strings.HasPrefix(name, channel.Namespace+".") ||
-			strings.HasPrefix(name, "kb.") || strings.HasPrefix(name, "event.kb.") || strings.HasPrefix(name, "event.todo.") || strings.HasPrefix(name, "event.leader.") || strings.HasPrefix(name, "sent.") || strings.HasPrefix(name, "model.") || strings.HasPrefix(name, "transcription.") || strings.HasPrefix(name, "assistant.") || strings.HasPrefix(name, "storage.") || strings.HasPrefix(name, ext.RepositoryNamespace+".") || strings.HasPrefix(name, ext.OffloadNamespace+".") || strings.HasPrefix(name, ext.CloudNamespace+".") || strings.HasPrefix(name, "routine_facts.")) &&
+			strings.HasPrefix(name, "kb.") || strings.HasPrefix(name, "event.kb.") || strings.HasPrefix(name, "event.todo.") || strings.HasPrefix(name, "event.leader.") || strings.HasPrefix(name, "sent.") || strings.HasPrefix(name, "model.") || strings.HasPrefix(name, "model_channel.") || strings.HasPrefix(name, "transcription.") || strings.HasPrefix(name, "assistant.") || strings.HasPrefix(name, "storage.") || strings.HasPrefix(name, ext.RepositoryNamespace+".") || strings.HasPrefix(name, ext.OffloadNamespace+".") || strings.HasPrefix(name, ext.CloudNamespace+".") || strings.HasPrefix(name, "routine_facts.")) &&
 			!slices.Contains(want, name) {
 			t.Errorf("%s: schema/extension lists it, the server has no such call", name)
 		}

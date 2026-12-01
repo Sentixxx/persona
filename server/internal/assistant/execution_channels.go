@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Managed channels (docs/assistant/execution-spec.md "Channels"): one gateway or API connection, its key, headers,
@@ -93,8 +94,53 @@ func (n channelAliasName) sameSlot(o channelAliasName) bool {
 	return n.Runtime == o.Runtime && n.API == o.API
 }
 
+// channelExtensionBinding binds a managed channel to an extension's model_channels contribution while storing its
+// last-known-good snapshot metadata and live/degraded sync health. The channel body itself is the usable snapshot.
+type channelExtensionBinding struct {
+	ExtensionID     wireids.ExtensionID               `json:"extension_id"`
+	ContributionID  proto.ChannelContributionID       `json:"contribution_id"`
+	Mode            proto.ChannelExtensionMode        `json:"mode"`
+	SnapshotVersion string                            `json:"snapshot_version,omitempty"`
+	SnapshotHash    string                            `json:"snapshot_hash,omitempty"`
+	SnapshotETag    string                            `json:"snapshot_etag,omitempty"`
+	LastSyncedAt    time.Time                         `json:"last_synced_at,omitzero"`
+	HealthState     proto.ChannelExtensionHealthState `json:"health_state,omitempty"`
+	DegradedReason  proto.ChannelDegradedReason       `json:"degraded_reason,omitempty"`
+	DegradedSince   time.Time                         `json:"degraded_since,omitzero"`
+	LastError       proto.ChannelSyncFailure          `json:"last_error,omitempty"`
+}
+
+func cloneChannelExtensionBinding(b *channelExtensionBinding) *channelExtensionBinding {
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	return &cp
+}
+
+func (b *channelExtensionBinding) wire() *proto.ChannelExtensionSource {
+	if b == nil {
+		return nil
+	}
+	return &proto.ChannelExtensionSource{
+		ExtensionID:     b.ExtensionID,
+		ContributionID:  b.ContributionID,
+		Mode:            b.Mode,
+		SnapshotVersion: b.SnapshotVersion,
+		SnapshotHash:    b.SnapshotHash,
+		SnapshotETag:    b.SnapshotETag,
+		LastSyncedAt:    b.LastSyncedAt,
+		HealthState:     b.HealthState,
+		DegradedReason:  b.DegradedReason,
+		DegradedSince:   b.DegradedSince,
+		LastError:       b.LastError,
+	}
+}
+
 // storedChannel is a managed channel as kept: its key and headers sealed.
 type storedChannel struct {
+	// Extension binds this channel to an extension's model_channels contribution when live-managed or detached.
+	Extension *channelExtensionBinding `json:"extension,omitempty"`
 	// DiscoveredModels is the previous upstream snapshot, used to preserve manual field overrides.
 	DiscoveredModels []proto.ChannelModel `json:"discovered_models,omitempty"`
 	// DiscoveryManual records field ownership even when a manual value equals the upstream value.
@@ -295,6 +341,7 @@ func (c storedChannel) supply() proto.ChannelSupply {
 		q := *c.Quota
 		sup.Quota = &q
 	}
+	sup.ExtensionSource = c.Extension.wire()
 	return sup
 }
 
@@ -304,7 +351,7 @@ func (c storedChannel) view(caps map[string]proto.RuntimeCapability) proto.Chann
 	v := proto.ChannelConfig{Name: c.Name, DisplayName: c.DisplayName, BaseURL: c.BaseURL, HasKey: c.KeySealed != "",
 		HasHeaders: c.HeadersSealed != "", Auth: c.Auth, Proxy: c.Proxy, NoProxy: c.NoProxy, Share: c.Share,
 		ScopeMachines: slices.Clone(c.ScopeMachines), Delivery: c.Delivery, Endpoints: slices.Clone(c.Endpoints),
-		Models: slices.Clone(c.Models), Rev: c.rev(), Updated: c.Updated, Aliases: []proto.LauncherAlias{}}
+		Models: slices.Clone(c.Models), ExtensionSource: c.Extension.wire(), Rev: c.rev(), Updated: c.Updated, Aliases: []proto.LauncherAlias{}}
 	if v.Endpoints == nil {
 		v.Endpoints = []proto.ChannelEndpoint{}
 	}
@@ -351,7 +398,7 @@ func (c storedChannel) alias(r channelRun) storedLauncher {
 	if agent == "claude" {
 		agent = "" // as a launcher made by hand names Claude Code
 	}
-	l := storedLauncher{KeySealed: c.KeySealed, HeadersSealed: c.HeadersSealed, Share: c.Share,
+	l := storedLauncher{KeySealed: c.KeySealed, HeadersSealed: c.HeadersSealed, DisplayName: c.DisplayName, Share: c.Share,
 		ScopeMachines: slices.Clone(c.ScopeMachines), Created: c.Created, Updated: c.Updated, channelAlias: c.Name}
 	l.ManagedLauncher = proto.ManagedLauncher{Agent: agent, API: r.API, Name: r.Name, BaseURL: r.baseURL,
 		Model: r.Model, Effort: r.Effort, Auth: c.Auth, Proxy: c.Proxy, NoProxy: c.NoProxy, Delivery: c.Delivery,
@@ -758,13 +805,37 @@ func checkChannelRuns(c storedChannel, r execChannelRecords, caps map[string]pro
 }
 
 // foldLauncher folds the real launcher l into c: its name becomes the alias name of its runtime (or its direct API)
-// and its Base URL that of the protocol it speaks. Refused when no protocol of c serves it, or the slot is folded
-// twice.
-func (c *storedChannel) foldLauncher(l storedLauncher, caps map[string]proto.RuntimeCapability, folded []channelAliasName) error {
+// and its Base URL that of the protocol it speaks. When slot explicitly names a runtime or direct API (used to adopt
+// legacy launchers saved with kind=null), it overrides launcher kind inference. Refused when no protocol of c serves
+// it, or the slot is folded twice.
+func (c *storedChannel) foldLauncher(l storedLauncher, slot proto.ChannelReplaceSlot, caps map[string]proto.RuntimeCapability, folded []channelAliasName) error {
+	slot.Runtime = strings.TrimSpace(slot.Runtime)
+	slot.API = strings.TrimSpace(slot.API)
+	if slot.Runtime != "" && slot.API != "" {
+		return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": l.Name, "channel": c.Name})
+	}
 	n := channelAliasName{Name: l.Name, Model: l.Model, Effort: l.Effort, SmallModel: l.SmallModel,
 		CompactWindow: l.CompactWindow, Args: slices.Clone(l.Args)}
 	var p proto.WireProtocol
-	if l.Kind == "api" {
+	switch {
+	case slot.API != "":
+		if !slices.Contains([]string{"messages", "responses", "chat"}, slot.API) {
+			return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": l.Name, "channel": c.Name})
+		}
+		n.API = slot.API
+		p = apiProtocol(n.API)
+		if i := c.endpoint(p); i >= 0 {
+			c.Endpoints = slices.Clone(c.Endpoints)
+			c.Endpoints[i].API = true
+		} else {
+			p = ""
+		}
+	case slot.Runtime != "":
+		n.Runtime = slot.Runtime
+		if rc, ok := caps[n.Runtime]; ok && rc.Managed {
+			p, _ = c.runtimeProtocol(rc)
+		}
+	case l.Kind == "api":
 		n.API = cmp.Or(l.API, "messages")
 		p = apiProtocol(n.API)
 		if i := c.endpoint(p); i >= 0 {
@@ -773,7 +844,7 @@ func (c *storedChannel) foldLauncher(l storedLauncher, caps map[string]proto.Run
 		} else {
 			p = ""
 		}
-	} else {
+	default:
 		n.Runtime = l.AgentType()
 		if rc, ok := caps[n.Runtime]; ok && rc.Managed {
 			p, _ = c.runtimeProtocol(rc)
@@ -826,6 +897,7 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 		old := r.catalog[i].upgradeLegacy(caps)
 		c.Created, c.KeySealed, c.HeadersSealed = old.Created, old.KeySealed, old.HeadersSealed
 		c.KeyReferenceSealed, c.Credential = old.KeyReferenceSealed, old.Credential
+		c.Extension = cloneChannelExtensionBinding(old.Extension)
 		c.DiscoveredModels = old.DiscoveredModels
 		c.DiscoveryManual = old.DiscoveryManual
 		if c.ModelPolicy == nil && old.ModelPolicy != nil {
@@ -868,7 +940,7 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 			return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": name, "channel": in.Name})
 		}
 		l := r.owned[j]
-		if err := c.foldLauncher(l, caps, folded); err != nil {
+		if err := c.foldLauncher(l, in.ReplaceSlots[name], caps, folded); err != nil {
 			return err
 		}
 		folded = append(folded, c.AliasNames[len(c.AliasNames)-1])
@@ -955,6 +1027,17 @@ func trimChannelConfig(in proto.ChannelConfig) proto.ChannelConfig {
 		b.BaseURL, b.Model, b.Effort = strings.TrimSpace(b.BaseURL), strings.TrimSpace(b.Model), strings.TrimSpace(b.Effort)
 	}
 	in.Aliases = nil // read-only
+	in.ExtensionSource = nil
+	if len(in.ReplaceSlots) > 0 {
+		slots := make(map[string]proto.ChannelReplaceSlot, len(in.ReplaceSlots))
+		for k, v := range in.ReplaceSlots {
+			slots[strings.TrimSpace(k)] = proto.ChannelReplaceSlot{
+				Runtime: strings.TrimSpace(v.Runtime),
+				API:     strings.TrimSpace(v.API),
+			}
+		}
+		in.ReplaceSlots = slots
+	}
 	if in.Quota != nil {
 		q := proto.ChannelQuota{Source: strings.TrimSpace(in.Quota.Source), Provider: strings.TrimSpace(in.Quota.Provider)}
 		in.Quota = &q

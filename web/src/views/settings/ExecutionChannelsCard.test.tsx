@@ -197,6 +197,85 @@ describe("Channels", () => {
     await card();
     expect(host.textContent).toBe("");
   });
+
+  it("shows live extension source, degraded cached-config notice with actions, and detached state", async () => {
+    view = {
+      revision: 9,
+      channels: [
+        {
+          name: "live-gw",
+          display_name: "Live Gateway",
+          base_url: "https://live.example",
+          endpoints: [{ protocol: "anthropic_messages", api: true }, { protocol: "gemini_native" }],
+          has_key: true,
+          share: "all",
+          extension_source: {
+            extension_id: "example-gw",
+            contribution_id: "main",
+            mode: "live",
+            snapshot_version: "2.12.0",
+            health_state: "live",
+          },
+        },
+        {
+          name: "degraded-gw",
+          display_name: "Degraded Gateway",
+          base_url: "https://cached.example",
+          endpoints: [{ protocol: "anthropic_messages", api: true }],
+          has_key: true,
+          share: "all",
+          extension_source: {
+            extension_id: "example-gw",
+            contribution_id: "backup",
+            mode: "live",
+            snapshot_version: "2.12.0",
+            health_state: "cached_degraded",
+            degraded_reason: "extension_crashed",
+            last_error: "exit status 1",
+          },
+        },
+        {
+          name: "manual-gw",
+          display_name: "Manual Gateway",
+          base_url: "https://manual.example",
+          endpoints: [{ protocol: "openai_responses" }],
+          has_key: true,
+          share: "all",
+          extension_source: {
+            extension_id: "example-gw",
+            contribution_id: "old",
+            mode: "detached",
+          },
+        },
+      ],
+      rollbacks: [],
+    };
+    await card();
+    const liveRow = document.querySelector('[data-channel="live-gw"]')!;
+    expect(liveRow.textContent).toContain(t("execution.ext_live_badge", { extension: "example-gw" }));
+    expect(liveRow.textContent).toContain("v2.12.0");
+
+    const degradedRow = document.querySelector('[data-channel="degraded-gw"]')!;
+    expect(degradedRow.textContent).toContain(t("execution.ext_degraded_badge"));
+    expect(degradedRow.textContent).toContain(t("execution.ext_reason_crashed"));
+    expect(degradedRow.textContent).toContain("exit status 1");
+    expect(document.querySelector('[data-channel="manual-gw"]')!.textContent).toContain(t("execution.ext_detached_badge"));
+
+    await click(testId("channel-ext-sync-degraded-gw"));
+    await click(testId("channel-ext-detach-degraded-gw"));
+    expect(writes().map((c) => [c.method, c.url.replace(/^.*\/api\/v1/, ""), c.body])).toEqual([
+      ["POST", "/execution/channels/degraded-gw/sync-extension", { revision: 9 }],
+      ["POST", "/execution/channels/degraded-gw/detach-extension", { revision: 9 }],
+    ]);
+
+    // Verify zh-Hans displays exact required degraded notice copy.
+    await initI18n("zh-Hans");
+    await card();
+    const zhDegraded = document.querySelector('[data-channel="degraded-gw"]')!;
+    expect(zhDegraded.textContent).toContain("使用缓存配置（插件不可用）");
+    expect(zhDegraded.textContent).toContain("重试同步");
+    expect(zhDegraded.textContent).toContain("转为手动托管");
+  });
 });
 
 describe("a launcher that is a channel's alias", () => {

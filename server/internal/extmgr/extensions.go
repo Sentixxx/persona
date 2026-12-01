@@ -151,6 +151,7 @@ type hubExtension struct {
 	contributionsMu sync.Mutex
 	contributions   map[string][]extension.ExportedContribution
 	invalid         invalidations
+	modelChannel    modelChannelDebouncer
 
 	id     string
 	kind   string
@@ -186,6 +187,7 @@ func (p *hubExtension) healthy(ctx context.Context) bool { return p.proc != nil 
 
 func (p *hubExtension) stop() {
 	p.invalid.retire()
+	p.modelChannel.retire()
 	if p.proc != nil {
 		p.proc.Stop()
 		if release := p.proc.Spec().Release; release != nil {
@@ -692,6 +694,7 @@ func (ps *extensions) changed(c extension.Change) {
 	}
 	p, hp := ps.applyRuntime(ctx, c.ID, rollbackFrom)
 	ps.notifyAssistantGateChange(ctx, c, p, hp)
+	ps.notifyModelChannelsLifecycle(ctx, c, p, hp)
 	if ps.voiceID != "" && c.ID != ps.voiceID {
 		next := string(ps.voiceGatewaySpec(ctx))
 		ps.mu.Lock()
@@ -834,8 +837,14 @@ func (ps *extensions) watchUpgrade(ctx context.Context, p *extension.Extension, 
 			if why == "" {
 				return false, ""
 			}
+			if ps.h != nil && extensionHasAnyModelChannels(p) {
+				ps.h.notifyModelChannelsChanged(ctx, id, "", assistantwire.ExtensionChannelEventUpgradeFailed, sanitizeChannelDetail(why))
+			}
 			return ps.rollBackUpgrade(ctx, p, hp, backup, why)
 		case state == host.StateError:
+			if ps.h != nil && extensionHasAnyModelChannels(p) {
+				ps.h.notifyModelChannelsChanged(ctx, id, "", assistantwire.ExtensionChannelEventUpgradeFailed, sanitizeChannelDetail(why))
+			}
 			return ps.rollBackUpgrade(ctx, p, hp, backup, why)
 		}
 		select {
@@ -960,12 +969,22 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 			hp.status, hp.err = host.StateError, err.Error()
 			break
 		}
-		if onEvent := spec.OnEvent; onEvent != nil {
+		if spec.OnEvent != nil || spec.OnUp != nil {
 			published = make(chan struct{})
-			spec.OnEvent = func(event string, params json.RawMessage) {
-				<-published
-				if ps.runtimeAt(id) == hp {
-					onEvent(event, params)
+			if onEvent := spec.OnEvent; onEvent != nil {
+				spec.OnEvent = func(event string, params json.RawMessage) {
+					<-published
+					if ps.runtimeAt(id) == hp {
+						onEvent(event, params)
+					}
+				}
+			}
+			if onUp := spec.OnUp; onUp != nil {
+				spec.OnUp = func() {
+					<-published
+					if ps.runtimeAt(id) == hp {
+						onUp()
+					}
 				}
 			}
 		}
@@ -1121,7 +1140,25 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 	var hubToken startToken // its token of the hub's API this start (extension_scopes.go)
 	if ps.h != nil {
 		s.Release = func() { hubToken.release(ps, id) }
-		s.Observe = &runtimeObserver{Observer: s.Observe, release: s.Release}
+		var onRun func(event, detail string)
+		if extensionHasAnyModelChannels(p) {
+			onRun = func(event, detail string) {
+				switch event {
+				case host.RunExit:
+					ps.notifyModelChannelsProcessState(id, hp, p, assistantwire.ExtensionChannelEventProcessCrashed, detail)
+				case host.RunStop:
+					ps.notifyModelChannelsProcessState(id, hp, p, assistantwire.ExtensionChannelEventProcessStopped, detail)
+				}
+			}
+			prevUp := s.OnUp
+			s.OnUp = func() {
+				if prevUp != nil {
+					prevUp()
+				}
+				ps.notifyModelChannelsProcessState(id, hp, p, assistantwire.ExtensionChannelEventProcessRunning, "")
+			}
+		}
+		s.Observe = &runtimeObserver{Observer: s.Observe, release: s.Release, onRun: onRun}
 	}
 	// A relayed manager hands its extensions no token of the hub's own: those granted it get one of every scope, through
 	// its relay (hub_relay.go). An extension of a manager other than the built-in one is told whose it is.
@@ -1450,6 +1487,10 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		if event == "auth.changed" {
 			ps.authChanged(id, params)
+			return
+		}
+		if event == extwire.EventModelChannelChanged {
+			ps.modelChannelChangedEvent(hp, p, params)
 			return
 		}
 		if rest, ok := strings.CutPrefix(event, serve.Namespace+"."); ok {

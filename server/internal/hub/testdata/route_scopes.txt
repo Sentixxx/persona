@@ -273,6 +273,7 @@ agents.read          GET /api/v1/entities/links
 agents.read          GET /api/v1/entities/resources
 -                    GET /api/v1/execution/catalog
 -                    GET /api/v1/execution/channels
+-                    GET /api/v1/execution/extension-channels
 assistant.start_defaults GET /api/v1/execution/pools
 assistant.start_defaults GET /api/v1/execution/pools/{id}
 machines.read        GET /api/v1/execution/topology
@@ -669,8 +670,11 @@ decisions.raise      POST /api/v1/decisions/{id}/withdraw
 -                    POST /api/v1/devices/{id}/lock-tests/{test_id}/receipt
 -                    POST /api/v1/error-reports
 -                    POST /api/v1/execution/channels/rollback
+-                    POST /api/v1/execution/channels/{name}/adopt-extension
+-                    POST /api/v1/execution/channels/{name}/detach-extension
 -                    POST /api/v1/execution/channels/{name}/refresh-models
 -                    POST /api/v1/execution/channels/{name}/rotate-key
+-                    POST /api/v1/execution/channels/{name}/sync-extension
 agents.control       POST /api/v1/execution/pools/resolve
 -                    POST /api/v1/execution/pools/rollback
 -                    POST /api/v1/execution/validate

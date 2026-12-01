@@ -9,7 +9,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import {
-  deleteExecutionChannel, executionChannels, isRevisionConflict, rollbackExecutionChannels, refreshExecutionChannelModels, saveExecutionChannel,
+  deleteExecutionChannel, detachExecutionChannelExtension, executionChannels, isRevisionConflict, rollbackExecutionChannels,
+  refreshExecutionChannelModels, saveExecutionChannel, syncExecutionChannelExtension,
   type ChannelCatalogView, type ChannelConfig, type ChannelEndpoint, type ChannelRevision, type ModelPolicyMode,
 } from "../../lib/execution";
 import { ago } from "../../lib/format";
@@ -42,11 +43,37 @@ const API_PROTOCOLS = new Set(["anthropic_messages", "openai_responses", "openai
 /** The mode a channel runs under: its own, else passthrough with no models listed and fixed with some. */
 const policyOf = (c: ChannelConfig): ModelPolicyMode => c.model_policy?.mode ?? ((c.models?.length ?? 0) === 0 ? "passthrough" : "fixed");
 
+function degradedReasonText(reason?: string): string {
+  switch (reason) {
+    case "extension_stopped":
+      return t("execution.ext_reason_stopped");
+    case "extension_disabled":
+      return t("execution.ext_reason_disabled");
+    case "extension_crashed":
+      return t("execution.ext_reason_crashed");
+    case "upgrade_failed":
+      return t("execution.ext_reason_upgrade_failed");
+    case "rpc_timeout":
+      return t("execution.ext_reason_rpc_timeout");
+    case "invalid_spec":
+      return t("execution.ext_reason_invalid_spec");
+    case "unconfigured":
+      return t("execution.ext_reason_unconfigured");
+    case "extension_removed":
+      return t("execution.ext_reason_removed");
+    default:
+      return t("execution.ext_reason_unknown");
+  }
+}
+
 function actionText(p: ChannelRevision): string {
   const name = p.channel || p.channels.join(", ");
   return p.action === "delete" ? t("execution.point_delete", { channel: name })
     : p.action === "rollback" ? t("execution.point_rollback")
-      : t("execution.point_save", { channel: name });
+      : p.action === "adopt" ? t("execution.point_adopt", { channel: name })
+        : p.action === "sync" ? t("execution.point_sync", { channel: name })
+          : p.action === "detach" ? t("execution.point_detach", { channel: name })
+            : t("execution.point_save", { channel: name });
 }
 
 export function ExecutionChannelsCard() {
@@ -130,6 +157,33 @@ export function ExecutionChannelsCard() {
     } catch (e) { failed(e); }
     finally { refreshLock.current = false; setBusy(false); }
   };
+  const syncExtension = async (name: string) => {
+    setBusy(true);
+    try {
+      const res = await syncExecutionChannelExtension(name, view?.revision);
+      toast(
+        res.health_state === "cached_degraded" ? t("execution.ext_sync_still_degraded") : t("execution.ext_synced"),
+        res.health_state === "cached_degraded" ? "error" : "ok",
+      );
+      reload();
+    } catch (e) {
+      failed(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const detachExtension = async (name: string) => {
+    setBusy(true);
+    try {
+      await detachExecutionChannelExtension(name, view?.revision);
+      toast(t("execution.ext_detached", { channel: name }), "ok");
+      reload();
+    } catch (e) {
+      failed(e);
+    } finally {
+      setBusy(false);
+    }
+  };
   const rollback = async (revision?: number) => {
     setBusy(true);
     try {
@@ -155,16 +209,59 @@ export function ExecutionChannelsCard() {
         {!view && !error && <Loading />}
         {error && <SettingsHint alert>{error}</SettingsHint>}
         {view && view.channels.length === 0 && <SettingsHint>{t("execution.channels_empty")}</SettingsHint>}
-        {view?.channels.map((c) => (
+        {view?.channels.map((c) => {
+          const ext = c.extension_source;
+          const isLiveExt = ext?.mode === "live";
+          const isDegraded = isLiveExt && ext.health_state === "cached_degraded";
+          return (
           <div key={c.name} data-channel={c.name} className="flex flex-col gap-1.5 px-4 py-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="min-w-0 truncate text-meta font-medium text-ink">{c.display_name || c.name}</span>
               {c.display_name && <span className="font-mono text-submeta text-ink-3">{c.name}</span>}
+              {isLiveExt && !isDegraded && (
+                <Pill tone="green" size="sm">{t("execution.ext_live_badge", { extension: ext.extension_id })}</Pill>
+              )}
+              {isDegraded && (
+                <Pill tone="orange" size="sm">{t("execution.ext_degraded_badge")}</Pill>
+              )}
+              {ext?.mode === "detached" && (
+                <Pill size="sm">{t("execution.ext_detached_badge")}</Pill>
+              )}
               <span className="flex-1" />
               <Pill tone={c.has_key ? "green" : undefined} size="sm">{c.has_key ? t("execution.key_saved") : t("execution.key_none")}</Pill>
               {c.has_headers && <Pill size="sm">{t("execution.headers_saved")}</Pill>}
             </div>
             <div className="truncate font-mono text-submeta text-ink-3">{c.base_url}</div>
+            {isLiveExt && !isDegraded && (
+              <div data-extension-source={ext.extension_id} className="truncate text-submeta text-ink-3">
+                {ext.snapshot_version
+                  ? t("execution.ext_source_meta_ver", { extension: ext.extension_id, version: ext.snapshot_version })
+                  : t("execution.ext_source_meta", { extension: ext.extension_id })}
+              </div>
+            )}
+            {isDegraded && (
+              <div
+                role="status"
+                data-extension-degraded={c.name}
+                className="flex flex-col gap-1.5 rounded-control bg-orange-tint/40 px-3 py-2"
+              >
+                <div className="text-submeta text-ink">
+                  {t("execution.ext_degraded_detail", {
+                    extension: ext.extension_id,
+                    reason: degradedReasonText(ext.degraded_reason),
+                  })}
+                  {ext.last_error ? ` · ${ext.last_error}` : ""}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" disabled={busy} testId={`channel-ext-sync-${c.name}`} onClick={() => void syncExtension(c.name)}>
+                    {t("execution.ext_retry_sync")}
+                  </Button>
+                  <Button size="sm" tone="quiet" disabled={busy} testId={`channel-ext-detach-${c.name}`} onClick={() => void detachExtension(c.name)}>
+                    {t("execution.ext_detach")}
+                  </Button>
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-submeta text-ink-3">{c.share === "selected" ? t("execution.scope_selected", { count: c.scope_machines?.length ?? 0 }) : c.share === "none" ? t("execution.scope_none") : t("execution.scope_all")}</span>
               <span className="flex-1" />
@@ -175,6 +272,9 @@ export function ExecutionChannelsCard() {
                 </>
               ) : (
                 <>
+                  {isLiveExt && !isDegraded && (
+                    <Button size="sm" disabled={busy} testId={`channel-ext-sync-${c.name}`} onClick={() => void syncExtension(c.name)}>{t("execution.ext_sync")}</Button>
+                  )}
                   <Button size="sm" disabled={busy} testId={`channel-refresh-${c.name}`} onClick={() => void refresh(c.name)}>{t("execution.refresh_models")}</Button>
                   <Button size="sm" tone="quiet" disabled={busy} testId={`channel-delete-${c.name}`} onClick={() => setRemoving(c.name)}>{t("execution.channel_delete")}</Button>
                   <Button size="sm" disabled={busy} testId={`channel-edit-${c.name}`} onClick={() => setEditing(c)}>{t("execution.channel_edit")}</Button>
@@ -182,7 +282,8 @@ export function ExecutionChannelsCard() {
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
       </Group>
       {view && view.rollbacks.length > 0 && (
         <Group

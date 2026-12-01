@@ -22,7 +22,7 @@
   "err_channel_field": "渠道「{channel}」的 {field} 不对，请检查后再保存。",
   "err_channel_name": "渠道名「{name}」不能用：只能用英文字母、数字、下划线和连字符，并以字母或下划线开头。",
   "err_channel_name_taken": "「{name}」已经是一个启动器的名字，请换一个渠道名，或把这个启动器并入渠道。",
-  "err_channel_quota": "渠道「{channel}」的用量来源不对：要写明来源和 claude 或 codex 供应商。",
+  "err_channel_quota": "渠道「{channel}」的用量来源不对：要写明来源以及 claude、codex、antigravity 或 auto。",
   "err_alias_taken": "启动器名「{launcher}」已被「{channel}」占用，请换一个别名。",
   "err_replace": "「{launcher}」不能并入渠道「{channel}」：它要是一个自建启动器，它的运行时要能用渠道的某个协议（或是渠道提供的直连 API），每个运行时最多一个，地址也要一致。",
   "err_no_last_good": "这个对话还没有成功运行过的记录。",
@@ -46,5 +46,7 @@
   "err_start_manager_outdated": "请更新管理器，以便使用执行池或实体关联启动会话。",
   "err_start_destination": "请选择一台电脑或一个执行池来启动智能体。",
   "err_link_direction": "未知的关联方向“{direction}”。请使用“to”或“from”。",
-  "err_discovery": "无法刷新模型清单，请检查连接设置后重试。"
+  "err_discovery": "无法刷新模型清单，请检查连接设置后重试。",
+  "err_channel_not_extension": "渠道「{channel}」不是插件托管的活渠道。",
+  "err_extension_channel_unavailable": "插件渠道「{channel}」暂未就绪（{reason}）。"
 }

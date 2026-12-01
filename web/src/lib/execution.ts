@@ -73,6 +73,23 @@ export interface ChannelQuota {
   provider: string;
 }
 
+export type ChannelExtensionMode = "live" | "detached";
+export type ChannelExtensionHealthState = "live" | "cached_degraded";
+
+export interface ChannelExtensionSource {
+  extension_id: string;
+  contribution_id: string;
+  mode: ChannelExtensionMode;
+  snapshot_version?: string;
+  snapshot_hash?: string;
+  snapshot_etag?: string;
+  last_synced_at?: string;
+  health_state?: ChannelExtensionHealthState;
+  degraded_reason?: string;
+  degraded_since?: string;
+  last_error?: string;
+}
+
 export interface ChannelSupply {
   name: string;
   display_name?: string;
@@ -85,6 +102,7 @@ export interface ChannelSupply {
   models?: ChannelModel[];
   model_policy?: ModelPolicy;
   quota?: ChannelQuota;
+  extension_source?: ChannelExtensionSource;
   rev?: string;
 }
 
@@ -142,6 +160,7 @@ export interface ChannelConfig {
   models?: ChannelModel[];
   model_policy?: ModelPolicy;
   quota?: ChannelQuota;
+  extension_source?: ChannelExtensionSource;
   replace_launchers?: string[];
   rev?: string;
   updated?: string;
@@ -247,6 +266,22 @@ export function clearExecutionCatalogCache(): void {
 
 export const refreshExecutionChannelModels = (name: string, revision?: number) =>
   api<unknown>(`/execution/channels/${enc(name)}/refresh-models`, { method: "POST", json: revision !== undefined ? { revision } : {} });
+
+export const syncExecutionChannelExtension = (name: string, revision?: number) => {
+  clearExecutionCatalogCache();
+  return api<{ ok: boolean; revision: number; changed?: boolean; health_state?: ChannelExtensionHealthState; channel?: ChannelConfig }>(
+    `/execution/channels/${enc(name)}/sync-extension`,
+    { method: "POST", json: revision !== undefined ? { revision } : {} },
+  );
+};
+
+export const detachExecutionChannelExtension = (name: string, revision?: number) => {
+  clearExecutionCatalogCache();
+  return api<{ ok: boolean; revision: number; channel?: ChannelConfig }>(
+    `/execution/channels/${enc(name)}/detach-extension`,
+    { method: "POST", json: revision !== undefined ? { revision } : {} },
+  );
+};
 
 export const executionChannels = () => api<ChannelCatalogView>("/execution/channels");
 

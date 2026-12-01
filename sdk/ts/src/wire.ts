@@ -405,6 +405,7 @@ export interface Contributes {
   quota?: QuotaItem[];
   usage?: UsageItem[];
   providers?: ProviderItem[];
+  model_channels?: ModelChannelItem[];
   api?: APIItem[];
   assistant?: AssistantItem[];
   mcp_servers?: MCPServerItem[];
@@ -1004,6 +1005,64 @@ export interface ProviderItem {
 export interface ProviderModel {
   id: string;
   name?: string;
+}
+
+/**
+ * Identifies one model channel contribution within its extension.
+ */
+export type ModelChannelContributionID = string & { readonly __brand: "ModelChannelContributionID" };
+/** A ModelChannelContributionID from its raw string. */
+export function modelChannelContributionID(raw: string): ModelChannelContributionID {
+  return raw as ModelChannelContributionID;
+}
+
+export type ModelChannelProtocol = "anthropic_messages" | "openai_responses" | "openai_chat" | "gemini_native" | (string & {});
+export const MODEL_CHANNEL_PROTOCOLS = ["anthropic_messages", "openai_responses", "openai_chat", "gemini_native"] as const;
+
+export type ModelChannelCredentialMode = "hub_managed" | "none" | (string & {});
+export const MODEL_CHANNEL_CREDENTIAL_MODES = ["hub_managed", "none"] as const;
+
+export type ModelChannelAuthMode = "api_key" | "bearer" | (string & {});
+export const MODEL_CHANNEL_AUTH_MODES = ["api_key", "bearer"] as const;
+
+/**
+ * Credential slot metadata for a model channel. Never carries secret values.
+ */
+export interface ModelChannelCredential {
+  mode: ModelChannelCredentialMode;
+  required?: boolean;
+  auth?: ModelChannelAuthMode;
+  allow_reference?: boolean;
+  key_hint?: string;
+}
+
+/**
+ * One static protocol endpoint declared in the manifest for a non-dynamic model channel.
+ */
+export interface ModelChannelStaticEndpoint {
+  protocol: ModelChannelProtocol;
+  base_url?: string;
+  api?: boolean;
+}
+
+/**
+ * A live model channel backed by an extension. Metadata stays synced with the hub while credentials remain sealed on
+ * the hub.
+ */
+export interface ModelChannelItem {
+  id: ModelChannelContributionID;
+  name: string;
+  description?: string;
+  dynamic?: boolean;
+  default_channel_name?: string;
+  protocols: ModelChannelProtocol[];
+  supports_direct_api?: boolean;
+  base_url?: string;
+  endpoints?: ModelChannelStaticEndpoint[];
+  models?: ProviderModel[];
+  credential?: ModelChannelCredential;
+  config_keys?: string[];
+  adopt_launchers?: string[];
 }
 
 export interface APIItem {
@@ -7317,6 +7376,136 @@ export interface ModelRefusal {
   usage: ModelUsage;
 }
 
+export interface ModelChannelDescribeParams {
+  contribution: ModelChannelContributionID;
+  channel?: string;
+  known_etag?: string;
+}
+
+export type ModelChannelSpecState = "ready" | "unconfigured" | "unchanged";
+export const MODEL_CHANNEL_SPEC_STATES: readonly ModelChannelSpecState[] = ["ready", "unconfigured", "unchanged"];
+
+/** A ModelChannelSpecState this app does not know, kept as it came. */
+export interface UnknownModelChannelSpecState {
+  unknown: string;
+}
+
+/** A raw ModelChannelSpecState: one this app knows, or UnknownModelChannelSpecState with the raw value. */
+export function parseModelChannelSpecState(raw: string): ModelChannelSpecState | UnknownModelChannelSpecState {
+  const known = MODEL_CHANNEL_SPEC_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownModelChannelSpecState = { unknown: raw };
+  return unknown;
+}
+
+export interface ModelChannelEndpointSpec {
+  protocol: ModelChannelProtocol;
+  base_url?: string;
+  api?: boolean;
+}
+
+export type ModelChannelDiscoverRefresh = "manual" | "save" | (string & {});
+export const MODEL_CHANNEL_DISCOVER_REFRESHS = ["manual", "save"] as const;
+
+export interface ModelChannelDiscoverSpec {
+  path: string;
+  protocol?: ModelChannelProtocol;
+  refresh?: ModelChannelDiscoverRefresh;
+}
+
+export type ModelChannelPolicyMode = "fixed" | "passthrough" | (string & {});
+export const MODEL_CHANNEL_POLICY_MODES = ["fixed", "passthrough"] as const;
+
+export interface ModelChannelPolicySpec {
+  mode: ModelChannelPolicyMode;
+  discover?: ModelChannelDiscoverSpec;
+}
+
+export type ModelChannelEdgeTier = "native" | "bridged_stable" | "bridged_experimental" | (string & {});
+export const MODEL_CHANNEL_EDGE_TIERS = ["native", "bridged_stable", "bridged_experimental"] as const;
+
+export type ModelChannelEffortVia = "param" | "model_suffix" | "none" | (string & {});
+export const MODEL_CHANNEL_EFFORT_VIAS = ["param", "model_suffix", "none"] as const;
+
+export interface ModelChannelEdgeSpec {
+  protocol: ModelChannelProtocol;
+  tier: ModelChannelEdgeTier;
+  wire_model?: string;
+  effort_via?: ModelChannelEffortVia;
+  warnings?: string[];
+}
+
+export interface ModelChannelModelCaps {
+  tools?: boolean;
+  thinking?: boolean;
+  thinking_text?: boolean;
+  images?: boolean;
+}
+
+export interface ModelChannelEffortWire {
+  via: ModelChannelEffortVia;
+  map?: Record<string, string>;
+}
+
+export interface ModelChannelModelSpec {
+  canonical: string;
+  name?: string;
+  efforts?: string[];
+  default_effort?: string;
+  context_window?: number;
+  max_output_tokens?: number;
+  family?: string;
+  caps?: ModelChannelModelCaps;
+  effort_wire?: ModelChannelEffortWire;
+  quota_pool?: string;
+  edges?: ModelChannelEdgeSpec[];
+}
+
+export type ModelChannelQuotaProvider = "claude" | "codex" | "antigravity" | "auto" | (string & {});
+export const MODEL_CHANNEL_QUOTA_PROVIDERS = ["claude", "codex", "antigravity", "auto"] as const;
+
+export interface ModelChannelQuotaSpec {
+  source: string;
+  provider: ModelChannelQuotaProvider;
+}
+
+export type ModelChannelAliasAPI = "messages" | "responses" | "chat" | (string & {});
+export const MODEL_CHANNEL_ALIAS_APIS = ["messages", "responses", "chat"] as const;
+
+export interface ModelChannelDefaultAlias {
+  runtime?: string;
+  api?: ModelChannelAliasAPI;
+  name: string;
+  model?: string;
+  effort?: string;
+  small_model?: string;
+  compact_window?: number;
+  args?: string[];
+}
+
+/**
+ * Live channel metadata returned by model_channel.describe. Never carries API keys or secret headers.
+ */
+export interface ModelChannelSpec {
+  state: ModelChannelSpecState;
+  etag?: string;
+  display_name?: string;
+  base_url?: string;
+  auth?: ModelChannelAuthMode;
+  endpoints?: ModelChannelEndpointSpec[];
+  model_policy?: ModelChannelPolicySpec;
+  models?: ModelChannelModelSpec[];
+  quota?: ModelChannelQuotaSpec;
+  default_aliases?: ModelChannelDefaultAlias[];
+}
+
+export interface ModelChannelChangedEvent {
+  contribution?: ModelChannelContributionID;
+  reason?: string;
+}
+
 /**
  * error.code of the assistant calls besides permission_denied (data {scope: "assistant.read"}, or
  * "assistant.memory.read" for assistant.memory, or "assistant.entries.read" for assistant.entries.list, or
@@ -9554,6 +9743,8 @@ export const CALLS: Record<string, Call> = {
   "event.leader.changed": { from: "hub", params: "LeaderChangedEvent", event: true },
   "event.leader.report": { from: "hub", params: "LeaderReportEvent", event: true },
   "model.complete": { from: "program", params: "ModelCompleteParams", result: "ModelCompleteResult" },
+  "model_channel.describe": { from: "hub", params: "ModelChannelDescribeParams", result: "ModelChannelSpec" },
+  "model_channel.changed": { from: "program", params: "ModelChannelChangedEvent", event: true },
   "assistant.conversations": { from: "program", params: "AssistantConversationsParams", result: "AssistantConversationsResult" },
   "assistant.messages": { from: "program", params: "AssistantMessagesParams", result: "AssistantMessagesResult" },
   "assistant.memory": { from: "program", params: "AssistantMemoryParams", result: "AssistantMemoryResult" },

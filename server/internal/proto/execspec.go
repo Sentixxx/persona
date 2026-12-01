@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Four-dimension execution (docs/assistant/execution-spec.md): what runs a conversation or an Agent is four
@@ -377,8 +379,90 @@ type ChannelModel struct {
 type ChannelQuota struct {
 	// Source is the gateway source of the pool.
 	Source string `json:"source"`
-	// Provider is the provider the pool's accounts are of ("claude" or "codex").
+	// Provider is the provider the pool's accounts are of ("claude", "codex", "antigravity" or "auto").
 	Provider string `json:"provider"`
+}
+
+// ChannelContributionID identifies one model_channels contribution within an extension.
+type ChannelContributionID string
+
+// String returns the contribution ID as it appears on the wire.
+func (id ChannelContributionID) String() string { return string(id) }
+
+// ChannelExtensionMode is whether a channel still syncs from its extension or has been detached for manual management.
+type ChannelExtensionMode string
+
+const (
+	ChannelExtensionLive     ChannelExtensionMode = "live"
+	ChannelExtensionDetached ChannelExtensionMode = "detached"
+)
+
+// Valid reports whether m is one of the extension modes.
+func (m ChannelExtensionMode) Valid() bool {
+	return m == ChannelExtensionLive || m == ChannelExtensionDetached
+}
+
+// ChannelExtensionHealthState is whether an extension-backed channel is currently synced or serving its cached snapshot.
+type ChannelExtensionHealthState string
+
+const (
+	ChannelExtensionHealthLive           ChannelExtensionHealthState = "live"
+	ChannelExtensionHealthCachedDegraded ChannelExtensionHealthState = "cached_degraded"
+)
+
+// Valid reports whether s is one of the health states.
+func (s ChannelExtensionHealthState) Valid() bool {
+	return s == ChannelExtensionHealthLive || s == ChannelExtensionHealthCachedDegraded
+}
+
+// ChannelDegradedReason explains why an extension-backed channel is serving its cached snapshot.
+type ChannelDegradedReason string
+
+const (
+	ChannelDegradedExtensionStopped  ChannelDegradedReason = "extension_stopped"
+	ChannelDegradedExtensionDisabled ChannelDegradedReason = "extension_disabled"
+	ChannelDegradedExtensionCrashed  ChannelDegradedReason = "extension_crashed"
+	ChannelDegradedUpgradeFailed     ChannelDegradedReason = "upgrade_failed"
+	ChannelDegradedRPCTimeout        ChannelDegradedReason = "rpc_timeout"
+	ChannelDegradedInvalidSpec       ChannelDegradedReason = "invalid_spec"
+	ChannelDegradedUnconfigured      ChannelDegradedReason = "unconfigured"
+	ChannelDegradedExtensionRemoved  ChannelDegradedReason = "extension_removed"
+)
+
+// Valid reports whether r is one of the degraded reasons.
+func (r ChannelDegradedReason) Valid() bool {
+	switch r {
+	case ChannelDegradedExtensionStopped, ChannelDegradedExtensionDisabled, ChannelDegradedExtensionCrashed,
+		ChannelDegradedUpgradeFailed, ChannelDegradedRPCTimeout, ChannelDegradedInvalidSpec,
+		ChannelDegradedUnconfigured, ChannelDegradedExtensionRemoved:
+		return true
+	}
+	return false
+}
+
+// ChannelSyncFailure is a sanitized single-line error summary from the last failed channel sync (never a secret).
+type ChannelSyncFailure string
+
+// ChannelExtensionSource describes the extension backing a managed channel and its snapshot sync state.
+type ChannelExtensionSource struct {
+	ExtensionID     wireids.ExtensionID         `json:"extension_id"`
+	ContributionID  ChannelContributionID       `json:"contribution_id"`
+	Mode            ChannelExtensionMode        `json:"mode"`
+	SnapshotVersion string                      `json:"snapshot_version,omitempty"`
+	SnapshotHash    string                      `json:"snapshot_hash,omitempty"`
+	SnapshotETag    string                      `json:"snapshot_etag,omitempty"`
+	LastSyncedAt    time.Time                   `json:"last_synced_at,omitzero"`
+	HealthState     ChannelExtensionHealthState `json:"health_state,omitempty"`
+	DegradedReason  ChannelDegradedReason       `json:"degraded_reason,omitempty"`
+	DegradedSince   time.Time                   `json:"degraded_since,omitzero"`
+	LastError       ChannelSyncFailure          `json:"last_error,omitempty"`
+}
+
+// ChannelReplaceSlot explicitly maps a legacy managed launcher being folded into a channel to a runtime or direct API
+// slot (for example a legacy launcher stored with kind=null that actually serves direct messages API calls).
+type ChannelReplaceSlot struct {
+	Runtime string `json:"runtime,omitempty"`
+	API     string `json:"api,omitempty"`
 }
 
 // ChannelSupply is what a channel offers, as the hub knows it.
@@ -403,6 +487,8 @@ type ChannelSupply struct {
 	ModelPolicy *ModelPolicy `json:"model_policy,omitempty"`
 	// Quota is the usage source its accounts draw on; nil: none declared.
 	Quota *ChannelQuota `json:"quota,omitempty"`
+	// ExtensionSource describes the extension backing a live channel, if any.
+	ExtensionSource *ChannelExtensionSource `json:"extension_source,omitempty"`
 	// Rev changes whenever the channel is saved.
 	Rev string `json:"rev,omitempty"`
 }
@@ -474,6 +560,10 @@ type ChannelConfig struct {
 	// speaks one of its protocols, or a direct API it serves; their key and scope seed the channel's when it has none,
 	// and the launchers themselves go, their names living on as the aliases of their runtimes.
 	ReplaceLaunchers []string `json:"replace_launchers,omitempty"`
+	// ReplaceSlots (write-only): optional per-launcher slot override when folding legacy launchers (e.g. kind=null).
+	ReplaceSlots map[string]ChannelReplaceSlot `json:"replace_slots,omitempty"`
+	// ExtensionSource (read-only): live extension binding and snapshot sync status, if backed by an extension.
+	ExtensionSource *ChannelExtensionSource `json:"extension_source,omitempty"`
 	// LegacyBindings (write-only) are the bindings an older client still sends (execspec_compat.go); a save reads
 	// their alias names and Base URLs and keeps none of them.
 	LegacyBindings []LegacyChannelBinding `json:"bindings,omitempty"`

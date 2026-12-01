@@ -10,7 +10,9 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The model configuration is the assistant's (docs/assistant/model-config.md "Who owns models"), in this process: what the
@@ -30,6 +32,14 @@ func (h *Manager) modelsAppCall(ctx context.Context, p assistantwire.AppCall) (j
 	switch p.Method {
 	case assistantwire.PluginsPresets:
 		out = map[string]any{"presets": h.extensions.launcherPresets(ctx)}
+	case assistantwire.PluginsModelChannels:
+		var a assistantwire.PluginsModelChannelsParams
+		if len(p.Params) > 0 {
+			if err := json.Unmarshal(p.Params, &a); err != nil {
+				return nil, true, err
+			}
+		}
+		out = h.extensions.modelChannels(ctx, a)
 	case assistantwire.PluginsVoice:
 		list := []assistantwire.VoicePlugin{}
 		if h.extensions != nil {
@@ -115,4 +125,26 @@ func (h *Manager) gatewayLaunchers(ctx context.Context) ([]assistantwire.Gateway
 		return nil, &rpc.Error{Code: extension.CodeUnsupported, Message: "the manager is too old to list the launchers; update it"}
 	}
 	return res.Launchers, err
+}
+
+// notifyModelChannelsChanged tells the assistant to refresh extension-backed live model channels for extID.
+func (h *Manager) notifyModelChannelsChanged(ctx context.Context, extID, contrib string, event assistantwire.ExtensionChannelLifecycleEvent, reason string) {
+	if h == nil || extID == "" {
+		return
+	}
+	_, err := buswire.Call(ctx, assistantCaller(h.callAssistant), assistantwire.ModelsExtensionChannelsChangedMethod,
+		assistantwire.ModelsExtensionChannelsChangedParams{
+			Extension:    wireids.ExtensionID(extID),
+			Contribution: proto.ChannelContributionID(contrib),
+			Event:        event,
+			Reason:       reason,
+		})
+	if err == nil || errors.Is(err, errAssistantOffline) {
+		return
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) && (re.Code == bus.CodeUnknownMethod || re.Code == extension.CodeUnknownMethod) {
+		return
+	}
+	h.logf("plugin %s: notify model channels changed (%s): %v", extID, event, err)
 }
