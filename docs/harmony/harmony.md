@@ -198,10 +198,10 @@ The commands and matrix below are reusable procedures, not a report that a produ
 
 Environment prerequisites: portable tests need Node.js 24 or newer. HAP builds need the HarmonyOS API 26 SDK, DevEco CLI and the pinned OHPM dependencies; building the bundled SSH core also needs Rust 1.98.0, its OHOS target and the API 26 native SDK. Native test execution needs an owned API 26 emulator or device with `hdc` access. Real Hub journeys need an isolated Hub and synthetic work. Physical hinge, system-material and IME-composition checks need a device or system image that exposes the corresponding capability.
 
-Run portable behavior tests with Node.js 24 or newer from `harmony/`:
+Run the host tests from `harmony/` with Node.js 24+, Python 3 and the pinned Rust toolchain. The CI command builds the replay helper and runs the host, core replay and domain suites. The domain suite can also run on its own.
 
 ```sh
-node --test tests/*.test.mjs
+../scripts/ci/harmony-host.sh
 node tests/run-domain.mjs
 ```
 

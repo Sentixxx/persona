@@ -48,6 +48,12 @@ emulator table's serial column still names the device expected by the test.
 Use an owned application directory for local Codex/Agent validation. Removing its node-session-directory override
 can cause the node to scan normal personal Agent histories. Keep the override through service rebuilds and restarts.
 
+Register host fixture teardown in the owning Node test as soon as it acquires a workspace, client or timer.
+An assertion can fail during setup or before the last line that hides a page. A missing replay helper can also
+leave a test waiting for a request that its action already refused. Check the prerequisite before starting tests,
+and wait for either the expected request or the action's completion. To check teardown, fail an assertion with a
+real screen poll armed and run the file directly. The process should report the assertion and exit on its own.
+
 ## System icon resources may be transformed
 
 The approved source layers are 1024-square. API 26 may encode packaged layers as 512-square RGBA even when the source
