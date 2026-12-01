@@ -3,11 +3,15 @@ package terncli
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fake is a client whose tern answers out from the command's first word and records every call.
@@ -119,5 +123,77 @@ not json
 	}
 	if !errors.Is(err, ErrNotRunning) {
 		t.Errorf("end: %v", err)
+	}
+}
+
+func TestTernStreamHelperProcess(t *testing.T) {
+	if !slices.Contains(os.Args, "terncli-stream-helper") {
+		return
+	}
+	_, _ = os.Stdout.WriteString("{\"event\":\"layout_changed\",\"pane\":\"\"}\n")
+	_, _ = os.Stdout.WriteString(strings.Repeat("x", (1<<20)+64) + "\n")
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	<-sigCtx.Done()
+}
+
+func TestIDUnmarshalJSON(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want ID
+	}{
+		{`null`, ""},
+		{`""`, ""},
+		{`0`, "0"},
+		{`42`, "42"},
+		{`"42"`, "42"},
+	} {
+		var got ID
+		if err := json.Unmarshal([]byte(tc.raw), &got); err != nil || got != tc.want {
+			t.Errorf("Unmarshal(%s) = %q, %v; want %q, nil", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{`"null"`, `"\"5\""`, `"abc"`, `{}`} {
+		var got ID
+		if err := json.Unmarshal([]byte(bad), &got); err == nil {
+			t.Errorf("Unmarshal(%s) = %q, want error", bad, got)
+		}
+	}
+}
+
+func TestEventsScannerErrorAndEmptyPane(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{
+		Bin: func() string { return exe },
+		Stream: func(ctx context.Context, bin string, _ ...string) (stream, error) {
+			return startStream(ctx, bin, "-test.run=^TestTernStreamHelperProcess$", "--", "terncli-stream-helper")
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	var got []Event
+	err = c.Events(ctx, nil, func() {}, func(ev Event) { got = append(got, ev) })
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("Events error = %v, want %v", err, bufio.ErrTooLong)
+	}
+	if want := []Event{{Event: "layout_changed", Pane: ""}}; !slices.Equal(got, want) {
+		t.Errorf("events = %+v, want %+v", got, want)
+	}
+
+	nilLive := &Client{
+		Bin: func() string { return "tern" },
+		Stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
+			return stream{
+				out:  bufio.NewScanner(strings.NewReader("{\"event\":\"layout_changed\",\"pane\":\"\"}\n")),
+				wait: func() error { return nil },
+			}, nil
+		},
+	}
+	if err := nilLive.Events(context.Background(), nil, nil, func(Event) {}); err != nil {
+		t.Errorf("nil live callback: %v", err)
 	}
 }

@@ -163,10 +163,22 @@ type ID string
 
 // UnmarshalJSON takes a number (or a string) as its decimal digits, without a float's rounding.
 func (i *ID) UnmarshalJSON(b []byte) error {
-	s := strings.Trim(string(b), `"`)
-	if s == "null" {
+	raw := bytes.TrimSpace(b)
+	if bytes.Equal(raw, []byte("null")) {
 		*i = ""
 		return nil
+	}
+	var s string
+	if len(raw) > 0 && raw[0] == '"' {
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return fmt.Errorf("tern id %s: %w", b, err)
+		}
+		if s == "" {
+			*i = ""
+			return nil
+		}
+	} else {
+		s = string(raw)
 	}
 	if _, err := strconv.ParseInt(s, 10, 64); err != nil {
 		return fmt.Errorf("tern id %s: %w", b, err)
@@ -397,23 +409,28 @@ type Event struct {
 // stream is a running `tern events`: its output, and the wait for its end (with its standard error in the error).
 type stream struct {
 	out  *bufio.Scanner
+	stop func()
 	wait func() error
 }
 
 func startStream(ctx context.Context, bin string, args ...string) (stream, error) {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	sctx, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(sctx, bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
+		cancel()
 		return stream{}, err
 	}
 	if err := cmd.Start(); err != nil {
+		cancel()
 		return stream{}, err
 	}
 	sc := bufio.NewScanner(out)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	return stream{out: sc, wait: func() error {
+	return stream{out: sc, stop: cancel, wait: func() error {
+		defer cancel()
 		err := cmd.Wait()
 		if msg := strings.TrimSpace(stderr.String()); err != nil && msg != "" {
 			return fmt.Errorf("%w: %s", err, msg)
@@ -440,7 +457,11 @@ func (c *Client) Events(ctx context.Context, kinds []string, live func(), fn fun
 	// tern says nothing when a stream starts: it counts as live once it has run a moment without failing (a Tern that
 	// is not running ends it at once), or at its first event.
 	var once sync.Once
-	goLive := func() { once.Do(live) }
+	goLive := func() {
+		if live != nil {
+			once.Do(live)
+		}
+	}
 	timer := time.AfterFunc(streamLiveAfter, goLive)
 	defer timer.Stop()
 	for s.out.Scan() {
@@ -450,9 +471,17 @@ func (c *Client) Events(ctx context.Context, kinds []string, live func(), fn fun
 			fn(ev)
 		}
 	}
+	timer.Stop()
+	scanErr := s.out.Err()
+	if scanErr != nil && s.stop != nil {
+		s.stop()
+	}
 	err = s.wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if scanErr != nil {
+		return scanErr
 	}
 	return classify(err)
 }
