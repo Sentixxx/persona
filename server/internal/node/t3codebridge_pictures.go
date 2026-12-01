@@ -12,11 +12,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -268,7 +268,7 @@ func t3codeRandom() string {
 }
 
 // t3codeUploadPath is the form of the upload address T3 Code answers (AttachmentCreateUploadUrlResult.relativeUrl).
-var t3codeUploadPath = regexp.MustCompile(`^/api/attachments/upload/[\w.-]+$`)
+var t3codeUploadPath = lazyre.New(`^/api/attachments/upload/[\w.-]+$`)
 
 // upload uploads pic and answers its attachment as t3_thread_send_attachments and t3_thread_launch take it. The bytes go
 // to the upload address on the server's own origin, never to an address T3 Code names elsewhere.
