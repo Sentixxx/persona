@@ -42,6 +42,8 @@ func TestMain(m *testing.M) {
 	// The tests make, commit to and add worktrees to repositories of their own: none of that may reach the repository
 	// this run was started from (`git bisect run` exports GIT_DIR; #13610).
 	testhome.ClearGit()
+	// No test moves a real shell into a systemd scope of the machine running it; agentscope_test.go sets its own.
+	agentScopeSupport = func() (bool, int) { return false, 0 }
 	if os.Getenv("NODE_TEST_TASK_TERMINAL_IDLE") == "1" {
 		fmt.Println("ready")
 		_, _ = io.Copy(io.Discard, os.Stdin)

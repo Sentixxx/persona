@@ -42,7 +42,12 @@ func launchHerdrServerWith(ctx context.Context, bin, sock string, ops herdrLaunc
 	argv := herdrServerArgv(shell, bin, env)
 	sd, viaSystemd := systemdRunWith(ops)
 	if viaSystemd {
-		argv = append([]string{sd, "--user", "--quiet", "--collect", "--unit=" + herdrUnitOf(session)}, argv...)
+		unit := []string{sd, "--user", "--quiet", "--collect", "--unit=" + herdrUnitOf(session)}
+		if ops.systemdVersion != nil && ops.systemdVersion() >= serviceOOMPolicyVersion {
+			// One pane's OOM kill must not make systemd stop the server and every Agent left in it (#18675).
+			unit = append(unit, "-p", "OOMPolicy=continue")
+		}
+		argv = append(unit, argv...)
 	}
 	logDir, err := privateCacheDir("herdr")
 	if err != nil {
@@ -125,7 +130,12 @@ type herdrLauncherOps struct {
 	lookPath       func(file string) (string, error)
 	runSystemctl   func(ctx context.Context, bin string, args ...string) ([]byte, error)
 	startProcess   func(argv, env []string, dir, logPath string, viaSystemd bool) (<-chan error, error)
+	// systemdVersion is the user manager's systemd version (0: unknown; nil: not asked).
+	systemdVersion func() int
 }
+
+// serviceOOMPolicyVersion is the first systemd whose service units take OOMPolicy=.
+const serviceOOMPolicyVersion = 243
 
 var herdrOps = defaultHerdrLauncherOps()
 
@@ -136,7 +146,8 @@ func defaultHerdrLauncherOps() herdrLauncherOps {
 		runSystemctl: func(ctx context.Context, bin string, args ...string) ([]byte, error) {
 			return exec.CommandContext(ctx, bin, args...).CombinedOutput()
 		},
-		startProcess: startHerdrProcess,
+		startProcess:   startHerdrProcess,
+		systemdVersion: sync.OnceValue(systemdVersionOf),
 	}
 }
 

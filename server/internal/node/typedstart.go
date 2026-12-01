@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -190,7 +191,9 @@ func (n *Node) typeStartMode(ctx context.Context, launch host.Launcher, created 
 		}
 	}
 	if useStartFile {
-		path, err := writeStartScript(n.dir, cmd, startPrelude(launch, shells...))
+		// The Agent's own systemd scope, where the computer has one to give (agentscope.go, #18675).
+		prelude := startPrelude(launch, shells...) + agentScopeLines(agentScopeUnit(anchor, strconv.FormatInt(time.Now().UnixNano(), 36)), shells...)
+		path, err := writeStartScript(n.dir, cmd, prelude)
 		if err != nil {
 			if closeOnError {
 				n.closeNewTab(ctx, launch, created, ws)

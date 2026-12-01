@@ -30,6 +30,7 @@ type recordedProcessStart struct {
 
 type fakeHerdrLauncher struct {
 	hasSystemdUser bool
+	version        int // systemd's, 0: not asked
 	bins           map[string]string
 	runSystemctlFn func(ctx context.Context, bin string, args ...string) ([]byte, error)
 	startProcessFn func(argv, env []string, dir, logPath string, viaSystemd bool) (<-chan error, error)
@@ -41,6 +42,14 @@ type fakeHerdrLauncher struct {
 }
 
 func (f *fakeHerdrLauncher) ops() herdrLauncherOps {
+	ops := f.baseOps()
+	if f.version != 0 {
+		ops.systemdVersion = func() int { return f.version }
+	}
+	return ops
+}
+
+func (f *fakeHerdrLauncher) baseOps() herdrLauncherOps {
 	return herdrLauncherOps{
 		hasSystemdUser: func() bool { return f.hasSystemdUser },
 		lookPath: func(file string) (string, error) {
@@ -660,4 +669,31 @@ func TestEnsureHerdrConcurrentCallersWithManagedSystemdUnit(t *testing.T) {
 			t.Fatalf("systemd-run/direct start called %d times, want 0", len(starts))
 		}
 	})
+}
+
+// The transient herdr unit keeps running when one of its panes is OOM-killed, where systemd can be told so (#18675).
+func TestLaunchHerdrServerTransientUnitOOMPolicy(t *testing.T) {
+	for version, want := range map[int]bool{255: true, 243: true, 242: false} {
+		setDefaultHerdrEnv(t)
+		fake := &fakeHerdrLauncher{
+			hasSystemdUser: true,
+			version:        version,
+			bins:           map[string]string{"systemd-run": "/usr/bin/systemd-run"},
+		}
+		if _, err := launchHerdrServerWith(context.Background(), "/opt/bin/herdr", "/tmp/herdr.sock", fake.ops()); err != nil {
+			t.Fatalf("systemd %d: %v", version, err)
+		}
+		starts := fake.starts()
+		if len(starts) != 1 || !starts[0].viaSystemd {
+			t.Fatalf("systemd %d: starts = %+v", version, starts)
+		}
+		argv := starts[0].argv
+		wantPrefix := []string{"/usr/bin/systemd-run", "--user", "--quiet", "--collect", "--unit=" + herdrUnit}
+		if want {
+			wantPrefix = append(wantPrefix, "-p", "OOMPolicy=continue")
+		}
+		if len(argv) < len(wantPrefix) || !slices.Equal(argv[:len(wantPrefix)], wantPrefix) || !want && slices.Contains(argv, "OOMPolicy=continue") {
+			t.Fatalf("systemd %d: argv = %q, want prefix %q", version, argv, wantPrefix)
+		}
+	}
 }

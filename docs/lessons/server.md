@@ -1,5 +1,16 @@
 # Lessons: hub / node and networking
 
+## A systemd unit stops as a whole on one OOM kill (2026-12-01, #18675)
+
+- systemd's default `OOMPolicy=stop` stops a whole service unit when the kernel OOM-kills any process in it. Agents that
+  shared herdr's transient unit (or the node's unit) were all lost when one Agent's heavy build was killed, and their
+  half-finished tool calls then ended turns with only "No response requested.".
+- `systemd-run --scope` only wraps a new command, so it cannot hold a launcher that is a shell alias or function. A start
+  file moves its own shell instead: `busctl --user call … StartTransientUnit` with `PIDs au 1 "$$"`. The move lands when the
+  job runs, after the call returns: wait until `/proc/$$/cgroup` names the scope before starting the Agent.
+- `OOMPolicy=` exists for services from systemd 243 and for scopes from 253; an older manager refuses the whole request, so
+  pass it only after reading `systemctl --version`.
+
 ## A probe that kills its CLI leaves the CLI's files, and every scan pays for them (2026-12-01, #19447)
 
 A hub machine's node used 275% CPU. Read-only sampling with inotify from another process on the same kernel (directory
