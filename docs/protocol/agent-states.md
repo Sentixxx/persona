@@ -389,6 +389,63 @@ is `counted` (a sessionless card, and a hub without views, keep `TabBadges.place
 holds the row's place; the row keeps the hub's state until the hub's next list (no optimistic state). The legacy
 six-state `AgentState` is read off the view (`AgentView.legacyState`) by the screens not yet moved.
 
+### Space order
+
+The Agents list's spaces (a computer's space: its rows' group attribute, `space_id`, else `workspace_id`; the
+computer's Agents in no space make a group of their own) have one order, decided once by the manager and sent by the
+hub with a page (`space_order` with `with_space_order=1`, feature `sessions_space_order`; `docs/protocol/protocol.md`
+"Space order"). Before it each client ordered spaces itself, and the same hub showed different orders: the web by its
+spaces' most urgent `view.rank`, the iPhone by the rule below. A paged client never holds every row of a space, so
+the order has to come from the server, which reads all of them.
+
+The rule is the iPhone's (`SpaceGroup.build` in `apple/Persona/Views/Chats/ChatsView.swift`), read off each row's
+view (`server/internal/assistant/spaceorder`, its adapter `spaceorderadapt`):
+
+- **Which rows.** The Agents list's rows of their own whose `state` is not `offline` (the iPhone's
+  `AgentState.isLive`, read off the frozen `state`: a stopped session whose view is an error or a card is still left
+  out). Not: assistant conversations, rows their directory hides, archived and deleted rows, and a row folded under a
+  running row of its computer other than as its tab's worker (a subtask, a side session: the row it is folded under
+  speaks for it, as the iPhone hangs subtasks under a parent it draws and folds sides into their parent's chat).
+- **Urgency.** A space goes by the most urgent of those rows (`Session.countedState` by `AgentState.priority`,
+  `apple/Shared/Models.swift`; `AgentView.legacyState`, `apple/Shared/AgentViewText.swift`):
+
+  | Urgency | Rows |
+  | --- | --- |
+  | 0 | `needs_you`, counted or not |
+  | 1 | `done` the owner has not seen: `unseen`, and `asks` not seen yet |
+  | 2 | `working`, but for only waiting in the background with no row folded under it at work or waiting for the owner (`children.working` and `children.needs_you` are 0) |
+  | 3 | the others: `done` seen (`asks` seen, `just_finished`), `error`, `idle` `seen`, and waiting in the background |
+  | 4 | `idle` `host_unknown`, and a phase this manager does not know |
+  | 5 | `idle` `not_running` |
+- **Then the most recent.** Among spaces as urgent, the one with the latest time first: the latest of its rows' times,
+  the less urgent rows' included, a `working` row's `state_since` (so a space does not move with every step), else
+  its `updated_at`; a space with no time goes last.
+- **Then its id.** `"<machine_id>/<group>"` as text, `-` standing for no group: one order on every render.
+- **A pinned Agent counts for no space.** The iPhone builds its spaces from the unpinned rows
+  (`AgentListProjection.swift`: `result.unpinned`, `:458`, which `SpaceGroup.build` takes at `:482`) and draws the
+  pinned Agents apart, so a session the hub's pins name (`"<machine_id>/<session_id>"`, `GET /api/v1/pins`, which the
+  manager gets with `fleet.pins`) neither lifts nor dates its space, and a space whose every running row is pinned is
+  in no order. The manager tells every list again when the pinned sessions change, and the hub hints the apps
+  (`sessions_list` with `space_order`, as no row changed), so a pin or an unpin moves spaces at once. A pinned space
+  is not left out: it keeps its place in the order, and the client draws the pinned spaces that are not muted first,
+  in that order (`:490`, `:495`).
+- **Muting changes nothing**: a muted row's view keeps its phase and reason, and `countedState` and `priority` do not
+  read mutes. The client draws muted busy spaces after the others (`:495`).
+- **The computer scope only.** The order covers the computers a read covers (`machine_id`, `manager`, an extension
+  token's own computers), whatever its other filters. Quick filters do not reorder it: the iPhone orders a filtered list
+  latest first on its own (`:493`).
+- **A manager that is away** leaves its computers the order of its last list, as their rows keep their `view`, until it
+  tells their lists again.
+
+Why it is not `rank`: `rank` orders rows, and puts Working ahead of Unread because a finished turn asks nothing of the
+owner that Needs you does not already show ("Rank" above). The space order is which space to open next: a space with
+a result nobody has seen waits for the owner, while one at work goes on alone, so unseen comes ahead of working, and
+an error counts with the others, as the iPhone draws its spaces. `rank` itself does not change.
+
+The manager tells each computer's spaces in order with its list (`fleet.sessions`' `spaces`, each with a key), and
+the hub orders the spaces of all the computers a page covers by those keys, compared byte by byte
+(`server/internal/hub/sessions_space_order.go`): it merges the managers' order and decides nothing of it.
+
 ## Spaces / slots (multi-tab collaboration)
 
 "A group of related agents" in a host is abstracted as a **space**, and each position in the group is a **slot**:

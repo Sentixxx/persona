@@ -28,6 +28,10 @@ traps the compiler does not stop, each with what to write instead.
 - **`String()` is a getter.** `fmt` and every logger call it, and anyone can read the text and decide on it, so a core
   declares no `String`, `Error`, `GoString`, `Format`, marshal or `LogValue` method (`core-codec-method`). A decision is a
   predicate or a visitor; text for a log line comes from the adapter's `Log`.
+- **A core cannot read a kit value's number.** `out-wire-ref` holds a core to `Before`, `Equal` and `Known` on an
+  `instant.Instant`, so a key that encodes a time (an order other programs compare as bytes) is written by the
+  adapter from what the core's visitor hands it. Then two pieces of code say one order: prove they agree with a
+  property test over random inputs, as `spaceorderadapt`'s `TestKeysMergeAsTheIPhoneOrders` does (#19150).
 - **Kotlin: a `data class` has `copy()`.** It builds a value from any property values without the checks of the
   factory, so where `copy()` is visible, `window.copy(until = earlier)` makes a value `Window.parse` would refuse,
   whatever visibility this repository's Kotlin version (`grep '^kotlin' android/gradle/libs.versions.toml`) gives it.

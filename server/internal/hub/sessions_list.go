@@ -55,8 +55,13 @@ const (
 	// featureSessionsSideFold: the rows carry the side-session fold (folded_as "side", folded_side, the children's
 	// sides rollup; docs/protocol/protocol.md "Session hierarchy", #7944), and a client folds side sessions into their
 	// parent's chat. The fold is the managers' (assistant/fleet_fold.go): the hub lists the feature only while every
-	// manager that carries Agents names it (sessionsSideFoldFeatures).
+	// manager that carries Agents names it (sessionsManagerFeatures).
 	featureSessionsSideFold = assistantwire.CapabilitySessionsSideFold
+	// featureSessionsSpaceOrder: a paged GET /api/v1/sessions takes with_space_order=1 and answers with the page plus
+	// the Agents list's spaces in order (space_order, sessions_space_order.go; docs/protocol/agent-states.md "Space
+	// order"). The order is the managers' (assistant/spaceorder): the hub lists the feature only while every manager
+	// that carries Agents names it (sessionsManagerFeatures).
+	featureSessionsSpaceOrder = assistantwire.CapabilitySessionsSpaceOrder
 	// featureSessionsCatalog: a paged GET /api/v1/sessions takes catalog=1 (the projects and spaces of the filtered
 	// list, a repository's directories on every computer as one project: sessions_catalog.go), and
 	// place=["<machine>","<project>"] and space=["<machine>","<group>"], both repeatable (the sessions at those
@@ -81,22 +86,31 @@ const (
 	featureSessionsJustFinished = "sessions_just_finished"
 )
 
-// sessionsSideFoldFeatures is sessions_side_fold while every manager that carries Agents (the default one, each
-// connected one and each computer's owner) is connected and folds side sessions, as agent_session_archives is: a
-// hub-wide feature cannot promise the fold for part of the fleet, so mixed versions keep side sessions as rows.
-func (h *Hub) sessionsSideFoldFeatures() []string {
+// sessionsManagerFeatures are the list features the managers make, each while every manager that carries Agents (the
+// default one, each connected one and each computer's owner) is connected and names it, as agent_session_archives is
+// (one look at the managers for both): a hub-wide feature cannot promise them for part of the fleet. Until then mixed
+// versions keep side sessions as rows (sessions_side_fold) and clients order spaces themselves (sessions_space_order).
+func (h *Hub) sessionsManagerFeatures() []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	ids := h.archiveManagers(ctx)
 	if len(ids) == 0 {
 		return nil
 	}
+	side, order := true, true
 	for _, id := range ids {
-		if h.archiveManagerHas(id, assistantwire.CapabilitySessionsSideFold) != http.StatusOK {
-			return nil
-		}
+		side = side && h.archiveManagerHas(id, assistantwire.CapabilitySessionsSideFold) == http.StatusOK
+		order = order && h.archiveManagerHas(id, assistantwire.CapabilitySessionsSpaceOrder) == http.StatusOK
 	}
-	return []string{featureSessionsSideFold}
+	switch {
+	case side && order:
+		return []string{featureSessionsSideFold, featureSessionsSpaceOrder}
+	case side:
+		return []string{featureSessionsSideFold}
+	case order:
+		return []string{featureSessionsSpaceOrder}
+	}
+	return nil
 }
 
 // runtimeList is a transport cache of the manager's already-decorated rows. It
@@ -764,6 +778,11 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 		sessionListErr(w, err)
 		return
 	}
+	withSpaceOrder, err := spaceOrderAsked(r.URL.Query()) // a page's only: counts, a catalog and a search leave it out
+	if err != nil {
+		sessionListErr(w, err)
+		return
+	}
 	opts.Manager = manager
 	opts.NoPrivate = h.spacesHidden(r) // external Agent clients cannot see a space's conversations, but the user's own extension (#13246)
 	if values, lookup := r.URL.Query()["session_id"]; lookup {
@@ -867,18 +886,25 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			return
 		}
 	}
+	var counts *sessionlist.Counts
 	if with := r.URL.Query().Get("with_counts"); with == "1" || with == "true" {
 		o := opts
 		o.Since, o.Cursor = "", "" // current membership, as the separate counts read asks for it
-		counts, err := h.countsWithHeld(index, o, own, limited)
+		c, err := h.countsWithHeld(index, o, own, limited)
 		if err != nil {
 			sessionListErr(w, err)
 			return
 		}
-		writeJSON(w, sessionlist.PageWithCounts{Page: page, Counts: counts})
-		return
+		counts = &c
 	}
-	writeJSON(w, page)
+	switch {
+	case withSpaceOrder:
+		writeJSON(w, spaceOrderedPage{Page: page, Counts: counts, SpaceOrder: h.spaceOrder(opts, own, limited)})
+	case counts != nil:
+		writeJSON(w, sessionlist.PageWithCounts{Page: page, Counts: *counts})
+	default:
+		writeJSON(w, page)
+	}
 }
 
 // extensionMachines are the machines of the manager whose extension's token r carries, and whether that limits what

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -389,7 +390,7 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) []pr
 	// Whether told now or the same as told last: when its first Just finished row runs out (republishFinished).
 	s.noteFinishedDue(machine, finishedDue(list, justFinishedFor(s.triageCfg(context.Background()))))
 	s.attachViews(machine, list) // Session.view (fleet_views.go)
-	msg := assistantwire.FleetSessions{MachineID: machine, Sessions: list, Muted: s.mutedSessions(machine, list)}
+	msg := s.toldList(machine, list, &f.spaces)
 	// json.Marshal's bytes, encoded into the one buffer and compared with the list told last by length and SHA-256: a
 	// list that is the same (most of them) is not told again, and none of them is kept (#3197: 3.6 MB at 20 computers
 	// of 200 sessions, when each computer's last bytes were).
@@ -422,6 +423,15 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) []pr
 	s.liveChanged(false)
 	s.todoRunsChanged(machine) // a card, a seen turn: a to-do's view may file it elsewhere (todo_view_push.go)
 	return list
+}
+
+// toldList is machine's list as fleet.sessions tells it the hub: its rows, those whose pushes are off, and the order of
+// the Agents list's spaces there, read off the rows' views with the hub's pins left out (spaceorder,
+// docs/protocol/agent-states.md "Space order"), which the hub merges with every other computer's by their keys. The
+// rows' views are attached; orders are the arrays the order is worked out in (the fleet's, under sentMu, or new ones).
+func (s *Service) toldList(machine string, list []proto.Session, orders *spaceorderadapt.Orders) assistantwire.FleetSessions {
+	return assistantwire.FleetSessions{MachineID: machine, Sessions: list, Muted: s.mutedSessions(machine, list),
+		Spaces: orders.FleetSpaces(machine, list, s.pinsNow())}
 }
 
 // decoratedApart is decorated told apart at mark (archiveApplied.apart): the rows the apps see, folded as the whole

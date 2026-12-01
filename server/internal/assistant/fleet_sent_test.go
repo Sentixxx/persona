@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -35,7 +36,7 @@ func TestSentDigestsTellWhatTheBytesDid(t *testing.T) {
 	var want [][]byte
 	publish := func(id string) {
 		list := s.publishList(id)
-		b, err := json.Marshal(assistantwire.FleetSessions{MachineID: id, Sessions: list, Muted: s.mutedSessions(id, list)})
+		b, err := json.Marshal(s.toldList(id, list, new(spaceorderadapt.Orders)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +154,7 @@ func TestSentKeepsNoList(t *testing.T) {
 	longest := 0
 	for _, id := range ids {
 		list := s.publishList(id)
-		b, _ := json.Marshal(assistantwire.FleetSessions{MachineID: id, Sessions: list, Muted: s.mutedSessions(id, list)})
+		b, _ := json.Marshal(s.toldList(id, list, new(spaceorderadapt.Orders)))
 		longest = max(longest, len(b))
 	}
 	f := &s.fleet
