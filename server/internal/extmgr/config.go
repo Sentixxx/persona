@@ -45,6 +45,8 @@ type Config struct {
 	TrustedExtensionMarkets []string `json:"trusted_extension_markets,omitempty"`
 	// ExtensionMarket configures outbound marketplace reads and package downloads.
 	ExtensionMarket ExtensionMarketConfig `json:"extension_market,omitempty"`
+	// ExtensionResources configures per-extension soft memory limits (GOMEMLIMIT) and Linux OOM eviction priority.
+	ExtensionResources extensionResourcesConfig `json:"extension_resources,omitempty"`
 	// ExtensionRuntime pins the shared engine; missing/unsupported enforcement blocks source activation.
 	ExtensionRuntime *denohost.Config  `json:"extension_runtime,omitempty"`
 	UIPageSessions   PageSessionLimits `json:"ui_page_sessions,omitempty"`

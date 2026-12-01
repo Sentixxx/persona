@@ -117,7 +117,7 @@ func (ps *extensions) confineSource(ctx context.Context, p *extension.Extension,
 			return "", nil, nil, nil, dispose, err
 		}
 		limits := p.Manifest.Runtime.Resources.Limits()
-		plan := sandbox.Plan{ID: id, Command: denohost.EnginePath, Args: args, Self: selfExecutable(), ProxySocket: sock, Scope: true, Strict: true, ReadOnly: mounts, MemoryMB: limits.MemoryMB, CPUPercent: limits.CPUPercent, Env: os.Environ()}
+		plan := sandbox.Plan{ID: id, Command: denohost.EnginePath, Args: args, Self: selfExecutable(), ProxySocket: sock, Scope: true, Strict: true, ReadOnly: mounts, MemoryMB: limits.MemoryMB, CPUPercent: limits.CPUPercent, OOMScoreAdj: s.OOMScoreAdj, Env: os.Environ()}
 		if development {
 			// Every activation/restart warns. No settings or live config are changed.
 			ps.logf("DEVELOPMENT_ONLY_RESOURCE_FALLBACK extension=%s: %s", id, i18n.T(i18n.Default, "extension-source.development_resources"))

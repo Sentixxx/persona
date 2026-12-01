@@ -39,8 +39,12 @@ func serveBoxedExtensionForTest() {
 		mu.Lock()
 		hub := init
 		mu.Unlock()
+		oomAdj := ""
+		if b, err := os.ReadFile("/proc/self/oom_score_adj"); err == nil {
+			oomAdj = strings.TrimSpace(string(b))
+		}
 		out := map[string]any{"home": os.Getenv("HOME"), "proxy": os.Getenv("HTTPS_PROXY"), "hub_url": os.Getenv("PERSONA_HUB_URL"),
-			"init_url": hub.URL}
+			"init_url": hub.URL, "gomemlimit": os.Getenv("GOMEMLIMIT"), "oom_score_adj": oomAdj}
 		get := func(u, token string) string {
 			req, _ := http.NewRequest("GET", u, nil)
 			if token != "" {

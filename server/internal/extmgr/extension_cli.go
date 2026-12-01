@@ -47,6 +47,7 @@ const extensionUsage = `usage: personad extension <command> (also: personad ext,
   detach <id>                       run the attached package's program here again
   enable <id> | disable <id> [--cascade]
                                     --cascade: the extensions that depend on it are switched off too
+  restart <id>                      restart an enabled extension and clear crash/OOM backoff pause
   sandbox <id> on|off|default       run it in a sandbox or not (default: on unless from a trusted market)
   auth <id> [login|logout]          an extension's sign-in (manifest.auth): its state; login shows the link, code and QR
                                     code here and waits until it is done; logout signs it out
@@ -385,6 +386,13 @@ func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 		}
 		fmt.Fprintln(stdout, idStatus(l, d))
 		return nil
+	case "restart":
+		var d ExtensionDetail
+		if err := c.do(ctx, "POST", "/api/v1/extensions/"+url.PathEscape(positional[0])+"/-/restart", map[string]string{}, &d); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, idStatus(l, d))
+		return nil
 	case "auth": // docs/extensions/extensions.md "Sign-in (auth)"
 		return extensionAuthCommand(ctx, c, positional, stdin, stdout)
 	case "sandbox": // docs/extensions/extensions.md "Sandbox"
@@ -546,6 +554,7 @@ var extensionCommandArgs = map[string]extensionArgs{
 	"upgrade":         extensionWrite(2, 2, "--yes"),
 	"enable":          extensionWrite(1, 1, "--cascade"),
 	"disable":         extensionWrite(1, 1, "--cascade"),
+	"restart":         extensionWrite(1, 1),
 	"sandbox":         extensionWrite(2, 2),
 	"auth":            {min: 1, max: 2, valueOptions: extensionTargetOptions, writesWhen: extensionAuthWrites},
 	"config":          extensionWrite(2, -1),

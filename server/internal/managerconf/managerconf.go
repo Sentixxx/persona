@@ -38,7 +38,7 @@ func DefaultFile(home string) string { return filepath.Join(DefaultDir(home), Fi
 // (Marker lists what was).
 var Moved = []string{
 	"lark", "lark_gate", "connector_gate", "connector_auto_confirm", "github", "imessage", "google", "microsoft", "bots",
-	"extensions", "plugins", "trusted_extension_markets", "extension_market", "extension_runtime", "ui_page_sessions", "usage", "sent_ledger_days", "sent_recall_hours",
+	"extensions", "plugins", "trusted_extension_markets", "extension_market", "extension_resources", "extension_runtime", "ui_page_sessions", "usage", "sent_ledger_days", "sent_recall_hours",
 	"agents", "kb", "ai", "inbox", "hook_timeout_minutes",
 	"assistant.owner", "assistant.notes", "assistant.machine", "assistant.launcher", "assistant.memory_dreaming",
 	"assistant.complete_agentless_todos", "assistant.auto_approve_reversible_settings", "assistant.supervision_batch_minutes",

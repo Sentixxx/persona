@@ -368,6 +368,13 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		}
 		writeExtensionJSON(w, r, detailOut(r, ps().switched(r.Context(), p.Record.ID, warnings)))
 	}))
+	api.HandleFunc("POST /api/v1/extensions/{id}/-/restart", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
+		if err := ps().restart(r.Context(), p, actor(r)); err != nil {
+			writeExtensionResponseError(w, r, http.StatusConflict, "disabled", err)
+			return
+		}
+		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), ps().reg.Snapshot(p.Record.ID))))
+	}))
 	api.HandleFunc("PUT /api/v1/extensions/{id}/-/config", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
 		var in struct {
 			Config           json.RawMessage `json:"config"`

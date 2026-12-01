@@ -231,6 +231,13 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 		h.logf("admin: upgraded plugin %s %s → %s", np.Record.ID, np.Record.PreviousVersion, np.Record.Version)
 		writeJSON(w, detailOut(r, ps.detail(r.Context(), np)))
 	}))
+	mux.HandleFunc("POST /api/v1/admin/extensions/{id}/restart", one(func(w http.ResponseWriter, r *http.Request, ps *extensions, p *extension.Extension) {
+		if err := ps.restart(r.Context(), p, adminActor); err != nil {
+			writeExtensionResponseError(w, r, http.StatusConflict, "disabled", err)
+			return
+		}
+		writeJSON(w, detailOut(r, ps.detail(r.Context(), ps.reg.Snapshot(p.Record.ID))))
+	}))
 	mux.HandleFunc("POST /api/v1/admin/extensions/{id}/rollback", one(func(w http.ResponseWriter, r *http.Request, ps *extensions, p *extension.Extension) {
 		ps.packageMu.Lock()
 		defer ps.packageMu.Unlock()

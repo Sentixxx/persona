@@ -1084,6 +1084,7 @@ func selfExecutable() string {
 func (ps *extensions) spec(ctx context.Context, p *extension.Extension, hp *hubExtension) (host.Spec, error) {
 	s, err := ps.specOf(ctx, p, hp)
 	if err == nil {
+		ps.applyResourcePolicy(p, &s)
 		err = ps.confine(ctx, p, hp, &s) // its sandbox and the egress proxy (extension_sandbox.go)
 	}
 	// The HTTP socket the manager hands out, where confine left it; the program binds it itself. One that serves only
