@@ -1,5 +1,11 @@
-import { api } from "../../lib/api";
-import type { ChannelConfig, ChannelEndpoint, ExecutionCatalog } from "../../lib/execution";
+import { ApiError, api, errorText } from "../../lib/api";
+import {
+  refreshExecutionChannelModels,
+  type ChannelConfig,
+  type ChannelEndpoint,
+  type ChannelModel,
+  type ExecutionCatalog,
+} from "../../lib/execution";
 import type { ProviderModel } from "../../lib/providers";
 import {
   eligibleProvidersForPurpose,
@@ -139,12 +145,48 @@ export function candidatesOf(pool: ExecutionPoolView): ExecutionPoolCandidate[] 
   return [{ spec: pool.spec, launcher: pool.launcher, speed: pool.speed, permission_mode: pool.permission_mode }];
 }
 
+const BUILTIN_NATIVE_RUNTIMES = new Set(["claude", "codex", "agy", "grok", "omp", "pi"]);
+
+export function availableCliTools(
+  execCatalog: ExecutionCatalog | null,
+): ReadonlyArray<{ id: string; label: string; hint: string }> {
+  const known = new Set(CLI_TOOLS.map((t) => t.id));
+  const extra: Array<{ id: string; label: string; hint: string }> = [];
+  for (const r of execCatalog?.runtimes ?? []) {
+    const id = r.runtime?.trim();
+    if (!id || known.has(id)) continue;
+    known.add(id);
+    extra.push({ id, label: id === "omp" ? "Oh My Pi" : id === "pi" ? "Pi" : id, hint: `${id} 原生登录态` });
+  }
+  return extra.length > 0 ? [...CLI_TOOLS, ...extra] : CLI_TOOLS;
+}
+
+export function preferredLocalCliTool(
+  execCatalog: ExecutionCatalog | null,
+  machines?: readonly string[],
+): string {
+  const scope = machines?.length ? new Set(machines) : null;
+  const eligible = (execCatalog?.machines ?? []).filter((m) => !scope || scope.has(m.machine));
+  const ordered = [...eligible.filter((m) => m.online), ...eligible.filter((m) => !m.online)];
+  for (const m of ordered) {
+    for (const ch of m.channels ?? []) {
+      const rt = nativeRuntimeOf(ch);
+      if (rt) return rt;
+    }
+  }
+  return "claude";
+}
+
 export function routeSourceOf(c: ExecutionPoolCandidate, kind: ExecutionPoolKind): RouteSource {
   if (kind === "api") return "gateway";
-  const ch = c.spec?.channel || "";
+  const ch = c.spec?.channel?.trim() || "";
   if (isNativeChannel(ch)) return "local";
   if (ch) return "gateway";
-  if (c.launcher && ["claude", "codex", "agy", "grok"].includes(c.launcher)) return "local";
+  const launcher = c.launcher?.trim() || "";
+  const rt = c.spec?.runtime?.trim() || "";
+  const launcherIsNative = !launcher || BUILTIN_NATIVE_RUNTIMES.has(launcher);
+  if (rt && launcherIsNative) return "local";
+  if (launcher && BUILTIN_NATIVE_RUNTIMES.has(launcher)) return "local";
   return "auto";
 }
 
@@ -400,40 +442,331 @@ export function defaultProtocolsForModel(name: string): string[] {
   return ["anthropic_messages", "openai_responses"];
 }
 
+export interface LiveNativeModelsEntry {
+  models: ChannelModel[];
+  machines: string[];
+}
+
+export interface RouteModelCatalog {
+  models: string[];
+  labels: Record<string, string>;
+  /** True when models came from a live/discovered or catalog-backed list rather than static fallback chips. */
+  live: boolean;
+  machines: string[];
+}
+
+/** Resolves quick-pick models for a route with live/catalog models prioritized and static presets used only as fallback. */
+export function resolveRouteModelCatalog(
+  route: RouteDraft,
+  managedChannels: readonly ChannelConfig[],
+  execCatalog: ExecutionCatalog | null,
+  liveLocalModels: Record<string, LiveNativeModelsEntry> = {},
+  liveGatewayModels: Record<string, string[]> = {},
+): RouteModelCatalog {
+  const out: string[] = [];
+  const labels: Record<string, string> = {};
+  const push = (id?: string, name?: string) => {
+    const clean = id?.trim();
+    if (!clean) return;
+    if (!out.includes(clean)) out.push(clean);
+    if (name?.trim() && !labels[clean]) labels[clean] = name.trim();
+  };
+
+  let machines: string[] = [];
+  if (route.source === "gateway" && route.provider) {
+    for (const id of liveGatewayModels[route.provider] ?? []) push(id);
+    const managed = managedChannels.find((c) => c.name === route.provider);
+    for (const m of managed?.models ?? []) push(m.canonical, m.name);
+    const supply = execCatalog?.channels?.find((c) => c.name === route.provider);
+    for (const m of supply?.models ?? []) push(m.canonical, m.name);
+  } else if (route.source === "local" && route.cliTool) {
+    const liveEntry = liveLocalModels[route.cliTool];
+    if (liveEntry) {
+      machines = liveEntry.machines;
+      for (const m of liveEntry.models) push(m.canonical, m.name);
+    }
+    const supply = execCatalog?.channels?.find((c) => c.name === `native:${route.cliTool}`);
+    for (const m of supply?.models ?? []) push(m.canonical, m.name);
+  } else {
+    for (const ch of managedChannels) {
+      for (const m of ch.models ?? []) push(m.canonical, m.name);
+    }
+  }
+
+  const live = out.length > 0;
+  if (!live) {
+    for (const fallback of DEFAULT_MODEL_CHIPS) {
+      if (route.source === "local" && route.cliTool) {
+        const eng = inferEngine([fallback]);
+        if (eng && eng !== route.cliTool) continue;
+      }
+      push(fallback);
+    }
+  }
+  return { models: out, labels, live, machines };
+}
+
 /** Collects quick-pick model chips for a route from the selected managed channel, exec catalog, or built-in defaults. */
 export function availableModelsForRoute(
   route: RouteDraft,
   managedChannels: readonly ChannelConfig[],
   execCatalog: ExecutionCatalog | null,
 ): string[] {
+  return resolveRouteModelCatalog(route, managedChannels, execCatalog).models;
+}
+
+export function gatewayRuntimesForChannel(
+  channelName: string,
+  managedChannels: readonly ChannelConfig[],
+  execCatalog: ExecutionCatalog | null,
+): string[] {
+  const supply = execCatalog?.channels?.find((c) => c.name === channelName);
+  if (supply?.runtimes?.length) return supply.runtimes;
+  const managed = managedChannels.find((c) => c.name === channelName);
+  if (!managed?.endpoints?.length) return [];
   const out: string[] = [];
-  const push = (m?: string) => {
-    const clean = m?.trim();
-    if (clean && !out.includes(clean)) out.push(clean);
-  };
-
-  if (route.source === "gateway" && route.provider) {
-    const managed = managedChannels.find((c) => c.name === route.provider);
-    for (const m of managed?.models ?? []) push(m.canonical);
-    const supply = execCatalog?.channels?.find((c) => c.name === route.provider);
-    for (const m of supply?.models ?? []) push(m.canonical);
-  } else if (route.source === "local" && route.cliTool) {
-    const supply = execCatalog?.channels?.find((c) => c.name === `native:${route.cliTool}`);
-    for (const m of supply?.models ?? []) push(m.canonical);
-  } else {
-    for (const ch of managedChannels) {
-      for (const m of ch.models ?? []) push(m.canonical);
-    }
-  }
-
-  for (const fallback of DEFAULT_MODEL_CHIPS) {
-    if (route.source === "local" && route.cliTool) {
-      const eng = inferEngine([fallback]);
-      if (eng && eng !== route.cliTool) continue;
-    }
-    push(fallback);
+  for (const ep of managed.endpoints) {
+    const opt = PROTOCOL_OPTIONS.find((p) => p.id === ep.protocol);
+    if (opt?.runtime && !out.includes(opt.runtime)) out.push(opt.runtime);
   }
   return out;
+}
+
+/** Switches supply source (local / gateway / auto), clearing stale launcher pins and incompatible models. */
+export function switchRouteSource(
+  route: RouteDraft,
+  nextSource: RouteSource,
+  managedChannels: readonly ChannelConfig[],
+  execCatalog: ExecutionCatalog | null,
+  opts: {
+    machines?: readonly string[];
+    liveLocalModels?: Record<string, LiveNativeModelsEntry>;
+    liveGatewayModels?: Record<string, string[]>;
+  } = {},
+): RouteDraft {
+  if (nextSource === route.source) return route;
+  const currentModels = routeModels(route);
+
+  if (nextSource === "local") {
+    const tools = availableCliTools(execCatalog);
+    const cliTool =
+      route.cliTool && tools.some((t) => t.id === route.cliTool)
+        ? route.cliTool
+        : preferredLocalCliTool(execCatalog, opts.machines);
+    const catalog = resolveRouteModelCatalog(
+      { ...route, source: "local", cliTool, provider: "" },
+      managedChannels,
+      execCatalog,
+      opts.liveLocalModels,
+      opts.liveGatewayModels,
+    );
+    const kept = catalog.live ? currentModels.filter((m) => catalog.models.includes(m)) : [];
+    return {
+      ...route,
+      source: "local",
+      cliTool,
+      provider: "",
+      launcher: "",
+      models: kept,
+      model: kept[0] ?? "",
+    };
+  }
+
+  if (nextSource === "gateway") {
+    const compatible = route.cliTool
+      ? managedChannels.find((ch) => {
+          const rts = gatewayRuntimesForChannel(ch.name, managedChannels, execCatalog);
+          return rts.length === 0 || rts.includes(route.cliTool);
+        })
+      : undefined;
+    const picked = managedChannels.find((c) => c.name === route.provider) ?? compatible ?? managedChannels[0];
+    const provider = picked?.name ?? "";
+    const rts = provider ? gatewayRuntimesForChannel(provider, managedChannels, execCatalog) : [];
+    const cliTool = route.cliTool && (rts.length === 0 || rts.includes(route.cliTool)) ? route.cliTool : "";
+    const catalog = resolveRouteModelCatalog(
+      { ...route, source: "gateway", cliTool, provider },
+      managedChannels,
+      execCatalog,
+      opts.liveLocalModels,
+      opts.liveGatewayModels,
+    );
+    const kept = catalog.live ? currentModels.filter((m) => catalog.models.includes(m)) : [];
+    return {
+      ...route,
+      source: "gateway",
+      provider,
+      cliTool,
+      launcher: "",
+      models: kept,
+      model: kept[0] ?? "",
+    };
+  }
+
+  return {
+    ...route,
+    source: "auto",
+    provider: "",
+    launcher: "",
+  };
+}
+
+/** Switches the CLI engine on a route, always clearing stale launcher pins and incompatible local models. */
+export function switchRouteCliTool(
+  route: RouteDraft,
+  nextCliTool: string,
+  managedChannels: readonly ChannelConfig[],
+  execCatalog: ExecutionCatalog | null,
+  opts: {
+    liveLocalModels?: Record<string, LiveNativeModelsEntry>;
+    liveGatewayModels?: Record<string, string[]>;
+  } = {},
+): RouteDraft {
+  if (nextCliTool === route.cliTool) return route;
+  const currentModels = routeModels(route);
+  if (route.source === "local") {
+    const catalog = resolveRouteModelCatalog(
+      { ...route, cliTool: nextCliTool },
+      managedChannels,
+      execCatalog,
+      opts.liveLocalModels,
+      opts.liveGatewayModels,
+    );
+    const kept = catalog.live ? currentModels.filter((m) => catalog.models.includes(m)) : [];
+    return {
+      ...route,
+      cliTool: nextCliTool,
+      launcher: "",
+      models: kept,
+      model: kept[0] ?? "",
+    };
+  }
+  return {
+    ...route,
+    cliTool: nextCliTool,
+    launcher: "",
+  };
+}
+
+/** Switches the gateway provider on a route, clearing stale launcher pins and incompatible cliTool/fixed models. */
+export function switchRouteProvider(
+  route: RouteDraft,
+  nextProvider: string,
+  managedChannels: readonly ChannelConfig[],
+  execCatalog: ExecutionCatalog | null,
+  opts: {
+    liveLocalModels?: Record<string, LiveNativeModelsEntry>;
+    liveGatewayModels?: Record<string, string[]>;
+  } = {},
+): RouteDraft {
+  if (nextProvider === route.provider) return route;
+  const rts = nextProvider ? gatewayRuntimesForChannel(nextProvider, managedChannels, execCatalog) : [];
+  const cliTool = route.cliTool && (rts.length === 0 || rts.includes(route.cliTool)) ? route.cliTool : "";
+  const managed = managedChannels.find((c) => c.name === nextProvider);
+  const supply = execCatalog?.channels?.find((c) => c.name === nextProvider);
+  const policyMode =
+    supply?.model_policy?.mode ??
+    managed?.model_policy?.mode ??
+    ((managed?.models?.length ?? supply?.models?.length ?? 0) > 0 ? "fixed" : "passthrough");
+  const currentModels = routeModels(route);
+  const catalog = resolveRouteModelCatalog(
+    { ...route, provider: nextProvider, cliTool },
+    managedChannels,
+    execCatalog,
+    opts.liveLocalModels,
+    opts.liveGatewayModels,
+  );
+  const kept =
+    !nextProvider
+      ? []
+      : policyMode === "fixed" && catalog.live
+        ? currentModels.filter((m) => catalog.models.includes(m))
+        : currentModels;
+  return {
+    ...route,
+    provider: nextProvider,
+    cliTool,
+    launcher: "",
+    models: kept,
+    model: kept[0] ?? "",
+  };
+}
+
+export type PoolModelFetchErrorKind =
+  | "quota_exhausted"
+  | "node_offline"
+  | "native_auth_or_empty"
+  | "gateway_error";
+
+export interface PoolModelFetchIssue {
+  kind: PoolModelFetchErrorKind;
+  detail: string;
+}
+
+const QUOTA_ERROR_CODES = new Set(["quota_exhausted", "rate_limited", "rate_limit_exceeded"]);
+const OFFLINE_ERROR_CODES = new Set(["node_offline", "all_offline", "machine_offline", "err_all_offline"]);
+const AUTH_EMPTY_ERROR_CODES = new Set(["not_logged_in", "native_not_logged_in", "auth_required", "models_empty", "unauthenticated"]);
+
+/** Classifies model discovery/refresh errors into quota, offline node, native auth/empty, or gateway/upstream failures. */
+export function classifyPoolModelFetchError(err: unknown): PoolModelFetchIssue {
+  const detail = errorText(err);
+  const status = err instanceof ApiError ? err.status : 0;
+  const code = (err instanceof ApiError ? err.code : "")?.toLowerCase() ?? "";
+
+  if (status === 429 || QUOTA_ERROR_CODES.has(code) || /\b429\b|quota[_\s-]?exhausted|rate[_\s-]?limit|usage limit/i.test(detail)) {
+    return { kind: "quota_exhausted", detail };
+  }
+  if (
+    status === 503 ||
+    OFFLINE_ERROR_CODES.has(code) ||
+    /\ball offline\b|no online|node.*offline|computer.*offline|machine.*offline|离线/i.test(detail)
+  ) {
+    return { kind: "node_offline", detail };
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    AUTH_EMPTY_ERROR_CODES.has(code) ||
+    /not[_\s-]?logged[_\s-]?in|unauthenticated|unauthorized|sign[_\s-]?in|login.*expired|no models|未登录/i.test(detail)
+  ) {
+    return { kind: "native_auth_or_empty", detail };
+  }
+  return { kind: "gateway_error", detail };
+}
+
+export function formatPoolModelFetchIssue(issue: PoolModelFetchIssue): string {
+  switch (issue.kind) {
+    case "quota_exhausted":
+      return `上游配额已用尽，请稍后重试或切换线路（${issue.detail}）`;
+    case "node_offline":
+      return `暂无在线电脑可拉取模型列表（${issue.detail}）`;
+    case "native_auth_or_empty":
+      return issue.detail
+        ? `本机登录态未就绪或未返回可用模型（${issue.detail}），请检查电脑上的 CLI 登录状态或手动输入模型 ID`
+        : "本机登录态未就绪或未返回可用模型，请检查电脑上的 CLI 登录状态或手动输入模型 ID";
+    case "gateway_error":
+      return `拉取模型失败（${issue.detail}）`;
+  }
+}
+
+export interface NativeModelsDiscoverResult {
+  models: ChannelModel[];
+  machines: string[];
+  code?: string;
+  reason?: string;
+}
+
+/** Fetches models for a native local sign-in channel ("native:<runtime>") across online machines. */
+export async function discoverNativeModels(
+  runtime: string,
+  opts: { machines?: string[]; refresh?: boolean; signal?: AbortSignal } = {},
+): Promise<NativeModelsDiscoverResult> {
+  const res = await refreshExecutionChannelModels(`native:${runtime}`, opts);
+  return {
+    models: Array.isArray(res?.models) ? res.models : [],
+    machines: Array.isArray(res?.machines) ? res.machines : [],
+    code: res?.code,
+    reason: res?.reason,
+  };
 }
 
 /** Builds a valid PATCH payload for /api/v1/model-config/purposes/{id}. */

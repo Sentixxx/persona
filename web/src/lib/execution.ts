@@ -252,6 +252,32 @@ export function clearExecutionCatalogCache(): void {
   catalogInFlight.clear();
 }
 
+export interface RefreshExecutionChannelModelsResult {
+  ok?: boolean;
+  channel?: string;
+  models?: ChannelModel[];
+  machines?: string[];
+  code?: string;
+  reason?: string;
+}
+
+export const refreshExecutionChannelModels = (
+  name: string,
+  opts?: { machines?: string[]; refresh?: boolean; signal?: AbortSignal },
+) => {
+  clearExecutionCatalogCache();
+  const machines = opts?.machines?.map((m) => m.trim()).filter(Boolean);
+  return api<RefreshExecutionChannelModelsResult>(`/execution/channels/${enc(name)}/refresh-models`, {
+    method: "POST",
+    signal: opts?.signal,
+    timeout: 75_000,
+    json: {
+      ...(machines?.length ? { machines } : {}),
+      ...(opts?.refresh !== undefined ? { refresh: opts.refresh } : {}),
+    },
+  });
+};
+
 export const executionChannels = () => api<ChannelCatalogView>("/execution/channels");
 
 /** PUT /execution/channels/{name}; `revision`: the catalog's revision the change was made on (409 when it moved). */

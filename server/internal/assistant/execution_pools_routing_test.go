@@ -200,3 +200,173 @@ func TestExecutionPoolResolveMatchesFallbackModelOverride(t *testing.T) {
 		t.Fatalf("executionPoolsContext = %+v, want [{ID:multi Name:Multi}]", snapPools)
 	}
 }
+
+// Native local-login pool candidates stay late-bound when no launcher is pinned so companion-named native launchers
+// and managed launchers shadowing nativeRT both save, re-save, and resolve cleanly.
+func TestExecutionPoolNativeChannelUsesLateBoundLauncher(t *testing.T) {
+	s, f, _ := modelService(t)
+	mux := http.Handler(s)
+	ctx := context.Background()
+	f.devices = []Device{{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"}}
+	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+		"m1": {
+			{Name: "antigravity", Agent: "agy", BuiltinCompanion: true},
+			{Name: "claude-native", Agent: "claude", BuiltinCompanion: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store().PutSetting(ctx, launchersManagedKey, []storedLauncher{{
+		ManagedLauncher: proto.ManagedLauncher{
+			Name:    "claude",
+			Agent:   "claude",
+			BaseURL: "https://gw.example.com",
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Companion-named native launcher ("antigravity" for native:agy).
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/agy-local", `{
+		"name":"Agy Local",
+		"kind":"node",
+		"spec":{"runtime":"agy","channel":"native:agy"}
+	}`); code != 200 {
+		t.Fatalf("save agy-local: %d %s", code, raw)
+	}
+	code, raw := launcherCall(t, mux, "GET", "/api/v1/execution/pools/agy-local", "")
+	if code != 200 {
+		t.Fatalf("GET agy-local: %d %s", code, raw)
+	}
+	var agyView proto.ExecutionPoolView
+	if err := json.Unmarshal([]byte(raw), &agyView); err != nil {
+		t.Fatal(err)
+	}
+	if agyView.Launcher != "" {
+		t.Fatalf("saved native pool launcher = %q, want empty", agyView.Launcher)
+	}
+	res := resolvePool(t, mux, `{"pool":"agy-local"}`)
+	if res.Verdict.Level != proto.CombinationAllowed || res.Machine != "m1" || res.Launcher != "antigravity" || res.Spec.Channel != "native:agy" {
+		t.Fatalf("resolve agy-local = %+v", res)
+	}
+
+	// 2. Shadowed managed launcher named "claude" must not block native:claude resolution or re-save.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/claude-local", `{
+		"name":"Claude Local",
+		"kind":"node",
+		"spec":{"runtime":"claude","channel":"native:claude"}
+	}`); code != 200 {
+		t.Fatalf("save claude-local: %d %s", code, raw)
+	}
+	res = resolvePool(t, mux, `{"pool":"claude-local"}`)
+	if res.Verdict.Level != proto.CombinationAllowed || res.Machine != "m1" || res.Launcher != "claude-native" || res.Spec.Channel != "native:claude" {
+		t.Fatalf("resolve claude-local = %+v", res)
+	}
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/claude-local", `{
+		"name":"Claude Local Renamed",
+		"kind":"node",
+		"spec":{"runtime":"claude","channel":"native:claude"}
+	}`); code != 200 {
+		t.Fatalf("re-save claude-local: %d %s", code, raw)
+	}
+
+	// 3. Unreported native channel still saves cleanly and strips placeholder "default".
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/codex-unreported", `{
+		"name":"Codex Pending",
+		"kind":"node",
+		"spec":{"channel":"native:codex","model":"default"}
+	}`); code != 200 {
+		t.Fatalf("save unreported native:codex: %d %s", code, raw)
+	}
+	code, raw = launcherCall(t, mux, "GET", "/api/v1/execution/pools/codex-unreported", "")
+	if code != 200 {
+		t.Fatalf("GET codex-unreported: %d %s", code, raw)
+	}
+	var codexView proto.ExecutionPoolView
+	if err := json.Unmarshal([]byte(raw), &codexView); err != nil {
+		t.Fatal(err)
+	}
+	if codexView.Launcher != "" || codexView.Spec.Runtime != "codex" || codexView.Spec.Model != "" {
+		t.Fatalf("saved unreported native:codex = launcher:%q spec:%+v", codexView.Launcher, codexView.Spec)
+	}
+}
+
+// Native and gateway candidates normalize placeholder/listed models consistently on save, and runtime-optional
+// passthrough channels with discovered models accept arbitrary custom model IDs while fixed channels reject them.
+func TestExecutionPoolCandidateModelNormalizationAndPassthroughPolicy(t *testing.T) {
+	s, mux := poolRoutingFleet(t)
+	ctx := context.Background()
+
+	s.cacheLauncherModelRows(ctx, "m1", "claude", []proto.AgentModel{
+		{ID: "claude-sonnet-4-6", Name: "Claude Sonnet 4.6", Efforts: []string{"low", "medium", "high"}},
+	})
+
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/native-norm", `{
+		"name":"Native Norm",
+		"kind":"node",
+		"candidates":[
+			{"spec":{"runtime":"claude","channel":"native:claude","model":"claude-sonnet-4-6-high"}},
+			{"spec":{"runtime":"claude","channel":"native:claude","model":"default"}},
+			{"spec":{"runtime":"claude","channel":"native:claude","model":"custom-unlisted-model"}}
+		]
+	}`); code != 200 {
+		t.Fatalf("save native-norm: %d %s", code, raw)
+	}
+	code, raw := launcherCall(t, mux, "GET", "/api/v1/execution/pools/native-norm", "")
+	if code != 200 {
+		t.Fatalf("GET native-norm: %d %s", code, raw)
+	}
+	var normView proto.ExecutionPoolView
+	if err := json.Unmarshal([]byte(raw), &normView); err != nil {
+		t.Fatal(err)
+	}
+	if len(normView.Candidates) != 3 ||
+		normView.Candidates[0].Spec.Model != "claude-sonnet-4-6" || normView.Candidates[0].Spec.Effort != "high" ||
+		normView.Candidates[1].Spec.Model != "" ||
+		normView.Candidates[2].Spec.Model != "custom-unlisted-model" {
+		t.Fatalf("native-norm candidates = %+v", normView.Candidates)
+	}
+
+	passthroughChannel := `{
+		"display_name":"Open Gateway",
+		"base_url":"https://open-gw.example.com",
+		"endpoints":["anthropic_messages","openai_responses"],
+		"model_policy":{"mode":"passthrough"},
+		"models":[{"canonical":"m1","efforts":["low","high"]}]
+	}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/open-gw", passthroughChannel); code != 200 {
+		t.Fatalf("seed open-gw: %d %s", code, raw)
+	}
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/gw-passthrough", `{
+		"name":"Gateway Passthrough",
+		"kind":"node",
+		"candidates":[
+			{"spec":{"channel":"open-gw","model":"super-relay/model_api/seed-serving-dev-test-20261128"}},
+			{"spec":{"channel":"open-gw","model":"m1-high"}},
+			{"spec":{"channel":"open-gw","model":"default"}}
+		]
+	}`); code != 200 {
+		t.Fatalf("save gw-passthrough: %d %s", code, raw)
+	}
+	code, raw = launcherCall(t, mux, "GET", "/api/v1/execution/pools/gw-passthrough", "")
+	if code != 200 {
+		t.Fatalf("GET gw-passthrough: %d %s", code, raw)
+	}
+	var gwView proto.ExecutionPoolView
+	if err := json.Unmarshal([]byte(raw), &gwView); err != nil {
+		t.Fatal(err)
+	}
+	if gwView.Candidates[0].Spec.Model != "super-relay/model_api/seed-serving-dev-test-20261128" ||
+		gwView.Candidates[1].Spec.Model != "m1" || gwView.Candidates[1].Spec.Effort != "high" ||
+		gwView.Candidates[2].Spec.Model != "" {
+		t.Fatalf("gw-passthrough candidates = %+v", gwView.Candidates)
+	}
+
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/gw-fixed-bad", `{
+		"name":"Gateway Fixed Bad",
+		"kind":"node",
+		"spec":{"channel":"gw","model":"not-offered-model"}
+	}`); code != 400 {
+		t.Fatalf("PUT fixed gateway unlisted model = %d %s, want 400", code, raw)
+	}
+}

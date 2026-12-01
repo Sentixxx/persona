@@ -149,6 +149,7 @@ func (s *Service) executionRoutes() {
 		}
 		changed(w, r, err, out)
 	}))
+	s.handle("POST /api/v1/execution/channels/{name}/refresh-models", full(s.handleRefreshChannelModels))
 	s.handle("GET /api/v1/execution/catalog", func(w http.ResponseWriter, r *http.Request) {
 		purpose := strings.TrimSpace(r.URL.Query().Get("purpose"))
 		d := s.execDeclFor(r.Context(), purpose)

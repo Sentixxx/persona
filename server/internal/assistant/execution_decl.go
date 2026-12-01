@@ -115,9 +115,44 @@ func agentModelsToChannelModels(models []proto.AgentModel) []proto.ChannelModel 
 	return concrete
 }
 
+// mergeChannelModels merges incoming models into base, preserving first-seen order and filling missing metadata.
+func mergeChannelModels(base, incoming []proto.ChannelModel) []proto.ChannelModel {
+	if len(incoming) == 0 {
+		return base
+	}
+	out := slices.Clone(base)
+	indexByKey := make(map[string]int, len(out))
+	for i, m := range out {
+		indexByKey[strings.ToLower(m.Canonical)] = i
+	}
+	for _, m := range incoming {
+		key := strings.ToLower(strings.TrimSpace(m.Canonical))
+		if key == "" {
+			continue
+		}
+		if idx, exists := indexByKey[key]; exists {
+			if out[idx].Name == "" && m.Name != "" {
+				out[idx].Name = m.Name
+			}
+			if len(out[idx].Efforts) == 0 && len(m.Efforts) > 0 {
+				out[idx].Efforts = slices.Clone(m.Efforts)
+			}
+			if out[idx].DefaultEffort == "" && m.DefaultEffort != "" {
+				out[idx].DefaultEffort = m.DefaultEffort
+			}
+			continue
+		}
+		indexByKey[key] = len(out)
+		m.Efforts = slices.Clone(m.Efforts)
+		out = append(out, m)
+	}
+	return out
+}
+
 // hydrateChannelModels fills missing Models (keeping passthrough policy) from cached node model rows.
+// For native channels, merges cached model rows across all machines rather than stopping after the first machine.
 func (s *Service) hydrateChannelModels(ctx context.Context, ch proto.ChannelSupply, machine, launcher string) proto.ChannelSupply {
-	if len(ch.Models) > 0 {
+	if ch.Kind != proto.ChannelNative && len(ch.Models) > 0 {
 		return ch
 	}
 	if ch.ModelPolicy != nil && ch.ModelPolicy.Mode == proto.ModelPolicyFixed {
@@ -131,7 +166,11 @@ func (s *Service) hydrateChannelModels(ctx context.Context, ch proto.ChannelSupp
 	if len(converted) == 0 {
 		return ch
 	}
-	ch.Models = converted
+	if ch.Kind == proto.ChannelNative {
+		ch.Models = mergeChannelModels(ch.Models, converted)
+	} else {
+		ch.Models = converted
+	}
 	if ch.ModelPolicy == nil {
 		// Native and hydrated shell channels accept any model ID even while recommending cached rows.
 		ch.ModelPolicy = &proto.ModelPolicy{Mode: proto.ModelPolicyPassthrough}

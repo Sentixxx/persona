@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { ApiError } from "../../lib/api";
+import type { ExecutionCatalog } from "../../lib/execution";
 import type { ExecutionPoolView } from "../../lib/execution-pools";
 import type { ModelProvider, ModelPurpose } from "../../lib/model-config";
 import {
   availableModelsForRoute,
   buildGatewayProbeBody,
   classifyPool,
+  classifyPoolModelFetchError,
   draftToPoolConfig,
   eligibleProvidersForPurpose,
   emptyPoolDraft,
@@ -15,8 +18,13 @@ import {
   poolToDraft,
   probeApiForEndpoints,
   resolvePoolBindingForPurpose,
+  resolveRouteModelCatalog,
   routeModels,
+  routeSourceOf,
   routeToCandidate,
+  switchRouteCliTool,
+  switchRouteProvider,
+  switchRouteSource,
 } from "./helpers";
 import { executionPoolsModule } from "./module";
 
@@ -239,5 +247,110 @@ describe("execution-pools module", () => {
 
     expect(formatContextWindow(200_000)).toBe("200k");
     expect(formatContextWindow(1_000_000)).toBe("1M");
+  });
+
+  it("classifies prefix-free native candidates as local and preserves slash-prefixed model IDs", () => {
+    expect(routeSourceOf({ spec: { runtime: "claude", model: "claude-sonnet-4-6" } }, "node")).toBe("local");
+    expect(routeSourceOf({ spec: { runtime: "codex" }, launcher: "gw-codex" }, "node")).toBe("auto");
+
+    const draft = emptyPoolDraft({
+      kind: "api",
+      name: "Seed API",
+      source: "gateway",
+      provider: "super-relay",
+      models: ["super-relay/model_api/seed-serving-dev-test-20261128", "model_api/seed-serving-dev-test-20261128"],
+    });
+    const cfg = draftToPoolConfig(draft, new Set());
+    expect(cfg.candidates?.map((c) => c.spec?.model)).toEqual([
+      "super-relay/model_api/seed-serving-dev-test-20261128",
+      "model_api/seed-serving-dev-test-20261128",
+    ]);
+  });
+
+  it("clears stale launcher and incompatible models when switching source, CLI engine, or gateway provider", () => {
+    const execCatalog: ExecutionCatalog = {
+      runtimes: [{ runtime: "claude" }, { runtime: "codex" }, { runtime: "agy" }],
+      channels: [
+        { name: "native:claude", kind: "native", runtime: "claude", models: [{ canonical: "claude-opus-4-6" }] },
+        { name: "native:agy", kind: "native", runtime: "agy", models: [{ canonical: "gemini-4-neon", name: "Gemini 4 Neon" }] },
+        { name: "gw-openai", kind: "managed", runtimes: ["codex"], model_policy: { mode: "fixed" }, models: [{ canonical: "gpt-5.4" }] },
+        { name: "super-relay", kind: "managed", runtimes: ["claude", "codex"], model_policy: { mode: "passthrough" }, models: [{ canonical: "claude-sonnet-4-6" }] },
+      ],
+      machines: [{ machine: "m1", online: true, known: true, runtimes: ["agy", "claude"], channels: ["native:agy", "native:claude"] }],
+      aliases: [],
+    };
+    const channels = [
+      { name: "gw-openai", base_url: "https://openai.example.com", endpoints: [{ protocol: "openai_responses" }], model_policy: { mode: "fixed" as const }, models: [{ canonical: "gpt-5.4" }] },
+      { name: "super-relay", base_url: "https://relay.example.com", endpoints: [{ protocol: "anthropic_messages" }], model_policy: { mode: "passthrough" as const }, models: [{ canonical: "claude-sonnet-4-6" }] },
+    ];
+
+    // Switching local CLI engine claude -> agy clears stale launcher and claude model.
+    const localClaude = {
+      source: "local" as const,
+      cliTool: "claude",
+      provider: "",
+      model: "claude-opus-4-6",
+      models: ["claude-opus-4-6"],
+      effort: "high",
+      launcher: "claude",
+      speed: "",
+      permissionMode: "",
+    };
+    const localAgy = switchRouteCliTool(localClaude, "agy", channels, execCatalog);
+    expect(localAgy.cliTool).toBe("agy");
+    expect(localAgy.launcher).toBe("");
+    expect(routeModels(localAgy)).toEqual([]);
+
+    // Switching local -> gateway clears stale native launcher and incompatible model.
+    const asGw = switchRouteSource(localClaude, "gateway", channels, execCatalog);
+    expect(asGw.source).toBe("gateway");
+    expect(asGw.provider).toBe("super-relay");
+    expect(asGw.launcher).toBe("");
+    expect(routeModels(asGw)).toEqual([]);
+
+    // Switching gateway -> fixed gateway drops unlisted models and incompatible cliTool; passthrough keeps slash-prefixed IDs.
+    const gwRelay = {
+      ...asGw,
+      cliTool: "claude",
+      provider: "super-relay",
+      model: "super-relay/model_api/seed-serving-dev-test-20261128",
+      models: ["super-relay/model_api/seed-serving-dev-test-20261128"],
+      launcher: "super-relay-claude",
+    };
+    const toFixed = switchRouteProvider(gwRelay, "gw-openai", channels, execCatalog);
+    expect(toFixed.launcher).toBe("");
+    expect(toFixed.cliTool).toBe("");
+    expect(routeModels(toFixed)).toEqual([]);
+
+    const backToPassthrough = switchRouteProvider(
+      { ...toFixed, model: "super-relay/model_api/seed-serving-dev-test-20261128", models: ["super-relay/model_api/seed-serving-dev-test-20261128"] },
+      "super-relay",
+      channels,
+      execCatalog,
+    );
+    expect(routeModels(backToPassthrough)).toEqual(["super-relay/model_api/seed-serving-dev-test-20261128"]);
+
+    // Live native models take over completely without mixing in stale fallback chips.
+    const agyCatalog = resolveRouteModelCatalog(localAgy, channels, execCatalog, {
+      agy: { models: [{ canonical: "gemini-4-neon", name: "Gemini 4 Neon" }], machines: ["m1"] },
+    });
+    expect(agyCatalog.live).toBe(true);
+    expect(agyCatalog.models).toEqual(["gemini-4-neon"]);
+    expect(agyCatalog.machines).toEqual(["m1"]);
+  });
+
+  it("classifies quota_exhausted, node_offline, native_auth_or_empty, and gateway errors distinctly", () => {
+    expect(
+      classifyPoolModelFetchError(new ApiError(429, "quota_exhausted: resets 14:52 UTC", { code: "quota_exhausted" })).kind,
+    ).toBe("quota_exhausted");
+    expect(
+      classifyPoolModelFetchError(new ApiError(503, "all computers offline", { code: "node_offline" })).kind,
+    ).toBe("node_offline");
+    expect(
+      classifyPoolModelFetchError(new ApiError(401, "not signed in", { code: "not_logged_in" })).kind,
+    ).toBe("native_auth_or_empty");
+    expect(
+      classifyPoolModelFetchError(new ApiError(400, "claude_artifacts_enabled: set enableArtifact=false", {})).kind,
+    ).toBe("gateway_error");
   });
 });
