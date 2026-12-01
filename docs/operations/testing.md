@@ -2076,6 +2076,11 @@ profile and loopback port, and drives Persona's own Orca host and client against
   `flock`.
 - **Refusal**: metadata of another profile, a socket outside the temporary root, no local socket, or a process with
   another HOME is refused before anything is written (needs no server).
+- **Claude's box probe** (#17042, `server/internal/node/hostorca_iso_claude_test.go`), only with
+  `PERSONA_ORCA_ISO_CLAUDE=<Claude Code binary>`: Claude Code runs in a terminal of the isolated runtime against a
+  stand-in Messages API on loopback with a placeholder key (no model, no account, nothing of your `~/.claude`), answers
+  two turns so its grey suggestion shows, and the box probe must read the suggestion as one, leave a typed draft (one
+  line, ending in spaces, two lines) exactly as it was, submit nothing, and let `/effort` in after it.
 
 Run them, Linux only, with an Orca server install (the directory holding `orcad/orcad-server.js` and
 `runtimes/node-*/bin/node`; Orca 1.4.277 and 1.4.284 checked), from `server/`:

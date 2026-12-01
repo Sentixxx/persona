@@ -198,17 +198,17 @@ type Node struct {
 	projectGlobs atomic.Int64
 	// liveClaudeScans counts liveClaudes calls, each a glob+stat+proc scan of every sessions/*.json directory.
 	liveClaudeScans atomic.Int64
-	listPush       listPush // the list pushes sends ask for, one build at a time (notifySessionsSoon)
-	watches        map[string]*watch
-	agyWatchHashes *lru[string, agyWatchBaseline] // session id -> last observed watch/page stepHashes across watch rebuilds (agypane.go)
-	agyRevisions   *lru[string, agyRevision]
-	agyFullCache   *lru[string, agyFullExport]
-	agyMetas       *lru[string, agyMetaEntry]
-	agyParentSubs  *lru[string, agyParentSubagentInfo]
-	agyReports     map[string]agyHookReport  // pane -> what its agy hook last said (agyhooks.go)
-	agyBound       map[string]agyPaneBinding // herdr pane -> last accepted non-subagent agy conversation (agypane.go)
-	agyRoots       agyRootsState             // agy data directories besides the default (agyroots.go)
-	agyTitles      *agyTitleBook             // agy's own conversation titles, as last read (agytitle.go)
+	listPush        listPush // the list pushes sends ask for, one build at a time (notifySessionsSoon)
+	watches         map[string]*watch
+	agyWatchHashes  *lru[string, agyWatchBaseline] // session id -> last observed watch/page stepHashes across watch rebuilds (agypane.go)
+	agyRevisions    *lru[string, agyRevision]
+	agyFullCache    *lru[string, agyFullExport]
+	agyMetas        *lru[string, agyMetaEntry]
+	agyParentSubs   *lru[string, agyParentSubagentInfo]
+	agyReports      map[string]agyHookReport  // pane -> what its agy hook last said (agyhooks.go)
+	agyBound        map[string]agyPaneBinding // herdr pane -> last accepted non-subagent agy conversation (agypane.go)
+	agyRoots        agyRootsState             // agy data directories besides the default (agyroots.go)
+	agyTitles       *agyTitleBook             // agy's own conversation titles, as last read (agytitle.go)
 	// pumping: the shared watch pump runs (session_watch.go watchPump); it stops when watches is empty.
 	pumping bool
 	// waiting: watches of sessions with no transcript yet (watchFor), so session.unwatch finds them (#5389).
@@ -246,6 +246,7 @@ type Node struct {
 	fulls               map[string]*fullClient            // client id -> a full herdr client running for the web (fullclient.go)
 	focus               focusState                        // focus sync for the full views (focus.go)
 	suggests            map[string]*suggestState          // session id -> Claude's suggested next message (suggestion.go)
+	boxDrafts           boxDraftMemory                    // pane -> the draft the box probe last found there (boxprobe.go)
 	checkpoints         checkpointTracker                 // per-turn working-tree snapshots (checkpoint.go)
 	driving             map[string]bool                   // session id -> Persona is working its TUI (a picker it opened is not "blocked")
 	blockedAt           map[string]time.Time              // session id -> when host status first became blocked without clearing

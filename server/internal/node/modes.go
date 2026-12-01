@@ -913,53 +913,94 @@ func tuiPromptText(screen string) (string, bool) {
 
 // promptHasDraft: something the user typed sits in Claude's input box. Read with colors where the host can, so the
 // grey next-message suggestion Claude Code shows after a turn (and its new-session tip) count as empty; a plain read
-// can only tell the tip apart (tuiPromptEmpty).
+// can only tell the tip apart (tuiPromptEmpty). It types nothing, so on a plain screen any other text counts.
 func (n *Node) promptHasDraft(ctx context.Context, pane string) (bool, error) {
-	_, draft, err := n.promptDraft(ctx, pane)
-	return draft, err
+	b, err := n.claudeBox(ctx, pane, false)
+	return b.draft, err
 }
 
-// promptDraft is promptHasDraft with the box's text as shown, for telling the user what is there. A plain screen
-// (host.PlainScreen: Orca) has no colors, so any text in the box is a draft, Claude's grey suggestion too: Orca's
-// screen read gives the box's text without telling which part is grey (orcart.Screen.Draft).
-func (n *Node) promptDraft(ctx context.Context, pane string) (string, bool, error) {
+// boxState is Claude's input box before a command goes into it.
+type boxState struct {
+	text  string // the box's text as shown ("" for none)
+	draft bool   // nothing may be typed into the box: its text is typed, or may be
+	// How a draft was judged: plain, read without colors and not probed (any text counts, Claude's grey suggestion
+	// too, and the refusal says so); unclear, the probe could not tell. Neither: seen typed (colors, or the probe).
+	plain, unclear bool
+}
+
+// claudeBox reads Claude's input box. With colors the grey suggestion and the new-session tip are told from typed
+// text by their style. A plain screen (host.PlainScreen: Orca) has no colors: the tip is told apart by its words,
+// and any other text, which may be the grey suggestion (Orca's screen read gives the box's text without saying which
+// part is grey, orcart.Screen.Draft), is probed when probe is set and the host can (boxprobe.go), else counts as typed.
+func (n *Node) claudeBox(ctx context.Context, pane string, probe bool) (boxState, error) {
 	if !n.plainScreen(pane) {
 		if s, err := n.readPaneANSI(ctx, pane, "visible", 60); err == nil {
 			if in := screen.ClaudeInput(s); in.Box {
-				return in.Text, in.Draft, nil
+				return boxState{text: in.Text, draft: in.Draft}, nil
 			}
 		}
 	}
 	plain, err := n.readPane(ctx, pane, "visible", 60)
 	if err != nil {
-		return "", false, err
+		return boxState{}, err
 	}
 	text, _ := tuiPromptText(plain)
-	return text, !tuiPromptEmpty(plain), nil
+	if tuiPromptEmpty(plain) {
+		return boxState{text: text}, nil
+	}
+	if !probe {
+		return boxState{text: text, draft: true, plain: true}, nil
+	}
+	switch v, probed := n.probeClaudeBox(ctx, pane, text); {
+	case !probed:
+		return boxState{text: text, draft: true, plain: true}, nil
+	case v == boxSuggestion:
+		return boxState{text: text}, nil
+	case v == boxDraft:
+		return boxState{text: text, draft: true}, nil
+	}
+	return boxState{text: text, draft: true, unclear: true}, nil
 }
 
-// inputDraftRefusal refuses an effort or speed change while the box holds text, nothing typed: the text is named so
-// the user can find it, and on a plain screen the message says Claude's grey suggestion counts too (key is
-// rpc-errors.<what>_input_draft, with _plain for that variant).
-func (n *Node) inputDraftRefusal(pane, what, text string) error {
+// inputDraftRefusal refuses an effort or speed change while the box holds text, the change not made: the text is
+// named so the user can find it. Key rpc-errors.<what>_input_draft; _plain when the box was read without colors and
+// not probed (Claude's grey suggestion counts too, nothing was typed); unclearBoxRefusal when the probe could not tell.
+func inputDraftRefusal(what string, b boxState) error {
+	if b.unclear {
+		return unclearBoxRefusal(b.text)
+	}
 	key := "rpc-errors." + what + "_input_draft"
-	if n.plainScreen(pane) {
+	if b.plain {
 		key += "_plain"
 	}
-	if r := []rune(text); len(r) > 200 {
-		text = string(r[:200]) + "…"
-	}
+	text := clipDraft(b.text)
 	return refusal(screen.InputDraft, i18n.T(i18n.Default, key, i18n.Args{"draft": text}), map[string]any{"draft": text})
+}
+
+// unclearBoxRefusal refuses a command whose box probe could not tell a draft from Claude's suggestion (boxprobe.go):
+// the command was not typed. Same code as a draft (input_draft), with the box's text.
+func unclearBoxRefusal(text string) error {
+	text = clipDraft(text)
+	return refusal(screen.InputDraft, i18n.T(i18n.Default, "rpc-errors.input_box_unclear", i18n.Args{"draft": text}),
+		map[string]any{"draft": text})
+}
+
+// clipDraft is a box's text as a refusal names it: its first 200 characters.
+func clipDraft(text string) string {
+	if r := []rune(text); len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return text
 }
 
 // tuiSetEffort opens /effort, moves to the requested level and follows the picker's confirmation hints.
 func (n *Node) tuiSetEffort(ctx context.Context, pane, effort string) error {
-	text, draft, err := n.promptDraft(ctx, pane)
+	box, err := n.claudeBox(ctx, pane, true)
 	if err != nil {
 		return err
 	}
-	if draft {
-		return n.inputDraftRefusal(pane, "effort", text)
+	if box.draft {
+		return inputDraftRefusal("effort", box)
 	}
 	if !n.canTypeText(pane) { // a host that types only whole submissions (herdr-core): the command is one
 		if err := n.hostPrompt(ctx, pane, "/effort"); err != nil {

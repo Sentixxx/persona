@@ -139,6 +139,10 @@ type sendOpts struct {
 	// readBox: a screen that cannot be read refuses (unreadBoxRefusal) instead of passing for an empty box. After a
 	// command that may still sit in the box (ultracode.go), not knowing is not enough to type after it.
 	readBox bool
+	// command: what goes in is a slash command of Persona's own (a model or ultracode switch), never the user's
+	// message. On a plain screen Claude's box must then hold no draft either: text in it is probed, so Claude's grey
+	// suggestion lets the command in and a draft refuses it (claudeBox, #17042). A message keeps the plain checks.
+	command bool
 }
 
 // resumeLauncher is the launcher an offline session is resumed with to take a message, and the model to run it
@@ -247,6 +251,18 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 		}
 		if err == nil && screen.Choosing(text) {
 			return dialogRefusal(text)
+		}
+		if err == nil && kind == "claude" && opts.command {
+			// A host that cannot probe the box (box.plain) keeps the checks above: its every suggestion would refuse.
+			box, err := n.claudeBox(ctx, pane, true)
+			switch {
+			case err != nil:
+				return unreadBoxRefusal()
+			case box.unclear:
+				return unclearBoxRefusal(box.text)
+			case box.draft && !box.plain:
+				return refusal(screen.InputDraft, draftMessage(box.text), map[string]any{"draft": clipDraft(box.text)})
+			}
 		}
 		return nil
 	}

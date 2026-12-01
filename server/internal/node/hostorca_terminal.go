@@ -129,6 +129,42 @@ func (h *orcaHost) Read(ctx context.Context, pane host.PaneRef, o host.ReadOpts)
 	return text, nil
 }
 
+var _ boxProbeHost = (*orcaHost)(nil)
+
+// errBoxUnfenced: Orca lists the terminal without its process (incarnation), so the box probe's keys could not be
+// held to one process; the probe is not run (an older Orca), and the box is judged as before it.
+var errBoxUnfenced = errors.New("orca names no process for the terminal")
+
+// PinBox holds the pane's terminal for the box probe (boxprobe.go, #17042): an agent in front and no permission
+// dialog (front), then every read and key fenced to the terminal's process as listed (expectedIncarnationId), never
+// looked up again: once that process is gone each call fails, none reaches another.
+func (h *orcaHost) PinBox(ctx context.Context, pane host.PaneRef) (pinnedBox, error) {
+	t, err := h.front(ctx, pane.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	if t.IncarnationID == "" {
+		return nil, errBoxUnfenced
+	}
+	return orcaBox{c: h.c, t: t.Target()}, nil
+}
+
+// orcaBox is one Orca terminal pinned for the box probe.
+type orcaBox struct {
+	c *orcart.Client
+	t orcart.Target
+}
+
+func (b orcaBox) Read(ctx context.Context) (string, error) {
+	s, err := b.c.Read(ctx, b.t)
+	if err != nil {
+		return "", err
+	}
+	return s.Text(), nil
+}
+
+func (b orcaBox) Type(ctx context.Context, text string) error { return b.c.Send(ctx, b.t, text) }
+
 // typeGate makes sure text may go into the pane's terminal before a write that types it (#17040), and returns that
 // terminal. Text goes in when:
 //   - a supported agent is in front (front);

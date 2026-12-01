@@ -97,6 +97,13 @@ what an engine's read returns against a real Agent on an isolated runtime (its o
 a stand-in Messages API) before trusting a plain-text rule, and capture the empty box, a typed draft and the grey
 suggestion separately.
 
+When colors are out of reach, behaviour can still tell: Claude's suggestion gives way to a typed character and a draft
+keeps its text, so one sentinel typed and erased tells them apart (the box probe, [orca.md](../integrations/orca.md),
+"The box probe (#17042)"). A probe that types must check every step before the next and never erase on a guess: the
+box read twice before typing, the sentinel erased only when the box shows exactly the expected change, the box read
+again after. Claude Code shows its suggestion only from the second assistant reply on (`early_conversation`), so a
+stand-in API needs two turns before one appears; its request's last message starts `[SUGGESTION MODE`.
+
 ## Orca's schema is not its behavior: fences, folders and tab names (#17043)
 
 On Orca 1.4.277's local socket, `terminal.split` and `terminal.closeTab` accept `expectedIncarnationId` but do not

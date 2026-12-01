@@ -1,0 +1,211 @@
+package node
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/nwverse/persona/server/internal/host"
+)
+
+// The box probe (#17042): telling Claude Code's grey suggested next message from a typed draft on a screen read
+// without colors (Orca's). Both come back as the same text in the input box, but they take a typed character
+// differently: the suggestion goes away and the box holds only that character, while a draft keeps its text and gets
+// the character added at the cursor. So before a slash command goes into a box that shows text, the probe types one
+// sentinel character, reads the box, and erases the character with one backspace. Enter is never pressed.
+//
+// Checked on an isolated Orca 1.4.284 with Claude Code 2.1.331, docs/integrations/orca.md "The box probe (#17042)":
+// the sentinel replaces the suggestion (a typed letter does so also when the suggestion starts with it) and the
+// suggestion comes back after the backspace; a draft (one line, several lines, ending in spaces, the cursor inside it,
+// the suggestion taken with Tab) gets the sentinel at the cursor and is exactly as before after the backspace; nothing
+// is submitted; the box answers a key within about 35 ms. In vim mode's NORMAL state the sentinel does nothing, which
+// the probe reads as "cannot tell".
+//
+// Every step is checked before the next: the box must read the same twice before anything is typed (nobody is typing
+// at the computer, Claude is not redrawing it), the sentinel is erased only when the box shows exactly the expected
+// change, and the box must read as before once it is erased. Anything else stops the probe and refuses the command
+// ("cannot tell"); a backspace is never pressed on a guess. All reads and keys go to one terminal process (the host's
+// pinnedBox).
+
+// boxSentinel is the character the probe types. Claude Code's prompt gives a leading z no meaning (unlike / ! # @ ? &
+// and space), it does not start any history or command completion, and in vim mode's NORMAL state Claude Code's vim
+// keys leave it alone (x, s, r, ~ and the motions would edit the text).
+const boxSentinel = "z"
+
+// boxBackspace is the key that erases the sentinel (DEL, what a terminal sends for backspace).
+const boxBackspace = "\x7f"
+
+// Timing of the probe (variables so a test can shorten them).
+var (
+	boxSteady = 250 * time.Millisecond // between the two reads that must agree before the sentinel goes in
+	boxLook   = 40 * time.Millisecond  // between reads while waiting for the box to change
+	boxWait   = 2 * time.Second        // how long a key may take to show in the box
+)
+
+// boxProbeHost is a host that reads screens without colors but can pin one terminal for the probe (orcaHost).
+type boxProbeHost interface {
+	PinBox(ctx context.Context, pane host.PaneRef) (pinnedBox, error)
+}
+
+// pinnedBox is one terminal held to the process it ran when pinned: a read or a key after that process went away
+// fails instead of reaching another. Pinning checked that an agent is in front and no permission dialog is open.
+type pinnedBox interface {
+	// Read is the visible screen as plain text, the input box's text in its row (host.Host.Read's form).
+	Read(ctx context.Context) (string, error)
+	// Type writes text into the terminal as is: no paste, no enter.
+	Type(ctx context.Context, text string) error
+}
+
+// boxVerdict is what the probe found in a box that showed text.
+type boxVerdict int
+
+const (
+	boxUnclear    boxVerdict = iota // the probe could not tell: nothing may be typed
+	boxDraft                        // the text is typed: nothing may be typed
+	boxSuggestion                   // only Claude's suggestion: the box is free
+)
+
+// probeBox runs the probe on b, whose box showed before (not empty). why says what stopped a probe that could not
+// tell, for the log.
+func probeBox(ctx context.Context, b pinnedBox, before string) (v boxVerdict, why string) {
+	box := func() (string, bool) {
+		s, err := b.Read(ctx)
+		if err != nil {
+			return "", false
+		}
+		return tuiPromptText(s)
+	}
+	// The box as the caller saw it, twice a moment apart: nobody typing, nothing redrawing it.
+	for i := range 2 {
+		if i > 0 && !sleepCtx(ctx, boxSteady) {
+			return boxUnclear, "cancelled"
+		}
+		if now, ok := box(); !ok || now != before {
+			return boxUnclear, "the box changed before the probe"
+		}
+	}
+	// waitChange reads the box until it is no longer was; ok false when it did not change in time or went away.
+	waitChange := func(was string) (string, bool) {
+		for end := time.Now().Add(boxWait); ; {
+			if now, ok := box(); !ok {
+				return "", false
+			} else if now != was {
+				return now, true
+			}
+			if time.Now().After(end) || !sleepCtx(ctx, boxLook) {
+				return "", false
+			}
+		}
+	}
+	if err := b.Type(ctx, boxSentinel); err != nil {
+		return boxUnclear, "the sentinel did not go in: " + err.Error()
+	}
+	after, ok := waitChange(before)
+	switch {
+	case !ok:
+		// Nothing to erase that the box shows (vim's NORMAL state ignores the key): no backspace on a guess.
+		return boxUnclear, "the box did not show the sentinel"
+	case after == boxSentinel:
+		v = boxSuggestion
+	case sentinelAdded(before, after):
+		v = boxDraft
+	default:
+		return boxUnclear, "the box changed another way"
+	}
+	if err := b.Type(ctx, boxBackspace); err != nil {
+		return boxUnclear, "the backspace did not go in: " + err.Error()
+	}
+	final, ok := waitChange(after)
+	switch {
+	case !ok:
+		return boxUnclear, "the box did not show the backspace"
+	case final == before, v == boxSuggestion && final == "":
+		return v, ""
+	}
+	return boxUnclear, "the box is not as before after the backspace"
+}
+
+// sentinelAdded: after is before with the sentinel typed in at one place. Orca's draft drops the box's trailing
+// spaces, which come back in front of a sentinel typed after them.
+func sentinelAdded(before, after string) bool {
+	trim := func(s string) string { return strings.TrimRightFunc(s, unicode.IsSpace) }
+	for i := 0; i+len(boxSentinel) <= len(after); i++ {
+		if strings.HasPrefix(after[i:], boxSentinel) && trim(after[:i]+after[i+len(boxSentinel):]) == trim(before) {
+			return true
+		}
+	}
+	return false
+}
+
+// boxDraftMemory remembers, per pane, the last text the probe found typed, so a check of the same box again (a
+// retried change, a queued switch waiting on the box) refuses without typing into it once more. It never remembers a
+// suggestion: Tab turns the suggestion into typed text that reads the same.
+type boxDraftMemory struct {
+	mu    sync.Mutex
+	texts map[string]boxDraftSeen
+}
+
+type boxDraftSeen struct {
+	text string
+	at   time.Time
+}
+
+// boxDraftKeep is how long a draft found by the probe is taken as still there when the box shows the same text.
+const boxDraftKeep = 10 * time.Minute
+
+func (m *boxDraftMemory) seen(pane, text string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.texts[pane]
+	return ok && s.text == text && time.Since(s.at) < boxDraftKeep
+}
+
+func (m *boxDraftMemory) note(pane, text string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.texts == nil {
+		m.texts = map[string]boxDraftSeen{}
+	}
+	for p, s := range m.texts {
+		if time.Since(s.at) >= boxDraftKeep {
+			delete(m.texts, p)
+		}
+	}
+	m.texts[pane] = boxDraftSeen{text: text, at: time.Now()}
+}
+
+// probeClaudeBox tells what the text in Claude's box on a plain screen is, before a command is typed into it.
+// probed is false when the pane's host cannot probe (botmux, herdr-core: then any text counts as typed).
+func (n *Node) probeClaudeBox(ctx context.Context, pane, text string) (v boxVerdict, probed bool) {
+	h, ref, err := n.paneHost(pane)
+	if err != nil {
+		return boxUnclear, false
+	}
+	p, ok := h.(boxProbeHost)
+	if !ok {
+		return boxDraft, false
+	}
+	if n.boxDrafts.seen(pane, text) {
+		return boxDraft, true
+	}
+	b, err := p.PinBox(ctx, ref)
+	if errors.Is(err, errBoxUnfenced) {
+		return boxDraft, false
+	}
+	if err != nil {
+		n.logf("box probe in %s: not run: %v", pane, err)
+		return boxUnclear, true
+	}
+	v, why := probeBox(ctx, b, text)
+	switch v {
+	case boxDraft:
+		n.boxDrafts.note(pane, text)
+	case boxUnclear:
+		// Never the box's text: only what stopped the probe.
+		n.logf("box probe in %s: cannot tell: %s", pane, why)
+	}
+	return v, true
+}
