@@ -22,6 +22,7 @@ import { setAgentOpenMode } from "../../lib/agent-open";
 import { handoffFrom } from "../../lib/handoff";
 import { closePanel, getPanel } from "../../lib/panel";
 import { t } from "../../i18n";
+import { conversationID } from "../../lib/ids-wire";
 
 // the week's setup block is its own chunk (BriefSetup.tsx): in before any test draws it
 await loadPages();
@@ -404,7 +405,7 @@ describe("a brief item", () => {
 describe("a row's meta line", () => {
   const ASK: TodoAsk = {
     outcome: "decide", verdict: "🤔 要你拍板：旧接口留不留", recommend: "先合入", asked_at: ASKED,
-    from: { conversation: "c1", title: "发版群", main: true, at: ASKED, message: "今天能发吗", by_assistant: false, started_by: "me" },
+    from: { conversation: conversationID("c1"), title: "发版群", main: true, at: ASKED, message: "今天能发吗", by_assistant: false, started_by: "me" },
   };
 
   it("never carries a to-do's ask.from into its accept row", () => {

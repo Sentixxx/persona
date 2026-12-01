@@ -341,7 +341,7 @@ describe("on each kind of card", () => {
   it("a decision carries it under its row, answered through the to-do's manager", async () => {
     const ask: TodoAsk = {
       outcome: "decide", verdict: "Needs your decision: merge the example change", recommend: "Merge", asked_at: at, question: "Merge the example change now?",
-      why_owner: "priority", options: [{ label: "Merge", leads_to: "it ships today" }, { label: "Wait", leads_to: "it ships tomorrow" }], suggestion: merge,
+      why_owner: "priority", options: [{ label: "Merge", leads_to: "it ships today" }, { label: "Wait", leads_to: "it ships tomorrow" }], suggestion: merge as TodoAsk["suggestion"],
     };
     const todo: Todo = { id: "t1", title: "Example change", manager: "second", created_at: at, updated_at: at, supervision: { supervisor: "c1", state: "needs_user", reviews: [{ at, verdict: "needs_user" }] }, decision_review: { review_at: at }, ask } as Todo;
     await render(<TaskDecision todo={todo} rowKey="task:t1" />);

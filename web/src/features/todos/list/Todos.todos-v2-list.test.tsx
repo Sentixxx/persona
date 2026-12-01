@@ -830,7 +830,7 @@ describe("TodosView left-list density, direction header & readable shared blocke
       verdict: "Ship?",
       question: "Ship now?",
       asked_at: iso(15 * 60_000),
-      options: [{ label: "Yes" }, { label: "Later" }],
+      options: [{ label: "Yes", leads_to: "" }, { label: "Later", leads_to: "" }],
     };
     const makeTodo = (id: string, title: string, patch: Partial<Todo> = {}): Todo => ({
       id,

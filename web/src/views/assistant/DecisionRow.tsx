@@ -16,7 +16,8 @@ import { acceptBrief, type AskAnswer } from "../../lib/feed";
 import { clock } from "../../lib/format";
 import { navigate } from "../../lib/router";
 import { hubHas, refreshTodos, useStore } from "../../lib/store";
-import { askOptions, type AskOption, type AskResponse, type Todo, type TodoAsk } from "../../lib/todos";
+import { askOptions, type AskResponse, type Todo, type TodoAsk } from "../../lib/todos";
+import type { TodoDecisionOption } from "../../lib/todo-board-wire";
 import { Button, cx, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import { useClamped } from "../../ui/use-clamped";
 import type { MenuItem } from "../../ui/menu-model";
@@ -199,7 +200,7 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
   const openTerminal = () => {
     if (terminal) navigate({ name: "session", mid: terminal.machine_id, sid: terminal.session_id, view: "term" });
   };
-  const choose = (o: AskOption, i: number) => {
+  const choose = (o: TodoDecisionOption, i: number) => {
     if (terminal && ask.terminal_option === o.label) {
       openTerminal();
       return;

@@ -153,7 +153,7 @@ it("shows and answers the linked task's current decision above the Agent compose
     id: "task1", title: "Release checks", created_at: round, updated_at: round,
     agents: [{ machine_id: "mac", session_id: "s1", linked_at: round }],
     ask: { outcome: "decide", asked_at: round, verdict: "Needs your decision", question: "How should the release proceed?",
-      recommend: "Try a staged rollout", options: [{ label: "Try a staged rollout" }, { label: "Wait for verification" }] },
+      recommend: "Try a staged rollout", options: [{ label: "Try a staged rollout", leads_to: "" }, { label: "Wait for verification", leads_to: "" }] },
   };
   let todos: Todo[] = [{ ...task, id: "task2", ask: { ...task.ask!, question: "A different task's decision" } }];
   const fallback = fetcher.getMockImplementation() as typeof fetch;

@@ -112,7 +112,7 @@ it("answers a rolled-up step's decision from its task panel", async () => {
     supervision: { state: "needs_user", supervisor: "example-conversation" },
     ask: {
       asked_at: at, outcome: "decide", verdict: "Choose a release", question: "Which release should go out?",
-      recommend: "Preview", options: [{ label: "Preview" }, { label: "Stable" }],
+      recommend: "Preview", options: [{ label: "Preview", leads_to: "" }, { label: "Stable", leads_to: "" }],
     },
     view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
   };

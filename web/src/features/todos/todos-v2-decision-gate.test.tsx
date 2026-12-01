@@ -55,7 +55,7 @@ const blockedTodo: Todo = {
     question: "Deploy API before web?",
     recommend: "API first",
     asked_at: iso(HOUR),
-    options: [{ label: "API first" }, { label: "Together" }],
+    options: [{ label: "API first", leads_to: "" }, { label: "Together", leads_to: "" }],
   },
   repo_gate: {
     state: "blocked_ci",
@@ -82,7 +82,7 @@ const readyDecisionTodo: Todo = {
     question: "Publish now or wait?",
     recommend: "Publish now",
     asked_at: iso(HOUR),
-    options: [{ label: "Publish now" }, { label: "Wait" }],
+    options: [{ label: "Publish now", leads_to: "" }, { label: "Wait", leads_to: "" }],
   },
   repo_gate: {
     state: "ready",

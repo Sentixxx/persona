@@ -18,6 +18,7 @@ import type { Todo, TodoAsk } from "../../lib/todos";
 import { DecisionRow } from "./DecisionRow";
 import { AssistantActionBar } from "./Tasks";
 import * as atoms from "../../ui/atoms";
+import { machineID, sessionID } from "../../lib/ids-wire";
 
 // where a click went as a page (set to Full page, #5096); the side panel says where it went otherwise (getPanel)
 const opened = () => location.pathname + location.search;
@@ -206,7 +207,7 @@ describe("a decision in the Needs you tray", () => {
   });
 
   it("opens a legacy manual-resume option on its terminal without answering the decision", async () => {
-    ask = { ...decision, terminal_option: decision.options![0].label, resume_terminal: { machine_id: "demo", session_id: "worker" } };
+    ask = { ...decision, terminal_option: decision.options![0].label, resume_terminal: { machine_id: machineID("demo"), session_id: sessionID("worker") } };
     await mount();
     act(() => optionButtons()[0].click());
     await flush();
@@ -215,7 +216,7 @@ describe("a decision in the Needs you tray", () => {
   });
 
   it("offers a separate terminal link alongside a replacement decision", async () => {
-    ask = { ...decision, resume_terminal: { machine_id: "demo", session_id: "worker" } };
+    ask = { ...decision, resume_terminal: { machine_id: machineID("demo"), session_id: sessionID("worker") } };
     await mount();
     const open = [...row().querySelectorAll("button")].find((button) => button.textContent === t("assistant-decisionrow.open_terminal"))!;
     act(() => open.click());
