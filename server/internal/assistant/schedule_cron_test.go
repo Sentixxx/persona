@@ -527,14 +527,29 @@ func TestCronInTheTools(t *testing.T) {
 	f.settings = &Settings{Timezone: "Asia/Taipei"}
 	h := newStorelessService(t, f)
 	ctx := context.Background()
+	for at, want := range map[time.Time]string{ // the expectation helper itself, before it reads the real clock
+		time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC): "next runs 12-01 10:00 Tue, 01-01 10:00 Fri",
+		time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC):  "next runs 01-01 10:00 Fri, 02-01 10:00 Mon", // exactly at a run: strictly after
+		time.Date(2026, 12, 1, 1, 59, 0, 0, time.UTC): "next runs 12-01 10:00 Tue, 01-01 10:00 Fri",
+	} {
+		if got := firstsAt10(t, at); got != want {
+			t.Fatalf("firstsAt10(%s) = %q, want %q", at, got, want)
+		}
+	}
+	before := time.Now()
 	out, err := h.toolScheduleRoutine(ctx, "", "", json.RawMessage(`{"title":"月报","prompt":"写月报","cron":"0 10 1 * *"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"cron `0 10 1 * *` (At 10:00, on day 1 of the month)", "Asia/Taipei (UTC+08:00)", "next runs 12-01 10:00 Tue, 01-01 10:00 Fri"} {
+	for _, want := range []string{"cron `0 10 1 * *` (At 10:00, on day 1 of the month)", "Asia/Taipei (UTC+08:00)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("the reply says %q: %s", want, out)
 		}
+	}
+	// The reply's runs come from the real clock: work out the next two 1sts at 10:00 in Taipei without the parser under test,
+	// from either side of the call in case a run fell between the two readings.
+	if a, b := firstsAt10(t, before), firstsAt10(t, time.Now()); !strings.Contains(out, a) && !strings.Contains(out, b) {
+		t.Fatalf("the reply says %q: %s", a, out)
 	}
 	sc := h.loadSchedule(ctx)
 	r := sc.tasks[len(sc.tasks)-1]
@@ -584,4 +599,17 @@ func TestCronInTheTools(t *testing.T) {
 	if !found {
 		t.Fatalf("snapshot: %+v", routines)
 	}
+}
+
+// firstsAt10 is "next runs MM-01 10:00 Day, MM-01 10:00 Day" for the two 1sts of a month at 10:00 in Asia/Taipei
+// strictly after now, worked out with plain calendar arithmetic so the expectation does not lean on the cron parser.
+func firstsAt10(t *testing.T, now time.Time) string {
+	tpe := mustZone(t, "Asia/Taipei")
+	local := now.In(tpe)
+	first := time.Date(local.Year(), local.Month(), 1, 10, 0, 0, 0, tpe)
+	if !first.After(now) {
+		first = first.AddDate(0, 1, 0)
+	}
+	const layout = "01-02 15:04 Mon"
+	return "next runs " + first.Format(layout) + ", " + first.AddDate(0, 1, 0).Format(layout)
 }
