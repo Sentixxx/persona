@@ -434,7 +434,9 @@ func TestClientRejectedTokenKeepsItsWait(t *testing.T) {
 	f2.plain.Store(true)
 	srv2 := serveOn(listenAt(t, addr), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f2.ServeHTTP(w, r)
-		again.add()
+		if r.URL.Path == Path && r.Header.Get("Authorization") != "" {
+			again.add() // not a local port-discovery request
+		}
 	}))
 	defer srv2.Close()
 	again.waitFor(t, "tries after the refusal", 1, 5*time.Second)
