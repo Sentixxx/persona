@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -649,6 +650,9 @@ func (s *Service) investigationTransitionError(ctx context.Context, t Todo, v *S
 	}
 	r := v.Investigation
 	if !r.current(t, v) || r.Confirmed != r.Version {
+		if supervisor := s.investigationSupervisorName(ctx, v); supervisor != nil {
+			return i18n.ErrEnglish("assistant-tasks.investigation_review_required_by_supervisor", i18n.Args{"supervisor": supervisor})
+		}
 		return i18n.ErrEnglish("assistant-tasks.investigation_review_required")
 	}
 	var missing []string
@@ -674,7 +678,53 @@ func (s *Service) investigationTransitionError(ctx context.Context, t Todo, v *S
 	if len(missing) == 0 {
 		return nil
 	}
-	return i18n.ErrEnglish("assistant-tasks.investigation_findings_open", i18n.Args{"findings": strings.Join(missing, ", ")})
+	findings := strings.Join(missing, ", ")
+	if supervisor := s.investigationSupervisorName(ctx, v); supervisor != nil {
+		return i18n.ErrEnglish("assistant-tasks.investigation_findings_open_by_supervisor", i18n.Args{"supervisor": supervisor, "findings": findings})
+	}
+	return i18n.ErrEnglish("assistant-tasks.investigation_findings_open", i18n.Args{"findings": findings})
+}
+
+// investigationSupervisorName uses the ledger's supervisor and keeps the main chat label localizable by the caller.
+func (s *Service) investigationSupervisorName(ctx context.Context, v *Supervision) any {
+	id := v.Supervisor
+	if id == "" || strings.Contains(id, "/") { // task-leader Agent references do not identify Assistant chats
+		return nil
+	}
+	if _, extension := ctx.Value(extensionReaderKey{}).(extensionGrant); extension {
+		return nil // a to-do write grant alone does not confer access to conversation titles
+	}
+	// Several callers hold a to-do or ledger writer here. A missing label can use the original refusal immediately.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	cfg := s.settings(ctx)
+	if id == cfg.Main || cfg.Main != "" && isFormerMain(cfg, id) {
+		return i18n.ErrEnglish("assistant-feishu_cards.main_chat")
+	}
+	d, _, _ := s.directionSnapshot(ctx, id)
+	leader := slices.Contains(cfg.Leaders, id)
+	// Match the main-chat fallback in canReviewLedger for legacy assignments.
+	if leader && d.Outside != nil || !leader && !v.assigned() {
+		if cfg.Main != "" {
+			return i18n.ErrEnglish("assistant-feishu_cards.main_chat")
+		}
+		return nil
+	}
+	titles, _ := s.conversationTitles()
+	title := titles[id].title
+	if label := s.directionNames(ctx, cfg, titles, true)[id]; label != "" {
+		title = label
+	}
+	name := oneLine(title)
+	if name == "" || name == id {
+		if c, ok := s.session(ctx, cmp.Or(d.MachineID, cfg.MachineID), id); ok && c.Assistant && !c.IsDeleted() {
+			name = oneLine(searchTitleOf(c, cfg.Main))
+		}
+	}
+	if name == "" || name == id {
+		return nil
+	}
+	return i18n.Verbatim(name)
 }
 
 const reviewFindings = "findings"

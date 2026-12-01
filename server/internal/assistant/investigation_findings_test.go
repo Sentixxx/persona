@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -95,6 +97,134 @@ var (
 	investigateRollout = investigationFinding{ID: "rollout", Summary: "External rollout", Next: "Check rollout result", Source: "report#rollout"}
 	investigateLogs    = investigationFinding{ID: "logs", Summary: "Missing detailed log", Next: "Diagnose the missing log", Source: "report#logs"}
 )
+
+func TestInvestigationGuardSupervisorMessages(t *testing.T) {
+	e := directionTitleEnv(t)
+	s := e.s
+	ctx := t.Context()
+	setSettings(t, s, func(v *Settings) { v.Former = []FormerMain{{SessionID: "old_main", MachineID: "server"}} })
+	e.f.setSessions("server",
+		proto.Session{SessionID: "live_chat", Assistant: true, Title: "Release notes"},
+		proto.Session{SessionID: "untitled_chat", Assistant: true, Title: "Claude Code"},
+		proto.Session{SessionID: "internal_ref", Assistant: true, Title: "internal_ref"})
+	for _, tc := range []struct {
+		name, supervisor, label string
+		lang                    i18n.Lang
+		legacy                  bool
+	}{
+		{"direction", "lead0001", "Platform supervisor", i18n.En, false},
+		{"main_en", "conv_main", "Main chat", i18n.En, false},
+		{"main_zh", "conv_main", "主对话", i18n.ZhHans, false}, // i18n-ignore: expected translation
+		{"main_ja", "conv_main", "メインチャット", i18n.Ja, false}, // i18n-ignore: expected translation
+		{"former_main", "old_main", "Main chat", i18n.En, false},
+		{"legacy_assignment", "side0001", "Main chat", i18n.En, true},
+		{"stored_title", "side0001", "1117 | 研究 | A question", i18n.En, false}, // i18n-ignore: stored title fixture
+		{"live_title", "live_chat", "Release notes", i18n.En, false},
+		{"missing_title", "unknown_chat", "", i18n.En, false},
+		{"default_title", "untitled_chat", "", i18n.En, false},
+		{"id_as_title", "internal_ref", "", i18n.En, false},
+		{"no_supervisor", "", "", i18n.En, false},
+		{"leader_agent_ref", "server/lead0001", "", i18n.En, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, guard := range []struct {
+				key       string
+				confirmed uint64
+			}{
+				{"investigation_review_required", 0},
+				{"investigation_findings_open", 1},
+			} {
+				v := &Supervision{Supervisor: tc.supervisor, Investigation: &investigationFindings{
+					Version: 1, Confirmed: guard.confirmed, Items: []recordedFinding{{investigationFinding: investigateLogs}},
+				}}
+				if !tc.legacy {
+					v.SupervisorSource = "plan"
+				}
+				// Attribution and the origin can differ from the supervisor that must act now.
+				todo := Todo{DirectionID: "lead0001", Origin: "lead0001", Supervision: v}
+				err := s.investigationTransitionError(ctx, todo, v, nil)
+				var msg *i18n.Message
+				if !isInvestigationGuardError(err) || !errors.As(err, &msg) {
+					t.Fatalf("closure returned a different error family: %v", err)
+				}
+				wantKey := "assistant-tasks." + guard.key
+				if tc.label != "" {
+					wantKey += "_by_supervisor"
+				}
+				if msg.Key != wantKey {
+					t.Errorf("message key = %q, want %q (%s)", msg.Key, wantKey, err)
+				}
+				text := i18n.Localize(err, tc.lang)
+				if tc.label != "" && !strings.Contains(text, tc.label) {
+					t.Errorf("%s message = %q, want supervisor %q", guard.key, text, tc.label)
+				}
+				if tc.label == "" && tc.supervisor != "" && strings.Contains(text, tc.supervisor) {
+					t.Errorf("unnamed message exposed supervisor reference: %q", text)
+				}
+				if guard.confirmed != 0 && !strings.Contains(text, "logs (Missing detailed log)") {
+					t.Errorf("open-findings message omitted the finding: %q", text)
+				}
+			}
+		})
+	}
+}
+
+func TestInvestigationGuardSupervisorHTTP(t *testing.T) {
+	s, _, todo := acceptedForUserCheck(t)
+	optIntoFindingReports(t, s, todo.ID)
+	findings := reportFindings(t, s, todo, []investigationFinding{investigateLogs})
+	ask := askOf(s, todo.ID)
+	if ask == nil {
+		t.Fatal("no verification request")
+	}
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	for _, tc := range []struct {
+		name, method, suffix, requestRole, payload, wantCode string
+		status                                               int
+	}{
+		{"patch", http.MethodPatch, "", roleFull, `{"done":true}`, "outside_decision_pending", http.StatusConflict},
+		{"extension_patch", http.MethodPatch, "", roleExtension, `{"done":true}`, "outside_decision_pending", http.StatusConflict},
+		{"accept", http.MethodPost, "/accept", roleFull, `{"asked_at":"` + ask.AskedAt.UTC().Format(timeKeyLayout) + `"}`, "investigation_findings_pending", http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := http.NewRequestWithContext(t.Context(), tc.method, server.URL+"/api/v1/todos/"+todo.ID+tc.suffix, strings.NewReader(tc.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Header.Set(RoleHeader, tc.requestRole)
+			res, err := server.Client().Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			var body struct{ Code, Error, Delivered string }
+			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != tc.status || body.Code != tc.wantCode {
+				t.Fatalf("status = %d, body = %+v, want %d %s", res.StatusCode, body, tc.status, tc.wantCode)
+			}
+			if got := strings.Contains(body.Error, "Main chat"); got != (tc.requestRole == roleFull) {
+				t.Errorf("unexpected supervisor visibility for %s: %q", tc.requestRole, body.Error)
+			}
+			if tc.method == http.MethodPost && body.Delivered != "none" {
+				t.Errorf("failed accept delivered = %q, want none", body.Delivered)
+			}
+			if current := askOf(s, todo.ID); current == nil || !current.AcceptedAt.IsZero() || todoNow(s, todo.ID).DoneAt != nil {
+				t.Error("the refused request consumed the ask or closed the to-do")
+			}
+		})
+	}
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err == nil || !isInvestigationGuardError(err) || !strings.Contains(err.Error(), "Main chat") {
+		t.Errorf("task_review did not return a named guard error: %v", err)
+	}
+	completeTestFinding(t, s, todo.ID, findings.Version, investigateLogs, "Verified request log exists.")
+	res := answerAsk(s, todo.ID, map[string]string{})
+	if res.Code != http.StatusOK || todoNow(s, todo.ID).DoneAt == nil {
+		t.Fatalf("accept after disposition = %d %s", res.Code, res.Body)
+	}
+}
 
 func TestInvestigationFindingsParkAndAcceptRequireEveryDisposition(t *testing.T) {
 	ctx := context.Background()
