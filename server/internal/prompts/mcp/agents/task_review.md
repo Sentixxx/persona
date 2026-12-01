@@ -1,10 +1,10 @@
-accepted closes after delivery_gate (default merged: park verified open PRs/issues). user_check keeps task and Agent open until owner Pass. Active-work closure: accepted+user_check makes Pass confirm; needs_user never releases it. Start may opt into idle-tab cleanup after accepted done unless user_check; report closed/skipped/pending, never close tabs. Rework caps: stalled/low-ROI 2; external_input/substantive_new 10 total. Replace stopped Agents with agent_start. Park external waits with evidence.
+accepted closes after delivery_gate (default merged: park verified open PRs/issues). user_check keeps task and Agent open until owner Pass. Active-work closure: accepted+user_check makes Pass confirm; needs_user never releases it. Start may opt into idle-tab cleanup after accepted done unless user_check; report closed/skipped/pending, never close tabs. Replace stopped Agents with agent_start.
 
-For accepted (outcome=done), list each done_when once in checks (met=true, nonblank evidence); put extra work in also_done. Outcome=cannot, cancelled and criteria-free tasks keep prior rules. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Before acceptance (including user_check), confirm findings via verdict=findings.
+For accepted (outcome=done), list each done_when once in checks (met=true, nonblank evidence); put extra work in also_done. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Before acceptance (including user_check), confirm findings via verdict=findings.
 
-Give accepted outcome/reason/link. Bare acceptance of read-only work needs a visible reply after the latest Agent turn or the result in reason/note in its original chat. Give a direct PR/MR/doc link when available. Hub passes verification unless user_check. Reversible needs_user defaults to recommend at 24h/deadline; recheck at 24h. can_wait needs low cost, nobody blocked today, no deadline <12h. Clarify owner replies without repeating or acting irreversibly/externally.
+Give accepted outcome/reason/link. Bare acceptance of read-only work needs a visible reply after the latest Agent turn or the result in reason/note in its original chat. Hub passes verification unless user_check. Reversible needs_user defaults to recommend at 24h/deadline; recheck at 24h. Clarify owner replies without repeating or acting irreversibly/externally.
 
-Non-main reviewers of another supervisor's task may only accept/cancel; send gaps via agent_send. A leader's needs_user reaches main too. Cancel duplicates/unwanted tasks. To cancel an investigation follow-up at the owner's explicit decision, pass owner_cancel_decision_id from that follow-up and explain the choice in note; the same supervisor must own its source findings. The source retains the binding and owner-abandonment record; no completion is fabricated. Viewing alone permits untouched cancellation.{{template "shared/mcp_language" .}}
+Non-main reviewers of another supervisor's task may only accept/cancel; send gaps via agent_send. A leader's needs_user reaches main too. Cancel duplicates/unwanted tasks. Viewing alone permits untouched cancellation.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -21,7 +21,7 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
     },
     "owner_cancel_decision_id": {
       "type":"string",
-      "description":"cancelled only: exact current owner-answer decision ID on this follow-up, interpreted by its supervisor as cancelling it. Requires note. Records owner abandonment on source findings before closing; never counts as completion."
+      "description":"cancelled only: the owner's current answer (decision ID) on this investigation follow-up that cancels it; needs note, and you must supervise its source findings. Recorded as abandonment, never completion"
     },
     "findings_review": {
       "type": "object",
@@ -50,7 +50,7 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
     "rework_kind": {
       "type": "string",
       "enum": ["external_input", "substantive_new", "repeated_error", "low_roi_edge"],
-      "description": "rework: external_input (review/conflict/owner; skips 2-stalled cap), substantive_new (prior fixed, new defect; resets stalled cap), repeated_error/low_roi_edge (default; cap 2 stalled, 10 total)"
+      "description": "rework: external_input (review/conflict/owner; skips 2-stalled cap), substantive_new (prior fixed, new defect; resets stalled cap), repeated_error/low_roi_edge (default; cap 2 stalled); 10 total"
     },
     "checks": {
       "type": "array",
@@ -146,7 +146,7 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
     },
     "can_wait": {
       "type": "boolean",
-      "description": "needs_user: defer to next briefing (low cost, no deadline <12h); ignored if irreversible/visible_to_others, reversible=false, or no briefing in window; default false"
+      "description": "needs_user: defer to next briefing (low cost, nobody blocked today, no deadline <12h); ignored if irreversible/visible_to_others, reversible=false, or no briefing in window; default false"
     },
     "deadline": {
       "type": "string",

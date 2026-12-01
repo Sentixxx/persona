@@ -1386,9 +1386,19 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	async := startsAsync(p.Async, p.ResumeSessionID, p.Launcher, p.AgentType) && !desktopStartLauncher(p.Launcher)
 	parent := r.Context()
-	if r.Header.Get("X-Persona-Op-Id") != "" {
+	detached := r.Header.Get("X-Persona-Op-Id") != ""
+	if detached {
 		// Finish an accepted start even if its HTTP response is lost; client_ops records the outcome.
 		parent = context.WithoutCancel(parent)
+	}
+	startErr := func(err error) {
+		if detached {
+			// The start ran on without its caller, and this answer is the receipt a retry with the same op id gets
+			// back: it says what became of the start, never callErr's 499 for a caller that left (#19729).
+			callErrNoRequest(w, err)
+			return
+		}
+		callErr(w, r, err)
 	}
 	startedAt := time.Now()
 	ctx, cancel := context.WithDeadline(parent, startedAt.Add(startBudgetForLauncher(async && !p.WorkSession, p.Launcher)))
@@ -1430,7 +1440,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 			writeErr(w, 400, err)
 			return
 		}
-		callErr(w, r, err) // 503 assistant_offline without the manager (the machine is its to reach), else 502
+		startErr(err) // 503 assistant_offline without the manager (the machine is its to reach), else 502
 		return
 	}
 	// Defaults and fallback launchers are resolved by the manager. Use what will actually run for both the node's
@@ -1542,7 +1552,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 			writeErr(w, http.StatusNotFound, errDeleteUnknown)
 			return
 		}
-		callErr(w, r, apierr.OnMachine(err, m.name())) // a launcher the new tab cannot run "on <name>'s MacBook"
+		startErr(apierr.OnMachine(err, m.name())) // a launcher the new tab cannot run "on <name>'s MacBook"
 		return
 	}
 	// An engine that runs only its own launchers may have started one of the same kind in place of the launcher asked

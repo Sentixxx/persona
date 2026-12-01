@@ -106,9 +106,18 @@ func TestAgentPermissionNonOwnerRoutedAndSixClassesStillPush(t *testing.T) {
 	}
 }
 
+// busyMain lists the main conversation as working, then waits until the session lists handed in so far have been taken
+// in. Each list's SessionsChanged runs later on the fleet's queue with the list it came with, so newRouteEnv's idle
+// one could otherwise drain conv1's queue after a card was put in it, delivering the card the test means to hold.
+func busyMain(t *testing.T, e *routeEnv) {
+	t.Helper()
+	e.supervisorState(proto.StatusWorking, proto.StatusIdle)
+	waitFleetOrder(t, e.s)
+}
+
 func TestStandalonePermissionWaitsForBusyMain(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
-	e.supervisorState(proto.StatusWorking, proto.StatusIdle)
+	busyMain(t, e)
 	ix := askPermission("ix_standalone_busy", "standalone-agent")
 	ix.ToolInput = json.RawMessage(`{"command":"git status"}`)
 	worker := proto.Session{SessionID: ix.SessionID, MachineID: ix.MachineID, Cwd: "/code/work", Status: proto.StatusBlocked}
@@ -189,7 +198,7 @@ func TestStandalonePermissionReturnsToAppWhenMainIsUnavailable(t *testing.T) {
 
 func TestStandalonePermissionResolvedWhileQueued(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
-	e.supervisorState(proto.StatusWorking, proto.StatusIdle)
+	busyMain(t, e)
 	ix := askPermission("ix_standalone_resolved", "standalone-agent")
 	ix.ToolInput = json.RawMessage(`{"command":"git status"}`)
 	done := e.raise(ix)
