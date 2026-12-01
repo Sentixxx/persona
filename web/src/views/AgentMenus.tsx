@@ -32,6 +32,7 @@ export interface ArchiveCloseActions {
 }
 export interface AgentRowMenuActions extends ArchiveCloseActions {
   readSource?: () => Session | undefined;
+  onOpenBoard?: (s: Session) => void;
   onInterrupt?: (s: Session) => void | Promise<void>;
   onMarkSeen?: (s: Session) => void | Promise<void>;
   onAttach?: (s: Session) => void | Promise<void>;
@@ -81,6 +82,7 @@ export function agentRowMenuItems(s: Session, o: AgentRowMenuItemsOptions): Menu
   const features = o.features ?? getState().features;
   const copy = (text: string) => (o.onCopy ? runControlled(() => o.onCopy!(text), o.onNotice) : void copyText(text));
   return [
+    ...(o.onOpenBoard ? [{ key: "session-board", label: t("sidebar.live_open_board"), icon: "workflow" as const, onSelect: () => o.onOpenBoard!(s) }] : []),
     ...(allowed.includes("stop") ? [{
       key: "stop", label: t("chat-chatview.interrupt"), icon: "stop" as const,
       onSelect: () => {

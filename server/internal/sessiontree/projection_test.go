@@ -199,17 +199,17 @@ func TestProjectKanbanDirectoryContextWorkLocationAncestorsAndTodoMatches(t *tes
 	}
 	persisted := []proto.SessionTreeNode{
 		{
-			MachineID:   "macbook",
-			SessionID:   "root-1",
+			MachineID:     "macbook",
+			SessionID:     "root-1",
 			RootMachineID: "macbook",
 			RootSessionID: "root-1",
-			Depth:       0,
-			Kind:        proto.SessionTreeKindProject,
-			Title:       "Root Project",
-			Directories: dirs,
-			DefaultPool: "coding-pool",
-			State:       proto.SessionTreeStateActive,
-			Workspace:   proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/repo/main"},
+			Depth:         0,
+			Kind:          proto.SessionTreeKindProject,
+			Title:         "Root Project",
+			Directories:   dirs,
+			DefaultPool:   "coding-pool",
+			State:         proto.SessionTreeStateActive,
+			Workspace:     proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/repo/main"},
 		},
 		{
 			MachineID:       "macbook",
@@ -320,5 +320,36 @@ func TestProjectKanbanDirectoryContextWorkLocationAncestorsAndTodoMatches(t *tes
 	m := todoResp.Matches[0]
 	if m.Node.SessionID != "issue-1" || m.Root.SessionID != "root-1" || len(m.Ancestors) != 2 || m.Projection == nil || m.Projection.KanbanColumn != proto.SessionKanbanInReview {
 		t.Fatalf("unexpected todo match detail: %+v", m)
+	}
+}
+
+func TestProjectForestExcludesArchivedSessionsFromLiveScope(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	persisted := []proto.SessionTreeNode{
+		{
+			MachineID: "devbox", SessionID: "persisted-archived",
+			RootMachineID: "devbox", RootSessionID: "persisted-archived",
+			Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive,
+			Title: "Archived persisted tree", UpdatedAt: now,
+		},
+	}
+	live := []proto.Session{
+		{MachineID: "devbox", SessionID: "active-1", Status: "working", State: "working", Title: "Active 1", UpdatedAt: now},
+		{MachineID: "devbox", SessionID: "archived-1", Status: "idle", State: "idle", Archived: true, Title: "Archived 1", UpdatedAt: now},
+		{MachineID: "devbox", SessionID: "persisted-archived", Status: "idle", State: "idle", Archived: true, Title: "Archived persisted tree", UpdatedAt: now},
+	}
+
+	liveResp := sessiontree.ProjectForest(persisted, live, proto.SessionTreeQuery{Scope: sessiontree.ScopeLive})
+	if len(liveResp.Trees) != 1 || liveResp.Trees[0].Node.SessionID != "active-1" {
+		t.Fatalf("expected only active-1 in ScopeLive, got %+v", liveResp.Trees)
+	}
+
+	allResp := sessiontree.ProjectForest(persisted, live, proto.SessionTreeQuery{Scope: sessiontree.ScopeAll})
+	ids := map[string]bool{}
+	for _, tr := range allResp.Trees {
+		ids[tr.Node.SessionID] = true
+	}
+	if !ids["active-1"] || !ids["persisted-archived"] || ids["archived-1"] {
+		t.Fatalf("unexpected ScopeAll tree ids: %+v", ids)
 	}
 }

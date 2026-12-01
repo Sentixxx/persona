@@ -3,9 +3,19 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { apiMock, eventListeners } = vi.hoisted(() => ({
+const { apiMock, navigateMock, eventListeners, mockStoreState } = vi.hoisted(() => ({
   apiMock: vi.fn(),
+  navigateMock: vi.fn(),
   eventListeners: new Map<string, Set<() => void>>(),
+  mockStoreState: {
+    machines: [{ id: "devbox", name: "devbox", online: true }],
+    launches: {},
+    sessions: {},
+    sessionSummaries: [],
+    features: [] as string[],
+    pins: { sessions: [] as string[], spaces: [] as string[] },
+    mutes: { sessions: [] as string[], spaces: [] as string[] },
+  },
 }));
 
 vi.mock("../lib/api", async (importOriginal) => {
@@ -16,9 +26,18 @@ vi.mock("../lib/api", async (importOriginal) => {
   };
 });
 
+vi.mock("../lib/router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/router")>();
+  return {
+    ...actual,
+    navigate: (...args: unknown[]) => navigateMock(...args),
+  };
+});
+
 vi.mock("../lib/store", () => ({
-  useStore: (selector: (s: { machines: Array<{ id: string; name: string }> }) => unknown) =>
-    selector({ machines: [{ id: "devbox", name: "devbox" }] }),
+  useStore: (selector: (s: typeof mockStoreState) => unknown) => selector(mockStoreState),
+  getState: () => mockStoreState,
+  rememberSessionRow: vi.fn(),
   onHubEvent: (type: string, cb: () => void) => {
     let set = eventListeners.get(type);
     if (!set) {
@@ -32,17 +51,18 @@ vi.mock("../lib/store", () => ({
   },
 }));
 
-import type { SessionTreeView } from "../lib/session-tree-wire";
+import type { SessionProjectionStatus, SessionTreeView, SessionViewBucket } from "../lib/session-tree-wire";
 import {
   SidebarLiveSessions,
   sliceVisibleSidebarRoots,
+  summarizeDescendants,
 } from "./SidebarLiveSessions";
 
-function makeNode(id: string, depth: number, title = id): SessionTreeView["node"] {
+function makeNode(id: string, depth: number, title = id, machineId = "devbox"): SessionTreeView["node"] {
   return {
-    machine_id: "devbox",
+    machine_id: machineId,
     session_id: id,
-    root_machine_id: "devbox",
+    root_machine_id: machineId,
     root_session_id: "lead-1",
     depth,
     kind: "session",
@@ -55,20 +75,41 @@ function makeNode(id: string, depth: number, title = id): SessionTreeView["node"
 
 function makeProjectedRoot(
   id: string,
-  bucket: "attention" | "running" | "idle",
+  bucket: Exclude<SessionViewBucket, "history">,
   children?: SessionTreeView[],
+  opts?: {
+    machineId?: string;
+    project?: string;
+    status?: SessionProjectionStatus;
+    ownStatus?: SessionProjectionStatus;
+    autoExpand?: boolean;
+    title?: string;
+    activity?: string;
+    preview?: string;
+    workerName?: string;
+    agent?: string;
+  },
 ): SessionTreeView {
+  const status: SessionProjectionStatus =
+    opts?.status ?? (bucket === "running" ? "working" : bucket === "attention" ? "needs_you" : "idle");
+  const ownStatus: SessionProjectionStatus = opts?.ownStatus ?? status;
   return {
-    node: makeNode(id, 0),
+    node: makeNode(id, 0, opts?.title ?? id, opts?.machineId ?? "devbox"),
     rollup: { total: 1 + (children?.length ?? 0) },
     projection: {
-      own_status: bucket === "running" ? "working" : bucket === "attention" ? "needs_you" : "idle",
-      status: bucket === "running" ? "working" : bucket === "attention" ? "needs_you" : "idle",
+      own_status: ownStatus,
+      status,
       bucket,
       sort_rank: bucket === "attention" ? 0 : bucket === "running" ? 2 : 4,
       live: true,
-      auto_expand: Boolean(children && children.length > 0),
-      title: id,
+      auto_expand: opts?.autoExpand ?? Boolean(children && children.length > 0),
+      title: opts?.title ?? id,
+      project_label: opts?.project,
+      activity: opts?.activity,
+      preview: opts?.preview,
+      worker_name: opts?.workerName,
+      agent: opts?.agent,
+      views: children?.length ? ["active", "trees", "all"] : ["active", "all"],
     },
     children,
   };
@@ -80,6 +121,7 @@ describe("SidebarLiveSessions thin projection renderer", () => {
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
     if (typeof globalThis.ResizeObserver === "undefined") {
       globalThis.ResizeObserver = class {
         observe() {}
@@ -88,7 +130,13 @@ describe("SidebarLiveSessions thin projection renderer", () => {
       };
     }
     apiMock.mockReset();
+    navigateMock.mockReset();
     eventListeners.clear();
+    mockStoreState.machines = [{ id: "devbox", name: "devbox", online: true }];
+    mockStoreState.launches = {};
+    mockStoreState.features = [];
+    mockStoreState.pins = { sessions: [], spaces: [] };
+    mockStoreState.mutes = { sessions: [], spaces: [] };
   });
 
   afterEach(() => {
@@ -100,6 +148,28 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     host = null;
     vi.useRealTimers();
   });
+
+  async function renderSidebar(activeKey = "") {
+    if (!host) {
+      host = document.createElement("div");
+      host.setAttribute("data-sidebar-root", "");
+      document.body.appendChild(host);
+      mounted = createRoot(host);
+    }
+    await act(async () => {
+      mounted!.render(
+        <SidebarLiveSessions
+          reg={() => () => {}}
+          hover={() => {}}
+          activeKey={activeKey}
+          go={() => () => {}}
+          onNewAgent={() => {}}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
 
   it("preserves server order, caps overflow idle rows, and retains active nested sessions", () => {
     const nestedChild = makeProjectedRoot("worker-deep", "idle");
@@ -133,6 +203,34 @@ describe("SidebarLiveSessions thin projection renderer", () => {
       idleCap: 1,
     });
     expect(attention.visibleRoots.map((t) => t.node.session_id)).toEqual(["needs-1"]);
+  });
+
+  it("summarizes descendant own statuses accurately across nested levels", () => {
+    const grandChild: SessionTreeView = {
+      node: makeNode("gc-1", 2, "Grandchild"),
+      rollup: { total: 1 },
+      projection: { own_status: "error", status: "error", bucket: "attention", sort_rank: 1, live: true },
+    };
+    const child1: SessionTreeView = {
+      node: makeNode("c-1", 1, "Child 1"),
+      rollup: { total: 2 },
+      projection: { own_status: "working", status: "error", bucket: "attention", sort_rank: 1, live: true },
+      children: [grandChild],
+    };
+    const child2: SessionTreeView = {
+      node: makeNode("c-2", 1, "Child 2"),
+      rollup: { total: 1 },
+      projection: { own_status: "needs_you", status: "needs_you", bucket: "attention", sort_rank: 0, live: true },
+    };
+    const root = makeProjectedRoot("root-1", "attention", [child1, child2], { ownStatus: "idle" });
+
+    expect(summarizeDescendants(root)).toEqual({
+      total: 3,
+      needs_you: 1,
+      error: 1,
+      working: 1,
+      unread: 0,
+    });
   });
 
   it("fetches /sessions/tree?scope=live&limit=200 without double /api/v1 prefix and refreshes on session_tree events", async () => {
@@ -185,26 +283,11 @@ describe("SidebarLiveSessions thin projection renderer", () => {
       counts: { total: 1, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 0 },
     });
 
-    host = document.createElement("div");
-    document.body.appendChild(host);
-    mounted = createRoot(host);
+    await renderSidebar();
 
-    await act(async () => {
-      mounted!.render(
-        <SidebarLiveSessions
-          reg={() => () => {}}
-          hover={() => {}}
-          activeKey=""
-          go={() => () => {}}
-          onNewAgent={() => {}}
-        />,
-      );
-      await Promise.resolve();
-    });
-
-    expect(host.textContent).toContain("Lead Session");
-    expect(host.textContent).toContain("build-gw-config");
-    expect(host.textContent).toContain("review-gwconfig");
+    expect(host!.textContent).toContain("Lead Session");
+    expect(host!.textContent).toContain("build-gw-config");
+    expect(host!.textContent).toContain("review-gwconfig");
 
     // Regression guard: api() already prepends /api/v1, so callers must pass "/sessions/tree?...", never "/api/v1/...".
     expect(apiMock).toHaveBeenCalledTimes(1);
@@ -220,5 +303,215 @@ describe("SidebarLiveSessions thin projection renderer", () => {
       await Promise.resolve();
     });
     expect(apiMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("folds/expands via left chevron and subtree chip, persists fold state, and auto-reveals active child via holds", async () => {
+    const child: SessionTreeView = {
+      node: makeNode("worker-1", 1, "Worker task"),
+      rollup: { total: 1 },
+      projection: {
+        own_status: "working",
+        status: "working",
+        bucket: "running",
+        sort_rank: 2,
+        live: true,
+        title: "Worker task",
+        worker_name: "worker-a",
+      },
+    };
+    const root = makeProjectedRoot("lead-1", "running", [child], {
+      ownStatus: "idle",
+      status: "working",
+      autoExpand: true,
+      title: "Lead Session",
+    });
+
+    apiMock.mockResolvedValue({
+      trees: [root],
+      counts: { total: 1, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 0 },
+    });
+
+    await renderSidebar("");
+
+    // Starts expanded (auto_expand=true): parent shows own_status (idle) while child is visible.
+    const toggle = () => host!.querySelector<HTMLButtonElement>('[data-live-tree-node="devbox/lead-1"] > div > button[data-live-tree-toggle]')!;
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    const childrenBox = () => host!.querySelector<HTMLElement>('[data-live-tree-children="devbox/lead-1"]')!;
+    expect(childrenBox().hasAttribute("inert")).toBe(false);
+
+    // Clicking the left chevron collapses the subtree and shows the folded observation chip.
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+    });
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(childrenBox().hasAttribute("inert")).toBe(true);
+    expect(localStorage.getItem("fold:live-tree:devbox/lead-1")).toBe("1");
+
+    const chip = host!.querySelector<HTMLButtonElement>('[data-live-subtree-chip="devbox/lead-1"]');
+    expect(chip).toBeTruthy();
+    expect(chip!.textContent).toContain("1");
+
+    // Navigating to a descendant auto-reveals the manually folded parent (`holds`), and marks the child aria-current="page".
+    await renderSidebar("s:devbox/worker-1");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(childrenBox().hasAttribute("inert")).toBe(false);
+    const activeLink = host!.querySelector<HTMLAnchorElement>('[data-live-tree-node="devbox/worker-1"] a[aria-current="page"]');
+    expect(activeLink).toBeTruthy();
+
+    // Collapsing again hides children; clicking the folded subtree chip re-expands them.
+    await act(async () => {
+      toggle().click();
+      await Promise.resolve();
+    });
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    const chipAfter = host!.querySelector<HTMLButtonElement>('[data-live-subtree-chip="devbox/lead-1"]')!;
+    await act(async () => {
+      chipAfter.click();
+      await Promise.resolve();
+    });
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("supports grouping (status / project / machine), quick filter chips, fold-all, board jump, and error retry", async () => {
+    mockStoreState.machines = [
+      { id: "devbox", name: "Devbox", online: true },
+      { id: "mac", name: "MacBook", online: true },
+    ];
+    const child = makeProjectedRoot("child-1", "running", undefined, { title: "Subtask", ownStatus: "working" });
+    const t1 = makeProjectedRoot("att-1", "attention", undefined, {
+      machineId: "devbox",
+      project: "persona",
+      status: "needs_you",
+      title: "Approval needed",
+      preview: "Approve deploy?",
+    });
+    const t2 = makeProjectedRoot("run-1", "running", [child], {
+      machineId: "mac",
+      project: "remi",
+      status: "working",
+      title: "Build pipeline",
+      activity: "Running tests",
+    });
+
+    apiMock.mockRejectedValueOnce(new Error("hub timeout")).mockResolvedValue({
+      trees: [t1, t2],
+      counts: { total: 2, active: 2, running: 1, attention: 1, needs_you: 1, unread: 0, trees: 1, history: 0 },
+    });
+
+    await renderSidebar();
+
+    // First failed request renders ListError with Retry button rather than silently claiming no sessions.
+    const retryBtn = [...host!.querySelectorAll("button")].find((b) => b.textContent?.includes("Retry") || b.textContent?.includes("重试"));
+    expect(retryBtn).toBeTruthy();
+
+    await act(async () => {
+      retryBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(host!.textContent).toContain("Approval needed");
+    expect(host!.textContent).toContain("Build pipeline");
+
+    // Quick filter to Trees shows only the tree root and hides the standalone attention root.
+    const filterGroup = host!.querySelector('[role="radiogroup"][aria-label*="filter"], [role="radiogroup"][aria-label*="筛选"]')!;
+    const treesChip = [...filterGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) =>
+      (b.textContent ?? "").match(/Trees|会话树/),
+    )!;
+    await act(async () => {
+      treesChip.click();
+      await Promise.resolve();
+    });
+    expect(host!.textContent).toContain("Build pipeline");
+    expect(host!.textContent).not.toContain("Approval needed");
+
+    // Reset filter to All.
+    const allChip = filterGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')[0]!;
+    await act(async () => {
+      allChip.click();
+      await Promise.resolve();
+    });
+    expect(host!.textContent).toContain("Approval needed");
+
+    // Switch grouping to Project and verify both project headings appear.
+    const groupingGroup = host!.querySelectorAll('[role="radiogroup"]')[0]!;
+    const projectBtn = groupingGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!;
+    await act(async () => {
+      projectBtn.click();
+      await Promise.resolve();
+    });
+    expect(host!.textContent).toContain("persona");
+    expect(host!.textContent).toContain("remi");
+
+    // Fold-all button collapses all groups & trees, then expands them again.
+    const foldAll = () => host!.querySelector<HTMLButtonElement>('[data-testid="live-sessions-fold-all"]')!;
+    expect(foldAll()).toBeTruthy();
+    await act(async () => {
+      foldAll().click();
+      await Promise.resolve();
+    });
+    expect(foldAll().getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      foldAll().click();
+      await Promise.resolve();
+    });
+    expect(foldAll().getAttribute("aria-expanded")).toBe("true");
+
+    // Clicking the board shortcut on a parent tree navigates to the Session Tree board.
+    const boardBtn = host!.querySelector<HTMLButtonElement>('[data-live-tree-node="mac/run-1"] button[data-live-open-board]')!;
+    await act(async () => {
+      boardBtn.click();
+      await Promise.resolve();
+    });
+    expect(navigateMock).toHaveBeenCalledWith({
+      name: "module",
+      module: "session-tree",
+      base: "session-tree",
+      path: ["mac~run-1"],
+    });
+  });
+
+  it("renders a Pinned section in pin order without duplicating rows and offers Archived agents in the header list menu", async () => {
+    mockStoreState.features = ["agent_session_archives"];
+    mockStoreState.pins = { sessions: ["devbox/run-2", "devbox/run-1"], spaces: [] };
+
+    const t1 = makeProjectedRoot("run-1", "running", undefined, { title: "First pinned second" });
+    const t2 = makeProjectedRoot("run-2", "idle", undefined, { title: "Newest pinned first" });
+    const t3 = makeProjectedRoot("run-3", "running", undefined, { title: "Regular running" });
+
+    apiMock.mockResolvedValue({
+      trees: [t1, t3, t2],
+      counts: { total: 3, active: 3, running: 2, attention: 0, needs_you: 0, unread: 0, trees: 0, history: 0 },
+    });
+
+    await renderSidebar();
+
+    // Pinned section appears first in pins.sessions order, and pinned nodes do not duplicate below.
+    const pinnedBox = host!.querySelector<HTMLElement>("[data-live-pinned-section]");
+    expect(pinnedBox).toBeTruthy();
+    const pinnedNodes = [...pinnedBox!.querySelectorAll<HTMLElement>("[data-live-tree-node]")].map((el) =>
+      el.getAttribute("data-live-tree-node"),
+    );
+    expect(pinnedNodes).toEqual(["devbox/run-2", "devbox/run-1"]);
+    expect(host!.querySelectorAll('[data-live-tree-node="devbox/run-1"]')).toHaveLength(1);
+    expect(host!.querySelectorAll('[data-live-tree-node="devbox/run-2"]')).toHaveLength(1);
+    expect(host!.querySelectorAll('[data-live-tree-node="devbox/run-3"]')).toHaveLength(1);
+
+    // Header list menu opens and navigates to Archived agents.
+    const listMenuBtn = host!.querySelector<HTMLButtonElement>('[data-testid="live-sessions-list-menu"]')!;
+    expect(listMenuBtn).toBeTruthy();
+    await act(async () => {
+      listMenuBtn.click();
+      await Promise.resolve();
+    });
+    const archivedItem = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) =>
+      (el.textContent ?? "").match(/Archived|已归档/),
+    );
+    expect(archivedItem).toBeTruthy();
+    await act(async () => {
+      archivedItem!.click();
+      await Promise.resolve();
+    });
+    expect(navigateMock).toHaveBeenCalledWith({ name: "agent-archives" });
   });
 });

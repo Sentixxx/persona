@@ -21,8 +21,10 @@ export type SessionTreeState =
   | "waiting"
   | "in_review"
   | "needs_you"
+  | "retrying"
   | "completed"
   | "failed"
+  | "error"
   | "canceled";
 
 export type WorkspaceMode = "shared_ro" | "isolated_worktree";
@@ -67,6 +69,9 @@ export interface SessionTreeNode {
   profile_artifact?: string;
   workspace: SessionWorkspaceBinding;
   policy: SessionTreePolicy;
+  hibernated?: boolean;
+  hibernated_at?: string;
+  handover_pending?: boolean;
   artifact_summary?: string;
   created_at?: string;
   updated_at?: string;
@@ -119,6 +124,8 @@ export interface SessionTreeProjection {
   unread?: boolean;
   needs_you?: boolean;
   has_error?: boolean;
+  hibernated?: boolean;
+  retrying?: boolean;
   effective_directories?: SessionDirectory[];
   effective_default_pool?: string;
   directory_owner?: string;

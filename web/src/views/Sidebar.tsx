@@ -533,7 +533,15 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
         <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />
 
         {active && !(narrow && route.name === "agent-list") && (
-          <SidebarLiveSessions reg={reg} hover={hover} activeKey={activeKey} go={go} onNewAgent={onNewAgent} />
+          <SidebarLiveSessions
+            reg={reg}
+            hover={hover}
+            activeKey={activeKey}
+            go={go}
+            onNewAgent={onNewAgent}
+            onNavigate={onNavigate}
+            notices={<HerdrNotices />}
+          />
         )}
 
         {false && active && (workBrowserReady ? <PendingAgents route={route} reg={reg} hover={hover} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} />

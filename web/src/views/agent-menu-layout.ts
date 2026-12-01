@@ -11,7 +11,7 @@ export function groupAgentMenu(items: MenuItem[], paneItems: MenuItem[] = []): M
     return item ? [item] : [];
   });
 
-  const top = take("back-to-chat", "stop", "seen", "rename", "pin");
+  const top = take("back-to-chat", "session-board", "stop", "seen", "rename", "pin", "archive");
   const last = take(remaining.has("close") ? "close" : "delete");
   const navigation = take("files", "git", "review", "preview", "sides", "space-agents", "attach", "takeover", "takeover-continue");
   const session = take("mute", "todo-detail", "link-todo", "relink-todo", "unlink-todo", "persona");
