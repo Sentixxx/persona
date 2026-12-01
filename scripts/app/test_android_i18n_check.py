@@ -305,6 +305,44 @@ class I18nCheckTest(unittest.TestCase):
         self.assertIn('hardcoded English text', regressions({'a.kt': 2}, {'a.kt': 1}, 'English')[0])
         self.assertIn('hardcoded Chinese / Japanese text', regressions({'a.kt': 2}, {'a.kt': 1})[0])
 
+    def test_template_expressions_preserve_outer_and_nested_literals(self):
+        write(self.module, 'src/main/kotlin/A.kt', '\n'.join([
+            'val a = "Prefix ${x ?: "//"} 你好"',
+            'val b = "Prefix ${x ?: "完成"} suffix"',
+            'val c = "Prefix ${',
+            '    /* 你好 */',
+            '    x ?: "ok"',
+            '} suffix"',
+            'Text("Status ${if (ok) \'}\' else \'{\'} ready")',
+        ]))
+        self.assertEqual({'feature/demo/src/main/kotlin/A.kt': 2}, count(self.root))
+        self.assertEqual([7], [line for line, _ in english_hits_by_file(self.root)['feature/demo/src/main/kotlin/A.kt']])
+
+    def test_xml_count_skips_multiline_comments_and_nontranslatable_resources(self):
+        write(self.module, 'src/main/res/values/strings.xml', '\n'.join([
+            '<resources>',
+            '    <!--',
+            '      日本語',
+            '    -->',
+            '    <string name="demo_brand" translatable="false">',
+            '        日本語',
+            '    </string>',
+            '    <string-array name="demo_tags" translatable="false">',
+            '        <item>你好</item>',
+            '    </string-array>',
+            '</resources>',
+        ]))
+        write(self.module, 'src/main/res/layout/view.xml', '\n'.join([
+            '<LinearLayout>',
+            '    <!--',
+            '      你好',
+            '    -->',
+            '    <TextView android:text="你好" /> <!-- i18n-ignore: fixture -->',
+            '    <TextView android:text="完成" />',
+            '</LinearLayout>',
+        ]))
+        self.assertEqual({'feature/demo/src/main/res/layout/view.xml': 1}, count(self.root))
+
 
 if __name__ == '__main__':
     unittest.main()
