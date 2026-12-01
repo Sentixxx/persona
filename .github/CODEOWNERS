@@ -50,6 +50,7 @@
 /server/internal/rexcli/
 /server/internal/terncli/
 /server/internal/modules/briefing/
+/server/internal/modules/execution-pools/
 /server/internal/modules/github/
 /server/internal/modules/health/
 /server/internal/modules/imessage/
@@ -62,6 +63,7 @@
 /server/internal/modules/screen-share/
 /server/internal/modules/voice/
 /server/internal/modules/volc/
+/server/internal/modules/weekly-review/
 /server/scripts/transcribelive/
 /web/eslint.modules.config.mjs @chyroc @szupzj18
 /web/src/core/module-boundary.lint.test.ts @chyroc @szupzj18

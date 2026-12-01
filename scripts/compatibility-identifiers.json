@@ -1605,6 +1605,15 @@
       ],
       "path_tokens": [],
       "external_refs": []
+    },
+    "android/core/domain/src/test/kotlin/persona/core/domain/QueuedOutboxDedupeTest.kt": {
+      "reason": "Exact legacy file/context tag fixtures prove outbox dedupe and transcript transition strip both protocol generations.",
+      "tokens": [
+        "jarvis-context",
+        "jarvis-file"
+      ],
+      "path_tokens": [],
+      "external_refs": []
     }
   }
 }
