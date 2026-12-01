@@ -288,6 +288,7 @@ type mergedForest struct {
 	byKey            map[NodeKey]proto.SessionTreeNode
 	liveByKey        map[NodeKey]*proto.Session
 	persistedKeys    map[NodeKey]bool
+	parentOf         map[NodeKey]NodeKey
 	childrenByParent map[NodeKey][]NodeKey
 	rootKeys         []NodeKey
 }
@@ -339,6 +340,7 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 	}
 
 	childrenByParent := make(map[NodeKey][]NodeKey)
+	validParentOf := make(map[NodeKey]NodeKey, len(parentOf))
 	rootKeys := make([]NodeKey, 0)
 	for k, n := range byKey {
 		seen := map[NodeKey]bool{k: true}
@@ -364,6 +366,7 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 			}
 			if !cyclic {
 				validParent = true
+				validParentOf[k] = pk
 				n.ParentMachineID = pk.MachineID
 				n.ParentSessionID = pk.SessionID
 				n.RootMachineID = cur.MachineID
@@ -387,9 +390,116 @@ func assembleMergedForest(persisted []proto.SessionTreeNode, live []proto.Sessio
 		byKey:            byKey,
 		liveByKey:        liveByKey,
 		persistedKeys:    persistedKeys,
+		parentOf:         validParentOf,
 		childrenByParent: childrenByParent,
 		rootKeys:         rootKeys,
 	}
+}
+
+// KanbanColumnForState maps a SessionTreeState onto its closed Multica-style Kanban board column.
+func KanbanColumnForState(st proto.SessionTreeState) proto.SessionKanbanColumn {
+	switch st {
+	case proto.SessionTreeStateActive:
+		return proto.SessionKanbanActive
+	case proto.SessionTreeStateWaiting:
+		return proto.SessionKanbanWaiting
+	case proto.SessionTreeStateInReview, proto.SessionTreeStateNeedsYou:
+		return proto.SessionKanbanInReview
+	case proto.SessionTreeStateCompleted, proto.SessionTreeStateFailed, proto.SessionTreeStateCanceled:
+		return proto.SessionKanbanDone
+	default:
+		return proto.SessionKanbanActive
+	}
+}
+
+func normSlashPath(p string) string {
+	return strings.TrimRight(strings.TrimSpace(p), "/")
+}
+
+func pathMatchesDir(target, dirPath string) bool {
+	if target == "" || dirPath == "" {
+		return false
+	}
+	return target == dirPath || strings.HasPrefix(target, dirPath+"/")
+}
+
+// ClassifyWorkLocation classifies where a Session runs relative to its inherited directory group.
+func ClassifyWorkLocation(n proto.SessionTreeNode, dirs []proto.SessionDirectory) *proto.SessionWorkLocation {
+	actual := normSlashPath(n.Workspace.Path)
+	base := normSlashPath(n.Workspace.BaseCWD)
+	effective := cmp.Or(actual, base)
+	if effective == "" {
+		return &proto.SessionWorkLocation{Kind: proto.SessionWorkLocationNone}
+	}
+	for _, d := range dirs {
+		if strings.TrimSpace(d.MachineID) != n.MachineID {
+			continue
+		}
+		dp := normSlashPath(d.Path)
+		if pathMatchesDir(actual, dp) || pathMatchesDir(base, dp) {
+			kind := proto.SessionWorkLocationSecondary
+			if d.Role == proto.SessionDirPrimary {
+				kind = proto.SessionWorkLocationPrimary
+			}
+			return &proto.SessionWorkLocation{
+				Kind:          kind,
+				Label:         strings.TrimSpace(d.Label),
+				Path:          effective,
+				DirectoryPath: dp,
+			}
+		}
+	}
+	return &proto.SessionWorkLocation{
+		Kind: proto.SessionWorkLocationCustom,
+		Path: effective,
+	}
+}
+
+func ancestorChain(mf mergedForest, target NodeKey) []proto.SessionTreeNode {
+	var rev []proto.SessionTreeNode
+	seen := make(map[NodeKey]bool)
+	cur := target
+	for {
+		if seen[cur] {
+			break
+		}
+		seen[cur] = true
+		n, ok := mf.byKey[cur]
+		if !ok {
+			break
+		}
+		rev = append(rev, n)
+		pk, hasParent := mf.parentOf[cur]
+		if !hasParent {
+			break
+		}
+		cur = pk
+	}
+	slices.Reverse(rev)
+	return rev
+}
+
+type inheritedDirCtx struct {
+	dirs  []proto.SessionDirectory
+	owner proto.EntityRef
+	pool  string
+}
+
+func inheritedContextBefore(mf mergedForest, target NodeKey) inheritedDirCtx {
+	chain := ancestorChain(mf, target)
+	var ctx inheritedDirCtx
+	// Walk root -> parent (excluding target itself; build() applies target's own overrides).
+	for i := 0; i+1 < len(chain); i++ {
+		a := chain[i]
+		if p := strings.TrimSpace(a.DefaultPool); p != "" {
+			ctx.pool = p
+		}
+		if len(a.Directories) > 0 {
+			ctx.dirs = a.Directories
+			ctx.owner = a.EntityRef()
+		}
+	}
+	return ctx
 }
 
 func compareProjectedViews(a, b proto.SessionTreeView) int {
@@ -426,12 +536,21 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 	}
 	visited := make(map[NodeKey]bool, len(mf.byKey))
 
-	var build func(k NodeKey) proto.SessionTreeView
-	build = func(k NodeKey) proto.SessionTreeView {
+	var build func(k NodeKey, inh inheritedDirCtx) proto.SessionTreeView
+	build = func(k NodeKey, inh inheritedDirCtx) proto.SessionTreeView {
 		visited[k] = true
 		n := mf.byKey[k]
 		ls := mf.liveByKey[k]
 		persisted := mf.persistedKeys[k]
+
+		curCtx := inh
+		if p := strings.TrimSpace(n.DefaultPool); p != "" {
+			curCtx.pool = p
+		}
+		if len(n.Directories) > 0 {
+			curCtx.dirs = n.Directories
+			curCtx.owner = n.EntityRef()
+		}
 
 		ownStatus, unread, needsYou, hasError := classifyOwnStatus(n, ls)
 		sortRank := StatusRank(ownStatus)
@@ -465,7 +584,7 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 				if visited[ck] {
 					continue
 				}
-				cv := build(ck)
+				cv := build(ck, curCtx)
 				kids = append(kids, cv)
 				rollup = mergeProjectedRollup(rollup, cv.Rollup)
 				if cv.Projection != nil {
@@ -550,31 +669,41 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 		}
 		views = append(views, "all")
 
+		var workLoc *proto.SessionWorkLocation
+		if len(curCtx.dirs) > 0 {
+			workLoc = ClassifyWorkLocation(n, curCtx.dirs)
+		}
+
 		proj := &proto.SessionTreeProjection{
-			OwnStatus:    ownStatus,
-			Status:       effStatus,
-			Bucket:       effBucket,
-			SortRank:     sortRank,
-			SortAt:       sortAt,
-			AutoExpand:   autoExpand,
-			Live:         isLive,
-			Persisted:    persisted,
-			Views:        views,
-			Title:        title,
-			Preview:      preview,
-			Activity:     activity,
-			WorkerName:   ExtractWorkerName(ls),
-			ProjectLabel: deriveProjectLabel(n, ls),
-			FullPath:     fullPath,
-			Branch:       branch,
-			Agent:        agentLabel,
-			Model:        CompactModelName(rawModel),
-			RawModel:     rawModel,
-			ContextPct:   contextPct,
-			Host:         hostName,
-			Unread:       unread,
-			NeedsYou:     needsYou,
-			HasError:     hasError,
+			OwnStatus:            ownStatus,
+			Status:               effStatus,
+			Bucket:               effBucket,
+			KanbanColumn:         KanbanColumnForState(n.State),
+			SortRank:             sortRank,
+			SortAt:               sortAt,
+			AutoExpand:           autoExpand,
+			Live:                 isLive,
+			Persisted:            persisted,
+			Views:                views,
+			Title:                title,
+			Preview:              preview,
+			Activity:             activity,
+			WorkerName:           ExtractWorkerName(ls),
+			ProjectLabel:         deriveProjectLabel(n, ls),
+			FullPath:             fullPath,
+			Branch:               branch,
+			Agent:                agentLabel,
+			Model:                CompactModelName(rawModel),
+			RawModel:             rawModel,
+			ContextPct:           contextPct,
+			Host:                 hostName,
+			Unread:               unread,
+			NeedsYou:             needsYou,
+			HasError:             hasError,
+			EffectiveDirectories: curCtx.dirs,
+			EffectiveDefaultPool: curCtx.pool,
+			DirectoryOwner:       curCtx.owner,
+			WorkLocation:         workLoc,
 		}
 
 		return proto.SessionTreeView{
@@ -585,7 +714,7 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 		}
 	}
 
-	return build(target), true
+	return build(target, inheritedContextBefore(mf, target)), true
 }
 
 func mergeProjectedRollup(a, b proto.SessionTreeRollup) proto.SessionTreeRollup {
@@ -621,14 +750,66 @@ func matchesQuery(v proto.SessionTreeView, qLower string) bool {
 	return false
 }
 
-// ProjectSubtree builds the server-projected SessionTreeView rooted at target from persisted + live sessions.
+// ProjectSubtree builds the server-projected SessionTreeView rooted at target from persisted + live sessions,
+// including the full root-to-target ancestor breadcrumb chain in view.Ancestors.
 func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, target NodeKey) (proto.SessionTreeView, error) {
 	mf := assembleMergedForest(persisted, live)
 	v, ok := buildProjectedSubtree(mf, target)
 	if !ok {
 		return proto.SessionTreeView{}, ErrNodeNotFound
 	}
+	v.Ancestors = ancestorChain(mf, target)
 	return v, nil
+}
+
+// ProjectTodoMatches returns all SessionTree nodes bound to todoID together with their root,
+// ancestor breadcrumb chain, and server-computed projection.
+func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session, todoID string) proto.SessionTreeTodoResponse {
+	tid := strings.TrimSpace(todoID)
+	mf := assembleMergedForest(persisted, live)
+	nodes := make([]proto.SessionTreeNode, 0)
+	matches := make([]proto.SessionTreeTodoMatch, 0)
+	if tid == "" {
+		return proto.SessionTreeTodoResponse{Nodes: nodes, Matches: matches}
+	}
+	var keys []NodeKey
+	for k, n := range mf.byKey {
+		if strings.TrimSpace(n.TodoID) == tid {
+			keys = append(keys, k)
+		}
+	}
+	slices.SortFunc(keys, func(a, b NodeKey) int {
+		na, nb := mf.byKey[a], mf.byKey[b]
+		if c := cmp.Compare(na.Depth, nb.Depth); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(na.MachineID, nb.MachineID); c != 0 {
+			return c
+		}
+		return cmp.Compare(na.SessionID, nb.SessionID)
+	})
+	for _, k := range keys {
+		v, ok := buildProjectedSubtree(mf, k)
+		if !ok {
+			continue
+		}
+		anc := ancestorChain(mf, k)
+		root := v.Node
+		if len(anc) > 0 {
+			root = anc[0]
+		}
+		nodes = append(nodes, v.Node)
+		matches = append(matches, proto.SessionTreeTodoMatch{
+			Node:       v.Node,
+			Root:       root,
+			Ancestors:  anc,
+			Projection: v.Projection,
+		})
+	}
+	return proto.SessionTreeTodoResponse{
+		Nodes:   nodes,
+		Matches: matches,
+	}
 }
 
 // ProjectForest merges persisted trees and live sessions, computes authoritative classification,

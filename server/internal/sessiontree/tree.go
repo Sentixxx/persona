@@ -301,7 +301,7 @@ func ValidateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawn
 		Description:     strings.TrimSpace(req.Description),
 		Repo:            strings.TrimSpace(req.Repo),
 		Directories:     dirs,
-		DefaultPool:     strings.TrimSpace(req.DefaultPool),
+		DefaultPool:     cmp.Or(strings.TrimSpace(req.DefaultPool), strings.TrimSpace(req.Pool)),
 		Zone:            strings.TrimSpace(req.Zone),
 		Instructions:    strings.TrimSpace(req.Instructions),
 		TodoID:          strings.TrimSpace(req.TodoID),

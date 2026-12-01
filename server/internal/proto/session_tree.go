@@ -237,34 +237,86 @@ func (b SessionViewBucket) Valid() bool {
 	return false
 }
 
+// SessionKanbanColumn is the closed server-computed Kanban board column for a Session tree node.
+type SessionKanbanColumn string
+
+const (
+	SessionKanbanActive   SessionKanbanColumn = "active"
+	SessionKanbanWaiting  SessionKanbanColumn = "waiting"
+	SessionKanbanInReview SessionKanbanColumn = "in_review"
+	SessionKanbanDone     SessionKanbanColumn = "done"
+)
+
+// Valid reports whether col is a recognized Kanban column.
+func (col SessionKanbanColumn) Valid() bool {
+	switch col {
+	case SessionKanbanActive, SessionKanbanWaiting, SessionKanbanInReview, SessionKanbanDone:
+		return true
+	}
+	return false
+}
+
+// SessionWorkLocationKind classifies a node's physical workspace relative to its effective directory group.
+type SessionWorkLocationKind string
+
+const (
+	SessionWorkLocationNone      SessionWorkLocationKind = "none"
+	SessionWorkLocationPrimary   SessionWorkLocationKind = "primary"
+	SessionWorkLocationSecondary SessionWorkLocationKind = "secondary"
+	SessionWorkLocationCustom    SessionWorkLocationKind = "custom"
+)
+
+// Valid reports whether k is a recognized work location kind.
+func (k SessionWorkLocationKind) Valid() bool {
+	switch k {
+	case SessionWorkLocationNone, SessionWorkLocationPrimary, SessionWorkLocationSecondary, SessionWorkLocationCustom:
+		return true
+	}
+	return false
+}
+
+// SessionWorkLocation is the locale-neutral server classification of where a Session runs
+// relative to its inherited directory group.
+type SessionWorkLocation struct {
+	Kind          SessionWorkLocationKind `json:"kind"`
+	Label         string                  `json:"label,omitempty"`
+	Path          string                  `json:"path,omitempty"`
+	DirectoryPath string                  `json:"directory_path,omitempty"`
+}
+
 // SessionTreeProjection holds server-computed live status, sort order, display telemetry,
-// and UI hints for one node in a SessionTreeView so Web, iOS, and Android render identically
-// without deriving status, urgency, depth, or expand rules locally.
+// Kanban column, inherited directory context, work location, and UI hints for one node
+// in a SessionTreeView so Web, iOS, and Android render identically without deriving them locally.
 type SessionTreeProjection struct {
-	OwnStatus    SessionProjectionStatus `json:"own_status"`
-	Status       SessionProjectionStatus `json:"status"`
-	Bucket       SessionViewBucket       `json:"bucket"`
-	SortRank     int                     `json:"sort_rank"`
-	SortAt       time.Time               `json:"sort_at,omitzero"`
-	AutoExpand   bool                    `json:"auto_expand,omitempty"`
-	Live         bool                    `json:"live,omitempty"`
-	Persisted    bool                    `json:"persisted,omitempty"`
-	Views        []string                `json:"views,omitempty"`
-	Title        string                  `json:"title,omitempty"`
-	Preview      string                  `json:"preview,omitempty"`
-	Activity     string                  `json:"activity,omitempty"`
-	WorkerName   string                  `json:"worker_name,omitempty"`
-	ProjectLabel string                  `json:"project_label,omitempty"`
-	FullPath     string                  `json:"full_path,omitempty"`
-	Branch       string                  `json:"branch,omitempty"`
-	Agent        string                  `json:"agent,omitempty"`
-	Model        string                  `json:"model,omitempty"`
-	RawModel     string                  `json:"raw_model,omitempty"`
-	ContextPct   *int                    `json:"context_pct,omitempty"`
-	Host         string                  `json:"host,omitempty"`
-	Unread       bool                    `json:"unread,omitempty"`
-	NeedsYou     bool                    `json:"needs_you,omitempty"`
-	HasError     bool                    `json:"has_error,omitempty"`
+	OwnStatus            SessionProjectionStatus `json:"own_status"`
+	Status               SessionProjectionStatus `json:"status"`
+	Bucket               SessionViewBucket       `json:"bucket"`
+	KanbanColumn         SessionKanbanColumn     `json:"kanban_column,omitempty"`
+	SortRank             int                     `json:"sort_rank"`
+	SortAt               time.Time               `json:"sort_at,omitzero"`
+	AutoExpand           bool                    `json:"auto_expand,omitempty"`
+	Live                 bool                    `json:"live,omitempty"`
+	Persisted            bool                    `json:"persisted,omitempty"`
+	Views                []string                `json:"views,omitempty"`
+	Title                string                  `json:"title,omitempty"`
+	Preview              string                  `json:"preview,omitempty"`
+	Activity             string                  `json:"activity,omitempty"`
+	WorkerName           string                  `json:"worker_name,omitempty"`
+	ProjectLabel         string                  `json:"project_label,omitempty"`
+	FullPath             string                  `json:"full_path,omitempty"`
+	Branch               string                  `json:"branch,omitempty"`
+	Agent                string                  `json:"agent,omitempty"`
+	Model                string                  `json:"model,omitempty"`
+	RawModel             string                  `json:"raw_model,omitempty"`
+	ContextPct           *int                    `json:"context_pct,omitempty"`
+	Host                 string                  `json:"host,omitempty"`
+	Unread               bool                    `json:"unread,omitempty"`
+	NeedsYou             bool                    `json:"needs_you,omitempty"`
+	HasError             bool                    `json:"has_error,omitempty"`
+	EffectiveDirectories []SessionDirectory      `json:"effective_directories,omitempty"`
+	EffectiveDefaultPool string                  `json:"effective_default_pool,omitempty"`
+	DirectoryOwner       EntityRef               `json:"directory_owner,omitempty"`
+	WorkLocation         *SessionWorkLocation    `json:"work_location,omitempty"`
 }
 
 // SessionTreeListCounts summarizes forest-wide view and pulse counts for GET /api/v1/sessions/tree.
@@ -323,7 +375,24 @@ type SessionTreeView struct {
 	Node       SessionTreeNode        `json:"node"`
 	Rollup     SessionTreeRollup      `json:"rollup"`
 	Projection *SessionTreeProjection `json:"projection,omitempty"`
+	Ancestors  []SessionTreeNode      `json:"ancestors,omitempty"`
 	Children   []SessionTreeView      `json:"children,omitempty"`
+}
+
+// SessionTreeTodoMatch describes one SessionTree node bound to a Todo together with its root,
+// ancestor breadcrumb chain, and server projection.
+type SessionTreeTodoMatch struct {
+	Node       SessionTreeNode        `json:"node"`
+	Root       SessionTreeNode        `json:"root"`
+	Ancestors  []SessionTreeNode      `json:"ancestors,omitempty"`
+	Projection *SessionTreeProjection `json:"projection,omitempty"`
+}
+
+// SessionTreeTodoResponse is the wire response for GET /api/v1/sessions/tree?todo_id=<id>.
+// Nodes is preserved for backward compatibility; Matches adds root, ancestors, and projection.
+type SessionTreeTodoResponse struct {
+	Nodes   []SessionTreeNode      `json:"nodes"`
+	Matches []SessionTreeTodoMatch `json:"matches,omitempty"`
 }
 
 // SessionTreeRootRequest registers a root Session node with initial workspace, optional directory group, and policy budgets.
@@ -357,6 +426,7 @@ type SessionTreeSpawnRequest struct {
 	Repo            string                  `json:"repo,omitempty"`
 	Directories     []SessionDirectory      `json:"directories,omitempty"`
 	DefaultPool     string                  `json:"default_pool,omitempty"`
+	Pool            string                  `json:"pool,omitempty"` // legacy alias for DefaultPool during rolling upgrades
 	Zone            string                  `json:"zone,omitempty"`
 	Instructions    string                  `json:"instructions,omitempty"`
 	TodoID          string                  `json:"todo_id,omitempty"`

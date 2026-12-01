@@ -19,14 +19,13 @@ import {
   type SessionViewFilter,
 } from "./session-list-helpers";
 import {
-  columnForState,
   createHubSessionTreeAdapter,
-  describeWorkLocation,
-  effectiveDirectoryContext,
   encodeNodeSegment,
   flattenTree,
+  formatWorkLocationLabel,
   isTerminalState,
   KANBAN_COLUMNS,
+  kanbanColumnOf,
   nodeKey,
   nodeMachines,
   preflightSpawnGate,
@@ -35,7 +34,6 @@ import {
   type AssistantSessionAdapter,
   type ExecutionPoolSummary,
   type KanbanColumnId,
-  type SessionDirectory,
   type SessionTreeCancelResult,
   type SessionTreeConfigRequest,
   type SessionTreeListCounts,
@@ -90,7 +88,6 @@ type NodeTabId = "board" | "chat" | "config";
 
 interface SessionCardProps {
   view: SessionTreeView;
-  directories?: readonly SessionDirectory[];
   todo?: Todo | null;
   onDrillDown: (view: SessionTreeView, preferTab?: NodeTabId) => void;
   onMoveState: (node: SessionTreeNode, state: SessionTreeState, dirty?: boolean, summary?: string) => void;
@@ -384,13 +381,13 @@ function DenseSessionRow({
   );
 }
 
-function SessionCard({ view, directories, todo, onDrillDown, onMoveState }: SessionCardProps) {
+function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps) {
   const n = view.node;
   const p = projectionOf(view);
   const childCount = view.children?.length ?? 0;
   const descendantCount = Math.max(0, (view.rollup.total ?? 1) - 1);
-  const col = columnForState(n.state);
-  const workLoc = directories && directories.length > 0 ? describeWorkLocation(n, directories) : null;
+  const col = kanbanColumnOf(view);
+  const workLoc = p.work_location ?? null;
   const ownDirCount = n.directories?.length ?? 0;
   const relTime = relativeTime(p.sort_at || n.updated_at);
 
@@ -457,7 +454,7 @@ function SessionCard({ view, directories, todo, onDrillDown, onMoveState }: Sess
             className="rounded bg-field px-1.5 py-0.5 text-ink-2"
             title={workLoc.path || "未绑定物理工作目录"}
           >
-            {workLoc.label}
+            {formatWorkLocationLabel(workLoc)}
           </span>
         )}
         {ownDirCount > 0 && (
@@ -601,6 +598,7 @@ export function SessionTreeWorkspace({
       timer = setTimeout(() => void refresh(true), 450);
     };
     const offs = [
+      onHubEvent("session_tree", schedule),
       onHubEvent("sessions_list", schedule),
       onHubEvent("sessions", schedule),
       onHubEvent("sessions_delta", schedule),
@@ -681,7 +679,18 @@ export function SessionTreeWorkspace({
     }
   }, [path, resolved]);
 
-  const dirContext = useMemo(() => effectiveDirectoryContext(ancestors), [ancestors]);
+  const dirContext = useMemo(() => {
+    const p = currentView?.projection;
+    const ownerRef = p?.directory_owner;
+    const owner = ownerRef
+      ? ancestors.find((a) => `session:${a.machine_id}/${a.session_id}` === ownerRef) ?? null
+      : null;
+    return {
+      owner,
+      directories: p?.effective_directories ?? currentNode?.directories ?? [],
+      defaultPool: p?.effective_default_pool ?? currentNode?.default_pool ?? "",
+    };
+  }, [currentView, currentNode, ancestors]);
 
   useEffect(() => {
     if (!currentNode) return;
@@ -710,7 +719,7 @@ export function SessionTreeWorkspace({
       done: [],
     };
     for (const item of currentChildren) {
-      grouped[columnForState(item.node.state)].push(item);
+      grouped[kanbanColumnOf(item)].push(item);
     }
     return grouped;
   }, [currentChildren]);
@@ -824,7 +833,7 @@ export function SessionTreeWorkspace({
         parent_session_id: currentNode.session_id,
         kind: spawnKind,
         title: spawnTitle.trim() || `${spawnAllowWrite ? "执行子会话" : "只读审查子会话"} (L${currentNode.depth + 1})`,
-        pool: spawnPool || undefined,
+        default_pool: spawnPool || undefined,
         create_todo: spawnTodoMode === "auto" || undefined,
         todo_id: spawnTodoMode === "existing" ? spawnTodoId || undefined : undefined,
         create_worktree: spawnAllowWrite,
@@ -1473,7 +1482,6 @@ export function SessionTreeWorkspace({
                               <SessionCard
                                 key={nodeKey(item.node)}
                                 view={item}
-                                directories={dirContext.directories}
                                 todo={item.node.todo_id ? todoById.get(item.node.todo_id) ?? null : null}
                                 onDrillDown={drillInto}
                                 onMoveState={(node, state, dirty, summary) => void handleMoveState(node, state, dirty, summary)}
@@ -1491,7 +1499,7 @@ export function SessionTreeWorkspace({
                     const n = item.node;
                     const p = projectionOf(item);
                     const childCount = item.children?.length ?? 0;
-                    const workLoc = dirContext.directories.length > 0 ? describeWorkLocation(n, dirContext.directories) : null;
+                    const workLoc = p.work_location ?? null;
                     const relTime = relativeTime(p.sort_at || n.updated_at);
                     return (
                       <div
@@ -1520,7 +1528,7 @@ export function SessionTreeWorkspace({
                             )}
                             {workLoc && (
                               <span className="hidden shrink-0 rounded bg-field px-1.5 py-0.5 text-[10.5px] text-ink-2 sm:inline" title={workLoc.path || ""}>
-                                {workLoc.label}
+                                {formatWorkLocationLabel(workLoc)}
                               </span>
                             )}
                             {n.workspace.dirty && <span className="shrink-0 text-[10.5px] text-orange">未提交</span>}

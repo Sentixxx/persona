@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+const { apiMock } = vi.hoisted(() => ({ apiMock: vi.fn() }));
+vi.mock("../../lib/api", () => ({
+  api: (...args: unknown[]) => apiMock(...args),
+}));
+
 import {
   columnForState,
+  createHubSessionTreeAdapter,
   decodeNodeSegment,
-  describeWorkLocation,
-  effectiveDirectoryContext,
   encodeNodeSegment,
+  formatWorkLocationLabel,
+  kanbanColumnOf,
   nodeMachineDirs,
   nodeMachines,
   preflightSpawnGate,
@@ -146,7 +153,7 @@ describe("session-tree module", () => {
     ).toBeNull();
   });
 
-  it("derives per-machine directories and classifies orthogonal session work locations", () => {
+  it("derives per-machine directories and formats server-projected work locations and Kanban columns", () => {
     const dirs: SessionDirectory[] = [
       { machine_id: "macbook", path: "/repo/main", role: "primary", label: "主仓" },
       { machine_id: "macbook", path: "/repo/docs", role: "secondary", label: "文档" },
@@ -159,32 +166,52 @@ describe("session-tree module", () => {
       "linux-1": "/srv/app",
     });
 
-    const ctx = effectiveDirectoryContext([rootWithDirs, SAMPLE_TREE.children![0].node]);
-    expect(ctx.owner?.session_id).toBe("root-1");
-    expect(ctx.defaultPool).toBe("coding-pool");
-    expect(ctx.directories).toHaveLength(3);
+    expect(formatWorkLocationLabel({ kind: "none" })).toBe("无目录对话");
+    expect(formatWorkLocationLabel({ kind: "primary", label: "主仓", path: "/tmp/wt-1" })).toBe("主目录 · 主仓");
+    expect(formatWorkLocationLabel({ kind: "secondary", label: "文档", path: "/repo/docs/guide" })).toBe("副目录 · 文档");
+    expect(formatWorkLocationLabel({ kind: "custom", path: "/other/scratch" })).toBe("自定义目录");
 
-    expect(
-      describeWorkLocation({ machine_id: "macbook", workspace: { mode: "shared_ro", path: "" } }, dirs).kind,
-    ).toBe("none");
-    expect(
-      describeWorkLocation(
-        { machine_id: "macbook", workspace: { mode: "isolated_worktree", path: "/tmp/wt-1", base_cwd: "/repo/main" } },
-        dirs,
-      ),
-    ).toMatchObject({ kind: "primary", label: "主目录 · 主仓" });
-    expect(
-      describeWorkLocation(
-        { machine_id: "macbook", workspace: { mode: "shared_ro", path: "/repo/docs/guide" } },
-        dirs,
-      ),
-    ).toMatchObject({ kind: "secondary", label: "副目录 · 文档" });
-    expect(
-      describeWorkLocation(
-        { machine_id: "macbook", workspace: { mode: "shared_ro", path: "/other/scratch" } },
-        dirs,
-      ).kind,
-    ).toBe("custom");
+    const projectedView: SessionTreeView = {
+      ...SAMPLE_TREE,
+      projection: {
+        own_status: "needs_you",
+        status: "needs_you",
+        bucket: "attention",
+        kanban_column: "in_review",
+        sort_rank: 0,
+      },
+    };
+    expect(kanbanColumnOf(projectedView)).toBe("in_review");
+  });
+
+  it("sends canonical default_pool on spawnChild and targeted query params on getTree", async () => {
+    apiMock.mockReset();
+    apiMock.mockResolvedValueOnce({ node: SAMPLE_TREE.node });
+    apiMock.mockResolvedValueOnce(SAMPLE_TREE);
+
+    const adapter = createHubSessionTreeAdapter();
+    await adapter.spawnChild({
+      parent_machine_id: "macbook",
+      parent_session_id: "root-1",
+      title: "Worker",
+      default_pool: "gpu-pool",
+      workspace: { mode: "shared_ro", auto_commit: false },
+    });
+    expect(apiMock).toHaveBeenNthCalledWith(
+      1,
+      "/sessions/tree/spawn",
+      expect.objectContaining({
+        method: "POST",
+        json: expect.objectContaining({
+          parent_machine_id: "macbook",
+          parent_session_id: "root-1",
+          default_pool: "gpu-pool",
+        }),
+      }),
+    );
+
+    await adapter.getTree("macbook", "worker-1");
+    expect(apiMock).toHaveBeenNthCalledWith(2, "/sessions/tree?machine_id=macbook&session_id=worker-1");
   });
 
   it("renders server-projected trees thinly without local classification, sorting, or tree rebuilding", () => {

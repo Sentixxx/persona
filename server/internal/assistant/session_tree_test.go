@@ -312,4 +312,91 @@ func TestSessionTreeProjectsHerdrMultiLevelHierarchy(t *testing.T) {
 	if sub.Node.SessionID != "worker-1" || len(sub.Children) != 1 || sub.Children[0].Node.SessionID != "review-1" {
 		t.Fatalf("unexpected worker subtree: %+v", sub)
 	}
+	if len(sub.Ancestors) != 2 || sub.Ancestors[0].SessionID != "lead-1" || sub.Ancestors[1].SessionID != "worker-1" {
+		t.Fatalf("expected ancestors [lead-1, worker-1] on single-node GET, got %+v", sub.Ancestors)
+	}
+}
+
+func TestSessionTreeSpawnPoolTodoMatchesAndChangeBroadcast(t *testing.T) {
+	s, hub := newTaskService(t)
+
+	// 1. Register root with directories and default_pool.
+	rootBody, _ := json.Marshal(proto.SessionTreeRootRequest{
+		MachineID:   "devbox",
+		SessionID:   "root-pool",
+		Kind:        proto.SessionTreeKindProject,
+		Title:       "Root Pool Project",
+		DefaultPool: "coding-pool",
+		Directories: []proto.SessionDirectory{
+			{MachineID: "devbox", Path: "/repo/app", Role: proto.SessionDirPrimary, Label: "App"},
+		},
+		Workspace: proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/repo/app"},
+	})
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/sessions/tree/roots", bytes.NewReader(rootBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register root status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Spawn child with canonical default_pool and verify it is persisted.
+	spawnCanonical := `{"parent_machine_id":"devbox","parent_session_id":"root-pool","session_id":"child-canonical","kind":"issue","title":"Canonical Pool","default_pool":"gpu-pool","todo_id":"todo_99","workspace":{"mode":"shared_ro","path":"/repo/app"}}`
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/sessions/tree/spawn", bytes.NewBufferString(spawnCanonical)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("spawn canonical status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var spawnResp struct {
+		Node proto.SessionTreeNode `json:"node"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &spawnResp); err != nil {
+		t.Fatal(err)
+	}
+	if spawnResp.Node.DefaultPool != "gpu-pool" {
+		t.Fatalf("expected default_pool=gpu-pool, got %q", spawnResp.Node.DefaultPool)
+	}
+
+	// 3. Spawn child with legacy `pool` alias and verify backward-compatible mapping onto default_pool.
+	spawnLegacy := `{"parent_machine_id":"devbox","parent_session_id":"root-pool","session_id":"child-legacy","kind":"session","title":"Legacy Pool","pool":"legacy-pool","workspace":{"mode":"shared_ro"}}`
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/sessions/tree/spawn", bytes.NewBufferString(spawnLegacy)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("spawn legacy status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &spawnResp); err != nil {
+		t.Fatal(err)
+	}
+	if spawnResp.Node.DefaultPool != "legacy-pool" {
+		t.Fatalf("expected legacy pool alias to populate default_pool=legacy-pool, got %q", spawnResp.Node.DefaultPool)
+	}
+
+	// 4. GET ?todo_id=todo_99 returns both backward-compatible nodes and enriched matches with ancestors & projection.
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree?todo_id=todo_99", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("todo lookup status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var todoResp proto.SessionTreeTodoResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &todoResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(todoResp.Nodes) != 1 || len(todoResp.Matches) != 1 {
+		t.Fatalf("expected 1 todo match, got %+v", todoResp)
+	}
+	m := todoResp.Matches[0]
+	if m.Root.SessionID != "root-pool" || len(m.Ancestors) != 2 || m.Projection == nil || m.Projection.EffectiveDefaultPool != "gpu-pool" || m.Projection.WorkLocation == nil || m.Projection.WorkLocation.Kind != proto.SessionWorkLocationPrimary {
+		t.Fatalf("unexpected todo match payload: %+v", m)
+	}
+
+	// 5. Verify session_tree change event was broadcast to hub clients.
+	hub.mu.Lock()
+	treeEvents := 0
+	for _, ev := range hub.events {
+		if ev == "session_tree" {
+			treeEvents++
+		}
+	}
+	hub.mu.Unlock()
+	if treeEvents < 3 {
+		t.Fatalf("expected at least 3 session_tree broadcasts (root + 2 spawns), got %d (events=%v)", treeEvents, hub.events)
+	}
 }

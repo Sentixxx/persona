@@ -20,6 +20,7 @@ func TestAssistantEventsMatchTheirMapBytes(t *testing.T) {
 	}{
 		{"todos", ChangedEvent{Type: TodosChanged}, map[string]any{"type": "todos"}},
 		{"directions", ChangedEvent{Type: DirectionsChanged}, map[string]any{"type": "directions"}},
+		{"session_tree", ChangedEvent{Type: SessionTreeChanged}, map[string]any{"type": "session_tree"}},
 		{"interaction_reanswered", InteractionReansweredEvent{ID: "ix-1", Resolution: res, Type: InteractionReanswered},
 			map[string]any{"type": "interaction_reanswered", "id": "ix-1", "resolution": res}},
 		{"assistant_view", AssistantViewEvent{Conversation: "c1", Type: AssistantViewChanged, View: view},

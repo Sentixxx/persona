@@ -191,3 +191,134 @@ func TestProjectForestClassificationOrderingHerdrDepthAndRollups(t *testing.T) {
 		t.Fatalf("expected query to match lead-1 via descendant, got %+v", searched.Trees)
 	}
 }
+
+func TestProjectKanbanDirectoryContextWorkLocationAncestorsAndTodoMatches(t *testing.T) {
+	dirs := []proto.SessionDirectory{
+		{MachineID: "macbook", Path: "/repo/main", Role: proto.SessionDirPrimary, Label: "Main"},
+		{MachineID: "macbook", Path: "/repo/docs", Role: proto.SessionDirSecondary, Label: "Docs"},
+	}
+	persisted := []proto.SessionTreeNode{
+		{
+			MachineID:   "macbook",
+			SessionID:   "root-1",
+			RootMachineID: "macbook",
+			RootSessionID: "root-1",
+			Depth:       0,
+			Kind:        proto.SessionTreeKindProject,
+			Title:       "Root Project",
+			Directories: dirs,
+			DefaultPool: "coding-pool",
+			State:       proto.SessionTreeStateActive,
+			Workspace:   proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/repo/main"},
+		},
+		{
+			MachineID:       "macbook",
+			SessionID:       "issue-1",
+			ParentMachineID: "macbook",
+			ParentSessionID: "root-1",
+			RootMachineID:   "macbook",
+			RootSessionID:   "root-1",
+			Depth:           1,
+			Kind:            proto.SessionTreeKindIssue,
+			Title:           "Docs Issue",
+			TodoID:          "todo_42",
+			State:           proto.SessionTreeStateNeedsYou,
+			Workspace:       proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/repo/docs/guide"},
+		},
+		{
+			MachineID:       "macbook",
+			SessionID:       "worker-1",
+			ParentMachineID: "macbook",
+			ParentSessionID: "issue-1",
+			RootMachineID:   "macbook",
+			RootSessionID:   "root-1",
+			Depth:           2,
+			Kind:            proto.SessionTreeKindSession,
+			Title:           "Scratch Worker",
+			State:           proto.SessionTreeStateCompleted,
+			Workspace:       proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeIsolatedWorktree, Path: "/tmp/wt-1", BaseCWD: "/repo/main"},
+		},
+		{
+			MachineID:       "macbook",
+			SessionID:       "worker-none",
+			ParentMachineID: "macbook",
+			ParentSessionID: "root-1",
+			RootMachineID:   "macbook",
+			RootSessionID:   "root-1",
+			Depth:           1,
+			Kind:            proto.SessionTreeKindSession,
+			Title:           "No Dir Worker",
+			State:           proto.SessionTreeStateWaiting,
+			Workspace:       proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO},
+		},
+		{
+			MachineID:       "macbook",
+			SessionID:       "worker-custom",
+			ParentMachineID: "macbook",
+			ParentSessionID: "root-1",
+			RootMachineID:   "macbook",
+			RootSessionID:   "root-1",
+			Depth:           1,
+			Kind:            proto.SessionTreeKindSession,
+			Title:           "Custom Worker",
+			State:           proto.SessionTreeStateCanceled,
+			Workspace:       proto.SessionWorkspaceBinding{Mode: proto.WorkspaceModeSharedRO, Path: "/other/scratch"},
+		},
+	}
+
+	sub, err := sessiontree.ProjectSubtree(persisted, nil, sessiontree.NodeKey{MachineID: "macbook", SessionID: "worker-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.Ancestors) != 3 || sub.Ancestors[0].SessionID != "root-1" || sub.Ancestors[1].SessionID != "issue-1" || sub.Ancestors[2].SessionID != "worker-1" {
+		t.Fatalf("unexpected ancestors: %+v", sub.Ancestors)
+	}
+	if sub.Projection == nil {
+		t.Fatal("missing projection")
+	}
+	if sub.Projection.KanbanColumn != proto.SessionKanbanDone {
+		t.Fatalf("expected worker-1 kanban_column=done, got %q", sub.Projection.KanbanColumn)
+	}
+	if sub.Projection.EffectiveDefaultPool != "coding-pool" || len(sub.Projection.EffectiveDirectories) != 2 || sub.Projection.DirectoryOwner != proto.SessionEntityRef("macbook", "root-1") {
+		t.Fatalf("unexpected inherited dir context: %+v", sub.Projection)
+	}
+	if sub.Projection.WorkLocation == nil || sub.Projection.WorkLocation.Kind != proto.SessionWorkLocationPrimary || sub.Projection.WorkLocation.Label != "Main" {
+		t.Fatalf("expected primary work location via base_cwd, got %+v", sub.Projection.WorkLocation)
+	}
+
+	// Verify secondary / none / custom work locations and Kanban columns.
+	forest := sessiontree.ProjectForest(persisted, nil, proto.SessionTreeQuery{Scope: sessiontree.ScopeAll})
+	byID := map[string]proto.SessionTreeView{}
+	var walk func(proto.SessionTreeView)
+	walk = func(v proto.SessionTreeView) {
+		byID[v.Node.SessionID] = v
+		for _, c := range v.Children {
+			walk(c)
+		}
+	}
+	for _, tr := range forest.Trees {
+		walk(tr)
+	}
+	if byID["issue-1"].Projection.KanbanColumn != proto.SessionKanbanInReview {
+		t.Fatalf("needs_you must map to in_review, got %q", byID["issue-1"].Projection.KanbanColumn)
+	}
+	if byID["issue-1"].Projection.WorkLocation.Kind != proto.SessionWorkLocationSecondary || byID["issue-1"].Projection.WorkLocation.Label != "Docs" {
+		t.Fatalf("unexpected issue-1 work location: %+v", byID["issue-1"].Projection.WorkLocation)
+	}
+	if byID["worker-none"].Projection.KanbanColumn != proto.SessionKanbanWaiting || byID["worker-none"].Projection.WorkLocation.Kind != proto.SessionWorkLocationNone {
+		t.Fatalf("unexpected worker-none projection: %+v", byID["worker-none"].Projection)
+	}
+	if byID["worker-custom"].Projection.KanbanColumn != proto.SessionKanbanDone || byID["worker-custom"].Projection.WorkLocation.Kind != proto.SessionWorkLocationCustom {
+		t.Fatalf("unexpected worker-custom projection: %+v", byID["worker-custom"].Projection)
+	}
+
+	// Verify ProjectTodoMatches returns root + full ancestors + projection without loading the whole forest.
+	todoResp := sessiontree.ProjectTodoMatches(persisted, nil, "todo_42")
+	if len(todoResp.Nodes) != 1 || len(todoResp.Matches) != 1 {
+		t.Fatalf("unexpected todo matches: %+v", todoResp)
+	}
+	m := todoResp.Matches[0]
+	if m.Node.SessionID != "issue-1" || m.Root.SessionID != "root-1" || len(m.Ancestors) != 2 || m.Projection == nil || m.Projection.KanbanColumn != proto.SessionKanbanInReview {
+		t.Fatalf("unexpected todo match detail: %+v", m)
+	}
+}

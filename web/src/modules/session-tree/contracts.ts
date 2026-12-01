@@ -80,10 +80,20 @@ export type SessionProjectionStatus =
 
 export type SessionViewBucket = "attention" | "running" | "idle" | "history";
 
+export type SessionWorkLocationKind = "none" | "primary" | "secondary" | "custom";
+
+export interface SessionWorkLocation {
+  kind: SessionWorkLocationKind;
+  label?: string;
+  path?: string;
+  directory_path?: string;
+}
+
 export interface SessionTreeProjection {
   own_status: SessionProjectionStatus;
   status: SessionProjectionStatus;
   bucket: SessionViewBucket;
+  kanban_column?: KanbanColumnId;
   sort_rank: number;
   sort_at?: string;
   auto_expand?: boolean;
@@ -105,6 +115,10 @@ export interface SessionTreeProjection {
   unread?: boolean;
   needs_you?: boolean;
   has_error?: boolean;
+  effective_directories?: SessionDirectory[];
+  effective_default_pool?: string;
+  directory_owner?: string;
+  work_location?: SessionWorkLocation;
 }
 
 export interface SessionTreeListCounts {
@@ -157,6 +171,7 @@ export interface SessionTreeView {
   node: SessionTreeNode;
   rollup: SessionTreeRollup;
   projection?: SessionTreeProjection;
+  ancestors?: SessionTreeNode[];
   children?: SessionTreeView[];
 }
 
@@ -194,7 +209,6 @@ export interface SessionTreeSpawnRequest {
   todo_id?: string;
   create_todo?: boolean;
   prompt?: string;
-  pool?: string;
   launcher?: string;
   tier?: string;
   profile_artifact?: string;
@@ -294,60 +308,23 @@ export function nodeMachines(node: Pick<SessionTreeNode, "directories">): string
   return out;
 }
 
-/** Walks up an ancestor chain (root -> ... -> current) and returns the nearest configured directory group and default pool. */
-export function effectiveDirectoryContext(ancestors: readonly SessionTreeNode[]): {
-  owner: SessionTreeNode | null;
-  directories: SessionDirectory[];
-  defaultPool: string;
-} {
-  let owner: SessionTreeNode | null = null;
-  let directories: SessionDirectory[] = [];
-  let defaultPool = "";
-  for (let i = ancestors.length - 1; i >= 0; i--) {
-    const a = ancestors[i]!;
-    if (!defaultPool && a.default_pool) defaultPool = a.default_pool;
-    if (directories.length === 0 && a.directories && a.directories.length > 0) {
-      owner = a;
-      directories = a.directories;
-    }
+/** Formats a server-computed SessionWorkLocation for local UI display without re-classifying paths. */
+export function formatWorkLocationLabel(loc: SessionWorkLocation): string {
+  switch (loc.kind) {
+    case "none":
+      return "无目录对话";
+    case "primary":
+      return loc.label ? `主目录 · ${loc.label}` : "主目录";
+    case "secondary":
+      return loc.label ? `副目录 · ${loc.label}` : "副目录";
+    case "custom":
+      return "自定义目录";
   }
-  return { owner, directories, defaultPool };
 }
 
-export interface SessionWorkLocation {
-  kind: "none" | "primary" | "secondary" | "custom";
-  label: string;
-  path?: string;
-}
-
-function normPath(p?: string): string {
-  return (p ?? "").trim().replace(/\/+$/, "");
-}
-
-function pathMatches(target: string, dirPath: string): boolean {
-  if (!target || !dirPath) return false;
-  return target === dirPath || target.startsWith(`${dirPath}/`);
-}
-
-/** Classifies where a Session is physically running relative to a directory group (orthogonal to tree parent). */
-export function describeWorkLocation(
-  node: Pick<SessionTreeNode, "machine_id" | "workspace">,
-  directories: readonly SessionDirectory[],
-): SessionWorkLocation {
-  const actual = normPath(node.workspace?.path);
-  const base = normPath(node.workspace?.base_cwd);
-  const effective = actual || base;
-  if (!effective) return { kind: "none", label: "无目录对话" };
-  const onMachine = directories.filter((d) => d.machine_id === node.machine_id);
-  for (const d of onMachine) {
-    const dp = normPath(d.path);
-    if (pathMatches(actual, dp) || pathMatches(base, dp)) {
-      return d.role === "primary"
-        ? { kind: "primary", label: d.label ? `主目录 · ${d.label}` : "主目录", path: effective }
-        : { kind: "secondary", label: d.label ? `副目录 · ${d.label}` : "副目录", path: effective };
-    }
-  }
-  return { kind: "custom", label: "自定义目录", path: effective };
+/** Reads the server-computed Kanban column for a projected tree node (falling back to "active" on legacy hubs). */
+export function kanbanColumnOf(view: SessionTreeView): KanbanColumnId {
+  return view.projection?.kanban_column ?? "active";
 }
 
 export function nodeKey(n: Pick<SessionTreeNode, "machine_id" | "session_id">): string {

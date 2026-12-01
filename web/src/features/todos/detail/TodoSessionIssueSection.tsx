@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../../../lib/api";
 import { navigate } from "../../../lib/router";
-import { refreshTodos } from "../../../lib/store";
+import { onHubEvent, refreshTodos } from "../../../lib/store";
 import type { Todo } from "../../../lib/todos";
 import { Button, cx, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
@@ -37,6 +37,17 @@ interface TreeView {
   children?: TreeView[];
 }
 
+interface TodoTreeMatchWire {
+  node: TreeNode;
+  root: TreeNode;
+  ancestors?: TreeNode[];
+}
+
+interface TodoTreeLookupResponse {
+  nodes?: TreeNode[];
+  matches?: TodoTreeMatchWire[];
+}
+
 interface BoundMatch {
   node: TreeNode;
   root: TreeNode;
@@ -57,29 +68,10 @@ function encodeSeg(n: Pick<TreeNode, "machine_id" | "session_id">): string {
   return `${n.machine_id}~${n.session_id}`;
 }
 
-function findBoundMatches(trees: readonly TreeView[], todoId: string): BoundMatch[] {
-  const out: BoundMatch[] = [];
-  for (const rootTree of trees) {
-    const walk = (view: TreeView, segs: string[]) => {
-      const nextSegs = [...segs, encodeSeg(view.node)];
-      if (view.node.todo_id === todoId) {
-        out.push({
-          node: view.node,
-          root: rootTree.node,
-          routePath: `/session-tree/${nextSegs.join("/")}`,
-        });
-      }
-      for (const child of view.children ?? []) {
-        walk(child, nextSegs);
-      }
-    };
-    walk(rootTree, []);
-  }
-  return out;
-}
-
 export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: boolean }) {
-  const [trees, setTrees] = useState<TreeView[]>([]);
+  const [bound, setBound] = useState<BoundMatch[]>([]);
+  const [roots, setRoots] = useState<TreeView[]>([]);
+  const [rootsLoaded, setRootsLoaded] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [parentKey, setParentKey] = useState("");
@@ -87,36 +79,72 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
   const [allowWrite, setAllowWrite] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const loadTrees = useCallback(async () => {
+  const loadBound = useCallback(async () => {
     try {
-      const res = await api<{ trees?: TreeView[] }>("/sessions/tree");
-      setTrees(res.trees ?? []);
+      const res = await api<TodoTreeLookupResponse>(`/sessions/tree?todo_id=${encodeURIComponent(todo.id)}`);
+      const matches = res.matches ?? [];
+      if (matches.length > 0) {
+        setBound(
+          matches.map((m) => {
+            const chain = m.ancestors && m.ancestors.length > 0 ? m.ancestors : [m.node];
+            return {
+              node: m.node,
+              root: m.root,
+              routePath: `/session-tree/${chain.map(encodeSeg).join("/")}`,
+            };
+          }),
+        );
+      } else if (res.nodes && res.nodes.length > 0) {
+        // Legacy fallback when an older server returns nodes without matches.
+        setBound(
+          res.nodes.map((n) => ({
+            node: n,
+            root: n,
+            routePath: `/session-tree/${encodeSeg(n)}`,
+          })),
+        );
+      } else {
+        setBound([]);
+      }
     } catch {
-      setTrees([]);
+      setBound([]);
     } finally {
       setLoaded(true);
+    }
+  }, [todo.id]);
+
+  const loadRoots = useCallback(async () => {
+    try {
+      const res = await api<{ trees?: TreeView[] }>("/sessions/tree?scope=trees&limit=50");
+      setRoots(res.trees ?? []);
+    } catch {
+      setRoots([]);
+    } finally {
+      setRootsLoaded(true);
     }
   }, []);
 
   useEffect(() => {
     setPickerOpen(false);
     setWorkPath("");
-    void loadTrees();
-  }, [todo.id, loadTrees]);
-
-  const bound = useMemo(() => findBoundMatches(trees, todo.id), [trees, todo.id]);
+    void loadBound();
+    const off = onHubEvent("session_tree", () => {
+      void loadBound();
+    });
+    return off;
+  }, [todo.id, loadBound]);
 
   // Prefer root sessions with configured directory groups ("projects") first.
   const sortedRoots = useMemo(
     () =>
-      [...trees].sort((a, b) => {
+      [...roots].sort((a, b) => {
         const aDirs = a.node.directories?.length ?? 0;
         const bDirs = b.node.directories?.length ?? 0;
         if (aDirs > 0 && bDirs === 0) return -1;
         if (bDirs > 0 && aDirs === 0) return 1;
         return (a.node.title || a.node.session_id).localeCompare(b.node.title || b.node.session_id);
       }),
-    [trees],
+    [roots],
   );
 
   useEffect(() => {
@@ -161,7 +189,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
       toast(`已挂载到「${selectedRoot.title || selectedRoot.session_id}」作为 Issue`);
       setPickerOpen(false);
       setWorkPath("");
-      await Promise.all([loadTrees(), refreshTodos()]);
+      await Promise.all([loadBound(), refreshTodos()]);
     } catch (err) {
       toast(errorText(err), "error");
     } finally {
@@ -181,7 +209,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
         },
       });
       toast("已解除待办与 Issue 会话的绑定");
-      await Promise.all([loadTrees(), refreshTodos()]);
+      await Promise.all([loadBound(), refreshTodos()]);
     } catch (err) {
       toast(errorText(err), "error");
     } finally {
@@ -189,7 +217,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
     }
   };
 
-  if (!loaded || (bound.length === 0 && (!open || sortedRoots.length === 0))) {
+  if (!loaded || (bound.length === 0 && !open)) {
     return null;
   }
 
@@ -199,10 +227,13 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
         <span className="text-[11.5px] font-medium tracking-[0.04em] text-ink-3">
           关联项目会话 / Issue{bound.length > 0 ? ` (${bound.length})` : ""}
         </span>
-        {open && sortedRoots.length > 0 && !pickerOpen && (
+        {open && !pickerOpen && (
           <button
             type="button"
-            onClick={() => setPickerOpen(true)}
+            onClick={() => {
+              setPickerOpen(true);
+              if (!rootsLoaded) void loadRoots();
+            }}
             className="text-[12px] font-medium text-accent-ink hover:underline"
           >
             + 挂载到项目会话为 Issue

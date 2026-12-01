@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ChatBarPlace, ChatPageProps } from "../../core/module-host";
 import { navigate } from "../../lib/router";
+import { onHubEvent } from "../../lib/store";
 import { Button } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import {
   createHubSessionTreeAdapter,
   encodeNodeSegment,
-  findNodeInTrees,
   nodeKey,
   type SessionTreeNode,
   type SessionTreeView,
@@ -25,18 +25,28 @@ export function SessionTreeChatBar({ mid, sid, place }: ChatPageProps & { place:
   useEffect(() => {
     if (place !== "dock" || !mid || !sid) return;
     let active = true;
-    adapter
-      .listTrees()
-      .then((trees) => {
-        if (!active) return;
-        const found = findNodeInTrees(trees, `${mid}/${sid}`);
-        setHit(found ? { view: found.view, ancestors: found.path } : null);
-      })
-      .catch(() => {
-        if (active) setHit(null);
-      });
+    const load = () => {
+      adapter
+        .getTree(mid, sid)
+        .then((view) => {
+          if (!active) return;
+          const ancestors = view.ancestors && view.ancestors.length > 0 ? view.ancestors : [view.node];
+          const isInHierarchy =
+            Boolean(view.projection?.persisted) ||
+            ancestors.length > 1 ||
+            (view.children?.length ?? 0) > 0 ||
+            (view.node.directories?.length ?? 0) > 0;
+          setHit(isInHierarchy ? { view, ancestors } : null);
+        })
+        .catch(() => {
+          if (active) setHit(null);
+        });
+    };
+    load();
+    const off = onHubEvent("session_tree", load);
     return () => {
       active = false;
+      off();
     };
   }, [mid, sid, place]);
 

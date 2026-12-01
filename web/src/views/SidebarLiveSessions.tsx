@@ -221,6 +221,7 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
       timer = setTimeout(loadLiveTrees, 350);
     };
     const offs = [
+      onHubEvent("session_tree", schedule),
       onHubEvent("sessions_list", schedule),
       onHubEvent("sessions", schedule),
       onHubEvent("sessions_delta", schedule),

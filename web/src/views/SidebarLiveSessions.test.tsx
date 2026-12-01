@@ -1,6 +1,42 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
-import { sliceVisibleSidebarRoots, type SidebarTreeView } from "./SidebarLiveSessions";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { apiMock, eventListeners } = vi.hoisted(() => ({
+  apiMock: vi.fn(),
+  eventListeners: new Map<string, Set<() => void>>(),
+}));
+
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ...actual,
+    api: (...args: unknown[]) => apiMock(...args),
+  };
+});
+
+vi.mock("../lib/store", () => ({
+  useStore: (selector: (s: { machines: Array<{ id: string; name: string }> }) => unknown) =>
+    selector({ machines: [{ id: "devbox", name: "devbox" }] }),
+  onHubEvent: (type: string, cb: () => void) => {
+    let set = eventListeners.get(type);
+    if (!set) {
+      set = new Set();
+      eventListeners.set(type, set);
+    }
+    set.add(cb);
+    return () => {
+      set?.delete(cb);
+    };
+  },
+}));
+
+import {
+  SidebarLiveSessions,
+  sliceVisibleSidebarRoots,
+  type SidebarTreeView,
+} from "./SidebarLiveSessions";
 
 function makeProjectedRoot(
   id: string,
@@ -24,6 +60,32 @@ function makeProjectedRoot(
 }
 
 describe("SidebarLiveSessions thin projection renderer", () => {
+  let host: HTMLDivElement | null = null;
+  let mounted: Root | null = null;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    if (typeof globalThis.ResizeObserver === "undefined") {
+      globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+    }
+    apiMock.mockReset();
+    eventListeners.clear();
+  });
+
+  afterEach(() => {
+    if (mounted) {
+      act(() => mounted?.unmount());
+      mounted = null;
+    }
+    host?.remove();
+    host = null;
+    vi.useRealTimers();
+  });
+
   it("preserves server order, caps overflow idle rows, and retains active nested sessions", () => {
     const nestedChild = makeProjectedRoot("worker-deep", "idle");
     const trees: SidebarTreeView[] = [
@@ -56,5 +118,92 @@ describe("SidebarLiveSessions thin projection renderer", () => {
       idleCap: 1,
     });
     expect(attention.visibleRoots.map((t) => t.node.session_id)).toEqual(["needs-1"]);
+  });
+
+  it("fetches /sessions/tree?scope=live&limit=200 without double /api/v1 prefix and refreshes on session_tree events", async () => {
+    vi.useFakeTimers();
+    const grandchild: SidebarTreeView = {
+      node: { machine_id: "devbox", session_id: "review-1", depth: 2, title: "Review config", state: "active" },
+      rollup: { total: 1 },
+      projection: {
+        own_status: "working",
+        status: "working",
+        bucket: "running",
+        sort_rank: 2,
+        live: true,
+        title: "Review config",
+        worker_name: "review-gwconfig",
+      },
+    };
+    const child: SidebarTreeView = {
+      node: { machine_id: "devbox", session_id: "worker-1", depth: 1, title: "Build config", state: "active" },
+      rollup: { total: 2, working: 2 },
+      projection: {
+        own_status: "working",
+        status: "working",
+        bucket: "running",
+        sort_rank: 2,
+        live: true,
+        auto_expand: true,
+        title: "Build config",
+        worker_name: "build-gw-config",
+      },
+      children: [grandchild],
+    };
+    const root: SidebarTreeView = {
+      node: { machine_id: "devbox", session_id: "lead-1", depth: 0, title: "Lead Session", state: "active" },
+      rollup: { total: 3, working: 2, idle: 1 },
+      projection: {
+        own_status: "idle",
+        status: "working",
+        bucket: "running",
+        sort_rank: 2,
+        live: true,
+        auto_expand: true,
+        title: "Lead Session",
+      },
+      children: [child],
+    };
+
+    apiMock.mockResolvedValue({
+      trees: [root],
+      counts: { total: 1, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 0 },
+    });
+
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    mounted = createRoot(host);
+
+    await act(async () => {
+      mounted!.render(
+        <SidebarLiveSessions
+          reg={() => () => {}}
+          hover={() => {}}
+          activeKey=""
+          go={() => () => {}}
+          onNewAgent={() => {}}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(host.textContent).toContain("Lead Session");
+    expect(host.textContent).toContain("build-gw-config");
+    expect(host.textContent).toContain("review-gwconfig");
+
+    // Regression guard: api() already prepends /api/v1, so callers must pass "/sessions/tree?...", never "/api/v1/...".
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    const requestedPath = String(apiMock.mock.calls[0]?.[0] ?? "");
+    expect(requestedPath).toBe("/sessions/tree?scope=live&limit=200");
+    expect(requestedPath.startsWith("/api/v1")).toBe(false);
+
+    // Server change event ("session_tree") triggers a debounced refresh.
+    expect(eventListeners.has("session_tree")).toBe(true);
+    await act(async () => {
+      for (const cb of eventListeners.get("session_tree") ?? []) cb();
+      vi.advanceTimersByTime(400);
+      await Promise.resolve();
+    });
+    expect(apiMock).toHaveBeenCalledTimes(2);
   });
 });

@@ -15,8 +15,9 @@ import (
 type ChangedEventType string
 
 const (
-	TodosChanged      ChangedEventType = "todos"
-	DirectionsChanged ChangedEventType = "directions"
+	TodosChanged       ChangedEventType = "todos"
+	DirectionsChanged  ChangedEventType = "directions"
+	SessionTreeChanged ChangedEventType = "session_tree"
 )
 
 // ChangedEvent tells the apps to reload the list its type names.
