@@ -8,6 +8,24 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+// Compile-time locks for the tightened mirror fields and the intentionally unchanged fields.
+var (
+	_ RepositoryID = MirrorEnsureRequest{}.RepoID
+	_ RepositoryID = MirrorStatusRequest{}.RepoID
+	_ RepositoryID = MirrorRemoveRequest{}.RepoID
+	_ RepositoryID = MirrorInfo{}.RepoID
+	_ RepositoryID = MirrorRemoveResponse{}.RepoID
+	_ RepositoryID = RepoMirrorRecord{}.RepoID
+	_ time.Time    = MirrorInfo{}.LastSyncedAt
+	_ time.Time    = RepoMirrorRecord{}.LastSyncedAt
+	_ time.Time    = RepoMirrorRecord{}.NextSyncAt
+	_ string       = MirrorInfo{}.Error
+	_ string       = RepoMirrorRecord{}.LastError
+	_ string       = RepoMirrorSyncUpdate{}.LastError
+	_ *time.Time   = RepoMirrorSyncUpdate{}.LastSyncedAt
+	_ *time.Time   = RepoMirrorSyncUpdate{}.NextSyncAt
+)
+
 func TestMirrorValidationHelpers(t *testing.T) {
 	for _, valid := range []string{"repo_web", "web", "repo-1.2", "A0_b-c.d"} {
 		if !ValidateMirrorRepoID(valid) {
@@ -53,6 +71,73 @@ func TestMirrorValidationHelpers(t *testing.T) {
 	}
 }
 
+func TestMirrorLegacyJSONExactBytes(t *testing.T) {
+	syncedAt := time.Date(2026, 11, 30, 12, 0, 0, 123456789, time.UTC)
+	nextSyncAt := time.Date(2026, 11, 30, 12, 30, 0, 0, time.UTC)
+	updatedAt := time.Date(2026, 11, 30, 12, 1, 0, 0, time.UTC)
+
+	// Each expected string is the exact byte sequence emitted by the legacy struct definitions.
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{
+			name: "ensure request",
+			value: MirrorEnsureRequest{
+				RepoID: "repo_web", CloneURL: "https://example.invalid/web.git", TTLSeconds: 300, Force: true,
+			},
+			want: `{"repo_id":"repo_web","identity":{"provider":"","instance_url":"","path":"","canonical_url":""},"clone_url":"https://example.invalid/web.git","ttl_seconds":300,"force":true}`,
+		},
+		{
+			name:  "status request",
+			value: MirrorStatusRequest{RepoID: "repo_web"},
+			want:  `{"repo_id":"repo_web"}`,
+		},
+		{
+			name:  "remove request",
+			value: MirrorRemoveRequest{RepoID: "repo_web"},
+			want:  `{"repo_id":"repo_web"}`,
+		},
+		{
+			name: "mirror info",
+			value: MirrorInfo{
+				RepoID: "repo_web", Path: "/mirrors/repo_web.git", Exists: true,
+				CloneURL: "https://example.invalid/web.git", DefaultRef: "refs/heads/main",
+				HeadCommit: "0123456789abcdef0123456789abcdef01234567", LastSyncedAt: syncedAt,
+				DiskBytes: 8192, Fetched: true, Coalesced: true, SkippedReason: "ttl_fresh", Error: "transient failure",
+			},
+			want: `{"repo_id":"repo_web","path":"/mirrors/repo_web.git","exists":true,"clone_url":"https://example.invalid/web.git","default_ref":"refs/heads/main","head_commit":"0123456789abcdef0123456789abcdef01234567","last_synced_at":"2026-11-30T12:00:00.123456789Z","disk_bytes":8192,"fetched":true,"coalesced":true,"skipped_reason":"ttl_fresh","error":"transient failure"}`,
+		},
+		{
+			name:  "remove response",
+			value: MirrorRemoveResponse{RepoID: "repo_web", Removed: true, FreedBytes: 4096},
+			want:  `{"repo_id":"repo_web","removed":true,"freed_bytes":4096}`,
+		},
+		{
+			name: "mirror record",
+			value: RepoMirrorRecord{
+				MachineID: "dev1", RepoID: "repo_web", Enabled: true, AutoSync: true,
+				SyncIntervalMinutes: 30, LastSyncedAt: syncedAt,
+				LastHeadCommit: "0123456789abcdef0123456789abcdef01234567", LastDefaultRef: "refs/heads/main",
+				LastError: "transient failure", DiskBytes: 8192, ConsecutiveFailures: 2,
+				NextSyncAt: nextSyncAt, UpdatedAt: updatedAt,
+			},
+			want: `{"machine_id":"dev1","repo_id":"repo_web","enabled":true,"auto_sync":true,"sync_interval_minutes":30,"last_synced_at":"2026-11-30T12:00:00.123456789Z","last_head_commit":"0123456789abcdef0123456789abcdef01234567","last_default_ref":"refs/heads/main","last_error":"transient failure","disk_bytes":8192,"consecutive_failures":2,"next_sync_at":"2026-11-30T12:30:00Z","updated_at":"2026-11-30T12:01:00Z"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.want {
+				t.Fatalf("legacy JSON bytes changed:\n got %s\nwant %s", raw, tc.want)
+			}
+		})
+	}
+}
+
 func TestRepoMirrorRecordTypedIDsAndJSONCompat(t *testing.T) {
 	syncedAt := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	nextSyncAt := time.Date(2026, 11, 30, 12, 30, 0, 0, time.UTC)
@@ -64,17 +149,16 @@ func TestRepoMirrorRecordTypedIDsAndJSONCompat(t *testing.T) {
 		Enabled:             true,
 		AutoSync:            true,
 		SyncIntervalMinutes: 30,
-		LastSyncedAt:        &syncedAt,
+		LastSyncedAt:        syncedAt,
 		LastHeadCommit:      "0123456789abcdef0123456789abcdef01234567",
 		LastDefaultRef:      "refs/heads/main",
 		LastError:           "transient failure",
 		DiskBytes:           8192,
 		ConsecutiveFailures: 2,
-		NextSyncAt:          &nextSyncAt,
+		NextSyncAt:          nextSyncAt,
 		UpdatedAt:           updatedAt,
 	}
 
-	// Pin exact strong field types at compile time.
 	var machineID wireids.MachineID = want.MachineID
 	var repoID RepositoryID = want.RepoID
 	if machineID != "dev1" || repoID != "repo_web" {
@@ -85,15 +169,6 @@ func TestRepoMirrorRecordTypedIDsAndJSONCompat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal RepoMirrorRecord: %v", err)
 	}
-
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatalf("unmarshal raw map: %v", err)
-	}
-	if fields["machine_id"] != "dev1" || fields["repo_id"] != "repo_web" {
-		t.Fatalf("wire ID JSON changed: machine_id=%v repo_id=%v", fields["machine_id"], fields["repo_id"])
-	}
-
 	var got RepoMirrorRecord
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("unmarshal RepoMirrorRecord: %v", err)
@@ -105,49 +180,66 @@ func TestRepoMirrorRecordTypedIDsAndJSONCompat(t *testing.T) {
 		got.LastError != want.LastError || got.DiskBytes != want.DiskBytes ||
 		got.ConsecutiveFailures != want.ConsecutiveFailures ||
 		!got.UpdatedAt.Equal(want.UpdatedAt) ||
-		got.LastSyncedAt == nil || !got.LastSyncedAt.Equal(syncedAt) ||
-		got.NextSyncAt == nil || !got.NextSyncAt.Equal(nextSyncAt) {
+		!got.LastSyncedAt.Equal(syncedAt) || !got.NextSyncAt.Equal(nextSyncAt) {
 		t.Fatalf("round-trip mismatch:\n got: %+v\nwant: %+v", got, want)
 	}
 }
 
-func TestRepoMirrorRecordZeroValueAndOmitempty(t *testing.T) {
-	raw, err := json.Marshal(RepoMirrorRecord{})
-	if err != nil {
-		t.Fatalf("marshal zero RepoMirrorRecord: %v", err)
+func TestMirrorZeroValuesAndOmitzero(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{name: "status request", value: MirrorStatusRequest{}, want: `{}`},
+		{name: "mirror info", value: MirrorInfo{}, want: `{"repo_id":"","exists":false,"disk_bytes":0}`},
+		{
+			name:  "mirror record",
+			value: RepoMirrorRecord{},
+			want:  `{"machine_id":"","repo_id":"","enabled":false,"auto_sync":false,"sync_interval_minutes":0,"disk_bytes":0,"consecutive_failures":0,"updated_at":"0001-01-01T00:00:00Z"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.want {
+				t.Fatalf("zero-value JSON = %s, want %s", raw, tc.want)
+			}
+		})
+	}
+}
+
+func TestMirrorNullClearsAndAbsentTimesPreserveLegacyBehavior(t *testing.T) {
+	syncedAt := time.Date(2026, 11, 30, 11, 0, 0, 0, time.UTC)
+	nextSyncAt := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	info := MirrorInfo{LastSyncedAt: syncedAt}
+	if err := json.Unmarshal([]byte(`{"last_synced_at": null}`), &info); err != nil {
+		t.Fatalf("unmarshal null MirrorInfo.LastSyncedAt: %v", err)
+	}
+	if !info.LastSyncedAt.IsZero() {
+		t.Fatalf("null MirrorInfo.LastSyncedAt = %v, want zero", info.LastSyncedAt)
 	}
 
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatalf("unmarshal zero map: %v", err)
-	}
-	for _, required := range []string{
-		"machine_id", "repo_id", "enabled", "auto_sync",
-		"sync_interval_minutes", "disk_bytes", "consecutive_failures", "updated_at",
-	} {
-		if _, ok := fields[required]; !ok {
-			t.Errorf("expected key %q present in zero-value JSON %s", required, raw)
-		}
-	}
-	if fields["machine_id"] != "" || fields["repo_id"] != "" {
-		t.Errorf("expected empty string IDs in zero-value JSON, got machine_id=%v repo_id=%v", fields["machine_id"], fields["repo_id"])
-	}
-	for _, omitted := range []string{
-		"last_synced_at", "last_head_commit", "last_default_ref", "last_error", "next_sync_at",
-	} {
-		if _, ok := fields[omitted]; ok {
-			t.Errorf("expected omitempty key %q absent in zero-value JSON %s", omitted, raw)
-		}
-	}
-
-	var decoded RepoMirrorRecord
-	if err := json.Unmarshal([]byte(`{"machine_id":"node-1","repo_id":"repo_api","enabled":false,"auto_sync":false,"sync_interval_minutes":30,"disk_bytes":0,"consecutive_failures":0,"updated_at":"2026-11-30T00:00:00Z"}`), &decoded); err != nil {
-		t.Fatalf("unmarshal minimal wire payload: %v", err)
+	decoded := RepoMirrorRecord{LastSyncedAt: syncedAt, NextSyncAt: nextSyncAt}
+	const legacy = `{"machine_id":"node-1","repo_id":"repo_api","enabled":false,"auto_sync":false,"sync_interval_minutes":30,"last_synced_at":null,"disk_bytes":0,"consecutive_failures":0,"next_sync_at":null,"updated_at":"2026-11-30T00:00:00Z"}`
+	if err := json.Unmarshal([]byte(legacy), &decoded); err != nil {
+		t.Fatalf("unmarshal null mirror record times: %v", err)
 	}
 	if decoded.MachineID != wireids.MachineID("node-1") || decoded.RepoID != RepositoryID("repo_api") {
 		t.Fatalf("unexpected decoded IDs: %+v", decoded)
 	}
-	if decoded.LastSyncedAt != nil || decoded.NextSyncAt != nil || decoded.LastError != "" {
-		t.Fatalf("expected nil/empty optional fields: %+v", decoded)
+	if !decoded.LastSyncedAt.IsZero() || !decoded.NextSyncAt.IsZero() || decoded.LastError != "" {
+		t.Fatalf("explicit null did not clear optional fields: %+v", decoded)
+	}
+
+	absent := RepoMirrorRecord{LastSyncedAt: syncedAt, NextSyncAt: nextSyncAt}
+	if err := json.Unmarshal([]byte(`{"repo_id":"repo_api"}`), &absent); err != nil {
+		t.Fatalf("unmarshal absent mirror record times: %v", err)
+	}
+	if !absent.LastSyncedAt.Equal(syncedAt) || !absent.NextSyncAt.Equal(nextSyncAt) {
+		t.Fatalf("absent times did not retain their previous values: %+v", absent)
 	}
 }

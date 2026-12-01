@@ -117,7 +117,7 @@ func (m *memRepoMirrorStore) ListDueAutoSyncRepoMirrors(_ context.Context, now t
 		if !rec.Enabled || !rec.AutoSync {
 			continue
 		}
-		if rec.NextSyncAt == nil || !rec.NextSyncAt.After(now) {
+		if rec.NextSyncAt.IsZero() || !rec.NextSyncAt.After(now) {
 			out = append(out, rec)
 		}
 	}
@@ -154,8 +154,7 @@ func (m *memRepoMirrorStore) SaveRepoMirrorSyncResult(_ context.Context, machine
 		return nil
 	}
 	if res.LastSyncedAt != nil {
-		t := res.LastSyncedAt.UTC()
-		rec.LastSyncedAt = &t
+		rec.LastSyncedAt = res.LastSyncedAt.UTC()
 	}
 	if res.LastHeadCommit != "" {
 		rec.LastHeadCommit = res.LastHeadCommit
@@ -168,7 +167,10 @@ func (m *memRepoMirrorStore) SaveRepoMirrorSyncResult(_ context.Context, machine
 		rec.DiskBytes = res.DiskBytes
 	}
 	rec.ConsecutiveFailures = res.ConsecutiveFailures
-	rec.NextSyncAt = res.NextSyncAt
+	rec.NextSyncAt = time.Time{}
+	if res.NextSyncAt != nil {
+		rec.NextSyncAt = *res.NextSyncAt
+	}
 	rec.UpdatedAt = res.UpdatedAt
 	m.mirrors[key] = rec
 	return nil
@@ -223,7 +225,7 @@ func TestRepoMirrorHTTPRoutesValidationAndLifecycle(t *testing.T) {
 					CloneURL:     "https://github.com/example/web",
 					DefaultRef:   "refs/heads/main",
 					HeadCommit:   strings.Repeat("a", 40),
-					LastSyncedAt: &t0,
+					LastSyncedAt: t0,
 					DiskBytes:    4096,
 					Fetched:      true,
 				}, nil
@@ -336,7 +338,7 @@ func TestRepoMirrorPeriodicSyncZeroTrafficWhenDisabledAndBackoffOnFailure(t *tes
 				Exists:       true,
 				HeadCommit:   strings.Repeat("b", 40),
 				DefaultRef:   "refs/heads/main",
-				LastSyncedAt: &t0,
+				LastSyncedAt: t0,
 				DiskBytes:    1024,
 				Fetched:      true,
 			}, nil
@@ -370,7 +372,7 @@ func TestRepoMirrorPeriodicSyncZeroTrafficWhenDisabledAndBackoffOnFailure(t *tes
 		Enabled:             true,
 		AutoSync:            true,
 		SyncIntervalMinutes: 30,
-		NextSyncAt:          &dueNow,
+		NextSyncAt:          dueNow,
 		UpdatedAt:           now,
 	}); err != nil {
 		t.Fatal(err)
@@ -500,7 +502,7 @@ func TestPrepareBackendWorkspaceUsesEnabledMirrorAndFallsBackCleanly(t *testing.
 						Exists:       true,
 						HeadCommit:   strings.Repeat("c", 40),
 						DefaultRef:   "refs/heads/main",
-						LastSyncedAt: &t0,
+						LastSyncedAt: t0,
 						DiskBytes:    2048,
 						Fetched:      true,
 					}, nil
@@ -555,8 +557,8 @@ func TestPrepareBackendWorkspaceUsesEnabledMirrorAndFallsBackCleanly(t *testing.
 		if calls != 1 || !slices.Equal(mirrorRepos, []string{"repo_web"}) {
 			t.Fatalf("expected one mirror ensure and a mirror hint: calls=%d repos=%v", calls, mirrorRepos)
 		}
-		if config == nil || !config.Enabled || config.AutoSync || config.NextSyncAt != nil ||
-			config.SyncIntervalMinutes != repository.DefaultMirrorSyncIntervalMinutes || config.LastSyncedAt == nil {
+		if config == nil || !config.Enabled || config.AutoSync || !config.NextSyncAt.IsZero() ||
+			config.SyncIntervalMinutes != repository.DefaultMirrorSyncIntervalMinutes || config.LastSyncedAt.IsZero() {
 			t.Fatalf("expected a synced on-demand mirror with periodic sync off: %+v", config)
 		}
 	})
@@ -804,7 +806,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 		Enabled:             true,
 		AutoSync:            true,
 		SyncIntervalMinutes: 15,
-		NextSyncAt:          &scheduledNext,
+		NextSyncAt:          scheduledNext,
 		UpdatedAt:           baseTime,
 	}); err != nil {
 		t.Fatal(err)
@@ -839,7 +841,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 					Exists:        true,
 					HeadCommit:    strings.Repeat("a", 40),
 					DefaultRef:    "refs/heads/main",
-					LastSyncedAt:  &t0,
+					LastSyncedAt:  t0,
 					DiskBytes:     2048,
 					Fetched:       false,
 					SkippedReason: "ttl_fresh",
@@ -851,7 +853,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 				Exists:       true,
 				HeadCommit:   strings.Repeat("b", 40),
 				DefaultRef:   "refs/heads/main",
-				LastSyncedAt: &t0,
+				LastSyncedAt: t0,
 				DiskBytes:    2048,
 				Fetched:      true,
 			}, nil
@@ -889,7 +891,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 			t.Fatalf("at +%v: expected repo_web ready, got %v", offset, ready)
 		}
 		got, err := st.RepoMirror(t.Context(), "dev1", "repo_web")
-		if err != nil || got == nil || got.NextSyncAt == nil || !got.NextSyncAt.Equal(scheduledNext) {
+		if err != nil || got == nil || got.NextSyncAt.IsZero() || !got.NextSyncAt.Equal(scheduledNext) {
 			t.Fatalf("at +%v: expected next_sync_at=%v preserved, got %+v (%v)", offset, scheduledNext, got, err)
 		}
 	}
@@ -902,7 +904,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 		t.Fatalf("at +8m: expected repo_web ready, got %v", ready)
 	}
 	got, _ := st.RepoMirror(t.Context(), "dev1", "repo_web")
-	if got.NextSyncAt == nil || !got.NextSyncAt.Equal(scheduledNext) || got.LastHeadCommit != strings.Repeat("b", 40) {
+	if got.NextSyncAt.IsZero() || !got.NextSyncAt.Equal(scheduledNext) || got.LastHeadCommit != strings.Repeat("b", 40) {
 		t.Fatalf("at +8m: expected head updated and next_sync_at=%v preserved, got %+v", scheduledNext, got)
 	}
 
@@ -915,7 +917,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 		t.Fatalf("periodic pass: calls=%d next=%v want=%v", ensureCalls, nextAfterPeriodic, wantNext)
 	}
 	got, _ = st.RepoMirror(t.Context(), "dev1", "repo_web")
-	if got.NextSyncAt == nil || !got.NextSyncAt.Equal(wantNext) {
+	if got.NextSyncAt.IsZero() || !got.NextSyncAt.Equal(wantNext) {
 		t.Fatalf("expected periodic pass to advance next_sync_at to %v, got %+v", wantNext, got)
 	}
 }

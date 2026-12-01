@@ -225,7 +225,7 @@ func (e *workspaceExecutor) sourceFromMirror(ctx context.Context, r *taskworkspa
 		}
 	}
 	ensureReq := repository.MirrorEnsureRequest{
-		RepoID:     r.RepoID,
+		RepoID:     repository.RepositoryID(r.RepoID),
 		Identity:   r.Input.SourceSnapshot.Identity,
 		CloneURL:   transport,
 		TTLSeconds: e.mirrorTTLSeconds,

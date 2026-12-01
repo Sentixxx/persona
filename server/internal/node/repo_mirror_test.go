@@ -260,7 +260,7 @@ func TestConcurrentBackendWorkspacePreparesShareOneColdMirrorFetch(t *testing.T)
 	defer ticker.Stop()
 	for {
 		n.repoMirrors.mu.Lock()
-		f := n.repoMirrors.flights[req.RepoID]
+		f := n.repoMirrors.flights[string(req.RepoID)]
 		joined := f != nil && f.waiters == 2
 		n.repoMirrors.mu.Unlock()
 		if joined {
@@ -306,7 +306,7 @@ func TestConcurrentBackendWorkspacePreparesShareOneColdMirrorFetch(t *testing.T)
 			WorkspaceID: "ws_" + todoID,
 			OperationID: "op_" + todoID,
 			Plan:        *preview.Plan,
-			MirrorRepos: []string{req.RepoID},
+			MirrorRepos: []string{string(req.RepoID)},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -374,7 +374,7 @@ func TestRepoMirrorFetchDeadlines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n.repoMirrors.fetchTimeout = tc.override
 			info := repoMirrorCall[repository.MirrorInfo](t, n, repository.MethodRepoMirrorEnsure, repository.MirrorEnsureRequest{
-				RepoID:   tc.repoID,
+				RepoID:   repository.RepositoryID(tc.repoID),
 				Identity: testRepoIdentity(t, "web"),
 				CloneURL: remote,
 				Force:    true,
@@ -453,13 +453,13 @@ func TestRepoMirrorValidationRejectsTraversalAndSymlinks(t *testing.T) {
 
 	for _, badID := range []string{"", "../escape", "a/b", "CON", "repo..bad", ".hidden"} {
 		if _, err := n.ensureRepoMirror(t.Context(), repository.MirrorEnsureRequest{
-			RepoID:   badID,
+			RepoID:   repository.RepositoryID(badID),
 			Identity: testRepoIdentity(t, "web"),
 			CloneURL: remote,
 		}); err == nil {
 			t.Errorf("expected invalid repo_id %q to fail ensure", badID)
 		}
-		if _, err := n.removeRepoMirror(t.Context(), repository.MirrorRemoveRequest{RepoID: badID}); err == nil {
+		if _, err := n.removeRepoMirror(t.Context(), repository.MirrorRemoveRequest{RepoID: repository.RepositoryID(badID)}); err == nil {
 			t.Errorf("expected invalid repo_id %q to fail remove", badID)
 		}
 	}

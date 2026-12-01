@@ -127,7 +127,7 @@ func TestRemoteFetchSharedByWorkspaceAndMirrors(t *testing.T) {
 	})
 	awaitRemoteFetchUsers(t, ctx, &n.remoteFetches, upstream, 3)
 	n.repoMirrors.mu.Lock()
-	flight := n.repoMirrors.flights[queued.RepoID]
+	flight := n.repoMirrors.flights[string(queued.RepoID)]
 	n.repoMirrors.mu.Unlock()
 	if flight == nil {
 		t.Fatal("queued mirror did not have a shared flight")
@@ -142,7 +142,7 @@ func TestRemoteFetchSharedByWorkspaceAndMirrors(t *testing.T) {
 	// Both slots are occupied by real Git commands. A fresh managed mirror
 	// still supplies the private bare store, and Git creates the worktree.
 	local := remoteFetchWorkspace(t, home, "cached", upstream, identity)
-	local.MirrorRepos = []string{web.RepoID}
+	local.MirrorRepos = []string{string(web.RepoID)}
 	if err := prepareRemoteFetchWorkspace(ctx, n, local); err != nil {
 		t.Fatal(err)
 	}

@@ -41,10 +41,10 @@ func TestRepoMirrorsStoreCRUDAndQueries(t *testing.T) {
 		Enabled:             true,
 		AutoSync:            true,
 		SyncIntervalMinutes: 30,
-		NextSyncAt:          &due,
+		NextSyncAt:          due,
 		UpdatedAt:           now,
 	})
-	if err != nil || !saved.Enabled || !saved.AutoSync || saved.SyncIntervalMinutes != 30 {
+	if err != nil || !saved.Enabled || !saved.AutoSync || saved.SyncIntervalMinutes != 30 || !saved.NextSyncAt.Equal(due) {
 		t.Fatalf("unexpected upsert result: %+v %v", saved, err)
 	}
 
@@ -72,6 +72,10 @@ func TestRepoMirrorsStoreCRUDAndQueries(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	stored, err := d.RepoMirror(ctx, "dev1", "repo_web")
+	if err != nil || stored == nil || !stored.LastSyncedAt.Equal(syncedAt) || !stored.NextSyncAt.Equal(nextSync) {
+		t.Fatalf("sync timestamps did not round-trip: %+v %v", stored, err)
+	}
 
 	// No longer due before nextSync.
 	dueList, err = d.ListDueAutoSyncRepoMirrors(ctx, now.Add(10*time.Minute))
@@ -79,7 +83,18 @@ func TestRepoMirrorsStoreCRUDAndQueries(t *testing.T) {
 		t.Fatalf("expected empty due list before nextSync: %+v %v", dueList, err)
 	}
 
-	// Updating config preserves prior sync status.
+	// A sync update preserves last_synced_at when nil and clears next_sync_at when nil.
+	if err := d.SaveRepoMirrorSyncResult(ctx, "dev1", "repo_web", repository.RepoMirrorSyncUpdate{
+		UpdatedAt: now.Add(90 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preserved, err := d.RepoMirror(ctx, "dev1", "repo_web")
+	if err != nil || preserved == nil || !preserved.LastSyncedAt.Equal(syncedAt) || !preserved.NextSyncAt.IsZero() {
+		t.Fatalf("nil sync timestamps changed their SQL meanings: %+v %v", preserved, err)
+	}
+
+	// Updating config preserves prior sync status and still writes a zero schedule as NULL.
 	updated, err := d.UpsertRepoMirrorConfig(ctx, repository.RepoMirrorRecord{
 		MachineID:           "dev1",
 		RepoID:              "repo_web",
@@ -88,7 +103,8 @@ func TestRepoMirrorsStoreCRUDAndQueries(t *testing.T) {
 		SyncIntervalMinutes: 60,
 		UpdatedAt:           now.Add(2 * time.Minute),
 	})
-	if err != nil || updated.AutoSync || updated.DiskBytes != 8192 || updated.LastHeadCommit == "" {
+	if err != nil || updated.AutoSync || updated.DiskBytes != 8192 || updated.LastHeadCommit == "" ||
+		!updated.LastSyncedAt.Equal(syncedAt) || !updated.NextSyncAt.IsZero() {
 		t.Fatalf("expected config update to preserve sync observations: %+v %v", updated, err)
 	}
 
@@ -136,7 +152,7 @@ func TestCreateOnDemandRepoMirrorKeepsSavedConfig(t *testing.T) {
 	close(start)
 	wg.Wait()
 	for i, rec := range records {
-		if errs[i] != nil || rec == nil || !rec.Enabled || rec.AutoSync || rec.NextSyncAt != nil ||
+		if errs[i] != nil || rec == nil || !rec.Enabled || rec.AutoSync || !rec.NextSyncAt.IsZero() ||
 			rec.SyncIntervalMinutes != repository.DefaultMirrorSyncIntervalMinutes {
 			t.Fatalf("caller %d did not receive on-demand defaults: %+v, %v", i, rec, errs[i])
 		}

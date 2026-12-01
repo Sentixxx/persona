@@ -16,11 +16,18 @@ const repoMirrorColumns = `machine_id, repo_id, enabled, auto_sync, sync_interva
 
 func scanRepoMirror(row pgx.Row) (repository.RepoMirrorRecord, error) {
 	var r repository.RepoMirrorRecord
+	var lastSyncedAt, nextSyncAt *time.Time
 	err := row.Scan(
 		&r.MachineID, &r.RepoID, &r.Enabled, &r.AutoSync, &r.SyncIntervalMinutes,
-		&r.LastSyncedAt, &r.LastHeadCommit, &r.LastDefaultRef, &r.LastError, &r.DiskBytes,
-		&r.ConsecutiveFailures, &r.NextSyncAt, &r.UpdatedAt,
+		&lastSyncedAt, &r.LastHeadCommit, &r.LastDefaultRef, &r.LastError, &r.DiskBytes,
+		&r.ConsecutiveFailures, &nextSyncAt, &r.UpdatedAt,
 	)
+	if lastSyncedAt != nil {
+		r.LastSyncedAt = *lastSyncedAt
+	}
+	if nextSyncAt != nil {
+		r.NextSyncAt = *nextSyncAt
+	}
 	return r, err
 }
 
@@ -145,7 +152,7 @@ func (d *Store) UpsertRepoMirrorConfig(ctx context.Context, cfg repository.RepoM
 				consecutive_failures = CASE WHEN EXCLUDED.auto_sync = FALSE OR EXCLUDED.enabled = FALSE THEN 0 ELSE repo_mirrors.consecutive_failures END,
 				updated_at = EXCLUDED.updated_at
 			RETURNING `+repoMirrorColumns,
-			cfg.MachineID, cfg.RepoID, cfg.Enabled, cfg.AutoSync, interval, cfg.NextSyncAt, now)
+			cfg.MachineID, cfg.RepoID, cfg.Enabled, cfg.AutoSync, interval, nullableRepoMirrorTime(cfg.NextSyncAt), now)
 		var scanErr error
 		out, scanErr = scanRepoMirror(row)
 		return scanErr
@@ -182,6 +189,13 @@ func (d *Store) DeleteRepoMirror(ctx context.Context, machineID, repoID string) 
 		_, err := tx.Exec(ctx, `DELETE FROM repo_mirrors WHERE machine_id=$1 AND repo_id=$2`, machineID, repoID)
 		return err
 	})
+}
+
+func nullableRepoMirrorTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 func itoa(n int) string {

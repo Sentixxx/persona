@@ -1,6 +1,7 @@
 package repositorywire
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -83,37 +84,55 @@ func NormalizeMirrorSyncIntervalMinutes(minutes int) (int, error) {
 
 // MirrorEnsureRequest asks a Node to ensure ~/.persona/repos/<repo_id>.git exists and is fetched within TTL.
 type MirrorEnsureRequest struct {
-	RepoID     string   `json:"repo_id"`
-	Identity   Identity `json:"identity"`
-	CloneURL   string   `json:"clone_url"`
-	TTLSeconds int      `json:"ttl_seconds,omitempty"`
-	Force      bool     `json:"force,omitempty"`
+	RepoID     RepositoryID `json:"repo_id"`
+	Identity   Identity     `json:"identity"`
+	CloneURL   string       `json:"clone_url"`
+	TTLSeconds int          `json:"ttl_seconds,omitempty"`
+	Force      bool         `json:"force,omitempty"`
 }
 
 // MirrorStatusRequest asks a Node for the status of one mirror (or all mirrors when RepoID is empty).
 type MirrorStatusRequest struct {
-	RepoID string `json:"repo_id,omitempty"`
+	RepoID RepositoryID `json:"repo_id,omitempty"`
 }
 
 // MirrorRemoveRequest asks a Node to safely delete ~/.persona/repos/<repo_id>.git and its metadata.
 type MirrorRemoveRequest struct {
-	RepoID string `json:"repo_id"`
+	RepoID RepositoryID `json:"repo_id"`
 }
 
 // MirrorInfo describes a single managed bare mirror on a Node.
 type MirrorInfo struct {
-	RepoID        string     `json:"repo_id"`
-	Path          string     `json:"path,omitempty"`
-	Exists        bool       `json:"exists"`
-	CloneURL      string     `json:"clone_url,omitempty"`
-	DefaultRef    string     `json:"default_ref,omitempty"`
-	HeadCommit    string     `json:"head_commit,omitempty"`
-	LastSyncedAt  *time.Time `json:"last_synced_at,omitempty"`
-	DiskBytes     int64      `json:"disk_bytes"`
-	Fetched       bool       `json:"fetched,omitempty"`
-	Coalesced     bool       `json:"coalesced,omitempty"`
-	SkippedReason string     `json:"skipped_reason,omitempty"`
-	Error         string     `json:"error,omitempty"`
+	RepoID        RepositoryID `json:"repo_id"`
+	Path          string       `json:"path,omitempty"`
+	Exists        bool         `json:"exists"`
+	CloneURL      string       `json:"clone_url,omitempty"`
+	DefaultRef    string       `json:"default_ref,omitempty"`
+	HeadCommit    string       `json:"head_commit,omitempty"`
+	LastSyncedAt  time.Time    `json:"last_synced_at,omitzero"`
+	DiskBytes     int64        `json:"disk_bytes"`
+	Fetched       bool         `json:"fetched,omitempty"`
+	Coalesced     bool         `json:"coalesced,omitempty"`
+	SkippedReason string       `json:"skipped_reason,omitempty"`
+	Error         string       `json:"error,omitempty"`
+}
+
+// UnmarshalJSON keeps the legacy pointer field's explicit-null clearing behavior.
+func (m *MirrorInfo) UnmarshalJSON(data []byte) error {
+	type plain MirrorInfo
+	if err := json.Unmarshal(data, (*plain)(m)); err != nil {
+		return err
+	}
+	var raw struct {
+		LastSyncedAt json.RawMessage `json:"last_synced_at"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if string(raw.LastSyncedAt) == "null" {
+		m.LastSyncedAt = time.Time{}
+	}
+	return nil
 }
 
 // MirrorStatusResponse is returned by repo.mirror.status.
@@ -125,9 +144,9 @@ type MirrorStatusResponse struct {
 
 // MirrorRemoveResponse is returned by repo.mirror.remove.
 type MirrorRemoveResponse struct {
-	RepoID     string `json:"repo_id"`
-	Removed    bool   `json:"removed"`
-	FreedBytes int64  `json:"freed_bytes"`
+	RepoID     RepositoryID `json:"repo_id"`
+	Removed    bool         `json:"removed"`
+	FreedBytes int64        `json:"freed_bytes"`
 }
 
 // RepoMirrorRecord is the Manager-persisted configuration and sync status for one (machine, repo_id) pair.
@@ -137,14 +156,36 @@ type RepoMirrorRecord struct {
 	Enabled             bool              `json:"enabled"`
 	AutoSync            bool              `json:"auto_sync"`
 	SyncIntervalMinutes int               `json:"sync_interval_minutes"`
-	LastSyncedAt        *time.Time        `json:"last_synced_at,omitempty"`
+	LastSyncedAt        time.Time         `json:"last_synced_at,omitzero"`
 	LastHeadCommit      string            `json:"last_head_commit,omitempty"`
 	LastDefaultRef      string            `json:"last_default_ref,omitempty"`
 	LastError           string            `json:"last_error,omitempty"`
 	DiskBytes           int64             `json:"disk_bytes"`
 	ConsecutiveFailures int               `json:"consecutive_failures"`
-	NextSyncAt          *time.Time        `json:"next_sync_at,omitempty"`
+	NextSyncAt          time.Time         `json:"next_sync_at,omitzero"`
 	UpdatedAt           time.Time         `json:"updated_at"`
+}
+
+// UnmarshalJSON keeps the legacy pointer fields' explicit-null clearing behavior.
+func (r *RepoMirrorRecord) UnmarshalJSON(data []byte) error {
+	type plain RepoMirrorRecord
+	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
+		return err
+	}
+	var raw struct {
+		LastSyncedAt json.RawMessage `json:"last_synced_at"`
+		NextSyncAt   json.RawMessage `json:"next_sync_at"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if string(raw.LastSyncedAt) == "null" {
+		r.LastSyncedAt = time.Time{}
+	}
+	if string(raw.NextSyncAt) == "null" {
+		r.NextSyncAt = time.Time{}
+	}
+	return nil
 }
 
 // RepoMirrorSyncUpdate carries the outcome of a mirror sync attempt to persist in Manager storage.
