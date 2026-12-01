@@ -157,7 +157,6 @@
   "sidebar_pages_footer": "ドラッグまたは矢印で並べ替えます。ページのメニューで別のグループへ移せます。オフにしたページはサイドバー下部の「その他」に入り、そこから開けます。バッジも表示されます。拡張機能のページはサイドバーに最大{cap}つまで並び、それ以降は「その他」に入ります。常に表示したい場合はここでオンにしてください。",
   "sidebar_pages_reset": "リセット",
   "sidebar_pages_drag": "ドラッグして並べ替え",
-  "sidebar_pages_locked": "常にサイドバーに表示",
   "sidebar_pages_in_list": "サイドバーに表示",
   "sidebar_pages_in_more": "「その他」に表示",
   "sidebar_pages_up": "「{name}」を上へ",

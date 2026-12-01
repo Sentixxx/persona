@@ -184,8 +184,8 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
   const paths = withHealth(["/overview", "/inbox", "/health", "/routines", "/kb", "/machines"]);
   const pageLink = (path: string) => host.querySelector<HTMLAnchorElement>(`a[href="${path}"]`)!;
   function DrawerPages() {
-    const { pages } = useNavPages();
-    return <NavGrid pages={pages} activeKey="home" go={() => () => {}} />;
+    const { all } = useNavPages();
+    return <NavGrid pages={all} activeKey="home" go={() => () => {}} />;
   }
 
   afterEach(() => initI18n("zh-Hans"), 30_000);

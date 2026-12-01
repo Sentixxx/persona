@@ -98,7 +98,8 @@ describe("sidebar alignment (#14892)", () => {
     expect(more).not.toBeNull();
     expect(more.textContent?.trim()).toBe(t("sidebar.more_pages"));
     expect(more.textContent).not.toMatch(/\d/);
-    expect(more.getAttribute("aria-label")).toBe(t("sidebar.more_pages_count", { count: 4 }));
+    // inbox + todos (explicitly hidden) and routines + kb + machines + settings (tucked by default)
+    expect(more.getAttribute("aria-label")).toBe(t("sidebar.more_pages_count", { count: 6 }));
     expect(more.querySelectorAll("svg").length).toBe(1);
     expect(grid.querySelector('a[href="/inbox"]')).toBeNull();
     expect(grid.querySelector('a[href="/todos"]')).toBeNull();
@@ -106,7 +107,7 @@ describe("sidebar alignment (#14892)", () => {
     act(() => more.click());
     expect(more.getAttribute("aria-expanded")).toBe("true");
     const items = [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((el) => el.textContent);
-    expect(items).toEqual(expect.arrayContaining([t("sidebar.nav_inbox"), t("sidebar.nav_todos"), t("sidebar.nav_kb"), t("sidebar.nav_routines")]));
+    expect(items).toEqual(expect.arrayContaining([t("sidebar.nav_inbox"), t("sidebar.nav_todos"), t("sidebar.nav_kb"), t("sidebar.nav_routines"), t("sidebar.nav_machines"), t("sidebar.nav_settings")]));
     act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await flush();
 

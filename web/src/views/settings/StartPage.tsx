@@ -5,7 +5,7 @@
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { hasSlots } from "../../lib/extension-slots";
-import { LOCKED, ordered, useSidebarPrefs } from "../../lib/sidebar-pages";
+import { ordered, useSidebarPrefs } from "../../lib/sidebar-pages";
 import { saveStartPage, startPageGone, useExtensionPagesKnown, useStartPage, useStartPageSynced } from "../../lib/start-page";
 import { useStore } from "../../lib/store";
 import { useWorkspaceBoardSetting } from "../../lib/workspace-board-setting";
@@ -29,7 +29,7 @@ export function StartPageGroup() {
   const extensionsKnown = useExtensionPagesKnown();
   const boardKnown = useWorkspaceBoardSetting().enabled !== null;
   const byKey = new Map(all.map((p) => [p.k, p]));
-  const pages = ordered(all.map((p) => p.k), order).filter((k) => k !== LOCKED).map((k) => byKey.get(k)!);
+  const pages = ordered(all.map((p) => p.k), order).filter((k) => k !== "settings").map((k) => byKey.get(k)!);
   const listed = !key || byKey.has(key);
   const gone = !listed && online && startPageGone(key, false, { extensions: extensionsKnown || !slots, board: boardKnown, starred: starredKnown }) === true;
   // an extension's page with the extension it comes from (its NavPage.title is "Page · Extension", as in Sidebar pages)

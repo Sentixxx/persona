@@ -14,7 +14,6 @@ import { takeFocusHandoff, toggleSidebarColumn } from "../lib/layout";
 import { CURRENT_ROW, DOT_CLASS, morePagesMenu, pageLabel, type NavPage, pageIconStyle, useActiveKey, useGo, useNavPages } from "./SidebarParts";
 import { AssistantSwitcher } from "./AssistantSwitcher";
 import { NavPageIcon } from "./extensions/NavPageIcon";
-import { useSidebarPrefs } from "../lib/sidebar-pages";
 import { arrangePageList, railPageRuns } from "./SidebarPageList";
 import { requestDirectWaiting } from "../lib/direct-waiting";
 import { needsYouAutoOpen } from "../lib/needs-you-auto-open";
@@ -74,8 +73,7 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false 
   const { phase, online, total, main, more: allMore, sections } = useNavPages();
   // the open sidebar's order, standing up: the assistant, search, the main chat and a new chat, then the pages in the
   // open sidebar's groups, a line between groups (P-D4); a folded group's pages and More wait behind the rail's More
-  const prefs = useSidebarPrefs();
-  const { runs, tucked: more } = railPageRuns(arrangePageList(sections, sections.find((g) => !g.id)?.pages ?? [], allMore, prefs));
+  const { runs, tucked: more } = railPageRuns(arrangePageList(sections, allMore));
   const hasAssistant = useStore((s) => Boolean(s.assistant));
   const [moreMenu, setMoreMenu] = useState<HTMLElement | null>(null);
   const bindings = useBindings();

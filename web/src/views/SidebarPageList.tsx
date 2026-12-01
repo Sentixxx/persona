@@ -5,7 +5,7 @@
 // every device shows the same.
 import { memo, useRef, useState } from "react";
 import { t } from "../i18n";
-import { clearPageGroup, removePageGroup, setPageGroup, setPageShown, type PageSection, type SidebarPrefs } from "../lib/sidebar-pages";
+import { clearPageGroup, removePageGroup, setPageGroup, setPageShown, type PageSection } from "../lib/sidebar-pages";
 import { useFolded } from "../lib/use-folded";
 import { cx, Menu, type MenuItem } from "../ui/atoms";
 import { contextMenuProps } from "../ui/context-menu";
@@ -17,22 +17,18 @@ import { NavRow } from "./SidebarRows";
 
 const PageGroupNameDialog = lazyDialog(() => import("./PageGroupNameDialog").then((m) => m.PageGroupNameDialog));
 
-/** The pages on top unless moved: the ones checked every day. Any other page goes under More until the user puts it
- *  somewhere (in the list, `shown`, or in a group, `assign`). */
-const TOP_PAGES: ReadonlySet<string> = new Set(["home", "inbox", "todos"]);
-const tucked = (k: string, prefs: SidebarPrefs) => !TOP_PAGES.has(k) && !prefs.shown.includes(k) && prefs.assign?.[k] === undefined;
 export const MORE_GROUP = "more";
 
 export type PageArrangement = { top: NavPage[]; groups: PageSection<NavPage>[]; more: NavPage[]; ids: string[] };
 
-/** The list as drawn: `top` (the Pages group without the menu's pages and the tucked ones), the other groups in their
- *  order (a user's own even while empty, so a page can be moved into it), then More (the tucked pages and what the
- *  arrangement keeps under More). `ids`: every group's id in order, for the group operations. */
-export function arrangePageList(sections: PageSection<NavPage>[], gridPages: NavPage[], gridMore: NavPage[], prefs: SidebarPrefs): PageArrangement {
+/** The list as drawn: `top` (the Pages group from `arrangeSections`), the other groups in their order (a user's own
+ *  even while empty, so a page can be moved into it), then More (every page not in the list, in the user's order).
+ *  `ids`: every group's id in order, for the group operations. */
+export function arrangePageList(sections: PageSection<NavPage>[], more: NavPage[]): PageArrangement {
   return {
-    top: gridPages.filter((p) => !tucked(p.k, prefs)),
+    top: sections.find((g) => !g.id)?.pages ?? [],
     groups: sections.filter((g) => g.id && (g.pages.length > 0 || g.id.startsWith("u:"))),
-    more: [...gridPages.filter((p) => tucked(p.k, prefs)), ...gridMore],
+    more,
     ids: sections.map((g) => g.id),
   };
 }
@@ -81,7 +77,7 @@ export const SidebarPageList = memo(function SidebarPageList({ list, reg, hover,
     return now.more.some((p) => p.k === k) ? MORE_GROUP : now.groups.find((g) => g.pages.some((p) => p.k === k))?.id ?? "";
   };
   const moveTo = (k: string, id: string) => {
-    // out of its group too: Settings is never hidden, so for it leaving the group is what puts it under More
+    // leave any group too, so the page returns to Pages if switched back on later
     if (id === MORE_GROUP) return void (clearPageGroup(k), setPageShown(k, false));
     setPageShown(k, true);
     setPageGroup(k, id);

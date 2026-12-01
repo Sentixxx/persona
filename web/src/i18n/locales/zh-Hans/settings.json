@@ -157,7 +157,6 @@
   "sidebar_pages_footer": "拖动或使用箭头调整顺序；通过页面菜单可将其移至其他分组。关闭的页面将收起至侧边栏底部的「更多」中，仍可一键打开并保留角标提醒。侧边栏最多显示 {cap} 个扩展页面，超出部分会先归入「更多」，需要常驻时可在此开启。",
   "sidebar_pages_reset": "恢复默认",
   "sidebar_pages_drag": "拖动排序",
-  "sidebar_pages_locked": "始终显示在侧边栏",
   "sidebar_pages_in_list": "显示在侧边栏",
   "sidebar_pages_in_more": "位于「更多」中",
   "sidebar_pages_up": "上移「{name}」",

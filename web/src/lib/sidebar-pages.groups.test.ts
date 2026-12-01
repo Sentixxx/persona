@@ -27,34 +27,37 @@ beforeEach(() => localStorage.clear());
 afterEach(() => resetSidebarPrefs());
 
 describe("the default layout", () => {
-  it("is Pages alone, as before, when no extension names a group and the user made none", () => {
+  it("is Pages alone with TOP_PAGES when no extension names a group and the user made none", () => {
     const plain = PAGES.map(({ k }) => ({ k }));
-    expect(drawn(NONE, plain)).toEqual([["", "Pages", ["home", "inbox", "routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]]]);
-    // extension pages past the first three wait under More as before (EXTENSION_CAP)
-    const more = [...plain.slice(0, -1), { k: "p:x/a" }, { k: "p:x/b" }, { k: "settings" }];
-    expect(arrangeSections(more, NONE).more.map((p) => p.k)).toEqual(["p:x/a", "p:x/b"]);
+    expect(drawn(NONE, plain)).toEqual([["", "Pages", ["home", "inbox"]]]);
+    expect(arrangeSections(plain, NONE).more.map((p) => p.k)).toEqual(["routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
+    // grouped extension pages past EXTENSION_CAP wait under More
+    const grouped = [...PAGES.slice(0, -1), { k: "p:x/a", group: WORK }, { k: "p:x/b", group: WORK }, { k: "p:x/c", group: WORK }, { k: "settings" }];
+    expect(arrangeSections(grouped, NONE).sections[1].pages.map((p) => p.k)).toEqual(["p:console/today", "p:console/calendar", "p:x/a"]);
+    expect(arrangeSections(grouped, NONE).more.map((p) => p.k)).toEqual(["routines", "p:notes/notes", "p:x/b", "p:x/c", "settings"]);
   });
 });
 
 describe("an extension's group", () => {
   it("places its pages in a group after Pages, titled as the manifest says", () => {
     expect(drawn(NONE)).toEqual([
-      ["", "Pages", ["home", "inbox", "routines", "p:notes/notes", "settings"]],
+      ["", "Pages", ["home", "inbox"]],
       ["workbench", "工作台", ["p:console/today", "p:console/calendar"]],
     ]);
+    expect(arrangeSections(PAGES, NONE).more.map((p) => p.k)).toEqual(["routines", "p:notes/notes", "settings"]);
   });
 });
 
 describe("the user's arrangement", () => {
-  it("overrides the manifest: a page moved to Pages or to the user's own group stays there", () => {
+  it("overrides the manifest: a page moved to Pages or to the user's own group stays there, Settings included", () => {
     setPageGroup("p:console/today", "");
     const life = addPageGroup(ids(), "生活");
     setPageGroup("routines", life);
-    setPageGroup("settings", life); // Settings stays in Pages
+    setPageGroup("settings", life);
     expect(drawn(getSidebarPrefs())).toEqual([
-      ["", "Pages", ["home", "inbox", "p:console/today", "p:notes/notes", "settings"]],
+      ["", "Pages", ["home", "inbox", "p:console/today"]],
       ["workbench", "工作台", ["p:console/calendar"]],
-      [life, "生活", ["routines"]],
+      [life, "生活", ["routines", "settings"]],
     ]);
   });
 
@@ -85,13 +88,14 @@ describe("the user's arrangement", () => {
     expect(getSidebarPrefs().assign).toEqual({});
   });
 
-  it("removing an extension's group puts its pages in Pages, and Undo brings it back", () => {
+  it("removing an extension's group returns its unplaced pages to More without losing any, and Undo brings it back", () => {
     const before = getSidebarPrefs();
     removePageGroup("workbench");
-    const after = drawn(getSidebarPrefs());
-    expect(after).toEqual([["", "Pages", ["home", "inbox", "routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]]]);
-    // every page is still there
-    expect(after.flatMap((s) => s[2]).sort()).toEqual(PAGES.map((p) => p.k).sort());
+    const after = arrangeSections(PAGES, getSidebarPrefs());
+    expect(drawn(getSidebarPrefs())).toEqual([["", "Pages", ["home", "inbox"]]]);
+    expect(after.more.map((p) => p.k)).toEqual(["routines", "p:console/today", "p:console/calendar", "p:notes/notes", "settings"]);
+    // every page is still reachable (shown + More)
+    expect([...after.sections.flatMap((s) => s.pages), ...after.more].map((p) => p.k).sort()).toEqual(PAGES.map((p) => p.k).sort());
     restoreSidebarPrefs(before);
     expect(drawn(getSidebarPrefs())).toEqual(drawn(NONE));
   });

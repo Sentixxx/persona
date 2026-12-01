@@ -160,7 +160,6 @@
   "sidebar_pages_footer": "Drag, or use the arrows, to reorder; a page's menu moves it to another group. Pages switched off go under More at the bottom of the sidebar, still a click away, with their badges. The sidebar holds up to {cap} extension pages; more go under More until you switch them on here.",
   "sidebar_pages_reset": "Reset",
   "sidebar_pages_drag": "Drag to reorder",
-  "sidebar_pages_locked": "Always in the sidebar",
   "sidebar_pages_in_list": "In the sidebar",
   "sidebar_pages_in_more": "Under More",
   "sidebar_pages_up": "Move {name} up",

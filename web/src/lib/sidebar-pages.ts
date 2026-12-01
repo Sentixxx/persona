@@ -4,22 +4,24 @@
 // browser as its copy (and alone on a hub without it).
 //
 // Groups: the built-in Pages group ("") and the ones extensions' nav_pages name (`group` of the place), and the user's
-// own ("u:<id>"). A page goes in the group the user moved it to, else its extension's, else Pages; Settings stays in
-// Pages. A group the user removes gives its pages back to where they would be without it; nothing is ever lost.
+// own ("u:<id>"). A page goes in the group the user moved it to, else its extension's, else Pages. A group the user
+// removes gives its pages back to where they would be without it; nothing is ever lost.
 //
-// What is not decided by the user: the built-in pages stay in the list; an extension's page does too while fewer
-// than EXTENSION_CAP extension pages are in it, and goes under More after that, so installing a tenth extension
-// does not make the list longer. Settings always stays in the list (it is where all this is changed). More appears
-// only while it holds pages.
+// Single source of truth for visibility across the desktop sidebar, collapsed rail, phone drawer, and Settings ›
+// General › Sidebar pages: everyday built-in pages (`TOP_PAGES`) stay in the list by default; extension pages whose
+// manifest names an active group stay in that group while fewer than EXTENSION_CAP extension pages are in the list;
+// every other page (other built-in pages, Settings, feature-module pages, and ungrouped extension pages) waits under
+// More until switched on or moved into a group. Settings remains reachable from More, the assistant menu, ⌘K, and the
+// mobile tab bar. More appears only while it holds pages.
 import { useSyncExternalStore } from "react";
 
 const KEY = "sidebar.pages";
 
+/** Everyday built-in pages that stay in the sidebar list by default (unless moved to a group or put under More). */
+export const TOP_PAGES: ReadonlySet<string> = new Set(["home", "inbox", "todos"]);
+
 /** How many extension pages the list takes before the next ones wait under More (the user's own choices aside). */
 export const EXTENSION_CAP = 3;
-
-/** The page that is never put away. */
-export const LOCKED = "settings";
 
 /** A group in the user's order: its id ("" Pages, "u:<id>" the user's own, else an extension's) and the title the user
  *  gave it (none: its own). */
@@ -75,19 +77,29 @@ export function ordered(keys: readonly string[], order: readonly string[]): stri
   return out;
 }
 
-/** Whether each page is in the list: the user's choice, else the default (built-in yes; an extension's while the
- *  list has fewer than EXTENSION_CAP of them, counted in the order shown). Settings is always in. */
-export function inList(keys: readonly string[], prefs: SidebarPrefs): Set<string> {
+/** A page entry (or bare key) accepted by `inList`. */
+export type SidebarPageLike = string | { k: string; group?: { id: string; title: string } };
+
+/** Whether each page is in the sidebar list rather than waiting under More: explicit hidden/shown choices win, then a
+ *  page assigned to a valid group stays in the list, then `TOP_PAGES`, then extension pages whose manifest names an
+ *  active group while fewer than `EXTENSION_CAP` extension pages are in the list (counted in the order shown). */
+export function inList(pages: readonly SidebarPageLike[], prefs: SidebarPrefs): Set<string> {
+  const items = pages.map((p) => (typeof p === "string" ? { k: p } : p));
+  const ids = new Set(pageGroups(items, prefs).map((g) => g.id));
   const shown = new Set(prefs.shown);
   const hidden = new Set(prefs.hidden);
-  let extensions = keys.filter((k) => isExtensionPage(k) && shown.has(k) && !hidden.has(k)).length;
+  const placed = (k: string) => {
+    const moved = prefs.assign?.[k];
+    return moved !== undefined && ids.has(moved);
+  };
+  let extensions = items.filter((p) => isExtensionPage(p.k) && !hidden.has(p.k) && (shown.has(p.k) || placed(p.k))).length;
   const out = new Set<string>();
-  for (const k of keys) {
-    if (k === LOCKED) out.add(k);
-    else if (hidden.has(k)) continue;
-    else if (shown.has(k)) out.add(k);
-    else if (!isExtensionPage(k)) out.add(k);
-    else if (extensions < EXTENSION_CAP) {
+  for (const p of items) {
+    const { k } = p;
+    if (hidden.has(k)) continue;
+    if (shown.has(k) || placed(k) || TOP_PAGES.has(k)) {
+      out.add(k);
+    } else if (isExtensionPage(k) && p.group && ids.has(p.group.id) && extensions < EXTENSION_CAP) {
       out.add(k);
       extensions++;
     }
@@ -96,11 +108,10 @@ export function inList(keys: readonly string[], prefs: SidebarPrefs): Set<string
 }
 
 /** The pages split as the sidebar draws them: the list, then what waits under More, both in the user's order. */
-export function arrangePages<T extends { k: string }>(pages: readonly T[], prefs: SidebarPrefs): { shown: T[]; more: T[] } {
+export function arrangePages<T extends { k: string; group?: { id: string; title: string } }>(pages: readonly T[], prefs: SidebarPrefs): { shown: T[]; more: T[] } {
   const byKey = new Map(pages.map((p) => [p.k, p]));
-  const keys = ordered(pages.map((p) => p.k), prefs.order);
-  const listed = inList(keys, prefs);
-  const all = keys.map((k) => byKey.get(k)!);
+  const all = ordered(pages.map((p) => p.k), prefs.order).map((k) => byKey.get(k)!);
+  const listed = inList(all, prefs);
   return { shown: all.filter((p) => listed.has(p.k)), more: all.filter((p) => !listed.has(p.k)) };
 }
 
@@ -127,7 +138,7 @@ export function arrangeSections<T extends { k: string; group?: { id: string; tit
   const ids = new Set(groups.map((g) => g.id));
   const groupOf = (p: T) => {
     const moved = prefs.assign?.[p.k];
-    return p.k === LOCKED ? "" : moved !== undefined && ids.has(moved) ? moved : p.group && ids.has(p.group.id) ? p.group.id : "";
+    return moved !== undefined && ids.has(moved) ? moved : p.group && ids.has(p.group.id) ? p.group.id : "";
   };
   return { sections: groups.map((g) => ({ ...g, pages: shown.filter((p) => groupOf(p) === g.id) })), more };
 }
@@ -177,9 +188,8 @@ function keep(p: SidebarPrefs) {
   listeners.forEach((l) => l());
 }
 
-/** Puts page `k` in the list (`on`) or under More; the choice sticks over the default. Settings cannot be put away. */
+/** Puts page `k` in the list (`on`) or under More; the choice sticks over the default. */
 export function setPageShown(k: string, on: boolean) {
-  if (k === LOCKED) return;
   const p = getSidebarPrefs();
   save({ ...p, shown: on ? [...p.shown.filter((x) => x !== k), k] : p.shown.filter((x) => x !== k), hidden: on ? p.hidden.filter((x) => x !== k) : [...p.hidden.filter((x) => x !== k), k] });
 }
@@ -264,10 +274,10 @@ export function clearPageGroup(k: string) {
   save({ ...p, assign });
 }
 
-/** Moves page `k` into group `id` ("" Pages). */
+/** Moves page `k` into group `id` ("" Pages) and clears any explicit hide so the moved page appears there. */
 export function setPageGroup(k: string, id: string) {
   const p = getSidebarPrefs();
-  save({ ...p, assign: { ...p.assign, [k]: id } });
+  save({ ...p, hidden: p.hidden.filter((x) => x !== k), assign: { ...p.assign, [k]: id } });
 }
 
 if (typeof window !== "undefined") {

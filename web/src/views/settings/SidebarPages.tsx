@@ -1,12 +1,12 @@
 // Settings › General › Sidebar pages (docs/web/web.md "The sidebar's pages"): every page of the sidebar in its order, dragged (or moved with ↑ / ↓)
-// into another, and switched between the list and More. Settings stays in the list; Reset forgets every choice.
+// into another, and switched between the list and More. Reset forgets every choice.
 // Groups (#9071): the pages under each group's heading, in the groups' order; a group the user makes, renames, moves or
 // removes (with Undo), and a page moved to another group with its menu (or dragged onto a page of that group). The
 // extensions' groups come in by themselves; removing one gives its pages back to Pages.
 import { useState } from "react";
 import { t } from "../../i18n";
 import {
-  addPageGroup, arrangeSections, EXTENSION_CAP, getSidebarPrefs, inList, LOCKED, movePageGroup, ordered, pageGroups, removePageGroup, renamePageGroup,
+  addPageGroup, arrangeSections, EXTENSION_CAP, getSidebarPrefs, inList, movePageGroup, ordered, pageGroups, removePageGroup, renamePageGroup,
   resetSidebarPrefs, restoreSidebarPrefs, setPageGroup, setPageOrder, setPageShown, useSidebarPrefs, chosen,
 } from "../../lib/sidebar-pages";
 import { useStartPageSynced } from "../../lib/start-page";
@@ -42,8 +42,8 @@ export function SidebarPagesGroup() {
   const prefs = useSidebarPrefs();
   const synced = useStartPageSynced() !== false;
   const keys = ordered(all.map((p) => p.k), prefs.order);
-  const listed = inList(keys, prefs);
   const byKey = new Map(all.map((p) => [p.k, p]));
+  const listed = inList(keys.map((k) => byKey.get(k)!), prefs);
   const groups = pageGroups(all, prefs);
   const ids = groups.map((g) => g.id);
   // every page in its group, put away or not, in the order of the list
@@ -61,7 +61,7 @@ export function SidebarPagesGroup() {
     setPageOrder(next);
     // dropped on a page of another group: it goes there too
     const to = groupOf.get(target) ?? "";
-    if (dragging !== LOCKED && to !== (groupOf.get(dragging) ?? "")) setPageGroup(dragging, to);
+    if (to !== (groupOf.get(dragging) ?? "")) setPageGroup(dragging, to);
   };
   // ↑ / ↓ swap a page with the one beside it in its group, in the whole list's order
   const move = (k: string, inGroup: string[], by: -1 | 1) => {
@@ -108,7 +108,6 @@ export function SidebarPagesGroup() {
               {inGroup.map((k, i) => {
                 const p = byKey.get(k)!;
                 const on = listed.has(k);
-                const locked = k === LOCKED;
                 // an extension's page: the extension it comes from (its NavPage.title is "Page · Extension"; a built-in page's
                 // title is its badge's explanation, not shown here)
                 const from = k.startsWith("p:") && p.title?.startsWith(`${p.label} · `) ? p.title.slice(p.label.length + 3) : "";
@@ -151,12 +150,12 @@ export function SidebarPagesGroup() {
                     <div className="min-w-32 flex-1">
                       <div className="break-words text-meta text-ink">{p.label}</div>
                       <div className="mt-0.5 break-words text-submeta text-ink-3">
-                        {locked ? t("settings.sidebar_pages_locked") : on ? t("settings.sidebar_pages_in_list") : t("settings.sidebar_pages_in_more")}
+                        {on ? t("settings.sidebar_pages_in_list") : t("settings.sidebar_pages_in_more")}
                         {from && ` · ${from}`}
                       </div>
                     </div>
                     <div className="ml-auto flex items-center gap-2">
-                      {sections.length > 1 && !locked && (
+                      {sections.length > 1 && (
                         <select value={s.id} onChange={(e) => setPageGroup(k, e.target.value)} aria-label={t("settings.sidebar_groups_page_group", { name: p.label })} className={cx(FIELD, "max-w-36")}>
                           {groups.map((g) => (
                             <option key={g.id || "pages"} value={g.id}>{name(g.id)}</option>
@@ -165,7 +164,7 @@ export function SidebarPagesGroup() {
                       )}
                       <IconButton icon="up" label={t("settings.sidebar_pages_up", { name: p.label })} disabled={i === 0} onClick={() => move(k, inGroup, -1)} size={26} iconSize={13} />
                       <IconButton icon="arrowDown" label={t("settings.sidebar_pages_down", { name: p.label })} disabled={i === inGroup.length - 1} onClick={() => move(k, inGroup, 1)} size={26} iconSize={13} />
-                      <Switch on={on} disabled={locked} onChange={(v) => setPageShown(k, v)} label={t("settings.sidebar_pages_show", { name: p.label })} />
+                      <Switch on={on} onChange={(v) => setPageShown(k, v)} label={t("settings.sidebar_pages_show", { name: p.label })} />
                     </div>
                   </li>
                 );

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The sidebar's pages as arranged in Settings › General › Sidebar pages: the order, the list and More, the defaults for new pages.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { arrangePages, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, inList, movePage, ordered, parsePrefs, resetSidebarPrefs, setPageGroup, setPageOrder, setPageShown, showTurnedOnPage, type SidebarPrefs } from "./sidebar-pages";
+import { arrangePages, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, inList, movePage, ordered, parsePrefs, resetSidebarPrefs, setPageGroup, setPageOrder, setPageShown, showTurnedOnPage, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
 
 const NONE: SidebarPrefs = { order: [], shown: [], hidden: [] };
 const pages = (...ks: string[]) => ks.map((k) => ({ k }));
@@ -30,42 +30,65 @@ describe("ordered", () => {
 });
 
 describe("inList", () => {
-  it("keeps Dashboards in the list beside three extension pages: the hub put its key in shown on the first Keep (#15017)", () => {
+  const WORK = { id: "workbench", title: "工作台" };
+  it("keeps Dashboards in the list beside grouped extension pages: the hub put its key in shown on the first Keep (#15017)", () => {
     const ext = ["p:example-today/today", "p:example-quota/quota", "p:example-gateway/usage"];
-    const ks = ["home", "inbox", ...ext, "p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41", "settings"];
-    // nothing chosen by anyone: the fourth and fifth extension pages wait under More, as any extension's would
-    expect(arrangePages(pages(...ks), NONE).more.map((p) => p.k)).toEqual(["p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41"]);
+    const all = [
+      { k: "home" },
+      { k: "inbox" },
+      ...ext.map((k) => ({ k, group: WORK })),
+      { k: "p:-pages/index" },
+      { k: "p:-pages/pg_3f9a1c0d5e7b2a41" },
+      { k: "settings" },
+    ];
+    // nothing chosen by anyone: ungrouped Dashboards pages and Settings wait under More
+    expect(arrangePages(all, NONE).more.map((p) => p.k)).toEqual(["p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41", "settings"]);
     // the navigation record's shown, as the hub writes it on the first Keep and on a pin: those stay in the list, and the
-    // cap counts them first, so the extensions' later pages wait under More instead
+    // cap counts them first, so the extensions' later grouped pages wait under More instead
     const kept = { ...NONE, shown: ["p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41"] };
-    const { shown, more } = arrangePages(pages(...ks), kept);
-    expect(keys(shown)).toEqual(["home", "inbox", ext[0], "p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41", "settings"]);
-    expect(keys(more)).toEqual([ext[1], ext[2]]);
-    // only the index kept: it and two of the three extension pages
-    expect(keys(arrangePages(pages(...ks.filter((k) => !k.includes("pg_"))), { ...NONE, shown: ["p:-pages/index"] }).shown)).toEqual(["home", "inbox", ext[0], ext[1], "p:-pages/index", "settings"]);
+    const { shown, more } = arrangePages(all, kept);
+    expect(keys(shown)).toEqual(["home", "inbox", ext[0], "p:-pages/index", "p:-pages/pg_3f9a1c0d5e7b2a41"]);
+    expect(keys(more)).toEqual([ext[1], ext[2], "settings"]);
+    // only the index kept: it and two of the three grouped extension pages
+    expect(keys(arrangePages(all.filter((p) => !p.k.includes("pg_")), { ...NONE, shown: ["p:-pages/index"] }).shown)).toEqual(["home", "inbox", ext[0], ext[1], "p:-pages/index"]);
   });
-  it("lists the built-in pages and the first extension pages, the rest wait under 更多", () => {
-    const ext = Array.from({ length: EXTENSION_CAP + 2 }, (_, i) => `p:e${i}/page`);
-    const listed = inList(["home", ...ext, "settings"], NONE);
-    expect(listed.has("home") && listed.has("settings")).toBe(true);
-    expect(ext.filter((k) => listed.has(k))).toEqual(ext.slice(0, EXTENSION_CAP));
+  it("lists TOP_PAGES and grouped extension pages up to EXTENSION_CAP; secondary built-ins, Settings, and ungrouped extensions wait under 更多", () => {
+    expect([...TOP_PAGES]).toEqual(["home", "inbox", "todos"]);
+    const grouped = Array.from({ length: EXTENSION_CAP + 2 }, (_, i) => ({ k: `p:e${i}/page`, group: WORK }));
+    const listed = inList([{ k: "home" }, { k: "inbox" }, { k: "todos" }, { k: "routines" }, { k: "kb" }, { k: "machines" }, { k: "p:plain/page" }, ...grouped, { k: "settings" }], NONE);
+    expect(listed.has("home") && listed.has("inbox") && listed.has("todos")).toBe(true);
+    for (const k of ["routines", "kb", "machines", "p:plain/page", "settings"]) expect(listed.has(k), k).toBe(false);
+    expect(grouped.map((p) => p.k).filter((k) => listed.has(k))).toEqual(grouped.slice(0, EXTENSION_CAP).map((p) => p.k));
   });
   it("follows the user's choices over the defaults, and the cap counts the extension pages shown by choice", () => {
-    const ks = ["home", "p:a/x", "p:b/x", "p:c/x", "p:d/x", "settings"];
-    const listed = inList(ks, { order: [], shown: ["p:d/x"], hidden: ["home", "p:a/x"] });
+    const all = [
+      { k: "home" },
+      { k: "p:a/x", group: WORK },
+      { k: "p:b/x", group: WORK },
+      { k: "p:c/x", group: WORK },
+      { k: "p:d/x", group: WORK },
+      { k: "settings" },
+    ];
+    const listed = inList(all, { order: [], shown: ["p:d/x"], hidden: ["home", "p:a/x"] });
     // p:d is shown by choice (1), then p:b and p:c fill the cap of 3 by default
-    expect([...listed]).toEqual(["p:b/x", "p:c/x", "p:d/x", "settings"]);
+    expect([...listed]).toEqual(["p:b/x", "p:c/x", "p:d/x"]);
     expect(listed.has("home")).toBe(false);
     expect(listed.has("p:a/x")).toBe(false);
+    expect(listed.has("settings")).toBe(false);
   });
-  it("never puts 设置 away", () => {
-    expect(inList(["home", "settings"], { order: [], shown: [], hidden: ["settings"] }).has("settings")).toBe(true);
+  it("treats Settings like any other non-top page, respects valid group assignments, and lets hidden override them", () => {
+    expect(inList(["home", "settings"], NONE).has("settings")).toBe(false);
+    expect(inList(["home", "settings"], { order: [], shown: ["settings"], hidden: [] }).has("settings")).toBe(true);
+    expect(inList(["home", "settings"], { order: [], shown: [], hidden: [], assign: { settings: "" } }).has("settings")).toBe(true);
+    expect(inList(["home", "settings"], { order: [], shown: [], hidden: ["settings"], assign: { settings: "" } }).has("settings")).toBe(false);
+    // stale group id falls back to default (More for non-top pages)
+    expect(inList(["home", "kb"], { order: [], shown: [], hidden: [], assign: { kb: "u:gone" } }).has("kb")).toBe(false);
   });
 });
 
 describe("arrangePages", () => {
   it("ignores a legacy hide-More choice, keeping its pages under More and hiding More only when empty", () => {
-    const prefs = parsePrefs(JSON.stringify({ order: [], shown: [], hidden: ["inbox", "health"], more: false }));
+    const prefs = parsePrefs(JSON.stringify({ order: [], shown: ["kb", "settings"], hidden: ["inbox", "health"], more: false }));
     const arranged = arrangePages(pages("home", "inbox", "health", "kb", "settings"), prefs);
     expect(keys(arranged.shown)).toEqual(["home", "kb", "settings"]);
     expect(keys(arranged.more)).toEqual(["inbox", "health"]);
@@ -73,9 +96,9 @@ describe("arrangePages", () => {
   });
 
   it("splits into the list and 更多, both in the user's order", () => {
-    const { shown, more } = arrangePages(pages("home", "inbox", "health", "kb", "settings"), { order: ["kb", "home"], shown: [], hidden: ["health", "inbox"] });
-    expect(keys(shown)).toEqual(["kb", "home", "settings"]);
-    expect(keys(more)).toEqual(["inbox", "health"]);
+    const { shown, more } = arrangePages(pages("home", "inbox", "health", "kb", "settings"), { order: ["kb", "home"], shown: ["kb"], hidden: ["inbox"] });
+    expect(keys(shown)).toEqual(["kb", "home"]);
+    expect(keys(more)).toEqual(["inbox", "health", "settings"]);
   });
 });
 
@@ -97,9 +120,17 @@ describe("the stored choices", () => {
     expect(getSidebarPrefs()).not.toHaveProperty("more");
   });
 
-  it("ignores putting 设置 away", () => {
+  it("shows and hides 设置 like any other page", () => {
+    setPageShown("settings", true);
+    expect(getSidebarPrefs()).toEqual({ order: [], shown: ["settings"], hidden: [] });
     setPageShown("settings", false);
-    expect(getSidebarPrefs()).toEqual(NONE);
+    expect(getSidebarPrefs()).toEqual({ order: [], shown: [], hidden: ["settings"] });
+  });
+  it("clears a prior hide for a page moved into a group while keeping other hides", () => {
+    setPageShown("kb", false);
+    setPageShown("inbox", false);
+    setPageGroup("kb", "u:work");
+    expect(getSidebarPrefs()).toEqual({ order: [], shown: [], hidden: ["inbox"], assign: { kb: "u:work" } });
   });
   it("moves a page one place, and stops at the ends", () => {
     movePage(["home", "inbox", "kb"], "kb", -1);
