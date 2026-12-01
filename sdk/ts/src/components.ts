@@ -108,3 +108,7 @@ export const Graph = native<GraphProps>("graph");
 export type ScenePinProps = Omit<Wire.ScenePin, "action"> & { action?: NativeAction | CallbackAction };
 export type SceneProps = Omit<ComponentProps<"scene">, "pins"> & { pins?: ScenePinProps[] };
 export const Scene = native<SceneProps>("scene");
+/** A map's marker and route (UI version 12) carry an id, so UIProps would take them for actions: their fields are mapped here. */
+export type MapMarkerProps = Omit<Wire.MapMarker, "action"> & { action?: NativeAction | CallbackAction };
+export type MapProps = Omit<ComponentProps<"map">, "markers" | "routes"> & { markers?: MapMarkerProps[]; routes?: Wire.MapRoute[] };
+export const Map = native<MapProps>("map");
