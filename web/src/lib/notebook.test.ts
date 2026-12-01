@@ -93,16 +93,32 @@ describe("parseNotebook", () => {
     expect(() => parseNotebook("{nope")).toThrow("JSON");
     expect(() => parseNotebook("{}")).toThrow("cells");
   });
+
+  it("falls back past blank kernelspec.language and does not report hidden lines at exact MAX_OUTPUT_LINES", () => {
+    const exact = Array.from({ length: 2000 }, (_, i) => `line ${i + 1}\n`).join("");
+    const parsed = parseNotebook(
+      nb(
+        [{ cell_type: "code", source: "x <- 1", outputs: [{ output_type: "stream", name: "stdout", text: exact }] }],
+        { kernelspec: { language: "", display_name: "R" }, language_info: { name: "R" } },
+      ),
+    );
+    expect(parsed.language).toBe("r");
+    expect(parsed.cells[0].outputs).toEqual([{ kind: "stream", name: "stdout", text: exact }]);
+  });
 });
 
 describe("helpers", () => {
   it("strips color codes and caps long output", () => {
     expect(stripAnsi("\u001b[1;32mok\u001b[0m")).toBe("ok");
     expect(capLines("a\nb\nc\nd\n", 2)).toBe("a\nb\n… 另有 2 行未显示");
+    expect(capLines("a\nb\n", 2)).toBe("a\nb\n");
     expect(capLines("a\nb", 5)).toBe("a\nb");
   });
   it("points attachments at a fragment and names the colorer's file", () => {
     expect(withAttachmentRefs("![x](attachment:my%20pic.png)")).toBe("![x](#nb-attachment=my%2520pic.png)");
+    expect(withAttachmentRefs("![x](<attachment:my pic.png>)")).toBe("![x](#nb-attachment=my%20pic.png)");
+    expect(withAttachmentRefs('![x](<attachment:fig (1).png> "Caption")')).toBe('![x](#nb-attachment=fig%20%281%29.png "Caption")');
+    expect(withAttachmentRefs("![x](attachment:fig(1)#2.png)")).toBe("![x](#nb-attachment=fig%281%29%232.png)");
     expect(languageFile("R")).toBe("cell.py"); // callers lower-case first
     expect(languageFile("r")).toBe("cell.r");
   });

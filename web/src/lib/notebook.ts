@@ -43,6 +43,7 @@ export function capLines(s: string, max = MAX_OUTPUT_LINES): string {
     i = s.indexOf("\n", i + 1);
     if (i < 0) return s;
   }
+  if (i + 1 >= s.length) return s;
   const rest = s.slice(i + 1).replace(/\n$/, "").split("\n").length;
   return s.slice(0, i + 1) + t("lib-notebook.lines_hidden", { count: rest });
 }
@@ -115,7 +116,11 @@ export function parseNotebook(text: string): Notebook {
   const meta = (nb.metadata as Json) ?? {};
   const kernelspec = (meta.kernelspec as Json) ?? {};
   const langInfo = (meta.language_info as Json) ?? {};
-  const language = String(kernelspec.language ?? langInfo.name ?? meta.language ?? "python").toLowerCase();
+  const language = (
+    [kernelspec.language, langInfo.name, meta.language]
+      .map((v) => (v == null ? "" : String(v).trim()))
+      .find((v) => v.length > 0) ?? "python"
+  ).toLowerCase();
   const raw: Json[] = Array.isArray(nb.cells)
     ? (nb.cells as Json[])
     : Array.isArray(nb.worksheets) // nbformat 3
@@ -138,10 +143,58 @@ export function parseNotebook(text: string): Notebook {
   return { cells, language, kernel: typeof kernelspec.display_name === "string" ? kernelspec.display_name : undefined, format: `${nb.nbformat ?? "?"}.${nb.nbformat_minor ?? 0}` };
 }
 
+const encodeAttachment = (name: string): string =>
+  encodeURIComponent(name).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"));
+
 /** Markdown with `attachment:name` images pointing at a fragment the viewer swaps for the picture (data: URLs are not
  * allowed through react-markdown's URL filter). */
 export function withAttachmentRefs(source: string): string {
-  return source.replace(/\(attachment:([^)\s]+)/g, (_, name: string) => `(#nb-attachment=${encodeURIComponent(name)}`);
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const open = source.indexOf("(", i);
+    if (open < 0) {
+      out += source.slice(i);
+      break;
+    }
+    let j = open + 1;
+    while (j < source.length && (source[j] === " " || source[j] === "\t")) j++;
+    if (source.startsWith("<attachment:", j)) {
+      const start = j + "<attachment:".length;
+      const close = source.indexOf(">", start);
+      if (close > start && !/[\r\n]/.test(source.slice(start, close))) {
+        out += `${source.slice(i, j)}#nb-attachment=${encodeAttachment(source.slice(start, close))}`;
+        i = close + 1;
+        continue;
+      }
+    } else if (source.startsWith("attachment:", j)) {
+      const start = j + "attachment:".length;
+      let end = start;
+      let depth = 0;
+      let usedParens = false;
+      while (end < source.length) {
+        const ch = source[end];
+        if (/\s/.test(ch)) break;
+        if (ch === "(") {
+          depth++;
+          usedParens = true;
+        } else if (ch === ")") {
+          if (depth === 0) break;
+          depth--;
+        }
+        end++;
+      }
+      const followedByDelim = end < source.length && (source[end] === ")" || /\s/.test(source[end]));
+      if (end > start && depth === 0 && (!usedParens || followedByDelim)) {
+        out += `${source.slice(i, j)}#nb-attachment=${encodeAttachment(source.slice(start, end))}`;
+        i = end;
+        continue;
+      }
+    }
+    out += source.slice(i, open + 1);
+    i = open + 1;
+  }
+  return out;
 }
 
 /** The file name the code colorer goes by for a kernel language. */
