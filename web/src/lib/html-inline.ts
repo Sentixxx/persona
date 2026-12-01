@@ -101,52 +101,62 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
   };
   const asText = async (path: string) => (await fetchOnce(path))?.text() ?? null;
 
+  const rewriteOwnUrls = async (segment: string, baseDir: string): Promise<string> => {
+    const urls = [...new Set([...segment.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)].map((m) => m[2].trim()).filter(isRelativeRef))];
+    if (!urls.length) return segment;
+    const found = new Map<string, string | null>();
+    await Promise.all(urls.map(async (u) => found.set(u, await asData(resolveRelative(baseDir, u)))));
+    return rewriteCssUrls(segment, (u) => {
+      const clean = u.trim();
+      return isRelativeRef(clean) ? (found.get(clean) ?? null) : null;
+    });
+  };
+
   /** A style sheet with its imports pulled in and its url()s inlined, relative to the folder it came from. */
   const sheet = async (css: string, dir: string, depth = 0): Promise<string> => {
     if (depth < 3) {
-      const matches = [...css.matchAll(IMPORT_RULE)];
+      const matches = [...css.matchAll(IMPORT_RULE)].filter((m) => isRelativeRef(m[2] ?? m[3] ?? m[5] ?? ""));
       if (matches.length) {
         let rebuilt = "";
         let cursor = 0;
         for (const m of matches) {
-          const imp = m[2] ?? m[3] ?? m[5] ?? "";
-          if (!isRelativeRef(imp)) continue;
-          rebuilt += css.slice(cursor, m.index!);
+          const imp = (m[2] ?? m[3] ?? m[5] ?? "").trim();
+          rebuilt += await rewriteOwnUrls(css.slice(cursor, m.index!), dir);
           const path = resolveRelative(dir, imp);
           const text = await asText(path);
-          const body = text === null ? "" : wrapImportConditions(await sheet(text, dirOf(path), depth + 1), m[6] ?? "");
-          rebuilt += body;
+          rebuilt += text === null ? "" : wrapImportConditions(await sheet(text, dirOf(path), depth + 1), m[6] ?? "");
           cursor = m.index! + m[0].length;
         }
-        rebuilt += css.slice(cursor);
-        css = rebuilt;
+        rebuilt += await rewriteOwnUrls(css.slice(cursor), dir);
+        return rebuilt;
       }
     }
-    const urls = [...css.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)].map((m) => m[2]).filter(isRelativeRef);
-    const found = new Map<string, string | null>();
-    await Promise.all(urls.map(async (u) => found.set(u, await asData(resolveRelative(dir, u)))));
-    return rewriteCssUrls(css, (u) => (isRelativeRef(u) ? (found.get(u) ?? null) : null));
+    return rewriteOwnUrls(css, dir);
   };
 
   const dir = dirOf(pagePath);
   const jobs: Promise<unknown>[] = [];
-  const attr = (sel: string, name: string) => {
-    for (const el of doc.querySelectorAll(sel)) {
-      const v = el.getAttribute(name);
-      if (!v || !isRelativeRef(v)) continue;
-      jobs.push(asData(resolveRelative(dir, v)).then((d) => d && el.setAttribute(name, d)));
-    }
+  const inlineAttr = (el: Element, name: string) => {
+    const v = el.getAttribute(name);
+    if (!v || !isRelativeRef(v)) return;
+    jobs.push(asData(resolveRelative(dir, v)).then((d) => d && el.setAttribute(name, d)));
   };
+  const attr = (sel: string, name: string) => {
+    for (const el of doc.querySelectorAll(sel)) inlineAttr(el, name);
+  };
+  const relTokens = (el: Element) => (el.getAttribute("rel") ?? "").toLowerCase().trim().split(/\s+/);
   attr("img[src]", "src");
   attr("source[src]", "src");
   attr("video[src]", "src");
   attr("audio[src]", "src");
   attr("video[poster]", "poster");
-  attr("input[type=image][src]", "src");
-  attr("link[rel~=icon][href]", "href");
+  for (const el of doc.querySelectorAll("input[type][src]")) if (el.getAttribute("type")?.toLowerCase() === "image") inlineAttr(el, "src");
   attr("image[href]", "href");
   for (const img of doc.querySelectorAll("img[srcset], source[srcset]")) if (img.getAttribute("srcset")!.split(",").some((c) => isRelativeRef(c.trim().split(/\s+/)[0]))) img.removeAttribute("srcset");
-  for (const link of doc.querySelectorAll("link[rel~=stylesheet][href]")) {
+  for (const link of doc.querySelectorAll("link[rel][href]")) {
+    const rels = relTokens(link);
+    if (rels.includes("icon")) inlineAttr(link, "href");
+    if (!rels.includes("stylesheet")) continue;
     const href = link.getAttribute("href")!;
     if (!isRelativeRef(href)) continue;
     const path = resolveRelative(dir, href);
@@ -162,7 +172,10 @@ export async function inlineSiblings(html: string, pagePath: string, read: ReadF
     );
   }
   for (const style of doc.querySelectorAll("style")) jobs.push(sheet(style.textContent ?? "", dir).then((t) => (style.textContent = escapeStyleText(t))));
-  for (const el of doc.querySelectorAll("[style*='url(']")) jobs.push(sheet(el.getAttribute("style")!, dir).then((t) => el.setAttribute("style", t)));
+  for (const el of doc.querySelectorAll("[style]")) {
+    const s = el.getAttribute("style")!;
+    if (/url\s*\(/i.test(s)) jobs.push(rewriteOwnUrls(s, dir).then((t) => el.setAttribute("style", t)));
+  }
   for (const script of doc.querySelectorAll("script[src]")) {
     const src = script.getAttribute("src")!;
     if (!isRelativeRef(src)) continue;

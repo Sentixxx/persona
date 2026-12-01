@@ -56,4 +56,50 @@ describe("a previewed page's style sheets beside it", () => {
     expect(styles[1]).toContain("@media screen and (prefers-color-scheme: dark) {\n@supports (display: grid) {\nhtml{background:#000}\n}\n}");
     expect(styles[1]).toContain("@layer components {\n.btn{color:red}\n}");
   });
+
+  it("keeps imported CSS url() resolution scoped to each sheet's folder without falling back to the parent folder", async () => {
+    const requested: string[] = [];
+    const entries: Record<string, string> = {
+      "/site/css/theme.css": ".hero{background:url(logo.png)}.icon{background:url(found.png)}",
+      "/site/css/found.png": "sub-png",
+      "/site/logo.png": "wrong-parent-png",
+    };
+    const read: ReadFile = async (path) => {
+      requested.push(path);
+      return path in entries ? (new NodeBlob([entries[path]]) as unknown as Blob) : null;
+    };
+    const res = await inlineSiblings(`<style>@import "css/theme.css";</style>`, "/site/index.html", read);
+    const doc = new DOMParser().parseFromString(res.html, "text/html");
+    const css = doc.querySelector("style")?.textContent ?? "";
+    // /site/css/logo.png is missing; it must stay url(logo.png) and never pull /site/logo.png from the parent folder
+    expect(requested).toEqual(["/site/css/theme.css", "/site/css/logo.png", "/site/css/found.png"]);
+    expect(css).toContain("url(logo.png)");
+    expect(css).toContain('url("data:image/png;base64,');
+    expect(res.loaded).toBe(2);
+    expect(res.missing).toBe(1);
+  });
+
+  it("matches mixed-case link rel, input type, and inline style URL() attributes and trims unquoted url() whitespace", async () => {
+    const read = files({
+      "/site/app.css": ".a{background:url( bg.png )}.b{background:url(bg.png)}",
+      "/site/favicon.ico": "ico",
+      "/site/bg.png": "png",
+      "/site/btn.png": "btn",
+    });
+    const page = `<html><head>
+      <link rel="Stylesheet" href="app.css">
+      <link rel="Shortcut ICON" href="favicon.ico">
+    </head><body>
+      <div style="background-image: URL( bg.png )"></div>
+      <input type="IMAGE" src="btn.png">
+    </body></html>`;
+    const res = await inlineSiblings(page, "/site/index.html", read);
+    const doc = new DOMParser().parseFromString(res.html, "text/html");
+    expect(doc.querySelector("style")?.textContent).toMatch(/\.a\{background:url\("data:image\/png;base64,[^"]+"\)\}\.b\{background:url\("data:image\/png;base64,[^"]+"\)\}/);
+    expect(doc.querySelector('link[rel="Shortcut ICON"]')?.getAttribute("href")).toMatch(/^data:image\/x-icon;base64,/);
+    expect(doc.querySelector("div")?.getAttribute("style")).toMatch(/^background-image: url\("data:image\/png;base64,[^"]+"\)$/);
+    expect(doc.querySelector("input")?.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+    expect(res.loaded).toBe(4);
+    expect(res.missing).toBe(0);
+  });
 });
