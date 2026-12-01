@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -948,14 +949,19 @@ func TestAgyInboxAdversarialLifecycleAndMajorInvariants(t *testing.T) {
 		if err := n.runtimes.bindAttestedAssistantWorker(conn, "agy-stale-owner", deadCmd.Process.Pid, false); err != nil {
 			t.Fatalf("bind stale owner failed: %v", err)
 		}
-		conn.mu.Lock()
-		staleProcID := conn.attestedPIDs["agy-stale-owner"].procID
-		conn.mu.Unlock()
 		_ = deadStdin.Close()
 		_ = deadCmd.Process.Kill()
 		_ = deadCmd.Wait()
 		livePID := spawnTestWorkerChild(t)
-		// Simulate OS PID reuse: stale owner holds livePID with the dead process's ProcIdentity.
+		// Simulate OS PID reuse: the stale owner holds livePID under the identity of the instance that had the pid
+		// before. The reaped worker's identity cannot stand in for it: on Linux an identity is the start time in
+		// 10 ms clock ticks, and two workers started back to back often share one (#19481), while a pid the kernel
+		// really reuses has gone through the whole pid space first. Any other start time than livePID's own will do.
+		staleProcID := osproc.Identify(livePID)
+		if staleProcID.Start == "" {
+			t.Fatal("no identity for the live worker")
+		}
+		staleProcID.Start += "0"
 		conn.mu.Lock()
 		conn.attestedPIDs["agy-stale-owner"] = attestedWorker{pid: livePID, procID: staleProcID}
 		conn.assistantPIDs["agy-stale-owner"] = livePID
