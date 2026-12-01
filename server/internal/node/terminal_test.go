@@ -52,6 +52,7 @@ type termEvent struct {
 	Error     string `json:"error"`
 	Control   bool   `json:"control"`
 	Taken     bool   `json:"taken"`
+	TakenBack bool   `json:"taken_back"`
 }
 
 func TestTerminalWatchStreamsFramesAndStartsOver(t *testing.T) {

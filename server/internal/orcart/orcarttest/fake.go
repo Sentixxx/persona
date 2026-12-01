@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -51,7 +52,24 @@ type Fake struct {
 	customTitles map[string]string
 	// unknown: params each method's schema does not have and refuses (Unknown), as an older, strict Orca's would.
 	unknown map[string][]string
+	// fits are terminal.resizeForClient's fits by handle; sizes the terminals' sizes (fakeSize until one is set,
+	// fitted or given back); modes and phones terminal.getDisplayMode's answers; autoRestore
+	// terminal.getAutoRestoreFit's ms (nil: off).
+	fits        map[string]fakeFit
+	sizes       map[string][2]int
+	modes       map[string]string
+	phones      map[string]bool
+	autoRestore any
 }
+
+// fakeFit is a fit on a terminal: the client that made it and the size the terminal had before the first one.
+type fakeFit struct {
+	client string
+	home   [2]int
+}
+
+// fakeSize is a terminal's size until a test sets another (the size an isolated Orca gives a new terminal).
+var fakeSize = [2]int{120, 40}
 
 // Call is one request the fake got (status.get included).
 type Call struct {
@@ -231,6 +249,19 @@ func (f *Fake) answerLocked(method string, p map[string]any) any {
 		return f.status
 	case "agentSession.agents":
 		return Fail{"method_not_found"} // an Orca before 1.4.277 (Handle answers as a newer one)
+	case "terminal.getAutoRestoreFit":
+		return map[string]any{"ms": f.autoRestore}
+	case "terminal.resizeForClient", "terminal.restoreFit":
+		if f.termLocked(h) == nil {
+			return refusal{code: "runtime_error", message: "no_connected_pty"} // Orca 1.4.284's answer for a handle it has no process for
+		}
+		return f.fitLocked(method, h, p)
+	case "terminal.getDisplayMode":
+		mode := f.modes[h]
+		if mode == "" {
+			mode = "desktop" // a headless Orca's default (a desktop one starts at "auto")
+		}
+		return map[string]any{"mode": mode, "isPhoneFitted": f.phones[h]}
 	case "repo.add":
 		path, _ := p["path"].(string)
 		return map[string]any{"repo": map[string]any{"path": path, "ok": true}}
@@ -419,6 +450,111 @@ func (f *Fake) answerLocked(method string, p map[string]any) any {
 	return Fail{"method_not_found"}
 }
 
+// fitLocked is terminal.resizeForClient and terminal.restoreFit on a terminal Orca has, as Orca 1.4.284 does them
+// (checked live): a fit keeps the size from before the first one and is owned by the client that made the last; a
+// restore by another client is refused, and one with no fit on the terminal (taken back, never made) too; the
+// computer's restore takes any fit back and sets the display mode to "desktop".
+func (f *Fake) fitLocked(method, h string, p map[string]any) any {
+	if f.fits == nil {
+		f.fits, f.sizes, f.modes = map[string]fakeFit{}, map[string][2]int{}, map[string]string{}
+	}
+	size := f.sizeLocked(h)
+	fit, fitted := f.fits[h]
+	client, _ := p["clientId"].(string)
+	switch {
+	case method == "terminal.restoreFit":
+		if !fitted {
+			return map[string]any{"restored": false}
+		}
+		f.sizes[h], f.modes[h] = fit.home, "desktop"
+		delete(f.fits, h)
+		return map[string]any{"restored": true}
+	case p["mode"] == "restore":
+		if !fitted {
+			return refusal{code: "runtime_error", message: "no_active_override"}
+		}
+		if fit.client != client {
+			return refusal{code: "runtime_error", message: "not_override_owner"}
+		}
+		f.sizes[h] = fit.home
+		delete(f.fits, h)
+		return map[string]any{"terminal": map[string]any{"handle": h, "cols": fit.home[0], "rows": fit.home[1],
+			"previousCols": nil, "previousRows": nil, "mode": "desktop-fit"}}
+	}
+	cols, _ := p["cols"].(float64)
+	rows, _ := p["rows"].(float64)
+	to := [2]int{min(max(int(math.Round(cols)), 20), 1024), min(max(int(math.Round(rows)), 8), 500)}
+	if !fitted {
+		fit.home = size
+	}
+	fit.client = client
+	f.fits[h], f.sizes[h] = fit, to
+	return map[string]any{"terminal": map[string]any{"handle": h, "cols": to[0], "rows": to[1], "previousCols": size[0],
+		"previousRows": size[1], "mode": "mobile-fit"}}
+}
+
+func (f *Fake) sizeLocked(h string) [2]int {
+	if s, ok := f.sizes[h]; ok {
+		return s
+	}
+	return fakeSize
+}
+
+// Size is a terminal's size now: as set (SetSize), fitted, given back or taken back; fakeSize until then.
+func (f *Fake) Size(handle string) (cols, rows int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sizeLocked(handle)
+	return s[0], s[1]
+}
+
+// SetSize gives a terminal a size, as Orca's window laying it out (or another client fitting it) does; a fit on it
+// stays (Orca keeps the override until a restore).
+func (f *Fake) SetSize(handle string, cols, rows int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sizes == nil {
+		f.sizes = map[string][2]int{}
+	}
+	f.sizes[handle] = [2]int{cols, rows}
+}
+
+// FitOwner is the client whose fit is on the terminal, "" when none is.
+func (f *Fake) FitOwner(handle string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fits[handle].client
+}
+
+// Reclaim is someone at the computer taking a fitted terminal back (Orca's restore in its window, terminal.restoreFit):
+// the size from before the fit, the display mode "desktop", no fit.
+func (f *Fake) Reclaim(handle string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fitLocked("terminal.restoreFit", handle, nil)
+}
+
+// SetDisplayMode sets terminal.getDisplayMode's answer for a handle: its mode ("" for the headless default, "desktop")
+// and whether Orca's own phone app has it fitted.
+func (f *Fake) SetDisplayMode(handle, mode string, phoneFitted bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.modes == nil {
+		f.modes = map[string]string{}
+	}
+	if f.phones == nil {
+		f.phones = map[string]bool{}
+	}
+	f.modes[handle], f.phones[handle] = mode, phoneFitted
+}
+
+// SetAutoRestoreFit sets terminal.getAutoRestoreFit's answer: ms, or nil when it is off (the default).
+func (f *Fake) SetAutoRestoreFit(ms any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.autoRestore = ms
+}
+
 // retabLocked rewrites each worktree layout's tabs through fn, as fresh maps: terminal.list answers hold the old ones,
 // encoded after the lock is let go.
 func (f *Fake) retabLocked(fn func(tabs []any) []any) {
@@ -561,8 +697,29 @@ func validate(method string, p map[string]any) string {
 			}
 		}
 		return first(handle(), literalTrue("screen"))
-	case "terminal.agentStatus", "terminal.close", "terminal.closeTab":
+	case "terminal.agentStatus", "terminal.close", "terminal.closeTab", "terminal.getDisplayMode", "terminal.restoreFit":
 		return handle()
+	case "terminal.resizeForClient": // Orca 1.4.284: a union on mode, {terminal, mode, cols, rows, clientId} or {terminal, mode, clientId}
+		if r := str("terminal", true); r != "" {
+			return "Missing terminal handle"
+		}
+		if r := str("clientId", true); r != "" {
+			return "Missing client ID"
+		}
+		switch p["mode"] {
+		case "mobile-fit":
+			for _, k := range []string{"cols", "rows"} {
+				if v, ok := p[k].(float64); !ok || !(v > 0) || math.IsInf(v, 0) {
+					return k + " must be a finite positive number"
+				}
+			}
+		case "restore":
+		default:
+			return "mode must be mobile-fit or restore"
+		}
+		return ""
+	case "terminal.getAutoRestoreFit":
+		return ""
 	case "terminal.split":
 		if v, ok := p["direction"]; ok && v != "vertical" && v != "horizontal" {
 			// Orca turns any other value into its default (horizontal): a wrong word would split the wrong way.

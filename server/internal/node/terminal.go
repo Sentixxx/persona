@@ -252,6 +252,8 @@ type termStream struct {
 	handover bool
 	// leaving: letting go has begun; frames after it (the resize back) are not the phone's to see.
 	leaving bool
+	// fit: the terminal is driven by fitting it to the app's size, not streamed (terminal_fit.go); set once, at start.
+	fit *termFit
 }
 
 type termSize struct{ cols, rows int }
@@ -320,31 +322,44 @@ func (n *Node) canObserve() bool {
 var errNoTermStream = errors.New("unsupported: this herdr cannot stream a terminal (needs herdr terminal session observe)")
 
 // termControl is what the phone asks for to drive the terminal: its grid, and whether to take the attach slot from
-// whoever holds it.
+// whoever holds it. Fit: the app can drive a terminal the node cannot stream by reading its screen at that grid
+// (terminal_fit.go).
 type termControl struct {
 	Cols     int  `json:"cols"`
 	Rows     int  `json:"rows"`
 	Takeover bool `json:"takeover"`
+	Fit      bool `json:"fit"`
 }
 
 // terminalWatch starts streaming a session's terminal, or starts it over when it already streams (the hub asks again
 // after it lost what it kept, and needs a whole frame). With ctl the phone takes the terminal at its size
 // (terminal session control) instead of watching it at the pane's; an attach slot held by another client is
 // attach_busy, unless ctl.Takeover. Returns the size streamed and whether it is controlled (an old node leaves that
-// out: the hub then knows the phone only watches).
+// out: the hub then knows the phone only watches). A terminal no host can stream is fitted to the app's size instead
+// when the app can drive it so (ctl.Fit) and its host can (host.Fitter), answering fitted; otherwise it stays
+// unsupported, and whatever this session's terminal had at an app's size goes back.
 func (n *Node) terminalWatch(ctx context.Context, id string, ctl *termControl) (map[string]any, error) {
 	if n.isAssistantSession(id) {
 		return nil, fmt.Errorf("session %s has no terminal", id)
 	}
-	if !n.canObserve() {
+	fit := ctl != nil && ctl.Fit && ctl.Cols > 0 && ctl.Rows > 0
+	if !n.canObserve() && !(fit && n.canFit()) {
+		n.endFit(id)
 		return nil, errNoTermStream
 	}
 	pane, err := n.terminalPane(ctx, id)
 	if err != nil {
+		n.endFit(id)
 		return nil, err
 	}
 	st, ref, err := paneCap[host.Streamer](n, pane)
 	if err != nil || !st.CanObserve() {
+		if fit {
+			if f, fref, err := paneCap[host.Fitter](n, pane); err == nil && f.CanFit() {
+				return n.terminalFit(ctx, id, f, fref, *ctl)
+			}
+		}
+		n.endFit(id)
 		return nil, errNoTermStream
 	}
 	if ctl != nil && ctl.Cols > 0 && ctl.Rows > 0 {
@@ -384,6 +399,17 @@ func (n *Node) setTermStream(id string, s *termStream) {
 }
 
 func (n *Node) terminalUnwatch(id string) { n.setTermStream(id, nil) }
+
+// endFit lets go of the session's terminal when it is driven by a fit (the hub asks to watch it without driving it,
+// which only reads its screen): its size goes back (terminal_fit.go).
+func (n *Node) endFit(id string) {
+	n.mu.Lock()
+	s := n.terms[id]
+	n.mu.Unlock()
+	if s != nil && s.fit != nil {
+		n.setTermStream(id, nil)
+	}
+}
 
 func (n *Node) termStreamOf(id string) *termStream {
 	n.mu.Lock()

@@ -2620,6 +2620,7 @@ Terminal:
 - Select text: top Copy button, full-page monospace unwrapped text, both-axis scroll, Copy all. No iOS grid selection.
 - Display panel top-right: font 7–20, step 0.5, default 15 dp, not system-scaled to keep columns stable, stored locally; control font changes resize grid. Wrap toggle moved here from top bar.
 - Controlling/read-only explanation below title (Taking over…, Computer 172×45, Reads screen once per second), not a card above terminal; card appearance/disappearance changed height and caused two extra pane relayouts.
+- A terminal no host streams (Orca's, #19324): taking control asks with `fit` (feature `terminal_fit`); the hub answers `fitted` and the page reads the screen at the phone's size (`TerminalControl.Fitted`: "Controlling", "Phone 44×30" below the title), typing through `/keys` as when reading the screen. One fit per drive: a later grid (keyboard, rotation) is not sent. "Controlling" → read-only, leaving the page or the app stopping gives the computer's size back; taken back at the computer, the page says so and only watches until the user takes it again (`docs/integrations/terminal.md`, "32. Orca terminals at the phone's size").
 
 Links:
 
@@ -2630,7 +2631,7 @@ Links:
 - Chat `persona://session|tab|assistant|inbox` navigates locally (`LocalChatAppLinks` to shell); not `persona://pair` / `persona://open`. `mailto:` / `tel:` / other App links confirm before system handoff, `intent:` sanitized per legacy rules; unsafe schemes refused.
 - `<persona-context>` exactly matches iOS (body unescaped, only strips closing tag, one newline between contexts). Context-only body "参考上面的内容。" ("Refer to the content above."); AI edit without instruction "按上面选中的内容修改。" ("Edit according to the selected content above."); handoff without instruction "看看上面这段。" ("Look at the passage above.").
 
-Tests: `BoxDrawingTest`, `ScrollbackGridTest` in `core:terminal` (iOS recorded `apple/PersonaTests/Fixtures/terminal-control-scroll.jsonl`); `TerminalPortTest`, `TerminalCriticalPathTest` in `feature:terminal`; `HubTerminalTransportTest` in `core:hub`; `ChatLinksTest` in `feature:chat`. Mock:
+Tests: `BoxDrawingTest`, `ScrollbackGridTest` in `core:terminal` (iOS recorded `apple/PersonaTests/Fixtures/terminal-control-scroll.jsonl`); `TerminalPortTest`, `TerminalCriticalPathTest`, `TerminalFitTest` and `TerminalFitShotsTest` in `feature:terminal`; `HubTerminalTransportTest` in `core:hub`; `ChatLinksTest` in `feature:chat`. Mock:
 
 ```sh
 # Control, scrollback (one line every 0.7 seconds), keyboard; read-only /keys logged at GET /mock/keys

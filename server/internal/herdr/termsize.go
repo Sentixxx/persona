@@ -5,6 +5,10 @@ import (
 	"fmt"
 )
 
+// TTYSize is the window size of the terminal process pid runs on, read as TermSize reads a pane's (another host whose
+// terminals' processes the node knows reads their size the same way: Orca's, #19324). Not on Windows.
+func TTYSize(ctx context.Context, pid int) (cols, rows int, err error) { return ttySize(ctx, pid) }
+
 // TermSize is the size a pane's programs see now: the window size of its terminal, read from the tty of the pane's
 // process. PaneSize (its rect in pane.layout) is that only while a herdr client is attached: with none, the layout
 // holds herdr's own default (120 × 40) while each pane keeps the size the last client gave it — which is the size to

@@ -12,7 +12,8 @@ package node
 // for a start, a program started in it, text typed and keys pressed, the terminal closed; a pane split and the new one
 // closed, a tab renamed, a tab closed whole, the worktree renamed; a worktree made and removed; a folder project's
 // made with Git and removed (#13363); an agy in a terminal
-// found with its conversation and a message for that conversation sent to it (when agy is installed). Nothing reaches
+// found with its conversation and a message for that conversation sent to it (when agy is installed); a terminal fitted
+// to a phone's size and given back, and taken back at the computer (#19324). Nothing reaches
 // the user's Orca or agy: the client is pinned to the temporary runtime's metadata, nothing is written unless that
 // metadata, the runtime that answers and the process it names are the temporary ones, the process scan keeps only
 // processes with the temporary HOME (agy's data directory is under it), and at the end only processes with that HOME
@@ -37,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -466,6 +468,90 @@ func TestOrcaIsolatedWorktreeCreateRemove(t *testing.T) {
 	}
 	if out := o.git(t, o.repo, "branch", "--list", "iso-wt"); !strings.Contains(out, "iso-wt") {
 		t.Fatalf("the branch was not kept: %q", out)
+	}
+}
+
+// A terminal fitted to a phone's grid and given back (#19324): the window size of the shell's terminal follows, the
+// fit is on disk while it lasts, and someone at the computer taking it back (terminal.restoreFit) is noticed and kept.
+func TestOrcaIsolatedFitAndGiveBack(t *testing.T) {
+	o := startOrcaIso(t)
+	ctx := isoCtx(t)
+	shell, err := o.h.OpenShell(ctx, o.space, o.repo, "iso-fit")
+	if err != nil {
+		t.Fatalf("open a shell: %v", err)
+	}
+	o.inFront(t, shell.Pane, "cat", false)
+	if !o.h.CanFit() {
+		t.Fatal("this Orca does not offer terminal.resizeForClient")
+	}
+	p, ok, err := o.h.inspect(ctx, shell.Pane.ID)
+	if err != nil || !ok || p.ShellPID() <= 0 || !o.ours(p.ShellPID()) {
+		t.Fatalf("the shell's process: %+v %v %v", p, ok, err)
+	}
+	size := func() string {
+		c, r, err := herdr.TTYSize(isoCtx(t), p.ShellPID())
+		if err != nil {
+			return err.Error()
+		}
+		return strconv.Itoa(c) + "x" + strconv.Itoa(r)
+	}
+	home := size()
+	if strings.Contains(home, " ") {
+		t.Fatalf("the terminal's size: %s", home)
+	}
+
+	// Through the node: a drive fits it and keeps the record; letting go gives the size back and drops the record.
+	n := &Node{home: o.home, dir: filepath.Join(o.root, "node"), agents: map[string]host.Agent{}, state: newState()}
+	n.hosts = host.NewRegistry(o.h)
+	id := "pane:" + shell.Pane.String()
+	res, err := n.terminalFit(ctx, id, o.h, shell.Pane, termControl{Cols: 60, Rows: 20, Fit: true})
+	if err != nil {
+		t.Fatalf("fit: %v", err)
+	}
+	if res["fitted"] != true || res["cols"] != 60 || res["rows"] != 20 {
+		t.Fatalf("fit = %v", res)
+	}
+	waitWithin(t, 10*time.Second, "the terminal at 60x20", func() bool { return size() == "60x20" })
+	if _, err := os.Stat(filepath.Join(n.dir, fitsFile)); err != nil {
+		t.Fatalf("no record of the fit: %v", err)
+	}
+	n.terminalUnwatch(id)
+	waitWithin(t, 10*time.Second, "the computer's size back ("+home+")", func() bool { return size() == home })
+	waitWithin(t, 10*time.Second, "the record dropped", func() bool {
+		_, err := os.Stat(filepath.Join(n.dir, fitsFile))
+		return errors.Is(err, os.ErrNotExist)
+	})
+
+	// Taken back at the computer: noticed, and nothing of Persona's is left to give back.
+	cols, rows, hold, err := o.h.Fit(ctx, shell.Pane, 50, 18, false, func(string) error { return nil })
+	if err != nil || cols != 50 || rows != 18 {
+		t.Fatalf("fit = %dx%d, %v", cols, rows, err)
+	}
+	waitWithin(t, 10*time.Second, "the terminal at 50x18", func() bool { return size() == "50x18" })
+	if err := o.h.FitHeld(ctx, hold); err != nil {
+		t.Fatalf("held = %v", err)
+	}
+	term, err := o.h.terminal(ctx, shell.Pane.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.c.Call(ctx, orcart.CallTimeout, "terminal.restoreFit", map[string]any{"terminal": term.Handle}, nil); err != nil {
+		t.Fatalf("terminal.restoreFit: %v", err)
+	}
+	waitWithin(t, 10*time.Second, "the computer's size back ("+home+")", func() bool { return size() == home })
+	if err := o.h.FitHeld(ctx, hold); !errors.Is(err, host.ErrTakenBack) {
+		t.Fatalf("held after the computer took it back = %v", err)
+	}
+	if err := o.h.Unfit(ctx, hold); err != nil {
+		t.Fatalf("give back what was taken back = %v", err)
+	}
+	if got := size(); got != home {
+		t.Fatalf("the terminal is %s, want the computer's %s", got, home)
+	}
+	if ms, on, err := o.c.AutoRestoreFit(ctx); err != nil {
+		t.Fatalf("terminal.getAutoRestoreFit: %v", err)
+	} else {
+		t.Logf("Orca's own auto-restore: %d ms, on %v (read only)", ms, on)
 	}
 }
 

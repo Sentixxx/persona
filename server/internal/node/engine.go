@@ -82,6 +82,7 @@ func (n *Node) startWhenConfigured(ctx context.Context) {
 	go n.herdrAtStart(ctx)
 	go n.pollAgents(ctx)
 	go n.watchCodexCards(ctx)
+	go n.sweepFits(ctx) // a terminal an earlier run left at a phone's size gets its size back (terminal_fit.go)
 	n.watchEngine(ctx)
 }
 
@@ -299,7 +300,7 @@ func (n *Node) endTermStreams(why string) {
 	n.mu.Unlock()
 	for id, s := range terms {
 		s.mu.Lock()
-		control := s.ctl != nil
+		control := s.ctl != nil || s.fit != nil // a fit gives its size back as its drive ends (terminal_fit.go)
 		s.mu.Unlock()
 		s.cancel()
 		if n.peer != nil {

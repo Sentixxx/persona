@@ -85,7 +85,8 @@ requests to each (#19325).
 - **b. Colored screen reads: still blocked; the phone's size is feasible.** `terminal.read` takes and answers the same
   fields as on 1.4.277 (an unknown `format` is ignored; no colours, cells or cursor). Sizing is reachable on the local
   socket, 1.4.277 included: `terminal.resizeForClient {terminal, mode: "mobile-fit", cols, rows, clientId}` refits the
-  terminal to a phone and `{mode: "restore", clientId}` gives the computer's size back (#19324).
+  terminal to a phone and `{mode: "restore", clientId}` gives the computer's size back. Built in #19324
+  (`docs/integrations/terminal.md`, "32. Orca terminals at the phone's size").
 - **c. Restoring a Persona-started terminal Agent after an Orca restart: still blocked.** `terminal.create`'s schema and
   handler are 1.4.277's. A create with `launchAgent`, `launchToken`, `launchConfig` and `ORCA_AGENT_LAUNCH_TOKEN` in `env` is
   echoed back, and its launch command is written nowhere in the profile (measured on both versions), so Orca's restore still

@@ -1242,3 +1242,84 @@ under 1 % of one core more (Orca and the node together). Each read is also one r
   the alternate screen as before; `refresh_ms` for Orca and not herdr; where the screen begins in the output). The fake
   runtime (`orcarttest`) answers tail and cursor reads as Orca 1.4.277 does, its 32 KiB cut included.
 - `orcart`: `TestReadTailAndLog`. Web: `lib/terminal.test.ts` ("history anchor", "poll pace").
+
+## 32. Orca terminals at the phone's size (#19324)
+
+On herdr, taking control of a terminal from the phone gives its programs the phone's grid (section 11). Orca streams
+nothing over its local socket (section 31), so an Orca terminal was only read at the computer's size: a 120-column
+screen arrived shrunk or wrapped. Orca's local socket does have the sizing its own phone app uses, as plain requests
+(checked on isolated Orca 1.4.277 and 1.4.284 runtimes):
+
+| Request | What it does |
+| --- | --- |
+| `terminal.resizeForClient {terminal, mode: "mobile-fit", cols, rows, clientId}` | The terminal takes `cols × rows` (Orca keeps 20–1024 × 8–500) for that client; Orca's window shows it as phone-fitted. The answer has the size given and `previousCols` / `previousRows` (the computer's size for a first fit, the last fit's for a fit over a fit). |
+| `terminal.resizeForClient {terminal, mode: "restore", clientId}` | The size from before the first fit comes back. Refused with `no_active_override` when no fit is on the terminal (it was taken back, never made), `not_override_owner` when another client's is, `no_connected_pty` when the terminal has no process. |
+| `terminal.restoreFit {terminal}` | What the person at the computer does (Orca's restore): any fit goes, the computer's size comes back. A later `restore` answers `no_active_override`. |
+| `terminal.getDisplayMode {terminal}` | `{mode, isPhoneFitted}`: a desktop Orca's `auto` turns `desktop` after its restore (a headless Orca is `desktop` throughout); `isPhoneFitted` is Orca's own phone app (its streaming viewers), never a socket client's fit. |
+| `terminal.getAutoRestoreFit {}` | Orca's own setting for giving a fit back after its phone app leaves (`ms`, or `null`: off). Persona only reads it: it applies to Orca's phone app and paired devices, never to a fit made over the socket (checked on 1.4.284 with it at 5 s: a socket fit stayed). |
+
+### What has control
+
+The same action as on herdr: an app that drives the terminal (`terminal_subscribe` with `control`) and says it can
+drive one by reading its screen (`fit: true`, feature `terminal_fit`). Android says so; the web and iOS do not yet (the
+web's terminal panel types into a stream only, and iOS follows in #17056), so they keep the plain view at the computer's
+size. Watching without control keeps the computer's size.
+
+### Route
+
+```
+App ──terminal_subscribe {control:{cols,rows}, fit:true}──▶ hub ──terminal.watch {control:{cols,rows,fit:true}}──▶ node ──resizeForClient mobile-fit──▶ Orca
+App ◀──terminal_control {state:"fitted", cols, rows}────── hub ◀──{cols, rows, control:true, fitted:true}──────── node
+other apps ◀──terminal {unsupported:true}: read the screen
+```
+
+- No frames come. The driving app reads the screen (`GET …/screen`, at Orca's quick pace while it changes, section
+  31) at its own size, and types through `POST …/keys` as before: the typing gate stays Orca's (`docs/integrations/orca.md`,
+  Mapping, "Type without Enter"), so a plain shell still takes no typed text from the phone.
+- One fit per terminal per drive. A later size from the app (the keyboard, a rotation) is not fitted: a terminal the
+  person at the computer took back is never fitted against them by a resize. Another device taking control is a drive
+  of its own (fitted to it, with no size given back in between, as herdr's handover).
+- An app that can drive only a stream (the web's panel, which asks for control by default) asking for a terminal fitted
+  to a phone cannot drive it: it reads the screen at the phone's size, and the phone keeps it.
+- Orca's own phone app having the terminal (`isPhoneFitted`) is `attach_busy`: the app asks before it takes it over
+  (`takeover`), as for a herdr terminal another client holds.
+- The fit is made under Persona's client id (`persona`), the same on every run, so the node that restarts can give back
+  what an earlier run fitted.
+
+### Release
+
+The node gives the size back (`restore`) on every way the drive ends: the app lets go or leaves the page, goes to the
+background or is killed (`terminal_unsubscribe`, the connection closing, the hub's ping), a watch without control
+replaces it, the hub's connection to the node ends (a hub or node restart), the lease runs out (no `terminal.keepalive`
+for 75 s), the engine set changes, the terminal closes. `restore` answering that nothing of Persona's is on the
+terminal counts as given back.
+
+- **Taken back at the computer** (Orca's restore, its window laying the terminal out again): every 2 s the drive checks
+  the window size of the terminal's tty (the shell's, from `terminal.inspectProcess`), and on a desktop Orca its display
+  mode turning `desktop`. The drive then ends as `taken` (`terminal.end` `taken_back`: "Someone at the computer took
+  this terminal back" in the app; Orca's phone app fitting it ends it as taken by another program) and is not fitted
+  again until someone takes control again.
+- **Never left at the phone's size**: before the fit, the node writes it to `terminal-fits.json` in its directory
+  (there only while a fit is), and drops it once given back. A node killed before it gave one back finds it when it
+  starts again and gives it back first, through Orca even when the machine's engine set no longer holds it; a record
+  Orca cannot be asked about yet (not running) is tried again every minute and dropped after a day. A record that cannot
+  be written means no fit is made.
+- One limit: Orca keeps fits in memory. An Orca restarted while a terminal is fitted has no fit to give back
+  (`no_active_override`), and its terminal daemon may keep the phone's size until Orca's window lays the terminal out
+  again.
+- An Orca without `terminal.resizeForClient` (`method_not_found`) keeps the plain view, and the host stops offering it
+  for that runtime.
+
+### Tests
+
+- Node (`terminal_fit_test.go`, the fake runtime checking every request against Orca's schema): the fit and its record,
+  unwatch, a watch without control, the connection ending, the lease, keepalives holding it, taken back by size and by
+  display mode, the terminal closing, an engine switch, an Orca without the method, an app that does not say `fit`,
+  Orca's phone app (busy, takeover), the handover, a record an earlier run left (also without Orca in the engine set),
+  Orca down during the sweep, no record no fit.
+- Hub (`terminal_fit_test.go`): fitted for the driver and plain for the others, keepalive kept, the driver leaving, the
+  last app leaving, no fit without `fit`, an app that cannot drive it kept off it, taken back, the next device, busy and
+  takeover.
+- `orcart`: `TestFitAndUnfit`, `TestAutoRestoreFitIsRead`, `TestFitOnAnOlderOrca`. `orcaiso`:
+  `TestOrcaIsolatedFitAndGiveBack` (the tty's size follows the fit and comes back; Orca's restore noticed).
+- Android: `TerminalFitTest`, `TerminalFitShotsTest`, `HubTerminalTransportTest`, `RealtimeContractTest`.

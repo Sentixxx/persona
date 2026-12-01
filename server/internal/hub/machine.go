@@ -878,12 +878,13 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			Error     string `json:"error"`
 			Control   bool   `json:"control"`
 			Taken     bool   `json:"taken"`
+			TakenBack bool   `json:"taken_back"` // someone at the computer took a fitted terminal back
 		}
 		if json.Unmarshal(params, &p) != nil {
 			return
 		}
 		if p.Control {
-			m.hub.terminalControlEnded(m.cfg.ID, p.SessionID, p.Error, p.Taken)
+			m.hub.terminalControlEndedBy(m.cfg.ID, p.SessionID, p.Error, p.Taken, p.TakenBack)
 		} else {
 			m.hub.terminalEnded(m.cfg.ID, p.SessionID, p.Error, nil)
 		}
