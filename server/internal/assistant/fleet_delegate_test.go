@@ -279,6 +279,32 @@ func TestDelegateOnlyQuestions(t *testing.T) {
 	}
 }
 
+// An Orca item question stays with the owner. The assistant is not asked, and interaction_answer cannot
+// resolve it: the local runtime refuses the owner comment, so a delivered answer would not land.
+func TestOrcaOwnerItemStaysWithTheOwner(t *testing.T) {
+	df := newDelegateFleet(t, func(DelegateParams) (DelegateResult, error) {
+		return DelegateResult{Answer: true, Answers: map[string]string{"用哪个分支？": "main"}}, nil
+	})
+	ix := delegateQuestion("orcaitem_abc")
+	if routable(ix) {
+		t.Fatal("an Orca owner item is routable")
+	}
+	answered := df.ask(ix)
+	waitDelegate(t, "pushed to the owner", func() bool { return df.pushedFor(ix.ID) != nil })
+	if df.delegateCalls() != 0 {
+		t.Fatalf("delegated %d times", df.delegateCalls())
+	}
+	ok, err := df.s.answerQuestion("mac", "s1", ix.ID, map[string]string{"用哪个分支？": "main"}, "because")
+	if ok || err == nil || !strings.Contains(err.Error(), "only the owner can answer") {
+		t.Fatalf("answerQuestion = %v, %v", ok, err)
+	}
+	select {
+	case res := <-answered:
+		t.Fatalf("resolved %+v", res)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // "Change answer": the user's answer to a question the assistant answered goes to the agent as a message (with what the
 // assistant had said), once; one the user answered themselves is refused.
 func TestReanswer(t *testing.T) {

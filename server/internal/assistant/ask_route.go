@@ -254,7 +254,7 @@ func terminalQuestionText(ix proto.Interaction) string {
 // routable: ix is a card a supervisor can decide on or pass up. Unparsed
 // terminal screens, forms, secrets and the assistant's own questions stay with the user.
 func routable(ix proto.Interaction) bool {
-	if len(ix.Fields) > 0 {
+	if orcaOwnerItemCard(ix) || len(ix.Fields) > 0 {
 		return false
 	}
 	switch ix.Kind {

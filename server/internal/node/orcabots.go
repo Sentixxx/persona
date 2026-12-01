@@ -20,7 +20,9 @@ import (
 //   - an item's open question becomes one question card on the session of the chat it was raised in (the bot's open
 //     Home Chat when that chat is not listed or listed closed), deduplicated by the item and the question, taken down
 //     when the item no longer waits on that question, and answered back to Orca as the owner
-//     (bots.items.owner.comment); an answer Orca did not take goes on the phone again, as the prompts' do (ask);
+//     (bots.items.owner.comment). A transient refusal is offered again, as the prompts' are (ask). The owner-only
+//     refusal ("Only your owner changes items this way, in Orca.") is not: the local socket is a local CLI, and
+//     Orca does not take an owner comment from it;
 //   - the sessions a bot runs on its own in its home folder (Look around, Tidy-up, and its earlier Home Chats) fold under
 //     its open Home Chat as side sessions (parent_agent_id, linkOrcaBotRuns). The bot's other open chats stay rows of
 //     their own.
@@ -249,8 +251,8 @@ func (b *orcaBridge) settleItemCards(live, read map[string]bool) {
 }
 
 // offerItem puts one item question on the phone unless it is there already, or was answered, handed back or expired.
-// An answer Orca did not take (it refused it, or it is not known whether it took it) is never dropped: while the item
-// still waits on the question, the next read puts it on the phone again as a new card.
+// An answer Orca did not take, other than the owner-only refusal below, is never dropped: while the item still waits
+// on the question, the next read puts it on the phone again as a new card.
 func (b *orcaBridge) offerItem(ctx context.Context, key, bot, persona string, it proto.OrcaBotItem) {
 	b.bots.mu.Lock()
 	if b.bots.asks == nil {
@@ -296,6 +298,15 @@ func (b *orcaBridge) offerItem(ctx context.Context, key, bot, persona string, it
 		// The card's id is the request's: an answer the manager hands again (the bridge asked again after a restart)
 		// lands once in Orca.
 		if err := b.c.AnswerBotItem(ctx, it.ItemID, it.Question.EventID, text, ix.ID); err != nil {
+			// Orca 1.4.272+ refuses bots.items.owner.* from the local socket (caller kind local-cli).
+			// Offering the question again only mints a new card the assistant cannot deliver either.
+			if orcaOwnerItemWriteRefused(err) {
+				if ctx.Err() == nil {
+					b.logf("orca bridge: answering item %s: %v (left with the owner; the local runtime cannot change items this way)", it.ItemID, err)
+				}
+				b.retryItem(key, mine, -1, time.Time{})
+				return
+			}
 			if ctx.Err() == nil {
 				b.logf("orca bridge: answering item %s: %v (offered again while it waits on the question)", it.ItemID, err)
 			}
@@ -306,8 +317,19 @@ func (b *orcaBridge) offerItem(ctx context.Context, key, bot, persona string, it
 	}()
 }
 
+// orcaOwnerOnlyItemMessage is the invalid_argument Orca returns when a local CLI calls bots.items.owner.*.
+// The owner changes the item in Orca. The sentence is matched, not every invalid_argument.
+const orcaOwnerOnlyItemMessage = "Only your owner changes items this way, in Orca."
+
+// orcaOwnerItemWriteRefused reports that Orca turned the owner comment down because this caller may not
+// change items. Retrying cannot succeed on this runtime.
+func orcaOwnerItemWriteRefused(err error) bool {
+	var e *orcart.Error
+	return errors.As(err, &e) && e.Code == "invalid_argument" && strings.Contains(e.Message, orcaOwnerOnlyItemMessage)
+}
+
 // retryItem has the item question's card a offered again at at, as its attempt-th time on the phone; attempt -1: it is
-// done (answered, handed back or expired), not offered again while the item waits on the question.
+// done (answered, handed back, expired, or left with the owner), not offered again while the item waits on the question.
 func (b *orcaBridge) retryItem(key string, a *orcaItemAsk, attempt int, at time.Time) {
 	b.bots.mu.Lock()
 	defer b.bots.mu.Unlock()

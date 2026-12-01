@@ -10,6 +10,27 @@ import (
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
+// An Orca item question is the owner's. agents_list does not give the model its interaction_id,
+// so the assistant does not answer a card whose answer cannot be written back.
+func TestAgentsListOmitsOrcaOwnerItem(t *testing.T) {
+	f := newFakeHub()
+	f.setSessions("box", proto.Session{SessionID: "s1", Title: "Helper", State: proto.StateNeedsYou})
+	item := proto.Interaction{ID: "orcaitem_abc", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
+		Questions: []proto.Question{{Question: "Ship it today?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}}
+	plain := proto.Interaction{ID: "ix-plain", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
+		Questions: []proto.Question{{Question: "Which branch?", Options: []proto.QuestionOption{{Label: "main"}}}}}
+	f.hubCards = []proto.Interaction{item, plain}
+	s := newStorelessService(t, f)
+
+	got := s.describeAgents(t.Context(), proto.StateNeedsYou, "", "")
+	if strings.Contains(got, "orcaitem_abc") || strings.Contains(got, "Ship it today?") {
+		t.Fatalf("agents_list included the Orca item:\n%s", got)
+	}
+	if !strings.Contains(got, "interaction_id=ix-plain") {
+		t.Fatalf("agents_list dropped the ordinary question:\n%s", got)
+	}
+}
+
 func TestAgentsListScreenDialogSummary(t *testing.T) {
 	const question = "Use this workspace?"
 	const hidden = "private input value"

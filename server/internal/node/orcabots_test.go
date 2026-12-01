@@ -39,14 +39,15 @@ const (
 type orcaBots struct {
 	f *orcarttest.Fake
 
-	mu       sync.Mutex
-	home     string // the open Home Chat's Orca session
-	status   string // the item's status
-	question string // the item question's event ("": none)
-	twoAsks  bool   // the question has two decisions
-	closed   bool   // Orca closed the first Home Chat (a reset): worktree.ps no longer lists it
-	tabs     []any  // the chats among the tabs (session.tabs.listAll) beyond worktree.ps's
-	refuse   int    // how many answers Orca refuses before it takes one
+	mu        sync.Mutex
+	home      string // the open Home Chat's Orca session
+	status    string // the item's status
+	question  string // the item question's event ("": none)
+	twoAsks   bool   // the question has two decisions
+	closed    bool   // Orca closed the first Home Chat (a reset): worktree.ps no longer lists it
+	tabs      []any  // the chats among the tabs (session.tabs.listAll) beyond worktree.ps's
+	refuse    int    // how many answers Orca refuses before it takes one
+	ownerOnly bool   // every answer is the owner-only invalid_argument (the local CLI cannot change items)
 }
 
 func newOrcaBots(t *testing.T) *orcaBots {
@@ -122,6 +123,9 @@ func newOrcaBots(t *testing.T) *orcaBots {
 	o.f.Handle("bots.items.owner.comment", func(map[string]any) any {
 		o.mu.Lock()
 		defer o.mu.Unlock()
+		if o.ownerOnly {
+			return orcarttest.Refuse("invalid_argument", orcaOwnerOnlyItemMessage)
+		}
 		if o.refuse > 0 {
 			o.refuse--
 			return orcarttest.Fail{Code: "item_busy"}
@@ -395,6 +399,22 @@ func TestOrcaBotItemAnswerOrcaRefusedIsAskedAgain(t *testing.T) {
 	}
 	if got[0]["requestId"] != asked[0].ID || got[1]["requestId"] != asked[1].ID || got[1]["text"] != "Front end" {
 		t.Fatalf("answers %v", got)
+	}
+}
+
+// Orca's owner-only refusal does not change: the same question is not offered again, and the comment is posted once.
+func TestOrcaBotItemOwnerOnlyRefusalIsNotAskedAgain(t *testing.T) {
+	_, hub, o := orcaBotsBridge(t, func(ix proto.Interaction) proto.Resolution {
+		return proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "Front end"}}
+	}, func(o *orcaBots) { o.ownerOnly = true })
+	waitFor(t, "the refused answer", func() bool { return o.f.Count("bots.items.owner.comment") >= 1 })
+	reads := o.f.Count("bots.items.list")
+	waitFor(t, "two more reads of the items", func() bool { return o.f.Count("bots.items.list") >= reads+2 })
+	hub.mu.Lock()
+	asked := len(hub.asked)
+	hub.mu.Unlock()
+	if asked != 1 || o.f.Count("bots.items.owner.comment") != 1 {
+		t.Fatalf("%d cards and %d answers, want 1 and 1", asked, o.f.Count("bots.items.owner.comment"))
 	}
 }
 

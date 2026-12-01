@@ -2041,6 +2041,9 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 	pending := map[[2]string][]pendingCard{}
 	folded := map[[2]string]bool{}
 	for _, ix := range res.Interactions {
+		if orcaOwnerItemCard(ix) {
+			continue // the owner answers this in Orca; listing its id invites an answer that cannot be delivered
+		}
 		if sp := identity.SpaceAt(ix.Cwd); sp != "" && sp != space {
 			continue
 		}

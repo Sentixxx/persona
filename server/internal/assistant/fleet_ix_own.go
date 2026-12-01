@@ -19,6 +19,9 @@ import (
 // answerQuestion resolves the pending question id of machine's session with answers, as the assistant answered it
 // (and why, "" when it did not say); false when it is no longer pending.
 func (s *Service) answerQuestion(machine, session, id string, answers map[string]string, reason string) (bool, error) {
+	if strings.HasPrefix(id, "orcaitem_") {
+		return false, fmt.Errorf("interaction %s is an Orca item only the owner can answer, in Orca", id)
+	}
 	ix, ok := s.pendingIx(id)
 	if !ok {
 		return false, nil

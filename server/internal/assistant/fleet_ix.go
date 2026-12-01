@@ -134,10 +134,27 @@ func (s *Service) elicitationReachable(ix proto.Interaction) bool {
 
 // ---- telling ----
 
+// orcaOwnerItemCard is a bot item question (id prefix orcaitem_). From Orca 1.4.272 the local socket
+// is a local CLI, and bots.items.owner.comment answers invalid_argument "Only your owner changes items
+// this way, in Orca." An assistant conversation cannot deliver that answer. The card stays with the owner.
+func orcaOwnerItemCard(ix proto.Interaction) bool {
+	return strings.HasPrefix(ix.ID, "orcaitem_")
+}
+
 // announce puts a new card on the apps (through the hub), pushes it, and gives it to the channels. A supervised task's
 // parsed terminal question, and its other eligible cards when leaders are configured, go to the supervising conversation
 // first (ask_route.go); a question the assistant may answer for the user goes to it first (fleet_delegate.go).
 func (s *Service) announce(ix proto.Interaction) {
+	// The owner answers this in Orca. Do not delegate it, route it to a supervisor, or fold a quiet task's
+	// copy into the main conversation: an answer from there cannot be written back.
+	if orcaOwnerItemCard(ix) {
+		if s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
+			s.tellApps(ix)
+			return
+		}
+		s.tellUser(s.tellApps(ix), true)
+		return
+	}
 	// Standing authorizations answer first, as for any session: hiding a folder changes what is shown, not what the
 	// user already approved.
 	if s.approveStandingInteraction(ix) {

@@ -31,7 +31,7 @@ import (
 // assistant at once (claimDelegate), so the same question of the same agent coming while it decides goes to the user;
 // forget takes the note back when no answer goes. forget is nil when ix is not delegable.
 func (s *Service) delegable(ix proto.Interaction) (forget func()) {
-	if delegateBlockedInteraction(ix) || !asksForInput(ix) {
+	if orcaOwnerItemCard(ix) || delegateBlockedInteraction(ix) || !asksForInput(ix) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
