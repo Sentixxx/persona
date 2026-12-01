@@ -253,6 +253,97 @@ class SparkleAppcastTests(unittest.TestCase):
                             archive, url, "202612011200", bad_short, self.PRIV_B64, channel="beta"
                         )
 
+    def test_verify_appcast_checks_rss_https_and_matches_expected_url_in_merged_feed(self):
+        pub = sparkle_appcast.ed25519_public_key_b64(self.PRIV_B64)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stable_archive = root / "Persona-Link-1.2.0.zip"
+            beta_archive = root / "Persona-Link-1.3.0-beta.1.zip"
+            stable_archive.write_bytes(self.KNOWN_VECTOR_PAYLOAD)
+            beta_archive.write_bytes(b"beta archive payload")
+
+            stable_url = "https://github.com/nwverse/persona/releases/download/v1.2.0/Persona-Link-1.2.0.zip"
+            beta_url = "https://github.com/nwverse/persona/releases/download/v1.3.0-beta.1/Persona-Link-1.3.0-beta.1.zip"
+            stable_xml = sparkle_appcast.build_appcast_xml(
+                stable_archive, stable_url, "202611301200", "1.2.0", self.PRIV_B64
+            )
+            beta_xml = sparkle_appcast.build_appcast_xml(
+                beta_archive, beta_url, "202612010100", "1.3.0-beta.1", self.PRIV_B64, channel="beta"
+            )
+            merged_xml = sparkle_appcast.merge_appcast_xml(stable_xml, beta_xml)
+
+            # Stable item is second in merged_xml; verify_appcast_xml must find it by expected_url.
+            sparkle_appcast.verify_appcast_xml(merged_xml, stable_archive, pub, expected_url=stable_url)
+            sparkle_appcast.verify_appcast_xml(merged_xml, beta_archive, pub, expected_url=beta_url)
+            with self.assertRaisesRegex(ValueError, "URL"):
+                sparkle_appcast.verify_appcast_xml(
+                    merged_xml, stable_archive, pub, expected_url="https://github.com/nwverse/persona/absent.zip"
+                )
+
+            non_rss = stable_xml.replace("<rss ", "<feed ").replace("</rss>", "</feed>")
+            with self.assertRaisesRegex(ValueError, "rss"):
+                sparkle_appcast.verify_appcast_xml(non_rss, stable_archive, pub)
+
+            insecure_xml = stable_xml.replace("https://github.com/", "http://github.com/")
+            with self.assertRaisesRegex(ValueError, "https://"):
+                sparkle_appcast.verify_appcast_xml(insecure_xml, stable_archive, pub)
+
+    def test_build_appcast_strips_versions_and_validates_merge_existing_xml(self):
+        existing = self._make_item_xml("1.2.0", "202611301200", channel="release")
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "Persona-Link-1.2.0-mac-universal.zip"
+            archive.write_bytes(self.KNOWN_VECTOR_PAYLOAD)
+            url = "https://github.com/nwverse/persona/releases/download/v1.2.0/Persona-Link-1.2.0-mac-universal.zip"
+
+            deduped = sparkle_appcast.build_appcast_xml(
+                archive,
+                url,
+                "  202611301200  ",
+                "  1.2.0  ",
+                self.PRIV_B64,
+                merge_existing_xml=existing,
+            )
+            self.assertEqual(self._items_summary(deduped), [("1.2.0", "202611301200", None)])
+
+            trimmed_url = sparkle_appcast.build_appcast_xml(
+                archive,
+                f"  {url}  ",
+                "202611301200",
+                "1.2.0",
+                self.PRIV_B64,
+            )
+            self.assertEqual(
+                ET.fromstring(trimmed_url).find("./channel/item/enclosure").attrib["url"],
+                url,
+            )
+
+            insecure_existing = existing.replace("https://github.com/", "http://github.com/")
+            with self.assertRaisesRegex(ValueError, "https://"):
+                sparkle_appcast.build_appcast_xml(
+                    archive,
+                    "https://github.com/nwverse/persona/releases/download/v1.3.0/Persona-Link-1.3.0.zip",
+                    "202612011200",
+                    "1.3.0",
+                    self.PRIV_B64,
+                    merge_existing_xml=insecure_existing,
+                )
+
+    def test_rejects_leading_zero_semver_and_unicode_digits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "Persona-Link.zip"
+            archive.write_bytes(self.KNOWN_VECTOR_PAYLOAD)
+            url = "https://github.com/nwverse/persona/releases/download/v1.2.0/Persona-Link.zip"
+            for bad_short in ("01.2.0", "1.02.0", "1.2.03", "1.2.0-01", "1.2.0-beta.01", "1.2.0-\u00b2"):
+                with self.subTest(short_version=bad_short):
+                    with self.assertRaisesRegex(ValueError, "shortVersionString"):
+                        sparkle_appcast.build_appcast_xml(
+                            archive, url, "202612011200", bad_short, self.PRIV_B64, channel="beta"
+                        )
+
+            bad_len_xml = self._make_item_xml("1.2.0", "202611301200").replace('length="1234"', 'length="\u00b2"')
+            with self.assertRaisesRegex(ValueError, "length"):
+                sparkle_appcast.merge_appcast_xml(None, bad_len_xml)
+
 
 if __name__ == "__main__":
     unittest.main()

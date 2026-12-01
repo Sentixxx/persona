@@ -216,11 +216,16 @@ def build_appcast_xml(
     archive_path = Path(archive_path)
     if not archive_path.is_file():
         raise ValueError(f"archive file not found: {archive_path}")
-    if not str(url).startswith("https://"):
+    url = str(url).strip()
+    version = str(version).strip()
+    short_version = str(short_version).strip()
+    min_system_version = str(min_system_version).strip()
+    title = str(title).strip() or "Persona Link"
+    if not url.startswith("https://"):
         raise ValueError("appcast enclosure url must use https://")
     if isinstance(max_items, bool) or not isinstance(max_items, int) or max_items < 1:
         raise ValueError("appcast max_items must be a positive integer")
-    _version_sort_key(str(short_version), str(version))
+    _version_sort_key(short_version, version)
     norm_channel = "beta" if channel in ("beta",) else "release"
     if channel not in ("release", "stable", "beta"):
         raise ValueError(f"unsupported appcast channel: {channel}")
@@ -258,18 +263,19 @@ def build_appcast_xml(
         pub_date=pub_date or datetime.now(timezone.utc),
     )
     ch_el.append(new_item)
-    seen = {(str(version), str(short_version))}
+    seen = {(version, short_version)}
 
     if merge_existing_xml and len(seen) < max_items:
-        existing_root = ET.fromstring(merge_existing_xml)
-        for old_item in existing_root.findall("./channel/item"):
+        existing_channel = _parse_feed_root(merge_existing_xml, "existing")
+        for old_item in existing_channel.findall("item"):
+            _extract_item_meta(old_item)
             v_el = old_item.find(_tag("version"))
             sv_el = old_item.find(_tag("shortVersionString"))
-            key = (v_el.text.strip() if v_el is not None and v_el.text else "", sv_el.text.strip() if sv_el is not None and sv_el.text else "")
+            key = (v_el.text.strip(), sv_el.text.strip())
             if key in seen:
                 continue
             seen.add(key)
-            ch_el.append(old_item)
+            ch_el.append(copy.deepcopy(old_item))
             if len(seen) >= max_items:
                 break
 
@@ -277,8 +283,9 @@ def build_appcast_xml(
     return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(rss, encoding="unicode") + "\n"
 
 
-_SEMVER_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?\Z")
+_SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?\Z")
 _BUILD_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*\Z")
+_ASCII_DIGITS_RE = re.compile(r"^[0-9]+\Z")
 
 
 def _version_sort_key(short_version, build_version):
@@ -296,9 +303,17 @@ def _version_sort_key(short_version, build_version):
     else:
         is_stable = 0
         parts = prerelease.split(".")
-        if any(not part for part in parts):
-            raise ValueError(f"invalid appcast shortVersionString prerelease: {short_version!r}")
-        pre_key = tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in parts)
+        pre_list = []
+        for part in parts:
+            if not part:
+                raise ValueError(f"invalid appcast shortVersionString prerelease: {short_version!r}")
+            if _ASCII_DIGITS_RE.fullmatch(part) is not None:
+                if part != "0" and part.startswith("0"):
+                    raise ValueError(f"invalid appcast shortVersionString prerelease: {short_version!r}")
+                pre_list.append((0, int(part), ""))
+            else:
+                pre_list.append((1, 0, part))
+        pre_key = tuple(pre_list)
     build_key = tuple(int(part) for part in bv.split("."))
     return (major, minor, patch, is_stable, pre_key, build_key)
 
@@ -319,7 +334,7 @@ def _extract_item_meta(item):
     if not url.startswith("https://"):
         raise ValueError(f"appcast enclosure url must use https://: {url!r}")
     length_str = (enc.attrib.get("length") or "").strip()
-    if not length_str.isdigit():
+    if _ASCII_DIGITS_RE.fullmatch(length_str) is None:
         raise ValueError(f"appcast enclosure length must be numeric: {length_str!r}")
     ed_sig = (enc.attrib.get(_tag("edSignature")) or "").strip()
     if not ed_sig:
@@ -405,19 +420,26 @@ def merge_appcast_xml(base_xml, incoming_xml, *, title="Persona Link"):
 
 
 def verify_appcast_xml(xml_text, archive_path, public_key_b64, expected_url=None):
-    root = ET.fromstring(xml_text)
-    items = root.findall("./channel/item")
+    channel = _parse_feed_root(xml_text, "verified")
+    items = list(channel.findall("item"))
     if not items:
         raise ValueError("appcast contains no items")
-    first = items[0]
-    enc = first.find("enclosure")
-    if enc is None:
-        raise ValueError("appcast item missing enclosure")
-    url = enc.attrib.get("url", "")
-    if expected_url and url != expected_url:
-        raise ValueError(f"enclosure URL mismatch: {url} != {expected_url}")
+    for item in items:
+        _extract_item_meta(item)
+    want_url = expected_url.strip() if expected_url else None
+    if want_url:
+        target = next(
+            (item for item in items if (item.find("enclosure").attrib.get("url") or "").strip() == want_url),
+            None,
+        )
+        if target is None:
+            first_url = (items[0].find("enclosure").attrib.get("url") or "").strip()
+            raise ValueError(f"enclosure URL mismatch: {first_url} != {want_url}")
+    else:
+        target = items[0]
+    enc = target.find("enclosure")
     payload = Path(archive_path).read_bytes()
-    length = int(enc.attrib.get("length", "-1"))
+    length = int(enc.attrib["length"].strip())
     if length != len(payload):
         raise ValueError(f"enclosure length mismatch: {length} != {len(payload)}")
     sig = enc.attrib.get(_tag("edSignature"), "")
@@ -497,10 +519,10 @@ def main(argv=None):
         merge_existing_xml=existing,
         max_items=args.max_items,
     )
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(xml, encoding="utf-8")
     if expected_pub:
         verify_appcast_xml(xml, args.archive, expected_pub, expected_url=args.url)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(xml, encoding="utf-8")
     print(f"Generated Sparkle appcast {args.out}")
     return 0
 
