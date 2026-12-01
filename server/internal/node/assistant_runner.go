@@ -14,9 +14,14 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 )
+
+// ownedRunners holds the conversations whose runner this node process launched and has not finished with: from
+// prepareRunnerProcess until the runner's cleanup (its gate socket closed). Reclaim never touches one of these.
+var ownedRunners sync.Map // conversation id -> struct{}
 
 // runner_host remains opt-in and local to the node; it advertises no capability.
 func runnerHostingEnabled() bool {
@@ -251,14 +256,27 @@ func (p *runnerCache) Tick(ctx context.Context, now time.Time, policy *assistant
 // bootstrap resources before the runtime command is started. Both Claude
 // headless sessions (PR-4) and future hosted runtimes (PR-5) share this entry.
 func (n *Node) prepareRunnerProcess(parent context.Context, id string, resources runnerproto.Resources, withGate bool) (*runnerProcess, error) {
-	cleanup := func() {}
+	// One launch per conversation in this process at a time; whatever a runner of another node process left for the
+	// conversation is reclaimed first, or its names would fail this launch (noderunner/reclaim.go).
+	if _, taken := ownedRunners.LoadOrStore(id, struct{}{}); taken {
+		return nil, errors.New("runner conversation still running")
+	}
+	release := func() { ownedRunners.Delete(id) }
+	if r, err := noderunner.Reclaim(parent, n.dir, id); err != nil {
+		release()
+		return nil, err
+	} else if r != noderunner.ReclaimNone {
+		n.logf("runner conv=%s: reclaimed what an earlier node left (%s)", short(id), r)
+	}
+	cleanup := release
 	if withGate {
 		socket, closeGate, err := n.runnerGateSocket(id)
 		if err != nil {
+			release()
 			return nil, err
 		}
 		resources.GateSocket = socket
-		cleanup = closeGate
+		cleanup = func() { closeGate(); release() }
 	}
 	binary, err := os.Executable()
 	if err != nil {
@@ -380,4 +398,35 @@ func (n *Node) retireHostedCache(ctx context.Context, id string) error {
 	}
 	pool.mu.Unlock()
 	return nil
+}
+
+// reclaimRunnersWait bounds the resident node's startup sweep of runners: each one is given noderunner's own stop
+// window, in parallel, and the sweep never holds up serving for longer than this.
+var reclaimRunnersWait = 15 * time.Second
+
+// ReclaimOrphanRunners stops the runners an earlier node process left and removes their names, once, when a resident
+// node starts and before it serves anything, so it owns no runner yet. Nothing adopts a runner across node processes
+// yet: an earlier node that ended cleanly stopped its own (assistantKeeper.stopAll), and one that crashed, was killed,
+// or was rolled back by the update recovery process left them with nobody reading their output. They would hold their
+// CLIs and conversations forever, since the orphan hook stops only runners marked idle. Runs whether or not runner
+// hosting is on now, so switching it off and restarting the node also clears what it left.
+// Only the resident entry point (nodecmd runResident) calls it, after it holds the resident lock.
+func ReclaimOrphanRunners(ctx context.Context, logf func(string, ...any)) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	reclaimOrphanRunnersIn(ctx, identity.DataDir(home), logf)
+}
+
+func reclaimOrphanRunnersIn(ctx context.Context, dataDir string, logf func(string, ...any)) {
+	ctx, cancel := context.WithTimeout(ctx, reclaimRunnersWait)
+	defer cancel()
+	found, err := noderunner.ReclaimAll(ctx, dataDir)
+	for conv, r := range found {
+		logf("runner conv=%s: reclaimed at startup (%s)", short(conv), r)
+	}
+	if err != nil {
+		logf("runner reclaim at startup: %v", err)
+	}
 }

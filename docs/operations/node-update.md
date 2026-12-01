@@ -267,6 +267,19 @@ supervisor job permits explicit breakaway while keeping kill-on-close for its or
 service-manager restarts still requires native integration testing. Runner diagnostics use `runner-<id>.log` and one
 rotated backup, each bounded to 4 MiB; child stderr is an output stream and never joins node stderr.
 
+Nothing adopts a runner across node processes yet. A node that ends cleanly stops the runners it owns before it exits or
+execs; one that ends without that (a crash, `SIGKILL`, the update recovery process stopping a version that never
+confirmed) leaves them behind, never marked idle, so the orphan hook never stops them, and their names (socket,
+metadata, spill directory, bootstrap rendezvous, gate socket) would refuse every later launch of the conversation.
+`noderunner.Reclaim` frees them for a node process that does not own them: it stops a live runner through
+`runner_v1` (cache `close`, then `term`), kills it by its exact process identity if it has not ended within 8 seconds,
+stops a CLI left running by a runner that died, and removes a name only once nobody accepts on it, the socket last.
+A pid reused by another process is never signalled, and a listener that still answers is left with
+`ErrEndpointInUse`. The node calls it for one conversation before each runner launch, unless this process still owns
+that conversation's runner, and the resident node runs `noderunner.ReclaimAll` once at startup, before it serves,
+bounded to 15 seconds and whether or not `PERSONA_NODE_RUNNER_HOST` is on now, so turning the switch off and
+restarting also clears what it left. Adoption replaces the startup sweep when node-side handover lands.
+
 ### Capability-gated Runner handover
 
 All additions are optional and leave the node protocol floor unchanged. Old nodes keep

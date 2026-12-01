@@ -192,6 +192,9 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	}
 	node.SetResident(b.Program, b.Version)
 	logger := log.New(logOut, "", log.LstdFlags)
+	// Before anything is served: runners a crashed, killed or rolled-back node left would otherwise hold their
+	// conversations (node/assistant_runner.go ReclaimOrphanRunners).
+	node.ReclaimOrphanRunners(ctx, logger.Printf)
 	node.StartClaudePlugin(ctx, logger) // keeps the Persona plugin for Claude Code installed (node/claudeplugin.go)
 	tctx, tstop := context.WithCancel(context.Background())
 	defer tstop()

@@ -2,10 +2,13 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -253,5 +257,105 @@ func TestAssistantRunnerCacheWarmTripPropagatesAndBypasses(t *testing.T) {
 	case <-next.exited:
 	case <-ctx.Done():
 		t.Fatal("replacement hosted CLI did not exit")
+	}
+}
+
+// A node that ends without stopping its runners (a crash, SIGKILL, the update recovery process stopping a version
+// that never confirmed) leaves them running; a runner that dies too, with no node watching it, leaves its names with no
+// owner at all. The next node process owns neither; its launch for the conversation reclaims them and starts, instead
+// of failing on the taken names.
+func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
+	for _, left := range []string{"running", "names"} {
+		t.Run(left, func(t *testing.T) {
+			t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
+			f := cliTestBash(t)
+			dir, err := os.MkdirTemp("", "nrr-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			f.n.dir = dir
+			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+fakeCLI, 0700)
+			id := newUUID()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			cwd := t.TempDir()
+			var p *assistantProc
+			if left == "running" {
+				if p, err = f.n.spawnClaude(id, cwd, "claude", false, false, cliExec()); err != nil {
+					t.Fatal(err)
+				}
+				if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.n.prepareRunnerProcess(ctx, id, runnerproto.Resources{}, false); err == nil {
+					t.Fatal("a second launch reclaimed a runner this process owns")
+				}
+				// The node process that launched it is gone: nothing of this process owns the runner any more.
+				ownedRunners.Delete(id)
+			} else {
+				leaveOwnerlessRunnerNames(t, dir, id)
+			}
+			next, err := f.n.spawnClaude(id, cwd, "claude", left == "running", false, cliExec())
+			if err != nil {
+				t.Fatalf("launch over what the earlier node left: %v", err)
+			}
+			if err := next.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
+				t.Fatal(err)
+			}
+			want := "(stopped)"
+			if left == "names" {
+				want = "(stale)"
+			}
+			if !strings.Contains(f.log.String(), "reclaimed what an earlier node left "+want) {
+				t.Fatalf("no reclaim %s logged: %s", want, f.log.String())
+			}
+			if p != nil {
+				if !strings.Contains(f.file("cli-argv"), "--resume "+id) {
+					t.Fatal("replacement did not resume")
+				}
+				select {
+				case <-p.exited:
+				case <-ctx.Done():
+					t.Fatal("the earlier runner's conversation did not end")
+				}
+			}
+			next.stop()
+			select {
+			case <-next.exited:
+			case <-ctx.Done():
+				t.Fatal("replacement did not stop")
+			}
+		})
+	}
+}
+
+// leaveOwnerlessRunnerNames leaves what a runner and its node, both gone, leave behind: metadata naming an ended
+// process, a socket and gate socket nobody accepts on, and a spill directory.
+func leaveOwnerlessRunnerNames(t *testing.T, dir, id string) {
+	t.Helper()
+	root := filepath.Join(dir, "run", "runners")
+	if err := os.MkdirAll(filepath.Join(root, id+".events"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	gone := exec.Command("sh", "-c", "exec sleep 30")
+	if err := gone.Start(); err != nil {
+		t.Fatal(err)
+	}
+	start := osproc.Identify(gone.Process.Pid).Start
+	_ = gone.Process.Kill()
+	_ = gone.Wait()
+	socket := filepath.Join(root, id+".sock")
+	meta, _ := json.Marshal(runnerproto.Metadata{Conv: id, PID: gone.Process.Pid, StartTime: start, RunnerProtocol: runnerproto.Protocol, Socket: socket})
+	if err := os.WriteFile(filepath.Join(root, id+".json"), meta, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{socket, filepath.Join(root, id+".gate")} {
+		ln, err := net.Listen("unix", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		ln.Close()
 	}
 }
