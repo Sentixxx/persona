@@ -26,6 +26,9 @@ var ErrNotEmpty = errors.New("its own database already has data")
 // ErrSameDatabase: the two are one database.
 var ErrSameDatabase = errors.New("the two are one database")
 
+// ErrManagerGenerationCopy means a controlled manager migration has changed the layout this copy understands.
+var ErrManagerGenerationCopy = errors.New("manager data has moved beyond the database copy's supported generation")
+
 // CopyTables copies the manager set's tables from from into to: the move of the default manager's data out of the
 // database it shared with the hub into its own (docs/server/server.md "The default manager's own database"). Both are open
 // and migrated (Open) by this build, so their tables are the same. to must be another database (ErrSameDatabase) with
@@ -72,6 +75,9 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 		return rep, err
 	}
 	defer srcTx.Rollback(context.WithoutCancel(ctx))
+	if err := requireBaselineManagerData(ctx, srcTx); err != nil {
+		return rep, fmt.Errorf("source: %w", err)
+	}
 	if err := dumpFormats(ctx, srcTx); err != nil {
 		return rep, err
 	}
@@ -93,7 +99,13 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 	if err := rows.Err(); err != nil {
 		return rep, err
 	}
-	err = pgx.BeginFunc(ctx, to.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, to.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := lockMigrationTx(ctx, tx); err != nil {
+			return err
+		}
+		if err := requireBaselineManagerData(ctx, tx); err != nil {
+			return fmt.Errorf("destination: %w", err)
+		}
 		if err := dumpFormats(ctx, tx); err != nil {
 			return err
 		}
@@ -150,6 +162,19 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 		return err
 	})
 	return rep, err
+}
+
+// The copy knows the additive table set. A controlled cutover can change which tables hold manager data.
+func requireBaselineManagerData(ctx context.Context, tx pgx.Tx) error {
+	var changed bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM schema_migrations WHERE part = $1)`,
+		upgradePrefix+ManagerMigrationTrack().part).Scan(&changed); err != nil {
+		return err
+	}
+	if changed {
+		return ErrManagerGenerationCopy
+	}
+	return nil
 }
 
 // dumpFormats sets tx's text formats to pg_dump's, so COPY text means the same on both sides whatever each server's

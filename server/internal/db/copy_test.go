@@ -79,6 +79,53 @@ and a tab	and a \ backslash')`,
 	}
 }
 
+func TestCopyTablesProtectsControlledMigrationReceipts(t *testing.T) {
+	for _, side := range []string{"source", "destination"} {
+		t.Run(side, func(t *testing.T) {
+			ctx := t.Context()
+			from, err := Open(ctx, migratedDatabase(t, AllSets), AllSets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer from.Close()
+			to, err := Open(ctx, migratedDatabase(t, ManagerSet), ManagerSet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer to.Close()
+			// Seed the persisted receipt of a controlled manager cutover.
+			changed := from
+			if side == "destination" {
+				changed = to
+			}
+			if _, err := changed.pool.Exec(ctx, `INSERT INTO schema_migrations (version, name, part)
+				VALUES (-2, 'upgrade:manager-cutover', 'upgrade:manager')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CopyTables(ctx, from, to, nil); !errors.Is(err, ErrManagerGenerationCopy) {
+				t.Fatalf("copy with a cutover in the %s: %v", side, err)
+			}
+			if _, moved, err := to.MovedIn(ctx); moved || err != nil {
+				t.Fatalf("destination move record = %v, error = %v", moved, err)
+			}
+			// Old-table cleanup builds its drop candidates from Tables on both databases.
+			for _, d := range []*DB{from, to} {
+				tables, err := d.Tables(ctx)
+				if err != nil || slices.Contains(tables, "schema_migrations") {
+					t.Fatalf("cleanup candidates = %v, error = %v", tables, err)
+				}
+			}
+			ledger, err := ReadMigrationLedger(ctx, changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if receipt, ok := ledger.Receipt(ManagerMigrationTrack(), "manager-cutover"); !ok || receipt.Generation != 2 {
+				t.Fatalf("receipt = %+v, found = %v", receipt, ok)
+			}
+		})
+	}
+}
+
 // The move waits for the managers running on the shared database (the lock's share) and for connections of a build
 // from before (no application_name), and gives up after its wait.
 func TestLockManagerMove(t *testing.T) {
