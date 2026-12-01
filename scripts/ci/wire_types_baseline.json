@@ -1432,13 +1432,6 @@
    "{transfers}": 2,
    "{ui}": 1,
    "{usage}": 4
-  },
-  "literal-call": {
-   "quota.query": 1,
-   "ui.page.event": 1,
-   "ui.page.mount": 1,
-   "ui.page.resume": 1,
-   "ui.render": 1
   }
  },
  "wide": {

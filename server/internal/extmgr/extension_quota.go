@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/quota"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -84,10 +85,7 @@ func (ps *extensions) quota(ctx context.Context, base, tz string, send quotaSend
 		qid := hex.EncodeToString(id[:])
 		quotaQueries.Store(qid, &quotaQuery{extension: c.hp.id, send: send})
 		params, _ := extension.Targeted(map[string]string{"query_id": qid, "base_url": root.String(), "tz": tz}, c.item.ID)
-		var res struct {
-			Report quota.Report `json:"report"`
-		}
-		err := c.hp.proc.Call(ctx, "quota.query", params, &res)
+		res, err := buswire.Call(ctx, c.hp.proc, quotaQueryMethod, params)
 		quotaQueries.Delete(qid)
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == extension.CodeUnsupported {

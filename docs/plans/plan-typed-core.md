@@ -355,6 +355,13 @@ P8 part 2a introduces `buswire` and binds the seven `extwire` calls to their req
 forward the original bundle JSON so newer managers can exchange fields the hub does not know. The existing method names
 and empty-object acknowledgments stay on the wire.
 
+**P8 is done** (literal-call 0 in `scripts/ci/wire_types_baseline.json`, no exceptions): the last literal calls were
+typed in #19667 (hub peer-link `relay` and `stream.open`, hub-local next to `hello` and `unpair`), #19648 (`node.info`,
+`ping`, `sessions.list` and `session.watch` in `devicewire`) and #19668 (`ui.render`, `ui.page.*` and `quota.query`,
+local to `extmgr` because their payloads are its own types). The mesh `relay` carries an arbitrary method for another
+hub, so its descriptor's reply is `json.RawMessage`, decoded by the caller as before. The ratchet keeps new literal
+calls out.
+
 **Order**: P0 → P1 → (P2 and P3 in parallel) → P4 → P5 → P5a–d / P6 (merging with #11679) → P7 → P8 → P9 → P10. P0 to P3
 touch nothing slimming is moving and can start now; before each step from P5 on, check slimming's progress in #15397.
 

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/uistream"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -331,13 +332,10 @@ func (h *Manager) uiStream(ctx context.Context, call extwire.UIStreamCall) (json
 		}
 		ps.mu.Unlock()
 		cctx, cancel := context.WithTimeout(ctx, uiTimeout)
-		var result struct {
-			Snapshot pageNative      `json:"snapshot"`
-			Status   string          `json:"status"`
-			Result   json.RawMessage `json:"result"`
-		}
 		// The native render revision is independent of the emitted wire revision.
-		err = s.process.Call(cctx, "ui.page.event", map[string]any{"session": s.id, "ticket": randomHex(16), "interaction": map[string]any{"generation": nativeGeneration, "version": nativeVersion, "eventId": event.EventID, "key": pressKey, "actionId": event.Action, "values": event.Value}}, &result)
+		var result uiPageEventReply
+		result, err = buswire.Call(cctx, s.process, uiPageEventMethod, uiPageEventParams{Session: s.id, Ticket: randomHex(16), Interaction: uiPageInteraction{
+			Generation: nativeGeneration, Version: nativeVersion, EventID: event.EventID, Key: pressKey, ActionID: event.Action, Values: event.Value}})
 		cancel()
 		callErr := err
 		var presentation json.RawMessage
@@ -433,9 +431,13 @@ func (h *Manager) uiStream(ctx context.Context, call extwire.UIStreamCall) (json
 			return nil, err
 		}
 	}
-	var native pageNative
+	page := uiPageSnapMethod
+	if method == "resume" {
+		page = uiPageResumeMethod
+	}
 	cctx, cancel := context.WithTimeout(ctx, uiTimeout)
-	err = s.process.Call(cctx, "ui.page."+method, map[string]any{"session": s.id}, &native)
+	var native pageNative
+	native, err = buswire.Call(cctx, s.process, page, extwire.UIPageSessionParams{Session: s.id})
 	cancel()
 	ps.mu.Lock()
 	defer ps.mu.Unlock()

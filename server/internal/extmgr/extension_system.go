@@ -185,8 +185,8 @@ func (h *Manager) widgetCall(ctx context.Context, id, uiID string, in uiRequest)
 	w.mu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, uiTimeout)
 	defer cancel()
-	var raw json.RawMessage
-	if err := hp.proc.Call(cctx, "ui.render", params, &raw); err != nil {
+	raw, err := buswire.Call(cctx, hp.proc, uiRenderMethod, params)
+	if err != nil {
 		var re *rpc.Error
 		if errors.As(err, &re) {
 			return out, errors.New(re.Message)

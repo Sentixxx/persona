@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -143,8 +144,7 @@ func (h *Manager) pageMount(ctx context.Context, s *pageSession) (pageNative, er
 	if s.legacy {
 		transport = "snapshot"
 	}
-	err := s.process.Call(ctx, "ui.page.mount", map[string]any{"session": s.id, "params": s.params, "transport": transport}, &native)
-	return native, err
+	return buswire.Call(ctx, s.process, uiPageMountMethod, uiPageMountParams{Session: s.id, Params: s.params, Transport: transport})
 }
 
 // pageReserveOpen keeps idempotency metadata only on quota-bounded live sessions.
