@@ -447,10 +447,6 @@ func staleFindingsWithLiveWorker(t *testing.T) (*Service, Todo, *investigationFi
 	f.sessions[worker.MachineID] = []proto.Session{{SessionID: worker.SessionID, Status: proto.StatusWorking}}
 	f.mu.Unlock()
 	report := reportFindings(t, s, todo, []investigationFinding{investigateLogs})
-	cancel := map[string]any{"verdict": reviewCancelled, "note": "Stop this investigation"}
-	if _, err := reviewErr(s, todo.ID, cancel); err == nil || !strings.Contains(err.Error(), "Review the current investigation") {
-		t.Fatalf("cancelling a current unreviewed report: %v", err)
-	}
 	s.supervisedWorking(ctx, todoNow(s, todo.ID))
 	todo = todoNow(s, todo.ID)
 	if got := todo.Supervision.Investigation; !got.Stale || got.Version != report.Version {

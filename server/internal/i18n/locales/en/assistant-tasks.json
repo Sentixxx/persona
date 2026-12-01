@@ -7,7 +7,7 @@
   "quota_wait_minutes": "{n} min",
   "quota_wait_hours": "{n} hr",
   "workers_accepted": "All {count} workers were accepted. Their leader has stopped. Review the parent and its recorded decisions for the remaining work.",
-  "investigation_handoff_open": "Complete or reassign the investigation finding before closing this follow-up: {finding}",
+  "investigation_handoff_open": "Complete or reassign the investigation finding before closing this follow-up (parent to-do {parent_todo_id}, finding {finding_id}): {finding}",
   "investigation_parent_handoff_open": "Complete the handed-off follow-up before deleting this investigation task: {finding}",
   "investigation_review_required": "Review the current investigation findings before parking or closing this task.",
   "native_loop_noop": "At least six scheduled checks reported no change over at least three hours. Check what the Agent is waiting for and decide whether to keep, change or end the loop.",

@@ -775,7 +775,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 		at, dec := decisionNow(), "dec_"+randomHex(8)
 		if ok, err := s.insertDecision(ctx, st, db.TodoDecisionRow{ID: dec, TodoID: id,
 			Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(label),
-			Source: db.DecisionManual, CreatedAt: at}); err != nil {
+			Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID, CreatedAt: at}); err != nil {
 			s.logf("task %s: decision: %v", id, err)
 		} else if ok {
 			decisionID = dec

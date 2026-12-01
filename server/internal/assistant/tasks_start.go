@@ -1131,16 +1131,42 @@ func (s *Service) stopContinuedTaskAgents(ctx context.Context, todo Todo) ([]Tod
 				msg:  fmt.Sprintf("continues: agent %s/%s on to-do %s has an unresolved approval or question; resolve it first", a.MachineID, short(a.SessionID), todo.ID),
 			}
 		}
+		// A finished, view-only Codex history row has no process control to invoke. Its
+		// explicit final/idle status can settle a timed-out predecessor, but absence
+		// of capabilities alone must never release live or unknown work.
+		if todo.Supervision != nil && todo.Supervision.state(todo) == reviewTimedOut && listed &&
+			liveRow.SourceKind == "codex_history" && !liveRow.Assistant && !liveRow.IsSubagent &&
+			(liveRow.Status == proto.StatusDone || liveRow.Status == proto.StatusIdle) &&
+			!runtimeSessionBusy(liveRow) && liveRow.PendingInteractions == 0 && liveRow.Loop == nil &&
+			liveRow.PaneID == "" && liveRow.Capabilities != nil && liveRow.Capabilities.Read &&
+			!liveRow.Capabilities.Send && !liveRow.Capabilities.Terminal && !liveRow.Capabilities.Interrupt &&
+			(liveRow.Capabilities.Close == nil || !*liveRow.Capabilities.Close) {
+			isStopped = true
+		}
 		// A list row that is live (listed and not stopped) contradicting the stop answer stays hard.
 		// "listed but stopped" only reaches stop for the companion-uuid verification call and may be
 		// reconciled by an authoritative not_found from the node.
 		liveListed := listed && !isStopped
 		confirmedMissing := false
-		if !isStopped && !listed && listErr == nil && s.todoAgentConfirmedMissing(ctx, a) {
-			s.logf("continues: agent %s/%s on to-do %s is confirmed missing on its computer; letting its stale link go", a.MachineID, a.SessionID, todo.ID)
-			s.endSessionCards(a.MachineID, a.SessionID)
-			isStopped = true
-			confirmedMissing = true
+		if !isStopped && !listed && listErr == nil {
+			var info struct {
+				SessionID string          `json:"session_id"`
+				StopCause proto.StopCause `json:"stop_cause"`
+			}
+			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := s.call(cctx, a.MachineID, "session.info", map[string]any{"session_id": a.SessionID}, &info)
+			cancel()
+			confirmedMissing = sessionConfirmedMissing(err)
+			// timed_out is written only after the original stop succeeds. Pair it with
+			// the node's still-current timeout provenance: a resumed process clears that
+			// mark. Snapshot absence alone is not evidence of a stopped Agent.
+			timeoutStopped := err == nil && info.SessionID == a.SessionID && info.StopCause == proto.StopTimeout &&
+				todo.Supervision != nil && todo.Supervision.state(todo) == reviewTimedOut &&
+				!runtimeSessionBusy(sess) && !s.sessionUnresolvedApproval(sess) && sess.Loop == nil
+			if confirmedMissing || timeoutStopped {
+				s.endSessionCards(a.MachineID, a.SessionID)
+				isStopped = true
+			}
 		}
 		// For the companion agy-<uuid> form a stopped exact row can coexist with two live panes whose
 		// double attribution made the node omit the alias, so presence alone cannot certify it stopped:

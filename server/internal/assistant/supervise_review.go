@@ -76,11 +76,12 @@ type taskReviewOption struct {
 
 func (s *Service) toolTaskReview(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
-		TodoID     string        `json:"todo_id"`
-		Verdict    string        `json:"verdict"`
-		ReworkKind string        `json:"rework_kind"`
-		Checks     []ReviewCheck `json:"checks"`
-		Note       string        `json:"note"`
+		TodoID                string        `json:"todo_id"`
+		OwnerCancelDecisionID string        `json:"owner_cancel_decision_id"`
+		Verdict               string        `json:"verdict"`
+		ReworkKind            string        `json:"rework_kind"`
+		Checks                []ReviewCheck `json:"checks"`
+		Note                  string        `json:"note"`
 		// The conclusion card's (conclusion.go): accepted's outcome (done, or cannot be done), its one sentence of why and
 		// its one link; needs_user's concise first-screen headline, optional collapsible evidence_detail, and recommended option.
 		Outcome        string `json:"outcome"`
@@ -239,6 +240,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	background := s.backgroundSupervises(ctx, self, t)
 	if !s.canReviewLedger(ctx, self, t, t.Supervision) {
 		return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+	}
+	if a.OwnerCancelDecisionID != "" {
+		if a.Verdict != reviewCancelled || a.Note == "" {
+			return "", errors.New("owner_cancel_decision_id requires cancelled and a note explaining the owner's choice")
+		}
 	}
 	if a.Verdict == reviewFindings {
 		return s.reviewInvestigationFindings(ctx, t, a.Findings, a.Checks, self, func(cur Todo) bool {
@@ -452,6 +458,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		}
 		closing = &taskReviewClose{reason: reason, accepted: verdict == reviewAccepted, exempt: exempt, ownerDelivery: ownerDelivery, expected: delivery.guard(db.TodoReviewGuard{Run: run})}
 	}
+	if a.OwnerCancelDecisionID != "" {
+		if err := s.recordFollowUpAbandonment(ctx, self, t, strings.TrimSpace(a.OwnerCancelDecisionID)); err != nil {
+			return "", err
+		}
+	}
 	var findingErr error
 	var parkTargetErr error
 	var reviewedAt time.Time
@@ -505,7 +516,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					ownerResultChanged = true
 					return false
 				}
-				if !(verdict == reviewCancelled && staleInvestigationCancelAllowed(cur, cancelCheckedAgents, cancelWorkersGone)) {
+				if !(verdict == reviewCancelled && (currentInvestigationCancelAllowed(cur) || staleInvestigationCancelAllowed(cur, cancelCheckedAgents, cancelWorkersGone))) {
 					findingErr = s.investigationTransitionError(ctx, cur, cur.Supervision, park.Evidence)
 				}
 				if findingErr == nil && verdict != reviewParked {
@@ -513,7 +524,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					if verdict == reviewAccepted && a.Outcome != outcomeCannot {
 						acceptedChecks = checks
 					}
-					findingErr = s.receivedFindingsCloseError(cur, acceptedChecks)
+					if verdict == reviewCancelled {
+						findingErr = s.receivedFindingsCancelError(ctx, cur)
+					} else {
+						findingErr = s.receivedFindingsCloseError(cur, acceptedChecks)
+					}
 				}
 				return findingErr == nil
 			}
@@ -1142,8 +1157,8 @@ func (s *Service) commitReviewedTodo(ctx context.Context, id string, close *task
 func (s *Service) reviewInvestigationCloseError(ctx context.Context, t Todo, allowStaleCancellation bool) error {
 	if allowStaleCancellation {
 		checked, gone := s.checkStaleInvestigationCancelWorkers(ctx, t)
-		if staleInvestigationCancelAllowed(t, checked, gone) {
-			return s.receivedFindingsCloseError(t, nil)
+		if t.Supervision == nil || t.Supervision.Investigation == nil || currentInvestigationCancelAllowed(t) || staleInvestigationCancelAllowed(t, checked, gone) {
+			return s.receivedFindingsCancelError(ctx, t)
 		}
 	}
 	return s.investigationCloseError(ctx, t)

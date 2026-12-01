@@ -42,7 +42,7 @@ func duplicateHints(t PlanTask, todos []Todo, sessions []proto.Session) []string
 		}
 	}
 	for _, c := range sessions {
-		if c.Assistant || c.State != proto.StateWorking && c.State != proto.StateNeedsYou {
+		if c.Assistant || c.Archived || switchStopped(c) || c.State != proto.StateWorking && c.State != proto.StateNeedsYou {
 			continue
 		}
 		title := cmp.Or(c.Title, c.LastText)
@@ -158,7 +158,6 @@ func (s *Service) reuseHints(ctx context.Context, self, cwd string, limit int) [
 		return nil
 	}
 	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
 	var out []reuseHint
 	seen := map[string]bool{}
 	for _, t := range s.todos.todos {
@@ -175,12 +174,10 @@ func (s *Service) reuseHints(ctx context.Context, self, cwd string, limit int) [
 			}
 			seen[key] = true
 			out = append(out, reuseHint{todoID: t.ID, todoTitle: t.Title, machineID: a.MachineID, sessionID: a.SessionID})
-			if len(out) >= limit {
-				return out
-			}
 		}
 	}
-	return out
+	s.todos.mu.RUnlock()
+	return s.liveReuseHints(ctx, out, limit)
 }
 
 // reuseHintText renders reuseHints as a non-blocking paragraph for a tool answer, with the exact ids the next call
@@ -212,7 +209,6 @@ func (s *Service) activeReuseHints(ctx context.Context, self string, limit int) 
 		return nil
 	}
 	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
 	var out []reuseHint
 	seen := map[string]bool{}
 	for _, t := range s.todos.todos {
@@ -229,8 +225,34 @@ func (s *Service) activeReuseHints(ctx context.Context, self string, limit int) 
 			}
 			seen[key] = true
 			out = append(out, reuseHint{todoID: t.ID, todoTitle: t.Title, machineID: a.MachineID, sessionID: a.SessionID})
+		}
+	}
+	s.todos.mu.RUnlock()
+	return s.liveReuseHints(ctx, out, limit)
+}
+
+// liveReuseHints excludes stale task links: only the reached session list can
+// justify suggesting agent_send, not the durable works-on-it association alone.
+func (s *Service) liveReuseHints(ctx context.Context, hints []reuseHint, limit int) []reuseHint {
+	lists := make(map[string][]proto.Session)
+	var out []reuseHint
+	for _, h := range hints {
+		list, seen := lists[h.machineID]
+		if !seen {
+			var err error
+			list, err = s.sessions(ctx, h.machineID)
+			if err != nil {
+				list = nil
+			}
+			lists[h.machineID] = list
+		}
+		if slices.ContainsFunc(list, func(c proto.Session) bool {
+			return sessionNamesID(c, h.sessionID) && !c.Assistant && !c.Archived && !switchStopped(c) &&
+				(c.Capabilities == nil || c.Capabilities.Send)
+		}) {
+			out = append(out, h)
 			if len(out) >= limit {
-				return out
+				break
 			}
 		}
 	}

@@ -228,7 +228,28 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 		s.canReviewLedger(ctx, self, t, t.Supervision) {
 		fmt.Fprintf(&b, "unconfirmed_owner_instructions: %d\n", n)
 	}
+	if received := s.investigationReceivedFindings(t.ID); len(received) > 0 {
+		slices.SortFunc(received, func(a, b receivedFinding) int {
+			if order := strings.Compare(a.ParentID, b.ParentID); order != 0 {
+				return order
+			}
+			return strings.Compare(a.Finding.ID, b.Finding.ID)
+		})
+		body, err := json.Marshal(received)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "received_investigation_findings: %s\n", body)
+		b.WriteString("For explicit owner cancellation, its supervisor may use task_review verdict=cancelled with owner_cancel_decision_id from this follow-up and a note; it must also supervise the sources. This records owner abandonment on each source finding without completion. Otherwise the parent to-do's supervisor must dispose of each received finding with task_review verdict=findings and findings_review (for example, owner_drop_decision_id).\n")
+	}
 	if t.Supervision != nil {
+		if report := t.Supervision.Investigation; report != nil {
+			body, err := json.Marshal(report)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&b, "investigation_findings: %s\n", body)
+		}
 		b.WriteString("done_when (current reports, not a task acceptance):\n")
 		for i, c := range t.Supervision.Criteria {
 			fmt.Fprintf(&b, "%d. [%s] %s", i+1, c.State, c.Criterion)

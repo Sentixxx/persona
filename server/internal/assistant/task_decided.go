@@ -13,6 +13,15 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
+// A relayed answer must retain its Agent/conversation provenance even when it
+// takes the same option path as an owner pressing a card.
+type relayedDecisionContextKey struct{}
+
+func relayedDecisionRef(ctx context.Context) SessionRef {
+	ref, _ := ctx.Value(relayedDecisionContextKey{}).(SessionRef)
+	return ref
+}
+
 // An owner's answer to a task's decision given in a conversation (#6470, docs/assistant/todos.md "Decisions the owner
 // can answer"). The owner often answers a needs_user decision in the chat, in their own words, instead of on its card;
 // the conversation passing that on with agent_send alone leaves the decision waiting (in Needs you, raised again every
@@ -70,7 +79,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 		result.taken = taken
 	} else {
 		// AI tool settlement never mints a composite one-shot outbound send grant.
-		result, err = s.chooseOption(withoutCompositeOneShot(ctx), t.ID, "", a.Option)
+		result, err = s.chooseOption(context.WithValue(withoutCompositeOneShot(ctx), relayedDecisionContextKey{}, SessionRef{MachineID: machine, SessionID: self}), t.ID, "", a.Option)
 	}
 	if ask, ok := s.askCopy(t.ID); errors.Is(err, errDecisionOption) && ok {
 		labels := make([]string, 0, len(ask.Options))
