@@ -371,17 +371,17 @@ var Announced = []string{MarkdownCloseout, TaskWorkspace, ScratchWorkspace, Task
 // process starts, an in-place exec included). Older nodes leave both the capability and the field out.
 const NodeInstance = "node_instance_v1"
 
-// Reserved hot-update capability names (docs/operations/node-update.md "Hot update"). They are the skeleton of the
-// coming work and no node announces them yet: NodeRunner, headless conversations hosted by runner processes outside the
-// node's process tree; NodeHotUpdate, a node that switches its control plane without waiting for those conversations
-// to go idle. A manager must not read their absence as an error, and a node announces one only once it does what
-// the name says (Reserved keeps them out of Announced until then).
+// Hot-update capability names (docs/operations/node-update.md "Hot update"): NodeRunner, headless conversations
+// hosted by runner processes outside the node's process tree; NodeHotUpdate, a node that switches its control plane
+// without waiting for those conversations to go idle and hands them to the new image. They are never in Announced: a
+// resident node adds them only while PERSONA_NODE_RUNNER_HOST=1 is set (node/runner_handover.go), so a node with the
+// switch off announces neither. A manager must not read their absence as an error.
 const (
 	NodeRunner    = "node_runner_v1"
 	NodeHotUpdate = "node_hot_update_v1"
 )
 
-// Reserved are capability names set aside for work not done yet: never announced by this code.
+// Reserved are the capability names a node announces only behind its local switch, never in Announced.
 var Reserved = []string{NodeRunner, NodeHotUpdate}
 
 // ShareProjection is the bounded complete-source sharing projection, not light Items.

@@ -49,12 +49,26 @@ func (n *Node) handleUpdate(ctx context.Context, method string, params json.RawM
 		if p.HandoffGraceSeconds != nil && (*p.HandoffGraceSeconds < 0 || *p.HandoffGraceSeconds > proto.MaxNodeUpdateHandoffGraceSeconds) {
 			return nil, fmt.Errorf("handoff_grace_seconds must be between 0 and %d", proto.MaxNodeUpdateHandoffGraceSeconds)
 		}
-		result, err := n.updater.Commit(ctx, p.ID, func() error {
-			if updateWouldCut(AssistantsBusy(), n.sessionList(ctx, true), n.starts.listed(nil)) {
-				return &rpc.Error{Code: proto.CodeNodeUpdateBusy, Message: "node_update_busy: Agent 仍在工作或等待操作，请稍后重试"}
+		busy := func() error {
+			if updateWouldCut(AssistantsBlockRestart(), n.sessionList(ctx, true), n.starts.listed(nil)) {
+				return &rpc.Error{Code: proto.CodeNodeUpdateBusy, Message: nodeUpdateBusyMessage}
 			}
 			return nil
-		})
+		}
+		hot := n.announcesHotUpdate()
+		if hot {
+			// node_hot_update_v1: starting work and admitted RPCs get a bounded wait, then the commit refuses as busy
+			// before anything is switched (docs/operations/node-update.md "Capability-gated Runner handover").
+			if err := n.awaitHotCommit(ctx, busy); err != nil {
+				return nil, err
+			}
+		}
+		result, err := n.updater.Commit(ctx, p.ID, busy)
+		if err == nil && hot {
+			if err := recordHotCommit(n.dir, p.ID, n.updater.PendingTarget(p.ID), n.Version); err != nil {
+				n.logf("node update: runner inventory for %s: %v", p.ID, err)
+			}
+		}
 		if err == nil && p.HandoffGraceSeconds != nil {
 			n.reload.SetGrace(time.Duration(*p.HandoffGraceSeconds) * time.Second)
 		}
@@ -70,7 +84,15 @@ func (n *Node) handleUpdate(ctx context.Context, method string, params json.RawM
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
-		return map[string]bool{"ok": true}, n.updater.Confirm(p.Version)
+		// A hot update is confirmed only once every runner it counted is accounted for (runner_handover.go).
+		if err := runnerHandoverConfirmable(p.Version); err != nil {
+			return nil, err
+		}
+		if err := n.updater.Confirm(p.Version); err != nil {
+			return nil, err
+		}
+		runnerHandoverConfirmed(p.Version)
+		return map[string]bool{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("unknown node update method %q", method)
 	}
@@ -110,4 +132,43 @@ func updateResponseWritten(responseWritten func(string)) func([]byte) {
 			responseWritten(response.Result.ID)
 		}
 	}
+}
+
+// nodeUpdateBusyMessage is node.update.commit's refusal while an update would cut work; the hub matches its code.
+const nodeUpdateBusyMessage = "node_update_busy: Agent 仍在工作或等待操作，请稍后重试"
+
+// Bounds of a hot update's commit (node_hot_update_v1): launches still starting get hotCommitStarting to finish and
+// other admitted RPCs hotCommitRPCs to drain; past either the commit refuses with node_update_busy and nothing is
+// switched. Variables so tests shorten them.
+var (
+	hotCommitStarting = 30 * time.Second
+	hotCommitRPCs     = 10 * time.Second
+)
+
+// awaitHotCommit waits, within those bounds, until busy says nothing would be cut and no RPC but the commit itself
+// is admitted.
+func (n *Node) awaitHotCommit(ctx context.Context, busy func() error) error {
+	wait := func(within time.Duration, ready func() error) error {
+		deadline := time.Now().Add(within)
+		for {
+			err := ready()
+			if err == nil || !time.Now().Before(deadline) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	if err := wait(hotCommitStarting, busy); err != nil {
+		return err
+	}
+	return wait(hotCommitRPCs, func() error {
+		if n.reload.admitted() > 1 { // the commit itself is one
+			return &rpc.Error{Code: proto.CodeNodeUpdateBusy, Message: nodeUpdateBusyMessage}
+		}
+		return nil
+	})
 }

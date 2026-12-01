@@ -133,7 +133,8 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 	}()
 
 	keeper := newAssistantKeeper()
-	scans := &bgCarry{} // background-task scans go on from one connection's Node to the next (carry.go)
+	go recordRunners(ctx, keeper) // handover records of runner-hosted conversations (runner_handover.go)
+	scans := &bgCarry{}           // background-task scans go on from one connection's Node to the next (carry.go)
 	// Launcher switches too: one that outlives its connection is seen, waited for and written by the next Node
 	// (switch_share.go).
 	switches := &switchShare{}

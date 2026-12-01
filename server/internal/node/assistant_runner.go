@@ -11,19 +11,21 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 )
 
-// ownedRunners holds the conversations whose runner this node process launched and has not finished with: from
-// prepareRunnerProcess until the runner's cleanup (its gate socket closed). Reclaim never touches one of these.
+// ownedRunners holds the conversations whose runner this node process launched or adopted and has not finished with: from
+// prepareRunnerProcess (or adoptRunner) until the runner's cleanup (its gate socket closed, or handed to the next
+// process). Reclaim never touches one of these.
 var ownedRunners sync.Map // conversation id -> struct{}
 
-// runner_host remains opt-in and local to the node; it advertises no capability.
+// runner_host remains opt-in and local to the node. Only with it on does a resident node announce node_runner_v1 and
+// node_hot_update_v1 and hand its runners over on an update (runner_handover.go).
 func runnerHostingEnabled() bool {
 	// Local opt-in binding of node.runner_host. No hub/protocol setting is added.
 	config := runnerproto.Config{RunnerHost: os.Getenv("PERSONA_NODE_RUNNER_HOST") == "1"}
@@ -42,18 +44,22 @@ type assistantCacheProxy interface {
 	Tick(context.Context, time.Time, *assistantwire.CacheKeepalive, bool)
 }
 
-// runnerProcess is the common stdio/wait/signal adapter for hosted runtimes.
-// It has one event reader and never adopts an existing runner or replays a cursor.
+// runnerProcess is the common stdio/wait/signal adapter for hosted runtimes. It has one event reader. A node process
+// that ends for a hot update hands it over (handOff) instead of stopping it, and the next one adopts it from its
+// handover record, re-dialing with the applied cursor (runner_handover.go).
 type runnerProcess struct {
-	prepared       *noderunner.Prepared
+	prepared       *noderunner.Prepared // nil for an adopted runner
 	client         *noderunner.Client
+	meta           runnerproto.Metadata
+	ends           runnerproto.Endpoints
 	childPID       int
 	runnerPID      int
-	stdout, stderr *io.PipeReader
-	out, errout    *io.PipeWriter
+	streams        *runnerStreams
+	stdout, stderr io.ReadCloser
 	done           chan struct{}
 	childDone      chan struct{}
 	childOnce      sync.Once
+	handedOff      atomic.Bool
 	cacheDiscarded bool
 	cacheTripped   bool
 	onCacheTrip    func()
@@ -61,6 +67,7 @@ type runnerProcess struct {
 	err            error
 	exitCode       int
 	cleanup        func()
+	retire         func() // removes its handover record once it ended here (runner_handover.go); nil for none
 	cacheSeq       uint64
 	cachePending   map[string]chan struct{}
 }
@@ -85,21 +92,44 @@ func (r *runnerProcess) start(ctx context.Context, child runnerproto.Child) erro
 	if err != nil {
 		return err
 	}
+	r.attach(c, meta, 0)
+	return nil
+}
+
+// attach makes c the runner's control connection and reads its events, the first one after cursor base.
+func (r *runnerProcess) attach(c *noderunner.Client, meta runnerproto.Metadata, base uint64) {
 	r.client = c
+	r.meta = meta
 	r.childPID = meta.ChildPID
 	r.runnerPID = meta.PID
-	r.stdout, r.out = io.Pipe()
-	r.stderr, r.errout = io.Pipe()
+	r.streams = newRunnerStreams(base)
+	r.stdout, r.stderr = r.streams.reader(runnerStdout), r.streams.reader(runnerStderr)
 	r.done = make(chan struct{})
 	r.childDone = make(chan struct{})
 	go func() {
-		defer close(r.done)
-		defer r.finishChild()
-		defer r.prepared.Wait()
-		defer c.Close()
-		defer r.out.Close()
-		defer r.errout.Close()
-		defer r.cleanup()
+		defer func() {
+			if r.handedOff.Load() {
+				// The runner, its CLI and its names belong to the next node process now: no exit, no stop, no cleanup
+				// of anything but this process's own gate listener and ownership.
+				_ = c.Close()
+				r.cleanup()
+				close(r.done)
+				return
+			}
+			r.cleanup()
+			r.streams.closeWrite()
+			_ = c.Close()
+			if r.prepared != nil {
+				r.prepared.Wait()
+			} else {
+				noderunner.Settle(r.meta)
+			}
+			r.finishChild()
+			if r.retire != nil {
+				r.retire() // after finishChild: no record write of this runner follows (handoverCapable)
+			}
+			close(r.done)
+		}()
 		heartbeat := time.NewTicker(30 * time.Second)
 		defer heartbeat.Stop()
 		heartbeatDone := make(chan struct{})
@@ -116,6 +146,9 @@ func (r *runnerProcess) start(ctx context.Context, child runnerproto.Child) erro
 		}()
 		for {
 			event, err := c.Next()
+			if r.handedOff.Load() {
+				return
+			}
 			if err != nil {
 				r.mu.Lock()
 				if !r.childFinished() {
@@ -143,12 +176,14 @@ func (r *runnerProcess) start(ctx context.Context, child runnerproto.Child) erro
 					onTrip()
 				}
 			case runnerproto.EventOutput:
-				w := r.out
+				stream := runnerStdout
 				if event.Stream == "stderr" {
-					w = r.errout
+					stream = runnerStderr
 				}
-				if _, err = w.Write(append(event.Data, '\n')); err != nil {
-					_ = r.signal(true)
+				if err = r.streams.hand(stream, event.Seq, append(event.Data, '\n')); err != nil {
+					if !r.handedOff.Load() {
+						_ = r.signal(true)
+					}
 					return
 				}
 			case runnerproto.EventExit:
@@ -162,6 +197,9 @@ func (r *runnerProcess) start(ctx context.Context, child runnerproto.Child) erro
 					return
 				}
 				r.finishChild()
+				if r.retire != nil {
+					r.retire() // only its cache goes on: nothing to hand over any more
+				}
 			// Keep reading cache acknowledgements after the CLI is released.
 			case runnerproto.EventError:
 				r.mu.Lock()
@@ -171,7 +209,41 @@ func (r *runnerProcess) start(ctx context.Context, child runnerproto.Child) erro
 			}
 		}
 	}()
-	return nil
+}
+
+// handOff leaves the runner, its CLI and its journal running for the next node process and stops this one reading
+// it: the control connection closes (the runner just loses its controller), whatever was read but not handed to the
+// line readers is dropped (it stays in the runner's journal), and the readers get no end. It returns the applied
+// cursor the next process re-dials with, and false when there is nothing to hand over: the CLI already ended, or the
+// control connection is gone. The process ends right after (a hot update's exec); nothing of this runner is used again.
+func (r *runnerProcess) handOff(within time.Duration) (uint64, bool) {
+	if r.client == nil || r.childFinished() || r.handedOff.Swap(true) {
+		return 0, false
+	}
+	select {
+	case <-r.done:
+		return 0, false // the event reader had already ended: the runner is gone or failed
+	default:
+	}
+	deadline := time.Now().Add(within)
+	_ = r.client.Close()
+	timer := time.NewTimer(within)
+	select {
+	case <-r.done:
+	case <-timer.C:
+	}
+	timer.Stop()
+	r.streams.settle(deadline) // the readers finish the lines they hold, so those count as applied
+	r.streams.halt()
+	return r.streams.cursor(), true
+}
+
+// appliedCursor is how far this process applied the runner's output so far (runner_handover.go records it).
+func (r *runnerProcess) appliedCursor() uint64 {
+	if r.streams == nil {
+		return 0
+	}
+	return r.streams.cursor()
 }
 
 type runnerCache struct {
@@ -197,7 +269,7 @@ func (p *runnerCache) Forget() {
 	p.send(runnerproto.CacheControl{Action: "forget"})
 }
 func (p *runnerCache) Close() {
-	if p.process.client == nil {
+	if p.process.client == nil || p.process.handedOff.Load() {
 		return
 	}
 	p.send(runnerproto.CacheControl{Action: "close"})
@@ -290,17 +362,18 @@ func (n *Node) prepareRunnerProcess(parent context.Context, id string, resources
 		cleanup()
 		return nil, err
 	}
-	return &runnerProcess{prepared: prepared, cleanup: cleanup}, nil
+	dataDir := n.dir
+	return &runnerProcess{prepared: prepared, cleanup: cleanup, ends: prepared.Endpoints(), retire: func() { retireRunnerRecord(dataDir, id) }}, nil
 }
 
 // endpoints returns the local cache/gate addresses announced during bootstrap.
 func (r *runnerProcess) endpoints() runnerproto.Endpoints {
-	return r.prepared.Endpoints()
+	return r.ends
 }
 
 // abort tears down an unstarted runner preparation and its gate listener.
 func (r *runnerProcess) abort() {
-	if r.client != nil {
+	if r.client != nil || r.prepared == nil {
 		return
 	}
 	_ = r.prepared.Close()
@@ -361,7 +434,7 @@ func (r *runnerProcess) childFinished() bool {
 	}
 }
 func (r *runnerProcess) finishChild() {
-	r.childOnce.Do(func() { _ = r.out.Close(); _ = r.errout.Close(); close(r.childDone) })
+	r.childOnce.Do(func() { r.streams.closeWrite(); close(r.childDone) })
 }
 
 func (n *Node) retireHostedCache(ctx context.Context, id string) error {
@@ -400,33 +473,6 @@ func (n *Node) retireHostedCache(ctx context.Context, id string) error {
 	return nil
 }
 
-// reclaimRunnersWait bounds the resident node's startup sweep of runners: each one is given noderunner's own stop
-// window, in parallel, and the sweep never holds up serving for longer than this.
+// reclaimRunnersWait bounds the resident node's startup sweep of runners (AdoptOrReclaimRunners, runner_handover.go):
+// each one is given noderunner's own stop window, in parallel, and the sweep never holds up serving for longer than this.
 var reclaimRunnersWait = 15 * time.Second
-
-// ReclaimOrphanRunners stops the runners an earlier node process left and removes their names, once, when a resident
-// node starts and before it serves anything, so it owns no runner yet. Nothing adopts a runner across node processes
-// yet: an earlier node that ended cleanly stopped its own (assistantKeeper.stopAll), and one that crashed, was killed,
-// or was rolled back by the update recovery process left them with nobody reading their output. They would hold their
-// CLIs and conversations forever, since the orphan hook stops only runners marked idle. Runs whether or not runner
-// hosting is on now, so switching it off and restarting the node also clears what it left.
-// Only the resident entry point (nodecmd runResident) calls it, after it holds the resident lock.
-func ReclaimOrphanRunners(ctx context.Context, logf func(string, ...any)) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	reclaimOrphanRunnersIn(ctx, identity.DataDir(home), logf)
-}
-
-func reclaimOrphanRunnersIn(ctx context.Context, dataDir string, logf func(string, ...any)) {
-	ctx, cancel := context.WithTimeout(ctx, reclaimRunnersWait)
-	defer cancel()
-	found, err := noderunner.ReclaimAll(ctx, dataDir)
-	for conv, r := range found {
-		logf("runner conv=%s: reclaimed at startup (%s)", short(conv), r)
-	}
-	if err != nil {
-		logf("runner reclaim at startup: %v", err)
-	}
-}

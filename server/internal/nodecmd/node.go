@@ -192,9 +192,10 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	}
 	node.SetResident(b.Program, b.Version)
 	logger := log.New(logOut, "", log.LstdFlags)
-	// Before anything is served: runners a crashed, killed or rolled-back node left would otherwise hold their
-	// conversations (node/assistant_runner.go ReclaimOrphanRunners).
-	node.ReclaimOrphanRunners(ctx, logger.Printf)
+	// Before anything is served: runners an earlier node process handed over are kept for the first connection to take
+	// over (with PERSONA_NODE_RUNNER_HOST=1), and whatever else a crashed, killed or rolled-back node left is reclaimed,
+	// or it would hold its conversation (node/runner_handover.go AdoptOrReclaimRunners).
+	node.AdoptOrReclaimRunners(ctx, b.Version, logger.Printf)
 	node.StartClaudePlugin(ctx, logger) // keeps the Persona plugin for Claude Code installed (node/claudeplugin.go)
 	tctx, tstop := context.WithCancel(context.Background())
 	defer tstop()
@@ -241,6 +242,9 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 				continue
 			}
 			handover <- residentHandover{files: files, updateID: updateID}
+			// The exit hands runner-hosted conversations to the next image instead of stopping them (with
+			// PERSONA_NODE_RUNNER_HOST=1 only; node/runner_handover.go).
+			node.ArmRunnerHandover(updateID)
 			cancel() // only now: idle work is reaped and the listener/backlog and run lock have retained duplicates
 			return
 		}

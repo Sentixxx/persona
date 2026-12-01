@@ -680,5 +680,12 @@ func (n *Node) capabilities() []string {
 	if n.updateManagedBy() == proto.UpdateManagedByPersonaLinkApp {
 		capabilities = append(capabilities, nodeproto.MacBundleUpdate)
 	}
+	// Only with PERSONA_NODE_RUNNER_HOST=1 on a resident node (runner_handover.go): off, nothing changes.
+	if n.announcesRunners() {
+		capabilities = append(capabilities, nodeproto.NodeRunner)
+	}
+	if n.announcesHotUpdate() {
+		capabilities = append(capabilities, nodeproto.NodeHotUpdate)
+	}
 	return capabilities
 }

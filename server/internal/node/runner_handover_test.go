@@ -1,0 +1,630 @@
+//go:build !windows
+
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/noderunner"
+	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
+	"github.com/nwverse/persona/server/internal/nodeupdate"
+	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+)
+
+// resetRunnerHandover leaves this process's handover state as a freshly started node has it, now and after the test.
+func resetRunnerHandover(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		runnerHandover.Lock()
+		runnerHandover.dataDir, runnerHandover.armed, runnerHandover.armedID = "", false, ""
+		runnerHandover.tx, runnerHandover.adoptions, runnerHandover.adopting = nil, nil, false
+		runnerHandover.Unlock()
+		runnerRecords.Lock()
+		clear(runnerRecords.written)
+		runnerRecords.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
+// residentFixture is a cliTestBash node made resident: a keeper, the shared data directory and a working updater, as
+// one `node --attach` process of the same machine has.
+func residentFixture(t *testing.T, dataDir, version string) *cliFixture {
+	t.Helper()
+	f := cliTestBash(t)
+	f.n.dir = dataDir
+	f.n.keeper = newAssistantKeeper()
+	f.n.Version = version
+	exe := filepath.Join(t.TempDir(), "persona-node")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.n.updater = nodeupdate.NewForTest(version, exe, func(string) {}, nodeupdate.Options{Supervised: true})
+	return f
+}
+
+// exitHot is the end of a node process on a hot update: its connection hands the conversations to the keeper, the
+// worker arms the handover, and the keeper's stopAll hands the runners to the next image.
+func exitHot(t *testing.T, f *cliFixture, updateID string) {
+	t.Helper()
+	f.n.mu.Lock()
+	stop := f.n.keeper.keep(f.n, f.n.procs, f.n.recoveries)
+	f.n.procs = map[string]*assistantProc{}
+	f.n.mu.Unlock()
+	if len(stop) > 0 {
+		t.Fatalf("keeper refused %d conversations", len(stop))
+	}
+	ArmRunnerHandover(updateID)
+	f.n.keeper.stopAll()
+}
+
+func deltaHellos(f *cliFixture) int {
+	f.fh.mu.Lock()
+	defer f.fh.mu.Unlock()
+	return strings.Count(strings.Join(f.fh.deltas, "\n"), "hello")
+}
+
+// The whole hot update, with a real runner process: node A runs a conversation in a runner, commits an update and
+// exits hot; the runner keeps running and its CLI answers a turn while no node reads it. Node B (the new image, same
+// data directory, nothing shared in memory but this package's globals reset as a new process has them) adopts it from
+// the handover record: the gate socket answers again at the same path, the turn answered in the gap is replayed from
+// the applied sequence, a new turn goes through B, confirmation is refused until the takeover and the counts match.
+// Then B dies without handing over (the watchdog's rollback) and the restored image C takes the runner over again
+// from B's periodic record.
+func TestRunnerHandoverAcrossNodeProcesses(t *testing.T) {
+	t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
+	resetRunnerHandover(t)
+	dir, err := os.MkdirTemp("", "nho-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	a := residentFixture(t, dir, "v1")
+	writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+fakeCLI, 0700)
+	cliDir := a.dir // the CLI keeps the environment it started with
+	id := newUUID()
+	p, err := a.n.spawnClaude(id, t.TempDir(), "claude", false, false, cliExec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.runner == nil {
+		t.Fatal("not runner-hosted")
+	}
+	a.n.mu.Lock()
+	a.n.procs[id] = p
+	a.n.mu.Unlock()
+	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.stdin.Write([]byte("{\"type\":\"user\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	cliWait(t, "first turn answered on A", func() bool { return deltaHellos(a) >= 1 })
+	info := a.n.info(ctx)
+	if !slices.Contains(info.Capabilities, nodeproto.NodeRunner) || !slices.Contains(info.Capabilities, nodeproto.NodeHotUpdate) {
+		t.Fatalf("capabilities with the switch on: %v", info.Capabilities)
+	}
+	if len(info.Runners) != 1 || info.Runners[0].Session != id || info.Runners[0].Protocol != 1 || info.Runners[0].Since.IsZero() {
+		t.Fatalf("runner inventory %+v", info.Runners)
+	}
+	if info.RunnersBefore != nil || info.RunnersReattached != nil {
+		t.Fatal("counts reported without a handover")
+	}
+	// A busy runner-hosted conversation blocks neither the restart nor the commit; it is still a busy assistant.
+	p.mu.Lock()
+	p.busy = true
+	p.mu.Unlock()
+	if AssistantsBlockRestart() || !AssistantsBusy() {
+		t.Fatal("a handover-capable busy conversation blocks the hot restart")
+	}
+	runnerHandover.Lock()
+	runnerHandover.dataDir = dir
+	runnerHandover.Unlock()
+	if err := recordHotCommit(dir, "u1", "v2", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	recordRunnersOnce(a.n.keeper)
+	meta := p.runner.meta
+	gatePath, _ := noderunner.GatePath(dir, id)
+
+	exitHot(t, a, "u1")
+	if !p.runner.handedOff.Load() {
+		t.Fatal("runner not handed over")
+	}
+	if !(osproc.ProcIdentity{Start: meta.StartTime}).StillIs(meta.PID) || !(osproc.ProcIdentity{Start: meta.ChildStartTime}).StillIs(meta.ChildPID) {
+		t.Fatal("the hot exit stopped the runner or its CLI")
+	}
+	var rec runnerRecord
+	b, err := os.ReadFile(runnerRecordPath(dir, id))
+	if err == nil {
+		err = json.Unmarshal(b, &rec)
+	}
+	if err != nil || rec.RunnerPID != meta.PID || rec.LastSeq == 0 || !rec.Busy || !rec.Gate {
+		t.Fatalf("handover record %+v (%v)", rec, err)
+	}
+	if fi, err := os.Stat(runnerRecordPath(dir, id)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("record mode %v %v", fi, err)
+	}
+	tx, err := readRunnerTx(dir)
+	if err != nil || tx.ID != "u1" || !tx.Exited || tx.Outcomes[id] != "handed_over" || !slices.Equal(tx.Runners, []string{id}) {
+		t.Fatalf("transaction %+v (%v)", tx, err)
+	}
+	if _, owned := ownedRunners.Load(id); owned {
+		t.Fatal("the exited image still owns the runner")
+	}
+
+	// Nobody reads the runner: a turn answered now lands in its journal only.
+	gap, err := noderunner.Dial(ctx, meta, rec.LastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gap.Send(runnerproto.Request{Type: runnerproto.RequestInput, Data: []byte("{\"type\":\"user\"}\n")}); err != nil {
+		t.Fatal(err)
+	}
+	waitWithin(t, 10*time.Second, "turn answered in the gap", func() bool {
+		return strings.Count(fileText(t, filepath.Join(cliDir, "stdin.jsonl")), `"type":"user"`) >= 2
+	})
+	time.Sleep(200 * time.Millisecond) // its answer reaches the journal
+	gap.Close()
+
+	// The new image starts: B.
+	runnerHandover.Lock()
+	runnerHandover.dataDir = ""
+	runnerHandover.Unlock()
+	bf := residentFixture(t, dir, "v2")
+	var startLog strings.Builder
+	adoptOrReclaimRunnersIn(ctx, dir, "v2", func(f string, a ...any) { startLog.WriteString(fmt.Sprintf(f, a...) + "\n") })
+	if !(osproc.ProcIdentity{Start: meta.StartTime}).StillIs(meta.PID) {
+		t.Fatalf("startup reclaimed a runner it should adopt: %s", startLog.String())
+	}
+	if err := runnerHandoverConfirmable("v2"); !errors.Is(err, errRunnerHandoverIncomplete) {
+		t.Fatalf("confirmable before the takeover: %v", err)
+	}
+	if _, err := bf.n.handleUpdate(ctx, "node.update.confirm", json.RawMessage(`{"version":"v2"}`)); !errors.Is(err, errRunnerHandoverIncomplete) {
+		t.Fatalf("node.update.confirm before the takeover: %v", err)
+	}
+	bf.n.installRunnerAdoptions()
+	adopted := bf.n.keeper.adopt(bf.n)
+	bf.n.resumeAssistants(adopted)
+	if len(adopted) != 1 || adopted[0].id != id {
+		t.Fatalf("adopted %v", adopted)
+	}
+	q := adopted[0]
+	cliWait(t, "the gap turn replayed to B", func() bool { return deltaHellos(bf) >= 1 })
+	if c, err := net.Dial("unix", gatePath); err != nil {
+		t.Fatalf("gate socket not served again at %s: %v", gatePath, err)
+	} else {
+		c.Close()
+	}
+	binfo := bf.n.info(ctx)
+	if binfo.RunnersBefore == nil || binfo.RunnersReattached == nil || *binfo.RunnersBefore != 1 || *binfo.RunnersReattached != 1 {
+		t.Fatalf("counts %v %v", binfo.RunnersBefore, binfo.RunnersReattached)
+	}
+	if binfo.Instance == nil || len(binfo.Runners) != 1 {
+		t.Fatalf("B inventory %+v", binfo.Runners)
+	}
+	// A new turn goes through B to the same CLI.
+	if _, err := q.stdin.Write([]byte("{\"type\":\"user\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitWithin(t, 10*time.Second, "turn through B", func() bool {
+		return strings.Count(fileText(t, filepath.Join(cliDir, "stdin.jsonl")), `"type":"user"`) >= 3
+	})
+	cliWait(t, "B's own turn answered", func() bool { return deltaHellos(bf) >= 2 })
+	if _, err := bf.n.handleUpdate(ctx, "node.update.confirm", json.RawMessage(`{"version":"v2"}`)); err != nil {
+		t.Fatalf("node.update.confirm after the takeover: %v", err)
+	}
+	if _, err := os.Stat(runnerTxPath(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("confirmed transaction kept")
+	}
+
+	// B dies without handing over: only its periodic record says how far it got.
+	recordRunnersOnce(bf.n.keeper)
+	b, _ = os.ReadFile(runnerRecordPath(dir, id))
+	var brec runnerRecord
+	if json.Unmarshal(b, &brec) != nil || brec.LastSeq <= rec.LastSeq {
+		t.Fatalf("B's record did not advance: %d after %d", brec.LastSeq, rec.LastSeq)
+	}
+	killNodeOf(bf, q)
+
+	// The rolled-back image C (another version: no transaction for it) takes it over again.
+	cf := residentFixture(t, dir, "v1")
+	adoptOrReclaimRunnersIn(ctx, dir, "v1", func(string, ...any) {})
+	cf.n.installRunnerAdoptions()
+	again := cf.n.keeper.adopt(cf.n)
+	if len(again) != 1 {
+		t.Fatal("the rolled-back image did not take the runner over")
+	}
+	if err := runnerHandoverConfirmable("v1"); err != nil {
+		t.Fatalf("no transaction for the restored version, yet: %v", err)
+	}
+	r := again[0]
+	time.Sleep(300 * time.Millisecond)
+	if got := deltaHellos(cf); got != 0 {
+		t.Fatalf("C replayed what B had applied: %d answers", got)
+	}
+	if _, err := r.stdin.Write([]byte("{\"type\":\"user\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	cliWait(t, "turn through the rolled-back image", func() bool { return deltaHellos(cf) >= 1 })
+	r.stop()
+	select {
+	case <-r.exited:
+	case <-ctx.Done():
+		t.Fatal("adopted conversation did not stop")
+	}
+	waitWithin(t, 15*time.Second, "runner gone and its names removed", func() bool {
+		_, err := os.Stat(runnerRecordPath(dir, id))
+		return errors.Is(err, os.ErrNotExist) && !(osproc.ProcIdentity{Start: meta.StartTime}).StillIs(meta.PID)
+	})
+}
+
+// killNodeOf ends f's node process as SIGKILL would, for the runner of q: nothing is stopped or written, the control
+// connection just goes, and nothing of that process owns the conversation any more.
+func killNodeOf(f *cliFixture, q *assistantProc) {
+	q.runner.handedOff.Store(true)
+	_ = q.runner.client.Close()
+	<-q.runner.done
+	q.runner.streams.halt()
+	liveAssistants.Delete(q)
+	f.n.mu.Lock()
+	delete(f.n.procs, q.id)
+	f.n.mu.Unlock()
+	runnerRecords.Lock()
+	clear(runnerRecords.written)
+	runnerRecords.Unlock()
+}
+
+// With the switch off the starting node reclaims every runner and drops every record, as before adoption existed,
+// and announces nothing.
+func TestRunnerHandoverSwitchOffReclaims(t *testing.T) {
+	t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
+	resetRunnerHandover(t)
+	dir, err := os.MkdirTemp("", "nho-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	a := residentFixture(t, dir, "v1")
+	writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+fakeCLI, 0700)
+	id := newUUID()
+	p, err := a.n.spawnClaude(id, t.TempDir(), "claude", false, false, cliExec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.n.mu.Lock()
+	a.n.procs[id] = p
+	a.n.mu.Unlock()
+	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
+		t.Fatal(err)
+	}
+	meta := p.runner.meta
+	exitHot(t, a, "")
+	if _, err := os.Stat(runnerRecordPath(dir, id)); err != nil {
+		t.Fatal("no record after the hot exit")
+	}
+	t.Setenv("PERSONA_NODE_RUNNER_HOST", "")
+	b := residentFixture(t, dir, "v1")
+	var startLog strings.Builder
+	adoptOrReclaimRunnersIn(ctx, dir, "v1", func(f string, a ...any) { startLog.WriteString(fmt.Sprintf(f, a...) + "\n") })
+	if !strings.Contains(startLog.String(), "reclaimed at startup (stopped)") {
+		t.Fatalf("not reclaimed: %s", startLog.String())
+	}
+	if (osproc.ProcIdentity{Start: meta.StartTime}).StillIs(meta.PID) {
+		t.Fatal("runner still running with the switch off")
+	}
+	if _, err := os.Stat(runnerRecordPath(dir, id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("record kept with the switch off")
+	}
+	b.n.installRunnerAdoptions()
+	if got := b.n.keeper.adopt(b.n); len(got) != 0 {
+		t.Fatal("adopted with the switch off")
+	}
+	info := b.n.info(ctx)
+	for _, c := range nodeproto.Reserved {
+		if slices.Contains(info.Capabilities, c) {
+			t.Errorf("announces %q with the switch off", c)
+		}
+	}
+	if info.Runners != nil || info.RunnersBefore != nil || info.RunnersReattached != nil {
+		t.Fatal("runner fields with the switch off")
+	}
+	// Off, the hot exit is an ordinary one: nothing is armed, so the keeper stops what it holds.
+	ArmRunnerHandover("u")
+	if armed, _, _ := runnerHandoverArmed(); armed {
+		t.Fatal("armed with the switch off")
+	}
+}
+
+// A conversation the old image counted but cut, or that it handed over and the new one failed to take over, keeps
+// the update unconfirmed; one that finished before the exit is accounted for.
+func TestRunnerHandoverConfirmGate(t *testing.T) {
+	resetRunnerHandover(t)
+	set := func(tx *runnerTx, adopting bool) {
+		runnerHandover.Lock()
+		runnerHandover.tx, runnerHandover.adopting = tx, adopting
+		runnerHandover.Unlock()
+	}
+	for _, c := range []struct {
+		name     string
+		tx       *runnerTx
+		adopting bool
+		ok       bool
+	}{
+		{"empty inventory", &runnerTx{Target: "v2", Exited: true, done: true}, false, true},
+		{"all taken over", &runnerTx{Target: "v2", Runners: []string{"a", "b"}, Outcomes: map[string]string{"a": "handed_over", "b": "finished"}, Exited: true, adopted: map[string]bool{"a": true}, done: true}, false, true},
+		{"one not taken over", &runnerTx{Target: "v2", Runners: []string{"a"}, Outcomes: map[string]string{"a": "handed_over"}, Exited: true, adopted: map[string]bool{}, done: true}, false, false},
+		{"one cut", &runnerTx{Target: "v2", Runners: []string{"a"}, Outcomes: map[string]string{"a": "stopped"}, Exited: true, done: true}, false, false},
+		{"takeover pending", &runnerTx{Target: "v2", Exited: true}, true, false},
+		{"old image never said", &runnerTx{Target: "v2", Runners: []string{"a"}, done: true}, false, false},
+		{"another version", &runnerTx{Target: "v3", Runners: []string{"a"}}, false, true},
+	} {
+		set(c.tx, c.adopting)
+		err := runnerHandoverConfirmable("v2")
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	b, r := (&runnerTx{Runners: []string{"a", "b", "c"}, Outcomes: map[string]string{"a": "handed_over", "b": "finished", "c": "stopped"}, adopted: map[string]bool{"a": true}}).counts()
+	if b != 3 || r != 2 {
+		t.Fatalf("counts %d %d", b, r)
+	}
+}
+
+// The applied cursor never passes an event a line reader has not come back from, on either stream.
+func TestRunnerStreamsCursor(t *testing.T) {
+	s := newRunnerStreams(4)
+	out, errs := s.reader(runnerStdout), s.reader(runnerStderr)
+	if s.cursor() != 4 {
+		t.Fatal("base cursor")
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.hand(runnerStdout, 5, []byte("five\n")) }()
+	buf := make([]byte, 64)
+	if n, err := out.Read(buf); err != nil || string(buf[:n]) != "five\n" {
+		t.Fatal(n, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if s.cursor() != 4 {
+		t.Fatalf("cursor past an event still being handled: %d", s.cursor())
+	}
+	go func() { done <- s.hand(runnerStderr, 6, []byte("six\n")) }()
+	if n, err := errs.Read(buf); err != nil || string(buf[:n]) != "six\n" {
+		t.Fatal(n, err)
+	}
+	<-done
+	if s.cursor() != 4 {
+		t.Fatalf("stderr moved the cursor past stdout's event: %d", s.cursor())
+	}
+	go func() { _, _ = out.Read(buf) }() // stdout's reader comes back
+	waitWithin(t, 2*time.Second, "stdout applied", func() bool { return s.cursor() == 5 })
+	s.settle(time.Now().Add(50 * time.Millisecond))
+	if s.cursor() != 5 {
+		t.Fatalf("cursor %d", s.cursor())
+	}
+	s.halt()
+	if err := s.hand(runnerStdout, 7, []byte("seven\n")); err == nil {
+		t.Fatal("handed over after the halt")
+	}
+	if s.cursor() != 5 {
+		t.Fatal("a halted event counted")
+	}
+}
+
+// Gate addresses survive with their keys; one already in use is never taken over, and release takes back only these.
+func TestRunnerGateLeasesRestore(t *testing.T) {
+	p := newGateProxy()
+	t.Cleanup(func() {
+		if p.ln != nil {
+			p.ln.Close()
+		}
+	})
+	base, release, err := p.openIn("larkcmd", "conv", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := p.leasesOf("conv")
+	if len(leases) != 1 || !strings.HasSuffix(base, "/"+leases[0].Key) || leases[0].Command != "larkcmd" || !leases[0].Space {
+		t.Fatalf("leases %+v", leases)
+	}
+	release()
+	q := newGateProxy()
+	t.Cleanup(func() {
+		if q.ln != nil {
+			q.ln.Close()
+		}
+	})
+	q.keys["taken"] = gateKey{command: "other", session: "x"}
+	back, err := q.restoreLeases("conv", append(leases, runnerGateLease{Key: "taken", Command: "larkcmd"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gk := q.keys[leases[0].Key]; gk.command != "larkcmd" || gk.session != "conv" || !gk.space || !q.spaceSession("conv") {
+		t.Fatalf("restored %+v", gk)
+	}
+	if q.keys["taken"].session != "x" {
+		t.Fatal("a key in use was taken over")
+	}
+	back()
+	if _, ok := q.keys[leases[0].Key]; ok || q.keys["taken"].session != "x" {
+		t.Fatal("release")
+	}
+}
+
+// The hot commit waits a bounded time for starting work and admitted RPCs, then refuses as busy.
+func TestHotCommitBounds(t *testing.T) {
+	n := &Node{reload: &ResidentReload{}, logger: log.New(io.Discard, "", 0)}
+	oldS, oldR := hotCommitStarting, hotCommitRPCs
+	hotCommitStarting, hotCommitRPCs = 150*time.Millisecond, 150*time.Millisecond
+	t.Cleanup(func() { hotCommitStarting, hotCommitRPCs = oldS, oldR })
+	busyErr := errors.New("busy")
+	ctx := context.Background()
+	if err := n.awaitHotCommit(ctx, func() error { return busyErr }); !errors.Is(err, busyErr) {
+		t.Fatalf("starting work never finishing: %v", err)
+	}
+	calls := 0
+	if err := n.awaitHotCommit(ctx, func() error {
+		if calls++; calls < 2 {
+			return busyErr
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("starting work that finishes: %v", err)
+	}
+	commit, _ := n.reload.enter()
+	defer commit()
+	if err := n.awaitHotCommit(ctx, func() error { return nil }); err != nil {
+		t.Fatalf("the commit alone: %v", err)
+	}
+	other, _ := n.reload.enter()
+	var rpcErr *rpc.Error
+	err := n.awaitHotCommit(ctx, func() error { return nil })
+	if err == nil || !errors.As(err, &rpcErr) || rpcErr.Code != proto.CodeNodeUpdateBusy {
+		t.Fatalf("an RPC that never drains: %v", err)
+	}
+	other()
+}
+
+// TestRunnerHandoverNodeProcessA is node A of TestRunnerHandoverAcrossRealNodeProcesses, in a process of its own: it
+// starts a runner-hosted conversation, answers a turn, commits an update, exits hot and ends the process (os.Exit:
+// nothing of it is cleaned up, as for a real exec).
+func TestRunnerHandoverNodeProcessA(t *testing.T) {
+	dir := os.Getenv("PERSONA_TEST_HANDOVER_DIR")
+	if dir == "" {
+		return
+	}
+	t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	a := residentFixture(t, dir, "v1")
+	a.dir = filepath.Join(dir, "cli")
+	if err := os.MkdirAll(a.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLI_FAKE_DIR", a.dir)
+	writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+fakeCLI, 0700)
+	id := os.Getenv("PERSONA_TEST_HANDOVER_CONV")
+	p, err := a.n.spawnClaude(id, t.TempDir(), "claude", false, false, cliExec())
+	if err != nil || p.runner == nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	a.n.mu.Lock()
+	a.n.procs[id] = p
+	a.n.mu.Unlock()
+	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.stdin.Write([]byte("{\"type\":\"user\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	cliWait(t, "turn answered on A", func() bool { return deltaHellos(a) >= 1 })
+	runnerHandover.Lock()
+	runnerHandover.dataDir = dir
+	runnerHandover.Unlock()
+	if err := recordHotCommit(dir, "u1", "v2", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	exitHot(t, a, "u1")
+	if err := os.WriteFile(filepath.Join(dir, "a.done"), []byte(id), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(0)
+}
+
+// Node A and node B are separate processes of the test binary, the runner a third one: A's process ends after its hot
+// exit, and B, which shares nothing with it but the data directory, takes the runner over, replays nothing A applied,
+// serves the gate socket again and carries a new turn to the same CLI.
+func TestRunnerHandoverAcrossRealNodeProcesses(t *testing.T) {
+	t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
+	resetRunnerHandover(t)
+	dir, err := os.MkdirTemp("", "nhp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, _ = noderunner.ReclaimAll(ctx, dir)
+		os.RemoveAll(dir)
+	})
+	id := newUUID()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunnerHandoverNodeProcessA$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "PERSONA_TEST_HANDOVER_DIR="+dir, "PERSONA_TEST_HANDOVER_CONV="+id)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node A: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "a.done")); string(got) != id {
+		t.Fatalf("node A did not finish its hot exit:\n%s", out)
+	}
+	var rec runnerRecord
+	b, err := os.ReadFile(runnerRecordPath(dir, id))
+	if err == nil {
+		err = json.Unmarshal(b, &rec)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(osproc.ProcIdentity{Start: rec.RunnerStart}).StillIs(rec.RunnerPID) {
+		t.Fatal("the runner ended with node A's process")
+	}
+	bf := residentFixture(t, dir, "v2")
+	adoptOrReclaimRunnersIn(ctx, dir, "v2", func(string, ...any) {})
+	bf.n.installRunnerAdoptions()
+	adopted := bf.n.keeper.adopt(bf.n)
+	if len(adopted) != 1 {
+		t.Fatal("node B did not take the runner over")
+	}
+	q := adopted[0]
+	time.Sleep(300 * time.Millisecond)
+	if got := deltaHellos(bf); got != 0 {
+		t.Fatalf("node B replayed what node A applied: %d answers", got)
+	}
+	gatePath, _ := noderunner.GatePath(dir, id)
+	if c, err := net.Dial("unix", gatePath); err != nil {
+		t.Fatalf("gate socket: %v", err)
+	} else {
+		c.Close()
+	}
+	if err := runnerHandoverConfirmable("v2"); err != nil {
+		t.Fatalf("confirmable after the takeover: %v", err)
+	}
+	if _, err := q.stdin.Write([]byte("{\"type\":\"user\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	cliWait(t, "a turn through node B", func() bool { return deltaHellos(bf) >= 1 })
+	if n := strings.Count(fileText(t, filepath.Join(dir, "cli", "stdin.jsonl")), `"type":"user"`); n != 2 {
+		t.Fatalf("the CLI got %d turns, want 2 (one per node)", n)
+	}
+	q.stop()
+	select {
+	case <-q.exited:
+	case <-ctx.Done():
+		t.Fatal("adopted conversation did not stop")
+	}
+}

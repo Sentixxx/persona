@@ -94,6 +94,12 @@ func Reclaim(ctx context.Context, dataDir, conv string) (string, error) {
 // ReclaimAll reclaims every conversation with names left under dataDir. Only a node that owns no runner may call it:
 // a resident node before it serves anything. It returns the conversations it stopped or cleaned, and the first error.
 func ReclaimAll(ctx context.Context, dataDir string) (map[string]string, error) {
+	return ReclaimAllExcept(ctx, dataDir, nil)
+}
+
+// ReclaimAllExcept is ReclaimAll leaving the conversations in keep alone: the runners a starting node is about to
+// adopt (adopt.go). Only the starting node, which owns no other runner yet, may call it.
+func ReclaimAllExcept(ctx context.Context, dataDir string, keep map[string]bool) (map[string]string, error) {
 	root := filepath.Join(dataDir, "run", "runners")
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -107,7 +113,7 @@ func ReclaimAll(ctx context.Context, dataDir string) (map[string]string, error) 
 		name := e.Name()
 		for _, suffix := range []string{".sock.boot", ".sock", ".json", ".events", ".gate"} {
 			if conv, ok := strings.CutSuffix(name, suffix); ok {
-				if validID.MatchString(conv) {
+				if validID.MatchString(conv) && !keep[conv] {
 					convs[conv] = true
 				}
 				break

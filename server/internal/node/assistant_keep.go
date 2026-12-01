@@ -32,10 +32,23 @@ type busyAssistant struct {
 	tasks      int
 }
 
-func busyAssistants() []busyAssistant {
+func busyAssistants() []busyAssistant { return busyAssistantsFor(false) }
+
+// blockingAssistants is busyAssistants as a restart sees it: with runner hosting on, a runner-hosted conversation the
+// exit hands to the next node process (handoverCapable) does not block it; everything else does, as before.
+func blockingAssistants() []busyAssistant { return busyAssistantsFor(runnerHandoverPossible()) }
+
+// AssistantsBlockRestart: a conversation that a resident restart would cut is answering or waiting on its background
+// work (blockingAssistants).
+func AssistantsBlockRestart() bool { return len(blockingAssistants()) > 0 }
+
+func busyAssistantsFor(handover bool) []busyAssistant {
 	var out []busyAssistant
 	liveAssistants.Range(func(k, _ any) bool {
 		p := k.(*assistantProc)
+		if handover && p.handoverCapable() && p.registered() {
+			return true
+		}
 		p.mu.Lock()
 		if p.alive() && (p.busy || p.compacting || len(p.tasks) > 0) {
 			out = append(out, busyAssistant{
@@ -137,18 +150,22 @@ var (
 )
 
 // stopAll ends what is kept: the resident node itself is ending (stopAndWait).
+//
+// At a hot exit (ArmRunnerHandover) the runner-hosted conversations go to the next node process instead
+// (handOffRunners), before the cache pool closes: closing a runner's cache would stop its runner.
 func (k *assistantKeeper) stopAll() {
 	k.mu.Lock()
 	kept := k.procs
 	k.procs = map[string]*assistantProc{}
 	warm := k.cacheWarm
 	k.mu.Unlock()
-	if warm != nil {
-		warm.close()
-	}
 	procs := make([]*assistantProc, 0, len(kept))
 	for _, p := range kept {
 		procs = append(procs, p)
+	}
+	procs = k.handOffRunners(procs)
+	if warm != nil {
+		warm.close()
 	}
 	if left := stopAndWait(procs); left > 0 {
 		log.Printf("node: %d kept conversations still running after SIGKILL", left)

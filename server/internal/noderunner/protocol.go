@@ -1,5 +1,5 @@
-// Package noderunner hosts a headless process independently of the node control plane.
-// It is internal infrastructure; no node capability is advertised until adoption is wired.
+// Package noderunner hosts a headless process independently of the node control plane. A node process adopts the
+// runners an earlier one handed over (adopt.go); the node announces node_runner_v1 only with runner hosting on.
 //
 //persona:layer application
 package noderunner

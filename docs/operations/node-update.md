@@ -191,10 +191,10 @@ After reconnecting, the hub first confirms the node can read sessions normally, 
 
 ## Hot update
 
-The node is moving toward updates that do not wait for its headless conversations to go idle: those conversations will run in runner processes outside the node's process tree, and the node's control plane switches by the in-place exec above. The groundwork is in place:
+A node with `PERSONA_NODE_RUNNER_HOST=1` updates without waiting for its headless Claude conversations to go idle: they run in runner processes outside the node's process tree, the node's control plane switches by the in-place exec above, and the new image takes the runners over ("Runner adoption" below). Without the switch nothing of this applies and deploys follow the drain described above.
 
 - Every node reports its process instance in `node.info` (`instance: {id, pid, started_at}`, capability `node_instance_v1`; [protocol.md](../protocol/protocol.md) "Node handshake"), and the machine shows it as `node_instance`. A new `id` after a deploy is evidence that the node process really restarted, even though an exec keeps the pid.
-- The capability names `node_runner_v1` (headless conversations hosted by runners) and `node_hot_update_v1` (switching without waiting for them) are reserved in `server/internal/nodeproto` and are not announced until the node does what they say. Until then deploys follow the drain described above.
+- `node_runner_v1` (headless conversations hosted by runners) and `node_hot_update_v1` (switching without waiting for them) are defined in `server/internal/nodeproto` and never in its static `Announced` list. A resident node adds `node_runner_v1` while the switch is on, and `node_hot_update_v1` too where it can take updates and execs in place (Linux, macOS); Windows, whose supervisor starts a new process, does not announce it until runner survival there is verified natively.
 ## Socket handover
 
 Hooks, `personad mcp` and runtimes reach the node on `node.sock` and `runtime.sock`, not on the attach socket. A resident node keeps each of them as one listening socket for its whole life (`server/internal/node/sockkeep.go`): standby, a connection's Node and the runtime host serve views of it in turn, so a connection that arrives between two owners waits in the socket's backlog instead of being refused, and the socket file at the path never changes.
@@ -228,7 +228,7 @@ An older Hub without this relay fails closed. Upgrade that Hub through its origi
 Audience: maintainers implementing headless process hosting. This foundation does not change Assistant or Agents
 interfaces. The reserved node configuration key `node.runner_host` is a boolean, defaults to `false`, and is represented
 by `runnerproto.Config.RunnerHost`. The opt-in `Start` helper refuses launch when it is false. No production conversation
-spawn path calls it yet; neither `node_runner_v1` nor `node_hot_update_v1` is advertised by this phase.
+spawn path calls it; production uses `Prepare`/`Launch`. The capabilities are announced only behind the switch ("Runner adoption").
 
 The pure `internal/noderunner/runnerproto` contract is listed in the architecture guard inventory; the host declares
 the application layer and keeps launch options private.
@@ -267,8 +267,8 @@ supervisor job permits explicit breakaway while keeping kill-on-close for its or
 service-manager restarts still requires native integration testing. Runner diagnostics use `runner-<id>.log` and one
 rotated backup, each bounded to 4 MiB; child stderr is an output stream and never joins node stderr.
 
-Nothing adopts a runner across node processes yet. A node that ends cleanly stops the runners it owns before it exits or
-execs; one that ends without that (a crash, `SIGKILL`, the update recovery process stopping a version that never
+A node that ends cleanly and not for a hot update stops the runners it owns before it exits or execs; one that ends
+without that (a crash, `SIGKILL`, the update recovery process stopping a version that never
 confirmed) leaves them behind, never marked idle, so the orphan hook never stops them, and their names (socket,
 metadata, spill directory, bootstrap rendezvous, gate socket) would refuse every later launch of the conversation.
 `noderunner.Reclaim` frees them for a node process that does not own them: it stops a live runner through
@@ -276,9 +276,46 @@ metadata, spill directory, bootstrap rendezvous, gate socket) would refuse every
 stops a CLI left running by a runner that died, and removes a name only once nobody accepts on it, the socket last.
 A pid reused by another process is never signalled, and a listener that still answers is left with
 `ErrEndpointInUse`. The node calls it for one conversation before each runner launch, unless this process still owns
-that conversation's runner, and the resident node runs `noderunner.ReclaimAll` once at startup, before it serves,
+that conversation's runner, and the resident node runs `noderunner.ReclaimAllExcept` once at startup, before it serves,
 bounded to 15 seconds and whether or not `PERSONA_NODE_RUNNER_HOST` is on now, so turning the switch off and
-restarting also clears what it left. Adoption replaces the startup sweep when node-side handover lands.
+restarting also clears what it left. With the switch on, the runners named by a valid handover record are left out of
+the sweep and adopted instead ("Runner adoption").
+
+### Runner adoption
+
+Audience: maintainers operating nodes with `PERSONA_NODE_RUNNER_HOST=1`; nothing here runs with the switch off
+(`server/internal/node/runner_handover.go`, `server/internal/noderunner/adopt.go`).
+
+- **Applied cursor.** The node reads a runner's output through `runnerStreams`: each event is handed whole to its line
+  reader, and it counts as applied only once that reader comes back for more, so the cursor never passes a line that has
+  not been acted on (both streams share one lock).
+- **Handover records.** Each runner-hosted conversation the node owns has a record,
+  `<DataDir>/run/runner-handover/<conv>.json` (directory 0700, file 0600, written atomically), refreshed at most once a
+  second while it changes: the runner's exact pid and start time, the applied cursor, the conversation's process state
+  (launcher, directory, mode, effort, model fingerprint, busy flag, background tasks, context size, the answer being
+  generated) and its gate addresses (keys of local proxy addresses the CLI already holds; no credentials). It is removed
+  when the runner ends in this process. A node killed outright (a crash, the watchdog rolling back an image that never
+  confirmed) therefore leaves records a restarted image adopts, re-reading at most about a second of output.
+- **Hot exit.** `Prepare` and the commit check count a handover-capable runner-hosted Claude conversation (CLI running,
+  runner read by this process, registered, not a warm spare) neither as busy nor as something to stop. When the
+  handover is acknowledged the resident arms it (`ArmRunnerHandover`), and the keeper's `stopAll` hands those runners
+  over before anything else: it closes the control connection, lets the line readers finish what they hold (3 s bound),
+  writes the final record, and stops nothing; the gate socket's listener goes with the process. Codex, external
+  adapters, direct spawning and every other process keep the existing `node_update_busy` / stop behavior, as does any
+  exit that is not armed.
+- **Startup.** `AdoptOrReclaimRunners` keeps each record whose runner still runs and answers (`noderunner.Locate`),
+  drops the others, and reclaims every other runner name. The first connection's Node then re-dials each kept runner with
+  its cursor (`noderunner.Adopt`; the runner replays strictly later events, including those produced while no node read),
+  removes the dead gate socket name and listens on it again at the same path (the runner's forwarder retries dialing for
+  15 s), restores the gate addresses under the same keys, rebuilds the conversation's process and puts it in the keeper
+  before `keeper.adopt`. A runner that cannot be re-dialed (replay gap, identity mismatch) is reclaimed.
+- **Transaction binding.** With `node_hot_update_v1`, `node.update.commit` first waits up to 30 s for launches still
+  starting and up to 10 s for other admitted RPCs, refusing with `node_update_busy` past either, then records the
+  committed update's runner inventory in `<DataDir>/run/runner-handover/update.json`. The hot exit adds what became of
+  each (`handed_over`, `finished` before the exit, `stopped`). The image the update targeted reports
+  `runners_before` (every runner counted) and `runners_reattached` (taken over by it, or finished before the exit) in
+  `node.info` and refuses `node.update.confirm` until the takeover ran and both are equal; a successful confirm drops the
+  file. Another version (a rollback, a later update) discards it at startup.
 
 ### Capability-gated Runner handover
 
