@@ -78,7 +78,9 @@ func TestSearchSkipsChatIngestBookkeeping(t *testing.T) {
 	if _, err := s.Rezone(goldenZone); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Now().Add(-2 * time.Hour)
+	// Whole seconds: every chat's meta.json has the same last_at (the last message's time), and with nanoseconds whose
+	// digits held "4200" (about 1 run in 1600) all twelve were hits ahead of any message.
+	at := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
 	const chats, perChat, limit = 12, 60, 10
 	for c := range chats {
 		msgs := make([]SourceMessage, perChat)
