@@ -1,27 +1,39 @@
 #!/bin/bash
 # Public, local-runnable Apple checks. Requires XcodeGen, Python 3 and rsync.
 # The default lane uses macOS 26 and Xcode 26.0.x; ios18 uses the 18.6 simulator.
-# Usage: scripts/ci/apple.sh [all|ios|ios18|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic]
+# Usage: scripts/ci/apple.sh [all|ios|ios18|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic|vision]
 # Cache CI_SPM_CACHE (default ~/Library/Caches/persona-ci/spm); keep the printed
 # output directory's *.xcresult bundles when investigating failures.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 LANE="${1:-all}"
-case "$LANE" in all|ios|ios18|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic) ;; *) printf 'Usage: %s [all|ios|ios18|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic]\n' "$0" >&2; exit 2 ;; esac
+case "$LANE" in all|ios|ios18|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic|vision) ;; *) printf 'Usage: %s [all|ios|ios18|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic|vision]\n' "$0" >&2; exit 2 ;; esac
 [ "$#" -le 1 ] || { printf 'apple-ci: too many arguments\n' >&2; exit 2; }
 [ "$(uname -s)" = Darwin ] || { printf 'apple-ci: FAIL requires macOS with Xcode\n' >&2; exit 1; }
 for tool in python3 xcodebuild xcrun xcodegen rsync git; do
   command -v "$tool" >/dev/null || { printf 'apple-ci: FAIL missing %s\n' "$tool" >&2; exit 1; }
 done
 # Never silently fall back to the hosted image's newer default compiler.
-if [ "$LANE" = ios18 ]; then
+if [ "$LANE" = vision ]; then
+  VISION_RUNTIME_VERSION="${PERSONA_VISION_RUNTIME_VERSION:-26.0}"
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    export DEVELOPER_DIR=/Applications/Xcode_26.0.1.app/Contents/Developer
+    VISION_RUNTIME_VERSION=26.0
+  else
+    export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
+  fi
+elif [ "$LANE" = ios18 ]; then
   export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode_26.3.app/Contents/Developer}"
 else
   export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode_26.0.1.app/Contents/Developer}"
 fi
 XCODE_VERSION=$(xcodebuild -version)
 printf '%s\n' "$XCODE_VERSION"
-if [ "$LANE" = ios18 ]; then
+if [ "$LANE" = vision ]; then
+  if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${XCODE_VERSION%%$'\n'*}" != 'Xcode 26.0.1' ]; then
+    printf 'apple-ci: FAIL vision CI requires Xcode 26.0.1\n' >&2; exit 1
+  fi
+elif [ "$LANE" = ios18 ]; then
   # A local newer compiler can run the same 18.6 binary checks; CI selects 26.3.
   XCODE_MAJOR=$(sed -n 's/^Xcode \([0-9]*\).*/\1/p' <<< "$XCODE_VERSION")
   [ "${XCODE_MAJOR:-0}" -ge 26 ] || { printf 'apple-ci: FAIL Xcode 26 or newer is required\n' >&2; exit 1; }
@@ -126,7 +138,9 @@ ci_run 'Stage resolved packages for Meta configuration' 60 python3 "$CI_ROOT/scr
   --tracked "$CI_ROOT/apple/Packages/PersonaSSH/Package.resolved" \
   --staged "$SOURCE/apple/Packages/PersonaSSH/Package.resolved" \
   --meta "$PERSONA_META_WEARABLES" --evidence "$DIAGNOSTICS/resolved-variant.txt"
-if [ "$LANE" = ios18 ]; then
+if [ "$LANE" = vision ]; then
+  ci_run 'Build PersonaCore before visionOS package resolution' 1200 "$SOURCE/native/app-core/scripts/build-apple.sh" --simulator
+elif [ "$LANE" = ios18 ]; then
   ci_run 'Build PersonaCore for the simulator' 1200 "$SOURCE/native/app-core/scripts/build-apple.sh" --simulator
 else
   ci_run 'Build PersonaCore XCFramework before package resolution' 1200 "$SOURCE/native/app-core/scripts/build-apple.sh"
@@ -144,6 +158,53 @@ XCODE=(xcodebuild -project "$PROJECT" -configuration Debug -clonedSourcePackages
 resolve() {
   ci_run "Resolve Swift packages ($1)" 900 "${XCODE[@]}" -scheme "$1" -resolvePackageDependencies
 }
+
+if [ "$LANE" = vision ]; then
+  runtimes="$OUTPUT/runtimes-visionOS-before.json"
+  ci_run 'List visionOS simulator runtimes' 120 bash -c 'xcrun simctl list runtimes -j > "$1"' -- "$runtimes"
+  if ! vision_selection=$(python3 "$CI_ROOT/scripts/ci/apple_runtime.py" "$runtimes" --platform visionOS --version "$VISION_RUNTIME_VERSION" --include-device); then
+    [ "${GITHUB_ACTIONS:-}" = true ] || exit 1
+    ci_run 'Download matching visionOS 26.0 simulator runtime' 1220 python3 "$CI_ROOT/scripts/ci/apple_runtime.py" --platform visionOS --download
+    runtimes="$OUTPUT/runtimes-visionOS-after.json"
+    ci_run 'List downloaded visionOS simulator runtimes' 120 bash -c 'xcrun simctl list runtimes -j > "$1"' -- "$runtimes"
+    vision_selection=$(python3 "$CI_ROOT/scripts/ci/apple_runtime.py" "$runtimes" --platform visionOS --include-device)
+  fi
+  read -r vision_runtime vision_device <<< "$vision_selection"
+  resolve PersonaVision
+  ci_run 'Build PersonaVision and embedded extensions' 1800 "${XCODE[@]}" -scheme PersonaVision \
+    -destination 'generic/platform=visionOS Simulator' -derivedDataPath "$OUTPUT/vision" ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES \
+    -resultBundlePath "$OUTPUT/vision-build.xcresult" -disableAutomaticPackageResolution \
+    "${TEST_SIGNING[@]}" build 2>&1 | tee "$OUTPUT/vision-build.log"
+  app="$OUTPUT/vision/Build/Products/Debug-xrsimulator/Persona.app"
+  ci_run 'No CallKit in the visionOS build' 300 python3 "$CI_ROOT/scripts/release/check_no_callkit.py" "$app"
+  SIM_STARTED=1
+  ci_run 'Create owned Vision Pro simulator' 120 xcrun simctl create "$SIM_NAME" \
+    "$vision_device" "$vision_runtime" | tee "$OUTPUT/vision-simulator.log"
+  SIM=$(simulator_udid "$OUTPUT/vision-simulator.log")
+  ci_run 'Boot Vision Pro simulator' 120 xcrun simctl boot "$SIM" 2>&1 | tee -a "$OUTPUT/vision-simulator.log"
+  ci_run 'Wait for Vision Pro boot' 600 xcrun simctl bootstatus "$SIM" 2>&1 | tee -a "$OUTPUT/vision-simulator.log"
+  if ! ci_run 'Install PersonaVision' 300 xcrun simctl install "$SIM" "$app"; then
+    ci_run 'Retry PersonaVision installation' 300 xcrun simctl install "$SIM" "$app"
+  fi
+  bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+  ci_run 'Launch PersonaVision in demo mode' 300 xcrun simctl launch "$SIM" "$bundle_id" \
+    -openWelcome YES -demo.on YES 2>&1 | tee "$OUTPUT/vision-launch.log"
+  vision_pid=$(awk -v bundle="$bundle_id:" '$1 == bundle && $2 ~ /^[0-9]+$/ { print $2 }' "$OUTPUT/vision-launch.log")
+  [[ "$vision_pid" =~ ^[1-9][0-9]*$ ]] || { printf 'apple-ci: FAIL vision launch returned no app PID\n' >&2; exit 1; }
+  ci_run 'Allow the Vision Pro launch scene to settle' 30 sleep 15
+  ci_run 'Capture Vision Pro framebuffer' 120 xcrun simctl io "$SIM" screenshot "$OUTPUT/vision-demo.png"
+  test -s "$OUTPUT/vision-demo.png"
+  case "$(ps -p "$vision_pid" -o comm=)" in
+    */Persona.app/Persona) ;;
+    *) printf 'apple-ci: FAIL PersonaVision did not stay running through capture\n' >&2; exit 1 ;;
+  esac
+  if [ "$DIAGNOSTICS" != "$OUTPUT" ]; then
+    mkdir -p "$DIAGNOSTICS"
+    cp "$OUTPUT/vision-demo.png" "$DIAGNOSTICS/vision-demo.png"
+  fi
+  exit 0
+fi
+
 result() {
   local name="$1" device="$2"; shift 2
   if [ "$LANE" = ios18 ]; then

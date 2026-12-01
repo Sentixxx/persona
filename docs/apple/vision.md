@@ -43,6 +43,21 @@ wrapped in a visionOS shell of its own (`apple/Vision/`). The approach follows t
 
 ## Build, run, screenshot
 
+Both lanes run `scripts/ci/apple.sh vision` on a fresh Vision Pro simulator.
+
+| Lane | Toolchain and runtime | Run and find evidence |
+| --- | --- | --- |
+| Local smoke | Selected Xcode and an installed visionOS runtime; defaults to 26.0.x. | Run `scripts/ci/apple.sh vision`. For another installed version, use `PERSONA_VISION_RUNTIME_VERSION=27.2 scripts/ci/apple.sh vision`, replacing 27.2 with that version. The script prints the evidence directory. |
+| Hosted compatibility | Pinned Xcode 26.0.1 and visionOS 26.0.x. | Dispatch the `vision` lane in [Apple CI](../../.github/workflows/apple-test.yml) separately from iOS. The workflow uploads `vision-demo.png` on success. |
+
+Put the rustup-managed `cargo` on `PATH` for local runs (with Homebrew rustup, prepend `$(brew --prefix rustup)/bin`).
+A local pass does not replace the pinned hosted check.
+
+Both lanes build `PersonaVision` and its embedded extensions, install and launch with synthetic demo data, capture a
+nonempty `vision-demo.png`, and check that the app is still running after capture. Inspect the screenshot for the demo
+window; the script does not compare it to a reference. The lane removes only its own simulator. It uses ad hoc simulator
+signing and does not verify a real Hub connection, developer or distribution signing, or physical Vision Pro behavior.
+
 ```bash
 eval "$(python3 scripts/persona_config.py env)"
 python3 scripts/persona_config.py xcconfig
@@ -57,8 +72,8 @@ xcrun simctl io <udid> screenshot vision.png
 
 - On the simulator, sign ad hoc locally (`CODE_SIGN_IDENTITY=-`): a build with `CODE_SIGNING_ALLOWED=NO` cannot read or write the keychain, so it cannot enter demo mode.
   Why: when the keychain read fails (missing entitlement), the registry counts as "unreadable" (`registryUnreadable`), and demo mode only opens when the registry is known to be empty.
-  In DEBUG visionOS builds, `-openWelcome YES` treats the just-cleared registry as known empty, so demo mode works without signing too (not verified on the simulator).
+  In DEBUG visionOS builds, `-openWelcome YES` treats the just-cleared registry as known empty; the simulator smoke uses ad hoc signing and no developer account.
 - When you change code shared with iOS (`Persona/`, `Shared/`), build both `Persona` and `PersonaVision` (the native Mac target is gone, #7228).
-  `scripts/ci/apple.sh` does not build `PersonaVision`, so this build is the only check: an iOS-only member or import
+  The iOS lane does not build `PersonaVision`. Run the `vision` lane as well: an iOS-only member or import
   (`#if os(iOS)`, a package only the iPhone app links, such as `PersonaCore`) used from shared code breaks it (#10294).
 - On the visionOS simulator, `launch` after `simctl terminate` often shows no window (the process is there, the scene is not created): `simctl shutdown` and then `boot` first.
