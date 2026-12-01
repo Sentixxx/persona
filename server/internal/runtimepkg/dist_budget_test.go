@@ -143,9 +143,10 @@ import (
 // Antigravity Orchestrator catalog metadata and planner/executor role routing (#18799, +1,433 B) bring main to 338,196 B.
 // Antigravity Assistant conversation-only rewind by target_item_id and expected_history (#18238, +264 B) brings the total to 338,460 B.
 // Antigravity Inbox origin attestation (`session.attest_origin`, `caps.inbox_policy`), isolated `--settings`/`--gemini-dir` policy generation (`antigravity/lib/inbox-policy.js`, concrete CoversPath deny rules), step-by-step symlink & hostile-glob secret-path deny, pre-MCP attestation guards, mandatory command gating, and elicitation cancellation add 8,244 B (338,460 B -> 346,704 B).
+// Returning acceptance from runtime-sdk append() without postponing earlier session pushes and advancing Antigravity companion lastPushedSeq/lastPushedHistory/dirtyLiveSeqs only after append acceptance (#19272) add 104 B (346,704 B -> 346,808 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 346_704
+	const budget = 346_808
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

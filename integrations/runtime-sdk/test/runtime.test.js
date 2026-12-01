@@ -1652,3 +1652,52 @@ test('hello advertises inbox_policy only with assistant and attestOrigin calls s
   await noAsstNode.ready
   assert.equal(noAsstNode.hello.caps.inbox_policy, undefined)
 })
+
+test('append reports whether items were accepted and unwatched append does not postpone urgent session pushes', async (t) => {
+  const n = await startFakeNode(t)
+  let releaseCatchup
+  let inCatchup = false
+  const catchup = new Promise((resolve) => { releaseCatchup = resolve })
+  const rt = createRuntime(minimal({
+    cursor: async () => {
+      inCatchup = true
+      await catchup
+      return { seq: 5, history: 'h1' }
+    },
+  }), { runtime: 'toy', socketPath: n.path, retryMs: 20, pushDelayMs: 50, refreshMs: 0 })
+  t.after(() => { releaseCatchup?.(); rt.stop() })
+  rt.start()
+  await n.ready
+
+  // Unwatched session -> returns false.
+  assert.equal(rt.append('s1', { items: [{ id: 'i1', seq: 1 }], fromSeq: 0, toSeq: 1, history: 'h1' }), false)
+
+  // Unwatched append must not postpone an already-scheduled urgent sessionsChanged(0) push.
+  const beforeLists = n.all('runtime.sessions').length
+  rt.sessionsChanged(0)
+  assert.equal(rt.append('s1', { items: [{ id: 'i1', seq: 1 }], fromSeq: 0, toSeq: 1, history: 'h1' }), false)
+  await until('urgent sessions push arrives promptly', () => n.all('runtime.sessions').length > beforeLists, 500)
+
+  // Transcript-only watch -> returns false.
+  await n.peer.call('session.watch', { session_id: 's1', transcript: true })
+  assert.equal(rt.append('s1', { items: [{ id: 'i2', seq: 2 }], fromSeq: 1, toSeq: 2, history: 'h1' }), false)
+
+  // Live watch while catching up -> held in w.held and returns true.
+  const watching = n.peer.call('session.watch', { session_id: 's1', since_seq: 0 })
+  await until('driver is catching up', () => inCatchup)
+  assert.equal(rt.append('s1', { items: [{ id: 'i6', seq: 6 }], fromSeq: 5, toSeq: 6, history: 'h1' }), true)
+  releaseCatchup()
+  await watching
+  await until('held item flushed after catch-up', () => n.all('session.items').length === 1)
+
+  // Already-covered seq without update: true -> ignored, returns false.
+  assert.equal(rt.append('s1', { items: [{ id: 'i6', seq: 6 }], fromSeq: 5, toSeq: 6, history: 'h1' }), false)
+
+  // Same-seq in-place update with update: true -> accepted, returns true.
+  assert.equal(rt.append('s1', { items: [{ id: 'i6', seq: 6, text: 'final' }], fromSeq: 6, toSeq: 6, history: 'h1', update: true }), true)
+  await until('in-place update delivered', () => n.all('session.items').length === 2)
+
+  // After unwatch -> returns false again.
+  await n.peer.call('session.unwatch', { session_id: 's1' })
+  assert.equal(rt.append('s1', { items: [{ id: 'i7', seq: 7 }], fromSeq: 6, toSeq: 7, history: 'h1' }), false)
+})

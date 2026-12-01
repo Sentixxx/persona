@@ -136,6 +136,10 @@ export interface Transcript {
   history?: string;
   /** Monotonic counter bumped whenever a full-page replacement commits (e.g. history rewrite or gap-fill fallback). */
   replaceEpoch?: number;
+  /** Monotonic counter bumped whenever a non-partial newest-page read commits. */
+  pageEpoch?: number;
+  /** True when live pushes or after_seq pulls arrived/recovered after the last non-partial newest-page read. */
+  liveUpdatedAfterPage?: boolean;
   /** A history rewrite / full-page replacement is currently in flight. */
   replacing?: boolean;
   loading: boolean;
@@ -166,7 +170,7 @@ export interface Transcript {
   tailBranches?: BranchSummary[];
   reload: () => void;
   /** Silent background page read (no spinner or WS resubscribe unless history changed). */
-  refresh?: () => void;
+  refresh?: () => Promise<void> | void;
 }
 
 /** One delta: the reply so far is throttled; "" (the turn's end) goes out at once and drops what was pending. */
@@ -212,9 +216,11 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierPage, setEarlierPage] = useState<symbol>();
   const [replaceEpoch, setReplaceEpoch] = useState(0);
+  const [pageEpoch, setPageEpoch] = useState(0);
+  const [liveUpdatedAfterPage, setLiveUpdatedAfterPage] = useState(false);
   const [streaming, setStreaming] = useState("");
   const [streamEndedThrough, setStreamEndedThrough] = useState<number>();
-  const reread = useRef<(silent?: boolean) => void>(() => {});
+  const reread = useRef<(silent?: boolean) => Promise<void>>(() => Promise.resolve());
   const replacing = useRef(false);
   const [isReplacing, setIsReplacing] = useState(false);
   const setReplacing = useCallback((next: boolean) => {
@@ -356,6 +362,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     setLoading(!cached);
     setFirstRead(false);
     setPartial(false);
+    setPageEpoch(0);
+    setLiveUpdatedAfterPage(false);
     setError("");
     historyMissing.current = false;
     updateHasMore(cached?.hasMore ?? false);
@@ -594,6 +602,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         if (got.length) {
           itemCoalescer.flush();
           apply(got);
+          setLiveUpdatedAfterPage(true);
         }
         remember(got, Boolean(p.more_after) || isPartial);
         showLive(got);
@@ -607,6 +616,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
           authoritative = true;
           revs.answered(sent);
           if (recoveredPartial) {
+            setLiveUpdatedAfterPage(true);
             if (!got.length) scheduleSave();
             if (!tallyNotLive(tally)) setNotLive(false);
           }
@@ -714,10 +724,14 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         }
         return;
       }
+      const batch = e.items ?? [];
+      if (e.partial && itemsRef.current.length > 0 && e.has_more !== undefined && batch.length > 0 && batch[batch.length - 1].seq < itemsRef.current[0].seq) {
+        markPartial(true);
+        return;
+      }
       if (e.history) history.current = e.history;
       if (!ready && e.history) pendingHistory = e.history;
       if (refused) endRefused(); // the watch brings the chat its first read could not
-      const batch = e.items ?? [];
       let visible = batch;
       const replay = e.has_more !== undefined && authoritative;
       let replacedCache = false;
@@ -748,7 +762,12 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       }
       const gap = !replacedCache && covered.current > 0 && ((e.from_seq ?? covered.current) > covered.current || (replay && batch.length > 0 && batch[0].seq > covered.current + 1));
       const clearedPartial = partialPage && !e.partial && !gap && !e.more_after && e.has_more !== undefined;
-      if (clearedPartial) {
+      if (e.partial) {
+        partialPage = true;
+        setPartial(true);
+        setNotLive(true);
+        cancelSave();
+      } else if (clearedPartial) {
         partialPage = false;
         setPartial(false);
       }
@@ -769,11 +788,14 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       else if (e.has_more === undefined && batch.some((i) => isUserInput(i) && !i.queued)) {
         const hadTail = hasTailBranches;
         applyTailBranches(NO_TAIL_BRANCHES);
-        if (hadTail) reread.current(true);
+        if (hadTail) void reread.current(true);
       }
-      if (e.has_more === undefined) itemCoalescer.push(visible, liveHandoff);
+      if (e.has_more === undefined) {
+        if (batch.length) setLiveUpdatedAfterPage(true);
+        itemCoalescer.push(visible, liveHandoff);
+      }
       if (!gap && e.to_seq && (ready || authoritative)) covered.current = Math.max(replacedCache ? 0 : covered.current, e.to_seq);
-      if (gap || e.more_after) queueGapFill();
+      if (gap || e.more_after || (e.partial && covered.current > 0)) queueGapFill();
     };
 
     const off = listenSession(mid, sid, {
@@ -835,7 +857,11 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       setReplacing(false);
       partialPage = isPartial;
       setPartial(isPartial);
-      if (!isPartial) authoritative = true;
+      if (!isPartial) {
+        authoritative = true;
+        setPageEpoch((n) => n + 1);
+        setLiveUpdatedAfterPage(false);
+      }
       recovered();
       const hadDelta = pendingDelta;
       const hadEnd = pendingEnd;
@@ -963,11 +989,21 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       }
     }
     let pendingSilent = false;
+    let pendingSilentPromise: Promise<void> | null = null;
+    let resolvePendingSilent: (() => void) | null = null;
     reread.current = (silent = false) => {
-      if (dead) return;
+      if (dead) return Promise.resolve();
       if (reloadInFlight) {
-        if (silent) pendingSilent = true;
-        return;
+        if (silent) {
+          pendingSilent = true;
+          if (!pendingSilentPromise) {
+            pendingSilentPromise = new Promise<void>((resolve) => {
+              resolvePendingSilent = resolve;
+            });
+          }
+          return pendingSilentPromise;
+        }
+        return reloadInFlight;
       }
       if (!silent) setReloading(true);
       const run = readPage(!silent, silent ? undefined : { forceResubscribe: true }).finally(() => {
@@ -975,16 +1011,28 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         if (!dead && !silent) setReloading(false);
         if (!dead && pendingSilent) {
           pendingSilent = false;
-          reread.current(true);
+          const done = resolvePendingSilent;
+          pendingSilentPromise = null;
+          resolvePendingSilent = null;
+          void reread.current(true).finally(() => done?.());
+        } else if (resolvePendingSilent) {
+          const done = resolvePendingSilent;
+          pendingSilentPromise = null;
+          resolvePendingSilent = null;
+          done();
         }
       });
       reloadInFlight = run;
+      return run;
     };
     void readPage();
 
     return () => {
       flushSave();
       dead = true;
+      resolvePendingSilent?.();
+      pendingSilentPromise = null;
+      resolvePendingSilent = null;
       invalidateHistoryReads();
       pendingGapFill = false;
       finishPageRead(pageHub, ctl.signal);
@@ -1107,6 +1155,6 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     [mid, sid, apply],
   );
 
-  return { items, history: history.current, replaceEpoch, replacing: isReplacing, loading, firstRead, partial, error, hasMore, loadingEarlier, earlierPage,
-    loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, reload: () => reread.current(false), refresh: () => reread.current(true) };
+  return { items, history: history.current, replaceEpoch, pageEpoch, liveUpdatedAfterPage, replacing: isReplacing, loading, firstRead, partial, error, hasMore, loadingEarlier, earlierPage,
+    loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, tailBranches, reload: () => { void reread.current(false); }, refresh: () => reread.current(true) };
 }

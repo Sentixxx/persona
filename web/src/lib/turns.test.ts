@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PERSONA_SERVERS } from "./compatibility";
-import { chatLines, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, parseUserText, pickSubject, segments, openRecap, personaToolVerb, supervisionTool, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration, withSessionTurnError } from "./turns";
+import { chatLines, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, withoutTrailingEmptyResponse, parseUserText, pickSubject, segments, openRecap, personaToolVerb, supervisionTool, supervisionVisible, toolChip, toolDisplayName, toolLabel, formatDuration, withSessionTurnError } from "./turns";
 import type { Item, Session } from "./types";
 
 const u = (seq: number, text: string, extra: Partial<Item> = {}): Item => ({ id: `u${seq}#0`, seq, role: "user", kind: "text", text, ...extra });
@@ -267,6 +267,21 @@ describe("chatLines", () => {
 
     const settled = chatLines([...firstTurn, ...latestTurn], { statusUnknown: false });
     expect(settled[1].kind === "segment" && settled[1].seg.emptyResponse).toBe(true);
+  });
+
+  it("omits emptyResponse on the latest turn while confirmingEmpty or via withoutTrailingEmptyResponse", () => {
+    const firstTurn = [u(1, "Earlier question"), { id: "t2#0", seq: 2, role: "assistant", kind: "thinking", text: "Hmm" } as Item];
+    const latestTurn = [u(3, "Latest question"), { id: "t4#0", seq: 4, role: "assistant", kind: "thinking", text: "Thinking" } as Item];
+    const confirming = chatLines([...firstTurn, ...latestTurn], { confirmingEmpty: true });
+    expect(confirming).toHaveLength(2);
+    expect(confirming[0].kind === "segment" && confirming[0].seg.emptyResponse).toBe(true);
+    expect(confirming[1].kind === "segment" && confirming[1].seg.emptyResponse).toBeUndefined();
+
+    const settled = chatLines([...firstTurn, ...latestTurn]);
+    expect(settled[1].kind === "segment" && settled[1].seg.emptyResponse).toBe(true);
+    const masked = withoutTrailingEmptyResponse(settled);
+    expect(masked[0].kind === "segment" && masked[0].seg.emptyResponse).toBe(true);
+    expect(masked[1].kind === "segment" && masked[1].seg.emptyResponse).toBeUndefined();
   });
 
   it("omits the empty-response fallback after a silent supervision finish", () => {

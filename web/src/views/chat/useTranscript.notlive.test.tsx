@@ -403,4 +403,48 @@ describe("useTranscript notLive recovery and reload", () => {
     expect(tr.partial).toBe(true);
     expect(tr.notLive).toBe(true);
   });
+
+  it("marks partial=true and notLive=true on same-history partial WebSocket pushes and tracks pageEpoch / liveUpdatedAfterPage", async () => {
+    let returnPartialAfter = false;
+    apiHandler = async (path) => {
+      if (path.includes("after_seq=")) {
+        return { items: [], to_seq: 100, history: "h1", ...(returnPartialAfter ? { partial: true } : {}) } as ItemsPage;
+      }
+      return { items: [item(100)], to_seq: 100, history: "h1", has_more: false } as ItemsPage;
+    };
+
+    act(() => root.render(<Probe sid="ws-partial-same-history" rev={100} />));
+    await act(async () => {});
+    expect(tr.pageEpoch).toBe(1);
+    expect(tr.liveUpdatedAfterPage).toBe(false);
+    expect(tr.partial).toBe(false);
+
+    // A same-history WS push marked partial: true must mark partial/notLive and queue gap fill.
+    returnPartialAfter = true;
+    act(() => {
+      listener!.items!({ items: [item(100)], history: "h1", to_seq: 100, has_more: false, partial: true } as ItemsEvent);
+    });
+    expect(tr.partial).toBe(true);
+    expect(tr.notLive).toBe(true);
+    expect(tr.pageEpoch).toBe(1);
+
+    // Once after_seq clears partial without a full-page read, liveUpdatedAfterPage flags that a full-page read has not run yet.
+    returnPartialAfter = false;
+    await wait(2000);
+    expect(tr.partial).toBe(false);
+    expect(tr.liveUpdatedAfterPage).toBe(true);
+    expect(tr.pageEpoch).toBe(1);
+
+    // Calling refresh() runs readPage, resolves its promise, increments pageEpoch, and resets liveUpdatedAfterPage.
+    let done = false;
+    let p!: Promise<void> | void;
+    act(() => {
+      p = tr.refresh?.();
+      void Promise.resolve(p).then(() => { done = true; });
+    });
+    await act(async () => { await p; });
+    expect(done).toBe(true);
+    expect(tr.pageEpoch).toBe(2);
+    expect(tr.liveUpdatedAfterPage).toBe(false);
+  });
 });

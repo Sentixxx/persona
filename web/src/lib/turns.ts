@@ -1019,6 +1019,8 @@ export interface ChatLinesOptions {
   /** The session's live state is currently unknown (for example, a runtime summary lagging behind the transcript):
    *  the latest turn may still be running or finalizing, so it is not marked empty until a definite settled state lands. */
   statusUnknown?: boolean;
+  /** The latest unanswered turn is awaiting a confirming full-page transcript read before being marked empty. */
+  confirmingEmpty?: boolean;
 }
 
 const COMPACT_COMMAND_RE = /^\/compact(?:\s|$)/;
@@ -1085,12 +1087,12 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   const source = feed.at(-1);
   // The live exchange is the owner of the latest source item, not the last drawn block.
   const attentionReply = opts.latestReplyNeedsAttention && opts.foldRoutineRelayReplies ? feed.findLast(isAnswerText)?.id : undefined;
-  const latestTurn = (opts.live || opts.needsYou || opts.statusUnknown) && source
+  const latestTurn = (opts.live || opts.needsYou || opts.statusUnknown || opts.confirmingEmpty) && source
     ? blocks.find((b) => b.kind === "turn" && (b.turn.ordered.some((i) => i.id === source.id) || b.turn.trailing.some((i) => i.id === source.id)))
     : undefined;
   const latestTurnId = latestTurn && latestTurn.kind === "turn" ? latestTurn.turn.id : undefined;
   const liveId = opts.live ? latestTurnId : undefined;
-  const waitingId = (opts.needsYou || opts.statusUnknown) ? latestTurnId : undefined;
+  const waitingId = (opts.needsYou || opts.statusUnknown || opts.confirmingEmpty) ? latestTurnId : undefined;
   const out: ChatLine[] = [];
   // A result can land after another segment or user input; associate it with its original call, not its position.
   const results = new Map(items.filter((i) => i.kind === "tool_result" && i.tool_use_id).map((i) => [i.tool_use_id!, i]));
@@ -1288,6 +1290,13 @@ export function withSessionTurnError(
     ? [...lines.slice(0, -1), { ...last, seg: { ...last.seg, emptyResponse: undefined } }]
     : lines;
   return [...head, errLine];
+}
+
+/** Clears emptyResponse on the trailing segment while a confirming full-page transcript read is in flight. */
+export function withoutTrailingEmptyResponse(lines: ChatLine[]): ChatLine[] {
+  const last = lines.at(-1);
+  if (!last || last.kind !== "segment" || !last.seg.emptyResponse) return lines;
+  return [...lines.slice(0, -1), { ...last, seg: { ...last.seg, emptyResponse: undefined } }];
 }
 
 /** Several recaps in a row (nothing else between) are one line, keeping the first one's id. */

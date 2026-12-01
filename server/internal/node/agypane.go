@@ -544,6 +544,58 @@ type agyWatch struct {
 	stepHashes                  map[int][32]byte
 }
 
+type agyWatchBaseline struct {
+	history    string
+	stepHashes map[int][32]byte
+	fromWatch  bool
+}
+
+func agyCopyStepHashes(src map[int][32]byte, maxSeq int) map[int][32]byte {
+	if len(src) == 0 {
+		return nil
+	}
+	hashes := make(map[int][32]byte, len(src))
+	for seq, sum := range src {
+		if seq <= maxSeq {
+			hashes[seq] = sum
+		}
+	}
+	if len(hashes) == 0 {
+		return nil
+	}
+	return hashes
+}
+
+func (n *Node) agyWatchBaselineFor(id string) (agyWatchBaseline, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.agyWatchHashes == nil {
+		return agyWatchBaseline{}, false
+	}
+	return n.agyWatchHashes.get(id)
+}
+
+func (n *Node) agyRecordWatchBaseline(id, history string, hashes map[int][32]byte, fromWatch bool) {
+	if history == "" {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.agyWatchHashes == nil {
+		n.agyWatchHashes = newLRU[string, agyWatchBaseline](256)
+	}
+	if !fromWatch {
+		if cur, ok := n.agyWatchHashes.get(id); ok && cur.fromWatch && cur.history == history {
+			return
+		}
+	}
+	n.agyWatchHashes.put(id, agyWatchBaseline{
+		history:    history,
+		stepHashes: hashes,
+		fromWatch:  fromWatch,
+	})
+}
+
 type agyPaneFiles struct {
 	source                  string
 	primary, full, receipts os.FileInfo
@@ -991,6 +1043,9 @@ func (n *Node) agyPaneCall(ctx context.Context, method, id, pane string, raw jso
 		res, err := serveSessionNavigation(ctx, h, method, raw)
 		return res, err, true
 	}
+	if method == "session.items" && conversation != "" && p.BeforeSeq == 0 && p.AfterSeq == nil && p.ThroughSeq == 0 && !p.UserInputs && len(h.stepHashes) > 0 {
+		n.agyRecordWatchBaseline(id, h.token, agyCopyStepHashes(h.stepHashes, h.seq), false)
+	}
 	return h.pageWith(p, id, &n.toolViews), nil, true
 }
 
@@ -1126,18 +1181,25 @@ func (n *Node) pollAgyPane(w *watch) {
 		h.items = n.agyEchoItems(w.id, h.items)
 	}
 	since := a.since
-	reset := a.history != "" && a.history != h.token || since > h.seq
 	initial := a.history == ""
+	clientSince := initial && since > 0
 	if initial && since == 0 {
 		a.since = h.seq // the first page is the subscriber's backlog
 		since = h.seq
 	}
+	var baseline agyWatchBaseline
+	var hasBaseline bool
+	if clientSince {
+		baseline, hasBaseline = n.agyWatchBaselineFor(w.id)
+	}
+	reset := a.history != "" && a.history != h.token || since > h.seq ||
+		(clientSince && hasBaseline && baseline.history != "" && baseline.history != h.token)
 	if reset {
 		a.stepHashes = nil
 		if n.agyConversation(w.id, a.pane) != conversation {
 			return
 		}
-		if a.conversation == "" && conversation != "" && agyCanInlineInitialBind(h.items) {
+		if a.conversation == "" && conversation != "" && !hasBaseline && agyCanInlineInitialBind(h.items) {
 			// First bind from the placeholder notice to a tiny brand-new conversation:
 			// push its initial items once so echo-tagged first prompts land immediately.
 			if n.peer != nil {
@@ -1161,21 +1223,34 @@ func (n *Node) pollAgyPane(w *watch) {
 		}
 		a.since, since = h.seq, h.seq
 		a.history = h.token
-	} else if !initial && len(a.stepHashes) > 0 && len(h.stepHashes) > 0 {
-		// Push in-place updates for steps at or before `since` (such as a RUNNING step
-		// finishing with new content) without bumping the history token or resetting the watcher.
+	} else if len(h.stepHashes) > 0 {
 		var updated []proto.Item
-		for _, it := range h.items {
-			if it.Seq > since {
-				break
+		var compare map[int][32]byte
+		if !initial && len(a.stepHashes) > 0 {
+			compare = a.stepHashes
+		} else if clientSince && hasBaseline && len(baseline.stepHashes) > 0 {
+			compare = baseline.stepHashes
+		}
+		if len(compare) > 0 {
+			// Push in-place updates for steps at or before `since` (such as a RUNNING step
+			// finishing with new content) without bumping the history token or resetting the watcher.
+			for _, it := range h.items {
+				if it.Seq > since {
+					break
+				}
+				curHash, ok := h.stepHashes[it.Seq]
+				if !ok {
+					continue
+				}
+				if prevHash, seen := compare[it.Seq]; !seen || prevHash != curHash {
+					updated = append(updated, it)
+				}
 			}
-			curHash, ok := h.stepHashes[it.Seq]
-			if !ok {
-				continue
-			}
-			if prevHash, seen := a.stepHashes[it.Seq]; !seen || prevHash != curHash {
-				updated = append(updated, it)
-			}
+		} else if clientSince && !hasBaseline {
+			// Cold watch rebuild with client since > 0 and no prior step-hash baseline
+			// (for example after a node restart): push a bounded trailing turn at seq <= since
+			// so any in-place completion written while unwatched is reconciled.
+			updated = agyLastTurnItems(h.items[:agyAfter(h.items, since)])
 		}
 		if len(updated) > 0 {
 			if n.agyConversation(w.id, a.pane) != conversation {
@@ -1210,24 +1285,55 @@ func (n *Node) pollAgyPane(w *watch) {
 			break
 		}
 	}
-	if len(h.stepHashes) > 0 {
-		hashes := make(map[int][32]byte, len(h.stepHashes))
-		for seq, sum := range h.stepHashes {
-			if seq <= a.since {
-				hashes[seq] = sum
-			}
-		}
-		a.stepHashes = hashes
-	} else {
-		a.stepHashes = nil
-	}
+	a.stepHashes = agyCopyStepHashes(h.stepHashes, a.since)
 	a.history, a.file, a.conversation = h.token, info, conversation
+	if len(a.stepHashes) > 0 {
+		n.agyRecordWatchBaseline(w.id, h.token, a.stepHashes, true)
+	}
 }
 
 const (
-	agyInlineBindMaxItems = 8
-	agyInlineBindMaxBytes = 32 << 10
+	agyInlineBindMaxItems  = 8
+	agyInlineBindMaxBytes  = 32 << 10
+	agyInitialTailMaxItems = 64
+	agyInitialTailMaxBytes = 64 << 10
 )
+
+func agyTailWithinBudget(items []proto.Item) bool {
+	if len(items) == 0 || len(items) > agyInitialTailMaxItems {
+		return false
+	}
+	total := 0
+	for _, it := range items {
+		total += itemSize(transcript.LightItem(it))
+		if total > agyInitialTailMaxBytes {
+			return false
+		}
+	}
+	return true
+}
+
+func agyLastTurnItems(items []proto.Item) []proto.Item {
+	if len(items) == 0 {
+		return nil
+	}
+	start := -1
+	for i := len(items) - 1; i >= 0; i-- {
+		if agyUserInput(items[i]) {
+			start = agyIndex(items, items[i].Seq)
+			break
+		}
+	}
+	if start < 0 {
+		start = agyIndex(items, items[len(items)-1].Seq)
+	}
+	tail := items[start:]
+	if agyTailWithinBudget(tail) {
+		return tail
+	}
+	tipStart := agyIndex(items, items[len(items)-1].Seq)
+	return items[tipStart:]
+}
 
 func agyCanInlineInitialBind(items []proto.Item) bool {
 	if len(items) == 0 || len(items) > agyInlineBindMaxItems {

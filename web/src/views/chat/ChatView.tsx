@@ -45,7 +45,7 @@ import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from 
 import { splitSkillDraft } from "../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../lib/todos";
 import { sendDraft, type CommentImagePicker } from "../../lib/drafts";
-import { chatLines, freshWords, isUserInput, openRecap, parseUserText, segments, withSessionTurnError, type ChatLine, type UserMessage } from "../../lib/turns";
+import { chatLines, freshWords, isUserInput, openRecap, parseUserText, segments, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../lib/turns";
 import { foldsBackgroundRounds, relayNeedsAttention } from "../../lib/background-fold";
 import type { BranchRef, Interaction, Item, Session, Subagent } from "../../lib/types";
 import { REVIEW_FEATURE, SESSION_REVIEW_FEATURE } from "../../lib/types";
@@ -1890,9 +1890,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const foldRoutineRelayReplies = useStore((s) => assistant && sid === s.assistant?.main && s.assistant.fold_routine_relay_replies);
   const latestReplyNeedsAttention = Boolean(turnFailure || relayNeedsAttention(session));
   // A reload shows the cached page before the hub's newest page comes (a stalled hub held that read across several
-  // reloads, #16214), keeps it when the read failed, or shows a degraded durable fallback (`live.partial`): its
-  // unanswered last turn may have a reply the page has not read yet, and Retry there sent the question again (#16286).
-  const stale = !detached && (!live.firstRead || Boolean(live.error) || Boolean(live.partial));
+  // reloads, #16214), keeps it when the read failed, shows a degraded durable fallback (`live.partial`), or holds the
+  // pre-rewrite view while a replacement page is in flight (`live.replacing`): its unanswered last turn may have a
+  // reply the page has not read yet, and Retry there sent the question again (#16286).
+  const stale = !detached && (!live.firstRead || Boolean(live.error) || Boolean(live.partial) || Boolean(live.replacing));
   const hasOwnPendingInteraction = (session?.pending_interactions ?? 0) > 0 ||
     interactions.some((ix) => ix.machine_id === mid && ix.session_id === sid);
   const waitingOnUser = !detached && (state === "needs_you" || hasOwnPendingInteraction);
@@ -1916,10 +1917,96 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const scoped = holdUnanchoredFeed ? NO_FEED : through === false ? displayFeed : Number.isFinite(through) ? displayFeed.filter((item) => Date.parse(item.at) <= through) : NO_FEED;
     return splitBackgroundActivity(allLines, scoped, historyFrom);
   }, [allLines, displayFeed, historyFrom, detached, displayItems, holdUnanchoredFeed]);
-  const lines = useMemo(
+  const rawTimeline = useMemo(
     () => withSessionTurnError(quiet.timeline, !detached && !viewingHistory && !working && !lastLive && !waitingOnUser && !stale ? session : undefined),
     [quiet.timeline, detached, viewingHistory, working, lastLive, waitingOnUser, stale, session],
   );
+  // Before declaring a settled trailing turn "No response returned", force one bounded, deduplicated full-page reread
+  // so in-place completions written at an already-covered seq (such as Antigravity PLANNER_RESPONSE RUNNING -> DONE)
+  // are recovered instead of flashing an empty-response fallback.
+  const chatScope = `${mid}/${sid}`;
+  const pageEpoch = live.pageEpoch ?? 0;
+  const emptyVerifyRef = useRef<{
+    chat: string;
+    activeAtEpoch: number;
+    wasWorking: boolean;
+    wasActiveOrDegraded: boolean;
+    episode: number;
+    attempts: Map<string, number>;
+    inFlightKey?: string;
+  }>({ chat: chatScope, activeAtEpoch: -1, wasWorking: false, wasActiveOrDegraded: false, episode: 0, attempts: new Map() });
+  const [emptyConfirmed, setEmptyConfirmed] = useState<{ chat: string; key: string; episode: number; epoch: number } | null>(null);
+  if (emptyVerifyRef.current.chat !== chatScope) {
+    emptyVerifyRef.current = { chat: chatScope, activeAtEpoch: -1, wasWorking: false, wasActiveOrDegraded: false, episode: 0, attempts: new Map() };
+  }
+  const activeOrDegraded = !detached && !viewingHistory && (working || lastLive || waitingOnUser || stateUnknown || Boolean(live.partial) || Boolean(live.replacing));
+  if (working && !emptyVerifyRef.current.wasWorking) {
+    emptyVerifyRef.current.attempts.clear();
+  }
+  emptyVerifyRef.current.wasWorking = working;
+  if (activeOrDegraded) {
+    if (!emptyVerifyRef.current.wasActiveOrDegraded) emptyVerifyRef.current.episode += 1;
+    if (pageEpoch > emptyVerifyRef.current.activeAtEpoch) emptyVerifyRef.current.activeAtEpoch = pageEpoch;
+  } else if (emptyVerifyRef.current.wasActiveOrDegraded && !live.firstRead && pageEpoch === 0) {
+    // Transitioned out of active/pending before the initial readPage settled; verify once it lands.
+    emptyVerifyRef.current.activeAtEpoch = Math.max(emptyVerifyRef.current.activeAtEpoch, 1);
+  }
+  emptyVerifyRef.current.wasActiveOrDegraded = activeOrDegraded;
+  const rawLast = rawTimeline.at(-1);
+  const emptyCandidateKey = !detached && !viewingHistory && !working && !lastLive && !waitingOnUser && !stateUnknown && !stale &&
+    !reCtl?.items && rawLast?.kind === "segment" && rawLast.seg.emptyResponse && rawLast.seg.user
+    ? `${rawLast.id}|${rawLast.seg.user.id}`
+    : undefined;
+  const verifyEpisode = emptyVerifyRef.current.episode;
+  const needsPageConfirm = Boolean(
+    emptyCandidateKey &&
+    (pageEpoch <= emptyVerifyRef.current.activeAtEpoch || Boolean(live.liveUpdatedAfterPage)),
+  );
+  const alreadyConfirmed = Boolean(
+    emptyCandidateKey &&
+    emptyConfirmed &&
+    emptyConfirmed.chat === chatScope &&
+    emptyConfirmed.key === emptyCandidateKey &&
+    emptyConfirmed.episode === verifyEpisode &&
+    emptyConfirmed.epoch === pageEpoch,
+  );
+  const emptyAttempts = emptyCandidateKey ? (emptyVerifyRef.current.attempts.get(emptyCandidateKey) ?? 0) : 0;
+  const confirmingEmpty = Boolean(
+    emptyCandidateKey &&
+    needsPageConfirm &&
+    !alreadyConfirmed &&
+    (emptyAttempts < 2 || emptyVerifyRef.current.inFlightKey === emptyCandidateKey),
+  );
+  const lines = useMemo(
+    () => (confirmingEmpty ? withoutTrailingEmptyResponse(rawTimeline) : rawTimeline),
+    [confirmingEmpty, rawTimeline],
+  );
+  const liveRefreshRef = useRef(live.refresh);
+  liveRefreshRef.current = live.refresh;
+  const latestPageEpochRef = useRef(pageEpoch);
+  latestPageEpochRef.current = pageEpoch;
+  useEffect(() => {
+    if (!confirmingEmpty || !emptyCandidateKey) return;
+    const verify = emptyVerifyRef.current;
+    if (verify.inFlightKey === emptyCandidateKey) return;
+    const used = verify.attempts.get(emptyCandidateKey) ?? 0;
+    if (used >= 2) return;
+    verify.attempts.set(emptyCandidateKey, used + 1);
+    verify.inFlightKey = emptyCandidateKey;
+    let cancelled = false;
+    const triggerEpisode = verify.episode;
+    const targetChat = chatScope;
+    const targetKey = emptyCandidateKey;
+    void Promise.resolve(liveRefreshRef.current?.()).finally(() => {
+      if (verify.inFlightKey === targetKey) verify.inFlightKey = undefined;
+      if (cancelled || emptyVerifyRef.current.chat !== targetChat) return;
+      setEmptyConfirmed({ chat: targetChat, key: targetKey, episode: triggerEpisode, epoch: latestPageEpochRef.current });
+    });
+    return () => {
+      cancelled = true;
+      if (verify.inFlightKey === targetKey) verify.inFlightKey = undefined;
+    };
+  }, [confirmingEmpty, emptyCandidateKey, chatScope, verifyEpisode, pageEpoch]);
   // a DayLine over the first line of each new calendar day (#8160); day-only keys keep them stable as pages and
   // midnight arrivals land. Days the earlier stretches already open with a divider are not repeated here.
   const dayTaken = useMemo(() => new Set(earlier.stretchDays), [earlier.stretchDays]);
