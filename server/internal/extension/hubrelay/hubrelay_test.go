@@ -332,3 +332,75 @@ func TestARefusalFromBeforeAReconnectHoldsNothing(t *testing.T) {
 		t.Fatalf("%d requests at the hub", hits)
 	}
 }
+
+// Dot segments combined with percent-encoded slashes in a path segment are refused at the relay without signing a
+// manager proof or reaching the hub, while ordinary encoded slashes in path parameters still pass through.
+func TestEscapedSlashDotSegmentsAreRefused(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" { // a node's port probe (node/ports.go), not this test's client
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI())
+		mu.Unlock()
+	}))
+	defer hub.Close()
+	h, err := Handler(Options{Hub: hub.URL, Manager: "work", ProofKey: "k", Knows: func(tok string) bool { return tok == "pext_x" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := httptest.NewServer(h)
+	defer relay.Close()
+	client := &http.Client{
+		Transport:     &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	do := func(rawPath string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, relay.URL+rawPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer pext_x")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+
+	for _, bad := range []string{
+		"/api/v1/%2e%2e%2f%2e%2e%2fadmin/",
+		"/api/v1/..%2f..%2fadmin/",
+		"/api/v1/x%2f..%2f..%2fadmin",
+		"/api/v1/%2e%2fadmin",
+		"/api/v1/%2F..",
+	} {
+		if code := do(bad); code != http.StatusNotFound {
+			t.Fatalf("%s: got %d, want 404", bad, code)
+		}
+	}
+	mu.Lock()
+	if len(seen) != 0 {
+		t.Fatalf("the hub received %v for refused paths", seen)
+	}
+	mu.Unlock()
+
+	for _, okPath := range []string{
+		"/api/v1/repos/owner%2Frepo/issues",
+		"/api/v1/files/report..2026.json",
+	} {
+		if code := do(okPath); code != http.StatusOK {
+			t.Fatalf("%s: got %d, want 200", okPath, code)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("seen at hub: %v, want 2 allowed paths", seen)
+	}
+}

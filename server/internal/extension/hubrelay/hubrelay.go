@@ -290,11 +290,17 @@ func tokenOf(r *http.Request) string {
 	return r.URL.Query().Get("token")
 }
 
-// dotSegment says whether path has a "." or ".." segment, each segment unescaped on its own as a mux reads it.
+// dotSegment says whether path has a "." or ".." segment, before or after unescaping percent-encoded slashes.
 func dotSegment(path string) bool {
 	for _, seg := range strings.Split(path, "/") {
-		if s, err := url.PathUnescape(seg); err != nil || s == "." || s == ".." {
+		s, err := url.PathUnescape(seg)
+		if err != nil {
 			return true
+		}
+		for _, part := range strings.Split(s, "/") {
+			if part == "." || part == ".." {
+				return true
+			}
 		}
 	}
 	return false
