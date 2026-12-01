@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/builtinext"
 )
 
 // The managers' command line, run as persona-manager (this test binary again): the version, the usage, the
@@ -92,5 +95,68 @@ func TestPersonaManagerUsageSpeaksTheTerminalLanguage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPersonaManagerVersionAndModuleCommandArgs(t *testing.T) {
+	home := t.TempDir()
+	runSplit := func(args ...string) (stdout, stderr string, code int) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPersonaManagerCommandLine$")
+		cmd.Env = append(os.Environ(), "PERSONA_MANAGER_TEST_ARGS="+strings.Join(args, "\x1f"), "HOME="+home,
+			"PERSONA_HOME="+filepath.Join(home, ".persona"))
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &outBuf, &errBuf
+		err := cmd.Run()
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return outBuf.String(), errBuf.String(), code
+	}
+
+	for _, helpArg := range []string{"-h", "--help", "-help", "help"} {
+		out, errOut, code := runSplit("version", helpArg)
+		if code != 0 || !strings.Contains(out, "usage: persona-manager version [-v]") || errOut != "" {
+			t.Errorf("version %s: exit %d, stdout=%q, stderr=%q", helpArg, code, out, errOut)
+		}
+	}
+	for _, args := range [][]string{
+		{"version", "--bogus"},
+		{"version", "extra"},
+		{"version", "-v", "extra"},
+		{"--version", "extra"},
+		{"--version", "-v"},
+		{"-v", "extra"},
+	} {
+		out, errOut, code := runSplit(args...)
+		if code != 2 || !strings.Contains(errOut, "usage: persona-manager version [-v]") || out != "" {
+			t.Errorf("%q: exit %d, stdout=%q, stderr=%q, want exit 2 with usage on stderr", args, code, out, errOut)
+		}
+	}
+
+	for _, name := range moduleCommands {
+		if _, ok := builtinext.LookupProgram(name); !ok {
+			continue
+		}
+		for _, helpArg := range []string{"-h", "--help", "-help", "help"} {
+			out, errOut, code := runSplit(name, helpArg)
+			want := "usage: persona-manager " + name
+			if code != 0 || !strings.Contains(out, want) || errOut != "" {
+				t.Errorf("%s %s: exit %d, stdout=%q, stderr=%q, want exit 0 with %q on stdout", name, helpArg, code, out, errOut, want)
+			}
+		}
+		for _, bad := range [][]string{
+			{name, "--bogus"},
+			{name, "extra"},
+			{name, "-h", "extra"},
+		} {
+			out, errOut, code := runSplit(bad...)
+			want := "persona-manager " + name + " takes no arguments"
+			if code != 2 || !strings.Contains(errOut, want) || out != "" {
+				t.Errorf("%q: exit %d, stdout=%q, stderr=%q, want exit 2 with %q on stderr", bad, code, out, errOut, want)
+			}
+		}
 	}
 }
