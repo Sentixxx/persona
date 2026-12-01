@@ -19,6 +19,7 @@ import (
 
 const repositoriesKey = "assistant.repositories"
 const repositoriesMax = 200
+const repositoryNameMax = 80
 
 // providersListWait is how long GET …/repositories/providers waits for the providers to be listed after a restart.
 var providersListWait = 2 * time.Second
@@ -33,8 +34,31 @@ type RepositoryBinding struct {
 	// ProviderName is an extension provider's name when the reference was saved (absent for GitHub and GitLab).
 	ProviderName string `json:"provider_name,omitempty"`
 	// TaskWorkflow is an optional per-repository default task-collaboration cadence ("isolated" or "shared_branch").
-	TaskWorkflow string    `json:"task_workflow,omitempty"`
-	VerifiedAt   time.Time `json:"verified_at"`
+	TaskWorkflow string `json:"task_workflow,omitempty"`
+	// AgentCheckURL points to evidence supplied by an Agent. Verification comes only from a provider.
+	AgentCheckURL string    `json:"agent_check_url,omitempty"`
+	VerifiedAt    time.Time `json:"verified_at,omitzero"`
+}
+
+type repositoryVerificationStatus struct{ verified bool }
+
+func (status repositoryVerificationStatus) MarshalText() ([]byte, error) {
+	if status.verified {
+		return []byte("verified"), nil
+	}
+	return []byte("unverified"), nil
+}
+
+type repositoryBindingView struct {
+	RepositoryBinding
+	VerificationStatus repositoryVerificationStatus `json:"verification_status"`
+}
+
+func (b RepositoryBinding) view() repositoryBindingView {
+	return repositoryBindingView{
+		RepositoryBinding:  b,
+		VerificationStatus: repositoryVerificationStatus{verified: !b.VerifiedAt.IsZero()},
+	}
 }
 
 type repositoryRemoved struct {
@@ -59,13 +83,21 @@ func (doc repositoryDocument) taskCatalog() repository.Catalog {
 }
 
 type repositoryInput struct {
-	URL          string   `json:"url"`
-	Provider     string   `json:"provider"`
-	Name         string   `json:"name"`
-	Aliases      []string `json:"aliases"`
-	Purpose      string   `json:"purpose"`
-	CloneURL     *string  `json:"clone_url,omitempty"`
-	TaskWorkflow string   `json:"task_workflow,omitempty"`
+	URL           string   `json:"url"`
+	Provider      string   `json:"provider"`
+	Name          string   `json:"name"`
+	Aliases       []string `json:"aliases"`
+	Purpose       string   `json:"purpose"`
+	CloneURL      *string  `json:"clone_url,omitempty"`
+	TaskWorkflow  string   `json:"task_workflow,omitempty"`
+	AgentCheckURL string   `json:"agent_check_url,omitempty"`
+}
+
+const repositorySaveReference = "reference"
+
+type repositorySaveRequest struct {
+	repositoryInput
+	SaveMode string `json:"save_mode,omitempty"`
 }
 
 type repositoryProblem string
@@ -78,7 +110,7 @@ func repositoryText(value string, max int) bool {
 	})
 }
 
-// binding is in for the built-in providers, offline (Service.repositoryBinding routes an extension provider's address).
+// binding normalizes an address for the built-in providers.
 func (in repositoryInput) binding() (RepositoryBinding, error) {
 	id, err := repository.Parse(in.URL, in.Provider)
 	if err != nil {
@@ -95,10 +127,36 @@ func (in repositoryInput) binding() (RepositoryBinding, error) {
 	return in.details(out)
 }
 
+func (in repositoryInput) referenceBinding() (RepositoryBinding, error) {
+	id, err := repository.ParseReference(in.URL)
+	if err != nil || in.Provider != "" && in.Provider != repository.ReferenceProvider {
+		return RepositoryBinding{}, repositoryProblem("remote")
+	}
+	out := RepositoryBinding{Identity: id}
+	if in.CloneURL != nil {
+		clone, err := repository.CloneTransport(*in.CloneURL, id)
+		if err != nil {
+			return out, repositoryProblem("remote")
+		}
+		out.CloneURL = clone
+	} else if in.URL != id.CanonicalURL {
+		out.CloneURL = in.URL
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		in.Name = repositoryPathName(id.Path)
+	}
+	return in.details(out)
+}
+
+func repositoryPathName(path string) string {
+	name := path[strings.LastIndex(path, "/")+1:]
+	return name[:min(len(name), repositoryNameMax)]
+}
+
 // details are in's name, purpose and aliases on out, checked.
 func (in repositoryInput) details(out RepositoryBinding) (RepositoryBinding, error) {
 	out.Name, out.Purpose = strings.TrimSpace(in.Name), strings.TrimSpace(in.Purpose)
-	if !repositoryText(out.Name, 80) || !repositoryText(out.Purpose, 500) || len(in.Aliases) > 10 {
+	if !repositoryText(out.Name, repositoryNameMax) || !repositoryText(out.Purpose, 500) || len(in.Aliases) > 10 {
 		return out, repositoryProblem("metadata")
 	}
 	for _, alias := range in.Aliases {
@@ -115,6 +173,10 @@ func (in repositoryInput) details(out RepositoryBinding) (RepositoryBinding, err
 		return out, repositoryProblem("metadata")
 	}
 	out.TaskWorkflow = wf
+	if in.AgentCheckURL != "" && !repository.ValidAgentCheckURL(in.AgentCheckURL) {
+		return out, repositoryProblem("agent_check_url")
+	}
+	out.AgentCheckURL = in.AgentCheckURL
 	return out, nil
 }
 
@@ -175,6 +237,13 @@ func (s *Service) checkRepository(ctx context.Context, id repository.Identity) e
 	return cfg.checker().Check(ctx, id)
 }
 
+func (s *Service) sameCatalogRepository(a, b repository.Identity) bool {
+	if a.Provider == repository.ReferenceProvider || b.Provider == repository.ReferenceProvider {
+		return a.CanonicalURL == b.CanonicalURL
+	}
+	return s.sameRepository(a, b)
+}
+
 func (s *Service) saveRepository(ctx context.Context, id string, binding RepositoryBinding) (RepositoryBinding, error) {
 	err := s.changeRepositories(ctx, func(doc *repositoryDocument) error {
 		index := slices.IndexFunc(doc.Repositories, func(b RepositoryBinding) bool { return b.ID == id })
@@ -183,28 +252,37 @@ func (s *Service) saveRepository(ctx context.Context, id string, binding Reposit
 		}
 		// A repository saved before its extension was renamed is the same one under the provider's current id.
 		binding.Identity = s.savedIdentity(*doc, id, binding.Identity)
-		if slices.ContainsFunc(doc.Repositories, func(b RepositoryBinding) bool { return b.ID != id && b.Identity == binding.Identity }) {
+		if slices.ContainsFunc(doc.Repositories, func(b RepositoryBinding) bool {
+			return b.ID != id && s.sameCatalogRepository(b.Identity, binding.Identity)
+		}) {
 			return repositoryProblem("duplicate")
 		}
 		if id == "" && len(doc.Repositories) >= repositoriesMax {
 			return repositoryProblem("full")
 		}
-		if index >= 0 && doc.Repositories[index].Identity == binding.Identity {
-			binding.ID, binding.VerifiedAt = id, doc.Repositories[index].VerifiedAt
-			if binding.CloneURL == "" {
-				binding.CloneURL = doc.Repositories[index].CloneURL
+		binding.ID, binding.VerifiedAt = id, time.Time{}
+		if index >= 0 {
+			previous := doc.Repositories[index]
+			if previous.Identity == binding.Identity {
+				binding.VerifiedAt = previous.VerifiedAt
+				if binding.CloneURL == "" {
+					binding.CloneURL = previous.CloneURL
+				}
 			}
-		} else {
+			if previous.CanonicalURL != binding.CanonicalURL {
+				binding.AgentCheckURL = ""
+			} else if binding.AgentCheckURL == "" {
+				binding.AgentCheckURL = previous.AgentCheckURL
+			}
+		}
+		if binding.Provider != repository.ReferenceProvider && binding.VerifiedAt.IsZero() {
 			if err := s.checkRepository(ctx, binding.Identity); err != nil {
 				return err
 			}
 			binding.VerifiedAt = time.Now().UTC()
-			binding.ID = id
-			if binding.ID == "" {
-				binding.ID = "repo_" + randomHex(16)
-			}
 		}
 		if index < 0 {
+			binding.ID = "repo_" + randomHex(16)
 			doc.Repositories = append(doc.Repositories, binding)
 		} else {
 			doc.Repositories[index] = binding
@@ -258,7 +336,7 @@ func (s *Service) restoreRepository(ctx context.Context, id, receipt string) (Re
 		}
 		binding = doc.Removed[index].Binding
 		if len(doc.Repositories) >= repositoriesMax || slices.ContainsFunc(doc.Repositories, func(b RepositoryBinding) bool {
-			return b.ID == id || s.sameRepository(b.Identity, binding.Identity)
+			return b.ID == id || s.sameCatalogRepository(b.Identity, binding.Identity)
 		}) {
 			return repositoryProblem("conflict")
 		}
@@ -277,7 +355,7 @@ func repositoryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &problem):
 		code = string(problem)
-		status = map[string]int{"store": 503, "remote": 400, "metadata": 400, "duplicate": 409, "conflict": 409, "not_found": 404, "full": 409, "readonly": 403}[code]
+		status = map[string]int{"store": 503, "remote": 400, "metadata": 400, "agent_check_url": 400, "duplicate": 409, "conflict": 409, "not_found": 404, "full": 409, "readonly": 403}[code]
 	case errors.As(err, &check):
 		code, status = check.Code, http.StatusUnprocessableEntity
 	case errors.As(err, &provider):
@@ -315,6 +393,10 @@ func repositoryBody(w http.ResponseWriter, r *http.Request, out any) bool {
 	return true
 }
 
+func includeRepositoryReferences(r *http.Request) bool {
+	return r.URL.Query().Get("include_references") == "true"
+}
+
 func (s *Service) repositoryRoutes() {
 	s.handle("GET /api/v1/assistant/repositories", func(w http.ResponseWriter, r *http.Request) {
 		doc, err := s.repositoryDocument(r.Context())
@@ -322,15 +404,26 @@ func (s *Service) repositoryRoutes() {
 			repositoryError(w, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "repositories": doc.Repositories, "catalog_revision": doc.Revision})
+		includeReferences := includeRepositoryReferences(r)
+		bindings := make([]repositoryBindingView, 0, len(doc.Repositories))
+		for _, binding := range doc.Repositories {
+			if includeReferences || !binding.VerifiedAt.IsZero() {
+				bindings = append(bindings, binding.view())
+			}
+		}
+		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "repositories": bindings,
+			"catalog_revision": doc.Revision, "supports_repository_references": true})
 	})
 	s.handle("GET /api/v1/assistant/repositories/{id}", func(w http.ResponseWriter, r *http.Request) {
 		binding, err := s.repositoryByID(r.Context(), r.PathValue("id"))
+		if err == nil && binding.VerifiedAt.IsZero() && !includeRepositoryReferences(r) {
+			err = repositoryProblem("not_found")
+		}
 		if err != nil {
 			repositoryError(w, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "repository": binding})
+		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "repository": binding.view(), "supports_repository_references": true})
 	})
 	// The sources of repositories: GitHub, GitLab, then the extensions' providers, on or off. Right after a restart it
 	// waits a moment for the extensions to start, then answers the providers listed by then.
@@ -341,11 +434,11 @@ func (s *Service) repositoryRoutes() {
 		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "providers": s.repositoryProviders()})
 	})
 	s.handle("POST /api/v1/assistant/repositories/preview", func(w http.ResponseWriter, r *http.Request) {
-		var in repositoryInput
+		var in repositorySaveRequest
 		if !repositoryBody(w, r, &in) {
 			return
 		}
-		binding, err := s.repositoryBinding(withProviderBudget(r.Context()), in, "")
+		binding, err := s.repositorySaveBinding(withProviderBudget(r.Context()), in, "")
 		if err != nil {
 			repositoryError(w, err)
 			return
@@ -354,15 +447,21 @@ func (s *Service) repositoryRoutes() {
 		if binding.ProviderName != "" {
 			out["provider_name"] = binding.ProviderName
 		}
+		if in.SaveMode == repositorySaveReference {
+			out["name"] = binding.Name
+		}
+		if binding.AgentCheckURL != "" {
+			out["agent_check_url"] = binding.AgentCheckURL
+		}
 		apierr.WriteJSON(w, out)
 	})
 	save := func(w http.ResponseWriter, r *http.Request) {
-		var in repositoryInput
+		var in repositorySaveRequest
 		if !repositoryBody(w, r, &in) {
 			return
 		}
 		ctx := withProviderBudget(r.Context()) // the provider's parse and check share one budget
-		binding, err := s.repositoryBinding(ctx, in, r.PathValue("id"))
+		binding, err := s.repositorySaveBinding(ctx, in, r.PathValue("id"))
 		if err == nil {
 			binding, err = s.saveRepository(ctx, r.PathValue("id"), binding)
 		}
@@ -370,7 +469,7 @@ func (s *Service) repositoryRoutes() {
 			repositoryError(w, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "repository": binding})
+		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "repository": binding.view()})
 	}
 	s.handle("POST /api/v1/assistant/repositories", save)
 	s.handle("PUT /api/v1/assistant/repositories/{id}", save)
@@ -398,6 +497,6 @@ func (s *Service) repositoryRoutes() {
 			repositoryError(w, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "repository": binding})
+		apierr.WriteJSON(w, map[string]any{"manager": s.managerIdentity(), "repository": binding.view()})
 	})
 }

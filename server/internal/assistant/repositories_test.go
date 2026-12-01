@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
@@ -83,6 +84,167 @@ func TestRepositorySettingsIsolationAndVerificationGate(t *testing.T) {
 		if w := placeDo(s, "", "POST", repoBase, bad); w.Code != 400 {
 			t.Errorf("invalid: %d %s", w.Code, w.Body)
 		}
+	}
+}
+
+func TestRepositoryReferenceCatalog(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		testRepositoryReferenceCatalog(t, ruleStore{&memStore{}})
+	})
+	t.Run("postgres", func(t *testing.T) {
+		database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(database.Close)
+		testRepositoryReferenceCatalog(t, database)
+	})
+}
+
+func testRepositoryReferenceCatalog(t *testing.T, store Store) {
+	t.Helper()
+	const referenceView = "?include_references=true"
+	const canonical = "https://code.example.test/team/project"
+	const evidence = "https://checks.example.test/runs/7?view=summary#result"
+	const reference = `{"save_mode":"reference","url":"https://CODE.EXAMPLE.TEST:443/team/project.git/","agent_check_url":"` + evidence + `"}`
+	const checked = `{"provider":"gitlab","url":"` + canonical + `","name":"Project note"}`
+	s, calls := repositoryService(t, store)
+	var checkErr error
+	s.repositoryCheck = func(context.Context, repository.Identity) error {
+		*calls++
+		return checkErr
+	}
+	type view struct {
+		ID                 string
+		Name               string
+		Provider           string
+		CanonicalURL       string     `json:"canonical_url"`
+		AgentCheckURL      string     `json:"agent_check_url"`
+		VerifiedAt         *time.Time `json:"verified_at"`
+		VerificationStatus string     `json:"verification_status"`
+	}
+	type reply struct {
+		SupportsReferences bool  `json:"supports_repository_references"`
+		Revision           int64 `json:"catalog_revision"`
+		Repositories       []view
+		Repository         view
+		Identity           repository.Identity
+		Name               string
+		AgentCheckURL      string `json:"agent_check_url"`
+	}
+	request := func(method, path, body string) reply {
+		t.Helper()
+		w := placeDo(s, "", method, path, body)
+		var got reply
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+		return got
+	}
+	preview := request("POST", repoBase+"/preview", reference)
+	if preview.Identity.CanonicalURL != canonical || preview.Name != "project" || preview.AgentCheckURL != evidence || *calls != 0 {
+		t.Fatalf("offline preview: %+v, checks %d", preview, *calls)
+	}
+	if exists, err := s.store().Setting(t.Context(), repositoriesKey, &repositoryDocument{}); err != nil || exists {
+		t.Fatalf("preview populated the catalog setting: exists %v, err %v", exists, err)
+	}
+	doc := request("GET", repoBase+referenceView, "")
+	if !doc.SupportsReferences || doc.Revision != 0 || len(doc.Repositories) != 0 {
+		t.Fatalf("preview changed the catalog: %+v", doc)
+	}
+	saved := request("POST", repoBase, reference).Repository
+	if saved.ID == "" || saved.Provider != "reference" || saved.CanonicalURL != canonical || saved.Name != preview.Name || saved.AgentCheckURL != evidence ||
+		saved.VerifiedAt != nil || saved.VerificationStatus != "unverified" || *calls != 0 {
+		t.Fatalf("offline save: %+v, checks %d", saved, *calls)
+	}
+	path := repoBase + "/" + saved.ID
+	if legacy := request("GET", repoBase, ""); !legacy.SupportsReferences || legacy.Revision != 1 || len(legacy.Repositories) != 0 {
+		t.Fatalf("legacy catalog: %+v", legacy)
+	}
+	if w := placeDo(s, "", "GET", path, ""); w.Code != 404 {
+		t.Fatalf("legacy detail exposed a reference: %d %s", w.Code, w.Body)
+	}
+	if detail := request("GET", path+referenceView, "").Repository; detail != saved {
+		t.Fatalf("reference detail: %+v", detail)
+	}
+	for _, duplicate := range []string{
+		`{"save_mode":"reference","url":"ssh://git@code.example.test:2222/team/project.git"}`,
+		checked,
+	} {
+		if w := placeDo(s, "", "POST", repoBase, duplicate); w.Code != 409 || *calls != 0 {
+			t.Fatalf("duplicate root: %d %s, checks %d", w.Code, w.Body, *calls)
+		}
+	}
+	for _, invalid := range []string{
+		`{"save_mode":"reference","url":"https://code.example.test/team/project?token=secret"}`,
+		`{"save_mode":"reference","url":"` + canonical + `","clone_url":"https://code.example.test/team/other"}`,
+		`{"save_mode":"reference","url":"` + canonical + `","agent_check_url":"https://checks.example.test/?%74oken=secret"}`,
+		`{"save_mode":"unknown","url":"https://github.com/team/project"}`,
+	} {
+		if w := placeDo(s, "", "POST", repoBase, invalid); w.Code != 400 || *calls != 0 {
+			t.Fatalf("invalid save: %d %s, checks %d", w.Code, w.Body, *calls)
+		}
+	}
+	verified := request("POST", repoBase, repoExample).Repository
+	legacy := request("GET", repoBase, "")
+	if len(legacy.Repositories) != 1 || legacy.Repositories[0].ID != verified.ID || verified.VerifiedAt == nil ||
+		verified.VerificationStatus != "verified" || *calls != 1 {
+		t.Fatalf("legacy catalog after checked save: %+v, checks %d", legacy, *calls)
+	}
+	if w := placeDo(s, "", "PUT", repoBase, `{"repositories":[]}`); w.Code != 405 {
+		t.Fatalf("collection replacement: %d %s", w.Code, w.Body)
+	}
+	request("PUT", repoBase+"/"+verified.ID, strings.Replace(repoExample, "Example", "Renamed", 1))
+	full := request("GET", repoBase+referenceView, "")
+	if len(full.Repositories) != 2 || full.Repositories[0] != saved || full.Repositories[1].Name != "Renamed" || *calls != 1 {
+		t.Fatalf("legacy edit changed the hidden row: %+v, checks %d", full, *calls)
+	}
+
+	edited := request("PUT", path, `{"save_mode":"reference","url":"`+canonical+`","name":"Edited offline"}`).Repository
+	if edited.ID != saved.ID || edited.Name != "Edited offline" || edited.AgentCheckURL != evidence || edited.VerifiedAt != nil ||
+		edited.VerificationStatus != "unverified" || *calls != 1 {
+		t.Fatalf("offline edit: %+v, checks %d", edited, *calls)
+	}
+	before := placeDo(s, "", "GET", repoBase+referenceView, "").Body.String()
+	checkErr = &repository.CheckError{Code: "unavailable"}
+	if w := placeDo(s, "", "PUT", path, checked); w.Code != 422 || *calls != 2 {
+		t.Fatalf("failed verification: %d %s, checks %d", w.Code, w.Body, *calls)
+	}
+	if after := placeDo(s, "", "GET", repoBase+referenceView, "").Body.String(); before != after {
+		t.Fatalf("failed verification changed the catalog: %s -> %s", before, after)
+	}
+	checkErr = nil
+	upgraded := request("PUT", path, checked).Repository
+	if upgraded.ID != saved.ID || upgraded.Provider != "gitlab" || upgraded.CanonicalURL != canonical || upgraded.AgentCheckURL != evidence ||
+		upgraded.VerifiedAt == nil || upgraded.VerifiedAt.IsZero() || upgraded.VerificationStatus != "verified" || *calls != 3 {
+		t.Fatalf("verification did not update the existing ID: %+v, checks %d", upgraded, *calls)
+	}
+	if legacy := request("GET", repoBase, ""); legacy.Revision != full.Revision+2 || len(legacy.Repositories) != 2 {
+		t.Fatalf("verified reference still hidden or wrong revision: %+v", legacy)
+	}
+	const nextEvidence = "http://checks.example.test/runs/8"
+	withEvidence := strings.TrimSuffix(checked, "}") + `,"agent_check_url":"` + nextEvidence + `"}`
+	updated := request("PUT", path, withEvidence).Repository
+	if updated.AgentCheckURL != nextEvidence || updated.VerifiedAt == nil || !updated.VerifiedAt.Equal(*upgraded.VerifiedAt) || *calls != 3 {
+		t.Fatalf("editing evidence changed provider verification: %+v, checks %d", updated, *calls)
+	}
+	replaced := request("PUT", path, strings.Replace(withEvidence, canonical, "https://code.example.test/team/replaced", 1)).Repository
+	if replaced.AgentCheckURL != "" || replaced.VerifiedAt == nil || *calls != 4 {
+		t.Fatalf("evidence carried to a new address: %+v, checks %d", replaced, *calls)
+	}
+}
+
+func TestRepositoryReferenceSkipsUnavailableProvider(t *testing.T) {
+	s, provider, checks := acmeService(t, ruleStore{&memStore{}})
+	provider.set(true, repository.ProviderOff)
+	const body = `{"save_mode":"reference","url":"https://code.acme.test/Team/App"}`
+	for _, path := range []string{repoBase + "/preview", repoBase} {
+		if w := placeDo(s, "", "POST", path, body); w.Code != 200 {
+			t.Fatalf("offline POST %s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if calls, lookups := provider.asked(), provider.looked(); len(calls) != 0 || lookups != 0 || *checks != 0 {
+		t.Fatalf("offline reference touched a provider: %v, lookups %d, builtin checks %d", calls, lookups, *checks)
 	}
 }
 
@@ -186,16 +348,18 @@ func TestRepositoryPreviewAndWriteFailures(t *testing.T) {
 	}{
 		{false, nil, 409}, {false, errors.New("synthetic private write detail"), 503},
 	} {
-		s, calls := repositoryService(t, repositoryCASStore{ruleStore{&memStore{}}, tc.saved, tc.err})
-		if w := placeDo(s, "", "POST", repoBase+"/preview", repoExample); w.Code != 200 || *calls != 0 {
-			t.Fatalf("preview: %d %s", w.Code, w.Body)
-		}
-		w := placeDo(s, "", "POST", repoBase, repoExample)
-		if w.Code != tc.status || strings.Contains(w.Body.String(), "private") {
-			t.Fatalf("failed write: %d %s", w.Code, w.Body)
-		}
-		if w := placeDo(s, "", "GET", repoBase, ""); strings.Contains(w.Body.String(), "repo_") {
-			t.Fatal("failed write became visible", w.Body)
+		for _, body := range []string{repoExample, `{"save_mode":"reference","url":"https://code.example.test/team/project"}`} {
+			s, calls := repositoryService(t, repositoryCASStore{ruleStore{&memStore{}}, tc.saved, tc.err})
+			if w := placeDo(s, "", "POST", repoBase+"/preview", body); w.Code != 200 || *calls != 0 {
+				t.Fatalf("preview: %d %s", w.Code, w.Body)
+			}
+			w := placeDo(s, "", "POST", repoBase, body)
+			if w.Code != tc.status || strings.Contains(w.Body.String(), "private") {
+				t.Fatalf("failed write: %d %s", w.Code, w.Body)
+			}
+			if w := placeDo(s, "", "GET", repoBase+"?include_references=true", ""); strings.Contains(w.Body.String(), "repo_") {
+				t.Fatal("failed write became visible", w.Body)
+			}
 		}
 	}
 }

@@ -66,33 +66,43 @@ eventually("!!document.querySelector('[data-settings-group=repositories]')")
 js("""(() => {
   document.documentElement.classList.remove('dark');
   const original = window.fetch.bind(window);
-  const state = window.repoFixture = {rows:[], calls:[], removed:null, pending:null, fail:false};
+  const state = window.repoFixture = {rows:[], calls:[], revision:0, removed:null, pending:null, fail:false};
   window.fetch = async (url, init={}) => {
     const path=String(url).split('/api/v1')[1];
     if (!path?.startsWith('/assistant/repositories')) return original(url,init);
     const method=init.method||'GET', body=init.body?JSON.parse(init.body):{};
     state.calls.push({path,method,body});
     const manager=new Headers(init.headers).get('X-Persona-Manager');
+    const reference=body.save_mode==='reference';
     const identity = () => {
       const remote=body.url.replace(/^git@([^:]+):/, 'https://$1/').replace(/\\.git$/, '');
       const parsed=new URL(remote);
-      return {provider:body.provider||'gitlab', instance_url:parsed.origin,
-        path:parsed.pathname.slice(1).toLowerCase(),canonical_url:remote.toLowerCase()};
+      const path=reference?parsed.pathname.slice(1):parsed.pathname.slice(1).toLowerCase();
+      return {provider:reference?'reference':(body.provider||'gitlab'), instance_url:parsed.origin,
+        path,canonical_url:parsed.origin+'/'+path};
     };
     const result={manager};
-    if (path.endsWith('/preview')) result.identity=identity();
+    if (path.endsWith('/providers')) result.providers=[];
+    else if (path.endsWith('/preview')) {
+      result.identity=identity();
+      if(reference) result.name=body.name||result.identity.path.split('/').at(-1);
+    }
     else if (path.endsWith('/restore')) {state.rows=[state.removed];result.repository=state.removed;}
-    else if (method==='GET') result.repositories=state.rows;
+    else if (method==='GET') Object.assign(result,{repositories:state.rows,catalog_revision:state.revision,supports_repository_references:true});
     else if (method==='DELETE') {state.removed=state.rows[0];state.rows=[];result.receipt='synthetic-undo';}
     else {
-      await new Promise(resolve=>state.pending=resolve);
-      state.pending=null;
-      if(state.fail) return new Response(JSON.stringify({code:'repository_unavailable',
-        error:'Existence could not be confirmed. The repository may be private, hidden or unavailable.'}),
-        {status:422,headers:{'Content-Type':'application/json'}});
-      const record={...identity(),id:'repo_synthetic',name:body.name,aliases:body.aliases,
-        purpose:body.purpose,verified_at:'2026-11-12T00:00:00Z'};
-      state.rows=[record];result.repository=record;
+      if(!reference) {
+        await new Promise(resolve=>state.pending=resolve);
+        state.pending=null;
+        if(state.fail) return new Response(JSON.stringify({code:'repository_unavailable',
+          error:'Existence could not be confirmed. The repository may be private, hidden or unavailable.'}),
+          {status:422,headers:{'Content-Type':'application/json'}});
+      }
+      const record={...identity(),id:reference?'repo_reference':'repo_synthetic',name:body.name,aliases:body.aliases,
+        purpose:body.purpose,verification_status:reference?'unverified':'verified'};
+      if(!reference) record.verified_at='2026-11-12T00:00:00Z';
+      state.revision++;
+      state.rows=[...state.rows.filter(row=>row.id!==record.id),record];result.repository=record;
     }
     return new Response(JSON.stringify(result),{headers:{'Content-Type':'application/json'}});
   };
@@ -137,6 +147,7 @@ eventually("!!window.repoFixture.pending")
 js("window.repoFixture.pending(); true")
 eventually("!!document.querySelector('[role=dialog][aria-modal=true] [role=alert]')")
 assert js("window.repoFixture.rows[0].path==='example/team/sample'")
+eventually("document.querySelector('[role=dialog][aria-modal=true]').innerText.includes('Save as repository reference')")
 eventually("!document.body.innerText.includes('Repository saved')")
 js("document.querySelector('[role=dialog][aria-modal=true] [role=alert]').scrollIntoView({block:'nearest'}); true")
 shot("dark-failure")
@@ -159,4 +170,43 @@ shot("dark-large")
 js("document.documentElement.classList.remove('dark'); true")
 shot("light-large")
 assert js("document.documentElement.scrollWidth<=390")
+control("Cancel")
+cdp("Emulation.setDeviceMetricsOverride", width=1365, height=757, deviceScaleFactor=1, mobile=False)
+js("delete document.documentElement.dataset.textSize; true")
+control("Bind repository")
+fill("Repository URL", "https://CODE.EXAMPLE.TEST:443/Team/App.git")
+control("Save as repository reference")
+eventually("document.querySelector('[role=dialog][aria-modal=true]')?.innerText.includes('https://code.example.test/Team/App')")
+shot("light-reference-confirmation")
+assert js("window.repoFixture.calls.filter(call=>call.body.save_mode==='reference').every(call=>call.path.endsWith('/preview'))")
+control("Cancel")
+assert js("!window.repoFixture.rows.some(row=>row.provider==='reference')")
+control("Save as repository reference")
+eventually("document.querySelector('[role=dialog][aria-modal=true]')?.innerText.includes('https://code.example.test/Team/App')")
+js("document.documentElement.classList.add('dark'); true")
+shot("dark-reference-confirmation")
+cdp("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=False)
+js("document.documentElement.dataset.textSize='large'; true")
+shot("dark-reference-confirmation-large")
+js("document.documentElement.classList.remove('dark'); true")
+shot("light-reference-confirmation-large")
+assert js("document.documentElement.scrollWidth<=390")
+control("Save as repository reference")
+eventually("document.querySelector('[data-repository=repo_reference]')?.innerText.includes('Unverified')")
+assert js("!document.querySelector('[data-repository=repo_reference] a')")
+js("window.repoFixture.rows.find(row=>row.id==='repo_reference').agent_check_url='https://checks.example.test/runs/7'; true")
+control("Refresh repositories")
+eventually("document.querySelector('[data-repository=repo_reference] a')?.textContent==='Agent checked'")
+assert js("document.querySelector('[data-repository=repo_reference] a').href==='https://checks.example.test/runs/7'")
+eventually("!document.body.innerText.includes('Repository saved')")
+js("document.querySelector('[data-repository=repo_reference]').scrollIntoView({block:'center'}); true")
+shot("light-reference-list-large")
+js("document.documentElement.classList.add('dark'); true")
+shot("dark-reference-list-large")
+assert js("document.documentElement.scrollWidth<=390")
+cdp("Emulation.setDeviceMetricsOverride", width=1365, height=757, deviceScaleFactor=1, mobile=False)
+js("delete document.documentElement.dataset.textSize; document.querySelector('[data-repository=repo_reference]').scrollIntoView({block:'center'}); true")
+shot("dark-reference-list")
+js("document.documentElement.classList.remove('dark'); true")
+shot("light-reference-list")
 print({"result": "PASS", "screenshots": str(evidence), "requests": js("window.repoFixture.calls")})

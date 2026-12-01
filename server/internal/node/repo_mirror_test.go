@@ -20,6 +20,33 @@ import (
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
+func TestRepositoryReferenceTransportsForMirrorAndWorkspace(t *testing.T) {
+	const ssh = "ssh://git@code.example.test:2222/Team/App.git"
+	identity, err := repository.Parse(ssh, repository.ReferenceProvider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{}
+	for _, tc := range []struct {
+		transport string
+		allowed   bool
+	}{
+		{ssh, true},
+		{identity.CanonicalURL, true},
+		{"https://code.example.test/Team/Other", false},
+		{"ssh://other@code.example.test:2222/Team/App.git", false},
+		{identity.CanonicalURL + "?token=secret", false},
+	} {
+		input := repository.PreparationRepository{SourceSnapshot: repository.SourceSnapshot{Identity: identity, CloneURL: tc.transport}}
+		if got := n.repoMirrorSourceAllowed(identity, tc.transport); got != tc.allowed {
+			t.Errorf("mirror transport %q: allowed %v, want %v", tc.transport, got, tc.allowed)
+		}
+		if got := n.workspaceSourceAllowed(input); got != tc.allowed {
+			t.Errorf("workspace transport %q: allowed %v, want %v", tc.transport, got, tc.allowed)
+		}
+	}
+}
+
 func repoMirrorCall[R any](t *testing.T, n *Node, method string, req any) R {
 	t.Helper()
 	raw, err := json.Marshal(req)

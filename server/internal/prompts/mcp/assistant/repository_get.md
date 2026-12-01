@@ -1,4 +1,4 @@
-Read this assistant's saved reference by id from repositories_list: provider, instance, full path, canonical URL, optional name/aliases/purpose, verified_at. Retrieve details only when useful; the user's explicit repository URL or path takes precedence. A reference is not authorization or an allowlist; never infer a machine or local checkout path. Saved metadata only: no remote check, source read, clone, credentials or permission grant.{{template "shared/mcp_language" .}}
+Read this assistant's saved reference by id from repositories_list. Returns the canonical URL, saved details, verification_status and any verified_at or agent_check_url. An Agent's check is separate from provider verification. The user's explicit URL or path takes precedence. A reference is not authorization, so never infer a machine or checkout. This reads saved metadata only.{{template "shared/mcp_language" .}}
 
 ```json
 {

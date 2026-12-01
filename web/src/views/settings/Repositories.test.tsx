@@ -16,8 +16,12 @@ type Call = { path: string; init: RequestInit; answered?: boolean; answer: (body
 let root: Root, host: HTMLDivElement, calls: Call[];
 const identity = { provider: "gitlab", instance_url: "https://gitlab.com", path: "team/sub/sample", canonical_url: "https://gitlab.com/team/sub/sample" };
 const binding = { ...identity, id: "repo_sample", name: "Sample", aliases: ["demo"], purpose: "Public-safe sample", verified_at: "2026-11-12T00:00:00Z" };
+const reference = {
+  provider: "reference", instance_url: "https://code.example.test", path: "Team/App", canonical_url: "https://code.example.test/Team/App",
+  id: "repo_ref", name: "App", verification_status: "unverified",
+};
 // An extension's source on a placeholder host (docs/extensions/repository-providers.md), and one that is switched off.
-const LIST = "/assistant/repositories", PROVIDERS = "/assistant/repositories/providers", PREVIEW = "/assistant/repositories/preview";
+const LIST = "/assistant/repositories", CATALOG = LIST + "?include_references=true", PROVIDERS = "/assistant/repositories/providers", PREVIEW = "/assistant/repositories/preview";
 const builtins = [
   { id: "github", name: "GitHub", builtin: true, hosts: ["github.com"], state: "available" },
   { id: "gitlab", name: "GitLab", builtin: true, hosts: ["gitlab.com"], state: "available" },
@@ -27,9 +31,10 @@ const offSource = { id: "ext:other-code/other", name: "Other Code", builtin: fal
 const acmeIdentity = { provider: acme.id, instance_url: "https://code.acme.test", path: "acme-code/acme", canonical_url: "https://code.acme.test/acme-code/acme" };
 const acmeBinding = { ...acmeIdentity, id: "repo_acme", name: "Acme app", provider_name: "Acme Code", verified_at: "2026-11-12T00:00:00Z" };
 const text = () => document.body.textContent ?? "";
-const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+const dialogText = () => document.querySelector('[role="dialog"][aria-modal="true"]')?.textContent ?? "";
 const connect = "Ask assistant to connect";
 const addSource = "Ask assistant to add a source";
+const saveReference = "Save as repository reference";
 const assistantDraft = () => storedPageDraft("persona-new");
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
   (b.textContent?.trim() === label || (["Edit", "Unbind"].includes(label) && b.textContent?.startsWith(`${label} `))) && !b.closest("[data-closing]"))!;
@@ -49,9 +54,9 @@ const choose = async (value: string) => act(async () => {
 });
 const render = async (manager = "assistant") => act(async () => root.render(<><Repositories key={manager} manager={manager} owner={credentialOwner()} /><Toasts /></>));
 /** Opens the list; an older manager's 404 for the sources (the default) means GitHub and GitLab only. */
-const open = async (rows: unknown[] = [], providers: { body: unknown; status?: number } = { body: { code: "repository_not_found", error: "not found" }, status: 404 }) => {
+const open = async (rows: unknown[] = [], providers: { body: unknown; status?: number } = { body: { code: "repository_not_found", error: "not found" }, status: 404 }, supportsReferences?: boolean) => {
   await render(); await click("Manage repositories");
-  await answer(pending(LIST), { manager: "assistant", repositories: rows });
+  await answer(pending(CATALOG), { manager: "assistant", catalog_revision: 0, repositories: rows, supports_repository_references: supportsReferences });
   await answer(pending(PROVIDERS), providers.body, providers.status);
 };
 const withSources = (...extra: unknown[]) => ({ body: { manager: "assistant", providers: [...builtins, ...extra] } });
@@ -131,7 +136,7 @@ it("opens a generic onboarding draft from the expanded panel without extension s
   await render();
   expect(button(addSource)).toBeUndefined();
   await click("Manage repositories");
-  await answer(pending(LIST), { manager: "assistant", repositories: [] });
+  await answer(pending(CATALOG), { manager: "assistant", catalog_revision: 0, repositories: [] });
   await click(addSource);
   expect(location.pathname).toBe("/persona/new");
   expect(assistantDraft()).toContain("local repository_providers extension");
@@ -143,7 +148,7 @@ it("opens a generic onboarding draft from the expanded panel without extension s
 it("opens a new draft for the selected manager from the Sources list", async () => {
   chooseManager("work");
   await render("work"); await click("Manage repositories");
-  await answer(pending(LIST), { manager: "work", repositories: [] });
+  await answer(pending(CATALOG), { manager: "work", catalog_revision: 0, repositories: [] });
   await answer(pending(PROVIDERS), { manager: "work", providers: [...builtins, acme] });
   expect(button(addSource).closest("[data-repository-sources]")).toBeTruthy();
   await click(addSource);
@@ -172,8 +177,8 @@ it("loads only on demand and previews locally before existence-check/save", asyn
   await render(); expect(calls).toHaveLength(0);
   await click("Manage repositories"); expect(text()).toContain("Loading");
   // The list first, its sources beside it.
-  expect(calls.map((c) => c.path)).toEqual([LIST, PROVIDERS]);
-  await answer(pending(LIST), { manager: "assistant", repositories: [] });
+  expect(calls.map((c) => c.path)).toEqual([CATALOG, PROVIDERS]);
+  await answer(pending(CATALOG), { manager: "assistant", catalog_revision: 0, repositories: [] });
   expect(text()).toContain("No repositories bound");
   await answer(pending(PROVIDERS), { manager: "assistant", providers: builtins });
   await click("Bind repository");
@@ -199,7 +204,7 @@ it("immediately replaces local identity and clears invalid input without preview
   await input("Repository URL", "https://token@" + "github.com/example/other");
   expect(button("Check existence and save").disabled).toBe(true);
   expect(document.querySelector('[data-repository-preview]')).toBeNull();
-  expect(calls.map((c) => c.path)).toEqual([LIST, PROVIDERS]);
+  expect(calls.map((c) => c.path)).toEqual([CATALOG, PROVIDERS]);
 });
 
 it("submits the canonical preview and leaves a failed check unsaved with its draft", async () => {
@@ -237,10 +242,10 @@ it("edits descriptive metadata and restores an unbound record with its single-us
 it("fences late reads and 401s when the manager changes", async () => {
   let unauthorized = 0; handleUnauthorized(() => { unauthorized++; });
   await render(); await click("Manage repositories");
-  const [oldList, oldSources] = [pending(LIST), pending(PROVIDERS)];
+  const [oldList, oldSources] = [pending(CATALOG), pending(PROVIDERS)];
   await render("work"); await click("Manage repositories");
-  const list = pending(LIST);
-  await answer(list, { manager: "work", repositories: [] });
+  const list = pending(CATALOG);
+  await answer(list, { manager: "work", catalog_revision: 0, repositories: [] });
   await answer(oldList, {}, 401);
   await answer(oldSources, { manager: "assistant", providers: [...builtins, acme] });
   expect(unauthorized).toBe(0); expect(text()).not.toContain(binding.purpose);
@@ -251,7 +256,7 @@ it("fences late reads and 401s when the manager changes", async () => {
 
 it("rejects an out-of-scope or malformed success instead of showing an empty state", async () => {
   await render(); await click("Manage repositories");
-  await answer(pending(LIST), { manager: "work", repositories: [binding] });
+  await answer(pending(CATALOG), { manager: "work", catalog_revision: 0, repositories: [binding] });
   expect(text()).toContain("Could not load repositories"); expect(text()).not.toContain("No repositories bound");
 });
 
@@ -549,4 +554,68 @@ it("folds the optional task follow-up preference by default, saves shared_branch
   expect(JSON.parse(revert.init.body as string)).not.toHaveProperty("task_workflow");
   await answer(revert, { manager: "assistant", repository: binding });
   expect(document.querySelector('[data-repository="repo_sample"] [data-repository-workflow]')).toBeNull();
+});
+
+it.each([
+  ["ssh://git@code.example.test:2222/Team/App.git", "https://code.example.test"],
+  ["git@[2001:db8::4]:Team/App.git", "https://[2001:db8::4]"],
+])("previews a custom repository at %s and only writes after the owner confirms", async (url, instance_url) => {
+  const expected = { ...reference, instance_url, canonical_url: instance_url + "/" + reference.path };
+  await open([], withSources(), true);
+  await click("Bind repository");
+  expect(button(saveReference)).toBeUndefined();
+  await input("Repository URL", url);
+  const prepare = async () => {
+    await click(saveReference);
+    const call = pending(PREVIEW, "POST");
+    expect(JSON.parse(call.init.body as string)).toMatchObject({ url, save_mode: "reference" });
+    await answer(call, { manager: "assistant", identity: expected, name: "App" });
+    expect(dialogText()).toContain(expected.canonical_url);
+    expect(dialogText()).toContain("App");
+  };
+  await prepare();
+  await click("Cancel");
+  expect(pending(LIST, "POST")).toBeUndefined();
+  await prepare();
+  await click(saveReference);
+  const save = pending(LIST, "POST");
+  expect(JSON.parse(save.init.body as string)).toMatchObject({ url, name: "App", save_mode: "reference" });
+  await answer(save, { manager: "assistant", repository: expected });
+  const row = document.querySelector('[data-repository="repo_ref"]')!;
+  expect(row.textContent).toContain("Unverified");
+  expect(row.textContent).not.toContain("Agent checked");
+});
+
+it("offers the reference action for a supported manager only after a checked save fails", async () => {
+  await open([], withSources(), true);
+  await click("Bind repository");
+  await input("Repository URL", identity.canonical_url);
+  expect(button(saveReference)).toBeUndefined();
+  await click("Check existence and save");
+  const save = pending(LIST, "POST");
+  expect(JSON.parse(save.init.body as string)).not.toHaveProperty("save_mode");
+  await answer(save, { code: "repository_unavailable", error: "The repository check failed." }, 422);
+  expect(button(saveReference)).toBeTruthy();
+  await click(saveReference);
+  expect(JSON.parse(pending(PREVIEW, "POST").init.body as string)).toMatchObject({
+    url: identity.canonical_url, save_mode: "reference",
+  });
+  expect(calls.filter((call) => call.path === LIST && call.init.method === "POST")).toHaveLength(1);
+});
+
+it("shows an Agent check link only on the row with evidence and edits the reference offline", async () => {
+  const agentCheck = "https://checks.example.test/runs/7";
+  await open([binding, { ...reference, agent_check_url: agentCheck }], withSources(), true);
+  const saved = document.querySelector('[data-repository="repo_ref"]')!;
+  expect(saved.querySelector("a")?.getAttribute("href")).toBe(agentCheck);
+  expect(saved.querySelector("a")?.textContent).toBe("Agent checked");
+  expect(document.querySelector('[data-repository="repo_sample"]')?.querySelector("a")).toBeNull();
+  await act(async () => saved.querySelector<HTMLButtonElement>("button")!.click());
+  await input("Name (optional)", "Renamed app");
+  await click("Save changes");
+  const save = pending(LIST + "/repo_ref", "PUT");
+  expect(JSON.parse(save.init.body as string)).toMatchObject({ url: reference.canonical_url, name: "Renamed app", save_mode: "reference" });
+  await answer(save, { manager: "assistant", repository: { ...reference, name: "Renamed app", agent_check_url: agentCheck } });
+  expect(text()).toContain("Renamed app");
+  expect(calls.some((call) => call.path === PREVIEW)).toBe(false);
 });

@@ -18,7 +18,10 @@ func TestRepositoryToolsSearchPaginationAndIsolation(t *testing.T) {
 			t.Fatal(w.Body)
 		}
 	}
-	var first, second repositoryPage
+	var first, second struct {
+		Repositories []RepositoryBinding
+		NextCursor   string `json:"next_cursor"`
+	}
 	out, err := s.toolRepositories(context.Background(), "repositories_list", json.RawMessage(`{"query":"service","limit":2}`))
 	if err != nil || json.Unmarshal([]byte(out), &first) != nil || len(first.Repositories) != 2 || first.NextCursor == "" {
 		t.Fatalf("%s %v", out, err)

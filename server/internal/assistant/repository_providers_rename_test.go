@@ -160,8 +160,7 @@ func TestProviderLinkedRowsKeepTheProvidersCloneAddress(t *testing.T) {
 	}
 }
 
-// The approval card of an extension provider's repository shows what approving saves: the provider, the name it
-// chose and the clone address; a built-in one still shows the Agent's input as it was.
+// The approval card shows the canonical URL the owner is saving and the name and clone address chosen by the provider.
 func TestRepositoryAddCardShowsWhatAProviderChose(t *testing.T) {
 	s, _, _ := acmeService(t, ruleStore{&memStore{}})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -197,12 +196,9 @@ func TestRepositoryAddCardShowsWhatAProviderChose(t *testing.T) {
 	if saved.Name != "App" || saved.CloneURL != "git@ssh.acme.test:team/app.git" || saved.ProviderName != "Acme Code" || saved.Provider != acmeProviderID {
 		t.Fatalf("saved %+v", saved)
 	}
-	shown, _ = add(repoExample)
+	shown, saved = add(repoExample)
 	var in repositoryInput
-	if err := json.Unmarshal([]byte(repoExample), &in); err != nil {
-		t.Fatal(err)
-	}
-	if raw, _ := json.Marshal(in); string(shown) != string(raw) {
-		t.Fatalf("built-in card %s, want %s", shown, raw)
+	if err := json.Unmarshal(shown, &in); err != nil || in.URL != saved.CanonicalURL || in.Name != "Example" {
+		t.Fatalf("built-in card %s, saved %+v: %v", shown, saved, err)
 	}
 }

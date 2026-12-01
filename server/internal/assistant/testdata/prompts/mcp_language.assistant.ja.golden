@@ -2374,7 +2374,7 @@
   },
   {
     "name": "repositories_list",
-    "description": "Search this assistant's saved names, aliases, full paths and purposes to resolve repository identity; use repository_get for useful details. The user's explicit repository URL or path takes precedence. References are not authorization or an allowlist; never infer a machine or local checkout path. Returns saved metadata and verified_at only: no remote, source, clone or permission checks. Non-repository tasks need no lookup; this is not a mandatory dispatch preflight.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Search this assistant's saved names, aliases, paths and purposes to resolve repository identity. Use repository_get for details. The user's explicit URL or path takes precedence. Results include verification_status and any agent_check_url. An Agent's check is separate from provider verification. References grant no access and identify no machine or checkout. Non-repository tasks need no lookup.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -2402,7 +2402,7 @@
   },
   {
     "name": "repository_get",
-    "description": "Read this assistant's saved reference by id from repositories_list: provider, instance, full path, canonical URL, optional name/aliases/purpose, verified_at. Retrieve details only when useful; the user's explicit repository URL or path takes precedence. A reference is not authorization or an allowlist; never infer a machine or local checkout path. Saved metadata only: no remote check, source read, clone, credentials or permission grant.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Read this assistant's saved reference by id from repositories_list. Returns the canonical URL, saved details, verification_status and any verified_at or agent_check_url. An Agent's check is separate from provider verification. The user's explicit URL or path takes precedence. A reference is not authorization, so never infer a machine or checkout. This reads saved metadata only.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -2423,7 +2423,7 @@
   },
   {
     "name": "repository_add",
-    "description": "On the user's request, add a reference for this assistant using Settings \u003e Repositories URLs/metadata and existence checks through its provider. Refuse duplicates, concurrent changes and URL credentials. A permission card shows normalized details; only the user's own approval saves. Returns the saved binding with id and verified_at. Reference only, not authorization or an allowlist: no clone, source fetch, permission grant, machine or local checkout. If saving is uncertain or its response lost, inspect repositories_list/repository_get before retrying. Undo in Settings \u003e Repositories.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Save a repository for this assistant with owner approval. The card shows its canonical URL, name and any Agent check. Returns repo_id, verification_status and evidence. Only provider success sets verified_at. If uncertain, read repositories_list before retrying. Undo in Settings \u003e Repositories.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -2435,7 +2435,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "description": "Repository URL, repository page, or git SSH remote without credentials."
+          "description": "Credential-free repository root or provider page."
         },
         "provider": {
           "type": "string",
@@ -2443,7 +2443,19 @@
             "github",
             "gitlab"
           ],
-          "description": "Required for a self-hosted GitHub/GitLab; other providers are detected from the host."
+          "description": "Choose for a checked save on a self-hosted instance."
+        },
+        "save_mode": {
+          "type": "string",
+          "enum": [
+            "reference"
+          ],
+          "description": "Use for a requested offline HTTPS or Git SSH root. Omit to check with the provider."
+        },
+        "agent_check_url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Credential-free HTTP(S) link to the Agent's own check."
         },
         "name": {
           "type": "string",

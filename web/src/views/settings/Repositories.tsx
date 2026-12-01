@@ -7,8 +7,9 @@ import { parseRepository, remoteHost, type RepositoryIdentity as Identity } from
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import {
-  isExtensionProvider, loadRepositoryProviders, repositoryProviderName, repositorySource, validProviderName, validRepositoryIdentity, validTaskWorkflow,
-  type RepositoryBinding as Binding, type RepositoryProvider, type RepositoryTaskWorkflow,
+  InvalidRepositoryReply, isExtensionProvider, loadRepositoryCatalog, loadRepositoryProviders, previewRepository,
+  repositoryProviderName, repositorySource, repositoryVerificationFailed, saveRepository, validRepositoryBinding,
+  type RepositoryBinding as Binding, type RepositoryPreview, type RepositoryProvider, type RepositorySaveInput, type RepositoryTaskWorkflow,
 } from "../../lib/task-repositories";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
 import { RepositoryMark } from "../../ui/RepositoryMark";
@@ -17,13 +18,11 @@ import { repositoryAssistantPrompt } from "./repository-assistant-prompt";
 import { Group, Pill, Row, settingsInputClass } from "./SettingsParts";
 
 type Draft = { id?: string; url: string; provider: string; name: string; aliases: string; purpose: string; task_workflow: "" | RepositoryTaskWorkflow };
-type Reply = { manager: string; repositories?: Binding[]; repository?: Binding; identity?: Identity; provider_name?: string; receipt?: string };
+type Reply = { manager: string; repository?: Binding; receipt?: string };
 /** An extension source's reading of an address (`key`: its source and the address), or why it could not read it. */
-type Preview = { key: string; identity?: Identity; name?: string; error?: string };
+type Preview = { key: string; identity?: Identity; name?: string; error?: string; checkFailed?: boolean };
 const blank = (): Draft => ({ url: "", provider: "", name: "", aliases: "", purpose: "", task_workflow: "" });
-const validBinding = (value?: Binding): value is Binding => validRepositoryIdentity(value) && typeof value.id === "string"
-  && validProviderName(value.provider_name) && validTaskWorkflow(value.task_workflow)
-  && typeof value.verified_at === "string" && Number.isFinite(Date.parse(value.verified_at));
+const publicHosts = ["github.com", "www.github.com", "api.github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com"];
 /** How long typing pauses before an extension source is asked to read the address. */
 const PREVIEW_PAUSE_MS = 400;
 
@@ -33,9 +32,12 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
   const locked = useRef(false);
   const [expanded, setExpanded] = useState(false);
   const [rows, setRows] = useState<Binding[] | null>(null);
+  const [supportsReferences, setSupportsReferences] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const [reference, setReference] = useState<{ preview: RepositoryPreview; input: RepositorySaveInput }>();
   const [workflowOpen, setWorkflowOpen] = useState(false);
   const [removing, setRemoving] = useState<Binding | null>(null);
   // The sources of repositories, built-ins first; undefined until read (or when it could not be read): only the
@@ -46,13 +48,16 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
   const [retries, setRetries] = useState(0);
   const sources = providers?.filter((value) => !value.builtin);
   const original = rows?.find((value) => value.id === draft?.id);
+  const host = remoteHost(draft?.url ?? "");
+  const publicHost = !!host && publicHosts.includes(host);
+  const editingReference = draft?.provider === "reference";
   // The edited repository's source as listed now, followed through its extension's renames (the hub keeps the id it was
   // saved with); undefined when it is not installed or the sources are not read.
   const savedSource = original && isExtensionProvider(original.provider) ? repositorySource(original, providers) : undefined;
   // An extension's address goes to its source: the one picked, or the one that declares the address's host. GitHub and
   // GitLab, picked or detected, keep the local parse.
   const extensionId = !draft ? undefined : isExtensionProvider(draft.provider) ? draft.provider
-    : draft.provider === "" ? sources?.find((value) => value.hosts.includes(remoteHost(draft.url) ?? ""))?.id : undefined;
+    : draft.provider === "" ? sources?.find((value) => value.hosts.includes(host ?? ""))?.id : undefined;
   const ownSource = !!extensionId && !!original && (original.provider === extensionId || savedSource?.id === extensionId);
   const source = ownSource ? savedSource : sources?.find((value) => value.id === extensionId);
   const sourceName = (value: Pick<Binding, "provider" | "instance_url" | "provider_name">) =>
@@ -60,26 +65,33 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
   const extensionName = !extensionId ? "" : ownSource ? sourceName(original!) : source?.name || t("settings-repositories.another_source");
   // A saved extension repository sent back with its own address keeps its identity: no source is asked (it may be off).
   const keep = ownSource && original!.canonical_url === draft?.url;
-  const onHost = !!source && source.hosts.includes(remoteHost(draft?.url ?? "") ?? "");
+  const onHost = !!source && source.hosts.includes(host ?? "");
   // Until the sources are read (or when they could not be), an extension picked for a saved repository is asked
   // anyway: the hub says whether its source can read the address, rather than this page calling it unavailable.
   const previewKey = extensionId && !keep && (!providers || source?.state === "available" && onHost) ? `${extensionId}\n${draft!.url}` : "";
   const previewed = previewKey && preview?.key === previewKey ? preview : undefined;
-  const identity: Identity | undefined = !draft ? undefined : !extensionId ? parseRepository(draft.url, draft.provider)
-    : keep ? original : previewed?.identity;
+  const identity: Identity | undefined = !draft ? undefined
+    : editingReference ? (original?.canonical_url === draft.url ? original : undefined)
+    : !extensionId ? parseRepository(draft.url, draft.provider) : keep ? original : previewed?.identity;
   const needsCheck = !original || original.canonical_url !== identity?.canonical_url || original.provider !== identity?.provider;
   const hasAddress = !!draft?.url.trim();
   const invalidAddress = hasAddress && !identity && !extensionId;
   const sourceUnavailable = !!extensionId && !!providers && source?.state !== "available";
   const sourceProblem = sourceUnavailable || (!!source && !onHost && !identity) || !!previewed?.error;
+  const referenceAddress = /^(https:\/\/|ssh:\/\/git@|git@)/i.test(draft?.url ?? "");
+  const unknownHost = invalidAddress && !publicHost && (!!host || /^(https:\/\/|ssh:\/\/git@|git@)\[/i.test(draft?.url ?? ""));
+  const offerReference = supportsReferences && referenceAddress && (
+    unknownHost || checkFailed || (sourceUnavailable && !keep) || previewed?.checkFailed || (editingReference && !identity)
+  );
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const current = () => alive.current && owner === credentialOwner();
   const managerNow = useRef(manager);
   managerNow.current = manager;
-  async function request(path: string, method = "GET", json?: unknown, signal?: AbortSignal) {
+  const current = () => alive.current && owner === credentialOwner() && managerNow.current === manager;
+  const context = { manager, owner, token, isCurrent: current };
+  async function request(path: string, method: string, json?: unknown) {
     const result = await api<Reply>(`/assistant/repositories${path}`, {
       method, json, token, tokenOwner: owner, isAuthContextCurrent: current, headers: { [MANAGER_HEADER]: manager },
-      timeout: method === "GET" ? undefined : pastHub(8_000), signal,
+      timeout: pastHub(8_000),
     });
     if (result.manager !== manager) throw new Error(t("settings-repositories.load_failed"));
     return result;
@@ -101,15 +113,18 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
     const [provider, url] = [previewKey.slice(0, split), previewKey.slice(split + 1)];
     const settle = (value: Omit<Preview, "key">) => { if (read === previewRead.current && current()) setPreview({ key: previewKey, ...value }); };
     const timer = setTimeout(() => {
-      request("/preview", "POST", { url, provider }, controller.signal).then((result) => {
-        if (!validRepositoryIdentity(result.identity) || !isExtensionProvider(result.identity.provider) || !validProviderName(result.provider_name)) {
-          throw new Error(t("settings-repositories.load_failed"));
-        }
+      previewRepository(context, { url, provider }, controller.signal).then((result) => {
+        if (!isExtensionProvider(result.identity.provider)) throw new InvalidRepositoryReply();
         settle({ identity: result.identity, name: result.provider_name });
-      }).catch((e) => { if (!controller.signal.aborted) settle({ error: errorText(e) }); });
+      }).catch((e) => {
+        if (!controller.signal.aborted) settle({
+          error: e instanceof InvalidRepositoryReply ? t("settings-repositories.load_failed") : errorText(e),
+          checkFailed: repositoryVerificationFailed(e),
+        });
+      });
     }, PREVIEW_PAUSE_MS);
     return () => { clearTimeout(timer); controller.abort(); };
-    // request and current read only this render's manager and credentials, which a new key reads again.
+    // The preview captures this render's manager and credentials, which a new key reads again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewKey, retries]);
   // A source's failure is never final: Try again asks once more, and a changed address or source asks afresh (an
@@ -120,30 +135,50 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
     if (locked.current || !current()) return;
     locked.current = true; setBusy(kind); setError("");
     try { await action(); }
-    catch (e) { if (current()) setError(e instanceof HubTimeoutError && kind !== "load" ? t("settings-repositories.save_unconfirmed") : errorText(e)); }
+    catch (e) {
+      if (current()) {
+        const reading = kind === "load" || kind === "preview-reference";
+        setError(e instanceof InvalidRepositoryReply ? t(reading ? "settings-repositories.load_failed" : "settings-repositories.save_unconfirmed")
+          : e instanceof HubTimeoutError && !reading ? t("settings-repositories.save_unconfirmed") : errorText(e));
+      }
+    }
     finally { locked.current = false; if (current()) setBusy(""); }
   }
   const load = () => run("load", async () => {
-    const result = await request("");
-    if (!Array.isArray(result.repositories) || !result.repositories.every(validBinding)) throw new Error(t("settings-repositories.load_failed"));
-    if (current()) setRows(result.repositories);
+    const result = await loadRepositoryCatalog(context, true);
+    setRows(result.repositories);
+    setSupportsReferences(result.supports_repository_references === true);
   });
-  const body = () => ({
-    url: identity!.canonical_url, provider: identity!.provider, name: draft!.name,
+  const details = () => ({
+    name: draft!.name,
     aliases: draft!.aliases.split(",").map((v) => v.trim()).filter(Boolean), purpose: draft!.purpose,
-    ...(draft!.task_workflow === "shared_branch" ? { task_workflow: draft!.task_workflow } : {}),
+    ...(draft!.task_workflow === "shared_branch" ? { task_workflow: "shared_branch" as const } : {}),
   });
-  const save = () => run("save", async () => {
-    const result = await request(draft!.id ? `/${encodeURIComponent(draft!.id)}` : "", draft!.id ? "PUT" : "POST", body());
-    if (!validBinding(result.repository) || result.repository.provider !== identity!.provider
-      || result.repository.instance_url !== identity!.instance_url || result.repository.path !== identity!.path
-      || result.repository.canonical_url !== identity!.canonical_url || (draft!.id && result.repository.id !== draft!.id)) {
-      throw new Error(t("settings-repositories.save_unconfirmed"));
+  const commit = async (input: RepositorySaveInput, expected: Identity) => {
+    const saved = await saveRepository(context, input, draft!.id);
+    if (saved.provider !== expected.provider || saved.canonical_url !== expected.canonical_url) {
+      throw new InvalidRepositoryReply();
     }
-    if (!current()) return;
-    const saved = result.repository;
     setRows((values) => [...(values ?? []).filter((v) => v.id !== saved.id), saved]);
-    setDraft(null); toast(t("settings-repositories.saved"), "ok");
+    setReference(undefined); setDraft(null); toast(t("settings-repositories.saved"), "ok");
+  };
+  const save = () => run("save", async () => {
+    try {
+      await commit({
+        ...details(), url: identity!.canonical_url, provider: identity!.provider,
+        ...(editingReference ? { save_mode: "reference" } : {}),
+      }, identity!);
+    } catch (e) {
+      if (current() && repositoryVerificationFailed(e)) setCheckFailed(true);
+      throw e;
+    }
+  });
+  const prepareReference = () => run("preview-reference", async () => {
+    // A checked public or extension page already has a root. Keep the entered transport for custom roots.
+    const url = ((publicHost || extensionId) && identity?.canonical_url) || draft!.url;
+    const input: RepositorySaveInput = { ...details(), url, save_mode: "reference" };
+    const preview = await previewRepository(context, input);
+    setReference({ preview, input });
   });
   const unbind = () => run("unbind", async () => {
     const target = removing!;
@@ -154,13 +189,13 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
     toast(t("settings-repositories.unbound"), "info", { label: t("settings-repositories.undo"), run: () => {
       void run("restore", async () => {
         const restored = await request(`/${encodeURIComponent(target.id)}/restore`, "POST", { receipt: result.receipt });
-        if (!validBinding(restored.repository)) throw new Error(t("settings-repositories.save_unconfirmed"));
+        if (!validRepositoryBinding(restored.repository, supportsReferences)) throw new InvalidRepositoryReply();
         if (current()) setRows((values) => [...(values ?? []).filter((v) => v.id !== target.id), restored.repository!]);
       });
     } });
   });
   const edit = (value: Binding) => {
-    setError(""); setPreview(undefined); setWorkflowOpen(false);
+    setError(""); setPreview(undefined); setCheckFailed(false); setWorkflowOpen(false);
     setDraft({
       id: value.id, url: value.canonical_url, provider: value.provider, name: value.name ?? "",
       aliases: value.aliases?.join(", ") ?? "", purpose: value.purpose ?? "",
@@ -181,7 +216,7 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
   const field = (key: "url" | "name" | "aliases" | "purpose", label: string, max: number) => (
     <label className="block text-xs text-ink-2">{label}
       <input className={`${settingsInputClass} mt-1`} value={draft![key]} maxLength={max} disabled={!!busy} autoComplete="off" spellCheck={false}
-        onChange={(e) => { setDraft({ ...draft!, [key]: e.target.value }); if (key === "url") { setError(""); dropFailedPreview(); } }} />
+        onChange={(e) => { setDraft({ ...draft!, [key]: e.target.value }); if (key === "url") { setError(""); setCheckFailed(false); dropFailedPreview(); } }} />
     </label>
   );
   return <Group anchor="repositories" title={t("settings-repositories.title")} footer={t("settings-repositories.hint")}>
@@ -190,7 +225,7 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
     </Row>
     {expanded && <div className="space-y-3 px-4 py-3">
       <div className="flex flex-wrap gap-2">
-        <Button disabled={!!busy || rows === null} onClick={() => { setError(""); setPreview(undefined); setWorkflowOpen(false); setDraft(blank()); }}>{t("settings-repositories.bind")}</Button>
+        <Button disabled={!!busy || rows === null} onClick={() => { setError(""); setPreview(undefined); setCheckFailed(false); setWorkflowOpen(false); setDraft(blank()); }}>{t("settings-repositories.bind")}</Button>
         <Button tone="quiet" disabled={!!busy} onClick={refresh}>{t("settings-repositories.refresh")}</Button>
       </div>
       {!!busy && <Loading label={t(busy === "save" ? needsCheck ? "settings-repositories.checking" : "settings-repositories.saving" : "common.loading")} />}
@@ -209,7 +244,9 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
         {value.aliases?.length ? <p className="text-label text-ink-2">{t("settings-repositories.aliases")}: {value.aliases.join(", ")}</p> : null}
         {value.purpose && <p className="break-words text-xs text-ink-2">{value.purpose}</p>}
         {value.task_workflow === "shared_branch" && <p data-repository-workflow className="text-xs text-ink-2">{t("settings-repositories.task_workflow_row", { value: t("settings-repositories.task_workflow_shared_branch") })}</p>}
-        <p className="text-xs text-ink-3">{t("settings-repositories.verified", { time: new Date(value.verified_at).toLocaleString() })}</p>
+        {value.verification_status === "unverified" ? <Pill>{t("settings-repositories.unverified")}</Pill>
+          : value.verified_at && <p className="text-xs text-ink-3">{t("settings-repositories.verified", { time: new Date(value.verified_at).toLocaleString() })}</p>}
+        {value.agent_check_url && <p><a className="touch-hit text-xs text-accent-ink underline" href={value.agent_check_url} target="_blank" rel="noreferrer">{t("settings-repositories.agent_checked")}</a></p>}
       </div>)}
       <div className="space-y-2 border-t border-line pt-3" data-repository-sources={showSources ? "" : undefined}>
         {showSources && <>
@@ -228,22 +265,26 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
         <Button tone="quiet" className="touch-hit" disabled={!!busy} onClick={() => askAssistant()}>{t("settings-repositories.ask_add_source")}</Button>
       </div>
     </div>}
-    <Dialog open={!!draft} onClose={() => { if (!busy) { setDraft(null); setError(""); } }} title={t(draft?.id ? "settings-repositories.edit_title" : "settings-repositories.bind")}
+    <Dialog open={!!draft && !reference} onClose={() => { if (!busy) { setDraft(null); setError(""); } }} title={t(draft?.id ? "settings-repositories.edit_title" : "settings-repositories.bind")}
       footer={<div className="w-full space-y-2">
         {draft && error && <div className="space-y-2">
           <p role="alert" className="text-xs text-red">{error}</p>
-          {connectAction}
+          {!offerReference && connectAction}
         </div>}
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button disabled={!!busy} onClick={() => { setDraft(null); setError(""); }}>{t("common.cancel")}</Button>
-          <Button tone="primary" busy={busy === "save"} disabled={!!busy || !identity} onClick={() => void save()}>{t(draft?.id ? "settings-repositories.save" : "settings-repositories.check_save")}</Button>
+          {offerReference && <Button tone={identity ? "quiet" : "primary"} busy={busy === "preview-reference"} disabled={!!busy}
+            onClick={() => void prepareReference()}>{t("settings-repositories.save_reference")}</Button>}
+          {(!offerReference || identity) && <Button tone="primary" busy={busy === "save"} disabled={!!busy || !identity}
+            onClick={() => void save()}>{t(draft?.id ? "settings-repositories.save" : "settings-repositories.check_save")}</Button>}
         </div>
       </div>}>
       {draft && <div className="space-y-3">
         {field("url", t("settings-repositories.url"), 2048)}
         <label className="block text-xs text-ink-2">{t("settings-repositories.provider")}
-          <select className={`${settingsInputClass} mt-1`} value={draft.provider} disabled={!!busy} onChange={(e) => { setDraft({ ...draft, provider: e.target.value }); setError(""); dropFailedPreview(); }}>
+          <select className={`${settingsInputClass} mt-1`} value={draft.provider} disabled={!!busy} onChange={(e) => { setDraft({ ...draft, provider: e.target.value }); setError(""); setCheckFailed(false); dropFailedPreview(); }}>
             <option value="">{t("settings-repositories.detect")}</option><option value="github">GitHub / GitHub Enterprise</option><option value="gitlab">GitLab</option>
+            {original?.provider === "reference" && <option value="reference">{t("settings-repositories.unverified")}</option>}
             {/* An extension's source by its name; one that is off can't read a new address, but stays shown for the
                 repository saved from it, under the id that repository keeps (renames included). */}
             {sources?.map((value) => {
@@ -257,18 +298,18 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
             </option>}
           </select>
         </label>
-        {identity && <div data-repository-preview role="status" aria-live="polite" className="rounded-control bg-field p-3 text-label text-ink-2">
+        {identity && !editingReference && <div data-repository-preview role="status" aria-live="polite" className="rounded-control bg-field p-3 text-label text-ink-2">
           <p>{extensionId ? previewed?.name || extensionName : identity.provider} · {identity.instance_url}</p><p className="break-all font-mono">{identity.path}</p>
           <p className="break-all font-mono">{identity.canonical_url}</p>
           <p>{!needsCheck ? t("settings-repositories.edit_check") : extensionId ? t("settings-repositories.unchecked_extension", { provider: previewed?.name || extensionName })
             : t("settings-repositories.unchecked")}</p>
         </div>}
-        {invalidAddress && <p role="status" className="text-label text-ink-2">{t(sources?.length ? "settings-repositories.invalid_url_sources" : "settings-repositories.invalid_url")}</p>}
+        {invalidAddress && !offerReference && <p role="status" className="text-label text-ink-2">{t(sources?.length ? "settings-repositories.invalid_url_sources" : "settings-repositories.invalid_url")}</p>}
         {hasAddress && extensionId && (!identity || sourceUnavailable) && <ExtensionStatus name={extensionName} source={source} known={!!providers} onHost={onHost}
           waiting={!!previewKey && !previewed} error={previewed?.error} />}
-        {!error && hasAddress && (invalidAddress || sourceProblem) && <div className="flex flex-wrap items-center gap-2">
+        {!error && hasAddress && (invalidAddress || sourceProblem) && (!offerReference || previewed?.error) && <div className="flex flex-wrap items-center gap-2">
           {previewed?.error && <Button tone="quiet" className="touch-hit" onClick={retryPreview}>{t("settings-repositories.retry")}</Button>}
-          {connectAction}
+          {!offerReference && connectAction}
         </div>}
         {field("name", t("settings-repositories.name"), 80)}
         {field("aliases", t("settings-repositories.aliases"), 809)}
@@ -289,9 +330,20 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
             ]}
           />
         </Disclosure>
-        <p className="text-xs leading-relaxed text-ink-3">{extensionId ? t("settings-repositories.check_hint_extension", { provider: extensionName }) : t("settings-repositories.check_hint")}</p>
+        {!editingReference && !offerReference && <p className="text-xs leading-relaxed text-ink-3">{extensionId ? t("settings-repositories.check_hint_extension", { provider: extensionName }) : t("settings-repositories.check_hint")}</p>}
         {busy === "save" && <Loading label={t(needsCheck ? "settings-repositories.checking" : "settings-repositories.saving")} />}
       </div>}
+    </Dialog>
+    <Dialog open={!!reference} onClose={() => { if (!busy) { setReference(undefined); setError(""); } }} title={t("settings-repositories.save_reference")}
+      footer={<>
+        <Button disabled={!!busy} onClick={() => { setReference(undefined); setError(""); }}>{t("common.cancel")}</Button>
+        <Button tone="primary" busy={busy === "save-reference"} disabled={!!busy} onClick={() => void run("save-reference", () =>
+          commit({ ...reference!.input, name: reference!.preview.name }, reference!.preview.identity))}>{t("settings-repositories.save_reference")}</Button>
+      </>}>
+      <p className="break-words text-meta font-medium text-ink">{reference?.preview.name}</p>
+      <p className="break-all font-mono text-xs text-ink-2">{reference?.preview.identity.canonical_url}</p>
+      <Pill>{t("settings-repositories.unverified")}</Pill>
+      {error && <p role="alert" className="mt-3 text-xs text-red">{error}</p>}
     </Dialog>
     <Dialog open={!!removing} onClose={() => { if (!busy) { setRemoving(null); setError(""); } }} title={t("settings-repositories.unbind_title")}
       footer={<><Button disabled={!!busy} onClick={() => { setRemoving(null); setError(""); }}>{t("common.cancel")}</Button><Button tone="danger" busy={busy === "unbind"} disabled={!!busy} onClick={() => void unbind()}>{t("settings-repositories.unbind_title")}</Button></>}>

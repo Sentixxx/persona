@@ -297,6 +297,9 @@ func CloneTransport(raw string, identity Identity) (string, error) {
 	if err != nil || parsed != identity {
 		return "", Problem("invalid")
 	}
+	if identity.Provider == ReferenceProvider {
+		return raw, nil // ParseReference already requires a bare repository root.
+	}
 	normalized := raw
 	if strings.HasPrefix(raw, "git@") && !strings.Contains(raw, "://") {
 		host, path, ok := strings.Cut(strings.TrimPrefix(raw, "git@"), ":")
@@ -320,6 +323,9 @@ func CloneTransport(raw string, identity Identity) (string, error) {
 }
 
 func NormalizeLink(identity Identity, in LinkInput) (TaskLink, error) {
+	if identity.Provider == ReferenceProvider {
+		return TaskLink{}, Problem("invalid")
+	}
 	in.Title = strings.TrimSpace(in.Title)
 	if !utf8.ValidString(in.Title) || len(in.Title) > 1024 || strings.ContainsFunc(in.Title, unicode.IsControl) {
 		return TaskLink{}, Problem("invalid")

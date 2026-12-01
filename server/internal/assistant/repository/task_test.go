@@ -6,6 +6,45 @@ import (
 	"testing"
 )
 
+func TestReferenceCloneTransportAndCatalogBinding(t *testing.T) {
+	const ssh = "ssh://git@code.example.test:2222/Team/App.git"
+	const canonical = "https://code.example.test/Team/App"
+	id, err := Parse(ssh, ReferenceProvider)
+	if err != nil || id.CanonicalURL != canonical || id.Provider != ReferenceProvider {
+		t.Fatalf("reference identity: %+v, %v", id, err)
+	}
+	for _, raw := range []string{canonical, ssh, "git@" + "code.example.test:Team/App.git"} {
+		if clone, err := CloneTransport(raw, id); err != nil || clone != raw {
+			t.Fatalf("clone %q: %q, %v", raw, clone, err)
+		}
+	}
+	for _, raw := range []string{
+		"https://code.example.test/team/app", "https://code.example.test:2222/Team/App",
+		"https://other.example.test/Team/App", "ssh://git:password@code.example.test:2222/Team/App",
+		canonical + "?access_token=secret", canonical + "/-/merge_requests/7", "ssh://git@code.example.test:/Team/App",
+	} {
+		if clone, err := CloneTransport(raw, id); err == nil {
+			t.Errorf("accepted invalid clone %q as %q", raw, clone)
+		}
+	}
+	catalog := Catalog{Revision: 3, Repositories: []CatalogEntry{{Identity: id, ID: "custom", CloneURL: ssh}}}
+	rows, err := Bind(nil, []TaskInput{{RepoID: "custom"}}, catalog)
+	if err != nil || len(rows) != 1 || rows[0].SourceSnapshot.Identity != id ||
+		rows[0].SourceSnapshot.CloneURL != ssh || rows[0].SourceSnapshot.CatalogRevision != 3 {
+		t.Fatalf("catalog bind: %+v, %v", rows, err)
+	}
+	if _, err := NormalizeLink(id, LinkInput{Kind: "pull_request", Number: "7"}); err == nil {
+		t.Fatal("reference identity supplied a provider link")
+	}
+	public, err := ParseReference("https://github.com/team/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CloneTransport("https://api.github.com/repos/team/project", public); err == nil {
+		t.Fatal("accepted a GitHub API endpoint as a reference clone")
+	}
+}
+
 func TestTaskRepositoryDefaultsLinksAndIdentitySnapshot(t *testing.T) {
 	id, _ := Parse("https://github.com/example/web", "")
 	catalog := Catalog{Revision: 3, Repositories: []CatalogEntry{{Identity: id, ID: "web", CloneURL: "git@" + "github.com:example/web.git"}}}

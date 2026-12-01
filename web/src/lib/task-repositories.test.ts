@@ -5,6 +5,7 @@ import linkValidation from "../../../spec/fixtures/task-repositories/link-valida
 import { parseRepository } from "./repository-identity";
 import { classifyTaskRepositoryRole, cleanRepositoryDraft, createTodoWithRepositories, formatRequestedRef, isReferenceRepositoryLink, partitionTaskRepositories, repositoryDraft, repositoryDuplicateLink, repositoryLinkKindLabel, repositoryLinkTitle, repositoryLinkView, repositoryProviderName, repositoryRelativePath, repositoryRequestContext, repositorySource, validRepositoryAlias, validRepositoryDraft, validRepositoryIdentity, validRepositorySet, validRequestedRef, validTaskRepositoryLink, type RequestedRef, type TaskRepository, type TaskRepositorySet } from "./task-repositories";
 import { credentialOwner } from "./api";
+import { loadRepositoryCatalog, previewRepository, saveRepository, validRepositoryBinding, type RepositoryBinding, type RepositorySaveInput } from "./task-repositories";
 
 it("shares alias, layout and typed-ref fixtures with the manager", () => {
   for (const alias of fixture.aliases.valid) expect(validRepositoryAlias(alias), alias).toBe(true);
@@ -23,6 +24,69 @@ it("preserves typed refs and numeric string links when round-tripping a saved re
 
 const github = { provider: "github", instance_url: "https://github.com", path: "example/web", canonical_url: "https://github.com/example/web" };
 const gitlab = { provider: "gitlab", instance_url: "https://gitlab.example.com", path: "team/api", canonical_url: "https://gitlab.example.com/team/api" };
+const referenceIdentity = {
+  provider: "reference", instance_url: "https://code.example.test", path: "Team/App", canonical_url: "https://code.example.test/Team/App",
+};
+const legacyBinding = { ...gitlab, id: "repo_legacy", verified_at: "2026-11-12T00:00:00Z" };
+const referenceBinding: RepositoryBinding = {
+  ...referenceIdentity, id: "repo_ref", name: "App", verification_status: "unverified", agent_check_url: "https://checks.example.test/runs/7#result",
+};
+
+it("loads legacy catalogs and accepts mixed catalogs only in the advertised reference view", async () => {
+  const legacy = { manager: "assistant", catalog_revision: 1, repositories: [legacyBinding] };
+  const mixed = {
+    ...legacy, supports_repository_references: true,
+    repositories: [{ ...legacyBinding, verification_status: "verified" }, referenceBinding],
+  };
+  const response = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+  const fetchMock = vi.fn().mockResolvedValueOnce(response(legacy)).mockResolvedValueOnce(response(mixed)).mockResolvedValueOnce(response(mixed));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const context = repositoryRequestContext("assistant", credentialOwner(), () => true);
+    await expect(loadRepositoryCatalog(context, true)).resolves.toEqual(legacy);
+    await expect(loadRepositoryCatalog(context, true)).resolves.toEqual(mixed);
+    await expect(loadRepositoryCatalog(context)).rejects.toThrow("Invalid repository catalog response");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/assistant/repositories?include_references=true", "/api/v1/assistant/repositories?include_references=true", "/api/v1/assistant/repositories",
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("validates one repository verification state and a safe evidence link", () => {
+  expect(validRepositoryBinding(legacyBinding)).toBe(true);
+  expect(validRepositoryBinding(referenceBinding, true)).toBe(true);
+  expect(validRepositoryBinding(referenceBinding)).toBe(false);
+  expect(validRepositoryBinding({ ...referenceBinding, verified_at: legacyBinding.verified_at }, true)).toBe(false);
+  expect(validRepositoryBinding({ ...legacyBinding, verification_status: "verified", verified_at: undefined }, true)).toBe(false);
+  expect(validRepositoryBinding({ ...referenceBinding, verification_status: undefined }, true)).toBe(false);
+  for (const link of ["javascript:alert(1)", "https://user:secret@checks.example.test/runs/7", "//checks.example.test/"]) {
+    expect(validRepositoryBinding({ ...referenceBinding, agent_check_url: link }, true)).toBe(false);
+  }
+});
+
+it("passes explicit reference mode and optional Agent evidence to preview and ID-scoped save", async () => {
+  const input: RepositorySaveInput = {
+    url: "ssh://git@code.example.test:2222/Team/App.git", save_mode: "reference", agent_check_url: referenceBinding.agent_check_url,
+  };
+  const preview = { identity: referenceIdentity, name: "App", agent_check_url: referenceBinding.agent_check_url };
+  const fetchMock = vi.fn().mockImplementation((path: string) => Promise.resolve(new Response(JSON.stringify({
+    manager: "assistant", ...(path.endsWith("/preview") ? preview : { repository: referenceBinding }),
+  }), { headers: { "Content-Type": "application/json" } })));
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    const context = repositoryRequestContext("assistant", credentialOwner(), () => true);
+    await expect(previewRepository(context, input)).resolves.toMatchObject(preview);
+    await expect(saveRepository(context, input, referenceBinding.id)).resolves.toEqual(referenceBinding);
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(init.body)])).toEqual([
+      ["/api/v1/assistant/repositories/preview", "POST", input],
+      ["/api/v1/assistant/repositories/repo_ref", "PUT", input],
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("reads a pasted issue or PR URL only when it belongs to the saved repository", () => {
   expect(repositoryLinkView(github, { url: "https://github.com/example/web/pull/7" })).toEqual({ kind: "pull_request", number: "7", url: "https://github.com/example/web/pull/7", label: "PR #7" });

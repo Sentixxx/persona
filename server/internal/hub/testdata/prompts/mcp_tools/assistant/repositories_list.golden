@@ -1,6 +1,6 @@
 {
   "name": "repositories_list",
-  "description": "Search this assistant's saved names, aliases, full paths and purposes to resolve repository identity; use repository_get for useful details. The user's explicit repository URL or path takes precedence. References are not authorization or an allowlist; never infer a machine or local checkout path. Returns saved metadata and verified_at only: no remote, source, clone or permission checks. Non-repository tasks need no lookup; this is not a mandatory dispatch preflight.",
+  "description": "Search this assistant's saved names, aliases, paths and purposes to resolve repository identity. Use repository_get for details. The user's explicit URL or path takes precedence. Results include verification_status and any agent_check_url. An Agent's check is separate from provider verification. References grant no access and identify no machine or checkout. Non-repository tasks need no lookup.",
   "input_schema": {
     "type": "object",
     "additionalProperties": false,

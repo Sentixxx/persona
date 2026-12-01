@@ -190,7 +190,7 @@ function RepositoryDraftRow({ row, entry, saved, pending, duplicateAlias, onChan
           onRemove={() => onChange({ links: links.filter((_, i) => i !== index) })} /> : null;
       })}
     </div>
-    <div className="py-2 pr-4 pl-10"><AddLink identity={identity} links={links} saved={saved?.links} pending={pending} unavailable={source?.unavailable} onAdd={(link) => onChange({ links: [...links, link] })} /></div>
+    {identity.provider !== "reference" && <div className="py-2 pr-4 pl-10"><AddLink identity={identity} links={links} saved={saved?.links} pending={pending} unavailable={source?.unavailable} onAdd={(link) => onChange({ links: [...links, link] })} /></div>}
     {source?.unavailable && <SourceNote name={source.name} />}
     {!!saved?.catalog_state && saved.catalog_state !== "current" && <p role="status" data-repository-note className="py-2 pr-4 pl-10 text-submeta leading-snug text-ink-3">
       {t(saved.catalog_state === "removed" ? "task-repositories.catalog_removed" : saved.catalog_state === "identity_changed" ? "task-repositories.identity_changed" : "task-repositories.unlisted")}
@@ -461,7 +461,7 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
     const load = startRead(versionAtStart);
     let opened = false;
     try {
-      const [nextCatalog, latest] = await Promise.all([loadRepositoryCatalog(context), load.promise]);
+      const [nextCatalog, latest] = await Promise.all([loadRepositoryCatalog(context, true), load.promise]);
       if (!context.isCurrent() || !latest) return;
       // A version change while this load was pending is newer than what it answered: keep it for the close refresh.
       pendingRefresh.current = versionNow.current !== versionAtStart;
@@ -487,7 +487,7 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
     inFlight.current = undefined;
     const load = startRead(versionAtStart);
     try {
-      const [nextCatalog, latest] = await Promise.all([loadRepositoryCatalog(context), load.promise]);
+      const [nextCatalog, latest] = await Promise.all([loadRepositoryCatalog(context, true), load.promise]);
       if (!context.isCurrent() || !latest) return;
       pendingRefresh.current = versionNow.current !== versionAtStart;
       setCatalog(nextCatalog); setSaved(latest); setDraft(repositoryDraft(latest.repositories));
@@ -830,7 +830,7 @@ export function NewTodoRepositoryBindings({ context, value, onChange, pending, o
     if (busy || !context.isCurrent()) return;
     setBusy(true); setError("");
     try {
-      const result = await loadRepositoryCatalog(context);
+      const result = await loadRepositoryCatalog(context, true);
       if (context.isCurrent()) { setCatalog(result); onCatalog?.(result); }
     } catch { if (context.isCurrent()) setError(t("task-repositories.failed")); }
     finally { if (context.isCurrent()) setBusy(false); }

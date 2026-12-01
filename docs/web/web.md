@@ -1084,13 +1084,17 @@ use it only on the intranet / VPN, and put an HTTPS reverse proxy in front befor
   Memory (`/assistant/memory`: titles first use the Chinese titles from the MEMORY.md index; view / edit the whole file / delete, with a read-only index), Skills (`GET /skills`, skills on the computer running the assistant, read-only, `settings/Skills.tsx`), and Runs on (read-only; no model entry, models are under Model configuration › Main chat).
   **Repositories** (#5330, Web only, `settings/Repositories.tsx`) manages the current assistant's saved references on demand.
   Local preview immediately parses HTTP(S)/SSH links and repository subpages into a canonical web root, explicitly
-  unconfirmed until Check existence and save obtains matching provider metadata. No preview request or button is needed. Inconclusive checks
-  stay unsaved with the server's reason. Name, comma-separated aliases and purpose are optional; descriptive edits
+  unconfirmed until **Check existence and save** obtains matching provider metadata. Name, comma-separated aliases and purpose are optional. Descriptive edits
   preserve the verification time without probing again. Unbind confirms the exact canonical URL and offers the shared
   Undo toast, restoring the original record. Empty/loading/pending/success/failure states remain distinct; refresh
   never probes a remote. Every request captures its manager and credential generation, rejecting late/out-of-scope
   responses. These references grant no access and specify no machine or checkout. Network policy and API/MCP
   contracts are in [Repository references](../assistant/managers.md#repository-references).
+  Managers that advertise repository references also show **Save as repository reference** for an unknown host or a
+  provider check that could not finish (#19417). The confirmation shows the server's normalized root and proposed name.
+  Cancel leaves the catalog untouched. The list shows **Unverified** for offline rows and an **Agent checked** link when
+  the row includes a check from an Agent. The existing to-do repository picker can select an already saved reference
+  as a source, including its original Git transport. Provider issue and PR links still use a provider-backed repository.
   Provider extensions' sources (#10330, `../extensions/repository-providers.md` "In the apps"): expanding the list (or
   Refresh) also reads `GET /assistant/repositories/providers`, after the list request, fenced by manager like it; a 404
   (an older manager) or a failure means the built-ins only and never fails the list. Only with an extension's source
@@ -1109,7 +1113,8 @@ use it only on the intranet / VPN, and put an HTTPS reverse proxy in front befor
   point Vite at `PERSONA_HUB_URL=http://127.0.0.1:25434` on port 25435, and open
   `http://127.0.0.1:25435/settings?tab=persona` in a fresh tab. From the repository root run
   `browser-use < web/e2e/repositories-browser.py`. It exercises empty/preview/pending/save, descriptive editing,
-  inconclusive identity changes, unbind/Undo and a 390-pixel layout, capturing light/dark screenshots outside Git
+  inconclusive identity changes, unbind/Undo, offline confirmation and cancellation, Agent evidence and a 390-pixel layout.
+  It captures light/dark screenshots outside Git
   (`REPOSITORY_EVIDENCE_DIR`, default `/tmp/persona-repositories-evidence`). Inspect those images; the fixture is
   Web rendering/interaction evidence, not proof of provider availability or model tool choice.
   Starting tasks includes **Remembered auto-start rules** for the current assistant (#4418). Manage reads its rules on demand; each row shows the computer, complete directory and read-only or edit access. A rule the manager marks ambiguous shows its unresolved location and opaque identifier instead of claiming a parsed directory. Removal confirms that exact rule and sends its returned key, URL encoded, to the existing DELETE endpoint. An unconfirmed removal stays available for retry, even if a subsequent list omits it or the page is reopened in the same credential generation. A user may dismiss that local warning without claiming the rule was removed; a later list that returns the rule shows it again. Failed reads keep earlier rows and offer refresh; 403, 404 and 503 remain distinct. An empty response says only that no rules were returned, since an older manager can answer empty on a storage read failure. Another matching plan can remember a rule again; other automatic-start policies remain independent. No default changes.

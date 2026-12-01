@@ -1,12 +1,15 @@
 import type { Todo, TodoCreateOptions } from "./todos";
 import { confirmTodoCreate } from "./todos";
 import { api, ApiError, credentialOwner, getToken, pastHub } from "./api";
+import { safeWebURL } from "./format";
 import { MANAGER_HEADER } from "./manager-choice";
 import { parseRepository, type RepositoryIdentity } from "./repository-identity";
 
 export type RepositoryTaskWorkflow = "isolated" | "shared_branch";
+export type RepositoryVerificationStatus = "verified" | "unverified";
 export type RepositoryBinding = RepositoryIdentity & {
-  id: string; name?: string; aliases?: string[]; purpose?: string; verified_at: string; clone_url?: string;
+  id: string; name?: string; aliases?: string[]; purpose?: string; clone_url?: string;
+  verification_status?: RepositoryVerificationStatus; verified_at?: string; agent_check_url?: string;
   /** An extension source's name when the reference was saved, so it still reads once the source is gone. */
   provider_name?: string;
   /** Optional per-repository default task-collaboration cadence ("isolated" / unset or "shared_branch"). */
@@ -40,7 +43,12 @@ export type TaskRepository = Omit<TaskRepositoryInput, "links" | "requested_ref"
   provider_state?: RepositoryProviderState; link_kinds?: RepositoryLinkLabel[];
 };
 export type TaskRepositorySet = { schema_version: 1; manager: string; todo_id: string; revision: number; repositories: TaskRepository[] };
-export type RepositoryCatalog = { manager: string; catalog_revision: number; repositories: RepositoryBinding[] };
+export type RepositoryCatalog = { manager: string; catalog_revision: number; repositories: RepositoryBinding[]; supports_repository_references?: boolean };
+export type RepositorySaveInput = {
+  url: string; provider?: string; name?: string; aliases?: string[]; purpose?: string; clone_url?: string;
+  task_workflow?: RepositoryTaskWorkflow; save_mode?: "reference"; agent_check_url?: string;
+};
+export type RepositoryPreview = { identity: RepositoryIdentity; name?: string; provider_name?: string; agent_check_url?: string };
 export type CreateRepositoryBindings = { catalog_revision: number; repositories: TaskRepositoryInput[] };
 export type TaskRepositoryPreparationSnapshot = {
   schema_version: 1; manager: string; todo_id: string; revision: number; digest: string;
@@ -237,14 +245,27 @@ const revision = (n: unknown): n is number => Number.isSafeInteger(n) && (n as n
  * Checks the server-owned envelope of an identity; repository normalization remains in the shared parser. An
  * extension's identity is always https (its source's instance), GitHub's and GitLab's may be self-hosted http.
  */
-export function validRepositoryIdentity(identity: RepositoryIdentity | undefined): identity is RepositoryIdentity {
+export function validRepositoryIdentity(identity: RepositoryIdentity | undefined, includeReferences = false): identity is RepositoryIdentity {
   const extension = !!identity && isExtensionProvider(identity.provider);
-  if (!identity || (!extension && !["github", "gitlab"].includes(identity.provider)) || typeof identity.instance_url !== "string"
+  const reference = includeReferences && identity?.provider === "reference";
+  if (!identity || (!extension && !reference && !["github", "gitlab"].includes(identity.provider)) || typeof identity.instance_url !== "string"
     || typeof identity.path !== "string" || !identity.path || identity.canonical_url !== `${identity.instance_url}/${identity.path}`) return false;
   try {
     const instance = new URL(identity.instance_url);
-    return (extension ? instance.protocol === "https:" : ["https:", "http:"].includes(instance.protocol)) && instance.origin === identity.instance_url;
+    return (extension || reference ? instance.protocol === "https:" : ["https:", "http:"].includes(instance.protocol)) && instance.origin === identity.instance_url;
   } catch { return false; }
+}
+
+function validAgentCheckLink(value: unknown): boolean {
+  return value === undefined || (typeof value === "string" && !/[\s\\]/.test(value) && !!safeWebURL(value));
+}
+
+export function validRepositoryBinding(value: RepositoryBinding | undefined, includeReferences = false): value is RepositoryBinding {
+  if (!value || typeof value.id !== "string" || !validRepositoryIdentity(value, includeReferences)
+    || !validProviderName(value.provider_name) || !validTaskWorkflow(value.task_workflow) || !validAgentCheckLink(value.agent_check_url)) return false;
+  if (value.verification_status === "unverified") return includeReferences && value.verified_at === undefined;
+  return value.provider !== "reference" && (value.verification_status === undefined || value.verification_status === "verified")
+    && typeof value.verified_at === "string" && Number.isFinite(Date.parse(value.verified_at));
 }
 /** The same source-ref rule as repository.NormalizeRef in Go: an absent or empty ref is the default branch. */
 export function validRequestedRef(ref?: RequestedRef | null): boolean {
@@ -313,7 +334,7 @@ export function validRepositoryDraft(rows: TaskRepositoryInput[], identities?: R
     // An identity-aware draft must resolve every repository. Without identities a URL link cannot be proven to belong
     // to its repository or deduplicated, so that draft fails closed; structured/no-link metadata stays checkable.
     if (identities && !identity) return false;
-    if (identity && !validRepositoryIdentity(identity)) return false;
+    if (identity && !validRepositoryIdentity(identity, true)) return false;
     if (!identities && (row.links ?? []).some((link) => link && "url" in link)) return false;
     if (identity) {
       const key = `${identity.provider}|${identity.instance_url}|${identity.path}`;
@@ -383,7 +404,7 @@ export function validRepositorySet(set: TaskRepositorySet, manager: string, todo
   return !!set && set.schema_version === 1 && set.manager === manager && set.todo_id === todoId && revision(set.revision)
     && Array.isArray(set.repositories) && set.repositories.length <= 20 && set.repositories.every((row) =>
       row && typeof row.repo_id === "string" && (row.directory_alias === undefined || typeof row.directory_alias === "string" && validRepositoryAlias(row.directory_alias))
-      && validRequestedRef(row.requested_ref) && row.source_snapshot && validRepositoryIdentity(row.source_snapshot.identity)
+      && validRequestedRef(row.requested_ref) && row.source_snapshot && validRepositoryIdentity(row.source_snapshot.identity, true)
       && validProviderName(row.source_snapshot.provider_name) && validLinkKinds(row.link_kinds)
       && (row.provider_state === undefined || ["available", "off", "missing"].includes(row.provider_state))
       && typeof row.source_snapshot.clone_url === "string" && revision(row.source_snapshot.catalog_revision)
@@ -399,11 +420,54 @@ export function repositoryRequestOptions(context: RepositoryRequestContext) {
   if (!context.isCurrent()) throw new Error("The editor connection changed");
   return { token: context.token, tokenOwner: context.owner, isAuthContextCurrent: context.isCurrent, headers: { [MANAGER_HEADER]: context.manager } };
 }
-export async function loadRepositoryCatalog(context: RepositoryRequestContext): Promise<RepositoryCatalog> {
-  const result = await api<RepositoryCatalog>("/assistant/repositories", repositoryRequestOptions(context));
-  if (!context.isCurrent() || result.manager !== context.manager || !revision(result.catalog_revision)
-    || !Array.isArray(result.repositories) || !result.repositories.every((r) => typeof r.id === "string" && validRepositoryIdentity(r) && validProviderName(r.provider_name) && validTaskWorkflow(r.task_workflow))) throw new Error("Invalid repository catalog response");
+const repositoryCatalogPath = "/assistant/repositories";
+export class InvalidRepositoryReply extends Error {}
+
+function repositoryReplyIsCurrent(context: RepositoryRequestContext, reply: { manager?: string } | null): boolean {
+  return context.isCurrent() && reply?.manager === context.manager;
+}
+
+export async function loadRepositoryCatalog(context: RepositoryRequestContext, includeReferences = false): Promise<RepositoryCatalog> {
+  const path = repositoryCatalogPath + (includeReferences ? "?include_references=true" : "");
+  const result = await api<RepositoryCatalog>(path, repositoryRequestOptions(context));
+  const supportsReferences = result?.supports_repository_references;
+  if (!repositoryReplyIsCurrent(context, result) || !revision(result.catalog_revision)
+    || (supportsReferences !== undefined && typeof supportsReferences !== "boolean") || !Array.isArray(result.repositories)
+    || !result.repositories.every((r) => validRepositoryBinding(r, includeReferences && supportsReferences === true))) {
+    throw new InvalidRepositoryReply("Invalid repository catalog response");
+  }
   return result;
+}
+
+export async function previewRepository(context: RepositoryRequestContext, input: RepositorySaveInput, signal?: AbortSignal): Promise<RepositoryPreview> {
+  const result = await api<RepositoryPreview & { manager: string }>(repositoryCatalogPath + "/preview", {
+    ...repositoryRequestOptions(context), method: "POST", json: input, timeout: pastHub(8_000), signal,
+  });
+  const reference = input.save_mode === "reference";
+  if (!repositoryReplyIsCurrent(context, result) || !validRepositoryIdentity(result.identity, reference)
+    || !validProviderName(result.provider_name) || !validAgentCheckLink(result.agent_check_url)
+    || (reference && (result.identity.provider !== "reference" || typeof result.name !== "string" || !result.name.trim()))) {
+    throw new InvalidRepositoryReply("Invalid repository preview");
+  }
+  return result;
+}
+
+export async function saveRepository(context: RepositoryRequestContext, input: RepositorySaveInput, id?: string): Promise<RepositoryBinding> {
+  const path = id ? repositoryCatalogPath + "/" + encodeURIComponent(id) : repositoryCatalogPath;
+  const result = await api<{ manager: string; repository?: RepositoryBinding }>(path, {
+    ...repositoryRequestOptions(context), method: id ? "PUT" : "POST", json: input, timeout: pastHub(8_000),
+  });
+  const reference = input.save_mode === "reference";
+  if (!repositoryReplyIsCurrent(context, result) || !validRepositoryBinding(result.repository, reference)
+    || (id && result.repository.id !== id) || (reference && result.repository.provider !== "reference")) {
+    throw new InvalidRepositoryReply("Invalid saved repository");
+  }
+  return result.repository;
+}
+
+export function repositoryVerificationFailed(error: unknown): boolean {
+  return error instanceof ApiError && !!error.code?.startsWith("repository_") &&
+    (error.status === 422 || (error.status === 409 && ["repository_no_provider", "repository_provider_off", "repository_providers_starting"].includes(error.code)));
 }
 /**
  * The sources of repositories (`GET /assistant/repositories/providers`), built-ins first. An older manager has no such

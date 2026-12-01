@@ -124,6 +124,17 @@ func providerArgs(pe *repository.ProviderError) i18n.Args {
 	return i18n.Args{"provider": pe.Provider, "why": pe.Why}
 }
 
+func (s *Service) repositorySaveBinding(ctx context.Context, in repositorySaveRequest, id string) (RepositoryBinding, error) {
+	switch in.SaveMode {
+	case repositorySaveReference:
+		return in.referenceBinding()
+	case "":
+		return s.repositoryBinding(ctx, in.repositoryInput, id)
+	default:
+		return RepositoryBinding{}, repositoryProblem("metadata")
+	}
+}
+
 // repositoryBinding is a catalog input normalized by its provider: the built-ins offline as before (binding), an
 // extension's address through it (repo.parse). A PUT that sends back a saved extension repository's own address keeps
 // that identity without asking anyone, so its details stay editable while the provider is off or gone.
@@ -176,7 +187,7 @@ func (s *Service) repositoryBinding(ctx context.Context, in repositoryInput, id 
 		}
 		out.CloneURL = *in.CloneURL
 	}
-	if strings.TrimSpace(in.Name) == "" && repositoryText(parsed.DisplayName, 80) {
+	if strings.TrimSpace(in.Name) == "" && repositoryText(parsed.DisplayName, repositoryNameMax) {
 		in.Name = parsed.DisplayName
 	}
 	return in.details(out)

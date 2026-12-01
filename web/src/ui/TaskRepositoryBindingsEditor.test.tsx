@@ -17,6 +17,7 @@ const identity = { provider: "github" as const, instance_url: "https://github.co
 const other = { provider: "github" as const, instance_url: "https://github.com", path: "example/docs", canonical_url: "https://github.com/example/docs" };
 const catalog: RepositoryCatalog = { manager: "assistant", catalog_revision: 4, repositories: [{ ...identity, id: "web", verified_at: "2026-01-01T00:00:00Z" }] };
 const set: TaskRepositorySet = { schema_version: 1, manager: "assistant", todo_id: "todo_example", revision: 1, repositories: [{ repo_id: "web", requested_ref: { kind: "default" }, source_snapshot: { identity, clone_url: identity.canonical_url, catalog_revision: 4, transport_origin: "canonical_default" }, links: [{ kind: "pull_request", number: "7", canonical_url: identity.canonical_url + "/pull/7" }], catalog_state: "current" }] };
+const catalogPath = "/assistant/repositories?include_references=true";
 const emptySet: TaskRepositorySet = { schema_version: 1, manager: "assistant", todo_id: "todo_example", revision: 1, repositories: [] };
 const twoLinks: TaskRepositorySet = { ...set, revision: 2, repositories: [{ ...set.repositories[0], links: [
   { kind: "pull_request", number: "7", canonical_url: identity.canonical_url + "/pull/7" },
@@ -49,8 +50,8 @@ const click = async (label: string) => act(async () => { expect(button(label), l
 const answer = async (call: Call, body: unknown, status = 200) => { call.answered = true; await act(async () => call.answer(body, status)); };
 const pendingCall = (path: string) => [...calls].reverse().find((c) => c.path === path && !c.answered);
 /** The editor reads the catalog and the store in parallel: both are answered by their path, never by arrival order. */
-const answerEditor = async (catalogBody: unknown, setBody: unknown) => {
-  await answer(pendingCall("/assistant/repositories")!, catalogBody);
+const answerEditor = async (catalogBody: unknown, setBody: unknown, path = catalogPath) => {
+  await answer(pendingCall(path)!, catalogBody);
   await answer(pendingCall("/todos/todo_example/repositories")!, setBody);
 };
 const legacy = (url: string) => ({ url, text: url.endsWith("/3211") ? "PR #3211" : "PR" });
@@ -93,7 +94,7 @@ it("shows the Agent's saved links without an editor, and the load rides on the d
   expect(document.querySelector("textarea")).toBeNull();
   // The revision to edit from is the one that was shown, not a guess.
   await click("Manage links");
-  expect(calls.slice(1).map((c) => c.path).sort()).toEqual(["/assistant/repositories", "/todos/todo_example/repositories"]);
+  expect(calls.slice(1).map((c) => c.path).sort()).toEqual([catalogPath, "/todos/todo_example/repositories"]);
   await answerEditor(catalog, twoLinks);
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain("#7");
@@ -596,6 +597,35 @@ it("creates the Todo and association draft in one request, preserving old defaul
   expect((await pending).id).toBe("new_todo");
 });
 
+it("selects an offline catalog reference as a repository source", async () => {
+  const reference = { provider: "reference", instance_url: "https://code.example.test", path: "Team/App", canonical_url: "https://code.example.test/Team/App" };
+  await render();
+  await answer(calls[0], emptySet);
+  await click("Add repository");
+  await answerEditor({
+    ...catalog, supports_repository_references: true,
+    repositories: [{ ...reference, id: "custom", name: "Custom app", verification_status: "unverified" }],
+  }, emptySet);
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const picker = [...dialog.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Add repository")!;
+  await act(async () => picker.click());
+  await act(async () => { document.querySelector<HTMLElement>('[role="option"]')!.click(); });
+  expect(dialog.textContent).toContain("code.example.test/Team/App");
+  expect(dialog.textContent).not.toContain("Add issue or PR");
+  expect(button("Save").disabled).toBe(false);
+  await click("Save");
+  const save = calls.find((call) => call.path === "/todos/todo_example/repositories" && call.init.method === "PUT")!;
+  expect(save).toBeDefined();
+  expect(JSON.parse(save.init.body as string)).toMatchObject({ repositories: [{ repo_id: "custom", requested_ref: { kind: "default" } }] });
+  await answer(save, {
+    ...emptySet, revision: 2, repositories: [{
+      repo_id: "custom", requested_ref: { kind: "default" }, links: [], catalog_state: "current",
+      source_snapshot: { identity: reference, clone_url: reference.canonical_url, catalog_revision: 4, transport_origin: "canonical_default" },
+    }],
+  });
+  expect(document.querySelector("[data-todo-repositories]")?.textContent).toContain("code.example.test/Team/App");
+});
+
 it("offers no empty-state sentence that promises an editor nobody can open", async () => {
   const context = repositoryRequestContext("assistant", credentialOwner(), () => true);
   const { useState } = await import("react");
@@ -953,14 +983,14 @@ it("compacts empty repositories under todosV2 and attaches a pasted PR URL in on
   // Invalid URL shows inline error without PUT
   await typeInto(pasteInput, "https://example.com/not-a-repo/pull/1");
   await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=todo-repo-quick-paste-submit]")!.click());
-  await answerEditor(catalog, emptySet);
+  await answerEditor(catalog, emptySet, "/assistant/repositories");
   await settle();
   expect(host.querySelector("[data-testid=todo-repo-quick-paste-error]")?.textContent).toBeTruthy();
 
   // Valid catalog PR URL attaches the repository + PR link in one PUT
   await typeInto(pasteInput, `${identity.canonical_url}/pull/7`);
   await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=todo-repo-quick-paste-submit]")!.click());
-  await answerEditor(catalog, emptySet);
+  await answerEditor(catalog, emptySet, "/assistant/repositories");
   await settle();
 
   const put = pendingCall("/todos/todo_example/repositories")!;
