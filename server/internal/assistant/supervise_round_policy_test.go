@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -432,7 +433,7 @@ func TestRemedyToolsRefuseTheBackgroundSupervisor(t *testing.T) {
 // The background supervisor asks the owner with task_review needs_user, the way its instructions say, with the tools a
 // round lists: the task waits for the owner, the main conversation gets the escalated entry, and the answer never sends
 // the background supervisor to ask_user, which a round does not list. With the Lark bot on the owner gets one
-// conclusion card with the recommendation; with it off no card goes out, and the answer has the background supervisor
+// decision card with the recommendation; with it off no card goes out, and the answer has the background supervisor
 // tell the owner in its own answer.
 func TestBackgroundRoundAsksTheOwnerWithNeedsUser(t *testing.T) {
 	if !slices.Contains(roundToolNames, "task_review") || !slices.Contains(roundToolNames, "notify_user") {
@@ -481,13 +482,15 @@ func TestBackgroundRoundAsksTheOwnerWithNeedsUser(t *testing.T) {
 			if st := todoNow(s, todo.ID).Supervision.State; st != reviewNeedsUser {
 				t.Fatalf("the task's state is %q, not %q", st, reviewNeedsUser)
 			}
-			const conclusion = "结论：" // i18n-ignore: the conclusion card's own words
 			if bot {
-				waitFor(t, "the conclusion card", func() bool { return len(cardsWith(posts(), conclusion)) == 1 })
-				card := cardsWith(posts(), conclusion)[0]
+				// The decision card's header, in the bots' language, from the same string decisionConclusionCard uses
+				// (#19420 gave decisions their own header).
+				decision := i18n.T(s.botLang(context.Background()), "assistant-reports.decision_title", i18n.Args{"task": ""})
+				waitFor(t, "the decision card", func() bool { return len(cardsWith(posts(), decision)) == 1 })
+				card := cardsWith(posts(), decision)[0]
 				for _, want := range []string{"Roll out to 10% first or to everyone", "10% first"} {
 					if !strings.Contains(card, want) {
-						t.Errorf("the conclusion card lacks %q:\n%s", want, card)
+						t.Errorf("the decision card lacks %q:\n%s", want, card)
 					}
 				}
 				if !strings.Contains(res, "Don't ask them again") {
