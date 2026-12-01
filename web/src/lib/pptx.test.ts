@@ -89,6 +89,23 @@ describe("readPptx", () => {
     z.file("word/document.xml", "<w/>");
     await expect(readPptx(z, parse)).rejects.toThrow("PowerPoint");
   });
+
+  it("loads slides, notes, and pictures from percent-encoded and root-level relationship targets", async () => {
+    const z = new JSZip();
+    z.file("ppt/presentation.xml", `<p:presentation ${NS}><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>`);
+    z.file("ppt/_rels/presentation.xml.rels", rels([["rId2", "slide", "../slide%201.xml"]]));
+    z.file(
+      "slide 1.xml",
+      `<p:sld ${NS}><p:cSld><p:spTree><p:pic><p:nvPicPr><p:cNvPr id="2" name="img"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId5"/></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm></p:spPr></p:pic></p:spTree></p:cSld></p:sld>`,
+    );
+    z.file("_rels/slide 1.xml.rels", rels([["rId5", "image", "ppt/media/%E5%9B%BE%201.png"], ["rId6", "notesSlide", "/ppt/notesSlides/../notesSlides/notes%201.xml#s1"]]));
+    z.file("ppt/media/图 1.png", PNG, { base64: true });
+    z.file("ppt/notesSlides/notes 1.xml", `<p:notes ${NS}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="n"/><p:cNvSpPr/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>Speaker note</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`);
+    const d = await readPptx(await new JSZip().loadAsync(await z.generateAsync({ type: "uint8array" })), parse);
+    expect(d.slides).toHaveLength(1);
+    expect(d.slides[0].shapes[0].image).toMatch(/^data:image\/png;base64,/);
+    expect(d.slides[0].notes).toBe("Speaker note");
+  });
 });
 
 describe("helpers", () => {
@@ -96,6 +113,8 @@ describe("helpers", () => {
     expect(resolvePart("ppt/slides/slide1.xml", "../media/a.png")).toBe("ppt/media/a.png");
     expect(resolvePart("ppt/presentation.xml", "slides/slide1.xml")).toBe("ppt/slides/slide1.xml");
     expect(resolvePart("ppt/slides/slide1.xml", "/ppt/x.xml")).toBe("ppt/x.xml");
+    expect(resolvePart("ppt/slides/slide1.xml", "../media/Slide%201.png")).toBe("ppt/media/Slide 1.png");
+    expect(resolvePart("ppt/slides/slide1.xml", "/ppt/slides/../media/%E5%9B%BE.png#frag")).toBe("ppt/media/图.png");
   });
 
   it("applies tints and shades", () => {

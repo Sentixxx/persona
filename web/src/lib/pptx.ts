@@ -114,20 +114,30 @@ const bool = (el: Element | null | undefined, name: string): boolean | undefined
   return v === null ? undefined : v === "1" || v === "true";
 };
 
+const decodeSeg = (s: string): string => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
 /** Resolves a relationship target against the part that names it: ("ppt/slides/slide1.xml", "../media/a.png"). */
 export function resolvePart(from: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1);
-  const parts = from.split("/").slice(0, -1);
-  for (const seg of target.split("/")) {
+  const clean = target.replace(/#.*$/, "");
+  const parts = clean.startsWith("/") ? [] : from.split("/").slice(0, -1);
+  for (const raw of clean.split("/")) {
+    const seg = decodeSeg(raw);
+    if (!seg || seg === ".") continue;
     if (seg === "..") parts.pop();
-    else if (seg !== ".") parts.push(seg);
+    else parts.push(seg);
   }
   return parts.join("/");
 }
 
 const relsPath = (part: string) => {
   const i = part.lastIndexOf("/");
-  return `${part.slice(0, i)}/_rels/${part.slice(i + 1)}.rels`;
+  return i < 0 ? `_rels/${part}.rels` : `${part.slice(0, i)}/_rels/${part.slice(i + 1)}.rels`;
 };
 
 // ── colors ────────────────────────────────────────────────
@@ -216,8 +226,12 @@ class Reader {
     private parse: ParseXML,
   ) {}
 
+  private file(name: string) {
+    return this.zip.file(name) ?? this.zip.file(encodeURI(name));
+  }
+
   async xml(name: string): Promise<Document | null> {
-    const f = this.zip.file(name);
+    const f = this.file(name);
     return f ? this.parse(await f.async("string")) : null;
   }
 
@@ -244,7 +258,7 @@ class Reader {
     if (this.images.has(rel.target)) return this.images.get(rel.target)!;
     const ext = rel.target.split(".").pop()!.toLowerCase();
     const mime = MIME[ext];
-    const f = this.zip.file(rel.target);
+    const f = this.file(rel.target);
     const out = mime && f ? `data:${mime};base64,${await f.async("base64")}` : null;
     this.images.set(rel.target, out);
     return out;
