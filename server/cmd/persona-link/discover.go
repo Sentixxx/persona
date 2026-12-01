@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,16 +104,7 @@ func browseCompatibleHubs(ctx context.Context, d time.Duration) ([]foundHub, err
 		out = append(out, h)
 	}
 	slices.SortFunc(out, func(a, b foundHub) int {
-		if a.Name != b.Name {
-			if a.Name < b.Name {
-				return -1
-			}
-			return 1
-		}
-		if a.HubID < b.HubID {
-			return -1
-		}
-		return 1
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.HubID, b.HubID))
 	})
 	return out, nil
 }
@@ -150,7 +142,7 @@ func discover(e *env, args []string) error {
 			return errUsage
 		}
 		s, err := strconv.ParseFloat(v, 64)
-		if err != nil || s <= 0 || s > 60 {
+		if err != nil || !(s > 0 && s <= 60) {
 			return link.NewTextError("link-cli.discover_wait_invalid", nil, i18n.Args{"value": strconv.Quote(v)})
 		}
 		wait, i = time.Duration(s*float64(time.Second)), next

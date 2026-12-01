@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/link"
 )
 
 // A hub's name is whatever any host on the LAN advertises over mDNS: discover prints it with every control character
@@ -62,5 +66,22 @@ func assertInertLines(t *testing.T, out string, lines int) {
 	}
 	if n := strings.Count(out, "\n"); n != lines || !strings.HasSuffix(out, "\n") {
 		t.Errorf("%d lines, want %d: %q", n, lines, out)
+	}
+}
+
+func TestDiscoverRejectsInvalidWait(t *testing.T) {
+	f := newFakeEnv(t)
+	old := browseHubs
+	defer func() { browseHubs = old }()
+	browseHubs = func(_ context.Context, d time.Duration) ([]foundHub, error) {
+		t.Errorf("browseHubs called with invalid wait %v", d)
+		return nil, nil
+	}
+	for _, bad := range []string{"NaN", "nan", "-NaN", "+Inf", "-Inf", "0", "-1", "61", "abc"} {
+		err := discover(f.env, []string{"--wait", bad})
+		want := explainLanguage(i18n.En, link.NewTextError("link-cli.discover_wait_invalid", nil, i18n.Args{"value": strconv.Quote(bad)}))
+		if err == nil || explainLanguage(i18n.En, err) != want {
+			t.Errorf("discover(--wait %q) = %v, want %q", bad, err, want)
+		}
 	}
 }
