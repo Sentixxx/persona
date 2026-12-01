@@ -262,7 +262,8 @@ func (svc *Service) retryNativeArchiveClosed(ctx context.Context, s proto.Sessio
 // archiveAndCloseHTTP is POST /api/v1/sessions/{mid}/{sid}/archive?close=1: 200 once archived, with what the close
 // did; refusals and storage failures are answered as a plain archive answers them.
 func (svc *Service) archiveAndCloseHTTP(w http.ResponseWriter, r *http.Request, mid string) {
-	res, err := svc.archiveAndCloseAgentSession(r.Context(), mid, r.PathValue("sid"))
+	ctx := withArchiveSource(r.Context(), requestArchiveSource(r, proto.ArchiveSourceUser, proto.ArchiveActionArchiveClose))
+	res, err := svc.archiveAndCloseAgentSession(ctx, mid, r.PathValue("sid"))
 	if err != nil {
 		svc.writeAgentArchiveError(w, err)
 		return

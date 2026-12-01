@@ -16,8 +16,13 @@ func (i *Index) Query(options Options) (Page, error) {
 		return Page{}, err
 	}
 	var decoded map[*record]decodedDocument
+	var archived []*record
 	if o.Search != "" && o.Cursor == "" {
 		decoded = i.decodeSearchDocuments(o) // before the lock: see decodeSearchDocuments
+		archived, err = decodeArchivedSearchDocuments(o)
+		if err != nil {
+			return Page{}, err
+		}
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -39,7 +44,7 @@ func (i *Index) Query(options Options) (Page, error) {
 			}
 		}
 		if o.Search != "" {
-			r, err = i.searchResult(o, decoded)
+			r, err = i.searchResult(o, decoded, archived)
 			if err != nil {
 				return Page{}, err
 			}
@@ -170,6 +175,17 @@ func copyCounts(c Counts) Counts {
 	c.PaneSource = maps.Clone(c.PaneSource)
 	c.Todo = maps.Clone(c.Todo)
 	return c
+}
+
+// MatchesExact reports whether an out-of-index item (such as an archived session during exact lookup)
+// satisfies all filters of o.
+func (o Options) MatchesExact(item Item, owner string) bool {
+	valid, err := validate(o)
+	if err != nil {
+		return false
+	}
+	item.UpdatedAt = item.UpdatedAt.Round(0).UTC()
+	return valid.filters().matches(&record{item: item, search: normalizeQ(item.SearchText), owner: owner})
 }
 
 func (f filters) matches(r *record) bool {

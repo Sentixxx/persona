@@ -143,6 +143,10 @@ type SessionHierarchy struct {
 	// terminal input, #12604). Stored here so ordinary rows stay inside Session's 1,536-byte allocation size class;
 	// encoded as the top-level "external_turn" key only when true. Use Session.ExternalTurn / SetExternalTurn.
 	ExternalTurn bool `json:"external_turn,omitempty"`
+	// ArchiveSource records who or what archived the session (docs/protocol/protocol.md "Agent session archives").
+	// Stored here so ordinary rows stay inside Session's 1,536-byte allocation size class; encoded as the top-level
+	// "archive_source" key only when set. Use Session.ArchiveSource / SetArchiveSource.
+	ArchiveSource *ArchiveSource `json:"archive_source,omitempty"`
 }
 
 // View is the session's five-phase view, nil from a hub that does not send one (FeatureAgentView) and on a row the
@@ -258,7 +262,7 @@ func (h *SessionHierarchy) empty() bool {
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
 		len(h.BackgroundEnded) == 0 && h.ContextBreakdown == nil && h.OutputTokens == 0 && !h.Deleted && h.View == nil && !h.BotmuxExternalTrigger &&
-		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn
+		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && h.ArchiveSource == nil
 }
 
 // OutputTokensValue is the cumulative generated output recorded for the row.
@@ -353,6 +357,7 @@ func (s *Session) hierarchy() SessionHierarchy {
 	h.ContextBreakdown = h.ContextBreakdown.Clone()
 	h.Routes = slices.Clone(h.Routes)
 	h.RouteLease = h.RouteLease.Clone()
+	h.ArchiveSource = h.ArchiveSource.Clone()
 	return h
 }
 

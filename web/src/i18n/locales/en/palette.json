@@ -35,6 +35,7 @@
   "group_sessions": "Chats",
   "group_recent": "Recently opened",
   "previous": "Previous",
+  "archived": "Archived",
   "previous_chat": "Go back to the previous conversation",
   "place_terminals": "Browse tabs",
   "filter_agents_list": "Filter the Agents list by “{query}”",

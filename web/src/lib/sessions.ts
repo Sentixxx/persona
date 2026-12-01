@@ -65,7 +65,7 @@ export function listedAgents(rows: Session[], cards: readonly Interaction[] = []
     }
     sessions = rows.map((s) => resolved.get(s) ?? s);
   }
-  return foldRows(directoryVisible(sessions)).filter((s) => !s.assistant);
+  return foldRows(directoryVisible(sessions)).filter((s) => !s.assistant && !s.archived);
 }
 
 /** The agents the lists show and count: without the child sessions folded under one of them, each parent in its folded

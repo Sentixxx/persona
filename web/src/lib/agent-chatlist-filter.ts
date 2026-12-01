@@ -72,6 +72,7 @@ export interface ParsedSearchQuery {
   states: AgentState[];
   pinned?: boolean;
   hasErrors?: boolean;
+  archived?: boolean;
   since?: SinceWindow;
 }
 
@@ -302,6 +303,10 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
         }
         if (low === "error" || low === "errors" || low === "failed" || low === "blocked") {
           out.hasErrors = true;
+          continue;
+        }
+        if (low === "archived") {
+          out.archived = true;
           continue;
         }
         if (["needs_you", "working", "unread", "idle", "offline"].includes(low)) {
@@ -543,6 +548,12 @@ export function compileSearchAsCode(
   if (wantErrors) {
     clauses.push("s.hasErrors");
     predicates.push((s, ctx) => sessionHasError(s, ctx.interactions));
+  }
+
+  // 6b. Archived intent (`is:archived`)
+  if (parsed.archived) {
+    clauses.push("s.archived");
+    predicates.push((s) => Boolean(s.archived));
   }
 
   // 7. State intent

@@ -24,7 +24,7 @@ describe("all-runtime Agent search transport", () => {
     expect(model.snapshot()).toMatchObject({ loading: true, query: "parser machine:computer", loaded: false });
     await debounce(); expect(request).toHaveBeenCalledTimes(1);
     const query = new URL(request.mock.calls[0][0], "https://example.invalid").searchParams;
-    expect(Object.fromEntries(query)).toEqual({ search: "parser machine:computer", summary: "1", roots: "1", limit: "40" });
+    expect(Object.fromEntries(query)).toEqual({ search: "parser machine:computer", summary: "1", roots: "1", limit: "40", include_archived: "1" });
     expect(model.snapshot().hits[0].session.session_id).toBe("unloaded-501"); model.dispose();
   });
   it("keeps authoritative matches beyond the compact summary and preserves separate machine identities", async () => {

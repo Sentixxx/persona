@@ -560,7 +560,10 @@ func a2aContinue(t *a2aTask, id, text string) (bool, error) {
 		return a2aAppendOnce(t, ev)
 	}
 	if t.State != a2aInput {
-		return false, fmt.Errorf("%w: task is not waiting for an answer", errA2AInvalid)
+		if a2aTerminal(t.State) {
+			return false, fmt.Errorf("%w: task is %s and not waiting for an answer; start a new task without task_id (optionally reusing context_id) to send a follow-up", errA2AInvalid, t.State)
+		}
+		return false, fmt.Errorf("%w: task is %s and not waiting for an answer", errA2AInvalid, t.State)
 	}
 	changed, err := a2aAppendOnce(t, ev)
 	if changed {

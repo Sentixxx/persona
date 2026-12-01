@@ -48,6 +48,9 @@ type Item struct {
 	// Subagent marks a delegated subagent session. Under Options.Roots, subagents (including orphans whose parent is
 	// archived or not listed) are excluded from the main Agents list so they never leak as top-level rows.
 	Subagent bool
+	// Archived marks a manager-archived Agent session supplied outside the active index (SearchContext.ArchivedItems
+	// or exact archived lookup). Packed alongside the other bools without growing Item.
+	Archived bool
 	// Fold is the item's optional per-row metadata: its place in the session hierarchy (#5120) and its open to-do
 	// (#6662). Nil for an item with neither, which shows its own State and BackgroundWaiting. It sits behind a pointer
 	// to keep Item in its allocation size class: an adapter builds a whole batch as one []Item, as the hub does on every
@@ -191,6 +194,8 @@ type Options struct {
 	NoPrivate bool
 	// IncludeHidden opts into directory-hidden rows without changing the stored rules.
 	IncludeHidden bool
+	// IncludeArchived opts into archived Agent rows on exact lookup and ranked search (include_archived=1).
+	IncludeArchived bool
 	// AgentsOnly excludes assistant and health-space conversations from the filtered view.
 	AgentsOnly bool
 	// Places (place=["<machine>","<project>"], repeatable) selects the items at any of these machine and project
@@ -303,7 +308,7 @@ type filters struct {
 	// providersKey spells the set, and AllowedMachines as allowedMachineKey
 	// spells the authorization allowlist: filters stay comparable.
 	Places, Spaces, Providers, AllowedMachines                         string
-	Roots, CrossMachineHierarchy, NoPrivate, IncludeHidden, AgentsOnly bool
+	Roots, CrossMachineHierarchy, NoPrivate, IncludeHidden, IncludeArchived, AgentsOnly bool
 }
 
 type binding struct {

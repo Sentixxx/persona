@@ -22,6 +22,10 @@ const (
 // errA2ANoSession: the read names no session it may read (a2aReadable).
 var errA2ANoSession = errors.New("A2A session not found: use the exact machine_id and session_id from a2a_sessions or a quoted session")
 
+// errA2AReadAssistant: a visible assistant conversation listed by a2a_sessions is intentionally unreadable via a2a_read
+// to protect private owner conversations.
+var errA2AReadAssistant = errors.New("cannot read an assistant conversation with a2a_read: assistant conversations are private to the owner (use conversation_read from an assistant conversation, or a2a_send to message it)")
+
 // a2aRead is the recent conversation of session to for caller from: its messages, replies and one line per tool call,
 // cut as transcriptText cuts. The target is one a2a_send may address in this scope (a2aAllowed: never a guest, work,
 // pending, hidden, archived or space session), listed on its computer and not the assistant's (a2aReadable). Reading
@@ -33,9 +37,9 @@ func (s *Service) a2aRead(ctx context.Context, cfg assistantwire.A2AConfig, from
 	if !s.a2aAllowed(ctx, cfg, to) {
 		return "", errA2AUnavailable
 	}
-	sess, ok := s.a2aReadable(ctx, to)
-	if !ok {
-		return "", errA2ANoSession
+	sess, err := s.a2aReadable(ctx, to)
+	if err != nil {
+		return "", err
 	}
 	if turns <= 0 {
 		turns = a2aReadTurns
@@ -65,11 +69,19 @@ func (s *Service) a2aRead(ctx context.Context, cfg assistantwire.A2AConfig, from
 
 // a2aReadable is session ref as its computer lists it, when an A2A read may return it: visible (a2aVisible) and an
 // Agent's, not one of the assistant's conversations, whose chats are the owner's and read with conversation_read.
-func (s *Service) a2aReadable(ctx context.Context, ref a2aRef) (proto.Session, bool) {
+// Visible assistant conversations (which a2a_sessions lists for a2a_send) return errA2AReadAssistant; hidden, archived,
+// space, subagent or unknown sessions return errA2ANoSession without revealing whether they exist.
+func (s *Service) a2aReadable(ctx context.Context, ref a2aRef) (proto.Session, error) {
 	for _, sess := range s.a2aSessionsOn(ctx, ref.Machine) {
 		if sess.SessionID == ref.Session {
-			return sess, a2aVisible(sess) && !sess.Assistant
+			if !a2aVisible(sess) {
+				return proto.Session{}, errA2ANoSession
+			}
+			if sess.Assistant {
+				return proto.Session{}, errA2AReadAssistant
+			}
+			return sess, nil
 		}
 	}
-	return proto.Session{}, false
+	return proto.Session{}, errA2ANoSession
 }

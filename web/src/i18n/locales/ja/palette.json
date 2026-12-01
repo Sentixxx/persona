@@ -35,6 +35,7 @@
   "group_sessions": "チャット",
   "group_recent": "最近開いた会話",
   "previous": "前の会話",
+  "archived": "アーカイブ済み",
   "previous_chat": "前の会話に戻る",
   "place_terminals": "タブ一覧を開く",
   "filter_agents_list": "Agents の一覧を「{query}」で絞り込む",

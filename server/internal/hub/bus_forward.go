@@ -170,6 +170,14 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	if devID := originDeviceID(r.Context()); devID != "" { // paired user device ID for turn-level connector call context
 		req.Header[assistantwire.DeviceIDHeader] = []string{devID}
 	}
+	delete(req.Header, assistantwire.ClientHeader)
+	if rc := requestClientOf(r.Context()); rc.Platform != "" {
+		v := rc.Platform
+		if rc.Version != "" {
+			v += "/" + rc.Version
+		}
+		req.Header[assistantwire.ClientHeader] = []string{v}
+	}
 	delete(req.Header, assistantwire.PersonHeader)
 	if personSent(r.Context()) { // and whether a person's own app asks: what may change a held message (#10661)
 		req.Header[assistantwire.PersonHeader] = []string{"1"}

@@ -1351,7 +1351,7 @@ func (svc *Service) stageIdleArchiveRecord(ctx context.Context, row proto.Sessio
 		baseChanged = *row.ArchiveChangedAt
 	}
 	changedAt := nextAgentArchiveChangedAt(baseChanged)
-	rec := agentArchive{Session: snapshot, Archived: true, ChangedAt: changedAt}
+	rec := agentArchive{Session: snapshot, Archived: true, ChangedAt: changedAt, Source: archiveSourceFrom(ctx)}
 	if provisionalClose {
 		rec.ClosedAt = time.Now().UTC().Add(agentArchiveCloseTimeout + agentArchiveTimeout)
 	}
@@ -1708,6 +1708,22 @@ func (svc *Service) handleAgentIdleArchive(w http.ResponseWriter, r *http.Reques
 	if isExt {
 		ctx = svc.withExtensionReader(ctx, extID)
 	}
+	idleAction := proto.ArchiveActionIdleArchive
+	if closeTerminal {
+		idleAction = proto.ArchiveActionIdleClose
+	}
+	idleSrc := &proto.ArchiveSource{
+		Kind:   proto.ArchiveSourceIdleAPI,
+		Action: idleAction,
+		Reason: clip(req.Reason, 200),
+	}
+	if isExt {
+		idleSrc.Extension = extID
+	} else {
+		idleSrc.Client = clientPlatformFromRequest(r)
+		idleSrc.Device = clip(strings.TrimSpace(r.Header.Get(assistantwire.DeviceNameHeader)), 128)
+	}
+	ctx = withArchiveSource(ctx, idleSrc)
 	if svc.store() == nil {
 		apierr.WriteCode(w, http.StatusServiceUnavailable, "no_database", errors.New("archive audit storage is unavailable"))
 		return

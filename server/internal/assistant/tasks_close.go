@@ -475,7 +475,12 @@ func (s *Service) archiveRetiredTaskAgent(ctx context.Context, a doneTaskAgent, 
 		return
 	}
 	c.ReadOnlyReason = i18n.T(s.lang(ctx), "hub-agent_archives.task_closed")
-	changedAt, err := s.noteAgentArchiveAt(ctx, c, true)
+	rctx := withArchiveSource(ctx, &proto.ArchiveSource{
+		Kind:   proto.ArchiveSourceTaskRetired,
+		Action: proto.ArchiveActionTaskRetired,
+		TodoID: proto.ArchiveTodoID(a.todo),
+	})
+	changedAt, err := s.noteAgentArchiveAt(rctx, c, true)
 	if err != nil {
 		s.logf("closed task agent %s/%s: archive: %v", c.MachineID, short(c.SessionID), err)
 		return

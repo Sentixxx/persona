@@ -33,17 +33,41 @@ describe("exact full-session query", () => {
     const params = new URL(vi.mocked(api).mock.calls[0][0], "http://demo").searchParams;
     expect(Object.fromEntries(params)).toEqual({ summary: "0", limit: "50", machine_id: "demo", session_id: "row/with/slashes" });
   });
-  it("reads the exact archived row when the active lookup finds nothing", async () => {
+  it("reads the exact archived row directly via include_archived=1 and falls back to /info on older hubs", async () => {
     Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE] });
     const archived = { ...row("Archived Codex"), archived: true, agent: "codex", read_only_reason: "Archived", capabilities: { read: true } };
-    vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce(archived);
+    vi.mocked(api).mockResolvedValueOnce(page([archived]));
     try {
       expect(await exactSession("demo", "row/with/slashes")).toEqual(archived);
       expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
-        "/sessions?summary=0&limit=50&machine_id=demo&session_id=row%2Fwith%2Fslashes",
+        "/sessions?summary=0&limit=50&machine_id=demo&session_id=row%2Fwith%2Fslashes&include_archived=1",
+      ]);
+      vi.mocked(api).mockClear();
+      vi.mocked(api).mockResolvedValueOnce(page([])).mockResolvedValueOnce(archived);
+      expect(await exactSession("demo", "row/with/slashes")).toEqual(archived);
+      expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+        "/sessions?summary=0&limit=50&machine_id=demo&session_id=row%2Fwith%2Fslashes&include_archived=1",
         "/sessions/demo/row%2Fwith%2Fslashes/info",
       ]);
-    } finally { vi.mocked(api).mockReset(); reset(); }
+    } finally { vi.mocked(api).mockReset(); noteArchivedList([]); reset(); }
+  });
+  it("resolves a short-prefix link to a unique archived session", async () => {
+    Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE] });
+    const fullId = "abcd1234-5678-90ab-cdef-1234567890ab";
+    const archived = { ...row("Archived prefix"), session_id: fullId, archived: true, agent: "codex" };
+    vi.mocked(api)
+      .mockResolvedValueOnce(page([]))
+      .mockRejectedValueOnce(new ApiError(404, "Not found", {}))
+      .mockResolvedValueOnce({ sessions: [archived] });
+    try {
+      expect(await exactSession("demo", "abcd1234")).toEqual(archived);
+      expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+        "/sessions?summary=0&limit=50&machine_id=demo&session_id=abcd1234&include_archived=1",
+        "/sessions/demo/abcd1234/info",
+        "/sessions/archived?machine_id=demo",
+      ]);
+      expect(archivedNow("demo", fullId)).toBe(true);
+    } finally { vi.mocked(api).mockReset(); noteArchivedList([]); reset(); }
   });
   it("uses the neutral Agent identity for an archived row without identity metadata", async () => {
     Object.assign(getState(), { features: [AGENT_ARCHIVES_FEATURE] });

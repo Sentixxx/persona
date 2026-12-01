@@ -184,7 +184,12 @@ read the dispatch history created earlier.
 
 When the receiving Agent needs something from the sender, it reports an
 `input_required` event with the question. The sender responds with
-`a2a_send` using the same `task_id` and a new `message_id`. Persona also
+`a2a_send` using the same `task_id` and a new `message_id`. Once a task reaches
+a terminal state (`completed`, `failed`, or `canceled`), it is immutable and no
+longer accepts replies on the same `task_id` (sending with that `task_id` is
+rejected with an error explaining the terminal state; to send a follow-up or
+confirmation, start a new task without `task_id`, optionally reusing
+`context_id`). Persona also
 supports this exchange through chat. The recipient can start its final reply
 with `A2A <task ID> input_required` or `A2A <task ID> failed` and put the
 question or reason on the following line. The sender can reply to a question
@@ -216,8 +221,13 @@ folder, then the user's messages, its replies and one line per tool call, cut
 to the last 40,000 bytes. It reads the sessions `a2a_send` can address in the
 same scope, and also read-only sessions in that scope, which take no messages.
 It never reads guest, pending, hidden, archived or health sessions,
-or the assistant's own conversations. Reading changes no task and does not
-notify the session.
+or the assistant's own conversations. `a2a_sessions` lists visible assistant
+conversations with `"assistant": true` so Agents can message them via `a2a_send`,
+while `a2a_read` rejects visible assistant conversations with a dedicated privacy
+error (owner conversations are read only with `conversation_read` from an
+assistant conversation); hidden, archived, subagent, or missing targets return
+`A2A session not found` without leaking existence. Reading changes no task and
+does not notify the session.
 
 ```sh
 personad tool a2a_read '{"machine_id":"box","session_id":"runtime.session-1","turns":4}'

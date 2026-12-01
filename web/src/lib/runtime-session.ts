@@ -1,12 +1,23 @@
 // Complete metadata for one active chat. List projection/cursors never become chat detail state.
 import { useEffect, useState } from "react";
-import { api, ApiError, errorText, sessionPath } from "./api";
+import { api, ApiError, enc, errorText, sessionPath } from "./api";
+import { noteArchived } from "./agent-archives";
 import { applyCompleteSessions, getSession, getState, markConversationDeleted, onHubEvent, subscribe, useStore } from "./store";
 import { MANAGER_HEADER } from "./manager-choice";
+import { navigate } from "./router";
 import { SESSIONS_LOOKUP_FEATURE } from "./runtime-list";
+import { MIN_PREFIX } from "./session-link";
 import type { ListPage } from "./session-list";
 import type { Session } from "./types";
 import { t } from "../i18n";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeArchivedRow(row: Session): Session {
+  if (!row.agent && !row.agent_label && !row.source_kind && !row.launcher) row.agent = "Agent";
+  noteArchived(row, true);
+  return row;
+}
 
 export class UnsupportedSessionLookup extends Error {}
 
@@ -16,7 +27,8 @@ export async function exactSession(mid: string, sid: string, signal?: AbortSigna
 
 /** exactSession's row, and the revision of the index it was read at. */
 async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manager?: string): Promise<{ row: Session | undefined; revision: string }> {
-  const params = new URLSearchParams({ summary: "0", limit: "50", machine_id: mid, session_id: sid });
+  const archives = getState().features.includes("agent_session_archives");
+  const params = new URLSearchParams({ summary: "0", limit: "50", machine_id: mid, session_id: sid, ...(archives ? { include_archived: "1" } : {}) });
   let page: ListPage<Session>;
   try { page = await api<ListPage<Session>>(`/sessions?${params}`, { signal, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) }); }
   catch (error) {
@@ -31,15 +43,29 @@ async function exactLookup(mid: string, sid: string, signal?: AbortSignal, manag
   }
   const row = page.sessions[0];
   if (row && (row.machine_id !== mid || row.session_id !== sid || typeof row.waiting === "boolean")) throw new UnsupportedSessionLookup(t("runtime-session.invalid_lookup"));
-  if (!row && getState().features.includes("agent_session_archives")) {
+  if (row?.archived) return { row: normalizeArchivedRow(row), revision: page.revision };
+  if (!row && archives) {
+    let infoMissing = false;
     try {
       const info = await api<Session>(`${sessionPath(mid, sid)}/info`, { signal, ...(manager && { headers: { [MANAGER_HEADER]: manager } }) });
-      if (info?.archived) {
-        if (!info.agent && !info.agent_label && !info.source_kind && !info.launcher) info.agent = "Agent";
-        return { row: info, revision: page.revision };
-      }
+      if (info?.archived) return { row: normalizeArchivedRow(info), revision: page.revision };
     } catch (error) {
-      if (!(error instanceof ApiError && [404, 405, 501].includes(error.status))) throw error;
+      if (error instanceof ApiError && error.status === 404) infoMissing = true;
+      else if (!(error instanceof ApiError && [405, 501].includes(error.status))) throw error;
+    }
+    // Short-prefix `/s/<mid>/<8-char-prefix>` links to archived sessions resolve via the machine's archived list.
+    if (infoMissing && sid.length >= MIN_PREFIX && !UUID_RE.test(sid) && !sid.includes("/")) {
+      try {
+        const res = await api<{ sessions?: Session[] }>(`/sessions/archived?machine_id=${enc(mid)}`, { signal });
+        const matches = (res.sessions ?? []).filter((s) => s.machine_id === mid && s.session_id.startsWith(sid));
+        if (matches.length === 1) {
+          const hit = normalizeArchivedRow({ ...matches[0], archived: true });
+          navigate({ name: "session", mid, sid: hit.session_id }, true);
+          return { row: hit, revision: page.revision };
+        }
+      } catch {
+        // Leave the ordinary missing state if the archived list is unavailable.
+      }
     }
   }
   return { row, revision: page.revision };

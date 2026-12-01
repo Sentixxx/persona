@@ -25,6 +25,9 @@ func overlayBefore(machine string, list []proto.Session, records map[string]agen
 			active := rec.active(list[i], mark)
 			list[i].Archived = rec.Archived && !pending[key] && !active
 			list[i].ArchiveChangedAt = archiveChangedAt(rec.ChangedAt)
+			if list[i].Archived {
+				list[i].SetArchiveSource(rec.Source)
+			}
 		}
 	}
 	keys := make([]string, 0, len(records))

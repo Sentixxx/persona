@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { appArchiveDeps, AGENT_ARCHIVES_FEATURE, listArchived, noteArchivedList, restoreAgent } from "../../lib/agent-archives";
+import { formatArchiveSource } from "../../lib/archive-source";
 import { agentId, agentName, sessionAgent, sessionAgentName } from "../../lib/agent-kind";
 import { errorText } from "../../lib/api";
 import { ago, baseName, sessionTitle } from "../../lib/format";
@@ -31,7 +32,7 @@ export function filterArchived(rows: Session[], query: string, machines: Machine
   return rows.filter((s) => {
     if (machine && s.machine_id !== machine) return false;
     if (runtime && runtimeId(s) !== runtime) return false;
-    return !needle || [sessionTitle(s), s.cwd, machineWithHub(s.machine_id, machines), sessionAgentName(s), s.last_text ?? ""]
+    return !needle || [sessionTitle(s), s.cwd, machineWithHub(s.machine_id, machines), sessionAgentName(s), formatArchiveSource(s.archive_source), s.last_text ?? ""]
       .some((x) => x.toLowerCase().includes(needle));
   });
 }
@@ -192,6 +193,7 @@ function ArchivedRow({ s, now, machine, busy, onRestore }: { s: Session; now: nu
   const route: Route = { name: "session", mid: s.machine_id, sid: s.session_id };
   const title = sessionTitle(s);
   const where = [machine, baseName(s.cwd), sessionAgentName(s)].filter(Boolean).join(" · ");
+  const source = formatArchiveSource(s.archive_source);
   return (
     <div className="group relative flex items-center gap-2 pr-3 transition-colors hover:bg-hover">
       <a href={href(route)} onClick={(e) => onLinkClick(e, route)} title={[title, s.cwd].filter(Boolean).join("\n")} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-4 focus-visible:-outline-offset-2 focus-visible:outline-accent">
@@ -202,6 +204,7 @@ function ArchivedRow({ s, now, machine, busy, onRestore }: { s: Session; now: nu
             <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{ago(s.updated_at, now)}</span>
           </span>
           <span className="mt-0.5 block truncate text-[12px] text-ink-3">{where}</span>
+          {source && <span data-archived-source className="mt-0.5 block truncate text-xs text-ink-3">{source}</span>}
           {s.last_text && <span className="mt-0.5 block truncate text-[12px] text-ink-2">{s.last_text}</span>}
         </span>
       </a>

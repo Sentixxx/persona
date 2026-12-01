@@ -518,6 +518,10 @@ export interface Session {
   /** An assistant conversation moved out of the list (docs/assistant/assistant.md "Managing its own conversations"), or
    *  an archived agent (docs/protocol/protocol.md "Agent session archives": only the Archived list has those). */
   archived?: boolean;
+  /** Monotonic timestamp when this Agent session's archive state last changed. */
+  archive_changed_at?: string;
+  /** Provenance of the last archive state change (who/what archived or restored the Agent session). */
+  archive_source?: ArchiveSource;
   /** Manager-owned visibility policy; recording and direct session access remain available. */
   hidden_by_directory?: boolean;
   /** The user-defined labels of an assistant conversation (docs/assistant/assistant.md "Conversation tags"), newest
@@ -896,6 +900,19 @@ export interface BranchRef {
   group_id: string;
   version_index: number;
   total: number;
+}
+
+/** Records who or what last archived or restored an Agent session. */
+export interface ArchiveSource {
+  kind: string;
+  action?: string;
+  client?: string;
+  device?: string;
+  tool?: string;
+  extension?: string;
+  session_id?: string;
+  todo_id?: string;
+  reason?: string;
 }
 
 /** A feed entry returned inside a read-only historical branch payload (#18238). */

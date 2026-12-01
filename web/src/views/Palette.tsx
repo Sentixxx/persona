@@ -21,6 +21,7 @@ import { supportsPagedAgents } from "../lib/runtime-list";
 import { SESSIONS_TODO_FEATURE } from "../lib/session-groups";
 import { GROUPING_KEY, pagedAgentList } from "../lib/sidebar-api";
 import { filterAgentList } from "../lib/agent-list-filters";
+import { noteArchived } from "../lib/agent-archives";
 import { conversationPage } from "../lib/conversation-page";
 import { conversationTitle } from "./assistant/conversations";
 import { href, navigate, type Route } from "../lib/router";
@@ -890,7 +891,10 @@ function PaletteView({
     else if (r.kind === "file") openFile(r);
     else if (r.kind === "inbox") go(inboxRouteFor(r.hit.item));
     else if (r.kind === "place") go(r.hit.place.to);
-    else go(r.hit.to);
+    else {
+      if (r.kind === "session" && r.hit.s.archived && !r.hit.assistant) noteArchived(r.hit.s, true);
+      go(r.hit.to);
+    }
   };
   const manage = (save = false) => {
     if (!saved.module || !saved.model) return;
@@ -901,7 +905,7 @@ function PaletteView({
   const label = command ? t("palette.command_palette") : t("palette.search_sessions");
   // "Filter Agents list" (#6589): what was typed narrows the Agents list in place, as its own field did, while it finds an
   // Agent; on a narrow screen or beside the rail the list is the Agents page
-  const listable = !command && text !== "" && showAgentsFilter !== false && (completeList || (Boolean(agentSearch) && !operators)) && hits.some((r) => r.kind === "session" && !r.hit.assistant);
+  const listable = !command && text !== "" && showAgentsFilter !== false && (completeList || (Boolean(agentSearch) && !operators)) && hits.some((r) => r.kind === "session" && !r.hit.assistant && !r.hit.s.archived);
   const filterList = () => {
     onClose();
     applyAgentListFilter(text);
@@ -1079,6 +1083,7 @@ function PaletteView({
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate text-[13px] font-medium text-ink" title={cli || undefined}>{chatTitle(h.s, Boolean(h.assistant), isMain, preferTab)}</span>
+                    {h.s.archived && <span data-archived-badge className="shrink-0 rounded-[5px] bg-field px-1.5 text-xs text-ink-3 shadow-hairline">{t("palette.archived")}</span>}
                     {r.previous && <span className="shrink-0 rounded-[5px] bg-field px-1.5 text-[10.5px] text-ink-3 shadow-hairline">{t("palette.previous")}</span>}
                   </span>
                   {h.evidence ? (

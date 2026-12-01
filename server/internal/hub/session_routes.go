@@ -33,9 +33,7 @@ func (h *Hub) sessionRoutes(api *http.ServeMux) {
 	// Model, permission, effort and the independent ultracode switch may each be left out (ultracode.go).
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/modes", h.withClientOp("modes", h.withMachine(h.sessionModes)))
 	api.HandleFunc("POST /api/v1/machines/{mid}/spaces/{wid}/rename", h.withMachine(h.renameSpace))
-	api.HandleFunc("GET /api/v1/sessions/{mid}/{sid}/info", h.extensionReadable(h.proxy("session.info", func(r *http.Request) any {
-		return map[string]any{"session_id": r.PathValue("sid")}
-	})))
+	api.HandleFunc("GET /api/v1/sessions/{mid}/{sid}/info", h.extensionReadable(h.withMachine(h.sessionInfo)))
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/screen/before", paneAddressFullOnly(h.proxyBody("session.screen.before")))
 	api.HandleFunc("GET /api/v1/sessions/{mid}/{sid}/screen", h.extensionReadable(paneAddressFullOnly(h.proxy("session.screen", func(r *http.Request) any {
 		q := r.URL.Query()

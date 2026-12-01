@@ -116,8 +116,13 @@ func (s *Service) confirmationArchiveFenceAt(ctx context.Context, row proto.Sess
 	next := maps.Clone(b.records)
 	if closing {
 		changedAt := nextAgentArchiveChangedAt(b.records[key].ChangedAt)
-		next[key] = agentArchive{Session: snapshot, Archived: true, ChangedAt: changedAt,
-			ClosedAt: time.Now().UTC().Add(agentArchiveCloseTimeout + agentArchiveTimeout)}
+		next[key] = agentArchive{
+			Session:   snapshot,
+			Archived:  true,
+			ChangedAt: changedAt,
+			ClosedAt:  time.Now().UTC().Add(agentArchiveCloseTimeout + agentArchiveTimeout),
+			Source:    archiveSourceFrom(ctx),
+		}
 	} else {
 		rec, ok := b.records[key]
 		if !ok || row.ArchiveChangedAt == nil || !rec.ChangedAt.Equal(*row.ArchiveChangedAt) {
@@ -125,6 +130,7 @@ func (s *Service) confirmationArchiveFenceAt(ctx context.Context, row proto.Sess
 		}
 		rec.Archived = false
 		rec.ClosedAt = time.Time{}
+		rec.Source = nil
 		rec.ChangedAt = nextAgentArchiveChangedAt(rec.ChangedAt)
 		next[key] = rec
 	}

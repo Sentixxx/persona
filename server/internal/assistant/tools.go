@@ -2201,6 +2201,12 @@ func (s *Service) describeAgents(ctx context.Context, state, machine, query stri
 		}
 		if c.Archived {
 			b.WriteString(" · archived")
+			if by := formatArchiveSourceText(c.ArchiveSource()); by != "" {
+				fmt.Fprintf(&b, " (%s)", by)
+			}
+			if c.ArchiveChangedAt != nil && !c.ArchiveChangedAt.IsZero() {
+				fmt.Fprintf(&b, " · archived_at=%s", c.ArchiveChangedAt.UTC().Format(time.RFC3339))
+			}
 		}
 		if c.Launcher != "" && c.SourceKind == "" && !c.Assistant { // what agent_switch moves it from (agent_switch.go)
 			fmt.Fprintf(&b, " · launcher=%s", c.Launcher)
@@ -2300,7 +2306,52 @@ func (s *Service) toolAgentRead(ctx context.Context, machine, id string, turns i
 		state = agentsListLabel(c)
 	}
 	head := fmt.Sprintf("%s on %s (%s, %s)", agentLabel(c), m.Name, state, c.Cwd)
+	if c.Archived {
+		head += " · archived"
+		if by := formatArchiveSourceText(c.ArchiveSource()); by != "" {
+			head += " (" + by + ")"
+		}
+		if c.ArchiveChangedAt != nil && !c.ArchiveChangedAt.IsZero() {
+			head += " · archived_at=" + c.ArchiveChangedAt.UTC().Format(time.RFC3339)
+		}
+	}
 	return transcriptText(head, sessionLink(s.webBase(ctx), m.ID, c.SessionID, false), res.Items), nil
+}
+
+// formatArchiveSourceText renders a concise, machine- and model-readable provenance summary for archived sessions.
+func formatArchiveSourceText(src *proto.ArchiveSource) string {
+	if src.Empty() {
+		return ""
+	}
+	var parts []string
+	if src.Kind != "" {
+		parts = append(parts, "by="+string(src.Kind))
+	}
+	if src.Action != "" && string(src.Action) != string(src.Kind) {
+		parts = append(parts, "action="+string(src.Action))
+	}
+	if src.Client != "" {
+		parts = append(parts, "client="+src.Client)
+	}
+	if src.Device != "" {
+		parts = append(parts, "device="+oneLine(src.Device))
+	}
+	if src.Tool != "" {
+		parts = append(parts, "tool="+src.Tool)
+	}
+	if src.Extension != "" {
+		parts = append(parts, "extension="+src.Extension)
+	}
+	if src.SessionID != "" {
+		parts = append(parts, "from="+string(src.SessionID))
+	}
+	if src.TodoID != "" {
+		parts = append(parts, "todo="+string(src.TodoID))
+	}
+	if src.Reason != "" {
+		parts = append(parts, "reason="+clip(oneLine(src.Reason), 120))
+	}
+	return strings.Join(parts, " ")
 }
 
 // questionSummary is every question of an interaction with its options, so agents_list carries what answering one

@@ -201,7 +201,11 @@ func (s *Service) archiveClosedSessions(ctx context.Context, now time.Time) int 
 		if !autoArchivable(row, now, idle, open, filed[[2]string{s.canonical(key[0]), key[1]}], onTodo, reviewer, lastDone) {
 			continue
 		}
-		if err := s.noteAgentArchive(ctx, row, true); err != nil {
+		actx := withArchiveSource(ctx, &proto.ArchiveSource{
+			Kind:   proto.ArchiveSourceAutoClosed,
+			Action: proto.ArchiveActionAutoClosed,
+		})
+		if err := s.noteAgentArchive(actx, row, true); err != nil {
 			s.logf("auto archive %s/%s: %v", row.MachineID, short(row.SessionID), err)
 			break // the records could not be written: the next pass tries again
 		}

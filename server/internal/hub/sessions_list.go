@@ -833,7 +833,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			opts.AllowedMachines = append([]string{}, own...)
 		}
 		if opts.Cursor == "" {
-			opts.SearchContext, err = h.runtimeSearchContext(r, opts.Search)
+			opts.SearchContext, err = h.runtimeSearchContext(r, opts)
 			if err != nil {
 				writeErr(w, http.StatusServiceUnavailable, err)
 				return
@@ -879,6 +879,12 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 	if err != nil {
 		sessionListErr(w, err)
 		return
+	}
+	if opts.ID != "" && opts.IncludeArchived && len(page.Sessions) == 0 {
+		if row, ok := h.archivedExactRow(opts, r.URL.Query().Get("session_id")); ok {
+			page.Sessions = []any{row}
+			page.Total = 1
+		}
 	}
 	if limited {
 		if page, err = ownPage(index, opts, own, page); err != nil {

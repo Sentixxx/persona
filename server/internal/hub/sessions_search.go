@@ -13,8 +13,11 @@ const featureSessionsSearch = "sessions_search"
 
 // runtimeSearchContext hands the pure index the authoritative complete display
 // catalogs it already serves. Continuations do not read mutable pin/name context.
-func (h *Hub) runtimeSearchContext(r *http.Request, query string) (*sessionlist.SearchContext, error) {
+func (h *Hub) runtimeSearchContext(r *http.Request, opts sessionlist.Options) (*sessionlist.SearchContext, error) {
 	ctx := &sessionlist.SearchContext{Document: sessionsearch.Document, MachineNames: map[string]string{}, Pinned: map[string]bool{}, Errors: map[string]bool{}, Now: time.Now()}
+	if opts.IncludeArchived {
+		ctx.ArchivedItems = h.archivedSearchItems(opts.Manager, opts.AllowedMachines)
+	}
 	machines := h.machineList()
 	hubs := map[string]bool{}
 	for _, m := range machines {
@@ -37,7 +40,7 @@ func (h *Hub) runtimeSearchContext(r *http.Request, query string) (*sessionlist.
 		ctx.MachineNames[m.ID] = name
 	}
 	var pins Pins
-	if sessionlist.SearchNeedsPins(query) && h.store != nil {
+	if sessionlist.SearchNeedsPins(opts.Search) && h.store != nil {
 		if _, err := h.store.Setting(r.Context(), "pins", &pins); err != nil {
 			return nil, err
 		}

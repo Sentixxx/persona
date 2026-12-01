@@ -116,7 +116,7 @@ export class RuntimeSearchModel {
     if (!this.current()) return;
     const generation = this.generation, cursor = more ? this.cursor : undefined;
     const controller = new AbortController(); this.controller = controller;
-    const query = new URLSearchParams({ search: this.state.query, summary: "1", roots: "1", limit: String(RUNTIME_SEARCH_PAGE_SIZE) });
+    const query = new URLSearchParams({ search: this.state.query, summary: "1", roots: "1", limit: String(RUNTIME_SEARCH_PAGE_SIZE), include_archived: "1" });
     if (cursor) query.set("cursor", cursor);
     if (this.manager) query.set("manager", this.manager);
     this.set(more ? { loadingMore: true, moreError: "" } : { loading: true, error: "", moreError: "" });

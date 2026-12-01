@@ -35,6 +35,7 @@
   "group_sessions": "会话",
   "group_recent": "最近打开",
   "previous": "上一个",
+  "archived": "已归档",
   "previous_chat": "返回上一个对话",
   "place_terminals": "浏览标签页",
   "filter_agents_list": "在 Agents 列表中筛选「{query}」",

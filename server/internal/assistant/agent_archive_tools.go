@@ -48,14 +48,26 @@ func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, ar
 		if !c.Archived {
 			return fmt.Sprintf("%s is not archived: it is in the Agents list already. Nothing changed.", who), nil
 		}
-		if _, err := s.setAgentArchive(ctx, am.ID, c.SessionID, false); err != nil {
+		uctx := withArchiveSource(ctx, &proto.ArchiveSource{
+			Kind:      proto.ArchiveSourceAssistant,
+			Action:    proto.ArchiveActionUnarchive,
+			Tool:      "agent_unarchive",
+			SessionID: proto.ArchiveSessionID(self),
+		})
+		if _, err := s.setAgentArchive(uctx, am.ID, c.SessionID, false); err != nil {
 			return "", archiveToolError(who, err)
 		}
 		s.logf("agent_unarchive %s on %s (from %s)", short(c.SessionID), am.ID, short(self))
 		return fmt.Sprintf("Restored %s to the Agents list. Nothing was reopened on the computer; a message to it (agent_send) resumes it.%s",
 			who, nativeArchiveWords(s.nativeArchiveAwaited(ctx, am.ID, archiveSessionOf(c)))), nil
 	case a.Force:
-		if err := s.forceArchiveConfirmation(ctx, am.ID, c.SessionID); err != nil {
+		fctx := withArchiveSource(ctx, &proto.ArchiveSource{
+			Kind:      proto.ArchiveSourceAssistant,
+			Action:    proto.ArchiveActionForceArchive,
+			Tool:      "agent_archive",
+			SessionID: proto.ArchiveSessionID(self),
+		})
+		if err := s.forceArchiveConfirmation(fctx, am.ID, c.SessionID); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("Archived and closed %s. Pending confirmations were rejected or cancelled; nothing was approved. Its transcript was kept; agent_unarchive restores the session.", who), nil
@@ -64,7 +76,13 @@ func (s *Service) toolAgentArchive(ctx context.Context, machine, self string, ar
 	case c.Archived:
 		return fmt.Sprintf("%s was archived already. Nothing changed.%s", who, nativeArchiveWords(s.nativeArchiveView(am.ID, archiveSessionOf(c)))), nil
 	}
-	if _, err := s.setAgentArchive(ctx, am.ID, c.SessionID, true); err != nil {
+	actx := withArchiveSource(ctx, &proto.ArchiveSource{
+		Kind:      proto.ArchiveSourceAssistant,
+		Action:    proto.ArchiveActionArchive,
+		Tool:      "agent_archive",
+		SessionID: proto.ArchiveSessionID(self),
+	})
+	if _, err := s.setAgentArchive(actx, am.ID, c.SessionID, true); err != nil {
 		return "", archiveToolError(who, err)
 	}
 	s.logf("agent_archive %s on %s (from %s)", short(c.SessionID), am.ID, short(self))
@@ -101,7 +119,13 @@ func (s *Service) archiveAndCloseTool(ctx context.Context, machine, self string,
 		return outboundNotDone(r.Outcome(), "The user declined on the phone: nothing changed (not archived, not closed).",
 			"nothing changed (not archived, not closed)"), nil
 	}
-	res, err := s.archiveAndCloseAgentSession(ctx, am.ID, c.SessionID)
+	cctx := withArchiveSource(ctx, &proto.ArchiveSource{
+		Kind:      proto.ArchiveSourceAssistant,
+		Action:    proto.ArchiveActionArchiveClose,
+		Tool:      "agent_archive",
+		SessionID: proto.ArchiveSessionID(self),
+	})
+	res, err := s.archiveAndCloseAgentSession(cctx, am.ID, c.SessionID)
 	if err != nil {
 		return "", archiveToolError(who, err)
 	}

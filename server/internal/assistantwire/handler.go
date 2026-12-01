@@ -35,6 +35,10 @@ const DeviceNameHeader = "X-Persona-Device-Name"
 // client's.
 const DeviceIDHeader = "X-Persona-Device-ID"
 
+// ClientHeader carries the sanitized client platform/version (for example "web/1" or "ios-app/3.0+400") parsed by the
+// hub from the caller's request, normalized from legacy headers when needed.
+const ClientHeader = "X-Persona-Client"
+
 // PersonHeader is "1" on a relayed request from a person's own full device (a device token with its own id, not the
 // hub's token or a pairing code), set by the hub like RoleHeader, never the client's: what may change a message held
 // for an Agent while its computer is away (#10661), whose delivery carries that person's provenance.

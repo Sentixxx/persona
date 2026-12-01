@@ -52,7 +52,7 @@ func parse(v url.Values, providerSet bool) (Options, error) {
 			}
 		}
 	}
-	for _, key := range []string{"search", "limit", "cursor", "since", "summary", "state", "machine_id", "project", "group", "source", "provider", "q", "counts", "with_counts", "pane_source", "roots", "cross_machine_hierarchy", "parent_session_id", "parent_machine_id", "catalog", "todo", "waiting", "exclude_pane_source", "include_hidden", "agents_only", "just_finished"} {
+	for _, key := range []string{"search", "limit", "cursor", "since", "summary", "state", "machine_id", "project", "group", "source", "provider", "q", "counts", "with_counts", "pane_source", "roots", "cross_machine_hierarchy", "parent_session_id", "parent_machine_id", "catalog", "todo", "waiting", "exclude_pane_source", "include_hidden", "include_archived", "agents_only", "just_finished"} {
 		if values, exists := v[key]; exists && len(values) != 1 && (key != "provider" || !providerSet) {
 			return Options{}, failure("invalid_query", key+" must have exactly one value")
 		}
@@ -84,6 +84,13 @@ func parse(v url.Values, providerSet bool) (Options, error) {
 			return Options{}, err
 		}
 		o.IncludeHidden = b
+	}
+	if values, exists := v["include_archived"]; exists {
+		b, err := boolean(values[0])
+		if err != nil {
+			return Options{}, err
+		}
+		o.IncludeArchived = b
 	}
 	if values, exists := v["roots"]; exists {
 		b, err := boolean(values[0])
@@ -329,7 +336,7 @@ func (o Options) filters() filters {
 		}
 	}
 	return filters{ID: o.ID, State: o.State, Machine: machine, Project: o.Project, Group: o.Group, Source: o.Source, Provider: o.Provider, Providers: providersKey(o.Providers), Q: o.Q, PaneSource: o.PaneSource, Manager: o.Manager,
-		Roots: o.Roots, CrossMachineHierarchy: o.CrossMachineHierarchy, IncludeHidden: o.IncludeHidden, Under: o.Under, UnderMachine: underMachine, NoPrivate: o.NoPrivate, AgentsOnly: o.AgentsOnly, Places: placesKey(o.Places), Spaces: placesKey(o.Spaces), AllowedMachines: allowedMachineKey(o.AllowedMachines), Todo: o.Todo, Waiting: o.Waiting, ExcludePaneSource: o.ExcludePaneSource, JustFinished: o.JustFinished}
+		Roots: o.Roots, CrossMachineHierarchy: o.CrossMachineHierarchy, IncludeHidden: o.IncludeHidden, IncludeArchived: o.IncludeArchived, Under: o.Under, UnderMachine: underMachine, NoPrivate: o.NoPrivate, AgentsOnly: o.AgentsOnly, Places: placesKey(o.Places), Spaces: placesKey(o.Spaces), AllowedMachines: allowedMachineKey(o.AllowedMachines), Todo: o.Todo, Waiting: o.Waiting, ExcludePaneSource: o.ExcludePaneSource, JustFinished: o.JustFinished}
 }
 
 func (o Options) binding() binding {

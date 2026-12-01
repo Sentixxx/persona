@@ -174,9 +174,11 @@ func (svc *Service) spaceCloseHTTP(w http.ResponseWriter, r *http.Request) {
 	case req.Preview && req.Token == "" && req.UndoToken == "":
 		out, err = svc.previewSpaceClose(r.Context(), lang, m.ID, req, now)
 	case !req.Preview && req.Token != "" && req.UndoToken == "":
-		out, err = svc.confirmSpaceClose(r.Context(), lang, m.ID, req.Token, now)
+		cctx := withArchiveSource(r.Context(), requestArchiveSource(r, proto.ArchiveSourceSpaceClose, proto.ArchiveActionSpaceClose))
+		out, err = svc.confirmSpaceClose(cctx, lang, m.ID, req.Token, now)
 	case !req.Preview && req.Token == "" && req.UndoToken != "":
-		out, err = svc.undoSpaceClose(r.Context(), lang, m.ID, req.UndoToken, now)
+		uctx := withArchiveSource(r.Context(), requestArchiveSource(r, proto.ArchiveSourceSpaceClose, proto.ArchiveActionSpaceCloseUndo))
+		out, err = svc.undoSpaceClose(uctx, lang, m.ID, req.UndoToken, now)
 	default:
 		err = spaceCloseRefusal(http.StatusBadRequest, "", "bad_request")
 	}
@@ -333,6 +335,9 @@ func compactSessionIDs(in []string) []string {
 }
 
 func (svc *Service) confirmSpaceClose(ctx context.Context, lang i18n.Lang, machine, token string, now time.Time) (spaceCloseDone, error) {
+	if archiveSourceFrom(ctx) == nil {
+		ctx = withArchiveSource(ctx, &proto.ArchiveSource{Kind: proto.ArchiveSourceSpaceClose, Action: proto.ArchiveActionSpaceClose})
+	}
 	plan, err := svc.spaceCloses.take(token, machine, now)
 	if err != nil {
 		return spaceCloseDone{}, err
@@ -458,6 +463,9 @@ func spaceCloseWorkspaceFailed(out *spaceCloseWorkspace, lang i18n.Lang, err err
 }
 
 func (svc *Service) undoSpaceClose(ctx context.Context, lang i18n.Lang, machine, token string, now time.Time) (spaceCloseUndone, error) {
+	if archiveSourceFrom(ctx) == nil {
+		ctx = withArchiveSource(ctx, &proto.ArchiveSource{Kind: proto.ArchiveSourceSpaceClose, Action: proto.ArchiveActionSpaceCloseUndo})
+	}
 	undo, err := svc.spaceCloses.takeUndo(token, machine, now)
 	if err != nil {
 		return spaceCloseUndone{}, err

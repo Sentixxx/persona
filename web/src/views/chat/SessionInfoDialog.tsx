@@ -3,11 +3,12 @@
 // chat-sessioninfo namespace, which the first screen's catalog leaves to the rest) (#8261).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorText, sessionPath } from "../../lib/api";
+import { formatArchiveSource } from "../../lib/archive-source";
 import { ago, externalLink, resumeCommand, shortPath } from "../../lib/format";
 import { openLink } from "../../lib/links";
 import { effortTitle, listedModeOption, listedModesOf, modeTitle } from "../../lib/session-actions";
 import { formatTokens } from "../../lib/tokens";
-import type { Session } from "../../lib/types";
+import type { ArchiveSource, Session } from "../../lib/types";
 import { Button, copyText, cx, Dialog, Loading } from "../../ui/atoms";
 import { t } from "../../i18n";
 import { AlwaysPermissions } from "./AlwaysPermissions";
@@ -32,6 +33,10 @@ export interface SessionInfo {
   usage_unknown?: boolean;
   started_at?: string;
   last_activity?: string;
+  archived?: boolean;
+  archive_changed_at?: string;
+  archive_source?: ArchiveSource;
+  read_only_reason?: string;
 }
 
 export type SessionInfoCopyKind = "session_id" | "resume_command";
@@ -173,13 +178,34 @@ function SessionInfoDialogView({
     if (onOpenExternal) onOpenExternal(url);
     else openLink(url);
   };
-  const groups: { title: string; rows: [string, string | undefined, boolean?][] }[] = info
-    ? [
-        { title: t("chat-sessioninfo.group_run"), rows: [[t("chat-sessioninfo.model"), info.model], [t("chat-sessioninfo.launcher"), info.launcher || session.launcher], [t("chat-sessiondialogs.permission_mode"), mode], [t("chat-sessioninfo.effort"), effortTitle(info.effort)], [t("chat-sessioninfo.version"), info.version, true]] },
-        { title: t("chat-sessioninfo.group_usage"), rows: [[t("chat-sessioninfo.context"), counted?.context_tokens ? tokens(counted.context_tokens) : ""], [t("chat-sessioninfo.output"), tokens(counted?.output_tokens)], [t("chat-sessioninfo.turns"), counted?.turns !== undefined ? String(counted.turns) : ""], [t("chat-sessioninfo.compaction"), counted?.compactions ? t("chat-sessioninfo.compactions", { count: counted.compactions }) : ""], [t("chat-sessioninfo.started"), info.started_at && ago(info.started_at)], [t("chat-sessioninfo.last_activity"), info.last_activity && ago(info.last_activity)]] },
-        { title: t("chat-sessioninfo.group_location"), rows: [[t("chat-sessioninfo.machine"), machineName], [t("chat-sessiondialogs.folder"), info.cwd ? shortPath(info.cwd) : undefined, true], [t("chat-sessioninfo.branch"), info.git_branch, true], [t("chat-sessioninfo.transcript"), info.transcript_path ? shortPath(info.transcript_path) : undefined, true]] },
-      ]
+  const isArchived = Boolean(session.archived || info?.archived);
+  const archiveSource = info?.archive_source ?? session.archive_source;
+  const archiveChangedAt = info?.archive_changed_at ?? session.archive_changed_at;
+  const archiveSourceText = formatArchiveSource(archiveSource);
+  const archiveReason = archiveSource?.reason || (isArchived ? info?.read_only_reason || session.read_only_reason : undefined);
+  const archiveGroups: { title: string; rows: [string, string | undefined, boolean?][] }[] = isArchived || archiveSource
+    ? [{
+        title: t("chat-sessioninfo.group_archive"),
+        rows: [
+          [t("chat-sessioninfo.archive_status"), isArchived ? t("chat-sessioninfo.archived_value") : undefined],
+          [t("chat-sessioninfo.archived_by"), archiveSourceText || (isArchived ? t("chat-sessioninfo.archive_source_unknown") : undefined)],
+          [t("chat-sessioninfo.archived_at"), archiveChangedAt && ago(archiveChangedAt)],
+          [t("chat-sessioninfo.archive_reason"), archiveReason],
+          [t("chat-sessioninfo.archive_todo"), archiveSource?.todo_id, true],
+          [t("chat-sessioninfo.archive_session"), archiveSource?.session_id, true],
+        ],
+      }]
     : [];
+  const groups: { title: string; rows: [string, string | undefined, boolean?][] }[] = [
+    ...archiveGroups,
+    ...(info
+      ? [
+          { title: t("chat-sessioninfo.group_run"), rows: [[t("chat-sessioninfo.model"), info.model], [t("chat-sessioninfo.launcher"), info.launcher || session.launcher], [t("chat-sessiondialogs.permission_mode"), mode], [t("chat-sessioninfo.effort"), effortTitle(info.effort)], [t("chat-sessioninfo.version"), info.version, true]] as [string, string | undefined, boolean?][] },
+          { title: t("chat-sessioninfo.group_usage"), rows: [[t("chat-sessioninfo.context"), counted?.context_tokens ? tokens(counted.context_tokens) : ""], [t("chat-sessioninfo.output"), tokens(counted?.output_tokens)], [t("chat-sessioninfo.turns"), counted?.turns !== undefined ? String(counted.turns) : ""], [t("chat-sessioninfo.compaction"), counted?.compactions ? t("chat-sessioninfo.compactions", { count: counted.compactions }) : ""], [t("chat-sessioninfo.started"), info.started_at && ago(info.started_at)], [t("chat-sessioninfo.last_activity"), info.last_activity && ago(info.last_activity)]] as [string, string | undefined, boolean?][] },
+          { title: t("chat-sessioninfo.group_location"), rows: [[t("chat-sessioninfo.machine"), machineName], [t("chat-sessiondialogs.folder"), info.cwd ? shortPath(info.cwd) : undefined, true], [t("chat-sessioninfo.branch"), info.git_branch, true], [t("chat-sessioninfo.transcript"), info.transcript_path ? shortPath(info.transcript_path) : undefined, true]] as [string, string | undefined, boolean?][] },
+        ]
+      : []),
+  ];
 
   return (
     <Dialog

@@ -19,12 +19,20 @@ type SearchDocument struct {
 	Assistant, HasErrors                                     bool
 }
 
+// ArchivedItem is an adapter-supplied archived session row outside the active index,
+// evaluated alongside indexed rows when Options.IncludeArchived is set on search.
+type ArchivedItem struct {
+	Item  Item
+	Owner string
+}
+
 // SearchContext is a search's view of the adapter. Document runs outside the index's lock, and several searches may
 // run their Documents at the same time: it must only read the item it is given.
 type SearchContext struct {
 	Document       func(Item) (SearchDocument, error)
 	MachineNames   map[string]string
 	Pinned, Errors map[string]bool // composite runtime identities
+	ArchivedItems  []ArchivedItem  // optional archived rows when Options.IncludeArchived is set
 	Now            time.Time
 }
 type SearchEvidence struct {
@@ -67,7 +75,7 @@ const searchDecodeRounds = 2
 type searchQuery struct {
 	terms, machines, projects, harnesses, models, states []string
 	text                                                 string
-	pinned, errors                                       bool
+	pinned, errors, archived                             bool
 	window                                               time.Duration
 }
 
@@ -134,6 +142,8 @@ func parseSearch(raw string) searchQuery {
 					q.pinned = true
 				case "error", "errors", "failed", "blocked":
 					q.errors = true
+				case "archived":
+					q.archived = true
 				default:
 					if value != "unknown" && searchState(value) {
 						q.states = append(q.states, value)
@@ -311,9 +321,35 @@ func (i *Index) decodeSearchDocuments(o Options) map[*record]decodedDocument {
 	return decoded
 }
 
+// decodeArchivedSearchDocuments authorizes and decodes archived search candidates outside the index lock.
+func decodeArchivedSearchDocuments(o Options) ([]*record, error) {
+	ctx := o.SearchContext
+	if !o.IncludeArchived || ctx == nil || ctx.Document == nil || len(ctx.ArchivedItems) == 0 {
+		return nil, nil
+	}
+	f, allowed := o.filters(), allowedMachines(o)
+	out := make([]*record, 0, len(ctx.ArchivedItems))
+	for _, ai := range ctx.ArchivedItems {
+		item := ai.Item
+		item.Archived = true
+		item.UpdatedAt = item.UpdatedAt.Round(0).UTC()
+		r := &record{item: item, search: normalizeQ(item.SearchText), owner: ai.Owner}
+		if (item.HiddenByDirectory && !f.IncludeHidden) || !f.matches(r) || (o.AllowedMachines != nil && !allowed[item.Machine]) {
+			continue
+		}
+		doc, err := ctx.Document(item)
+		if err != nil {
+			return nil, err
+		}
+		r.searchDocument = &searchRecord{doc: doc, lower: normalizedDocument(doc)}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 // searchResult ranks every hit of a search with o. decoded holds the documents decodeSearchDocuments decoded for it
-// outside the lock; any other a record lacks is decoded here, under the lock.
-func (i *Index) searchResult(o Options, decoded map[*record]decodedDocument) (*result, error) {
+// outside the lock; archived holds pre-decoded archived candidates when o.IncludeArchived is set.
+func (i *Index) searchResult(o Options, decoded map[*record]decodedDocument, archived []*record) (*result, error) {
 	ctx := o.SearchContext
 	if ctx == nil || ctx.Document == nil {
 		return nil, failure("invalid_query", "runtime search context is unavailable")
@@ -332,7 +368,9 @@ func (i *Index) searchResult(o Options, decoded map[*record]decodedDocument) (*r
 					return nil, d.err
 				}
 				record.searchDocument = d.record
-				i.undecoded--
+				if !record.item.Archived {
+					i.undecoded--
+				}
 				return d.record, nil
 			}
 			doc, err := ctx.Document(record.item)
@@ -340,11 +378,16 @@ func (i *Index) searchResult(o Options, decoded map[*record]decodedDocument) (*r
 				return nil, err
 			}
 			record.searchDocument = &searchRecord{doc: doc, lower: normalizedDocument(doc)}
-			i.undecoded--
+			if !record.item.Archived {
+				i.undecoded--
+			}
 		}
 		return record.searchDocument, nil
 	}
-	err := i.searchCandidates(o, f, allowedMachines(o), func(record, row *record, rowID, side string) error {
+	scoreCandidate := func(record, row *record, rowID, side string) error {
+		if q.archived && !row.item.Archived {
+			return nil
+		}
 		d, err := document(record)
 		if err != nil {
 			return err
@@ -375,6 +418,7 @@ func (i *Index) searchResult(o Options, decoded map[*record]decodedDocument) (*r
 		}
 		place := d.lower.Title + "\n" + d.lower.Place + "\n" + d.lower.Project + "\n" + strings.ToLower(record.item.Machine) + "\n" + name
 		score := 30
+		bodyMatch := false
 		if len(q.terms) > 0 {
 			switch {
 			case strings.HasPrefix(d.lower.Title, q.text):
@@ -395,14 +439,18 @@ func (i *Index) searchResult(o Options, decoded map[*record]decodedDocument) (*r
 					score = 60
 				} else {
 					score = 40
+					bodyMatch = true
 				}
 			}
 		}
+		if row.item.Archived && score > 1 {
+			score--
+		}
 		hit := rankedHit{SearchHit: SearchHit{Score: score, HitSessionID: side}}
-		if score == 40 {
+		if bodyMatch {
 			hit.snippet = &d.doc
 		}
-		if state != "offline" {
+		if state != "offline" && !row.item.Archived {
 			hit.Score += 5
 		}
 		if was, listed := r.searchHits[rowID]; listed {
@@ -417,9 +465,23 @@ func (i *Index) searchResult(o Options, decoded map[*record]decodedDocument) (*r
 		r.events = append(r.events, event{id: rowID, updated: row.item.UpdatedAt, value: row})
 		addCount(&r.counts, row.item, f, 1)
 		return nil
-	})
+	}
+	err := i.searchCandidates(o, f, allowedMachines(o), scoreCandidate)
 	if err != nil {
 		return nil, err
+	}
+	if o.IncludeArchived {
+		for _, ar := range archived {
+			if _, active := i.items[ar.item.ID]; active {
+				continue
+			}
+			if _, listed := r.searchHits[ar.item.ID]; listed {
+				continue
+			}
+			if err := scoreCandidate(ar, ar, ar.item.ID, ""); err != nil {
+				return nil, err
+			}
+		}
 	}
 	sort.Slice(r.events, func(a, b int) bool {
 		x, y := r.events[a], r.events[b]

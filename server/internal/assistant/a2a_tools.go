@@ -311,9 +311,10 @@ func (s *Service) a2aInbox(ctx context.Context, st a2aStore, cfg assistantwire.A
 func (s *Service) a2aDiscover(ctx context.Context, cfg assistantwire.A2AConfig, self a2aRef, machine string) any {
 	type peer struct {
 		a2aRef
-		Title  string `json:"title"`
-		Agent  string `json:"agent,omitempty"`
-		Status string `json:"status"`
+		Title     string `json:"title"`
+		Agent     string `json:"agent,omitempty"`
+		Status    string `json:"status"`
+		Assistant bool   `json:"assistant,omitempty"`
 	}
 	out := []peer{}
 	machines := cfg.Machines
@@ -329,7 +330,7 @@ func (s *Service) a2aDiscover(ctx context.Context, cfg assistantwire.A2AConfig, 
 		for _, sess := range s.a2aSessionsOn(ctx, mid) {
 			ref := a2aRef{mid, sess.SessionID}
 			if ref != self && a2aSendable(sess) && s.a2aAllowed(ctx, cfg, ref) {
-				out = append(out, peer{ref, sess.Title, sess.Agent, sess.Status})
+				out = append(out, peer{a2aRef: ref, Title: sess.Title, Agent: sess.Agent, Status: sess.Status, Assistant: sess.Assistant})
 			}
 		}
 	}
