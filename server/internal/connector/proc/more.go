@@ -28,9 +28,9 @@ func (c *Conn) SetOptions(raw json.RawMessage) error {
 	defer c.optionsEdit.Unlock()
 	ctx := c.life()
 	gen := c.optionsGeneration()
-	accepted, sent, err := c.sendOptions(ctx, raw)
+	accepted, linkGen, sent, err := c.sendOptions(ctx, raw)
 	if err == nil {
-		c.keepOptions(accepted, sent && ctx.Err() == nil, gen)
+		c.keepOptions(accepted, sent && ctx.Err() == nil, gen, linkGen)
 	}
 	return err
 }
@@ -53,13 +53,13 @@ func (c *Conn) StageOptions(raw json.RawMessage) (json.RawMessage, func(), func(
 		}
 		before = old.Options
 	}
-	accepted, sent, err := c.sendOptions(ctx, raw)
+	accepted, linkGen, sent, err := c.sendOptions(ctx, raw)
 	if err != nil {
 		c.optionsEdit.Unlock()
 		return nil, nil, nil, err
 	}
 	publish := func() {
-		c.keepOptions(accepted, sent && ctx.Err() == nil, gen)
+		c.keepOptions(accepted, sent && ctx.Err() == nil, gen, linkGen)
 		c.optionsEdit.Unlock()
 	}
 	discard := func() error {
@@ -67,31 +67,40 @@ func (c *Conn) StageOptions(raw json.RawMessage) (json.RawMessage, func(), func(
 		if !sent {
 			return nil
 		}
-		_, restored, err := c.sendOptions(ctx, before)
+		_, restoredLinkGen, restored, err := c.sendOptions(ctx, before)
 		// A failed restore leaves the old options pending for startup replay
 		// or the next refresh of this program.
-		c.keepOptions(before, restored && err == nil && ctx.Err() == nil, gen)
+		c.keepOptions(before, restored && err == nil && ctx.Err() == nil, gen, restoredLinkGen)
 		return err
 	}
 	return accepted, publish, discard, nil
 }
 
-func (c *Conn) sendOptions(ctx context.Context, raw json.RawMessage) (json.RawMessage, bool, error) {
+func (c *Conn) sendOptions(ctx context.Context, raw json.RawMessage) (json.RawMessage, uint64, bool, error) {
+	var linkGen uint64
+	if l := c.cfg.Link; l != nil {
+		linkGen = l.Proc.Generation()
+	}
 	err := c.call(ctx, serve.MOptionsSet, serve.OptionsParams{Options: raw}, nil)
 	if errors.Is(err, errNotRunning) || (err != nil && ctx.Err() != nil) {
-		return raw, false, nil
+		return raw, 0, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
-	// The program took raw: keep it until it says what it kept, so a failed read neither stores nor re-sends the
-	// settings it had before.
-	if kept := c.readOptions(func(method string, params, out any) error {
-		return c.call(ctx, method, params, out)
-	}); kept != nil {
-		raw = kept
+	if l := c.cfg.Link; l != nil && linkGen == 0 {
+		linkGen = l.Proc.Generation()
 	}
-	return raw, true, nil
+	// The program took raw: keep it until the same generation says what it kept, so a failed read or a concurrent
+	// restart neither stores nor re-sends the settings from another run.
+	if c.cfg.Link == nil || (linkGen != 0 && c.cfg.Link.Proc.Generation() == linkGen) {
+		if kept := c.readOptions(func(method string, params, out any) error {
+			return c.call(ctx, method, params, out)
+		}); kept != nil && (c.cfg.Link == nil || c.cfg.Link.Proc.Generation() == linkGen) {
+			raw = kept
+		}
+	}
+	return raw, linkGen, true, nil
 }
 
 func (c *Conn) optionsGeneration() uint64 {
@@ -100,9 +109,18 @@ func (c *Conn) optionsGeneration() uint64 {
 	return c.gen
 }
 
-func (c *Conn) keepOptions(raw json.RawMessage, sent bool, generation uint64) {
+func (c *Conn) keepOptions(raw json.RawMessage, sent bool, generation, linkGen uint64) {
 	c.mu.Lock()
-	c.options, c.sent = raw, sent && generation == c.gen
+	same := sent && generation == c.gen
+	if same && c.cfg.Link != nil {
+		same = linkGen != 0 && c.cfg.Link.Proc.Generation() == linkGen
+	}
+	c.options, c.sent = raw, same
+	if same {
+		c.sentLinkGen = linkGen
+	} else {
+		c.sentLinkGen = 0
+	}
 	c.mu.Unlock()
 }
 
@@ -112,11 +130,27 @@ func (c *Conn) keepOptions(raw json.RawMessage, sent bool, generation uint64) {
 func (c *Conn) syncOptions(ctx context.Context, call func(method string, params, out any) error) {
 	c.optionsEdit.Lock()
 	defer c.optionsEdit.Unlock()
+	var linkGen uint64
+	if l := c.cfg.Link; l != nil {
+		linkGen = l.Proc.Generation()
+	}
 	c.mu.Lock()
-	pending, sent, auth, gen := c.options, c.sent, c.auth, c.gen
+	pending, sent, sentLinkGen, auth, gen, peer := c.options, c.sent, c.sentLinkGen, c.auth, c.gen, c.peer
 	c.mu.Unlock()
+	if c.cfg.Link != nil && linkGen != 0 {
+		sent = sent && sentLinkGen == linkGen
+	}
 	if sent {
 		return
+	}
+	sameRunLocked := func() bool {
+		if c.gen != gen || ctx.Err() != nil {
+			return false
+		}
+		if l := c.cfg.Link; l != nil {
+			return linkGen == 0 || l.Proc.Generation() == linkGen
+		}
+		return c.peer == peer
 	}
 	if auth != nil {
 		if err := call(serve.MAuthSet, auth, nil); err != nil {
@@ -126,7 +160,9 @@ func (c *Conn) syncOptions(ctx context.Context, call func(method string, params,
 	}
 	if !c.Manifest().Has(connector.CapOptions) {
 		c.mu.Lock()
-		c.sent = true
+		if sameRunLocked() {
+			c.sent, c.sentLinkGen = true, linkGen
+		}
 		c.mu.Unlock()
 		return
 	}
@@ -140,8 +176,8 @@ func (c *Conn) syncOptions(ctx context.Context, call func(method string, params,
 		pending = saved
 	}
 	c.mu.Lock()
-	if gen == c.gen && ctx.Err() == nil {
-		c.options, c.sent = pending, true
+	if sameRunLocked() {
+		c.options, c.sent, c.sentLinkGen = pending, true, linkGen
 	}
 	c.mu.Unlock()
 }
@@ -203,6 +239,9 @@ func (c *Conn) SetAuth(ctx context.Context, a serve.AuthSource) (serve.AuthView,
 	var v serve.AuthView
 	err := c.call(ctx, serve.MAuthSet, a, &v)
 	if errors.Is(err, errNotRunning) {
+		c.mu.Lock()
+		c.sent, c.sentLinkGen = false, 0
+		c.mu.Unlock()
 		return serve.AuthView{Source: a.Source, Machine: a.Machine}, nil
 	}
 	return v, err

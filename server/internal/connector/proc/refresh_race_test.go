@@ -471,3 +471,227 @@ func TestLinkedFetchDoesNotOverwriteSetDownWithConstantGeneration(t *testing.T) 
 		t.Fatalf("stale linked fetch overwrote tools after setDown: %+v", tools)
 	}
 }
+
+func TestLinkedRestartReplaysAuthAndOptionsAcrossGenerations(t *testing.T) {
+	startLinkedHarness := func(t *testing.T) (*host.Proc, *Conn) {
+		t.Helper()
+		dir, err := os.MkdirTemp("", "hst")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		sock := filepath.Join(dir, "plugin.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var connSeq atomic.Int32
+		serveCtx, stopServe := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				inst := connSeq.Add(1)
+				wg.Add(1)
+				go func(nc net.Conn, id int32) {
+					defer wg.Done()
+					defer nc.Close()
+					var mu sync.Mutex
+					opts := json.RawMessage(`{"default":true}`)
+					var machine string
+					_ = pserve.Serve(serveCtx, nc, nc, pserve.Program{
+						ID:      "example-ext",
+						Version: "1.0.0",
+						Namespaces: map[string]pserve.Handler{
+							"connector": func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+								switch method {
+								case serve.MAuthSet:
+									var a serve.AuthSource
+									if err := json.Unmarshal(raw, &a); err != nil {
+										return nil, err
+									}
+									mu.Lock()
+									machine = a.Machine
+									mu.Unlock()
+									return serve.AuthView{Source: a.Source, Machine: a.Machine}, nil
+								case serve.MOptionsSet:
+									var in serve.OptionsParams
+									if err := json.Unmarshal(raw, &in); err != nil {
+										return nil, err
+									}
+									mu.Lock()
+									opts = append(json.RawMessage(nil), in.Options...)
+									mu.Unlock()
+									return struct{}{}, nil
+								case serve.MOptionsGet:
+									mu.Lock()
+									cur := append(json.RawMessage(nil), opts...)
+									mu.Unlock()
+									return serve.OptionsResult{Options: cur}, nil
+								case serve.MStatus:
+									mu.Lock()
+									acct := string(opts) + "|" + machine
+									mu.Unlock()
+									return connector.Status{
+										State:   connector.StateOK,
+										Account: acct,
+										Via:     string(rune('0' + id)),
+									}, nil
+								case serve.MTools:
+									return serve.ToolsResult{}, nil
+								}
+								return map[string]any{}, nil
+							},
+						},
+					})
+				}(conn, inst)
+			}
+		}()
+		t.Cleanup(func() {
+			stopServe()
+			_ = ln.Close()
+			wg.Wait()
+		})
+
+		p := host.Start(serveCtx, host.Spec{
+			ID:        "example-ext",
+			Name:      "Example",
+			RPC:       true,
+			RPCSocket: sock,
+			Startup:   true,
+			Init: func(context.Context) (extension.InitializeParams, error) {
+				return extension.InitializeParams{Protocol: extension.Protocol}, nil
+			},
+		})
+		t.Cleanup(func() { p.Stop() })
+
+		wctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := p.Wait(wctx); err != nil {
+			t.Fatalf("p.Wait: %v", err)
+		}
+
+		c := New(Config{
+			ID:   "example",
+			Name: "Example",
+			Manifest: connector.Manifest{
+				Capabilities: []connector.Capability{connector.CapStatus, connector.CapTools, connector.CapOptions},
+			},
+			Link: &Link{Proc: p, ID: "example"},
+		})
+		c.statusPollEvery = 5 * time.Millisecond
+		c.startingStatusPollEvery = 5 * time.Millisecond
+		return p, c
+	}
+
+	t.Run("restart while runLinked is inside refresh", func(t *testing.T) {
+		p, c := startLinkedHarness(t)
+		if err := c.SetOptions(json.RawMessage(`{"ci":"all"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.SetAuth(t.Context(), serve.AuthSource{Source: "machine", Machine: "m1"}); err != nil {
+			t.Fatal(err)
+		}
+
+		runCtx, stopRun := context.WithCancel(t.Context())
+		var runWG sync.WaitGroup
+		runWG.Add(1)
+		go func() {
+			defer runWG.Done()
+			c.Run(runCtx)
+		}()
+		t.Cleanup(func() {
+			stopRun()
+			runWG.Wait()
+		})
+
+		waitUntil(t, "generation 1 status", func() bool {
+			st := c.Status(t.Context())
+			c.mu.Lock()
+			idle := c.refreshing == nil
+			c.mu.Unlock()
+			return idle && st.Via == "1" && st.Account == `{"ci":"all"}|m1`
+		})
+
+		// Hold optionsEdit while runLinked queues onto c.again, then restart host.Proc so generation 2
+		// finishes initialize before runLinked observes !p.Ready().
+		c.optionsEdit.Lock()
+		_ = c.kick(t.Context())
+		waitUntil(t, "runLinked queued on refresh", func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.again != nil
+		})
+		p.Restart()
+		waitUntil(t, "generation 2 ready", func() bool {
+			return p.Generation() >= 2
+		})
+		c.optionsEdit.Unlock()
+
+		waitUntil(t, "generation 2 status", func() bool {
+			return c.Status(t.Context()).Via == "2"
+		})
+		if st := c.Status(t.Context()); st.Account != `{"ci":"all"}|m1` {
+			t.Fatalf("generation 2 missed startup replay: got %+v, want Account=%q", st, `{"ci":"all"}|m1`)
+		}
+	})
+
+	t.Run("StageOptions publish across linked Proc restart", func(t *testing.T) {
+		p, c := startLinkedHarness(t)
+		if err := c.SetOptions(json.RawMessage(`{"ci":"all"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.SetAuth(t.Context(), serve.AuthSource{Source: "machine", Machine: "m1"}); err != nil {
+			t.Fatal(err)
+		}
+
+		runCtx, stopRun := context.WithCancel(t.Context())
+		var runWG sync.WaitGroup
+		runWG.Add(1)
+		go func() {
+			defer runWG.Done()
+			c.Run(runCtx)
+		}()
+		t.Cleanup(func() {
+			stopRun()
+			runWG.Wait()
+		})
+
+		waitUntil(t, "generation 1 status", func() bool {
+			st := c.Status(t.Context())
+			c.mu.Lock()
+			idle := c.refreshing == nil
+			c.mu.Unlock()
+			return idle && st.Via == "1" && st.Account == `{"ci":"all"}|m1`
+		})
+
+		_, publish, _, err := c.StageOptions(json.RawMessage(`{"ci":"next"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.kick(t.Context())
+		waitUntil(t, "runLinked queued on refresh", func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.again != nil
+		})
+		p.Restart()
+		waitUntil(t, "generation 2 ready", func() bool {
+			return p.Generation() >= 2
+		})
+		publish()
+
+		waitUntil(t, "generation 2 status", func() bool {
+			return c.Status(t.Context()).Via == "2"
+		})
+		if st := c.Status(t.Context()); st.Account != `{"ci":"next"}|m1` {
+			t.Fatalf("generation 2 missed staged options/auth replay: got %+v, want Account=%q", st, `{"ci":"next"}|m1`)
+		}
+	})
+}
