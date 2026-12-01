@@ -78,6 +78,7 @@ func TestPlacesThatSealAreKnown(t *testing.T) {
 		"internal/assistant/keyrotate.go":                     1, // the rotation itself
 		"internal/assistant/execution_channels.go":            1, // execution.channels (and its ledger): headers
 		"internal/assistant/execution_channel_credentials.go": 2, // execution.channels (and its ledger): key and its reference
+		"internal/assistant/execution_extension_channels.go":  1, // execution.channels: an adopted extension channel's headers
 		"internal/extmgr/manager.go":                          3, // its box, sealKey
 		"internal/extmgr/extensions.go":                       1, // hubSealer: the registry's plugin_secrets
 		"internal/extmgr/bots.go":                             1, // bots.feishu
