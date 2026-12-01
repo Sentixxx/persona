@@ -1028,7 +1028,9 @@ class BinaryPlistTests(unittest.TestCase):
         self.assertEqual(cbp.plist_xml(plists["integer"]).count("<integer>8443</integer>"), 1)
         self.assertEqual(cbp.plist_xml(plists["float32"]).count("<real>0.10000000149011612</real>"), 1)
         self.assertEqual(cbp.plist_xml(plists["shared object"]).count("<string>twice</string>"), 2)
-        for name in ("cycle", "integer key", "NUL", "set", "not a plist"):
+        # macOS 26's plutil prints a string with NUL as it is (older ones printed nothing).
+        self.assertEqual(cbp.plist_xml(plists["NUL"]), cbp.PLIST_XML_HEAD + "<string>a\0b</string>\n</plist>\n")
+        for name in ("cycle", "integer key", "set", "not a plist"):
             with self.subTest(name=name):
                 self.assertEqual(cbp.plist_xml(plists[name]), "")
 
@@ -1044,6 +1046,10 @@ class BinaryPlistTests(unittest.TestCase):
                     path.write_bytes(data)
                     printed = subprocess.run(["plutil", "-convert", "xml1", "-o", "-", str(path)],
                                              capture_output=True, text=True).stdout
+                    if name == "NUL" and printed == "":
+                        # The view follows macOS 26's plutil, which prints a string with NUL; an older plutil prints
+                        # nothing for it, so only this sample has no reference on such a Mac.
+                        self.skipTest("this macOS's plutil prints nothing for a string with NUL (before macOS 26)")
                     self.assertEqual(cbp.plist_xml(data), printed)
 
     def test_values_only_the_xml_view_decodes_still_fail(self):

@@ -448,8 +448,8 @@ def plist_xml(data):
     """The text `plutil -convert xml1` prints for a binary plist, read in text mode (a CR line end reads as LF), built
     with plistlib so the scan is the same where plutil doesn't exist (Linux, #7571). CoreFoundation's layout: keys in
     UTF-16 order, reals as %.17g, a UID as a CF$UID dictionary, data in base64 lines of 76 columns less 8 per tab (at
-    most 8 tabs). Empty for bytes plistlib can't read and, as plutil prints nothing for them, a cycle, a non-string
-    key or a NUL in a string."""
+    most 8 tabs). A NUL in a string or key stays in the text, as macOS 26's plutil prints it. Empty for bytes plistlib
+    can't read and, as plutil prints nothing for them, a cycle or a non-string key."""
     lines = [PLIST_XML_HEAD]
     try:
         plist_xml_lines(plistlib.loads(data, fmt=plistlib.FMT_BINARY), 0, lines, set())
@@ -459,8 +459,6 @@ def plist_xml(data):
 
 
 def plist_xml_text(text):
-    if "\0" in text:
-        raise ValueError("a NUL in a string")
     return (text.replace("\r\n", "\n").replace("\r", "\n")
             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
