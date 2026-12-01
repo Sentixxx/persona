@@ -227,6 +227,97 @@ func TestEnumAndFieldsAndUnknown(t *testing.T) {
 	}
 }
 
+func TestTypedFieldsAndUndefinedRequired(t *testing.T) {
+	typed := json.RawMessage(`{
+		"mode": "form",
+		"message": "Configure parameters",
+		"requestedSchema": {
+			"type": "object",
+			"properties": {
+				"ratio": {"type": "number", "title": "Ratio"},
+				"count": {"type": "integer", "title": "Count"},
+				"note": {"type": "string", "title": "Note"},
+				"enabled": {"type": "boolean", "title": "Enabled"}
+			},
+			"required": ["count", "enabled"]
+		}
+	}`)
+	for range 5 {
+		ix := Card(typed)
+		if ix.Kind != proto.IxPermission || len(ix.Fields) != 4 {
+			t.Fatalf("card: %+v", ix)
+		}
+		gotKeys := []string{ix.Fields[0].Key, ix.Fields[1].Key, ix.Fields[2].Key, ix.Fields[3].Key}
+		if strings.Join(gotKeys, ",") != "count,enabled,note,ratio" {
+			t.Fatalf("field order = %v, want [count enabled note ratio]", gotKeys)
+		}
+	}
+
+	got := Answer(typed, proto.Resolution{
+		Allow:  allow(false).Allow,
+		Values: map[string]string{"count": "42", "ratio": "3.5", "enabled": "true", "note": "ok"},
+	})
+	if action(t, got) != "accept" {
+		t.Fatalf("expected accept, got %+v", got)
+	}
+	content, _ := got["content"].(map[string]any)
+	if v, ok := content["count"].(int64); !ok || v != 42 {
+		t.Fatalf("count = %#v (%T), want int64(42)", content["count"], content["count"])
+	}
+	if v, ok := content["ratio"].(float64); !ok || v != 3.5 {
+		t.Fatalf("ratio = %#v (%T), want float64(3.5)", content["ratio"], content["ratio"])
+	}
+	if v, ok := content["enabled"].(bool); !ok || !v {
+		t.Fatalf("enabled = %#v (%T), want true", content["enabled"], content["enabled"])
+	}
+	if v, ok := content["note"].(string); !ok || v != "ok" {
+		t.Fatalf("note = %#v (%T), want \"ok\"", content["note"], content["note"])
+	}
+
+	optionalOmitted := Answer(typed, proto.Resolution{
+		Allow:  allow(false).Allow,
+		Values: map[string]string{"count": "0", "enabled": "FALSE"},
+	})
+	content, _ = optionalOmitted["content"].(map[string]any)
+	if action(t, optionalOmitted) != "accept" || content["count"] != int64(0) || content["enabled"] != false {
+		t.Fatalf("optional omitted = %+v", optionalOmitted)
+	}
+	if _, exists := content["ratio"]; exists {
+		t.Fatalf("omitted optional ratio should not be present: %+v", content)
+	}
+
+	for _, bad := range []map[string]string{
+		{"count": "abc", "enabled": "true"},
+		{"count": "1.5", "enabled": "true"},
+		{"count": "1", "ratio": "NaN", "enabled": "true"},
+		{"count": "1", "ratio": "Inf", "enabled": "true"},
+		{"count": "1", "enabled": "maybe"},
+	} {
+		res := Answer(typed, proto.Resolution{Allow: allow(false).Allow, Values: bad})
+		if action(t, res) != "cancel" {
+			t.Fatalf("bad values %v accepted: %+v", bad, res)
+		}
+	}
+
+	for _, badSchema := range []json.RawMessage{
+		json.RawMessage(`{"mode":"form","message":"Need secret","requestedSchema":{"type":"object","properties":{},"required":["token"]}}`),
+		json.RawMessage(`{"mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["a","b"]}},"required":["choice","token"]}}`),
+		json.RawMessage(`{"mode":"form","message":"Fill fields","requestedSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title","token"]}}`),
+	} {
+		if Kind(badSchema) != KindOther {
+			t.Fatalf("schema %s classified as %q, want %q", badSchema, Kind(badSchema), KindOther)
+		}
+		res := Answer(badSchema, proto.Resolution{
+			Allow:   allow(false).Allow,
+			Answers: map[string]string{"Pick one": "a"},
+			Values:  map[string]string{"title": "hi"},
+		})
+		if action(t, res) != "cancel" {
+			t.Fatalf("schema with undefined required key accepted: %+v", res)
+		}
+	}
+}
+
 func TestStateAndStepsJS(t *testing.T) {
 	if !strings.Contains(StateJS("", ""), "cua.getState()") || strings.Contains(StateJS("", ""), "getApp") {
 		t.Fatal(StateJS("", ""))

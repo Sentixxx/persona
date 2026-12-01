@@ -5,6 +5,9 @@ package lcuconfirm
 
 import (
 	"encoding/json"
+	"math"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -31,18 +34,19 @@ const (
 )
 
 type parsed struct {
-	kind     string
-	message  string
-	appName  string
-	appID    string
-	scopes   []string // persist scopes the runtime offered, "session" and "always" only
-	risk     string
-	warning  string
-	origin   string
-	url      string
-	enumKey  string
-	enumVals []string
-	fields   []proto.Field
+	kind       string
+	message    string
+	appName    string
+	appID      string
+	scopes     []string // persist scopes the runtime offered, "session" and "always" only
+	risk       string
+	warning    string
+	origin     string
+	url        string
+	enumKey    string
+	enumVals   []string
+	fields     []proto.Field
+	fieldTypes map[string]string
 }
 
 // NativeApp is the app a native-app elicitation asks about, its name and bundle id as the runtime gave them; ok is
@@ -140,7 +144,11 @@ func Answer(params json.RawMessage, res proto.Resolution) map[string]any {
 					return cancel()
 				}
 				if v != "" {
-					content[f.Key] = v
+					typed, ok := parseFieldValue(p.fieldTypes[f.Key], v)
+					if !ok {
+						return cancel()
+					}
+					content[f.Key] = typed
 				}
 			}
 			return accept(content)
@@ -401,13 +409,16 @@ func schemaCard(mode, message string, schema json.RawMessage) parsed {
 	if len(schema) == 0 || json.Unmarshal(schema, &sch) != nil || sch.Type != "object" {
 		return p
 	}
+	required := make(map[string]bool, len(sch.Required))
+	for _, k := range sch.Required {
+		if _, ok := sch.Properties[k]; !ok {
+			return p
+		}
+		required[k] = true
+	}
 	if len(sch.Properties) == 0 {
 		p.kind = KindForm
 		return p
-	}
-	required := map[string]bool{}
-	for _, k := range sch.Required {
-		required[k] = true
 	}
 	if len(sch.Properties) == 1 {
 		for key, raw := range sch.Properties {
@@ -421,8 +432,15 @@ func schemaCard(mode, message string, schema json.RawMessage) parsed {
 			}
 		}
 	}
-	fields := make([]proto.Field, 0, len(sch.Properties))
-	for key, raw := range sch.Properties {
+	keys := make([]string, 0, len(sch.Properties))
+	for key := range sch.Properties {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	fields := make([]proto.Field, 0, len(keys))
+	fieldTypes := make(map[string]string, len(keys))
+	for _, key := range keys {
+		raw := sch.Properties[key]
 		var prop struct {
 			Type        string `json:"type"`
 			Title       string `json:"title"`
@@ -444,7 +462,35 @@ func schemaCard(mode, message string, schema json.RawMessage) parsed {
 			label = key
 		}
 		fields = append(fields, proto.Field{Key: key, Label: label, Optional: !required[key], Secret: strings.Contains(strings.ToLower(key), "password")})
+		fieldTypes[key] = prop.Type
 	}
-	p.kind, p.fields = KindFields, fields
+	p.kind, p.fields, p.fieldTypes = KindFields, fields, fieldTypes
 	return p
+}
+
+func parseFieldValue(typ, v string) (any, bool) {
+	switch typ {
+	case "string":
+		return v, true
+	case "integer":
+		n, err := strconv.ParseInt(v, 10, 64)
+		return n, err == nil
+	case "number":
+		n, err := strconv.ParseFloat(v, 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, false
+		}
+		return n, true
+	case "boolean":
+		switch {
+		case strings.EqualFold(v, "true"):
+			return true, true
+		case strings.EqualFold(v, "false"):
+			return false, true
+		default:
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
 }
