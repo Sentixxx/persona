@@ -7,6 +7,7 @@
   "title": "待办",
   "new_todo": "新建待办",
   "load_failed": "无法加载待办",
+  "detail_load_failed": "无法加载这条待办",
   "search_placeholder": "搜索待办",
   "done_section": "已完成 · {count}",
   "pick_hint": "在左侧选择一项待办以查看详情",

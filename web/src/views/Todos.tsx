@@ -1,10 +1,10 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { pref, setPref } from "../features/todos/preferences";
 import { t } from "../i18n";
-import { credentialOwner, subscribeCredentialOwner } from "../lib/api";
+import { api, ApiError, credentialOwner, errorText, subscribeCredentialOwner } from "../lib/api";
 import { scoped, useScope } from "../lib/current-assistant";
 import { lazyPage } from "../lib/lazy-page";
-import { sameManager, useShownManager } from "../lib/manager-choice";
+import { pinManager, sameManager, stampedHeaders, useShownManager } from "../lib/manager-choice";
 import { navigate, type Route } from "../lib/router";
 import { refreshAssistant, refreshTodos, useStore } from "../lib/store";
 import { dayKey, isCalendarMode, parseDayKey, startOfDay, type CalendarMode } from "../lib/todo-calendar";
@@ -19,6 +19,7 @@ import { Empty } from "./assistant/parts";
 import { PageBoundary } from "./PageBoundary";
 import { TodoCalendar } from "./TodoCalendar";
 
+import { useExternalRead } from "../features/external-sources/useExternalRead";
 import { TodoDetail } from "../features/todos/detail/TodoDetail";
 import { TodoDialogs } from "../features/todos/dialogs/TodoDialogs";
 import { useTodoDialogs } from "../features/todos/dialogs/useTodoDialogs";
@@ -94,10 +95,27 @@ function TodosWorkspace({
     const linked = selectedId && !ownTodos.some((x) => x.id === selectedId) ? everyTodo.filter((x) => x.id === selectedId) : [];
     return linked.length ? [...ownTodos, ...linked] : ownTodos;
   }, [everyTodo, ownTodos, selectedId, selectedManager]);
+  const listedTodo = selectedId ? todos.find((td) =>
+    td.id === selectedId && (!selectedManager || sameManager(td.manager, selectedManager))) : undefined;
+  const missingId = listedTodo ? undefined : selectedId;
+  const readLinkedTodo = useMemo(() => {
+    if (!missingId) return null;
+    return async (signal: AbortSignal) => {
+      const { todo } = await api<{ todo?: Todo }>(`/todos/${encodeURIComponent(missingId)}`, {
+        signal, headers: stampedHeaders(selectedManager), isAuthContextCurrent: () => owner === credentialOwner(),
+      });
+      return todo?.id === missingId ? (selectedManager ? { ...todo, manager: selectedManager } : todo) : null;
+    };
+  }, [missingId, selectedManager, owner]);
+  const { data: coldTodo, error: detailError, loading: loadingDetail, retry: retryDetail } = useExternalRead(readLinkedTodo);
+  const linkedTodo = listedTodo ?? coldTodo ?? undefined;
+  // Detail subresources also belong to the assistant named in the link.
+  useLayoutEffect(() => {
+    if (selectedId) return pinManager(`/todos/${encodeURIComponent(selectedId)}`, selectedManager);
+  }, [selectedId, selectedManager]);
   const todosLoaded = useStore((s) => s.todosLoaded);
   const todosError = useStore((s) => s.todosError);
   const assistantError = useStore((s) => s.assistantError);
-  const todosSupported = useStore((s) => s.todosSupported);
   // the current assistant offline (several assistants): the hub's merged list leaves it out, so none here means it
   // couldn't answer; the page says so instead of the empty one
   const offline = useShownOffline();
@@ -145,16 +163,14 @@ function TodosWorkspace({
     if (selectedId) setActiveId(selectedId);
     else if (boardOn) setActiveId(undefined);
   }, [selectedId, boardOn]);
-  // A link to a to-do the list doesn't have (deleted, or an old link): said once, and the address loses it, so another
-  // to-do is not shown under it (web usability audit item 42). Not while the list can't tell: the current assistant
-  // offline (the merged list leaves its to-dos out) or a hub without to-dos (an empty list); the link is kept for later.
-  const linkGone = layout !== null && todosLoaded && !todosError && todosSupported && !offline && Boolean(selectedId) && !todos.some((td) => td.id === selectedId);
+  // The list is bounded. Only the owning assistant's explicit 404 can say the to-do is gone.
+  const linkGone = detailError instanceof ApiError && detailError.status === 404 && detailError.code === "todo_not_found";
   useEffect(() => {
     if (!linkGone) return;
+    setActiveId(undefined);
     toast(t("not-found.todo_gone"));
     navigate(boardOn ? boardRoute() : calendarOn ? calendarRoute(calendarMode, anchor) : listRoute(), true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per link that is gone
-  }, [linkGone]);
+  }, [linkGone, boardOn, calendarOn, calendarMode, anchor, listRoute]);
 
   const projection = useTodoProjection({ todos, serverBoard, boardOn, todosV2, assistant, lookup, owner, repositoryManager });
   // a set another page sent the list to (Overview's "N more overdue"): just them, until Show all or the page is left
@@ -168,21 +184,16 @@ function TodosWorkspace({
   const split = !useMedia(ONE_PANE);
   // Active selected todo
   const activeTodo = useMemo(() => {
-    // taking turns, the open to-do is the address's: one left by Back stays closed, and a link opens its own at once
-    const id = split ? activeId : selectedId;
-    if (id) {
-      const found = todos.find((t) => t.id === id);
-      if (found) return found;
-    }
+    if (selectedId) return linkedTodo;
     // taking turns, nothing is open until a row is: no first row stands in, marked current with its detail loading unseen
-    if (requestMode || boardOn || !split) return undefined;
-    return defaultTodo();
-  }, [activeId, selectedId, todos, requestMode, boardOn, split, defaultTodo]);
+    if (!split) return undefined;
+    return todos.find((t) => t.id === activeId) ?? (requestMode || boardOn ? undefined : defaultTodo());
+  }, [activeId, selectedId, linkedTodo, todos, requestMode, boardOn, split, defaultTodo]);
+  const detailOpen = Boolean(selectedId || activeTodo);
 
   // The to-do open beside the calendar: the address's, while it is there.
-  const selectedTodo = calendarOn && selectedId ? todos.find((td) => td.id === selectedId) : undefined;
   const { calendarPaneRef, calendarDetailRef, openFromCalendar, backToCalendar } = useTodoCalendarNavigation({
-    calendarOn, selectedId, selectedManager, selectedTodo, calendarMode, anchor, todosV2,
+    calendarOn, selectedId, selectedManager, selectedTodo: linkedTodo, calendarMode, anchor, todosV2,
   });
 
   // Active agents of current selected todo
@@ -196,7 +207,7 @@ function TodosWorkspace({
 
   // Narrow (< md): the list and a todo's detail take turns, as on a phone (iOS pushes TodoDetailView). The URL's ?id=
   // says a todo was opened; back goes to the list.
-  const detailOnNarrow = Boolean(selectedId && todos.some((t) => t.id === selectedId));
+  const detailOnNarrow = Boolean(selectedId);
   // The id a row click in this page pushed (/todos → /todos?id=…). Back from that detail pops the entry, as iOS pops
   // its NavigationStack, so the browser's Back does not return to the detail just left; a deep link replaces instead.
   const pushedId = useRef<string | undefined>(undefined);
@@ -316,7 +327,7 @@ function TodosWorkspace({
   };
 
   const dialogs = useTodoDialogs({
-    todos, owner, activeTodo, todosV2, boardOn, calendarOn, requestMode,
+    todos: coldTodo ? [coldTodo, ...todos] : todos, owner, activeTodo, todosV2, boardOn, calendarOn, requestMode,
     pendingDecisions: serverBoard?.pending_decisions,
     todosById: projection.todosById,
     resolveDirection: projection.resolveDirection,
@@ -388,7 +399,17 @@ function TodosWorkspace({
     );
   }
 
-  if (layout === null) {
+  const detailFeedback = loadingDetail
+    ? <div className="flex justify-center py-16"><Loading /></div>
+    : !linkGone && (detailError || coldTodo === null)
+      ? <div role="alert">
+          <Empty icon="todo" title={t("todos.detail_load_failed")} action={
+            <Button tone="secondary" icon="retry" className="min-h-11 min-w-11" onClick={retryDetail}>{t("todos.retry")}</Button>
+          }>{detailError ? errorText(detailError) : undefined}</Empty>
+        </div>
+      : null;
+
+  if (layout === null && !readLinkedTodo) {
     const error = todosError ?? assistantError;
     if (!error) return <div className="flex justify-center py-16" data-testid="todos-loading"><Loading /></div>;
     return <Empty icon="todo" title={t("todos.load_failed")} action={
@@ -415,13 +436,13 @@ function TodosWorkspace({
         showView={showView}
         openNew={openNew}
       />
-      {calendarOn && offline && todosLoaded && todos.length === 0 ? (
+      {calendarOn && !selectedId && offline && todosLoaded && todos.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-start justify-center bg-page">
           <OfflineState offline={offline} className="py-14" />
         </div>
       ) : calendarOn ? (
         <div className="@container relative flex min-h-0 flex-1">
-          <div ref={calendarPaneRef} className={cx("flex min-h-0 min-w-0 flex-1 flex-col bg-page", selectedTodo && "@max-[60rem]:hidden")}>
+          <div ref={calendarPaneRef} className={cx("flex min-h-0 min-w-0 flex-1 flex-col bg-page", selectedId && "@max-[60rem]:hidden")}>
             <TodoCalendar
               todos={list.calendarTodos}
               lookup={lookup}
@@ -450,7 +471,7 @@ function TodosWorkspace({
               onToggleDone={toggleDone}
             />
           </div>
-          {selectedTodo && (
+          {selectedId && (
             <div ref={calendarDetailRef} data-testid="todo-calendar-detail" className="flex min-h-0 w-full flex-col overflow-y-auto border-line @min-[60rem]:w-[440px] @min-[60rem]:shrink-0 @min-[60rem]:border-l">
               <div className="flex shrink-0 items-center justify-between px-2 pt-2">
                 <Button tone="quiet" icon="chevronLeft" testId="todo-calendar-back" onClick={backToCalendar} className="@min-[60rem]:hidden">
@@ -458,7 +479,7 @@ function TodosWorkspace({
                 </Button>
                 <IconButton icon="x" label={t("todos.calendar_close")} onClick={() => navigate(calendarRoute(calendarMode, anchor, undefined, todosV2 ? selectedManager : undefined))} className="ml-auto hidden @min-[60rem]:inline-flex" />
               </div>
-              {renderDetail(selectedTodo, openFromCalendar)}
+              {linkedTodo ? renderDetail(linkedTodo, openFromCalendar) : detailFeedback}
             </div>
           )}
         </div>
@@ -474,9 +495,9 @@ function TodosWorkspace({
             className={cx(
               "flex w-full flex-col border-line",
               boardOn
-                ? cx("min-w-0 flex-1", activeTodo && "@max-[60rem]:hidden @min-[60rem]:border-r")
+                ? cx("min-w-0 flex-1", detailOpen && "@max-[60rem]:hidden @min-[60rem]:border-r")
                 : requestMode
-                  ? cx("min-w-0 md:flex-1", activeTodo && "md:border-r")
+                  ? cx("min-w-0 md:flex-1", detailOpen && "md:border-r")
                   : todosV2
                     ? "shrink-0 md:w-[clamp(280px,34%,368px)] md:border-r"
                     : "shrink-0 md:w-[380px] lg:w-[400px] md:border-r",
@@ -536,15 +557,15 @@ function TodosWorkspace({
             className={cx(
               "min-h-0 flex-1 flex-col overflow-y-auto",
               boardOn
-                ? activeTodo
+                ? detailOpen
                   ? "flex w-full @min-[60rem]:w-[440px] @min-[60rem]:flex-none @min-[72rem]:w-[520px]"
                   : "hidden"
                 : requestMode
-                  ? cx(activeTodo ? "md:flex" : "md:hidden", "md:w-[440px] md:flex-none lg:w-[520px]", detailOnNarrow ? "flex" : "hidden")
+                  ? cx(detailOpen ? "md:flex" : "md:hidden", "md:w-[440px] md:flex-none lg:w-[520px]", detailOnNarrow ? "flex" : "hidden")
                   : cx("md:flex", detailOnNarrow ? "flex" : "hidden"),
             )}
           >
-            {boardOn && activeTodo && (
+            {boardOn && detailOpen && (
               <div className="flex shrink-0 items-center justify-between px-2 pt-2">
                 <div className="@min-[60rem]:hidden" data-testid="todos-back">
                   <Button tone="quiet" icon="chevronLeft" onClick={backToList}>
@@ -567,9 +588,9 @@ function TodosWorkspace({
               </div>
             )}
             {/* taking turns, the detail is there only while shown: a to-do opened before and left keeps no hidden page */}
-            {activeTodo && (split || detailOnNarrow) ? (
+            {activeTodo ? (
               renderDetail(activeTodo, openFromList)
-            ) : (
+            ) : selectedId ? detailFeedback : (
               <div className="flex flex-1 items-center justify-center text-[13px] text-ink-3">
                 {t("todos.pick_hint")}
               </div>
