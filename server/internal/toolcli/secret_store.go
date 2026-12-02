@@ -145,7 +145,8 @@ func secretStore(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return fail.fail(code, firstText(res), retry)
 	}
 	var key wire.SecretStoreResult
-	if json.Unmarshal([]byte(firstText(res)), &key) != nil || key.KeyID == "" || key.Key == "" || key.Target.Validate() != nil {
+	if json.Unmarshal([]byte(firstText(res)), &key) != nil || key.KeyID == "" || key.Key == "" ||
+		key.Target.Operation != target.Operation || key.Target.Validate() != nil {
 		return fail.fail(exitFailed, "invalid secret storage preparation", 0)
 	}
 	// Only the metadata may have been canonicalized; fields must be exactly those whose files were named.
