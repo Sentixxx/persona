@@ -103,6 +103,8 @@ DOMAINS = [
     "guard_switches_mock",  # the 2026-12-01 freeze batch: MOCK_SIDE_CHAT, MOCK_LOOSE, MOCK_INBOX_RETRY, MOCK_HOST_LAUNCHERS_SECONDS, MOCK_SPACE_DIRTY (#19405)
     "everyday_screens_mock",  # the #19554 everyday-screen states: MOCK_TODO_FOLLOW rows and MOCK_INBOX_OFFERS=old (#19554)
     "mesh_pair_mock",  # mesh center health and member-to-center forwarding for #19592: MOCK_MESH_CENTER, MOCK_MESH_FORWARD
+    "feishu_chat_mock",  # Feishu chat page, topic group, and Moments fixtures (MOCK_LARK, MOCK_LARK_TOPIC, MOCK_LARK_RICH)
+    "add_computer_mock",  # Adding a computer from a signed-in device (#287), MOCK_ADD_COMPUTER
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

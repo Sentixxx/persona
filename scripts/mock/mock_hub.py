@@ -502,6 +502,8 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:  # python3 -I lea
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import machine_alerts  # noqa: E402
 import text_lookup_mock  # noqa: E402  the dictionary a tapped word asks (#10977)
+import add_computer_mock  # noqa: E402
+import feishu_chat_mock  # noqa: E402
 MACHINE_ALERT_METRICS = machine_alerts.install_machines(MACHINES, SYSTEMS) if machine_alerts.ON else {}
 # The hub's own build (hello server_version, /api/v1/health version): a dated build in that mode, so the alert sheet
 # can say how far apart a node's build is.
@@ -12572,7 +12574,7 @@ def queue_messages(text=None, clear=False, photos=0):
     if clear: s["queued"] = []
     elif text or photos:
         rgb = [(52, 120, 246), (255, 149, 0), (52, 199, 89), (175, 82, 222)]
-        images = [{"mime": "image/png", "data": base64.b64encode(_fs_png(240, 180, rgb[i % 4], (30, 30, 40))).decode()}
+        images = [{"mime": "image/png", "data": base64.b64encode(feishu_chat_mock.png(240, 180, rgb[i % 4], (30, 30, 40))).decode()}
                   for i in range(photos)]
         s["queued"] = (s.get("queued") or []) + [claude_queued(s["machine_id"], text, images)]
     else: s["queued"] = (s.get("queued") or []) + ["测试跑完之后把截图也更新一下", "顺便检查一下深色模式下小组件的对比度\n不够的话调一下文字颜色"]
@@ -14520,7 +14522,7 @@ LARK_LOGGED_OUT = "lark: 飞书网关未登录飞书 (AUTH_SESSION_EXPIRED)"
 _LARK_EMOJI_SET = (("THUMBSUP", "赞"), ("OK", "OK"), ("JIAYI", "+1"), ("HEART", "爱心"), ("SMILE", "微笑"), ("LAUGH", "大笑"),
                    ("SURPRISED", "惊讶"), ("CRY", "流泪"), ("DONE", "完成"))
 # Keyed in lower case like the hub's catalogue (lark.Client.Emojis): the app looks keys up lower-cased. Each picture is a
-# flat made-up colour (fs_media), so the long-press bar's emoji tell apart.
+# flat made-up colour (feishu_chat_mock.media_bytes), so the long-press bar's emoji tell apart.
 LARK_EMOJIS = {k.lower(): {"label": label, "url": "/api/v1/lark/media/emoji-" + k} for k, label in _LARK_EMOJI_SET}
 LARK_MEDIA = {"trail-photo": (480, 320), **{"emoji-" + k: (32, 32) for k, _ in _LARK_EMOJI_SET}}
 # GET /api/v1/lark/reactions/quick: what the hub answers when the Lark gateway has no recent ones (lark.Client.QuickReactions).
@@ -14679,290 +14681,12 @@ def lark_window(msgs, q, default_limit=40):
     page = msgs[start:end]
     return {"messages": page, "has_older": start > 0, "has_newer": end < len(msgs),
             "older_cursor": page[0]["position"] if page else "", "newer_cursor": page[-1]["position"] if page else ""}
-# ---------- area: feishu chat page (Android's Feishu chat and Moments pages; made-up data only) ----------
-# MOCK_LARK=1: the chats behind the inbox's Feishu items (f1 / f2 / f3) have messages covering every kind of part the
-# chat page draws (rich post, mentions, links, emoji, pictures, a file, voice, video, a sticker, cards with columns and
-# buttons, a table and a chart, merge-forward, a Moments share, reactions, replies, a thread, system lines), with paging
-# (before / after / around), people's cards, the emoji catalogue and the media (made-up PNGs, Range answered). Off by
-# default: the iOS screenshots and TranslationTests read the plainer f2 above. What the app sends is kept: GET
-# /mock/lark (sent / reads / reactions / card actions); POST /mock/lark/incoming?feed=f1 adds a message from someone
-# else and pushes {"type":"lark"} to every socket.
-import zlib as _fs_zlib
-MOCK_LARK = bool(os.environ.get("MOCK_LARK"))
-FS_LOG = {"sent": [], "reads": [], "reactions": [], "actions": []}
-FS_EMOJI_KEYS = ["THUMBSUP", "OK", "DONE", "HEART", "SMILE", "LAUGH", "SURPRISED", "CLAP", "FIRE", "PARTY", "THINKING", "MUSCLE", "SOB", "WAVE"]
-FS_EMOJI_LABELS = ["赞", "OK", "完成", "爱心", "微笑", "大笑", "惊讶", "鼓掌", "火", "庆祝", "思考", "加油", "流泪", "再见"]
-
-
-def _fs_png(w, h, rgb, rgb2=None):
-    """A tiny PNG: a flat colour, or a vertical gradient to rgb2."""
-    raw = bytearray()
-    for y in range(h):
-        raw.append(0)
-        t = y / max(h - 1, 1)
-        c = rgb if rgb2 is None else tuple(int(a + (b - a) * t) for a, b in zip(rgb, rgb2))
-        raw.extend(bytes(c) * w)
-
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", _fs_zlib.crc32(tag + data) & 0xffffffff)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", _fs_zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
-
-
-def fs_media(key):
-    """Bytes for /api/v1/lark/media/<key>: emoji, avatars, pictures (made-up colours)."""
-    h = int(hashlib.md5(key.encode()).hexdigest()[:6], 16)
-    rgb = ((h >> 16) & 0xff, (h >> 8) & 0xff, h & 0xff)
-    if key.startswith("emoji-"): return _fs_png(48, 48, rgb)
-    if key.startswith("avatar-"): return _fs_png(96, 96, rgb)
-    if key.startswith("wide-"): return _fs_png(320, 180, rgb, (40, 40, 60))
-    if key.startswith("tall-"): return _fs_png(180, 320, rgb, (250, 250, 250))
-    if key.startswith("sticker-"): return _fs_png(160, 120, rgb)
-    return _fs_png(240, 240, rgb, (255, 255, 255))
-
-
-FS_USERS = {"韩梅梅": "u_hmm", "李雷": "u_ll", "Tom": "u_tom", "我": "u_me", "构建机器人": "u_bot"}
-
-
-def _fsm(feed, pos, sender, text, minutes, parts=None, mine=False, kind="TEXT", **kw):
-    sid = FS_USERS.get(sender, "u_x")
-    m = {"id": "lm_%s_%d" % (feed, pos), "position": str(pos), "sender_id": sid, "sender_name": sender,
-         "sender_avatar": "/api/v1/lark/media/avatar-" + sid, "sender_type": "bot" if sid == "u_bot" else "user",
-         "is_mine": mine, "type": kind, "text": text, "created_at": ago(minutes=minutes), "recalled": False,
-         "reply_count": 0, "parts": parts if parts is not None else [{"kind": "text", "text": text}]}
-    m.update(kw)
-    return m
-
-
-def _fst(text, **meta):
-    return {"kind": "text", "text": text, **({"metadata": meta} if meta else {})}
-
-
-def _fsblk(*chain):
-    return [{"id": i, "type": t, **({"listType": 0, "start": 1} if t.endswith("-list") else {})} for i, t in chain]
-
-
-def _fsmd(text, **style):
-    return {"tag": "markdown", "children": [{"tag": "plain_text", "text": text, **({"style": style} if style else {})}]}
-
-
-def _fscol(label, value, color=None):
-    return {"tag": "column", "style": {"weight": 1, "backgroundStyle": "grey"}, "children": [
-        _fsmd(label, textColor="grey-600"),
-        _fsmd(value, textAttributes=["bold"], textSize="large", **({"textColor": color} if color else {}))]}
-
-
-FS_CARD = {"kind": "card", "text": "发布检查", "metadata": {
-    "theme": "green",
-    "header": {"tag": "card_header", "children": [
-        {"tag": "standard_icon", "token": "succeed_filled"},
-        {"tag": "plain_text", "text": "v2.3 发布检查通过"},
-        {"tag": "text_tag", "text": "已通过", "style": {"color": "green"}},
-        {"tag": "plain_text", "text": "构建 #1842 · 用时 6 分 12 秒"}]},
-    "body": {"tag": "body", "children": [
-        {"tag": "markdown", "children": [{"tag": "plain_text", "text": "所有检查都过了，<font color='green'>可以发布</font>。详情见 "},
-                                         {"tag": "link", "url": "https://example.com/builds/1842", "text": "构建记录"}]},
-        {"tag": "column_set", "style": {"flexMode": "none", "horizontalSpacingValue": 8}, "children": [
-            _fscol("单元测试", "1,204 / 1,204"), _fscol("覆盖率", "82.4%", "green"), _fscol("包大小", "+0.3 MB", "orange")]},
-        {"tag": "hr"},
-        {"tag": "collapsible_panel", "expanded": False, "header": _fsmd("变更（3）"), "children": [{"tag": "list", "items": [
-            {"type": "ul", "level": 0, "children": [{"tag": "plain_text", "text": "天气卡片支持深色模式"}]},
-            {"type": "ul", "level": 0, "children": [{"tag": "plain_text", "text": "修复定位权限弹窗重复出现"}]},
-            {"type": "ul", "level": 1, "children": [{"tag": "code_span", "text": "LocationManager"}, {"tag": "plain_text", "text": " 只请求一次"}]}]}]},
-        {"tag": "action", "children": [
-            {"tag": "button", "style": {"type": "primary"}, "actionId": "approve", "actionMethod": 2, "children": [{"tag": "plain_text", "text": "批准发布"}]},
-            {"tag": "button", "style": {"type": "default"}, "url": "https://example.com/builds/1842", "children": [{"tag": "plain_text", "text": "查看详情"}]},
-            {"tag": "button", "style": {"type": "text"}, "actionId": "refresh", "actionMethod": 2, "tooltip": "刷新", "children": [{"tag": "standard_icon", "token": "refresh_outlined"}]},
-            {"tag": "overflow", "options": [{"text": "重新构建", "actionId": "rebuild", "actionMethod": 2}, {"text": "打开流水线", "url": "https://example.com/pipeline"}]}]},
-        {"tag": "note", "children": [{"tag": "standard_icon", "token": "time_outlined"}, {"tag": "plain_text", "text": "由构建机器人发送"}]}]}}}
-
-FS_TABLE_CARD = {"kind": "card", "text": "本周值班", "metadata": {
-    "theme": "blue", "title": "本周值班",
-    "body": {"tag": "body", "children": [
-        {"tag": "table", "children": [
-            {"tag": "markdown_table_row", "children": [{"tag": "markdown_table_header", "text": "日期"}, {"tag": "markdown_table_header", "text": "值班"}, {"tag": "markdown_table_header", "text": "备份"}]},
-            {"tag": "markdown_table_row", "children": [{"tag": "markdown_table_cell", "text": "周一"}, {"tag": "markdown_table_cell", "text": "李雷"}, {"tag": "markdown_table_cell", "text": "Tom"}]},
-            {"tag": "markdown_table_row", "children": [{"tag": "markdown_table_cell", "text": "周二"}, {"tag": "markdown_table_cell", "text": "韩梅梅"}, {"tag": "markdown_table_cell", "text": "李雷"}]}]},
-        {"tag": "chart", "chart": {"type": "bar", "title": {"text": "告警数"}, "xField": "d", "yField": "n",
-                                   "data": {"values": [{"d": "周一", "n": 4}, {"d": "周二", "n": 7}, {"d": "周三", "n": 2}, {"d": "周四", "n": 5}]}}}]}}}
-
-FS_FORWARD = {"kind": "card", "text": "聊天记录", "metadata": {
-    "variant": "merge-forward", "title": "李雷和韩梅梅的聊天记录", "messageCount": 3,
-    "previews": [{"senderName": "李雷", "text": "图标的圆角再小一点"}, {"senderName": "韩梅梅", "text": "**好的**，下午给你新版"}],
-    "messages": [
-        {"id": "fw1", "senderName": "李雷", "senderAvatarUrl": "/api/media/avatar-u_ll", "createdAt": ago(days=1),
-         "parts": [{"kind": "text", "text": "图标的圆角再小一点"}]},
-        {"id": "fw2", "senderName": "韩梅梅", "senderAvatarUrl": "/api/media/avatar-u_hmm", "createdAt": ago(days=1),
-         "parts": [{"kind": "text", "text": "好的，下午给你新版"}, {"kind": "emotion", "refId": "OK", "text": "[OK]"}]},
-        {"id": "fw3", "senderName": "李雷", "createdAt": ago(days=1),
-         "parts": [{"kind": "image", "url": "/api/v1/lark/media/img-fw3", "metadata": {"width": 400, "height": 400}}]}]}}
-
-FS_MEETING = {"kind": "card", "text": "视频会议", "metadata": {
-    "variant": "video-chat", "title": "设计评审", "eyebrow": "视频会议", "status": "进行中",
-    "fields": [{"label": "时间", "value": later(minutes=30)}, {"label": "发起人", "value": "李雷"}],
-    "actions": [{"type": "copyMeetingNumber", "value": "123 456 789"}]}}
-
-FS_MOMENTS_LINK = "https://applink.example.com/client/moments/detail?postId=7000000000000000001"
-
-FS_MESSAGES = {
-    "f1": [
-        _fsm("f1", 90, "韩梅梅", "早，周五的发布还按计划吗？", 300),
-        _fsm("f1", 91, "我", "按计划，今天把最后两个问题合进去", 290, mine=True),
-        _fsm("f1", 92, "韩梅梅", "好的", 289, reactions=[{"key": "THUMBSUP", "count": 1, "mine": True, "users": ["我"]}]),
-        _fsm("f1", 93, "韩梅梅", "[文件]", 120, kind="FILE", parts=[{"kind": "file", "text": "发布计划.pdf", "url": "/api/v1/lark/media/file-plan",
-                                                                "metadata": {"size": "245760", "extension": "pdf"}}]),
-        _fsm("f1", 94, "韩梅梅", "[语音]", 60, kind="MEDIA",
-             parts=[{"kind": "media", "url": "/api/v1/lark/media/voice-1", "metadata": {"mime": "audio/opus", "duration": 9000}}]),
-        _fsm("f1", 95, "韩梅梅", "[公司圈]", 40, parts=[{"kind": "link", "text": "公司圈动态", "url": FS_MOMENTS_LINK}]),
-        _fsm("f1", 100, "韩梅梅", "周五的发布能赶上吗？下午我要和客户确认时间", 20,
-             reply_to={"id": "lm_f1_91", "sender_name": "我", "text": "按计划，今天把最后两个问题合进去"}),
-        _fsm("f1", 101, "韩梅梅", "顺便看一下这个", 18, parts=[_fst("顺便看一下 "), {"kind": "docs", "text": "客户沟通记录", "url": "https://example.com/docx/abc"},
-                                                           _fst(" 和 "), {"kind": "link", "text": "这篇文章", "url": "https://example.com/blog/1"}]),
-    ],
-    "f2": [
-        _fsm("f2", 180, "李雷", "新版图标的方向", 400, kind="POST", parts=[
-            {"kind": "text", "text": "新版图标的方向", "metadata": {"blocks": _fsblk(("h", "heading-2"))}},
-            {"kind": "text", "text": "保留现在的配色", "metadata": {"blocks": _fsblk(("l", "ordered-list"), ("i1", "list-item"))}},
-            {"kind": "text", "text": "深色模式单独出一套", "metadata": {"blocks": _fsblk(("l", "ordered-list"), ("l2", "unordered-list"), ("i3", "list-item"))}},
-            {"kind": "text", "text": "圆角统一成 ", "metadata": {"blocks": _fsblk(("l", "ordered-list"), ("i2", "list-item"))}},
-            {"kind": "text", "text": "22pt", "metadata": {"inlineCode": True, "blocks": _fsblk(("l", "ordered-list"), ("i2", "list-item"))}},
-            {"kind": "text", "text": "细节以设计稿为准", "metadata": {"marks": ["italic"], "blocks": _fsblk(("q", "quote"))}}]),
-        _fsm("f2", 181, "韩梅梅", "收到 [OK] 我先出一版", 398, parts=[_fst("收到 "), {"kind": "emotion", "refId": "OK", "text": "[OK]"}, _fst(" 我先出一版")],
-             reactions=[{"key": "OK", "count": 2, "mine": False, "users": ["李雷", "Tom"]}]),
-        _fsm("f2", 182, "韩梅梅", "[图片]", 395, kind="IMAGE", parts=[{"kind": "image", "url": "/api/v1/lark/media/wide-icon1", "metadata": {"width": 1280, "height": 720}}]),
-        _fsm("f2", 183, "韩梅梅", "[图片]", 395, kind="IMAGE", parts=[{"kind": "image", "url": "/api/v1/lark/media/tall-icon2", "metadata": {"width": 720, "height": 1280}}]),
-        _fsm("f2", 184, "", "韩梅梅 把群名改成了「设计评审」", 300, kind="SYSTEM", parts=[{"kind": "text", "text": "韩梅梅 把群名改成了「设计评审」",
-             "metadata": {"system": True, "systemTemplate": "{from_user} 把群名改成了「设计评审」", "systemHolders": [{"key": "from_user", "text": "韩梅梅"}]}}]),
-        _fsm("f2", 185, "构建机器人", "v2.3 发布检查通过", 200, kind="CARD", parts=[FS_CARD]),
-        _fsm("f2", 186, "Tom", "这段配置有问题吗", 190, kind="POST", parts=[_fst("这段配置有问题吗"),
-             {"kind": "code", "text": "# 发布配置\nversion: \"2.3.0\"\nchannels: [beta, stable]\nretry: 3", "metadata": {"language": "yaml"}}]),
-        _fsm("f2", 187, "李雷", "没问题", 188, thread_reply_count=2, reply_count=2),
-        _fsm("f2", 188, "构建机器人", "本周值班", 150, kind="CARD", parts=[FS_TABLE_CARD]),
-        _fsm("f2", 189, "李雷", "[聊天记录]", 140, kind="MERGE_FORWARD", parts=[FS_FORWARD]),
-        _fsm("f2", 190, "Tom", "[贴纸]", 130, kind="STICKER", parts=[{"kind": "emotion", "url": "/api/v1/lark/media/sticker-cat", "text": "贴纸"}]),
-        _fsm("f2", 191, "我", "我去看看", 125, mine=True, edited=True),
-        _fsm("f2", 192, "韩梅梅", "[视频]", 120, kind="MEDIA", parts=[{"kind": "media", "url": "/api/v1/lark/media/video-demo", "text": "演示.mp4",
-             "metadata": {"mime": "video/mp4", "duration": 19000, "posterUrl": "/api/v1/lark/media/wide-poster", "posterWidth": 1280, "posterHeight": 720}}]),
-        _fsm("f2", 193, "李雷", "[视频会议]", 100, kind="CARD", parts=[FS_MEETING]),
-        _fsm("f2", 194, "Tom", "", 95, recalled=True, parts=[]),
-        _fsm("f2", 200, "李雷", "@韩梅梅 新版图标放在这里了 设计稿", 60, kind="POST", parts=[{"kind": "at", "text": "@韩梅梅", "refId": "u_hmm"},
-             _fst(" 新版图标放在这里了 "), {"kind": "link", "text": "设计稿", "url": "https://example.com/design/icons"}]),
-        _fsm("f2", 201, "李雷", "这次改了配色，联调好了", 59, parts=[_fst("这次改了配色，联调好了", lingo=[{"start": 9, "end": 11}])]),
-        _fsm("f2", 202, "李雷", "@我 下午评审前看一眼？", 55, at_me=True, parts=[{"kind": "at", "text": "@我", "refId": "u_me"}, _fst(" 下午评审前看一眼？")]),
-        _fsm("f2", 203, "韩梅梅", "我也看看", 50, reply_to={"id": "lm_f2_200", "sender_name": "李雷", "text": "新版图标放在这里了"}),
-    ],
-    "f3": [_fsm("f3", 290 + i, ["Tom", "李雷", "韩梅梅"][i % 3], t, 600 - i * 30) for i, t in enumerate(
-        ["这周六去爬山吗", "去！", "几点集合", "早上 8 点？", "可以", "地铁站见", "记得带水", "我带零食", "天气预报说晴", "那就定了"])]
-    + [_fsm("f3", 300, "Tom", "周六早上 8 点地铁站集合，记得带水", 30)],
-}
-FS_THREADS = {"lm_f2_187": [_fsm("f2", 1871, "Tom", "那我直接合了", 185), _fsm("f2", 1872, "李雷", "合吧", 184)]}
-FS_CONVS = [
-    {"id": "f1", "name": "韩梅梅", "avatar": "/api/v1/lark/media/avatar-u_hmm", "is_group": False, "unread": 2, "preview": "顺便看一下这个",
-     "updated_at": ago(minutes=18), "read_position": "99"},
-    {"id": "f2", "name": "设计评审", "is_group": True, "unread": 4, "at_me": True, "preview": "我也看看", "updated_at": ago(minutes=50),
-     "read_position": "199", "mention_position": "202"},
-    {"id": "f3", "name": "周末徒步群", "is_group": True, "unread": 1, "preview": "周六早上 8 点地铁站集合", "updated_at": ago(minutes=30),
-     "read_position": "299"},
-]
-# The hub always sends these (server/internal/lark/feed.go, no omitempty) and the app's LarkConversation requires them:
-# without them Settings › Translation › Lark conversations read "The data could not be read because it is missing." (test_lark_mock.py).
-for _c in LARK_CHATS + FS_CONVS:
+# Feishu chat page, topic group (MOCK_LARK_TOPIC), and rich fixture (MOCK_LARK_RICH) live in scripts/mock/feishu_chat_mock.py.
+for _c in LARK_CHATS:
     for _k in ("at_me", "muted", "is_mine"):
         _c.setdefault(_k, False)
-
-# MOCK_LARK_TOPIC=1 (#1087): a topic group, the release group (inbox f4, and on the Messages page). Each message is a topic, its replies
-# are in its thread, which the Lark gateway answers with the topic first and then the newest replies (`limit` of them). What the
-# topic cards have to draw: three topics in a row from the release bot (each its own card, not run together like chat
-# messages), a card taller than the fold ("Expand" / "Collapse"), one of mine, a link, and topics with 0, 1, 2 and 6 replies.
 LARK_TOPIC_FEEDS = set()
-if os.environ.get("MOCK_LARK_TOPIC"):
-    def _topic(pos, who, text, mins, replies=(), **kw):
-        m = _lm(str(pos), who, text, mine=who == "我", mins=mins)
-        m.update(thread_id="omt-%d" % pos, reply_count=len(replies), thread_reply_count=len(replies), **kw)
-        if who == "发布机器人": m.update(sender_id="bot-release", sender_type="bot")
-        thread = [copy.deepcopy(m)]
-        for i, (by, said) in enumerate(replies, 1):
-            r = _lm("%d%02d" % (pos, i), by, said, mine=by == "我", mins=mins - 4 * i)
-            r["id"] = "m%d-r%d" % (pos, i)
-            thread.append(r)
-        LARK_THREADS[m["id"]] = thread
-        return m
 
-    def _topic_card(title, theme, children, tag=None):
-        head = [{"tag": "plain_text", "text": title}] + ([{"tag": "text_tag", "text": tag, "style": {"color": theme}}] if tag else [])
-        return [{"kind": "card", "text": title, "metadata": {"theme": theme, "header": {"tag": "card_header", "children": head},
-                                                             "body": {"tag": "body", "children": children}}}]
-
-    _notes = ["深色模式下的图表配色重新调过", "相册选图支持一次选 20 张", "搜索结果按最近使用排序", "设置页加了清理缓存",
-              "通知可以按会话静音", "离线时草稿不再丢失", "首页加载快了约 30%", "修复横屏时键盘挡住输入框", "修复偶发的登录过期提示",
-              "修复部分机型上视频没有声音", "修复日历同步重复的问题", "小组件支持锁屏", "长按消息可以引用回复",
-              "表格支持左右滑动", "文件预览支持搜索", "更新了隐私说明", "图片查看支持双指缩放", "聊天记录可以按日期跳转",
-              "消息支持定时发送", "群公告支持富文本", "修复弱网下图片重复上传", "修复切换账号后角标不清零",
-              "修复深色模式下二维码看不清", "安装包小了 8 MB"]  # long enough that what the fold hides reaches past the card's foot
-    LARK_MESSAGES["f4"] = [
-        # the edited-topic fixture (LarkMessageDisplayTests' f2, as topics): an edited topic with an old version kept, whose newest reply
-        # was recalled with its text kept; a recalled topic the Lark gateway kept (with reactions and a reply, which a recalled
-        # topic does not show), and one it did not (the text must never show).
-        _topic(397, "Tom", "周四上架，商店审核预计一天", mins=29 * 60, edited=True, edit_history=[
-            {"edited_at": "2026-01-01T10:00:00Z", "text": "周三上架", "parts": [{"kind": "text", "text": "周三上架"}]}],
-               replies=[("Mia", "收到"), ("小周", "已留存的回复原文：我周三请假")]),
-        _topic(398, "阿杰", "已留存的话题原文：周会改到周五下午", mins=28 * 60, recalled=True, retained=True,
-               parts=[{"kind": "text", "text": "已留存的话题原文：周会改到周五下午"}],
-               reactions=[{"key": "THUMBSUP", "count": 2, "users": ["Tom", "Mia"]}], replies=[("Tom", "周五下午可以")]),
-        _topic(399, "小周", "不能展示的话题原文", mins=27 * 60, recalled=True, retained=False),
-        _topic(400, "老王", "下周三的版本冻结时间定了吗？我这边还有两个需求在提测", mins=26 * 60,
-               replies=[("Tom", "周二晚上 8 点冻结，之后只收修复"), ("老王", "好，我让他们周二中午前提完")]),
-        _topic(401, "发布机器人", "v2.4 构建通过", mins=180, type="CARD", parts=_topic_card("v2.4 构建通过", "green", [
-            _fsmd("所有检查都过了，可以开始灰度。"), {"tag": "note", "children": [{"tag": "plain_text", "text": "由发布机器人发送"}]}],
-            tag="已通过")),
-        _topic(402, "发布机器人", "v2.4 发版说明", mins=178, type="CARD", parts=_topic_card("v2.4 发版说明", "blue", [
-            _fsmd("本次更新 %d 项，预计周四上架。" % len(_notes)),
-            {"tag": "list", "items": [{"type": "ul", "level": 0, "children": [{"tag": "plain_text", "text": n}]} for n in _notes]},
-            {"tag": "hr"},
-            {"tag": "column_set", "style": {"flexMode": "none", "horizontalSpacingValue": 8}, "children": [
-                _fscol("新功能", "15"), _fscol("修复", "7", "green"), _fscol("其他", "2")]},
-            {"tag": "note", "children": [{"tag": "plain_text", "text": "由发布机器人发送"}]}]),
-               replies=[("Mia", "第 3 条的截图能补一下吗"), ("阿杰", "补了，在说明文档第二页"), ("小周", "安卓那边同步发吗"),
-                        ("Tom", "安卓晚一天，等商店审核"), ("Mia", "收到"), ("老王", "灰度名单我今晚发出来")]),
-        _topic(403, "发布机器人", "灰度 10% 已开始", mins=176, type="CARD", parts=_topic_card("灰度 10% 已开始", "orange", [
-            {"tag": "column_set", "style": {"flexMode": "none", "horizontalSpacingValue": 8}, "children": [
-                _fscol("崩溃率", "0.02%", "green"), _fscol("活跃", "1.2 万"), _fscol("反馈", "3", "orange")]}]),
-               replies=[("Tom", "我盯着崩溃率，有异常在这里说")]),
-        _topic(404, "我", "今晚 10 点开到 50%，大家留意一下反馈", mins=60),
-        _topic(405, "Mia", "回归用例表在这里，有补充直接改：回归用例表", mins=30, type="POST", parts=[
-            _fst("回归用例表在这里，有补充直接改："), {"kind": "link", "text": "回归用例表", "url": "https://example.com/sheets/regression"}]),
-    ]
-    _gone = LARK_THREADS["m397"][2]
-    _gone.update(recalled=True, retained=True, parts=[{"kind": "text", "text": _gone["text"]}])
-    for _m in LARK_MESSAGES["f4"] + [r for t in LARK_THREADS.values() for r in t if r["id"].startswith(("m39", "m40"))]:
-        if _m["sender_name"] == "Tom": _m["sender_avatar"] = "/api/v1/lark/media/avatar-tom"
-    LARK_TOPIC_FEEDS.add("f4")
-    LARK_MEMBER_COUNT["f4"] = 7
-    LARK_CHATS.append({"id": "f4", "is_mine": False, "name": "版本发布", "is_group": True, "is_topic": True, "unread": 1,
-                       "at_me": False, "muted": False, "preview": "回归用例表在这里，有补充直接改", "preview_sender": "Mia",
-                       "read_position": "404", "updated_at": ago(minutes=30)})
-    INBOX.append({"id": "lark:f4:405", "source": "lark", "kind": "group", "account": "lark", "account_name": "飞书", "title": "版本发布",
-                  "sender": "Mia", "preview": "回归用例表在这里，有补充直接改", "count": 1, "started_at": ago(hours=3),
-                  "updated_at": ago(minutes=30), "tier": "fyi", "summary": "Mia 发了回归用例表", "read": False,
-                  "lark": {"feed_id": "f4", "is_group": True, "is_topic": True, "start_position": "405", "read_position": "404"}})
-
-
-# MOCK_LARK_RICH=1 (docs/operations/testing.md "Jank measurement"): f3's history is heavier, like a busy work group's: every third message
-# before the unread ones is a card, a picture or a rich post instead of a line of chatter.
-if os.environ.get("MOCK_LARK_RICH"):
-    for _i, _m in enumerate(m for m in LARK_MESSAGES["f3"] if int(m["position"]) < 300 and not m.get("is_mine")):
-        if _i % 9 == 0:
-            _m.update(type="CARD", text="v2.3 发布检查通过", sender_id="bot-build", sender_name="构建机器人", sender_type="bot",
-                      parts=[copy.deepcopy(FS_CARD)])
-        elif _i % 9 == 3:
-            _m.update(type="IMAGE", text="[图片]", parts=[{"kind": "image", "url": "/api/v1/lark/media/trail-photo",
-                                                       "metadata": {"width": 480, "height": 320}}])
-        elif _i % 9 == 6:
-            _m.update(type="POST", parts=[
-                {"kind": "text", "text": "这周的安排", "metadata": {"blocks": _fsblk(("h", "heading-2"))}},
-                {"kind": "text", "text": "周六爬北坡", "metadata": {"blocks": _fsblk(("l", "ordered-list"), ("i1", "list-item"))}},
-                {"kind": "text", "text": "周日休息", "metadata": {"blocks": _fsblk(("l", "ordered-list"), ("i2", "list-item"))}},
-                {"kind": "text", "text": "装备清单见上面", "metadata": {"marks": ["italic"], "blocks": _fsblk(("q", "quote"))}}])
 
 # GET /mock/lark_churn?feed=f3&n=16&ms=500: n rounds, ms apart, of the hub relaying the Lark gateway's realtime events for one
 # chat ({"type":"lark"}, lark_events.go). &new=1: someone writes in the chat first each round (a busy group); &inbox=1:
@@ -14999,234 +14723,6 @@ def lark_churn(feed, rounds, ms, new=False, inbox=False):
         LARK_CHURN["rounds"] = k + 1
 
 
-def fs_page(feed, q):
-    msgs = sorted(FS_MESSAGES.get(feed, []), key=lambda m: int(m["position"]))
-    limit = int((q.get("limit") or ["40"])[0] or 40)
-    before, after, around = [(q.get(k) or [""])[0] for k in ("before", "after", "around")]
-    if before:
-        page = [m for m in msgs if int(m["position"]) < int(before)][-limit:]
-    elif after:
-        page = [m for m in msgs if int(m["position"]) > int(after)][:limit]
-    elif around:
-        a = int(around)
-        lo = [m for m in msgs if int(m["position"]) < a][-(limit // 2):]
-        page = lo + [m for m in msgs if int(m["position"]) >= a][:limit - len(lo)]
-    else:
-        page = msgs[-limit:]
-    first = int(page[0]["position"]) if page else 0
-    last = int(page[-1]["position"]) if page else 0
-    return {"messages": page, "has_older": any(int(m["position"]) < first for m in msgs),
-            "has_newer": any(int(m["position"]) > last for m in msgs),
-            "older_cursor": page[0]["position"] if page else None, "newer_cursor": page[-1]["position"] if page else None}
-
-
-def fs_push(feed):
-    """{"type":"lark"} to every open socket (the hub relays the Lark gateway's realtime events like this)."""
-    for send, _ in list(LIVE):
-        try: send({"type": "lark", "feed_ids": [feed]})
-        except Exception: pass
-
-
-def fs_find(mid):
-    for ms in list(FS_MESSAGES.values()) + list(FS_THREADS.values()):
-        for m in ms:
-            if m["id"] == mid: return m
-    return None
-
-
-def fs_convs():
-    """The Feishu page's chats with MOCK_LARK, plus the topic group when MOCK_LARK_TOPIC is on.
-    Only the perf inbox mock sets both; plain MOCK_LARK keeps FS_CONVS alone."""
-    rows = list(FS_CONVS)
-    have = {c["id"] for c in rows}
-    rows += [c for c in LARK_CHATS if c["id"] not in have]
-    return rows
-
-
-def fs_thread(mid, q):
-    """A topic thread from LARK_THREADS (MOCK_LARK_TOPIC), else the rich-page FS_THREADS."""
-    thread = LARK_THREADS.get(mid)
-    if thread and thread[0].get("thread_id"):
-        page = lark_window(thread[1:], q)
-        return dict(page, messages=thread[:1] + page["messages"])
-    if thread:
-        return lark_window(thread, q)
-    root = fs_find(mid)
-    return {"messages": ([root] if root else []) + FS_THREADS.get(mid, []), "has_older": False}
-
-
-def fs_get(h, p, q):
-    """GET /api/v1/lark/… and /mock/lark with MOCK_LARK (True when handled; the rest falls through)."""
-    # The unread switch must cross a whole read-only page, not filter just the first screen (#6553).
-    if os.environ.get("MOCK_LARK_UNREAD") and p in ("/api/v1/lark/conversations", "/api/v1/lark/pinned"):
-        pages = max(1, min(16, int(os.environ.get("MOCK_LARK_UNREAD_PAGES", "1"))))
-        rows = [dict(id="read-%03d" % n, name="Project archive %02d" % n, is_group=True, unread=0,
-                     at_me=False, muted=False, preview="Notes are up to date.", is_mine=False,
-                     updated_at="2026-01-02T12:00:00Z", pinned=n == 1) for n in range(1, pages * 60 + 1)]
-        rows += [dict(id=feed, name=name, is_group=True, unread=count, marked_unread=marked,
-                      at_me=False, muted=False, preview="A new update is waiting.", is_mine=False,
-                      updated_at="2026-01-01T12:00:00Z", pinned=feed == "f1")
-                 for feed, name, count, marked in [("f3", "Design review", 3, False),
-                                                  ("f2", "Weekend plans", 0, True),
-                                                  ("f1", "Release notes", 1, False)]]
-        if p.endswith("pinned"):
-            rows = [row for row in rows if row.get("pinned")]
-        elif q.get("scope", ["chats"])[0] == "unread":
-            rows = [row for row in rows if row["unread"] or row.get("marked_unread")]
-        cursor, limit = int(q.get("cursor", ["0"])[0] or "0"), int(q.get("limit", ["60"])[0])
-        if cursor:
-            delay = max(0, min(3, float(os.environ.get("MOCK_LARK_UNREAD_PAGE_DELAY", "0"))))
-            if delay:
-                print(f"lark-unread-page-start cursor={cursor}", flush=True)
-                time.sleep(delay)
-        h.send_json({"conversations": rows[cursor:cursor + limit], "account_id": LARK_ACCOUNT_ID,
-                     "next_cursor": str(cursor + limit) if cursor + limit < len(rows) else ""})
-        return True
-    if p == "/mock/lark":
-        h.send_json(FS_LOG); return True
-    if p.startswith("/api/v1/lark/media/"):
-        key = p.rsplit("/", 1)[-1]
-        if key.startswith("video-") or key.startswith("voice-"):
-            h.send_json({"error": "no media in the fake hub"}, 404); return True
-        data = b"%PDF-1.4\n% made-up file\n" if key.startswith("file-") else fs_media(key)
-        status, extra = 200, {}
-        rng = h.headers.get("Range")
-        if rng and rng.startswith("bytes="):
-            a, _, b = rng[6:].partition("-")
-            a = int(a or 0); b = min(int(b) if b else len(data) - 1, len(data) - 1)
-            extra["Content-Range"] = "bytes %d-%d/%d" % (a, b, len(data))
-            data, status = data[a:b + 1], 206
-        h.send_response(status)
-        h.send_header("Content-Type", "application/pdf" if key.startswith("file-") else "image/png")
-        h.send_header("Content-Length", str(len(data))); h.send_header("Accept-Ranges", "bytes")
-        for k, v in extra.items(): h.send_header(k, v)
-        h.end_headers(); h.wfile.write(data)
-        return True
-    if p == "/api/v1/lark/conversations":
-        # Optimized before/after list-scroll measurements use the same paginated synthetic workload (#6553).
-        if os.environ.get("MOCK_LARK_LIST"):
-            rows = (fs_convs() if os.environ.get("MOCK_LARK_TOPIC") else FS_CONVS) + [
-                dict(FS_CONVS[-1], id="list-%03d" % n, name="Archive %03d" % n)
-                for n in range(min(2000, int(os.environ["MOCK_LARK_LIST"])))]
-            cursor, limit = int(q.get("cursor", ["0"])[0] or "0"), int(q.get("limit", ["60"])[0])
-            h.send_json({"conversations": rows[cursor:cursor + limit], "account_id": LARK_ACCOUNT_ID,
-                         "next_cursor": str(cursor + limit) if cursor + limit < len(rows) else ""})
-            return True
-        # Plain MOCK_LARK keeps the body it had on main (no account_id). TOPIC adds f4 and the account stamp
-        # the Messages page requires (`LarkConversationsModel.owner`); without it the list is "Hub update needed".
-        if os.environ.get("MOCK_LARK_TOPIC"):
-            h.send_json({"conversations": fs_convs(), "next_cursor": "", "account_id": LARK_ACCOUNT_ID}); return True
-        h.send_json({"conversations": FS_CONVS, "next_cursor": ""}); return True
-    if p.startswith("/api/v1/lark/conversations/") and p.endswith("/messages"):
-        feed = p.split("/")[5]
-        if os.environ.get("MOCK_LARK_TOPIC") and feed in LARK_TOPIC_FEEDS:
-            page = lark_window(LARK_MESSAGES.get(feed, []), q)
-            page["topic"] = True
-            h.send_json(page); return True
-        # MOCK_LARK_RICH mutates LARK_MESSAGES["f3"] (the long hiking history); the rich-page FS_MESSAGES["f3"] is short.
-        if os.environ.get("MOCK_LARK_RICH") and feed in LARK_MESSAGES:
-            h.send_json(lark_window(LARK_MESSAGES[feed], q)); return True
-        h.send_json(fs_page(feed, q)); return True
-    if p.startswith("/api/v1/lark/messages/") and p.endswith("/thread"):
-        mid = p.split("/")[5]
-        if os.environ.get("MOCK_LARK_TOPIC"):
-            h.send_json(fs_thread(mid, q)); return True
-        root = fs_find(mid)
-        h.send_json({"messages": ([root] if root else []) + FS_THREADS.get(mid, []), "has_older": False}); return True
-    if p.startswith("/api/v1/lark/messages/") and p.endswith("/url-preview"):
-        h.send_json({"title": "公司圈", "card": {"author": "Tom", "avatarUrl": "/api/v1/lark/media/avatar-u_tom", "subtitle": "工程效率",
-                                                 "body": "周末徒步回来，顺手整理了一份新人上手清单，欢迎补充。", "footer": "12 赞 · 1 评论"}})
-        return True
-    # The inbox's own post (mp1) is the plainer one above; a post shared in a chat is this one.
-    if p.startswith("/api/v1/lark/moments/posts/") and "/mp1" not in p:
-        if p.endswith("/comments"):
-            h.send_json({"comments": [{"id": "c1", "userName": "李雷", "userId": "u_ll", "userAvatarUrl": "/api/v1/lark/media/avatar-u_ll",
-                                       "content": {"segments": [{"kind": "text", "text": "很有用 "}, {"kind": "emoji", "key": "THUMBSUP", "text": "[赞]"}]},
-                                       "createTime": time.time() * 1000 - 3600e3}]})
-            return True
-        h.send_json({"id": p.split("/")[-1], "userName": "Tom", "userId": "u_tom", "userAvatarUrl": "/api/v1/lark/media/avatar-u_tom",
-                     "content": {"segments": [{"kind": "text", "text": "周末徒步回来，顺手整理了一份新人上手清单，欢迎补充。"},
-                                              {"kind": "emoji", "key": "SMILE", "text": "[微笑]"}]},
-                     "images": [{"url": "/api/v1/lark/media/img-m%d" % i, "width": 600, "height": 600} for i in range(1, 4)],
-                     "reactionGroups": [{"type": "THUMBSUP", "count": 12, "selfInvolved": True}],
-                     "commentCount": 1, "createTime": time.time() * 1000 - 86400e3})
-        return True
-    if p.startswith("/api/v1/lark/users/"):
-        uid = p.split("/")[-1]
-        name = {v: k for k, v in FS_USERS.items()}.get(uid, "同事")
-        h.send_json({"displayName": name, "enName": {"u_hmm": "Meimei Han", "u_ll": "Lei Li"}.get(uid),
-                     "avatarUrl": "/api/v1/lark/media/avatar-" + uid, "description": "做设计，也写一点代码",
-                     "userType": "bot" if uid == "u_bot" else "user", "customStatus": {"title": "专注中"}, "timezone": "Europe/London",
-                     "fields": [{"key": "B-DEPARTMENT", "value": "设计部"}, {"key": "B-LEADER", "value": "李雷", "url": "lark://client/profile?uid=u_ll"},
-                                {"key": "email", "label": "邮箱", "value": "me@example.com"}]})
-        return True
-    if p == "/api/v1/lark/reactions/quick":
-        h.send_json({"keys": FS_EMOJI_KEYS[:7]}); return True
-    if p == "/api/v1/lark/emojis":
-        h.send_json({"emojis": {k.lower(): {"label": l, "url": "/api/v1/lark/media/emoji-" + k.lower()} for k, l in zip(FS_EMOJI_KEYS, FS_EMOJI_LABELS)},
-                     "groups": [{"title": "默认表情", "keys": FS_EMOJI_KEYS}]})
-        return True
-    return False
-
-
-def fs_post(h, p, q, body):
-    """POST /api/v1/lark/… and /mock/lark/… with MOCK_LARK (True when handled)."""
-    if p == "/mock/lark/incoming":
-        feed = (q.get("feed") or ["f1"])[0]
-        msgs = FS_MESSAGES.setdefault(feed, [])
-        pos = max([int(m["position"]) for m in msgs] or [0]) + 1
-        msgs.append(_fsm(feed, pos, "韩梅梅", (q.get("text") or ["新消息 %d" % pos])[0], 0))
-        fs_push(feed)
-        h.send_json({"ok": True, "position": str(pos)}); return True
-    if not p.startswith("/api/v1/lark/"): return False
-    b = json.loads(body or b"{}")
-    if p.startswith("/api/v1/lark/conversations/") and p.endswith("/messages"):
-        feed = p.split("/")[5]
-        FS_LOG["sent"].append({"feed": feed, **b})
-        msgs = FS_MESSAGES.setdefault(feed, [])
-        pos = max([int(m["position"]) for m in msgs] or [0]) + 1
-        msgs.append(_fsm(feed, pos, "我", b.get("text", ""), 0, mine=True))
-        fs_push(feed)
-        h.send_json({"ok": True}); return True
-    if p.startswith("/api/v1/lark/conversations/") and p.endswith("/read"):
-        FS_LOG["reads"].append({"feed": p.split("/")[5], **b})
-        h.send_json({"ok": True}); return True
-    if p.startswith("/api/v1/lark/messages/") and p.endswith("/reactions"):
-        mid = p.split("/")[5]
-        FS_LOG["reactions"].append({"message": mid, **b})
-        m = fs_find(mid)
-        if m is not None:
-            rs = m.setdefault("reactions", [])
-            r = next((x for x in rs if x["key"].lower() == b.get("key", "").lower()), None)
-            if b.get("remove"):
-                if r and r.get("mine"):
-                    r["count"] -= 1; r["mine"] = False; r["users"] = [u for u in r.get("users", []) if u != "我"]
-                    if r["count"] <= 0: rs.remove(r)
-            elif r is None:
-                rs.append({"key": b.get("key"), "count": 1, "mine": True, "users": ["我"]})
-            elif not r.get("mine"):
-                r["count"] += 1; r["mine"] = True; r.setdefault("users", []).append("我")
-        h.send_json({"ok": True}); return True
-    if p.startswith("/api/v1/lark/conversations/") and p.endswith("/read-states"):
-        # Read receipts of my messages in the chat page's chats: a one-to-one chat read, a group partly read.
-        feed = p.split("/")[5]
-        members = {"f1": 2, "f2": 6, "f3": 4}.get(feed, 2)
-        out = []
-        for i, m in enumerate(m for m in FS_MESSAGES.get(feed, []) if m.get("is_mine") and m["id"] in (b.get("message_ids") or [])):
-            read = members - 1 if feed == "f1" or i % 2 else 2
-            out.append({"message_id": m["id"], "read_count": read, "unread_count": members - 1 - read})
-        h.send_json({"states": out}); return True
-    if p.startswith("/api/v1/lark/users/") and p.endswith("/chat"):
-        # "Send message" on a profile card: the one-to-one chat with them (the sample contact's is f1; anyone else gets an empty one).
-        uid = p.split("/")[5]
-        feed = "f1" if uid == "u_hmm" else "dm-" + uid
-        FS_MESSAGES.setdefault(feed, [])
-        h.send_json({"feed_id": feed}); return True
-    if "/card-actions/" in p:
-        FS_LOG["actions"].append({"message": p.split("/")[5], "action": p.split("/")[-1]})
-        h.send_json({"ok": True}); return True
-    return False
-# ---------- end of area: feishu chat page ----------
 
 # Unified model configuration uses only made-up providers and purposes.
 MODEL_BINDINGS = {}
@@ -22980,7 +22476,7 @@ def mock_picture(h, name, size=0):
         w, hgt = (size, max(1, hgt * size // w)) if w >= hgt else (max(1, w * size // hgt), size)
     digits = "".join(c for c in name if c.isdigit())
     top, bottom = _REMOTE_COLORS[int(digits or 0) % len(_REMOTE_COLORS)]
-    data = _fs_png(w, hgt, top, bottom)
+    data = feishu_chat_mock.png(w, hgt, top, bottom)
     h.send_response(200)
     h.send_header("Content-Type", "image/png")
     h.send_header("Cache-Control", "private, max-age=86400")
@@ -25216,7 +24712,7 @@ CHAT_PINS_FIXTURE = None
 HISTORY_FIXTURE = None
 if os.environ.get("MOCK_LARK_HISTORY"):
     from lark_history import HistoryFixture
-    HISTORY_FIXTURE = HistoryFixture(LARK_ACCOUNT_ID, lark_window, fs_push, LARK_CHATS, ago)
+    HISTORY_FIXTURE = HistoryFixture(LARK_ACCOUNT_ID, lark_window, lambda feed: feishu_chat_mock.push_feed(LIVE, feed), LARK_CHATS, ago)
     # Read chats open at their newest message, where paging back starts.
     for _c in LARK_CHATS:
         if _c["id"] in ("f1", "f2"):
@@ -27644,7 +27140,6 @@ class H(BaseHTTPRequestHandler):
                     int(q.get("upto", ["0"])[0]), plan, q.get("edit", [""])[0] or None)
             threading.Thread(target=say, args=args, daemon=True).start()
             return self.send_json({"ok": True})
-        if MOCK_LARK and (p.startswith("/api/v1/lark/") or p == "/mock/lark") and fs_get(self, p, q): return  # area: feishu chat page
         if not p.startswith("/mock/") and self.bad_network(): return
         if p == "/api/v1/assistant/dictation":
             return dictation_socket(self)
@@ -27856,7 +27351,7 @@ class H(BaseHTTPRequestHandler):
                                    **({} if MOCK_PHONE == "none" else {"phone": phone_view()})})
         if p == "/mock/sent": return self.send_json({"sent": SENT})
         if p == "/mock/picture.png":  # a picture for replies to show (MOCK_EXPORT): ?w=&h=, a blue-to-violet gradient
-            data = _fs_png(min(int(q.get("w", ["600"])[0] or 600), 2000), min(int(q.get("h", ["400"])[0] or 400), 2000), (110, 160, 255), (190, 140, 255))
+            data = feishu_chat_mock.png(min(int(q.get("w", ["600"])[0] or 600), 2000), min(int(q.get("h", ["400"])[0] or 400), 2000), (110, 160, 255), (190, 140, 255))
             self.send_response(200)
             self.send_header("Content-Type", "image/png"); self.send_header("Content-Length", str(len(data)))
             self.end_headers(); self.wfile.write(data)
@@ -28395,7 +27890,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/v1/lark/raw/documents/ai-summary": return self.send_json(LARK_DOC_SUMMARY)
         if p.startswith("/api/v1/lark/media/") and p.split("/")[5] in LARK_MEDIA:
             key = p.split("/")[5]
-            body = fs_media(key) if key.startswith("emoji-") else base64.b64decode(mock_png(*LARK_MEDIA[key]))
+            body = feishu_chat_mock.media_bytes(key) if key.startswith("emoji-") else base64.b64decode(mock_png(*LARK_MEDIA[key]))
             self.send_response(200); self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             return
@@ -28956,7 +28451,6 @@ class H(BaseHTTPRequestHandler):
         if wechat_area(self, self.command, p, self.last_body): return
         if larkcli_area(self, self.command, p, self.last_body): return
         if plugin_connector_area(self, self.command, p, self.last_body): return
-        if MOCK_LARK and fs_post(self, p, parse_qs(urlparse(self.path).query), self.last_body): return  # area: feishu chat page
         if rule_suggestions_area(self, self.command, p): return
         if tasks_area(self, self.command, p, self.last_body): return
         if main_actions_area(self, self.command, p, self.last_body): return
@@ -32697,208 +32191,7 @@ if os.environ.get("MOCK_RELAY_ACCOUNTS") and PLUGINS_MODE:
 MOCK_HELP.append("MOCK_RELAY_ACCOUNTS=<fixture.json>  （配合 MOCK_EXTENSIONS=1）侧边栏多一个扩展页「中转账号」，内容是 quota-relay 导出的 View（web/src/views/extensions/testdata/relay-accounts-view.json，假数据）：默认、选 Kiro、搜索、点一个账号进详情；MOCK_RELAY_ACCOUNTS_START=kiro|detail 让第一次打开就是选了 Kiro / 一个账号的详情，截图不用点（#4576）")
 
 
-# ---------- area: adding a computer from a signed-in device (#287, docs/assistant/onboarding.md 4.2, 5.3) ----------
-# MOCK_ADD_COMPUTER=1: the hub says machines_add and machine_trust. POST /api/v1/auth/pair-codes {"add": {name, os}} adds a
-# pending kind-link computer (never connected), {"machine": id} gives one a new code; MOCK_ADD_COMPUTER_JOIN seconds later
-# (default 8, 0 = never) its Persona Link "connects" (online, still pending). POST /api/v1/machines/{id}/confirm | reject
-# confirm it / remove it. MOCK_ADD_COMPUTER=seed also lists one pending computer that never connected and makes Mac Studio
-# a link computer that is offline (error_code link_offline). MOCK_ADD_COMPUTER_ERROR=<code> refuses every add with it
-# (tls_required, mesh_member, too_many_pending); MOCK_ADD_COMPUTER_NO_SITE=1: the reply has no install line (a local build).
-# {"add": {…, "manager": id}} adds it to that manager (404 no_manager, 409 installing) and the reply says `manager`;
-# one added to an offline manager is not listed in /machines (the hub lists what a manager reports) and never connects
-# (its Persona Link gets 503 assistant_offline). The same name again for a manager that is online lists it there.
-# MOCK_ADD_COMPUTER_NO_MANAGER=1 is a hub from before add.manager (the field ignored, no `manager` in the reply).
-# Not mocked: 503 assistant_offline (a reused computer in an offline manager's own list) and 503 owners_unknown.
-# MOCK_READINESS (below) turns it on too: a scenario with no computer or a pending one is added / confirmed here.
-ADD_COMPUTER = os.environ.get("MOCK_ADD_COMPUTER", "") or ("1" if os.environ.get("MOCK_READINESS") else "")
-ADD_COMPUTER_PENDING_TEXT = "等你在新版 App 或网页里确认这是你的电脑"
-ADD_COMPUTER_ERRORS = {
-    "tls_required": (409, "hub 还没打开安全连接，电脑接不进来"),
-    "mesh_member": (409, "这台 hub 是组里的成员，到中心 hub 上添加电脑"),
-    "too_many_pending": (429, "已经有 3 台电脑在等确认"),
-}
-# add.manager's own refusals, as the hub words them (server/internal/hub/machines_add.go, locales hub-pairing: no_assistant,
-# assistant_installing, assistant_away; owners_unknown is the hub's plain English), by the request's Accept-Language.
-ADD_MANAGER_ERRORS = {
-    "no_manager": (404, {"en": "There\u2019s no such assistant", "zh-Hans": "没有这个助手", "ja": "そのアシスタントはありません"}),
-    "installing": (409, {"en": "This assistant isn\u2019t installed yet. Add the computer once it is",
-                         "zh-Hans": "这个助手还没装好，装好后再添加电脑",
-                         "ja": "このアシスタントはまだインストールされていません。インストールが終わってからコンピュータを追加してください"}),
-    "assistant_offline": (503, {"en": "This computer is with an assistant that\u2019s offline right now, so it can\u2019t be moved. Try again when that assistant is back",
-                                "zh-Hans": "这台电脑现在所在的助手不在线，挪不过来。等那个助手上线后再试",
-                                "ja": "このコンピュータが今いるアシスタントがオフラインのため、移動できません。そのアシスタントがオンラインに戻ってからもう一度お試しください"}),
-    "owners_unknown": (503, "the hub could not read which manager carries which machine; try again"),
-}
-
-
-def _add_computer_push():
-    for send, _ in list(LIVE):
-        try: send({"type": "machines", "machines": out_machines()})
-        except Exception: pass
-
-
-def _add_computer_listed(m):
-    MACHINES.append(m)
-    if MACHINES_KEEP is not None:
-        MACHINES_KEEP.add(m["id"])
-
-
-# Computers added to an offline manager, by id: the hub has them, /machines does not list them yet.
-ADD_COMPUTER_UNLISTED = {}
-
-
-def _add_computer_all():
-    return MACHINES + list(ADD_COMPUTER_UNLISTED.values())
-
-
-def _manager_online(mid):
-    return next((x for x in MANAGERS["list"] if x["id"] == mid), {}).get("online", False)
-
-
-if ADD_COMPUTER:
-    _features_without_add_computer = features
-
-    def features():
-        f = _features_without_add_computer()
-        return f + [x for x in ("machine_trust", "machines_add") if x not in f]
-
-    if ADD_COMPUTER == "seed":
-        _add_computer_listed({"id": "office", "name": "办公室的台式机", "kind": "link", "icon": "desktop", "online": False,
-                              "trust": "pending", "error_code": "never_connected", "error": ADD_COMPUTER_PENDING_TEXT})
-        for _m in MACHINES:
-            if _m["id"] == "studio":
-                _m.update(kind="link", online=False, error_code="link_offline",
-                          error="link closed: failed to get reader: EOF")
-
-    def _add_computer_join(mid, os_name):
-        m = next((x for x in MACHINES if x["id"] == mid), None)
-        if m is None or m.get("online") or m.get("trust") != "pending":
-            return
-        m.update(online=True, os={"mac": "darwin", "windows": "windows"}.get(os_name, "linux"),
-                 hostname=m["name"], arch="arm64" if os_name == "mac" else "amd64", last_seen=ago(),
-                 herdr_version="0.9.5", claude_version="2.1.320")
-        m.pop("error_code", None)
-        _add_computer_push()
-
-    def _add_computer_route(handler, p, body):
-        if p == "/api/v1/auth/pair-codes":
-            req = json.loads(body or b"{}") or {}
-            add, again = req.get("add"), req.get("machine")
-            if not add and not again:
-                return False  # an app's code: the handler's own
-            code = os.environ.get("MOCK_ADD_COMPUTER_ERROR", "")
-            if add and code:
-                if code in ADD_MANAGER_ERRORS:
-                    status, text = ADD_MANAGER_ERRORS[code]
-                    if isinstance(text, dict): text = text[cron_lang(handler.headers.get("Accept-Language"))]
-                else:
-                    status, text = ADD_COMPUTER_ERRORS.get(code, (409, code))
-                reply = {"error": text, "code": code}
-                if code == "tls_required":
-                    reply["action"] = "enable_tls"
-                handler.send_json(reply, status)
-                return True
-            added = False
-            # add.manager (docs/protocol/protocol.md "Computer pairing codes"): the computer is that manager's; a hub from
-            # before it (MOCK_ADD_COMPUTER_NO_MANAGER=1, or one with no roster) ignores it and says no manager in the reply.
-            owner = ""
-            if add and _stamps() and os.environ.get("MOCK_ADD_COMPUTER_NO_MANAGER") != "1":
-                owner = str(add.get("manager") or "").strip()
-                target = next((x for x in MANAGERS["list"] if x["id"] == owner), None)
-                if owner and target is None:
-                    handler.send_json({"error": "没有这个助手", "code": "no_manager"}, 404)
-                    return True
-                if target is not None and target.get("installing"):
-                    handler.send_json({"error": "这个助手还没装好，装好后再添加电脑", "code": "installing"}, 409)
-                    return True
-            if add:
-                name = str(add.get("name") or "").strip()
-                if not name or len(name) > 40:
-                    handler.send_json({"error": "名字不能为空，最多 40 个字", "code": "invalid_name"}, 400)
-                    return True
-                m = next((x for x in _add_computer_all() if x.get("name") == name and x.get("trust") == "pending" and not x.get("online")), None)
-                if m is None and sum(1 for x in _add_computer_all() if x.get("trust") == "pending") >= 3:
-                    # the hub's own limit (maxPendingComputers, server/internal/hub/machines_add.go)
-                    handler.send_json({"error": "已经加了 3 台电脑还没处理完（有的可能还没连上来过）。删掉用不上的，再添加新的",
-                                       "code": "too_many_pending"}, 429)
-                    return True
-                if m is None:
-                    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or add.get("os") or "computer"
-                    mid, n = base, 2
-                    while any(x["id"] == mid for x in _add_computer_all()):
-                        mid, n = "%s-%d" % (base, n), n + 1
-                    m = {"id": mid, "name": name, "kind": "link", "icon": add.get("icon") or "laptop", "online": False,
-                         "trust": "pending", "error_code": "never_connected", "error": ADD_COMPUTER_PENDING_TEXT}
-                    added = True
-                if owner == "assistant":
-                    MANAGED_MACHINES.pop(m["id"], None)
-                elif owner:  # added to it, or the one used again moved to it
-                    MANAGED_MACHINES[m["id"]] = owner
-                if not any(x is m for x in MACHINES):  # listed once its manager is one that reports it (online)
-                    if _manager_online(machine_manager(m["id"])):
-                        ADD_COMPUTER_UNLISTED.pop(m["id"], None)
-                        _add_computer_listed(m)
-                    else:
-                        ADD_COMPUTER_UNLISTED[m["id"]] = m
-                os_name = add.get("os") or "mac"
-            else:
-                m = next((x for x in _add_computer_all() if x["id"] == again), None)
-                if m is None:
-                    handler.send_json({"error": "没有这台电脑", "code": "not_found"}, 404)
-                    return True
-                if m.get("trust") != "pending":
-                    handler.send_json({"error": "这台电脑已经确认过了", "code": "not_pending"}, 409)
-                    return True
-                os_name = "mac"
-            tok = "jp_mock%d" % (len(TOKENS) + 1)
-            expires = datetime.now(timezone.utc) + timedelta(seconds=int(os.environ.get("MOCK_PAIR_SECONDS") or 600))
-            pair = "persona://link?url=https%3A%2F%2Fhub.example.com&token=" + tok + "&machine=" + m["id"]
-            reply = {"token": tok, "expires_at": expires.isoformat().replace("+00:00", "Z"), "url": "https://hub.example.com",
-                     "machine": m["id"], "name": m["name"], "trust": "pending", "pair_url": pair,
-                     "command": "persona-link pair '%s'" % pair}
-            if added:
-                reply["added"] = True
-            if _stamps() and os.environ.get("MOCK_ADD_COMPUTER_NO_MANAGER") != "1":
-                reply["manager"] = machine_manager(m["id"])
-            if not os.environ.get("MOCK_ADD_COMPUTER_NO_SITE"):
-                reply["install"] = {"linux": "curl -fsSL https://example.com/install.sh | sh -s -- --node --pair '%s'" % pair}
-            _add_computer_push()
-            join = float(os.environ.get("MOCK_ADD_COMPUTER_JOIN") or 8)
-            if join > 0 and _manager_online(machine_manager(m["id"])):  # an offline manager's: 503 assistant_offline
-                threading.Timer(join, _add_computer_join, (m["id"], os_name)).start()
-            handler.send_json(reply)
-            return True
-        parts = p.split("/")
-        if len(parts) == 6 and p.startswith("/api/v1/machines/") and parts[5] in ("confirm", "reject"):
-            m = next((x for x in _add_computer_all() if x["id"] == parts[4]), None)
-            if m is None:
-                handler.send_json({"error": "没有这台电脑", "code": "not_found"}, 404)
-                return True
-            if parts[5] == "confirm":
-                m.pop("trust", None)
-                if m.get("error") == ADD_COMPUTER_PENDING_TEXT:
-                    m.pop("error", None)
-            elif m.get("trust") != "pending":
-                handler.send_json({"error": "这台电脑已经确认过了", "code": "not_pending"}, 409)
-                return True
-            elif ADD_COMPUTER_UNLISTED.pop(m["id"], None) is None:
-                MACHINES.remove(m)
-            _add_computer_push()
-            handler.send_json({"ok": True})
-            return True
-        return False
-
-    _plugins_route_without_add_computer = plugins_route
-
-    def plugins_route(handler, p, body):
-        if _add_computer_route(handler, p, body): return True
-        return _plugins_route_without_add_computer(handler, p, body)
-
-
-MOCK_HELP.append("MOCK_ADD_COMPUTER=1|seed  机器 › 添加电脑（#287）：features 有 machines_add / machine_trust，pair-codes 的 add 加一台待确认的电脑，"
-                 "MOCK_ADD_COMPUTER_JOIN 秒后（默认 8，0 = 不来）它连上来等确认；seed 另列一台没连过的待确认电脑、Mac Studio 离线（link_offline）；"
-                 "MOCK_ADD_COMPUTER_ERROR=tls_required|mesh_member|too_many_pending|no_manager|installing|assistant_offline|owners_unknown 拒绝添加，MOCK_ADD_COMPUTER_NO_SITE=1 不给安装命令；"
-                 "add.manager 把电脑加到那个助手名下（回包 manager；助手离线时 /machines 先不列它），MOCK_ADD_COMPUTER_NO_MANAGER=1 模拟不认它的旧 hub（回包没有 manager）")
+# Adding a computer (MOCK_ADD_COMPUTER) lives in scripts/mock/add_computer_mock.py.
 
 # ---------- area: the main conversation's readiness (#287, docs/assistant/onboarding.md 4.4–4.6, 5.1–5.4) ----------
 # MOCK_TOOL_SEARCH=1: the current main chat's turn failed because this gateway cannot load deferred tool references.
@@ -32959,7 +32252,7 @@ if READINESS:
         if _sc["machine"] == "offline":
             _mbp.update(online=False, error_code="link_offline", error="link closed: failed to get reader: EOF", last_seen=ago(hours=2))
         if _sc["machine"] == "pending":
-            _mbp.update(trust="pending", error=ADD_COMPUTER_PENDING_TEXT)
+            _mbp.update(trust="pending", error=add_computer_mock.PENDING_TEXT)
         if _sc["machine"] == "outdated":
             _mbp["error_code"] = "node_outdated"  # a node from before Model configuration: it cannot run the main conversation
         MACHINES_KEEP = set()

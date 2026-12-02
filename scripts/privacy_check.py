@@ -40,7 +40,7 @@ the contact address and domain the App Store and the OAuth consent screen publis
 hits are also exempt only in the hash-pinned Harmony SSH third-party license bundle; config values, private words,
 banned names and private IPs still scan.
 """
-import ast, hashlib, io, ipaddress, json, os, plistlib, re, stat, subprocess, sys
+import ast, hashlib, io, ipaddress, json, os, plistlib, re, stat, subprocess, sys, tempfile
 from functools import lru_cache
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
@@ -623,12 +623,16 @@ def git_batch(names, prefix):
     for z in (True, False):
         end = b"\0" if z else b"\n"
         requests = b"".join((prefix + name).encode() + end for name in names)
-        try:
-            return subprocess.run(["git", "-C", ROOT, "cat-file", "--batch", *(["-z"] if z else [])],
-                                  input=requests, capture_output=True, check=True, timeout=120).stdout
-        except subprocess.CalledProcessError as e:
-            if not z or e.returncode != GIT_USAGE_ERROR:
-                raise
+        # Spool requests in a seekable temp file so large batches (>64 KB) + large blobs cannot deadlock on pipes.
+        with tempfile.TemporaryFile() as tf:
+            tf.write(requests)
+            tf.seek(0)
+            try:
+                return subprocess.run(["git", "-C", ROOT, "cat-file", "--batch", *(["-z"] if z else [])],
+                                      stdin=tf, capture_output=True, check=True, timeout=120).stdout
+            except subprocess.CalledProcessError as e:
+                if not z or e.returncode != GIT_USAGE_ERROR:
+                    raise
 
 
 def git_file_data(files, prefix):

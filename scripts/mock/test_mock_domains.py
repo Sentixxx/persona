@@ -457,6 +457,18 @@ MOVED = {
     "guard_switches_mock": ("#19405", ("SPACE_CLOSE_DIRTY", "SPACE_CLOSE_PLANS", "SPACE_CLOSE_UNDOS",
                                        "space_close_route")),
     "everyday_screens_mock": ("#19554", ("_follow_todo",)),
+    "feishu_chat_mock": ("MOCK_LARK", (
+        "MOCK_LARK", "FS_LOG", "FS_EMOJI_KEYS", "FS_EMOJI_LABELS", "_fs_png", "fs_media", "FS_USERS",
+        "_fsm", "_fst", "_fsblk", "_fsmd", "_fscol", "FS_CARD", "FS_TABLE_CARD", "FS_FORWARD",
+        "FS_MEETING", "FS_MOMENTS_LINK", "FS_MESSAGES", "FS_THREADS", "FS_CONVS",
+        "fs_page", "fs_push", "fs_find", "fs_convs", "fs_thread", "fs_get", "fs_post",
+    )),
+    "add_computer_mock": ("#287", (
+        "ADD_COMPUTER", "ADD_COMPUTER_PENDING_TEXT", "ADD_COMPUTER_ERRORS", "ADD_MANAGER_ERRORS",
+        "ADD_COMPUTER_UNLISTED", "_add_computer_push", "_add_computer_listed", "_add_computer_all",
+        "_manager_online", "_features_without_add_computer", "_add_computer_join",
+        "_add_computer_route", "_plugins_route_without_add_computer",
+    )),
 }
 
 

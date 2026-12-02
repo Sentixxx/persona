@@ -24,7 +24,6 @@ docs/operations/testing.md ("Count ratchets").
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -32,17 +31,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ratchet_base  # noqa: E402
 
-
-def _source_root():
-    configured = os.environ.get("PERSONA_CI_SOURCE_ROOT")
-    if configured:
-        if not Path(configured).is_absolute():
-            raise ValueError("PERSONA_CI_SOURCE_ROOT must be absolute")
-        return Path(configured)
-    return Path(__file__).resolve().parents[2]
-
-
-ROOT = _source_root()
+ROOT = ratchet_base.source_root(__file__)
 SETS = ("hub", "manager")
 MIGRATIONS = "server/internal/db/migrations"
 BASELINE_REL = "scripts/ci/migration_enum_baseline.json"

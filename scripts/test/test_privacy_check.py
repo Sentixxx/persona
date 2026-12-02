@@ -1832,15 +1832,40 @@ class GitBatchTests(unittest.TestCase):
     def test_git_without_cat_file_z_reads_the_same_objects(self):
         # #3224: Git 2.30 (Debian 11) has no -z for cat-file; the requests go one per line instead
         names = [name for name in self.payloads if "\n" not in name]
+        sent = []
+        real_run = subprocess.run
+
+        def capture_run(*args, **kwargs):
+            if kwargs.get("stdin") is not None and hasattr(kwargs["stdin"], "read"):
+                pos = kwargs["stdin"].tell()
+                sent.append(kwargs["stdin"].read())
+                kwargs["stdin"].seek(pos)
+            elif "input" in kwargs:
+                sent.append(kwargs["input"])
+            return real_run(*args, **kwargs)
+
         with patch.dict(os.environ, {"PATH": self.old_git_path()}), patch.object(pc, "ROOT", str(self.repo)), \
-                patch.object(pc.subprocess, "run", wraps=subprocess.run) as run:
+                patch.object(pc.subprocess, "run", side_effect=capture_run) as run:
             for prefix in (":", "HEAD:"):
                 with self.subTest(prefix=prefix):
                     self.assertEqual(pc.git_file_data(list(self.payloads) + ["missing.txt"], prefix), self.payloads)
         batches = [c.args[0] for c in run.call_args_list if "cat-file" in c.args[0]]
         self.assertEqual(batches, [["git", "-C", str(self.repo), "cat-file", "--batch", "-z"],
                                    ["git", "-C", str(self.repo), "cat-file", "--batch"]] * 2)
-        self.assertEqual(run.call_args_list[1].kwargs["input"], b"".join(b":" + n.encode() + b"\n" for n in names + ["missing.txt"]))
+        self.assertEqual(sent[1], b"".join(b":" + n.encode() + b"\n" for n in names + ["missing.txt"]))
+
+    def test_large_batch_over_pipe_buffer_does_not_deadlock(self):
+        # Requests > 64 KB paired with > 256 KB stdout output would block when fed via a pipe instead of a temp file.
+        big_a = b"a" * (128 * 1024)
+        big_b = b"b" * (128 * 1024)
+        (self.repo / "big-a.txt").write_bytes(big_a)
+        (self.repo / "big-b.txt").write_bytes(big_b)
+        self.git("add", "big-a.txt", "big-b.txt")
+        self.git("commit", "-q", "--no-verify", "-m", "large batch blobs")
+        missing = [f"missing-entry-{i:04d}-" + ("x" * 70) + ".txt" for i in range(1200)]
+        with patch.object(pc, "ROOT", str(self.repo)):
+            got = pc.git_file_data(["big-a.txt"] + missing + ["big-b.txt"], "HEAD:")
+        self.assertEqual(got, {"big-a.txt": big_a, "big-b.txt": big_b})
 
     def test_commit_and_merge_scans_complete_with_git_without_cat_file_z(self):
         # the pre-commit hook's --staged scan and merge-pr.sh's --range scan both read the objects in one batch
