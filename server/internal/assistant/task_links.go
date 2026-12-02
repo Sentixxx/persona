@@ -18,6 +18,10 @@ import (
 
 const maxTaskLinkBody = 64 << 10
 
+var errTaskLinkManaged = errors.New("a personal delegation owns this link")
+
+type taskLinkInputError struct{ error }
+
 func (s *Service) taskLinkRoutes() {
 	s.handleTask(assistantwire.RouteTaskListLinks, s.getTaskLinks)
 	s.handleTask(assistantwire.RouteTaskAddLink, s.writeTaskLink)
@@ -89,45 +93,48 @@ func (s *Service) writeTaskLink(w http.ResponseWriter, r *http.Request) {
 		writeBodyErr(w, err, err)
 		return
 	}
-	attributes, err := taskLinkAttributes(in)
+	row, err := s.saveTaskLink(r.Context(), st, id, in, r.Method == http.MethodPost)
 	if err != nil {
-		apierr.Write(w, http.StatusBadRequest, err)
+		writeTaskLinkError(w, err)
 		return
 	}
-	ctx, now := r.Context(), time.Now().UTC()
+	apierr.WriteJSON(w, assistantwire.TaskLinkReply{Link: taskLinkRecord(row)})
+}
+
+func (s *Service) saveTaskLink(ctx context.Context, st db.TaskLinkStore, id string, in assistantwire.TaskLinkInput, create bool) (db.TaskLinkRow, error) {
+	attributes, err := taskLinkAttributes(in)
+	if err != nil {
+		return db.TaskLinkRow{}, taskLinkInputError{err}
+	}
+	now := time.Now().UTC()
 	var row db.TaskLinkRow
-	if r.Method == http.MethodPost {
+	if create {
 		kind, ref := strings.TrimSpace(string(in.Kind)), strings.TrimSpace(in.ExternalRef)
 		if in.ID != "" || kind == "" || ref == "" {
-			apierr.Write(w, http.StatusBadRequest, errors.New("kind and external_ref are required for a new link"))
-			return
+			return db.TaskLinkRow{}, taskLinkInputError{errors.New("kind and external_ref are required for a new link")}
 		}
 		if kind == personalTodoLinkKind {
-			writeDelegationLinkConflict(w)
-			return
+			return db.TaskLinkRow{}, errTaskLinkManaged
 		}
 		row, err = st.CreateLink(ctx, db.TaskLinkRow{
 			ID: "link_" + randomHex(8), TaskID: id, Kind: kind, ExternalRef: ref,
 			TaskLinkAttributes: attributes, CreatedAt: now, UpdatedAt: now,
 		})
 	} else {
-		current, ok := taskLinkForWrite(w, ctx, st, id, string(in.ID))
-		if !ok {
-			return
+		current, lookupErr := taskLinkForWrite(ctx, st, id, string(in.ID))
+		if lookupErr != nil {
+			return db.TaskLinkRow{}, lookupErr
 		}
 		if (in.Kind != "" && string(in.Kind) != current.Kind) || (in.ExternalRef != "" && in.ExternalRef != current.ExternalRef) {
-			apierr.Write(w, http.StatusBadRequest, errors.New("a link's kind and external_ref cannot change"))
-			return
+			return db.TaskLinkRow{}, taskLinkInputError{errors.New("a link's kind and external_ref cannot change")}
 		}
 		attributes.SourceExtension = current.SourceExtension
 		row, err = st.UpdateLink(ctx, id, current.ID, attributes, now)
 	}
-	if err != nil {
-		writeTaskLinkError(w, err)
-		return
+	if err == nil {
+		s.todosChanged(ctx)
 	}
-	s.todosChanged(ctx)
-	apierr.WriteJSON(w, assistantwire.TaskLinkReply{Link: taskLinkRecord(row)})
+	return row, err
 }
 
 func (s *Service) removeTaskLink(w http.ResponseWriter, r *http.Request) {
@@ -135,36 +142,40 @@ func (s *Service) removeTaskLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	row, ok := taskLinkForWrite(w, ctx, st, id, r.URL.Query().Get("id"))
-	if !ok {
-		return
-	}
-	if err := st.DeleteLink(ctx, id, row.ID); err != nil {
+	if err := s.deleteTaskLink(r.Context(), st, id, r.URL.Query().Get("id")); err != nil {
 		writeTaskLinkError(w, err)
 		return
 	}
-	s.todosChanged(ctx)
 	apierr.WriteJSON(w, assistantwire.TaskWriteOK{OK: true})
 }
 
-func taskLinkForWrite(w http.ResponseWriter, ctx context.Context, st db.TaskLinkStore, taskID, id string) (db.TaskLinkRow, bool) {
+func (s *Service) deleteTaskLink(ctx context.Context, st db.TaskLinkStore, taskID, linkID string) error {
+	row, err := taskLinkForWrite(ctx, st, taskID, linkID)
+	if err != nil {
+		return err
+	}
+	if err := st.DeleteLink(ctx, taskID, row.ID); err != nil {
+		return err
+	}
+	s.todosChanged(ctx)
+	return nil
+}
+
+func taskLinkForWrite(ctx context.Context, st db.TaskLinkStore, taskID, id string) (db.TaskLinkRow, error) {
 	if strings.TrimSpace(id) == "" {
-		apierr.Write(w, http.StatusBadRequest, errors.New("link id is required"))
-		return db.TaskLinkRow{}, false
+		return db.TaskLinkRow{}, taskLinkInputError{errors.New("link id is required")}
 	}
 	row, err := st.GetLink(ctx, id)
 	switch {
 	case err != nil:
-		writeTaskLinkError(w, err)
+		return db.TaskLinkRow{}, err
 	case row.TaskID != taskID:
-		writeTaskLinkError(w, pgx.ErrNoRows)
+		return db.TaskLinkRow{}, pgx.ErrNoRows
 	case row.Kind == personalTodoLinkKind:
-		writeDelegationLinkConflict(w)
+		return db.TaskLinkRow{}, errTaskLinkManaged
 	default:
-		return row, true
+		return row, nil
 	}
-	return db.TaskLinkRow{}, false
 }
 
 func taskLinkAttributes(in assistantwire.TaskLinkInput) (db.TaskLinkAttributes, error) {
@@ -193,13 +204,14 @@ func taskLinkAttributes(in assistantwire.TaskLinkInput) (db.TaskLinkAttributes, 
 	}, nil
 }
 
-func writeDelegationLinkConflict(w http.ResponseWriter) {
-	apierr.WriteCode(w, http.StatusConflict, "task_link_managed", errors.New("a personal delegation owns this link"))
-}
-
 func writeTaskLinkError(w http.ResponseWriter, err error) {
 	var pgErr *pgconn.PgError
+	var inputErr taskLinkInputError
 	switch {
+	case errors.As(err, &inputErr):
+		apierr.Write(w, http.StatusBadRequest, err)
+	case errors.Is(err, errTaskLinkManaged):
+		apierr.WriteCode(w, http.StatusConflict, "task_link_managed", err)
 	case errors.Is(err, pgx.ErrNoRows):
 		apierr.WriteCode(w, http.StatusNotFound, "task_link_not_found", errors.New("task link not found"))
 	case errors.As(err, &pgErr) && pgErr.Code == "23505":

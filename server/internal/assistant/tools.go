@@ -60,6 +60,9 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if s.storeFn.Load() != nil && s.settings(ctx).todosV2On() {
 		tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run"})...)
 	}
+	if s.tasksKernelEnabled(ctx) {
+		tools = append(tools, toolsNamed(taskKernelToolNames)...)
+	}
 	if s.urgentOn(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
 	}
@@ -1351,6 +1354,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		warning := agentStartTaskWarning(closedDuringStart, linkErr)
 		return finish(fmt.Sprintf("Started on %s in %s: session %s, a task of this conversation (its card is in the conversation; "+
 			"%s).%s", am.Name, a.Cwd, res.Session.SessionID, told, note) + warning), nil
+	}
+	if slices.Contains(taskKernelToolNames, name) && s.tasksKernelEnabled(ctx) {
+		return s.toolKernelTask(ctx, machine, self, name, args)
 	}
 	if out, err, ok := s.runModuleTool(ctx, machine, self, name, args); ok {
 		return out, err

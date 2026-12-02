@@ -113,13 +113,10 @@ func (s *Service) todoDecisionRoutes() {
 			apierr.Write(w, http.StatusBadRequest, errors.New("question and choice cannot be empty"))
 			return
 		}
-		inserted, err := s.insertDecision(r.Context(), st, row)
+		inserted, err := s.saveTodoDecision(r.Context(), st, row)
 		if err != nil {
 			decisionErr(w, err)
 			return
-		}
-		if inserted {
-			s.decisionsChanged(r.Context(), id, row.CreatedAt)
 		}
 		apierr.WriteJSON(w, map[string]any{"decision": row, "inserted": inserted})
 	})
@@ -154,6 +151,14 @@ func (s *Service) todoDecisionRoutes() {
 		s.decisionsChanged(r.Context(), id, at)
 		apierr.WriteJSON(w, map[string]any{"decision": row})
 	})
+}
+
+func (s *Service) saveTodoDecision(ctx context.Context, st todoStore, row db.TodoDecisionRow) (bool, error) {
+	inserted, err := s.insertDecision(ctx, st, row)
+	if err == nil && inserted {
+		s.decisionsChanged(ctx, row.TodoID, row.CreatedAt)
+	}
+	return inserted, err
 }
 
 // reportConcernRoute is POST …/decisions {source: "reported", choice}: a device writes the report of concern id's

@@ -454,10 +454,14 @@ func readExternalRunWrite(dec *json.Decoder, core bool) (assistantwire.TodoExter
 	if err := dec.Decode(&run); err != nil {
 		return assistantwire.TodoExternalRun{}, err
 	}
+	return todoExternalRunFromTask(run), nil
+}
+
+func todoExternalRunFromTask(run assistantwire.TaskExternalRun) assistantwire.TodoExternalRun {
 	return assistantwire.TodoExternalRun{
 		Source: run.Source.String(), RunID: assistantwire.TodoExternalRunID(run.RunID), Status: assistantwire.TodoExternalRunStatus(run.Status),
 		UpdatedAt: run.UpdatedAt, Summary: string(run.Summary), URL: string(run.URL),
-	}, nil
+	}
 }
 
 func (s *Service) writeExternalRunReply(w http.ResponseWriter, r *http.Request, todo Todo, changed bool) {

@@ -306,6 +306,9 @@ func (s *Service) insertToolTodo(ctx context.Context, row db.TodoRow, plan db.To
 
 // Require matching bindings before treating a title match as a retry.
 func checkTodoCreateRetry(ctx context.Context, list func(context.Context, string) ([]db.TodoBlockerRow, error), t Todo, requested db.TodoRow, bindings *repository.CreateBindings, blockers todoBlockerBindings) error {
+	if requested.PartOf != "" && requested.PartOf != t.PartOf {
+		return fmt.Errorf("to-do %s already exists with a different part_of", t.ID)
+	}
 	if bindings != nil {
 		return fmt.Errorf("to-do %s already exists; associations were not changed: read todo_repositories_get and edit with todo_repositories_set", t.ID)
 	}

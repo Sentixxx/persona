@@ -1,0 +1,150 @@
+package assistant
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+)
+
+// The Task Kernel tools join the ordinary assistant catalog while the experiment is on.
+// Existing planning, review and legacy to-do tools are registered independently.
+var taskKernelToolNames = []string{
+	"task_get", "task_create", "task_update", "task_complete", "task_reopen", "task_delete",
+	"task_gates", "task_links", "task_decisions", "task_external_run",
+}
+
+type taskToolTarget struct {
+	ID assistantwire.TaskID `json:"id"`
+}
+
+func (s *Service) toolKernelTask(ctx context.Context, machine, self, name string, args json.RawMessage) (string, error) {
+	switch name {
+	case "task_get":
+		return s.toolTaskGet(ctx, args)
+	case "task_create":
+		return s.toolTaskCreate(ctx, machine, self, args)
+	case "task_update":
+		return s.toolTaskUpdate(ctx, machine, self, args)
+	case "task_complete", "task_reopen":
+		return s.toolTodo(ctx, machine, self, name, args)
+	case "task_delete":
+		return s.toolTodo(ctx, machine, self, "todo_delete", args)
+	case "task_gates":
+		return s.toolTaskGates(ctx, machine, self, args)
+	case "task_links":
+		return s.toolTaskLinks(ctx, machine, self, args)
+	case "task_decisions":
+		return s.toolTaskDecisions(ctx, machine, self, args)
+	case "task_external_run":
+		return s.toolTaskExternalRun(ctx, machine, self, args)
+	default:
+		return "", fmt.Errorf("unknown tool %s", name)
+	}
+}
+
+func (s *Service) toolTaskGet(ctx context.Context, args json.RawMessage) (string, error) {
+	var in taskToolTarget
+	if err := decodeTaskToolArgs(args, &in); err != nil {
+		return "", err
+	}
+	t, found, err := s.viewedTodo(ctx, strings.TrimSpace(in.ID.String()))
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", db.ErrTodoNotFound
+	}
+	return taskToolJSON(struct {
+		Task     taskDetailRow    `json:"task"`
+		Criteria []BriefCriterion `json:"criteria"`
+	}{s.taskDetailRow(t, isOutwardReader(ctx)), taskCriteria(t.Todo)}, nil)
+}
+
+func (s *Service) toolTaskCreate(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
+	var in struct {
+		Title string `json:"title"`
+		Notes string `json:"notes"`
+	}
+	if err := decodeTaskToolArgs(args, &in); err != nil {
+		return "", err
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return "", errors.New("title is required")
+	}
+	if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "task_create", title+"\n"+in.Notes, title, args); err != nil || !ok {
+		return todoNotAllowed(outcome, err)
+	}
+	row := s.newTaskTodoRow(ctx, "todo_"+randomHex(8), title, in.Notes, self, "", "", "", "", "")
+	row.ItemType = db.ItemTypeTask
+	task, err := s.insertTodo(ctx, row)
+	if err != nil {
+		return "", err
+	}
+	return taskToolJSON(assistantwire.TaskWriteReply{Task: s.taskWritten(task)}, nil)
+}
+
+func (s *Service) toolTaskUpdate(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
+	var in struct {
+		taskToolTarget
+		Title *string `json:"title"`
+		Notes *string `json:"notes"`
+		Quiet *bool   `json:"quiet"`
+	}
+	if err := decodeTaskToolArgs(args, &in); err != nil {
+		return "", err
+	}
+	if in.Title == nil && in.Notes == nil && in.Quiet == nil {
+		return "", errors.New("provide title, notes or quiet to update")
+	}
+	if in.Title != nil {
+		title := strings.TrimSpace(*in.Title)
+		if title == "" {
+			return "", errors.New("title cannot be empty")
+		}
+		in.Title = &title
+	}
+	task, err := s.taskToolTodo(ctx, in.ID)
+	if err != nil {
+		return "", err
+	}
+	if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "task_update", string(args), task.Title, args); err != nil || !ok {
+		return todoNotAllowed(outcome, err)
+	}
+	task, err = s.editTodo(ctx, task.ID, db.TodoEdit{Title: in.Title, Notes: in.Notes, Quiet: in.Quiet})
+	if err != nil {
+		return "", err
+	}
+	return taskToolJSON(assistantwire.TaskWriteReply{Task: s.taskWritten(task)}, nil)
+}
+
+func (s *Service) taskToolTodo(ctx context.Context, id assistantwire.TaskID) (Todo, error) {
+	task, found, err := s.todo(ctx, strings.TrimSpace(id.String()))
+	if err == nil && !found {
+		err = db.ErrTodoNotFound
+	}
+	return task, err
+}
+
+func decodeTaskToolArgs(args json.RawMessage, input any) error {
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(input); err != nil {
+		return fmt.Errorf("arguments: %w", err)
+	}
+	return nil
+}
+
+func taskToolJSON(result any, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(result)
+	return string(raw), err
+}

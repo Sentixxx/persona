@@ -96,12 +96,7 @@ func (s *Service) readTaskDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	result := taskDetails{
 		Task: s.taskDetailRow(t, ext), Rounds: nonNilSlice(history.Rounds), Results: history.Results, Recap: history.Recap,
-		Decisions: nonNilSlice(decisions), Criteria: []BriefCriterion{},
-	}
-	if t.Brief != nil {
-		result.Criteria = nonNilSlice(briefCriteriaFrom(t.Todo, *t.Brief))
-	} else if t.Supervision != nil {
-		result.Criteria = nonNilSlice(briefCriteriaFrom(t.Todo, TaskBrief{Criteria: t.Supervision.DoneWhen}))
+		Decisions: nonNilSlice(decisions), Criteria: taskCriteria(t.Todo),
 	}
 	if fullRole(r) {
 		if err := s.readTaskRecords(ctx, id, &result); err != nil {
@@ -115,6 +110,17 @@ func (s *Service) readTaskDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	apierr.WriteJSON(w, result)
+}
+
+func taskCriteria(t Todo) []BriefCriterion {
+	switch {
+	case t.Brief != nil:
+		return nonNilSlice(briefCriteriaFrom(t, *t.Brief))
+	case t.Supervision != nil:
+		return nonNilSlice(briefCriteriaFrom(t, TaskBrief{Criteria: t.Supervision.DoneWhen}))
+	default:
+		return []BriefCriterion{}
+	}
 }
 
 func (s *Service) taskDetailRow(t listedTodo, ext bool) taskDetailRow {

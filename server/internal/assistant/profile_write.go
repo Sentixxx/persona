@@ -679,7 +679,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if labsSeenChanged {
 		s.publishLabsSeen(ctx, saved.LabsSeen)
 	}
-	if guideChanged {
+	if guideChanged || saved.tasksKernelOn() != beforeTodoSettings.tasksKernelOn() {
 		s.mcpChanges.notify()
 	}
 	todoProjectionChanged := todoRevisionPrefsOf(saved) != todoRevisionPrefsOf(beforeTodoSettings)

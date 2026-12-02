@@ -66,7 +66,7 @@ func (s *Service) todoBlockersRoutes() {
 				apierr.Write(w, http.StatusBadRequest, err)
 				return
 			}
-			row, err = s.bindTodoBlocker(ctx, todoID, string(in.Kind), in.Target, string(in.Condition))
+			row, err = s.addTaskGate(ctx, todoID, in)
 		} else {
 			var in addTodoBlockerRequest
 			if err := dec.Decode(&in); err != nil {
@@ -83,11 +83,11 @@ func (s *Service) todoBlockersRoutes() {
 			apierr.Write(w, http.StatusServiceUnavailable, errors.New("todo blockers store unavailable"))
 			return
 		}
-		s.todosChanged(ctx)
 		if core {
 			apierr.WriteJSON(w, assistantwire.TaskGateReply{Gate: taskGateRecord(*row)})
 			return
 		}
+		s.todosChanged(ctx)
 		apierr.WriteJSON(w, addTodoBlockerResponse{
 			Blocker: todoBlockerHTTPItem{
 				TodoActiveBlocker: assistantwire.TodoActiveBlocker{
@@ -104,6 +104,14 @@ func (s *Service) todoBlockersRoutes() {
 	s.handleTodoAndTask("DELETE /api/v1/todos/{id}/blockers/{blockerId}", assistantwire.RouteTaskRemoveGate, s.finishTodoBlockerRoute(false))
 	s.handleTodoAndTask("POST /api/v1/todos/{id}/blockers/{blockerId}/satisfy", assistantwire.RouteTaskSatisfyGate, s.finishTodoBlockerRoute(true))
 	s.handleTask(assistantwire.RouteTaskListGates, s.getTaskGates)
+}
+
+func (s *Service) addTaskGate(ctx context.Context, id string, in assistantwire.TaskGateInput) (*db.TodoBlockerRow, error) {
+	row, err := s.bindTodoBlocker(ctx, id, string(in.Kind), in.Target, string(in.Condition))
+	if err == nil && row != nil {
+		s.todosChanged(ctx)
+	}
+	return row, err
 }
 
 func wireBlockerKind(kind string) assistantwire.TodoActiveBlockerKind {
@@ -140,24 +148,29 @@ func (s *Service) finishTodoBlockerRoute(manual bool) http.HandlerFunc {
 		if core {
 			blocker = strings.TrimSpace(r.PathValue("gid"))
 		}
-		last, err := s.finishExplicitBlocker(ctx, id, blocker, manual)
-		if err != nil {
+		if err := s.finishTodoBlocker(ctx, id, blocker, manual); err != nil {
 			writeTopologyError(w, err)
 			return
 		}
-		if last != nil {
-			s.todosChanged(ctx)
-			if receipts, ok := s.todoBlockerDB().(todoBlockerReceiptStore); ok {
-				if err := s.replayTodoBlockerWakes(ctx, receipts); err != nil {
-					s.logf("todo %s: queue blocker wake: %v", id, err)
-				}
-			} else {
-				s.emitTodoBlockerWake(ctx, todoBlockerWake{last: *last})
-			}
-			s.sweepAdmissionQueue(ctx)
-		}
 		apierr.WriteJSON(w, assistantwire.TaskWriteOK{OK: true})
 	}
+}
+
+func (s *Service) finishTodoBlocker(ctx context.Context, id, blocker string, manual bool) error {
+	last, err := s.finishExplicitBlocker(ctx, id, blocker, manual)
+	if err != nil || last == nil {
+		return err
+	}
+	s.todosChanged(ctx)
+	if receipts, ok := s.todoBlockerDB().(todoBlockerReceiptStore); ok {
+		if err := s.replayTodoBlockerWakes(ctx, receipts); err != nil {
+			s.logf("todo %s: queue blocker wake: %v", id, err)
+		}
+	} else {
+		s.emitTodoBlockerWake(ctx, todoBlockerWake{last: *last})
+	}
+	s.sweepAdmissionQueue(ctx)
+	return nil
 }
 
 func (s *Service) getTaskGates(w http.ResponseWriter, r *http.Request) {

@@ -349,9 +349,13 @@ func TestScheduledRoundThatReadOutsideContentWaits(t *testing.T) {
 		extra   []proto.Item
 		noOffer bool
 	}{
-		"web page":   {task: granted(depsTask()), extra: []proto.Item{toolUse("WebFetch"), toolResult()}},
-		"mail":       {task: granted(depsTask()), extra: []proto.Item{toolUse("mcp__persona__mail_search"), toolResult()}},
-		"inbox":      {task: granted(depsTask()), extra: []proto.Item{toolUse("mcp__persona__inbox_list"), toolResult()}},
+		"web page":  {task: granted(depsTask()), extra: []proto.Item{toolUse("WebFetch"), toolResult()}},
+		"mail":      {task: granted(depsTask()), extra: []proto.Item{toolUse("mcp__persona__mail_search"), toolResult()}},
+		"inbox":     {task: granted(depsTask()), extra: []proto.Item{toolUse("mcp__persona__inbox_list"), toolResult()}},
+		"todo list": {task: granted(depsTask()), extra: []proto.Item{toolUse("mcp__persona__todo_list"), toolResult()}},
+		"todo create": {task: granted(depsTask()), extra: []proto.Item{
+			toolUse("mcp__persona__todo_create"), toolResult(),
+		}},
 		"shell":      {task: granted(depsTask()), extra: []proto.Item{toolUse("Bash"), toolResult()}},
 		"agent read": {task: granted(depsTask()), extra: []proto.Item{toolUse("mcp__persona__agent_read"), toolResult()}},
 		"a picture":  {task: granted(depsTask()), extra: []proto.Item{{Role: "user", Kind: proto.KindImage}}},

@@ -20,7 +20,8 @@ import (
 // coreTools are the tools assistant conversations call often: those called at least 5 times in 30 days of one
 // install's assistant conversations, less the ones whose every call failed for want of setup (mail_accounts with no
 // mail account, ask_escalate with no leader). The Lark tools are listed under both of their names: the Lark extension's
-// and the lark-cli connector's (connector/larkcli). Any other tool, a new one too, is deferred until it is added here.
+// and the lark-cli connector's (connector/larkcli). New tools are deferred by default. The Task Kernel experiment
+// adjusts the eager task tools in withToolLoading.
 var coreTools = []string{
 	"agent_archive", "agent_interrupt", "agent_read", "agent_send", "agent_start", "agent_supervise", "agents_list",
 	"ask_user", "cancel_followup", "conversation_read", "conversation_send", "conversations_list", "interaction_answer",
@@ -55,6 +56,7 @@ var workGuideTools = []string{
 // the list it is given may be shared.
 func (s *Service) withToolLoading(ctx context.Context, self string, tools []proto.Tool, deferring bool) []proto.Tool {
 	settings := s.settings(ctx)
+	taskKernel := settings.tasksKernelOn()
 	guide := deferring && settings.workGuideOn() && toolSetOf(ctx) == ""
 	cleanRound := guide && s.cleanRoundSession(self)
 	deferring = deferring && !(settings.LoadAllTools != nil && *settings.LoadAllTools)
@@ -62,13 +64,24 @@ func (s *Service) withToolLoading(ctx context.Context, self string, tools []prot
 	pageRoutine := deferring && s.isPageRoutineSession(ctx, self)
 	out := slices.Clone(tools)
 	for i := range out {
+		name := out[i].Name
 		// Keep planning and its allowed preflight reads directly available in a granted round.
 		// Discovery would add a separate tool call to the grant's transcript check.
-		out[i].WorkGuideTool = guide && slices.Contains(workGuideTools, out[i].Name) &&
-			!(cleanRound && (out[i].Name == "task_plan" || grantSafeTools[out[i].Name]))
-		out[i].DeferLoading = deferring && !slices.Contains(coreTools, out[i].Name) &&
-			!(leader && slices.Contains(leaderCoreTools, out[i].Name)) &&
-			!(pageRoutine && out[i].Name == pageToolName)
+		out[i].WorkGuideTool = guide && (slices.Contains(workGuideTools, name) || (taskKernel && slices.Contains(taskKernelToolNames, name))) &&
+			!(cleanRound && (name == "task_plan" || grantSafeTools[name]))
+		eager := slices.Contains(coreTools, name) || (leader && slices.Contains(leaderCoreTools, name)) ||
+			(pageRoutine && name == pageToolName)
+		if deferring && taskKernel {
+			// Keep the legacy commands discoverable through Tools and isOwnTool.
+			// Only their eager slots change, including todo_create in direction chats.
+			switch name {
+			case "task_get":
+				eager = true
+			case "task_scope", "todo_get", "todo_list", "todo_update", "todo_create":
+				eager = false
+			}
+		}
+		out[i].DeferLoading = deferring && !eager
 	}
 	return out
 }
