@@ -201,6 +201,17 @@ function imageType(bytes: Uint8Array): string {
   return "application/octet-stream";
 }
 
+function validCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  d.setUTCFullYear(year);
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+function validClockTime(hour: number, minute: number): boolean {
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+
 /** Readers for what an action carries (req.values) as UI version 6 writes it: a switch "true"/"false", a slider's or a
  * stepper's number, a date YYYY-MM-DD, a time HH:MM, a datetime YYYY-MM-DDTHH:MM (the user's wall clock; req.tz is
  * their zone), a multichoice a JSON array. The hub turns what an older app sends into the same. */
@@ -217,21 +228,32 @@ export const values = {
   },
   /** A date field's calendar day (YYYY-MM-DD). */
   date(req: UIRequest, name: string): { year: number; month: number; day: number } {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(req.values?.[name] ?? "");
-    if (!m) throw new Error(`${name}: a date YYYY-MM-DD, not ${JSON.stringify(req.values?.[name])}`);
-    return { year: +m[1], month: +m[2], day: +m[3] };
+    const raw = req.values?.[name];
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw?.trim() ?? "");
+    if (!m) throw new Error(`${name}: a date YYYY-MM-DD, not ${JSON.stringify(raw)}`);
+    const year = +m[1], month = +m[2], day = +m[3];
+    if (!validCalendarDate(year, month, day)) throw new Error(`${name}: a date YYYY-MM-DD, not ${JSON.stringify(raw)}`);
+    return { year, month, day };
   },
   /** A time field's hour and minute (HH:MM, 24 hours). */
   time(req: UIRequest, name: string): { hour: number; minute: number } {
-    const m = /^(\d{2}):(\d{2})$/.exec(req.values?.[name] ?? "");
-    if (!m) throw new Error(`${name}: a time HH:MM, not ${JSON.stringify(req.values?.[name])}`);
-    return { hour: +m[1], minute: +m[2] };
+    const raw = req.values?.[name];
+    const m = /^(\d{2}):(\d{2})$/.exec(raw?.trim() ?? "");
+    if (!m) throw new Error(`${name}: a time HH:MM, not ${JSON.stringify(raw)}`);
+    const hour = +m[1], minute = +m[2];
+    if (!validClockTime(hour, minute)) throw new Error(`${name}: a time HH:MM, not ${JSON.stringify(raw)}`);
+    return { hour, minute };
   },
   /** A datetime field's wall clock (YYYY-MM-DDTHH:MM) in the user's zone (req.tz). */
   datetime(req: UIRequest, name: string): { year: number; month: number; day: number; hour: number; minute: number } {
-    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(req.values?.[name] ?? "");
-    if (!m) throw new Error(`${name}: a datetime YYYY-MM-DDTHH:MM, not ${JSON.stringify(req.values?.[name])}`);
-    return { year: +m[1], month: +m[2], day: +m[3], hour: +m[4], minute: +m[5] };
+    const raw = req.values?.[name];
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(raw?.trim() ?? "");
+    if (!m) throw new Error(`${name}: a datetime YYYY-MM-DDTHH:MM, not ${JSON.stringify(raw)}`);
+    const year = +m[1], month = +m[2], day = +m[3], hour = +m[4], minute = +m[5];
+    if (!validCalendarDate(year, month, day) || !validClockTime(hour, minute)) {
+      throw new Error(`${name}: a datetime YYYY-MM-DDTHH:MM, not ${JSON.stringify(raw)}`);
+    }
+    return { year, month, day, hour, minute };
   },
   /** A multichoice's chosen values; [] when it is empty or not a JSON array of strings. */
   multi(req: UIRequest, name: string): string[] {
@@ -366,6 +388,18 @@ export function connect(prog: Program, write: Write) {
   let accepting = true;
   let shuttingDown: Promise<unknown[]> | undefined;
 
+  const own = <T>(record: Record<string, T> | undefined, key: unknown): T | undefined => {
+    if (!record || typeof key !== "string") return undefined;
+    for (let cur: object | null = record; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+      const desc = Object.getOwnPropertyDescriptor(cur, key);
+      if (!desc) continue;
+      if (cur !== record && key === "constructor" && !desc.enumerable && typeof desc.value === "function"
+          && Object.getOwnPropertyDescriptor(desc.value, "prototype")?.value === cur) continue;
+      return record[key];
+    }
+    return undefined;
+  };
+
   async function request(method: string, params: any, rawFrame: string, signal?: AbortSignal): Promise<unknown> {
     if (method === "initialize") {
       if (params?.protocol !== PROTOCOL) {
@@ -403,7 +437,7 @@ export function connect(prog: Program, write: Write) {
     if (dot < 0) throw unknownMethod(method);
     const ns = method.slice(0, dot);
     const rest = method.slice(dot + 1);
-    const h = prog.namespaces?.[ns];
+    const h = own(prog.namespaces, ns);
     if (h) {
       if ((h as OptInHandler)[EXACT_PARAMS] === true) {
         const exact = ExactJSON.parse(rawFrame).field("params");
@@ -414,9 +448,10 @@ export function connect(prog: Program, write: Write) {
     if (ns === "ui" && prog.ui) return ui(rest, params ?? {});
     if (ns === "shortcut" && prog.shortcuts) {
       if (rest !== "run") throw unknownMethod(method);
-      const run = prog.shortcuts[params?.contribution];
-      if (!run) throw noContribution(params?.contribution);
-      return (await run({ ...params, values: params.values ?? {}, hub })) ?? {};
+      const p = params ?? {};
+      const run = own(prog.shortcuts, p.contribution);
+      if (!run) throw noContribution(String(p.contribution ?? ""));
+      return (await run({ ...p, values: p.values ?? {}, hub })) ?? {};
     }
     if (ns === "routine_facts" && prog.routineFacts) {
       if (rest !== "collect") throw unknownMethod(method);
@@ -433,36 +468,51 @@ export function connect(prog: Program, write: Write) {
   const pushes = new Map<string, wire.Push>();
   let pushN = 0;
   const older = (p: wire.UIParams) => p.ui_version > 0 && p.ui_version < 3;
-  function forOlder(v: wire.View | undefined, contribution: string) {
-    const fix = (a?: wire.Action) => {
-      if (!a?.push) return;
+  function forOlder(v: wire.View | undefined, contribution: string): wire.View | undefined {
+    if (!v?.sections) return v;
+    const fix = (a?: wire.Action): wire.Action | undefined => {
+      if (!a?.push) return a;
       const id = `${PUSH_PREFIX}${++pushN}`;
       pushes.set(id, { ...a.push, ui: a.push.ui || contribution });
       if (pushes.size > 512) pushes.delete(pushes.keys().next().value!);
-      a.id = id;
+      return { ...a, id };
     };
-    for (const sec of v?.sections ?? []) {
-      for (const c of sec.items as any[]) {
-        fix(c.action);
-        fix(c.button?.action);
-      }
-    }
+    let changed = false;
+    const sections = v.sections.map((sec) => {
+      if (!Array.isArray(sec.items)) return sec;
+      let secChanged = false;
+      const items = (sec.items as any[]).map((c) => {
+        if (!c || typeof c !== "object") return c;
+        const nextAction = fix(c.action);
+        const nextButtonAction = fix(c.button?.action);
+        if (nextAction === c.action && nextButtonAction === c.button?.action) return c;
+        secChanged = true;
+        return {
+          ...c,
+          ...(nextAction !== c.action ? { action: nextAction } : {}),
+          ...(nextButtonAction !== c.button?.action ? { button: { ...c.button, action: nextButtonAction } } : {}),
+        };
+      });
+      if (!secChanged) return sec;
+      changed = true;
+      return { ...sec, items: items as typeof sec.items };
+    });
+    return changed ? { ...v, sections } : v;
   }
   async function draw(req: UIRequest, contribution: string, state: string) {
-    const page = prog.ui?.[contribution];
+    const page = own(prog.ui, contribution);
     if (!page) throw noContribution(contribution);
     if (isComponentPage(page)) {
       if (req.placement === "widget") return componentSnapshot(page, {...req,contribution,state});
       throw new ExtError("component pages require an owner-bound host session", "unsupported");
     }
     const v = await page.render({ ...req, contribution, state, action: undefined, values: undefined });
-    if (older(req)) forOlder(v, contribution);
-    return v;
+    return older(req) ? forOlder(v, contribution) : v;
   }
 
   async function serveImage(params: wire.UIImageParams): Promise<unknown> {
-    const page = prog.ui?.[params.contribution];
-    if (!page || isComponentPage(page)) throw noContribution(params.contribution);
+    const page = own(prog.ui, params?.contribution);
+    if (!page || isComponentPage(page)) throw noContribution(String(params?.contribution ?? ""));
     if (!page.image) throw unknownMethod("ui.image");
     return page.image({ ...params, hub });
   }
@@ -470,8 +520,8 @@ export function connect(prog: Program, write: Write) {
   async function ui(method: string, params: wire.UIParams): Promise<unknown> {
     if (method === "image") return serveImage(params as unknown as wire.UIImageParams); // ui.image carries UIImageParams
     if (method !== "render" && method !== "action") throw unknownMethod(`ui.${method}`);
-    const page = prog.ui![params.contribution];
-    if (!page) throw noContribution(params.contribution);
+    const page = own(prog.ui, params?.contribution);
+    if (!page) throw noContribution(String(params?.contribution ?? ""));
     const req: UIRequest = { ...params, hub };
     if (method === "render") return draw(req, req.contribution, req.state ?? "");
     if (isComponentPage(page)) throw new ExtError("component pages require an owner-bound host session", "unsupported");
@@ -485,12 +535,10 @@ export function connect(prog: Program, write: Write) {
       if (!older(req)) return res;
       if (res.push) return { view: await draw(req, res.push.ui || req.contribution, res.push.state ?? ""), ...(res.toast ? { toast: res.toast } : {}) };
       if (res.pop) return { view: await draw(req, req.contribution, ""), ...(res.toast ? { toast: res.toast } : {}) };
-      forOlder(res.view, req.contribution);
-      return res;
+      return res.view ? { ...res, view: forOlder(res.view, req.contribution) } : res;
     }
     const v = await page.render(req);
-    if (older(req)) forOlder(v, req.contribution);
-    return { view: v };
+    return { view: older(req) ? forOlder(v, req.contribution) : v };
   }
 
   function line(text: string) {
@@ -526,7 +574,7 @@ export function connect(prog: Program, write: Write) {
       if (typeof id === "string") pageCalls.get(id)?.abort();
     } else if (f.event) {
       const dot = f.event.indexOf(".");
-      const h = initialized && dot > 0 ? prog.namespaces?.[f.event.slice(0, dot)] : undefined;
+      const h = initialized && dot > 0 ? own(prog.namespaces, f.event.slice(0, dot)) : undefined;
       if (h) Promise.resolve().then(() => h(f.event!.slice(dot + 1), f.params ?? {})).catch(() => {});
     } else if (f.id && (f.error != null || Object.prototype.hasOwnProperty.call(f, "result"))) {
       hub.answer(f);
