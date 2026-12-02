@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests of core_size.py's line counts (the builds are left to the script's own runs)."""
 import importlib.util
+import io
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,6 +58,91 @@ class CoreSizeTests(unittest.TestCase):
         self.assertLessEqual(modules, set(r["modules"]))
         for mid in modules:
             self.assertGreater(r["modules"][mid]["lines"], 0, mid)
+
+    def test_lines_counts_final_line_without_newline_and_loose_modules_file_is_core(self):
+        self.assertEqual(core_size.lines(b""), 0)
+        self.assertEqual(core_size.lines(b"package main"), 1)
+        self.assertEqual(core_size.lines(b"package main\nfunc main() {}"), 2)
+        self.assertEqual(core_size.lines(b"package main\n"), 1)
+
+        local_vars = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                      "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        env = {key: value for key, value in os.environ.items() if key not in local_vars}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, env, clear=True):
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", directory, "-c", "user.name=Fixture",
+                     "-c", "user.email=fixture@example.com", "-c", "core.hooksPath=/dev/null", *args],
+                    timeout=10,
+                )
+
+            git("init", "-q")
+            (root / "server/internal/modules/alpha").mkdir(parents=True)
+            (root / "server/main.go").write_bytes(b"package main\nfunc main() {}")
+            (root / "server/internal/modules/doc.go").write_bytes(b"package modules")
+            (root / "server/internal/modules/alpha/alpha.go").write_bytes(b"package alpha\n")
+            (root / "server/internal/modules/alpha/alpha_test.go").write_bytes(b"package alpha")
+            git("add", "server")
+            git("commit", "-qm", "go sources without trailing newlines")
+            with patch.object(core_size, "ROOT", root):
+                self.assertEqual(
+                    core_size.count("HEAD"),
+                    {
+                        "core_lines": 3,
+                        "core_test_lines": 0,
+                        "modules": {"alpha": {"lines": 1, "test_lines": 1}},
+                    },
+                )
+
+    def test_ref_validation_rejects_flag_like_or_unknown_refs_cleanly(self):
+        for bad_ref in ("", "   ", "-q", "--quiet", "HEAD\nother"):
+            with self.subTest(ref=bad_ref):
+                with self.assertRaises(ValueError):
+                    core_size.count(bad_ref)
+                with self.assertRaises(ValueError):
+                    core_size.sizes(bad_ref)
+
+        script = Path(__file__).with_name("core_size.py")
+        for cli_ref in ("-- --quiet", "nonexistent-ref-deadbeef"):
+            args = [sys.executable, str(script), "--no-build", *cli_ref.split()]
+            res = subprocess.run(args, capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertNotIn("Traceback", res.stderr)
+
+    def test_sizes_closes_and_waits_for_archive_when_tar_fails(self):
+        class FakeArchive:
+            def __init__(self):
+                self.stdout = io.BytesIO(b"tar-data")
+                self.returncode = 0
+                self.killed = False
+                self.waited = False
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            def wait(self):
+                self.waited = True
+                return self.returncode
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                self.stdout.close()
+                self.wait()
+
+        fake = FakeArchive()
+        with patch.object(core_size.subprocess, "Popen", return_value=fake), \
+                patch.object(core_size.subprocess, "run",
+                             side_effect=subprocess.CalledProcessError(2, ["tar"])):
+            with self.assertRaises(subprocess.CalledProcessError):
+                core_size.sizes("HEAD")
+        self.assertTrue(fake.killed)
+        self.assertTrue(fake.waited)
+        self.assertTrue(fake.stdout.closed)
 
 
 if __name__ == "__main__":
