@@ -185,3 +185,38 @@ test("component pages retain no more native receipts than the manager can replay
   } finally {renderer.dispose();}
  }
 });
+
+test("prototype-backed prog.ui advertises cancellation, lists supported pages, blocks intrinsics, and callback rejects non-plain objects", async () => {
+ const frames: any[] = [];
+ const uiProto = {
+  home: componentPage(() => createElement(View, {key: "root", children: createElement(Section, {key: "main", children: []})})),
+ };
+ const conn = connect({id: "proto-ui", version: "1", ui: Object.create(uiProto)}, line => frames.push(JSON.parse(line)));
+ let seq = 0;
+ const call = async (method: string, params: unknown = {}) => {
+  const id = String(++seq);
+  conn.line(JSON.stringify({id, method, params}));
+  await conn.drain();
+  return frames.find(frame => frame.id === id);
+ };
+ try {
+  const init = await call("initialize", {protocol: 1});
+  expect(init.result.ui_page_cancellation).toBe(1);
+  expect((await call("ui.page.supported")).result).toEqual({contributions: ["home"]});
+  const mounted = await call("ui.page.mount", {session: "proto-1", params: {contribution: "home"}});
+  expect(mounted.error).toBeUndefined();
+  expect(mounted.result.rootKey).toBe("root");
+
+  for (const badContribution of ["toString", "constructor", "", undefined, 123]) {
+   const rejected = await call("ui.page.mount", {session: `bad-${++seq}`, params: {contribution: badContribution}});
+   expect(rejected.error).toBeDefined();
+  }
+ } finally { conn.close(); }
+
+ const cb = callback(() => {});
+ const sig = new AbortController().signal;
+ for (const nonPlain of [new Date(), new Map(), new Set(), new URL("https://example.com")]) {
+  expect(() => cb.invoke(nonPlain, {signal: sig})).toThrow("invalid action values");
+ }
+});
+

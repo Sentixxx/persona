@@ -400,6 +400,22 @@ export function connect(prog: Program, write: Write) {
     return undefined;
   };
 
+  const ownEntries = <T>(record: Record<string, T> | undefined): [string, T][] => {
+    if (!record) return [];
+    const entries: [string, T][] = [];
+    const seen = new Set<string>();
+    for (let cur: object | null = record; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+      for (const [key, desc] of Object.entries(Object.getOwnPropertyDescriptors(cur))) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (cur !== record && key === "constructor" && !desc.enumerable && typeof desc.value === "function"
+            && Object.getOwnPropertyDescriptor(desc.value, "prototype")?.value === cur) continue;
+        entries.push([key, record[key]]);
+      }
+    }
+    return entries;
+  };
+
   async function request(method: string, params: any, rawFrame: string, signal?: AbortSignal): Promise<unknown> {
     if (method === "initialize") {
       if (params?.protocol !== PROTOCOL) {
@@ -420,7 +436,7 @@ export function connect(prog: Program, write: Write) {
         }
       }
       return { protocol: PROTOCOL, id: prog.id, version: prog.version,
-        ...(Object.values(prog.ui ?? {}).some(isComponentPage) ? { ui_page_cancellation: 1 } : {}),
+        ...(ownEntries(prog.ui).some(([, page]) => isComponentPage(page)) ? { ui_page_cancellation: 1 } : {}),
         ...(contributes ? { contributes } : {}) };
     }
     if (method === "manifest") {
@@ -431,7 +447,7 @@ export function connect(prog: Program, write: Write) {
     if (!initialized && initializing) await initializing.catch(() => {});
     if (!initialized) throw new ExtError("not initialized", "not_initialized");
     if (method === "ping") return {};
-    if (method === "ui.page.supported") return { contributions: Object.entries(prog.ui ?? {}).filter(([, page]) => isComponentPage(page)).map(([id]) => id) };
+    if (method === "ui.page.supported") return { contributions: ownEntries(prog.ui).filter(([, page]) => isComponentPage(page)).map(([id]) => id) };
     if (method.startsWith("ui.page.")) return pageBridge.call(method.slice(8), params ?? {}, signal);
     const dot = method.indexOf(".");
     if (dot < 0) throw unknownMethod(method);
