@@ -15,13 +15,45 @@ import (
 )
 
 const sessionTreeCols = `machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-	depth, kind, title, description, repo, directories, default_pool, zone, instructions, todo_id, state, profile_artifact,
+	depth, kind, title, description, repo, directories, default_pool, zone, instructions, ` + sessionTreeTodoCol + `, state, profile_artifact,
 	workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 	max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 	artifact_summary, hibernated, hibernating, hibernated_at, resume_handle,
 	retry_count, retry_after, retry_anchor, last_error, last_error_kind, final_failure_notified,
 	handover_artifact, handover_pending, handover_count, predecessor_ref, successor_ref,
 	created_at, updated_at`
+
+// sessionTreeTodoLinkKind is the task_links kind of a SessionTree node bound to a To-do: the To-do is the task, the node
+// (machine_id/session_id) its external_ref, delivering the work. task_links is the one store of the binding; a node's
+// TodoID is read from it (sessionTreeTodoCol) and written through syncSessionTreeTodoLink.
+const sessionTreeTodoLinkKind = "session_tree_node"
+
+// sessionTreeTodoCol reads a node's bound To-do from task_links in place of the former session_tree_nodes.todo_id.
+const sessionTreeTodoCol = `COALESCE((SELECT l.task_id FROM task_links l WHERE l.kind = '` + sessionTreeTodoLinkKind + `'
+		AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id
+		ORDER BY l.created_at, l.id LIMIT 1), '')`
+
+// SessionTreeTodoLinkRef is the task_links external_ref of the SessionTree node machine/session.
+func SessionTreeTodoLinkRef(machine, session string) string { return machine + "/" + session }
+
+// syncSessionTreeTodoLink makes todoID the node's only bound To-do (none when empty), in tx before the node's own write
+// so the write's RETURNING reads it. A To-do that does not exist binds nothing (task_links.task_id references todos).
+func syncSessionTreeTodoLink(ctx context.Context, tx pgx.Tx, machine, session, todoID, label string) error {
+	ref := SessionTreeTodoLinkRef(machine, session)
+	todoID = strings.TrimSpace(todoID)
+	if _, err := tx.Exec(ctx, `DELETE FROM task_links WHERE kind = $1 AND external_ref = $2 AND task_id <> $3`,
+		sessionTreeTodoLinkKind, ref, todoID); err != nil {
+		return err
+	}
+	if todoID == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO task_links (id, task_id, kind, external_ref, role, label, created_at, updated_at)
+		SELECT $1, $2, $3, $4, 'delivery', $5, now(), now() WHERE EXISTS (SELECT 1 FROM todos WHERE id = $2)
+		ON CONFLICT (task_id, kind, external_ref) DO UPDATE SET label = EXCLUDED.label, updated_at = now()`,
+		"link_"+randomHex16(), todoID, sessionTreeTodoLinkKind, ref, label)
+	return err
+}
 
 func marshalSessionDirs(dirs []proto.SessionDirectory) ([]byte, error) {
 	if len(dirs) == 0 {
@@ -123,15 +155,18 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 			if existing.Depth != 0 {
 				return fmt.Errorf("%w: %s/%s already exists at depth %d", sessiontree.ErrDuplicateNode, node.MachineID, node.SessionID, existing.Depth)
 			}
+			if err := syncSessionTreeTodoLink(ctx, tx, node.MachineID, node.SessionID, node.TodoID, node.Title); err != nil {
+				return err
+			}
 			updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-				SET kind=$3, title=$4, description=$5, repo=$6, directories=$7, default_pool=$8, zone=$9, instructions=$10, todo_id=$11,
-				    profile_artifact=$12, workspace_mode=$13, workspace_path=$14,
-				    workspace_base_cwd=$15, workspace_branch=$16, workspace_engine=$17, workspace_dirty=$18,
-				    max_depth=$19, max_active_children=$20, max_tree_active=$21, allow_write=$22,
-				    allow_outbound=$23, policy_artifact=$24, updated_at=now()
+				SET kind=$3, title=$4, description=$5, repo=$6, directories=$7, default_pool=$8, zone=$9, instructions=$10,
+				    profile_artifact=$11, workspace_mode=$12, workspace_path=$13,
+				    workspace_base_cwd=$14, workspace_branch=$15, workspace_engine=$16, workspace_dirty=$17,
+				    max_depth=$18, max_active_children=$19, max_tree_active=$20, allow_write=$21,
+				    allow_outbound=$22, policy_artifact=$23, updated_at=now()
 				WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
 				node.MachineID, node.SessionID, string(node.Kind), node.Title,
-				node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions, node.TodoID,
+				node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions,
 				node.ProfileArtifact,
 				string(node.Workspace.Mode), node.Workspace.Path, node.Workspace.BaseCWD, node.Workspace.Branch,
 				node.Workspace.EngineKind, node.Workspace.Dirty,
@@ -143,16 +178,19 @@ func (d *DB) SessionTreeUpsertRoot(ctx context.Context, req proto.SessionTreeRoo
 			out = updated
 			return nil
 		}
+		if err := syncSessionTreeTodoLink(ctx, tx, node.MachineID, node.SessionID, node.TodoID, node.Title); err != nil {
+			return err
+		}
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-				depth, kind, title, description, repo, directories, default_pool, zone, instructions, todo_id, state, profile_artifact,
+				depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
 				workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 				artifact_summary, created_at, updated_at
-			) VALUES ($1,$2,'','',$3,$4,0,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,false,$22,$23,$24,$25,$26,$27,'',now(),now())
+			) VALUES ($1,$2,'','',$3,$4,0,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,false,$21,$22,$23,$24,$25,$26,'',now(),now())
 			RETURNING `+sessionTreeCols,
 			node.MachineID, node.SessionID, node.RootMachineID, node.RootSessionID,
-			string(node.Kind), node.Title, node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions, node.TodoID,
+			string(node.Kind), node.Title, node.Description, node.Repo, dirsJSON, node.DefaultPool, node.Zone, node.Instructions,
 			string(node.State), node.ProfileArtifact,
 			string(node.Workspace.Mode), node.Workspace.Path, node.Workspace.BaseCWD, node.Workspace.Branch,
 			node.Workspace.EngineKind, node.Workspace.Dirty,
@@ -209,17 +247,20 @@ func (d *DB) SessionTreeSpawnChild(ctx context.Context, req proto.SessionTreeSpa
 		if existsElsewhere {
 			return fmt.Errorf("%w: %s/%s", sessiontree.ErrDuplicateNode, child.MachineID, child.SessionID)
 		}
+		if err := syncSessionTreeTodoLink(ctx, tx, child.MachineID, child.SessionID, child.TodoID, child.Title); err != nil {
+			return err
+		}
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-				depth, kind, title, description, repo, directories, default_pool, zone, instructions, todo_id, state, profile_artifact,
+				depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
 				workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 				artifact_summary, created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,false,$25,$26,$27,$28,$29,$30,'',now(),now())
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,false,$24,$25,$26,$27,$28,$29,'',now(),now())
 			RETURNING `+sessionTreeCols,
 			child.MachineID, child.SessionID, child.ParentMachineID, child.ParentSessionID,
 			child.RootMachineID, child.RootSessionID, child.Depth, string(child.Kind), child.Title,
-			child.Description, child.Repo, dirsJSON, child.DefaultPool, child.Zone, child.Instructions, child.TodoID,
+			child.Description, child.Repo, dirsJSON, child.DefaultPool, child.Zone, child.Instructions,
 			string(child.State), child.ProfileArtifact,
 			string(child.Workspace.Mode), child.Workspace.Path, child.Workspace.BaseCWD, child.Workspace.Branch,
 			child.Workspace.EngineKind, child.Workspace.Dirty,
@@ -298,7 +339,9 @@ func (d *DB) SessionTreeListByTodo(ctx context.Context, todoID string) ([]proto.
 		return nil, nil
 	}
 	rows, err := d.pool.Query(ctx, `SELECT `+sessionTreeCols+` FROM session_tree_nodes
-		WHERE todo_id = $1 ORDER BY updated_at DESC`, tid)
+		WHERE EXISTS (SELECT 1 FROM task_links l WHERE l.task_id = $1 AND l.kind = $2
+			AND l.external_ref = session_tree_nodes.machine_id || '/' || session_tree_nodes.session_id)
+		ORDER BY updated_at DESC`, tid, sessionTreeTodoLinkKind)
 	if err != nil {
 		return nil, err
 	}
@@ -422,10 +465,15 @@ func (d *DB) SessionTreeUpdateConfig(ctx context.Context, req proto.SessionTreeC
 		if err != nil {
 			return err
 		}
+		if req.TodoID != nil {
+			if err := syncSessionTreeTodoLink(ctx, tx, mid, sid, cur.TodoID, cur.Title); err != nil {
+				return err
+			}
+		}
 		updated, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `UPDATE session_tree_nodes
-			SET title=$3, kind=$4, description=$5, repo=$6, directories=$7, default_pool=$8, zone=$9, instructions=$10, todo_id=$11, updated_at=now()
+			SET title=$3, kind=$4, description=$5, repo=$6, directories=$7, default_pool=$8, zone=$9, instructions=$10, updated_at=now()
 			WHERE machine_id=$1 AND session_id=$2 RETURNING `+sessionTreeCols,
-			mid, sid, cur.Title, string(cur.Kind), cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions, cur.TodoID))
+			mid, sid, cur.Title, string(cur.Kind), cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions))
 		if err != nil {
 			return err
 		}
@@ -721,18 +769,21 @@ func (d *DB) SessionTreeContinueNode(ctx context.Context, machine, oldSession, n
 		if artifact == "" {
 			artifact = cur.HandoverArtifact
 		}
+		if err := syncSessionTreeTodoLink(ctx, tx, mid, newSID, cur.TodoID, cur.Title); err != nil {
+			return err
+		}
 		// Insert continuation node first so children can point to it.
 		inserted, _, err := scanSessionTreeNode(tx.QueryRow(ctx, `INSERT INTO session_tree_nodes (
 				machine_id, session_id, parent_machine, parent_session, root_machine, root_session,
-				depth, kind, title, description, repo, directories, default_pool, zone, instructions, todo_id, state, profile_artifact,
+				depth, kind, title, description, repo, directories, default_pool, zone, instructions, state, profile_artifact,
 				workspace_mode, workspace_path, workspace_base_cwd, workspace_branch, workspace_engine, workspace_dirty, auto_commit,
 				max_depth, max_active_children, max_tree_active, allow_write, allow_outbound, policy_artifact,
 				artifact_summary, resume_handle, handover_artifact, handover_pending, handover_count, predecessor_ref, successor_ref,
 				created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'active',$17,$18,$19,$20,$21,$22,$23,false,$24,$25,$26,$27,$28,$29,$30,$31,$32,false,$33,$34,'',now(),now())
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',$16,$17,$18,$19,$20,$21,$22,false,$23,$24,$25,$26,$27,$28,$29,$30,$31,false,$32,$33,'',now(),now())
 			RETURNING `+sessionTreeCols,
 			mid, newSID, cur.ParentMachineID, cur.ParentSessionID, newRootM, newRootS,
-			cur.Depth, string(cur.Kind), cur.Title, cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions, cur.TodoID,
+			cur.Depth, string(cur.Kind), cur.Title, cur.Description, cur.Repo, dirsJSON, cur.DefaultPool, cur.Zone, cur.Instructions,
 			cur.ProfileArtifact,
 			string(cur.Workspace.Mode), cur.Workspace.Path, cur.Workspace.BaseCWD, cur.Workspace.Branch,
 			cur.Workspace.EngineKind, cur.Workspace.Dirty,
