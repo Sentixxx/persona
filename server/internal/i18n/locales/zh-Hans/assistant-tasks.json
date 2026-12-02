@@ -1,4 +1,9 @@
 {
+  "result_waiting": "结果已准备好。你刚给 Agent 发过消息，结果会稍后发回。",
+  "result_owner_only": "只有本人可以发回任务结果。",
+  "result_id_required": "请选择当前可发送的结果。",
+  "result_changed": "这份结果已不可用。",
+  "result_retryable": "结果发送失败，请重试。",
   "delivery_pr_unlinked": "交付 PR 未关联",
   "delivery_pr_missing": "任务已进入评审或部署阶段，但没有交付 PR。请关联交付 PR，或确认本任务不需要 PR。",
   "quota_preview": "按当前额度预计。{route}",

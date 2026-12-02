@@ -103,6 +103,71 @@ const opened = () => location.pathname + location.search;
 const trays = () => host.querySelector("[data-assistant-actionbar]")!.textContent;
 
 describe("Assistant Needs you / In progress trays", () => {
+  it("shows the same held result and send outcome on the task card and In Progress row", async () => {
+    const report = { id: "report-1", state: "waiting", can_send: true } as const;
+    await act(async () => {
+      todo = { ...todo, result_report: report };
+      putTodo(todo);
+      entry("running").click();
+    });
+    const actions = () => [...host.querySelectorAll<HTMLButtonElement>("button")]
+      .filter((button) => button.textContent === t("assistant-tasks.send_result_now"));
+    await expect.poll(() => actions().length).toBe(2);
+    expect(host.querySelector('[data-task-result-surface="card"]')?.textContent).toContain(t("assistant-tasks.result_waiting"));
+    expect(trays()).toContain(t("assistant-tasks.result_waiting"));
+
+    let complete: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => { complete = resolve; });
+    const hubFetch = vi.mocked(fetch).getMockImplementation()!;
+    const send = vi.mocked(fetch).mockImplementation((url, init) => {
+      if (String(url).endsWith("/send-result")) {
+        expect(JSON.parse(String(init?.body))).toEqual({ result_id: report.id });
+        writes.push(String(url));
+        return pending;
+      }
+      return hubFetch(url, init);
+    });
+    act(() => { actions()[0].click(); });
+    expect(writes.filter((path) => path.endsWith("/send-result"))).toHaveLength(1);
+    expect(host.querySelector('[data-task-result-surface="card"]')?.textContent).toContain(t("assistant-tasks.result_sending"));
+    expect(trays()).toContain(t("assistant-tasks.result_sending"));
+    expect(actions()).toHaveLength(0);
+
+    const acknowledged = { ...report, state: "sending", can_send: false } as const;
+    await act(async () => {
+      todo = { ...todo, result_report: acknowledged };
+      complete(new Response(JSON.stringify(acknowledged), { status: 202 }));
+      await refreshTodos();
+    });
+    expect(trays()).toContain(t("assistant-tasks.result_sending"));
+    expect(actions()).toHaveLength(0);
+
+    await act(async () => {
+      todo = { ...todo, result_report: { ...report, state: "delivered", can_send: false } };
+      await refreshTodos();
+    });
+    expect(host.querySelector('[data-task-result-surface="card"]')?.textContent).toContain(t("assistant-tasks.result_delivered"));
+    expect(trays()).toContain(t("assistant-tasks.result_delivered"));
+    expect(actions()).toHaveLength(0);
+    send.mockImplementation(hubFetch);
+  });
+
+  it("shows a retry only while the hub offers one for the current result", async () => {
+    await act(async () => { entry("running").click(); });
+    const card = () => host.querySelector('[data-task-result-surface="card"]');
+    const hasButton = (parent: Element | null, caption: string) =>
+      [...parent?.querySelectorAll("button") ?? []].some((button) => button.textContent === caption);
+    expect(card()).toBeNull();
+    const retry = { id: "report-1", state: "retryable", can_send: true } as const;
+    await act(async () => { putTodo({ ...todo, result_report: retry }); });
+    expect(card()?.textContent).toContain(t("assistant-tasks.result_retryable"));
+    expect(trays()).toContain(t("assistant-tasks.result_retryable"));
+    expect(hasButton(card(), t("assistant-tasks.retry"))).toBe(true);
+    await act(async () => { putTodo({ ...todo, result_report: { id: retry.id, state: "unconfirmed" } }); });
+    expect(card()?.textContent).toContain(t("assistant-tasks.result_unconfirmed"));
+    expect(hasButton(card(), t("assistant-tasks.retry"))).toBe(false);
+  });
+
   it.each([false, true])("puts a quiet verification with Pass in its current supervisor's Needs you (main=%s)", async (main) => {
     const title = "Check the new layout";
     const verification: Todo = {

@@ -909,6 +909,7 @@ todos.write          POST /api/v1/todos/{id}/decisions
 -                    POST /api/v1/todos/{id}/handoff
 -                    POST /api/v1/todos/{id}/merge
 -                    POST /api/v1/todos/{id}/retry
+-                    POST /api/v1/todos/{id}/send-result
 -                    POST /api/v1/todos/{id}/split
 -                    POST /api/v1/todos/{id}/start/answer
 todos.write          POST /api/v1/todos/{id}/workspace-naming/plans

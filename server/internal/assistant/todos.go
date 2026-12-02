@@ -114,6 +114,8 @@ type Todo struct {
 	// until judged, and again once it is reopened or one of its agents starts a new turn. Clients that do not know it
 	// show the todo as ever.
 	Check *TodoCheck `json:"check,omitempty"`
+	// ResultReport is an optional read projection for one completed turn waiting to be reported.
+	ResultReport *taskResultReport `json:"result_report,omitempty"`
 	// Thread: the chat thread the todo is bound to (#5279, todo_thread.go); nil while it has none.
 	Thread *TodoThread `json:"thread,omitempty"`
 	// Source: where the todo was asked for when that is another chat (#6146, todo_source.go): the outcome is told
@@ -1157,6 +1159,7 @@ func (s *Service) todoRoutes() {
 	s.todoTimelineRoutes()
 	s.todoCausalTraceRoutes()
 	s.todoExternalRunRoute()
+	s.taskResultRoutes()
 	// GET /api/v1/todos: list all todos (newest created_at first), agents sorted (active first, then released); a todo
 	// waiting for the owner carries its ask (todo_ask.go), an open one nobody works on why (tasks_orphan.go); each its
 	// view, and the list its counts (todo_view_routes.go); to an extension's token without the to-dos it is not shown,
@@ -2426,7 +2429,7 @@ func (s *Service) autoDoneTodo(ctx context.Context, id, reason string, work time
 	}
 	guard := func() error {
 		if t, ok := s.todoNow(id); ok {
-			if err := s.taskCloseSnapshotError(t, time.Now()); err != nil {
+			if err := s.taskCloseSnapshotError(t, s.taskActivityNow()); err != nil {
 				return err
 			}
 		}
@@ -2461,7 +2464,7 @@ func (s *Service) autoDoneTodo(ctx context.Context, id, reason string, work time
 	var activityErr error
 	_, doneKeys, ok := s.setTodoRow(id, row, func(t *Todo) bool {
 		if st == nil {
-			if activityErr = s.taskCloseSnapshotError(*t, time.Now()); activityErr != nil {
+			if activityErr = s.taskCloseSnapshotError(*t, s.taskActivityNow()); activityErr != nil {
 				return false
 			}
 		}

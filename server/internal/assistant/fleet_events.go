@@ -538,12 +538,6 @@ func (s *Service) FleetEvent(ctx context.Context, name string, params json.RawMe
 					s.recordSessionOpened(ctx, ref.MachineID, ref.SessionID)
 				}
 			}
-			for _, ref := range before {
-				if !slices.Contains(c.Viewing, ref) {
-					// Leaving a quiet page is the last owner activity, not its old transcript time.
-					s.rememberSessionActivity(ctx, ref.MachineID, ref.SessionID)
-				}
-			}
 			if c.AppOnline && !wasOnline {
 				go s.ownerAppeared(context.WithoutCancel(ctx), "app_online", "")
 			}

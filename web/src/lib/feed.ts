@@ -13,10 +13,10 @@ import { isResumed } from "./reconnect";
 import type { TaskBrief } from "./brief";
 import type { RuleSuggestion } from "./rule-suggestion";
 import type { PlanStartView } from "./plan-start-wire";
-import { deleteTodo, type Todo, type TodoAsk } from "./todos";
+import { deleteTodo, type TaskResultReport, type Todo, type TodoAsk } from "./todos";
 import { getInbox, itemPath } from "./inbox";
 import { closePanel, getPanel } from "./panel";
-import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager, stampedHeaders } from "./manager-choice";
+import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager, sameManager, stampedHeaders } from "./manager-choice";
 import { canonicalMcpToolName, stripToolResultTimestampHeaders, type ChatLine } from "./turns";
 import type { Item } from "./types";
 import { upsertTaskCards, type TaskCardMetadata } from "./task-cards";
@@ -719,6 +719,29 @@ export async function dismissPlan(plan: TaskPlan) {
 
 /** The busy key of a task's "Retry" (busy is keyed by plan id otherwise). */
 export const retryKey = (todoId: string) => `retry:${todoId}`;
+
+export const sendResultKey = (todo: Todo) => `send-result:${todo.manager ?? ""}:${todo.id}:${todo.result_report?.id}`;
+
+export async function sendTaskResult(todo: Todo) {
+  const result = todo.result_report;
+  const key = sendResultKey(todo);
+  if (!result?.can_send || st.busy[key]) return;
+  set({ busy: { ...st.busy, [key]: true } });
+  try {
+    const next = await api<TaskResultReport>(`/todos/${enc(todo.id)}/send-result`, {
+      method: "POST", headers: itemHeaders(todo.manager), json: { result_id: result.id },
+    });
+    const current = getState().todos.find((item) => item.id === todo.id && sameManager(item.manager, todo.manager));
+    if (current?.result_report?.id === result.id && current.result_report.state === result.state) {
+      putTodo({ ...current, result_report: next });
+    }
+  } finally {
+    const busy = { ...st.busy };
+    delete busy[key];
+    set({ busy });
+    void refreshTodos();
+  }
+}
 
 /**
  * "Retry" on a task whose agent did not start (#1396): the hub starts the same task again (its plan's machine, directory,

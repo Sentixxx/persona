@@ -12,11 +12,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestTaskReviewActivityRefusalRetriesJudgedTurn(t *testing.T) {
+func TestTaskReviewActivityRefusalPreservesJudgedTurn(t *testing.T) {
 	testReviewActivityRetry(t, false)
 }
 
-func TestLeaderReviewActivityRefusalRetriesJudgedTurn(t *testing.T) {
+func TestLeaderReviewActivityRefusalPreservesJudgedTurn(t *testing.T) {
 	testReviewActivityRetry(t, true)
 }
 
@@ -172,42 +172,26 @@ func testReviewActivityRetry(t *testing.T, worker bool) {
 					case <-time.After(5 * time.Second):
 						t.Fatal("the refused review did not return")
 					}
-					if e, _ := s.turnOf(ctx, todo.ID); e.Judged != nil || e.Signal != nil {
-						t.Fatalf("the activity refusal settled the completion instead of deferring it: %+v", e)
-					}
 					sweeps(t, s, todo.ID, turnJudgeTries+1)
 					held := todoNow(s, todo.ID)
-					if e, _ := s.turnOf(ctx, todo.ID); e.Judged != nil || held.DoneAt != nil || held.Supervision.State == reviewPending ||
-						held.Supervision.PendingSince != nil || !reflect.DeepEqual(held.Supervision.Reviews, before.Supervision.Reviews) ||
-						feedKinds(s, todo.Origin) != feed {
-						t.Fatalf("the held completion published review effects: turn=%+v supervision=%+v", e, held.Supervision)
-					}
-					if _, ok := reviewSignal(s, todo.ID); ok {
-						t.Fatal("the held completion kept or replayed its review signal")
+					if e, _ := s.turnOf(ctx, todo.ID); e.Judged == nil || e.Signal == nil || held.DoneAt != nil ||
+						!reflect.DeepEqual(held.Supervision, before.Supervision) || feedKinds(s, todo.Origin) != feed {
+						t.Fatalf("blocked closure changed the reported result or review: turn=%+v supervision=%+v", e, held.Supervision)
 					}
 					if st != nil {
 						var saved taskTurnsDoc
 						if found, err := st.Setting(ctx, taskTurnsKey, &saved); err != nil || !found {
-							t.Fatalf("read the deferred turn: %v %v", found, err)
+							t.Fatalf("read the completed turn: %v %v", found, err)
 						}
-						if e := saved.Turns[todo.ID]; e.Judged != nil || e.Signal != nil {
-							t.Fatalf("the activity hold was not durable: %+v", e)
-						}
-						rows, err := s.supervisionDB().ListTodoSupervision(ctx)
-						if err != nil {
-							t.Fatal(err)
-						}
-						for _, r := range rows {
-							if r.TodoID == todo.ID && (r.State == reviewPending || r.PendingSince != nil) {
-								t.Fatalf("the saved review still waits for acceptance: %+v", r)
-							}
+						if e := saved.Turns[todo.ID]; e.Judged == nil || e.Signal == nil {
+							t.Fatalf("blocked closure removed the saved verdict or delivery: %+v", e)
 						}
 					}
-					s.tasks.turns.mu.Lock()
-					tries := s.tasks.turns.tries[todo.ID]
-					s.tasks.turns.mu.Unlock()
-					if tries != 0 {
-						t.Fatalf("owner activity consumed %d judgment attempts", tries)
+					f.mu.Lock()
+					judgments := f.judged
+					f.mu.Unlock()
+					if judgments != 0 {
+						t.Fatalf("blocked closure reran the judge %d times", judgments)
 					}
 					if activity == "view" {
 						setTaskViewer(t, s, agent.MachineID, agent.SessionID, false)
@@ -221,10 +205,10 @@ func testReviewActivityRetry(t *testing.T, worker bool) {
 						resumed.DoneAt != nil || resumed.Supervision.State != reviewPending || resumed.Supervision.PendingSince == nil ||
 						resumed.Supervision.Round != before.Supervision.Round ||
 						!reflect.DeepEqual(resumed.Supervision.Reviews, before.Supervision.Reviews) {
-						t.Fatalf("inactivity alone did not restore the same turn's review: turn=%+v supervision=%+v", e, resumed.Supervision)
+						t.Fatalf("the original review changed after the close protection expired: turn=%+v supervision=%+v", e, resumed.Supervision)
 					}
 					if _, ok := reviewSignal(s, todo.ID); !ok {
-						t.Fatal("inactivity did not restore the review signal")
+						t.Fatal("the close protection removed the original review signal")
 					}
 					if err := review(verdict, "Review the checked result."); err != nil {
 						t.Fatal(err)

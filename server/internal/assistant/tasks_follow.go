@@ -270,6 +270,7 @@ func (s *Service) taskWorks(ctx context.Context, t Todo, nativeLoop bool) {
 	s.tasks.mu.Lock()
 	s.tasks.working[t.ID] = now
 	s.tasks.mu.Unlock()
+	s.discardTurnJudgment(ctx, t.ID, time.Time{}, true)
 	if err := s.recordTodoCloseDecline(ctx, t.ID, time.Time{}); err != nil {
 		s.logf("task %s: clearing close decline: %v", t.ID, err)
 	}

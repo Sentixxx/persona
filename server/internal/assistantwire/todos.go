@@ -25,6 +25,7 @@ var todoRoutes = []string{
 	"POST /api/v1/todos/{id}/merge",                        // atomically merge source todo into target todo under todos_v2 (todo_topology_ops.go, #16433)
 	"PUT /api/v1/todos/{id}/external-run",                  // link or update a generic external workflow run under todos_v2 (todo_external_run.go, #16160)
 	"DELETE /api/v1/todos/{id}/external-run",               // unlink the external run without deleting the to-do (todo_external_run.go, #16160)
+	"POST /api/v1/todos/{id}/send-result",                  // release the task's reporting wait
 }
 
 func init() { Routes = append(Routes, todoRoutes...) }

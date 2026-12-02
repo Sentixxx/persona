@@ -70,6 +70,8 @@ func (s *Service) supervisionBatchInterval(ctx context.Context) time.Duration {
 // A recipient's whole digest goes together when any signal in it is immediate.
 func supervisionBatchImmediate(g superviseSignal) bool {
 	switch g.Kind {
+	case sigReview:
+		return g.TaskResultID != ""
 	case sigIdle:
 		return g.Handoff
 	case sigAgentSendReplies:

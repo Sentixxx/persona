@@ -81,6 +81,7 @@ func (s *Service) collectTodoRows(ctx context.Context, briefs bool, ids map[stri
 	plans := make(map[string]*TaskPlan)
 	for i := range list {
 		piece := &list[i]
+		piece.ResultReport = s.taskResultReport(ctx, piece.Todo)
 		if piece.PartOf != "" {
 			if root, ok := s.todoNow(piece.PartOf); ok && root.RequireAcceptedAfter {
 				task := PlanTask{TodoID: piece.ID, RequestGate: root.ID}

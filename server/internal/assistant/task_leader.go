@@ -818,7 +818,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	}
 	if a.Verdict == reviewAccepted || a.Verdict == reviewCancelled {
 		if err := s.taskCloseActivityError(ctx, t, time.Now()); err != nil {
-			return "", s.taskCloseToolError(ctx, s.deferTaskReview(ctx, t.ID, err), taskCloseGuideLeader)
+			return "", s.taskCloseToolError(ctx, err, taskCloseGuideLeader)
 		}
 	}
 	var up string // the conversation a needs_user goes to: whoever handed the leader its task
@@ -904,7 +904,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		return true
 	}, closing)
 	if err != nil {
-		return "", s.taskCloseToolError(ctx, s.deferTaskReview(ctx, t.ID, err), taskCloseGuideLeader)
+		return "", s.taskCloseToolError(ctx, err, taskCloseGuideLeader)
 	}
 	if findingErr != nil {
 		return "", findingErr

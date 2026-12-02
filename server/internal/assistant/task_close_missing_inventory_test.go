@@ -14,6 +14,8 @@ func TestDeferredUnsupervisedTurnRetriesWithoutInventory(t *testing.T) {
 			shortTurnRetries(t, time.Nanosecond)
 			s, f, todo := newSupervisedService(t)
 			ctx := context.Background()
+			clock := &fakeClock{now: time.Now()}
+			s.taskActivity.now = clock.Now
 			s.todos.mu.Lock()
 			s.todos.todos[todo.ID].Supervision = nil
 			s.todos.mu.Unlock()
@@ -27,8 +29,8 @@ func TestDeferredUnsupervisedTurnRetriesWithoutInventory(t *testing.T) {
 			s.takeTurn(ctx, todo, row, items, end, true, work, turnDone)
 			s.rememberSessionActivity(ctx, "box", "s1")
 			s.applyTaskDone(ctx, todo, work, true, taskDoneCheck{Verdict: verdictDone, WouldClose: true, Reason: "Finished"}, nil)
-			if e, _ := s.turnOf(ctx, todo.ID); e.Judged != nil {
-				t.Fatal("the owner's activity did not defer this judgment")
+			if e, _ := s.turnOf(ctx, todo.ID); e.deferredAction() == nil || e.Judged.Check.Verdict != verdictDone {
+				t.Fatal("the owner's activity did not defer reporting the saved judgment")
 			}
 			f.setSessions("box")
 			s.setSessions("box", nil)
@@ -58,9 +60,7 @@ func TestDeferredUnsupervisedTurnRetriesWithoutInventory(t *testing.T) {
 			if got := todoNow(s, todo.ID); got.DoneAt != nil {
 				t.Fatal("the missing row bypassed owner activity")
 			}
-			s.taskActivity.mu.Lock()
-			s.taskActivity.times[runtimeListID("box", "s1")] = time.Now().Add(-taskUserIdle - time.Second)
-			s.taskActivity.mu.Unlock()
+			clock.advance(taskUserIdle + time.Second)
 			sweeps(t, s, todo.ID, 2)
 			got := todoNow(s, todo.ID)
 			if change == "same turn" {
@@ -70,8 +70,8 @@ func TestDeferredUnsupervisedTurnRetriesWithoutInventory(t *testing.T) {
 				f.mu.Lock()
 				judged := f.judged
 				f.mu.Unlock()
-				if judged != 1 {
-					t.Fatalf("the durable turn was judged %d times, want once", judged)
+				if judged != 0 {
+					t.Fatalf("the durable turn was judged again %d times", judged)
 				}
 			} else if got.DoneAt != nil {
 				t.Fatalf("a stale durable turn closed the task after %s", change)
@@ -84,11 +84,14 @@ func TestDeferredUnsupervisedTurnRetriesFromDurableLedgerWithoutInventory(t *tes
 	shortTurnRetries(t, time.Nanosecond)
 	database := taskRecoveryDatabase(t)
 	s, f := newTaskServiceOn(t, database)
+	clock := &fakeClock{now: time.Now()}
+	s.taskActivity.now = clock.Now
 	todo := startedTask(t, s, f)
 	if todo.Supervision != nil {
 		t.Fatal("the fixture must be unsupervised")
 	}
 	ctx := context.Background()
+	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
 	items := turnPage("durably-held-turn", "The change is finished and verified.", true)
 	f.setItems(items...)
 	row := turnRow(proto.StatusDone, 3, "The change is finished and verified.")
@@ -99,6 +102,7 @@ func TestDeferredUnsupervisedTurnRetriesFromDurableLedgerWithoutInventory(t *tes
 	s.rememberSessionActivity(ctx, "box", "s1")
 	s.applyTaskDone(ctx, todo, work, true, taskDoneCheck{Verdict: verdictDone, WouldClose: true, Reason: "Finished"}, nil)
 	again, f2 := restartedOn(t, database)
+	again.taskActivity.now = clock.Now
 	setSettings(t, again, func(v *Settings) { v.Main = "conv1" })
 	f2.judge = `{"verdict":"done","reason":"Finished and verified"}`
 	f2.setItems(items...)
@@ -111,22 +115,18 @@ func TestDeferredUnsupervisedTurnRetriesFromDurableLedgerWithoutInventory(t *tes
 	if got := todoNow(again, todo.ID); got.DoneAt != nil {
 		t.Fatal("a manager restart lost the durable owner-activity hold")
 	}
-	if e, ok := again.turnOf(ctx, todo.ID); !ok || e.Key != end.Key || e.Judged != nil {
+	if e, ok := again.turnOf(ctx, todo.ID); !ok || e.Key != end.Key ||
+		e.deferredAction() == nil || !e.deferredAction().DeferUntil.Equal(clock.Now().Add(taskUserIdle)) {
 		t.Fatalf("the pending turn did not survive restart: %+v", e)
 	}
-	if err := again.loadTaskActivity(ctx); err != nil {
-		t.Fatal(err)
-	}
-	again.taskActivity.mu.Lock()
-	again.taskActivity.times[runtimeListID("box", "s1")] = time.Now().Add(-taskUserIdle - time.Second)
-	again.taskActivity.mu.Unlock()
+	clock.advance(taskUserIdle + time.Second)
 	sweeps(t, again, todo.ID, 2)
 	if got := todoNow(again, todo.ID); got.DoneAt != nil || got.Supervision == nil || got.Supervision.State != reviewPending {
 		t.Fatalf("the restarted manager did not recover the turn for review: %+v", got)
 	}
 	f2.mu.Lock()
 	defer f2.mu.Unlock()
-	if f2.judged != 1 {
-		t.Fatalf("the durable turn was judged %d times after restart", f2.judged)
+	if f2.judged != 0 {
+		t.Fatalf("the durable turn was judged again %d times after restart", f2.judged)
 	}
 }

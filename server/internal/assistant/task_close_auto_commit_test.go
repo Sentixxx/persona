@@ -9,12 +9,14 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestReporterCloseLateActivityRollsBackAndRetriesJudgment(t *testing.T) {
+func TestReporterCloseLateActivityRollsBackAndReusesJudgment(t *testing.T) {
 	for _, activity := range []string{"message", "view"} {
 		t.Run(activity, func(t *testing.T) {
 			ctx := context.Background()
 			st := &reviewActivityStore{DB: todoTestDB(t)}
 			s, f := newTaskServiceOn(t, st)
+			clock := &fakeClock{now: time.Now()}
+			s.taskActivity.now = clock.Now
 			s.markReporter(ctx, "server", "conv1")
 			todo := startedTask(t, s, f)
 			items := turnPage("automatic-close", "The result is checked.", true)
@@ -44,19 +46,18 @@ func TestReporterCloseLateActivityRollsBackAndRetriesJudgment(t *testing.T) {
 			if err != nil || stored.DoneAt != nil || current.DoneAt != nil || current.DoneBy != "" {
 				t.Fatalf("late activity did not roll back closure: memory=%+v stored=%+v err=%v", current, stored, err)
 			}
-			if turn, ok := s.turnOf(ctx, todo.ID); !ok || turn.Judged != nil {
-				t.Fatalf("refused automatic closure left a settled judgment: %+v", turn)
+			turn, ok := s.turnOf(ctx, todo.ID)
+			if !ok || turn.deferredAction() == nil || !turn.deferredAction().Close || turn.Judged.Check.Verdict != verdictDone {
+				t.Fatalf("refused automatic closure lost its checked verdict: %+v", turn)
 			}
 			st.beforeCommit = nil
 			setTaskViewer(t, s, agent.MachineID, agent.SessionID, false)
-			old := time.Now().Add(-time.Hour)
-			s.taskActivity.mu.Lock()
-			s.taskActivity.times[runtimeListID(agent.MachineID, agent.SessionID)] = old
-			s.taskActivity.mu.Unlock()
-			s.fleet.mu.Lock()
-			s.fleet.seen[[2]string{agent.MachineID, agent.SessionID}] = old
-			s.fleet.mu.Unlock()
-			s.applyTaskDone(ctx, current, work, true, check, nil)
+			if activity == "message" {
+				clock.advance(taskUserIdle)
+			}
+			if !s.resumeTurn(ctx, current, turn) {
+				t.Fatal("automatic close did not replay the saved verdict")
+			}
 			stored, err = st.GetTodo(ctx, todo.ID)
 			if current = todoNow(s, todo.ID); err != nil || stored.DoneAt == nil ||
 				current.DoneAt == nil || current.DoneBy != db.DoneByAuto {

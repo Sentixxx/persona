@@ -1237,6 +1237,7 @@ func (s *Service) relayDelivered(ctx context.Context, to string, msg relayMsg) {
 		s.backgroundRoundDelivered(ctx, to, msg, time.Now())
 		s.askRelayDelivered(to, msg)
 		if signals, ok := decodeDigestSignals(msg.Signals); ok {
+			s.markTaskResultOutcome(ctx, signals, taskResultDelivered)
 			s.prMergeWakeTold(ctx, signals)
 			s.parkedDueDelivered(ctx, signals)
 			s.todoReadyTold(ctx, signals)
@@ -1581,7 +1582,10 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			var then func(context.Context)
 			if confirmExhausted {
 				s.logf("relay to %s: supervision send unconfirmed after %d confirmation cycle(s); retiring stuck queue head and alerting owner", short(id), msg.ConfirmFails)
-				then = func(ctx context.Context) { s.reportSupervisionUnconfirmed(ctx, machine, id) }
+				then = func(ctx context.Context) {
+					s.markRelayTaskResultOutcome(ctx, msg, taskResultUnconfirmed)
+					s.reportSupervisionUnconfirmed(ctx, machine, id)
+				}
 			}
 			var permBackoff time.Duration
 			if err != nil && !keep {
@@ -1631,6 +1635,8 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 				switch {
 				case msg.Tool == "conversation_send" || msg.Tool == "conversation_new":
 					then = func(ctx context.Context) { s.tellRelayRefused(ctx, machine, id, msg, handoverGone) }
+				case msg.Tool == superviseTool:
+					then = func(ctx context.Context) { s.markRelayTaskResultOutcome(ctx, msg, taskResultUnconfirmed) }
 				case msg.Tool == askAnswerTool && !strings.HasPrefix(msg.From, approvalResultFrom):
 					// Preserve an owner's card answer when a side conversation is gone by moving it to the main conversation,
 					// matching askTarget and relayRefused. When the main conversation itself is gone (or unset), drop it.

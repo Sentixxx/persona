@@ -168,13 +168,14 @@ type taskTurn struct {
 // turnJudged is the judgment written for a turn: the judge's check, the error when it could not say (the supervisor
 // was told unjudged), or why the hub does not judge the task at all (Skip, autoDoneSkip).
 type turnJudged struct {
-	Check     taskDoneCheck  `json:"check"`
-	Run       *db.TodoRun    `json:"run,omitempty"`
-	ReasonKey string         `json:"reason_key,omitempty"`
-	Unlinked  []unlinkedPane `json:"agy_unlinked,omitempty"`
-	Err       string         `json:"err,omitempty"`
-	Skip      string         `json:"skip,omitempty"`
-	At        time.Time      `json:"at"`
+	Deferred  *deferredTaskAction `json:"deferred,omitempty"`
+	Check     taskDoneCheck       `json:"check"`
+	Run       *db.TodoRun         `json:"run,omitempty"`
+	ReasonKey string              `json:"reason_key,omitempty"`
+	Unlinked  []unlinkedPane      `json:"agy_unlinked,omitempty"`
+	Err       string              `json:"err,omitempty"`
+	Skip      string              `json:"skip,omitempty"`
+	At        time.Time           `json:"at"`
 }
 
 // turnSignal is the supervision signal a turn's outcome raised, and when a supervision message carried it (nil: not yet).
@@ -237,6 +238,12 @@ func (s *Service) replayTurnSignal(todo string, expected taskTurn) {
 	// The digest releases its mutex before consulting or marking the turn ledger.
 	g := superviseSignal{Todo: todo, Kind: sig.Kind, Key: sig.Key, Machine: sig.Machine, Recipient: sig.Recipient, Detail: sig.Detail, Handoff: sig.Handoff,
 		JudgeDown: sig.JudgeDown}
+	if d := current.deferredAction(); d != nil && d.ResultID != "" && sig.Kind == sigReview && sig.Key == d.signalKey() {
+		if d.Outcome != "" {
+			return
+		}
+		g.TaskResultID, g.To = d.ResultID, d.Parent
+	}
 	if sig.Unlinked && current.Judged != nil {
 		g.Unlinked = current.Judged.Unlinked
 	}
@@ -247,6 +254,14 @@ func (s *Service) replayTurnSignal(todo string, expected taskTurn) {
 func (e taskTurn) settled() bool {
 	if e.State == turnDone && e.Judged == nil {
 		return false
+	}
+	if d := e.deferredAction(); d != nil {
+		if d.Outcome != "" {
+			return true
+		}
+		if e.Signal == nil {
+			return false
+		}
 	}
 	return e.Signal == nil || e.Signal.Told != nil
 }
@@ -663,6 +678,9 @@ func (s *Service) takeTurnAs(ctx context.Context, t Todo, last proto.Session, it
 			cur.Silent, changed = silent, true
 		}
 		if changed {
+			if workChanged && cur.deferredAction() != nil {
+				cur.Judged, cur.Signal = nil, nil
+			}
 			if workChanged && cur.Judged == nil {
 				cur.JudgeFailures, cur.JudgeError = 0, "" // judge the latest stretch with a fresh retry budget
 			}
@@ -753,16 +771,17 @@ func (s *Service) turnJudged(ctx context.Context, todo string, c taskDoneCheck, 
 	s.saveTurnsLocked(ctx)
 }
 
-// An activity hold is not a settled judgment or a failed attempt. This also
-// invalidates a saved judgment replayed after a later start, so the sweep retries it.
-func (s *Service) deferTurnJudgment(ctx context.Context, todo string) {
+// discardTurnJudgment invalidates a verdict of work superseded by new work or a
+// changed runtime. Other judgments keep their existing replay behavior.
+func (s *Service) discardTurnJudgment(ctx context.Context, todo string, work time.Time, deferredOnly bool) {
 	b := &s.tasks.turns
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.turnsLocked(ctx) {
 		return
 	}
-	if e, ok := b.doc.Turns[todo]; ok && e.State == turnDone {
+	if e, ok := b.doc.Turns[todo]; ok && e.State == turnDone &&
+		(!deferredOnly && e.Work.Equal(work) || deferredOnly && e.deferredAction() != nil) {
 		e.Judged = nil
 		if e.Signal != nil && e.Signal.Kind == sigReview {
 			e.Signal = nil
@@ -811,7 +830,8 @@ func (s *Service) turnSignalled(g superviseSignal) (told bool) {
 		return true
 	}
 	if !sameHandover && (!match || sig.Handoff != g.Handoff || sig.Unlinked != (len(g.Unlinked) > 0)) {
-		e.Signal = &turnSignal{Kind: g.Kind, Key: g.Key, Machine: g.Machine, Recipient: g.Recipient, Detail: g.Detail, Handoff: g.Handoff, JudgeDown: g.JudgeDown, Unlinked: len(g.Unlinked) > 0}
+		e.Signal = &turnSignal{Kind: g.Kind, Key: g.Key, Machine: g.Machine, Recipient: g.Recipient, Detail: g.Detail, Handoff: g.Handoff,
+			JudgeDown: g.JudgeDown, Unlinked: len(g.Unlinked) > 0}
 		b.doc.Turns[g.Todo] = e
 		s.saveTurnsLocked(ctx)
 	}
@@ -959,6 +979,10 @@ func (s *Service) turnAgain(ctx context.Context, t Todo, e taskTurn, last proto.
 		return
 	}
 	j := e.Judged
+	if e.deferredAction() != nil {
+		s.resumeDeferredTaskAction(ctx, t, e)
+		return
+	}
 	if j == nil {
 		judge := func(failures int) {
 			if failures > 0 {
@@ -1211,6 +1235,12 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 			e, known := b.doc.Turns[t.ID]
 			same := known && e.Machine == row.MachineID && e.Session == row.SessionID && e.Rev == row.Rev
 			skip := b.looked[key] == look
+			if same && e.Signal == nil {
+				if d := e.deferredAction(); d != nil && !d.Released && s.taskActivityNow().Before(d.DeferUntil) {
+					b.mu.Unlock()
+					continue // a real hold has its own deadline and never consumes a judgment retry
+				}
+			}
 			if !skip && same && row.Rev != 0 && e.settled() {
 				b.looked[key], skip = look, true
 			}
@@ -1287,7 +1317,8 @@ func (s *Service) restoreUnlinkedJudgment(ctx context.Context, t Todo, e taskTur
 
 func (s *Service) missingPendingTurnAgent(ctx context.Context, t Todo, agents []proto.Session) (proto.Session, bool) {
 	e, ok := s.turnOf(ctx, t.ID)
-	if !ok || e.State != turnDone || e.Judged != nil || e.Key == "" ||
+	if !ok || e.State != turnDone || e.Key == "" ||
+		e.Judged != nil && (e.deferredAction() == nil || e.settled()) ||
 		autoDoneSkip(t, e.Work, true) != "" {
 		return proto.Session{}, false
 	}
@@ -1324,7 +1355,7 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 		delete(b.closed, ref)
 		e, known := b.doc.Turns[t.ID]
 		b.mu.Unlock()
-		if known && e.State == turnDone && e.Judged == nil && e.Key == "" &&
+		if known && e.State == turnDone && !e.settled() && e.Key == "" &&
 			(e.JudgeFailures > 0 || last.Status == proto.StatusDone || last.Status == proto.StatusIdle) &&
 			e.Machine == last.MachineID && e.Session == last.SessionID && e.sameRow(last) {
 			// This unnamed turn's receipt already proved that its agents stopped. Its unfinished judgment is resumed here
@@ -1406,7 +1437,7 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 		// A recipient may settle its event while a peer still works, without closing the task's stretch.
 		return settled == settleTaken && s.taskInboxTurnEnded(ctx, current, last, items, silentTurn(items))
 	}
-	return now.State != turnDone || now.Judged != nil // a judgment that did not land is asked again (resumeTurn)
+	return now.State != turnDone || now.Judged != nil && now.deferredAction() == nil // resume pending actions even when the verdict landed
 }
 
 // resumeTurn finishes what a manager before this one, or a look that failed, left of task t's turn e: its judgment.
@@ -1415,11 +1446,11 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 // the turn is told unjudged at once, so that the supervisor hears of the stop in any case.
 // looked: nothing more to try now.
 func (s *Service) resumeTurn(ctx context.Context, t Todo, e taskTurn) (looked bool) {
+	if e.deferredAction() != nil {
+		return s.resumeDeferredTaskAction(ctx, t, e)
+	}
 	if e.State != turnDone || e.Judged != nil {
 		return true // judged: only the telling is left
-	}
-	if s.taskCloseActivityError(ctx, t, time.Now()) != nil {
-		return false // waiting for the owner does not spend the bounded judgment retries
 	}
 	b := &s.tasks.turns
 	serviceRetry := e.JudgeFailures > 0
@@ -1459,14 +1490,14 @@ func (s *Service) resumeTurn(ctx context.Context, t Todo, e taskTurn) (looked bo
 	if serviceRetry {
 		s.autoFinishTaskRetry(t, stretch(), true)
 		if now, ok := s.turnOf(ctx, t.ID); ok && now.Judged != nil {
-			return true
+			return now.deferredAction() == nil || now.Signal != nil
 		}
 		return false // a failed judgment call is retried by the sweep, later each time
 	}
 	if tries <= turnJudgeTries {
 		s.autoFinishTask(t, stretch(), true)
 		if now, ok := s.turnOf(ctx, t.ID); ok && now.Judged != nil {
-			return true
+			return now.deferredAction() == nil || now.Signal != nil
 		}
 		if tries < turnJudgeTries {
 			return false // asked again, later each time (watchTurn)

@@ -430,15 +430,8 @@ func TestResumedDoneTaskAgentRetiresWhenIdle(t *testing.T) {
 	}
 	setTaskViewer(t, s, "box", "s1", false)
 	s.closeIdleAgents(ctx, refused, done, seen)
-	if got := f.retires(); len(got) != 1 {
-		t.Fatalf("stopped immediately after the owner left: %v", got)
-	}
-	s.taskActivity.mu.Lock()
-	s.taskActivity.times[runtimeListID("box", "s1")] = old
-	s.taskActivity.mu.Unlock()
-	s.closeIdleAgents(ctx, refused, done, seen)
 	if got := f.retires(); len(got) != 2 {
-		t.Fatalf("the resumed Agent never stopped after the idle window: %v", got)
+		t.Fatalf("leaving the view kept an already idle Agent from retiring: %v", got)
 	}
 	f.mu.Lock()
 	args := f.retireArgs[1]

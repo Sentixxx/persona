@@ -28,7 +28,7 @@ func setTaskViewer(t *testing.T, s *Service, machine, session string, viewing bo
 
 func TestTaskReviewRefusesOwnerActivityWithoutSideEffects(t *testing.T) {
 	for _, verdict := range []string{reviewAccepted, reviewCancelled} {
-		for _, activity := range []string{"message", "message bus", "view", "recent read"} {
+		for _, activity := range []string{"message", "message bus", "view"} {
 			if verdict == reviewCancelled && activity == "view" {
 				continue // an open page alone does not hold a cancellation: TestMainConversationCancelIgnoresAnOpenPage
 			}
@@ -53,8 +53,6 @@ func TestTaskReviewRefusesOwnerActivityWithoutSideEffects(t *testing.T) {
 					}
 				case "view":
 					setTaskViewer(t, s, "box", "s1", true)
-				case "recent read":
-					s.markSeen(ctx, "box", "s1")
 				}
 				before, feed := todoNow(s, todo.ID), feedKinds(s, "conv1")
 				_, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": verdict})
@@ -128,20 +126,24 @@ func TestTaskActivitySurvivesRestartAndViewExit(t *testing.T) {
 	if why := restarted.sessionActivityReason(ctx, "mac", "s1", time.Now()); why == "" {
 		t.Fatal("a restart lost the recent user message")
 	}
-	if why := restarted.sessionActivityReason(ctx, "mac", "s3", time.Now()); why == "" {
-		t.Fatal("a restart lost the owner's explicit read")
+	restarted.loadSeen(ctx)
+	if restarted.seenAt("mac", "s3").IsZero() {
+		t.Fatal("a restart lost the owner's read receipt")
+	}
+	if why := restarted.sessionActivityReason(ctx, "mac", "s3", time.Now()); why != "" {
+		t.Fatalf("a read receipt was counted as owner input: %s", why)
 	}
 	if why := restarted.sessionActivityReason(ctx, "mac", "s4", time.Now()); why != "" {
 		t.Fatalf("an automatic read was counted as owner activity: %s", why)
 	}
 	setTaskViewer(t, restarted, "mac", "s2", true)
 	setTaskViewer(t, restarted, "mac", "s2", false)
-	if why := restarted.sessionActivityReason(ctx, "mac", "s2", time.Now()); why == "" {
-		t.Fatal("leaving a quiet page did not start the inactivity window")
+	if why := restarted.sessionActivityReason(ctx, "mac", "s2", time.Now()); why != "" {
+		t.Fatalf("leaving started an owner-input window: %s", why)
 	}
 	restartedAgain := New(Options{Hub: ft.f, Store: func() Store { return ft.st }, Devices: ft.d, Logf: t.Logf})
-	if why := restartedAgain.sessionActivityReason(ctx, "mac", "s2", time.Now()); why == "" {
-		t.Fatal("a restart lost the last view's activity")
+	if why := restartedAgain.sessionActivityReason(ctx, "mac", "s2", time.Now()); why != "" {
+		t.Fatalf("a restart treated a past view as owner input: %s", why)
 	}
 }
 
@@ -220,16 +222,6 @@ func TestClosedTaskAgentWaitsForOwnerThenArchivesWithReason(t *testing.T) {
 				t.Fatal("stopped an Agent whose page is open")
 			}
 			setTaskViewer(t, s, "mac", row.SessionID, false)
-			s.closeDoneTaskAgents(ctx, taskCloseRefused{}, seen)
-			if len(retiredOf(ft)) != 0 {
-				t.Fatal("stopped immediately after leaving the page")
-			}
-			s.fleet.mu.Lock()
-			s.fleet.seen[[2]string{"mac", row.SessionID}] = old
-			s.fleet.mu.Unlock()
-			s.taskActivity.mu.Lock()
-			s.taskActivity.times[runtimeListID("mac", row.SessionID)] = old
-			s.taskActivity.mu.Unlock()
 			working := row
 			working.Status, working.State = proto.StatusWorking, proto.StateWorking
 			ft.d.setSessions("mac", []proto.Session{working})
@@ -299,7 +291,7 @@ func TestAcceptedPlannedTaskStaysClosedWhenOwnerChatsDirectly(t *testing.T) {
 	setTaskViewer(t, s, "box", "s1", true) // the owner opens the Agent page and types there
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusIdle, "B_AFTER_CLOSE_6819", 0)
-	setTaskViewer(t, s, "box", "s1", false) // leaving the page is recent activity too
+	setTaskViewer(t, s, "box", "s1", false)
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusIdle, "still the owner's exchange", 0)
 	if got := todoNow(s, todo.ID); got.DoneAt == nil || got.ReopenedAt != nil || got.DoneBy != db.DoneByReview {

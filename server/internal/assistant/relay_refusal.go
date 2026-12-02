@@ -213,7 +213,14 @@ func (s *Service) relayRefused(machine, to string, msg relayMsg, err error) (sta
 		// One try and the owner's push; the task stays open for review. Whether it should move to the main
 		// conversation's supervision route instead waits on #11393's decision 2.
 		what = "delivery stopped; the owner is told"
-		return false, push
+		return false, func(ctx context.Context) {
+			outcome := taskResultRetryable
+			if !msg.TriedAt.IsZero() || !msg.DoubtedAt.IsZero() {
+				outcome = taskResultUnconfirmed
+			}
+			s.markRelayTaskResultOutcome(ctx, msg, outcome)
+			push(ctx)
+		}
 	case msg.Tool == askAnswerTool && strings.HasPrefix(msg.From, approvalResultFrom):
 		// It waits for the conversation the approval came from: it has no fallback (deliverApprovalResults). A
 		// runtime conversation that cannot take it at all ends it with the owner's push, as it always did (#10338).

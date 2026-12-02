@@ -312,7 +312,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				exempt.untouched = s.untouchedDispatch(ctx, t)
 			}
 			if exempt.untouched.SessionID == "" || s.taskCloseSnapshotErrorExcept(t, time.Now(), exempt) != nil {
-				return "", s.taskCloseToolError(ctx, s.deferTaskReview(ctx, t.ID, activityErr), taskCloseReviewGuidance(verdict))
+				return "", s.taskCloseToolError(ctx, activityErr, taskCloseReviewGuidance(verdict))
 			}
 		}
 	}
@@ -647,7 +647,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		closing.closed = closing.row != nil
 	}
 	if err != nil {
-		return "", s.taskCloseToolError(ctx, s.deferTaskReview(ctx, t.ID, err), taskCloseReviewGuidance(verdict))
+		return "", s.taskCloseToolError(ctx, err, taskCloseReviewGuidance(verdict))
 	}
 	if findingErr != nil {
 		return "", findingErr

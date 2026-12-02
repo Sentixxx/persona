@@ -72,9 +72,8 @@ func TestMainConversationCancelOfALedgerlessTodoIgnoresAnOpenPage(t *testing.T) 
 	// (no ledger/cancelled/message/closure).
 }
 
-// What the owner actually did with the Agent still holds the cancellation, open page or not.
-func TestMainConversationCancelKeepsRecentOwnerActivity(t *testing.T) {
-	for _, activity := range []string{"message", "view in the last 10 minutes"} {
+func TestMainConversationCancelOnlyHoldsForRecentOwnerInput(t *testing.T) {
+	for _, activity := range []string{"message", "read"} {
 		t.Run(activity, func(t *testing.T) {
 			s, f, todo := workedTask(t)
 			ctx := context.Background()
@@ -85,8 +84,15 @@ func TestMainConversationCancelKeepsRecentOwnerActivity(t *testing.T) {
 				s.markSeen(ctx, "box", "s1")
 			}
 			_, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": reviewCancelled})
-			if err == nil || !strings.Contains(err.Error(), "cannot be closed") || todoNow(s, todo.ID).DoneAt != nil || len(f.retires()) != 0 {
-				t.Fatalf("recent owner activity did not hold the cancellation: %v", err)
+			if activity == "message" {
+				if err == nil || !strings.Contains(err.Error(), "cannot be closed") || todoNow(s, todo.ID).DoneAt != nil {
+					t.Fatalf("owner input did not hold the cancellation: %v", err)
+				}
+			} else if err != nil || todoNow(s, todo.ID).DoneBy != db.DoneByCancelled {
+				t.Fatalf("reading the Agent held the cancellation: %v", err)
+			}
+			if len(f.retires()) != 0 {
+				t.Fatalf("cancellation retired the Agent: %v", f.retires())
 			}
 		})
 	}

@@ -1,4 +1,9 @@
 {
+  "result_waiting": "結果が出ました。エージェントにメッセージを送ったばかりなので、結果は後ほど届きます。",
+  "result_owner_only": "タスクの結果を送信できるのはオーナーだけです。",
+  "result_id_required": "現在の結果を選んでください。",
+  "result_changed": "この結果はもう送信できません。",
+  "result_retryable": "結果を送信できませんでした。もう一度お試しください。",
   "delivery_pr_unlinked": "納品 PR が未関連付け",
   "delivery_pr_missing": "レビューまたはデプロイ段階ですが、納品 PR がありません。納品 PR を関連付けるか、PR が不要であることを確認してください。",
   "quota_preview": "現在の利用枠に基づく見込みです。{route}",

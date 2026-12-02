@@ -1392,6 +1392,10 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 	if !s.taskCompletionCurrent(ctx, t, work) {
 		return
 	}
+	if e, ok := s.turnOf(ctx, t.ID); ok && e.Work.Equal(work) && e.deferredAction() != nil {
+		s.resumeDeferredTaskAction(ctx, t, e)
+		return
+	}
 	run, err := s.readTodoRun(ctx, t.ID)
 	if err != nil {
 		s.logf("task %s: read the round to judge: %v", t.ID, err)
@@ -1441,7 +1445,7 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 // gets none of it: the judgment is of work that is over (#7539).
 func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, worked bool, c taskDoneCheck, err error) {
 	if cur, ok := s.todoNow(t.ID); ok && cur.hasTaskRuntime() && !sameTaskRuntime(t, cur) {
-		s.deferTurnJudgment(ctx, t.ID)
+		s.discardTurnJudgment(ctx, t.ID, work, false)
 		return
 	}
 	since := work
@@ -1452,13 +1456,6 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 		s.logf("task %s: closed since the work judged began: judged %s, dropped", t.ID, cmp.Or(c.Verdict, "with an error"))
 		s.turnJudged(ctx, t.ID, taskDoneCheck{}, nil, "done") // nothing to judge: the sweep does not ask again
 		return
-	}
-	if err == nil && c.Verdict == verdictDone {
-		if active := s.taskCloseActivityError(ctx, t, time.Now()); active != nil {
-			s.deferTurnJudgment(ctx, t.ID)
-			s.logf("task %s: judgment deferred: %v", t.ID, active)
-			return
-		}
 	}
 	if ai.IsNotConfigured(err) && c.Verdict != verdictNeedsUser {
 		// A missing provider is not a transient judge failure: keep the same localized explanation the settings row shows.
@@ -1502,7 +1499,9 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 			case err != nil:
 				var hold *taskCloseHoldError
 				if errors.As(err, &hold) {
-					s.deferTurnJudgment(ctx, t.ID)
+					s.saveDeferredTaskAction(ctx, t.ID, work, c, deferredTaskAction{
+						Close: true, DeferUntil: s.taskInputDeadline(ctx, t),
+					})
 				}
 				s.logf("task %s: auto done: %v", t.ID, err)
 			case ok:
@@ -1536,6 +1535,17 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 	}
 	if !worked {
 		work = t.CreatedAt
+	}
+	if err == nil && c.Verdict == verdictDone && t.Supervision.state(t) != reviewUserCheck &&
+		t.Supervision.Supervisor != "" && t.Origin != "" && !s.agentSupervised(t) &&
+		s.supervisionAllowed(ctx, superviseSignal{Kind: sigReview}) {
+		if until := s.taskInputDeadline(ctx, t); s.taskActivityNow().Before(until) &&
+			s.saveDeferredTaskAction(ctx, t.ID, work, c, deferredTaskAction{
+				DeferUntil: until, Parent: t.Supervision.Supervisor, ResultID: randomHex(12), Round: t.Supervision.Round,
+			}) {
+			s.todosChanged(ctx)
+			return
+		}
 	}
 	if c.Verdict == verdictNeedsUser && !s.noteOwnerWait(ctx, t, work, c.Reason, c.run) {
 		// Do not mark the turn judged before its owner wait exists: recovery must apply this same work again after

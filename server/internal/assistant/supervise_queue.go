@@ -197,6 +197,9 @@ func reportRank(kind string) int {
 // recheckDigestTo honors explicit moves through the same policy as immediate dispatch. Otherwise it preserves
 // a queued legacy supervisor: a default-policy change alone is not permission to rehome an existing relay.
 func (s *Service) recheckDigestTo(ctx context.Context, cfg Settings, g superviseSignal) string {
+	if g.TaskResultID != "" {
+		return g.To
+	}
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() {
 		return s.digestTo(ctx, cfg, g)
 	}
@@ -300,6 +303,13 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 	for _, g := range signals {
 		if s.externalRunFollowUpPaused(ctx, g) {
 			continue // the outbox still owns the follow-up
+		}
+		if g.TaskResultID != "" {
+			if current, err := s.taskResultSignalCurrent(ctx, g); err != nil {
+				return msg, false, true, false
+			} else if !current {
+				continue
+			}
 		}
 		if live, err := s.todoSignalLive(ctx, g); err != nil {
 			return msg, false, true, false

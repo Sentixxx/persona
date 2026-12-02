@@ -341,7 +341,19 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		delivered = s.deliverToLeaderAgent(ctx, lead, leaders[[2]string{lead.MachineID, lead.SessionID}], web, now, prev) || delivered
 	}
 	for _, to := range order {
-		if s.deliverDigest(ctx, here, to, groups[to], web, now, prev) {
+		var routine []superviseSignal
+		sent := false
+		for _, g := range groups[to] {
+			if g.TaskResultID == "" {
+				routine = append(routine, g)
+				continue
+			}
+			sent = s.deliverDigest(ctx, here, to, []superviseSignal{g}, web, now, prev) || sent
+		}
+		if len(routine) > 0 {
+			sent = s.deliverDigest(ctx, here, to, routine, web, now, prev) || sent
+		}
+		if sent {
 			delivered = true
 			s.toldRecipient(to, now) // its next routine signals wait out the cooldown (#11614)
 		}
@@ -376,7 +388,7 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 // for handover (#5420). An unavailable assigned leader likewise keeps its queue instead of moving work to main.
 func (s *Service) routeTo(ctx context.Context, here Settings, g superviseSignal, there func(string) bool) string {
 	to := s.digestTarget(ctx, here, g)
-	if g.Kind == sigAgentSendReplies && g.To != "" {
+	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
 		return to // retain an unavailable sender's wake independently of its to-do's route
 	}
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() &&
@@ -626,7 +638,14 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 	queued := s.queuedDigestSignals(to)
 	msg := digestRelayMsg(kept, now)
 	managed := slices.ContainsFunc(kept, hasTodoDelivery)
-	if len(queued) > 0 && !managed && !slices.ContainsFunc(queued, hasTodoDelivery) && !slices.ContainsFunc(kept, supervisionSignalNeedsRevalidation) {
+	result := len(kept) == 1 && kept[0].TaskResultID != ""
+	if result {
+		// A recovered release of the same work can find the relay already admitted.
+		msg.OnceID = relayMsgIDText(to, relayMsg{Tool: superviseTool}, kept[0].Key)
+	}
+	if len(queued) > 0 && !managed && !result && !slices.ContainsFunc(queued, func(g superviseSignal) bool {
+		return hasTodoDelivery(g) || g.TaskResultID != ""
+	}) && !slices.ContainsFunc(kept, supervisionSignalNeedsRevalidation) {
 		// The last message may still wait in the queue: this one takes its place with both.
 		all := mergeSignals(queued, kept)
 		var allEntries []prompts.SuperviseEntry
@@ -675,7 +694,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		s.restoreDigest(kept, now, prev)
 		return false
 	}
-	if managed || blocked {
+	if managed || blocked || result {
 		if !s.queueDigest(to, msg, kept, now, prev) {
 			return false
 		}
@@ -923,6 +942,11 @@ func (s *Service) digestEntryChecked(ctx context.Context, g superviseSignal, web
 // digestEntryForCurrentSignal checks whether a signal still applies independently of a delivery pause.
 // A transient store failure returns retry=true so the signal is retained.
 func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
+	if g.TaskResultID != "" {
+		if current, err := s.taskResultSignalCurrent(ctx, g); !current || err != nil {
+			return prompts.SuperviseEntry{}, false, err != nil
+		}
+	}
 	if live, err := s.todoSignalLive(ctx, g); !live || err != nil {
 		return prompts.SuperviseEntry{}, false, err != nil
 	}
