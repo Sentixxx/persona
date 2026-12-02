@@ -1329,7 +1329,7 @@ a read task (#10922), but By Status moved it to the folded Seen section as soon 
 notification or a switch of tab (Principle 4). Rejected: a new filter chip (the bar is an approved layout, "List
 controls"); dimming the row (a new look); marking seen only after a delay (it still moves when the chat is left).
 HarmonyOS with the shared core (#12583) keeps the behavior before #12514 until then; the shared cases are in
-`spec/fixtures/sort/next/held_set.json` (replayed by iOS, Android and the web).
+`spec/fixtures/sort/held.json` (replayed by the shared Rust core, iOS, Android, HarmonyOS and the web).
 
 #### The work-item row
 

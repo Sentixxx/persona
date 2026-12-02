@@ -16,7 +16,7 @@ export interface HeldOrderOptions {
   held?: string | null;
   /** The open held row was Just finished when opened. */
   heldJustFinished?: boolean;
-  /** Rows this visit showed as Unread or Just finished (`held_seen` in spec/fixtures/sort/next/held_set.json). */
+  /** Rows this visit showed as Unread or Just finished (`held_seen` in spec/fixtures/sort/held.json). */
   heldSeen?: HeldSeenMap;
 }
 

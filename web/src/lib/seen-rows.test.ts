@@ -222,8 +222,8 @@ function replayCase(c: SortFixture) {
   return { counts, groups, unread_shown };
 }
 
-describe("shared contract fixtures (spec/fixtures/sort/next/held_set.json)", () => {
-  const cases = loadFixture("next/held_set.json");
+describe("shared contract fixtures (spec/fixtures/sort/held.json held_set_*)", () => {
+  const cases = loadFixture("held.json").filter((c) => c.name.startsWith("held_set_"));
 
   it("loads all six held-set cases", () => {
     expect(cases.length).toBeGreaterThanOrEqual(6);
@@ -248,7 +248,7 @@ describe("shared contract fixtures (spec/fixtures/sort/next/held_set.json)", () 
 });
 
 describe("shared single-held fixtures (spec/fixtures/sort/held.json)", () => {
-  const cases = loadFixture("held.json");
+  const cases = loadFixture("held.json").filter((c) => !c.name.startsWith("held_set_"));
 
   it.each(cases)("$name matches iOS held row behavior", (fixture) => {
     const actual = replayCase(fixture);
