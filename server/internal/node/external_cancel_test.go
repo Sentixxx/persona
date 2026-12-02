@@ -360,3 +360,58 @@ func TestExternalCancelCompletedStartupDoesNotOwnProcessLifetime(t *testing.T) {
 		t.Fatal("a one-shot startup context changed the effective execution fingerprint")
 	}
 }
+
+// If an external launcher send's context cancels while joining mode sync (controlErr == nil, ctx.Err() != nil),
+// assistantSend must return before setting p.busy = true so an idle conversation is not stranded as working.
+func TestExternalCancelAfterModeSyncDoesNotLeakBusy(t *testing.T) {
+	f, launcher, execution, _ := externalAssistantFixture(t)
+	id := execution.External.SessionID
+	cwd := t.TempDir()
+	f.n.state.put(id, sessionState{Launcher: launcher, Cwd: cwd, IsMain: true})
+	writeFile(t, filepath.Join(f.dir, "example-native"), externalCancelNative)
+
+	firstParams, _ := json.Marshal(externalMergeParams(launcher, execution, "warm existing process"))
+	if _, err := f.n.handle(t.Context(), "assistant.send", firstParams); err != nil {
+		t.Fatalf("first assistant.send: %v", err)
+	}
+	p := f.proc(id)
+	if p == nil {
+		t.Fatal("missing running external process")
+	}
+	cliWait(t, "first turn settled idle", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.busy
+	})
+
+	// Hold settingsMu so syncAssistantModes blocks without touching ctx, allowing assistantSend to pass its pre-join
+	// ctx.Err() check and block on <-modec before ctx is canceled.
+	p.settingsMu.Lock()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	secondParams, _ := json.Marshal(externalMergeParams(launcher, execution, "canceled before writeInput"))
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.n.handle(ctx, "assistant.send", secondParams)
+		done <- err
+	}()
+	// Wait until assistantSend has entered the send critical section and reached <-modec.
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	p.settingsMu.Unlock()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("canceled external send unexpectedly succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled external send did not return")
+	}
+	p.mu.Lock()
+	busy := p.busy
+	p.mu.Unlock()
+	if busy {
+		t.Fatal("canceled external send leaked p.busy = true on an idle process")
+	}
+}

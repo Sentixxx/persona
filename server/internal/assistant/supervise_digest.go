@@ -681,8 +681,12 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		}
 		accepted = true
 		s.publish(ctx)
-		if ok && c.Status != proto.StatusWorking && !c.Starting {
-			s.drainRelays(here.MachineID, []proto.Session{c})
+		if ok {
+			if c.Status != proto.StatusWorking && !c.Starting {
+				s.drainRelays(here.MachineID, []proto.Session{c})
+			} else {
+				s.drainIfIdle(ctx, here.MachineID, to)
+			}
 		}
 		return true
 	}
@@ -703,6 +707,8 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			s.publish(ctx)
 			if !msg.LookAfter.IsZero() {
 				s.drainAfter(here.MachineID, to, max(time.Until(msg.LookAfter), 0))
+			} else {
+				s.scheduleQueuedRetry(here.MachineID, to, err)
 			}
 		}
 		return accepted

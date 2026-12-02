@@ -423,8 +423,12 @@ func (s *Service) relayToAsker(ctx context.Context, a askTodo, from, text string
 			return errors.New("the relay queue can't be read")
 		}
 		s.publish(ctx) // shown waiting above the composer
-		if ok && c.Status != proto.StatusWorking && !c.Starting {
-			s.drainRelays(machine, []proto.Session{c})
+		if ok {
+			if c.Status != proto.StatusWorking && !c.Starting {
+				s.drainRelays(machine, []proto.Session{c})
+			} else {
+				s.drainIfIdle(ctx, machine, to)
+			}
 		}
 		return nil
 	}
@@ -437,6 +441,7 @@ func (s *Service) relayToAsker(ctx context.Context, a askTodo, from, text string
 		}
 		s.logf("ask_user %s: %v; queued", a.TodoID, err)
 		s.publish(ctx)
+		s.scheduleQueuedRetry(machine, to, err)
 	}
 	return nil
 }

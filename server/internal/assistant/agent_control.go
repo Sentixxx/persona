@@ -1389,8 +1389,12 @@ func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g supervis
 		if !queue() {
 			return false
 		}
-		if ok && !c.Starting && c.Status != proto.StatusWorking {
-			s.drainRelays(machine, []proto.Session{c})
+		if ok {
+			if !c.Starting && c.Status != proto.StatusWorking {
+				s.drainRelays(machine, []proto.Session{c})
+			} else {
+				s.drainIfIdle(ctx, machine, t.Origin)
+			}
 		}
 		return true
 	}
@@ -1399,7 +1403,11 @@ func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g supervis
 			return true
 		}
 		s.logf("task %s: reporting report: %v; queued", t.ID, err)
-		return queue()
+		if queue() {
+			s.scheduleQueuedRetry(machine, t.Origin, err)
+			return true
+		}
+		return false
 	}
 	return true
 }

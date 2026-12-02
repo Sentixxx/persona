@@ -1540,8 +1540,12 @@ func (s *Service) deliverFallbackRelay(ctx context.Context, machineID, convID st
 			return false, "supervisor queue unavailable"
 		}
 		s.publish(ctx)
-		if ok && c.Status != proto.StatusWorking && !c.Starting {
-			s.drainRelays(machineID, []proto.Session{c})
+		if ok {
+			if c.Status != proto.StatusWorking && !c.Starting {
+				s.drainRelays(machineID, []proto.Session{c})
+			} else {
+				s.drainIfIdle(ctx, machineID, convID)
+			}
 		}
 		return true, ""
 	}
@@ -1555,6 +1559,7 @@ func (s *Service) deliverFallbackRelay(ctx context.Context, machineID, convID st
 			return false, "supervisor delivery failed"
 		}
 		s.publish(ctx)
+		s.scheduleQueuedRetry(machineID, convID, err)
 		return true, ""
 	}
 	return true, ""

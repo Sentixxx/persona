@@ -177,8 +177,12 @@ func (s *Service) relayOrQueue(ctx context.Context, to string, msg relayMsg) {
 	if !ok || c.Status == proto.StatusWorking || c.Starting || s.relayWaits(to, msg) {
 		if s.queueRelay(to, msg) > 0 {
 			s.publish(ctx) // shown waiting above its composer
-			if ok && c.Status != proto.StatusWorking && !c.Starting {
-				s.drainRelays(machine, []proto.Session{c})
+			if ok {
+				if c.Status != proto.StatusWorking && !c.Starting {
+					s.drainRelays(machine, []proto.Session{c})
+				} else {
+					s.drainIfIdle(ctx, machine, to)
+				}
 			}
 		}
 		return
@@ -190,6 +194,7 @@ func (s *Service) relayOrQueue(ctx context.Context, to string, msg relayMsg) {
 		s.logf("relay %s to %s: %v; queued", msg.Tool, short(to), err)
 		if s.queueRelay(to, msg) > 0 {
 			s.publish(ctx)
+			s.scheduleQueuedRetry(machine, to, err)
 		}
 	}
 }

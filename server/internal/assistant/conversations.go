@@ -367,6 +367,11 @@ type relayState struct {
 	Fanout map[string]map[string]time.Time `json:"fanout,omitempty"`
 }
 
+const (
+	drainPhaseStarted  uint8 = 1 // conversation showed working or starting while b.draining[id] was held
+	drainPhaseFinished uint8 = 2 // conversation later showed non-working while b.draining[id] was still held
+)
+
 type relayBook struct {
 	cardWakeActions cardLocks // serialized transcript reconciliation, by conversation
 	mu              sync.Mutex
@@ -375,9 +380,12 @@ type relayBook struct {
 	saveRetry       context.Context           // a failed best-effort save, cleared by a save or reload
 	sent            map[[2]string][]time.Time // (from, to) -> when; in memory: a restart only resets the rate
 	draining        map[string]bool
-	doubted         map[string]time.Time   // by relayMsgID: when a try that ended in doubt began, its line not found then (relay_once.go)
-	holds           map[string]*time.Timer // by conversation: drains its queue again when the hold for the owner ends
-	stuck           map[string]relayMsg    // by conversation: the message that could not go in at the last drain (pickLocked)
+	// drainingPhase records a working -> non-working turn transition observed while draining[id] is active so a fast
+	// turn finishing before the drain goroutine completes still triggers the next queued message. In memory.
+	drainingPhase map[string]uint8
+	doubted       map[string]time.Time   // by relayMsgID: when a try that ended in doubt began, its line not found then (relay_once.go)
+	holds         map[string]*time.Timer // by conversation: drains its queue again when the hold for the owner ends
+	stuck         map[string]relayMsg    // by conversation: the message that could not go in at the last drain (pickLocked)
 	// failedAt: by conversation, when a delivery into it last failed because it did not take the message (it did not
 	// start, its computer was away): that message, when nothing else may go, waits relayRetryGap for its next try. A
 	// role-change refusal instead holds every message (roleChange below): passing over the last failed message must not
@@ -506,6 +514,7 @@ func (s *Service) relayLocked(ctx context.Context) bool {
 	// Reloading after an uncertain answer commit must not forget another message's in-flight drain or owner turn.
 	if b.draining == nil {
 		b.sent, b.draining, b.replacing, b.holds = map[[2]string][]time.Time{}, map[string]bool{}, map[string]bool{}, map[string]*time.Timer{}
+		b.drainingPhase = map[string]uint8{}
 		b.doubted = map[string]time.Time{}
 		b.woke = map[string]time.Time{}
 		b.quoted, b.roundsFrom = map[string]time.Time{}, map[string]time.Time{}
@@ -1397,7 +1406,18 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 	now := time.Now()
 	for i, c := range list {
 		id := c.SessionID
-		if len(b.st.Queue[id]) == 0 || b.draining[id] || b.replacing[id] || undeliveredWaiting[i] {
+		if len(b.st.Queue[id]) == 0 || b.replacing[id] || undeliveredWaiting[i] {
+			continue
+		}
+		if b.draining[id] {
+			if b.drainingPhase == nil {
+				b.drainingPhase = map[string]uint8{}
+			}
+			if c.Status == proto.StatusWorking || c.Starting {
+				b.drainingPhase[id] = drainPhaseStarted
+			} else if b.drainingPhase[id] == drainPhaseStarted {
+				b.drainingPhase[id] = drainPhaseFinished
+			}
 			continue
 		}
 		placeholder := placeholders[i]
@@ -1446,6 +1466,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		}
 		b.frontLocked(id, i)
 		b.draining[id] = true
+		delete(b.drainingPhase, id)
 		due = append(due, dueRelay{id: id, background: background, placeholder: placeholder})
 	}
 	b.mu.Unlock()
@@ -1461,6 +1482,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			q := b.st.Queue[id]
 			if len(q) == 0 {
 				delete(b.draining, id)
+				delete(b.drainingPhase, id)
 				b.mu.Unlock()
 				return
 			}
@@ -1625,6 +1647,8 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			}
 			b.mu.Lock()
 			delete(b.draining, id)
+			turnEndedDuringDrain := b.drainingPhase[id] == drainPhaseFinished
+			delete(b.drainingPhase, id)
 			// An inline answer may have committed while this send was in flight. Apply its result to the loaded queue.
 			if !b.loaded {
 				reloadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1689,9 +1713,10 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			}
 			if retry > 0 {
 				s.drainAfterLocked(machine, id, retry)
-			} else if err != nil && !keep && !leaves && failure != relayFailedInDoubt && msg.Tool == extensionEventTool && relayRetryGap > 0 {
+			} else if err != nil && !keep && !leaves && !refused && failure != relayFailedInDoubt && relayRetryGap > 0 {
 				s.drainAfterLocked(machine, id, relayRetryGap)
 			}
+			moreQueued := len(b.st.Queue[id]) > 0
 			b.mu.Unlock()
 			if len(replay) > 0 {
 				s.restoreDigest(replay, time.Time{}, time.Time{})
@@ -1711,15 +1736,36 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			if then != nil {
 				then(context.Background())
 			}
-			if stale || refused && !stays {
+			if stale || refused && !stays || (taken && err == nil && moreQueued && turnEndedDuringDrain) {
 				if list, err := s.sessions(context.Background(), machine); err == nil {
-					s.drainRelays(machine, list) // a message queued behind the stale or refused one is due as well
+					s.drainRelays(machine, list) // a message queued behind the stale, refused, or already-finished turn is due as well
 				}
 			} else if !keep && err != nil && !refused { // relayRefused logged a refusal
 				s.logf("relay to %s: %v", short(id), err)
 			}
 		}(next.id, next.background, next.placeholder)
 	}
+}
+
+// drainIfIdle rechecks conversation id on machine after queueing a relay when the caller saw it working or starting:
+// if its turn finished between the initial status read and queueRelay, the session-list update already ran against an
+// empty queue, so drain immediately instead of stranding the message on an idle conversation.
+func (s *Service) drainIfIdle(ctx context.Context, machine, id string) {
+	if machine == "" || id == "" {
+		return
+	}
+	if c, ok := s.session(ctx, machine, id); ok && c.Status != proto.StatusWorking && !c.Starting {
+		s.drainRelays(machine, []proto.Session{c})
+	}
+}
+
+// scheduleQueuedRetry arms a retry timer after a direct relay send failed and queued the message, so an idle
+// conversation with no upcoming session-list updates still retries after relayRetryGap.
+func (s *Service) scheduleQueuedRetry(machine, id string, err error) {
+	if machine == "" || id == "" || relayRetryGap <= 0 || err == nil {
+		return
+	}
+	s.drainAfter(machine, id, relayRetryGap)
 }
 
 // --- the tools (definitions in prompts/mcp/assistant) ---
@@ -2249,6 +2295,9 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		}
 		s.publish(ctx) // the receiver shows it waiting above its composer
 		if running {
+			if n > 0 {
+				s.drainIfIdle(ctx, c.MachineID, c.SessionID)
+			}
 			return fmt.Sprintf("%q is running: the message is queued (%d waiting) and goes in when its current turn ends.%s", name, n, back), nil
 		}
 		s.drainRelays(c.MachineID, []proto.Session{c}) // what may go goes; the rest when the hold for the user ends

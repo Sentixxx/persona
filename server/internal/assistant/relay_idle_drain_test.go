@@ -1,0 +1,299 @@
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+)
+
+// A queued conversation_send whose drain attempt fails with a retryable error (busy, runtime_away, or transient node
+// failure) must schedule a retry timer so an idle conversation does not stay stuck showing queued messages forever.
+func TestConversationSendRetryableDrainFailureSchedulesRetryOnIdleConversation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"role change busy", &rpc.Error{Code: assistantwire.CodeConversationBusy, Message: "busy"}},
+		{"runtime away", &rpc.Error{Code: "runtime_away", Message: "runtime away"}},
+		{"transient node error", &rpc.Error{Message: "launcher did not start"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gap := relayRetryGap
+			relayRetryGap = 25 * time.Millisecond
+			t.Cleanup(func() { relayRetryGap = gap })
+
+			s, f := newQuietService(t)
+			t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+			idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+			f.setSessions("server", idle)
+
+			var attempts atomic.Int32
+			f.mu.Lock()
+			f.onAssistantSend = func(fh *fakeHub, p map[string]any) {
+				if p["session_id"] == "conv1" {
+					if attempts.Add(1) == 1 {
+						fh.failAssistant = tc.err
+					} else {
+						fh.failAssistant = nil
+					}
+				}
+			}
+			f.mu.Unlock()
+
+			s.queueRelay("conv1", relayMsg{
+				From:      "conv2",
+				FromTitle: "Planning",
+				Tool:      "conversation_send",
+				Text:      "retry on idle",
+				At:        time.Now().UTC(),
+			})
+			// Only one initial drain; the conversation stays idle with no further SessionsChanged events.
+			s.drainRelays("server", []proto.Session{idle})
+
+			waitFor(t, "retry timer delivers queued conversation_send on idle conversation", func() bool {
+				return attempts.Load() >= 2 && f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+			})
+			if shown, ok := s.queuedRelays(); !ok || len(shown["conv1"]) != 0 {
+				t.Fatalf("queuedRelays after recovery = %v (ok=%v), want empty", shown["conv1"], ok)
+			}
+		})
+	}
+}
+
+// The periodic held-relay sweeper must recover ordinary queued messages (such as conversation_send) stranded on an idle
+// conversation with no active owner presence, due time, doubt mark, or in-memory retry timer (for example after a hub
+// restart, missed SessionsChanged, or a delivery failure after owner-presence cleanup).
+func TestDrainHeldRelaysRecoversIdleConversationQueuedMessages(t *testing.T) {
+	t.Run("default machine", func(t *testing.T) {
+		s, f := newQuietService(t)
+		t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+		f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+
+		s.queueRelay("conv1", relayMsg{
+			From:      "conv2",
+			FromTitle: "Research",
+			Tool:      "conversation_send",
+			Text:      "stranded on idle",
+			At:        time.Now().UTC(),
+		})
+		stopRelayTimer(s, "conv1")
+
+		s.drainHeldRelays(context.Background(), time.Now())
+		waitFor(t, "drainHeldRelays delivers stranded conversation_send", func() bool {
+			return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+		})
+	})
+
+	t.Run("main conversation on routed machine", func(t *testing.T) {
+		s, f := newQuietService(t)
+		t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+		f.mu.Lock()
+		f.hello.Assistant.Machines = []string{"server", "laptop"}
+		f.mu.Unlock()
+		setSettings(t, s, func(v *Settings) {
+			v.MachineID = "server"
+			v.MainMachineID = "laptop"
+			v.Main = "conv1"
+		})
+		f.setSessions("server")
+		f.setSessions("laptop", proto.Session{SessionID: "conv1", MachineID: "laptop", Assistant: true, Status: proto.StatusIdle})
+
+		s.queueRelay("conv1", relayMsg{
+			From:      "conv2",
+			FromTitle: "Research",
+			Tool:      "conversation_send",
+			Text:      "routed main message",
+			At:        time.Now().UTC(),
+		})
+		stopRelayTimer(s, "conv1")
+
+		s.drainHeldRelays(context.Background(), time.Now())
+		waitFor(t, "drainHeldRelays delivers on mainRouteMachine", func() bool {
+			return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+		})
+	})
+}
+
+// If the target conversation finishes its turn between toolConversationSend's initial status read and queueRelay, the
+// post-enqueue recheck must drain immediately instead of leaving the message stranded on an already-idle conversation.
+func TestConversationSendTurningIdleDuringEnqueueDrainsImmediately(t *testing.T) {
+	s, f := newQuietService(t)
+	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+	f.mu.Lock()
+	f.known["conv2"] = true
+	f.mu.Unlock()
+
+	var listCalls atomic.Int32
+	f.answerNode(DeviceSessionsList, func(_ string, _ json.RawMessage) (any, error) {
+		n := listCalls.Add(1)
+		status := proto.StatusIdle
+		if n == 1 {
+			// First read (ownSpaceConversation) sees conv1 still working; subsequent reads see conv1 already idle.
+			status = proto.StatusWorking
+		}
+		return map[string]any{"sessions": []proto.Session{
+			{SessionID: "conv1", MachineID: "server", Assistant: true, Status: status},
+			{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusWorking},
+		}}, nil
+	})
+
+	args, _ := json.Marshal(map[string]any{"id": "conv1", "text": "race with turn end"})
+	if _, err := s.toolConversationSend(context.Background(), "conv2", args); err != nil {
+		t.Fatalf("toolConversationSend: %v", err)
+	}
+
+	waitFor(t, "post-enqueue drain delivers when target became idle mid-call", func() bool {
+		return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+	})
+}
+
+// When a turn starts and finishes while b.draining[id] is still active for the preceding message, the next queued
+// message must drain immediately once the in-flight drain finishes rather than waiting forever for another list edge.
+func TestFastTurnEndingDuringDrainDrainsNextQueuedMessage(t *testing.T) {
+	s, f := newQuietService(t)
+	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+
+	idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+	working := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking}
+	done := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusDone}
+	f.setSessions("server", idle)
+
+	at := time.Now().UTC()
+	s.queueRelay("conv1", relayMsg{From: "conv2", FromTitle: "Research", Tool: "conversation_send", Text: "first", At: at})
+	s.queueRelay("conv1", relayMsg{From: "conv2", FromTitle: "Research", Tool: "conversation_send", Text: "second", At: at.Add(time.Second)})
+
+	f.mu.Lock()
+	f.beforeAssistantSend = func() {
+		// Simulate a fast turn whose Working -> Done session updates arrive before assistant.send returns.
+		f.setSessions("server", working)
+		s.drainRelays("server", []proto.Session{working})
+		f.setSessions("server", done)
+		s.drainRelays("server", []proto.Session{done})
+	}
+	f.mu.Unlock()
+
+	s.drainRelays("server", []proto.Session{idle})
+	waitFor(t, "second queued message drains after fast turn ended during first drain", func() bool {
+		return f.sentTo("conv1") == 2 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+	})
+}
+
+// relayOrQueue must schedule a retry timer when a direct send fails transiently and queues the message on an idle
+// conversation.
+func TestRelayOrQueueDirectFailureSchedulesRetryOnIdleConversation(t *testing.T) {
+	gap := relayRetryGap
+	relayRetryGap = 25 * time.Millisecond
+	t.Cleanup(func() { relayRetryGap = gap })
+
+	s, f := newQuietService(t)
+	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+
+	var attempts atomic.Int32
+	f.mu.Lock()
+	f.onAssistantSend = func(fh *fakeHub, p map[string]any) {
+		if p["session_id"] == "conv1" {
+			if attempts.Add(1) == 1 {
+				fh.failAssistant = &rpc.Error{Code: "runtime_away", Message: "runtime away"}
+			} else {
+				fh.failAssistant = nil
+			}
+		}
+	}
+	f.mu.Unlock()
+
+	s.relayOrQueue(context.Background(), "conv1", relayMsg{
+		From:      "conv2",
+		FromTitle: "Spawned",
+		Tool:      spawnNoticeTool,
+		Text:      "spawned notice",
+		At:        time.Now().UTC(),
+	})
+
+	waitFor(t, "relayOrQueue retries failed direct send on idle conversation", func() bool {
+		return attempts.Load() >= 2 && f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+	})
+}
+
+// If an assistant process exits or is stopped (StatusOffline) after the owner's turn started working, the owner-turn
+// gate must release instead of holding queued messages for ownerTurnMax.
+func TestOwnerTurnGateReleasesWhenConversationGoesOffline(t *testing.T) {
+	ownerTurnTimes(t, time.Hour, time.Hour)
+	presenceTimes(t, 0, time.Hour)
+
+	b := relayBook{}
+	now := time.Now().UTC()
+	b.ownerSpokeLocked("conv1", now)
+	b.ownerRoundsSeenLocked([]proto.Session{{SessionID: "conv1", Status: proto.StatusWorking}}, now.Add(time.Second))
+	if _, ok := b.ownerTurns["conv1"]; !ok {
+		t.Fatal("owner turn gate dropped while working")
+	}
+	b.ownerRoundsSeenLocked([]proto.Session{{SessionID: "conv1", Status: proto.StatusOffline}}, now.Add(2*time.Second))
+	if _, ok := b.ownerTurns["conv1"]; ok {
+		t.Fatal("owner turn gate stayed armed after working conversation went offline")
+	}
+}
+
+// If a turn-end SessionsChanged event is missed while the owner-turn gate is armed (turn.working == true), the
+// periodic drainHeldRelays sweep must refresh ownerRoundsSeen from the current session list, release the gate, and
+// deliver queued messages once the conversation is idle.
+func TestDrainHeldRelaysReleasesMissedOwnerTurnEnd(t *testing.T) {
+	ownerTurnTimes(t, time.Hour, time.Hour)
+	presenceTimes(t, 0, time.Hour)
+
+	s, f := newQuietService(t)
+	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+	ctx := context.Background()
+
+	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
+	s.ownerRoundsSeen([]proto.Session{{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking}})
+	s.queueRelay("conv1", relayMsg{
+		From:      "conv2",
+		FromTitle: "Planning",
+		Tool:      "conversation_send",
+		Text:      "waiting on missed owner turn end",
+		At:        time.Now().UTC(),
+	})
+	stopRelayTimer(s, "conv1")
+	// The node now reports conv1 idle, but no SessionsChanged reached the hub.
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+
+	s.drainHeldRelays(ctx, time.Now())
+	waitFor(t, "drainHeldRelays releases stale owner turn gate and delivers queued message", func() bool {
+		return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+	})
+}
+
+// Ensure drainConversations refuses to drain when retractConfirmedStartUnknowns cannot read state, so drainHeldRelays
+// retains Spoke and retries later.
+func TestDrainHeldRelaysPreservesSpokeWhenRetractionUnavailable(t *testing.T) {
+	presenceTimes(t, 0, time.Hour)
+	st := &memStore{}
+	s, f := newQuietServiceOn(t, st)
+	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+
+	ctx := context.Background()
+	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
+	s.queueRelay("conv1", relayMsg{From: "conv2", FromTitle: "Research", Tool: "conversation_send", Text: "wait", At: time.Now().UTC()})
+	stopRelayTimer(s, "conv1")
+
+	st.failKey(taskTurnsKey, errors.New("db unavailable"))
+	s.drainHeldRelays(ctx, time.Now().Add(time.Minute))
+	if f.sentTo("conv1") != 0 || s.queuedFor("conv1") != 1 {
+		t.Fatalf("drained despite unreadable task turns store: sent=%d queued=%d", f.sentTo("conv1"), s.queuedFor("conv1"))
+	}
+
+	st.failKey(taskTurnsKey, nil)
+	s.drainHeldRelays(ctx, time.Now().Add(time.Minute))
+	waitFor(t, "drainHeldRelays delivers once store recovers", func() bool {
+		return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0
+	})
+}
