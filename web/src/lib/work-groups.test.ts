@@ -12,6 +12,7 @@ import {
   explorationSummary,
   groupOpens,
   groupTitle,
+  isThinkingOnlyGroup,
   isRowStep,
   isWorkflowStep,
   planCardStep,
@@ -556,6 +557,30 @@ describe("titles and plans", () => {
 
   it("a group without its times is Work details", () => {
     expect(groupTitle({ kind: "group", id: "g", children: [], live: false })).toBe("工作过程");
+  });
+
+  it("identifies a nested run that contains only thinking steps (#20097)", () => {
+    const thinkingOnly: WorkGroupNode = {
+      kind: "group", id: "think-run", live: false, clock: "run", durationMs: 1000,
+      children: [{ kind: "step", step: { kind: "thinking", id: "th#0", item: think("th") } }],
+    };
+    const withTool: WorkGroupNode = {
+      kind: "group", id: "tool-run", live: false, clock: "run", durationMs: 1000,
+      children: [
+        { kind: "step", step: { kind: "thinking", id: "th#0", item: think("th") } },
+        { kind: "step", step: { kind: "tool", id: "t1", use: { id: "t1", seq: 1, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "t1", tool_input: {} }, images: [] } },
+      ],
+    };
+    const withText: WorkGroupNode = {
+      kind: "group", id: "text-run", live: false, clock: "run", durationMs: 1000,
+      children: [{ kind: "step", step: { kind: "text", id: "tx#0", item: say("tx", "narration") } }],
+    };
+    const liveThinking: WorkGroupNode = { ...thinkingOnly, live: true };
+    expect(isThinkingOnlyGroup(thinkingOnly)).toBe(true);
+    expect(isThinkingOnlyGroup(withTool)).toBe(false);
+    expect(isThinkingOnlyGroup(withText)).toBe(false);
+    // A live thinking run keeps the live "Working…" capsule label, not the static thinking title.
+    expect(isThinkingOnlyGroup(liveThinking)).toBe(false);
   });
 
   it("keeps every plan update in the manual trace, while planCardStep picks the latest list of two or more for the card", () => {

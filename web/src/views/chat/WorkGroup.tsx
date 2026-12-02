@@ -5,7 +5,7 @@ import { childMachineOf, childSessionOf, isChildSessionStep } from "../../lib/ch
 import { useSessionLive } from "../../lib/live";
 import { useStore } from "../../lib/store";
 import type { Item } from "../../lib/types";
-import { actionSummary, groupTitle, nestedLineDefault, togglesLiveOverride, workLineOpen, workLineOpens, isAgentStep, isPlanStep, isRowStep, isWorkflowStep, planTodos, workDuration, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "../../lib/work-groups";
+import { actionSummary, groupTitle, isThinkingOnlyGroup, thinkingOnlyTitle, nestedLineDefault, togglesLiveOverride, workLineOpen, workLineOpens, isAgentStep, isPlanStep, isRowStep, isWorkflowStep, planTodos, workDuration, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "../../lib/work-groups";
 import type { WorkflowCalls } from "../../lib/workflows";
 import type { Step } from "../../lib/turns";
 import { Collapse, cx, Spinner, useNow } from "../../ui/atoms";
@@ -168,7 +168,11 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
   }
   const actions = useMemo(() => (p.nested ? actionSummary(g) : null), [p.nested, g]);
   const topLiveCapsule = !p.nested && g.live;
-  const heading = p.nested && actions?.text ? actions.text : topLiveCapsule && p.liveLabel ? p.liveLabel : groupTitle(g);
+  // A finished nested run of only thinking steps gets the static Thinking label
+  // instead of the duration title, avoiding a redundant "Worked for Ns" wrapper
+  // under a live "Working…" capsule (#20097).
+  const thinkingOnlyHeading = p.nested && isThinkingOnlyGroup(g) ? thinkingOnlyTitle() : "";
+  const heading = p.nested && actions?.text ? actions.text : topLiveCapsule && p.liveLabel ? p.liveLabel : thinkingOnlyHeading || groupTitle(g);
   const [loading, setLoading] = useState(false);
   // a fetch that failed (the hub restarting, the network): the group says so, and "Retry" runs it again
   const [failed, setFailed] = useState(false);

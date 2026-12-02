@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
 import { actionSummary, type ToolStep, type WorkGroupNode } from "../../lib/work-groups";
+import { t } from "../../i18n";
 import { WorkGroup, type WorkProps } from "./WorkGroup";
 import { forgetExpanded, openExpanded } from "./expanded";
 import { presentAction } from "./ActionRow";
@@ -102,6 +103,11 @@ it("timeline keeps one continuous outer rail across nested groups and narrations
     // Thinking-only nested group renders only the trailing chevron icon, never a leading layers fallback icon.
     const thinkingBtn = host.querySelector<HTMLButtonElement>('[data-group-id="nested-thinking"] > button')!;
     expect(thinkingBtn.querySelectorAll("svg")).toHaveLength(1);
+    // #20097: its heading is the static Thinking label, not the redundant duration title
+    // ("Worked for 1s" / "已工作 1 秒") that contradicted the outer live Working capsule.
+    expect(thinkingBtn.textContent).toContain(t("chat-thinkingcard.thinking"));
+    expect(thinkingBtn.textContent).not.toContain(t("lib-work-groups.worked_for", { duration: "1s" }));
+    expect(thinkingBtn.textContent).not.toContain("Worked for");
     // Tool-bearing nested group keeps its leading action icon plus the trailing chevron.
     const toolBtn = host.querySelector<HTMLButtonElement>('[data-group-id="nested-tool"] > button')!;
     expect(toolBtn.querySelectorAll("svg")).toHaveLength(2);
