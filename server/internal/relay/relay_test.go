@@ -3,8 +3,13 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -592,5 +598,142 @@ func TestHTTPServerClosesStalledConnections(t *testing.T) {
 		if !strings.HasPrefix(string(got), tc.want) {
 			t.Fatalf("%s: answer %q, want %q...", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestPushRequiresSingleBearerSchemeCaseInsensitively(t *testing.T) {
+	_, f, h := newTest(t)
+	g := register(t, h)
+	body, _ := json.Marshal(PushRequest{Type: "alert", Sealed: sealed})
+
+	send := func(headers ...string) int {
+		r := httptest.NewRequest("POST", "/relay/v1/push", bytes.NewReader(body))
+		r.RemoteAddr = "192.0.2.1:1234"
+		for _, v := range headers {
+			r.Header.Add("Authorization", v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	if got := send(g); got != http.StatusUnauthorized {
+		t.Fatalf("bare grant without Bearer scheme = %d, want 401", got)
+	}
+	if got := send("Token " + g); got != http.StatusUnauthorized {
+		t.Fatalf("non-Bearer scheme = %d, want 401", got)
+	}
+	if got := send("Bearer "+g, "Bearer "+g); got != http.StatusUnauthorized {
+		t.Fatalf("duplicate Authorization headers = %d, want 401", got)
+	}
+	if got := send("bearer " + g); got != http.StatusOK {
+		t.Fatalf("lowercase bearer scheme = %d, want 200", got)
+	}
+	if len(f.got) != 1 {
+		t.Fatalf("sent %d pushes, want 1", len(f.got))
+	}
+}
+
+func TestRegisterAndPushBodyLimitsAndTrailingTokens(t *testing.T) {
+	_, f, h := newTest(t)
+	g := register(t, h)
+
+	postRaw := func(path, auth, raw string) int {
+		r := httptest.NewRequest("POST", path, strings.NewReader(raw))
+		r.RemoteAddr = "192.0.2.1:1234"
+		if auth != "" {
+			r.Header.Set("Authorization", "Bearer "+auth)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+
+	validReg := fmt.Sprintf(`{"apns_token":%q,"env":"sandbox","topic":%q}`, devTok, topic)
+	if got := postRaw("/relay/v1/register", "", validReg+`{"extra":1}`); got != http.StatusBadRequest {
+		t.Fatalf("register trailing JSON = %d, want 400", got)
+	}
+	if got := postRaw("/relay/v1/register", "", validReg+strings.Repeat(" ", maxBody)); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("register oversized padded body = %d, want 413", got)
+	}
+
+	validPush := fmt.Sprintf(`{"type":"alert","sealed":%q}`, sealed)
+	if got := postRaw("/relay/v1/push", g, validPush+`{"extra":1}`); got != http.StatusBadRequest {
+		t.Fatalf("push trailing JSON = %d, want 400", got)
+	}
+	if got := postRaw("/relay/v1/push", g, validPush+strings.Repeat(" ", maxBody)); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("push oversized padded body = %d, want 413", got)
+	}
+	if len(f.got) != 0 {
+		t.Fatalf("sent %d pushes on rejected bodies, want 0", len(f.got))
+	}
+}
+
+func TestClientIPBlankForwardedHopAndSecretCreationGuards(t *testing.T) {
+	s, _ := New(Config{Topics: []string{topic}, ProxySecret: "s3cret"}, &fakeAPNs{}, bytes.Repeat([]byte{7}, 32), t.Logf)
+	for _, xff := range []string{"   ", ", 203.0.113.9", " , "} {
+		r := httptest.NewRequest("POST", "/relay/v1/register", nil)
+		r.RemoteAddr = "192.0.2.9:4321"
+		r.Header.Set("X-Forwarded-For", xff)
+		if got := s.clientIP(r); got != "192.0.2.9" {
+			t.Fatalf("clientIP(XFF=%q) = %q, want 192.0.2.9", xff, got)
+		}
+	}
+
+	// Nested secret_path parent directories are created on first run, and concurrent first-run loads agree on one secret.
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "nested", "sub", "relay.secret")
+	var wg sync.WaitGroup
+	results := make([][]byte, 8)
+	errs := make([]error, 8)
+	start := make(chan struct{})
+	for i := range results {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx], errs[idx] = loadSecret(nested)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil || len(results[i]) != 32 || !bytes.Equal(results[i], results[0]) {
+			t.Fatalf("concurrent loadSecret[%d] = (%x, %v), want 32-byte match with %x", i, results[i], err, results[0])
+		}
+	}
+
+	// With HOME unset, a ~/... secret_path must fail closed rather than resolving relative to /.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "AuthKey.p8")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rogueTarget := filepath.Join(dir, "unexpanded.secret")
+	cfgBytes, _ := json.Marshal(Config{
+		Listen:     "127.0.0.1:0",
+		APNs:       apns.Config{KeyID: "K123456789", TeamID: "T123456789", KeyPath: keyPath},
+		Topics:     []string{topic},
+		SecretPath: "~" + rogueTarget,
+	})
+	cfgPath := filepath.Join(dir, "relay.json")
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := Run(ctx, cfgPath); err == nil {
+		t.Fatal("Run succeeded with ~/... secret_path and empty HOME, want error")
+	}
+	if _, statErr := os.Stat(rogueTarget); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("rogue root-relative secret created at %s (stat err=%v)", rogueTarget, statErr)
 	}
 }
