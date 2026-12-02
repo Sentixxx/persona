@@ -78,7 +78,7 @@ func (s *Service) todoAskRoutes() {
 	// 409s for a failed start it does not start; then the accept route's codes: 423 a node's refusal, 502
 	// accept_not_taken, 503 the store, each delivered "none"; 502 send_in_doubt when the words may be with the Agent
 	// (delivered "unknown") or are, with what followed failed ("yes").
-	s.handle("POST /api/v1/todos/{id}/asks/{ask}/answer", s.postTodoAskAnswer)
+	s.handleTodoAndTask("POST /api/v1/todos/{id}/asks/{ask}/answer", assistantwire.RouteTaskAnswerAsk, s.postTodoAskAnswer)
 }
 
 func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {

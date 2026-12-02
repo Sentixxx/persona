@@ -35,7 +35,7 @@ const (
 	todoAnswerOp = "todo_answer"
 	// todoRouteOp is the receipt kind of a message to a to-do on its conversation's route.
 	todoRouteOp = "todo_route"
-	// todoCreateOp is the receipt kind of creating a to-do with uploaded images.
+	// todoCreateOp is the receipt kind of a Task creation or a legacy to-do with uploaded images.
 	todoCreateOp = "todo_create"
 )
 
@@ -44,6 +44,8 @@ type todoCreateImagesKey struct{}
 
 // todoReceiptRoutes are the relayed to-do routes with a receipt, and the receipt's kind.
 var todoReceiptRoutes = map[string]string{
+	assistantwire.RouteTaskCreate:                     todoCreateOp,
+	assistantwire.RouteTaskAnswerAsk:                  todoAnswerOp,
 	"POST /api/v1/todos":                              todoCreateOp,
 	"POST /api/v1/todos/{id}/asks/{ask}/answer":       todoAnswerOp,
 	"POST /api/v1/assistant/conversations/{id}/route": todoRouteOp,
@@ -121,11 +123,11 @@ func (h *Hub) withTodoReceipt(kind string, next http.HandlerFunc) http.HandlerFu
 		f.state = todoSendOutcome(seen.status, seen.body)
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
-		if kind == todoCreateOp && !todoCreateHasImages(r) {
-			next(w, r)
-			return
-		}
-		if kind == todoCreateOp {
+		if kind == todoCreateOp && r.Pattern != assistantwire.RouteTaskCreate {
+			if !todoCreateHasImages(r) {
+				next(w, r)
+				return
+			}
 			r = r.WithContext(context.WithValue(r.Context(), todoCreateImagesKey{}, true))
 		}
 		if r.Header.Get("X-Persona-Op-Id") == "" {
@@ -183,7 +185,7 @@ func todoSendOutcome(status int, body []byte) proto.MessageSendStatus {
 	switch {
 	case status == 0 || status >= 200 && status < 300:
 		return proto.MessageSendDelivered
-	case out.Delivered == "none" || out.Code == assistantwire.CodeAssistantOffline:
+	case out.Delivered == "none" || out.Code == assistantwire.CodeAssistantOffline || out.Code == assistantwire.CodeTaskContractsUnavailable:
 		return proto.MessageSendFailed
 	case out.Delivered == "" && slices.Contains(todoRefusedBeforeRun, status):
 		return proto.MessageSendFailed

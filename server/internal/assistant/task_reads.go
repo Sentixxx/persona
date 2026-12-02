@@ -19,10 +19,12 @@ import (
 )
 
 func (s *Service) taskReadRoutes() {
-	routes.Register(s.handle, func(ctx context.Context) bool {
-		cfg, _ := s.settingsLastGood(ctx)
-		return cfg.tasksKernelOn()
-	}, s.readTaskList, s.readTaskRevision, s.readTaskDetail, s.readTaskTimeline, s.todoImageHandler(writeTaskNotFound))
+	routes.Register(s.handle, s.tasksKernelEnabled, s.readTaskList, s.readTaskRevision, s.readTaskDetail, s.readTaskTimeline, s.todoImageHandler(writeTaskNotFound))
+}
+
+func (s *Service) tasksKernelEnabled(ctx context.Context) bool {
+	cfg, _ := s.settingsLastGood(ctx)
+	return cfg.tasksKernelOn()
 }
 
 func (s *Service) taskManagerID() assistantwire.TaskManagerID {

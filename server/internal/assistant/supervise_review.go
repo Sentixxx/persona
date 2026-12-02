@@ -1218,7 +1218,7 @@ func (s *Service) reviewDoneTodoLocked(ctx context.Context, id string, close *ta
 			return nil, nil, db.ErrTodoNotFound
 		}
 		row = db.TodoRow{ID: t.ID, Title: t.Title, Notes: t.Notes, CreatedAt: t.CreatedAt, Origin: t.Origin, PlanID: t.PlanID,
-			ReopenedAt: t.ReopenedAt, Quiet: t.Quiet}
+			ReopenedAt: t.ReopenedAt}
 		reviewClose(&row, close.reason, close.accepted, now)
 		t.keepPlan(&row)
 	}

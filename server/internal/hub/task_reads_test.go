@@ -232,11 +232,11 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 	teamFails.Store(true)
 	get("/api/v1/tasks?limit=1", http.StatusServiceUnavailable, "")
 	get("/api/v1/tasks/revision", http.StatusConflict, revision)
-	if code, _, raw := req(http.MethodPost, "/api/v1/tasks", h.cfg.Token, ""); code != http.StatusMethodNotAllowed {
-		t.Fatalf("task write route: %d %s", code, raw)
+	if code, _, raw := req(http.MethodPost, "/api/v1/tasks", h.cfg.Token, ""); code != http.StatusConflict {
+		t.Fatalf("a Manager with read routes accepted a write: %d %s", code, raw)
 	}
 
-	targets, status := h.taskReadConnections([]string{team})
+	targets, status := h.taskConnections([]string{team}, false)
 	if status != http.StatusOK || len(targets) != 1 {
 		t.Fatal("the capable manager was not selected")
 	}

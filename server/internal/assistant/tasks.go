@@ -1375,7 +1375,7 @@ func (s *Service) taskRoutes() {
 		}
 		apierr.WriteJSON(w, map[string]any{"plan": s.planWithSpace(r.Context(), p)})
 	})
-	s.handle("POST /api/v1/todos/{id}/retry", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("POST /api/v1/todos/{id}/retry", assistantwire.RouteTaskRetry, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot start tasks"))
 			return
@@ -1405,7 +1405,7 @@ func (s *Service) taskRoutes() {
 			planErr(w, err)
 		}
 	})
-	s.handle("POST /api/v1/todos/{id}/start/answer", s.postTaskStartAnswer) // the startup question its start stopped on (start_answer.go)
+	s.handleTodoAndTask("POST /api/v1/todos/{id}/start/answer", assistantwire.RouteTaskStartAnswer, s.postTaskStartAnswer)
 	s.handle("GET /api/v1/assistant/conversations/{id}/feed", func(w http.ResponseWriter, r *http.Request) {
 		var since time.Time
 		if s := r.URL.Query().Get("since"); s != "" {

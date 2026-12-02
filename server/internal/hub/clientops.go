@@ -74,11 +74,17 @@ func (h *Hub) withClientOp(kind string, next http.HandlerFunc) http.HandlerFunc 
 			writeErr(w, http.StatusServiceUnavailable, errors.New("no database"))
 			return
 		}
-		target := devicewire.ClientOpTarget(r.URL.Path, r.URL.Query().Encode())
+		query := r.URL.Query()
+		if taskWriteWithReceipt(r.Pattern) {
+			// The effective Manager is part of the Task identity. A retry
+			// can choose it with either selector and has the same receipt.
+			query.Set(ManagerQuery, managerOfContext(r))
+		}
+		target := devicewire.ClientOpTarget(r.URL.Path, query.Encode())
 		if occurrence := r.Header.Get(assistantwire.InteractionCreatedAtHeader); occurrence != "" {
 			// A mirror retry must keep the occurrence normalized on its first try,
 			// even if the origin has since been replaced under the same ID.
-			target = devicewire.ClientOpTargetWithOccurrence(r.URL.Path, r.URL.Query().Encode(), occurrence)
+			target = devicewire.ClientOpTargetWithOccurrence(r.URL.Path, query.Encode(), occurrence)
 		}
 		valid := len(bytes.TrimSpace(raw)) == 0 || json.Valid(raw)
 		digest := devicewire.ClientOpDigest(kind, target, valid, opDigestParams(kind, raw, params))
@@ -189,7 +195,9 @@ func clientOpRetry(kind string, body []byte) bool {
 	offline, inDoubt := res.Code == assistantwire.CodeAssistantOffline, res.Code == assistantwire.CodeAssistantInDoubt
 	gotNothing := res.Delivered == "none" && res.Retryable
 	switch kind {
-	case "choose", "message", meetingJustMeOp, meetingFollowupOp, todoAnswerOp, todoRouteOp, todoCreateOp:
+	case todoAnswerOp, todoCreateOp:
+		return offline || res.Code == assistantwire.CodeTaskContractsUnavailable
+	case "choose", "message", meetingJustMeOp, meetingFollowupOp, todoRouteOp:
 		return offline
 	case "assistant_start", "modes":
 		return offline || gotNothing

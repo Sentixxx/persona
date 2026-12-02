@@ -32,13 +32,14 @@ type addTodoBlockerResponse struct {
 
 // todoBlockersRoutes registers additive manual blocker CRUD endpoints strictly gated under todos_v2=true (#16198).
 func (s *Service) todoBlockersRoutes() {
-	s.handle("POST /api/v1/todos/{id}/blockers", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("POST /api/v1/todos/{id}/blockers", assistantwire.RouteTaskAddGate, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 			return
 		}
 		ctx := r.Context()
-		if !s.settings(ctx).todosV2On() {
+		core := taskItemRequest(r)
+		if !core && !s.settings(ctx).todosV2On() {
 			apierr.Write(w, http.StatusConflict, errors.New("todo blockers require todos_v2 to be enabled"))
 			return
 		}
@@ -49,19 +50,31 @@ func (s *Service) todoBlockersRoutes() {
 		todoID := strings.TrimSpace(r.PathValue("id"))
 		todo, ok := s.todoNow(todoID)
 		if !ok {
-			apierr.Write(w, http.StatusNotFound, errors.New("todo not found"))
+			writeTaskItemNotFound(w, r)
 			return
 		}
 		if todo.DoneAt != nil || todo.Cancelled() {
 			apierr.Write(w, http.StatusConflict, db.ErrTodoCompleted)
 			return
 		}
-		var in addTodoBlockerRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTodoBlockerBody)).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTodoBlockerBody))
+		var row *db.TodoBlockerRow
+		var err error
+		if core {
+			var in assistantwire.TaskGateInput
+			if err := dec.Decode(&in); err != nil {
+				apierr.Write(w, http.StatusBadRequest, err)
+				return
+			}
+			row, err = s.bindTodoBlocker(ctx, todoID, string(in.Kind), in.Target, string(in.Condition))
+		} else {
+			var in addTodoBlockerRequest
+			if err := dec.Decode(&in); err != nil {
+				apierr.Write(w, http.StatusBadRequest, err)
+				return
+			}
+			row, err = s.AddTodoBlocker(ctx, todoID, strings.TrimSpace(in.Kind), in.TargetRef, "")
 		}
-		row, err := s.AddTodoBlocker(ctx, todoID, strings.TrimSpace(in.Kind), in.TargetRef, "")
 		if err != nil {
 			writeTopologyError(w, err)
 			return
@@ -71,6 +84,10 @@ func (s *Service) todoBlockersRoutes() {
 			return
 		}
 		s.todosChanged(ctx)
+		if core {
+			apierr.WriteJSON(w, assistantwire.TaskGateReply{Gate: taskGateRecord(*row)})
+			return
+		}
 		apierr.WriteJSON(w, addTodoBlockerResponse{
 			Blocker: todoBlockerHTTPItem{
 				TodoActiveBlocker: assistantwire.TodoActiveBlocker{
@@ -84,8 +101,9 @@ func (s *Service) todoBlockersRoutes() {
 		})
 	})
 
-	s.handle("DELETE /api/v1/todos/{id}/blockers/{blockerId}", s.finishTodoBlockerRoute(false))
-	s.handle("POST /api/v1/todos/{id}/blockers/{blockerId}/satisfy", s.finishTodoBlockerRoute(true))
+	s.handleTodoAndTask("DELETE /api/v1/todos/{id}/blockers/{blockerId}", assistantwire.RouteTaskRemoveGate, s.finishTodoBlockerRoute(false))
+	s.handleTodoAndTask("POST /api/v1/todos/{id}/blockers/{blockerId}/satisfy", assistantwire.RouteTaskSatisfyGate, s.finishTodoBlockerRoute(true))
+	s.handleTask(assistantwire.RouteTaskListGates, s.getTaskGates)
 }
 
 func wireBlockerKind(kind string) assistantwire.TodoActiveBlockerKind {
@@ -109,7 +127,8 @@ func (s *Service) finishTodoBlockerRoute(manual bool) http.HandlerFunc {
 			return
 		}
 		ctx := r.Context()
-		if !s.settings(ctx).todosV2On() {
+		core := taskItemRequest(r)
+		if !core && !s.settings(ctx).todosV2On() {
 			apierr.Write(w, http.StatusConflict, errors.New("todo blockers require todos_v2 to be enabled"))
 			return
 		}
@@ -118,6 +137,9 @@ func (s *Service) finishTodoBlockerRoute(manual bool) http.HandlerFunc {
 			return
 		}
 		id, blocker := strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.PathValue("blockerId"))
+		if core {
+			blocker = strings.TrimSpace(r.PathValue("gid"))
+		}
 		last, err := s.finishExplicitBlocker(ctx, id, blocker, manual)
 		if err != nil {
 			writeTopologyError(w, err)
@@ -134,8 +156,21 @@ func (s *Service) finishTodoBlockerRoute(manual bool) http.HandlerFunc {
 			}
 			s.sweepAdmissionQueue(ctx)
 		}
-		apierr.WriteJSON(w, map[string]any{"ok": true})
+		apierr.WriteJSON(w, assistantwire.TaskWriteOK{OK: true})
 	}
+}
+
+func (s *Service) getTaskGates(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.ownerTaskID(w, r)
+	if !ok {
+		return
+	}
+	gates, err := s.readTaskGates(r.Context(), id)
+	if err != nil {
+		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		return
+	}
+	apierr.WriteJSON(w, assistantwire.TaskGatesReply{Gates: gates})
 }
 
 func (s *Service) finishExplicitBlocker(ctx context.Context, todoID, blockerID string, manual bool) (*db.TodoBlockerRow, error) {

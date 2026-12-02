@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -284,7 +285,7 @@ type todoHandoffPostRequest struct {
 func (s *Service) todoHandoffRoutes() {
 	// GET /api/v1/todos/{id}/handoffs: inspect all persisted context handoff artifacts for a to-do.
 	// Full owner credentials only; extensions cannot read predecessor transcript/diff handoffs.
-	s.handle("GET /api/v1/todos/{id}/handoffs", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("GET /api/v1/todos/{id}/handoffs", assistantwire.RouteTaskListHandoffs, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("full credentials required to inspect to-do handoffs"))
 			return
@@ -308,7 +309,7 @@ func (s *Service) todoHandoffRoutes() {
 
 	// POST /api/v1/todos/{id}/handoff: owner-approved continuation of a to-do onto another provider or
 	// launcher without requiring a response from the previous model.
-	s.handle("POST /api/v1/todos/{id}/handoff", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("POST /api/v1/todos/{id}/handoff", assistantwire.RouteTaskHandoff, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("full credentials required to hand off a to-do"))
 			return

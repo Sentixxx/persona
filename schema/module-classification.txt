@@ -115,6 +115,7 @@ go server/internal/assistant/task core
 go server/internal/assistant/task/events core
 go server/internal/assistant/task/events/eventsadapt core
 go server/internal/assistant/task/projection core
+# The Task Kernel HTTP catalog includes reads and commands on the shared ledger.
 go server/internal/assistant/task/routes core
 go server/internal/assistant/todo/conflict core
 go server/internal/assistant/todo/mergetrain core

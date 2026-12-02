@@ -45,6 +45,7 @@ func (t *Todo) setPlan(row db.TodoRow) {
 	t.DirectionID, t.directionStored = row.DirectionID, row.DirectionStored
 	t.SplitFrom, t.MergedInto = row.SplitFrom, row.MergedInto
 	t.ItemType = row.ItemType
+	t.Quiet = row.Quiet
 }
 
 // keepPlan writes t's plan, project and the owner's marks (seen, restored, Someday) into row: a row made in memory for a
@@ -68,13 +69,14 @@ func (t *Todo) keepPlan(row *db.TodoRow) {
 	row.DirectionID, row.DirectionStored = t.DirectionID, t.directionStored
 	row.SplitFrom, row.MergedInto = t.SplitFrom, t.MergedInto
 	row.ItemType = t.ItemType
+	row.Quiet = t.Quiet
 }
 
 // todoRowOf is todo t as a row (what memory has of it; the store-less PATCH changes it).
 func todoRowOf(t Todo) db.TodoRow {
 	row := db.TodoRow{ID: t.ID, Title: t.Title, Notes: t.Notes, DoneAt: t.DoneAt, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 		Origin: t.Origin, PlanID: t.PlanID, StartError: t.StartError, DoneBy: t.DoneBy, DoneReason: t.DoneReason,
-		ReopenedAt: t.ReopenedAt, Quiet: t.Quiet}
+		ReopenedAt: t.ReopenedAt}
 	t.keepPlan(&row)
 	return row
 }

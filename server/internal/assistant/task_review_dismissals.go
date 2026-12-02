@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -222,8 +223,8 @@ func (s *Service) changeDecisionDismissalLocked(ctx context.Context, id string, 
 }
 
 func (s *Service) taskReviewDismissalRoutes() {
-	register := func(path string, undo bool) {
-		s.handle("POST /api/v1/todos/{id}/"+path, func(w http.ResponseWriter, r *http.Request) {
+	register := func(path, task string, undo bool) {
+		s.handleTodoAndTask("POST /api/v1/todos/{id}/"+path, task, func(w http.ResponseWriter, r *http.Request) {
 			if !fullRole(r) {
 				apierr.Write(w, http.StatusForbidden, i18n.ErrEnglish("http-status.forbidden"))
 				return
@@ -253,6 +254,6 @@ func (s *Service) taskReviewDismissalRoutes() {
 			apierr.WriteJSON(w, state)
 		})
 	}
-	register("decision-dismiss", false)
-	register("decision-undo-dismiss", true)
+	register("decision-dismiss", assistantwire.RouteTaskDecisionDismiss, false)
+	register("decision-undo-dismiss", assistantwire.RouteTaskDecisionUndoDismiss, true)
 }

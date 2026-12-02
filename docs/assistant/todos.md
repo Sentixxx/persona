@@ -306,6 +306,54 @@ events on its own Manager. Its list uses a scoped `ETag`. If a task's visibility
 is still being resolved, the list returns `503 todo_not_told_yet` with
 `Retry-After`. The revision and image routes require device credentials.
 
+## Core Task write API
+
+The commands serve people creating, managing, and following individual tasks. The Hub advertises
+`tasks_write_routes_v1` on each Manager's roster entry when that connection supports the write
+routes and reports the Tasks Kernel enabled. A write goes to the selected Manager, using
+`X-Persona-Manager` or `?manager=` with the same precedence as detail. Without a selector it goes
+to the default Manager, or to the extension's own Manager for an extension. An online Manager
+without the write capability returns `409 tasks_contracts_unavailable` through the Hub.
+
+Core and legacy requests share the same task ID and write service. Changes through either API
+appear on the other. Both optional modules can be off while the Core writes are available.
+Create, edit, seen and quiet return `{"task": {...}}` with the committed task identity, title,
+notes, timestamps, quiet preference and any external run. Read task detail for live execution
+state and related records. The existing acceptance, supervision, decision and handoff replies
+carry their round and outcome information.
+
+| Command or companion read | Body and behavior |
+| --- | --- |
+| `POST /api/v1/tasks` | Create with `title` and optional `notes` and `images`. The default item type is `task`. |
+| `PATCH /api/v1/tasks/{id}` | Edit fields such as `title`, `notes` and `done`. Completing a task with active work uses the existing owner confirmation. |
+| `DELETE /api/v1/tasks/{id}` | Delete the task and return `{"ok":true}`. |
+| `POST /api/v1/tasks/{id}/accept`, `/done-check`, `/retry`, `/start/answer` | Use the corresponding to-do action bodies and outcomes. |
+| `POST /api/v1/tasks/{id}/decision-dismiss`, `/decision-undo-dismiss`, `/asks/{ask}/answer` | Use the corresponding to-do action bodies. Encode an ask ID as one path segment, including a slash inside a step ask. |
+| `GET` or `POST /api/v1/tasks/{id}/decisions`, `PATCH /api/v1/tasks/{id}/decisions/{did}` | List, record or supersede decisions using the existing decision bodies. `?all=1` includes superseded records on the list. |
+| `PUT` or `DELETE /api/v1/tasks/{id}/seen` | Mark seen or undo the mark. The task's `updated_at` stays at its previous value. |
+| `PUT /api/v1/tasks/{id}/quiet` | Set `{"quiet":true}` to suppress task attention, or `{"quiet":false}` to undo it. The ordinary edit timestamp applies. |
+| `PUT` or `DELETE /api/v1/tasks/{id}/agents/{mid}/{sid}` | Attach or detach an existing Agent. |
+| `GET` or `POST /api/v1/tasks/{id}/handoffs` | Read saved handoffs or use the legacy handoff body to continue on another launcher. |
+| `GET` or `POST /api/v1/tasks/{id}/gates` | Read `{"gates":[...]}` or bind a gate using `kind` and `target`. Kinds are `todo_done`, `pr_merged` and `manual_wait`. |
+| `POST /api/v1/tasks/{id}/gates/{gid}/satisfy`, `DELETE /api/v1/tasks/{id}/gates/{gid}` | Satisfy a manual gate or remove a gate. Prerequisites on tasks or PRs are settled by their existing observers. A deleted prerequisite leaves the dependent blocked until the gate is explicitly removed. |
+| `GET`, `POST`, `PUT` or `DELETE /api/v1/tasks/{id}/links` | List `{"links":[...]}`. POST uses `kind` and `external_ref` to create one link. PUT uses the link's `id` in its body and replaces its attributes. DELETE takes `?id=<link id>`. POST and PUT return `{"link": {...}}`. |
+| `PUT` or `DELETE /api/v1/tasks/{id}/external-run` | Bind, update or remove the run using the typed Core Task external-run fields. The reply includes the committed task and `changed`. |
+
+Generic links default to `reference`. Only links with role `delivery` can carry
+`delivery_state`. Reference and context links leave delivery review alone. The delegation
+command owns the `personal_todo` association it uses to replay a delegation.
+
+Extension tokens with `todos.read` can read visible decisions. Those with `todos.write` can
+create a task, edit visible tasks, record outcomes, and change Agent or external-run bindings
+under the same visibility and scope rules as the legacy API. Handoffs, gates, links and the
+owner's lifecycle actions use full credentials.
+
+For Core creates and ask answers, send the same `X-Persona-Op-Id` on retries to recover the
+original result. The receipt identifies the action URL, payload and resolved Manager. Keep
+using the original action URL when retrying. Legacy creates keep the existing receipt behavior
+for requests that carry images. Legacy clients continue to use their existing pagination and
+write envelopes.
+
 ## API overview
 
 `/api/v1/todos…` are assistant APIs, forwarded unchanged by hub (`503 assistant_offline` when assistant is disconnected); the last two rows are hub's own APIs, asking assistant for the `todo_id` part.

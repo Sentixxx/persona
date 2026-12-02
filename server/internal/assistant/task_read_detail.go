@@ -17,15 +17,15 @@ import (
 )
 
 type taskDetails struct {
-	Task      taskDetailRow              `json:"task"`
-	Criteria  []BriefCriterion           `json:"criteria"`
-	Rounds    []assistantwire.TodoRound  `json:"rounds"`
-	Results   []assistantwire.TodoResult `json:"results,omitempty"`
-	Recap     *assistantwire.TodoRecap   `json:"recap,omitempty"`
-	Decisions []db.TodoDecisionRow       `json:"decisions"`
-	Links     []taskReadLink             `json:"links,omitempty"`
-	Gates     []taskReadGate             `json:"gates,omitempty"`
-	Handoffs  []TodoContextHandoff       `json:"handoffs,omitempty"`
+	Task      taskDetailRow                  `json:"task"`
+	Criteria  []BriefCriterion               `json:"criteria"`
+	Rounds    []assistantwire.TodoRound      `json:"rounds"`
+	Results   []assistantwire.TodoResult     `json:"results,omitempty"`
+	Recap     *assistantwire.TodoRecap       `json:"recap,omitempty"`
+	Decisions []db.TodoDecisionRow           `json:"decisions"`
+	Links     []assistantwire.TaskLinkRecord `json:"links,omitempty"`
+	Gates     []assistantwire.TaskGateRecord `json:"gates,omitempty"`
+	Handoffs  []TodoContextHandoff           `json:"handoffs,omitempty"`
 }
 
 type taskDetailRow struct {
@@ -54,32 +54,6 @@ type taskDetailRow struct {
 	RuntimePhase    assistantwire.TaskPhase        `json:"runtime_phase,omitempty"`
 	WaitState       *assistantwire.TaskWaitState   `json:"wait_state,omitempty"`
 	ExternalRun     *assistantwire.TaskExternalRun `json:"external_run,omitempty"`
-}
-
-type taskReadLink struct {
-	ID              assistantwire.TaskLinkID            `json:"id"`
-	Kind            assistantwire.TaskLinkKind          `json:"kind"` // Open: external link providers can introduce new kinds.
-	ExternalRef     string                              `json:"external_ref"`
-	SourceExtension string                              `json:"source_extension,omitempty"`
-	Role            assistantwire.TaskLinkRole          `json:"role"`
-	DeliveryState   assistantwire.TaskLinkDeliveryState `json:"delivery_state,omitempty"`
-	Label           string                              `json:"label,omitempty"`
-	URL             string                              `json:"url,omitempty"`
-	Meta            json.RawMessage                     `json:"meta,omitempty"`
-	CreatedAt       time.Time                           `json:"created_at"`
-	UpdatedAt       time.Time                           `json:"updated_at"`
-}
-
-type taskReadGate struct {
-	ID         assistantwire.TodoBlockerID    `json:"id"`
-	Kind       assistantwire.TaskGateKind     `json:"kind"`
-	Target     string                         `json:"target"`
-	Condition  json.RawMessage                `json:"condition,omitempty"`
-	State      assistantwire.TodoBlockerState `json:"state"`
-	EdgeEpoch  int64                          `json:"edge_epoch"`
-	CreatedAt  time.Time                      `json:"created_at"`
-	UpdatedAt  time.Time                      `json:"updated_at"`
-	ResolvedAt *time.Time                     `json:"resolved_at,omitempty"`
 }
 
 func writeTaskNotFound(w http.ResponseWriter) {
@@ -162,32 +136,44 @@ func (s *Service) taskDetailRow(t listedTodo, ext bool) taskDetailRow {
 }
 
 func (s *Service) readTaskRecords(ctx context.Context, id string, out *taskDetails) error {
-	if store, ok := s.store().(interface{ TaskLinks() db.TaskLinkStore }); ok {
-		links, err := store.TaskLinks().ListForTask(ctx, id, nil)
+	if st, ok := s.taskLinkStore(); ok {
+		links, err := listTaskLinkRecords(ctx, st, id)
 		if err != nil {
 			return err
 		}
-		for _, l := range links {
-			out.Links = append(out.Links, taskReadLink{
-				ID: assistantwire.TaskLinkID(l.ID), Kind: assistantwire.TaskLinkKind(l.Kind), ExternalRef: l.ExternalRef, SourceExtension: l.SourceExtension,
-				Role: assistantwire.TaskLinkRole(l.Role.String()), DeliveryState: assistantwire.TaskLinkDeliveryState(l.DeliveryState), Label: l.Label, URL: l.URL,
-				Meta: l.MetaJSON, CreatedAt: l.CreatedAt, UpdatedAt: l.UpdatedAt,
-			})
-		}
+		out.Links = links
 	}
-	gates, err := s.listTodoBlockers(ctx, id)
+	gates, err := s.readTaskGates(ctx, id)
 	if err != nil {
 		return err
 	}
-	for _, g := range gates {
-		out.Gates = append(out.Gates, taskReadGate{
-			ID: assistantwire.TodoBlockerID(g.ID), Kind: assistantwire.TaskGateKind(g.Kind), Target: g.TargetRef, Condition: json.RawMessage(g.ConditionJSON),
-			State: assistantwire.TodoBlockerState(g.State), EdgeEpoch: g.EdgeEpoch, CreatedAt: g.CreatedAt,
-			UpdatedAt: g.UpdatedAt, ResolvedAt: g.ResolvedAt,
-		})
-	}
+	out.Gates = gates
 	if s.todoHandoffDB() != nil {
 		out.Handoffs, err = s.listTodoContextHandoffs(ctx, id)
 	}
 	return err
+}
+
+func (s *Service) readTaskGates(ctx context.Context, id string) ([]assistantwire.TaskGateRecord, error) {
+	rows, err := s.listTodoBlockers(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	gates := make([]assistantwire.TaskGateRecord, 0, len(rows))
+	for _, row := range rows {
+		gates = append(gates, taskGateRecord(row))
+	}
+	return gates, nil
+}
+
+func taskGateRecord(g db.TodoBlockerRow) assistantwire.TaskGateRecord {
+	gate := assistantwire.TaskGateRecord{
+		ID: assistantwire.TodoBlockerID(g.ID), Kind: assistantwire.TaskGateKind(g.Kind), Target: g.TargetRef,
+		Condition: assistantwire.TaskGateCondition(g.ConditionJSON), State: assistantwire.TaskGateState(g.State), EdgeEpoch: g.EdgeEpoch,
+		CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt,
+	}
+	if g.ResolvedAt != nil {
+		gate.ResolvedAt = *g.ResolvedAt
+	}
+	return gate
 }

@@ -116,6 +116,10 @@ func (s *Service) AddTodoBlocker(ctx context.Context, todoID, kind, targetRef, c
 	if !s.settings(ctx).todosV2On() {
 		return nil, nil
 	}
+	return s.bindTodoBlocker(ctx, todoID, kind, targetRef, conditionJSON)
+}
+
+func (s *Service) bindTodoBlocker(ctx context.Context, todoID, kind, targetRef, conditionJSON string) (*db.TodoBlockerRow, error) {
 	todoID, targetRef = strings.TrimSpace(todoID), strings.TrimSpace(targetRef)
 	if todoID == "" || targetRef == "" {
 		return nil, topologyBadRequestError{errors.New("todo_id and target_ref are required")}

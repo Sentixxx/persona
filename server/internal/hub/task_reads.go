@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -15,29 +16,34 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-type taskReadConnectionKey struct{}
+type taskConnectionKey struct{}
 
-// taskReadConnections checks the whole requested set before dispatching. The
+type taskConnection struct {
+	conn       *busConn
+	bodyStream bool
+}
+
+// taskConnections checks the whole requested set before dispatching. The
 // relay stays on these connections so a replacement must advertise its own support.
-func (h *Hub) taskReadConnections(ids []string) ([]*busConn, int) {
+func (h *Hub) taskConnections(ids []string, writes bool) ([]taskConnection, int) {
 	h.bus.mu.Lock()
 	defer h.bus.mu.Unlock()
-	targets := make([]*busConn, 0, len(ids))
+	targets := make([]taskConnection, 0, len(ids))
 	for _, id := range ids {
 		c := h.bus.current[id]
 		if c == nil || c.ident.Role != bus.RoleManager {
 			return nil, http.StatusServiceUnavailable
 		}
-		if !c.presence.offersTaskContracts() {
+		if !c.presence.offersTaskContracts() || writes && !c.presence.offersTaskWrites() {
 			return nil, http.StatusConflict
 		}
-		targets = append(targets, c)
+		targets = append(targets, taskConnection{conn: c, bodyStream: writes && slices.Contains(c.presence.Capabilities, assistantwire.CapabilityHTTPBodyStream)})
 	}
 	return targets, http.StatusOK
 }
 
-func (h *Hub) taskReadTargets(w http.ResponseWriter, ids []string) []*busConn {
-	targets, status := h.taskReadConnections(ids)
+func (h *Hub) taskTargets(w http.ResponseWriter, ids []string, writes bool) []taskConnection {
+	targets, status := h.taskConnections(ids, writes)
 	switch status {
 	case http.StatusConflict:
 		writeErrCode(w, status, assistantwire.CodeTaskContractsUnavailable, i18n.Err("assistant-task_reads.contracts_unavailable"))
@@ -47,9 +53,12 @@ func (h *Hub) taskReadTargets(w http.ResponseWriter, ids []string) []*busConn {
 	return targets
 }
 
-func (h *Hub) taskReadOn(w http.ResponseWriter, r *http.Request, target *busConn) {
-	ctx := context.WithValue(r.Context(), taskReadConnectionKey{}, target)
-	h.forwardHTTP(w, r.WithContext(ctx), target.ident.ID)
+func withTaskConnection(r *http.Request, target taskConnection) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), taskConnectionKey{}, target))
+}
+
+func (h *Hub) taskReadOn(w http.ResponseWriter, r *http.Request, target taskConnection) {
+	h.forwardHTTP(w, withTaskConnection(r, target), target.conn.ident.ID)
 }
 
 func (h *Hub) forwardTaskRead(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +66,7 @@ func (h *Hub) forwardTaskRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if targets := h.taskReadTargets(w, []string{id}); len(targets) == 1 {
+	if targets := h.taskTargets(w, []string{id}, false); len(targets) == 1 {
 		h.taskReadOn(w, r, targets[0])
 	}
 }
@@ -69,7 +78,7 @@ func (h *Hub) taskReadAnswers(w http.ResponseWriter, r *http.Request) ([]listAns
 	if !ok {
 		return nil, false
 	}
-	targets := h.taskReadTargets(w, ids)
+	targets := h.taskTargets(w, ids, false)
 	switch len(targets) {
 	case 0:
 		return nil, false
@@ -85,7 +94,7 @@ func (h *Hub) taskReadAnswers(w http.ResponseWriter, r *http.Request) ([]listAns
 			asked := withBody(r, body)
 			asked.Header.Del("If-None-Match")
 			h.taskReadOn(bw, asked, target)
-			answers[i] = listAnswer{id: target.ident.ID, status: cmp.Or(bw.status, http.StatusOK), header: bw.header, body: bw.body.Bytes()}
+			answers[i] = listAnswer{id: target.conn.ident.ID, status: cmp.Or(bw.status, http.StatusOK), header: bw.header, body: bw.body.Bytes()}
 		})
 	}
 	calls.Wait()

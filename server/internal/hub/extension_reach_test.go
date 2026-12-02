@@ -529,6 +529,14 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		assistantwire.RouteTaskList:                           "manager", // TestCoreTaskReadsRouteAndMergeByManager
 		assistantwire.RouteTaskDetail:                         "manager",
 		assistantwire.RouteTaskTimeline:                       "manager",
+		assistantwire.RouteTaskListDecisions:                  "manager",
+		assistantwire.RouteTaskCreate:                         "manager",
+		assistantwire.RouteTaskEdit:                           "manager",
+		assistantwire.RouteTaskRecordDecision:                 "manager",
+		assistantwire.RouteTaskBindAgent:                      "path",
+		assistantwire.RouteTaskUnbindAgent:                    "path",
+		assistantwire.RouteTaskPutExternalRun:                 "manager",
+		assistantwire.RouteTaskClearExternalRun:               "manager",
 		"GET /api/v1/todos/{id}/repositories":                 "manager", // associations stay with the todo's manager
 		"PUT /api/v1/todos/{id}/repositories":                 "manager",
 		"PUT /api/v1/todos/{id}/repositories/{repo_id}/links": "manager",

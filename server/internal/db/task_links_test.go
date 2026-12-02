@@ -37,21 +37,21 @@ func TestTaskLinkCRUD(t *testing.T) {
 	want.TaskLinkAttributes = attributes
 	want.MetaJSON = json.RawMessage(`{}`)
 	want.UpdatedAt = at.Add(time.Minute)
-	got, err = store.UpdateLink(ctx, want.ID, attributes, want.UpdatedAt)
+	got, err = store.UpdateLink(ctx, want.TaskID, want.ID, attributes, want.UpdatedAt)
 	requireTaskLinkRow(t, got, err, want)
 	got, err = store.GetLink(ctx, want.ID)
 	requireTaskLinkRow(t, got, err, want)
 
-	if err := store.DeleteLink(ctx, want.ID); err != nil {
+	if err := store.DeleteLink(ctx, want.TaskID, want.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.GetLink(ctx, want.ID); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("get removed link: %v", err)
 	}
-	if _, err := store.UpdateLink(ctx, want.ID, attributes, at); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := store.UpdateLink(ctx, want.TaskID, want.ID, attributes, at); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("update removed link: %v", err)
 	}
-	if err := store.DeleteLink(ctx, want.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if err := store.DeleteLink(ctx, want.TaskID, want.ID); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("delete removed link: %v", err)
 	}
 	if _, err := d.GetTodo(ctx, want.TaskID); err != nil {
@@ -133,7 +133,7 @@ func TestTaskLinkRejectsInvalidRoles(t *testing.T) {
 		if _, err := store.CreateLink(ctx, invalid); !errors.Is(err, ErrInvalidTaskLinkRole) {
 			t.Errorf("create with role %q: %v", name, err)
 		}
-		if _, err := store.UpdateLink(ctx, link.ID, invalid.TaskLinkAttributes, at); !errors.Is(err, ErrInvalidTaskLinkRole) {
+		if _, err := store.UpdateLink(ctx, link.TaskID, link.ID, invalid.TaskLinkAttributes, at); !errors.Is(err, ErrInvalidTaskLinkRole) {
 			t.Errorf("update with role %q: %v", name, err)
 		}
 		if _, err := store.ListForTask(ctx, link.TaskID, &role); !errors.Is(err, ErrInvalidTaskLinkRole) {

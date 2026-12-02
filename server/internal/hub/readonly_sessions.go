@@ -77,10 +77,11 @@ var readOnlyAllowedRoutes = map[string]bool{
 	"GET /api/v1/todos/{id}/decisions": true,
 	"GET /api/v1/todos/{id}/timeline":  true,
 
-	assistantwire.RouteTaskList:     true,
-	assistantwire.RouteTaskDetail:   true,
-	assistantwire.RouteTaskRevision: true,
-	assistantwire.RouteTaskTimeline: true,
+	assistantwire.RouteTaskList:          true,
+	assistantwire.RouteTaskDetail:        true,
+	assistantwire.RouteTaskRevision:      true,
+	assistantwire.RouteTaskTimeline:      true,
+	assistantwire.RouteTaskListDecisions: true,
 
 	// B. Core views — inbox
 	"GET /api/v1/inbox":         true,

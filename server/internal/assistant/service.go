@@ -635,6 +635,8 @@ func New(o Options) *Service {
 	s.todoAcceptRoute()
 	s.todoRoutes()
 	s.taskReadRoutes()
+	s.handleTask(assistantwire.RouteTaskQuiet, s.putTaskQuiet)
+	s.taskLinkRoutes()
 	s.agentRoutes()
 	s.sessionReviewRoutes()
 	s.workspaceBoardRoutes()

@@ -1,0 +1,292 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/extwire"
+)
+
+func taskHTTP(t *testing.T, mux http.Handler, method, path, token, manager, op, body string, status int) string {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Content-Type", "application/json")
+	if manager != "" {
+		r.Header.Set(ManagerHeader, manager)
+	}
+	if op != "" {
+		r.Header.Set("X-Persona-Op-Id", op)
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("%s %s: status %d, want %d: %s", method, path, w.Code, status, w.Body)
+	}
+	return w.Body.String()
+}
+
+func TestCoreTaskWritesRouteByManager(t *testing.T) {
+	h := newTestHub(t)
+	h.bus.idents = newMemManagerStore()
+	store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
+	h.store = store
+	mux := h.routes()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		for _, c := range h.stopBus() {
+			_ = c.ws.CloseNow()
+		}
+	})
+	const personal, team = assistantwire.AssistantID, "m-1a2b3c"
+	const extensionToken = extTokenPrefix + "task-extension"
+	personalToken := busToken(t, h, personal, "Personal")
+	teamToken := busToken(t, h, team, "Team")
+	var personalCalls, teamCalls atomic.Int32
+	connect := func(id, token, epoch string, writes bool, calls *atomic.Int32) *rawBus {
+		t.Helper()
+		r := dialRawBusWith(t, srv, token, func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			switch method {
+			case extwire.MethodAuthorize:
+				if id != team {
+					return extwire.Authorized{}, nil
+				}
+				var in extwire.Authorize
+				if err := json.Unmarshal(params, &in); err != nil {
+					return nil, err
+				}
+				scope := extwire.RouteScopes[in.Pattern]
+				return extwire.Authorized{OK: scope == extwire.ScopeTodosWrite,
+					Extension: "test-extension", Scope: scope, Scopes: []string{extwire.ScopeTodosWrite}}, nil
+			case assistantwire.MethodHTTP:
+				calls.Add(1)
+				var req assistantwire.HTTPRequest
+				if err := json.Unmarshal(params, &req); err != nil {
+					return nil, err
+				}
+				body, err := json.Marshal(struct {
+					Manager string `json:"manager"`
+					Method  string `json:"method"`
+					Path    string `json:"path"`
+					Query   string `json:"query"`
+					Role    string `json:"role"`
+				}{id, req.Method, req.Path, req.Query, http.Header(req.Header).Get(assistantwire.RoleHeader)})
+				return assistantwire.HTTPResponse{Status: http.StatusOK, Body: body}, err
+			default:
+				return nil, nil
+			}
+		})
+		caps := []string{assistantwire.CapabilityConfigOwn, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes}
+		if writes {
+			caps = append(caps, assistantwire.CapabilityTaskWriteRoutes)
+		}
+		if err := r.call(assistantwire.MethodHello, map[string]any{"id": id, "capabilities": caps}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.call(assistantwire.MethodSnapshot, assistantwire.Snapshot{Epoch: epoch, Seq: 1, TasksKernel: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	connect(personal, personalToken, "personal", true, &personalCalls)
+	connect(team, teamToken, "read-only", false, &teamCalls)
+	const core = "/api/v1/tasks"
+	const createOp = "d0000000-0000-4000-8000-000000000011"
+	const title = `{"title":"Create on the selected Manager"}`
+	if out := taskHTTP(t, mux, http.MethodPost, core, h.cfg.Token, team, createOp, title, http.StatusConflict); !strings.Contains(out, assistantwire.CodeTaskContractsUnavailable) {
+		t.Fatal(out)
+	}
+	if teamCalls.Load() != 0 || slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskWriteRoutes) {
+		t.Fatal("a read-only peer received a write or was advertised as writable")
+	}
+	taskHTTP(t, mux, http.MethodPost, core, h.cfg.Token, "", "", title, http.StatusOK)
+	current := connect(team, teamToken, "writer", true, &teamCalls)
+	if !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskWriteRoutes) {
+		t.Fatal("write capability requires all connected Managers")
+	}
+	created := taskHTTP(t, mux, http.MethodPost, core, h.cfg.Token, team, createOp, title, http.StatusOK)
+	if got := taskHTTP(t, mux, http.MethodPost, core+"?manager="+team, h.cfg.Token, "", createOp, title, http.StatusOK); created != got || teamCalls.Load() != 1 {
+		t.Fatalf("receipt did not replay across Manager selectors: %s vs %s, calls %d", created, got, teamCalls.Load())
+	}
+	if got := taskHTTP(t, mux, http.MethodPost, core, h.cfg.Token, personal, createOp, title, http.StatusConflict); !strings.Contains(got, "op_id_reused") {
+		t.Fatalf("a different Manager reused the receipt: %s", got)
+	}
+	h.noteTodoOwner("shared", personal)
+	const path = "/api/v1/tasks/shared"
+	got := taskHTTP(t, mux, http.MethodPatch, path+"?manager="+team, extensionToken, "", "", `{"title":"Updated"}`, http.StatusOK)
+	if !strings.Contains(got, `"manager":"`+team+`"`) || !strings.Contains(got, `"role":"extension"`) || personalCalls.Load() != 1 {
+		t.Fatalf("extension wrote outside its Manager: %s", got)
+	}
+	taskHTTP(t, mux, http.MethodPatch, path+"?manager="+personal, extensionToken, "", "", `{"title":"Wrong Manager"}`, http.StatusForbidden)
+	taskHTTP(t, mux, http.MethodPut, path+"/agents/box/session", extensionToken, "", "", "", http.StatusForbidden)
+	taskHTTP(t, mux, http.MethodPost, path+"/handoffs", extensionToken, "", "", "{}", http.StatusForbidden)
+	if out := taskHTTP(t, mux, http.MethodPatch, path, extensionToken, "", "", `{"title":"Bad control \u001b"}`, http.StatusForbidden); !strings.Contains(out, codeTerminalControls) {
+		t.Fatalf("stored text bypassed extension input validation: %s", out)
+	}
+	if err := current.call(assistantwire.MethodSnapshot, assistantwire.Snapshot{Epoch: "writer", Seq: 2}, nil); err != nil {
+		t.Fatal(err)
+	}
+	taskHTTP(t, mux, http.MethodPatch, path, h.cfg.Token, team, "", "{}", http.StatusConflict)
+	// A completed operation remains readable even after the Manager opts out.
+	if got := taskHTTP(t, mux, http.MethodPost, core, h.cfg.Token, team, createOp, title, http.StatusOK); got != created {
+		t.Fatalf("opt-out changed the accepted receipt: %s", got)
+	}
+}
+
+func TestCoreTaskWriteReceiptsAndLegacyClientsOverPostgres(t *testing.T) {
+	base := os.Getenv(dbtest.Env)
+	if base == "" {
+		t.Skip(dbtest.Env + " is required for the PostgreSQL write test")
+	}
+	ctx := t.Context()
+	dsn, drop, err := dbtest.Own(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(drop)
+	hubStore, err := db.Open(ctx, dsn, db.HubSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hubStore.Close)
+	managerStore, err := db.Open(ctx, dsn, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(managerStore.Close)
+	store := repositorystore.New(managerStore)
+	if err := managerStore.PutSetting(ctx, "assistant", json.RawMessage(`{"tasks_kernel":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const askTask = "todo_decision"
+	if err := managerStore.CreateTodo(ctx, db.TodoRow{ID: askTask, Title: "Choose release destination", CreatedAt: now.Add(-time.Hour), UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	ask := "todo:decision@" + now.Format(time.RFC3339Nano)
+	reviews := fmt.Sprintf(`[{"at":%q,"verdict":"needs_user"}]`, now.Format(time.RFC3339Nano))
+	if err := store.PutTodoSupervision(ctx, db.TodoSupervisionRow{
+		TodoID: askTask, State: "needs_user", Reviews: json.RawMessage(reviews), UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	askBook := fmt.Sprintf(`{%q:{"asked_at":%q,"no_card":true,"conclusion":true,"outcome":"decide","recommend":"Staging"}}`,
+		askTask, now.Format(time.RFC3339Nano))
+	if err := managerStore.PutSetting(ctx, "assistant.acceptance", json.RawMessage(askBook)); err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHub(t)
+	h.store = hubStore
+	mux := h.routes()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	dialAssistantWithModulesOff(t, h, srv.URL, false, store, []string{"personal-todos", "task-workspace"})
+	waitFor(t, "Manager to advertise Core writes", func() bool {
+		return slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskWriteRoutes)
+	})
+	do := func(method, path, op, body string, status int) string {
+		t.Helper()
+		return taskHTTP(t, mux, method, "/api/v1"+path, h.cfg.Token, "", op, body, status)
+	}
+	assertReceipt := func(op, raw string) {
+		t.Helper()
+		saved, err := hubStore.ClientOp(ctx, op)
+		if err != nil || saved == nil || saved.State != "done" {
+			t.Fatalf("durable receipt %s: %+v (%v)", op, saved, err)
+		}
+		var result clientOpResult
+		if err := json.Unmarshal(saved.Result, &result); err != nil || result.Status != http.StatusOK || string(result.Body) != raw {
+			t.Fatalf("durable receipt differs from the first response: %+v (%v)", result, err)
+		}
+	}
+	const coreOp = "d0000000-0000-4000-8000-000000000021"
+	const coreBody = `{"title":"A Core task"}`
+	first := do(http.MethodPost, "/tasks", coreOp, coreBody, http.StatusOK)
+	var core assistantwire.TaskWriteReply
+	if err := json.Unmarshal([]byte(first), &core); err != nil || core.Task.ID == "" {
+		t.Fatalf("Core create: %s (%v)", first, err)
+	}
+	legacyPath := "/todos/" + core.Task.ID.String()
+	do(http.MethodPatch, legacyPath, "", `{"notes":"An edit from the offline queue"}`, http.StatusOK)
+	if again := do(http.MethodPost, "/tasks", coreOp, coreBody, http.StatusOK); again != first {
+		t.Fatalf("legacy edit changed the create receipt: %s", again)
+	}
+	assertReceipt(coreOp, first)
+
+	// HarmonyOS's text-only create with an op ID still returns the legacy todo
+	// envelope. iOS image creates keep their original durable replay.
+	const textOp = "d0000000-0000-4000-8000-000000000022"
+	harmony := do(http.MethodPost, "/todos", textOp, `{"title":"From a share action","notes":"Shared content"}`, http.StatusOK)
+	if !strings.Contains(harmony, `"todo":{"id":"todo_`) || !strings.Contains(harmony, "Shared content") {
+		t.Fatalf("legacy text create: %s", harmony)
+	}
+	if receipt, err := hubStore.ClientOp(ctx, textOp); err != nil || receipt != nil {
+		t.Fatalf("legacy text create claimed an operation receipt: %+v (%v)", receipt, err)
+	}
+	const imageOp = "d0000000-0000-4000-8000-000000000023"
+	imageBody := fmt.Sprintf(`{"title":"Create from offline queue","images":[{"id":"d0000000-0000-4000-8000-000000000123","mime":"image/png","data":%q}]}`, hubTodoPNG(t))
+	image := do(http.MethodPost, "/todos", imageOp, imageBody, http.StatusOK)
+	if again := do(http.MethodPost, "/todos", imageOp, imageBody, http.StatusOK); again != image {
+		t.Fatalf("legacy image replay changed the receipt: %s", again)
+	}
+	assertReceipt(imageOp, image)
+
+	const askOp = "d0000000-0000-4000-8000-000000000024"
+	const answer = `{"outcome":"decline"}`
+	answerPath := "/" + askTask + "/asks/" + url.PathEscape(ask) + "/answer"
+	answered := do(http.MethodPost, "/tasks"+answerPath, askOp, answer, http.StatusOK)
+	var outcome assistantwire.TodoAskAnswered
+	if err := json.Unmarshal([]byte(answered), &outcome); err != nil || outcome.Receipt == "" || outcome.Outcome != assistantwire.TodoAskOutcomeDeclined {
+		t.Fatalf("Core ask outcome: %s (%v)", answered, err)
+	}
+	undo := fmt.Sprintf(`{"review_at":%q,"dismissal_id":%q}`, now.Format(time.RFC3339Nano), outcome.Receipt)
+	do(http.MethodPost, "/todos/"+askTask+"/decision-undo-dismiss", "", undo, http.StatusOK)
+	if again := do(http.MethodPost, "/tasks"+answerPath, askOp, answer, http.StatusOK); again != answered {
+		t.Fatalf("legacy undo changed the Core ask receipt: %s", again)
+	}
+	assertReceipt(askOp, answered)
+	if got := do(http.MethodPost, "/todos"+answerPath, askOp, answer, http.StatusConflict); !strings.Contains(got, "op_id_reused") {
+		t.Fatalf("different URL reused a receipt: %s", got)
+	}
+
+	// Walk a legacy keyset page after deleting its cursor row through Core.
+	page := func(path string) (cursor, id string) {
+		t.Helper()
+		var out struct {
+			NextCursor string                `json:"next_cursor"`
+			Todos      []struct{ ID string } `json:"todos"`
+		}
+		raw := do(http.MethodGet, path, "", "", http.StatusOK)
+		if err := json.Unmarshal([]byte(raw), &out); err != nil || len(out.Todos) != 1 {
+			t.Fatalf("legacy page: %s (%v)", raw, err)
+		}
+		return out.NextCursor, out.Todos[0].ID
+	}
+	cursor, newest := page("/todos?limit=1")
+	if cursor == "" {
+		t.Fatal("legacy pagination omitted its cursor")
+	}
+	do(http.MethodDelete, "/tasks/"+newest, "", "", http.StatusOK)
+	if _, next := page("/todos?limit=1&cursor=" + url.QueryEscape(cursor)); next == newest {
+		t.Fatal("legacy cursor depended on the deleted row")
+	}
+	if row, err := managerStore.GetTodo(ctx, core.Task.ID.String()); err != nil || row.Notes != "An edit from the offline queue" {
+		t.Fatalf("alternating writes lost the persisted edit: %+v (%v)", row, err)
+	}
+}
