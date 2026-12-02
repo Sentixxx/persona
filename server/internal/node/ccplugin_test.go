@@ -40,24 +40,29 @@ func pluginSocket(t *testing.T, n *Node) *http.Client {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	conns := map[net.Conn]struct{}{}
-	go acceptloop.Run(ctx, ln, t.Logf, func(c net.Conn) {
-		mu.Lock()
-		conns[c] = struct{}{}
-		mu.Unlock()
-		wg.Add(1)
-		go func() {
-			defer func() {
-				mu.Lock()
-				delete(conns, c)
-				mu.Unlock()
-				wg.Done()
+	acceptDone := make(chan struct{})
+	go func() {
+		defer close(acceptDone)
+		acceptloop.Run(ctx, ln, t.Logf, func(c net.Conn) {
+			mu.Lock()
+			conns[c] = struct{}{}
+			mu.Unlock()
+			wg.Add(1)
+			go func() {
+				defer func() {
+					mu.Lock()
+					delete(conns, c)
+					mu.Unlock()
+					wg.Done()
+				}()
+				n.serveSock(ctx, c)
 			}()
-			n.serveSock(ctx, c)
-		}()
-	})
+		})
+	}()
 	t.Cleanup(func() {
 		cancel()
 		_ = ln.Close()
+		<-acceptDone // no handler can add a connection or outlive the test's cleanup now
 		mu.Lock()
 		for c := range conns {
 			_ = c.Close()

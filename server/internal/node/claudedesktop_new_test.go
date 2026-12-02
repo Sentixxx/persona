@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/claudeplugin"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -512,6 +513,124 @@ func TestTheDesktopSeedRunsALocalCommandOnly(t *testing.T) {
 // The app lowers bypassPermissions to acceptEdits for a session it imports and keeps auto (#9350), so a start with no
 // mode, or bypassPermissions, is imported in auto; default, acceptEdits and auto are imported as asked. The mode is on
 // the transcript before the app is asked to import it.
+func TestClaudeDesktopNewPlanMode(t *testing.T) {
+	for _, tc := range []struct{ name, version, state string }{
+		{"missing", "", proto.ClaudePluginNotInstalled},
+		{"outdated", "0.2.0", proto.ClaudePluginOutdated},
+		{"disabled", "0.3.0", proto.ClaudePluginDisabled},
+		{"installed", "0.3.0", proto.ClaudePluginInstalled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, home := testNode(t)
+			n.dir = t.TempDir()
+			app := newFakeDesktopApp(t, home)
+			fakeClaudeOnPath(t)
+			shellLaunchers(t)
+			st := proto.ClaudePlugin{State: tc.state, Bundled: "0.3.0", Version: tc.version,
+				ConfigDirs: []proto.ClaudePluginDir{{Path: filepath.Join(home, ".claude"), State: tc.state}}}
+			b, err := json.Marshal(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(n.dir, claudeplugin.StatusFile), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := startDesktop(t, n, map[string]any{"cwd": home, "launcher": "claude-desktop", "permission_mode": "plan", "plan_then": "acceptEdits"})
+			if tc.state != proto.ClaudePluginInstalled {
+				if !isRefusal(err, "readonly_unsupported") || len(app.seeded()) != 0 {
+					t.Fatalf("unsupported plan start: session=%+v, err=%v", s, err)
+				}
+				return
+			}
+			if err != nil || app.importedMode(s.SessionID) != "plan" {
+				t.Fatalf("plan import: mode=%q, err=%v", app.importedMode(s.SessionID), err)
+			}
+			if got := n.planThen(s.SessionID); got != "acceptEdits" {
+				t.Fatalf("plan approval will use %q, want acceptEdits", got)
+			}
+			resumed, err := n.resumeDesktopSession(context.Background(), runtimeStartParams{Resume: s.SessionID, PermissionMode: "plan"})
+			if err != nil || resumed.SessionID != s.SessionID {
+				t.Fatalf("plan resume: session=%+v, err=%v", resumed, err)
+			}
+		})
+	}
+}
+
+func TestClaudeDesktopPlanStampFailurePreventsImport(t *testing.T) {
+	n, home := testNode(t)
+	n.dir = t.TempDir()
+	app := newFakeDesktopApp(t, home)
+	fakeClaudeOnPath(t)
+	st := proto.ClaudePlugin{Version: "0.3.4", Bundled: "0.3.4",
+		ConfigDirs: []proto.ClaudePluginDir{{Path: filepath.Join(home, ".claude"), State: proto.ClaudePluginInstalled}}}
+	b, _ := json.Marshal(st)
+	if err := os.WriteFile(filepath.Join(n.dir, claudeplugin.StatusFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seedDesktopSession = func(_ context.Context, _, dir, id, _ string) error {
+		writeTranscript(t, home, dir, id, time.Now(), `{"type":"custom-title","customTitle":"Plan"}`)
+		return nil
+	}
+	ctx := context.Background()
+	params := runtimeStartParams{Cwd: home, PermissionMode: proto.ModePlan}
+	s, err := n.newDesktopSession(ctx, params, "")
+	if s == nil {
+		t.Fatalf("start lost its seeded session: %v", err)
+	}
+	checkDesktopCreationError(t, err, s.SessionID)
+	params.Resume = s.SessionID
+	_, err = n.resumeDesktopSession(ctx, params)
+	checkDesktopCreationError(t, err, s.SessionID)
+	if handled, err := n.sendThroughDesktopApp(ctx, s.SessionID, "continue", nil); !handled || err == nil {
+		t.Fatalf("send to pending plan: handled=%v, err=%v", handled, err)
+	}
+	if links := app.opened(); len(links) != 0 {
+		t.Fatalf("opened Desktop after a failed stamp: %v", links)
+	}
+	writeTranscript(t, home, home, s.SessionID, time.Now(), `{"type":"user","permissionMode":"plan"}`)
+	if _, err := n.resumeDesktopSession(ctx, params); err != nil || app.importedMode(s.SessionID) != proto.ModePlan {
+		t.Fatalf("retry with an already stamped transcript: mode=%q, err=%v", app.importedMode(s.SessionID), err)
+	}
+}
+
+func TestClaudeDesktopNewPlanLiveCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name, entrypoint           string
+		capable, authorized, stale bool
+		want                       bool
+	}{
+		{"capable", "claude-desktop", true, true, false, true},
+		{"third party", "claude-desktop-3p", true, true, false, true},
+		{"legacy", "claude-desktop", false, true, false, false},
+		{"unauthorized", "claude-desktop", true, false, false, false},
+		{"stale", "claude-desktop", true, true, true, false},
+		{"terminal", "cli", true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, home := testNode(t)
+			n.dir = t.TempDir()
+			writeClaudeProc(t, home, os.Getpid(), map[string]any{"sessionId": sidA, "cwd": home,
+				"kind": "interactive", "entrypoint": tc.entrypoint, "status": "idle"})
+			n.ccPlugins.polled(sidA, os.Getpid(), "0.3.0", "", ccPluginCaps{permissions: tc.capable}, tc.authorized, false, ccPluginEffort{})
+			if tc.stale {
+				n.ccPlugins.mu.Lock()
+				n.ccPlugins.sessions[sidA].poll = nil
+				n.ccPlugins.sessions[sidA].seen = time.Now().Add(-2 * ccPluginStale)
+				n.ccPlugins.mu.Unlock()
+			}
+			if got := n.desktopPlanReady(""); got != tc.want {
+				t.Fatalf("new plan readiness=%v, want %v", got, tc.want)
+			}
+			if got := n.desktopPlanReady(sidA); got != tc.want {
+				t.Fatalf("resume plan readiness=%v, want %v", got, tc.want)
+			}
+			if n.desktopPlanReady(sidB) {
+				t.Fatal("another session's plugin authorized a resume")
+			}
+		})
+	}
+}
+
 func TestADesktopStartIsImportedInAutoMode(t *testing.T) {
 	n, home := testNode(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")

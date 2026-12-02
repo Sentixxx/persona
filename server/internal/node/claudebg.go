@@ -136,8 +136,8 @@ func (n *Node) outsideSource(c claudeProc) string {
 	return ""
 }
 
-// claudeSessions lists the live claudes outside Persona's panes that are not in seen and have a transcript: the
-// background ones, the desktop app's, the ones in other terminals.
+// claudeSessions lists live claudes outside Persona's panes that are not in seen, including placeholders before
+// their first transcript: background sessions, the desktop app's, and sessions in other terminals.
 func (n *Node) claudeSessions(procs []claudeProc, seen map[string]bool, livePanes map[string]bool) []proto.Session {
 	if len(procs) == 0 {
 		n.setOutsideListed(nil)
@@ -161,15 +161,24 @@ func (n *Node) claudeSessions(procs []claudeProc, seen map[string]bool, livePane
 			continue
 		}
 		p := n.transcriptPath(id)
-		if p == "" {
-			continue
+		var m quickMeta
+		var updatedAt time.Time
+		var rev int64
+		if c.StatusUpdatedAt > 0 {
+			updatedAt = time.UnixMilli(c.StatusUpdatedAt).UTC()
+		} else if c.StartedAt > 0 {
+			updatedAt = time.UnixMilli(c.StartedAt).UTC()
 		}
-		st, err := os.Stat(p)
-		if err != nil {
-			continue
+		if p != "" {
+			st, err := os.Stat(p)
+			if err == nil {
+				m = n.meta(p, st)
+				updatedAt, rev = lastUsed(m, st), st.Size()
+			} else if !os.IsNotExist(err) {
+				continue
+			}
 		}
 		listed[id] = true
-		m := n.meta(p, st)
 		status, ok := claudeBgStatus[c.Status]
 		if !ok {
 			status = proto.StatusUnknown
@@ -186,14 +195,14 @@ func (n *Node) claudeSessions(procs []claudeProc, seen map[string]bool, livePane
 		}
 		// Its turn ended on the app's end-of-turn question to the owner, marked blocked: it waits on them (#16406).
 		endAsk := ""
-		if source == proto.SourceClaudeDesktop && (status == proto.StatusIdle || status == proto.StatusDone) {
+		if p != "" && source == proto.SourceClaudeDesktop && (status == proto.StatusIdle || status == proto.StatusDone) {
 			if endAsk = endOfTurnAsk(p); endAsk != "" {
 				status = proto.StatusBlocked
 			}
 		}
 		s := proto.Session{
 			SessionID: id, Cwd: c.Cwd, Status: status, Agent: "claude", Title: m.title, SourceKind: source,
-			Model: n.shownModel(id, m.model), LastText: snippet(m.lastText), UpdatedAt: lastUsed(m, st), Rev: st.Size(), AgentSurface: m.surface,
+			Model: n.shownModel(id, m.model), LastText: snippet(m.lastText), UpdatedAt: updatedAt, Rev: rev, AgentSurface: m.surface,
 		}
 		s.Capabilities, s.ReadOnlyReason = outsideCapabilities(c)
 		if n.ccPluginInput(id, c.pid) {
@@ -400,17 +409,13 @@ func (n *Node) sendOutsidePriority(ctx context.Context, id, text string, images 
 		return false, nil
 	}
 	pane := outsidePane(c)
-	if pane != "" && strings.HasPrefix(strings.TrimSpace(text), "/") {
-		// Keep the inbox's command refusal on the tmux route too: exitAgent knows only Persona's own agents.
+	slash := strings.HasPrefix(strings.TrimSpace(text), "/")
+	if slash && (!ccPluginSafeSlash(text) || ownerDeliveryOf(ctx) == nil || forced != "" || pane != "" || len(images) > 0) {
+		// Commands require native plugin owner input; the peer inbox and outside tmux route do not run them.
 		return true, refusal(peerCommand, peerCommandMsg, nil)
 	}
 	if forced == "" && pane != "" && ownerDeliveryOf(ctx) != nil {
 		return false, nil // the owner's own words go through send's ordinary tmux-pane checks and confirmation (#5965)
-	}
-	if strings.HasPrefix(strings.TrimSpace(text), "/") {
-		// The inbox runs no commands (Claude Code takes a peer's message with skipSlashCommands): /exit, /model or
-		// /clear would reach the model as words. Refused, so nothing looks done that was not.
-		return true, refusal(peerCommand, peerCommandMsg, nil)
 	}
 	if len(images) > 0 {
 		paths, err := n.saveImages(images)
@@ -431,7 +436,7 @@ func (n *Node) sendOutsidePriority(ctx context.Context, id, text string, images 
 	if path := n.transcriptPath(id); path != "" {
 		if st, err := os.Stat(path); err == nil {
 			offset = st.Size()
-			if forced == "" && n.pendingOutsideAsk(c) != nil {
+			if forced == "" && !slash && n.pendingOutsideAsk(c) != nil {
 				priority = peerNow
 			}
 		}
@@ -456,6 +461,10 @@ func (n *Node) sendOutsidePriority(ctx context.Context, id, text string, images 
 		} else {
 			owner.as, owner.reason = deliveredRelayed, why
 		}
+	}
+	if slash {
+		// A missing, outdated or refusing plugin must not relay a command as text (skipSlashCommands).
+		return true, refusal(peerCommand, peerCommandMsg, nil)
 	}
 	p, has := peerOf(c)
 	if !has {

@@ -14,11 +14,13 @@ import {
   SUBMIT_QUEUE_SETTLE_MS,
   applyStepOverride,
   buildCompactionPayload,
+  buildElicitationPayload,
   buildPermissionPayload,
   clearAgentPreTools,
   createClassicHookObservation,
   createPreToolCache,
   finishClassicTurn,
+  hasElicitationDecision,
   hasPermissionDecision,
   homeDir,
   isToolCompleted,
@@ -27,6 +29,7 @@ import {
   nextBackoff,
   noteClassicPreToolUse,
   noteTurnStepToolUses,
+  readElicitationAnswer,
   readPermissionAnswer,
   readPoll,
   recordPreTool,
@@ -38,7 +41,6 @@ import {
   type CompactionTrigger,
   type InterruptRequest,
   type Message,
-  type PermissionAnswer,
   type PollAnswer,
   type PreToolCache,
   type SessionOverride,
@@ -51,7 +53,12 @@ type Engine = EngineInterface
 
 type StepEffort = { at_ms: number; level?: string; reset?: boolean }
 
-type PermissionAuth = { sock: string; session: string; authorizedAt: number }
+type PermissionAuth = { sock: string; session: string; authorizedAt: number; elicitation?: true }
+type InteractiveRoute = 'permission' | 'elicitation'
+type ElicitationHandler = ($: Engine, e: unknown, next: (e: unknown) => Promise<unknown>) => Promise<unknown>
+type OnElicitation = (event: 'classic.Elicitation', handler: ElicitationHandler) => {
+  catch: (fallback: ElicitationHandler) => void
+}
 
 /** Time a main-loop tool call gets to reach classic.PreToolUse before the session counts as passed over. */
 const CLASSIC_HOOK_GRACE_MS = 2_000
@@ -192,29 +199,29 @@ export const register: Register = on => {
     }
   }).catch((_$, e, next) => next(e))
 
-  on('classic.PermissionRequest', async ($, e, next) => {
-    type CoreResult = Awaited<ReturnType<typeof next>>
+  async function bridgeInteractive(io: ReturnType<typeof interactiveIO>, e: unknown, next: () => Promise<unknown>, route: InteractiveRoute): Promise<unknown> {
+    const elicitation = route === 'elicitation'
     try {
       const rec = asRecord(e)
       const sessionId = typeof rec?.session_id === 'string' ? rec.session_id : ''
       const auth = permissionAuth
-      if (auth === undefined || sessionId === '' || auth.session !== sessionId) {
-        return next(e)
+      if (auth === undefined || sessionId === '' || auth.session !== sessionId || (elicitation && !auth.elicitation)) {
+        return next()
       }
-      const now = await $.clock.now().catch(() => undefined)
-      if (now === undefined || now - auth.authorizedAt >= AUTH_GRACE_MS) return next(e)
+      const now = await io.now().catch(() => undefined)
+      if (now === undefined || now - auth.authorizedAt >= AUTH_GRACE_MS) return next()
       const toolName = typeof rec?.tool_name === 'string' ? rec.tool_name : ''
-      if (toolName === '') return next(e)
+      if (elicitation ? typeof rec?.mcp_server_name !== 'string' : toolName === '') return next()
       const agentId = typeof rec?.agent_id === 'string' ? rec.agent_id : ''
       const toolKey = toolCallKey(toolName, rec?.tool_input, toolName === 'AskUserQuestion', agentId)
-      const matchingActive = [...activePerms.values()].filter(
+      const matchingActive = elicitation ? [] : [...activePerms.values()].filter(
         p => p.sessionId === sessionId && p.toolKey === toolKey,
       )
       const hasActiveSameKey = matchingActive.length > 0
       const explicitToolUseId = typeof rec?.tool_use_id === 'string' ? rec.tool_use_id : ''
-      let toolUseId = explicitToolUseId
+      let toolUseId = elicitation ? '' : explicitToolUseId
       let ambiguous = false
-      if (toolUseId === '') {
+      if (!elicitation && toolUseId === '') {
         const paired = takePreTool(preToolCache, toolName, rec?.tool_input, agentId, hasActiveSameKey)
         toolUseId = paired.id
         ambiguous = paired.ambiguous
@@ -225,9 +232,9 @@ export const register: Register = on => {
         }
       }
       if (isToolCompleted(preToolCache, toolUseId)) {
-        return next(e)
+        return next()
       }
-      const reqId = `p_${now}_${++permSeq}`
+      const reqId = `${elicitation ? 'e' : 'p'}_${now}_${++permSeq}`
       let resolveCancel!: () => void
       const cancelPromise = new Promise<'cancelled'>(resolve => {
         resolveCancel = () => resolve('cancelled')
@@ -238,7 +245,7 @@ export const register: Register = on => {
         sessionId,
         toolUseId,
         toolName,
-        toolKey,
+        toolKey: elicitation ? '' : toolKey,
         agentId,
         ambiguous,
         cancelled: false,
@@ -254,18 +261,18 @@ export const register: Register = on => {
 
       // Start core (local command hooks) immediately and give fast local allow/deny hooks a brief grace window.
       let coreDone = false
-      let coreResult: CoreResult = {}
+      let coreResult: unknown = {}
       let coreHasDecision = false
       let resolveCoreDecision!: () => void
       const coreDecisionPromise = new Promise<'core'>(resolve => {
         resolveCoreDecision = () => resolve('core')
       })
-      const coreP: Promise<CoreResult> = Promise.resolve().then(() => next(e))
+      const coreP = Promise.resolve().then(next)
       const coreSettled = coreP.then(
         val => {
           coreDone = true
           coreResult = val
-          coreHasDecision = hasPermissionDecision(val)
+          coreHasDecision = elicitation ? hasElicitationDecision(val) : hasPermissionDecision(val)
           if (coreHasDecision) resolveCoreDecision()
           return 'core_settled' as const
         },
@@ -277,12 +284,12 @@ export const register: Register = on => {
         },
       )
 
-      const passthrough = (): CoreResult | Promise<CoreResult> => (coreDone ? coreResult : coreP)
+      const passthrough = () => (coreDone ? coreResult : coreP)
 
       try {
         // If core settles quickly with a decision (e.g. a local allow hook), return it with zero HTTP round trips.
         // If core settles quickly without a decision (the common case with no local hooks), open the card right away.
-        await Promise.race([coreSettled, sleep($, PERMISSION_GRACE_MS), cancelPromise])
+        await Promise.race([coreSettled, io.sleep(PERMISSION_GRACE_MS), cancelPromise])
         if (entry.cancelled || isToolCompleted(preToolCache, toolUseId)) {
           return passthrough()
         }
@@ -290,21 +297,24 @@ export const register: Register = on => {
           return coreResult
         }
 
-        const payload = buildPermissionPayload(sessionId, reqId, toolUseId, rec ?? {}, PERMISSION_WAIT_MS)
+        const payload = elicitation
+          ? buildElicitationPayload(sessionId, reqId, rec ?? {}, PERMISSION_WAIT_MS)
+          : buildPermissionPayload(sessionId, reqId, toolUseId, rec ?? {}, PERMISSION_WAIT_MS)
         const body = JSON.stringify(payload)
         if (body.length > PERMISSION_BODY_MOST) {
           return passthrough()
         }
 
-        const startedAt = await $.clock.now().catch(() => now)
+        const startedAt = await io.now().catch(() => now)
         let connected = false
         let disconnectStartedAt: number | undefined
         while (!entry.cancelled) {
-          const currentNow = await $.clock.now().catch(() => startedAt)
+          const currentNow = await io.now().catch(() => startedAt)
           if (!connected && (permissionAuth?.session !== sessionId ||
+            (elicitation && !permissionAuth.elicitation) ||
             currentNow - permissionAuth.authorizedAt >= AUTH_GRACE_MS)) return passthrough()
           if (currentNow - startedAt >= PERMISSION_MAX_WAIT_MS) {
-            void notifyPermissionDone($, entry.sock, {
+            void io.done(entry.sock, {
               session_id: sessionId,
               req_id: reqId,
               ...(toolUseId !== '' ? { tool_use_id: toolUseId } : {}),
@@ -312,10 +322,10 @@ export const register: Register = on => {
             })
             return passthrough()
           }
-          const fetchP = fetchPermission($, entry.sock, body).then(answer => ({ kind: 'http' as const, answer }))
+          const fetchP = io.fetch(entry.sock, route, body).then(answer => ({ kind: 'http' as const, answer }))
           const winner = await Promise.race([fetchP, coreDecisionPromise, cancelPromise])
           if (winner === 'core') {
-            void notifyPermissionDone($, entry.sock, {
+            void io.done(entry.sock, {
               session_id: sessionId,
               req_id: reqId,
               ...(toolUseId !== '' ? { tool_use_id: toolUseId } : {}),
@@ -328,7 +338,7 @@ export const register: Register = on => {
           }
           const ans = winner.answer
           if (ans.action === 'decide') {
-            return { decision: ans.decision } as unknown as CoreResult
+            return elicitation ? ans.decision : { decision: ans.decision }
           }
           if (ans.action === 'passthrough') {
             return passthrough()
@@ -342,16 +352,16 @@ export const register: Register = on => {
             disconnectStartedAt = undefined
             continue
           }
-          const failNow = await $.clock.now().catch(() => currentNow)
+          const failNow = await io.now().catch(() => currentNow)
           disconnectStartedAt ??= failNow
           if (failNow - disconnectStartedAt >= PERMISSION_RECONNECT_MS) return passthrough()
           const retryWinner = await Promise.race([
-            sleep($, PERMISSION_RETRY_MS).then(() => 'retry' as const),
+            io.sleep(PERMISSION_RETRY_MS).then(() => 'retry' as const),
             coreDecisionPromise,
             cancelPromise,
           ])
           if (retryWinner === 'core') {
-            void notifyPermissionDone($, entry.sock, {
+            void io.done(entry.sock, {
               session_id: sessionId,
               req_id: reqId,
               ...(toolUseId !== '' ? { tool_use_id: toolUseId } : {}),
@@ -370,9 +380,22 @@ export const register: Register = on => {
         activePerms.delete(reqId)
       }
     } catch {
-      return next(e)
+      return next()
     }
+  }
+
+  on('classic.PermissionRequest', ($, e, next) => {
+    return bridgeInteractive(interactiveIO($), e, () => next(e), 'permission') as ReturnType<typeof next>
   }).catch((_$, e, next) => next(e))
+
+  // Claude Code 2.1.334's test dispatcher supports this event, but its module types omit it.
+  try {
+    (on as unknown as OnElicitation)('classic.Elicitation', ($, e, next) =>
+      bridgeInteractive(interactiveIO($), e, () => next(e), 'elicitation'),
+    ).catch((_$, e, next) => next(e))
+  } catch {
+    // This event is absent from older module APIs.
+  }
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -397,7 +420,7 @@ export const register: Register = on => {
       (sock, session, answer, now) => {
         if (classicHooks.passedOver) return
         if (answer.kind === 'messages' && answer.permissions) {
-          if (now !== undefined) permissionAuth = { sock, session, authorizedAt: now }
+          if (now !== undefined) permissionAuth = { sock, session, authorizedAt: now, elicitation: answer.elicitation }
         } else if (answer.kind !== 'unavailable' || permissionAuth?.session !== session ||
           (now !== undefined && now - permissionAuth.authorizedAt >= AUTH_GRACE_MS)) {
           permissionAuth = undefined
@@ -573,17 +596,27 @@ async function run(
   while (current()) await poll(POLL_WAIT_MS)
 }
 
-async function fetchPermission($: Engine, sock: string, body: string): Promise<PermissionAnswer> {
+// Keep engine calls in a top-level helper so Claude Code's module analyzer can trace them.
+function interactiveIO($: Engine) {
+  return {
+    now: () => $.clock.now(),
+    sleep: (ms: number) => sleep($, ms),
+    fetch: (sock: string, route: InteractiveRoute, body: string) => fetchInteractive($, sock, route, body),
+    done: (sock: string, body: Record<string, unknown>) => notifyPermissionDone($, sock, body),
+  }
+}
+
+async function fetchInteractive($: Engine, sock: string, route: InteractiveRoute, body: string) {
   try {
-    const res = await $.http.fetch(`${BASE}/permission`, {
+    const res = await $.http.fetch(`${BASE}/${route}`, {
       method: 'POST',
       socketPath: sock,
       headers: { 'content-type': 'application/json' },
       body,
     })
-    return readPermissionAnswer(res.status, res.text)
+    return route === 'elicitation' ? readElicitationAnswer(res.status, res.text) : readPermissionAnswer(res.status, res.text)
   } catch {
-    return { action: 'unavailable' }
+    return { action: 'unavailable' as const }
   }
 }
 

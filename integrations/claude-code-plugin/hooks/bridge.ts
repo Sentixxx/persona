@@ -2,6 +2,8 @@
 // answer holds, which messages or turn interrupts may go in as the person's own, session-scoped model / effort
 // overrides, and permission / question approval bridging. Pure functions; register.ts does the I/O.
 
+import { safeSlashCommand } from './slash-commands'
+
 /** The base of the node's endpoints; the host name is not used (the request goes over the socket). */
 export const BASE = 'http://persona/claude-plugin/v1'
 
@@ -174,6 +176,7 @@ export type PollAnswer =
       interrupt?: InterruptRequest
       settings?: SettingsUpdate
       permissions: boolean
+      elicitation?: true
       retryMs: number
     }
   | { kind: 'refused'; retryMs: number } // the node does not take this process for this session
@@ -185,9 +188,9 @@ export type PermissionDecision =
   | { behavior: 'deny'; message: string; interrupt?: boolean }
 
 /** Outcome of one `POST /claude-plugin/v1/permission` call. */
-export type PermissionAnswer =
+export type PermissionAnswer<Decision = PermissionDecision> =
   | { action: 'renew' }
-  | { action: 'decide'; decision: PermissionDecision }
+  | { action: 'decide'; decision: Decision }
   | { action: 'passthrough' }
   | { action: 'refused' }
   | { action: 'unavailable' }
@@ -237,6 +240,7 @@ export function readPoll(status: number, body: string): PollAnswer {
     ...(interrupt !== undefined ? { interrupt } : {}),
     ...(settings !== undefined ? { settings } : {}),
     permissions: answer.permissions === true,
+    ...(answer.elicitation === true ? { elicitation: true } : {}),
     retryMs: retryOf(answer, 0),
   }
 }
@@ -274,6 +278,34 @@ export function readPermissionDecision(raw: unknown): PermissionDecision | undef
 
 /** Reads a `POST /claude-plugin/v1/permission` answer. */
 export function readPermissionAnswer(status: number, body: string): PermissionAnswer {
+  return readInteractiveAnswer(status, body, readPermissionDecision)
+}
+
+type ElicitationDecision = { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
+type ElicitationOutput = { hookSpecificOutput: ElicitationDecision & { hookEventName: 'Elicitation' } }
+
+function readElicitationDecision(raw: unknown): ElicitationOutput | undefined {
+  if (!isRecord(raw)) return undefined
+  const output = raw.hookSpecificOutput
+  if (!isRecord(output) || output.hookEventName !== 'Elicitation') return undefined
+  const { action, content } = output
+  if (action !== 'accept' && action !== 'decline' && action !== 'cancel') return undefined
+  if (action === 'accept' && content !== undefined) {
+    if (!isRecord(content)) return undefined
+    return { hookSpecificOutput: { hookEventName: 'Elicitation', action, content } }
+  }
+  return { hookSpecificOutput: { hookEventName: 'Elicitation', action } }
+}
+
+export function readElicitationAnswer(status: number, body: string) {
+  return readInteractiveAnswer(status, body, readElicitationDecision)
+}
+
+export function hasElicitationDecision(value: unknown): boolean {
+  return isRecord(value) && (typeof value.block === 'string' || readElicitationDecision(value) !== undefined)
+}
+
+function readInteractiveAnswer<T>(status: number, body: string, readDecision: (raw: unknown) => T | undefined): PermissionAnswer<T> {
   if (status === 403) return { action: 'refused' }
   if (status === 404 || status === 400 || status === 413) return { action: 'passthrough' }
   if (status !== 200) return { action: 'unavailable' }
@@ -282,7 +314,7 @@ export function readPermissionAnswer(status: number, body: string): PermissionAn
   if (answer.action === 'renew') return { action: 'renew' }
   if (answer.action === 'passthrough') return { action: 'passthrough' }
   if (answer.action === 'decide') {
-    const decision = readPermissionDecision(answer.decision)
+    const decision = readDecision(answer.decision)
     return decision !== undefined ? { action: 'decide', decision } : { action: 'passthrough' }
   }
   return { action: 'passthrough' }
@@ -521,6 +553,17 @@ export function buildPermissionPayload(
   return payload
 }
 
+export function buildElicitationPayload(sessionId: string, reqId: string, raw: Record<string, unknown>, waitMs: number) {
+  const payload = buildPermissionPayload(sessionId, reqId, '', raw, waitMs)
+  delete payload.tool_name
+  delete payload.tool_input
+  for (const key of ['mcp_server_name', 'mcp_config_source', 'message', 'mode', 'url', 'elicitation_id']) {
+    if (typeof raw[key] === 'string') payload[key] = raw[key]
+  }
+  if (isRecord(raw.requested_schema)) payload.requested_schema = raw.requested_schema
+  return payload
+}
+
 /** Merges a new settings update into the active session override. */
 export function mergeOverride(
   prev: SessionOverride | undefined,
@@ -574,13 +617,12 @@ export type Verdict = 'ok' | 'invalid' | 'late' | 'command'
 
 /**
  * Whether the message may go in as the person's words now (`now`, epoch ms): text that is a string with something in
- * it and not too long, before its deadline, and no slash command (the node sends none; a command would run, not be
- * read).
+ * it and not too long, before its deadline. Only safe slash commands may run through native owner input.
  */
 export function verdict(m: Message, now: number): Verdict {
   if (typeof m.text !== 'string' || m.text.trim() === '' || m.text.length > TEXT_MOST) return 'invalid'
   if (now > m.deadlineMs) return 'late'
-  if (m.text.trimStart().startsWith('/')) return 'command'
+  if (m.text.trimStart().startsWith('/') && !safeSlashCommand(m.text)) return 'command'
   return 'ok'
 }
 

@@ -143,6 +143,7 @@ type ccPluginDelivery struct {
 	Interrupt   *ccPluginInterrupt `json:"interrupt,omitempty"`
 	Settings    *ccPluginSettings  `json:"settings,omitempty"`
 	Permissions bool               `json:"permissions,omitempty"`
+	Elicitation bool               `json:"elicitation,omitempty"`
 }
 
 // ccPluginAck is what the plugin said became of a message, interrupt or settings update.
@@ -698,9 +699,10 @@ func isHTTPRequestLine(line []byte) bool {
 // serveCCPluginHTTP answers one HTTP request on the node socket: the plugin's. first is the request's start, already
 // read; rest the connection's reader after it.
 func (n *Node) serveCCPluginHTTP(ctx context.Context, c net.Conn, first []byte, rest *bufio.Reader) {
-	// A request is small on /poll and /ack; /permission may carry large ExitPlanMode plans or Write/Edit tool_input.
+	// Interactive requests may carry large plans, tool inputs, or elicitation schemas.
 	bodyLimit, reqLimit := int64(ccPluginBodyMost), int64(ccPluginRequestMost)
-	if bytes.HasPrefix(first, []byte("POST "+ccPluginPrefix+"permission ")) {
+	if bytes.HasPrefix(first, []byte("POST "+ccPluginPrefix+"permission ")) ||
+		bytes.HasPrefix(first, []byte("POST "+ccPluginPrefix+"elicitation ")) {
 		bodyLimit, reqLimit = ccPluginPermBodyMost, ccPluginPermRequestMost
 	}
 	br := bufio.NewReader(io.LimitReader(io.MultiReader(bytes.NewReader(first), rest), reqLimit))
@@ -727,7 +729,7 @@ func (n *Node) serveCCPluginHTTP(ctx context.Context, c net.Conn, first []byte, 
 // ccPluginRequest is one of the plugin's requests, answered with a status and a JSON body.
 func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path string, body []byte) (int, any) {
 	what, ok := strings.CutPrefix(path, ccPluginPrefix)
-	if !ok || method != http.MethodPost || (what != "poll" && what != "ack" && what != "compact" && what != "permission" && what != "permission-done") {
+	if !ok || method != http.MethodPost || (what != "poll" && what != "ack" && what != "compact" && what != "permission" && what != "elicitation" && what != "permission-done") {
 		return http.StatusNotFound, map[string]any{"error": "unknown"}
 	}
 	var in struct {
@@ -763,7 +765,9 @@ func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path str
 	case "compact":
 		return n.ccPluginReportCompaction(pid, claude, in.Phase, in.Trigger)
 	case "permission":
-		return n.ccPluginPermission(ctx, pid, claude, body)
+		return n.ccPluginPermission(ctx, pid, claude, body, "PermissionRequest")
+	case "elicitation":
+		return n.ccPluginPermission(ctx, pid, claude, body, "Elicitation")
 	case "permission-done":
 		return n.ccPluginPermissionDone(pid, claude, body)
 	}
@@ -797,16 +801,17 @@ func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path str
 		n.notifySessionsSoon()
 	}
 	if immediate != nil {
-		return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Settings: immediate, Permissions: allowPerms}
+		return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Settings: immediate, Permissions: allowPerms, Elicitation: allowPerms}
 	}
 	if permAuthChanged {
-		return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Permissions: allowPerms}
+		return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Permissions: allowPerms, Elicitation: allowPerms}
 	}
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case d := <-poll:
 		d.Permissions = n.ccPlugins.permissionsAuthorized(in.SessionID, pid)
+		d.Elicitation = d.Permissions
 		return http.StatusOK, d
 	case <-done:
 	case <-t.C:
@@ -816,11 +821,13 @@ func (n *Node) ccPluginRequest(ctx context.Context, c net.Conn, method, path str
 		select {
 		case d := <-poll: // handed over as the poll ended
 			d.Permissions = n.ccPlugins.permissionsAuthorized(in.SessionID, pid)
+			d.Elicitation = d.Permissions
 			return http.StatusOK, d
 		default:
 		}
 	}
-	return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Permissions: n.ccPlugins.permissionsAuthorized(in.SessionID, pid)}
+	authorized := n.ccPlugins.permissionsAuthorized(in.SessionID, pid)
+	return http.StatusOK, ccPluginDelivery{Messages: []ccPluginMessage{}, Permissions: authorized, Elicitation: authorized}
 }
 
 // ccPluginReportCompaction records a main-loop compaction for a pane-less claude outside Persona's terminals. The

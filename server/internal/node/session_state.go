@@ -114,6 +114,8 @@ type sessionState struct {
 	AppModeAt       int64  `json:"app_mode_at,omitempty"`
 	AutoDegraded    bool   `json:"auto_degraded,omitempty"`
 	AppEffort       string `json:"app_effort,omitempty"`
+	// DesktopImportPlan requires a plan-mode transcript before a pending Claude Desktop import.
+	DesktopImportPlan bool `json:"desktop_import_plan,omitempty"`
 	// DesktopPendingModel / DesktopPendingEffort: requested initial Codex App settings still awaiting the owning
 	// window's readback. They survive partial creation/restarts and must be confirmed before its first message.
 	DesktopPendingModel  string `json:"desktop_pending_model,omitempty"`

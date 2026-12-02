@@ -40,6 +40,7 @@ function world(
   env: Record<string, string> = { HOME: '/home/me' },
   opts: {
     onPermission?: PermResponder
+    onElicitation?: PermResponder
     corePermission?: (e: Record<string, unknown>) => unknown | Promise<unknown>
     stepToolUses?: StepToolUse[]
     onCompact?: CompactResponder
@@ -57,13 +58,14 @@ function world(
   let sessionId = SESSION
   let sessionModel = 'claude-sonnet-5-5'
   let permCalls = 0
+  let elicitationCalls = 0
   mock.env(on, env)
   const clock = mock.clock(on, { now: 1_000 })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: sessionId }))
   on('session.model', () => ({ value: sessionModel }))
   on('session.version', () => ({ value: { version: '2.1.330', base: '2.1.330' } }))
-  on('fs.read', () => ({ value: '{"name":"persona","version":"0.3.3"}' }))
+  on('fs.read', () => ({ value: '{"name":"persona","version":"0.3.4"}' }))
   on('ui.log', () => ({ value: undefined }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: 'done' }))
@@ -124,6 +126,11 @@ function world(
       if ('fail' in next) throw new Error('connection refused')
       return { value: { status: next.status, ok: next.status === 200, headers: {}, text: JSON.stringify(next.body) } }
     }
+    if (e.url.endsWith('/elicitation')) {
+      const next = await opts.onElicitation?.(parsed, ++elicitationCalls) ?? { fail: true as const }
+      if ('fail' in next) throw new Error('connection refused')
+      return { value: { status: next.status, ok: next.status === 200, headers: {}, text: JSON.stringify(next.body) } }
+    }
     const next = polls.shift() ?? { fail: true }
     if ('fail' in next) throw new Error('connection refused')
     return { value: { status: next.status, ok: next.status === 200, headers: {}, text: JSON.stringify(next.body) } }
@@ -174,6 +181,88 @@ function permEvent(overrides: Record<string, unknown> = {}) {
     ...overrides,
   }
 }
+
+const elicitationForm = {
+  session_id: SESSION,
+  mcp_server_name: 'example-mcp',
+  message: 'Choose a color',
+  requested_schema: { type: 'object', properties: { color: { type: 'string' } } },
+  agent_id: 'example-agent',
+}
+
+const elicitationPoll = { status: 200, body: { permissions: true, elicitation: true, retry_ms: 60_000 } }
+
+type TestElicitation = { Elicitation: (input: Record<string, unknown>) => Promise<unknown> }
+type OnTestElicitation = (event: 'classic.Elicitation', handler: () => Record<string, unknown>) => void
+
+function elicitationOutput(action: string, content?: Record<string, unknown>) {
+  return { hookSpecificOutput: { hookEventName: 'Elicitation', action, ...(content === undefined ? {} : { content }) } }
+}
+
+describe('MCP elicitation bridge', () => {
+  test('renews one form request and forwards its acceptance content', async ($, on) => {
+    const content = { color: 'blue', enabled: true }
+    const w = world(on, [elicitationPoll], undefined, {
+      onElicitation: (_body, call) => ({ status: 200, body: call === 1 ? { action: 'renew' } : {
+        action: 'decide', decision: elicitationOutput('accept', content),
+      } }),
+    })
+    await $.session.start(start)
+    await w.clock.settle()
+    const classic = $.classic as unknown as TestElicitation
+    expect(await classic.Elicitation(elicitationForm)).toEqual(elicitationOutput('accept', content))
+    const requests = w.requests.filter(r => r.url.endsWith('/elicitation'))
+    expect(requests.length).toBe(2)
+    expect(requests[0]?.body).toMatchObject({ ...elicitationForm, req_id: expect.any(String), wait_ms: 25_000 })
+    expect(requests[1]).toEqual(requests[0])
+  })
+
+  test('passes through when an older node only authorizes tool permissions', async ($, on) => {
+    const w = world(on, [{ status: 200, body: { permissions: true, retry_ms: 60_000 } }])
+    const onElicitation = on as unknown as OnTestElicitation
+    onElicitation('classic.Elicitation', () => ({}))
+    await $.session.start(start)
+    await w.clock.settle()
+    const classic = $.classic as unknown as TestElicitation
+    expect(await classic.Elicitation(elicitationForm)).toEqual({})
+    expect(w.requests.filter(r => r.url.endsWith('/elicitation'))).toEqual([])
+  })
+
+  test('gives a local elicitation answer precedence without contacting the node', async ($, on) => {
+    const w = world(on, [elicitationPoll])
+    const onElicitation = on as unknown as OnTestElicitation
+    let answer: Record<string, unknown> = elicitationOutput('decline')
+    onElicitation('classic.Elicitation', () => answer)
+    await $.session.start(start)
+    await w.clock.settle()
+    const classic = $.classic as unknown as TestElicitation
+    expect(await classic.Elicitation(elicitationForm)).toEqual(answer)
+    answer = { block: 'Blocked by a local hook' }
+    expect(await classic.Elicitation(elicitationForm)).toEqual(answer)
+    expect(w.requests.filter(r => r.url.endsWith('/elicitation'))).toEqual([])
+  })
+
+  test('forwards URL actions and falls back to the computer when the node passes through', async ($, on) => {
+    const w = world(on, [elicitationPoll], undefined, {
+      onElicitation: (_body, call) => ({ status: 200, body: call === 3 ? { action: 'passthrough' } : {
+        action: 'decide', decision: elicitationOutput(call === 1 ? 'cancel' : 'accept'),
+      } }),
+    })
+    await $.session.start(start)
+    await w.clock.settle()
+    const classic = $.classic as unknown as TestElicitation
+    const url = {
+      session_id: SESSION, mcp_server_name: 'example-mcp', message: 'Confirm access',
+      mode: 'url', url: 'https://example.com/confirm', elicitation_id: 'example-request',
+    }
+    expect(await classic.Elicitation(url)).toEqual(elicitationOutput('cancel'))
+    expect(await classic.Elicitation(url)).toEqual(elicitationOutput('accept'))
+    expect(await classic.Elicitation(url)).toEqual({})
+    const requests = w.requests.filter(r => r.url.endsWith('/elicitation'))
+    expect(requests[0]?.body).toMatchObject({ ...url, req_id: expect.any(String), wait_ms: 25_000 })
+    expect(new Set(requests.map(r => r.body.req_id)).size).toBe(3)
+  })
+})
 
 describe('persona plugin', () => {
   test('loads the module and exports its registration hook', () => {
@@ -277,7 +366,7 @@ describe('persona plugin', () => {
     expect(poll?.socketPath).toBe('/home/me/.persona/node.sock')
     expect(poll?.body).toEqual({
       session_id: SESSION,
-      plugin_version: '0.3.3',
+      plugin_version: '0.3.4',
       observed_effort: { at_ms: 1000, reset: true },
       engine_version: '2.1.330',
       capabilities: ['busy_input', 'interrupt', 'settings', 'permissions'],
@@ -424,7 +513,7 @@ describe('persona plugin', () => {
     expect(cleared?.observed_effort).toEqual({ at_ms: 1600, reset: true })
   })
 
-  test('submits nothing late, empty or a slash command, and tells the node why', async ($, on) => {
+  test('submits nothing late, empty or a disallowed slash command, and tells the node why', async ($, on) => {
     const w = world(on, [{
       status: 200,
       body: {

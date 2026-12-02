@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -222,6 +223,7 @@ func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 	inbox := newFakeInbox(t, p)
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "idle", inbox, nil)
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	t.Cleanup(func() { <-n.notifySessionsSoon() }) // Drain list readers before restoring processArgv.
 	c := pluginSocket(t, n)
 
 	// Older plugin without "permissions" capability does not get permissions: true or Approve.
@@ -339,7 +341,7 @@ func TestCCPluginPollAuthorizesPermissionsAndBlocksPersonaHooks(t *testing.T) {
 	}
 
 	// External tmux without managed hooks can bridge permissions through the plugin.
-	processArgv = func(int) ([]string, error) { return []string{"claude"}, nil }
+	setArgv(func(int) ([]string, error) { return []string{"claude"}, nil })
 	writeOutsideClaude(t, home, sidB, "cli", "waiting", inbox, map[string]any{"tmux": "main:@1.%1"})
 	status, out = pluginPost(t, c, "poll", map[string]any{
 		"session_id":     sidB,
@@ -674,6 +676,100 @@ func TestCCPluginPermissionLongPollRenewalAndDecisions(t *testing.T) {
 	dec, _ = out["decision"].(map[string]any)
 	if status != http.StatusOK || out["action"] != "decide" || dec["behavior"] != "deny" || !strings.Contains(dec["message"].(string), "add tests first") {
 		t.Fatalf("plan reject result: %d %v", status, out)
+	}
+}
+
+func TestCCPluginElicitation(t *testing.T) {
+	n, f, home := herdrNode(t)
+	noPaneEnv(t)
+	fh := withFakeHub(t, n)
+	p := bgTranscript(t, home, home, sidA, "default")
+	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", newFakeInbox(t, p), nil)
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	c := pluginSocket(t, n)
+	status, out := pluginPost(t, c, "poll", map[string]any{
+		"session_id": sidA, "capabilities": []string{"permissions"}, "wait_ms": 1,
+	})
+	if status != http.StatusOK || out["permissions"] != true || out["elicitation"] != true {
+		t.Fatalf("elicitation capability: %d %v", status, out)
+	}
+
+	content := map[string]any{"choice": "blue", "allowed": true}
+	for _, tc := range []struct {
+		name, mode string
+		resolution proto.Resolution
+	}{
+		{"form", "", proto.Resolution{Action: "accept", Content: content}},
+		{"url", "url", proto.Resolution{Action: "accept"}},
+		{"decline", "form", proto.Resolution{Action: "decline"}},
+		{"cancel", "form", proto.Resolution{Action: "cancel"}},
+		{"dismiss", "form", proto.Resolution{Dismiss: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(fh.interactions())
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			fh.mu.Lock()
+			fh.answer = func(proto.Interaction) proto.Resolution {
+				<-release
+				return tc.resolution
+			}
+			fh.mu.Unlock()
+			req := map[string]any{
+				"session_id": sidA, "req_id": "e-" + tc.name, "wait_ms": 25,
+				"mcp_server_name": "example-mcp", "message": "Choose", "mode": tc.mode,
+				"agent_id": "example-agent", "agent_type": "worker",
+			}
+			if tc.mode == "url" {
+				req["url"], req["elicitation_id"] = "https://example.com/confirm", "example-request"
+			} else {
+				req["requested_schema"] = map[string]any{"type": "object"}
+			}
+			status, out := pluginPost(t, c, "elicitation", req)
+			if status != http.StatusOK || out["action"] != "renew" {
+				t.Fatalf("initial poll: %d %v", status, out)
+			}
+			unblock()
+			req["wait_ms"] = 1_000
+			status, out = pluginPost(t, c, "elicitation", req)
+			want := map[string]any{"action": "passthrough"}
+			if !tc.resolution.Dismiss {
+				output := map[string]any{"hookEventName": "Elicitation", "action": tc.resolution.Action}
+				if tc.resolution.Content != nil {
+					output["content"] = tc.resolution.Content
+				}
+				want = map[string]any{"action": "decide", "decision": map[string]any{"hookSpecificOutput": output}}
+			}
+			if status != http.StatusOK || !reflect.DeepEqual(out, want) {
+				t.Fatalf("renewed poll: %d %v, want %v", status, out, want)
+			}
+			cards := fh.interactions()
+			if len(cards) != before+1 {
+				t.Fatalf("got %d cards across both polls, want 1", len(cards)-before)
+			}
+			ix := cards[before]
+			if ix.Kind != proto.IxElicitation || ix.MCPServerName != "example-mcp" || ix.AgentID != "example-agent" ||
+				ix.AgentType != "worker" || ix.Elicitation == nil || ix.Elicitation.Message != "Choose" {
+				t.Fatalf("unexpected interaction: %+v", ix)
+			}
+			if tc.mode == "url" {
+				if ix.Elicitation.Mode != "url" || ix.Elicitation.URL != req["url"] || ix.Elicitation.ID != req["elicitation_id"] {
+					t.Fatalf("unexpected URL elicitation: %+v", ix.Elicitation)
+				}
+			} else if ix.Elicitation.Mode != "form" || string(ix.Elicitation.RequestedSchema) != `{"type":"object"}` {
+				t.Fatalf("unexpected form elicitation: %+v", ix.Elicitation)
+			}
+		})
+	}
+
+	before := len(fh.interactions())
+	status, out = pluginPost(t, c, "elicitation", map[string]any{
+		"session_id": sidA, "req_id": "e-invalid-url", "mcp_server_name": "example-mcp", "mode": "url",
+		"url": "file:///example", "elicitation_id": "example-request", "wait_ms": 1_000,
+	})
+	if status != http.StatusOK || out["action"] != "passthrough" || len(fh.interactions()) != before {
+		t.Fatalf("invalid elicitation: %d %v", status, out)
 	}
 }
 
