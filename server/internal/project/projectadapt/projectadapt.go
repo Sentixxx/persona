@@ -29,7 +29,8 @@ func NormalizeProject(record assistantwire.ProjectRecord) (assistantwire.Project
 	placement := read(&in, project.NewPlacement(read(&in, project.ParseStatus(record.Status)),
 		in.optionalID(record.MergedInto), links))
 	signals := project.NewSignals(in.folders(record.Signals.Folders), in.tags(record.Signals.Repos),
-		in.tags(record.Signals.ExternalRefs), in.tags(record.Signals.Keywords))
+		project.NewSignalText(in.tags(record.Signals.ExternalRefs), in.tags(record.Signals.Keywords)),
+		project.ParseSignalPriority(record.Signals.Priority))
 	version := read(&in, project.NewVersion(read(&in, project.ParseRevision(record.Revision)),
 		in.at(record.CreatedAt), in.at(record.UpdatedAt)))
 	value := read(&in, project.NewProjectBuilder(id, profile).Placement(placement).Signals(signals, version).Build())
@@ -144,6 +145,13 @@ func (in *decoder) subject(kind, id string) project.Subject {
 func (in *decoder) assignment(raw assistantwire.ProjectAssignment) project.Assignment {
 	subject := in.subject(raw.SubjectKind, string(raw.SubjectID))
 	filing := read(in, project.NewFiling(read(in, project.ParseState(raw.State)), in.optionalID(raw.ProjectID)))
+	if raw.State == "unassigned" && len(raw.Candidates) > 0 {
+		ids := make([]project.ProjectID, 0, len(raw.Candidates))
+		for _, id := range raw.Candidates {
+			ids = append(ids, read(in, project.ParseProjectID(string(id))))
+		}
+		filing = read(in, project.NewCandidateFiling(ids))
+	}
 	lock := project.LockOpen()
 	if raw.Locked {
 		lock = project.LockOwner()
@@ -183,6 +191,10 @@ func (w *projectWriter) VisitPlacement(status project.Status, merged opt.Option[
 func (w *projectWriter) VisitLinks(parent opt.Option[project.ProjectID], direction project.DirectionID, pool project.PoolID, kb project.KBSlug) {
 	parent.Match(func(id project.ProjectID) { w.record.ParentID = assistantwire.ProjectID(id.Wire()) }, func() {})
 	w.record.MasterDirectionID, w.record.DefaultPool, w.record.KBSlug = wireids.ConversationID(direction.Wire()), pool.Wire(), kb.Wire()
+}
+
+func (w *projectWriter) VisitSignalPriority(priority project.SignalPriority) {
+	w.record.Signals.Priority = priority.Wire()
 }
 
 func (w *projectWriter) VisitSignals(folders project.Folders, repos, refs, keywords project.Tags) {
@@ -230,6 +242,16 @@ func (w *assignmentWriter) VisitSubject(kind project.SubjectKind, id project.Sub
 func (w *assignmentWriter) VisitFiling(state project.State, projectID opt.Option[project.ProjectID]) {
 	state.Accept(stateWriter{into: &w.change.Assignment.State})
 	projectID.Match(func(id project.ProjectID) { w.change.Assignment.ProjectID = assistantwire.ProjectID(id.Wire()) }, func() {})
+}
+
+func (w *assignmentWriter) VisitCandidates(ids project.ProjectCandidates) {
+	ids.Accept(candidateWriter{into: &w.change.Assignment.Candidates})
+}
+
+type candidateWriter struct{ into *[]assistantwire.ProjectID }
+
+func (w candidateWriter) VisitCandidate(id project.ProjectID) {
+	*w.into = append(*w.into, assistantwire.ProjectID(id.Wire()))
 }
 
 func (w *assignmentWriter) VisitProvenance(source project.Source, lock project.Lock, confidence project.Confidence, reason project.Reason) {

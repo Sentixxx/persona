@@ -296,6 +296,10 @@ func (s *Service) prepareExternalSourceChange(ctx context.Context, store externa
 }
 
 func (s *Service) checkExternalTarget(ctx context.Context, kind w.ExternalTargetKind, id w.ExternalTargetID) error {
+	if kind == w.ExternalTargetProject {
+		_, err := s.projectStore().GetProject(ctx, w.ProjectID(id))
+		return err
+	}
 	if kind == w.ExternalTargetDirection {
 		exists, err := s.externalDirectionExists(ctx, id)
 		if err != nil {
@@ -337,6 +341,10 @@ func (s *Service) externalBindingLabel(ctx context.Context, binding w.ExternalBi
 	if binding.TargetKind == w.ExternalTargetTodo {
 		if t, ok := s.todoNow(label); ok && t.Title != "" {
 			label = t.Title
+		}
+	} else if binding.TargetKind == w.ExternalTargetProject {
+		if p, err := s.projectStore().GetProject(ctx, w.ProjectID(binding.TargetID)); err == nil {
+			label = p.Name
 		}
 	} else {
 		s.directions.mu.Lock()

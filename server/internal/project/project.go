@@ -136,25 +136,38 @@ func (f Folders) Accept(v FoldersVisitor) {
 
 // Signals holds hints a sorter can consider. The zero Signals is missing its hints.
 type Signals struct {
-	folders      Folders
-	repos        Tags
+	folders  Folders
+	repos    Tags
+	text     SignalText
+	priority SignalPriority
+}
+
+// SignalText contains external-reference and title-keyword signals. The zero SignalText is empty.
+type SignalText struct {
 	externalRefs Tags
 	keywords     Tags
 }
 
-// NewSignals groups the available hints.
-func NewSignals(folders Folders, repos, externalRefs, keywords Tags) Signals {
-	return Signals{folders: folders, repos: repos, externalRefs: externalRefs, keywords: keywords}
+// NewSignalText groups textual signals.
+func NewSignalText(externalRefs, keywords Tags) SignalText {
+	return SignalText{externalRefs: externalRefs, keywords: keywords}
 }
 
-// SignalsVisitor receives the groups of hints.
+// NewSignals groups the available hints.
+func NewSignals(folders Folders, repos Tags, text SignalText, priority SignalPriority) Signals {
+	return Signals{folders: folders, repos: repos, text: text, priority: priority}
+}
+
+// SignalsVisitor receives the rule priority and groups of hints.
 type SignalsVisitor interface {
+	VisitSignalPriority(SignalPriority)
 	VisitSignals(Folders, Tags, Tags, Tags)
 }
 
-// Accept tells v the groups of hints.
+// Accept tells v the priority and groups of hints.
 func (s Signals) Accept(v SignalsVisitor) {
-	v.VisitSignals(s.folders, s.repos, s.externalRefs, s.keywords)
+	v.VisitSignalPriority(s.priority)
+	v.VisitSignals(s.folders, s.repos, s.text.externalRefs, s.text.keywords)
 }
 
 // Project is a place to file sessions, to-dos, and Inbox items. The zero Project is missing its identity.

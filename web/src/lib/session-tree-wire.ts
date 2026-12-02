@@ -113,6 +113,10 @@ export interface SessionTreeProjection {
   preview?: string;
   activity?: string;
   worker_name?: string;
+  project_id?: string;
+  project_name?: string;
+  place_label?: string;
+  /** Folder label sent by older hubs. */
   project_label?: string;
   full_path?: string;
   branch?: string;

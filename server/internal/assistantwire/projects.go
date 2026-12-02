@@ -48,6 +48,7 @@ type ProjectSpec struct {
 }
 
 type ProjectSignals struct {
+	Priority     int             `json:"priority,omitempty"`
 	Folders      []ProjectFolder `json:"folders,omitempty"`
 	Repos        []string        `json:"repos,omitempty"`
 	ExternalRefs []string        `json:"external_refs,omitempty"`
@@ -68,6 +69,7 @@ type ProjectRecord struct {
 
 // ProjectAssignment is the single recorded filing decision for a subject.
 type ProjectAssignment struct {
+	Candidates  []ProjectID      `json:"candidates,omitempty"`
 	SubjectKind string           `json:"subject_kind"`
 	SubjectID   ProjectSubjectID `json:"subject_id"`
 	ProjectID   ProjectID        `json:"project_id"`
@@ -88,4 +90,20 @@ type ProjectAssignmentChange struct {
 type ProjectAssignmentPage struct {
 	Assignments []ProjectAssignment `json:"assignments"`
 	NextCursor  string              `json:"next_cursor,omitempty"`
+}
+
+// ProjectSortInput carries the evidence the manager collected for one subject.
+type ProjectSortInput struct {
+	Kind     string
+	Root     ProjectID
+	Todos    []ProjectID
+	Master   string
+	Bindings []ProjectID
+	Repos    []string
+	Machine  string
+	Folder   string
+	Home     string
+	HomeReal string
+	Title    string
+	At       time.Time
 }

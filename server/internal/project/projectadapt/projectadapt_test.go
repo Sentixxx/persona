@@ -1,6 +1,7 @@
 package projectadapt_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,7 @@ func TestApplyPreservesUnchangedTimestampAndRefusesDifferentSubject(t *testing.T
 	proposed.Locked = false
 	proposed.UpdatedAt = old.UpdatedAt.Add(time.Hour)
 	got, err := projectadapt.Apply(&old, proposed)
-	if err != nil || got.Changed || got.Assignment != old {
+	if err != nil || got.Changed || !reflect.DeepEqual(got.Assignment, old) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	proposed.SubjectID = "other"

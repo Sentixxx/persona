@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func (s *Service) projectRoutes() {
@@ -100,6 +101,10 @@ func (s *Service) writeProject(w http.ResponseWriter, r *http.Request) {
 		s.writeProjectStoreError(w, err)
 		return
 	}
+	s.queueProjectSort(nil, true, true)
+	if !create {
+		s.broadcastSessionTreeChanged(r.Context())
+	}
 	if create {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusCreated)
@@ -138,6 +143,7 @@ func (s *Service) archiveProject(w http.ResponseWriter, r *http.Request) {
 			s.writeProjectStoreError(w, err)
 			return
 		}
+		s.queueProjectSort(nil, false, true)
 	}
 	apierr.WriteJSON(w, p)
 }
@@ -210,17 +216,7 @@ func parseProjectCursor(raw string) ([2]string, bool) {
 }
 
 func (s *Service) projectSubject(kind, id string) (db.ProjectSubject, error) {
-	return db.ResolveProjectSubject(kind, id, func(machine string) (string, []string) {
-		d := s.physicalDevices()
-		if d == nil {
-			return machine, nil
-		}
-		canonical := d.Canonical(machine)
-		if fleet, ok := d.(interface{ PhysicalAliases(string) []string }); ok {
-			return canonical, fleet.PhysicalAliases(canonical)
-		}
-		return canonical, nil
-	})
+	return db.ResolveProjectSubject(kind, id, s.resolvePhysicalMachine)
 }
 
 func (s *Service) getProjectAssignment(w http.ResponseWriter, r *http.Request) {
@@ -276,6 +272,15 @@ func (s *Service) assignProject(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeProjectStoreError(w, err)
 		return
+	}
+	if saved.Changed {
+		switch saved.Assignment.SubjectKind {
+		case "session":
+			s.broadcastSessionTreeChanged(r.Context())
+			s.queueProjectSort(map[projectSortKey]proto.Session{{"session_dependents", string(saved.Assignment.SubjectID)}: {}}, false, false)
+		case "todo":
+			s.queueProjectSort(map[projectSortKey]proto.Session{{"todo_dependents", string(saved.Assignment.SubjectID)}: {}}, false, false)
+		}
 	}
 	apierr.WriteJSON(w, saved.Assignment)
 }

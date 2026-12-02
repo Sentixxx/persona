@@ -2,7 +2,7 @@
 
 A Project brings together the sessions, to-dos, and Inbox items for one effort. Think of it as a folder you can use
 across computers and apps. A Project can have a name, aliases, a description, and a scope describing what belongs in
-it. Folder patterns, repositories, external references, and keywords are hints for future sorting. A Project can
+it. Folder patterns, repositories, external reference bindings, and keywords can guide automatic sorting. A Project can
 also link to a direction that leads the work, an execution pool, or a page in the knowledge base.
 
 ## Membership
@@ -26,13 +26,43 @@ choice. A repeated identical filing keeps the same timestamp. The manager stores
 actually changes. Unsorted includes recorded suggestions and unassigned decisions. Items with no filing record
 are outside that list. Only the owner can read Project definitions, members, Unsorted, or individual filings.
 
-Looking up or filing a session moves any filing under a known computer alias to the canonical computer ID. If
-several filings exist, a locked filing takes precedence. Among filings with the same lock status, the newest
-wins. An existing canonical filing breaks timestamp ties, followed by the first stored key in lexical order. The
-manager keeps the superseded filings in the assignment history.
+Looking up or filing a session resolves the computer to its canonical ID. Verified aliases also work after a
+duplicate computer entry is removed. When records converge, a direct owner lock wins over an imported lock, and
+either lock wins over an unlocked filing. Within each class, the newest timestamp wins at database precision.
+The canonical key breaks a timestamp tie, followed by the first stored key in lexical order. The manager keeps
+superseded records in the assignment history. Project member and Unsorted pages reflect the reconciled keys
+after an individual lookup or write.
 
-Project statuses are `active`, `paused`, `archived`, and `merged`. Archiving preserves the Project and its membership.
-The merged status records a target Project for future use. Membership stays where it was filed.
+Project statuses are `active`, `paused`, `archived`, and `merged`. The sorter only proposes active Projects.
+Existing locked memberships survive status changes. The merged status records a target for future use.
+
+## Automatic sorting
+
+The assistant manager evaluates these levels in order and uses the first level with eligible Projects.
+
+| Level | Evidence | Assignment source |
+| --- | --- | --- |
+| L0 | A locked owner or imported filing is left as recorded, including a hold-out. | Existing source |
+| L0 | A child session inherits its session tree's root membership. | `parent_inherit` |
+| L0 | A session follows its open supervised to-do. An Inbox item follows assigned to-dos that name it directly or link to its ID or exact source URL. | `todo_link` |
+| L0 | A session opened by a Project Master or a to-do filed under that Master direction follows the Project. | `parent_inherit` |
+| L1 | An exact external reference on the subject matches an explicit binding to a Project. | `explicit_binding` |
+| L1 | A session's repository root or a to-do's repository matches a repository signal. A session's folder matches a pattern on its computer, with both names of its home recognized. A to-do or Inbox title contains a whole-word keyword, ignoring case. | `rule` |
+
+Rules rank by the Project's signal priority (higher first, default zero), then by whether the match names a
+computer, then by pattern length. The best distinct Project IDs are recorded in lexical order. A single match
+assigns the item. A tie leaves the item Unsorted with `candidates` for a later decision. With no match, the
+sorter clears an existing unlocked filing to `unassigned` and leaves a subject with no filing record alone.
+Each change stores its source and reason. Repeating the same decision preserves the timestamp and history.
+
+Sorting runs in the background when a session is published or finishes a turn, a to-do is created or its
+title, direction, links, or repositories change, and after Inbox admission and triage. Project edits recheck
+existing unlocked filings in pages. Updating a root or to-do membership can also recheck subjects that inherit it.
+
+Agents' web session views group by the assigned Project ID and put sessions without an assigned Project under
+Unsorted. The computer's place label, such as a workspace or checkout name, is secondary. Session routing
+uses an assigned Project's Master direction after explicit owner direction filings and before spawn origins,
+folder rules, and other routing fallbacks.
 
 ## Initial import
 
@@ -42,7 +72,9 @@ machine-specific folder signals. A routing ID that already meets the Project ID 
 IDs get a valid, unique slug and keep the original ID as an alias.
 
 The newest legacy entry for a session wins across known computer aliases, with the canonical computer ID breaking
-ties. A removal leaves no imported filing. A filing to a direction that matches exactly one copied Project becomes
+ties. The manager saves each removal's original session key and time. When it later learns that keys name the
+same computer, a newer removal suppresses an older imported filing. The upgrade captures removals still present
+in legacy settings when installing over an earlier import. A filing to a direction that matches exactly one copied Project becomes
 a locked membership. An explicit choice to keep the session standalone becomes a locked hold-out. A direction
 filing without exactly one eligible match stays in the original settings.
 
@@ -52,6 +84,6 @@ commit continue to apply to their original settings. Older versions can still us
 
 ## Availability
 
-The first phase includes [the manager HTTP API](../protocol/protocol.md#project-api) for defining Projects and
-filing items manually. Automatic sorting, client pages, and use of Project membership in session routing are planned
-for later phases.
+Use [the manager HTTP API](../protocol/protocol.md#project-api) to define Projects, file items manually, and
+read filing decisions and candidates. The web Agents views show session membership. Automatic sorting makes
+no model calls.

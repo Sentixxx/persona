@@ -117,14 +117,13 @@ func (x externalSourceRoutes) saveBinding(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
-	if in.TargetKind == assistantwire.ExternalTargetDirection {
-		exists, err := x.service.externalDirectionExists(ctx, in.TargetID)
-		if err != nil {
-			x.storeError(w, err)
-			return
-		}
-		if !exists {
-			writeExternalSourceError(w, http.StatusNotFound, "external_target_not_found")
+	if in.TargetKind != assistantwire.ExternalTargetTodo {
+		if err := x.service.checkExternalTarget(ctx, in.TargetKind, in.TargetID); err != nil {
+			if errors.Is(err, errNoDirection) || errors.Is(err, db.ErrProjectNotFound) {
+				writeExternalSourceError(w, http.StatusNotFound, "external_target_not_found")
+			} else {
+				x.storeError(w, err)
+			}
 			return
 		}
 	}

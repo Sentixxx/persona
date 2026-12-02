@@ -48,20 +48,21 @@ const (
 	maxTriagePromptRunes   = 1000
 	maxReportToTargets     = 8
 
-	RouteSourceExempt          = "exempt"
-	RouteSourceTodo            = "todo"
-	RouteSourceTodoMain        = "todo_main"
-	RouteSourceOwnerFiling     = "owner_filing"
-	RouteSourceOwnerStandalone = "owner_standalone"
-	RouteSourceLeaderSpawned   = "leader_spawned"
-	RouteSourceProject         = "project"
-	RouteSourceRule            = "rule"
-	RouteSourceRuleMain        = "rule_main"
-	RouteSourceKBProject       = "kb_project"
-	RouteSourceTriage          = "triage"
-	RouteSourceGeneralMaster   = "general_master"
-	RouteSourceRoutineAssigned = "routine_assigned"
-	RouteSourceMain            = "main"
+	RouteSourceExempt            = "exempt"
+	RouteSourceTodo              = "todo"
+	RouteSourceTodoMain          = "todo_main"
+	RouteSourceOwnerFiling       = "owner_filing"
+	RouteSourceOwnerStandalone   = "owner_standalone"
+	RouteSourceProjectAssignment = "project_assignment"
+	RouteSourceLeaderSpawned     = "leader_spawned"
+	RouteSourceProject           = "project"
+	RouteSourceRule              = "rule"
+	RouteSourceRuleMain          = "rule_main"
+	RouteSourceKBProject         = "kb_project"
+	RouteSourceTriage            = "triage"
+	RouteSourceGeneralMaster     = "general_master"
+	RouteSourceRoutineAssigned   = "routine_assigned"
+	RouteSourceMain              = "main"
 )
 
 // RoutingProject is a first-class project binding folders, default Node Execution Pool,
@@ -937,6 +938,11 @@ func (s *Service) resolveSessionRouteWith(ctx context.Context, snap *sessionRout
 				return finish("", "", entry.Direction, RouteSourceOwnerFiling, "", "", rulePool, "assigned to master by owner override", ruleReportTo)
 			}
 		}
+	}
+
+	if p, ok := s.sessionAssignedProject(ctx, machine, sess.SessionID); ok && p.MasterDirectionID != "" {
+		return finish(string(p.ID), p.Name, string(p.MasterDirectionID), RouteSourceProjectAssignment, "", "",
+			cmp.Or(p.DefaultPool, rulePool), "assigned to a project with a master", ruleReportTo)
 	}
 
 	// 3. Session explicitly spawned by an active Direction Lead.

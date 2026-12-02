@@ -110,7 +110,8 @@ export function matchesProjectedQuery(tv: SessionTreeView, rawQuery: string): bo
     p.worker_name,
     p.preview,
     p.activity,
-    p.project_label,
+    p.project_name,
+    p.place_label ?? p.project_label,
     p.full_path,
     p.branch,
     tv.node.machine_id,
@@ -207,8 +208,8 @@ export function groupProjectedTrees(
       deferredHistory.push(tv);
       continue;
     }
-    const key = groupBy === "project" ? p.project_label || t("session-tree.unassigned_directory") : tv.node.machine_id;
-    const label = groupBy === "machine" ? machineLabel(key) : key;
+    const key = groupBy === "project" ? p.project_id ?? "" : tv.node.machine_id;
+    const label = groupBy === "machine" ? machineLabel(key) : p.project_name || t("lib-todo-tree.unsorted");
     let grp = map.get(key);
     if (!grp) {
       grp = { id: `${groupBy}:${key}`, label, items: [], activeCount: 0, attentionCount: 0 };

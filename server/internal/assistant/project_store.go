@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -17,11 +18,13 @@ type projectStore interface {
 	CreateProject(context.Context, assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error)
 	UpdateProject(context.Context, assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error)
 	GetProjectAssignment(context.Context, db.ProjectSubject) (assistantwire.ProjectAssignment, error)
+	SessionProjectAssignments(context.Context, []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error)
+	ListUnlockedProjectAssignments(context.Context, string, assistantwire.ProjectSubjectID, int) ([]assistantwire.ProjectAssignment, error)
 	ListProjectAssignments(context.Context, assistantwire.ProjectID, string, string, assistantwire.ProjectSubjectID, int) ([]assistantwire.ProjectAssignment, error)
 	AssignProject(context.Context, db.ProjectFiling, string,
 		func(*assistantwire.ProjectAssignment, assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error),
 	) (assistantwire.ProjectAssignmentChange, error)
-	ImportProjects(context.Context, string, db.ProjectImportPlan, func([]assistantwire.ProjectRecord) []db.ProjectFiling) error
+	ImportProjects(context.Context, string, db.ProjectImportPlan, func([]assistantwire.ProjectRecord) []db.ProjectFiling, ...[]db.ProjectRemoval) error
 }
 
 func (s *Service) projectStore() projectStore {
@@ -38,6 +41,7 @@ type projectBook struct {
 	assignments map[[2]string]assistantwire.ProjectAssignment
 	events      []projectEvent
 	imports     map[string]map[string]string
+	removals    map[string]time.Time
 }
 
 type projectEvent struct {
@@ -129,10 +133,11 @@ func (b *projectBook) GetProjectAssignment(_ context.Context, subject db.Project
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	winner, losers := b.projectSubjectRows(subject)
-	if winner.SubjectID == "" {
-		return winner, db.ErrProjectNotFound
+	current := b.reconcileProjectSubject(subject, winner, losers)
+	if current.SubjectID == "" {
+		return current, db.ErrProjectNotFound
 	}
-	return b.reconcileProjectSubject(subject, winner, losers), nil
+	return current, nil
 }
 
 func (b *projectBook) ListProjectAssignments(_ context.Context, projectID assistantwire.ProjectID, kind, afterKind string, afterID assistantwire.ProjectSubjectID, limit int) ([]assistantwire.ProjectAssignment, error) {
@@ -196,24 +201,41 @@ func (b *projectBook) projectSubjectRows(subject db.ProjectSubject) (assistantwi
 	kind, _ := subject.Canonical()
 	ids := subject.StorageIDs()
 	rows := make([]assistantwire.ProjectAssignment, 0, len(ids))
-	for _, id := range ids {
-		if a, ok := b.assignments[[2]string{kind, id}]; ok {
-			rows = append(rows, a)
+	var removal time.Time
+	if kind == "session" {
+		for _, id := range ids {
+			if at := b.removals[id]; at.After(removal) {
+				removal = at
+			}
 		}
 	}
-	return subject.Reconcile(rows)
+	var suppressed []assistantwire.ProjectAssignment
+	for _, id := range ids {
+		if a, ok := b.assignments[[2]string{kind, id}]; ok {
+			if db.SuppressedImport(a, removal) {
+				suppressed = append(suppressed, a)
+			} else {
+				rows = append(rows, a)
+			}
+		}
+	}
+	winner, losers := subject.Reconcile(rows)
+	return winner, append(losers, suppressed...)
 }
 
 func (b *projectBook) reconcileProjectSubject(subject db.ProjectSubject, winner assistantwire.ProjectAssignment, losers []assistantwire.ProjectAssignment) assistantwire.ProjectAssignment {
-	if winner.SubjectID == "" {
-		return winner
-	}
 	canonical := subject.Bind(winner)
+	if winner.SubjectID == "" {
+		canonical = subject.Bind(assistantwire.ProjectAssignment{State: "unassigned", Source: "import", Reason: "newer legacy removal"})
+	}
 	for _, loser := range losers {
 		delete(b.assignments, [2]string{loser.SubjectKind, string(loser.SubjectID)})
 		b.events = append(b.events, projectEvent{
 			assignment: canonical, from: loser.ProjectID, actor: db.ProjectAliasReconciliationActor, superseded: &loser,
 		})
+	}
+	if winner.SubjectID == "" {
+		return winner
 	}
 	if winner.SubjectID != canonical.SubjectID {
 		delete(b.assignments, [2]string{winner.SubjectKind, string(winner.SubjectID)})
@@ -232,14 +254,28 @@ func (b *projectBook) recordLocked(subject db.ProjectSubject, a assistantwire.Pr
 	return a
 }
 
-func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.ProjectImportPlan, filings func([]assistantwire.ProjectRecord) []db.ProjectFiling) error {
+func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.ProjectImportPlan, filings func([]assistantwire.ProjectRecord) []db.ProjectFiling, removals ...[]db.ProjectRemoval) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	storedRemovals := maps.Clone(b.removals)
+	_, removalsDone := b.imports[marker+".removals"]
+	if len(removals) > 0 && !removalsDone {
+		if storedRemovals == nil {
+			storedRemovals = make(map[string]time.Time)
+		}
+		for _, removal := range removals[0] {
+			storedRemovals[removal.SessionKey] = removal.At
+		}
+	}
 	if _, done := b.imports[marker]; done {
+		b.removals = storedRemovals
+		if len(removals) > 0 && !removalsDone {
+			b.imports[marker+".removals"] = nil
+		}
 		return nil
 	}
 	projects, failures := plan(slices.Collect(maps.Keys(b.projects)))
-	staged := projectBook{projects: maps.Clone(b.projects), assignments: maps.Clone(b.assignments)}
+	staged := projectBook{projects: maps.Clone(b.projects), assignments: maps.Clone(b.assignments), removals: storedRemovals}
 	inserted := make([]assistantwire.ProjectRecord, 0, len(projects))
 	for _, p := range projects {
 		saved, err := staged.createLocked(p)
@@ -254,8 +290,8 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 			return err
 		}
 		winner, losers := staged.projectSubjectRows(subject)
+		staged.reconcileProjectSubject(subject, winner, losers)
 		if winner.SubjectID != "" {
-			staged.reconcileProjectSubject(subject, winner, losers)
 			continue
 		}
 		if _, exists := staged.projects[a.ProjectID]; a.ProjectID != "" && !exists {
@@ -263,11 +299,45 @@ func (b *projectBook) ImportProjects(_ context.Context, marker string, plan db.P
 		}
 		staged.recordLocked(subject, a, "", "import")
 	}
-	b.projects, b.assignments = staged.projects, staged.assignments
+	b.projects, b.assignments, b.removals = staged.projects, staged.assignments, staged.removals
 	b.events = append(b.events, staged.events...)
 	if b.imports == nil {
 		b.imports = make(map[string]map[string]string)
 	}
 	b.imports[marker] = maps.Clone(failures)
+	if len(removals) > 0 {
+		b.imports[marker+".removals"] = nil
+	}
 	return nil
+}
+
+func (b *projectBook) ListUnlockedProjectAssignments(_ context.Context, kind string, id assistantwire.ProjectSubjectID, limit int) ([]assistantwire.ProjectAssignment, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var rows []assistantwire.ProjectAssignment
+	for _, a := range b.assignments {
+		if !a.Locked && (a.SubjectKind > kind || a.SubjectKind == kind && a.SubjectID > id) {
+			rows = append(rows, a)
+		}
+	}
+	slices.SortFunc(rows, func(a, b assistantwire.ProjectAssignment) int {
+		return cmp.Or(cmp.Compare(a.SubjectKind, b.SubjectKind), cmp.Compare(a.SubjectID, b.SubjectID))
+	})
+	return rows[:min(len(rows), limit)], nil
+}
+
+func (b *projectBook) SessionProjectAssignments(_ context.Context, ids []string) (map[string]assistantwire.ProjectAssignment, map[string]time.Time, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	assignments := make(map[string]assistantwire.ProjectAssignment)
+	removals := make(map[string]time.Time)
+	for _, id := range ids {
+		if a, ok := b.assignments[[2]string{"session", id}]; ok {
+			assignments[id] = a
+		}
+		if at, ok := b.removals[id]; ok {
+			removals[id] = at
+		}
+	}
+	return assignments, removals, nil
 }

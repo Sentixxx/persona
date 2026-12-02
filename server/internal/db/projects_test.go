@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -82,6 +83,7 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 	for _, tc := range []outcome{
 		{name: "newer locked alias", aliasSource: "user", aliasAt: at.Add(time.Hour), want: "second"},
 		{name: "newer unlocked alias", aliasSource: "rule", aliasAt: at.Add(time.Hour), want: "first"},
+		{name: "newer imported lock", aliasSource: "import", aliasAt: at.Add(time.Hour), want: "first"},
 		{name: "timestamp tie", aliasSource: "user", aliasAt: at, want: "first"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -114,7 +116,7 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 				t.Fatal("expected the invalid actor to roll back the assignment")
 			}
 			aliasKey := projectTestFiling(alias).Subject()
-			if got, err := store.GetProjectAssignment(ctx, aliasKey); err != nil || got != alias {
+			if got, err := store.GetProjectAssignment(ctx, aliasKey); err != nil || !reflect.DeepEqual(got, alias) {
 				t.Fatalf("failed assignment changed the alias row: %+v, %v", got, err)
 			}
 			for range 2 {
@@ -137,7 +139,7 @@ func TestProjectStoreReconcilesSessionAliases(t *testing.T) {
 				t.Fatalf("superseded history: %s, count %d, error %v", raw, count, err)
 			}
 			historical.UpdatedAt = loser.UpdatedAt
-			if historical != loser {
+			if !reflect.DeepEqual(historical, loser) {
 				t.Fatalf("superseded row: %+v, want %+v", historical, loser)
 			}
 		})
@@ -243,7 +245,7 @@ func TestProjectStoreValidatesLinks(t *testing.T) {
 
 // The store tests supply a write decision. The manager tests exercise the domain policy itself.
 func acceptProjectTestDecision(_ *assistantwire.ProjectAssignment, proposed assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
-	proposed.Locked = proposed.Source == "user"
+	proposed.Locked = proposed.Source == "user" || proposed.Source == "import"
 	return assistantwire.ProjectAssignmentChange{Assignment: proposed, Changed: true}, nil
 }
 
@@ -258,4 +260,31 @@ func projectTestFilings(assignments ...assistantwire.ProjectAssignment) func([]a
 		filings = append(filings, projectTestFiling(a))
 	}
 	return func([]assistantwire.ProjectRecord) []ProjectFiling { return filings }
+}
+
+func TestProjectStoreLateAliasRemoval(t *testing.T) {
+	d := open(t)
+	st := d.Projects()
+	ctx := t.Context()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	old, current := sessionProjectID("old", "work"), sessionProjectID("computer", "work")
+	imported := assistantwire.ProjectAssignment{SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(old),
+		Source: "import", State: "held_out", Locked: true, UpdatedAt: at}
+	plan := func([]assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) { return nil, nil }
+	if err := st.ImportProjects(ctx, "project.test.removal", plan, projectTestFilings(imported),
+		[]ProjectRemoval{{SessionKey: current, At: at.Add(time.Hour)}}); err != nil {
+		t.Fatal(err)
+	}
+	subject, err := ResolveProjectSubject("session", current, func(string) (string, []string) {
+		return "computer", []string{"old"}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetProjectAssignment(ctx, subject); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("late alias revived an import: %v", err)
+	}
+	if _, err := st.GetProjectAssignment(ctx, projectTestFiling(imported).Subject()); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("suppression was not committed: %v", err)
+	}
 }

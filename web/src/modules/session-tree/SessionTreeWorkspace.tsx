@@ -326,14 +326,14 @@ function DenseSessionRow({
         )}
       </div>
 
-      {/* Column: Project / Branch */}
+      {/* Column: Place / Branch */}
       <div
         className="hidden w-[168px] shrink-0 items-center gap-1.5 overflow-hidden md:flex"
-        title={p.full_path || p.project_label || undefined}
+        title={p.full_path || p.place_label || p.project_label || undefined}
       >
-        {p.project_label ? (
+        {(p.place_label ?? p.project_label) ? (
           <span className="max-w-[96px] truncate rounded bg-field px-1.5 py-0.5 text-[11px] text-ink-2">
-            {p.project_label}
+            {p.place_label ?? p.project_label}
           </span>
         ) : (
           <span className="text-[11px] text-ink-3/50">-</span>

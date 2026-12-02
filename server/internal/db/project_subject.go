@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -111,14 +112,13 @@ func (s ProjectSubject) Reconcile(rows []assistantwire.ProjectAssignment) (assis
 }
 
 func (s ProjectSubject) compareAssignments(a, b assistantwire.ProjectAssignment) int {
+	aRank, bRank := projectFilingRank(a), projectFilingRank(b)
+	aAt, bAt := a.UpdatedAt.Truncate(time.Microsecond), b.UpdatedAt.Truncate(time.Microsecond)
 	switch {
-	case a.Locked != b.Locked:
-		if a.Locked {
-			return 1
-		}
-		return -1
-	case !a.UpdatedAt.Equal(b.UpdatedAt):
-		return a.UpdatedAt.Compare(b.UpdatedAt)
+	case aRank != bRank:
+		return aRank - bRank
+	case !aAt.Equal(bAt):
+		return aAt.Compare(bAt)
 	case a.SubjectID == s.id && b.SubjectID != s.id:
 		return 1
 	case b.SubjectID == s.id && a.SubjectID != s.id:
@@ -126,4 +126,25 @@ func (s ProjectSubject) compareAssignments(a, b assistantwire.ProjectAssignment)
 	default:
 		return strings.Compare(string(b.SubjectID), string(a.SubjectID))
 	}
+}
+
+// ProjectRemoval keeps the raw session key of a legacy removal.
+type ProjectRemoval struct {
+	SessionKey string
+	At         time.Time
+}
+
+// SuppressedImport reports whether a newer legacy removal precedes this reconciliation.
+func SuppressedImport(a assistantwire.ProjectAssignment, removal time.Time) bool {
+	return a.Source == "import" && removal.Truncate(time.Microsecond).After(a.UpdatedAt.Truncate(time.Microsecond))
+}
+
+func projectFilingRank(a assistantwire.ProjectAssignment) int {
+	if !a.Locked {
+		return 0
+	}
+	if a.Source == "user" {
+		return 2
+	}
+	return 1
 }

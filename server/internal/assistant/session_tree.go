@@ -772,7 +772,8 @@ func (s *Service) SessionTreeGet(ctx context.Context, machine, session string) (
 			return proto.SessionTreeView{}, err
 		}
 	}
-	return sessiontree.ProjectSubtree(persisted, s.liveFleetSessions(), targetKey)
+	live := s.liveFleetSessions()
+	return sessiontree.ProjectSubtree(persisted, live, targetKey, s.sessionTreeProjects(ctx, persisted, live))
 }
 
 // SessionTreeProject returns the server-projected forest (sorted trees + counts) for the given query options.
@@ -794,7 +795,8 @@ func (s *Service) SessionTreeProject(ctx context.Context, opts proto.SessionTree
 		}
 		persisted = append(persisted, nodes...)
 	}
-	return sessiontree.ProjectForest(persisted, s.liveFleetSessions(), opts), nil
+	live := s.liveFleetSessions()
+	return sessiontree.ProjectForest(persisted, live, opts, s.sessionTreeProjects(ctx, persisted, live)), nil
 }
 
 // SessionTreeListRoots returns recent root trees with their full recursive views, rollups, and projections,
@@ -832,7 +834,8 @@ func (s *Service) SessionTreeListByTodoProjected(ctx context.Context, todoID str
 		}
 		persisted = append(persisted, nodes...)
 	}
-	return sessiontree.ProjectTodoMatches(persisted, s.liveFleetSessions(), todoID), nil
+	live := s.liveFleetSessions()
+	return sessiontree.ProjectTodoMatches(persisted, live, todoID, s.sessionTreeProjects(ctx, persisted, live)), nil
 }
 
 // SessionTreeUpdateState updates a node's state, worktree dirty flag, and artifact summary,
@@ -1049,6 +1052,9 @@ func sessionTreeHTTPStatus(err error) int {
 
 func (s *Service) sessionTreeRoutes() {
 	s.handle("GET /api/v1/sessions/tree", func(w http.ResponseWriter, r *http.Request) {
+		if !fullRole(r) {
+			r = r.WithContext(context.WithValue(r.Context(), hideSessionTreeProjects{}, true))
+		}
 		q := r.URL.Query()
 		mid := strings.TrimSpace(q.Get("machine_id"))
 		sid := strings.TrimSpace(q.Get("session_id"))

@@ -356,6 +356,7 @@ type Service struct {
 	// lastGood: see execChannels.
 	lastGood       lastGoodBook
 	projects       projectBook
+	projectSorting projectSortBook
 	sessionTree    sessionTreeBook        // session_tree.go: fallback store when running without Postgres
 	sessionTreeRT  sessionTreeRuntimeBook // session_tree_runtime.go: brief queue, structured events, and runtime tracking
 	contextFilter  contextDirFilterBook   // context_dir_filter.go: path-level Assistant context & wakeup filter
@@ -1537,6 +1538,7 @@ func (s *Service) SessionsChanged(ctx context.Context, d DeviceSessions) {
 	s.followStarts(ctx, d)               // the app's starts, for launcher health (launcher_health_starts.go)
 	s.directionTreeSessions(d)           // an Agent of the direction tree may have moved (direction_tree.go)
 	s.sessionTreeSessionsChanged(ctx, d) // deliver queued child briefs once startup settles (session_tree_runtime.go)
+	s.queueProjectSessions(d)
 	s.agentNamesChanged(d)
 	s.mainAutoCompactSessions(ctx, d.MachineID, d.Sessions)
 }

@@ -13,11 +13,15 @@ type TargetKind struct{ targetKind string }
 func TargetKindDirection() TargetKind { return TargetKind{targetKind: "direction"} }
 func TargetKindTodo() TargetKind      { return TargetKind{targetKind: "todo"} }
 
-// ParseTargetKind accepts directions and to-dos.
+func TargetKindProject() TargetKind { return TargetKind{targetKind: "project"} }
+
+// ParseTargetKind accepts directions, to-dos, and Projects.
 func ParseTargetKind(raw string) (out outcome.Of[TargetKind, Fail]) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "todo":
 		return out.Ok(TargetKindTodo())
+	case "project":
+		return out.Ok(TargetKindProject())
 	case "direction":
 		return out.Ok(TargetKindDirection())
 	default:
@@ -75,6 +79,11 @@ func NewBinding(ref ExternalRef, target Target, policy Policy) (out outcome.Of[B
 	}
 	if target == (Target{}) {
 		return out.Err(wrong("target.required", "target"))
+	}
+	if target.targetKind == TargetKindProject() && (!policy.forwarding.mode.IsNone() ||
+		!policy.forwarding.digestInterval.IsNone() || !policy.actionRole.IsNone() ||
+		!policy.newItemPolicy.IsNone() || !policy.preFilter.IsNone()) {
+		return out.Err(wrong("target.kind.invalid", "policy"))
 	}
 	return out.Ok(Binding{externalRef: ref, target: target, policy: policy})
 }

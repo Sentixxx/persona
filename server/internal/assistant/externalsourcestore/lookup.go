@@ -198,7 +198,7 @@ const externalSourceSummaryRows = `
 			''::text AS instance, ''::text AS path, ''::text AS kind, ''::text AS number, ''::text AS role
 		FROM assistant_external_bindings b
 		LEFT JOIN todo_targets td ON b.target_kind = 'todo' AND td.id = b.target_id
-		WHERE ($1 = '' OR b.external_ref->>'provider' = $1)
+		WHERE b.target_kind <> 'project' AND ($1 = '' OR b.external_ref->>'provider' = $1)
 		  AND ($2::text IS NULL OR COALESCE(b.external_ref->>'channel', '') = $2)
 		UNION ALL
 		SELECT NULL, 'todo', todo_id, '', title, target_status, updated_at,

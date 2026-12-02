@@ -76,6 +76,7 @@ type ExternalBindingID string
 const (
 	ExternalTargetDirection ExternalTargetKind = "direction"
 	ExternalTargetTodo      ExternalTargetKind = "todo"
+	ExternalTargetProject   ExternalTargetKind = "project"
 )
 
 type ExternalForwardMode string

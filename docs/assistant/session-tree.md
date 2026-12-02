@@ -64,6 +64,13 @@ The runtime distinguishes logically active nodes (`state` non-terminal) from liv
 - Requests a snapshot covering **State**, **Decisions**, **Open Children**, and **Next Steps**. Automatic completion requires the reply to identify the current snapshot request. The prompt uses a stable message ID across retries.
 - `SessionTreeCompleteHandover` saves the snapshot and reserves the predecessor for handover. The snapshot and any recovery notes fit within `handover_budget_bytes` (default `10240`). After the node confirms the predecessor has stopped, one transaction claims the continuation, links lineage, moves existing children, and stores the startup text. A repeated handover returns the same continuation. The continuation starts through the same receipt-tracked launch path.
 
+## Project membership and workspace labels
+
+For full-access clients, the session-tree response includes `project_id` and `project_name` for sessions with
+an assigned [Project](projects.md). `place_label` is the workspace, repository folder, or directory label.
+Both names can be searched. The web Agents sidebar and session tree group by Project ID, show Unsorted for
+unassigned sessions, and keep the place as row metadata.
+
 ## Configuration and HTTP Endpoints
 
 All thresholds are configurable via `Settings.SessionTreeRuntime` (`server/internal/assistant/session_tree_settings.go`, patterned after `server/internal/assistant/idle_compact_settings.go`) and exposed on `GET/PUT /api/v1/sessions/tree/settings`:

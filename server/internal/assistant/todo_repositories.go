@@ -206,6 +206,7 @@ func (s *Service) setTodoRepositories(ctx context.Context, id string, in reposit
 	}
 	s.reconcilePRLinkEdit(ctx, id, before, set, explicit)
 	s.todosChanged(ctx)
+	s.queueProjectTodo(id)
 	return s.describeTodoRepositories(ctx, set)
 }
 func (s *Service) setTodoRepositoryLinks(ctx context.Context, id, repoID string, in repository.LinksInput) (repository.TaskSet, error) {
@@ -229,6 +230,7 @@ func (s *Service) setTodoRepositoryLinks(ctx context.Context, id, repoID string,
 	}
 	s.reconcilePRLinkEdit(ctx, id, before, set, prLinkEditInputs(repoID, in.Links))
 	s.todosChanged(ctx)
+	s.queueProjectTodo(id)
 	return s.describeTodoRepositories(ctx, set)
 }
 func taskRepositoryBody(w http.ResponseWriter, r *http.Request, out any) bool {

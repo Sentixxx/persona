@@ -343,6 +343,7 @@ func (s *Service) inboxChanged(ctx context.Context, items []assistantwire.InboxC
 		items = []assistantwire.InboxChangedItem{}
 	}
 	s.hub.InboxChanged(ctx, assistantwire.InboxChanged{Items: items})
+	s.queueProjectInbox(items)
 	s.tellInboxNeedsYou()
 }
 
@@ -396,4 +397,34 @@ func (s *Service) tellInboxNeedsYou() {
 			b.needsYouMu.Unlock()
 		}
 	}()
+}
+
+// inboxProjectEvidence reads the admitted item's title and exact external identities.
+func (s *Service) inboxProjectEvidence(id string) (string, []assistantwire.ExternalRef, []string, bool) {
+	b := &s.inbox
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	it := b.items[id]
+	if it == nil {
+		return "", nil, nil, false
+	}
+	var urls []string
+	if it.Connector != nil && it.Connector.URL != "" {
+		urls = append(urls, it.Connector.URL)
+	}
+	return it.Title, slices.Clone(it.ExternalPath), urls, it.tiered() || it.Context == ""
+}
+
+func (s *Service) inboxProjectIDsForLink(url, ref string) []string {
+	b := &s.inbox
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var ids []string
+	for id, item := range b.items {
+		if item.Connector != nil && item.Connector.URL != "" &&
+			(item.Connector.URL == url || item.Connector.URL == ref) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
