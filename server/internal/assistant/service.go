@@ -355,6 +355,7 @@ type Service struct {
 	execPools    execPoolBook
 	// lastGood: see execChannels.
 	lastGood       lastGoodBook
+	projects       projectBook
 	sessionTree    sessionTreeBook        // session_tree.go: fallback store when running without Postgres
 	sessionTreeRT  sessionTreeRuntimeBook // session_tree_runtime.go: brief queue, structured events, and runtime tracking
 	contextFilter  contextDirFilterBook   // context_dir_filter.go: path-level Assistant context & wakeup filter
@@ -570,6 +571,7 @@ func New(o Options) *Service {
 	s.executionRoutes()     // execution_routes.go
 	s.executionPoolRoutes() // execution_pools_routes.go
 	s.sessionTreeRoutes()   // session_tree.go
+	s.projectRoutes()
 	s.agentArchiveRoutes()
 	s.spaceCloseRoutes()
 	s.idleArchiveRoutes()

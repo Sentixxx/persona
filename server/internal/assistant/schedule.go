@@ -1793,6 +1793,11 @@ func (s *Service) Run(ctx context.Context) {
 	s.reconcileSessionTreeHibernations(recoverCtx)
 	s.recoverHeldTodoWork(recoverCtx)
 	cancel()
+	importCtx, cancelImport := context.WithTimeout(ctx, taskFailTimeout)
+	if err := s.importProjects(importCtx); err != nil {
+		s.logf("assistant: import projects: %v", err)
+	}
+	cancelImport()
 	go s.sessionTreeRuntimeLoop(ctx)       // session tree hibernation, retries, brief delivery, and parent handover
 	go s.delayedWaitsRecoveryLoop(ctx)     // usage-limit retries and task receipt rechecks left by the previous manager
 	go s.failedStartBatchRecoveryLoop(ctx) // deferred leader failures, including when every failed to-do is closed

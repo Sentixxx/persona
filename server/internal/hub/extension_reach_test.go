@@ -511,6 +511,11 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/assistant/tracks/launchers":                           "manager",
 		"GET /api/v1/assistant/conversations/{id}/categories":              "path",
 		"PUT /api/v1/assistant/conversations/{id}/categories":              "path",
+		assistantwire.RouteProjectList:                                     "manager",
+		assistantwire.RouteProjectGet:                                      "manager",
+		assistantwire.RouteProjectMembers:                                  "manager",
+		assistantwire.RouteProjectUnsorted:                                 "manager",
+		assistantwire.RouteProjectAssignmentGet:                            "manager",
 		"GET /api/v1/assistant/reporters":                                  "manager",
 		"GET /api/v1/assistant/leaders":                                    "manager",
 		"POST /api/v1/assistant/directions":                                "manager", // create validates an optional body Agent against this manager

@@ -2269,6 +2269,15 @@ clients' fallbacks are in [counts.md](counts.md); the hub's part is its "The hub
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/api/v1/machines` | `{"machines":[Machine]}`. A Machine from a current manager has `clipboard: {supported, enabled, reason?, reason_code?}` (clipboard sharing, [clipboard.md](../operations/clipboard.md); `reason` in the reader's language when it can't share; an older manager leaves it out) |
+| GET | `/api/v1/projects` | Lists Projects on the selected manager in ID order as `{projects: [Project]}`. |
+| POST | `/api/v1/projects` | Creates a Project from its definition. Returns 201 with the saved Project at revision 1. |
+| GET | `/api/v1/projects/{id}` | Reads a Project by ID. |
+| PUT | `/api/v1/projects/{id}` | Replaces the definition with the supplied `revision`. A stale revision returns 409. |
+| POST | `/api/v1/projects/{id}/archive` | Archives the Project and returns its current record. An optional `{revision}` checks the displayed version. |
+| GET | `/api/v1/projects/{id}/members` | Pages recorded `assigned` members by optional `kind`. |
+| GET | `/api/v1/projects/unsorted` | Pages recorded `suggested` and `unassigned` items by optional `kind`. |
+| GET | `/api/v1/projects/assignments` | Reads one filing using `subject_kind` and `subject_id`. |
+| PUT | `/api/v1/projects/assignments` | Sets one locked owner filing. An explicit empty `project_id` records `held_out`. |
 | GET | `/api/v1/workspace-board` | `{revision,columns,cards,can_write}`, the full workflow board; readable by `answer`, see "Workspace board" |
 | POST | `/api/v1/workspace-board` | `{revision,action,...}` → the full updated board; `full` only, a stale revision gets 409 `conflict` |
 | GET | `/api/v1/workspace-board/settings` | `{enabled,can_write}`: the board switch (#2475), one per hub; when never set, inferred from whether the board has been changed, see "Workspace board" |
@@ -2905,6 +2914,29 @@ invalid enabled policy fails closed for the four dispatch tools; unrelated tools
 contains no storage error, target, tool name, arguments, policy or credential.
 
 Layer / preview and push-layer integration are follow-up work, not part of this contract.
+
+### Project API
+
+The hub relays these routes to the selected assistant manager. Full credentials can read or write. An extension
+can read on its own manager with `agents.read`. [Projects](../assistant/projects.md) describes membership and the
+manager's startup import.
+
+A Project carries `id`, `name`, `status`, `revision`, `created_at`, and `updated_at`. Optional definition fields are
+`aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `kb_slug`, and
+`signals`. The latter can contain `folders` as `{machine_id, pattern}` and string lists `repos`, `external_refs`, and
+`keywords`. A folder signal uses `*` for every computer. The name is 1–80 runes after trimming. The ID is a unique
+lower-case ASCII slug of up to 128 characters, with internal dashes or underscores allowed. The names `general`,
+`assignments`, and `unsorted` are reserved. A manager holds up to 128 Projects. Creation defaults to `active` and
+ignores client-supplied revision and timestamps. An update takes the ID from the route if the body omits it and
+replaces the definition, including status. The manager owns both timestamps. Status `merged` requires a merge target.
+
+The filing routes accept `session`, `todo`, and `inbox_item`. A session ID is the compact JSON string containing the
+pair of machine and session IDs used by session routing, such as `["computer","session"]`. To-dos and Inbox items
+use their native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
+record with `state`, `source`, `locked`, `confidence`, and `updated_at`. Missing records or target Projects return 404.
+
+Both lists return `{assignments, next_cursor?}`, ordered by subject kind and ID. Use `limit` from 1–100 (default 50).
+Pass the returned opaque `next_cursor` to the same list with its original filters. The final page omits the cursor.
 
 ## MCP tool visibility
 

@@ -1,0 +1,110 @@
+package db
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
+
+func TestProjectStoreTransactions(t *testing.T) {
+	d := open(t)
+	store := d.Projects()
+	ctx := t.Context()
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	p := assistantwire.ProjectRecord{
+		ProjectSpec: assistantwire.ProjectSpec{ID: "work", Name: "Work", Status: "active"},
+		CreatedAt:   at, UpdatedAt: at,
+	}
+	p, err := store.CreateProject(ctx, p)
+	if err != nil || p.Revision != 1 {
+		t.Fatalf("create: %+v, %v", p, err)
+	}
+	p.Name = "Updated"
+	saved, err := store.UpdateProject(ctx, p)
+	if err != nil || saved.Revision != 2 {
+		t.Fatalf("update: %+v, %v", saved, err)
+	}
+	if _, err := store.UpdateProject(ctx, p); !errors.Is(err, ErrProjectConflict) {
+		t.Fatalf("stale revision: %v", err)
+	}
+
+	proposed := assistantwire.ProjectAssignment{
+		SubjectKind: "todo", SubjectID: "first", ProjectID: "work", State: "assigned", Source: "user", UpdatedAt: at,
+	}
+	change, err := store.AssignProject(ctx, proposed, "owner", acceptProjectTestDecision)
+	if err != nil || !change.Changed || !change.Assignment.Locked {
+		t.Fatalf("owner filing: %+v, %v", change, err)
+	}
+	proposed.ProjectID, proposed.State, proposed.Source = "", "unassigned", "rule"
+	change, err = store.AssignProject(ctx, proposed, "rule", acceptProjectTestDecision)
+	if err != nil || change.Changed || change.Assignment.ProjectID != "work" {
+		t.Fatalf("locked filing: %+v, %v", change, err)
+	}
+
+	proposed.SubjectID = "rollback"
+	if _, err := store.AssignProject(ctx, proposed, "\x00", acceptProjectTestDecision); err == nil {
+		t.Fatal("expected the event insert to reject a NUL actor")
+	}
+	if _, err := store.GetProjectAssignment(ctx, "todo", "rollback"); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("assignment survived failed event insert: %v", err)
+	}
+	var events int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM project_assignment_events`).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("events: %d, %v", events, err)
+	}
+	members, err := store.ListProjectAssignments(ctx, "work", "todo", "", "", 2)
+	if err != nil || len(members) != 1 || members[0].SubjectID != "first" {
+		t.Fatalf("members: %+v, %v", members, err)
+	}
+}
+
+func TestProjectStoreImportsOnce(t *testing.T) {
+	d := open(t)
+	store := d.Projects()
+	ctx := t.Context()
+	const marker = "assistant.projects_import.v1"
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	p := assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{ID: "work", Name: "Work", Status: "active"},
+		CreatedAt: at, UpdatedAt: at}
+	filing := assistantwire.ProjectAssignment{SubjectKind: "todo", SubjectID: "first", ProjectID: p.ID,
+		State: "assigned", Source: "import", Locked: true, Confidence: 1, UpdatedAt: at}
+	bad := filing
+	bad.SubjectID = ""
+	if err := store.ImportProjects(ctx, marker, []assistantwire.ProjectRecord{p}, projectTestFilings(filing, bad)); err == nil {
+		t.Fatal("expected the invalid filing to roll back the import")
+	}
+	if _, err := store.GetProject(ctx, p.ID); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("project survived failed import: %v", err)
+	}
+	if err := store.ImportProjects(ctx, marker, []assistantwire.ProjectRecord{p}, projectTestFilings(filing)); err != nil {
+		t.Fatal(err)
+	}
+	var done bool
+	if found, err := d.Setting(ctx, marker, &done); err != nil || !found || !done {
+		t.Fatalf("import marker: found %t, done %t, error %v", found, done, err)
+	}
+	filing.SubjectID = "second"
+	p.ID = "other"
+	if err := store.ImportProjects(ctx, marker, []assistantwire.ProjectRecord{p}, projectTestFilings(filing)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetProject(ctx, p.ID); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("marker did not prevent new projects: %v", err)
+	}
+	var events int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM project_assignment_events`).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("events: %d, %v", events, err)
+	}
+}
+
+// The store tests supply a write decision. The manager tests exercise the domain policy itself.
+func acceptProjectTestDecision(_ *assistantwire.ProjectAssignment, proposed assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
+	proposed.Locked = proposed.Source == "user"
+	return assistantwire.ProjectAssignmentChange{Assignment: proposed, Changed: true}, nil
+}
+
+func projectTestFilings(filings ...assistantwire.ProjectAssignment) func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment {
+	return func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment { return filings }
+}
