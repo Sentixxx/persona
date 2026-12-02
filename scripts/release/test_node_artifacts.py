@@ -343,6 +343,57 @@ class NodeArtifactTests(unittest.TestCase):
         self.assertTrue(self.pointer.is_dir())
         self.assertFalse(self.pointer.is_symlink())
 
+    def test_digest_and_verify_archive_work_without_file_digest(self):
+        with patch.object(artifacts.hashlib, 'file_digest', create=True,
+                          side_effect=AttributeError('file_digest unavailable in Python 3.9')):
+            path = artifacts.verify_archive(self.staged, self.manifest['files']['darwin-arm64'])
+            self.assertEqual(artifacts.digest(path), self.manifest['files']['darwin-arm64']['sha256'])
+
+    def test_manifest_and_archive_reject_non_dict_or_non_int_fields(self):
+        for bad_manifest in [
+            None,
+            [],
+            dict(self.manifest, build=str(BUILD)),
+            dict(self.manifest, build=True),
+            dict(self.manifest, files=['linux-amd64', 'darwin-arm64']),
+        ]:
+            with self.subTest(manifest=bad_manifest), self.assertRaises(ValueError):
+                artifacts.validate_node_manifest(bad_manifest)
+
+        (self.staged / 'node-manifest.json').write_text('[]')
+        with self.assertRaises(ValueError):
+            artifacts.node_manifest(self.staged, self.hub)
+        (self.staged / 'node-manifest.json').write_text(json.dumps(self.manifest))
+
+        tiny = self.staged / 'tiny.gz'
+        tiny.write_bytes(b'x')
+        for bad_artifact in [
+            None,
+            [],
+            {'name': 'tiny.gz', 'size': True, 'sha256': hashlib.sha256(b'x').hexdigest(), 'binary_sha256': '0' * 64},
+        ]:
+            with self.subTest(artifact=bad_artifact), self.assertRaises(ValueError):
+                artifacts.verify_archive(self.staged, bad_artifact)
+        tiny.unlink()
+
+        destination = self.publish()
+        (destination / 'manifest.json').write_text('[]')
+        self.assertFalse(artifacts.managed_nodes(self.root))
+
+    def test_activation_requires_strict_boolean_ok_and_dict_health(self):
+        old = self.old_publication()
+        with patch.object(artifacts.subprocess, 'check_output', return_value=native_result(self.manifest)):
+            destination = artifacts.prepare_nodes(self.root, self.staged, self.manifest)
+        for bad_health in [
+            None,
+            [],
+            dict(health(self.manifest), ok='false'),
+            dict(health(self.manifest), ok=1),
+        ]:
+            with self.subTest(health=bad_health), self.assertRaises(RuntimeError):
+                artifacts.activate_nodes(self.root, destination, self.manifest, bad_health)
+            self.assertEqual(self.pointer.resolve(), old)
+
 
 
 class NodeRetentionTests(unittest.TestCase):
@@ -372,6 +423,16 @@ class NodeRetentionTests(unittest.TestCase):
             self.assertFalse(versions[1].exists())
             self.assertTrue(all(p.exists() for p in versions[2:]))
             self.assertTrue(unrelated.exists())
+
+    def test_retention_handles_missing_parent_and_rejects_invalid_keep(self):
+        from node_artifacts import prune_nodes
+        with tempfile.TemporaryDirectory() as directory:
+            empty_root = Path(directory) / 'hub-only'
+            (empty_root / 'bin').mkdir(parents=True)
+            prune_nodes(empty_root)
+            for bad_keep in (0, -1, True, False, '3'):
+                with self.subTest(keep=bad_keep), self.assertRaises(ValueError):
+                    prune_nodes(empty_root, keep=bad_keep)
 
 if __name__ == '__main__':
     unittest.main()

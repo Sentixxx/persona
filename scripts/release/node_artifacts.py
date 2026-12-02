@@ -22,13 +22,17 @@ def node_files(manifest):
 
 
 def validate_node_manifest(manifest):
+    if not isinstance(manifest, dict):
+        raise ValueError('Invalid node release identity')
     version = manifest.get('version', '')
     commit = manifest.get('commit', '')
+    build = manifest.get('build')
     if (not isinstance(version, str) or not re.fullmatch(r'master-[0-9a-f]{12}-[0-9]{12}', version)
             or not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit)
-            or version != f"master-{commit[:12]}-{manifest.get('build')}"):
+            or type(build) is not int or version != f"master-{commit[:12]}-{build}"):
         raise ValueError('Invalid node release identity')
-    if set(manifest.get('files', {})) != PLATFORMS or manifest.get('programs'):
+    files = manifest.get('files')
+    if not isinstance(files, dict) or set(files) != PLATFORMS or manifest.get('programs'):
         raise ValueError('Unexpected node platform or program')
     if 'nodes' in manifest:
         nodes = manifest['nodes']
@@ -37,9 +41,18 @@ def validate_node_manifest(manifest):
             raise ValueError('Unexpected node platform or program')
 
 
+def _stream_sha256(stream):
+    hasher = hashlib.sha256()
+    while True:
+        chunk = stream.read(1024 * 1024)
+        if not chunk:
+            return hasher.hexdigest()
+        hasher.update(chunk)
+
+
 def digest(path):
     with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        return _stream_sha256(stream)
 
 
 def node_manifest(artifact_dir, hub_manifest):
@@ -47,26 +60,36 @@ def node_manifest(artifact_dir, hub_manifest):
     if not path.exists():
         return None
     manifest = json.loads(path.read_text())
+    if not isinstance(manifest, dict) or not isinstance(hub_manifest, dict):
+        raise ValueError('Invalid node release identity')
     for key in ('version', 'build', 'commit'):
-        if manifest.get(key) != hub_manifest.get(key):
+        if manifest.get(key) != hub_manifest.get(key) or type(manifest.get(key)) is not type(hub_manifest.get(key)):
             raise ValueError('Node source differs from the Hub release')
     validate_node_manifest(manifest)
-    if manifest['files']['linux-amd64'] != hub_manifest['files']['linux-amd64']:
+    hub_files = hub_manifest.get('files')
+    if not isinstance(hub_files, dict) or manifest['files']['linux-amd64'] != hub_files.get('linux-amd64'):
         raise ValueError('Linux node must be the verified Hub binary')
     return manifest
 
 
 def verify_archive(directory, artifact):
-    name = artifact['name']
-    if Path(name).name != name or not name.endswith('.gz'):
+    if not isinstance(artifact, dict):
+        raise ValueError('Invalid node artifact descriptor')
+    name = artifact.get('name')
+    size = artifact.get('size')
+    sha256 = artifact.get('sha256')
+    binary_sha256 = artifact.get('binary_sha256')
+    if (not isinstance(name, str) or Path(name).name != name or not name.endswith('.gz')
+            or type(size) is not int or size < 0
+            or not isinstance(sha256, str) or not isinstance(binary_sha256, str)):
         raise ValueError('Invalid node artifact name')
     source = Path(directory) / name
     if not stat.S_ISREG(source.lstat().st_mode):
         raise ValueError('Node archive must be a regular non-symlink file')
-    if source.stat().st_size != artifact['size'] or digest(source) != artifact['sha256']:
+    if source.stat().st_size != size or digest(source) != sha256:
         raise ValueError('Node compressed checksum mismatch')
     with gzip.open(source, 'rb') as stream:
-        if hashlib.file_digest(stream, 'sha256').hexdigest() != artifact['binary_sha256']:
+        if _stream_sha256(stream) != binary_sha256:
             raise ValueError('Node binary checksum mismatch')
     return source
 
@@ -224,7 +247,10 @@ def prepare_nodes(root, staged, manifest):
 
 def activate_nodes(root, destination, manifest, health):
     root, destination = Path(root), Path(destination)
-    if not health.get('ok') or health.get('version') != manifest['version'] or health.get('build') != manifest['build']:
+    validate_node_manifest(manifest)
+    if (not isinstance(health, dict) or health.get('ok') is not True
+            or health.get('version') != manifest['version']
+            or type(health.get('build')) is not int or health.get('build') != manifest['build']):
         raise RuntimeError('The matching Hub must be healthy before node publication')
     if not managed_nodes(root):
         raise RuntimeError('Unmanaged node package directory must remain isolated')
@@ -253,8 +279,12 @@ def publish_nodes(root, staged, manifest, health):
 
 def prune_nodes(root, keep=3):
     """Retain recent managed versions and the active pointer for rollback."""
+    if type(keep) is not int or keep < 1:
+        raise ValueError('keep must be a positive integer')
     root = Path(root)
     parent = root / 'releases/nodes'
+    if not parent.exists() and not parent.is_symlink():
+        return
     active = (root / 'bin/nodes').resolve()
     versions = sorted((p for p in parent.iterdir() if p.is_dir() and not p.is_symlink()
                        and re.fullmatch(r'master-[0-9a-f]{12}-[0-9]{12}', p.name)
