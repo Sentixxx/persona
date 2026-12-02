@@ -11,6 +11,7 @@ package netshape
 
 import (
 	"io"
+	"math"
 	"net"
 	"os"
 	"sync"
@@ -69,9 +70,38 @@ func newLink(cfg Config) *link {
 	if cfg.Queue <= 0 {
 		cfg.Queue = DefaultQueue
 	}
+	if math.IsNaN(cfg.Rate) || math.IsInf(cfg.Rate, 0) || cfg.Rate <= 0 {
+		cfg.Rate = 0
+	}
+	if cfg.Delay < 0 {
+		cfg.Delay = 0
+	}
 	l := &link{cfg: cfg, changed: make(chan struct{}), pumped: make(chan struct{})}
 	go l.pump()
 	return l
+}
+
+func pacedChunkSize(rate float64) int {
+	n := rate * tick.Seconds()
+	if !(n >= 1) {
+		return 1
+	}
+	if n >= float64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(n)
+}
+
+func pacedDuration(bytes int, rate float64) time.Duration {
+	ns := float64(bytes) / rate * float64(time.Second)
+	if !(ns > 0) {
+		return 0
+	}
+	const maxDur = float64(math.MaxInt64 / 2)
+	if ns >= maxDur {
+		return time.Duration(math.MaxInt64 / 2)
+	}
+	return time.Duration(ns)
 }
 
 // signal wakes whoever waits on l. l.mu is held.
@@ -154,7 +184,9 @@ func (l *link) pump() {
 		// never adds up to a lower rate.
 		k := len(l.queue)
 		if l.cfg.Rate > 0 {
-			k = min(k, max(1, int(l.cfg.Rate*tick.Seconds())))
+			k = min(k, pacedChunkSize(l.cfg.Rate))
+		} else {
+			k = min(k, max(1, maxFlight-l.flight))
 		}
 		piece := append([]byte(nil), l.queue[:k]...)
 		if k == len(l.queue) {
@@ -163,7 +195,7 @@ func (l *link) pump() {
 			l.queue = l.queue[k:]
 		}
 		if l.cfg.Rate > 0 {
-			l.free = l.free.Add(time.Duration(float64(k) / l.cfg.Rate * float64(time.Second)))
+			l.free = l.free.Add(pacedDuration(k, l.cfg.Rate))
 		}
 		l.transit = append(l.transit, segment{b: piece, at: l.free.Add(l.cfg.Delay)})
 		l.flight += k

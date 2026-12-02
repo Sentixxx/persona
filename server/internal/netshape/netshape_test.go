@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -289,6 +290,105 @@ func TestCloseStopsTheGoroutines(t *testing.T) {
 			synctest.Wait()
 			a.Close()
 			b.Close()
+		}
+	})
+}
+
+func TestNonFiniteRateEnforcesMaxFlightAndSingleSegment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := Pipe(Config{Rate: math.NaN(), Delay: 100 * time.Millisecond, Queue: 1 << 20}, Config{})
+		defer a.Close()
+		defer b.Close()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			chunk := make([]byte, 1<<20)
+			for range 20 {
+				if _, err := a.Write(chunk); err != nil {
+					return
+				}
+			}
+		}()
+		synctest.Wait()
+
+		out := a.(*conn).out
+		out.mu.Lock()
+		flight := out.flight
+		out.mu.Unlock()
+		if flight > maxFlight {
+			_ = a.Close()
+			<-done
+			t.Fatalf("NaN Rate bypassed maxFlight: flight=%d, max=%d", flight, maxFlight)
+		}
+		_ = a.Close()
+		<-done
+
+		ia, ib := Pipe(Config{Rate: math.Inf(1), Delay: 50 * time.Millisecond}, Config{})
+		defer ia.Close()
+		defer ib.Close()
+		if _, err := ia.Write(make([]byte, 8<<10)); err != nil {
+			t.Fatalf("+Inf Rate Write: %v", err)
+		}
+		synctest.Wait()
+		iout := ia.(*conn).out
+		iout.mu.Lock()
+		segs := len(iout.transit)
+		iout.mu.Unlock()
+		if segs != 1 {
+			t.Fatalf("+Inf Rate split 8 KiB write into %d segments, want 1", segs)
+		}
+	})
+}
+
+func TestRateZeroMaxFlightCapPerSegment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const extra = 1 << 20
+		a, b := Pipe(Config{Delay: 100 * time.Millisecond, Queue: maxFlight + extra}, Config{})
+		defer a.Close()
+		defer b.Close()
+
+		payload := make([]byte, maxFlight+extra)
+		if _, err := a.Write(payload); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		synctest.Wait()
+
+		out := a.(*conn).out
+		out.mu.Lock()
+		flight := out.flight
+		queued := len(out.queue)
+		out.mu.Unlock()
+		if flight > maxFlight {
+			t.Fatalf("in-flight bytes = %d, exceeds maxFlight %d", flight, maxFlight)
+		}
+		if flight != maxFlight || queued != extra {
+			t.Fatalf("flight=%d queued=%d, want %d and %d", flight, queued, maxFlight, extra)
+		}
+
+		got := make([]byte, len(payload))
+		if _, err := io.ReadFull(b, got); err != nil {
+			t.Fatalf("ReadFull: %v", err)
+		}
+	})
+}
+
+func TestNegativeDelayClampedToZero(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := Pipe(Config{Rate: 10, Delay: -500 * time.Millisecond}, Config{})
+		defer a.Close()
+		defer b.Close()
+
+		start := time.Now()
+		if _, err := a.Write([]byte("0123456789")); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		buf := make([]byte, 10)
+		if _, err := io.ReadFull(b, buf); err != nil {
+			t.Fatalf("ReadFull: %v", err)
+		}
+		if got := time.Since(start); got < time.Second {
+			t.Fatalf("10 bytes at 10 B/s with negative Delay arrived in %s, want >= 1s", got)
 		}
 	})
 }
