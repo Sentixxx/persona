@@ -14,7 +14,15 @@ import (
 const (
 	decisionHeadlineMaxRunes        = 120
 	decisionEvidenceMaxRunes        = 2000
-	decisionCardFirstScreenMaxRunes = 200
+	decisionCardOptionsMaxRunes     = 400
+	decisionCardRecommendMaxRunes   = 120
+	decisionCardMetaMaxRunes        = 100
+	decisionCardVerdictPrefixMargin = 32
+	decisionOptionMinLeadsRunes     = 16
+	// decisionCardFirstScreenMaxRunes bounds the total pre-button visible text on a Feishu decision card
+	// across the decoupled headline, options, and compact meta slots so options are never starved by a
+	// normal headline while primary action buttons remain immediately reachable on mobile first screens.
+	decisionCardFirstScreenMaxRunes = decisionHeadlineMaxRunes + decisionCardVerdictPrefixMargin + decisionCardOptionsMaxRunes + decisionCardMetaMaxRunes
 )
 
 // splitDecisionText splits s into a concise first-screen prefix (at most maxRunes runes) and any remaining

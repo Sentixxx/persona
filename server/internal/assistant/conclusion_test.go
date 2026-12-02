@@ -300,6 +300,8 @@ func TestDecisionCarriesTheRecommendationAndOKTakesIt(t *testing.T) {
 			t.Errorf("card lacks %q:\n%s", want, cards[0])
 		}
 	}
+	// Any collapsible details panel rendered on a decision card must use the bordered chevron Panel style.
+	assertStyledDecisionPanelAndCardLimits(t, cards[0], false)
 	mid := askOf(s, todo.ID).MessageID
 	sent := len(sentToAgent(f))
 	if !s.acceptReply(context.Background(), "om_ok", "OK", false, mid) {

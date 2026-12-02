@@ -317,7 +317,9 @@ func TestCompositeOneShotHappyPathCardPreviewAndSingleUse(t *testing.T) {
 				t.Errorf("collapsible preview missing %q:\n%s", want, plainBody)
 			}
 		}
-		// Pre-button markdown stays strictly within M2 first-screen budget (<= 200 runes).
+		// Verify M3b preview collapsible panel carries visible border + chevron icon and valid overflow actions.
+		assertStyledDecisionPanelAndCardLimits(t, cardJSON, true)
+		// Pre-button markdown stays within the decoupled first-screen budget.
 		preButtonRunes := 0
 		for _, el := range card.Body.Elements {
 			if el["tag"] == "column_set" || el["tag"] == "action" {
