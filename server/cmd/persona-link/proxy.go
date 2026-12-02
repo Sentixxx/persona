@@ -23,15 +23,18 @@ type proxyFlag struct {
 
 func (f *proxyFlag) consume(args []string, i int) (next int, ok bool, err error) {
 	switch args[i] {
-	case "--proxy-always":
-		f.always, f.alwaysSet = true, true
-		return i, true, nil
-	case "--no-proxy-always":
-		f.always, f.alwaysSet = false, true
+	case "--proxy-always", "--no-proxy-always":
+		if f.alwaysSet {
+			return i, true, errUsage
+		}
+		f.always, f.alwaysSet = args[i] == "--proxy-always", true
 		return i, true, nil
 	}
 	v, next, ok, err := flagValue(args, i, "--proxy")
 	if ok && err == nil {
+		if f.set {
+			return next, true, errUsage
+		}
 		f.value, f.set = v, true
 	}
 	return next, ok, err
