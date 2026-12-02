@@ -207,14 +207,19 @@ func ownerQuestionSessionKey(ix proto.Interaction) string {
 	return ix.MachineID + "\x00" + ix.SessionID
 }
 
-// ownerAskRelation is how a new owner-turn card relates to the one already pushed for that session.
-type ownerAskRelation int
+// ownerAskRelation is how a new owner-turn card relates to the one already pushed for that session, a closed set with
+// one constructor per value (docs/server/architecture.md "Closed sets and lifecycles"). It is comparable. The zero
+// ownerAskRelation is ownerAskHold.
+type ownerAskRelation struct{ relation uint8 }
 
-const (
-	ownerAskHold      ownerAskRelation = iota // the same ask: do not ring
-	ownerAskPush                              // a different ask: ring, and remember this card
-	ownerAskCheckLive                         // the same wording, past the window: ring only if the remembered card is gone
-)
+// ownerAskHold is the same ask: do not ring.
+func ownerAskHold() ownerAskRelation { return ownerAskRelation{} }
+
+// ownerAskPush is a different ask: ring, and remember this card.
+func ownerAskPush() ownerAskRelation { return ownerAskRelation{relation: 1} }
+
+// ownerAskCheckLive is the same wording past the window: ring only if the remembered card is gone.
+func ownerAskCheckLive() ownerAskRelation { return ownerAskRelation{relation: 2} }
 
 // takeOwnerQuestionPush reports whether ix should ring. The first card of an owner-turn question does. A second card
 // for the same ask — the same tool call, or the hook that replaces the terminal dialog — does not.
@@ -240,11 +245,11 @@ func (s *Service) takeOwnerQuestionPush(ix proto.Interaction) bool {
 			return true
 		}
 		switch ownerAskRelationOf(ring, ix, now) {
-		case ownerAskPush:
+		case ownerAskPush():
 			s.ownerQuestionRings[key] = newOwnerQuestionRing(ix, now)
 			s.ownerQuestionMu.Unlock()
 			return true
-		case ownerAskHold:
+		case ownerAskHold():
 			s.ownerQuestionRings[key] = ring.takenBy(ix)
 			s.ownerQuestionMu.Unlock()
 			return false
@@ -288,16 +293,16 @@ func (ring ownerQuestionRing) takenBy(ix proto.Interaction) ownerQuestionRing {
 // same wording within ownerQuestionRingFor is the same ask. Past that window the caller checks the pending map.
 func ownerAskRelationOf(ring ownerQuestionRing, ix proto.Interaction, now time.Time) ownerAskRelation {
 	if ring.toolUse != "" && ix.ToolUseID != "" && ring.toolUse != ix.ToolUseID {
-		return ownerAskPush
+		return ownerAskPush()
 	}
 	sameTool := ring.toolUse != "" && ring.toolUse == ix.ToolUseID
 	if !sameTool && !questionTextsOverlap(ring.texts, questionTexts(ix)) {
-		return ownerAskPush
+		return ownerAskPush()
 	}
 	if sameTool || now.Sub(ring.at) <= ownerQuestionRingFor {
-		return ownerAskHold
+		return ownerAskHold()
 	}
-	return ownerAskCheckLive
+	return ownerAskCheckLive()
 }
 
 // clearOwnerQuestionRing forgets a session's open ask when the card that owns the ring was answered or expired.

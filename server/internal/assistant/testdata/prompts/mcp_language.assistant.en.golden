@@ -2886,7 +2886,7 @@
               "placement_constraints": {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "Optional auto-placement constraints when machine is omitted.",
+                "description": "Auto-placement constraints when machine is omitted.",
                 "properties": {
                   "os": {
                     "type": "string",
@@ -3143,7 +3143,7 @@
               },
               "due": {
                 "type": "string",
-                "description": "as todo_create; omit: kept/auto"
+                "description": "date/RFC3339 or 2h/3d; omit: kept/auto"
               },
               "continues": {
                 "type": "string",

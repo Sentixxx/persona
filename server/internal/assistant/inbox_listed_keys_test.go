@@ -119,13 +119,21 @@ func TestListedKeys(t *testing.T) {
 	open.DoneAt, open.MergedInto = nil, "" // open(): in a section, so listed() writes status
 	done := filledInboxItem(t)
 	done.DoneBy = "user" // a known filing, so listed() writes its now key
+	// An open chat reply drafted for a source position the item has since moved past: listed() writes target_stale
+	// (#20076). The filled item's reply is a mail one, which has its own target check and never writes it.
+	stale := filledInboxItem(t)
+	stale.DoneAt, stale.MergedInto = nil, ""
+	stale.Mail, stale.Suggestion.MailTarget = nil, nil
+	stale.Suggestion.Kind, stale.Suggestion.Handback = SuggestReply, false
+	mailReply := []string{"suggestion.target_stale"}
 	for _, c := range []struct {
 		name  string
 		it    *InboxItem
 		drops []string // past listedDrops
 	}{
-		{"open", open, nil},
-		{"done", done, []string{"status"}}, // a done item has no section
+		{"open", open, mailReply},
+		{"done", done, append([]string{"status"}, mailReply...)}, // a done item has no section
+		{"stale_reply", stale, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			all, listed := jsonPaths(t, c.it), jsonPaths(t, c.it.listed())

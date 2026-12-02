@@ -74,7 +74,7 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
           "placement_constraints": {
             "type": "object",
             "additionalProperties": false,
-            "description": "Optional auto-placement constraints when machine is omitted.",
+            "description": "Auto-placement constraints when machine is omitted.",
             "properties": {
               "os": {"type": "string", "enum": ["linux", "darwin", "windows"]},
               "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
@@ -175,7 +175,7 @@ Workspace new isolates and can name a branch (default task/<todo id>). Existing 
             },
             "description": "{{if eq .Lang "en"}}Optional forbidden actions or areas in English, one per entry.{{else if eq .Lang "ja"}}任意の禁止事項や対象外の範囲を日本語で一項目ずつ記述します。{{else}}Optional forbidden actions/areas, in Chinese, one per entry.{{end}}"
           },
-          "due": {"type": "string", "description": "as todo_create; omit: kept/auto"},
+          "due": {"type": "string", "description": "date/RFC3339 or 2h/3d; omit: kept/auto"},
           "continues": {
             "type": "string",
             "description": "Original todo id (needs continues_why); reuses todo/brief, stops prior Agents, reopens if closed."
