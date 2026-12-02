@@ -1,0 +1,129 @@
+package db
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
+
+var ErrProjectSubject = errors.New("invalid project subject")
+
+// ProjectSubject holds a validated canonical key and the keys that can precede it.
+// Use ResolveProjectSubject to construct it before entering a store transaction.
+type ProjectSubject struct {
+	kind string
+	id   assistantwire.ProjectSubjectID
+	ids  []string
+}
+
+// ResolveProjectSubject resolves a session's machine and its known aliases.
+// A nil resolver checks the key's format without resolving machines.
+func ResolveProjectSubject(kind, id string, resolveMachine func(string) (string, []string)) (ProjectSubject, error) {
+	if !validProjectSubjectKind(kind) || !validProjectSubjectID(id) {
+		return ProjectSubject{}, ErrProjectSubject
+	}
+	if kind != "session" {
+		return ProjectSubject{kind: kind, id: assistantwire.ProjectSubjectID(id), ids: []string{id}}, nil
+	}
+	var ref [2]string
+	if json.Unmarshal([]byte(id), &ref) != nil || strings.TrimSpace(ref[0]) == "" ||
+		strings.TrimSpace(ref[1]) == "" || id != sessionProjectID(ref[0], ref[1]) {
+		return ProjectSubject{}, ErrProjectSubject
+	}
+	machine := ref[0]
+	var aliases []string
+	if resolveMachine != nil {
+		machine, aliases = resolveMachine(ref[0])
+	}
+	canonical := sessionProjectID(machine, ref[1])
+	if strings.TrimSpace(machine) == "" || !utf8.ValidString(machine) || !validProjectSubjectID(canonical) {
+		return ProjectSubject{}, ErrProjectSubject
+	}
+	ids := []string{id, canonical}
+	for _, alias := range aliases {
+		if strings.TrimSpace(alias) != "" && utf8.ValidString(alias) {
+			if key := sessionProjectID(alias, ref[1]); validProjectSubjectID(key) {
+				ids = append(ids, key)
+			}
+		}
+	}
+	slices.Sort(ids)
+	return ProjectSubject{kind: kind, id: assistantwire.ProjectSubjectID(canonical), ids: slices.Compact(ids)}, nil
+}
+
+func sessionProjectID(machine, session string) string {
+	raw, _ := json.Marshal([2]string{machine, session})
+	return string(raw)
+}
+
+func validProjectSubjectKind(kind string) bool {
+	return kind == "session" || kind == "todo" || kind == "inbox_item"
+}
+
+func validProjectSubjectID(id string) bool {
+	return strings.TrimSpace(id) != "" && len(id) <= 1024 && utf8.ValidString(id) && !strings.ContainsRune(id, 0)
+}
+
+func (s ProjectSubject) Canonical() (string, assistantwire.ProjectSubjectID) { return s.kind, s.id }
+
+func (s ProjectSubject) StorageIDs() []string { return slices.Clone(s.ids) }
+
+// Bind sets the persisted subject independently of any input or decision callback.
+func (s ProjectSubject) Bind(a assistantwire.ProjectAssignment) assistantwire.ProjectAssignment {
+	a.SubjectKind, a.SubjectID = s.kind, s.id
+	return a
+}
+
+// ProjectFiling pairs a proposal with its resolved subject for assignment or import.
+type ProjectFiling struct {
+	subject    ProjectSubject
+	assignment assistantwire.ProjectAssignment
+}
+
+func (s ProjectSubject) Filing(a assistantwire.ProjectAssignment) ProjectFiling {
+	return ProjectFiling{subject: s, assignment: s.Bind(a)}
+}
+
+func (f ProjectFiling) Subject() ProjectSubject { return f.subject }
+
+func (f ProjectFiling) Assignment() assistantwire.ProjectAssignment { return f.assignment }
+
+const ProjectAliasReconciliationActor = "alias_reconciliation"
+
+// Reconcile chooses the surviving row. It preserves the original keys so the
+// caller can remove the losers and move the winner to its canonical key.
+func (s ProjectSubject) Reconcile(rows []assistantwire.ProjectAssignment) (assistantwire.ProjectAssignment, []assistantwire.ProjectAssignment) {
+	if len(rows) == 0 {
+		return assistantwire.ProjectAssignment{}, nil
+	}
+	winner := slices.MaxFunc(rows, s.compareAssignments)
+	losers := make([]assistantwire.ProjectAssignment, 0, len(rows)-1)
+	for _, a := range rows {
+		if a.SubjectID != winner.SubjectID {
+			losers = append(losers, a)
+		}
+	}
+	return winner, losers
+}
+
+func (s ProjectSubject) compareAssignments(a, b assistantwire.ProjectAssignment) int {
+	switch {
+	case a.Locked != b.Locked:
+		if a.Locked {
+			return 1
+		}
+		return -1
+	case !a.UpdatedAt.Equal(b.UpdatedAt):
+		return a.UpdatedAt.Compare(b.UpdatedAt)
+	case a.SubjectID == s.id && b.SubjectID != s.id:
+		return 1
+	case b.SubjectID == s.id && a.SubjectID != s.id:
+		return -1
+	default:
+		return strings.Compare(string(b.SubjectID), string(a.SubjectID))
+	}
+}

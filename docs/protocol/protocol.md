@@ -2917,10 +2917,8 @@ Layer / preview and push-layer integration are follow-up work, not part of this 
 
 ### Project API
 
-The hub relays these routes to the selected assistant manager. Full credentials are required for writes and all
-assignment reads, including members and Unsorted. An extension with `agents.read` can list or get Project
-definitions on its own manager. [Projects](../assistant/projects.md) describes membership and the manager's
-startup import.
+The hub relays these routes to the selected assistant manager. All Project routes require full credentials.
+[Projects](../assistant/projects.md) describes membership and the manager's startup import.
 
 A Project carries `id`, `name`, `status`, `revision`, `created_at`, and `updated_at`. Optional definition fields are
 `aliases`, `description`, `scope`, `merged_into`, `parent_id`, `master_direction_id`, `default_pool`, `kb_slug`, and
@@ -2935,7 +2933,8 @@ across either link return 400.
 
 The filing routes accept `session`, `todo`, and `inbox_item`. A session ID is the compact JSON string containing the
 pair of machine and session IDs used by session routing, such as `["computer","session"]`. The manager resolves
-known computer aliases on reads and writes and returns the canonical computer ID. To-dos and Inbox items use their
+known computer aliases for individual filing lookups and writes, reconciles any stored records under those aliases,
+and returns the canonical computer ID. To-dos and Inbox items use their
 native IDs. The assignment PUT takes `{subject_kind, subject_id, project_id, reason?}`. It returns the
 record with `state`, `source`, `locked`, `confidence`, and `updated_at`. Missing records or target Projects return 404.
 

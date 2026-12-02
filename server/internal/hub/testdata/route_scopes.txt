@@ -457,10 +457,10 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/personas/{id}/{file...}
 -                    GET /api/v1/phone/write-queue
 -                    GET /api/v1/pins
-agents.read          GET /api/v1/projects
+-                    GET /api/v1/projects
 -                    GET /api/v1/projects/assignments
 -                    GET /api/v1/projects/unsorted
-agents.read          GET /api/v1/projects/{id}
+-                    GET /api/v1/projects/{id}
 -                    GET /api/v1/projects/{id}/members
 notify               GET /api/v1/push/grading
 push.grading         GET /api/v1/push/grading/layer

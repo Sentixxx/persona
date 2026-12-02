@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -207,8 +209,21 @@ func scanProjectAssignment(row interface{ Scan(...any) error }) (assistantwire.P
 }
 
 // GetProjectAssignment retrieves the one recorded decision for a subject.
-func (s ProjectStore) GetProjectAssignment(ctx context.Context, kind string, id assistantwire.ProjectSubjectID) (assistantwire.ProjectAssignment, error) {
-	a, err := scanProjectAssignment(s.pool.QueryRow(ctx, selectProjectAssignment, kind, id))
+func (s ProjectStore) GetProjectAssignment(ctx context.Context, subject ProjectSubject) (a assistantwire.ProjectAssignment, err error) {
+	switch {
+	case subject.id == "":
+		return a, ErrProjectSubject
+	case len(subject.ids) == 1:
+		a, err = scanProjectAssignment(s.pool.QueryRow(ctx, selectProjectAssignment, subject.kind, subject.id))
+	default:
+		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := lockProjectSubjects(ctx, tx, subject.lockKeys()); err != nil {
+				return err
+			}
+			a, err = reconcileProjectSubject(ctx, tx, subject)
+			return err
+		})
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrProjectNotFound
 	}
@@ -232,14 +247,18 @@ func (s ProjectStore) ListProjectAssignments(ctx context.Context, projectID assi
 
 // AssignProject serializes decisions on one subject, keeping the assignment and its event in one transaction.
 // decide is a pure policy called with the current row while the transaction holds the subject's lock.
-func (s ProjectStore) AssignProject(ctx context.Context, proposed assistantwire.ProjectAssignment, actor string,
+func (s ProjectStore) AssignProject(ctx context.Context, filing ProjectFiling, actor string,
 	decide func(*assistantwire.ProjectAssignment, assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error),
 ) (saved assistantwire.ProjectAssignmentChange, err error) {
+	subject, proposed := filing.subject, filing.assignment
+	if subject.id == "" {
+		return saved, ErrProjectSubject
+	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockProjectSubject(ctx, tx, proposed); err != nil {
+		if err := lockProjectSubjects(ctx, tx, subject.lockKeys()); err != nil {
 			return err
 		}
-		current, err := scanProjectAssignment(tx.QueryRow(ctx, selectProjectAssignment, proposed.SubjectKind, proposed.SubjectID))
+		current, err := reconcileProjectSubject(ctx, tx, subject)
 		var old *assistantwire.ProjectAssignment
 		switch {
 		case err == nil:
@@ -255,19 +274,70 @@ func (s ProjectStore) AssignProject(ctx context.Context, proposed assistantwire.
 		if err != nil || !saved.Changed {
 			return err
 		}
-		saved.Assignment, err = writeProjectAssignment(ctx, tx, saved.Assignment, current.ProjectID, actor, false)
+		saved.Assignment, err = writeProjectAssignment(ctx, tx, subject, saved.Assignment, current.ProjectID, actor, false)
 		return err
 	})
 	return saved, err
 }
 
-func lockProjectSubject(ctx context.Context, tx pgx.Tx, a assistantwire.ProjectAssignment) error {
-	// An advisory transaction lock also covers a subject whose row has not been inserted yet.
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "project-assignment:"+a.SubjectKind+":"+string(a.SubjectID))
-	return err
+func (s ProjectSubject) lockKeys() []string {
+	keys := make([]string, 0, len(s.ids))
+	for _, id := range s.ids {
+		keys = append(keys, "project-assignment:"+s.kind+":"+id)
+	}
+	return keys
 }
 
-func writeProjectAssignment(ctx context.Context, tx pgx.Tx, a assistantwire.ProjectAssignment, previous assistantwire.ProjectID, actor string, createOnly bool) (assistantwire.ProjectAssignment, error) {
+// Locks cover absent keys as well as stored rows. Every caller takes them in key order.
+func lockProjectSubjects(ctx context.Context, tx pgx.Tx, keys []string) error {
+	for _, key := range keys {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reconcileProjectSubject(ctx context.Context, tx pgx.Tx, subject ProjectSubject) (assistantwire.ProjectAssignment, error) {
+	if len(subject.ids) == 1 {
+		return scanProjectAssignment(tx.QueryRow(ctx, selectProjectAssignment, subject.kind, subject.id))
+	}
+	rows, err := tx.Query(ctx, `SELECT `+projectAssignmentColumns+` FROM project_assignments
+		WHERE subject_kind = $1 AND subject_id = ANY($2) ORDER BY subject_id COLLATE "C"`, subject.kind, subject.ids)
+	if err != nil {
+		return assistantwire.ProjectAssignment{}, err
+	}
+	assignments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (assistantwire.ProjectAssignment, error) {
+		return scanProjectAssignment(row)
+	})
+	if err != nil {
+		return assistantwire.ProjectAssignment{}, err
+	}
+	if len(assignments) == 0 {
+		return assistantwire.ProjectAssignment{}, pgx.ErrNoRows
+	}
+	winner, losers := subject.Reconcile(assignments)
+	canonical := subject.Bind(winner)
+	for _, loser := range losers {
+		if _, err := tx.Exec(ctx, `DELETE FROM project_assignments WHERE subject_kind = $1 AND subject_id = $2`,
+			loser.SubjectKind, loser.SubjectID); err != nil {
+			return assistantwire.ProjectAssignment{}, err
+		}
+		if err := recordProjectAssignmentEvent(ctx, tx, canonical, loser.ProjectID, ProjectAliasReconciliationActor, &loser); err != nil {
+			return assistantwire.ProjectAssignment{}, err
+		}
+	}
+	if winner.SubjectID != canonical.SubjectID {
+		if _, err := tx.Exec(ctx, `UPDATE project_assignments SET subject_id = $3 WHERE subject_kind = $1 AND subject_id = $2`,
+			canonical.SubjectKind, winner.SubjectID, canonical.SubjectID); err != nil {
+			return assistantwire.ProjectAssignment{}, err
+		}
+	}
+	return canonical, nil
+}
+
+func writeProjectAssignment(ctx context.Context, tx pgx.Tx, subject ProjectSubject, a assistantwire.ProjectAssignment, previous assistantwire.ProjectID, actor string, createOnly bool) (assistantwire.ProjectAssignment, error) {
+	a = subject.Bind(a)
 	saved, err := scanProjectAssignment(tx.QueryRow(ctx, `INSERT INTO project_assignments
 		(subject_kind, subject_id, project_id, state, source, locked, confidence, reason, updated_at)
 		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8, $9)
@@ -287,19 +357,21 @@ func writeProjectAssignment(ctx context.Context, tx pgx.Tx, a assistantwire.Proj
 		}
 		return saved, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO project_assignment_events
-		(subject_kind, subject_id, from_project, to_project, state, source, actor, reason, at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		saved.SubjectKind, saved.SubjectID, previous, saved.ProjectID, saved.State, saved.Source, actor, saved.Reason, saved.UpdatedAt)
-	return saved, err
+	return saved, recordProjectAssignmentEvent(ctx, tx, saved, previous, actor, nil)
+}
+
+func recordProjectAssignmentEvent(ctx context.Context, tx pgx.Tx, a assistantwire.ProjectAssignment, previous assistantwire.ProjectID, actor string, superseded *assistantwire.ProjectAssignment) error {
+	_, err := tx.Exec(ctx, `INSERT INTO project_assignment_events
+		(subject_kind, subject_id, from_project, to_project, state, source, actor, reason, at, superseded_assignment)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		a.SubjectKind, a.SubjectID, previous, a.ProjectID, a.State, a.Source, actor, a.Reason, a.UpdatedAt, superseded)
+	return err
 }
 
 // ValidateProjectImportAssignment applies the assignment table's row constraints to a callback's filing.
 // The target Project's existence is checked separately when a row is inserted.
 func ValidateProjectImportAssignment(a assistantwire.ProjectAssignment) error {
-	switch a.SubjectKind {
-	case "session", "todo", "inbox_item":
-	default:
+	if !validProjectSubjectKind(a.SubjectKind) {
 		return errors.New("invalid imported assignment subject kind")
 	}
 	if len(a.SubjectID) < 1 || len(a.SubjectID) > 1024 {
@@ -343,7 +415,7 @@ type ProjectImportPlan func(existing []assistantwire.ProjectID) ([]assistantwire
 
 // ImportProjects commits the planned projects, new filings, failure reasons and version marker atomically.
 // The callbacks are pure. Existing filings are preserved.
-func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan ProjectImportPlan, filings func([]assistantwire.ProjectRecord) []assistantwire.ProjectAssignment) error {
+func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan ProjectImportPlan, filings func([]assistantwire.ProjectRecord) []ProjectFiling) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockProjectsForWrite(ctx, tx); err != nil {
 			return err
@@ -372,14 +444,27 @@ func (s ProjectStore) ImportProjects(ctx context.Context, marker string, plan Pr
 			}
 			inserted = append(inserted, saved)
 		}
-		for _, a := range filings(inserted) {
-			if err := ValidateProjectImportAssignment(a); err != nil {
+		pending := filings(inserted)
+		lockKeys := make(map[string]struct{})
+		for _, filing := range pending {
+			if err := ValidateProjectImportAssignment(filing.assignment); err != nil {
 				return err
 			}
-			if err := lockProjectSubject(ctx, tx, a); err != nil {
-				return err
+			for _, key := range filing.subject.lockKeys() {
+				lockKeys[key] = struct{}{}
 			}
-			if _, err := writeProjectAssignment(ctx, tx, a, "", "import", true); err != nil {
+		}
+		if err := lockProjectSubjects(ctx, tx, slices.Sorted(maps.Keys(lockKeys))); err != nil {
+			return err
+		}
+		for _, filing := range pending {
+			if _, err := reconcileProjectSubject(ctx, tx, filing.subject); !errors.Is(err, pgx.ErrNoRows) {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := writeProjectAssignment(ctx, tx, filing.subject, filing.assignment, "", "import", true); err != nil {
 				return err
 			}
 		}

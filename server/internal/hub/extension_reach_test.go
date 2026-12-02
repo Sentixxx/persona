@@ -109,7 +109,7 @@ func reached(f *guardManager) []string {
 	return out
 }
 
-func TestProjectAssignmentsRequireOwnerCredentials(t *testing.T) {
+func TestProjectsRequireOwnerCredentials(t *testing.T) {
 	h := newTestHub(t)
 	mux := h.routes()
 	ext := fakeExtOf(h)
@@ -147,12 +147,10 @@ func TestProjectAssignmentsRequireOwnerCredentials(t *testing.T) {
 			t.Fatalf("%s %s returned %d, want %d: %v", method, path, got, status, out)
 		}
 	}
-	request(http.MethodPost, "", h.cfg.Token, `{"id":"work","name":"Work"}`, http.StatusCreated)
+	request(http.MethodPost, "", h.cfg.Token, `{"id":"work","name":"Work","master_direction_id":"private-direction"}`, http.StatusCreated)
 	request(http.MethodPut, "/assignments", h.cfg.Token,
 		`{"subject_kind":"todo","subject_id":"sample","project_id":"work","reason":"Owner filing"}`, http.StatusOK)
-	request(http.MethodGet, "", token, "", http.StatusOK)
-	request(http.MethodGet, "/work", token, "", http.StatusOK)
-	for _, path := range []string{"/work/members", "/unsorted", "/assignments?subject_kind=todo&subject_id=sample"} {
+	for _, path := range []string{"", "/work", "/work/members", "/unsorted", "/assignments?subject_kind=todo&subject_id=sample"} {
 		request(http.MethodGet, path, token, "", http.StatusForbidden)
 		request(http.MethodGet, path, h.cfg.Token, "", http.StatusOK)
 	}
@@ -566,8 +564,6 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/assistant/tracks/launchers":                           "manager",
 		"GET /api/v1/assistant/conversations/{id}/categories":              "path",
 		"PUT /api/v1/assistant/conversations/{id}/categories":              "path",
-		assistantwire.RouteProjectList:                                     "manager",
-		assistantwire.RouteProjectGet:                                      "manager",
 		"GET /api/v1/assistant/reporters":                                  "manager",
 		"GET /api/v1/assistant/leaders":                                    "manager",
 		"POST /api/v1/assistant/directions":                                "manager", // create validates an optional body Agent against this manager

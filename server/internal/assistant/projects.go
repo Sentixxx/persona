@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -18,8 +17,8 @@ import (
 )
 
 func (s *Service) projectRoutes() {
-	s.handle(assistantwire.RouteProjectList, projectRead(s.listProjects))
-	s.handle(assistantwire.RouteProjectGet, projectRead(s.getProject))
+	s.handle(assistantwire.RouteProjectList, projectOwner(s.listProjects))
+	s.handle(assistantwire.RouteProjectGet, projectOwner(s.getProject))
 	s.handle(assistantwire.RouteProjectMembers, projectOwner(s.listProjectAssignments))
 	s.handle(assistantwire.RouteProjectUnsorted, projectOwner(s.listProjectAssignments))
 	s.handle(assistantwire.RouteProjectAssignmentGet, projectOwner(s.getProjectAssignment))
@@ -27,17 +26,6 @@ func (s *Service) projectRoutes() {
 	s.handle(assistantwire.RouteProjectUpdate, projectOwner(s.writeProject))
 	s.handle(assistantwire.RouteProjectArchive, projectOwner(s.archiveProject))
 	s.handle(assistantwire.RouteProjectAssign, projectOwner(s.assignProject))
-}
-
-// A relayed extension read already passed the hub's agents.read check.
-func projectRead(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) && r.Header.Get(RoleHeader) != roleExtension {
-			apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
-			return
-		}
-		next(w, r)
-	}
 }
 
 func projectOwner(next http.HandlerFunc) http.HandlerFunc {
@@ -214,55 +202,35 @@ func parseProjectCursor(raw string) ([2]string, bool) {
 	}
 	var key [2]string
 	data, err := base64.RawURLEncoding.DecodeString(raw)
-	ok := err == nil && json.Unmarshal(data, &key) == nil && validProjectSubject(key[0], key[1]) &&
-		string(data) == runtimeListID(key[0], key[1])
-	return key, ok
+	if err != nil || json.Unmarshal(data, &key) != nil || string(data) != runtimeListID(key[0], key[1]) {
+		return key, false
+	}
+	_, err = db.ResolveProjectSubject(key[0], key[1], nil)
+	return key, err == nil
 }
 
-func validProjectSubject(kind, id string) bool {
-	if projectadapt.ValidateSubject(kind, id) != nil {
-		return false
-	}
-	if kind != "session" {
-		return true
-	}
-	_, ok := parseProjectSession(id)
-	return ok
-}
-
-func parseProjectSession(id string) ([2]string, bool) {
-	var ref [2]string
-	ok := json.Unmarshal([]byte(id), &ref) == nil && strings.TrimSpace(ref[0]) != "" && strings.TrimSpace(ref[1]) != "" &&
-		id == runtimeListID(ref[0], ref[1])
-	return ref, ok
-}
-
-func (s *Service) canonicalProjectSubject(kind, id string) (assistantwire.ProjectSubjectID, bool) {
-	if projectadapt.ValidateSubject(kind, id) != nil {
-		return "", false
-	}
-	if kind == "session" {
-		ref, ok := parseProjectSession(id)
-		if !ok {
-			return "", false
+func (s *Service) projectSubject(kind, id string) (db.ProjectSubject, error) {
+	return db.ResolveProjectSubject(kind, id, func(machine string) (string, []string) {
+		d := s.physicalDevices()
+		if d == nil {
+			return machine, nil
 		}
-		if machine := s.canonical(ref[0]); machine != ref[0] {
-			id = runtimeListID(machine, ref[1])
-			return assistantwire.ProjectSubjectID(id), projectadapt.ValidateSubject(kind, id) == nil
+		canonical := d.Canonical(machine)
+		if fleet, ok := d.(interface{ PhysicalAliases(string) []string }); ok {
+			return canonical, fleet.PhysicalAliases(canonical)
 		}
-	}
-	return assistantwire.ProjectSubjectID(id), true
+		return canonical, nil
+	})
 }
 
 func (s *Service) getProjectAssignment(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	kind := q.Get("subject_kind")
-	id, ok := s.canonicalProjectSubject(kind, q.Get("subject_id"))
-	if !ok {
+	subject, err := s.projectSubject(q.Get("subject_kind"), q.Get("subject_id"))
+	if err != nil {
 		writeProjectInputError(w, "project.invalid_subject")
 		return
 	}
-	a, err := s.projectStore().GetProjectAssignment(r.Context(), kind, id)
+	a, err := s.projectStore().GetProjectAssignment(r.Context(), subject)
 	if err != nil {
 		s.writeProjectStoreError(w, err)
 		return
@@ -281,8 +249,8 @@ func (s *Service) assignProject(w http.ResponseWriter, r *http.Request) {
 		writeProjectBodyError(w, err)
 		return
 	}
-	id, ok := s.canonicalProjectSubject(in.SubjectKind, in.SubjectID)
-	if !ok {
+	subject, err := s.projectSubject(in.SubjectKind, in.SubjectID)
+	if err != nil {
 		writeProjectInputError(w, "project.invalid_subject")
 		return
 	}
@@ -291,19 +259,20 @@ func (s *Service) assignProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proposed := assistantwire.ProjectAssignment{
-		SubjectKind: in.SubjectKind, SubjectID: id, ProjectID: assistantwire.ProjectID(*in.ProjectID),
-		Source: "user", State: "assigned", Reason: in.Reason, Confidence: 1, UpdatedAt: time.Now().UTC(),
+		ProjectID: assistantwire.ProjectID(*in.ProjectID),
+		Source:    "user", State: "assigned", Reason: in.Reason, Confidence: 1, UpdatedAt: time.Now().UTC(),
 	}
 	if proposed.ProjectID == "" {
 		proposed.State = "held_out"
 	}
 	// Reject invalid input before opening a transaction. The decision inside the store sees the current row.
-	if _, err := projectadapt.Apply(nil, proposed); err != nil {
+	filing := subject.Filing(proposed)
+	if _, err := projectadapt.Apply(nil, filing.Assignment()); err != nil {
 		writeProjectInputError(w, err.Error())
 		return
 	}
 	actor := cmp.Or(r.Header.Get(assistantwire.DeviceIDHeader), "owner")
-	saved, err := s.projectStore().AssignProject(r.Context(), proposed, actor, projectadapt.Apply)
+	saved, err := s.projectStore().AssignProject(r.Context(), filing, actor, projectadapt.Apply)
 	if err != nil {
 		s.writeProjectStoreError(w, err)
 		return

@@ -53,13 +53,6 @@ func ValidateSubjectKind(raw string) error {
 	return in.err
 }
 
-// ValidateSubject checks an assignment's subject key.
-func ValidateSubject(kind, id string) error {
-	var in decoder
-	in.subject(kind, id)
-	return in.err
-}
-
 // Apply decides one filing change and returns the record and whether to append an event.
 func Apply(current *assistantwire.ProjectAssignment, proposed assistantwire.ProjectAssignment) (assistantwire.ProjectAssignmentChange, error) {
 	var in decoder

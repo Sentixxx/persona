@@ -24,8 +24,12 @@ A filing decision has one of four states.
 An owner filing is locked, including a choice to keep an item outside Projects. Only the owner can change a locked
 choice. A repeated identical filing keeps the same timestamp. The manager stores a history entry when a filing
 actually changes. Unsorted includes recorded suggestions and unassigned decisions. Items with no filing record
-are outside that list. Only the owner can read members, Unsorted, or individual filings. A computer and its known
-aliases all refer to the same session filing.
+are outside that list. Only the owner can read Project definitions, members, Unsorted, or individual filings.
+
+Looking up or filing a session moves any filing under a known computer alias to the canonical computer ID. If
+several filings exist, a locked filing takes precedence. Among filings with the same lock status, the newest
+wins. An existing canonical filing breaks timestamp ties, followed by the first stored key in lexical order. The
+manager keeps the superseded filings in the assignment history.
 
 Project statuses are `active`, `paused`, `archived`, and `merged`. Archiving preserves the Project and its membership.
 The merged status records a target Project for future use. Membership stays where it was filed.

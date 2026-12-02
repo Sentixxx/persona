@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -40,15 +42,13 @@ func (s *Service) importProjects(ctx context.Context) error {
 		return err
 	}
 
-	// Machine resolution may read the store. Resolve aliases before opening the transaction.
-	// Keep removals in the comparison so that an older alias cannot revive the filing.
-	entries := s.directionEntries(directionRecordsOf(legacy))
+	entries := s.projectImportEntries(directionRecordsOf(legacy))
 	now := time.Now().UTC()
 	return s.projectStore().ImportProjects(ctx, projectImportMarker,
 		func(existing []assistantwire.ProjectID) ([]assistantwire.ProjectRecord, map[string]string) {
 			return planProjectImport(routing.Projects, existing, now)
 		},
-		func(inserted []assistantwire.ProjectRecord) []assistantwire.ProjectAssignment {
+		func(inserted []assistantwire.ProjectRecord) []db.ProjectFiling {
 			return projectImportFilings(inserted, entries, now)
 		})
 }
@@ -123,7 +123,29 @@ func normalizeLegacyProjectID(original string, reserved map[string]bool) string 
 	return id
 }
 
-func projectImportFilings(imported []assistantwire.ProjectRecord, entries map[[2]string]directionEntry, now time.Time) []assistantwire.ProjectAssignment {
+type projectImportEntry struct {
+	subject db.ProjectSubject
+	directionEntry
+}
+
+func (s *Service) projectImportEntries(records map[string]directionFiling) map[assistantwire.ProjectSubjectID]projectImportEntry {
+	entries := make(map[assistantwire.ProjectSubjectID]projectImportEntry, len(records))
+	// Resolve aliases before the transaction and compare removals along with filings.
+	for key, record := range records {
+		subject, err := s.projectSubject("session", key)
+		if err != nil {
+			continue
+		}
+		_, id := subject.Canonical()
+		entry := directionEntry{key: key, directionFiling: record}
+		if old, ok := entries[id]; !ok || directionNewer(entry, old.directionEntry, string(id)) {
+			entries[id] = projectImportEntry{subject: subject, directionEntry: entry}
+		}
+	}
+	return entries
+}
+
+func projectImportFilings(imported []assistantwire.ProjectRecord, entries map[assistantwire.ProjectSubjectID]projectImportEntry, now time.Time) []db.ProjectFiling {
 	masters := make(map[wireids.ConversationID][]assistantwire.ProjectID)
 	for _, project := range imported {
 		if project.MasterDirectionID != "" {
@@ -131,14 +153,14 @@ func projectImportFilings(imported []assistantwire.ProjectRecord, entries map[[2
 		}
 	}
 
-	filings := make([]assistantwire.ProjectAssignment, 0, len(entries))
-	for ref, filing := range entries {
-		id := runtimeListID(ref[0], ref[1])
-		if !filing.live() || !validProjectSubject("session", id) {
+	filings := make([]db.ProjectFiling, 0, len(entries))
+	for _, id := range slices.Sorted(maps.Keys(entries)) {
+		filing := entries[id]
+		if !filing.live() {
 			continue
 		}
 		a := assistantwire.ProjectAssignment{
-			SubjectKind: "session", SubjectID: assistantwire.ProjectSubjectID(id), State: "held_out", Source: "import",
+			State: "held_out", Source: "import",
 			Locked: true, Confidence: 1, UpdatedAt: cmp.Or(filing.At, now),
 		}
 		if filing.Direction != "" {
@@ -148,10 +170,7 @@ func projectImportFilings(imported []assistantwire.ProjectRecord, entries map[[2
 			}
 			a.ProjectID, a.State = targets[0], "assigned"
 		}
-		filings = append(filings, a)
+		filings = append(filings, filing.subject.Filing(a))
 	}
-	slices.SortFunc(filings, func(a, b assistantwire.ProjectAssignment) int {
-		return cmp.Compare(a.SubjectID, b.SubjectID)
-	})
 	return filings
 }
