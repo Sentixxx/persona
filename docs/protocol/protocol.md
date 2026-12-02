@@ -6647,7 +6647,7 @@ An old MCP process here means the actual old binary, not a new process whose ups
 | `mail_accounts` / `mail_search` / `mail_read` | hub | read-only |
 | `mail_save_attachment` | node on the agent's machine | writes a file under `<data dir>/attachments/mail`; the bytes come from the manager over `mail.attachment` (at most 25 MB, only while the mail connector offers the tool to that caller); `mail_read` lists the attachment ids |
 | `mail_send` | hub (mail connector) | write: goes through `connector_gate`; by default a `permission` interaction is created before sending, and it sends only after approval on the phone. Bad params are refused directly without a card |
-| `mail_move` | hub (mail connector) | write: requires owner approval on the phone for each move, even if a connector rule allows it. Use the `uid_validity` from a search for the source account and mailbox. The result matches the move route below |
+| `mail_move` | hub (mail connector) | write: requires one owner approval card on the phone per call, even if a connector rule allows it. Pass either `uid` (single) or `uids` (batch, 1..500, mutually exclusive) with the `uid_validity` from a search for the source account and mailbox. Batch cards preview up to 5 messages (sender and subject) and note any missing UIDs skipped; all-missing requests return 404 without a card. The result matches the single or batch move route below |
 | `github_search` / `github_read` / `github_diff` / `github_checks` | hub (GitHub connector) | read-only, see the next row |
 | `github_comment` / `github_review` | hub (GitHub connector) | write: goes through `connector_gate`; by default each one is confirmed on the phone. The card states repo#number "title", the full text and who will see it; approvals start with [Approve] |
 | `<connector id>_*` | hub (connector) | only for the assistant, and only for connectors whose status is `ok`. Read-only tools run directly; writes first go through `connector_gate` in the manager's manager.json, which by default creates a `permission` interaction (the card states who will see it), and run only after approval on the phone (`server/internal/connector`) |
@@ -6799,6 +6799,7 @@ When `kind` is `qr`, likewise no fields and the same polling: `url` is the conte
 | GET | `/api/v1/mail/messages/{aid}/{uid}/attachments/{attachment_id}?mailbox=INBOX` | download by account, mailbox, UID and the stable attachment ID from the details; same Bearer authentication as mail reads; supports `Range` / `If-Range`, returning `Accept-Ranges` / `Content-Range`, 206 or 416 |
 | POST | `/api/v1/mail/messages/{aid}/{uid}/flags` | `{"mailbox","seen"?,"flagged"?}` |
 | POST | `/api/v1/mail/messages/{aid}/{uid}/move` | `{"mailbox","uid_validity","to"?,"to_mailbox"?}`. Returns `{"mailbox","uid"?,"uid_validity"?}` for the destination |
+| POST | `/api/v1/mail/messages/{aid}/move` | `{"uids":[…],"mailbox","uid_validity","to"?,"to_mailbox"?}` (1..500 positive UIDs, checked before deduplication). Returns `{"mailbox","total","moved","missing","failed","partial","unknown","skipped","results":[{"uid","status","dest_uid"?,"dest_uid_validity"?,"code"?,"error"?}]}` |
 | POST | `/api/v1/mail/send` | `{"account_id","to":[],"cc":[],"bcc":[],"subject","text","html"?,"in_reply_to"?,"references"?}`; `references` is a space-separated Message-ID string, but a string array is also accepted (old iOS sends this; the hub joins it with spaces) |
 
 A move requires a nonzero source UID and UIDVALIDITY and exactly one target: `to` (`archive`, `junk`, `trash` or `inbox`)
@@ -6823,6 +6824,24 @@ HTTP 409 with `mail_move_unknown` means the outcome could not be confirmed. This
 cases, refresh both mailboxes before attempting a new move. A reconnect cannot replay an already-started write. A
 new request is a separate operation and may leave another copy. The UIDPLUS path expunges only the selected UID
 after copying it, including when restoring that message from Trash.
+
+The batch route (`POST /api/v1/mail/messages/{aid}/move`, and `mail_move` with `uids`) accepts 1 to 500 nonzero UIDs
+(enforcing the 500-UID limit before deduplication), deduplicates them while preserving first-appearance order, and
+applies the same mailbox, `UIDVALIDITY`, capability, and Gmail `to: "archive"` (`INBOX` -> `\All`) rules. Whole-batch
+preflight failures (invalid params 400, unknown account 404, missing mailbox 404, same mailbox 400, Gmail non-`INBOX`
+archive 422, unsupported provider 422, changed `UIDVALIDITY` 409, or all requested UIDs missing 404) return the
+corresponding HTTP error status and standard error JSON. Once chunked writes (50 UIDs per chunk) begin, the batch
+route always returns HTTP 200 with the full `BatchMoveResult` covering every deduplicated input UID in order (`moved`,
+`missing`, `failed`, `partial`, `unknown`, `skipped`) so already-moved or `partial` `COPYUID` destination identities
+(`dest_uid`, `dest_uid_validity`) are never lost. A disconnect before a chunk issues a write command may reconnect at
+most once and re-verify `LIST`, `SELECT`, and `UIDVALIDITY` (aborting remaining unstarted chunks as `skipped` with
+`mail_uid_validity_changed` if `UIDVALIDITY` changed). Once a chunk issues `UID MOVE` or `UID COPY`, it is never
+replayed: native `BAD` or UIDPLUS `COPY` `NO`/`BAD` marks the chunk `failed` (`mail_move_failed`), native `NO` or a
+lost `UID MOVE`/`UID COPY` reply marks it `unknown` (`mail_move_unknown`), and a failure after UIDPLUS `UID COPY` marks
+it `partial` (`mail_move_partial`, retaining valid `COPYUID` destination mappings); any subsequent chunks are marked
+`skipped`. Batch `COPYUID` destination UIDs are populated only when validity is nonzero and bounded expansion matches
+the chunk 1:1 without wildcards or duplicates; callers can batch-undo by passing the returned `dest_uid`s and
+`dest_uid_validity` back to the batch move route.
 
 The mail details page first reads the body and attachment list, then submits `{"mailbox":"INBOX","seen":true}` via `/flags`. The details GET uses `BODY.PEEK`, preserving old clients' behavior rather than marking messages read automatically. Attachments include a stable `id`, filename, MIME type and decoded size; IDs bind the MIME order, file metadata and decoded content, so attachments with the same name can be distinguished. Downloads also use read-only `BODY.PEEK`, with no dependency on extensions such as BINARY; the server streams decoded content into a temporary file, then returns byte ranges of the decoded content via HTTP Range. Unknown attachments or changed content return 404; an account the manager doesn't have is 404 `mail_account_unknown`, with an `error` that names the account in the request's language (`/test` still answers `{"ok":false,"error"}`); a mailbox that couldn't be reached even after reconnecting once is 502 `mail_unreachable`, its `error` in the request's language.
 

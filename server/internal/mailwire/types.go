@@ -236,6 +236,58 @@ type MoveResult struct {
 	UIDValidity uint32 `json:"uid_validity,omitempty"`
 }
 
+// BatchMoveStatus is the per-message outcome of a batch move.
+type BatchMoveStatus string
+
+// Batch move item statuses. The values match docs/protocol/protocol.md ("Mail API").
+const (
+	BatchMoveMoved   BatchMoveStatus = "moved"
+	BatchMoveMissing BatchMoveStatus = "missing"
+	BatchMoveFailed  BatchMoveStatus = "failed"
+	BatchMovePartial BatchMoveStatus = "partial"
+	BatchMoveUnknown BatchMoveStatus = "unknown"
+	BatchMoveSkipped BatchMoveStatus = "skipped"
+)
+
+// Valid reports whether s is a defined batch move status. Unknown values still decode and re-encode unchanged.
+func (s BatchMoveStatus) Valid() bool {
+	switch s {
+	case BatchMoveMoved, BatchMoveMissing, BatchMoveFailed, BatchMovePartial, BatchMoveUnknown, BatchMoveSkipped:
+		return true
+	default:
+		return false
+	}
+}
+
+// BatchMoveRequest identifies the source mailbox generation, UIDs to move, and one destination in the same account.
+type BatchMoveRequest struct {
+	MoveRequest
+	UIDs []uint32 `json:"uids"`
+}
+
+// BatchMoveItem is one message's outcome in a batch move.
+type BatchMoveItem struct {
+	UID             uint32          `json:"uid"`
+	Status          BatchMoveStatus `json:"status"`
+	DestUID         uint32          `json:"dest_uid,omitempty"`
+	DestUIDValidity uint32          `json:"dest_uid_validity,omitempty"`
+	Code            string          `json:"code,omitempty"`
+	Message         string          `json:"error,omitempty"`
+}
+
+// BatchMoveResult gives the resolved destination, per-status counts, and one result per deduplicated input UID.
+type BatchMoveResult struct {
+	Mailbox string          `json:"mailbox"`
+	Total   int             `json:"total"`
+	Moved   int             `json:"moved"`
+	Missing int             `json:"missing"`
+	Failed  int             `json:"failed"`
+	Partial int             `json:"partial"`
+	Unknown int             `json:"unknown"`
+	Skipped int             `json:"skipped"`
+	Results []BatchMoveItem `json:"results"`
+}
+
 // SendRequest is a message to send.
 type SendRequest struct {
 	AccountID  MailAccountID `json:"account_id"`

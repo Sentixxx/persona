@@ -17,10 +17,10 @@ Gmail uses "Sign In with Google" (OAuth2 + XOAUTH2) and additionally supports se
 | Reading | Fetch the full text with `BODY.PEEK`; go-message parses plain text / HTML / attachment metadata; it does **not** mark the message as read. A part marked `attachment` is an attachment even when its parameters don't parse, and so is a named file marked `inline` that is neither text nor an image (Apple Mail and iOS Mail send files that way); inline text and images stay part of the body, and the list's paperclip follows the same rule |
 | Attachment download | A stable ID tied to MIME order, metadata, and decoded content; reads are authorized by account, mailbox, and UID; a plain `BODY.PEEK` is decoded as a stream into a temp file, with HTTP Range support; doesn't mark as read and needs no extra IMAP extensions |
 | Read / starred | Only changes the two flags `\Seen` and `\Flagged` |
-| Moving one message | The Mail API moves mail on the provider using `UID MOVE` or a UIDPLUS fallback. It checks the source UIDVALIDITY and returns the destination UID and UIDVALIDITY when available for undo. On Gmail accounts, `to: "archive"` archives `INBOX` messages to the selectable RFC 6154 `\All` mailbox (All Mail), preserving other labels and returning `COPYUID` for undo via `to: "inbox"` or `to_mailbox: "INBOX"` |
+| Moving messages | The Mail API moves one message or a batch (up to 500 UIDs, executed in 50-UID chunks) on the provider using `UID MOVE` or a UIDPLUS fallback. It checks the source UIDVALIDITY and returns destination UIDs and UIDVALIDITY when available for undo. On Gmail accounts, `to: "archive"` archives `INBOX` messages to the selectable RFC 6154 `\All` mailbox (All Mail), preserving other labels and returning `COPYUID` for undo via `to: "inbox"` or `to_mailbox: "INBOX"` |
 | Sending | go-message builds the MIME, UTF-8, with Chinese subjects and names encoded per RFC 2047; supports `in_reply_to` / `references` for threading |
 | Keeping a sent copy | For non-Gmail accounts (SMTP doesn't save a copy automatically), `APPEND` to `\Sent` after sending; failure is only logged and doesn't affect the send result |
-| MCP tools | `mail_accounts`, `mail_search`, `mail_read` (lists each attachment's id), `mail_save_attachment` (saves an attachment as a file on the agent's machine, see "Saving attachments"), `mail_send`, and `mail_move`. Moves always require owner confirmation on the phone |
+| MCP tools | `mail_accounts`, `mail_search`, `mail_read` (lists each attachment's id), `mail_save_attachment` (saves an attachment as a file on the agent's machine, see "Saving attachments"), `mail_send`, and `mail_move` (single `uid` or batch `uids` up to 500). Every move call requires one owner confirmation card on the phone |
 
 HTTP routes and JSON fields match the "Mail API" section of `docs/protocol/protocol.md` exactly; passwords never appear in responses
 (`json:"-"` + a separate storage file).
@@ -310,8 +310,8 @@ and iPad app's in `docs/apple/ios.md` ("Modules"), and the Android app follows i
 
 - **No IDLE push**: new mail waits for the App to refresh (polling or IMAP IDLE could be added later).
 - **Sending doesn't support attachments yet**: attachments on incoming mail can be inspected and downloaded, but outgoing mail still can't carry them.
-- **Moves are available through the API and `mail_move`**. Mail and Inbox screens have no move controls yet. The move
-  API cannot permanently delete a message or empty Trash.
+- **Moves (single and batch up to 500 UIDs) are available through the API and `mail_move`**. Mail and Inbox screens have
+  no move controls yet. The move API cannot permanently delete a message or empty Trash.
 - **Gmail's archive role applies only to `INBOX` and requires All Mail in IMAP**. Archiving a Gmail message with `to: "archive"` moves it from `INBOX` to the selectable RFC 6154 `\All` mailbox (preserving other labels and supporting `COPYUID` undo back to `INBOX`). Archiving from another Gmail folder or label returns `unsupported` (specify `to_mailbox` or `to: "inbox"` instead), archiving from `\All` returns `invalid_params`, and if All Mail has "Show in IMAP" disabled or no selectable `\All` mailbox is advertised it returns `mailbox_not_found` without falling back to a label named `Archive`. Junk, Trash, Inbox and an explicit mailbox still use the normal move path.
 - **Undo needs `COPYUID`**. Without both destination UID and UIDVALIDITY, refresh the destination and identify the
   message there before moving it back.

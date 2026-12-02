@@ -326,7 +326,10 @@ func (c mailConnector) DoRef(ctx context.Context, name string, args json.RawMess
 		if err != nil {
 			return connector.DoResult{}, mailMoveError(ctx, err)
 		}
-		raw, _ := json.Marshal(result)
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return connector.DoResult{}, mailMoveError(ctx, err)
+		}
 		return connector.DoResult{Text: string(raw)}, nil
 	}
 	res, messageID := c.h.mail.CallRef(ctx, name, args, nil)

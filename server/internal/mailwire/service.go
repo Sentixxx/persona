@@ -28,6 +28,9 @@ const (
 // most most providers let a mail carry.
 const MaxSavedAttachment = 25 << 20
 
+// MaxBatchMove bounds how many UIDs one batch move request may accept before deduplication.
+const MaxBatchMove = 500
+
 // ErrAccountExists: the address already has an account (HTTP 409). Changing its servers or password means deleting
 // it and adding it again, and the message says so.
 var ErrAccountExists = errors.New("已经添加过了")
@@ -90,8 +93,26 @@ type Config struct {
 // module (persona_without_mail, persona_core_only) has none, and the manager runs without mail.
 type Factory func(Config) (Service, error)
 
-// PreparedMove executes the single move described by its approval summary.
-type PreparedMove func(context.Context) (MoveResult, error)
+// MoveOutcome is the result of a prepared mail_move call: Single for uid or Batch for uids.
+type MoveOutcome struct {
+	Single *MoveResult
+	Batch  *BatchMoveResult
+}
+
+// MarshalJSON encodes whichever move result is populated, preserving the single-message and batch wire shapes.
+func (o MoveOutcome) MarshalJSON() ([]byte, error) {
+	switch {
+	case o.Single != nil && o.Batch == nil:
+		return json.Marshal(o.Single)
+	case o.Batch != nil && o.Single == nil:
+		return json.Marshal(o.Batch)
+	default:
+		return nil, errors.New("mailwire: move outcome must hold exactly one result")
+	}
+}
+
+// PreparedMove executes the single or batch move described by its approval summary.
+type PreparedMove func(context.Context) (MoveOutcome, error)
 
 // Service is the mail module as the extension manager uses it.
 type Service interface {
@@ -123,8 +144,8 @@ type Service interface {
 	PasswordGuide(lang, email string) string
 	// SendSummary is mail_send's arguments as the approval card says them, or why they are not mail_send's.
 	SendSummary(args json.RawMessage) (string, error)
-	// PrepareMove reads the message and resolves the destination for the approval card. Run the returned move only
-	// after the owner approves that card.
+	// PrepareMove reads the target message(s) and resolves the destination for the approval card. Run the returned
+	// move only after the owner approves that card.
 	PrepareMove(ctx context.Context, args json.RawMessage) (summary string, move PreparedMove, err error)
 	// ReadableText is a message's HTML body as readable text (paragraphs kept); PlainText the same on one line.
 	ReadableText(html string) string

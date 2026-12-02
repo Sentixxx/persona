@@ -1,3 +1,9 @@
 {
-  "move_approval_required": "メールの移動には承認が必要です。"
+  "move_approval_required": "メールの移動には承認が必要です。",
+  "move_unknown_sender": "差出人不明",
+  "move_batch_summary_one": "{account} の 1 通のメールを {source} から {target} に移動",
+  "move_batch_summary": "{account} の {count} 通のメールを {source} から {target} に移動",
+  "move_batch_summary_one_skipped": "{account} の 1 通のメールを {source} から {target} に移動（見つからない {missing} 通をスキップ）",
+  "move_batch_summary_skipped": "{account} の {count} 通のメールを {source} から {target} に移動（見つからない {missing} 通をスキップ）",
+  "move_batch_more": "…ほか {count} 通は省略"
 }

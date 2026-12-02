@@ -1,3 +1,9 @@
 {
-  "move_approval_required": "移动邮件需要你批准。"
+  "move_approval_required": "移动邮件需要你批准。",
+  "move_unknown_sender": "未知发件人",
+  "move_batch_summary_one": "将 {account} 中的 1 封邮件从 {source} 移到 {target}",
+  "move_batch_summary": "将 {account} 中的 {count} 封邮件从 {source} 移到 {target}",
+  "move_batch_summary_one_skipped": "将 {account} 中的 1 封邮件从 {source} 移到 {target}（跳过 {missing} 封已不存在的邮件）",
+  "move_batch_summary_skipped": "将 {account} 中的 {count} 封邮件从 {source} 移到 {target}（跳过 {missing} 封已不存在的邮件）",
+  "move_batch_more": "……其余 {count} 封已省略"
 }
