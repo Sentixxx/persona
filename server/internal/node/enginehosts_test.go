@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -120,15 +122,23 @@ func writePID(t *testing.T, home string, pid int, id string) {
 }
 
 // engineHostsFor registers the set's terminal hosts in canonical order; Paseo and the empty set register none.
+// Optional engines-extra hosts (Tern, Rex) are registered only when the module is built in and enabled.
 func TestEngineHostsForSets(t *testing.T) {
+	_, hasExtra := engineport.Get(moduleswitch.Set{})
+	wantTern := []string{host.Herdr}
+	var wantTernRex []string
+	if hasExtra {
+		wantTern = []string{host.Herdr, host.Tern}
+		wantTernRex = []string{host.Tern, host.Rex}
+	}
 	for _, c := range []struct {
 		hosts []string
 		kinds []string
 	}{
 		{[]string{"orca", "herdr"}, []string{host.Herdr, host.Orca}},
 		{[]string{"herdr", "herdr-core", "orca", "paseo", "cindy", "t3code"}, []string{host.Herdr, host.HerdrCore, host.Orca}},
-		{[]string{"tern", "paseo", "herdr"}, []string{host.Herdr, host.Tern}},
-		{[]string{"rex", "tern", "paseo"}, []string{host.Tern, host.Rex}},
+		{[]string{"tern", "paseo", "herdr"}, wantTern},
+		{[]string{"rex", "tern", "paseo"}, wantTernRex},
 		{[]string{"paseo"}, nil},
 		{[]string{"cindy"}, nil},
 		{[]string{"t3code"}, nil},

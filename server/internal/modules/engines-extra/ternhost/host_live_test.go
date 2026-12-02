@@ -1,11 +1,11 @@
 //go:build ternlive
 
-package node
+package ternhost
 
-// A live check against the user's running Tern (go test -tags ternlive -run TernLive ./internal/node/ -v): it opens a
-// session of its own that no window shows, drives it the way a node does — listing, colored reads, typing, keys, a
-// prompt refused while only a shell runs, the event stream, renames, a second tab — and closes it again, which ends
-// the session. The user's own sessions are only counted, never printed.
+// A live check against the user's running Tern (go test -tags ternlive -run TernLive ./internal/modules/engines-extra/ternhost -v):
+// it opens a session of its own that no window shows, drives it the way a node does — listing, colored reads, typing,
+// keys, a prompt refused while only a shell runs, the event stream, renames, a second tab — and closes it again, which
+// ends the session. The user's own sessions are only counted, never printed.
 
 import (
 	"context"
@@ -16,7 +16,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/terncli"
+	"github.com/nwverse/persona/server/internal/modules/engines-extra/terncli"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 func TestTernLive(t *testing.T) {
@@ -29,7 +30,7 @@ func TestTernLive(t *testing.T) {
 	if _, err := c.Inspect(ctx, ""); err != nil {
 		t.Skipf("tern not running: %v", err)
 	}
-	h := newTernHost(c)
+	h := New(c)
 	t.Logf("tern %s", h.Version(ctx))
 
 	dir := t.TempDir()
@@ -37,7 +38,7 @@ func TestTernLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = c.KillSession(context.Background(), "", terncli.ID(cr.SpaceID)) }) // whatever a step left
+	t.Cleanup(func() { _ = c.KillSession(context.Background(), "", cr.SpaceID) }) // whatever a step left
 	pane := cr.Pane
 
 	l, err := h.Snapshot(ctx)
@@ -90,7 +91,7 @@ func TestTernLive(t *testing.T) {
 	if pids, err := h.PaneProcesses(ctx, pane); err != nil || len(pids) == 0 {
 		t.Errorf("processes %v %v", pids, err)
 	}
-	if fg, err := h.PaneForeground(ctx, pane); err != nil || len(fg) == 0 || !shellProgram(fg[0]) {
+	if fg, err := h.PaneForeground(ctx, pane); err != nil || len(fg) == 0 || !nodekit.ShellProgram(fg[0]) {
 		t.Errorf("foreground %v %v", fg, err)
 	}
 
@@ -132,6 +133,24 @@ func TestTernLive(t *testing.T) {
 	}
 	if l, _ = h.Snapshot(ctx); hasSpace(l, cr.SpaceID) {
 		t.Error("empty session left behind")
+	}
+}
+
+func waitWithin(t *testing.T, d time.Duration, what string, cond func() bool) {
+	t.Helper()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for {
+		if cond() {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatalf("timed out after %v waiting for %s", d, what)
+		}
 	}
 }
 

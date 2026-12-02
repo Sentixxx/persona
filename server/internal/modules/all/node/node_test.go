@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/node/imessageport"
 	"github.com/nwverse/persona/server/internal/node/iphoneport"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
@@ -52,5 +53,29 @@ func TestPhoneExtraFollowsTheBuildTags(t *testing.T) {
 func TestLarkFollowsTheBuildTags(t *testing.T) {
 	if got, want := larkgateport.Get(moduleswitch.Set{}) != nil, slices.Contains(want, "lark"); got != want {
 		t.Fatalf("lark gate rules provided to the node: %v, want %v for this build's tags", got, want)
+	}
+}
+
+// The extra terminal engines (Tern, Rex) are provided to the node exactly when the build tags keep engines-extra
+// and the run-time module switch has it on.
+func TestEnginesExtraFollowsTheBuildTags(t *testing.T) {
+	wantOn := slices.Contains(want, "engines-extra")
+	if _, got := engineport.Get(moduleswitch.Set{}); got != wantOn {
+		t.Fatalf("engines-extra provided (default): %v, want %v for this build's tags", got, wantOn)
+	}
+	if _, got := engineport.Get(moduleswitch.Off("engines-extra")); got {
+		t.Fatalf("engines-extra provided when switched off: got true, want false")
+	}
+	onFeatures := moduleswitch.FromFeatures([]string{moduleswitch.Marker, "module.engines-extra"}, []string{"engines-extra"})
+	if _, got := engineport.Get(onFeatures); got != wantOn {
+		t.Fatalf("engines-extra provided (explicit on): %v, want %v", got, wantOn)
+	}
+	offFeatures := moduleswitch.FromFeatures([]string{moduleswitch.Marker}, []string{"engines-extra"})
+	if _, got := engineport.Get(offFeatures); got {
+		t.Fatalf("engines-extra provided (hub marker without flag): got true, want false")
+	}
+	legacyFeatures := moduleswitch.FromFeatures(nil, []string{"engines-extra"})
+	if _, got := engineport.Get(legacyFeatures); got != wantOn {
+		t.Fatalf("engines-extra provided (legacy hub without marker): %v, want %v", got, wantOn)
 	}
 }

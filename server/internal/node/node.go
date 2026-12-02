@@ -1689,7 +1689,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			n.setExtraPath(*c.ExtraPath)
 		}
 		if c.HubFeatures != nil { // the modules the hub's manager switched off (modules.go); a partial update says nothing of them
-			setHubModules(*c.HubFeatures)
+			n.applyHubModules(*c.HubFeatures) // Tern/Rex hosts follow the engines-extra switch at once (engine.go)
 		}
 		if c.HubFeatures != nil || c.MachineID != "" {
 			n.hubPersonaContracts.Store(c.HubFeatures != nil && slices.Contains(*c.HubFeatures, nodeproto.PersonaContracts))

@@ -42,8 +42,8 @@ func TestAPICallAndAutostartDisabled(t *testing.T) {
 	var gotArgs []string
 	var gotStdin []byte
 	c := &Client{
-		Bin: func() string { return "/bin/rex" },
-		Run: func(_ context.Context, _ string, stdin []byte, args ...string) ([]byte, error) {
+		bin: func() string { return "/bin/rex" },
+		run: func(_ context.Context, _ string, stdin []byte, args ...string) ([]byte, error) {
 			gotArgs = args
 			gotStdin = stdin
 			return []byte(`{"session_id":"session:1","initial_windows":[{"window_id":"window:1","block_ids":["block:1"]}]}`), nil
@@ -53,7 +53,7 @@ func TestAPICallAndAutostartDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cr.SessionID != "session:1" || cr.WindowID != "window:1" || cr.BlockID != "block:1" {
+	if cr.SessionID() != "session:1" || cr.WindowID() != "window:1" || cr.BlockID() != "block:1" {
 		t.Fatalf("created = %+v", cr)
 	}
 	if len(gotArgs) == 0 || gotArgs[0] != "--autostart=false" {
@@ -83,8 +83,8 @@ func TestEventsStream(t *testing.T) {
 	}, "\n") + "\n"
 
 	c := &Client{
-		Bin: func() string { return "/bin/rex" },
-		Stream: func(_ context.Context, _ string, args ...string) (stream, error) {
+		bin: func() string { return "/bin/rex" },
+		stream: func(_ context.Context, _ string, args ...string) (stream, error) {
 			if len(args) == 0 || args[0] != "--autostart=false" {
 				t.Errorf("stream missing --autostart=false: %v", args)
 			}
@@ -103,10 +103,10 @@ func TestEventsStream(t *testing.T) {
 		t.Errorf("live called %d times, want 1", lived)
 	}
 	want := []Event{
-		{Type: "client_joined"},
-		{Type: "session_event", SessionID: "session:1", Kind: "block_event", BlockID: "block:1", Name: "bell"},
-		{Type: "session_event", SessionID: "session:1", Kind: "client_connected"},
-		{Type: "session_created"},
+		{typ: "client_joined"},
+		{typ: "session_event", sessionID: "session:1", kind: "block_event", blockID: "block:1", name: "bell"},
+		{typ: "session_event", sessionID: "session:1", kind: "client_connected"},
+		{typ: "session_created"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("events = %+v, want %+v", got, want)
@@ -130,8 +130,8 @@ func TestEventsScannerErrorAndNilLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &Client{
-		Bin: func() string { return exe },
-		Stream: func(ctx context.Context, bin string, _ ...string) (stream, error) {
+		bin: func() string { return exe },
+		stream: func(ctx context.Context, bin string, _ ...string) (stream, error) {
 			return startStream(ctx, bin, "-test.run=^TestRexStreamHelperProcess$", "--", "rexcli-stream-helper")
 		},
 	}
@@ -143,13 +143,13 @@ func TestEventsScannerErrorAndNilLive(t *testing.T) {
 	if !errors.Is(err, bufio.ErrTooLong) {
 		t.Errorf("Events error = %v, want %v", err, bufio.ErrTooLong)
 	}
-	if want := []Event{{Type: "session_created"}}; !slices.Equal(got, want) {
+	if want := []Event{{typ: "session_created"}}; !slices.Equal(got, want) {
 		t.Errorf("events = %+v, want %+v", got, want)
 	}
 
 	cleanExit := &Client{
-		Bin: func() string { return "/bin/rex" },
-		Stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
+		bin: func() string { return "/bin/rex" },
+		stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
 			return stream{
 				out:  bufio.NewScanner(strings.NewReader(strings.Repeat("x", (1<<16)+64) + "\n")),
 				wait: func() error { return nil },
@@ -161,8 +161,8 @@ func TestEventsScannerErrorAndNilLive(t *testing.T) {
 	}
 
 	nilLive := &Client{
-		Bin: func() string { return "/bin/rex" },
-		Stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
+		bin: func() string { return "/bin/rex" },
+		stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
 			return stream{
 				out:  bufio.NewScanner(strings.NewReader("{\"type\":\"session_created\"}\n")),
 				wait: func() error { return nil },

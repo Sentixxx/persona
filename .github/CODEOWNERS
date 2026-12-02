@@ -47,9 +47,8 @@
 /server/internal/lark/
 /server/internal/orcart/
 /server/internal/protectedapps/
-/server/internal/rexcli/
-/server/internal/terncli/
 /server/internal/modules/briefing/
+/server/internal/modules/engines-extra/
 /server/internal/modules/execution-pools/
 /server/internal/modules/github/
 /server/internal/modules/health/

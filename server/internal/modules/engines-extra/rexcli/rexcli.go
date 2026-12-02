@@ -4,6 +4,8 @@
 // and streaming server events.
 //
 // Every command passes --autostart=false so probing or snapshotting never starts a Rex server behind the user's back.
+//
+//persona:layer application
 package rexcli
 
 import (
@@ -46,18 +48,43 @@ const (
 
 // Client runs the rex binary. The zero value is not usable: New sets the binary lookup and the runner.
 type Client struct {
-	// Bin finds the binary each call ("" when Rex is not installed), so installing Rex later needs no restart.
-	Bin func() string
-	// Run runs the binary with optional stdin and args, returning stdout; a failure carries stderr text (tests swap it
-	// for a fake rex).
-	Run func(ctx context.Context, bin string, stdin []byte, args ...string) ([]byte, error)
-	// Stream starts the binary with args and returns its stdout as a line stream (`rex events`).
-	Stream func(ctx context.Context, bin string, args ...string) (stream, error)
-	Log    func(format string, args ...any)
+	bin    func() string
+	run    func(ctx context.Context, bin string, stdin []byte, args ...string) ([]byte, error)
+	stream func(ctx context.Context, bin string, args ...string) (stream, error)
+	log    func(format string, args ...any)
 }
 
 // New is a client of the rex binary FindBin finds.
-func New() *Client { return &Client{Bin: FindBin, Run: run, Stream: startStream} }
+func New() *Client { return &Client{bin: FindBin, run: run, stream: startStream} }
+
+// NewWith builds a client with custom binary lookup and command runner (used in tests).
+func NewWith(bin func() string, runner func(ctx context.Context, bin string, stdin []byte, args ...string) ([]byte, error)) *Client {
+	if bin == nil {
+		bin = FindBin
+	}
+	if runner == nil {
+		runner = run
+	}
+	return &Client{bin: bin, run: runner, stream: startStream}
+}
+
+// SetLog sets the diagnostic logger used by the client and its host.
+func (c *Client) SetLog(fn func(format string, args ...any)) { c.log = fn }
+
+// Logf writes a diagnostic log entry when a logger is configured.
+func (c *Client) Logf(format string, args ...any) {
+	if c.log != nil {
+		c.log(format, args...)
+	}
+}
+
+// Bin finds the rex binary path, or "" when Rex is not installed.
+func (c *Client) Bin() string {
+	if c == nil || c.bin == nil {
+		return ""
+	}
+	return c.bin()
+}
 
 // FindBin is rex on PATH, else ~/.local/bin/rex, else, on macOS, the managed RexServer binary inside Application
 // Support or the app bundle: a resident node (launchd, systemd) has only the system's PATH.
@@ -143,7 +170,7 @@ func (c *Client) call(ctx context.Context, stdin []byte, args ...string) ([]byte
 	full := make([]string, 0, len(args)+1)
 	full = append(full, "--autostart=false")
 	full = append(full, args...)
-	out, err := c.Run(ctx, bin, stdin, full...)
+	out, err := c.run(ctx, bin, stdin, full...)
 	return out, classify(err)
 }
 
@@ -175,7 +202,7 @@ func (c *Client) Version(ctx context.Context) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	out, err := c.Run(ctx, bin, nil, "version")
+	out, err := c.run(ctx, bin, nil, "version")
 	if err != nil {
 		return ""
 	}
@@ -203,6 +230,14 @@ func (c *Client) Status(ctx context.Context) error {
 
 // SessionRef is one entry of `rex ls --json`.
 type SessionRef struct {
+	sessionID string
+	label     string
+}
+
+func (r SessionRef) SessionID() string { return r.sessionID }
+func (r SessionRef) Label() string     { return r.label }
+
+type wireSessionRef struct {
 	SessionID string `json:"session_id"`
 	Label     string `json:"label"`
 }
@@ -214,40 +249,100 @@ func (c *Client) Sessions(ctx context.Context) ([]SessionRef, error) {
 		return nil, err
 	}
 	var res struct {
-		Sessions []SessionRef `json:"sessions"`
+		Sessions []wireSessionRef `json:"sessions"`
 	}
 	if err := json.Unmarshal(out, &res); err != nil {
 		return nil, fmt.Errorf("rex ls: %w", err)
 	}
-	return res.Sessions, nil
+	refs := make([]SessionRef, 0, len(res.Sessions))
+	for _, s := range res.Sessions {
+		refs = append(refs, SessionRef{sessionID: s.SessionID, label: s.Label})
+	}
+	return refs, nil
 }
 
 // SessionView is the result of `session.view`: one session's windows, layers and blocks.
 type SessionView struct {
-	Revision       int      `json:"revision"`
-	SessionID      string   `json:"session_id"`
-	Label          string   `json:"label"`
-	ActiveWindowID string   `json:"active_window_id"`
-	Windows        []Window `json:"windows"`
+	revision       int
+	sessionID      string
+	label          string
+	activeWindowID string
+	windows        []Window
 }
+
+func (v *SessionView) Revision() int          { return v.revision }
+func (v *SessionView) SessionID() string      { return v.sessionID }
+func (v *SessionView) Label() string          { return v.label }
+func (v *SessionView) SetLabel(label string)  { v.label = label }
+func (v *SessionView) ActiveWindowID() string { return v.activeWindowID }
+func (v *SessionView) Windows() []Window      { return v.windows }
 
 // Window is a tab within a Rex session.
 type Window struct {
-	WindowID       string  `json:"window_id"`
-	Label          string  `json:"label"`
-	FocusedBlockID string  `json:"focused_block_id"`
-	Layers         []Layer `json:"layers"`
+	windowID       string
+	label          string
+	focusedBlockID string
+	layers         []Layer
 }
+
+func (w Window) WindowID() string       { return w.windowID }
+func (w Window) Label() string          { return w.label }
+func (w Window) FocusedBlockID() string { return w.focusedBlockID }
+func (w Window) Layers() []Layer        { return w.layers }
 
 // Layer holds placed blocks in a window.
 type Layer struct {
-	LayerID string  `json:"layer_id"`
-	Kind    string  `json:"kind"`
-	Blocks  []Block `json:"blocks"`
+	layerID string
+	kind    string
+	blocks  []Block
 }
+
+func (l Layer) LayerID() string { return l.layerID }
+func (l Layer) Kind() string    { return l.kind }
+func (l Layer) Blocks() []Block { return l.blocks }
 
 // Block is one pane inside a window layer.
 type Block struct {
+	blockID     string
+	label       string
+	creatorName string
+	flavor      string
+	hostID      string
+	owner       string
+}
+
+func (b Block) BlockID() string     { return b.blockID }
+func (b Block) Label() string       { return b.label }
+func (b Block) CreatorName() string { return b.creatorName }
+func (b Block) Flavor() string      { return b.flavor }
+func (b Block) HostID() string      { return b.hostID }
+func (b Block) Owner() string       { return b.owner }
+
+// Terminal reports whether the block is a terminal block.
+func (b Block) Terminal() bool { return b.creatorName == TerminalCreator }
+
+type wireSessionView struct {
+	Revision       int          `json:"revision"`
+	SessionID      string       `json:"session_id"`
+	Label          string       `json:"label"`
+	ActiveWindowID string       `json:"active_window_id"`
+	Windows        []wireWindow `json:"windows"`
+}
+
+type wireWindow struct {
+	WindowID       string      `json:"window_id"`
+	Label          string      `json:"label"`
+	FocusedBlockID string      `json:"focused_block_id"`
+	Layers         []wireLayer `json:"layers"`
+}
+
+type wireLayer struct {
+	LayerID string      `json:"layer_id"`
+	Kind    string      `json:"kind"`
+	Blocks  []wireBlock `json:"blocks"`
+}
+
+type wireBlock struct {
 	BlockID     string `json:"block_id"`
 	Label       string `json:"label"`
 	CreatorName string `json:"creator_name"`
@@ -256,24 +351,77 @@ type Block struct {
 	Owner       string `json:"owner"`
 }
 
-// Terminal reports whether the block is a terminal block.
-func (b Block) Terminal() bool { return b.CreatorName == TerminalCreator }
-
 // SessionView reads one session's windows and blocks.
 func (c *Client) SessionView(ctx context.Context, sessionID string) (*SessionView, error) {
 	out, err := c.apiCall(ctx, sessionID, "session.view", nil)
 	if err != nil {
 		return nil, err
 	}
-	var v SessionView
-	if err := json.Unmarshal(out, &v); err != nil {
+	var raw wireSessionView
+	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("rex session.view: %w", err)
 	}
-	return &v, nil
+	windows := make([]Window, 0, len(raw.Windows))
+	for _, ww := range raw.Windows {
+		layers := make([]Layer, 0, len(ww.Layers))
+		for _, wl := range ww.Layers {
+			blocks := make([]Block, 0, len(wl.Blocks))
+			for _, wb := range wl.Blocks {
+				blocks = append(blocks, Block{
+					blockID: wb.BlockID, label: wb.Label, creatorName: wb.CreatorName,
+					flavor: wb.Flavor, hostID: wb.HostID, owner: wb.Owner,
+				})
+			}
+			layers = append(layers, Layer{layerID: wl.LayerID, kind: wl.Kind, blocks: blocks})
+		}
+		windows = append(windows, Window{
+			windowID: ww.WindowID, label: ww.Label, focusedBlockID: ww.FocusedBlockID, layers: layers,
+		})
+	}
+	return &SessionView{
+		revision:       raw.Revision,
+		sessionID:      raw.SessionID,
+		label:          raw.Label,
+		activeWindowID: raw.ActiveWindowID,
+		windows:        windows,
+	}, nil
 }
 
 // Proc is a process reported by `com.superlogical.terminal.process`.
 type Proc struct {
+	pid         int
+	userID      int
+	user        string
+	name        string
+	path        string
+	invokedPath string
+	argv0       string
+	cwd         string
+}
+
+func (p *Proc) Pid() int            { return p.pid }
+func (p *Proc) UserID() int         { return p.userID }
+func (p *Proc) User() string        { return p.user }
+func (p *Proc) Name() string        { return p.name }
+func (p *Proc) Path() string        { return p.path }
+func (p *Proc) InvokedPath() string { return p.invokedPath }
+func (p *Proc) Argv0() string       { return p.argv0 }
+func (p *Proc) Cwd() string         { return p.cwd }
+
+// Process is the result of `rex block call process`.
+type Process struct {
+	child      *Proc
+	foreground *Proc
+	ancestors  []Proc
+	home       string
+}
+
+func (p *Process) Child() *Proc      { return p.child }
+func (p *Process) Foreground() *Proc { return p.foreground }
+func (p *Process) Ancestors() []Proc { return p.ancestors }
+func (p *Process) Home() string      { return p.home }
+
+type wireProc struct {
 	Pid         int    `json:"pid"`
 	UserID      int    `json:"user_id"`
 	User        string `json:"user"`
@@ -284,12 +432,26 @@ type Proc struct {
 	Cwd         string `json:"cwd"`
 }
 
-// Process is the result of `rex block call process`.
-type Process struct {
-	Child      *Proc  `json:"child"`
-	Foreground *Proc  `json:"foreground"`
-	Ancestors  []Proc `json:"ancestors"`
-	Home       string `json:"home"`
+func (w wireProc) toProc() Proc {
+	return Proc{
+		pid: w.Pid, userID: w.UserID, user: w.User, name: w.Name,
+		path: w.Path, invokedPath: w.InvokedPath, argv0: w.Argv0, cwd: w.Cwd,
+	}
+}
+
+func (w *wireProc) toProcPtr() *Proc {
+	if w == nil {
+		return nil
+	}
+	p := w.toProc()
+	return &p
+}
+
+type wireProcess struct {
+	Child      *wireProc  `json:"child"`
+	Foreground *wireProc  `json:"foreground"`
+	Ancestors  []wireProc `json:"ancestors"`
+	Home       string     `json:"home"`
 }
 
 func blockScopeArgs(sessionID, blockID string) []string {
@@ -309,11 +471,20 @@ func (c *Client) Process(ctx context.Context, sessionID, blockID string) (*Proce
 	if err != nil {
 		return nil, err
 	}
-	var p Process
-	if err := json.Unmarshal(out, &p); err != nil {
+	var raw wireProcess
+	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("rex process: %w", err)
 	}
-	return &p, nil
+	ancs := make([]Proc, 0, len(raw.Ancestors))
+	for _, a := range raw.Ancestors {
+		ancs = append(ancs, a.toProc())
+	}
+	return &Process{
+		child:      raw.Child.toProcPtr(),
+		foreground: raw.Foreground.toProcPtr(),
+		ancestors:  ancs,
+		home:       raw.Home,
+	}, nil
 }
 
 // Title returns the terminal title reported by a terminal block ("" when unset).
@@ -387,10 +558,14 @@ func (c *Client) SendKeys(ctx context.Context, sessionID, blockID string, keys .
 
 // Created is what CreateSession or NewWindow opened.
 type Created struct {
-	SessionID string
-	WindowID  string
-	BlockID   string
+	sessionID string
+	windowID  string
+	blockID   string
 }
+
+func (cr *Created) SessionID() string { return cr.sessionID }
+func (cr *Created) WindowID() string  { return cr.windowID }
+func (cr *Created) BlockID() string   { return cr.blockID }
 
 func shellLayout(cwd string) map[string]any {
 	block := map[string]any{"flavor": ShellFlavor}
@@ -428,9 +603,9 @@ func (c *Client) CreateSession(ctx context.Context, label, cwd string) (*Created
 		return nil, fmt.Errorf("rex session.create: no block in %q", bytes.TrimSpace(out))
 	}
 	return &Created{
-		SessionID: res.SessionID,
-		WindowID:  res.InitialWindows[0].WindowID,
-		BlockID:   res.InitialWindows[0].BlockIDs[0],
+		sessionID: res.SessionID,
+		windowID:  res.InitialWindows[0].WindowID,
+		blockID:   res.InitialWindows[0].BlockIDs[0],
 	}, nil
 }
 
@@ -459,9 +634,9 @@ func (c *Client) NewWindow(ctx context.Context, sessionID, label, cwd string, fo
 		return nil, fmt.Errorf("rex session.new_window: no block in %q", bytes.TrimSpace(out))
 	}
 	return &Created{
-		SessionID: sessionID,
-		WindowID:  res.WindowID,
-		BlockID:   res.BlockIDs[0],
+		sessionID: sessionID,
+		windowID:  res.WindowID,
+		blockID:   res.BlockIDs[0],
 	}, nil
 }
 
@@ -553,24 +728,25 @@ func (c *Client) ListClients(ctx context.Context, sessionID string) (int, error)
 	return len(res.Clients), nil
 }
 
-// Event is one line of `rex events --all --json`, flattened from the server's envelope. A server event is
-// {"type", "payload"}; a session's own events come as "session_event" with the session and its event in the payload,
-// and a block's events as that session event's "block_event" with the block and the event's name:
-//
-//	{"type":"session_event","payload":{"session_id":"session:…","event":{"type":"block_event",
-//	  "payload":{"block_id":"block:…","creator_name":"com.superlogical.terminal","name":"bell","payload":{}}}}}
+// Event is one line of `rex events --all --json`, flattened from the server's envelope.
 type Event struct {
-	// Type is the server event: "session_event", "session_created", "session_destroyed", "client_joined"…
-	Type string
-	// SessionID is the session a "session_event" is about.
-	SessionID string
-	// Kind is a "session_event"'s own event: "block_event", "window_created", "client_connected"…
-	Kind string
-	// BlockID is the block a "block_event" comes from.
-	BlockID string
-	// Name is a "block_event"'s name: "bell", "title_changed", "process_changed"…
-	Name string
+	typ       string
+	sessionID string
+	kind      string
+	blockID   string
+	name      string
 }
+
+// NewEvent constructs an Event value (used in host unit tests).
+func NewEvent(typ, sessionID, kind, blockID, name string) Event {
+	return Event{typ: typ, sessionID: sessionID, kind: kind, blockID: blockID, name: name}
+}
+
+func (e Event) Type() string      { return e.typ }
+func (e Event) SessionID() string { return e.sessionID }
+func (e Event) Kind() string      { return e.kind }
+func (e Event) BlockID() string   { return e.blockID }
+func (e Event) Name() string      { return e.name }
 
 // parseEvent reads one line of `rex events --json`; ok is false for a line that is not an event. Parts of the
 // envelope that do not decode are left empty rather than dropping the event.
@@ -582,7 +758,7 @@ func parseEvent(line []byte) (Event, bool) {
 	if json.Unmarshal(line, &outer) != nil || outer.Type == "" {
 		return Event{}, false
 	}
-	ev := Event{Type: outer.Type}
+	ev := Event{typ: outer.Type}
 	if outer.Type != "session_event" {
 		return ev, true
 	}
@@ -593,7 +769,7 @@ func parseEvent(line []byte) (Event, bool) {
 	if json.Unmarshal(outer.Payload, &session) != nil {
 		return ev, true
 	}
-	ev.SessionID = session.SessionID
+	ev.sessionID = session.SessionID
 	var inner struct {
 		Type    string          `json:"type"`
 		Payload json.RawMessage `json:"payload"`
@@ -601,7 +777,7 @@ func parseEvent(line []byte) (Event, bool) {
 	if json.Unmarshal(session.Event, &inner) != nil {
 		return ev, true
 	}
-	ev.Kind = inner.Type
+	ev.kind = inner.Type
 	if inner.Type != "block_event" {
 		return ev, true
 	}
@@ -610,7 +786,7 @@ func parseEvent(line []byte) (Event, bool) {
 		Name    string `json:"name"`
 	}
 	if json.Unmarshal(inner.Payload, &block) == nil {
-		ev.BlockID, ev.Name = block.BlockID, block.Name
+		ev.blockID, ev.name = block.BlockID, block.Name
 	}
 	return ev, true
 }
@@ -654,7 +830,7 @@ func (c *Client) Events(ctx context.Context, live func(), fn func(Event)) error 
 	if bin == "" {
 		return ErrNotInstalled
 	}
-	s, err := c.Stream(ctx, bin, "--autostart=false", "events", "--all", "--json")
+	s, err := c.stream(ctx, bin, "--autostart=false", "events", "--all", "--json")
 	if err != nil {
 		return err
 	}

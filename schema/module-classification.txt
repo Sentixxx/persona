@@ -233,6 +233,7 @@ go server/internal/netshape core
 go server/internal/node core
 go server/internal/node/clipshare core
 go server/internal/node/diskmap core
+go server/internal/node/engineport core
 go server/internal/node/imessageport core
 go server/internal/node/iphoneport core
 go server/internal/node/larkgateport core
@@ -331,8 +332,6 @@ go server/internal/lark lark
 go server/internal/screen core
 go server/internal/protectedapps computer-use
 go server/internal/orcart/... engines-extra
-go server/internal/terncli engines-extra
-go server/internal/rexcli engines-extra
 
 # --- Web (web/src) ----------------------------------------------------------------------------------------------
 web web/src/admin core

@@ -165,7 +165,6 @@ internal/relayproto
 internal/remoteimage
 internal/repositorywire
 internal/resourcequeue
-internal/rexcli
 internal/rpc
 internal/runtimepkg
 internal/runtimepkg/gen
@@ -187,7 +186,6 @@ internal/sysmon
 internal/taskworkspace
 internal/teamdocs
 internal/terminalmaintenance
-internal/terncli
 internal/testhome
 internal/tmux
 internal/toolcli

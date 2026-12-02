@@ -1,4 +1,8 @@
-package node
+// Package rexhost adapts Rex, a multiplexing terminal, to the node's host.Host contract
+// (docs/integrations/engines.md "Rex").
+//
+//persona:layer application
+package rexhost
 
 import (
 	"context"
@@ -15,21 +19,23 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/modules/engines-extra/rexcli"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rexcli"
 )
 
-// rexHost is Rex, a multiplexing terminal (docs/integrations/engines.md "Rex"), driven through its `rex` command line
-// and control API. A pane is a terminal block (`com.superlogical.terminal`), its id the block's full ID
-// ("block:<uuid>" — what Rex puts in the block's processes as REX_BLOCK). Spaces are Rex sessions and slots their
-// windows (tabs).
+// PaneEnv is the environment variable Rex sets in every terminal block's processes: the block's full ID ("block:<uuid>").
+const PaneEnv = "REX_BLOCK"
+
+// Host is Rex driven through its `rex` command line and control API. A pane is a terminal block
+// (`com.superlogical.terminal`), its id the block's full ID ("block:<uuid>" — what Rex puts in the block's processes as
+// REX_BLOCK). Spaces are Rex sessions and slots their windows (tabs).
 //
 // Listing, colored reads, typing, keys, prompts, process → session, events, starting, splitting, renaming and closing.
 // No live terminal stream and no native worktrees (Persona falls back to git). Rex does not know which agent runs in a
 // block: the node finds it from the block's foreground process (`block call process`), and its state from Claude
 // Code's sessions file, transcript and hooks, as on Tern.
-type rexHost struct {
+type Host struct {
 	c *rexcli.Client
 
 	mu       sync.Mutex
@@ -40,19 +46,31 @@ type rexHost struct {
 }
 
 var (
-	_ host.Host            = (*rexHost)(nil)
-	_ host.Watcher         = (*rexHost)(nil)
-	_ host.Launcher        = (*rexHost)(nil)
-	_ host.Organizer       = (*rexHost)(nil)
-	_ host.SlotCloser      = (*rexHost)(nil)
-	_ host.Splitter        = (*rexHost)(nil)
-	_ host.ForegroundNamer = (*rexHost)(nil)
+	_ host.Host            = (*Host)(nil)
+	_ host.Watcher         = (*Host)(nil)
+	_ host.Launcher        = (*Host)(nil)
+	_ host.Organizer       = (*Host)(nil)
+	_ host.SlotCloser      = (*Host)(nil)
+	_ host.Splitter        = (*Host)(nil)
+	_ host.ForegroundNamer = (*Host)(nil)
 )
 
-func newRexHost(c *rexcli.Client) *rexHost { return &rexHost{c: c} }
+// New creates a Rex host backed by c.
+func New(c *rexcli.Client) *Host { return &Host{c: c} }
 
-// rexPaneEnv is the variable Rex sets in every terminal block's processes: the block's full ID ("block:<uuid>").
-const rexPaneEnv = nodeclient.RexPaneEnv
+// Probe reports Rex's availability and version for node.info: available when its binary is there and its server answers
+// (`server.status` with --autostart=false); the version is the binary's, also while Rex is not running.
+func Probe(ctx context.Context, c *rexcli.Client) proto.Engine {
+	e := proto.Engine{ID: proto.EngineRex, Name: proto.EngineNames[proto.EngineRex]}
+	if c == nil || c.Bin() == "" {
+		return e
+	}
+	e.Version = c.Version(ctx)
+	if err := c.Status(ctx); err == nil {
+		e.Available = true
+	}
+	return e
+}
 
 const (
 	// rexViewReuse: Agents right after a Snapshot, and session lookups, reuse the last look this long.
@@ -95,10 +113,10 @@ func rexProcArgv(pid int) []string {
 	}
 }
 
-func (h *rexHost) Kind() string    { return host.Rex }
-func (h *rexHost) PaneEnv() string { return rexPaneEnv }
+func (h *Host) Kind() string    { return host.Rex }
+func (h *Host) PaneEnv() string { return PaneEnv }
 
-func (h *rexHost) Version(ctx context.Context) string { return h.c.Version(ctx) }
+func (h *Host) Version(ctx context.Context) string { return h.c.Version(ctx) }
 
 // rexErr marks Rex not installed or not running as host.ErrNotRunning: it then has no blocks.
 func rexErr(err error) error {
@@ -135,7 +153,7 @@ type rexView struct {
 }
 
 // look lists all sessions, reads each session's view, and fetches every terminal block's process and title.
-func (h *rexHost) look(ctx context.Context, fresh bool) (*rexView, error) {
+func (h *Host) look(ctx context.Context, fresh bool) (*rexView, error) {
 	h.mu.Lock()
 	if h.failErr != nil && time.Since(h.failedAt) < time.Second {
 		err := h.failErr
@@ -159,10 +177,10 @@ func (h *rexHost) look(ctx context.Context, fresh bool) (*rexView, error) {
 	}
 	var views []*rexcli.SessionView
 	for _, ref := range refs {
-		if ref.SessionID == "" {
+		if ref.SessionID() == "" {
 			continue
 		}
-		sv, err := h.c.SessionView(ctx, ref.SessionID)
+		sv, err := h.c.SessionView(ctx, ref.SessionID())
 		if err != nil {
 			if errors.Is(err, rexcli.ErrNotFound) {
 				continue // session closed meanwhile
@@ -176,8 +194,8 @@ func (h *rexHost) look(ctx context.Context, fresh bool) (*rexView, error) {
 			}
 			continue
 		}
-		if sv.Label == "" {
-			sv.Label = ref.Label
+		if sv.Label() == "" {
+			sv.SetLabel(ref.Label())
 		}
 		views = append(views, sv)
 	}
@@ -189,7 +207,7 @@ func (h *rexHost) look(ctx context.Context, fresh bool) (*rexView, error) {
 	return v, nil
 }
 
-func (h *rexHost) build(ctx context.Context, views []*rexcli.SessionView) *rexView {
+func (h *Host) build(ctx context.Context, views []*rexcli.SessionView) *rexView {
 	v := &rexView{
 		layout:  &host.Layout{},
 		session: map[string]string{},
@@ -203,42 +221,42 @@ func (h *rexHost) build(ctx context.Context, views []*rexcli.SessionView) *rexVi
 	var blocks []place
 	seenBlock := map[string]bool{}
 	for _, sv := range views {
-		if sv == nil || sv.SessionID == "" {
+		if sv == nil || sv.SessionID() == "" {
 			continue
 		}
-		if _, dup := v.views[sv.SessionID]; dup {
+		if _, dup := v.views[sv.SessionID()]; dup {
 			continue
 		}
-		v.views[sv.SessionID] = sv
-		spaceLabel := sv.Label
+		v.views[sv.SessionID()] = sv
+		spaceLabel := sv.Label()
 		if spaceLabel == "" {
-			spaceLabel = sv.SessionID
+			spaceLabel = sv.SessionID()
 		}
 		v.layout.Spaces = append(v.layout.Spaces, host.Space{
-			ID:     sv.SessionID,
+			ID:     sv.SessionID(),
 			Label:  spaceLabel,
 			Number: len(v.layout.Spaces) + 1,
 		})
-		for j, w := range sv.Windows {
-			v.session[w.WindowID] = sv.SessionID
+		for j, w := range sv.Windows() {
+			v.session[w.WindowID()] = sv.SessionID()
 			num := j + 1
-			wLabel := w.Label
+			wLabel := w.Label()
 			if wLabel == "" {
 				wLabel = strconv.Itoa(num)
 			}
 			v.layout.Slots = append(v.layout.Slots, host.Slot{
-				ID:      w.WindowID,
-				SpaceID: sv.SessionID,
+				ID:      w.WindowID(),
+				SpaceID: sv.SessionID(),
 				Label:   wLabel,
 				Number:  num,
 			})
-			for _, layer := range w.Layers {
-				for _, b := range layer.Blocks {
-					if b.BlockID == "" || seenBlock[b.BlockID] {
+			for _, layer := range w.Layers() {
+				for _, b := range layer.Blocks() {
+					if b.BlockID() == "" || seenBlock[b.BlockID()] {
 						continue
 					}
-					seenBlock[b.BlockID] = true
-					v.session[b.BlockID] = sv.SessionID
+					seenBlock[b.BlockID()] = true
+					v.session[b.BlockID()] = sv.SessionID()
 					if b.Terminal() {
 						blocks = append(blocks, place{s: sv, w: w, b: b})
 					}
@@ -268,22 +286,22 @@ func (h *rexHost) build(ctx context.Context, views []*rexcli.SessionView) *rexVi
 			v.procs[bid] = pr
 			v.titles[bid] = title
 			mu.Unlock()
-		}(p.s.SessionID, p.b.BlockID)
+		}(p.s.SessionID(), p.b.BlockID())
 	}
 	wg.Wait()
 
 	for _, p := range blocks {
-		title := v.titles[p.b.BlockID]
+		title := v.titles[p.b.BlockID()]
 		if title == "" {
-			title = p.b.Label
+			title = p.b.Label()
 		}
-		a := rexAgent(p.s.SessionID, p.w.WindowID, p.b.BlockID, title, v.procs[p.b.BlockID])
+		a := rexAgent(p.s.SessionID(), p.w.WindowID(), p.b.BlockID(), title, v.procs[p.b.BlockID()])
 		v.layout.Panes = append(v.layout.Panes, a)
 		if a.Agent != "" {
 			v.layout.Agents = append(v.layout.Agents, a)
 		}
 	}
-	fillSpaceDirectories(v.layout.Spaces, v.layout.Panes)
+	nodekit.FillSpaceDirectories(v.layout.Spaces, v.layout.Panes)
 	return v
 }
 
@@ -292,16 +310,16 @@ func rexCwd(p *rexcli.Process) string {
 	if p == nil {
 		return ""
 	}
-	if p.Foreground != nil && p.Foreground.Cwd != "" {
-		return p.Foreground.Cwd
+	if p.Foreground() != nil && p.Foreground().Cwd() != "" {
+		return p.Foreground().Cwd()
 	}
-	for _, anc := range p.Ancestors {
-		if anc.Cwd != "" {
-			return anc.Cwd
+	for _, anc := range p.Ancestors() {
+		if anc.Cwd() != "" {
+			return anc.Cwd()
 		}
 	}
-	if p.Child != nil && p.Child.Cwd != "" {
-		return p.Child.Cwd
+	if p.Child() != nil && p.Child().Cwd() != "" {
+		return p.Child().Cwd()
 	}
 	return ""
 }
@@ -311,8 +329,8 @@ func rexShellOrHerdr(fg *rexcli.Proc) bool {
 	if fg == nil {
 		return true
 	}
-	return shellProgram(fg.Name) || shellProgram(fg.Argv0) ||
-		fg.Name == "herdr" || filepath.Base(fg.Argv0) == "herdr" || filepath.Base(fg.Path) == "herdr"
+	return nodekit.ShellProgram(fg.Name()) || nodekit.ShellProgram(fg.Argv0()) ||
+		fg.Name() == "herdr" || filepath.Base(fg.Argv0()) == "herdr" || filepath.Base(fg.Path()) == "herdr"
 }
 
 // rexAgentKind identifies the agent running in front of a Rex block (claude, codex, traex), "" when none.
@@ -320,22 +338,22 @@ func rexAgentKind(fg *rexcli.Proc) string {
 	if fg == nil || rexShellOrHerdr(fg) {
 		return ""
 	}
-	for _, cand := range []string{fg.Argv0, fg.Path, fg.Name} {
+	for _, cand := range []string{fg.Argv0(), fg.Path(), fg.Name()} {
 		if cand == "" {
 			continue
 		}
-		if k := agentOfCmd([]string{cand}); k != "" {
+		if k := nodekit.AgentOfCmd([]string{cand}); k != "" {
 			return k
 		}
 	}
-	for _, cand := range []string{fg.Argv0, fg.Path, fg.Name} {
+	for _, cand := range []string{fg.Argv0(), fg.Path(), fg.Name()} {
 		if cand == "" {
 			continue
 		}
-		switch progName(cand) {
+		switch nodekit.ProgName(cand) {
 		case "node", "bun":
-			if fg.Pid > 0 {
-				if k := agentOfCmd(readRexProcArgv(fg.Pid)); k != "" {
+			if fg.Pid() > 0 {
+				if k := nodekit.AgentOfCmd(readRexProcArgv(fg.Pid())); k != "" {
 					return k
 				}
 			}
@@ -353,21 +371,21 @@ func rexAgent(sessionID, windowID, blockID, rawTitle string, p *rexcli.Process) 
 		PaneID:      host.PaneRef{Kind: host.Rex, ID: blockID}.String(),
 		WorkspaceID: sessionID,
 		TabID:       windowID,
-		Title:       stripSpinner(rawTitle),
+		Title:       nodekit.StripSpinner(rawTitle),
 		RawTitle:    rawTitle,
 	}
-	if p == nil || p.Foreground == nil {
+	if p == nil || p.Foreground() == nil {
 		return a
 	}
-	a.ForegroundCwd = p.Foreground.Cwd
-	if k := rexAgentKind(p.Foreground); k != "" {
+	a.ForegroundCwd = p.Foreground().Cwd()
+	if k := rexAgentKind(p.Foreground()); k != "" {
 		a.Agent, a.AgentStatus = k, proto.StatusUnknown
 	}
 	return a
 }
 
 // sessionOf returns the session ID owning a window or block ID, refreshing the view once if unknown.
-func (h *rexHost) sessionOf(ctx context.Context, id string) (string, error) {
+func (h *Host) sessionOf(ctx context.Context, id string) (string, error) {
 	h.mu.Lock()
 	if h.view != nil {
 		if sid := h.view.session[id]; sid != "" {
@@ -386,7 +404,7 @@ func (h *rexHost) sessionOf(ctx context.Context, id string) (string, error) {
 	return "", host.Mark(fmt.Errorf("rex: no session for %s", id), rexcli.ErrNotFound)
 }
 
-func (h *rexHost) Snapshot(ctx context.Context) (*host.Layout, error) {
+func (h *Host) Snapshot(ctx context.Context) (*host.Layout, error) {
 	v, err := h.look(ctx, true)
 	if err != nil {
 		return nil, err
@@ -394,7 +412,7 @@ func (h *rexHost) Snapshot(ctx context.Context) (*host.Layout, error) {
 	return v.layout, nil
 }
 
-func (h *rexHost) Spaces(ctx context.Context) ([]host.Space, error) {
+func (h *Host) Spaces(ctx context.Context) ([]host.Space, error) {
 	v, err := h.look(ctx, true)
 	if err != nil {
 		return nil, err
@@ -402,7 +420,7 @@ func (h *rexHost) Spaces(ctx context.Context) ([]host.Space, error) {
 	return v.layout.Spaces, nil
 }
 
-func (h *rexHost) Agents(ctx context.Context) ([]host.Agent, error) {
+func (h *Host) Agents(ctx context.Context) ([]host.Agent, error) {
 	v, err := h.look(ctx, false)
 	if err != nil {
 		return nil, err
@@ -411,7 +429,7 @@ func (h *rexHost) Agents(ctx context.Context) ([]host.Agent, error) {
 }
 
 // Agent reads one block's current process and title afresh.
-func (h *rexHost) Agent(ctx context.Context, pane host.PaneRef) (*host.Agent, error) {
+func (h *Host) Agent(ctx context.Context, pane host.PaneRef) (*host.Agent, error) {
 	v, err := h.look(ctx, false)
 	if err != nil {
 		return nil, err
@@ -438,7 +456,7 @@ var rexSGR = lazyre.New(`\x1b\[[0-9;:]*m`)
 
 // Read captures a block's screen (with VT escapes when o.ANSI is set), drops trailing blank rows, slices to o.Lines,
 // and joins with \r\n when ANSI is requested.
-func (h *rexHost) Read(ctx context.Context, pane host.PaneRef, o host.ReadOpts) (string, error) {
+func (h *Host) Read(ctx context.Context, pane host.PaneRef, o host.ReadOpts) (string, error) {
 	sid, err := h.sessionOf(ctx, pane.ID)
 	if err != nil {
 		return "", rexErr(err)
@@ -465,7 +483,7 @@ func (h *rexHost) Read(ctx context.Context, pane host.PaneRef, o host.ReadOpts) 
 }
 
 // SendText types text directly into a block without pressing enter.
-func (h *rexHost) SendText(ctx context.Context, pane host.PaneRef, text string) error {
+func (h *Host) SendText(ctx context.Context, pane host.PaneRef, text string) error {
 	sid, err := h.sessionOf(ctx, pane.ID)
 	if err != nil {
 		return rexInputErr(err)
@@ -474,7 +492,7 @@ func (h *rexHost) SendText(ctx context.Context, pane host.PaneRef, text string) 
 }
 
 // SendKeys presses keys in a block using Persona's key names.
-func (h *rexHost) SendKeys(ctx context.Context, pane host.PaneRef, keys ...string) error {
+func (h *Host) SendKeys(ctx context.Context, pane host.PaneRef, keys ...string) error {
 	sid, err := h.sessionOf(ctx, pane.ID)
 	if err != nil {
 		return rexInputErr(err)
@@ -483,12 +501,12 @@ func (h *rexHost) SendKeys(ctx context.Context, pane host.PaneRef, keys ...strin
 }
 
 // front verifies an agent is running in front of pane before pasting or pressing enter.
-func (h *rexHost) front(ctx context.Context, sid string, pane host.PaneRef) error {
+func (h *Host) front(ctx context.Context, sid string, pane host.PaneRef) error {
 	p, err := h.c.Process(ctx, sid, pane.ID)
 	if err != nil {
 		return rexInputErr(err)
 	}
-	if rexAgentKind(p.Foreground) == "" {
+	if rexAgentKind(p.Foreground()) == "" {
 		return host.Mark(fmt.Errorf("rex: no agent runs in front of block %s", pane.ID), host.ErrNotDelivered)
 	}
 	return nil
@@ -496,7 +514,7 @@ func (h *rexHost) front(ctx context.Context, sid string, pane host.PaneRef) erro
 
 // Prompt pastes text into the block and submits with enter after a short pause, verifying an agent is in front before
 // each step.
-func (h *rexHost) Prompt(ctx context.Context, pane host.PaneRef, text string) error {
+func (h *Host) Prompt(ctx context.Context, pane host.PaneRef, text string) error {
 	sid, err := h.sessionOf(ctx, pane.ID)
 	if err != nil {
 		return rexInputErr(err)
@@ -504,7 +522,7 @@ func (h *rexHost) Prompt(ctx context.Context, pane host.PaneRef, text string) er
 	if err := h.front(ctx, sid, pane); err != nil {
 		return err
 	}
-	if err := h.c.Paste(ctx, sid, pane.ID, strings.ReplaceAll(text, "\x1b", inertEscape)); err != nil {
+	if err := h.c.Paste(ctx, sid, pane.ID, strings.ReplaceAll(text, "\x1b", nodekit.InertEscape)); err != nil {
 		return rexInputErr(err)
 	}
 	afterPaste := func(err error) error {
@@ -513,7 +531,7 @@ func (h *rexHost) Prompt(ctx context.Context, pane host.PaneRef, text string) er
 	select {
 	case <-ctx.Done():
 		return afterPaste(ctx.Err())
-	case <-time.After(orcaPasteGap(text)):
+	case <-time.After(nodekit.PasteGap(text, nodekit.DefaultSubmitGap)):
 	}
 	if err := h.front(ctx, sid, pane); err != nil {
 		return afterPaste(err)
@@ -525,7 +543,7 @@ func (h *rexHost) Prompt(ctx context.Context, pane host.PaneRef, text string) er
 }
 
 // PaneProcesses returns the foreground PID first (Claude's sessions/<pid>.json), followed by ancestors and child PIDs.
-func (h *rexHost) PaneProcesses(ctx context.Context, pane host.PaneRef) ([]int, error) {
+func (h *Host) PaneProcesses(ctx context.Context, pane host.PaneRef) ([]int, error) {
 	sid, err := h.sessionOf(ctx, pane.ID)
 	if err != nil {
 		return nil, rexErr(err)
@@ -546,20 +564,20 @@ func (h *rexHost) PaneProcesses(ctx context.Context, pane host.PaneRef) ([]int, 
 		}
 		pids = append(pids, pid)
 	}
-	if p.Foreground != nil {
-		add(p.Foreground.Pid)
+	if p.Foreground() != nil {
+		add(p.Foreground().Pid())
 	}
-	for _, anc := range p.Ancestors {
-		add(anc.Pid)
+	for _, anc := range p.Ancestors() {
+		add(anc.Pid())
 	}
-	if p.Child != nil {
-		add(p.Child.Pid)
+	if p.Child() != nil {
+		add(p.Child().Pid())
 	}
 	return pids, nil
 }
 
 // PaneForeground names the program in front of a block.
-func (h *rexHost) PaneForeground(ctx context.Context, pane host.PaneRef) ([]string, error) {
+func (h *Host) PaneForeground(ctx context.Context, pane host.PaneRef) ([]string, error) {
 	sid, err := h.sessionOf(ctx, pane.ID)
 	if err != nil {
 		return nil, rexErr(err)
@@ -568,7 +586,8 @@ func (h *rexHost) PaneForeground(ctx context.Context, pane host.PaneRef) ([]stri
 	if err != nil {
 		return nil, rexErr(err)
 	}
-	if p.Foreground == nil {
+	fg := p.Foreground()
+	if fg == nil {
 		return nil, nil
 	}
 	var out []string
@@ -583,14 +602,14 @@ func (h *rexHost) PaneForeground(ctx context.Context, pane host.PaneRef) ([]stri
 		}
 		out = append(out, s)
 	}
-	add(p.Foreground.Name)
-	add(p.Foreground.Argv0)
+	add(fg.Name())
+	add(fg.Argv0())
 	return out, nil
 }
 
 // Watch streams server events from `rex events --all --json` (block events come only with --all) and reports those
 // that can change what the node lists (rexEventChange).
-func (h *rexHost) Watch(ctx context.Context, _ []host.PaneRef, changed func(urgent bool)) error {
+func (h *Host) Watch(ctx context.Context, _ []host.PaneRef, changed func(urgent bool)) error {
 	return rexErr(h.c.Events(ctx, func() { changed(false) }, func(ev rexcli.Event) {
 		if refresh, urgent := rexEventChange(ev); refresh {
 			changed(urgent)
@@ -612,23 +631,23 @@ var rexBlockEvents = map[string]bool{
 // would set off the next one.
 func rexEventChange(ev rexcli.Event) (refresh, urgent bool) {
 	switch {
-	case strings.HasPrefix(ev.Type, "client_"), ev.Type == "tailscale_status_changed":
+	case strings.HasPrefix(ev.Type(), "client_"), ev.Type() == "tailscale_status_changed":
 		return false, false
-	case ev.Type != "session_event":
+	case ev.Type() != "session_event":
 		return true, false // sessions created, destroyed, moved
-	case strings.HasPrefix(ev.Kind, "client_"), ev.Kind == "block_owner_changed":
+	case strings.HasPrefix(ev.Kind(), "client_"), ev.Kind() == "block_owner_changed":
 		return false, false
-	case ev.Kind == "block_event":
-		if !rexBlockEvents[ev.Name] {
+	case ev.Kind() == "block_event":
+		if !rexBlockEvents[ev.Name()] {
 			return false, false
 		}
-		return true, ev.Name == "bell" || ev.Name == "desktop_notification"
+		return true, ev.Name() == "bell" || ev.Name() == "desktop_notification"
 	}
 	return true, false // windows, blocks, layouts and labels
 }
 
 // CreateSpace opens a Rex session named label (the directory's basename when empty) with one shell window in cwd.
-func (h *rexHost) CreateSpace(ctx context.Context, cwd, label string) (*host.Created, error) {
+func (h *Host) CreateSpace(ctx context.Context, cwd, label string) (*host.Created, error) {
 	if label == "" && cwd != "" {
 		label = filepath.Base(cwd)
 	}
@@ -636,31 +655,31 @@ func (h *rexHost) CreateSpace(ctx context.Context, cwd, label string) (*host.Cre
 	if err != nil {
 		return nil, rexErr(err)
 	}
-	h.remember(cr.SessionID, cr.WindowID, cr.BlockID)
+	h.remember(cr.SessionID(), cr.WindowID(), cr.BlockID())
 	return &host.Created{
-		SpaceID: cr.SessionID,
-		SlotID:  cr.WindowID,
-		Pane:    host.PaneRef{Kind: host.Rex, ID: cr.BlockID},
+		SpaceID: cr.SessionID(),
+		SlotID:  cr.WindowID(),
+		Pane:    host.PaneRef{Kind: host.Rex, ID: cr.BlockID()},
 	}, nil
 }
 
 // CreateSlot opens a new window in space (session) running a shell in cwd, without stealing focus.
-func (h *rexHost) CreateSlot(ctx context.Context, space, cwd, label string) (*host.Created, error) {
+func (h *Host) CreateSlot(ctx context.Context, space, cwd, label string) (*host.Created, error) {
 	cr, err := h.c.NewWindow(ctx, space, label, cwd, false)
 	if err != nil {
 		return nil, rexErr(err)
 	}
-	h.remember(space, cr.WindowID, cr.BlockID)
+	h.remember(space, cr.WindowID(), cr.BlockID())
 	return &host.Created{
 		SpaceID: space,
-		SlotID:  cr.WindowID,
-		Pane:    host.PaneRef{Kind: host.Rex, ID: cr.BlockID},
+		SlotID:  cr.WindowID(),
+		Pane:    host.PaneRef{Kind: host.Rex, ID: cr.BlockID()},
 	}, nil
 }
 
 // remember records a newly created window/block in the cached session map so immediate follow-up calls (Run, Read)
 // do not need an extra Snapshot round-trip.
-func (h *rexHost) remember(sessionID, windowID, blockID string) {
+func (h *Host) remember(sessionID, windowID, blockID string) {
 	if sessionID == "" {
 		return
 	}
@@ -678,7 +697,7 @@ func (h *rexHost) remember(sessionID, windowID, blockID string) {
 }
 
 // Run types command into a block and presses enter.
-func (h *rexHost) Run(ctx context.Context, pane host.PaneRef, command string) error {
+func (h *Host) Run(ctx context.Context, pane host.PaneRef, command string) error {
 	sid, err := h.sessionOf(ctx, pane.ID)
 	if err != nil {
 		return rexInputErr(err)
@@ -690,15 +709,15 @@ func (h *rexHost) Run(ctx context.Context, pane host.PaneRef, command string) er
 }
 
 // NameAgent: Rex shows the title the agent sets itself; the window keeps the label it was opened with.
-func (h *rexHost) NameAgent(context.Context, host.PaneRef, string) error { return nil }
+func (h *Host) NameAgent(context.Context, host.PaneRef, string) error { return nil }
 
 // RenameSpace renames a Rex session.
-func (h *rexHost) RenameSpace(ctx context.Context, space, name string) error {
+func (h *Host) RenameSpace(ctx context.Context, space, name string) error {
 	return rexErr(h.c.SetSessionLabel(ctx, space, name))
 }
 
 // RenameSlot renames a Rex window (tab).
-func (h *rexHost) RenameSlot(ctx context.Context, slot, name string) error {
+func (h *Host) RenameSlot(ctx context.Context, slot, name string) error {
 	sid, err := h.sessionOf(ctx, slot)
 	if err != nil {
 		return rexErr(err)
@@ -708,7 +727,7 @@ func (h *rexHost) RenameSlot(ctx context.Context, slot, name string) error {
 
 // Close closes a block. If the session is left empty and has no clients attached, it is destroyed so Persona does not
 // leave orphaned empty sessions behind. A block already gone counts as closed.
-func (h *rexHost) Close(ctx context.Context, pane host.PaneRef, space, _ string) error {
+func (h *Host) Close(ctx context.Context, pane host.PaneRef, space, _ string) error {
 	sid := space
 	if sid == "" {
 		var err error
@@ -733,14 +752,14 @@ func (h *rexHost) Close(ctx context.Context, pane host.PaneRef, space, _ string)
 	clients, err := h.c.ListClients(ctx, sid)
 	if err == nil && clients == 0 {
 		if err := h.c.DestroySession(ctx, sid); err != nil && !errors.Is(err, rexcli.ErrNotFound) {
-			h.logf("rex: destroying empty session %s: %v", sid, err)
+			h.c.Logf("rex: destroying empty session %s: %v", sid, err)
 		}
 	}
 	return nil
 }
 
 // CloseSlot closes a whole window (tab) and every block in it.
-func (h *rexHost) CloseSlot(ctx context.Context, slot string) error {
+func (h *Host) CloseSlot(ctx context.Context, slot string) error {
 	sid, err := h.sessionOf(ctx, slot)
 	if err != nil {
 		if errors.Is(err, rexcli.ErrNotFound) {
@@ -755,7 +774,7 @@ func (h *rexHost) CloseSlot(ctx context.Context, slot string) error {
 }
 
 // Split splits pane side by side ("right") or stacked ("down"), keeping focus unchanged.
-func (h *rexHost) Split(ctx context.Context, pane host.PaneRef, direction, cwd string) (host.PaneRef, error) {
+func (h *Host) Split(ctx context.Context, pane host.PaneRef, direction, cwd string) (host.PaneRef, error) {
 	sid, err := h.sessionOf(ctx, pane.ID)
 	if err != nil {
 		return host.PaneRef{}, rexErr(err)
@@ -776,18 +795,12 @@ func rexSessionEmpty(sv *rexcli.SessionView) bool {
 	if sv == nil {
 		return true
 	}
-	for _, w := range sv.Windows {
-		for _, l := range w.Layers {
-			if len(l.Blocks) > 0 {
+	for _, w := range sv.Windows() {
+		for _, l := range w.Layers() {
+			if len(l.Blocks()) > 0 {
 				return false
 			}
 		}
 	}
 	return true
-}
-
-func (h *rexHost) logf(format string, args ...any) {
-	if h.c.Log != nil {
-		h.c.Log(format, args...)
-	}
 }

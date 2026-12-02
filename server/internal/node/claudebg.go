@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -887,6 +888,11 @@ func (n *Node) enginePaneRefs(env map[string]string) []string {
 	add(host.Rex, env[rexPaneEnv])
 	return out
 }
+
+const (
+	ternPaneEnv = nodeclient.TernPaneEnv
+	rexPaneEnv  = nodeclient.RexPaneEnv
+)
 
 // enginePaneEnvs are the variables Persona's engines set in their panes' processes.
 // herdrSessionEnv and herdrSocketEnv come along to tell which herdr server's pane HERDR_PANE_ID is.

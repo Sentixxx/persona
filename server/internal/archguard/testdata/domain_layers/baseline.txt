@@ -233,7 +233,6 @@ internal/quota app-exported-record 7
 internal/relay app-exported-record 1
 internal/remoteimage app-exported-record 4
 internal/resourcequeue app-exported-record 11
-internal/rexcli app-exported-record 10
 internal/runtimepkg app-exported-record 2
 internal/screen app-exported-record 8
 internal/scriptcli app-exported-record 1
@@ -267,8 +266,6 @@ internal/subscriptionsui app-exported-record 14
 internal/taskworkspace app-exported-record 6
 internal/teamdocs app-exported-record 2
 internal/terminalmaintenance app-exported-record 7
-internal/terncli app-exported-record 11
-internal/terncli app-named-primitive 1
 internal/textfmt app-exported-record 1
 internal/tmux app-exported-record 2
 internal/tokenuse core-accessor 11

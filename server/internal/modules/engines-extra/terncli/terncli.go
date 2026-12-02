@@ -6,6 +6,8 @@
 // window's key is ""), so a node that happens to run inside a Tern pane does not end up scoped to that pane's window.
 // The flag goes right after the command's first word: before it, tern takes "" for a file to open; after the
 // positional arguments, `tern run` and `tern send` would take it for more of the command or text.
+//
+//persona:layer application
 package terncli
 
 import (
@@ -42,18 +44,43 @@ var streamLiveAfter = 300 * time.Millisecond
 
 // Client runs the tern binary. The zero value is not usable: New sets the binary lookup and the runner.
 type Client struct {
-	// Bin finds the binary each call ("" when Tern is not installed), so installing Tern later needs no restart.
-	Bin func() string
-	// Run runs the binary with args and returns its standard output; a failure carries the standard error text
-	// (tests swap it for a fake tern).
-	Run func(ctx context.Context, bin string, args ...string) ([]byte, error)
-	// Stream starts the binary with args and returns its standard output as a stream (tern events).
-	Stream func(ctx context.Context, bin string, args ...string) (stream, error)
-	Log    func(format string, args ...any)
+	bin    func() string
+	run    func(ctx context.Context, bin string, args ...string) ([]byte, error)
+	stream func(ctx context.Context, bin string, args ...string) (stream, error)
+	log    func(format string, args ...any)
 }
 
 // New is a client of the tern binary FindBin finds.
-func New() *Client { return &Client{Bin: FindBin, Run: run, Stream: startStream} }
+func New() *Client { return &Client{bin: FindBin, run: run, stream: startStream} }
+
+// NewWith builds a client with custom binary lookup and command runner (used in tests).
+func NewWith(bin func() string, runner func(ctx context.Context, bin string, args ...string) ([]byte, error)) *Client {
+	if bin == nil {
+		bin = FindBin
+	}
+	if runner == nil {
+		runner = run
+	}
+	return &Client{bin: bin, run: runner, stream: startStream}
+}
+
+// SetLog sets the diagnostic logger used by the client and its host.
+func (c *Client) SetLog(fn func(format string, args ...any)) { c.log = fn }
+
+// Logf writes a diagnostic log entry when a logger is configured.
+func (c *Client) Logf(format string, args ...any) {
+	if c.log != nil {
+		c.log(format, args...)
+	}
+}
+
+// Bin finds the tern binary path, or "" when Tern is not installed.
+func (c *Client) Bin() string {
+	if c == nil || c.bin == nil {
+		return ""
+	}
+	return c.bin()
+}
 
 // FindBin is tern on PATH, else ~/.local/bin/tern (where a user links it), else, on a Mac, the binary inside the app
 // bundle: a resident node (launchd, systemd) has only the system's PATH.
@@ -118,7 +145,7 @@ func (c *Client) call(ctx context.Context, window string, args ...string) ([]byt
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	out, err := c.Run(ctx, bin, windowArgs(window, args...)...)
+	out, err := c.run(ctx, bin, windowArgs(window, args...)...)
 	return out, classify(err)
 }
 
@@ -138,7 +165,7 @@ func (c *Client) Version(ctx context.Context) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	out, err := c.Run(ctx, bin, "--version")
+	out, err := c.run(ctx, bin, "--version")
 	if err != nil {
 		return ""
 	}
@@ -157,15 +184,15 @@ func parseVersion(s string) string {
 	return ""
 }
 
-// ID is one of Tern's numeric ids (sessions, tabs, blocks; a block's id is also its pane's), kept as the decimal
-// string the commands take and the node stores.
-type ID string
+// jsonID decodes Tern's numeric or string IDs without floating-point rounding.
+type jsonID struct {
+	v string
+}
 
-// UnmarshalJSON takes a number (or a string) as its decimal digits, without a float's rounding.
-func (i *ID) UnmarshalJSON(b []byte) error {
+func (i *jsonID) UnmarshalJSON(b []byte) error {
 	raw := bytes.TrimSpace(b)
 	if bytes.Equal(raw, []byte("null")) {
-		*i = ""
+		i.v = ""
 		return nil
 	}
 	var s string
@@ -174,7 +201,7 @@ func (i *ID) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("tern id %s: %w", b, err)
 		}
 		if s == "" {
-			*i = ""
+			i.v = ""
 			return nil
 		}
 	} else {
@@ -183,73 +210,118 @@ func (i *ID) UnmarshalJSON(b []byte) error {
 	if _, err := strconv.ParseInt(s, 10, 64); err != nil {
 		return fmt.Errorf("tern id %s: %w", b, err)
 	}
-	*i = ID(s)
+	i.v = s
 	return nil
 }
 
 // Inspect is `tern inspect --json` of one window: its sessions with their tabs and blocks, every live pane and every
 // client (a window, a command line).
 type Inspect struct {
-	Sessions []Session   `json:"sessions"`
-	Panes    []Pane      `json:"panes"`
-	Clients  []ClientRef `json:"clients"`
+	sessions []Session
+	panes    []Pane
+	clients  []ClientRef
 }
+
+// Sessions returns the inspected window's sessions.
+func (in *Inspect) Sessions() []Session { return in.sessions }
+
+// Panes returns the inspected window's live panes.
+func (in *Inspect) Panes() []Pane { return in.panes }
+
+// Clients returns the daemon's connected clients.
+func (in *Inspect) Clients() []ClientRef { return in.clients }
 
 // Session is a Tern session: tabs of blocks.
 type Session struct {
-	ID    ID     `json:"id"`
-	Name  string `json:"name"`
-	Shown bool   `json:"shown"`
-	Tabs  []Tab  `json:"tabs"`
+	id    string
+	name  string
+	shown bool
+	tabs  []Tab
 }
 
-// Tab is a session's tab; Name is null in Tern until someone names it.
+func (s Session) ID() string   { return s.id }
+func (s Session) Name() string { return s.name }
+func (s Session) Shown() bool  { return s.shown }
+func (s Session) Tabs() []Tab  { return s.tabs }
+
+// Tab is a session's tab; name is nil in Tern until someone names it.
 type Tab struct {
-	ID     ID      `json:"id"`
-	Name   *string `json:"name"`
-	Number int     `json:"number"`
-	Shown  bool    `json:"shown"`
-	Blocks []Block `json:"blocks"`
+	id     string
+	name   *string
+	number int
+	shown  bool
+	blocks []Block
 }
 
-// Block is a tab's block: a terminal (Live while its program runs) or another kind (a browser, a file viewer), which
+// NewTabRef builds a minimal Tab carrying its id (used when refreshing one block).
+func NewTabRef(id string) Tab { return Tab{id: id} }
+
+func (t Tab) ID() string      { return t.id }
+func (t Tab) Name() *string   { return t.name }
+func (t Tab) Number() int     { return t.number }
+func (t Tab) Shown() bool     { return t.shown }
+func (t Tab) Blocks() []Block { return t.blocks }
+
+// Block is a tab's block: a terminal (live while its program runs) or another kind (a browser, a file viewer), which
 // has no program.
 type Block struct {
-	ID      ID       `json:"id"`
-	Program string   `json:"program"`
-	Args    []string `json:"args"`
-	Cwd     string   `json:"cwd"`
-	Title   string   `json:"title"`
-	Focused bool     `json:"focused"`
-	Live    bool     `json:"live"`
-	Browser *string  `json:"browser"`
+	id      string
+	program string
+	args    []string
+	cwd     string
+	title   string
+	focused bool
+	live    bool
+	browser *string
 }
+
+// NewBlockRef builds a minimal Block carrying id, cwd and title (used when refreshing one block).
+func NewBlockRef(id, cwd, title string) Block { return Block{id: id, cwd: cwd, title: title} }
+
+func (b Block) ID() string       { return b.id }
+func (b Block) Program() string  { return b.program }
+func (b Block) Args() []string   { return b.args }
+func (b Block) Cwd() string      { return b.cwd }
+func (b Block) Title() string    { return b.title }
+func (b Block) Focused() bool    { return b.focused }
+func (b Block) Live() bool       { return b.live }
+func (b Block) Browser() *string { return b.browser }
 
 // Terminal reports whether the block is a terminal whose program still runs.
-func (b Block) Terminal() bool { return b.Live && b.Browser == nil && b.Program != "" }
+func (b Block) Terminal() bool { return b.live && b.browser == nil && b.program != "" }
 
-// Pane is a live terminal pane: Working is Tern's own "output is coming" signal (it misses an agent thinking quietly).
+// Pane is a live terminal pane: working is Tern's own "output is coming" signal (it misses an agent thinking quietly).
 type Pane struct {
-	Pane    ID     `json:"pane"`
-	Program string `json:"program"`
-	Cwd     string `json:"cwd"`
-	Title   string `json:"title"`
-	Working bool   `json:"working"`
-	QuietMS int64  `json:"quiet_ms"`
+	pane    string
+	program string
+	cwd     string
+	title   string
+	working bool
+	quietMS int64
 }
+
+func (p Pane) Pane() string    { return p.pane }
+func (p Pane) Program() string { return p.program }
+func (p Pane) Cwd() string     { return p.cwd }
+func (p Pane) Title() string   { return p.title }
+func (p Pane) Working() bool   { return p.working }
+func (p Pane) QuietMS() int64  { return p.quietMS }
 
 // ClientRef is one client of the daemon: a window ("window") or a command line ("cli"), with the window it serves.
 type ClientRef struct {
-	Kind   string `json:"kind"`
-	Window string `json:"window"`
+	kind   string
+	window string
 }
+
+func (c ClientRef) Kind() string   { return c.kind }
+func (c ClientRef) Window() string { return c.window }
 
 // Windows are the keys of the windows open now, the first window's ("") first; just "" when none reports.
 func (in *Inspect) Windows() []string {
 	out := []string{""}
-	for _, c := range in.Clients {
-		if c.Kind == "window" && c.Window != "" && !contains(out, c.Window) {
-			out = append(out, c.Window)
+	for _, c := range in.clients {
+		if c.kind == "window" && c.window != "" && !contains(out, c.window) {
+			out = append(out, c.window)
 		}
 	}
 	return out
@@ -264,52 +336,161 @@ func contains(s []string, v string) bool {
 	return false
 }
 
+type wireInspect struct {
+	Sessions []wireSession   `json:"sessions"`
+	Panes    []wirePane      `json:"panes"`
+	Clients  []wireClientRef `json:"clients"`
+}
+
+type wireSession struct {
+	ID    jsonID    `json:"id"`
+	Name  string    `json:"name"`
+	Shown bool      `json:"shown"`
+	Tabs  []wireTab `json:"tabs"`
+}
+
+type wireTab struct {
+	ID     jsonID      `json:"id"`
+	Name   *string     `json:"name"`
+	Number int         `json:"number"`
+	Shown  bool        `json:"shown"`
+	Blocks []wireBlock `json:"blocks"`
+}
+
+type wireBlock struct {
+	ID      jsonID   `json:"id"`
+	Program string   `json:"program"`
+	Args    []string `json:"args"`
+	Cwd     string   `json:"cwd"`
+	Title   string   `json:"title"`
+	Focused bool     `json:"focused"`
+	Live    bool     `json:"live"`
+	Browser *string  `json:"browser"`
+}
+
+type wirePane struct {
+	Pane    jsonID `json:"pane"`
+	Program string `json:"program"`
+	Cwd     string `json:"cwd"`
+	Title   string `json:"title"`
+	Working bool   `json:"working"`
+	QuietMS int64  `json:"quiet_ms"`
+}
+
+type wireClientRef struct {
+	Kind   string `json:"kind"`
+	Window string `json:"window"`
+}
+
 // Inspect is one window's layout.
 func (c *Client) Inspect(ctx context.Context, window string) (*Inspect, error) {
 	out, err := c.call(ctx, window, "inspect", "--json")
 	if err != nil {
 		return nil, err
 	}
-	var in Inspect
-	if err := json.Unmarshal(out, &in); err != nil {
+	var raw wireInspect
+	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("tern inspect: %w", err)
 	}
-	return &in, nil
+	in := &Inspect{
+		sessions: make([]Session, 0, len(raw.Sessions)),
+		panes:    make([]Pane, 0, len(raw.Panes)),
+		clients:  make([]ClientRef, 0, len(raw.Clients)),
+	}
+	for _, ws := range raw.Sessions {
+		tabs := make([]Tab, 0, len(ws.Tabs))
+		for _, wt := range ws.Tabs {
+			blocks := make([]Block, 0, len(wt.Blocks))
+			for _, wb := range wt.Blocks {
+				blocks = append(blocks, Block{
+					id: wb.ID.v, program: wb.Program, args: wb.Args, cwd: wb.Cwd,
+					title: wb.Title, focused: wb.Focused, live: wb.Live, browser: wb.Browser,
+				})
+			}
+			tabs = append(tabs, Tab{id: wt.ID.v, name: wt.Name, number: wt.Number, shown: wt.Shown, blocks: blocks})
+		}
+		in.sessions = append(in.sessions, Session{id: ws.ID.v, name: ws.Name, shown: ws.Shown, tabs: tabs})
+	}
+	for _, wp := range raw.Panes {
+		in.panes = append(in.panes, Pane{
+			pane: wp.Pane.v, program: wp.Program, cwd: wp.Cwd, title: wp.Title, working: wp.Working, quietMS: wp.QuietMS,
+		})
+	}
+	for _, wc := range raw.Clients {
+		in.clients = append(in.clients, ClientRef{kind: wc.Kind, window: wc.Window})
+	}
+	return in, nil
 }
 
 // Proc is a process of a block.
 type Proc struct {
+	pid  int
+	name string
+	argv []string
+	cwd  string
+}
+
+func (p *Proc) Pid() int       { return p.pid }
+func (p *Proc) Name() string   { return p.name }
+func (p *Proc) Argv() []string { return p.argv }
+func (p *Proc) Cwd() string    { return p.cwd }
+
+// Process is `tern process`: the block's own program (child, usually a shell) and the program in its foreground.
+type Process struct {
+	pane       string
+	child      *Proc
+	group      int
+	foreground *Proc
+}
+
+func (p *Process) Pane() string      { return p.pane }
+func (p *Process) Child() *Proc      { return p.child }
+func (p *Process) Group() int        { return p.group }
+func (p *Process) Foreground() *Proc { return p.foreground }
+
+type wireProc struct {
 	Pid  int      `json:"pid"`
 	Name string   `json:"name"`
 	Argv []string `json:"argv"`
 	Cwd  string   `json:"cwd"`
 }
 
-// Process is `tern process`: the block's own program (Child, usually a shell) and the program in its foreground.
-type Process struct {
-	Pane       ID    `json:"pane"`
-	Child      *Proc `json:"child"`
-	Group      int   `json:"group"`
-	Foreground *Proc `json:"foreground"`
+func (w *wireProc) toProc() *Proc {
+	if w == nil {
+		return nil
+	}
+	return &Proc{pid: w.Pid, name: w.Name, argv: w.Argv, cwd: w.Cwd}
+}
+
+type wireProcess struct {
+	Pane       jsonID    `json:"pane"`
+	Child      *wireProc `json:"child"`
+	Group      int       `json:"group"`
+	Foreground *wireProc `json:"foreground"`
 }
 
 // Process is a block's processes.
-func (c *Client) Process(ctx context.Context, window string, block ID) (*Process, error) {
-	out, err := c.call(ctx, window, "process", string(block), "--json")
+func (c *Client) Process(ctx context.Context, window, block string) (*Process, error) {
+	out, err := c.call(ctx, window, "process", block, "--json")
 	if err != nil {
 		return nil, err
 	}
-	var p Process
-	if err := json.Unmarshal(out, &p); err != nil {
+	var raw wireProcess
+	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("tern process: %w", err)
 	}
-	return &p, nil
+	return &Process{
+		pane:       raw.Pane.v,
+		child:      raw.Child.toProc(),
+		group:      raw.Group,
+		foreground: raw.Foreground.toProc(),
+	}, nil
 }
 
 // Capture is a block's screen as text, with its colors as ANSI escapes when ansi is set, from its scrollback on when
 // scrollback is set.
-func (c *Client) Capture(ctx context.Context, window string, block ID, ansi, scrollback bool) (string, error) {
-	args := []string{"capture", string(block)}
+func (c *Client) Capture(ctx context.Context, window, block string, ansi, scrollback bool) (string, error) {
+	args := []string{"capture", block}
 	if ansi {
 		args = append(args, "--ansi")
 	}
@@ -322,37 +503,47 @@ func (c *Client) Capture(ctx context.Context, window string, block ID, ansi, scr
 
 // Keys presses keys in a block; Tern takes Persona's spelling ("enter", "esc", "shift+tab", "ctrl+u", "up",
 // "backspace"…) as is.
-func (c *Client) Keys(ctx context.Context, window string, block ID, keys ...string) error {
+func (c *Client) Keys(ctx context.Context, window, block string, keys ...string) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	_, err := c.call(ctx, window, append([]string{"send", string(block), "keys"}, keys...)...)
+	_, err := c.call(ctx, window, append([]string{"send", block, "keys"}, keys...)...)
 	return err
 }
 
 // Text types text into a block as keystrokes, without enter.
-func (c *Client) Text(ctx context.Context, window string, block ID, text string) error {
-	_, err := c.call(ctx, window, "send", string(block), "text", text)
+func (c *Client) Text(ctx context.Context, window, block, text string) error {
+	_, err := c.call(ctx, window, "send", block, "text", text)
 	return err
 }
 
 // Paste pastes text into a block (a bracketed paste when its program asked for one), without enter.
-func (c *Client) Paste(ctx context.Context, window string, block ID, text string) error {
-	_, err := c.call(ctx, window, "send", string(block), "paste", text)
+func (c *Client) Paste(ctx context.Context, window, block, text string) error {
+	_, err := c.call(ctx, window, "send", block, "paste", text)
 	return err
 }
 
 // RunCommand types command into a block and presses enter.
-func (c *Client) RunCommand(ctx context.Context, window string, block ID, command string) error {
-	_, err := c.call(ctx, window, "run", string(block), command)
+func (c *Client) RunCommand(ctx context.Context, window, block, command string) error {
+	_, err := c.call(ctx, window, "run", block, command)
 	return err
 }
 
 // Created is what `tern new … --json` opened.
 type Created struct {
-	Session ID `json:"session"`
-	Tab     ID `json:"tab"`
-	Block   ID `json:"block"`
+	session string
+	tab     string
+	block   string
+}
+
+func (cr *Created) Session() string { return cr.session }
+func (cr *Created) Tab() string     { return cr.tab }
+func (cr *Created) Block() string   { return cr.block }
+
+type wireCreated struct {
+	Session jsonID `json:"session"`
+	Tab     jsonID `json:"tab"`
+	Block   jsonID `json:"block"`
 }
 
 // NewSession opens a session called name with one tab in cwd running the user's shell. It is not shown: no window
@@ -362,8 +553,8 @@ func (c *Client) NewSession(ctx context.Context, window, name, cwd string) (*Cre
 }
 
 // NewTab opens a tab in session with one block in cwd running the user's shell.
-func (c *Client) NewTab(ctx context.Context, window string, session ID, cwd string) (*Created, error) {
-	return c.created(ctx, window, "new", "tab", string(session), "--cwd", cwd, "--json")
+func (c *Client) NewTab(ctx context.Context, window, session, cwd string) (*Created, error) {
+	return c.created(ctx, window, "new", "tab", session, "--cwd", cwd, "--json")
 }
 
 func (c *Client) created(ctx context.Context, window string, args ...string) (*Created, error) {
@@ -371,25 +562,25 @@ func (c *Client) created(ctx context.Context, window string, args ...string) (*C
 	if err != nil {
 		return nil, err
 	}
-	var cr Created
-	if err := json.Unmarshal(out, &cr); err != nil {
+	var raw wireCreated
+	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("tern %s: %w", strings.Join(args[:2], " "), err)
 	}
-	if cr.Block == "" {
+	if raw.Block.v == "" {
 		return nil, fmt.Errorf("tern %s: no block in %q", strings.Join(args[:2], " "), bytes.TrimSpace(out))
 	}
-	return &cr, nil
+	return &Created{session: raw.Session.v, tab: raw.Tab.v, block: raw.Block.v}, nil
 }
 
 // Close closes a block (its tab with it when it was the tab's only block).
-func (c *Client) Close(ctx context.Context, window string, block ID) error {
-	_, err := c.call(ctx, window, "close", string(block))
+func (c *Client) Close(ctx context.Context, window, block string) error {
+	_, err := c.call(ctx, window, "close", block)
 	return err
 }
 
 // KillSession ends a session with everything in it.
-func (c *Client) KillSession(ctx context.Context, window string, session ID) error {
-	_, err := c.call(ctx, window, "kill", "session", string(session))
+func (c *Client) KillSession(ctx context.Context, window, session string) error {
+	_, err := c.call(ctx, window, "kill", "session", session)
 	return err
 }
 
@@ -399,11 +590,19 @@ func (c *Client) Rename(ctx context.Context, window, target, name string) error 
 	return err
 }
 
-// Event is one line of `tern events`: Event names it ("pane_spawned", "layout_changed", "title_changed"…), Pane the
+// Event is one line of `tern events`: name names it ("pane_spawned", "layout_changed", "title_changed"…), pane the
 // pane it is about when it is about one.
 type Event struct {
+	name string
+	pane string
+}
+
+func (e Event) Name() string { return e.name }
+func (e Event) Pane() string { return e.pane }
+
+type wireEvent struct {
 	Event string `json:"event"`
-	Pane  ID     `json:"pane"`
+	Pane  jsonID `json:"pane"`
 }
 
 // stream is a running `tern events`: its output, and the wait for its end (with its standard error in the error).
@@ -450,7 +649,7 @@ func (c *Client) Events(ctx context.Context, kinds []string, live func(), fn fun
 	if len(kinds) > 0 {
 		args = append(args, "--filter", strings.Join(kinds, ","))
 	}
-	s, err := c.Stream(ctx, bin, args...)
+	s, err := c.stream(ctx, bin, args...)
 	if err != nil {
 		return err
 	}
@@ -466,9 +665,9 @@ func (c *Client) Events(ctx context.Context, kinds []string, live func(), fn fun
 	defer timer.Stop()
 	for s.out.Scan() {
 		goLive()
-		var ev Event
-		if json.Unmarshal(s.out.Bytes(), &ev) == nil && ev.Event != "" {
-			fn(ev)
+		var raw wireEvent
+		if json.Unmarshal(s.out.Bytes(), &raw) == nil && raw.Event != "" {
+			fn(Event{name: raw.Event, pane: raw.Pane.v})
 		}
 	}
 	timer.Stop()

@@ -18,8 +18,8 @@ import (
 func fake(out map[string]string, errs map[string]error) (*Client, *[][]string) {
 	var calls [][]string
 	c := &Client{
-		Bin: func() string { return "tern" },
-		Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		bin: func() string { return "tern" },
+		run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			calls = append(calls, args)
 			return []byte(out[args[0]]), errs[args[0]]
 		},
@@ -62,7 +62,7 @@ func TestErrorsAreClassified(t *testing.T) {
 	if _, err := c.Process(ctx, "", "9"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("process: %v", err)
 	}
-	none := &Client{Bin: func() string { return "" }}
+	none := &Client{bin: func() string { return "" }}
 	if _, err := none.Inspect(ctx, ""); !errors.Is(err, ErrNotInstalled) {
 		t.Errorf("not installed: %v", err)
 	}
@@ -88,12 +88,12 @@ func TestInspectAndVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := in.Sessions[0]
-	if s.ID != "1563368095749" || s.Tabs[0].Name != nil || !s.Tabs[0].Blocks[0].Terminal() || s.Tabs[0].Blocks[1].Terminal() {
+	s := in.Sessions()[0]
+	if s.ID() != "1563368095749" || s.Tabs()[0].Name() != nil || !s.Tabs()[0].Blocks()[0].Terminal() || s.Tabs()[0].Blocks()[1].Terminal() {
 		t.Errorf("session %+v", s)
 	}
-	if !in.Panes[0].Working || in.Panes[0].Pane != "3" {
-		t.Errorf("panes %+v", in.Panes)
+	if !in.Panes()[0].Working() || in.Panes()[0].Pane() != "3" {
+		t.Errorf("panes %+v", in.Panes())
 	}
 	if w := in.Windows(); !slices.Equal(w, []string{"", "w2"}) {
 		t.Errorf("windows %q", w)
@@ -106,7 +106,7 @@ not json
 {"event":"bell","pane":5}
 `
 	var args []string
-	c := &Client{Bin: func() string { return "tern" }, Stream: func(_ context.Context, _ string, a ...string) (stream, error) {
+	c := &Client{bin: func() string { return "tern" }, stream: func(_ context.Context, _ string, a ...string) (stream, error) {
 		args = a
 		return stream{out: bufio.NewScanner(strings.NewReader(lines)), wait: func() error {
 			return fmt.Errorf("exit status 1: tern events: no Tern is running")
@@ -114,7 +114,7 @@ not json
 	}}
 	var got []string
 	err := c.Events(context.Background(), []string{"pane_spawned", "bell"}, func() { got = append(got, "live") },
-		func(ev Event) { got = append(got, ev.Event+":"+string(ev.Pane)) })
+		func(ev Event) { got = append(got, ev.Name()+":"+ev.Pane()) })
 	if !slices.Equal(args, []string{"events", "--window", "", "--filter", "pane_spawned,bell"}) {
 		t.Errorf("args %q", args)
 	}
@@ -140,7 +140,7 @@ func TestTernStreamHelperProcess(t *testing.T) {
 func TestIDUnmarshalJSON(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
-		want ID
+		want string
 	}{
 		{`null`, ""},
 		{`""`, ""},
@@ -148,15 +148,15 @@ func TestIDUnmarshalJSON(t *testing.T) {
 		{`42`, "42"},
 		{`"42"`, "42"},
 	} {
-		var got ID
-		if err := json.Unmarshal([]byte(tc.raw), &got); err != nil || got != tc.want {
-			t.Errorf("Unmarshal(%s) = %q, %v; want %q, nil", tc.raw, got, err, tc.want)
+		var got jsonID
+		if err := json.Unmarshal([]byte(tc.raw), &got); err != nil || got.v != tc.want {
+			t.Errorf("Unmarshal(%s) = %q, %v; want %q, nil", tc.raw, got.v, err, tc.want)
 		}
 	}
 	for _, bad := range []string{`"null"`, `"\"5\""`, `"abc"`, `{}`} {
-		var got ID
+		var got jsonID
 		if err := json.Unmarshal([]byte(bad), &got); err == nil {
-			t.Errorf("Unmarshal(%s) = %q, want error", bad, got)
+			t.Errorf("Unmarshal(%s) = %q, want error", bad, got.v)
 		}
 	}
 }
@@ -167,8 +167,8 @@ func TestEventsScannerErrorAndEmptyPane(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &Client{
-		Bin: func() string { return exe },
-		Stream: func(ctx context.Context, bin string, _ ...string) (stream, error) {
+		bin: func() string { return exe },
+		stream: func(ctx context.Context, bin string, _ ...string) (stream, error) {
 			return startStream(ctx, bin, "-test.run=^TestTernStreamHelperProcess$", "--", "terncli-stream-helper")
 		},
 	}
@@ -180,13 +180,13 @@ func TestEventsScannerErrorAndEmptyPane(t *testing.T) {
 	if !errors.Is(err, bufio.ErrTooLong) {
 		t.Errorf("Events error = %v, want %v", err, bufio.ErrTooLong)
 	}
-	if want := []Event{{Event: "layout_changed", Pane: ""}}; !slices.Equal(got, want) {
+	if want := []Event{{name: "layout_changed", pane: ""}}; !slices.Equal(got, want) {
 		t.Errorf("events = %+v, want %+v", got, want)
 	}
 
 	nilLive := &Client{
-		Bin: func() string { return "tern" },
-		Stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
+		bin: func() string { return "tern" },
+		stream: func(_ context.Context, _ string, _ ...string) (stream, error) {
 			return stream{
 				out:  bufio.NewScanner(strings.NewReader("{\"event\":\"layout_changed\",\"pane\":\"\"}\n")),
 				wait: func() error { return nil },

@@ -1,4 +1,4 @@
-package node
+package rexhost
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/modules/engines-extra/rexcli"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rexcli"
 )
 
 type fakeRex struct {
@@ -33,7 +33,7 @@ type fakeRexCall struct {
 }
 
 func (f *fakeRex) client() *rexcli.Client {
-	return &rexcli.Client{Bin: func() string { return "rex" }, Run: f.run}
+	return rexcli.NewWith(func() string { return "rex" }, f.run)
 }
 
 func (f *fakeRex) run(_ context.Context, _ string, stdin []byte, args ...string) ([]byte, error) {
@@ -189,7 +189,7 @@ func TestRexHostSnapshotAndProcesses(t *testing.T) {
 	defer func() { readRexProcArgv = oldRead }()
 
 	f := sampleRex()
-	h := newRexHost(f.client())
+	h := New(f.client())
 	ctx := context.Background()
 
 	if v := h.Version(ctx); v != "0.1.0-preview.21" {
@@ -233,7 +233,7 @@ func TestRexHostSnapshotAndProcesses(t *testing.T) {
 func TestRexHostReadPromptAndNotDelivered(t *testing.T) {
 	f := sampleRex()
 	f.capture = "line 1\n\x1b[32mline 2\x1b[0m\n\x1b[0m   \n\n"
-	h := newRexHost(f.client())
+	h := New(f.client())
 	ctx := context.Background()
 	if _, err := h.Snapshot(ctx); err != nil {
 		t.Fatal(err)
@@ -269,7 +269,7 @@ func TestRexHostReadPromptAndNotDelivered(t *testing.T) {
 
 func TestRexHostLaunchRenameSplitClose(t *testing.T) {
 	f := sampleRex()
-	h := newRexHost(f.client())
+	h := New(f.client())
 	ctx := context.Background()
 
 	cr, err := h.CreateSpace(ctx, "/tmp/demo", "")
@@ -328,17 +328,17 @@ func TestRexHostLaunchRenameSplitClose(t *testing.T) {
 	}
 }
 
-func TestRexEngineDetection(t *testing.T) {
+func TestRexProbe(t *testing.T) {
 	f := sampleRex()
-	e := rexEngine(context.Background(), f.client())
+	e := Probe(context.Background(), f.client())
 	if e.ID != proto.EngineRex || e.Name != "Rex" || !e.Available || e.Version != "0.1.0-preview.21" {
-		t.Fatalf("rexEngine available = %+v", e)
+		t.Fatalf("Probe available = %+v", e)
 	}
 
 	f.errs = map[string]error{"server.status": errors.New("exit status 1: Error: no Rex server is running, and autostart is disabled")}
-	e2 := rexEngine(context.Background(), f.client())
+	e2 := Probe(context.Background(), f.client())
 	if e2.Available || e2.Version != "0.1.0-preview.21" {
-		t.Fatalf("rexEngine stopped = %+v", e2)
+		t.Fatalf("Probe stopped = %+v", e2)
 	}
 }
 
@@ -349,23 +349,23 @@ func TestRexEventChange(t *testing.T) {
 		ev              rexcli.Event
 		refresh, urgent bool
 	}{
-		{rexcli.Event{Type: "client_joined"}, false, false},
-		{rexcli.Event{Type: "client_left"}, false, false},
-		{rexcli.Event{Type: "tailscale_status_changed"}, false, false},
-		{rexcli.Event{Type: "session_event", Kind: "client_connected"}, false, false},
-		{rexcli.Event{Type: "session_event", Kind: "client_disconnected"}, false, false},
-		{rexcli.Event{Type: "session_event", Kind: "block_owner_changed"}, false, false},
-		{rexcli.Event{Type: "session_event", Kind: "block_event", Name: "size_changed"}, false, false},
-		{rexcli.Event{Type: "session_event", Kind: "block_event", Name: "selection_copied"}, false, false},
-		{rexcli.Event{Type: "session_created"}, true, false},
-		{rexcli.Event{Type: "session_destroyed"}, true, false},
-		{rexcli.Event{Type: "session_event", Kind: "window_created"}, true, false},
-		{rexcli.Event{Type: "session_event", Kind: "block_closed"}, true, false},
-		{rexcli.Event{Type: "session_event", Kind: "session_label_changed"}, true, false},
-		{rexcli.Event{Type: "session_event", Kind: "block_event", Name: "process_changed"}, true, false},
-		{rexcli.Event{Type: "session_event", Kind: "block_event", Name: "title_changed"}, true, false},
-		{rexcli.Event{Type: "session_event", Kind: "block_event", Name: "bell"}, true, true},
-		{rexcli.Event{Type: "session_event", Kind: "block_event", Name: "desktop_notification"}, true, true},
+		{rexcli.NewEvent("client_joined", "", "", "", ""), false, false},
+		{rexcli.NewEvent("client_left", "", "", "", ""), false, false},
+		{rexcli.NewEvent("tailscale_status_changed", "", "", "", ""), false, false},
+		{rexcli.NewEvent("session_event", "", "client_connected", "", ""), false, false},
+		{rexcli.NewEvent("session_event", "", "client_disconnected", "", ""), false, false},
+		{rexcli.NewEvent("session_event", "", "block_owner_changed", "", ""), false, false},
+		{rexcli.NewEvent("session_event", "", "block_event", "", "size_changed"), false, false},
+		{rexcli.NewEvent("session_event", "", "block_event", "", "selection_copied"), false, false},
+		{rexcli.NewEvent("session_created", "", "", "", ""), true, false},
+		{rexcli.NewEvent("session_destroyed", "", "", "", ""), true, false},
+		{rexcli.NewEvent("session_event", "", "window_created", "", ""), true, false},
+		{rexcli.NewEvent("session_event", "", "block_closed", "", ""), true, false},
+		{rexcli.NewEvent("session_event", "", "session_label_changed", "", ""), true, false},
+		{rexcli.NewEvent("session_event", "", "block_event", "", "process_changed"), true, false},
+		{rexcli.NewEvent("session_event", "", "block_event", "", "title_changed"), true, false},
+		{rexcli.NewEvent("session_event", "", "block_event", "", "bell"), true, true},
+		{rexcli.NewEvent("session_event", "", "block_event", "", "desktop_notification"), true, true},
 	} {
 		if refresh, urgent := rexEventChange(c.ev); refresh != c.refresh || urgent != c.urgent {
 			t.Errorf("%+v: refresh %v urgent %v, want %v %v", c.ev, refresh, urgent, c.refresh, c.urgent)

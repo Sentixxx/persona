@@ -1,21 +1,17 @@
-package node
+package ternhost
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/modules/engines-extra/terncli"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/terncli"
 )
 
 // fakeTern answers the Tern host's tern commands from canned layouts (by window) and processes (by block), and
@@ -30,7 +26,7 @@ type fakeTern struct {
 }
 
 func (f *fakeTern) client() *terncli.Client {
-	return &terncli.Client{Bin: func() string { return "tern" }, Run: f.run}
+	return terncli.NewWith(func() string { return "tern" }, f.run)
 }
 
 func (f *fakeTern) run(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -102,7 +98,7 @@ var ternProcs = map[string]string{
 
 func TestTernSnapshot(t *testing.T) {
 	f := &fakeTern{inspect: ternLayout, procs: ternProcs}
-	h := newTernHost(f.client())
+	h := New(f.client())
 	l, err := h.Snapshot(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -146,14 +142,14 @@ func TestTernSnapshot(t *testing.T) {
 
 func TestTernNotRunning(t *testing.T) {
 	f := &fakeTern{errs: map[string]error{"inspect": fmt.Errorf("exit status 1: tern inspect: no Tern is running (no session daemon)")}}
-	if _, err := newTernHost(f.client()).Snapshot(context.Background()); !errors.Is(err, host.ErrNotRunning) {
+	if _, err := New(f.client()).Snapshot(context.Background()); !errors.Is(err, host.ErrNotRunning) {
 		t.Errorf("snapshot: %v", err)
 	}
 }
 
 func TestTernRead(t *testing.T) {
 	f := &fakeTern{capture: "one\n\x1b[31mred\x1b[0m\n\n  \n\x1b[0m\n"}
-	h := newTernHost(f.client())
+	h := New(f.client())
 	pane := host.PaneRef{Kind: host.Tern, ID: "11"}
 	// Colors: rows end in \r\n; the blank rows at the bottom are dropped.
 	got, err := h.Read(context.Background(), pane, host.ReadOpts{Source: "visible", ANSI: true})
@@ -173,7 +169,7 @@ func TestTernRead(t *testing.T) {
 
 func TestTernPrompt(t *testing.T) {
 	f := &fakeTern{inspect: ternLayout, procs: ternProcs}
-	h := newTernHost(f.client())
+	h := New(f.client())
 	ctx := context.Background()
 	// A shell in front: the text would run as a command, so nothing is typed.
 	if err := h.Prompt(ctx, host.PaneRef{Kind: host.Tern, ID: "21"}, "fix it"); !errors.Is(err, host.ErrNotDelivered) {
@@ -194,7 +190,7 @@ func TestTernPrompt(t *testing.T) {
 
 func TestTernStartRenameClose(t *testing.T) {
 	f := &fakeTern{inspect: ternLayout, procs: ternProcs}
-	h := newTernHost(f.client())
+	h := New(f.client())
 	ctx := context.Background()
 	cr, err := h.CreateSpace(ctx, "/home/me/app", "")
 	if err != nil || cr.SpaceID != "7" || cr.SlotID != "8" || cr.Pane != (host.PaneRef{Kind: host.Tern, ID: "9"}) {
@@ -233,157 +229,17 @@ func TestTernStartRenameClose(t *testing.T) {
 }
 
 // node.info: Tern is available when its binary is there and its daemon answers; the version is the binary's.
-func TestTernEngine(t *testing.T) {
+func TestTernProbe(t *testing.T) {
 	ctx := context.Background()
-	if e := ternEngine(ctx, &terncli.Client{Bin: func() string { return "" }}); e != (proto.Engine{ID: "tern", Name: "Tern"}) {
+	if e := Probe(ctx, terncli.NewWith(func() string { return "" }, nil)); e != (proto.Engine{ID: "tern", Name: "Tern"}) {
 		t.Errorf("not installed: %+v", e)
 	}
 	running := &fakeTern{inspect: map[string]string{"": `{"sessions":[]}`}}
-	if e := ternEngine(ctx, running.client()); !e.Available || e.Version != "0.9.13" {
+	if e := Probe(ctx, running.client()); !e.Available || e.Version != "0.9.13" {
 		t.Errorf("running: %+v", e)
 	}
 	stopped := &fakeTern{errs: map[string]error{"inspect": fmt.Errorf("exit status 1: no Tern is running")}}
-	if e := ternEngine(ctx, stopped.client()); e.Available || e.Version != "0.9.13" {
+	if e := Probe(ctx, stopped.client()); e.Available || e.Version != "0.9.13" {
 		t.Errorf("stopped: %+v", e)
-	}
-}
-
-// renameHost lists spaces and records the ones it renames.
-type renameHost struct {
-	bareHost
-	spaces  []string
-	renamed []string
-}
-
-func (h *renameHost) Spaces(context.Context) ([]host.Space, error) {
-	var out []host.Space
-	for _, id := range h.spaces {
-		out = append(out, host.Space{ID: id})
-	}
-	return out, nil
-}
-func (h *renameHost) RenameSpace(_ context.Context, space, name string) error {
-	h.renamed = append(h.renamed, space+"="+name)
-	return nil
-}
-func (h *renameHost) RenameSlot(context.Context, string, string) error          { return nil }
-func (h *renameHost) Close(context.Context, host.PaneRef, string, string) error { return nil }
-
-// Beside herdr (the default host), a Tern session is renamed in Tern, and a herdr workspace still in herdr.
-func TestRenameSpaceInTheHostListingIt(t *testing.T) {
-	n, _ := testNode(t)
-	hh := &renameHost{bareHost: bareHost{kind: host.Herdr}, spaces: []string{"w1"}}
-	f := &fakeTern{inspect: ternLayout, procs: ternProcs}
-	n.hosts = host.NewRegistry(hh, newTernHost(f.client()))
-	c := proto.EngineChoice{Hosts: []string{"herdr", "tern"}, Default: "herdr"}
-	n.eng.name, n.eng.set = proto.LegacyEngine(c), &c
-	for _, id := range []string{"4", "w1"} {
-		if _, err := request(t, n, "space.rename", map[string]any{"workspace_id": id, "name": "work"}); err != nil {
-			t.Fatalf("%s: %v", id, err)
-		}
-	}
-	if got := f.called("rename"); len(got) != 1 || !slices.Equal(got[0], []string{"rename", "--window", "", "4", "work"}) {
-		t.Errorf("tern renames %q", got)
-	}
-	if !slices.Equal(hh.renamed, []string{"w1=work"}) {
-		t.Errorf("herdr renames %q", hh.renamed)
-	}
-}
-
-// A node driving Tern lists the claude in block 11 as its session (by the pid's sessions file), in Tern's session and
-// tab, and sends to it with a paste and an enter after a colored look at its screen.
-func TestTernSessionListedAndSent(t *testing.T) {
-	withSubmitGrace(t, 50*time.Millisecond)
-	n, _, home := herdrNode(t)
-	f := &fakeTern{inspect: ternLayout, procs: ternProcs, capture: screenFixture(t, "claude-2.1.312-empty-162.ansi")}
-	n.hosts = host.NewRegistry(newTernHost(f.client()))
-	n.eng.name = proto.EngineTern
-	writeTranscript(t, home, "/home/me/app", sidA, time.Now().Add(-time.Minute), `{"type":"custom-title","customTitle":"x"}`)
-	writeClaudePID(t, home, 101, sidA)
-	s := byID(listSessions(t, n))[sidA]
-	if s.PaneID != "tern:11" || s.Host != "tern" || s.SpaceKind != "tern" || s.SpaceID != "4" || s.SlotID != "10" {
-		t.Fatalf("listed %+v", s)
-	}
-	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "hello"}); err != nil {
-		t.Fatal(err)
-	}
-	sends := f.called("send")
-	if len(sends) < 2 || sends[0][3] != "11" || sends[0][4] != "paste" || sends[0][5] != "hello" ||
-		!slices.Equal(sends[len(sends)-1][3:], []string{"11", "keys", "enter"}) {
-		t.Errorf("sends %q", sends)
-	}
-}
-
-// Tern reports no agent state, so a Claude in a Tern block was judged by its transcript alone: a question it asked was
-// working while the transcript was fresh, then unknown (which the overview does not list), never blocked. The status
-// Claude Code keeps in its sessions/<pid>.json is its state now: waiting is blocked, busy working, idle done once there
-// is a transcript (idle before its first message). An older Claude Code that writes no status: a dialog on the resting
-// Claude's screen is read, as in a herdr pane.
-func TestTernClaudeTakesItsOwnStatus(t *testing.T) {
-	old := paneDialogEvery
-	paneDialogEvery = 0
-	t.Cleanup(func() { paneDialogEvery = old })
-	n, _, home := herdrNode(t)
-	f := &fakeTern{inspect: ternLayout, procs: ternProcs, capture: screenFixture(t, "claude-2.1.312-empty-162.txt")}
-	n.hosts = host.NewRegistry(newTernHost(f.client()))
-	n.eng.name = proto.EngineTern
-	claudeSays := func(status string) {
-		t.Helper()
-		b, _ := json.Marshal(map[string]any{"pid": 101, "sessionId": sidA, "status": status})
-		if err := os.WriteFile(filepath.Join(home, ".claude", "sessions", "101.json"), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeClaudePID(t, home, 101, sidA)
-	claudeSays("idle")
-	if s := byID(listSessions(t, n))[sidA]; s.PaneID != "tern:11" || s.Status != proto.StatusIdle {
-		t.Fatalf("before its first message: %s %s", s.PaneID, s.Status)
-	}
-
-	now := time.Now().UTC()
-	prompt := `{"type":"user","message":{"role":"user","content":"pick a colour"},"uuid":"u1","timestamp":"` + now.Format(time.RFC3339Nano) + `"}`
-	ask := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false}]}}]},"uuid":"a1","parentUuid":"u1","timestamp":"` + now.Format(time.RFC3339Nano) + `"}`
-	writeTranscript(t, home, "/home/me/app", sidA, now, prompt, ask)
-	for _, tc := range []struct{ says, want string }{{"waiting", proto.StatusBlocked}, {"busy", proto.StatusWorking}} {
-		claudeSays(tc.says)
-		if s := byID(listSessions(t, n))[sidA]; s.Status != tc.want {
-			t.Errorf("claude says %s: %s, want %s", tc.says, s.Status, tc.want)
-		}
-	}
-	answer := `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Red"}]},"uuid":"r1","parentUuid":"a1","timestamp":"` + now.Format(time.RFC3339Nano) + `"}`
-	reply := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Red."}]},"uuid":"a2","parentUuid":"r1","timestamp":"` + now.Format(time.RFC3339Nano) + `"}`
-	duration := `{"type":"system","subtype":"turn_duration","uuid":"d1","parentUuid":"a2","durationMs":2000,"timestamp":"` + now.Format(time.RFC3339Nano) + `"}`
-	writeTranscript(t, home, "/home/me/app", sidA, now.Add(time.Second), prompt, ask, answer, reply, duration)
-	forgetMetas(n) // a growing transcript is read again at most every metaMinInterval
-	claudeSays("idle")
-	if s := byID(listSessions(t, n))[sidA]; s.Status != proto.StatusDone {
-		t.Errorf("the turn ended: %s, want done", s.Status)
-	}
-
-	writeClaudePID(t, home, 101, sidA) // no status
-	f.mu.Lock()
-	f.capture = screenFixture(t, "claude-2.1.309-auto-mode-notice-120.txt")
-	f.mu.Unlock()
-	waitWithin(t, 2*time.Second, "a dialog on a resting Claude's screen, with no status of its own, to block it", func() bool {
-		s := byID(listSessions(t, n))[sidA]
-		return s.Status == proto.StatusBlocked && strings.HasPrefix(s.AttentionReason, "We're changing auto mode")
-	})
-}
-
-// A claude in a Tern block names its block in TERN_PANE: while Tern lists a claude in that pane it is Tern's
-// (claudebg.go claudeInPane), not also an outside session of an ordinary terminal.
-func TestClaudeInATernBlockIsTerns(t *testing.T) {
-	n, _, _ := herdrNode(t)
-	old := paneEnvOfPID
-	paneEnvOfPID = func(int) map[string]string { return map[string]string{ternPaneEnv: "42"} }
-	t.Cleanup(func() { paneEnvOfPID = old })
-	if got := n.enginePaneRefs(paneEnvOfPID(7)); !slices.Equal(got, []string{"tern:42"}) {
-		t.Fatalf("pane refs %v", got)
-	}
-	n.mu.Lock()
-	n.hostAgents = map[string][]host.Agent{host.Tern: {{Agent: "claude", PaneID: "tern:42"}}}
-	n.mu.Unlock()
-	if !n.claudeInPane(claudeProc{pid: 7, Entrypoint: "cli"}) {
-		t.Error("a claude in a block Tern lists is not Tern's")
 	}
 }

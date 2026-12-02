@@ -221,6 +221,8 @@ What switched off means, by seam (each port follows `Set.On`; a build without th
 | `server/internal/knowledgeuihost` | `knowledge-ui` | No layer: no `kb_history_*` tool or import, the selection page's chat list answers as a source without history, days carry no sent marks |
 | `server/internal/healthhost` | `health` | No layer: the intake and items routes answer 404, no `health_intake` tool, no `health_intake` or `health_items` capability, no water reminders |
 | `server/internal/recordinghost` | `recording` | No layer: the recording routes answer 404, no audio socket, room tools, final passes or meeting capabilities |
+| `server/internal/execpoolhost` | `execution-pools` | Off by default (opt-in). No layer: the pool and topology routes answer 404, the pool bus methods and a task's `pool` are refused, no pool caps admission and the hello leaves out `execution_pools` and `execution_pool_reserve`; the saved pools stay stored |
+| `server/internal/node/engineport` | `engines-extra` | `node.info` reports Tern and Rex with `available: false` without invoking external binaries; selecting Tern/Rex returns an error; codex takeover falls back cleanly; core engines keep working |
 | `server/internal/node/imessageport` | `imessage` | The node answers as a computer without Messages; the manager sends it no `connector.*` call and drops `imessage` from the node's built-in programs |
 | `server/internal/node/iphoneport` | `phone-extra` | The node lists no `iphone` program and has none of its methods; the manager drops `iphone` from the node's built-in programs, so it offers and calls no phone control |
 | `server/internal/node/screenport` | `screen-share` | The node offers no screen session: a live screen is the plain relayed stream; the clients hide screen sharing (flag gone) |
@@ -405,6 +407,11 @@ needs in its own terms:
 - the built-in program `iphone` (phone control): `server/internal/node/iphoneport` (`Provide`, `Get`, the `Bridge`
   interface of its methods over `proto` types). Without it `node.info` lists no `iphone` program, so the hub offers no
   phone control on that computer, and the program's methods are unknown.
+- optional terminal engines (Tern, Rex): `server/internal/node/engineport` (`Provide`, `Get`, the `Provider`
+  interface). The `engines-extra` module (`server/internal/modules/engines-extra`) supplies `ternhost`/`terncli` and
+  `rexhost`/`rexcli` through `server/internal/modules/all/node/enginesextra.go`; without it or when switched off,
+  `node.info` reports Tern and Rex as unavailable without calling external binaries, selecting Tern or Rex returns an
+  error, and core engines keep working.
 
 Such a module keeps its manager side small: the module's root package (`internal/modules/<id>`) holds only its
 manifest and a `modapi.Module` that registers nothing, and `internal/modules/all` lists it, so a hub announces its flag

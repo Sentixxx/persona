@@ -156,7 +156,7 @@ Deciding "Needs you" / "done" and pushing are the hub's existing logic (based on
 
 ### Claude in a Tern or Rex block
 
-Tern and Rex report no agent state: every agent they list is `unknown` (`node/hosttern.go`, `node/hostrex.go`). For a Claude, node takes the status Claude Code keeps in its own
+Tern and Rex report no agent state: every agent they list is `unknown` (`modules/engines-extra/ternhost/host.go`, `modules/engines-extra/rexhost/host.go`). For a Claude, node takes the status Claude Code keeps in its own
 `sessions/<pid>.json` instead (the file of the block's `claude` process, the one that names its session; `ternClaudeStatus` in `server/internal/node/agent_status.go`),
 before the hook and transcript rules below:
 

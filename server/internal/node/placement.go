@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -16,6 +17,27 @@ import (
 
 // errEngineChanged: the engine was switched while a refresh ran; its result is the old engine's and is dropped.
 var errEngineChanged = errors.New("the engine changed during the refresh")
+
+// errHostGone: the host a refresh asked is no longer the one registered for its kind (a module switch took it out, or
+// put a fresh one in, #20028); its answer is dropped, so a removed host's agents and layout do not come back.
+var errHostGone = errors.New("the host left the registry during the refresh")
+
+// hostCurrent reports whether h is still the host registered for its kind. A node without a registry (tests building
+// a bare Node) has nothing to compare and takes h as current. Caller holds n.mu, so a removal that follows bumps
+// n.engEpoch (dropHostKinds) after this answer is written and drops it again.
+func (n *Node) hostCurrent(h host.Host) bool {
+	if n.hosts == nil {
+		return true
+	}
+	cur := n.hosts.Get(h.Kind())
+	if cur == nil {
+		return false
+	}
+	if !reflect.TypeOf(cur).Comparable() || !reflect.TypeOf(h).Comparable() {
+		return false // identity cannot be established safely for non-comparable host values
+	}
+	return cur == h
+}
 
 // errNoHost: the node has no terminal host to look at.
 var errNoHost = errors.New("no terminal host")
@@ -133,6 +155,7 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 	n.mu.Unlock()
 	type outcome struct {
 		traex  traexHostEvidence
+		host   host.Host
 		kind   string
 		seq    uint64
 		agents []host.Agent
@@ -146,7 +169,7 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 		go func(i int, h host.Host, seq uint64) {
 			defer wg.Done()
 			o := &outs[i]
-			o.kind, o.seq = h.Kind(), seq
+			o.host, o.kind, o.seq = h, h.Kind(), seq
 			o.agents, o.full, o.err = n.lookAtSnapshot(ctx, h, epoch, seq, strict, "", &o.traex)
 		}(i, h, seqs[i])
 	}
@@ -191,6 +214,13 @@ func (n *Node) refreshHostInventoryWithFailures(ctx context.Context, strict bool
 	answered, snapped, firstErr := false, false, error(nil)
 	heard := map[string]bool{} // the hosts that answered: the merge asks only their panes what they run (setAgentsAt)
 	for _, o := range outs {
+		if errors.Is(o.err, errHostGone) || !n.hostCurrent(o.host) {
+			if strict {
+				n.mu.Unlock()
+				return errors.New("host inventory target set differs from configured hosts")
+			}
+			continue // the host left the registry meanwhile: its answer is not written back (#20028)
+		}
 		if o.err != nil && errors.Is(o.err, host.ErrNotRunning) {
 			o.err, o.agents = nil, nil // an answer: nothing runs there
 		}
@@ -278,6 +308,10 @@ func (n *Node) refreshHostForPaneStrict(ctx context.Context, h host.Host, paneID
 	if n.engEpoch != epoch {
 		n.mu.Unlock()
 		return errEngineChanged
+	}
+	if !n.hostCurrent(h) {
+		n.mu.Unlock()
+		return errHostGone
 	}
 	if n.hostAgentsSeq == nil {
 		n.hostAgentsSeq = map[string]uint64{}
@@ -372,6 +406,10 @@ func (n *Node) lookAtSnapshot(ctx context.Context, h host.Host, epoch, seq uint6
 	if n.engEpoch != epoch {
 		n.mu.Unlock()
 		return nil, false, errEngineChanged
+	}
+	if !n.hostCurrent(h) {
+		n.mu.Unlock()
+		return nil, false, errHostGone
 	}
 	if n.hostLayoutSeq == nil {
 		n.hostLayoutSeq = map[string]uint64{}

@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../../schema/module.schema.json",
+  "id": "engines-extra",
+  "api": 1,
+  "origin": "builtin",
+  "title": "Extra terminal engines",
+  "feature": "module.engines-extra"
+}

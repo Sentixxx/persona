@@ -219,7 +219,7 @@ func TestWindowsUnchangedDirectStartsUseMainBytes(t *testing.T) {
 		{"host-named cmd", false, "cmd.exe", nil, "", &herdrHost{}},
 		{"config unknown", true, "", nil, "unknown-program.exe", &herdrHost{}},
 		{"Orca unnamed", false, "", nil, "", &orcaHost{}},
-		{"Tern unnamed", false, "", nil, "", &ternHost{}},
+		{"Tern unnamed", false, "", nil, "", &launchHost{setHost: newSetHost(host.Tern)}},
 		{"herdr-core unnamed", false, "", nil, "", &herdrCoreHost{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -270,7 +270,7 @@ func TestWindowsHostNamedBashKeepsMainBytesAndClearsModelSource(t *testing.T) {
 }
 
 func TestWindowsHostNamedPowerShellUsesHandoff(t *testing.T) {
-	for _, launch := range []host.Launcher{&herdrCoreHost{}, &ternHost{}} {
+	for _, launch := range []host.Launcher{&herdrCoreHost{}, &launchHost{setHost: newSetHost(host.Tern)}} {
 		shells := windowsPaneShellDecision(false, `C:\Program Files\PowerShell\7\pwsh.exe`, nil, "")
 		if !(&Node{dir: `C:\node dir`}).typesStartFile(launch, shells...) {
 			t.Fatalf("%T did not make a host-named PowerShell start-file eligible", launch)

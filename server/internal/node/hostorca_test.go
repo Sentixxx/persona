@@ -23,9 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rexcli"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/terncli"
 	"github.com/nwverse/persona/server/internal/testhome"
 )
 
@@ -97,10 +95,8 @@ func TestMain(m *testing.M) {
 	orcaBookPath = func() string { return "" }
 	// Nor the user's botmux: a node registers no botmux host unless a test gives it one.
 	botmuxBin = func() string { return "" }
-	// Nor the user's Tern: no tern binary is found (a test that wants one gives its client a fake).
-	ternClient = func() *terncli.Client { return &terncli.Client{Bin: func() string { return "" }} }
-	// Nor the user's Rex: no rex binary is found (a test that wants one gives its client a fake).
-	rexClient = func() *rexcli.Client { return &rexcli.Client{Bin: func() string { return "" }} }
+	// Nor the user's Tern or Rex: node.info skips external binary probing unless a test opts in.
+	probeExtraEngines = false
 	// Nor the user's gh outside the test's PATH (ghpath.go).
 	ghFallbackDirs = func() []string { return nil }
 	// Nor the user's Codex catalog: a model recovery on a Codex list runs no `codex debug models` (a test that wants

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strings"
@@ -16,11 +17,10 @@ import (
 	"github.com/nwverse/persona/server/internal/herdrcore"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rexcli"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/terncli"
 )
 
 // A machine's node drives a set of terminal hosts side by side (#2576, proto/enginehosts.go): any of herdr (the
@@ -38,6 +38,11 @@ type engineState struct {
 	set  *proto.EngineChoice // the hosts and the default host; nil: the set name stands for (tests set only name)
 	base context.Context     // Serve's context, nil before it
 	stop context.CancelFunc  // ends the current engine's watcher
+	// watch is the current watchers' context (a child of base, ended by stop), nil while not serving; hostStop ends
+	// one host's watcher alone, so a module switch can take a host out or bring it back without restarting the
+	// others' streams (syncExtraEngineHosts).
+	watch    context.Context
+	hostStop map[string]context.CancelFunc
 
 	use   sync.Mutex    // one engine.use at a time, applied whole (the last one to arrive wins)
 	ready chan struct{} // closed once the hub said which engine (configured)
@@ -120,13 +125,17 @@ func engineHostsFor(c proto.EngineChoice, logf func(format string, args ...any))
 			oc.Log = logf
 			hs = append(hs, newOrcaHost(oc))
 		case proto.EngineTern:
-			tc := ternClient()
-			tc.Log = logf
-			hs = append(hs, newTernHost(tc))
+			if p, ok := extraEngines(); ok {
+				if h := p.TernHost(logf); h != nil {
+					hs = append(hs, h)
+				}
+			}
 		case proto.EngineRex:
-			rc := rexClient()
-			rc.Log = logf
-			hs = append(hs, newRexHost(rc))
+			if p, ok := extraEngines(); ok {
+				if h := p.RexHost(logf); h != nil {
+					hs = append(hs, h)
+				}
+			}
 		}
 	}
 	return hs
@@ -194,23 +203,171 @@ func (n *Node) startWatchLocked() {
 		n.eng.stop()
 		n.eng.stop = nil
 	}
+	n.eng.watch, n.eng.hostStop = nil, nil
 	if n.eng.base == nil {
 		return // not serving (tests drive the node without Serve)
 	}
 	ctx, cancel := context.WithCancel(n.eng.base)
 	n.eng.stop = cancel
+	n.eng.watch, n.eng.hostStop = ctx, map[string]context.CancelFunc{}
 	// Each registered watcher gets its own stream: herdr's pane-aware subscription, every other host's whole-host
 	// stream (watchHost). The combined engine starts both; one host's events never refresh the other host.
 	for _, h := range n.hosts.All() {
-		w, ok := h.(host.Watcher)
-		if !ok {
-			continue
+		n.startHostWatchLocked(h)
+	}
+}
+
+// startHostWatchLocked starts h's change stream, when it has one, on a context of its own under the current
+// watchers' (hostStop ends it alone). Nothing while not serving. n.eng.mu is held.
+func (n *Node) startHostWatchLocked(h host.Host) {
+	w, ok := h.(host.Watcher)
+	if !ok || n.eng.watch == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(n.eng.watch)
+	n.eng.hostStop[h.Kind()] = cancel
+	if h.Kind() == host.Herdr {
+		go n.watchHerdr(ctx)
+		go n.watchFocus(ctx)
+	} else {
+		go n.watchHost(ctx, w, n.hostSig[h.Kind()]) // resetSignals built one for every Watcher host
+	}
+}
+
+// isExtraEngine: the host kind comes from the engines-extra module (engineport), not from core.
+func isExtraEngine(kind string) bool { return kind == proto.EngineTern || kind == proto.EngineRex }
+
+// syncExtraEngineHosts brings the registered Tern/Rex hosts in line with the module switch after node.configure
+// changed it (#20028): switched off, the set's Tern/Rex hosts leave the registry, their watchers stop and their
+// agents, layouts and terminal streams go, so nothing calls the module any more while node.info reports it
+// unavailable; switched back on, the hosts the set in use still holds come back, with their watchers. Every other
+// host keeps its instance and its running stream. A set without Tern or Rex is left alone. It takes turns with
+// engine.use (n.eng.use).
+func (n *Node) syncExtraEngineHosts() {
+	n.eng.use.Lock()
+	defer n.eng.use.Unlock()
+	n.syncExtraEngineHostsLocked()
+}
+
+// applyHubModules records the hub's module switch and brings the Tern/Rex hosts in line with it as one step under
+// n.eng.use, so an engine.use cannot check the switch, see it flip and apply a set the switch no longer allows: the
+// switch an engine.use checked is the one in force while it applies its set (#20028). Lock order: n.eng.use, then
+// n.eng.mu, then n.mu.
+func (n *Node) applyHubModules(features []string) {
+	n.eng.use.Lock()
+	defer n.eng.use.Unlock()
+	setHubModules(features)
+	n.syncExtraEngineHostsLocked()
+}
+
+// syncExtraEngineHostsLocked is syncExtraEngineHosts; the caller holds n.eng.use.
+func (n *Node) syncExtraEngineHostsLocked() {
+	n.eng.mu.Lock()
+	choice := n.engineChoiceLocked()
+	if !slices.ContainsFunc(choice.Hosts, isExtraEngine) || n.hosts == nil {
+		n.eng.mu.Unlock()
+		return
+	}
+	_, on := extraEngines()
+	all := n.hosts.All()
+	have := map[string]host.Host{}
+	for _, h := range all {
+		have[h.Kind()] = h
+	}
+	// The set's hosts in its order (as engineHostsFor builds them), then the others (tmux, botmux) as they were.
+	var hs, added []host.Host
+	var removed []string
+	for _, kind := range choice.Hosts {
+		h := have[kind]
+		switch {
+		case !isExtraEngine(kind):
+		case !on && h != nil:
+			removed, h = append(removed, kind), nil
+		case on && h == nil:
+			if fresh := engineHostsFor(proto.EngineChoice{Hosts: []string{kind}}, n.logf); len(fresh) == 1 {
+				h = fresh[0]
+				added = append(added, h)
+			}
 		}
-		if h.Kind() == host.Herdr {
-			go n.watchHerdr(ctx)
-			go n.watchFocus(ctx)
-		} else {
-			go n.watchHost(ctx, w, n.hostSig[h.Kind()]) // resetSignals built one for every Watcher host
+		if h != nil {
+			hs = append(hs, h)
+		}
+	}
+	if len(removed) == 0 && len(added) == 0 {
+		n.eng.mu.Unlock()
+		return
+	}
+	for _, h := range all {
+		if !slices.Contains(choice.Hosts, h.Kind()) {
+			hs = append(hs, h)
+		}
+	}
+	n.hosts.Set(hs...)
+	sigs := maps.Clone(n.hostSig)
+	if sigs == nil {
+		sigs = map[string]*watcherSignals{}
+	}
+	for _, kind := range removed {
+		if stop := n.eng.hostStop[kind]; stop != nil {
+			stop()
+			delete(n.eng.hostStop, kind)
+		}
+		delete(sigs, kind)
+	}
+	for _, h := range added {
+		if _, ok := h.(host.Watcher); ok {
+			sigs[h.Kind()] = newWatcherSignals()
+		}
+	}
+	n.hostSig = sigs
+	for _, h := range added {
+		n.startHostWatchLocked(h)
+	}
+	n.eng.mu.Unlock()
+	n.logf("engine: module engines-extra switched %s: hosts added %d, removed %v", map[bool]string{true: "on", false: "off"}[on], len(added), removed)
+	if len(removed) == 0 {
+		return // the added hosts' agents come with the next refresh
+	}
+	n.dropHostKinds(removed, "the machine's terminal engine is unavailable: module engines-extra is switched off")
+}
+
+// dropHostKinds forgets what the given hosts listed: their agents, layouts and terminal streams (terminal.end tells
+// the hub why). A refresh still asking them drops its answer (n.engEpoch), so they do not come back.
+func (n *Node) dropHostKinds(kinds []string, why string) {
+	gone := func(pane string) bool { return slices.Contains(kinds, host.ParsePane(pane).Kind) }
+	n.mu.Lock()
+	n.engEpoch++
+	terms := map[string]*termStream{}
+	for id, s := range n.terms {
+		pane, isPane := strings.CutPrefix(id, panePrefix)
+		if a, ok := n.agents[id]; !isPane && ok {
+			pane = a.PaneID
+		}
+		if pane != "" && gone(pane) {
+			terms[id] = s
+			delete(n.terms, id)
+		}
+	}
+	for _, kind := range kinds {
+		delete(n.hostAgents, kind)
+		delete(n.layouts, kind)
+		delete(n.hostLayoutSeq, kind)
+		delete(n.hostAgentsSeq, kind)
+	}
+	for id, a := range n.agents {
+		if gone(a.PaneID) {
+			delete(n.agents, id)
+			delete(n.onAgentsList, id)
+		}
+	}
+	n.mu.Unlock()
+	for id, s := range terms {
+		s.mu.Lock()
+		control := s.ctl != nil || s.fit != nil
+		s.mu.Unlock()
+		s.cancel()
+		if n.peer != nil {
+			_ = n.peer.Notify("terminal.end", map[string]any{"session_id": id, "error": why, "control": control})
 		}
 	}
 }
@@ -237,6 +394,17 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	}
 	n.eng.use.Lock()
 	defer n.eng.use.Unlock()
+	// Checked under n.eng.use: node.configure switches the module under the same lock (applyHubModules), so the switch
+	// cannot flip between this check and the set applied below (#20028).
+	if slices.ContainsFunc(c.Hosts, isExtraEngine) {
+		if _, ok := extraEngines(); !ok {
+			for _, kind := range c.Hosts {
+				if isExtraEngine(kind) {
+					return fmt.Errorf("engine %q is unavailable: module engines-extra is disabled", kind)
+				}
+			}
+		}
+	}
 	cur := n.engineChoice()
 	if proto.SameEngineChoice(cur, c) {
 		return nil
@@ -348,46 +516,39 @@ func (n *Node) engines(ctx context.Context, herdrVersion string) []proto.Engine 
 		// already shows each runtime's version on its own row).
 		{ID: proto.EngineHerdrBoth, Name: proto.EngineNames[proto.EngineHerdrBoth], Available: herdrAvailable && coreAvailable},
 		orcaEngine(ctx, orcaClient()),
-		ternEngine(ctx, ternClient()),
-		rexEngine(ctx, rexClient()),
+		ternEngine(ctx),
+		rexEngine(ctx),
 		n.paseoEngine(ctx),
 		n.cindyEngine(ctx),
 		n.t3codeEngine(ctx),
 	}
 }
 
-// ternClient is the tern command line the Tern host drives and node.info asks; tests point it at a fake one.
-var ternClient = terncli.New
-
-// ternEngine is Tern as found on this machine: available when its binary is there and its session daemon answers
-// (`tern inspect`); the version is the binary's, also while Tern is not running.
-func ternEngine(ctx context.Context, c *terncli.Client) proto.Engine {
-	e := proto.Engine{ID: proto.EngineTern, Name: proto.EngineNames[proto.EngineTern]}
-	if c.Bin() == "" {
-		return e
-	}
-	e.Version = c.Version(ctx)
-	if _, err := c.Inspect(ctx, ""); err == nil {
-		e.Available = true
-	}
-	return e
+// extraEngines returns the engines-extra provider for the node's current module switch; tests may swap it.
+var extraEngines = func() (engineport.Provider, bool) {
+	return engineport.Get(nodeModules())
 }
 
-// rexClient is the rex command line the Rex host drives and node.info asks; tests point it at a fake one.
-var rexClient = rexcli.New
+// probeExtraEngines controls whether node.info probes external Tern/Rex binaries; TestMain disables it so unrelated
+// tests never invoke binaries installed on a developer's machine.
+var probeExtraEngines = true
 
-// rexEngine is Rex as found on this machine: available when its binary is there and its server answers
-// (`server.status` with --autostart=false); the version is the binary's, also while Rex is not running.
-func rexEngine(ctx context.Context, c *rexcli.Client) proto.Engine {
-	e := proto.Engine{ID: proto.EngineRex, Name: proto.EngineNames[proto.EngineRex]}
-	if c.Bin() == "" {
-		return e
+// ternEngine reports Tern for node.info; unavailable without invoking external binaries when engines-extra is absent
+// or switched off.
+func ternEngine(ctx context.Context) proto.Engine {
+	if p, ok := extraEngines(); ok && probeExtraEngines {
+		return p.ProbeTern(ctx)
 	}
-	e.Version = c.Version(ctx)
-	if err := c.Status(ctx); err == nil {
-		e.Available = true
+	return proto.Engine{ID: proto.EngineTern, Name: proto.EngineNames[proto.EngineTern]}
+}
+
+// rexEngine reports Rex for node.info; unavailable without invoking external binaries when engines-extra is absent
+// or switched off.
+func rexEngine(ctx context.Context) proto.Engine {
+	if p, ok := extraEngines(); ok && probeExtraEngines {
+		return p.ProbeRex(ctx)
 	}
-	return e
+	return proto.Engine{ID: proto.EngineRex, Name: proto.EngineNames[proto.EngineRex]}
 }
 
 // orcaClient is the Orca runtime node.info asks; tests point it at a fake one.

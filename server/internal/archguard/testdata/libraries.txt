@@ -8,6 +8,7 @@ internal/botcard
 internal/channel
 internal/clitext
 internal/compat
+internal/host
 internal/i18n
 internal/identity
 internal/lazyre

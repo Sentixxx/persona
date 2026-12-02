@@ -125,6 +125,7 @@ SERVER = {
     "briefing": {},
     "office": {},
     "phone-extra": {},
+    "engines-extra": {},
 }
 
 # What the web app shows of a module (web/e2e/module-gate.mjs). An entry:
@@ -264,7 +265,7 @@ WEB = {
         "chunks": [r"/assets/RecordingDetail-[\w-]+\.js", r"/src/modules/recording/"],
         "chunk_when_on": ["test"],
     },
-    # briefing, phone-extra, volc and knowledge-ui have no WEB row on purpose: the web app gates nothing on their flags.
+    # briefing, phone-extra, engines-extra, volc and knowledge-ui have no WEB row on purpose: the web app gates nothing on their flags.
     # briefing and knowledge-ui change what the hub returns (a scheduled job, the knowledge history import); phone-extra
     # runs on the computers; volc is a hub-side speech extension. The gate prints a NOTE for each (a missing WEB row is
     # not a failure). A browser assertion would have nothing of the module to look at (#16243).
