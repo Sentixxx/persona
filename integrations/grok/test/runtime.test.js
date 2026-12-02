@@ -803,3 +803,75 @@ test('closed conversations persist in persona-runtime.json and stay closed acros
   await assert.rejects(restarted.driver.modes({ session_id: ID, permission_mode: 'plan' }), (err) => err.code === 'closed')
   await assert.rejects(restarted.driver.rename({ session_id: ID, title: 'Renamed after close' }), (err) => err.code === 'closed')
 })
+
+test('concurrent session/load calls coalesce into one load and keep replay notifications isolated', async (t) => {
+  const f = await fixture(t)
+  await terminalConversation(f)
+  const pendingLoads = []
+  const baseCall = f.acp.call.bind(f.acp)
+  f.acp.call = async (method, params, timeout) => {
+    if (method !== 'session/load') return baseCall(method, params, timeout)
+    f.acp.calls.push({ method, params })
+    await new Promise((resolve) => pendingLoads.push(resolve))
+    f.acp.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Hello from the terminal' } })
+    f.acp.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Replayed reply' } })
+    return f.acp.config()
+  }
+  const modesCall = f.runtime.driver.modes({ session_id: ID, permission_mode: 'plan' })
+  const sendCall = f.runtime.driver.send({ session_id: ID, text: 'Follow up', client_msg_id: 'concurrent-send' })
+  await until('session/load entered', () => pendingLoads.length >= 1)
+  // Flush microtasks so both callers have reached loaded(s) before the native load resolves.
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  for (const resolve of pendingLoads.splice(0)) resolve()
+  await Promise.all([modesCall, sendCall])
+  await until('follow-up prompt dispatched', () => f.acp.prompts.length === 1)
+  assert.equal(f.acp.calls.filter((c) => c.method === 'session/load').length, 1)
+  await f.done('Fresh reply')
+  const items = f.runtime.sessions.get(ID).items
+  assert.deepEqual(
+    items.filter((i) => i.kind === 'text').map((i) => [i.role, i.text]),
+    [['user', 'Hello from the terminal'], ['user', 'Follow up'], ['assistant', 'Fresh reply']],
+  )
+})
+
+test('closing a conversation revokes its MCP endpoint and MCP rejects non-object JSON-RPC payloads', async (t) => {
+  const f = await fixture(t)
+  await f.start()
+  const [server] = f.acp.calls.find((c) => c.method === 'session/load').params.mcpServers
+  const headers = Object.fromEntries(server.headers.map((h) => [h.name, h.value]))
+  for (const invalidBody of ['null', '[]', '123', '"hello"']) {
+    const bad = await fetch(server.url, { method: 'POST', headers, body: invalidBody })
+    assert.equal(bad.status, 200)
+    assert.equal((await bad.json()).error?.code, -32600)
+  }
+  await f.node.peer.call('session.close', { session_id: ID })
+  const afterClose = await fetch(server.url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'test_tool', arguments: {} } }),
+  })
+  assert.equal(afterClose.status, 404)
+  assert.equal(f.node.toolCalls.length, 0)
+})
+
+test('quiet completed tool updates emit empty text, tolerate malformed content, and backfill tool_use metadata', () => {
+  const updates = [
+    { sessionUpdate: 'tool_call', toolCallId: 'quiet-undef', rawInput: {} },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'quiet-undef',
+      status: 'completed',
+      _meta: { 'x.ai/tool': { name: 'write_file' } },
+      rawInput: { path: '/tmp/a.txt' },
+      content: [null, { type: 'text', text: '' }],
+    },
+    { sessionUpdate: 'tool_call', toolCallId: 'quiet-null', title: 'run_terminal_command' },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'quiet-null', status: 'completed', content: 'not-an-array', rawOutput: null },
+  ]
+  const parsed = parseTranscript(updates.map((update) => JSON.stringify({ method: 'session/update', params: { update } })).join('\n'))
+  const uses = parsed.items.filter((i) => i.kind === 'tool_use')
+  const results = parsed.items.filter((i) => i.kind === 'tool_result')
+  assert.equal(uses[0].tool_name, 'Write')
+  assert.deepEqual(uses[0].tool_input, { path: '/tmp/a.txt' })
+  assert.deepEqual(results.map((r) => r.text), ['', ''])
+})

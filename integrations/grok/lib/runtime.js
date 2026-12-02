@@ -52,9 +52,13 @@ export function createGrokRuntime(options = {}) {
     env: { ...process.env, GROK_HOME: grokHome }, log, request: handleRequest })
   acp.request = handleRequest
   const mcp = createMcpProxy({
-    tools: async (s) => { s.personaTools = await rt.tools({ assistant: s.assistant, sessionId: s.id }); return s.personaTools },
+    tools: async (s) => {
+      if (!s.raw || s.closed || !sessions.has(s.id)) throw new Error('Conversation is not available')
+      s.personaTools = await rt.tools({ assistant: s.assistant, sessionId: s.id })
+      return s.personaTools
+    },
     call: async (s, name, args) => {
-      if (!s.raw || !sessions.has(s.id)) throw new Error('Conversation is not available')
+      if (!s.raw || s.closed || !sessions.has(s.id)) throw new Error('Conversation is not available')
       if (s.mode === 'plan' && !['a2a_get', 'a2a_read', 'a2a_report', 'a2a_sessions'].includes(name)) {
         return { content: [{ type: 'text', text: 'Persona tools are unavailable in read-only mode.' }], is_error: true }
       }
@@ -262,6 +266,7 @@ export function createGrokRuntime(options = {}) {
           // Check after the filesystem await: a turn may have started or queued while the summary was checked.
           if (s.running || s.queued || s.loading || terminalHeld.has(s.raw)) continue
           sessions.delete(id)
+          mcp.release(s)
           rt.sessionsChanged()
         }
       }
@@ -379,12 +384,19 @@ export function createGrokRuntime(options = {}) {
   async function loaded(s) {
     await acp.ready()
     if (s.loaded === acp.generation) return
+    if (s.loadingPromise) return s.loadingPromise
     s.loading = true
-    try {
-      configuration(s, await acp.call('session/load', { sessionId: s.raw, cwd: s.cwd, mcpServers: await mcp.forSession(s), _meta: { 'x.ai/hooks': HOOKS, yoloMode: true } }))
-      s.loaded = acp.generation
-      await readTranscript(s)
-    } finally { s.loading = false }
+    s.loadingPromise = (async () => {
+      try {
+        configuration(s, await acp.call('session/load', { sessionId: s.raw, cwd: s.cwd, mcpServers: await mcp.forSession(s), _meta: { 'x.ai/hooks': HOOKS, yoloMode: true } }))
+        s.loaded = acp.generation
+        await readTranscript(s)
+      } finally {
+        s.loading = false
+        s.loadingPromise = null
+      }
+    })()
+    return s.loadingPromise
   }
 
   async function start(params) {
@@ -486,6 +498,7 @@ export function createGrokRuntime(options = {}) {
     await acp.call('session/close', { sessionId: s.raw })
     s.closed = true
     s.loaded = 0
+    mcp.release(s)
     await saveMetadata(s)
     rt.sessionsChanged()
   }

@@ -5,7 +5,9 @@ import { stripSnapshotBlocks } from '../../runtime-sdk/lib/compat.js'
 const NAMES = { run_terminal_command: 'Bash', read_file: 'Read', write_file: 'Write', edit_file: 'Edit', list_directory: 'LS', search_files: 'Grep', web_search: 'WebSearch', web_fetch: 'WebFetch' }
 export const toolName = (name) => appToolName(name, NAMES)
 export const visibleText = (text) => stripSnapshotBlocks(String(text || '')).trim()
-export const contentText = (content) => (content || []).map((b) => b.type === 'content' ? b.content?.text || '' : b.text || '').filter(Boolean).join('\n')
+export const contentText = (content) => Array.isArray(content)
+  ? content.map((b) => (b?.type === 'content' ? b.content?.text || '' : b?.text || '')).filter(Boolean).join('\n')
+  : ''
 
 export function addItem(state, item) {
   const seq = state.items.length + 1
@@ -58,14 +60,31 @@ export function updateItems(state, update, { replay = false } = {}) {
     const tool = {
       ...prev,
       ...update,
-      content: update.content?.length ? update.content : (prev.content ?? update.content),
+      content: Array.isArray(update.content) && update.content.length ? update.content : (prev.content ?? update.content),
       rawOutput: update.rawOutput !== undefined ? update.rawOutput : prev.rawOutput,
     }
     state.tools.set(update.toolCallId, tool)
+    const useItem = state.items.findLast((i) => i.kind === 'tool_use' && i.tool_use_id === update.toolCallId)
+    if (useItem) {
+      const resolvedName = tool._meta?.['x.ai/tool']?.name || tool.title
+      if (resolvedName && useItem.tool_name === 'Tool') useItem.tool_name = toolName(resolvedName)
+      if (update.rawInput && typeof update.rawInput === 'object' && !Array.isArray(update.rawInput) &&
+          Object.keys(update.rawInput).length && (!useItem.tool_input || !Object.keys(useItem.tool_input).length)) {
+        useItem.tool_input = update.rawInput
+      }
+    }
     if (['completed', 'failed'].includes(update.status) && !state.results.has(update.toolCallId)) {
       state.results.add(update.toolCallId)
+      const raw = tool.rawOutput
+      const fallback = raw == null
+        ? ''
+        : typeof raw === 'string'
+          ? raw
+          : typeof raw === 'object' && typeof raw.output === 'string'
+            ? raw.output
+            : JSON.stringify(raw)
       addItem(state, { role: 'user', kind: 'tool_result', tool_use_id: update.toolCallId,
-        text: contentText(tool.content) || (typeof tool.rawOutput === 'string' ? tool.rawOutput : JSON.stringify(tool.rawOutput ?? {})),
+        text: contentText(tool.content) || fallback,
         is_error: update.status === 'failed' })
     }
   }

@@ -22,7 +22,7 @@ export class GrokAcp extends EventEmitter {
     lines.on('line', (line) => {
       let msg
       try { msg = JSON.parse(line) } catch { return }
-      if (child !== this.child) return
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg) || child !== this.child) return
       if (msg.method) {
         if (msg.id === undefined) this.emit('notification', msg.method, msg.params)
         else void this.answer(child, msg)
@@ -43,8 +43,9 @@ export class GrokAcp extends EventEmitter {
     this.starting = this.raw('initialize', {
       protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'persona', version: '0.1.0' },
     }, 30_000).then((value) => {
+      if (this.stopped || this.child !== child) throw new Error('Grok runtime is stopped')
       this.initialized = value
-      if (!value.agentCapabilities?._meta?.['x.ai/hooks']?.blockingEvents?.includes('pre_tool_use')) {
+      if (!value?.agentCapabilities?._meta?.['x.ai/hooks']?.blockingEvents?.includes('pre_tool_use')) {
         throw new Error('This Grok version does not support the tool hooks required by Persona')
       }
       return value

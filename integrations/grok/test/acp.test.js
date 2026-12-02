@@ -40,3 +40,29 @@ test('a Grok version lacking mandatory tool hooks is refused', async (t) => {
   await assert.rejects(acp.ready(), /does not support the tool hooks/)
   assert.equal(acp.child, null)
 })
+
+test('GrokAcp ignores non-object JSON stdout lines and rejects null initialize replies', async (t) => {
+  const noisy = `
+    const { createInterface } = require('node:readline');
+    process.stdout.write('null\\n42\\n[]\\n"str"\\n');
+    createInterface({ input: process.stdin }).on('line', (line) => {
+      const v = JSON.parse(line);
+      process.stdout.write('null\\n');
+      if (v.method === 'initialize') {
+        const result = process.env.NULL_INIT ? null : { agentCapabilities: { _meta: { 'x.ai/hooks': { blockingEvents: ['pre_tool_use'] } } } };
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: v.id, result }) + '\\n');
+      } else if (v.id !== undefined) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: v.id, result: v.params }) + '\\n');
+      }
+    });
+  `
+  const acp = new GrokAcp({ bin: process.execPath, args: ['-e', noisy] })
+  t.after(() => acp.stop())
+  await acp.ready()
+  assert.deepEqual(await acp.call('echo', { ok: true }), { ok: true })
+
+  const badInit = new GrokAcp({ bin: process.execPath, args: ['-e', noisy], env: { ...process.env, NULL_INIT: '1' } })
+  t.after(() => badInit.stop())
+  await assert.rejects(badInit.ready(), /does not support the tool hooks/)
+  assert.equal(badInit.child, null)
+})

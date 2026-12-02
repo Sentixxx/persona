@@ -5,11 +5,14 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 export function createMcpProxy({ tools, call }) {
   const token = randomBytes(32).toString('hex')
   const sessions = new Map()
+  const pathFor = (session) => `/mcp/${encodeURIComponent(session.id)}`
   const server = createServer(async (req, res) => {
     const supplied = Buffer.from(String(req.headers.authorization || ''))
     const expected = Buffer.from(`Bearer ${token}`)
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) { res.writeHead(401).end(); return }
-    const session = sessions.get(req.url)
+    let pathname = req.url || '/'
+    try { pathname = new URL(pathname, 'http://127.0.0.1').pathname } catch { res.writeHead(400).end(); return }
+    const session = sessions.get(pathname)
     if (!session) { res.writeHead(404).end(); return }
     if (req.method === 'DELETE') { res.writeHead(204).end(); return }
     if (req.method !== 'POST') { res.writeHead(405).end(); return }
@@ -18,10 +21,14 @@ export function createMcpProxy({ tools, call }) {
     try {
       for await (const chunk of req) {
         size += chunk.length
-        if (size > 2 * 1024 * 1024) { res.writeHead(413).end(); return }
+        if (size > 2 * 1024 * 1024) { res.writeHead(413).end(); req.destroy(); return }
         chunks.push(chunk)
       }
       const msg = JSON.parse(Buffer.concat(chunks).toString())
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }))
+        return
+      }
       if (msg.id === undefined) { res.writeHead(202).end(); return }
       let result
       if (msg.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'persona', version: '0.1.0' } }
@@ -43,12 +50,17 @@ export function createMcpProxy({ tools, call }) {
   let starting
   return {
     async forSession(session) {
-      starting ??= new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+      starting ??= new Promise((resolve, reject) => {
+        const onError = (error) => { starting = undefined; reject(error) }
+        server.once('error', onError)
+        server.listen(0, '127.0.0.1', () => { server.off('error', onError); resolve() })
+      })
       await starting
-      const path = `/mcp/${session.id}`
+      const path = pathFor(session)
       sessions.set(path, session)
       return [{ type: 'http', name: 'persona', url: `http://127.0.0.1:${server.address().port}${path}`, headers: [{ name: 'Authorization', value: `Bearer ${token}` }] }]
     },
+    release(session) { if (session?.id) sessions.delete(pathFor(session)) },
     stop() { server.closeAllConnections(); server.close(); sessions.clear() },
   }
 }
