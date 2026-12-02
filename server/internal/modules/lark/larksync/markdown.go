@@ -173,7 +173,9 @@ func (d *docxRender) block(w *mdWriter, b *docxBlock, depth, ordinal int) {
 		}
 		d.children(w, b.Children, depth)
 	case t == blockCode:
-		w.block("```\n"+d.plain(b)+"\n```", false)
+		code := d.plain(b)
+		fence := strings.Repeat("`", max(3, maxBacktickRun(code)+1))
+		w.block(fence+"\n"+code+"\n"+fence, false)
 	case t == blockQuote:
 		if text != "" {
 			w.block(quote(text), false)
@@ -258,15 +260,18 @@ func (d *docxRender) text(b *docxBlock) string {
 			lead, trail := c[:len(c)-len(strings.TrimLeftFunc(c, unicode.IsSpace))], c[len(strings.TrimRightFunc(c, unicode.IsSpace)):]
 			if core := strings.TrimSpace(c); core != "" {
 				c = core
-				switch {
-				case st.InlineCode:
-					c = "`" + c + "`"
-				case st.Bold:
-					c = "**" + c + "**"
-				case st.Italic:
-					c = "*" + c + "*"
-				case st.Strikethrough:
-					c = "~~" + c + "~~"
+				if st.InlineCode {
+					c = inlineCodeSpan(c)
+				} else {
+					if st.Italic {
+						c = "*" + c + "*"
+					}
+					if st.Bold {
+						c = "**" + c + "**"
+					}
+					if st.Strikethrough {
+						c = "~~" + c + "~~"
+					}
 				}
 				if st.Link != nil && st.Link.URL != "" {
 					u, err := url.QueryUnescape(st.Link.URL)
@@ -302,6 +307,27 @@ func (d *docxRender) plain(b *docxBlock) string {
 		}
 	}
 	return strings.TrimRight(s.String(), "\n")
+}
+
+func maxBacktickRun(s string) int {
+	best, cur := 0, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '`' {
+			cur++
+			best = max(best, cur)
+		} else {
+			cur = 0
+		}
+	}
+	return best
+}
+
+func inlineCodeSpan(s string) string {
+	delim := strings.Repeat("`", maxBacktickRun(s)+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		return delim + " " + s + " " + delim
+	}
+	return delim + s + delim
 }
 
 // mdWriter joins blocks with a blank line, and consecutive list items with a line break.

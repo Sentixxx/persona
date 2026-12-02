@@ -65,6 +65,32 @@ func TestRenderDocx(t *testing.T) {
 	}
 }
 
+func TestRenderDocxBackticksAndCombinedStyles(t *testing.T) {
+	raw, _ := json.Marshal([]any{
+		map[string]any{"block_id": "doxB", "block_type": 1, "children": []string{"p1", "c1"}},
+		map[string]any{"block_id": "p1", "parent_id": "doxB", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"text_run": map[string]any{"content": "`flag`", "text_element_style": map[string]any{"inline_code": true}}},
+			map[string]any{"text_run": map[string]any{"content": " and "}},
+			map[string]any{"text_run": map[string]any{"content": "a`b", "text_element_style": map[string]any{"inline_code": true}}},
+			map[string]any{"text_run": map[string]any{"content": " — "}},
+			map[string]any{"text_run": map[string]any{"content": "urgent", "text_element_style": map[string]any{"bold": true, "italic": true}}},
+			map[string]any{"text_run": map[string]any{"content": " "}},
+			map[string]any{"text_run": map[string]any{"content": "old", "text_element_style": map[string]any{"bold": true, "strikethrough": true}}},
+		}}},
+		map[string]any{"block_id": "c1", "parent_id": "doxB", "block_type": 14, "code": map[string]any{"elements": []any{
+			map[string]any{"text_run": map[string]any{"content": "```go\nfmt.Println(1)\n```"}},
+		}}},
+	})
+	var blocks []docxBlock
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	want := "`` `flag` `` and ``a`b`` — ***urgent*** ~~**old**~~\n\n````\n```go\nfmt.Println(1)\n```\n````"
+	if got := renderDocx("doxB", blocks); got != want {
+		t.Fatalf("markdown:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestMarkdownTablesAndBound(t *testing.T) {
 	got := markdownTable([][]any{{"a", "b", ""}, {1.5, true, ""}, {"", "", ""}})
 	if want := "| a | b |\n| --- | --- |\n| 1.5 | true |\n"; got != want {
