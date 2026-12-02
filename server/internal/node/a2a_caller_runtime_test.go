@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -605,7 +606,7 @@ func TestServeSockManagedCodexOverUnixSocket(t *testing.T) {
 		}
 	}
 	// Verify peerPID error path still refuses cleanly.
-	if id, asst := n.a2aCaller(nil, sockRequest{Name: "secret_store", CodexThreadID: thread}, ""); id != "" || asst {
+	if id, asst := n.a2aCaller(context.Background(), nil, sockRequest{Name: "secret_store", CodexThreadID: thread}, ""); id != "" || asst {
 		t.Fatalf("nil conn returned (%q, %v), want empty", id, asst)
 	}
 	// Verify errNoPeer parent failure does not crash or leak.
@@ -617,6 +618,231 @@ func TestServeSockManagedCodexOverUnixSocket(t *testing.T) {
 	defer mu.Unlock()
 	if len(seen) != 4 {
 		t.Fatalf("hub saw %d calls, want 4: %+v", len(seen), seen)
+	}
+	for i, call := range seen {
+		if call["session_id"] != thread || call["assistant"] != false {
+			t.Fatalf("hub call %d = %+v, want session_id=%s assistant=false", i, call, thread)
+		}
+	}
+}
+
+func TestA2AAgentCallerEmptyEnvPanePIDFallbackAndBoundaries(t *testing.T) {
+	n, _ := runtimeNode(t)
+	const (
+		threadLegacy = "01a22c63-5555-7555-8555-555555555555"
+		threadCustom = "01a22c63-6666-7666-8666-666666666666"
+		threadByPID  = "01a22c63-7777-7777-8777-777777777777"
+		threadHost   = "01a22c63-8888-7888-8888-888888888888"
+		paneAgentID  = "sess-pane-agent"
+		asstID       = "sess-asst"
+		legacyHome   = "/home/user/.codex"
+		customHome   = "/home/user/.codex-managed"
+	)
+	n.codices = newCodexRegistry()
+	n.codices.config.LegacyHome = legacyHome
+	n.codices.config.Homes = []string{legacyHome, customHome}
+	pubCustom := codexSourceID(customHome, threadCustom, legacyHome)
+	n.codices.threads[threadLegacy] = codexSource{home: legacyHome, thread: threadLegacy}
+	n.codices.threads[pubCustom] = codexSource{home: customHome, thread: threadCustom}
+	n.codices.threads[threadByPID] = codexSource{home: legacyHome, thread: threadByPID}
+	n.codices.threads[threadHost] = codexSource{home: legacyHome, thread: threadHost}
+	n.codices.byPanePID = map[string]int{"w3:p3": 3300}
+	n.codices.byPanePIDStart = map[string]string{"w3:p3": "mark-3300"}
+
+	h, _ := methodHerdr(t, func(method string, params map[string]any) any {
+		pane, _ := params["pane_id"].(string)
+		switch pane {
+		case "w4:p4":
+			return map[string]any{"process_info": map[string]any{"foreground_processes": []any{
+				map[string]any{"pid": 3400, "name": "codex", "argv0": "codex"},
+			}}}
+		case "w5:p5":
+			return map[string]any{"process_info": map[string]any{"foreground_processes": []any{
+				map[string]any{"pid": 3500, "name": "agent", "argv0": "agent"},
+			}}}
+		default:
+			return map[string]any{"process_info": map[string]any{"foreground_processes": []any{}}}
+		}
+	})
+	n.hosts = herdrHosts(h)
+
+	n.mu.Lock()
+	n.panes = map[string]string{
+		"w1:p1": threadLegacy,
+		"w2:p2": pubCustom,
+		"w3:p3": threadByPID,
+		"w4:p4": threadHost,
+		"w5:p5": paneAgentID,
+		"w8:p8": asstID,
+		"w9:p9": "another-agent",
+	}
+	n.agents = map[string]host.Agent{
+		threadLegacy:    {PaneID: "w1:p1", Agent: "codex", ForegroundPID: 3100},
+		"another-agent": {PaneID: "w9:p9", Agent: "claude", ForegroundPID: 3900},
+		asstID:          {PaneID: "w8:p8", Agent: "codex", ForegroundPID: 3800},
+	}
+	n.codexPanePIDs = map[string]codexPanePID{
+		"w2:p2": {pid: 3200, start: "mark-3200", checked: time.Now()},
+	}
+	n.procs[asstID] = &assistantProc{}
+	n.mu.Unlock()
+
+	origLineage := nodeLineage
+	t.Cleanup(func() { nodeLineage = origLineage })
+	nodeLineage = func() []int { return nil }
+
+	origEnv := paneEnvOfPID
+	t.Cleanup(func() { paneEnvOfPID = origEnv })
+	// Simulate macOS where SIP shells and Hardened Runtime binaries yield empty env for every PID in line.
+	paneEnvOfPID = func(int) map[string]string { return nil }
+
+	marks := map[int]string{
+		3200: "mark-3200",
+		3300: "mark-3300",
+	}
+	origStart := procStartMarkOf
+	t.Cleanup(func() { procStartMarkOf = origStart })
+	procStartMarkOf = func(pid int) string { return marks[pid] }
+
+	parents := map[int]int{
+		3101: 3100, 3102: 3101, // w1:p1 (agents.ForegroundPID)
+		3201: 3200, 3202: 3201, // w2:p2 (codexPanePIDs)
+		3301: 3300, 3302: 3301, // w3:p3 (codices.byPanePID)
+		3401: 3400, 3402: 3401, // w4:p4 (live host PaneProcesses)
+		3501: 3500, 3502: 3501, // w5:p5 (non-Codex live host PaneProcesses)
+		3801: 3800, // w8:p8 (assistant session)
+		3901: 3900, // w9:p9 (unrelated pane)
+		9001: 9000, // external process outside every pane
+	}
+	parent := func(pid int) (int, error) { return parents[pid], nil }
+
+	// 1. Live ForegroundPID verifies Codex pane both with req.Pane and stripped req.Pane.
+	if got := n.a2aAgentCallerOf(3102, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w1:p1", CodexThreadID: threadLegacy}, ""); got != threadLegacy {
+		t.Fatalf("empty-env ForegroundPID with req.Pane = %q, want %q", got, threadLegacy)
+	}
+	if got := n.a2aAgentCallerOf(3102, parent, sockRequest{Kind: "cli.call", Name: "secret_store", CodexThreadID: threadLegacy}, ""); got != threadLegacy {
+		t.Fatalf("empty-env ForegroundPID stripped req.Pane = %q, want %q", got, threadLegacy)
+	}
+
+	// 2. Start-mark-verified codexPanePIDs verifies custom-home Codex, and fails closed on PID reuse.
+	if got := n.a2aAgentCallerOf(3202, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w2:p2", CodexThreadID: threadCustom}, ""); got != pubCustom {
+		t.Fatalf("empty-env codexPanePIDs = %q, want %q", got, pubCustom)
+	}
+	marks[3200] = "reused-mark"
+	if got := n.a2aAgentCallerOf(3202, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w2:p2", CodexThreadID: threadCustom}, ""); got != "" {
+		t.Fatalf("reused PID in codexPanePIDs accepted as %q, want empty", got)
+	}
+	marks[3200] = "mark-3200"
+
+	// 3. Start-mark-verified codices.byPanePID verifies Codex, and fails closed on PID reuse.
+	if got := n.a2aAgentCallerOf(3302, parent, sockRequest{Kind: "cli.call", Name: "secret_store", CodexThreadID: threadByPID}, ""); got != threadByPID {
+		t.Fatalf("empty-env codices.byPanePID = %q, want %q", got, threadByPID)
+	}
+	marks[3300] = "reused-mark"
+	if got := n.a2aAgentCallerOf(3302, parent, sockRequest{Kind: "cli.call", Name: "secret_store", CodexThreadID: threadByPID}, ""); got != "" {
+		t.Fatalf("reused PID in codices.byPanePID accepted as %q, want empty", got)
+	}
+
+	// 4. Live terminal host PaneProcesses verifies Codex and non-Codex panes when in-memory PIDs are absent.
+	if got := n.a2aAgentCallerOf(3402, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w4:p4", CodexThreadID: threadHost}, ""); got != threadHost {
+		t.Fatalf("empty-env host PaneProcesses Codex = %q, want %q", got, threadHost)
+	}
+	if got := n.a2aAgentCallerOf(3502, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w5:p5"}, ""); got != paneAgentID {
+		t.Fatalf("empty-env host PaneProcesses Agent = %q, want %q", got, paneAgentID)
+	}
+
+	// 5. Negative security boundaries.
+	if got := n.a2aAgentCallerOf(9001, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w1:p1", CodexThreadID: threadLegacy}, ""); got != "" {
+		t.Fatalf("external caller spoofed ForegroundPID pane as %q", got)
+	}
+	if got := n.a2aAgentCallerOf(9001, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w4:p4", CodexThreadID: threadHost}, ""); got != "" {
+		t.Fatalf("external caller spoofed host PaneProcesses pane as %q", got)
+	}
+	if got := n.a2aAgentCallerOf(3202, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w1:p1", CodexThreadID: threadLegacy}, ""); got != "" {
+		t.Fatalf("sibling pane spoofed w1:p1 as %q", got)
+	}
+	if got := n.a2aAgentCallerOf(3901, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w9:p9", CodexThreadID: threadLegacy}, ""); got != "" {
+		t.Fatalf("unrelated pane w9:p9 verified for Codex thread as %q", got)
+	}
+	if got := n.a2aAgentCallerOf(3801, parent, sockRequest{Kind: "cli.call", Name: "secret_store", Pane: "w8:p8", CodexThreadID: asstID}, ""); got != "" {
+		t.Fatalf("assistant pane accepted by a2aAgentCallerOf as %q", got)
+	}
+}
+
+func TestServeSockEmptyEnvCodexOverUnixSocket(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no local peer process lookup")
+	}
+	ppid := os.Getppid()
+	if ppid <= 1 {
+		t.Skip("parent pid unavailable")
+	}
+	n, hub := runtimeNode(t)
+	var (
+		mu   sync.Mutex
+		seen []map[string]any
+	)
+	hub.mu.Lock()
+	hub.answer = func(method string, raw json.RawMessage) (any, error, bool) {
+		if method != "mcp.call" {
+			return nil, nil, false
+		}
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		seen = append(seen, p)
+		mu.Unlock()
+		return proto.TextResult("ok", false), nil, true
+	}
+	hub.mu.Unlock()
+
+	const thread = "01a22c63-bbbb-7bbb-8bbb-bbbbbbbbbbbb"
+	n.codices = newCodexRegistry()
+	n.codices.config.LegacyHome = "/home/user/.codex"
+	n.codices.threads[thread] = codexSource{home: "/home/user/.codex", thread: thread}
+	h, _ := methodHerdr(t, func(method string, params map[string]any) any {
+		if params["pane_id"] == "w1:p1" {
+			return map[string]any{"process_info": map[string]any{"foreground_processes": []any{
+				map[string]any{"pid": ppid, "name": "codex", "argv0": "codex"},
+			}}}
+		}
+		return map[string]any{"process_info": map[string]any{"foreground_processes": []any{}}}
+	})
+	n.hosts = herdrHosts(h)
+	n.mu.Lock()
+	n.panes = map[string]string{"w1:p1": thread}
+	n.mu.Unlock()
+
+	origLineage := nodeLineage
+	t.Cleanup(func() { nodeLineage = origLineage })
+	nodeLineage = func() []int { return nil }
+
+	origEnv := paneEnvOfPID
+	t.Cleanup(func() { paneEnvOfPID = origEnv })
+	// Every process in lineage returns empty env (macOS SIP shell + Hardened Runtime codex/personad).
+	paneEnvOfPID = func(int) map[string]string { return nil }
+
+	for _, req := range []map[string]any{
+		{"kind": "cli.call", "name": "secret_store", "pane": "w1:p1", "codex_thread_id": thread, "args": map[string]any{}},
+		{"kind": "cli.call", "name": "onepassword_vaults", "pane": "w1:p1", "codex_thread_id": thread, "args": map[string]any{}},
+	} {
+		res := serveOneSockCall(t, n, req)
+		if res.IsError {
+			t.Fatalf("empty-env Codex %v failed: %+v", req, res)
+		}
+	}
+	// Unknown onepassword_* tool returns actionable tool list instead of assistant process-identity refusal.
+	badTool := serveOneSockCall(t, n, map[string]any{
+		"kind": "cli.call", "name": "onepassword_items", "pane": "w1:p1", "codex_thread_id": thread, "args": map[string]any{},
+	})
+	if !badTool.IsError || len(badTool.Content) == 0 || !strings.Contains(badTool.Content[0].Text, "onepassword_search") {
+		t.Fatalf("unknown onepassword tool reply = %+v, want actionable tool guidance", badTool)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("hub saw %d calls, want 2: %+v", len(seen), seen)
 	}
 	for i, call := range seen {
 		if call["session_id"] != thread || call["assistant"] != false {

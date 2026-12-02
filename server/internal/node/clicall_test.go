@@ -483,17 +483,21 @@ func TestCLICallAgentToolsRefuseUnknownCallers(t *testing.T) {
 	}
 	// An A2A tool reads or writes the caller's own mailbox, so the node binds it to the process that calls (a2aCaller),
 	// never to the pane or session a request names: here no process is known, though the pane runs a live Agent (#12706).
-	for _, name := range append(append([]string{}, assistantwire.A2AToolNames...), "secret_store", "resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel") {
+	for _, name := range assistantwire.A2AToolNames {
 		refused(name+" naming an Agent's pane", sockRequest{Name: name, Pane: "w1:p1"}, "A2A requires a verified local session")
 		refused(name+" naming an Agent's session", sockRequest{Name: name, Pane: "w1:p1", SessionID: "sess-live"}, "A2A requires a verified local session")
 		refused(name+" naming a known Codex thread", sockRequest{Name: name, CodexThreadID: thread}, "A2A requires a verified local session")
 	}
-	for _, name := range []string{"onepassword_vaults", "onepassword_search", "onepassword_item"} {
+	for _, name := range []string{"secret_store", "resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel", "onepassword_vaults", "onepassword_search", "onepassword_item"} {
 		want := name + " requires a verified local Persona session"
 		refused(name+" naming an Agent's pane", sockRequest{Name: name, Pane: "w1:p1"}, want)
 		refused(name+" naming an Agent's session", sockRequest{Name: name, Pane: "w1:p1", SessionID: "sess-live"}, want)
 		refused(name+" naming a known Codex thread", sockRequest{Name: name, CodexThreadID: thread}, want)
 	}
+	refused("unknown onepassword tool from an Agent's pane", sockRequest{Name: "onepassword_items", Pane: "w1:p1"},
+		"onepassword_items is not an available 1Password tool; use onepassword_vaults, onepassword_search, onepassword_item, or personad tool secret_store --from-file -")
+	refused("unknown onepassword tool from a known Codex thread", sockRequest{Name: "onepassword_items", CodexThreadID: thread},
+		"onepassword_items is not an available 1Password tool; use onepassword_vaults, onepassword_search, onepassword_item, or personad tool secret_store --from-file -")
 	refused("task_spawn from an unknown pane", sockRequest{Name: "task_spawn", Pane: "w9:p9"},
 		"task_spawn is not available: no Agent session is known for this pane or Codex thread")
 	for _, name := range []string{"task_status", "agent_send", "agent_start", "kb_search", "example_list", "todo_decisions_cli"} {

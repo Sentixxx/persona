@@ -327,13 +327,9 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			if claimed == "" && !assistant && req.CodexThreadID != "" {
 				claimed = sid
 			}
-			sid, assistant = n.a2aCaller(c, req, claimed)
+			sid, assistant = n.a2aCaller(ctx, c, req, claimed)
 			if sid == "" {
-				msg := "A2A requires a verified local session"
-				if isOnePasswordReadTool(req.Name) {
-					msg = req.Name + " requires a verified local Persona session"
-				}
-				resp = proto.TextResult(msg, true)
+				resp = proto.TextResult(verifiedSessionRequiredMsg(req.Name), true)
 				break
 			}
 		}

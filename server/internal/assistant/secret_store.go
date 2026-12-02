@@ -45,6 +45,22 @@ func secretStoreErrMessage(err error, fallback string, committed bool) string {
 	return fallback
 }
 
+// secretStoreErrResult preserves structured proto.ToolError* kinds alongside the fixed non-secret message so
+// `personad tool secret_store` returns accurate exit codes (unavailable / rate_limited / failed).
+func secretStoreErrResult(err error, fallback string, committed bool) proto.ToolResult {
+	msg := secretStoreErrMessage(err, fallback, committed)
+	var se *extmgr.SecretError
+	if errors.As(err, &se) {
+		switch se.Code {
+		case "locked", "not_signed_in", "op_missing", "offline":
+			return proto.ErrorResult(proto.ToolErrorUnavailable, msg, 0)
+		case "rate_limited":
+			return proto.ErrorResult(proto.ToolErrorRateLimited, msg, 0)
+		}
+	}
+	return proto.TextResult(msg, true)
+}
+
 type secretStorage interface {
 	SecretProviderOf(string) (extension.SecretProvider, bool)
 	StoreSecret(context.Context, extension.SecretProvider, wire.SecretStoreParams, string) (wire.SecretStoreResult, error)
@@ -80,6 +96,10 @@ func decodeStore(raw []byte, v any) error {
 	return nil
 }
 func (s *Service) toolSecretStore(ctx context.Context, machine, session string, raw json.RawMessage) proto.ToolResult {
+	return s.toolSecretStoreFor(ctx, machine, session, raw, false)
+}
+
+func (s *Service) toolSecretStoreFor(ctx context.Context, machine, session string, raw json.RawMessage, asAssistant bool) proto.ToolResult {
 	bad := func(msg string) proto.ToolResult { return proto.TextResult(msg, true) }
 	if len(raw) > wire.SecretStoreSealedMost*2 {
 		return bad("secret storage request too large")
@@ -90,9 +110,15 @@ func (s *Service) toolSecretStore(ctx context.Context, machine, session string, 
 	}
 	hs, ok := s.refs.(secretStorage)
 	if !ok || !s.hello(ctx).SecretHandoffGate || s.devs == nil || !s.devs.Has(machine) {
-		return bad("secret storage is unavailable on this manager or computer")
+		return proto.ErrorResult(proto.ToolErrorUnavailable, "secret storage is unavailable on this manager or computer", 0)
 	}
 	row, known := s.listedSession(machine, session)
+	if !known && asAssistant && session != "" && s.assistantCaller(ctx, machine, session) {
+		if r, ok := s.session(ctx, machine, session); ok {
+			row = r
+		}
+		known = true
+	}
 	if !known {
 		return bad("secret storage requires a known local Agent session")
 	}
@@ -101,7 +127,7 @@ func (s *Service) toolSecretStore(ctx context.Context, machine, session string, 
 	}
 	prov, on := hs.SecretProviderOf("op://store/target/field")
 	if !on {
-		return bad("no enabled op secret provider")
+		return proto.ErrorResult(proto.ToolErrorUnavailable, "no enabled op secret provider", 0)
 	}
 	in := wire.SecretStoreParams{Phase: a.Phase, Target: a.Target, Machine: machine, Session: session, KeyID: a.KeyID, Sealed: a.Sealed}
 	by := ""
@@ -113,7 +139,7 @@ func (s *Service) toolSecretStore(ctx context.Context, machine, session string, 
 		in.Phase = "describe"
 		desc, err := hs.StoreSecret(ctx, prov, in, "")
 		if err != nil {
-			return bad(secretStoreErrMessage(err, "could not describe the secret storage target", false))
+			return secretStoreErrResult(err, "could not describe the secret storage target", false)
 		}
 		if desc.Target.Validate() != nil {
 			return bad("could not describe the secret storage target")
@@ -141,15 +167,22 @@ func (s *Service) toolSecretStore(ctx context.Context, machine, session string, 
 		r, err := s.ask(withCard(ctx, cardSecretForm), ix)
 		claim, vouched := s.takeHandoffClaim(ix.ID)
 		if err != nil {
-			return bad("secret storage approval interrupted; nothing was written")
+			return proto.ErrorResult(proto.ToolErrorUnanswered, "secret storage approval interrupted; nothing was written", 0)
 		}
 		if !vouched || !proto.SecretHandoffApproves(r) || time.Now().After(ix.ExpiresAt) {
-			return bad("secret storage was not explicitly approved on its card; nothing was written")
+			kind := proto.ToolErrorDeclined
+			if !proto.SecretHandoffDeclines(r) && time.Now().After(ix.ExpiresAt) {
+				kind = proto.ToolErrorUnanswered
+			}
+			return proto.ErrorResult(kind, "secret storage was not explicitly approved on its card; nothing was written", 0)
 		}
 		by = "device:" + claim.approver.DeviceID
 		in.Phase = "prepare"
 		out, err := hs.StoreSecret(ctx, prov, in, by)
-		if err != nil || out.KeyID == "" || out.Key == "" {
+		if err != nil {
+			return secretStoreErrResult(err, "secret storage preparation failed", false)
+		}
+		if out.KeyID == "" || out.Key == "" {
 			return bad("secret storage preparation failed")
 		}
 		// A node cannot substitute a target after the card was approved.
@@ -193,7 +226,7 @@ func (s *Service) toolSecretStore(ctx context.Context, machine, session string, 
 		}
 		out, err := hs.StoreSecret(ctx, prov, in, p.by)
 		if err != nil {
-			return bad(secretStoreErrMessage(err, "secret storage failed; check item metadata before retrying", true))
+			return secretStoreErrResult(err, "secret storage failed; check item metadata before retrying", true)
 		}
 		// No arbitrary provider response can become a tool answer.
 		refs := map[string]string{}

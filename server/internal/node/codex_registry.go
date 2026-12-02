@@ -49,6 +49,7 @@ type codexRegistry struct {
 	remoteDiags       map[string]codexRemoteDiag // resolved endpoint → last connection failure kind
 	byPane            map[string]string
 	byPanePID         map[string]int
+	byPanePIDStart    map[string]string
 	threads           map[string]codexSource
 	appThreadsGen     map[string]codexAppThreadsCursor // home → last codexAppDB snapshot registered into threads
 	desktopAsks       map[string]codexSource
@@ -379,6 +380,7 @@ func (n *Node) discoverCodex() {
 	found := scan()
 	byPane := map[string]string{}
 	byPanePID := map[string]int{}
+	byPanePIDStart := map[string]string{}
 	for _, p := range found {
 		if n.herdrSessionBlocked(p.herdrSession) {
 			continue
@@ -410,12 +412,16 @@ func (n *Node) discoverCodex() {
 			}
 			if pidPane != "" {
 				byPanePID[pidPane] = p.pid
+				if start := procStartMarkOf(p.pid); start != "" {
+					byPanePIDStart[pidPane] = start
+				}
 			}
 		}
 	}
 	r.mu.Lock()
 	r.byPane = byPane
 	r.byPanePID = byPanePID
+	r.byPanePIDStart = byPanePIDStart
 	r.mu.Unlock()
 	claudeIDs := map[string]bool{}
 	for _, path := range n.globProjects("*", "*.jsonl") {

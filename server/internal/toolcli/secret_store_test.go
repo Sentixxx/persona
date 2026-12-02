@@ -168,3 +168,48 @@ func TestSecretStoreOTPEditRetypeAndDelete(t *testing.T) {
 		t.Fatalf("unexpected output: %s", out.String())
 	}
 }
+
+func TestSecretStoreHelpAndStructuredExitCodes(t *testing.T) {
+	old := call
+	t.Cleanup(func() { call = old })
+	called := 0
+	call = func(context.Context, string, any) (proto.ToolResult, error) {
+		called++
+		return proto.ToolResult{}, nil
+	}
+	for _, flag := range []string{"--help", "-h", "help"} {
+		var out, errs bytes.Buffer
+		code := Main(context.Background(), []string{"secret_store", flag}, strings.NewReader(""), &out, &errs)
+		if code != exitOK || errs.Len() != 0 || !strings.Contains(out.String(), "--from-file") || !strings.Contains(out.String(), "onepassword_search") {
+			t.Fatalf("secret_store %s = (code=%d, out=%q, err=%q)", flag, code, out.String(), errs.String())
+		}
+	}
+	if called != 0 {
+		t.Fatalf("help triggered %d node calls, want 0", called)
+	}
+
+	manifest, _ := json.Marshal(storeFileManifest{
+		Operation: "create",
+		Vault:     "Dev",
+		Title:     "demo",
+		Category:  "API_CREDENTIAL",
+		Fields:    []storeFileField{{Name: "credential", File: "/nonexistent"}},
+	})
+	for _, tc := range []struct {
+		kind string
+		want int
+	}{
+		{proto.ToolErrorUnavailable, exitUnavailable},
+		{proto.ToolErrorRateLimited, exitRateLimited},
+		{proto.ToolErrorDeclined, exitDeclined},
+		{proto.ToolErrorUnanswered, exitUnanswered},
+	} {
+		call = func(context.Context, string, any) (proto.ToolResult, error) {
+			return proto.ErrorResult(tc.kind, "synthetic failure", 0), nil
+		}
+		var out, errs bytes.Buffer
+		if code := Main(context.Background(), []string{"secret_store", string(manifest)}, strings.NewReader(""), &out, &errs); code != tc.want {
+			t.Fatalf("kind %s: exit=%d, want %d (stderr=%s)", tc.kind, code, tc.want, errs.String())
+		}
+	}
+}
