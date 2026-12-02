@@ -74,8 +74,9 @@ export function fenced(text: string, lang = ""): string {
 
 /** One line for a `<summary>`: no markup that would end it, at most `max` characters. */
 function summaryText(s: string, max = 80): string {
-  const line = s.replace(/\s+/g, " ").trim().replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c]!);
-  return [...line].length > max ? `${[...line].slice(0, max - 1).join("")}…` : line;
+  const chars = [...s.replace(/\s+/g, " ").trim()];
+  const clipped = chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
+  return clipped.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c]!);
 }
 
 // The field of a tool's input that says what it did: Bash's command, Grep's and Glob's pattern before the folder they
@@ -140,11 +141,20 @@ export function transcriptMarkdown(items: readonly Item[], meta: ExportMeta, o: 
     if (it.kind === "fold" || it.kind === "recap") continue; // the folded work (off), the while-you-were-away recap
     if (it.role === "user" && (it.kind === "text" || (it.kind === "image" && !it.tool_use_id))) {
       const label = it.injected ? w.persona : it.from ? w.from(it.from) : w.you;
+      const body =
+        it.kind === "image"
+          ? `_[${w.image}]_`
+          : it.injected
+            ? [it.injected.line, it.injected.detail].map((s) => s?.trim()).filter(Boolean).join("\n\n")
+            : it.text?.trim()
+              ? it.text.trim() + cutNote(0, (it.full_size ?? 0) > 0)
+              : (it.full_size ?? 0) > 0
+                ? `_${w.cutUnknown}_`
+                : "";
+      if (!body) continue;
       // one message's items (its words and pictures) share the id the hub tied them by
       heading(`user:${label}:${it.client_msg_id ?? it.id}`, label, it.ts);
-      if (it.kind === "image") block(`_[${w.image}]_`);
-      else if (it.injected) block([it.injected.line, it.injected.detail].filter((s) => s?.trim()).join("\n\n"));
-      else if (it.text?.trim()) block(it.text.trim() + cutNote(0, (it.full_size ?? 0) > 0));
+      block(body);
       continue;
     }
     if (it.kind === "notice" || it.role === "system") {
@@ -227,7 +237,7 @@ export function exportFileName(title: string, day: Date): string {
     .replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/^\.+/, "");
+    .replace(/^[.\s]+/, "");
   const name = [...(base || "conversation")].slice(0, 80).join("").trim();
   return `${name} ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}.md`;
 }

@@ -77,12 +77,48 @@ describe("the pieces", () => {
     expect(toolSummary({ tool_input: { url: "x".repeat(200) } })).toBe(`tool: ${"x".repeat(79)}…`);
   });
 
+  it("clips summary text before escaping HTML entities so entities are never split in half", () => {
+    const cmd = `echo ${"a".repeat(73)}&& ls`;
+    expect(toolSummary({ tool_name: "Bash", tool_input: { command: cmd } })).toBe(`Bash: echo ${"a".repeat(73)}&amp;…`);
+    const tagCmd = `${"x".repeat(78)}<tag>`;
+    expect(toolSummary({ tool_name: "Bash", tool_input: { command: tagCmd } })).toBe(`Bash: ${"x".repeat(78)}&lt;…`);
+  });
+
+  it("omits empty user text and injected items without emitting dangling headings or splitting replies", () => {
+    const items: Item[] = [
+      { id: "a1", seq: 1, role: "assistant", kind: "text", ts: "2026-11-14T10:01:00Z", text: "First part" },
+      { id: "u1", seq: 2, role: "user", kind: "text", ts: "2026-11-14T10:02:00Z", text: "   " },
+      {
+        id: "u2",
+        seq: 3,
+        role: "user",
+        kind: "text",
+        ts: "2026-11-14T10:03:00Z",
+        text: "ignored",
+        injected: { kind: "task_notice", state: "done", line: "  ", detail: "" },
+      },
+      { id: "a2", seq: 4, role: "assistant", kind: "text", ts: "2026-11-14T10:04:00Z", text: "Second part" },
+    ];
+    const md = transcriptMarkdown(items, fixture.meta, { work: false, words, time: utc });
+    expect(md).not.toContain("## You");
+    expect(md).not.toContain("## Persona");
+    expect(md.match(/^## Claude Code/gm)).toHaveLength(1);
+    expect(md).toContain("First part\n\nSecond part");
+  });
+
   it("names the file after the title and the day, without what file systems refuse", () => {
     const day = new Date(2026, 10, 14, 9);
     expect(exportFileName("Fix: login / logout?", day)).toBe("Fix login logout 2026-11-14.md");
     expect(exportFileName("  ", day)).toBe("conversation 2026-11-14.md");
     expect(exportFileName("..hidden", day)).toBe("hidden 2026-11-14.md");
     expect(exportFileName("长".repeat(100), day)).toBe(`${"长".repeat(80)} 2026-11-14.md`);
+  });
+
+  it("strips alternating leading dots and spaces in exportFileName", () => {
+    const day = new Date(2026, 10, 14, 9);
+    expect(exportFileName(". / .", day)).toBe("conversation 2026-11-14.md");
+    expect(exportFileName(".. .notes", day)).toBe("notes 2026-11-14.md");
+    expect(exportFileName(`..   ${"a".repeat(80)}`, day)).toBe(`${"a".repeat(80)} 2026-11-14.md`);
   });
 });
 
