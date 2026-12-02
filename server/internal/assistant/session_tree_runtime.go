@@ -3,7 +3,6 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,52 +11,30 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-const (
-	sessionTreeRuntimeTick = 30 * time.Second
-	maxSessionTreeEvents   = 256
-)
+const sessionTreeRuntimeTick = 30 * time.Second
 
-// queuedTreeBrief holds a child's startup brief until the launched agent leaves startup prompts
-// and confirms delivery.
-type queuedTreeBrief struct {
-	Machine       string
-	TargetSession string
-	NodeSession   string
-	Text          string
-	ClientMsgID   string
-	QueuedAt      time.Time
-}
-
-// sessionTreeRuntimeBook tracks in-memory brief queues, structured tree events, and screen/transcript
-// activity baselines for safe hibernation re-sampling. Unexported so internal/assistant stays clean.
+// sessionTreeRuntimeBook holds observations and serializes lifecycle RPCs with owner cancellation.
 type sessionTreeRuntimeBook struct {
 	mu              sync.Mutex
-	briefs          map[sessiontree.NodeKey]queuedTreeBrief
-	events          []proto.SessionTreeEvent
-	eventSeq        uint64
+	lifecycle       sync.Mutex
 	screenBaseline  map[sessiontree.NodeKey]string
-	itemsBaseline   map[sessiontree.NodeKey]int
+	itemsBaseline   map[sessiontree.NodeKey]int64
 	sessionStarted  map[sessiontree.NodeKey]time.Time
 	configOverride  *proto.SessionTreeRuntimeConfig
-	runtimePassTick time.Duration // 0 => sessionTreeRuntimeTick (tests may shorten)
+	runtimePassTick time.Duration
 }
 
 func (r *sessionTreeRuntimeBook) ensureLocked() {
-	if r.briefs == nil {
-		r.briefs = make(map[sessiontree.NodeKey]queuedTreeBrief)
-	}
 	if r.screenBaseline == nil {
 		r.screenBaseline = make(map[sessiontree.NodeKey]string)
-	}
-	if r.itemsBaseline == nil {
-		r.itemsBaseline = make(map[sessiontree.NodeKey]int)
-	}
-	if r.sessionStarted == nil {
+		r.itemsBaseline = make(map[sessiontree.NodeKey]int64)
 		r.sessionStarted = make(map[sessiontree.NodeKey]time.Time)
 	}
 }
@@ -82,75 +59,18 @@ func (s *Service) findSessionTreeNode(ctx context.Context, machine, session stri
 	if n, err := st.SessionTreeGet(ctx, machine, session); err != nil || n != nil {
 		return n, err
 	}
-	all, err := st.SessionTreeListAll(ctx, 2000)
-	if err != nil {
-		return nil, err
-	}
-	for i := range all {
-		if all[i].MachineID == machine && all[i].ResumeHandle == session {
-			cp := all[i]
-			return &cp, nil
-		}
-	}
-	return nil, nil
-}
-
-// countMachineLiveTreeChildren counts non-terminal, non-hibernated child nodes currently live on machine.
-func (s *Service) countMachineLiveTreeChildren(ctx context.Context, machine string) int {
-	all, err := s.sessionTreeStore().SessionTreeListAll(ctx, 2000)
-	if err != nil {
-		return 0
-	}
-	liveByKey := make(map[sessiontree.NodeKey]proto.Session)
-	for _, ls := range s.liveFleetSessions() {
-		if ls.MachineID == machine {
-			liveByKey[sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}] = ls
-		}
-	}
-	count := 0
-	for _, n := range all {
-		if n.MachineID != machine || n.Depth <= 0 || n.State.Terminal() || n.Hibernated {
-			continue
-		}
-		handle := cmp.Or(n.ResumeHandle, n.SessionID)
-		if ls, ok := liveByKey[sessiontree.NodeKey{MachineID: n.MachineID, SessionID: handle}]; ok {
-			if ls.Status != proto.StatusOffline && !stoppedAgent(ls) {
-				count++
-			}
-		} else if len(liveByKey) == 0 && n.ResumeHandle != "" {
-			// When no fleet snapshot has been published yet, treat launched non-hibernated nodes as live.
-			count++
-		}
-	}
-	return count
+	return st.SessionTreeGetByHandle(ctx, machine, session)
 }
 
 // launchSessionTreeAgent starts a child coding agent through the existing manager launch path
 // (DeviceSessionStart + execution pool / agent.new model defaults).
-func (s *Service) launchSessionTreeAgent(ctx context.Context, planned proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, poolRes *proto.ExecutionPoolResolveResult) (proto.Session, bool, error) {
-	if s.hub == nil && s.devs == nil {
-		if req.LaunchRequired {
-			return proto.Session{}, false, fmt.Errorf("machine %s is offline or unavailable for spawn", planned.MachineID)
-		}
-		return proto.Session{}, false, nil
-	}
-	m, reachable := s.device(ctx, planned.MachineID)
-	if !reachable || !m.Reachable {
-		if req.LaunchRequired {
-			return proto.Session{}, false, fmt.Errorf("machine %s is offline or unavailable for spawn", planned.MachineID)
-		}
-		return proto.Session{}, false, nil
-	}
+func (s *Service) launchSessionTreeAgent(ctx context.Context, m Device, planned proto.SessionTreeNode, req proto.SessionTreeSpawnRequest, poolRes *proto.ExecutionPoolResolveResult, op assistantwire.SessionTreeLaunchOperation) (proto.Session, error) {
 	cwd := cmp.Or(strings.TrimSpace(planned.Workspace.Path), strings.TrimSpace(planned.Workspace.BaseCWD))
-	if cwd == "" {
-		if req.LaunchRequired {
-			return proto.Session{}, false, fmt.Errorf("%w: workspace cwd is required to launch child agent", sessiontree.ErrWorkspaceViolation)
-		}
-		return proto.Session{}, false, nil
-	}
 	params := map[string]any{
-		"cwd":      cwd,
-		"tab_name": cmp.Or(strings.TrimSpace(planned.Title), localTabName(req.Prompt)),
+		"cwd":        cwd,
+		"op_id":      string(op.OperationID),
+		"session_id": op.Target,
+		"tab_name":   cmp.Or(strings.TrimSpace(planned.Title), localTabName(req.Prompt)),
 	}
 	if poolRes != nil {
 		if poolRes.Launcher != "" {
@@ -172,13 +92,14 @@ func (s *Service) launchSessionTreeAgent(ctx context.Context, planned proto.Sess
 	if l := strings.TrimSpace(req.Launcher); l != "" && params["launcher"] == nil {
 		params["launcher"] = l
 	}
-	if !planned.Policy.AllowWrite && params["permission_mode"] == nil {
-		params["permission_mode"] = "plan"
-	}
 	if params["launcher"] == nil {
 		if err := s.applyModel(ctx, "agent.new", params); err != nil {
 			s.logf("session_tree spawn %s: applyModel fallback: %v", planned.EntityRef(), err)
 		}
+	}
+	applySessionTreePermission(params, planned.Policy.AllowWrite)
+	if _, err := s.agentStartedHost(ctx, m, params); err != nil {
+		return proto.Session{}, err
 	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartTimeout)
 	defer cancel()
@@ -186,7 +107,7 @@ func (s *Service) launchSessionTreeAgent(ctx context.Context, planned proto.Sess
 		Session proto.Session `json:"session"`
 	}
 	if err := s.call(sctx, m.ID, DeviceSessionStart, params, &res); err != nil {
-		return proto.Session{}, false, fmt.Errorf("launch child agent on %s: %w", m.ID, err)
+		return proto.Session{}, fmt.Errorf("launch child agent on %s: %w", m.ID, err)
 	}
 	launched := res.Session
 	launched.MachineID = cmp.Or(strings.TrimSpace(launched.MachineID), m.ID)
@@ -194,42 +115,19 @@ func (s *Service) launchSessionTreeAgent(ctx context.Context, planned proto.Sess
 	s.sessionTreeRT.ensureLocked()
 	s.sessionTreeRT.sessionStarted[sessiontree.NodeKey{MachineID: launched.MachineID, SessionID: cmp.Or(launched.SessionID, planned.SessionID)}] = time.Now().UTC()
 	s.sessionTreeRT.mu.Unlock()
-	return launched, true, nil
+	return launched, nil
+}
+
+func applySessionTreePermission(params map[string]any, write bool) {
+	if !write {
+		params["permission_mode"] = "plan"
+	} else {
+		// A tree policy authorizes work in the new checkout, with prompts for privileged operations.
+		params["permission_mode"] = "default"
+	}
 }
 
 // ---- Brief Queue & Resilient Delivery ----
-
-func (s *Service) enqueueSessionTreeBrief(ctx context.Context, machine, targetSession, nodeSession, text string) {
-	text = strings.TrimSpace(text)
-	if machine == "" || targetSession == "" || text == "" {
-		return
-	}
-	key := sessiontree.NodeKey{MachineID: machine, SessionID: targetSession}
-	item := queuedTreeBrief{
-		Machine:       machine,
-		TargetSession: targetSession,
-		NodeSession:   nodeSession,
-		Text:          text,
-		ClientMsgID:   "tree-brief:" + cmp.Or(nodeSession, targetSession),
-		QueuedAt:      time.Now().UTC(),
-	}
-	s.sessionTreeRT.mu.Lock()
-	s.sessionTreeRT.ensureLocked()
-	s.sessionTreeRT.briefs[key] = item
-	s.sessionTreeRT.mu.Unlock()
-
-	// Attempt immediate delivery only if the session is already ready (not stuck on a startup prompt).
-	if sess, ok := s.decoratedSession(machine, targetSession); ok {
-		if !sessionReadyForBrief(sess) {
-			return
-		}
-	} else if sess, ok := s.session(ctx, machine, targetSession); ok {
-		if !sessionReadyForBrief(sess) {
-			return
-		}
-	}
-	_ = s.tryDeliverSessionTreeBrief(ctx, key)
-}
 
 func sessionReadyForBrief(sess proto.Session) bool {
 	if sess.Starting || sess.PendingInteractions > 0 || sess.State == proto.StateNeedsYou || sess.Status == proto.StatusBlocked {
@@ -243,107 +141,90 @@ func sessionReadyForBrief(sess proto.Session) bool {
 
 // SessionTreePendingBrief returns the queued brief text for (machine, session), if not yet delivered.
 func (s *Service) SessionTreePendingBrief(machine, session string) (string, bool) {
-	s.sessionTreeRT.mu.Lock()
-	defer s.sessionTreeRT.mu.Unlock()
-	item, ok := s.sessionTreeRT.briefs[sessiontree.NodeKey{MachineID: machine, SessionID: session}]
-	return item.Text, ok
-}
-
-func (s *Service) tryDeliverSessionTreeBrief(ctx context.Context, key sessiontree.NodeKey) bool {
-	s.sessionTreeRT.mu.Lock()
-	item, ok := s.sessionTreeRT.briefs[key]
-	s.sessionTreeRT.mu.Unlock()
-	if !ok {
-		return false
-	}
-	m, reachable := s.device(ctx, item.Machine)
-	if !reachable || !m.Reachable {
-		return false
-	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	params := map[string]any{
-		"session_id":    item.TargetSession,
-		"text":          item.Text,
-		"client_msg_id": item.ClientMsgID,
+	briefs, err := s.sessionTreeStore().SessionTreeBriefs(ctx, machine)
+	if err != nil {
+		return "", false
 	}
-	if err := s.call(sctx, item.Machine, DeviceSessionSend, params, nil); err != nil {
-		s.logf("session_tree brief delivery %s/%s deferred: %v", item.Machine, short(item.TargetSession), err)
-		return false
+	for _, brief := range briefs {
+		if brief.Target.String() == session {
+			return brief.Text, true
+		}
 	}
-	s.sessionTreeRT.mu.Lock()
-	if cur, exists := s.sessionTreeRT.briefs[key]; exists && cur.ClientMsgID == item.ClientMsgID {
-		delete(s.sessionTreeRT.briefs, key)
-	}
-	s.sessionTreeRT.mu.Unlock()
-	return true
+	return "", false
 }
 
 func (s *Service) sessionTreeSessionsChanged(ctx context.Context, d DeviceSessions) {
 	s.DrainSessionTreeBriefs(ctx, d.MachineID, d.Sessions)
+	// A connected node has published again. Confirm any interrupted close against that node.
+	if s.sessionTreeRT.lifecycle.TryLock() {
+		s.reconcileSessionTreeHibernationsOnMachine(ctx, d.MachineID)
+		s.sessionTreeRT.lifecycle.Unlock()
+	}
 }
 
-// DrainSessionTreeBriefs attempts delivery of any queued child briefs on machine whose sessions
-// have cleared startup prompts and are ready to accept input.
+// DrainSessionTreeBriefs delivers the stored startup text using a stable node message ID.
 func (s *Service) DrainSessionTreeBriefs(ctx context.Context, machine string, sessions []proto.Session) int {
+	st := s.sessionTreeStore()
+	briefs, err := st.SessionTreeBriefs(ctx, machine)
+	if err != nil {
+		return 0
+	}
 	byID := make(map[string]proto.Session, len(sessions))
 	for _, sess := range sessions {
 		byID[sess.SessionID] = sess
 	}
-	s.sessionTreeRT.mu.Lock()
-	var due []sessiontree.NodeKey
-	for k := range s.sessionTreeRT.briefs {
-		if k.MachineID != machine {
+	delivered := 0
+	for _, brief := range briefs {
+		sess, ok := byID[brief.Target.String()]
+		if !ok || !sessionReadyForBrief(sess) {
 			continue
 		}
-		if sess, ok := byID[k.SessionID]; ok && sessionReadyForBrief(sess) {
-			due = append(due, k)
+		n, err := st.SessionTreeGet(ctx, brief.Machine.String(), brief.Node.String())
+		if err != nil || n == nil || n.Hibernated || n.Hibernating {
+			continue
 		}
-	}
-	s.sessionTreeRT.mu.Unlock()
-	delivered := 0
-	for _, k := range due {
-		if s.tryDeliverSessionTreeBrief(ctx, k) {
+		if n.State.Terminal() {
+			_ = st.SessionTreeDeleteBrief(ctx, brief.Machine.String(), brief.Target.String())
+			continue
+		}
+		sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err = s.call(sctx, machine, DeviceSessionSend, map[string]any{
+			"session_id": brief.Target, "text": brief.Text, "client_msg_id": "tree-brief:" + brief.Node.String(),
+		}, nil)
+		cancel()
+		if err == nil && st.SessionTreeDeleteBrief(ctx, machine, brief.Target.String()) == nil {
 			delivered++
 		}
 	}
 	return delivered
 }
 
-// ---- Structured Parent Events (never fake user messages) ----
-
-func (s *Service) recordSessionTreeEvent(_ context.Context, ev proto.SessionTreeEvent) proto.SessionTreeEvent {
-	s.sessionTreeRT.mu.Lock()
-	s.sessionTreeRT.eventSeq++
+func makeSessionTreeEvent(ev proto.SessionTreeEvent) proto.SessionTreeEvent {
 	if ev.EventKey == "" {
-		ev.EventKey = fmt.Sprintf("ste_%d", s.sessionTreeRT.eventSeq)
+		ev.EventKey = "ste_" + randomHex(16)
 	}
 	if ev.CreatedAt.IsZero() {
 		ev.CreatedAt = time.Now().UTC()
 	}
-	s.sessionTreeRT.events = append(s.sessionTreeRT.events, ev)
-	if len(s.sessionTreeRT.events) > maxSessionTreeEvents {
-		s.sessionTreeRT.events = s.sessionTreeRT.events[len(s.sessionTreeRT.events)-maxSessionTreeEvents:]
-	}
-	s.sessionTreeRT.mu.Unlock()
 	return ev
 }
 
-// SessionTreeEvents returns recorded structured events filtered by optional parentRef and/or nodeRef.
-func (s *Service) SessionTreeEvents(parentRef, nodeRef proto.EntityRef) []proto.SessionTreeEvent {
-	s.sessionTreeRT.mu.Lock()
-	defer s.sessionTreeRT.mu.Unlock()
-	out := make([]proto.SessionTreeEvent, 0, len(s.sessionTreeRT.events))
-	for _, ev := range s.sessionTreeRT.events {
-		if parentRef != "" && ev.ParentRef != parentRef {
-			continue
-		}
-		if nodeRef != "" && ev.NodeRef != nodeRef {
-			continue
-		}
-		out = append(out, ev)
+func (s *Service) recordSessionTreeEvent(ctx context.Context, ev proto.SessionTreeEvent) proto.SessionTreeEvent {
+	ev = makeSessionTreeEvent(ev)
+	if err := s.sessionTreeStore().SessionTreeAddEvent(ctx, ev); err != nil {
+		s.logf("session_tree record event: %v", err)
 	}
-	return out
+	return ev
+}
+
+// SessionTreeEvents returns the stored events for a parent or child.
+func (s *Service) SessionTreeEvents(parentRef, nodeRef proto.EntityRef) []proto.SessionTreeEvent {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events, _ := s.sessionTreeStore().SessionTreeReadEvents(ctx, parentRef, nodeRef)
+	return events
 }
 
 // syncSessionTreeFoldLink bridges a SessionTreeNode's parent-child edge into s.fleet.subagents
@@ -402,7 +283,10 @@ func (s *Service) sessionTreeContextExcluded(ctx context.Context, child proto.Se
 // before escalating or waking the main conversation for non-Todo trees — never injecting a fake
 // user message.
 func (s *Service) deliverSessionTreeEvent(ctx context.Context, child proto.SessionTreeNode, ev proto.SessionTreeEvent) {
-	ev = s.recordSessionTreeEvent(ctx, ev)
+	s.publishSessionTreeReport(ctx, child, s.recordSessionTreeEvent(ctx, ev))
+}
+
+func (s *Service) publishSessionTreeReport(ctx context.Context, child proto.SessionTreeNode, ev proto.SessionTreeEvent) {
 	if child.ParentSessionID == "" {
 		return
 	}
@@ -560,6 +444,15 @@ func (s *Service) computeSessionTreeDiff(ctx context.Context, node proto.Session
 	}
 	files := make([]proto.SessionTreeDiffFile, 0, len(status.Files))
 	for _, f := range status.Files {
+		if f.Index == "?" && f.Worktree == "?" && f.Added == 0 && !f.Binary {
+			var diff struct {
+				Text      string `json:"diff"`
+				Truncated bool   `json:"truncated"`
+			}
+			if err := s.call(gctx, node.MachineID, "git.diff", map[string]any{"cwd": cwd, "path": f.Path}, &diff); err == nil && !diff.Truncated {
+				f.Added, f.Binary = sessiontree.UntrackedDiffStats(diff.Text)
+			}
+		}
 		files = append(files, proto.SessionTreeDiffFile{
 			Path:     f.Path,
 			Index:    f.Index,
@@ -576,13 +469,13 @@ func (s *Service) computeSessionTreeDiff(ctx context.Context, node proto.Session
 
 // resampleSessionTreeActive inspects screen output, transcript item count, and live session status
 // right before closing a hibernation candidate. Returns true if recent activity is observed.
-func (s *Service) resampleSessionTreeActive(ctx context.Context, machine, handle string) bool {
+func (s *Service) resampleSessionTreeActive(ctx context.Context, machine, handle string, allowStarting bool) bool {
 	if sess, ok := s.decoratedSession(machine, handle); ok {
-		if runtimeSessionBusy(sess) {
+		if sessionTreeBusy(sess, allowStarting) {
 			return true
 		}
 	} else if sess, ok := s.session(ctx, machine, handle); ok {
-		if runtimeSessionBusy(sess) {
+		if sessionTreeBusy(sess, allowStarting) {
 			return true
 		}
 	}
@@ -593,10 +486,10 @@ func (s *Service) resampleSessionTreeActive(ctx context.Context, machine, handle
 	// Re-sample terminal screen output.
 	var screenRes struct {
 		Text   string `json:"text"`
-		Active bool   `json:"active"`
+		Status string `json:"status"`
 	}
 	if err := s.call(rctx, machine, "session.screen", map[string]any{"session_id": handle, "lines": 20}, &screenRes); err == nil {
-		if screenRes.Active {
+		if screenRes.Status == proto.StatusWorking || screenRes.Status == proto.StatusBlocked {
 			return true
 		}
 		trimmed := strings.TrimSpace(screenRes.Text)
@@ -612,11 +505,10 @@ func (s *Service) resampleSessionTreeActive(ctx context.Context, machine, handle
 
 	// Re-sample transcript items.
 	var itemsRes struct {
-		Items []json.RawMessage `json:"items"`
-		Total int               `json:"total"`
+		ToSeq int64 `json:"to_seq"`
 	}
 	if err := s.call(rctx, machine, DeviceSessionItems, map[string]any{"session_id": handle, "limit": 5}, &itemsRes); err == nil {
-		count := max(itemsRes.Total, len(itemsRes.Items))
+		count := itemsRes.ToSeq
 		s.sessionTreeRT.mu.Lock()
 		s.sessionTreeRT.ensureLocked()
 		prev, hadPrev := s.sessionTreeRT.itemsBaseline[key]
@@ -629,28 +521,38 @@ func (s *Service) resampleSessionTreeActive(ctx context.Context, machine, handle
 	return false
 }
 
-func (s *Service) closeSessionTreeProcess(ctx context.Context, machine, handle string, live *proto.Session) error {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+func sessionTreeBusy(sess proto.Session, allowStarting bool) bool {
+	if allowStarting {
+		sess.Starting = false
+	}
+	return runtimeSessionBusy(sess) || sess.PendingInteractions != 0
+}
+
+func (s *Service) closeSessionTreeProcess(ctx context.Context, machine, handle string) error {
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if live != nil && runtimeCanClose(*live) {
-		return s.call(cctx, machine, "session.close", map[string]any{"session_id": handle}, nil)
+	var result struct {
+		Stopped *bool `json:"stopped"`
 	}
 	err := s.call(cctx, machine, nodeproto.StopIfIdle, map[string]any{
-		"session_id":     handle,
-		"retire":         true,
-		"stop_cause":     proto.StopIdle,
-		"close_terminal": false,
-	}, nil)
-	if err != nil && isNoTerminalStopError(err) {
-		return s.call(cctx, machine, "session.close", map[string]any{"session_id": handle}, nil)
+		"session_id": handle, "retire": true, "stop_cause": proto.StopIdle,
+	}, &result)
+	if err != nil {
+		return err
 	}
-	return err
+	if result.Stopped == nil {
+		return sessiontree.ErrInvalidState
+	}
+	// A false receipt means the node refreshed its hosts under the recovery lock and found no running agent.
+	return nil
 }
 
 // RunSessionTreeHibernatePass runs one per-machine hibernation pass in strict priority order:
 // (a) startup no-output >= 30m, (b) idle > 120m, (c) >6 live children on machine & LRU idle > 15m,
 // capped at 2 reclaimed per machine per pass, with activity re-sampling and two-phase persistence.
 func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time) []proto.SessionTreeHibernateDecision {
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -665,16 +567,34 @@ func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time
 		liveByKey[sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}] = ls
 	}
 
+	launches, err := st.SessionTreeLaunches(ctx, "")
+	if err != nil {
+		return nil
+	}
+	pending := make(map[sessiontree.NodeKey]bool, len(launches))
+	for _, op := range launches {
+		pending[sessiontree.NodeKey{MachineID: op.MachineID.String(), SessionID: op.SessionID.String()}] = true
+	}
 	byMachine := make(map[string][]proto.SessionTreeHibernateCandidate)
 	nodeByKey := make(map[sessiontree.NodeKey]proto.SessionTreeNode, len(all))
 	for _, n := range all {
 		nodeByKey[sessiontree.KeyOf(n)] = n
-		if n.Depth <= 0 || n.State.Terminal() || n.Hibernated {
+		if n.Depth <= 0 || n.Hibernated || n.Hibernating || n.HandoverPending || pending[sessiontree.KeyOf(n)] {
 			continue
 		}
 		handle := cmp.Or(n.ResumeHandle, n.SessionID)
 		ls, ok := liveByKey[sessiontree.NodeKey{MachineID: n.MachineID, SessionID: handle}]
 		if !ok || ls.Status == proto.StatusOffline || stoppedAgent(ls) {
+			if n.ResumeHandle != "" && (ok || n.State.Terminal()) {
+				if m, reachable := s.sessionTreeDevice(ctx, n.MachineID); reachable && m.Reachable {
+					yes := true
+					if claimed, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+						Machine: n.MachineID, Session: n.SessionID, Hibernated: &yes, Hibernating: &yes, HibernatedAt: &now,
+					}, n.UpdatedAt); err == nil {
+						_, _ = s.finishSessionTreeHibernate(ctx, claimed)
+					}
+				}
+			}
 			continue
 		}
 		s.sessionTreeRT.mu.Lock()
@@ -694,7 +614,7 @@ func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time
 		byMachine[n.MachineID] = append(byMachine[n.MachineID], proto.SessionTreeHibernateCandidate{
 			Node:           n,
 			Live:           true,
-			Busy:           runtimeSessionBusy(ls),
+			Busy:           sessionTreeBusy(ls, !hasOutput) || ls.SourceKind == proto.SourceRuntime && ls.PaneID == "",
 			HasOutput:      hasOutput,
 			StartedAt:      started,
 			LastActivityAt: lastAct,
@@ -716,49 +636,25 @@ func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time
 				continue
 			}
 			handle := cmp.Or(node.ResumeHandle, node.SessionID)
-			if s.resampleSessionTreeActive(ctx, node.MachineID, handle) {
-				s.logf("session_tree hibernate skip %s: recent screen/transcript activity detected", node.EntityRef())
+			if s.resampleSessionTreeActive(ctx, node.MachineID, handle, dec.Reason == proto.HibernateReasonStartupNoOutput) {
 				continue
 			}
-			// Two-phase protocol: Phase 1 — persist hibernated=true, hibernating=true FIRST.
-			hibTrue := true
-			hibAt := now.UTC()
-			if _, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-				Machine:      node.MachineID,
-				Session:      node.SessionID,
-				Hibernated:   &hibTrue,
-				Hibernating:  &hibTrue,
-				HibernatedAt: &hibAt,
-				ResumeHandle: &handle,
-			}); err != nil {
-				s.logf("session_tree hibernate phase 1 %s: %v", node.EntityRef(), err)
+			yes := true
+			claim, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+				Machine: node.MachineID, Session: node.SessionID, Hibernated: &yes, Hibernating: &yes,
+				HibernatedAt: &now, ResumeHandle: &handle,
+			}, node.UpdatedAt)
+			if err != nil {
 				continue
 			}
-			// Phase 2 — close the live process while keeping worktree and transcript intact.
-			ls, hasLive := liveByKey[sessiontree.NodeKey{MachineID: node.MachineID, SessionID: handle}]
-			var livePtr *proto.Session
-			if hasLive {
-				livePtr = &ls
-			}
-			if err := s.closeSessionTreeProcess(ctx, node.MachineID, handle, livePtr); err != nil {
-				s.logf("session_tree hibernate phase 2 close %s: %v (left for reconciliation)", node.EntityRef(), err)
+			updated, err := s.finishSessionTreeHibernate(ctx, claim)
+			if err != nil {
 				continue
 			}
-			hibFalse := false
-			if updated, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-				Machine:     node.MachineID,
-				Session:     node.SessionID,
-				Hibernating: &hibFalse,
-			}); err == nil {
-				s.deliverSessionTreeEvent(ctx, updated, proto.SessionTreeEvent{
-					Kind:      proto.SessionTreeEventHibernated,
-					RootRef:   updated.RootEntityRef(),
-					ParentRef: updated.ParentEntityRef(),
-					NodeRef:   updated.EntityRef(),
-					Text:      fmt.Sprintf("Hibernated (%s) after %s; worktree and transcript preserved.", dec.Reason, dec.IdleFor.Round(time.Minute)),
-					CreatedAt: now.UTC(),
-				})
-			}
+			s.deliverSessionTreeEvent(ctx, updated, proto.SessionTreeEvent{
+				Kind: proto.SessionTreeEventHibernated, RootRef: updated.RootEntityRef(), ParentRef: updated.ParentEntityRef(), NodeRef: updated.EntityRef(),
+				Text: fmt.Sprintf("Hibernated (%s) after %s; worktree and transcript preserved.", dec.Reason, dec.IdleFor.Round(time.Minute)), CreatedAt: now.UTC(),
+			})
 			reclaimed = append(reclaimed, dec)
 			s.broadcastSessionTreeChanged(ctx)
 		}
@@ -766,45 +662,70 @@ func (s *Service) RunSessionTreeHibernatePass(ctx context.Context, now time.Time
 	return reclaimed
 }
 
-// reconcileSessionTreeHibernations finishes any half-done two-phase hibernations left behind
-// across a manager restart (nodes persisted with Hibernated=true and Hibernating=true or still live).
+func (s *Service) finishSessionTreeHibernate(ctx context.Context, n proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+	st := s.sessionTreeStore()
+	handle := cmp.Or(n.ResumeHandle, n.SessionID)
+	if err := s.closeSessionTreeProcess(ctx, n.MachineID, handle); err != nil {
+		// A busy/unsupported node refused before closing. Keep unknown outcomes fenced until a receipt arrives.
+		if refusedWith(err, "not_retirable") || isNoTerminalStopError(err) {
+			no := false
+			zero := time.Time{}
+			_, _ = st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+				Machine: n.MachineID, Session: n.SessionID, Hibernated: &no, Hibernating: &no, HibernatedAt: &zero,
+			}, n.UpdatedAt)
+		}
+		return proto.SessionTreeNode{}, err
+	}
+	no := false
+	return st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: n.MachineID, Session: n.SessionID, Hibernating: &no,
+	}, n.UpdatedAt)
+}
+
 func (s *Service) reconcileSessionTreeHibernations(ctx context.Context) int {
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
+	return s.reconcileSessionTreeHibernationsOnMachine(ctx, "")
+}
+
+func (s *Service) reconcileSessionTreeHibernationsOnMachine(ctx context.Context, machine string) int {
 	st := s.sessionTreeStore()
 	all, err := st.SessionTreeListAll(ctx, 2000)
 	if err != nil {
 		return 0
 	}
-	liveByKey := make(map[sessiontree.NodeKey]proto.Session)
-	for _, ls := range s.liveFleetSessions() {
-		liveByKey[sessiontree.NodeKey{MachineID: ls.MachineID, SessionID: ls.SessionID}] = ls
-	}
 	reconciled := 0
 	for _, n := range all {
-		if !n.Hibernated {
+		if machine != "" && n.MachineID != machine {
 			continue
 		}
-		handle := cmp.Or(n.ResumeHandle, n.SessionID)
-		ls, stillLive := liveByKey[sessiontree.NodeKey{MachineID: n.MachineID, SessionID: handle}]
-		if !n.Hibernating && (!stillLive || ls.Status == proto.StatusOffline || stoppedAgent(ls)) {
+		if n.HandoverPending && n.Hibernated && !n.State.Terminal() {
+			if _, err := s.finishSessionTreeHandover(ctx, n); err == nil {
+				reconciled++
+			}
 			continue
 		}
-		var livePtr *proto.Session
-		if stillLive {
-			livePtr = &ls
+		if !n.Hibernating {
+			continue
 		}
-		if stillLive && ls.Status != proto.StatusOffline && !stoppedAgent(ls) {
-			if err := s.closeSessionTreeProcess(ctx, n.MachineID, handle, livePtr); err != nil {
-				s.logf("session_tree reconcile hibernate close %s: %v", n.EntityRef(), err)
+		if n.Hibernated {
+			if d, ok := s.sessionTreeDevice(ctx, n.MachineID); !ok || !d.Reachable {
 				continue
 			}
+			if _, err := s.finishSessionTreeHibernate(ctx, n); err == nil {
+				reconciled++
+			}
+			continue
 		}
-		hibFalse := false
-		if _, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-			Machine:     n.MachineID,
-			Session:     n.SessionID,
-			Hibernating: &hibFalse,
-		}); err == nil {
-			reconciled++
+		// Resume was sent but its result could be lost. Only a live row confirms it came back.
+		if live, ok := s.sessionTreeLiveSession(ctx, n.MachineID, n.ResumeHandle); ok && live.Status != proto.StatusOffline && !stoppedAgent(live) {
+			no := false
+			zero := time.Time{}
+			if _, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+				Machine: n.MachineID, Session: n.SessionID, Hibernating: &no, HibernatedAt: &zero,
+			}, n.UpdatedAt); err == nil {
+				reconciled++
+			}
 		}
 	}
 	if reconciled > 0 {
@@ -816,6 +737,8 @@ func (s *Service) reconcileSessionTreeHibernations(ctx context.Context) int {
 // SessionTreeResume relaunches a hibernated session tree node with its runtime resume handle,
 // preserving its isolated worktree and transcript.
 func (s *Service) SessionTreeResume(ctx context.Context, req proto.SessionTreeResumeRequest) (proto.SessionTreeNode, error) {
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
 	mid := strings.TrimSpace(req.Machine)
 	sid := strings.TrimSpace(req.Session)
 	if mid == "" || sid == "" {
@@ -829,25 +752,25 @@ func (s *Service) SessionTreeResume(ctx context.Context, req proto.SessionTreeRe
 	if node == nil {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
 	}
+	if node.Hibernating || node.HandoverPending || node.State.Terminal() {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
 	if !node.Hibernated {
 		return *node, nil
 	}
-	if node.State.Terminal() {
-		return proto.SessionTreeNode{}, fmt.Errorf("%w: cannot resume terminal node (%s)", sessiontree.ErrInvalidState, node.State)
-	}
-	rtCfg := s.sessionTreeRuntimeConfig(ctx)
-	if node.Depth > 0 {
-		if err := sessiontree.CheckMachineLiveCap(node.MachineID, s.countMachineLiveTreeChildren(ctx, node.MachineID), rtCfg); err != nil {
-			return proto.SessionTreeNode{}, err
-		}
-	}
-	m, reachable := s.device(ctx, node.MachineID)
+	m, reachable := s.sessionTreeDevice(ctx, node.MachineID)
 	if !reachable || !m.Reachable {
 		return proto.SessionTreeNode{}, fmt.Errorf("machine %s is offline; cannot resume %s", node.MachineID, node.EntityRef())
 	}
 
 	resumeHandle := cmp.Or(strings.TrimSpace(node.ResumeHandle), node.SessionID)
 	cwd := cmp.Or(strings.TrimSpace(node.Workspace.Path), strings.TrimSpace(node.Workspace.BaseCWD))
+	if node.Depth > 0 && node.Policy.AllowWrite {
+		cwd, err = s.verifiedSessionTreeWorktree(ctx, *node)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+	}
 	params := map[string]any{
 		"cwd":               cwd,
 		"resume_session_id": resumeHandle,
@@ -856,12 +779,23 @@ func (s *Service) SessionTreeResume(ctx context.Context, req proto.SessionTreeRe
 	if err := s.applyModel(ctx, "agent.new", params); err != nil {
 		s.logf("session_tree resume %s: applyModel fallback: %v", node.EntityRef(), err)
 	}
+	applySessionTreePermission(params, node.Policy.AllowWrite || node.Depth == 0)
+	claim, err := st.SessionTreeClaimResume(ctx, *node, s.sessionTreeRuntimeConfig(ctx).MaxLiveChildrenPerMachine)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartTimeout)
 	defer cancel()
 	var res struct {
 		Session proto.Session `json:"session"`
 	}
 	if err := s.call(sctx, m.ID, DeviceSessionStart, params, &res); err != nil {
+		if !startResultUnknown(err) && !sendUnknown(err) {
+			yes, no := true, false
+			_, _ = st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+				Machine: mid, Session: sid, Hibernated: &yes, Hibernating: &no,
+			}, claim.UpdatedAt)
+		}
 		return proto.SessionTreeNode{}, fmt.Errorf("resume child agent %s: %w", node.EntityRef(), err)
 	}
 	newHandle := cmp.Or(strings.TrimSpace(res.Session.SessionID), resumeHandle)
@@ -876,7 +810,7 @@ func (s *Service) SessionTreeResume(ctx context.Context, req proto.SessionTreeRe
 		Hibernating:  &hibFalse,
 		HibernatedAt: &zeroTime,
 		ResumeHandle: &newHandle,
-	})
+	}, claim.UpdatedAt)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
@@ -919,7 +853,7 @@ func (s *Service) sessionTreeLiveSession(ctx context.Context, machine, sid strin
 
 func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid string) {
 	node, err := s.findSessionTreeNode(ctx, machine, sid)
-	if err != nil || node == nil || node.State.Terminal() {
+	if err != nil || node == nil || node.State.Terminal() || node.Hibernated || node.Hibernating {
 		return
 	}
 	sess, ok := s.sessionTreeLiveSession(ctx, machine, sid)
@@ -945,35 +879,27 @@ func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid strin
 		lastErr := clip(oneLine(turnErr), 300)
 		lastKind := cmp.Or(turnKind, string(dec.Class))
 		var notifiedPtr *bool
+		var events []proto.SessionTreeEvent
 		if dec.EmitParentEvent {
 			t := true
 			notifiedPtr = &t
+			if node.ParentSessionID != "" {
+				events = append(events, makeSessionTreeEvent(proto.SessionTreeEvent{
+					Kind: proto.SessionTreeEventErrorFinal, RootRef: node.RootEntityRef(), ParentRef: node.ParentEntityRef(), NodeRef: node.EntityRef(),
+					Text: lastErr, Suggestion: dec.Suggestion, CreatedAt: now,
+				}))
+			}
 		}
 		updated, perr := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-			Machine:              node.MachineID,
-			Session:              node.SessionID,
-			State:                &st,
-			RetryCount:           &rc,
-			RetryAfter:           &ra,
-			RetryAnchor:          &anc,
-			LastError:            &lastErr,
-			LastErrorKind:        &lastKind,
-			FinalFailureNotified: notifiedPtr,
-		})
+			Machine: node.MachineID, Session: node.SessionID, State: &st,
+			RetryCount: &rc, RetryAfter: &ra, RetryAnchor: &anc, LastError: &lastErr, LastErrorKind: &lastKind, FinalFailureNotified: notifiedPtr,
+		}, node.UpdatedAt, events...)
 		if perr != nil {
 			s.logf("session_tree error transition %s: %v", node.EntityRef(), perr)
 			return
 		}
-		if dec.EmitParentEvent && updated.ParentSessionID != "" {
-			s.deliverSessionTreeEvent(ctx, updated, proto.SessionTreeEvent{
-				Kind:       proto.SessionTreeEventErrorFinal,
-				RootRef:    updated.RootEntityRef(),
-				ParentRef:  updated.ParentEntityRef(),
-				NodeRef:    updated.EntityRef(),
-				Text:       lastErr,
-				Suggestion: dec.Suggestion,
-				CreatedAt:  now,
-			})
+		for _, ev := range events {
+			s.publishSessionTreeReport(ctx, updated, ev)
 		}
 		s.broadcastSessionTreeChanged(ctx)
 		return
@@ -1019,22 +945,11 @@ func (s *Service) sessionTreeTurnSettled(ctx context.Context, machine, sid strin
 	}
 
 	if changed {
-		if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, patch); err == nil {
+		if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, patch, node.UpdatedAt); err == nil {
 			s.broadcastSessionTreeChanged(ctx)
 		}
 	}
 
-	// 4. If this parent was waiting on a handover snapshot response, complete the handover now.
-	if node.HandoverPending && strings.TrimSpace(sess.LastText) != "" {
-		_, _ = s.SessionTreeCompleteHandover(ctx, proto.SessionTreeHandoverRequest{
-			Machine: node.MachineID,
-			Session: node.SessionID,
-			Snapshot: proto.SessionTreeHandoverSnapshot{
-				NodeRef: node.EntityRef(),
-				State:   strings.TrimSpace(sess.LastText),
-			},
-		})
-	}
 }
 
 func sessionTreeRetryAnchor(sess proto.Session, turnErr, turnKind, turnCode string) string {
@@ -1047,47 +962,87 @@ func (s *Service) RunSessionTreeRetryPass(ctx context.Context, now time.Time) in
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	all, err := s.sessionTreeStore().SessionTreeListAll(ctx, 2000)
+	st := s.sessionTreeStore()
+	all, err := st.SessionTreeListAll(ctx, 2000)
 	if err != nil {
 		return 0
 	}
+	cfg := s.sessionTreeRuntimeConfig(ctx)
 	retried := 0
 	for _, n := range all {
-		if n.State != proto.SessionTreeStateRetrying || n.RetryAfter.IsZero() || now.Before(n.RetryAfter) {
+		if n.State != proto.SessionTreeStateRetrying || n.Hibernated || n.Hibernating || now.Before(n.RetryAfter) {
 			continue
 		}
-		handle := cmp.Or(n.ResumeHandle, n.SessionID)
-		m, reachable := s.device(ctx, n.MachineID)
-		if !reachable || !m.Reachable {
-			continue
+		if n.RetryAfter.IsZero() && now.Sub(n.UpdatedAt) <= 30*time.Second {
+			continue // a retry was claimed; give its bounded RPC time to finish
 		}
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		params := map[string]any{
-			"session_id":    handle,
-			"text":          "Previous turn hit a transient error. Please retry and continue from where you left off.",
-			"client_msg_id": fmt.Sprintf("tree-retry:%s:%d", n.SessionID, n.RetryCount),
-		}
-		err := s.call(rctx, n.MachineID, DeviceSessionSend, params, nil)
-		cancel()
-		if err != nil {
-			s.logf("session_tree retry %s attempt %d failed: %v", n.EntityRef(), n.RetryCount, err)
-			continue
-		}
-		zeroTime := time.Time{}
-		active := proto.SessionTreeStateActive
-		if _, perr := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-			Machine:    n.MachineID,
-			Session:    n.SessionID,
-			State:      &active,
-			RetryAfter: &zeroTime,
-		}); perr == nil {
+		if s.dispatchSessionTreeRetry(ctx, n, cfg.MaxRetries) {
 			retried++
 		}
 	}
-	if retried > 0 {
-		s.broadcastSessionTreeChanged(ctx)
-	}
 	return retried
+}
+
+func (s *Service) dispatchSessionTreeRetry(ctx context.Context, n proto.SessionTreeNode, limit int) bool {
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
+	st := s.sessionTreeStore()
+	terminal := n.RetryAfter.IsZero() || n.RetryCount < 1 || n.RetryCount > limit
+	if !terminal {
+		if m, ok := s.sessionTreeDevice(ctx, n.MachineID); !ok || !m.Reachable {
+			return false
+		}
+	}
+	zero := time.Time{}
+	claim, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: n.MachineID, Session: n.SessionID, RetryAfter: &zero,
+	}, n.UpdatedAt)
+	if err != nil {
+		return false
+	}
+	next := proto.SessionTreeStateActive
+	var failure string
+	if terminal {
+		failure = claim.LastError
+		if failure == "" {
+			failure = string(proto.SessionTreeStateError)
+		}
+	} else {
+		sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := s.call(sctx, n.MachineID, DeviceSessionSend, map[string]any{
+			"session_id":    cmp.Or(n.ResumeHandle, n.SessionID),
+			"text":          "Previous turn hit a transient error. Please retry and continue from where you left off.",
+			"client_msg_id": string(sessionTreeOperationID("retry", n.MachineID, n.SessionID, n.RetryAnchor, strconv.Itoa(n.RetryCount))),
+		}, nil)
+		cancel()
+		if err != nil {
+			failure = clip(oneLine(err.Error()), 300)
+		}
+	}
+	patch := proto.SessionTreeRuntimePatch{Machine: n.MachineID, Session: n.SessionID, State: &next}
+	var events []proto.SessionTreeEvent
+	if failure != "" {
+		next = proto.SessionTreeStateError
+		patch.LastError = &failure
+		yes := true
+		patch.FinalFailureNotified = &yes
+		if !n.FinalFailureNotified && n.ParentSessionID != "" {
+			events = append(events, makeSessionTreeEvent(proto.SessionTreeEvent{
+				Kind: proto.SessionTreeEventErrorFinal, RootRef: n.RootEntityRef(), ParentRef: n.ParentEntityRef(), NodeRef: n.EntityRef(), Text: failure,
+			}))
+		}
+	}
+	keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	updated, err := st.SessionTreePatchRuntime(keep, patch, claim.UpdatedAt, events...)
+	if err != nil {
+		return false
+	}
+	for _, ev := range events {
+		s.publishSessionTreeReport(keep, updated, ev)
+	}
+	s.broadcastSessionTreeChanged(keep)
+	return failure == ""
 }
 
 // ---- Capability 5: Handover for Long-Lived Parents ----
@@ -1126,6 +1081,13 @@ func (s *Service) RunSessionTreeHandoverPass(ctx context.Context) int {
 		if !ok {
 			continue
 		}
+		if snapshot, ready := sessionTreeHandoverReply(n, ls.LastText); ready && !sessionTreeBusy(ls, false) {
+			_, _ = s.SessionTreeCompleteHandover(ctx, proto.SessionTreeHandoverRequest{
+				Machine: n.MachineID, Session: n.SessionID,
+				Snapshot: proto.SessionTreeHandoverSnapshot{NodeRef: n.EntityRef(), State: snapshot},
+			})
+			continue
+		}
 		idle := !runtimeSessionBusy(ls) && ls.Status != proto.StatusOffline && !stoppedAgent(ls)
 		queued := len(ls.Queued)
 		if _, hasBrief := s.SessionTreePendingBrief(n.MachineID, handle); hasBrief {
@@ -1134,29 +1096,20 @@ func (s *Service) RunSessionTreeHandoverPass(ctx context.Context) int {
 		if !sessiontree.ShouldHandover(n, int(ls.ContextTokens), int(ls.ContextWindow), idle, queued, true, cfg) {
 			continue
 		}
-		prompt := sessiontree.HandoverPrompt(n, kids)
-		pendingTrue := true
-		if _, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-			Machine:         n.MachineID,
-			Session:         n.SessionID,
-			HandoverPending: &pendingTrue,
-		}); err != nil {
-			continue
-		}
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		marker := sessionTreeHandoverMarker(n)
+		prompt := sessiontree.HandoverPrompt(n, kids) + "\nBegin the snapshot with this line: " + marker
+		sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		err := s.call(sctx, n.MachineID, DeviceSessionSend, map[string]any{
-			"session_id":    handle,
-			"text":          prompt,
-			"client_msg_id": "tree-handover:" + n.SessionID + ":" + strconv.Itoa(n.HandoverCount+1),
+			"session_id": handle, "text": prompt, "client_msg_id": marker,
 		}, nil)
 		cancel()
 		if err != nil {
-			pendingFalse := false
-			_, _ = st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-				Machine:         n.MachineID,
-				Session:         n.SessionID,
-				HandoverPending: &pendingFalse,
-			})
+			continue
+		}
+		pending := true
+		if _, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+			Machine: n.MachineID, Session: n.SessionID, HandoverPending: &pending,
+		}, n.UpdatedAt); err != nil {
 			continue
 		}
 		requested++
@@ -1164,10 +1117,22 @@ func (s *Service) RunSessionTreeHandoverPass(ctx context.Context) int {
 	return requested
 }
 
+func sessionTreeHandoverMarker(n proto.SessionTreeNode) string {
+	return "tree-handover:" + n.SessionID + ":" + strconv.Itoa(n.HandoverCount+1)
+}
+
+func sessionTreeHandoverReply(n proto.SessionTreeNode, text string) (string, bool) {
+	line, body, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	body = strings.TrimSpace(body)
+	return body, n.HandoverPending && !n.Hibernated && !n.Hibernating && line == sessionTreeHandoverMarker(n) && body != ""
+}
+
 // SessionTreeCompleteHandover stores the handover snapshot as a <=10 KB artifact on the parent node,
 // launches a continuation session on the same tree node with that snapshot as its first context,
 // and links old -> new (PredecessorRef / SuccessorRef) while keeping children attached.
 func (s *Service) SessionTreeCompleteHandover(ctx context.Context, req proto.SessionTreeHandoverRequest) (proto.SessionTreeNode, error) {
+	s.sessionTreeRT.lifecycle.Lock()
+	defer s.sessionTreeRT.lifecycle.Unlock()
 	mid := strings.TrimSpace(req.Machine)
 	sid := strings.TrimSpace(req.Session)
 	if mid == "" || sid == "" {
@@ -1181,7 +1146,14 @@ func (s *Service) SessionTreeCompleteHandover(ctx context.Context, req proto.Ses
 	if node == nil {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: %s/%s", sessiontree.ErrNodeNotFound, mid, sid)
 	}
-	if node.State.Terminal() {
+	operationID := sessionTreeOperationID("handover", mid, sid)
+	if old, found, err := s.sessionTreeLaunchResult(ctx, operationID); found || err != nil {
+		return old, err
+	}
+	if node.HandoverPending && node.Hibernated && !node.State.Terminal() {
+		return s.finishSessionTreeHandover(ctx, *node)
+	}
+	if node.Hibernating || node.State.Terminal() {
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: cannot hand over terminal node (%s)", sessiontree.ErrInvalidState, node.State)
 	}
 
@@ -1215,70 +1187,91 @@ func (s *Service) SessionTreeCompleteHandover(ctx context.Context, req proto.Ses
 		}
 	}
 
-	m, reachable := s.device(ctx, node.MachineID)
-	if !reachable || !m.Reachable {
+	if m, reachable := s.sessionTreeDevice(ctx, node.MachineID); !reachable || !m.Reachable {
 		return proto.SessionTreeNode{}, fmt.Errorf("machine %s is offline; cannot start continuation session", node.MachineID)
 	}
-	cwd := cmp.Or(strings.TrimSpace(node.Workspace.Path), strings.TrimSpace(node.Workspace.BaseCWD))
-	params := map[string]any{
-		"cwd":      cwd,
-		"tab_name": cmp.Or(node.Title, node.SessionID),
+	yes := true
+	needsStop := !node.Hibernated
+	claim, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: mid, Session: sid, HandoverPending: &yes, HandoverArtifact: &startupContext,
+		Hibernated: &yes, Hibernating: &needsStop,
+	}, node.UpdatedAt)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
 	}
-	if node.DefaultPool != "" {
-		if _, found := s.lookupEffectivePool(ctx, node.DefaultPool); found {
-			if poolRes, perr := s.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{
-				Pool:          node.DefaultPool,
-				StickyMachine: node.MachineID,
-			}, s.lang(ctx)); perr == nil && poolRes.Kind == proto.ExecutionPoolNode && poolRes.Launcher != "" {
-				params["launcher"] = poolRes.Launcher
-				if poolRes.Spec.Model != "" {
-					params["model"] = poolRes.Spec.Model
-				}
-				if poolRes.Spec.Effort != "" {
-					params["effort"] = poolRes.Spec.Effort
-				}
+	return s.finishSessionTreeHandover(ctx, claim)
+}
+
+func (s *Service) finishSessionTreeHandover(ctx context.Context, node proto.SessionTreeNode) (proto.SessionTreeNode, error) {
+	st := s.sessionTreeStore()
+	m, ok := s.sessionTreeDevice(ctx, node.MachineID)
+	if !ok || !m.Reachable {
+		return proto.SessionTreeNode{}, sessiontree.ErrInvalidState
+	}
+	if node.Hibernating {
+		if err := s.closeSessionTreeProcess(ctx, node.MachineID, cmp.Or(node.ResumeHandle, node.SessionID)); err != nil {
+			// The authoritative activity check refused. Leave the predecessor running and make another request possible.
+			if refusedWith(err, "not_retirable") || isNoTerminalStopError(err) {
+				no := false
+				_, _ = st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+					Machine: node.MachineID, Session: node.SessionID, HandoverPending: &no, Hibernated: &no, Hibernating: &no,
+				}, node.UpdatedAt)
+			}
+			return proto.SessionTreeNode{}, err
+		}
+		no := false
+		stopped, err := st.SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+			Machine: node.MachineID, Session: node.SessionID, Hibernating: &no,
+		}, node.UpdatedAt)
+		if err != nil {
+			return proto.SessionTreeNode{}, err
+		}
+		node = stopped
+	}
+	reservation := assistantwire.SessionTreeLaunchReservation{
+		OperationID: sessionTreeOperationID("handover", node.MachineID, node.SessionID), Target: wireids.SessionID(newStartSessionID()),
+		Brief: node.HandoverArtifact, MachineCap: s.sessionTreeRuntimeConfig(ctx).MaxLiveChildrenPerMachine,
+	}
+	continued, err := st.SessionTreeContinueNode(ctx, node.MachineID, node.SessionID, node.UpdatedAt, reservation)
+	if err != nil {
+		return proto.SessionTreeNode{}, err
+	}
+	op := assistantwire.SessionTreeLaunchOperation{
+		OperationID: reservation.OperationID, MachineID: wireids.MachineID(continued.MachineID), SessionID: wireids.SessionID(continued.SessionID), Target: reservation.Target, Phase: assistantwire.SessionTreeLaunchReserved,
+	}
+	return s.dispatchSessionTreeContinuation(ctx, m, continued, op)
+}
+
+func (s *Service) dispatchSessionTreeContinuation(ctx context.Context, m Device, n proto.SessionTreeNode, op assistantwire.SessionTreeLaunchOperation) (proto.SessionTreeNode, error) {
+	var pool *proto.ExecutionPoolResolveResult
+	if n.DefaultPool != "" {
+		if _, found := s.lookupEffectivePool(ctx, n.DefaultPool); found {
+			res, err := s.resolveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{
+				Pool: n.DefaultPool, StickyMachine: n.MachineID, AllowedMachines: []string{n.MachineID},
+			}, s.lang(ctx))
+			if err != nil {
+				return proto.SessionTreeNode{}, err
+			}
+			if res.Kind == proto.ExecutionPoolNode && res.Machine == n.MachineID && !res.Saturated {
+				pool = &res
 			}
 		}
 	}
-	if params["launcher"] == nil {
-		if err := s.applyModel(ctx, "agent.new", params); err != nil {
-			s.logf("session_tree handover %s: applyModel fallback: %v", node.EntityRef(), err)
-		}
-	}
-
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartTimeout)
-	defer cancel()
-	var res struct {
-		Session proto.Session `json:"session"`
-	}
-	if err := s.call(sctx, m.ID, DeviceSessionStart, params, &res); err != nil {
-		return proto.SessionTreeNode{}, fmt.Errorf("start continuation session for %s: %w", node.EntityRef(), err)
-	}
-	newSessionID := cmp.Or(strings.TrimSpace(res.Session.SessionID), "st_cont_"+randomHex(6))
-
-	continued, err := st.SessionTreeContinueNode(ctx, node.MachineID, node.SessionID, newSessionID, artifact)
+	continued, err := s.dispatchReservedSessionTreeLaunch(ctx, m, n, n, proto.SessionTreeSpawnRequest{}, pool, op)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	s.syncSessionTreeFoldLink(continued)
-	if treeNodes, lerr := st.SessionTreeListByRoot(ctx, continued.RootMachineID, continued.RootSessionID); lerr == nil {
-		for _, child := range treeNodes {
+	if nodes, err := s.sessionTreeStore().SessionTreeListByRoot(ctx, continued.RootMachineID, continued.RootSessionID); err == nil {
+		for _, child := range nodes {
 			if child.ParentMachineID == continued.MachineID && child.ParentSessionID == continued.SessionID {
 				s.syncSessionTreeFoldLink(child)
 			}
 		}
 	}
-
-	// Queue the bounded handover snapshot as the continuation session's first context.
-	s.enqueueSessionTreeBrief(ctx, continued.MachineID, newSessionID, continued.SessionID, startupContext)
-
 	s.recordSessionTreeEvent(ctx, proto.SessionTreeEvent{
-		Kind:      proto.SessionTreeEventHandover,
-		RootRef:   continued.RootEntityRef(),
-		ParentRef: continued.ParentEntityRef(),
-		NodeRef:   continued.EntityRef(),
-		Text:      fmt.Sprintf("Handed over %s -> %s (artifact %d bytes).", node.EntityRef(), continued.EntityRef(), len(artifact)),
-		CreatedAt: time.Now().UTC(),
+		Kind: proto.SessionTreeEventHandover, RootRef: continued.RootEntityRef(), ParentRef: continued.ParentEntityRef(), NodeRef: continued.EntityRef(),
+		Text: fmt.Sprintf("Handed over %s to %s.", continued.PredecessorRef, continued.EntityRef()),
 	})
 	s.broadcastSessionTreeChanged(ctx)
 	return continued, nil
@@ -1302,6 +1295,8 @@ func (s *Service) sessionTreeRuntimeLoop(ctx context.Context) {
 				continue
 			}
 			now := time.Now().UTC()
+			s.reconcileSessionTreeLaunches(ctx)
+			s.reconcileSessionTreeHibernations(ctx)
 			s.RunSessionTreeRetryPass(ctx, now)
 			s.RunSessionTreeHibernatePass(ctx, now)
 			s.RunSessionTreeHandoverPass(ctx)

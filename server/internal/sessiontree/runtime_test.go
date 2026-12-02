@@ -323,3 +323,17 @@ func TestHandoverTriggerAndBudgetEnforcement(t *testing.T) {
 		t.Fatalf("expected truncation marker on oversized snapshot, got suffix %q", artifact[len(artifact)-32:])
 	}
 }
+
+func TestUntrackedDiffStatsAndReplaceOldSummary(t *testing.T) {
+	patch := "diff --git a/new.txt b/new.txt\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+one\n+++two\n"
+	if added, binary := sessiontree.UntrackedDiffStats(patch); added != 2 || binary {
+		t.Fatalf("untracked diff = %d lines, binary=%v", added, binary)
+	}
+	if added, binary := sessiontree.UntrackedDiffStats("Binary files /dev/null and new.png differ\n"); added != 0 || !binary {
+		t.Fatalf("untracked binary = %d lines, binary=%v", added, binary)
+	}
+	old := "Implemented updates | 1 file changed (+1/-0) | 2 files changed (+2/-1), 1 binary file"
+	if got := sessiontree.FormatArtifactSummaryWithDiff(old, proto.SessionTreeDiffSummary{Summary: "3 files changed (+8/-2)"}); got != "Implemented updates | 3 files changed (+8/-2)" {
+		t.Fatalf("diff summary = %q", got)
+	}
+}

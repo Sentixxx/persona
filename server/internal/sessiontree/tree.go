@@ -238,31 +238,8 @@ func ValidateSpawn(treeNodes []proto.SessionTreeNode, req proto.SessionTreeSpawn
 		return proto.SessionTreeNode{}, fmt.Errorf("%w: depth %d > max_depth %d", ErrMaxDepthExceeded, childDepth, maxDepth)
 	}
 
-	// 3. Concurrency budget gate: check direct active children and whole-tree active count.
-	// Hibernated nodes are logically active without a live process and do not consume active concurrency slots.
-	directActive := 0
-	treeActive := 0
-	for i := range treeNodes {
-		n := treeNodes[i]
-		if n.State.Terminal() || n.Hibernated {
-			continue
-		}
-		treeActive++
-		if n.ParentMachineID == pm && n.ParentSessionID == ps {
-			directActive++
-		}
-	}
-	if parent.Policy.MaxActiveChildren > 0 && directActive >= parent.Policy.MaxActiveChildren {
-		return proto.SessionTreeNode{}, fmt.Errorf("%w: active direct children %d >= limit %d",
-			ErrConcurrencyExceeded, directActive, parent.Policy.MaxActiveChildren)
-	}
-	effectiveTreeLimit := parent.Policy.MaxTreeActive
-	if rootNode != nil && rootNode.Policy.MaxTreeActive > 0 && (effectiveTreeLimit <= 0 || rootNode.Policy.MaxTreeActive < effectiveTreeLimit) {
-		effectiveTreeLimit = rootNode.Policy.MaxTreeActive
-	}
-	if effectiveTreeLimit > 0 && treeActive >= effectiveTreeLimit {
-		return proto.SessionTreeNode{}, fmt.Errorf("%w: active tree sessions %d >= limit %d",
-			ErrConcurrencyExceeded, treeActive, effectiveTreeLimit)
+	if err := checkActiveBudget(treeNodes, parent, rootNode); err != nil {
+		return proto.SessionTreeNode{}, err
 	}
 
 	// 4. Workspace isolation gate:
@@ -603,10 +580,91 @@ func ResolveEffectivePool(treeNodes []proto.SessionTreeNode, parentKey NodeKey, 
 	return ""
 }
 
+// CheckResumeBudget revalidates the launch budget for an existing hibernated child.
+func CheckResumeBudget(treeNodes []proto.SessionTreeNode, node proto.SessionTreeNode) error {
+	if node.Depth == 0 {
+		return nil
+	}
+	var root *proto.SessionTreeNode
+	var parent *proto.SessionTreeNode
+	for i := range treeNodes {
+		n := &treeNodes[i]
+		if n.MachineID == node.RootMachineID && n.SessionID == node.RootSessionID {
+			root = n
+		}
+		if n.MachineID == node.ParentMachineID && n.SessionID == node.ParentSessionID {
+			parent = n
+		}
+	}
+	if parent == nil || parent.State.Terminal() {
+		return ErrParentTerminal
+	}
+	return checkActiveBudget(treeNodes, *parent, root)
+}
+
+func checkActiveBudget(treeNodes []proto.SessionTreeNode, parent proto.SessionTreeNode, rootNode *proto.SessionTreeNode) error {
+	directActive := 0
+	treeActive := 0
+	for i := range treeNodes {
+		n := treeNodes[i]
+		if n.State.Terminal() || n.Hibernated && !n.Hibernating {
+			continue
+		}
+		treeActive++
+		if n.ParentMachineID == parent.MachineID && n.ParentSessionID == parent.SessionID {
+			directActive++
+		}
+	}
+	if parent.Policy.MaxActiveChildren > 0 && directActive >= parent.Policy.MaxActiveChildren {
+		return fmt.Errorf("%w: active direct children %d >= limit %d",
+			ErrConcurrencyExceeded, directActive, parent.Policy.MaxActiveChildren)
+	}
+	effectiveTreeLimit := parent.Policy.MaxTreeActive
+	if rootNode != nil && rootNode.Policy.MaxTreeActive > 0 && (effectiveTreeLimit <= 0 || rootNode.Policy.MaxTreeActive < effectiveTreeLimit) {
+		effectiveTreeLimit = rootNode.Policy.MaxTreeActive
+	}
+	if effectiveTreeLimit > 0 && treeActive >= effectiveTreeLimit {
+		return fmt.Errorf("%w: active tree sessions %d >= limit %d",
+			ErrConcurrencyExceeded, treeActive, effectiveTreeLimit)
+	}
+
+	return nil
+}
+
+// CheckRuntimeVersion rejects a runtime transition computed from an older row.
+func CheckRuntimeVersion(node proto.SessionTreeNode, expected time.Time) error {
+	if expected.IsZero() || !node.UpdatedAt.Equal(expected) {
+		return fmt.Errorf("%w: session tree node changed", ErrInvalidState)
+	}
+	return nil
+}
+
+// CheckResume fences a new process against an unfinished stop or handover.
+func CheckResume(node proto.SessionTreeNode, expected time.Time) error {
+	if err := CheckRuntimeVersion(node, expected); err != nil {
+		return err
+	}
+	if node.State.Terminal() || !node.Hibernated || node.Hibernating || node.HandoverPending {
+		return ErrInvalidState
+	}
+	return nil
+}
+
+// CheckContinuation verifies the predecessor still belongs to the reserved handover.
+func CheckContinuation(node proto.SessionTreeNode, expected time.Time) error {
+	if err := CheckRuntimeVersion(node, expected); err != nil {
+		return err
+	}
+	if node.State.Terminal() || node.SuccessorRef != "" || !node.Hibernated || !node.HandoverPending || node.Hibernating {
+		return fmt.Errorf("%w: predecessor is unavailable for continuation", ErrInvalidState)
+	}
+	return nil
+}
+
 // ApplyRuntimePatch applies validated runtime lifecycle mutations to a persisted tree node.
 func ApplyRuntimePatch(n proto.SessionTreeNode, patch proto.SessionTreeRuntimePatch, now time.Time) (proto.SessionTreeNode, error) {
 	if patch.State != nil {
-		if !patch.State.Valid() {
+		if !patch.State.Valid() || n.State.Terminal() && n.State != *patch.State {
 			return proto.SessionTreeNode{}, fmt.Errorf("%w: %q", ErrInvalidState, *patch.State)
 		}
 		n.State = *patch.State

@@ -11,13 +11,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
+func newSessionTreeTestService(t *testing.T) (*Service, *fakeHub) {
+	t.Helper()
+	f := newFakeHub()
+	f.sessions["box"] = nil
+	f.answerNode("worktree.status", func(_ string, raw json.RawMessage) (any, error) {
+		var req struct{ CWD string }
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		linked := strings.HasPrefix(req.CWD, "/wt/")
+		return proto.WorktreeStatus{Path: req.CWD, Root: "/code/app", Worktree: linked, Ours: linked}, nil
+	})
+	s := New(Options{Hub: f, Logf: testLogf(t)})
+	installTestTrackKinds(s)
+	return s, f
+}
+
+func treeSpawnProof(ctx context.Context, sid string, args json.RawMessage, class string) context.Context {
+	return devicewire.WithSourcePermission(ctx, testSourcePermission(sid, "tree_spawn", args, class))
+}
+
 func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
-	s, f := newTaskService(t)
+	s, f := newSessionTreeTestService(t)
 	ctx := context.Background()
 
 	// Seed parent session as live on "box" and mark spawned session "s1" as starting (stuck on startup prompt).
@@ -72,7 +94,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 		"allow_write": true,
 		"branch":      "feat/runtime-child",
 	})
-	res := s.agentTool(ctx, "box", "parent-lead", "tree_spawn", spawnArgs)
+	res := s.agentTool(treeSpawnProof(ctx, "parent-lead", spawnArgs, "bypass"), "box", "parent-lead", "tree_spawn", spawnArgs)
 	if res.IsError {
 		t.Fatalf("tree_spawn failed: %+v", res)
 	}
@@ -86,8 +108,8 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.Content[0].Text), &spawnOut); err != nil {
 		t.Fatalf("decode tree_spawn output: %v (%s)", err, res.Content[0].Text)
 	}
-	if spawnOut.SessionID != "s1" {
-		t.Fatalf("expected launched session ID s1 recorded on node, got %q", spawnOut.SessionID)
+	if launched, err := s.findSessionTreeNode(ctx, "box", "s1"); err != nil || launched == nil || launched.SessionID != spawnOut.SessionID {
+		t.Fatalf("expected launched session ID s1 to resolve to %s, got %+v, %v", spawnOut.SessionID, launched, err)
 	}
 	if spawnOut.WorkspaceMode != string(proto.WorkspaceModeIsolatedWorktree) || spawnOut.WorkspacePath == "" || spawnOut.AutoCommit {
 		t.Fatalf("expected isolated worktree with auto_commit=false, got %+v", spawnOut)
@@ -123,7 +145,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 		"prompt":      "Inspect the code.",
 		"allow_write": false,
 	})
-	roRes := s.agentTool(ctx, "box", "parent-lead", "tree_spawn", roArgs)
+	roRes := s.agentTool(treeSpawnProof(ctx, "parent-lead", roArgs, "prompting"), "box", "parent-lead", "tree_spawn", roArgs)
 	if roRes.IsError {
 		t.Fatalf("read-only tree_spawn failed: %+v", roRes)
 	}
@@ -136,7 +158,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 		"prompt":      "Try to escalate write.",
 		"allow_write": true,
 	})
-	escRes := s.agentTool(ctx, "box", roOut.SessionID, "tree_spawn", escArgs)
+	escRes := s.agentTool(treeSpawnProof(ctx, "s2", escArgs, "bypass"), "box", "s2", "tree_spawn", escArgs)
 	if !escRes.IsError || !strings.Contains(escRes.Content[0].Text, "policy") && !strings.Contains(escRes.Content[0].Text, "read-only") {
 		t.Fatalf("expected policy escalation rejection for read-only child, got %+v", escRes)
 	}
@@ -176,7 +198,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 	}
 
 	// Verify node ArtifactSummary and dirty flag were updated.
-	node, err := s.sessionTreeStore().SessionTreeGet(ctx, "box", "s1")
+	node, err := s.sessionTreeStore().SessionTreeGet(ctx, "box", spawnOut.SessionID)
 	if err != nil || node == nil {
 		t.Fatalf("get s1: %v", err)
 	}
@@ -201,7 +223,7 @@ func TestSessionTreeSpawnLaunchesAgentQueuesBriefAndMCPTools(t *testing.T) {
 }
 
 func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
-	s, f := newTaskService(t)
+	s, f := newSessionTreeTestService(t)
 	ctx := context.Background()
 	now := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)
 
@@ -236,7 +258,7 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 	}
 	spawnDirect := func(sid string) {
 		t.Helper()
-		_, err := s.sessionTreeStore().SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+		child, err := s.sessionTreeStore().SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
 			ParentMachineID: "box",
 			ParentSessionID: "root-h",
 			MachineID:       "box",
@@ -252,7 +274,7 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 			Machine:      "box",
 			Session:      sid,
 			ResumeHandle: &handle,
-		})
+		}, child.UpdatedAt)
 	}
 	spawnDirect("c-active-screen")
 	spawnDirect("c-noout")
@@ -275,17 +297,17 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 	}
 	s.fleet.shownMu.Unlock()
 
-	// Re-sampling: rt-c-active-screen reports active=true on session.screen -> must be skipped!
+	// Re-sampling: rt-c-active-screen reports status=working on session.screen -> must be skipped!
 	f.answerNode("session.screen", func(_ string, raw json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(raw, &p)
 		if p["session_id"] == "rt-c-active-screen" {
-			return map[string]any{"text": "compiling...", "active": true}, nil
+			return map[string]any{"text": "compiling...", "status": proto.StatusWorking}, nil
 		}
-		return map[string]any{"text": "$ ", "active": false}, nil
+		return map[string]any{"text": "$ ", "status": proto.StatusIdle}, nil
 	})
 	f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
-		return map[string]any{"items": []any{}, "total": 0}, nil
+		return map[string]any{"items": []any{}, "to_seq": 0}, nil
 	})
 
 	// Track two-phase invariant: when StopIfIdle runs, Hibernated=true MUST already be persisted in the store!
@@ -333,12 +355,13 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 	}
 	s.fleet.shownMu.Unlock()
 	hibTrue := true
+	beforeCrash, _ := s.sessionTreeStore().SessionTreeGet(ctx, "box", "c-idle")
 	_, _ = s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
 		Machine:     "box",
 		Session:     "c-idle",
 		Hibernated:  &hibTrue,
 		Hibernating: &hibTrue,
-	})
+	}, beforeCrash.UpdatedAt)
 	reconciled := s.reconcileSessionTreeHibernations(ctx)
 	if reconciled != 1 {
 		t.Fatalf("expected 1 half-done hibernation reconciled, got %d", reconciled)
@@ -363,7 +386,7 @@ func TestSessionTreeHibernateResampleTwoPhaseReconcileAndResume(t *testing.T) {
 }
 
 func TestSessionTreeErrorsBeforeDoneBackoffAndSingleParentEvent(t *testing.T) {
-	s, f := newTaskService(t)
+	s, f := newSessionTreeTestService(t)
 	ctx := context.Background()
 
 	_, _ = s.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
@@ -495,7 +518,7 @@ func TestSessionTreeErrorsBeforeDoneBackoffAndSingleParentEvent(t *testing.T) {
 }
 
 func TestSessionTreeParentHandoverTriggerBudgetAndLineage(t *testing.T) {
-	s, f := newTaskService(t)
+	s, f := newSessionTreeTestService(t)
 	ctx := context.Background()
 
 	_, _ = s.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
@@ -584,10 +607,12 @@ func TestSessionTreeParentHandoverTriggerBudgetAndLineage(t *testing.T) {
 		t.Fatalf("expected child-keep attached to continuation %s, got parent=%s root=%s", continued.SessionID, child.ParentSessionID, child.RootSessionID)
 	}
 
+	// A node publication makes the newly started continuation ready for its first message.
+	s.DrainSessionTreeBriefs(ctx, "box", []proto.Session{{SessionID: continued.ResumeHandle, Status: proto.StatusIdle}})
 	// Verify continuation session received the bounded handover snapshot as its first context.
 	foundContextSend := false
 	for _, sent := range f.agentSent {
-		if sent["session_id"] == continued.SessionID && strings.Contains(sent["text"].(string), "# Session Handover Snapshot") {
+		if sent["session_id"] == continued.ResumeHandle && strings.Contains(sent["text"].(string), "# Session Handover Snapshot") {
 			if len(sent["text"].(string)) > sessiontree.DefaultHandoverBudgetBytes {
 				t.Fatalf("continuation startup context exceeded 10 KB budget: %d bytes", len(sent["text"].(string)))
 			}

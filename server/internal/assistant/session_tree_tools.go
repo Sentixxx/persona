@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
 )
@@ -23,6 +24,31 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 	if machine == "" || session == "" {
 		return "", errors.New("tree_spawn requires an active agent session caller")
 	}
+	machine = s.canonical(machine)
+	if err := s.toolVisibilityRefusal(ctx, machine, session, "agent_start"); err != nil {
+		return "", err
+	}
+	if err := s.guardRefusal(ctx, machine, session, "agent_start"); err != nil {
+		return "", err
+	}
+	if err := s.dispatchToolGuard(ctx, machine, session, "agent_start"); err != nil {
+		return "", err
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return "", err
+	}
+	if err := s.workerRefusal(ctx, machine, session); err != nil {
+		return "", err
+	}
+	proof := devicewire.SourcePermissionFrom(ctx)
+	if !proof.Matches(session, "tree_spawn", args) {
+		return "", sessiontree.ErrPolicyEscalation
+	}
+	live, ok := s.sessionTreeLiveSession(ctx, machine, session)
+	if !ok || live.Status == proto.StatusOffline || stoppedAgent(live) {
+		return "", sessiontree.ErrParentNotFound
+	}
+
 	var a struct {
 		Title             string                    `json:"title"`
 		Prompt            string                    `json:"prompt"`
@@ -50,24 +76,21 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		return "", errors.New("prompt is required")
 	}
 
+	if a.AllowWrite && proof.Class != "bypass" {
+		return "", sessiontree.ErrPolicyEscalation
+	}
 	st := s.sessionTreeStore()
-	parent, err := st.SessionTreeGet(ctx, machine, session)
+	parent, err := s.findSessionTreeNode(ctx, machine, session)
 	if err != nil {
 		return "", err
 	}
 	if parent == nil {
-		// Auto-register a live calling session as a depth-0 root with conservative default policy
-		// so any live session can start a governed tree while still enforcing every child gate.
-		live, ok := s.decoratedSession(machine, session)
-		if !ok {
-			live, ok = s.session(ctx, machine, session)
-		}
-		if !ok {
-			return "", fmt.Errorf("%w: %s/%s", sessiontree.ErrParentNotFound, machine, session)
-		}
-		rootPath := cmp.Or(strings.TrimSpace(live.WorkspaceCwd), strings.TrimSpace(live.Cwd), strings.TrimSpace(a.BaseCWD))
+		// An absent caller can register its own live session without replacing owner policy.
+		rootPath := cmp.Or(strings.TrimSpace(live.WorkspaceCwd), strings.TrimSpace(live.Cwd))
 		pol := sessiontree.DefaultRootPolicy()
-		rootNode, rerr := s.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
+		pol.AllowWrite = proof.Class == "bypass"
+		pol.AllowOutbound = false
+		rootNode, rerr := st.SessionTreeUpsertRoot(ctx, proto.SessionTreeRootRequest{
 			MachineID: machine,
 			SessionID: session,
 			Kind:      proto.SessionTreeKindSession,
@@ -80,7 +103,7 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 				AutoCommit: false,
 			},
 			Policy: &pol,
-		})
+		}, true)
 		if rerr != nil {
 			return "", rerr
 		}
@@ -103,7 +126,8 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 		createWorktree = true
 	}
 
-	child, err := s.SessionTreeSpawnChild(ctx, proto.SessionTreeSpawnRequest{
+	intent, _ := json.Marshal(a)
+	child, err := s.spawnSessionTreeChild(ctx, proto.SessionTreeSpawnRequest{
 		ParentMachineID: parent.MachineID,
 		ParentSessionID: parent.SessionID,
 		MachineID:       strings.TrimSpace(a.MachineID),
@@ -122,7 +146,7 @@ func (s *Service) toolTreeSpawn(ctx context.Context, machine, session string, ar
 			AllowWrite:        a.AllowWrite,
 			AllowOutbound:     a.AllowOutbound,
 		},
-	})
+	}, sessionTreeOperationID(machine, session, string(intent)))
 	if err != nil {
 		return "", err
 	}
@@ -186,6 +210,10 @@ func (s *Service) toolTreeReport(ctx context.Context, machine, session string, a
 		return "", errors.New("tree_report can only be called by a child session with a parent node")
 	}
 
+	if node.State.Terminal() {
+		return "", sessiontree.ErrInvalidState
+	}
+
 	evidence := make([]string, 0, len(a.Evidence))
 	for _, e := range a.Evidence {
 		if e = clip(strings.TrimSpace(e), 300); e != "" && len(evidence) < 8 {
@@ -221,32 +249,20 @@ func (s *Service) toolTreeReport(ctx context.Context, machine, session string, a
 		}
 	}
 
-	updated, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
-		Machine:         node.MachineID,
-		Session:         node.SessionID,
-		State:           &nextState,
-		Dirty:           dirtyPtr,
-		ArtifactSummary: &artifactSummary,
+	ev := makeSessionTreeEvent(proto.SessionTreeEvent{
+		Kind: proto.SessionTreeEventReport, RootRef: node.RootEntityRef(), ParentRef: node.ParentEntityRef(), NodeRef: node.EntityRef(),
+		ReportKind: a.Kind, Text: text, Evidence: evidence, Diff: diffSummary, CreatedAt: now.UTC(),
 	})
+	updated, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: node.MachineID, Session: node.SessionID, State: &nextState, Dirty: dirtyPtr, ArtifactSummary: &artifactSummary,
+	}, node.UpdatedAt, ev)
 	if err != nil {
 		return "", err
 	}
 	if updated.TodoID != "" {
 		s.syncTodoFromSessionTreeState(ctx, updated)
 	}
-
-	ev := proto.SessionTreeEvent{
-		Kind:       proto.SessionTreeEventReport,
-		RootRef:    updated.RootEntityRef(),
-		ParentRef:  updated.ParentEntityRef(),
-		NodeRef:    updated.EntityRef(),
-		ReportKind: a.Kind,
-		Text:       text,
-		Evidence:   evidence,
-		Diff:       diffSummary,
-		CreatedAt:  now.UTC(),
-	}
-	s.deliverSessionTreeEvent(ctx, updated, ev)
+	s.publishSessionTreeReport(ctx, updated, ev)
 	s.broadcastSessionTreeChanged(ctx)
 
 	resp := map[string]any{
