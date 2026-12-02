@@ -561,7 +561,6 @@ inbox.write          PATCH /api/v1/inbox/policies/{id}
 -                    PATCH /api/v1/machines/{mid}/files/entry
 -                    PATCH /api/v1/managers/{id}
 -                    PATCH /api/v1/model-config/purposes/{id}
--                    PATCH /api/v1/modules/personal-todos/items/{id}
 todos.write          PATCH /api/v1/tasks/{id}
 -                    PATCH /api/v1/tasks/{id}/decisions/{did}
 todos.write          PATCH /api/v1/todos/{id}

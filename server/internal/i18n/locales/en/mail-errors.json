@@ -1,9 +1,3 @@
 {
-  "move_approval_required": "The move requires your approval.",
-  "move_unknown_sender": "Unknown sender",
-  "move_batch_summary_one": "Move 1 email in {account} from {source} to {target}",
-  "move_batch_summary": "Move {count} emails in {account} from {source} to {target}",
-  "move_batch_summary_one_skipped": "Move 1 email in {account} from {source} to {target} ({missing} missing skipped)",
-  "move_batch_summary_skipped": "Move {count} emails in {account} from {source} to {target} ({missing} missing skipped)",
-  "move_batch_more": "... and {count} more"
+  "move_approval_required": "The move requires your approval."
 }

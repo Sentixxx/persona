@@ -62,7 +62,7 @@ func TestMCPTaskKernelGoldens(t *testing.T) {
 func checkMCPLanguageGolden(t *testing.T, path string, names ...string) {
 	t.Helper()
 	got := make(map[string]MCPTool)
-	for _, name := range []string{"kb_agent_search", "kb_agent_read"} {
+	for _, name := range names {
 		for _, lang := range []string{"en", "zh-Hans", "ja"} {
 			got[name+"/"+lang] = Tool(name, lang)
 		}
@@ -82,7 +82,7 @@ func checkMCPLanguageGolden(t *testing.T, path string, names ...string) {
 		t.Fatal(err)
 	}
 	if string(raw) != string(want) {
-		t.Fatal("Agent knowledge tool catalog changed; rerun with UPDATE_GOLDEN=1 and review the diff")
+		t.Fatalf("%s changed; rerun with UPDATE_GOLDEN=1 and review the diff", path)
 	}
 }
 
