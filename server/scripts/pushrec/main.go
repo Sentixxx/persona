@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/coder/websocket"
@@ -93,6 +94,10 @@ func dialAddr(listen string) (string, error) {
 	if err != nil || port == "" {
 		return "", fmt.Errorf("no port in %q", listen)
 	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return "", fmt.Errorf("invalid port in %q", listen)
+	}
 	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
 		host = "127.0.0.1"
 	}
@@ -119,8 +124,10 @@ func record(dur time.Duration, path string) error {
 	if cerr := out.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("write %s: %v", path, cerr)
 	}
-	if err != nil && n == 0 {
-		_ = os.Remove(path)
+	if err != nil {
+		if fi, statErr := os.Stat(path); n == 0 || (statErr == nil && fi.Size() == 0) {
+			_ = os.Remove(path)
+		}
 	}
 	var cut *cutShort
 	switch {
@@ -174,8 +181,12 @@ func capture(ctx context.Context, url, token string, out io.Writer) (n, size int
 			readErr = fmt.Errorf("push message %d is not valid JSON; recording stopped", n+1)
 			break
 		}
-		w.Write(line)
-		w.WriteByte('\n')
+		if _, err := w.Write(line); err != nil {
+			return n, size, fmt.Errorf("write the recording: %v", err)
+		}
+		if err := w.WriteByte('\n'); err != nil {
+			return n, size, fmt.Errorf("write the recording: %v", err)
+		}
 		n, size = n+1, size+len(data)
 	}
 	if err := w.Flush(); err != nil {

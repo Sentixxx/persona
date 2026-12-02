@@ -43,6 +43,10 @@ func TestHubConfig(t *testing.T) {
 		{"ipv6 address", `{"listen": "[::1]:18661", "token": "secret-token"}`, "", "[::1]:18661", ""},
 		{"the environment over hub.json", `{"listen": ":18660", "token": "secret-token"}`, ":18662", "127.0.0.1:18662", ""},
 		{"bad listen in the environment", `{"token": "secret-token"}`, "18662", "", "PERSONA_LISTEN"},
+		{"zero port", `{"listen": ":0", "token": "secret-token"}`, "", "", "no usable listen address"},
+		{"non-numeric port", `{"listen": ":abc", "token": "secret-token"}`, "", "", "no usable listen address"},
+		{"negative port", `{"listen": ":-1", "token": "secret-token"}`, "", "", "no usable listen address"},
+		{"oversized port", `{"listen": "127.0.0.1:99999", "token": "secret-token"}`, "", "", "no usable listen address"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -220,5 +224,26 @@ func TestCaptureWrongToken(t *testing.T) {
 	_, _, err := capture(ctx, url, "stale-token", &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "refused the token (HTTP 401)") || strings.Contains(err.Error(), "stale-token") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestCaptureStopsImmediatelyOnWriteError(t *testing.T) {
+	large := `{"payload":"` + strings.Repeat("x", 5000) + `"}`
+	url := hub(t, []string{large, `{"b":2}`}, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	n, size, err := capture(ctx, url, "secret-token", failingWriter{err: errors.New("disk full")})
+	if ctx.Err() != nil {
+		t.Fatal("capture waited for context timeout instead of stopping on write error")
+	}
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("err = %v, want write error mentioning disk full", err)
+	}
+	if n != 0 || size != 0 {
+		t.Fatalf("n=%d size=%d, want 0 0 when first message failed to write", n, size)
 	}
 }
