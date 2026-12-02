@@ -219,3 +219,23 @@ test('parseAcpEffortOptions extracts variant/reasoning_effort/thought_level opti
   assert.equal(noDefault.explicitDefault, '')
   assert.equal(noDefault.defaultModel, 'p/m1')
 })
+
+test('normalizeModels marks at most one default model, ignores non-finite context limits, and preserves primary bare context windows', () => {
+  const res = normalizeModels([
+    { providerID: 'legacy', id: 'gpt-5', status: 'deprecated', limit: { context: 8000 } },
+    { providerID: 'openai', id: 'gpt-5', status: 'active', limit: { context: 400000 } },
+    { providerID: 'openrouter', id: 'gpt-5', status: 'active', limit: { context: 128000 } },
+    { providerID: 'tail', id: 'gpt-5-mini', status: 'active', limit: { context: 200000 } },
+    { providerID: 'old-tail', id: 'gpt-5-mini', status: 'deprecated', limit: { context: 4096 } },
+    { providerID: 'broken', id: 'inf', limit: { context: Number.POSITIVE_INFINITY } },
+  ], 'gpt-5')
+
+  assert.deepEqual(res.models.filter((m) => m.default).map((m) => m.id), ['openai/gpt-5'])
+  assert.equal(res.defaultModel, 'openai/gpt-5')
+  assert.equal(res.explicitDefault, 'openai/gpt-5')
+  assert.equal(res.windows.get('gpt-5'), 400000)
+  assert.equal(res.windows.get('gpt-5-mini'), 200000)
+  assert.equal(res.windows.has('broken/inf'), false)
+  assert.equal(res.windows.has('inf'), false)
+})
+

@@ -1,9 +1,4 @@
 // Model catalog discovery, normalization, and resolution for opencode runtimes (plugin and ACP companion).
-// Supports:
-//  - opencode v2 plugin `ctx.model.list()` (`ModelV2Info[]` or `{ data: ModelV2Info[] }`)
-//  - opencode CLI `opencode models --verbose` (and plain `opencode models`)
-//  - ACP `session/new` / `config_option_update` `configOptions`
-//  - opencode config (`opencode.json` / `opencode.jsonc`) default `model` detection.
 
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -244,12 +239,7 @@ export function parseAcpEffortOptions(configOptions) {
   return { configId: typeof opt.id === 'string' ? opt.id : '', currentEffort, efforts }
 }
 
-/**
- * Normalize raw opencode model records (from `ctx.model.list()`, CLI, or ACP) into:
- *  - `models`: Persona `AgentModel[]` (at most 200, default marked)
- *  - `windows`: Map of `provider\0model`, `provider/model`, and `model` -> context window
- *  - `defaultModel`: the selected default model id (or "")
- */
+/** Normalize raw opencode model records into Persona AgentModel[], context windows, and defaultModel. */
 export function normalizeModels(rawList, defaultModel = '') {
   const list = Array.isArray(rawList) ? rawList : Array.isArray(rawList?.data) ? rawList.data : []
   const wantDefault = typeof defaultModel === 'string' ? defaultModel.trim() : ''
@@ -268,34 +258,41 @@ export function normalizeModels(rawList, defaultModel = '') {
     if (!qualified || seen.has(qualified)) continue
     seen.add(qualified)
 
-    const ctxLimit = m.limit?.context
-    if (typeof ctxLimit === 'number' && ctxLimit > 0) {
-      if (providerID && rawId) windows.set(`${providerID}\0${rawId}`, ctxLimit)
-      windows.set(qualified, ctxLimit)
-      if (rawId) windows.set(rawId, ctxLimit)
-    }
-
+    const rawCtx = m.limit?.context
+    const ctxLimit = typeof rawCtx === 'number' && Number.isFinite(rawCtx) && rawCtx > 0 ? rawCtx : 0
     const efforts = extractEfforts(m.variants)
     const displayName = typeof m.name === 'string' && m.name.trim()
       ? (providerID && !m.name.includes('/') ? `${providerID}/${m.name.trim()}` : m.name.trim())
       : qualified
-    const isDefault = wantDefault !== '' && (
-      qualified === wantDefault ||
-      rawId === wantDefault ||
-      (providerID && `${providerID}:${rawId}` === wantDefault)
-    )
     entries.push({
       id: qualified,
       name: displayName,
-      ...(isDefault ? { default: true } : {}),
       ...(efforts.length ? { efforts } : {}),
       _deprecated: m.status === 'deprecated',
+      _rawId: rawId,
+      _providerID: providerID,
+      _ctxLimit: ctxLimit,
     })
   }
 
-  // Sort default first, non-deprecated before deprecated, preserving original relative order otherwise.
+  if (wantDefault !== '') {
+    const exactMatch = (e) => e.id === wantDefault || (e._providerID && `${e._providerID}:${e._rawId}` === wantDefault)
+    const chosen = entries.find((e) => !e._deprecated && exactMatch(e))
+      ?? entries.find(exactMatch)
+      ?? entries.find((e) => !e._deprecated && e._rawId === wantDefault)
+      ?? entries.find((e) => e._rawId === wantDefault)
+    if (chosen) chosen.default = true
+  }
+
   entries.sort((a, b) => Number(Boolean(b.default)) - Number(Boolean(a.default)) || Number(a._deprecated) - Number(b._deprecated))
-  const models = entries.slice(0, MAX_MODELS).map(({ _deprecated, ...rest }) => rest)
+  for (const e of entries) {
+    if (e._ctxLimit > 0) {
+      if (e._providerID && e._rawId) windows.set(`${e._providerID}\0${e._rawId}`, e._ctxLimit)
+      windows.set(e.id, e._ctxLimit)
+      if (e._rawId && !windows.has(e._rawId)) windows.set(e._rawId, e._ctxLimit)
+    }
+  }
+  const models = entries.slice(0, MAX_MODELS).map(({ _deprecated, _rawId, _providerID, _ctxLimit, ...rest }) => rest)
   const explicitDefault = models.find((m) => m.default)?.id || wantDefault || ''
   const resolvedDefault = explicitDefault || models[0]?.id || ''
   return { models, windows, defaultModel: resolvedDefault, explicitDefault }
