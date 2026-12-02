@@ -451,5 +451,9 @@
   "worktree-actions.checking_access",
   "worktree-actions.worktree",
   "worktree.dialog_title",
-  "worktree.reading"
+  "worktree.reading",
+  "chat-choices",
+  "chat-pendingstrip",
+  "chat-replysource",
+  "chat-messages.group_separator"
 ]

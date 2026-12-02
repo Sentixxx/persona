@@ -36,6 +36,8 @@ export interface UserMessage {
   contexts: Context[];
   /** Sent by another Claude session (cross-session messaging): its name. */
   from?: string;
+  /** That session's id (Item.from_session), on this chat's computer. */
+  fromSession?: string;
   /** A finished exchange that took several messages: each message's text, shown in one bubble. */
   parts?: string[];
   /** The message sent from here it came from, as the hub tied it (Item.client_msg_id). */
@@ -321,7 +323,7 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
       // blocks of one transcript line (text + its images) are one message
       if (!cur || !cur.user || cur.user.injected || entry !== lastUserEntry || cur.steps.length || cur.answer) {
         cur = open(`seg:${it.id}`);
-        cur.user = { id: it.id, text: "", images: [], queued: it.queued, ts: it.ts, contexts: [], from: it.from || undefined, source: sourceOf(it, null), rawInput: [it] };
+        cur.user = { id: it.id, text: "", images: [], queued: it.queued, ts: it.ts, contexts: [], from: it.from || undefined, ...(it.from && it.from_session ? { fromSession: it.from_session } : {}), source: sourceOf(it, null), rawInput: [it] };
         cur.start = it.ts;
       } else {
         cur.user.rawInput!.push(it);

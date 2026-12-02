@@ -60,6 +60,7 @@ type askLaterBook struct {
 func (s *Service) askLaterStart(ctx context.Context, ix proto.Interaction) (string, error) {
 	// Decision rights live in ToolInput; publication and restart use the same source classifier.
 	ix.Resumable = true // it outlives a manager restart and its node's connection: no call waits on it
+	ix.NoWait = true    // the asking turn has gone on: the apps may let the card recede when the owner moves on
 	ix = s.ownCard(ctx, ix)
 	s.loadAskLater(ctx) // the ones a manager before this one left go back first: this read must not stand in for theirs
 	b := &s.askLaters

@@ -1,0 +1,8 @@
+{
+  "options_for": "Options for: {question}",
+  "recommended": "recommended",
+  "picked": "picked",
+  "receded": "You moved on. These options still work.",
+  "blocked": "This can't be answered here.",
+  "held": "The agent is still waiting on this. It can't go on until you pick."
+}

@@ -21,7 +21,13 @@ import { machineWithHub } from "../../lib/mesh";
 import { sidebarRail, sidebarShown, useLayout } from "../../lib/layout";
 import { hasModes, isMuted, listedModesOf, toggleMute } from "../../lib/session-actions";
 import { canMarkAgentSeen, flipPin, interruptAgent } from "../../lib/agent-actions";
-import { isPinned } from "../../lib/pins";
+import { isPinned, pinnedSessions } from "../../lib/pins";
+import { chatPins } from "../../lib/pending-strip";
+import { PendingPinnedStrip } from "./PendingPinnedStrip";
+import { SuggestionContext, useSuggestionState } from "./suggestion-context";
+import { leavesDock } from "../../lib/suggestion-cards";
+import { messageGroups } from "../../lib/message-groups";
+import { MessageGroupContext } from "./message-group-context";
 import { acknowledgeLaunch } from "../../lib/new-agent";
 import { useRuntimeSession } from "../../lib/runtime-session";
 import { SessionDetailNotice } from "../../ui/SessionDetailNotice";
@@ -224,6 +230,9 @@ const CHAT_WINDOW_MIN_SEGMENTS = 40;
 // A worker's card as its own conversation shows it (#5180): without the fold that makes it "From worker" on its lead's page.
 // One copy per card object, so a push that leaves the card alone leaves its copy alone too.
 const ownCopies = new WeakMap<Interaction, Interaction>();
+/** No pinned agents (one array, so the store hook keeps it). */
+const NO_ROWS: Session[] = [];
+
 function asOwnCard(ix: Interaction): Interaction {
   let c = ownCopies.get(ix);
   if (!c) {
@@ -2077,6 +2086,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     [assistant, holdUnanchoredFeed, lines, quiet.timelineFeed, feedFrom],
   );
   const groupedAssistantLines = useMemo(() => (assistant ? groupAssistantLines(assistantLines) : NO_DISPLAY_LINES), [assistant, assistantLines]);
+  // consecutive messages from the same agent share one header (lib/message-groups.ts)
+  const messageGroupMarks = useMemo(() => messageGroups(lines), [lines]);
   // the unread divider's row, picked once per opening when the hub's first page is in (see `unread` above): a page kept
   // from the last opening (useTranscript's cache) predates what came in since, so it cannot say where reading stopped
   if (unread.current.key === sessionKey && unread.current.row === undefined && tr.firstRead && !tr.loading && lines.length) {
@@ -2807,13 +2818,30 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }) : []);
   const taskDecisions = useMemo(() => allTaskDecisions.filter(({ interaction }) => !elsewhere(interaction)), [allTaskDecisions, elsewhere]);
   const taskDecisionKeys = useMemo(() => new Set(taskDecisions.map(({ interaction }) => decisionKey(interaction))), [taskDecisions]);
-  const stacked = useMemo(() => turnSplit.rest.filter((ix) => !taskDecisionKeys.has(decisionKey(ix))), [turnSplit.rest, taskDecisionKeys]);
+  // a suggestion the user talked past recedes (lib/suggestion-cards.ts): out of the dock and its counts, its options
+  // still live under the reply that asked
+  // a send the computer refused (dialog_open on a blocking question, …) never reached the agent: it moves past nothing
+  const sentHere = useMemo(() => outbox.filter((o) => o.state !== "failed").map((o) => ({ at: o.at, text: o.text })), [outbox]);
+  const suggestions = useSuggestionState({ mid, sid, cards: docked, items: live.items, sent: sentHere, tailSegment: lastSeg?.id });
+  const receded = suggestions.receded;
+  const stacked = useMemo(() => turnSplit.rest.filter((ix) => !taskDecisionKeys.has(decisionKey(ix)) && !leavesDock(receded.get(ix.id))), [turnSplit.rest, taskDecisionKeys, receded]);
   const trayAsks = useMemo(() => (assistant ? splitTurnAsks(interactions, mid, sid).rest : interactions), [assistant, interactions, mid, sid]);
-  const actionBarAsks = useMemo(() => (isMain ? docked : trayAsks).filter((ix) => !taskDecisionKeys.has(decisionKey(ix))), [isMain, docked, trayAsks, taskDecisionKeys]);
+  const actionBarAsks = useMemo(() => (isMain ? docked : trayAsks).filter((ix) => !taskDecisionKeys.has(decisionKey(ix)) && !leavesDock(receded.get(ix.id))), [isMain, docked, trayAsks, taskDecisionKeys, receded]);
   const commandInSlot = stacked.some((request) => request.id === commandReveal?.id);
+  // the pending and pinned strip's jump: that card first in the dock, scrolled to and focused
+  const [stripFocus, setStripFocus] = useState<string>();
+  const jumpToCard = useCallback((ix: Interaction) => {
+    setStripFocus(ix.id);
+    requestAnimationFrame(() => {
+      const card = [...(dockAbove.current?.querySelectorAll<HTMLElement>("[data-card]") ?? [])].find((el) => el.dataset.card === ix.id)?.querySelector<HTMLElement>("[data-card-keys]");
+      card?.scrollIntoView({ block: "nearest" });
+      card?.focus({ preventScroll: true });
+    });
+  }, []);
+  const pinnedHere = useStore((s) => (s.pins.sessions.length ? chatPins(pinnedSessions(Object.values(s.sessions).flat(), s.pins), { mid, sid, assistant: Boolean(assistant) }) : NO_ROWS));
   const pendingCards = (
     <PendingCards
-      interactions={focusedFirst(stacked, commandInSlot ? commandReveal?.id : focusedCard())}
+      interactions={focusedFirst(stacked, commandInSlot ? commandReveal?.id : stripFocus ?? focusedCard())}
       answered={teamShown || sideShown || subagentShown ? answered.filter((a) => !elsewhere(a.ix)) : answered}
       delegated={teamShown || sideShown || subagentShown ? delegated.filter((d) => !elsewhere(d.ix)) : delegated}
       offerNext={inPage && !assistant ? { mid, sid } : undefined}
@@ -3127,6 +3155,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               />
             )}
             <ChatContext.Provider value={ctx}>
+              <SuggestionContext.Provider value={suggestions}>
+              <MessageGroupContext.Provider value={messageGroupMarks}>
               <HandoffGroupStateContext.Provider value={handoffGroupState}>
               <CardConversation.Provider value={assistant ? sid : ""}>
               {earlier.host && <Suspense fallback={null}><EarlierStretches {...earlier.host} offscreen={offscreen} /></Suspense>}
@@ -3196,6 +3226,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               )])}
               </CardConversation.Provider>
               </HandoffGroupStateContext.Provider>
+              </MessageGroupContext.Provider>
+              </SuggestionContext.Provider>
             </ChatContext.Provider>
             </LatestMessageTime.Provider>
             </LiveClockContext.Provider>
@@ -3308,6 +3340,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             {!takeover && isMain && <Suspense fallback={null}><LazyWrapUpChips conversation={sid} /></Suspense>}
           </>
         )}
+        {!takeover && <PendingPinnedStrip pending={stacked} pinned={pinnedHere} narrow={compactDock} keyboard={keyboard} onJump={jumpToCard} />}
         {pendingCards}
         {decisionTodo && !decisionDeferred && (
           <Suspense fallback={null}>

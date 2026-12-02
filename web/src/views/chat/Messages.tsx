@@ -19,6 +19,7 @@ import { PathText } from "../../ui/PathLinks";
 import { Thumb } from "./Steps";
 import { FoldedReport, isHandbackText } from "./FoldedReport";
 import { t } from "../../i18n";
+import { GroupSeparator, useMessageGroup } from "./message-group-context";
 
 export function MergedBubble({ msg, mid, sid }: { msg: UserMessage; mid: string; sid: string }) {
   const parts = msg.parts ?? [msg.text];
@@ -69,12 +70,17 @@ function MergedPart({ text, mid, sid }: { text: string; mid: string; sid: string
 // start) starts folded like the other reports; another session's own message is shown as it was.
 export function PeerMessage({ msg }: { msg: UserMessage }) {
   const words = <Markdown text={keepLineBreaks(msg.text)} small />;
+  // the same agent's previous message is just above: its header stands for this one too (lib/message-groups.ts)
+  const group = useMessageGroup(msg.id);
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 rounded-card bg-inset px-3.5 py-2.5 shadow-hairline sm:mr-[12%]" title={clock(msg.ts)}>
-      <span className="flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap text-ink-3">
+    <>
+    {group?.separator && <GroupSeparator />}
+    <div className="flex min-w-0 flex-col gap-1.5 rounded-card bg-inset px-3.5 py-2.5 shadow-hairline sm:mr-[12%]" title={clock(msg.ts)}
+      data-group={group?.continued ? "continued" : undefined} aria-label={group?.continued ? t("chat-messages.from", { name: msg.from ?? "" }) : undefined}>
+      {!group?.continued && <span className="flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap text-ink-3">
         <Icon name="loop" size={12} />
         {t("chat-messages.from", { name: msg.from ?? "" })}
-      </span>
+      </span>}
       {isHandbackText(msg.text) ? (
         <FoldedReport id={`peer:${msg.id}`} text={msg.text} className="text-[13px] leading-relaxed">
           {words}
@@ -83,6 +89,7 @@ export function PeerMessage({ msg }: { msg: UserMessage }) {
         words
       )}
     </div>
+    </>
   );
 }
 

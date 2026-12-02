@@ -1654,7 +1654,10 @@ notifications use the existing `tool_result` kind when the parser knows their la
 Both the item and its `task` carry that call's `tool_use_id`; `task.kind` is `agent`. The association comes from the
 runtime's agent ID and launch record, or a notification's explicit call ID, never the sender's display name.
 Unrelated cross-session messages retain their existing `user` text and `from` provenance. Unknown associations are
-not invented.
+not invented. When the sender's envelope names its session (Claude Code's `<cross-session-message from-session=…>`), the
+item also carries `from_session`, that session's id. A peer inbox is a local socket, so the session is on the receiver's
+computer. It is provenance, not a link: the apps link a report by it only when that session is a descendant of the
+receiving session in the session tree (`docs/web/web.md` "Source line on replies"); `from` stays the name shown. Persona's own messages through the inbox, and older senders, carry none.
 
 - `task.status: running` marks a launch receipt or an interim report. `waiting` also remains nonterminal. These
   results do not end the running subagent or count as a user question. Completed, failed, killed and stopped results
@@ -2660,6 +2663,13 @@ For a terminal Codex question (#18265), the client sends the `Prefer: respond-as
 The pending snapshot and card updates carry `answer_delivery` while an answer is queued, needs an action in the terminal,
 or is unconfirmed. The confirmed answer closes the card. If the Agent or question ended before delivery, the resolution
 event carries `answer_delivery: "codex_answer_gone"`.
+
+A card whose answer no call waits for carries `no_wait: true`: an assistant `ask_user` asked with `wait: false`, and a
+Codex `request_user_input_async`. Without it a call may be waiting, and its agent may be blocked until the card is
+answered or withdrawn. A plain chat message never answers a question card: the manager withdraws a waiting `ask_user`
+(`interaction_resolved`, reason `replied_in_chat`), while a terminal's blocking question refuses the send
+(`dialog_open`) and Codex's app-server queues it behind the question. The web lets only a `no_wait` card, or one whose
+call already has a result, recede out of the pending places (`docs/web/web.md` "Inline options and soft recede").
 
 **Limits on reading files by path** (`file`, `file/download`, `file/thumb`, `file/convert`, `stat`, `fs`; the node's `pathguard.go`): only for authenticated clients (device tokens). Symlinks are resolved one segment at a time and **each segment is checked before it is looked at**, so anything reached through a link is blocked too, and the target is never touched:
 - **iCloud** (any segment containing `Library/Mobile Documents`, case-insensitive): touching it on a locked Mac hangs, so `stat` treats it as nonexistent and reads are refused.

@@ -14,6 +14,22 @@ import (
 var crossRe = lazyre.New(`(?s)<cross-session-message([^>]*)>\s*(.*?)\s*</cross-session-message>`)
 var crossNameRe = lazyre.New(`from-name="([^"]*)"`)
 
+// crossSessionRe is the sender's session id in the envelope (from-session, Claude Code 2.1.326; the same characters
+// node/claudepeer.go accepts).
+var crossSessionRe = lazyre.New(`from-session="([A-Za-z0-9_-]{1,80})"`)
+
+// CrossSessionID is the id of the session a cross-session message names as its sender, "" when it names none.
+func CrossSessionID(s string) string {
+	m := crossRe.FindStringSubmatch(s)
+	if m == nil {
+		return ""
+	}
+	if n := crossSessionRe.FindStringSubmatch(m[1]); n != nil {
+		return n[1]
+	}
+	return ""
+}
+
 // peerMessage is another Claude session's message that came while this one was idle: Claude Code (2.1.299 on) writes
 // it as a hidden (isMeta) user line with the sender in its origin, and it starts a turn, so it reads as the message it
 // is, the sender's name on it, and opens the turn like a typed one (ParseLine). One absorbed mid-turn is a
@@ -85,6 +101,9 @@ func peerItem(mk func(int, string, string) proto.Item, text, name, body string) 
 	}
 	it := mk(0, "user", proto.KindText)
 	it.Text, it.From = clip(tagged), from
+	if from != PersonaPeer {
+		it.FromSession = CrossSessionID(text)
+	}
 	return it, true
 }
 

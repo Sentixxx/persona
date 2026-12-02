@@ -149,6 +149,10 @@ func TestCodexCardsListed(t *testing.T) {
 		q.Questions[0].Question != "Which color should the banner be?" || q.Questions[0].Options[2].Label != "Blue" {
 		t.Errorf("question card %+v", q)
 	}
+	// the async call returned when it was asked: nothing waits on its card (the apps may let it recede)
+	if !q.NoWait || a.NoWait {
+		t.Errorf("no wait: question %v, approval %v", q.NoWait, a.NoWait)
+	}
 	if a.Kind != proto.IxPermission || a.ToolName != "Bash" || a.Summary != "curl -sI https://example.com | head -1" ||
 		!strings.HasPrefix(a.Reason, "Allow this command") || a.AlwaysLabel != "以后不再问以 curl -sI https://example.com 开头的命令" {
 		t.Errorf("approval card %+v", a)

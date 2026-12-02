@@ -1,0 +1,8 @@
+{
+  "pending": "保留中（{count}）",
+  "pinned": "ピン留め（{count}）",
+  "pending_heading": "保留中",
+  "pinned_heading": "ピン留め",
+  "jump": "カードへ移動：{line}",
+  "open_pin": "{name} を開く"
+}
