@@ -1,6 +1,6 @@
 // Settings URL and category types shared by the headless client and the view. Keeping this pure module in lib/
 // lets scoped Assistant clients build links without importing the default panel.
-export type CoreTab = "general" | "appearance" | "messaging" | "persona" | "prompts" | "notifications" | "models" | "agents" | "integrations" | "channels" | "connectors" | "sources" | "extensions" | "shortcuts" | "advanced" | "devices" | "hub" | "managers" | "knowledge" | "avatar" | "labs";
+export type CoreTab = "general" | "appearance" | "messaging" | "persona" | "routing" | "prompts" | "notifications" | "models" | "agents" | "integrations" | "channels" | "connectors" | "sources" | "extensions" | "shortcuts" | "advanced" | "devices" | "hub" | "managers" | "knowledge" | "avatar" | "labs";
 /** A feature module's category (core/module-host.ts `settingsTabs`): its key, never a core one. */
 export type ModuleTab = string & { readonly moduleTab?: never };
 /** A category: one of the core's, or an enabled module's. */

@@ -743,3 +743,118 @@ func TestSessionRoutingMultiAssistantObservabilityAndMasterPromote(t *testing.T)
 		t.Fatalf("POST %s read-only = %d, want 403", sessionRoutingMastersPath, code)
 	}
 }
+
+func TestSessionRoutingProjectsGeneralMasterRoutinesAndNonBlockingCreate(t *testing.T) {
+	s, f := newTaskService(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	f.hello.Assistant.MachineID = "box"
+	f.hello.Assistant.Machines = []string{"box"}
+	_, err := s.updateSettings(ctx, func(v *Settings) error {
+		v.Main = "main-conv"
+		v.MachineID = "box"
+		v.Leaders = []string{"lead-core", "lead-general"}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("updateSettings: %v", err)
+	}
+	f.devices = []Device{{ID: "box", Name: "Box", Online: true, Reachable: true, Home: "/home/dev"}}
+	f.setSessions("box",
+		proto.Session{SessionID: "main-conv", Title: "Main", Assistant: true, State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "lead-core", Title: "Core Master", Assistant: true, State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "lead-general", Title: "通用主管", Assistant: true, State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "asst-human", Title: "Ops Assistant", Assistant: true, State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "cron-run-1", Title: "1202 | 定时 | 02:40 夜间巡检", Assistant: true, Origin: OriginTask, Cwd: "/home/dev/persona-core", State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "cron-run-2", Title: "1202 | 定时 | 通用日报", Assistant: true, Cwd: "/home/dev", State: proto.StateIdle, UpdatedAt: now},
+		proto.Session{SessionID: "s-core", Title: "Core PR", Cwd: "/home/dev/persona-core/server", State: proto.StateWorking, UpdatedAt: now},
+		proto.Session{SessionID: "s-misc", Title: "Misc note", Cwd: "/home/dev/scratch", State: proto.StateIdle, UpdatedAt: now},
+	)
+
+	// 1. Configure first-class Project + General Master + Routine task assignment.
+	_, err = s.SetSessionRoutingConfig(ctx, SessionRoutingConfig{
+		Enabled:            true,
+		HideRoutedFromMain: true,
+		GeneralMasterID:    "lead-general",
+		GeneralEscalations: []string{"main-conv", "asst-human"},
+		Projects: []RoutingProject{
+			{
+				ID:                "proj_core",
+				Name:              "Persona Core",
+				Description:       "Core server and web UI",
+				MachineID:         "*",
+				Folders:           []string{"~/persona-core", "~/persona-worktrees/*"},
+				MasterID:          "lead-core",
+				EscalationTargets: []string{"asst-human"},
+				Enabled:           true,
+			},
+		},
+		TaskAssignments: map[string]string{
+			"cron-run-1": "proj_core",
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetSessionRoutingConfig: %v", err)
+	}
+
+	// Coding session inside ~/persona-core matches the Project; unmatched session falls to General Master.
+	resCore := s.ResolveSessionRoute(ctx, "box", proto.Session{SessionID: "s-core", Cwd: "/home/dev/persona-core/server"})
+	if resCore.Source != RouteSourceProject || resCore.ProjectID != "proj_core" || resCore.DirectionID != "lead-core" {
+		t.Fatalf("expected project route for s-core, got %+v", resCore)
+	}
+	resMisc := s.ResolveSessionRoute(ctx, "box", proto.Session{SessionID: "s-misc", Cwd: "/home/dev/scratch"})
+	if resMisc.Source != RouteSourceGeneralMaster || resMisc.DirectionID != "lead-general" || !resMisc.IsGeneralMaster {
+		t.Fatalf("expected general_master route for s-misc, got %+v", resMisc)
+	}
+
+	// 2. GET /routing must exclude scheduled runs from assistants/candidates and list them under routines.
+	code, body := routingCall(t, s, http.MethodGet, sessionRoutingRoute, "full", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", sessionRoutingRoute, code)
+	}
+	assistants, _ := body["assistants"].([]any)
+	candidates, _ := body["candidates"].([]any)
+	routines, _ := body["routines"].([]any)
+	if len(assistants) != 2 || len(candidates) != 1 {
+		t.Fatalf("expected scheduled runs excluded from assistants(2) & candidates(1), got asst=%+v cand=%+v", assistants, candidates)
+	}
+	if len(routines) < 2 {
+		t.Fatalf("expected at least 2 scheduled routines surfaced, got %+v", routines)
+	}
+	var sawProjRoutine, sawGeneralRoutine bool
+	for _, raw := range routines {
+		m, _ := raw.(map[string]any)
+		switch m["id"] {
+		case "cron-run-1":
+			if m["project_id"] == "proj_core" && m["direction_id"] == "lead-core" {
+				sawProjRoutine = true
+			}
+		case "cron-run-2":
+			if m["direction_id"] == "lead-general" && m["is_general_master"] == true {
+				sawGeneralRoutine = true
+			}
+		}
+	}
+	if !sawProjRoutine || !sawGeneralRoutine {
+		t.Fatalf("expected cron-run-1 -> proj_core and cron-run-2 -> lead-general, got %+v", routines)
+	}
+
+	// 3. POST /routing/masters with start_now=false creates a Project instantly without blocking on agent start.
+	start := time.Now()
+	code, created := routingCall(t, s, http.MethodPost, sessionRoutingMastersPath, "full",
+		`{"name":"Infra","description":"CI & deploy","folders":["~/infra"],"start_now":false}`)
+	if code != http.StatusOK {
+		t.Fatalf("POST %s = %d body=%+v", sessionRoutingMastersPath, code, created)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("expected instant non-blocking project creation, took %v", elapsed)
+	}
+	if created["master_status"] != "unassigned" {
+		t.Fatalf("expected master_status=unassigned when start_now=false, got %+v", created["master_status"])
+	}
+	projects, _ := created["projects"].([]any)
+	if len(projects) < 2 {
+		t.Fatalf("expected Infra project persisted, got %+v", projects)
+	}
+}

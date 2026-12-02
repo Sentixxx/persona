@@ -23,7 +23,7 @@ export type { AgentTab, CoreTab, ModuleTab, SettingsSection, Tab } from "../../l
 export { INTEGRATIONS_SETTINGS_REGISTRATION } from "./integrations-registration";
 
 /** The core's categories (core/module-host.ts CORE_SETTINGS_TABS names the same; nav.test.ts keeps them in step). */
-export const TABS: CoreTab[] = ["general", "appearance", "messaging", "persona", "prompts", "notifications", "models", "agents", "integrations", "channels", "connectors", "sources", "extensions", "shortcuts", "advanced", "devices", "hub", "managers", "knowledge", "avatar", "labs"];
+export const TABS: CoreTab[] = ["general", "appearance", "messaging", "persona", "routing", "prompts", "notifications", "models", "agents", "integrations", "channels", "connectors", "sources", "extensions", "shortcuts", "advanced", "devices", "hub", "managers", "knowledge", "avatar", "labs"];
 /** A host-owned secondary page, not a connector ID. */
 export const SENT_SUB = "-sent";
 
@@ -68,6 +68,7 @@ export const TAB_INFO: Record<CoreTab, { label: string; icon: IconName; hint: st
   appearance: { label: t("settings-nav.tab_appearance"), icon: "sun", hint: t("settings-nav.hint_appearance") },
   messaging: { label: t("settings-nav.tab_messaging"), icon: "send", hint: t("settings-nav.hint_messaging") },
   persona: { label: t("settings-nav.tab_profile"), icon: "spark", hint: t("settings-nav.hint_persona") },
+  routing: { label: t("settings-nav.tab_routing"), icon: "layers", hint: t("settings-nav.hint_routing") },
   avatar: { label: t("settings.avatar"), icon: "smile", hint: t("settings-nav.hint_avatar") },
   // the user's own "/" prompts, this assistant's (#7329, SavedPrompts.tsx)
   prompts: { label: t("settings-nav.tab_prompts"), icon: "book", hint: t("settings-nav.hint_prompts") },
@@ -100,7 +101,7 @@ export const TAB_INFO: Record<CoreTab, { label: string; icon: IconName; hint: st
  *  on its own, untitled: its modules each say whose setting they hold (Labs.tsx). */
 export type NavGroup = "assistant" | "device" | "hub" | "labs";
 export const NAV_GROUPS: { key: NavGroup; tabs: CoreTab[] }[] = [
-  { key: "assistant", tabs: ["persona", "integrations", "channels", "connectors", "sources", "extensions"] },
+  { key: "assistant", tabs: ["persona", "routing", "integrations", "channels", "connectors", "sources", "extensions"] },
   { key: "device", tabs: ["general", "appearance", "messaging", "notifications", "shortcuts"] },
   { key: "hub", tabs: ["hub", "managers", "devices", "avatar"] },
 ];
