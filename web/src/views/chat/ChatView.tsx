@@ -41,7 +41,7 @@ import { acceptOutgoing, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, 
 import { apiOp } from "../../lib/ops";
 import { beginMessageSend, observeMessageItems, settleMessageEcho, useMessageFeedback } from "../../lib/message-send";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher } from "../../lib/assistant-chat";
-import { clearStagedConversationSwitch, prepareConversationSwitch, stagedConversationSwitch, submitConversationSwitch } from "../../lib/conversation-switch";
+import { clearStagedConversationSwitch, stagedConversationSwitch } from "../../lib/staged-switch";
 import { splitSkillDraft } from "../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../lib/todos";
 import { t as tr } from "../../i18n";
@@ -1503,6 +1503,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           if (assistant && latest) {
             const staged = stagedConversationSwitch(mid, sid);
             if (staged) {
+              const { prepareConversationSwitch, submitConversationSwitch } = await import("../../lib/conversation-switch");
               const req = await prepareConversationSwitch(latest, staged.pick);
               await submitConversationSwitch(latest, req);
               clearStagedConversationSwitch(latest);
