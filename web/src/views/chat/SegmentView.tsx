@@ -1,4 +1,5 @@
 import { type CSSProperties, Fragment, lazy, memo, type ReactNode, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { UnreadDivider, unreadNodeIndex } from "./unread-divider";
 import { flushSync } from "react-dom";
 import { clock } from "../../lib/format";
 import type { stripCloseout as stripCloseoutText } from "../../lib/closeout-text";
@@ -418,6 +419,7 @@ export const SegmentView = memo(function SegmentView({
   busy,
   dockTurnClock,
   liveLabel,
+  unreadAfter,
 }: {
   seg: Segment;
   live: boolean;
@@ -443,6 +445,10 @@ export const SegmentView = memo(function SegmentView({
   dockTurnClock?: boolean;
   /** Semantic stage label for a live foreground turn summary, forwarded into WorkGroup. */
   liveLabel?: string;
+  /** The unread divider belongs to this exchange (ChatView, unread-divider.tsx): the reader's `seen_at` when the chat
+   *  opened (ms). Drawn before its first work newer than that, else above the whole exchange; the exchange stays mounted
+   *  so the opening can find the divider. */
+  unreadAfter?: number;
 }) {
   const { subagents, tasks, scope, workflowCalls = NO_WORKFLOW_CALLS, lineStyle, closeoutSegment, children, windowHistory, windowDrawn } = useChatContext();
   const own = useMemo(() => exchangeSteps(seg), [seg]);
@@ -453,7 +459,7 @@ export const SegmentView = memo(function SegmentView({
   const revealed = useReveal(scope, revealIds, () => {});
   const [near, setNear] = useState(false);
   const kept = useRef(!defer);
-  if (!defer || revealed) kept.current = true;
+  if (!defer || revealed || unreadAfter !== undefined) kept.current = true;
   const mounted = kept.current || near;
   // the subagents its subagents launched, each a card of its own by when it started (#5030); a trace shows the calls only.
   // Keyed by what places them, not the list: that changes with every subagent's tokens and steps.
@@ -488,6 +494,9 @@ export const SegmentView = memo(function SegmentView({
   const tail = nodes[cut - 1];
   if (tail?.kind === "step" && tail.step.kind === "text") cut--;
   const latest = nodes.at(-1);
+  // the unread divider: before node `unreadAt` (== cut: before the last words), or above the exchange (-1)
+  const unreadAt = unreadAfter === undefined ? undefined : unreadNodeIndex(nodes, unreadAfter);
+  const unreadMark = <UnreadDivider key="unread-divider" />;
   const lastWords = latest?.kind === "step" && latest.step.kind === "text" ? latest.step.item : undefined;
   // A decoded botmux exchange (`botmux` is only on a BotMux session's messages) whose last words are only
   // BOTMUX_NOTHING_TO_SEND said everything in its replies to Lark (BotmuxReplies below): the control line is not drawn.
@@ -550,6 +559,7 @@ export const SegmentView = memo(function SegmentView({
   return (
     <section ref={box} className={offscreen ? "seg-cv flex flex-col gap-3.5" : "flex flex-col gap-3.5"} style={guess} data-segment data-comment-turn={seg.user?.id}>
       {mounted ? <Fragment>
+      {unreadAt === -1 && unreadMark}
       {/* the first message the conversation's new engine got (#5054): the switch divider above it, the user's words below */}
       {seg.engineSwitch && <EngineSwitchDivider sw={seg.engineSwitch} id={seg.id} item={switchItem(seg)} mid={mid} sid={sid} />}
       {trace && seg.user?.rawInput && !seg.user.promptHidden && !seg.user.sourceInTrace ? <RawInjectedInput items={seg.user.rawInput} mid={mid} sid={sid} /> : seg.user && (seg.user.injected?.kind === "extension_event" ? <InjectedHint msg={seg.user} sid={sid} /> : seg.user.source ? <SourceMessage msg={seg.user} mid={mid} sid={sid} /> : seg.user.injected ? <InjectedHint msg={seg.user} sid={sid} /> : seg.user.botmux ? <Suspense fallback={null}><BotmuxPart msg={seg.user} mid={mid} sid={sid} bubble={(m) => <UserBubble msg={m} mid={mid} sid={sid} />} /></Suspense> : seg.user.parts ? <MergedBubble msg={seg.user} mid={mid} sid={sid} /> : seg.user.from ? <PeerMessage msg={seg.user} /> : isLoopTick(seg.user) ? <LoopTick msg={seg.user} /> : <UserBubble msg={seg.user} mid={mid} sid={sid} />)}
@@ -557,11 +567,16 @@ export const SegmentView = memo(function SegmentView({
       {seg.modelChange && <ModelChangeDivider from={seg.modelChange.from} to={seg.modelChange.to} />}
       {/* Work stays collapsed above the single latest-text slot. */}
       {live && <Fragment key="before-words">{beforeWords}</Fragment>}
-      <WorkNodes nodes={nodes.slice(0, cut)} p={p} live={live} fade />
+      {unreadAt !== undefined && unreadAt >= 0 && unreadAt < cut ? <Fragment>
+        <WorkNodes nodes={nodes.slice(0, unreadAt)} p={p} live={live} fade />
+        {unreadMark}
+        <WorkNodes nodes={nodes.slice(unreadAt, cut)} p={p} live={live} fade />
+      </Fragment> : <WorkNodes nodes={nodes.slice(0, cut)} p={p} live={live} fade />}
       {liveRow}
       {imageStrip}
       {toolViewCount > 0 && <Suspense key="tool-views" fallback={null}><ToolViews steps={own} mid={mid} sid={sid} /></Suspense>}
       {!live && <Fragment key="before-words">{beforeWords}</Fragment>}
+      {unreadAt !== undefined && unreadAt >= cut && unreadMark}
       {(latestItem || streaming !== undefined) && <Suspense key="latest-text" fallback={null}><LatestAnswer item={streaming === undefined ? latestItem : undefined} streaming={streaming} mid={mid} sid={sid} noCloseout={noCloseout || undefined} done={(!live && !busy) || undefined} cut={(!live && seg.cut) || undefined} usage={usage} usageMs={usageMs} ttftMs={!live && !trace ? seg.ttftMs : undefined} /></Suspense>}
       {own.some(botmuxStep) && <Suspense key="botmux-replies" fallback={null}><BotmuxPart steps={own} mid={mid} /></Suspense>}
       {sourced && <Suspense key="turn-sources" fallback={null}><TurnSources steps={own} /></Suspense>}
