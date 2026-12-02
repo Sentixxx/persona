@@ -31,7 +31,7 @@ func TestTaskContractsFollowLiveManagers(t *testing.T) {
 		r := dialRawBus(t, srv, token)
 		caps := []string{assistantwire.CapabilityConfigOwn}
 		if supports {
-			caps = append(caps, capability)
+			caps = append(caps, capability, assistantwire.CapabilityTaskReadRoutes)
 		}
 		params := map[string]any{"id": id, "capabilities": caps, "features": []string{capability}}
 		if err := r.call(assistantwire.MethodHello, params, nil); err != nil {

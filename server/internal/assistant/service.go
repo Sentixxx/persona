@@ -632,6 +632,7 @@ func New(o Options) *Service {
 	s.todayRoutes()
 	s.todoAcceptRoute()
 	s.todoRoutes()
+	s.taskReadRoutes()
 	s.agentRoutes()
 	s.sessionReviewRoutes()
 	s.workspaceBoardRoutes()

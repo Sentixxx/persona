@@ -1,0 +1,5 @@
+{
+  "contracts_unavailable": "Task reads are unavailable for this assistant.",
+  "not_found": "This task no longer exists.",
+  "revision_unavailable": "The task list revision is unavailable."
+}

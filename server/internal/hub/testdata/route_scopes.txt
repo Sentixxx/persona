@@ -494,6 +494,11 @@ agents.read          GET /api/v1/sessions/{mid}/{sid}/screen
 -                    GET /api/v1/task-plans
 -                    GET /api/v1/task-plans/{id}
 -                    GET /api/v1/task-trust
+todos.read           GET /api/v1/tasks
+-                    GET /api/v1/tasks/revision
+todos.read           GET /api/v1/tasks/{id}
+-                    GET /api/v1/tasks/{id}/images/{image}
+todos.read           GET /api/v1/tasks/{id}/timeline
 -                    GET /api/v1/text-lookup
 todos.read           GET /api/v1/todos
 -                    GET /api/v1/todos/decisions/groups

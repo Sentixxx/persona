@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -75,6 +76,11 @@ var readOnlyAllowedRoutes = map[string]bool{
 	"GET /api/v1/todos/revision":       true,
 	"GET /api/v1/todos/{id}/decisions": true,
 	"GET /api/v1/todos/{id}/timeline":  true,
+
+	assistantwire.RouteTaskList:     true,
+	assistantwire.RouteTaskDetail:   true,
+	assistantwire.RouteTaskRevision: true,
+	assistantwire.RouteTaskTimeline: true,
 
 	// B. Core views — inbox
 	"GET /api/v1/inbox":         true,

@@ -111,13 +111,24 @@ func ViewsAndWaits(list []Facts, now time.Time) ([]assistantwire.TodoSummary, []
 
 // VisitRows projects the list once and supplies each row's canonical section and wait's edge when present.
 func VisitRows(list []Facts, now time.Time, visit func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, string, assistantwire.TodoBlockerID)) {
+	visitRows(list, now, true, visit)
+}
+
+// VisitUnrankedRows supplies the same row placements for a flat list with its own ordering.
+func VisitUnrankedRows(list []Facts, now time.Time, visit func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, string, assistantwire.TodoBlockerID)) {
+	visitRows(list, now, false, visit)
+}
+
+func visitRows(list []Facts, now time.Time, ranked bool, visit func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, string, assistantwire.TodoBlockerID)) {
 	related := relate(list)
 	routeLinkedInteractions(related)
 	placed := make([]placement, len(related))
 	for i := range related {
 		placed[i] = place(&related[i], now)
 	}
-	rank(related, placed, now)
+	if ranked {
+		rank(related, placed, now)
+	}
 	for i, p := range placed {
 		var blocker assistantwire.TodoBlockerID
 		if p.blocker != nil {

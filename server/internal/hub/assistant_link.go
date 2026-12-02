@@ -63,6 +63,17 @@ var taskSettleDelay = func(c NotifyConfig) time.Duration { return c.doneDelay() 
 // caller's role goes with them); while it is not connected they are answered 503 assistant_offline.
 func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range assistantwire.Routes {
+		switch pattern {
+		case assistantwire.RouteTaskList:
+			api.HandleFunc(pattern, h.mergeTaskList)
+			continue
+		case assistantwire.RouteTaskRevision:
+			api.HandleFunc(pattern, h.mergeTaskRevision)
+			continue
+		case assistantwire.RouteTaskDetail, assistantwire.RouteTaskTimeline, assistantwire.RouteTaskImage:
+			api.HandleFunc(pattern, h.forwardTaskRead)
+			continue
+		}
 		if pattern == "GET /api/v1/sessions/archived" || pattern == "POST /api/v1/sessions/{mid}/{sid}/archive" || pattern == "POST /api/v1/sessions/{mid}/{sid}/unarchive" {
 			api.HandleFunc(pattern, h.forwardAgentArchives)
 			continue

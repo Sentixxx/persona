@@ -36,6 +36,7 @@ type todoProjection struct {
 	sections     []string
 	primaryWaits []*assistantwire.TodoPrimaryWait
 	repos        map[string][]repository.TaskRepository
+	tasksKernel  bool
 	err          error
 }
 
@@ -51,6 +52,10 @@ func (s *Service) todoProjectionOf(ctx context.Context, list []listedTodo, now t
 // projectTodoRows is shared by list reads and view rechecks. For a subset, superseded supplies failed-start
 // relationships from the whole list that the subset might not contain.
 func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now time.Time, superseded map[string]bool, cfg Settings, bounded bool) todoProjection {
+	return s.projectTodoReads(ctx, list, now, superseded, cfg, bounded, true)
+}
+
+func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now time.Time, superseded map[string]bool, cfg Settings, bounded, ranked bool) todoProjection {
 	v2 := cfg.todosV2On()
 	var states map[string]assistantwire.TodoDisplayState
 	var reposByTodo map[string][]repository.TaskRepository
@@ -88,16 +93,20 @@ func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now ti
 		}
 	}
 	b.mu.Unlock()
-	p := todoProjection{facts: facts, repos: reposByTodo,
+	p := todoProjection{facts: facts, repos: reposByTodo, tasksKernel: cfg.tasksKernelOn(),
 		views: make([]assistantwire.TodoSummary, len(list)), waits: make([]*assistantwire.TodoWait, len(list)),
 		sections: make([]string, len(list)), primaryWaits: make([]*assistantwire.TodoPrimaryWait, len(list))}
-	projection.VisitRows(facts, now, func(i int, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, section string, blocker assistantwire.TodoBlockerID) {
+	visit := projection.VisitRows
+	if !ranked {
+		visit = projection.VisitUnrankedRows
+	}
+	visit(facts, now, func(i int, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, section string, blocker assistantwire.TodoBlockerID) {
 		p.views[i], p.waits[i], p.sections[i] = view, wait, section
 		if v2 {
 			p.primaryWaits[i] = todoPrimaryWait(wait, blocker, reposByTodo[list[i].ID])
 		}
 	})
-	if v2 {
+	if v2 && ranked {
 		for i := range p.views {
 			if p.views[i].Phase == assistantwire.TodoPhaseDone {
 				list[i].ActiveBlockers = nil

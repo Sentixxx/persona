@@ -125,6 +125,10 @@ func (s *Service) briefCriteriaNow(t Todo) []BriefCriterion {
 	if !ok {
 		return nil
 	}
+	return briefCriteriaFrom(t, brief)
+}
+
+func briefCriteriaFrom(t Todo, brief TaskBrief) []BriefCriterion {
 	var ledger []db.TodoCriterion
 	if v := t.Supervision; v != nil {
 		ledger = db.AlignTodoCriteria(v.DoneWhen, v.Criteria)

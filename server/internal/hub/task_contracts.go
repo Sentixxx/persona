@@ -10,7 +10,8 @@ import (
 )
 
 func (p busPresence) offersTaskContracts() bool {
-	return p.tasksKernel && slices.Contains(p.Capabilities, assistantwire.CapabilityTaskContracts)
+	return p.tasksKernel && slices.Contains(p.Capabilities, assistantwire.CapabilityTaskContracts) &&
+		slices.Contains(p.Capabilities, assistantwire.CapabilityTaskReadRoutes)
 }
 
 // updateManagerTasksKernel runs while the accepted snapshot's ordering lock is held. Only the current connection

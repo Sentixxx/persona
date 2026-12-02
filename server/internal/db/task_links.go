@@ -13,6 +13,9 @@ import (
 // TaskLinkRole describes why a task is associated with an external reference. Its zero value is invalid.
 type TaskLinkRole struct{ name string }
 
+// String returns the stored role name.
+func (role TaskLinkRole) String() string { return role.name }
+
 // TaskLinkDelivery is the only role that can participate in delivery acceptance.
 func TaskLinkDelivery() TaskLinkRole { return TaskLinkRole{name: "delivery"} }
 

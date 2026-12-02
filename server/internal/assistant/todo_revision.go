@@ -150,7 +150,7 @@ func (s *Service) todoRevisionViews() ([]todoRevisionView, bool) {
 	defer b.mu.Unlock()
 	views := make([]todoRevisionView, 0, len(b.listed))
 	for id, class := range b.listed {
-		views = append(views, todoRevisionViewOf(id, class))
+		views = append(views, todoRevisionViewOf(id, class.view))
 	}
 	return views, b.listed != nil
 }

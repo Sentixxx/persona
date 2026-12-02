@@ -80,10 +80,10 @@ func todoClassOf(v assistantwire.TodoSummary) todoClass {
 // todoViewBook is what the apps were told of the views and when the views are looked at next.
 type todoViewBook struct {
 	mu     sync.Mutex
-	gen    uint64               // the {"type":"todos"} gone out so far
-	told   map[string]todoClass // by to-do id, since the last of them
-	listed map[string]todoClass // the latest stable classes, kept across pushes for todoRevisionCurrent
-	next   map[string]time.Time // each to-do's next_change_at, as last worked out
+	gen    uint64                     // the {"type":"todos"} gone out so far
+	told   map[string]todoClass       // by to-do id, since the last of them
+	listed map[string]todoListedClass // the latest stable views, kept across pushes for revision reads
+	next   map[string]time.Time       // each to-do's next_change_at, as last worked out
 
 	machines   map[string]bool // the computers whose runs changed, waiting for todoViewSettle
 	differs    bool            // a list read found a row that reads differently, waiting for todoViewSettle
@@ -100,6 +100,11 @@ type todoViewBook struct {
 	runs  sync.WaitGroup                  // real-clock callbacks scheduled or running: fixtures wait before closing
 	now   func() time.Time                // tests: a fake clock
 	after func(d time.Duration, f func()) // tests: a fake clock's timers
+}
+
+type todoListedClass struct {
+	view todoClass
+	task [32]byte
 }
 
 // clock is the views' now.
@@ -193,10 +198,10 @@ func (s *Service) todoViewsSeen(gen uint64, p todoProjection, ids map[string]boo
 		b.told = make(map[string]todoClass, len(p.facts))
 	}
 	if ids == nil {
-		b.listed = make(map[string]todoClass, len(p.facts))
+		b.listed = make(map[string]todoListedClass, len(p.facts))
 	} else {
 		if b.listed == nil {
-			b.listed = make(map[string]todoClass, len(p.facts))
+			b.listed = make(map[string]todoListedClass, len(p.facts))
 		}
 		for id := range ids {
 			delete(b.listed, id)
@@ -208,7 +213,11 @@ func (s *Service) todoViewsSeen(gen uint64, p todoProjection, ids map[string]boo
 			changed = true
 		}
 		b.told[p.facts[i].ID] = c
-		b.listed[p.facts[i].ID] = c
+		listed := todoListedClass{view: c}
+		if p.tasksKernel {
+			listed.task = s.taskFingerprint(p, i)
+		}
+		b.listed[p.facts[i].ID] = listed
 	}
 	if ids == nil || b.next == nil {
 		b.next = make(map[string]time.Time, len(p.facts))

@@ -401,9 +401,13 @@ func (s *Service) extensionRows(ctx context.Context, list []listedTodo, p todoPr
 
 // writeTodoScopeRefusal writes an extension's refusal for a non-shown to-do verdict and reports whether it wrote one.
 func writeTodoScopeRefusal(w http.ResponseWriter, v todoVerdict, decided bool, storeErr error) bool {
+	return writeTaskSubjectRefusal(w, v, decided, storeErr, "todo_not_found", i18n.Err("assistant-todos.not_found"))
+}
+
+func writeTaskSubjectRefusal(w http.ResponseWriter, v todoVerdict, decided bool, storeErr error, missingCode string, missing error) bool {
 	switch {
 	case !decided || v == todoHidden:
-		apierr.WriteCode(w, http.StatusNotFound, "todo_not_found", i18n.Err("assistant-todos.not_found"))
+		apierr.WriteCode(w, http.StatusNotFound, missingCode, missing)
 		return true
 	case v == todoShown:
 		return false
@@ -431,13 +435,18 @@ func sessionsReadMap(sessions []proto.Session) map[[2]string]proto.Session {
 // extensionTodoAllowed judges to-do id (including copied, if already copied for a response) for an extension caller,
 // writing the refusal (404 todo_not_found, 503 todo_not_told_yet, or 503 store error) when it is not todoShown.
 func (s *Service) extensionTodoAllowed(ctx context.Context, w http.ResponseWriter, id string, copied *Todo, read map[[2]string]proto.Session) bool {
+	v, decided, storeErr := s.extensionTodoVerdict(ctx, id, copied, read)
+	return !writeTodoScopeRefusal(w, v, decided, storeErr)
+}
+
+func (s *Service) extensionTodoVerdict(ctx context.Context, id string, copied *Todo, read map[[2]string]proto.Session) (todoVerdict, bool, error) {
 	var copies map[string]Todo
 	if copied != nil {
 		copies = map[string]Todo{id: *copied}
 	}
 	verdicts, storeErr := s.todoVerdictsWithCopies(ctx, []string{id}, nil, copies, read, func(p TrackPolicy) bool { return p.HideFromExtensions })
 	v, decided := verdicts[id]
-	return !writeTodoScopeRefusal(w, v, decided, storeErr)
+	return v, decided, storeErr
 }
 
 // todoScoped is route fn of one to-do (/api/v1/todos/{id}…) as an extension's token reaches it: a to-do it is not

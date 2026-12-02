@@ -1,0 +1,181 @@
+package hub
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/i18n"
+)
+
+type taskReadConnectionKey struct{}
+
+// taskReadConnections checks the whole requested set before dispatching. The
+// relay stays on these connections so a replacement must advertise its own support.
+func (h *Hub) taskReadConnections(ids []string) ([]*busConn, int) {
+	h.bus.mu.Lock()
+	defer h.bus.mu.Unlock()
+	targets := make([]*busConn, 0, len(ids))
+	for _, id := range ids {
+		c := h.bus.current[id]
+		if c == nil || c.ident.Role != bus.RoleManager {
+			return nil, http.StatusServiceUnavailable
+		}
+		if !c.presence.offersTaskContracts() {
+			return nil, http.StatusConflict
+		}
+		targets = append(targets, c)
+	}
+	return targets, http.StatusOK
+}
+
+func (h *Hub) taskReadTargets(w http.ResponseWriter, ids []string) []*busConn {
+	targets, status := h.taskReadConnections(ids)
+	switch status {
+	case http.StatusConflict:
+		writeErrCode(w, status, assistantwire.CodeTaskContractsUnavailable, i18n.Err("assistant-task_reads.contracts_unavailable"))
+	case http.StatusServiceUnavailable:
+		writeErrCode(w, status, assistantwire.CodeAssistantOffline, errAssistantOffline)
+	}
+	return targets
+}
+
+func (h *Hub) taskReadOn(w http.ResponseWriter, r *http.Request, target *busConn) {
+	ctx := context.WithValue(r.Context(), taskReadConnectionKey{}, target)
+	h.forwardHTTP(w, r.WithContext(ctx), target.ident.ID)
+}
+
+func (h *Hub) forwardTaskRead(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.owner(w, r, h.byRequest)
+	if !ok {
+		return
+	}
+	if targets := h.taskReadTargets(w, []string{id}); len(targets) == 1 {
+		h.taskReadOn(w, r, targets[0])
+	}
+}
+
+// taskReadAnswers forwards a single target directly, including its validators.
+// For an aggregate the Hub owns the validators and needs each manager's body.
+func (h *Hub) taskReadAnswers(w http.ResponseWriter, r *http.Request) ([]listAnswer, bool) {
+	ids, body, ok := h.mergedAsk(w, r)
+	if !ok {
+		return nil, false
+	}
+	targets := h.taskReadTargets(w, ids)
+	switch len(targets) {
+	case 0:
+		return nil, false
+	case 1:
+		h.taskReadOn(w, withBody(r, body), targets[0])
+		return nil, false
+	}
+	answers := make([]listAnswer, len(targets))
+	var calls sync.WaitGroup
+	for i, target := range targets {
+		calls.Go(func() {
+			bw := newBufferedWriter()
+			asked := withBody(r, body)
+			asked.Header.Del("If-None-Match")
+			h.taskReadOn(bw, asked, target)
+			answers[i] = listAnswer{id: target.ident.ID, status: cmp.Or(bw.status, http.StatusOK), header: bw.header, body: bw.body.Bytes()}
+		})
+	}
+	calls.Wait()
+	return answers, true
+}
+
+func (h *Hub) mergeTaskList(w http.ResponseWriter, r *http.Request) {
+	page, err := assistantwire.ReadTaskPage(r.URL.Query())
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, assistantwire.TaskPageErrorCode(err), err)
+		return
+	}
+	answers, merged := h.taskReadAnswers(w, r)
+	if !merged {
+		return
+	}
+	result := assistantwire.TaskList{Tasks: []assistantwire.TaskSummary{}}
+	more := false
+	for _, answer := range answers {
+		if !answer.ok() && answer.status != http.StatusNotModified {
+			// An incomplete page could advance its cursor past rows from a missing manager.
+			copyHeader(w.Header(), answer.header)
+			w.WriteHeader(answer.status)
+			_, _ = w.Write(answer.body)
+			return
+		}
+		var list assistantwire.TaskList
+		if err := json.Unmarshal(answer.body, &list); err != nil || list.Tasks == nil {
+			writeErr(w, http.StatusBadGateway, errors.New("the manager returned an invalid task page"))
+			return
+		}
+		for i := range list.Tasks {
+			list.Tasks[i].Manager = assistantwire.TaskManagerID(answer.id)
+		}
+		result.Tasks = append(result.Tasks, list.Tasks...)
+		result.Counts.Open += list.Counts.Open
+		result.Counts.Closed += list.Counts.Closed
+		result.Counts.NeedsYou += list.Counts.NeedsYou
+		more = more || list.NextCursor != ""
+	}
+	result.Tasks, result.NextCursor = page.Slice(result.Tasks, more)
+	raw, err := json.Marshal(result)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeMergedTaskRead(w, r, raw, assistantwire.TaskListETag(raw), mergedTaskRevision(answers))
+}
+
+// mergedTaskRevision identifies the same complete participant set for both reads.
+func mergedTaskRevision(answers []listAnswer) string {
+	digest := sha256.New()
+	for _, a := range answers {
+		tag := a.header.Get(assistantwire.TaskRevisionHeader)
+		if !a.ok() || tag == "" {
+			return ""
+		}
+		digest.Write([]byte(a.id))
+		digest.Write([]byte{0})
+		digest.Write([]byte(tag))
+		digest.Write([]byte{0})
+	}
+	return `W/"tr-task-v1-hub-` + hex.EncodeToString(digest.Sum(nil)[:16]) + `"`
+}
+
+func (h *Hub) mergeTaskRevision(w http.ResponseWriter, r *http.Request) {
+	answers, merged := h.taskReadAnswers(w, r)
+	if !merged {
+		return
+	}
+	tag := mergedTaskRevision(answers)
+	if tag == "" {
+		writeErrCode(w, http.StatusConflict, assistantwire.CodeTaskRevisionUnavailable, i18n.Err("assistant-task_reads.revision_unavailable"))
+		return
+	}
+	raw, _ := json.Marshal(assistantwire.TaskRevision{Revision: tag})
+	writeMergedTaskRead(w, r, raw, tag, tag)
+}
+
+func writeMergedTaskRead(w http.ResponseWriter, r *http.Request, raw []byte, tag, revision string) {
+	h := w.Header()
+	h.Set("Cache-Control", "private, no-cache")
+	h.Set("Content-Type", "application/json")
+	h.Set("ETag", tag)
+	if revision != "" {
+		h.Set(assistantwire.TaskRevisionHeader, revision)
+	}
+	if tagMatches(r.Header.Values("If-None-Match"), tag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(raw)
+}

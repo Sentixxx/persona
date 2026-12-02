@@ -29,6 +29,9 @@ const bodyStreamMin = 1 << 20
 // ran (an unknown method, a body that did not arrive whole) gets http.request with the body inline, as an older one
 // does: nothing has run, so nothing runs twice.
 func (h *Hub) callHTTP(ctx context.Context, id string, req assistantwire.HTTPRequest, res *assistantwire.HTTPResponse) error {
+	if taskReader, ok := ctx.Value(taskReadConnectionKey{}).(*busConn); ok {
+		return callHTTPInline(ctx, taskReader, assistantwire.HTTPMethod, req, res)
+	}
 	if len(req.Body) >= bodyStreamMin && h.managerCan(id, assistantwire.CapabilityHTTPBodyStream) {
 		err := h.callHTTPStreamed(ctx, id, req, res)
 		var coded *rpc.Error
