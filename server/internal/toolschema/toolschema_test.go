@@ -282,3 +282,46 @@ func TestPortableDropsTautologicalAnyOfAndBrokenConditionals(t *testing.T) {
 		})
 	}
 }
+
+func TestPortableScopesUndefinedRequiredToSameInstanceAndKeepsOneOfFallback(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "nested property combinator inside allOf does not drop outer allOf",
+			in: `{"type":"object","properties":{"id":{"type":"string"}},"allOf":[{"properties":{"links":{"type":"array","items":{` +
+				`"type":"object","properties":{"url":{"type":"string"},"num":{"type":"string"}},` +
+				`"oneOf":[{"required":["url"]},{"required":["num"]}]}}},"required":["links"]}]}`,
+			want: `{"allOf":[{"properties":{"links":{"items":{"properties":{"num":{"type":"string"},"url":{"type":"string"}},"type":"object"},"type":"array"}},"required":["links"]}],` +
+				`"properties":{"id":{"type":"string"}},"type":"object"}`,
+		},
+		{
+			name: "nested property undefined required inside standalone oneOf keeps oneOf intact",
+			in: `{"oneOf":[{"type":"object","properties":{"filter":{"type":"object","properties":{"ok":{"type":"string"}},"required":["ok","ghost"]}},"required":["filter"]},` +
+				`{"type":"string"}]}`,
+			want: `{"oneOf":[{"properties":{"filter":{"properties":{"ok":{"type":"string"}},"required":["ok"],"type":"object"}},"required":["filter"],"type":"object"},` +
+				`{"type":"string"}]}`,
+		},
+		{
+			name: "oneOf constrained fallback survives when sibling anyOf collapses to tautology",
+			in: `{"type":"object","oneOf":[{"type":"object","properties":{"mode":{"type":"string"}},"required":["mode","ghost"]},` +
+				`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}],` +
+				`"anyOf":[{"required":["goal"]}]}`,
+			want: `{"anyOf":[{"properties":{"mode":{"type":"string"}},"required":["mode"],"type":"object"},` +
+				`{"properties":{"query":{"type":"string"}},"required":["query"],"type":"object"}],"type":"object"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := Portable(json.RawMessage(tc.in))
+			if p := Problems(out); len(p) != 0 {
+				t.Fatalf("Problems(out) = %q (out = %s)", p, out)
+			}
+			if string(out) != tc.want {
+				t.Fatalf("Portable =\n  %s\nwant\n  %s", out, tc.want)
+			}
+		})
+	}
+}
